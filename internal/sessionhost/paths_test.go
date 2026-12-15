@@ -81,6 +81,9 @@ func TestDefaultSocket(t *testing.T) {
 		t.Fatalf("DefaultSocket with override = %q, %v", got, err)
 	}
 	t.Setenv(SocketEnv, "")
+	// Pinned: a hosted session runs without TMPDIR, where os.TempDir() is not
+	// the darwin socket folder (TestDefaultSocketWithoutTMPDIRDarwin, #3056).
+	t.Setenv("TMPDIR", "/var/folders/xx/T/")
 	root, err := config.DataRoot()
 	if err != nil {
 		t.Fatal(err)

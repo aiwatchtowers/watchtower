@@ -98,7 +98,10 @@ type zoneWatcher interface {
 // keyring, the transport, the link center, the processor and the publisher,
 // one worker goroutine and the publisher's.
 type hubRuntime struct {
-	stuck stuckRotationNote // the daily stuck-rotation log line
+	// afterStatusRead is a test seam: run by notificationsOffChanged between
+	// reading the status and notifying.
+	afterStatusRead func()
+	stuck           stuckRotationNote // the daily stuck-rotation log line
 	// readersFailLog keeps a readers sync that fails on every link upkeep
 	// to one line per logreason.RepeatEvery and reason (#1873).
 	readersFailLog *logreason.Limiter
@@ -372,6 +375,8 @@ func newHubRuntime(ctx context.Context, s *supervisor, mode, name string) (*hubR
 	h.center.OnTypingRequest(h.typingRequested)
 	// An upgraded phone's device record named its relay id (Task 23, R22).
 	h.center.OnRelayIDNamed(func(string) { h.relayIDNamed() })
+	// A phone's notification permission flipped: the Desktop re-reads `hub phones`.
+	h.center.OnNotificationsOffChanged(h.notificationsOffChanged)
 	d := actions.NewDispatcher()
 	actions.RegisterProbe(d)
 	if o.Register != nil {
@@ -987,6 +992,10 @@ func (h *hubRuntime) onControl(ctx context.Context, c transport.Control) {
 		h.onSlotAdded()
 	case transport.SessionExpired:
 		// The relay client signs in again by itself.
+	case transport.PushHealthChanged:
+		// The relay transport re-read the account state on it (and so does
+		// PayingWatch.Observe, on a headless hub); the status picks the new
+		// push_failure up at the supervisor's next refresh.
 	}
 }
 
@@ -1603,4 +1612,22 @@ func (n *stuckRotationNote) check(kr *identity.Keyring, st *state.Store, now tim
 	}
 	n.last = now
 	log.Printf("hub: epoch rotation is stuck: epoch %d is %d days old on the relay", cur.Epoch, int(age/(24*time.Hour)))
+}
+
+// notificationsOffChanged tells the Desktop watch a phone's notification
+// permission flipped: the status event, with the status unchanged, makes the
+// model re-read `hub phones` (setStatus alone stays quiet on an equal status).
+func (h *hubRuntime) notificationsOffChanged(string) {
+	if h.sup == nil {
+		return
+	}
+	// statusMu is held through the notify, as setStatus does: a status change
+	// in between would queue its event first and this stale one after it.
+	h.sup.statusMu.Lock()
+	defer h.sup.statusMu.Unlock()
+	st := h.sup.status
+	if h.afterStatusRead != nil {
+		h.afterStatusRead()
+	}
+	h.sup.notifyDesktop(ControlAnswer{Event: EventStatus, OK: true, State: st.State, Reason: st.Reason})
 }

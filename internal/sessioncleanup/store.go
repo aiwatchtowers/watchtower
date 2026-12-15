@@ -218,6 +218,11 @@ func (s DBStore) WorktreeLastSeen(ctx context.Context, root string) (time.Time, 
 	return s.DB.WorktreeLastSeen(ctx, root)
 }
 
+// WorktreeCleanup is the workbench's worktree cleanup settings.
+func (s DBStore) WorktreeCleanup(ctx context.Context, workbenchID int64) (db.WorktreeCleanupSettings, error) {
+	return s.DB.WorktreeCleanup(ctx, workbenchID)
+}
+
 // activityStamp reads a stored stamp: zero when none is stored, now when
 // one is stored but does not parse.
 func activityStamp(raw string, now func() time.Time, parse func(string) (time.Time, bool)) time.Time {

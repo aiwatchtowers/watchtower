@@ -94,6 +94,33 @@ final class TuneWireTests: XCTestCase {
         XCTAssertFalse(tune.more)
     }
 
+    /// A goal chat proposal's `line` decodes and the strip shows it under "tool · status"; a proposal without one
+    /// (an older tower) decodes with "" and shows the head alone.
+    func testProposalLineDecodesAndShows() throws {
+        let dec = JSONDecoder()
+        let withLine = try dec.decode(TuneFeed.Proposal.self, from: Data(
+            #"{"actionId":3,"tool":"close_session","status":"applied","messageId":2,"line":"Closed #12: worktree removed"}"#.utf8))
+        XCTAssertEqual(TuneText.proposalLine(withLine), "Close a session · Done\nClosed #12: worktree removed")
+        let bare = try dec.decode(TuneFeed.Proposal.self, from: Data(
+            #"{"actionId":3,"tool":"close_session","status":"applied","messageId":2}"#.utf8))
+        XCTAssertEqual(TuneText.proposalLine(bare), "Close a session · Done")
+    }
+
+    /// An applied goal chat goal or instruction write's `previous` decodes and the strip shows it as the Mac card's
+    /// "Was:" row under "tool · status"; a proposal without one (nothing replaced, an older tower) shows no such row.
+    func testProposalPreviousDecodesAndShowsAsWas() throws {
+        let dec = JSONDecoder()
+        let withPrevious = try dec.decode(TuneFeed.Proposal.self, from: Data(
+            #"{"actionId":4,"tool":"watchman_instruction_set","status":"applied","messageId":2,"previous":"keep the tests green"}"#
+                .utf8))
+        XCTAssertEqual(withPrevious.previous, "keep the tests green")
+        XCTAssertEqual(TuneText.proposalLine(withPrevious).components(separatedBy: "\n").last, "Was: keep the tests green")
+        let bare = try dec.decode(TuneFeed.Proposal.self, from: Data(
+            #"{"actionId":4,"tool":"watchman_instruction_set","status":"applied","messageId":2}"#.utf8))
+        XCTAssertEqual(bare.previous, "")
+        XCTAssertFalse(TuneText.proposalLine(bare).contains("Was:"))
+    }
+
     /// A record with nothing running: the optional keys are absent and `proposals` may be null (a Go nil slice).
     func testIdleFeedWithoutOptionalKeysDecodes() throws {
         let json = #"""

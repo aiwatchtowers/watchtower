@@ -30,6 +30,16 @@ The assistant needs no card for searching the web, planning steps, reading files
 Chats also have a file sandbox. Your private folders (SSH and cloud keys, the `gh` and Docker logins) are blocked outright, and macOS never shows a stray permission prompt for Documents, Desktop or Downloads. The assistant's file tools can't read or edit the default locations of Watchtower's settings and data (`~/.config/watchtower`, `~/.local/share/watchtower`, `~/Library/Application Support/Watchtower`) or the assistants' logins (`~/.claude/.credentials*`, `~/.claude.json`, `~/.codex/auth.json`, the Keychains folder). Data you moved elsewhere isn't covered. If you approve a command that names one, the card marks it "touches Watchtower's or the assistant's credentials" and offers no **Allow always**.
 
 ## Using it
+<!-- learn
+id: chat-permissions-compound-always
+title: Allow a command chain always
+text: A chained command like `git status && git log` offers one **Allow always** that saves a rule for each program.
+area: assistant
+level: power
+kind: tip
+since: 0.32.0
+action: nav:chat
+-->
 
 1. When the assistant needs a call approved, a card at the bottom of the reply names it in the assistant's own words, then shows the whole call, the folder it runs in and, for an edit, the change (**Show diff**). A long command shows three lines and **Show all ▸**.
 2. **Allow** runs it once. **Deny** tells the assistant you said no. An unanswered card expires after 15 minutes.

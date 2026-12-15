@@ -74,7 +74,7 @@ type queryTurn interface {
 // key: the Store keeps the real clock for the streamed rows' flush cadence,
 // step durations and updated_at.
 func orchestratorStoreOptions() []chatstore.Option {
-	if aiFlagCompose != db.OrchestratorContextType || orchestratorTurnClock.IsZero() {
+	if !ownerTurnCompose(aiFlagCompose) || orchestratorTurnClock.IsZero() {
 		return nil
 	}
 	return []chatstore.Option{chatstore.WithOrchestratorTurnTime(orchestratorTurnClock)}
@@ -88,9 +88,9 @@ func beginQueryPersist(ctx context.Context, cfg *config.Config, dbPath string, w
 	}
 	store := chatstore.New(database, db.ChatLeaseDesktop, "", orchestratorStoreOptions()...)
 	var et *chatstore.EmbeddedTurn
-	if aiFlagCompose == db.OrchestratorContextType {
-		et, err = store.BeginOrchestratorTurn(ctx, aiFlagConversation, aiQueryOwnerText, aiFlagTurn, cfg.AI.Provider,
-			orchestratorTurnAccess(), aiFlagExpectReply)
+	if ownerTurnCompose(aiFlagCompose) {
+		et, err = store.BeginOrchestratorTurnWithFiles(ctx, aiFlagConversation, aiQueryOwnerText, aiFlagTurn, cfg.AI.Provider,
+			orchestratorTurnAccess(), aiFlagExpectReply, aiFlagAttachments)
 	} else {
 		et, err = store.BeginEmbeddedWithFiles(ctx, aiFlagConversation, aiQueryOwnerText, aiFlagTurn, cfg.AI.Provider, aiFlagAttachments)
 	}

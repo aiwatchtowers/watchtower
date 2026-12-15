@@ -38,11 +38,11 @@ func ProposalCards(ctx context.Context, d *db.DB, ids []int64, now time.Time) (m
 	}
 	var rows []actionRow
 	err = eachRow(ctx, tx, `SELECT id, tool, args_json, result_json, reason, status, error, context_type, context_id,
-		created_at, external FROM agent_actions WHERE status = 'pending' AND `+db.AwaitingOwnerClause+` AND id IN (?`+strings.Repeat(",?", len(ids)-1)+`)
+		created_at, external, surface FROM agent_actions WHERE status = 'pending' AND `+db.AwaitingOwnerClause+` AND id IN (?`+strings.Repeat(",?", len(ids)-1)+`)
 		ORDER BY id`, args, func(r *sql.Rows) error {
 		var a actionRow
 		if err := r.Scan(&a.ID, &a.Tool, &a.ArgsJSON, &a.ResultJSON, &a.Reason, &a.Status, &a.Error, &a.ContextType,
-			&a.ContextID, &a.CreatedAt, &a.External); err != nil {
+			&a.ContextID, &a.CreatedAt, &a.External, &a.Surface); err != nil {
 			return err
 		}
 		rows = append(rows, a)

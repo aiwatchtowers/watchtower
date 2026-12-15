@@ -500,17 +500,24 @@ package final class WatchtowerAIService: AIServiceProtocol, Sendable {
 extension WatchtowerAIService {
     /// The app's environment for the `ai query` / `ai test` children: each
     /// serves the owner's own chat turn or connection test (#1886), so an
-    /// inherited background marker never reaches them — nor an AI agent's
-    /// marker from the shell that launched the app, which the CLI would read
-    /// as an agent's turn and refuse (the project console, #3057).
+    /// inherited background marker never reaches them, nor an agent marker
+    /// of the shell the app was started from (the CLI refuses an owner's
+    /// chat turn under one, AGENT-07).
     static var ownerEnvironment: [String: String] {
-        CLIOrigin.owner.environment(Constants.appEnvironment())
+        ownerEnvironment(from: Constants.appEnvironment())
+    }
+
+    static func ownerEnvironment(from base: [String: String]) -> [String: String] {
+        CLIOrigin.owner.environment(Constants.withoutAgentMarkers(base))
     }
 
     /// `ownerEnvironment` with `extra` over it: one child's own entries
     /// (a connect run's socket and token).
-    static func environment(merging extra: [String: String]) -> [String: String] {
-        ownerEnvironment.merging(extra) { _, run in run }
+    static func environment(
+        merging extra: [String: String],
+        base: [String: String] = Constants.appEnvironment()
+    ) -> [String: String] {
+        ownerEnvironment(from: base).merging(extra) { _, run in run }
     }
 }
 

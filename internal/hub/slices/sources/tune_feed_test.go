@@ -129,6 +129,8 @@ type tuneFeedWire struct {
 		Tool      string `json:"tool"`
 		Status    string `json:"status"`
 		MessageID int64  `json:"message_id"`
+		Line      string `json:"line"`
+		Previous  string `json:"previous"`
 		Card      string `json:"card"`
 	} `json:"proposals"`
 	Notice string `json:"notice"`
@@ -583,6 +585,79 @@ func TestTuneFeed_ReadsOnlyTheNewestPage(t *testing.T) {
 	for i := 1; i < len(msgs); i++ {
 		if msgs[i].ID <= msgs[i-1].ID || msgs[i].Siblings.Count != 1 {
 			t.Fatalf("message %d out of order or branched", i)
+		}
+	}
+}
+
+// TestTuneFeed_GoalChatProposalCarriesItsLine: the phone's goal chat reads
+// this feed (no approval parts), so an applied Watchman session tool's
+// result line rides on its proposal; a pending row, another tool or another
+// surface carries none (#2986).
+func TestTuneFeed_GoalChatProposalCarriesItsLine(t *testing.T) {
+	r := newTuneRig(t)
+	conv := execID(t, r.seed.d, `INSERT INTO chat_conversations (title, context_type, context_id, created_at, updated_at)
+		VALUES ('', 'watchman_goal', '7', 1, 1)`)
+	r.seed.turn(conv, "hub-a", "Close it", "Closed", "complete")
+	row := func(tool, surface, status, result string) int64 {
+		return execID(t, r.seed.d, `INSERT INTO agent_actions (tool, args_json, surface, conversation_id, turn_id, status, result_json)
+			VALUES (?, '{}', ?, ?, 'hub-a', ?, ?)`, tool, surface, conv, status, result)
+	}
+	closed := row("close_session", "watchman", "applied", `{"line":"Closed #12: worktree removed"}`)
+	pending := row("close_session", "watchman", "pending", `{"line":"never"}`)
+	other := row("create_jira_issue", "main", "applied", `{"line":"Closed #99"}`)
+	wrongSurface := row("close_session", "main", "applied", `{"line":"Closed #98"}`)
+	r.watch(conv)
+	got := map[int64]string{}
+	for _, p := range r.records(t)[idStr(conv)].Proposals {
+		got[p.ActionID] = p.Line
+	}
+	want := map[int64]string{closed: "Closed #12: worktree removed", pending: "", other: "", wrongSurface: ""}
+	for id, line := range want {
+		if _, ok := got[id]; !ok {
+			t.Errorf("proposal %d is missing from the feed", id)
+		}
+		if got[id] != line {
+			t.Errorf("proposal %d line = %q, want %q", id, got[id], line)
+		}
+	}
+}
+
+// TestTuneFeed_GoalChatProposalCarriesWhatItReplaced: an applied goal chat
+// watchman_goal_set or watchman_instruction_set carries what it replaced, as
+// the Mac card's "Was:" row (a goal with its criteria as one line, clipped
+// to 512 bytes ending "…"); a pending row, another tool, another surface or
+// an empty previous carries none (#2986).
+func TestTuneFeed_GoalChatProposalCarriesWhatItReplaced(t *testing.T) {
+	r := newTuneRig(t)
+	conv := execID(t, r.seed.d, `INSERT INTO chat_conversations (title, context_type, context_id, created_at, updated_at)
+		VALUES ('', 'watchman_goal', '7', 1, 1)`)
+	r.seed.turn(conv, "hub-a", "Change it", "Changed", "complete")
+	row := func(tool, surface, status, result string) int64 {
+		return execID(t, r.seed.d, `INSERT INTO agent_actions (tool, args_json, surface, conversation_id, turn_id, status, result_json)
+			VALUES (?, '{}', ?, ?, 'hub-a', ?, ?)`, tool, surface, conv, status, result)
+	}
+	long := strings.Repeat("a", 600)
+	goal := row("watchman_goal_set", "watchman", "applied", `{"target_id":7,"previous":{"goal":"Ship v1","criteria":["tests pass","lint clean"]}}`)
+	instr := row("watchman_instruction_set", "watchman", "applied", `{"scope":"target","ref_id":7,"previous":"`+long+`"}`)
+	pending := row("watchman_instruction_set", "watchman", "pending", `{"previous":"never"}`)
+	empty := row("watchman_instruction_set", "watchman", "applied", `{"scope":"target","ref_id":7,"previous":""}`)
+	other := row("close_session", "watchman", "applied", `{"line":"Closed #12","previous":"never"}`)
+	wrongSurface := row("watchman_goal_set", "main", "applied", `{"previous":"never"}`)
+	r.watch(conv)
+	got := map[int64]string{}
+	for _, p := range r.records(t)[idStr(conv)].Proposals {
+		got[p.ActionID] = p.Previous
+	}
+	want := map[int64]string{
+		goal: "Ship v1 — done when: tests pass; lint clean", instr: strings.Repeat("a", 512-len("…")) + "…",
+		pending: "", empty: "", other: "", wrongSurface: "",
+	}
+	for id, previous := range want {
+		if _, ok := got[id]; !ok {
+			t.Errorf("proposal %d is missing from the feed", id)
+		}
+		if got[id] != previous {
+			t.Errorf("proposal %d previous = %q, want %q", id, got[id], previous)
 		}
 	}
 }

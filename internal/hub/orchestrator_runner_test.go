@@ -85,16 +85,36 @@ func TestOrchestratorRunner_HubTurnIsNeverMac(t *testing.T) {
 			}
 		})
 	}
-	// Only the orchestrator chat carries the access flags.
+	// A Watchman goal chat's turn is the phone's too, with its grants (spec
+	// 2026-12-13-watchman-chat-session-control §4), never the Mac's.
 	g := newTuneRunnerRig(t)
-	g.r.c.Devices = fakeDevices{linked: true, d: state.Device{TypingAllowed: true}}
-	cmd, _, err := g.r.command(handlers.TuneTurn{ConversationID: 5, ContextType: "watchman_goal", ContextID: "31", TurnID: "hub-K", Text: "x", SentAt: sent})
+	g.r.c.Devices = fakeDevices{linked: true, d: state.Device{ChatAllowed: true, TypingAllowed: true}}
+	cmd, _, err := g.r.command(handlers.TuneTurn{ConversationID: 5, ContextType: "watchman_goal", ContextID: "31", TurnID: "hub-K",
+		Text: "x", Device: "dev-1", SentAt: sent})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if origin, _ := flagValue(cmd.Args, "--turn-origin"); origin != "phone" {
+		t.Fatalf("a watchman_goal turn's --turn-origin %q, want phone; argv %q", origin, cmd.Args)
+	}
+	if grants, _ := flagValue(cmd.Args, "--turn-grants"); grants != "typing" {
+		t.Fatalf("a watchman_goal turn's --turn-grants %q, want typing; argv %q", grants, cmd.Args)
+	}
+	if at, _ := flagValue(cmd.Args, "--turn-sent-at"); at != "2026-12-01T06:12:00.9Z" {
+		t.Fatalf("a watchman_goal turn's --turn-sent-at %q", at)
+	}
+	if slices.Contains(cmd.Args, "mac") {
+		t.Fatalf("a watchman_goal turn names the Mac: %q", cmd.Args)
+	}
+	// The Inbox Tune chat carries no access flags.
+	cmd, _, err = g.r.command(handlers.TuneTurn{ConversationID: 6, ContextType: "inbox_tuning", ContextID: "3", TurnID: "hub-T",
+		Text: "x", Device: "dev-1", SentAt: sent})
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, f := range []string{"--turn-origin", "--turn-grants", "--turn-sent-at"} {
 		if slices.Contains(cmd.Args, f) {
-			t.Fatalf("a watchman_goal turn carries %s: %q", f, cmd.Args)
+			t.Fatalf("an inbox_tuning turn carries %s: %q", f, cmd.Args)
 		}
 	}
 }

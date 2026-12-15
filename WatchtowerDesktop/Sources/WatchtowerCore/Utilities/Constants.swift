@@ -339,9 +339,10 @@ package enum Constants {
     }
 
     /// The variables an AI coding agent's shell carries — keep in sync with
-    /// `agentEnvMarkers` in cmd/actions.go. The CLI refuses an approve or an
-    /// apply while any is set (AGENT-07), so the app, when launched from such
-    /// a shell, must not hand them to the `watchtower` it runs for the owner.
+    /// `aiconsent.AgentEnvMarkers` (internal/aiconsent). The CLI refuses an
+    /// approve, an apply or an owner's chat turn while any is set (AGENT-07),
+    /// so the app, when launched from such a shell, must not hand them to the
+    /// `watchtower` it runs for the owner.
     /// WATCHTOWER_AUTOMATION_RUN_ID marks a child an automation run started.
     package nonisolated static let agentEnvMarkers = [
         "CLAUDECODE", "CODEX_THREAD_ID", "CODEX_SANDBOX", "WATCHTOWER_TERMINAL_SESSION_ID",

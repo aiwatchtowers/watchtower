@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/db"
+	"watchtower/internal/logcanary"
 	"watchtower/internal/tools"
 	"watchtower/internal/watchman"
 	"watchtower/internal/watchmangoal"
@@ -312,13 +313,17 @@ func TestOrchestratorStart_HandOverFailureKeepsSession(t *testing.T) {
 	fx := newToolFx(t)
 	fx.ready("off")
 	watch := map[string]any{"goal": "The billing page ships", "criteria": []string{"the billing tests pass"}}
-	fx.fake.beforeWrite = func() error { return errors.New("the disk is full") }
+	fx.fake.beforeWrite = func() error { return errors.New("open /Users/x/My Project/.git: denied") }
+	logs := logcanary.Capture(t)
 	rc, err := fx.call("start_project_session", map[string]any{"prompt": "fix the billing page", "watchman": watch})
 	require.NoError(t, err)
 	require.Equal(t, "applied", rc.Status, rc.Error)
 	res := resultOf(t, rc)
 	require.Positive(t, res.SessionID)
-	assert.Equal(t, fmt.Sprintf("#%d started, not handed over: the disk is full", res.SessionID), res.Line)
+	assert.Equal(t, fmt.Sprintf("#%d started, not handed over: the hand-over could not be written", res.SessionID), res.Line)
+	assert.NotContains(t, res.Line, "/", "the error's text never reaches the phone's line")
+	assert.NotContains(t, res.Line, "Project")
+	assertFailureLogged(t, logs, fmt.Sprintf("orchestrator: start_project_session: #%d not handed over (", res.SessionID), "/Users/x/My Project")
 	assert.False(t, fx.armed(res.SessionID))
 	assert.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM terminal_sessions WHERE id = ?`, res.SessionID))
 
@@ -334,6 +339,28 @@ func TestOrchestratorStart_HandOverFailureKeepsSession(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "The billing page ships", g.Goal)
 	assert.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM orchestrator_undo WHERE action_id = ? AND kind = 'hand_over'`, rc.ActionID))
+}
+
+// TestOrchestratorStart_HandOverRefusalKeepsItsLine: a start whose hand-over
+// meets a typed refusal under the write lock (who approves the spec deleted
+// after the check) keeps the session and says the refusal's own line, which
+// tells the owner what to do.
+func TestOrchestratorStart_HandOverRefusalKeepsItsLine(t *testing.T) {
+	fx := newToolFx(t)
+	fx.ready("off")
+	fx.fake.beforeWrite = func() error {
+		_, err := fx.d.Exec(`DELETE FROM watchman_project_settings WHERE workbench_id = ? AND key = 'review_spec'`, fx.wb)
+		return err
+	}
+	rc, err := fx.call("start_project_session", map[string]any{"prompt": "fix the billing page",
+		"watchman": map[string]any{"goal": "The billing page ships", "criteria": []string{"the billing tests pass"}}})
+	require.NoError(t, err)
+	require.Equal(t, "applied", rc.Status, rc.Error)
+	res := resultOf(t, rc)
+	require.Positive(t, res.SessionID)
+	assert.Equal(t, fmt.Sprintf("#%d started, not handed over: ", res.SessionID)+reviewsRefusal(false).Line, res.Line)
+	assert.False(t, fx.armed(res.SessionID))
+	assert.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM terminal_sessions WHERE id = ?`, res.SessionID))
 }
 
 // TestOrchestratorTakeBack_UndoUntil: a take-back's result says until when
@@ -806,7 +833,7 @@ func TestOrchestratorStart_TurnOnWriteFailsKeepsSession(t *testing.T) {
 	require.Equal(t, "applied", rc.Status, rc.Error)
 	res := resultOf(t, rc)
 	require.Positive(t, res.SessionID)
-	assert.Regexp(t, fmt.Sprintf(`^#%d started, not handed over: .*the analytics write failed$`, res.SessionID), res.Line)
+	assert.Equal(t, fmt.Sprintf("#%d started, not handed over: the hand-over could not be written", res.SessionID), res.Line)
 	assert.False(t, fx.armed(res.SessionID))
 	assert.Equal(t, [2]int{0, 0}, fx.switches(fx.wb))
 	assert.Zero(t, fx.count(`SELECT COUNT(*) FROM watchman_goals`))
