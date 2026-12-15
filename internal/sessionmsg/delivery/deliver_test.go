@@ -3,6 +3,7 @@ package delivery
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -13,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/agentbus"
+	"watchtower/internal/aiconsent"
 	"watchtower/internal/db"
 	"watchtower/internal/hub/actions/handlers"
 	"watchtower/internal/sessionhost"
@@ -67,6 +69,10 @@ type fakePort struct {
 	liveCalls   []int64
 	promptCalls int
 	resumed     []int64
+	// beforeLaunch runs after Admit, before StillOn (the real Wake's
+	// install); units is the Unit of every launched wake.
+	beforeLaunch func()
+	units        []string
 }
 
 func newFakePort(live ...int64) *fakePort {
@@ -123,6 +129,10 @@ func (p *fakePort) Wake(ctx context.Context, id int64, g sessionstart.WakeGuard)
 	}
 	p.mu.Lock()
 	_, live := p.runs[id]
+	running := make(map[int64]bool, len(p.runs))
+	for row := range p.runs {
+		running[row] = true
+	}
 	p.mu.Unlock()
 	if live {
 		return sessionstart.ErrWakeLive
@@ -131,7 +141,7 @@ func (p *fakePort) Wake(ctx context.Context, id int64, g sessionstart.WakeGuard)
 		return preErr
 	}
 	if g.Admit != nil {
-		ok, err := g.Admit(ctx)
+		ok, err := g.Admit(ctx, running)
 		if err != nil {
 			return err
 		}
@@ -140,7 +150,21 @@ func (p *fakePort) Wake(ctx context.Context, id int64, g sessionstart.WakeGuard)
 		}
 	}
 	p.mu.Lock()
+	beforeLaunch := p.beforeLaunch
+	p.mu.Unlock()
+	if beforeLaunch != nil {
+		beforeLaunch()
+	}
+	if g.StillOn != nil {
+		if on, err := g.StillOn(ctx); err != nil || !on {
+			return errors.Join(sessionstart.ErrWakeOff, err)
+		}
+	}
+	p.mu.Lock()
 	defer p.mu.Unlock()
+	if g.Unit != nil {
+		p.units = append(p.units, g.Unit())
+	}
 	if p.replaced == id {
 		return sessionstart.ErrWakeReplaced
 	}
@@ -231,6 +255,7 @@ type world struct {
 	now    time.Time
 	logMu  sync.Mutex
 	logs   []string
+	paused bool // background AI paused (under logMu)
 }
 
 func newWorld(t *testing.T) *world {
@@ -248,6 +273,15 @@ func newWorld(t *testing.T) *world {
 // restart is a new one).
 func (w *world) deliverer() *Deliverer {
 	return &Deliverer{DB: w.d, Port: w.port, Clock: func() time.Time { return w.now },
+		Consent: func() aiconsent.State {
+			w.logMu.Lock()
+			defer w.logMu.Unlock()
+			if w.paused {
+				return aiconsent.State{Effective: aiconsent.EffectivePaused}
+			}
+			return aiconsent.State{Effective: aiconsent.EffectiveAllowed}
+		},
+		started: w.now.Add(-time.Hour), // past WakeStopGrace: a restart in a test is not a fresh stop
 		Log: func(f string, a ...any) {
 			w.logMu.Lock()
 			defer w.logMu.Unlock()

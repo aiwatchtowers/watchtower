@@ -78,7 +78,8 @@ extension TerminalCenter {
     /// Cancelled before the host's list arrives, it signals nothing and
     /// returns `stopCancelledReason`; cancelled later, each stop leaves its
     /// run alone from then on (`stopStray`), and it returns that reason too,
-    /// the runs still tracked. `only`: stop just that run (Start fresh's
+    /// the runs still tracked. A run that outlives its kill stays tracked
+    /// and gives `stopSurvivedReason`. `only`: stop just that run (Start fresh's
     /// retry, the run the host's refusal named); the row's others stay
     /// live and tracked.
     func stopLiveHostRuns(of id: Int64, session: TerminalSession? = nil, only: String? = nil) async -> String? {
@@ -110,11 +111,26 @@ extension TerminalCenter {
             setExtraHostRuns(runs.filter { run in
                 left.contains { $0.run == run.run } || !stopping.contains { $0.run == run.run }
             }, row: id, session: session)
-            return left.isEmpty ? nil : Self.stopCancelledReason
+            if left.isEmpty { return nil }
+            return Task.isCancelled ? Self.stopCancelledReason : Self.stopSurvivedReason
+        }
+    }
+
+    /// Whether the host holds a live run of row `id` beside the one it shows
+    /// running, asked now (one List). A host that cannot be asked counts as
+    /// holding one: a caller then leaves the row alone rather than clean up
+    /// beside a run it could not see. No client: false.
+    func hasLiveHostRuns(of id: Int64) async -> Bool {
+        switch await liveHostRuns(of: id) {
+        case .noClient: false
+        case .unreachable: true
+        case let .listed(_, runs): !runs.isEmpty
         }
     }
 
     static let stopCancelledReason = "the stop was cancelled"
+    /// A run outlived its hang-up and kill (`stopStray`): still live, still tracked.
+    static let stopSurvivedReason = "a run is still alive after the kill"
 
     /// The owner's Reconnect on a disconnected session (#1086).
     func reconnect(sessionID: Int64) {

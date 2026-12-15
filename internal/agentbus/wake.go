@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"time"
 
+	"watchtower/internal/aiconsent"
 	"watchtower/internal/db"
 	"watchtower/internal/sessionagent"
 )
@@ -60,7 +61,9 @@ const ReasonStaleOpenWake = "stale_open_wake"
 // (SetTerminalSessionLaunchError) never touches it: a launch that never ran
 // is no run, and a launch error after a real run keeps that run. No hook
 // races the launch error over it: the error is written before the child
-// starts, and the next launch's SessionStart replaces the whole value.
+// starts, and the next launch's SessionStart replaces the whole value. A
+// wake's failed launch (SetTerminalSessionWakeLaunchError) also keeps
+// finished_at, so a finished sub-session stays one the parent alone wakes.
 //
 // A state, a failure or a finish alone is not a run: a run without the
 // hooks is never fed a line (sessionline), so waking it would be wasted.
@@ -92,6 +95,19 @@ type WakeDecision struct {
 }
 
 func wait(reason string) WakeDecision { return WakeDecision{Reason: reason} }
+
+// HeldByConsent is dec under the owner's Background AI consent (BGAI-01):
+// while background AI is paused, a wake the rule allows waits instead, with
+// the pause as its reason. list_sessions' wakeable, send_to_session's answer
+// and the deliverer all apply it to Wakeable's answer, so they agree.
+func HeldByConsent(dec WakeDecision, consent aiconsent.State) WakeDecision {
+	if !dec.OK || consent.Allowed() {
+		return dec
+	}
+	held := wait(aiconsent.ErrPaused.Error())
+	held.Workbench = dec.Workbench
+	return held
+}
 
 // receiverRow is what Wakeable reads of the receiving session.
 type receiverRow struct {
@@ -362,16 +378,20 @@ func WakesOn(ctx context.Context, q db.Querier, workbenchID int64) (bool, error)
 	return v == "on", nil
 }
 
-// WokeAt is when session sessionID was last woken for a message queued at
-// queuedAt into the run that started at runStarted: the latest resumed wake
-// opened at or after queuedAt and finished at or after the run's start
-// (second precision, the columns'). ok is false when no wake brought that
-// run up for that message.
-func WokeAt(ctx context.Context, q db.Querier, sessionID int64, queuedAt, runStarted time.Time) (at time.Time, ok bool, err error) {
+// WokeAt is when session sessionID was last woken for message messageID,
+// queued at queuedAt, into the run that started at runStarted: the latest
+// resumed wake finished at or after the run's start (second precision, the
+// columns') whose cause is that message. A wake row with no cause (one
+// written before causes were stored) matches by time instead: opened at or
+// after queuedAt. ok is false when no wake brought that run up for that
+// message, so of several rows one wake answered only its cause carries the
+// woke line.
+func WokeAt(ctx context.Context, q db.Querier, sessionID, messageID int64, queuedAt, runStarted time.Time) (at time.Time, ok bool, err error) {
 	var s string
 	err = q.QueryRowContext(ctx, `SELECT created_at FROM session_wakes
-		WHERE session_id = ? AND state = 'resumed' AND created_at >= ? AND finished_at >= ?
-		ORDER BY id DESC LIMIT 1`, sessionID, stamp(queuedAt), stamp(runStarted.Truncate(time.Second))).Scan(&s)
+		WHERE session_id = ? AND state = 'resumed' AND finished_at >= ?
+			AND (cause_message_id = ? OR (cause_message_id IS NULL AND created_at >= ?))
+		ORDER BY id DESC LIMIT 1`, sessionID, stamp(runStarted.Truncate(time.Second)), messageID, stamp(queuedAt)).Scan(&s)
 	if errors.Is(err, sql.ErrNoRows) {
 		return time.Time{}, false, nil
 	}

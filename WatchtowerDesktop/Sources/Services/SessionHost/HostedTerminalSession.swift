@@ -186,6 +186,9 @@ final class HostedTerminalSession: TerminalSessionProcess {
     static let replayQuietPeriod: Duration = .milliseconds(250)
     /// A seam for tests.
     var sleep: (Duration) async -> Void = { try? await Task.sleep(for: $0) }
+    /// A notice to show once the attached run's replay is in
+    /// (`endReplayQuiet`), or when the run ends before that.
+    private var lineAfterReplay: String?
 
     private(set) var pid: pid_t = 0
     var onExit: ((Int32?) -> Void)?
@@ -304,8 +307,9 @@ final class HostedTerminalSession: TerminalSessionProcess {
     /// (with the line: the winner may still run); a row the retry cannot
     /// take back launches nothing and keeps what it holds. A `winner` newer
     /// than Start fresh (the row launched since: `stillOwns` false) is not
-    /// stopped: it keeps the row, and the launch ends with the line and no
-    /// `undo`.
+    /// stopped: it keeps the row, nothing is undone, and the pane shows the
+    /// line and attaches that run, as a plain launch refused as row_running
+    /// does (#2965); a pane closed meanwhile attaches nothing.
     private func freshRefused(_ attempt: (start: FreshStart, launch: TerminalLaunch, retried: Bool), winner: String) {
         closeTransport()
         guard !attempt.retried else {
@@ -317,7 +321,7 @@ final class HostedTerminalSession: TerminalSessionProcess {
         freshRetry = Task { [weak self] in
             let owns = await attempt.start.stillOwns()
             guard let self, self.waitsForRetry(refusedKey) else { return }
-            guard owns else { return endFresh(attempt.start, line: true, undo: false) }
+            guard owns else { return adoptWinner(attempt.start, winner: winner) }
             let stopFailure = await attempt.start.stopLive(winner)
             guard waitsForRetry(refusedKey) else { return }
             if hangUpOnBind { return endFresh(attempt.start, line: false, undo: true) }
@@ -337,6 +341,27 @@ final class HostedTerminalSession: TerminalSessionProcess {
     /// The refused Start fresh launch `refusedKey` still waits for its retry.
     private func waitsForRetry(_ refusedKey: SessionHostAttachRequest?) -> Bool {
         !Task.isCancelled && key == refusedKey && !exited && transport == nil
+    }
+
+    /// A Start fresh launch lost to a run newer than it: the pane shows that
+    /// run (`attachLive`) and the refusal line once its replay is in
+    /// (`lineAfterReplay`), so a replay that clears the screen cannot hide
+    /// it; the conversation stays the winner's, so nothing is undone. A
+    /// pane closed meanwhile ends instead.
+    private func adoptWinner(_ start: FreshStart, winner: String) {
+        guard !hangUpOnBind, let key else { return endFresh(start, line: false, undo: false) }
+        fresh = nil
+        freshRetry = nil
+        Self.logger.info("session \(key.row): Start fresh lost to a newer run; attaching it")
+        lineAfterReplay = Self.freshRefusedLine
+        attachLive(SessionHostAttachRequest(row: key.row, run: winner))
+    }
+
+    /// Feeds the line held for after the replay, once.
+    private func feedLineAfterReplay() {
+        guard let line = lineAfterReplay else { return }
+        lineAfterReplay = nil
+        terminal.feed(text: "\r\n[Watchtower] \(line)\r\n")
     }
 
     /// Ends a Start fresh launch that will not run.
@@ -668,6 +693,7 @@ final class HostedTerminalSession: TerminalSessionProcess {
             await sleep(Self.replayQuietPeriod)
             guard let self, self.transport === transport else { return }
             terminal.dropsTerminalReplies = false
+            feedLineAfterReplay()
             if thenReportSize, !exited { terminal.reportHostSize() }
         }
     }
@@ -892,6 +918,7 @@ final class HostedTerminalSession: TerminalSessionProcess {
         }
         fresh = nil
         exited = true
+        feedLineAfterReplay()
         endOutage()
         closeTransport()
         terminal.dropsTerminalReplies = false

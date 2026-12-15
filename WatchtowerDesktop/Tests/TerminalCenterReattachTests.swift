@@ -20,6 +20,8 @@ final class TerminalCenterReattachTests: XCTestCase {
     /// Pids the signaller reports alive; one in `diesOnHangup` leaves on SIGHUP.
     private var alive: Set<pid_t> = []
     private var diesOnHangup: Set<pid_t> = []
+    /// Pids a SIGKILL does not take down (a run that outlives its kill).
+    private var survivesKill: Set<pid_t> = []
     /// Called with every signal the center sends, after it is recorded.
     private var onSignal: ((pid_t, Int32) -> Void)?
     private var slept: Duration = .zero
@@ -36,6 +38,7 @@ final class TerminalCenterReattachTests: XCTestCase {
         signals = []
         alive = []
         diesOnHangup = []
+        survivesKill = []
         slept = .zero
         factoryCalls = 0
         exits = []
@@ -48,7 +51,9 @@ final class TerminalCenterReattachTests: XCTestCase {
                 signal: { [weak self] pid, sig in
                     guard let self else { return }
                     signals.append((pid, sig))
-                    if sig == SIGKILL || (sig == SIGHUP && diesOnHangup.contains(pid)) { alive.remove(pid) }
+                    if (sig == SIGKILL && !survivesKill.contains(pid)) || (sig == SIGHUP && diesOnHangup.contains(pid)) {
+                        alive.remove(pid)
+                    }
                     onSignal?(pid, sig)
                 },
                 isAlive: { [weak self] pid in self?.alive.contains(pid) ?? false },
@@ -1296,5 +1301,215 @@ final class TerminalCenterReattachTests: XCTestCase {
         XCTAssertFalse(plan.keepsSessions)
         let prompt = try XCTUnwrap(plan.prompt, "a plain quit asks about the live session")
         XCTAssertNotNil(prompt.keepSessionsTitle, "Keep Sessions and Quit is offered: \(prompt.buttons)")
+    }
+
+    // MARK: Agent bus #2965 — the delete commit stops a run it did not start
+
+    private func isMarked(_ id: Int64) throws -> Bool {
+        try pool.read { db in
+            try String.fetchOne(db, sql: "SELECT delete_requested_at FROM terminal_sessions WHERE id = ?",
+                                arguments: [id]) != nil
+        }
+    }
+
+    /// A woken agent (a run the Desktop did not start, so the delete's own
+    /// close never saw it) lives under a row in the Undo window. The commit
+    /// marks the row, then stops that run, and only then queues the cleanup:
+    /// once marked no new wake gets in, so nothing runs beside the cleanup.
+    func testProj17_TheCommitStopsARunItDidNotStartBeforeTheCleanup() async throws {
+        let row = try await sessionRow()
+        let workbenchID = try XCTUnwrap(row.projectID)
+        alive = [7301]
+        diesOnHangup = [7301]
+        control.listed = [
+            SessionHostSessionInfo(row: row.id, run: "wake-run", pid: 7301, startedAtMs: 1, exited: false, code: nil)
+        ]
+        // The queue's worker stays idle, so the queued cleanup can be seen.
+        vm.autoCleanupStopped = true
+        var seenAtStop: (marked: Bool, queued: Bool)?
+        onSignal = { [weak self] pid, sig in
+            guard let self, pid == 7301, sig == SIGHUP else { return }
+            seenAtStop = ((try? isMarked(row.id)) ?? false, vm.autoCleanupTitles[row.id] != nil)
+        }
+
+        await vm.commitPendingDeletes([.init(sessionID: row.id, workbenchID: workbenchID, title: "s")])
+
+        let atStop = try XCTUnwrap(seenAtStop, "the run is hung up")
+        XCTAssertTrue(atStop.marked, "the mark is written before the stop")
+        XCTAssertFalse(atStop.queued, "the cleanup is queued only after the stop")
+        XCTAssertEqual(try forgotten(), [SessionHostAttachRequest(row: row.id, run: "wake-run")])
+        XCTAssertEqual(vm.autoCleanupQueue[workbenchID], [row.id], "queued once the run is gone")
+    }
+
+    /// The same order at quit: the batch is marked, then its rows' host runs
+    /// are stopped inside the quit's wait — the quit's own `closeAll` walks
+    /// only the runs the Desktop knows.
+    func testProj17_TheQuitCommitStopsARunItDidNotStartAfterTheMark() async throws {
+        let row = try await sessionRow()
+        let workbenchID = try XCTUnwrap(row.projectID)
+        alive = [7302]
+        diesOnHangup = [7302]
+        control.listed = [
+            SessionHostSessionInfo(row: row.id, run: "wake-run", pid: 7302, startedAtMs: 1, exited: false, code: nil)
+        ]
+        vm.pendingDeletes.enqueueSessionDelete(.init(sessionID: row.id, workbenchID: workbenchID, title: "s"), now: Date())
+        var markedAtStops: [Bool] = []
+        onSignal = { [weak self] pid, sig in
+            guard let self, pid == 7302, sig == SIGHUP else { return }
+            markedAtStops.append((try? isMarked(row.id)) ?? false)
+        }
+
+        let finished = await vm.commitPendingDeletesForQuit()
+
+        XCTAssertTrue(finished)
+        XCTAssertEqual(markedAtStops, [true], "stopped once, and only after the mark")
+        XCTAssertEqual(try forgotten(), [SessionHostAttachRequest(row: row.id, run: "wake-run")])
+        XCTAssertNil(vm.autoCleanupQueue[workbenchID], "no cleanup starts at quit; the next launch runs it")
+    }
+
+    /// A host that cannot be asked: the row stays marked and hidden, and its
+    /// cleanup waits for the next launch rather than running beside a run
+    /// that may still be live.
+    func testProj17_ACommitWhoseStopFailsQueuesNoCleanup() async throws {
+        let row = try await sessionRow()
+        let workbenchID = try XCTUnwrap(row.projectID)
+        control.failedLists = 1
+        vm.autoCleanupStopped = true
+
+        await vm.commitPendingDeletes([.init(sessionID: row.id, workbenchID: workbenchID, title: "s")])
+
+        XCTAssertTrue(try isMarked(row.id))
+        XCTAssertNil(vm.autoCleanupQueue[workbenchID])
+    }
+
+    /// Round 3 (#2965): a run still alive after its hang-up, kill and reap
+    /// polls is not a stopped run. It is not forgotten, stays tracked, and
+    /// the commit queues no cleanup beside it; the row stays marked.
+    func testProj17_ARunThatOutlivesItsKillIsAFailedStop() async throws {
+        let row = try await sessionRow()
+        let workbenchID = try XCTUnwrap(row.projectID)
+        alive = [7303]
+        survivesKill = [7303]
+        control.listed = [
+            SessionHostSessionInfo(row: row.id, run: "wake-run", pid: 7303, startedAtMs: 1, exited: false, code: nil)
+        ]
+        vm.autoCleanupStopped = true
+
+        await vm.commitPendingDeletes([.init(sessionID: row.id, workbenchID: workbenchID, title: "s")])
+
+        XCTAssertEqual(signals.map(\.1), [SIGHUP, SIGKILL])
+        XCTAssertTrue(try forgotten().isEmpty, "a live run is not forgotten")
+        XCTAssertEqual(center.extraHostRuns[row.id]?.map(\.run), ["wake-run"], "still tracked: still live")
+        XCTAssertTrue(try isMarked(row.id))
+        XCTAssertNil(vm.autoCleanupQueue[workbenchID], "no cleanup beside a live run")
+    }
+
+    func testProj17_ASecondDeleteDuringTheCommitsStopDoesNotCancelIt() async throws {
+        try await assertTheCommitsStopSurvives { await self.vm.delete($0) }
+        await vm.undoPendingDeletes() // the second delete's window, never waited out
+    }
+
+    func testProj17_AnUndoDuringTheCommitsStopDoesNotCancelIt() async throws {
+        try await assertTheCommitsStopSurvives { _ in await self.vm.undoPendingDeletes() }
+    }
+
+    /// Round 3 (#2965): the window's timer commits the batch; while the
+    /// commit's stop waits for the host's list, a window action (`action`:
+    /// the next delete re-arms the timer, an Undo) cancels
+    /// `deleteCommitTask`. The stop is not cancelled with it: the run is
+    /// hung up and forgotten, and the row's cleanup is queued.
+    private func assertTheCommitsStopSurvives(
+        _ action: (TerminalSession) async -> Void, file: StaticString = #filePath, line: UInt = #line
+    ) async throws {
+        let row = try await sessionRow()
+        let workbenchID = try XCTUnwrap(row.projectID)
+        let second = try await pool.write { db in
+            try TerminalSessionQueries.create(db, .init(
+                projectID: workbenchID, kind: .claude, title: "s2", folderPath: row.folderPath,
+                claudeSessionID: UUID().uuidString.lowercased()
+            ))
+        }
+        alive = [7304]
+        diesOnHangup = [7304]
+        control.listed = [
+            SessionHostSessionInfo(row: row.id, run: "wake-run", pid: 7304, startedAtMs: 1, exited: false, code: nil)
+        ]
+        vm.autoCleanupStopped = true
+        let gate = DeleteWindowGate()
+        vm.deleteSleep = { _ in await gate.sleep() }
+        await vm.delete(row)
+        let commit = try XCTUnwrap(vm.deleteCommitTask, file: file, line: line)
+        let lists = control.sent(.list).count
+        control.autoReply = false
+
+        await gate.open()
+        await control.untilSent(.list, count: lists + 1)
+        await action(second)
+        control.autoReply = true
+        control.push(.json(.listed, SessionHostListResponse(sessions: control.listed)))
+        await commit.value
+
+        XCTAssertTrue(try isMarked(row.id), file: file, line: line)
+        XCTAssertEqual(signals.map(\.0), [7304], "hung up", file: file, line: line)
+        XCTAssertEqual(try forgotten(), [SessionHostAttachRequest(row: row.id, run: "wake-run")], file: file, line: line)
+        XCTAssertEqual(vm.autoCleanupQueue[workbenchID], [row.id], "queued once the run is gone", file: file, line: line)
+    }
+
+    /// Round 3 (#2965): the hub reconnect's re-queue asks the session host
+    /// about a marked row this Desktop does not see running (a commit whose
+    /// stop could not reach the host): one it still runs is left marked and
+    /// not queued, signalled by nobody; one it does not run is queued.
+    func testProj17_TheReconnectRequeueLeavesARowTheHostStillRuns() async throws {
+        let row = try await sessionRow()
+        let workbenchID = try XCTUnwrap(row.projectID)
+        try await markDeleted(row.id)
+        control.listed = [
+            SessionHostSessionInfo(row: row.id, run: "wake-run", pid: 7305, startedAtMs: 1, exited: false, code: nil)
+        ]
+        vm.autoCleanupStopped = true
+
+        await vm.requeueDeletingRows(checkingHost: true)
+
+        XCTAssertNil(vm.autoCleanupQueue[workbenchID], "not queued beside a live run")
+        XCTAssertTrue(signals.isEmpty)
+        XCTAssertTrue(try isMarked(row.id))
+        XCTAssertNil(vm.requeuedMarks[row.id], "the mark is remembered only with the queueing (round 4)")
+
+        control.listed = []
+        await vm.requeueDeletingRows(checkingHost: true)
+
+        XCTAssertEqual(vm.autoCleanupQueue[workbenchID], [row.id], "queued once the host runs nothing")
+        XCTAssertEqual(vm.requeuedMarks[row.id], "2026-12-15T00:00:00Z")
+    }
+
+    private func markDeleted(_ id: Int64) async throws {
+        try await pool.write { db in
+            try db.execute(sql: "UPDATE terminal_sessions SET delete_requested_at = '2026-12-15T00:00:00Z' WHERE id = ?",
+                           arguments: [id])
+        }
+    }
+}
+
+/// The Undo window's sleep for `assertTheCommitsStopSurvives`: the first
+/// window waits until `open`; a later one lasts until it is cancelled.
+private actor DeleteWindowGate {
+    private var calls = 0
+    private var opened = false
+    private var release: CheckedContinuation<Void, Never>?
+
+    func sleep() async {
+        calls += 1
+        guard calls == 1 else {
+            try? await Task.sleep(for: .seconds(3600)) // cancelled by the test's Undo, never waited out
+            return
+        }
+        if opened { return }
+        await withCheckedContinuation { release = $0 }
+    }
+
+    func open() {
+        opened = true
+        release?.resume()
+        release = nil
     }
 }

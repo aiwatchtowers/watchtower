@@ -467,3 +467,45 @@ func TestWake_StartFreshUndoRestoresTheRun(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, b.decide(id, 0, nil).OK, "the restored run mark is a run")
 }
+
+// #2965 final review (codex P3): WokeAt names the wake whose cause is the
+// message, so of several rows queued before one wake only its cause
+// carries the woke line; a wake row with no cause (older rows) matches by
+// time as before.
+func TestWokeAtMatchesTheCauseMessage(t *testing.T) {
+	b := newWakeBench(t)
+	s := b.session("claude", 0, 0)
+	queued := b.now.Add(-time.Minute)
+	run := b.now
+	ctx := context.Background()
+	msg := func(text string) int64 {
+		id, err := b.d.InsertSessionMessage(ctx, db.SessionMessage{WorkbenchID: b.wb, ToSessionID: sql.NullInt64{Int64: s, Valid: true},
+			Kind: "message", Text: text, CreatedAt: queued.Format(time.RFC3339)})
+		require.NoError(t, err)
+		return id
+	}
+	cause, other := msg("first"), msg("second")
+	wake, opened, err := OpenWake(ctx, b.d, s, b.wb, cause, b.now)
+	require.NoError(t, err)
+	require.True(t, opened)
+	require.NoError(t, FinishWake(ctx, b.d, wake, WakeResumed, "", b.now))
+
+	at, ok, err := WokeAt(ctx, b.d, s, cause, queued, run)
+	require.NoError(t, err)
+	assert.True(t, ok, "the cause carries the line")
+	assert.Equal(t, b.now, at)
+	_, ok, err = WokeAt(ctx, b.d, s, other, queued, run)
+	require.NoError(t, err)
+	assert.False(t, ok, "another row the same wake answered does not")
+
+	// A wake row with no cause matches by time.
+	legacy := newWakeBench(t)
+	ls := legacy.session("claude", 0, 0)
+	legacy.wake(ls, WakeResumed, legacy.now)
+	_, ok, err = WokeAt(ctx, legacy.d, ls, 42, legacy.now.Add(-time.Minute), legacy.now)
+	require.NoError(t, err)
+	assert.True(t, ok, "no cause stored: the time rule")
+	_, ok, err = WokeAt(ctx, legacy.d, ls, 42, legacy.now.Add(time.Minute), legacy.now)
+	require.NoError(t, err)
+	assert.False(t, ok, "queued after the wake")
+}

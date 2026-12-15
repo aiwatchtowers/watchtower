@@ -19,6 +19,7 @@ import (
 
 	"watchtower/internal/agentbus"
 	"watchtower/internal/agentkind"
+	"watchtower/internal/aiconsent"
 	"watchtower/internal/db"
 	"watchtower/internal/sessionfeed"
 	"watchtower/internal/sessionhost"
@@ -247,6 +248,9 @@ func Send(ctx context.Context, d *db.DB, runs RunsFunc, from, to int64, text str
 		if err != nil {
 			return SendResult{}, err //nolint:wrapcheck // Wakeable names the read
 		}
+		// Background AI paused: the deliverer holds the wake, so the answer
+		// is waiting_for_next_run with the pause as its reason (BGAI-01).
+		dec = agentbus.HeldByConsent(dec, aiconsent.Current())
 		if dec.FolderGone {
 			return SendResult{}, refuse(CodeFolderGone, "#%d's folder is gone (%s); it cannot run again.", to, dec.Path)
 		}

@@ -23,6 +23,8 @@ A session is woken only when all of these hold:
 - A finished session is woken only by the session that started it.
 - Its target is not done, dismissed or archived, and no other session of the same Watchman target is running.
 - It was woken fewer than 3 times in the last hour, the bench fewer than 30 times in the last 24 hours, and its last wake did not fail within the hour.
+- Background AI is allowed. While it is paused, the message waits and its sender is told "Background AI is paused".
+- It did not stop in the last 30 seconds. A session you delete is stopped again when Undo runs out, so a message can never keep it running. If a message wakes it before you press Undo, it comes back running.
 
 A message that waits 7 days with no run is dropped as expired, and its sender is told.
 
@@ -62,6 +64,7 @@ Close or dismiss its target, or delete the session. Watchtower can't tell your s
 - **[Message to #N not delivered: its folder is gone (…)]** The session's worktree was removed, so it can never run there again. Start a new session.
 - **…waits for its next run: the session host is outdated…** The helper that runs sessions predates this update and can't be trusted with a wake. The session is woken once Watchtower restarts that helper; until then, open it yourself.
 - **…waits for its next run: not_started** The session never ran with the state hooks. Open it once yourself.
+- **…waits for its next run: Background AI is paused** Waking a session runs AI on its own. Allow background AI again, and the message goes on.
 - Nothing is woken at all. Waking may be off for the bench, or background sync is not running: messages need it.
 
 ## Related

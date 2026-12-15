@@ -58,7 +58,9 @@ var ErrWakeRaced = errors.New("another launch of the session won the row")
 // launched and the row was not touched; the caller drops the admitted
 // wake uncharged and decides again on a later tick. Returned before Admit
 // too, for a row marked deleting or gone since the wake was planned (no
-// wake row is opened then).
+// wake row is opened then). Returned after the launch too, for a row a
+// delete marked between the touch and the launch: the run just launched
+// is stopped first (the row's touch did happen then).
 var ErrWakeReplaced = errors.New("the session's conversation was replaced while the wake was admitted")
 
 // ErrNoRowGuard is Wake's answer when the session host does not advertise
@@ -86,10 +88,28 @@ type WakeGuard struct {
 	LockWait time.Duration
 	// Admit runs under the reopen lock once the host lists no live run of
 	// the row, just before the launch: it re-reads whether the wake still
-	// holds (and records it). false returns ErrWakeSkipped; an error is
-	// returned wrapped. Nothing is launched in either case.
-	Admit func(ctx context.Context) (bool, error)
+	// holds (and records it). live is the rows the host lists running in
+	// this scope, read under the lock, so a session another launcher
+	// started since the caller's own list counts. false returns
+	// ErrWakeSkipped; an error is returned wrapped. Nothing is launched in
+	// either case.
+	Admit func(ctx context.Context, live map[int64]bool) (bool, error)
+	// Unit names the background unit the woken agent runs as (asked once
+	// Admit said yes): its launch env carries the admitted background origin
+	// (aiconsent.ChildEnv), so the agent's own watchtower calls are
+	// background, admitted under that unit. nil launches with no origin.
+	Unit func() string
+	// StillOn runs after Admit and the agent's install, right before the
+	// launch's touch: false (or an error) launches nothing and returns
+	// ErrWakeOff, with the row untouched. It catches a wake switch turned
+	// off while the install ran.
+	StillOn func(ctx context.Context) (bool, error)
 }
+
+// ErrWakeOff is Wake's answer when Admit said yes but StillOn, read right
+// before the launch, said no: nothing was launched or touched; the caller
+// drops the admitted wake uncharged.
+var ErrWakeOff = errors.New("agent wakes were turned off before the launch")
 
 func (g *WakeGuard) lockWait() time.Duration {
 	if g == nil {
