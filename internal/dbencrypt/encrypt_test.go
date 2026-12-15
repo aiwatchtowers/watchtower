@@ -791,3 +791,53 @@ func TestRun_SourceWALRestoredAfterAbort(t *testing.T) {
 		})
 	}
 }
+
+// TestRun_SwapErrorAfterTheExchangeKeepsBothFiles: the exchange happened
+// and only the directory fsync failed. Unless the name still holds the
+// source's inode, nothing is removed: the temp may be the only plaintext.
+func TestRun_SwapErrorAfterTheExchangeKeepsBothFiles(t *testing.T) {
+	for _, statFails := range []bool{false, true} {
+		name := "another inode"
+		if statFails {
+			name = "stat fails"
+		}
+		t.Run(name, func(t *testing.T) {
+			w := plainWorkspace(t)
+			prevSwap, prevStat := swapFiles, statFile
+			t.Cleanup(func() { swapFiles, statFile = prevSwap, prevStat })
+			swapFiles = func(a, b string) error {
+				if filepath.Base(a) == probeNames[0] {
+					return prevSwap(a, b)
+				}
+				if err := prevSwap(a, b); err != nil {
+					t.Fatalf("the real exchange: %v", err)
+				}
+				return errors.New("fsutil: sync directory: input/output error")
+			}
+			if statFails {
+				statFile = func(p string) (os.FileInfo, error) {
+					if filepath.Base(p) == Files[0] {
+						return nil, errors.New("stat: input/output error")
+					}
+					return prevStat(p)
+				}
+			}
+			res, err := w.run()
+			if err == nil || res.Skipped != "" || res.Failures != 1 {
+				t.Fatalf("Run = %+v, %v; want a counted failure", res, err)
+			}
+			w.assertState(Files[0], dbfile.Encrypted)
+			if s, err := dbfile.Classify(w.path(Files[0] + SuffixEncrypting)); err != nil || s != dbfile.Plaintext {
+				t.Fatalf("the plaintext at the temp: %v, %v", s, err)
+			}
+			swapFiles, statFile = prevSwap, prevStat
+			w.restart()
+			w.mustRun()
+			for _, f := range Files {
+				w.assertState(f, dbfile.Encrypted)
+			}
+			w.assertNoLeftovers()
+			w.assertRowsIntact()
+		})
+	}
+}

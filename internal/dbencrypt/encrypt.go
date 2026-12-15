@@ -112,6 +112,8 @@ var (
 	swapFiles = fsutil.SwapFiles
 	// verifyKey proves a key opens a file.
 	verifyKey = db.VerifyKey
+	// statFile reads a name's inode after a failed swap.
+	statFile = os.Stat
 	// resumeRestore finishes a restore of the unencrypted copy that a
 	// "restoring" marker says is under way (spec §6.3.1). The restore
 	// (Task 4b) installs it; until then the run refuses.
@@ -715,11 +717,16 @@ func (r *run) checkCopy(name string, src *sql.Conn, key []byte) (err error) {
 
 // swapFailed handles a failed swap. An unsupported disk aborts with
 // ErrUnsupportedFS (and drops a key minted for this run when it is the first
-// file); a swap that did happen (only the directory fsync failed) leaves the
-// swapped state; any other failure renamed nothing and aborts, counted.
-// Whether it happened is read from the inode under the name, never by
-// opening the source file: closing any descriptor on it would drop the
-// source connection's lock.
+// file): the kernel renamed nothing. Any other failure aborts, counted, only
+// when the name still holds the source's inode, which proves the swap did
+// not happen. When that cannot be proven (the stat fails) or the name holds
+// another inode (the exchange happened and only the directory fsync failed),
+// both files stay for the next run's Inspect: removing the temp then could
+// delete the only plaintext. The source is closed without setting WAL back:
+// its connection may now point at the temp, and a WAL it made would carry
+// the live name. The failure is counted. Whether the swap happened is read
+// with a stat, never by opening the source file: closing any descriptor on
+// it would drop the source connection's lock.
 func (r *run) swapFailed(name string, src *source, srcInfo os.FileInfo, err error, first bool) error {
 	if errors.Is(err, fsutil.ErrSwapUnsupported) {
 		aerr := r.abort(name, src, fmt.Errorf("%w: %w", ErrUnsupportedFS, err))
@@ -729,12 +736,17 @@ func (r *run) swapFailed(name string, src *source, srcInfo os.FileInfo, err erro
 		}
 		return aerr
 	}
-	now, serr := os.Stat(r.path(name))
-	if serr == nil && !os.SameFile(now, srcInfo) {
-		r.did = true
-		return r.counted(fmt.Errorf("dbencrypt: swap %s: %w", name, err))
+	cause := fmt.Errorf("dbencrypt: swap %s: %w", name, err)
+	now, serr := statFile(r.path(name))
+	if serr == nil && os.SameFile(now, srcInfo) {
+		return r.abort(name, src, countedError{cause})
 	}
-	return r.abort(name, src, countedError{fmt.Errorf("dbencrypt: swap %s: %w", name, err)})
+	if serr != nil {
+		cause = errors.Join(cause, fmt.Errorf("dbencrypt: whether the swap happened is unknown: %w", serr))
+	}
+	r.did = true
+	src.close()
+	return r.counted(cause)
 }
 
 // abort undoes a file's steps before its swap (spec §6.1, R11): the copy and
