@@ -235,6 +235,26 @@ final class BackgroundAIConsentModelTests: XCTestCase {
         )) { XCTAssertEqual($0 as? BackgroundAIConsentSetup.AmbiguousKey, .init(key: "ai")) }
     }
 
+    /// An unset `ai.provider` is the registry's primary provider, as Go reads
+    /// it: never a literal Claude (#2850).
+    func testAnUnsetProviderIsTheRegistrysPrimary() throws {
+        let saved = AgentRegistry.shared.snapshot
+        defer { AgentRegistry.shared.replace(saved) }
+        var snapshot = AgentRegistry.bundled
+        snapshot.primaryProvider = "codex"
+        AgentRegistry.shared.replace(snapshot)
+        let catalog = AIModelCatalog(providers: ProviderCatalogFixture.providers())
+        let noPeer = { (_: String) -> String? in nil }
+        for yaml: [String: Any] in [[:], ["ai": ["provider": ""]]] {
+            let setup = try BackgroundAIConsentSetup.read(
+                yaml, displayName: { $0 }, subscription: catalog.subscription, reservePeer: noPeer
+            )
+            XCTAssertEqual(setup.agent, BackgroundAIConsentCopy.Agent(
+                provider: "codex", displayName: "codex", subscription: catalog.subscription
+            ))
+        }
+    }
+
     func testWhatRunsUsesTheConfiguredCadence() {
         let model = BackgroundAIConsentModel(
             runner: ConsentRunner(), configPath: "c", agent: .codex, reserve: .claude, pollMinutes: 5, backfillDays: 7

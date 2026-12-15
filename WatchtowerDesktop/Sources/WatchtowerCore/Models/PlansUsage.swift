@@ -24,13 +24,6 @@ package struct PlanUsageProvider: RawRepresentable, Hashable, Codable, CaseItera
         AgentRegistry.shared.planUsageRows.map { Self(registryID: $0.id) }
     }
 
-    /// The registry's first row with plan usage: the subscription the
-    /// single-provider reads (the plan card's samples, a status without a
-    /// provider) mean.
-    package static var primary: Self {
-        Self(registryID: AgentRegistry.shared.planUsageRows.first?.id ?? "")
-    }
-
     /// The plan's short title ("Claude"), from the row.
     package var title: String { subscription.title }
 

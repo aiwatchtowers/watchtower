@@ -54,8 +54,8 @@ final class AIProviderRegistryTests: XCTestCase {
         }
     }
 
-    func testThePrimaryIsTheFirstLLMRow() {
-        XCTAssertEqual(AIProvider.primary.rawValue, AgentFixtures.llmProviders.first)
+    func testThePrimaryIsTheRegistrysPrimaryProvider() {
+        XCTAssertEqual(AIProvider.primary.rawValue, AgentFixtures.primaryProvider)
     }
 
     /// The owner configured Codex (`default_provider`), then cleared
@@ -92,5 +92,35 @@ final class AIProviderRegistryTests: XCTestCase {
         AgentRegistry.shared.replace(try live(["primary_provider": "gemini", "default_provider": "gemini"]))
         XCTAssertEqual(AIProvider.primary.rawValue, AgentFixtures.llmProviders.first)
         XCTAssertEqual(AIProvider.fromConfig(nil).rawValue, AgentFixtures.llmProviders.first)
+    }
+
+    /// A `primary_provider` naming a row without the LLM role (a session-only
+    /// agent) is never the chat's provider: the primary is the first LLM row,
+    /// as `primary_agent` reads only a session row.
+    func testAPrimaryProviderNamingANonLLMRowFallsBackToTheFirstLLMRow() {
+        var snapshot = AgentRegistry.Snapshot.bundled(adding: "sample-agent", displayName: "Sample")
+        if let index = snapshot.rows.firstIndex(where: { $0.id == "sample-agent" }) {
+            snapshot.rows[index].roles.llm = false
+        }
+        snapshot.primaryProvider = "sample-agent"
+        AgentRegistry.shared.replace(snapshot)
+        XCTAssertEqual(AgentRegistry.shared.primaryProvider, AgentFixtures.llmProviders.first)
+        XCTAssertEqual(AIProvider.primary.rawValue, AgentFixtures.llmProviders.first)
+    }
+
+    /// config.yaml's `ai.provider` as the app reads it (`Constants.aiProviderID`):
+    /// unset or empty is the registry's primary provider, as
+    /// `AIProvider.fromConfig` reads it, never a literal Claude; a set value,
+    /// an unknown one included, is kept.
+    func testTheConfiguredProviderIDIsThePrimaryWhenUnset() {
+        var snapshot = AgentRegistry.bundled
+        snapshot.primaryProvider = "codex"
+        AgentRegistry.shared.replace(snapshot)
+        let unset: [String?] = [nil, "", "not: [yaml", "sync:\n  poll_interval: 5m\n", "ai:\n  provider: \"\"\n"]
+        for text in unset {
+            XCTAssertEqual(Constants.aiProviderID(configText: text), "codex", String(describing: text))
+        }
+        XCTAssertEqual(Constants.aiProviderID(configText: "ai:\n  provider: ollama\n"), "ollama")
+        XCTAssertEqual(Constants.aiProviderID(configText: "ai:\n  provider: gemini\n"), "gemini")
     }
 }

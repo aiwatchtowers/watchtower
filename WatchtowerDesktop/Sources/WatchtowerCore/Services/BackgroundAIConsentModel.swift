@@ -157,7 +157,7 @@ package struct BackgroundAIConsentSetup: Equatable, Sendable {
         let ai = try fold(yaml, "ai") as? [String: Any] ?? [:]
         let sync = try fold(yaml, "sync") as? [String: Any] ?? [:]
         let fallback = try fold(ai, "fallback") as? [String: Any] ?? [:]
-        let provider = (try fold(ai, "provider") as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "claude"
+        let provider = try AIProvider.fromConfig(fold(ai, "provider") as? String).rawValue
         func agent(_ id: String) -> BackgroundAIConsentCopy.Agent {
             BackgroundAIConsentCopy.Agent(provider: id, displayName: displayName(id), subscription: subscription)
         }

@@ -122,12 +122,13 @@ package final class AgentRegistry: Observable, @unchecked Sendable {
         return snapshot.sessionRow(snapshot.primaryAgent) ?? snapshot.sessionRows.first
     }
 
-    /// The registry's primary LLM provider: `primary_provider` when a row has
-    /// it, else the first row with the LLM role.
+    /// The registry's primary LLM provider: `primary_provider` when it is an
+    /// LLM row, else the first row with the LLM role (as `primaryAgent` reads
+    /// only a session row).
     package var primaryProvider: String {
         let snapshot = snapshot
-        if !snapshot.primaryProvider.isEmpty, snapshot.row(snapshot.primaryProvider) != nil {
-            return snapshot.primaryProvider
+        if let row = snapshot.row(snapshot.primaryProvider), row.roles.llm {
+            return row.id
         }
         return snapshot.rows.first { $0.roles.llm }?.id ?? ""
     }

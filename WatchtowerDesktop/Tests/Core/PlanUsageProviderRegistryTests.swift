@@ -8,7 +8,6 @@ import XCTest
 final class PlanUsageProviderRegistryTests: XCTestCase {
     func testTheProvidersAreTheRegistrysPlanUsageRows() throws {
         XCTAssertEqual(PlanUsageProvider.allCases.map(\.rawValue), AgentFixtures.planUsageProviders)
-        XCTAssertEqual(PlanUsageProvider.primary.rawValue, AgentFixtures.planUsageProviders.first)
         for id in AgentFixtures.planUsageProviders {
             let fixture = try XCTUnwrap(AgentFixtures.row(id))
             let provider = try XCTUnwrap(PlanUsageProvider(rawValue: id))
