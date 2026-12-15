@@ -35,6 +35,9 @@ public struct AgentSessionCapabilities: Decodable, Equatable, Sendable {
     /// the scratchpad) that the session's cleanup reads to adopt what the
     /// session's agents made. Go's `Caps.ClaudeSessionFiles`.
     public let claudeSessionFiles: Bool
+    /// A direct message may resume a stopped session of this agent (agent
+    /// bus). Go's `Caps.Wake`.
+    public let wake: Bool
 
     enum CodingKeys: String, CodingKey {
         case stateEvents = "state_events"
@@ -54,6 +57,7 @@ public struct AgentSessionCapabilities: Decodable, Equatable, Sendable {
         case appSessionID = "app_session_id"
         case analyticsContext = "analytics_context"
         case claudeSessionFiles = "claude_session_files"
+        case wake
     }
 
     /// A line may go into the session while its agent works: mid-turn input,

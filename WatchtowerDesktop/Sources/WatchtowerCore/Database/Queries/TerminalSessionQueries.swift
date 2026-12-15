@@ -443,6 +443,46 @@ package enum TerminalSessionQueries {
         }
     }
 
+    /// Undoes a Start fresh that never launched (#2965): the replaced
+    /// conversation id and transcript path come back, only while the row
+    /// still holds the id Start fresh wrote (`replaced`; nil for Codex). A
+    /// run's hook that stored an id meanwhile wins: the row is left as it
+    /// is. Returns whether the row was restored.
+    @discardableResult
+    package static func restoreConversation(
+        _ db: Database, id: Int64, replaced: String?, sessionID: String?, transcriptPath: String?
+    ) throws -> Bool {
+        try db.execute(
+            sql: """
+                UPDATE terminal_sessions SET claude_session_id = ?, agent_transcript_path = ?
+                WHERE id = ? AND claude_session_id IS ?
+                """,
+            arguments: [sessionID, transcriptPath, id, replaced]
+        )
+        return db.changesCount > 0
+    }
+
+    /// Re-establishes Start fresh's conversation before its retry launch
+    /// (#2965): the run that won the row resumed the replaced conversation
+    /// and its hook may have stored that id (`winner`) back. `fresh` (nil
+    /// for Codex) is written, with the old conversation's columns cleared as
+    /// `replaceClaudeSessionID` clears them, only while the row exists, is
+    /// not marked deleting and holds `winner` or `fresh`. False otherwise:
+    /// the retry then launches nothing.
+    package static func reclaimFreshConversation(
+        _ db: Database, id: Int64, fresh: String?, winner: String?
+    ) throws -> Bool {
+        try db.execute(
+            sql: """
+                UPDATE terminal_sessions SET claude_session_id = ?, agent_transcript_path = NULL,
+                \(try conversationResetColumns(db))
+                WHERE id = ? AND delete_requested_at IS NULL AND (claude_session_id IS ? OR claude_session_id IS ?)
+                """,
+            arguments: [fresh, id, winner, fresh]
+        )
+        return db.changesCount > 0
+    }
+
     /// Moves a new row, inserted in the workbench folder before its first
     /// launch, into the worktree its start made. `created_at` becomes now:
     /// a placed row owns its worktree and branch by record only when both

@@ -9,6 +9,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -121,6 +122,9 @@ type Deps struct {
 	// host leases a session-host client (the port's own; nil = dial one
 	// per call).
 	host func(ctx context.Context) (*sessionhost.Client, func(error), error)
+	// wake narrows a reopen to the deliverer's wake (Port.Wake); nil for
+	// every other open.
+	wake *WakeGuard
 	// gitRun runs the placement's git (nil = a real process); the tests'
 	// recorder.
 	gitRun workbenchcheck.Runner
@@ -957,6 +961,14 @@ func (s *newStart) finish(ctx context.Context) error {
 	}
 	run, err := launch(ctx, s.d, c, s.id, dir, m, s.codex, setup, setupNotice)
 	release()
+	if errors.Is(err, sessionhost.ErrRowRunning) {
+		// Another client (the Desktop) launched the row between the list
+		// above and this launch: the same outcome as the listed collision,
+		// but this start was placed (a worktree start used a spare up), so
+		// it asks for the next one as a launch that passed does.
+		s.prepareSpare(placed)
+		return ErrAlreadyLaunched
+	}
 	if err != nil {
 		return err
 	}
@@ -1247,7 +1259,9 @@ func (s *newStart) markFailed(ctx context.Context, reason string) {
 }
 
 // launch builds the argv (Launch) and hands it to session-host. A refused
-// launch is recorded on the row (agent_error) and returned; failNotice, when
+// launch is recorded on the row (agent_error) and returned — except the
+// host's row_running refusal (sessionhost.ErrRowRunning: another client's
+// run of the row is live), returned unrecorded for the caller to answer; failNotice, when
 // set, replaces the row's start_notice first (the setup command that never
 // ran), so a reader that sees the failure sees the notice too.
 func launch(ctx context.Context, d Deps, c *sessionhost.Client, row int64, dir string, m Mode,
@@ -1275,6 +1289,11 @@ func launch(ctx context.Context, d Deps, c *sessionhost.Client, row int64, dir s
 		Env: append(baseEnv(spec.Executable), spec.Env...), Cwd: spec.Dir, Cols: launchCols, Rows: launchRows,
 		Scope: d.scope(), Agent: m.Agent, Watch: watchSpec(d, m.Agent),
 	})
+	if errors.Is(err, sessionhost.ErrRowRunning) {
+		// Another client launched the row first (the host keeps one live
+		// run per row): no failure of the row; the caller answers its run.
+		return "", fmt.Errorf("session %d is already running: %w", row, err)
+	}
 	if err != nil {
 		failed(launchFailure(err))
 		return "", fmt.Errorf("session %d did not launch: %w", row, err)
@@ -1426,6 +1445,17 @@ func reopen(ctx context.Context, d Deps, r existingRow) (handlers.StartResult, e
 			return handlers.StartResult{}, err
 		}
 	}
+	// One reopen of a row at a time, across processes (lockReopen): the
+	// second lists the host after the first launched and answers its run.
+	// The lock is let go once the host holds the launch, not after the
+	// launch watch, so a later open answers at once.
+	unlock, err := lockReopen(ctx, d.DBPath, r.id, d.wake.lockWait())
+	if err != nil {
+		return handlers.StartResult{}, err
+	}
+	var unlockOnce sync.Once
+	release := func() { unlockOnce.Do(unlock) }
+	defer release()
 	c, done, err := d.lease(ctx)
 	if err != nil {
 		return handlers.StartResult{}, err
@@ -1438,7 +1468,25 @@ func reopen(ctx context.Context, d Deps, r existingRow) (handlers.StartResult, e
 		return handlers.StartResult{}, fmt.Errorf("listing the session host: %w", err)
 	}
 	if info, ok := findRun(list, d.scope(), r.id); ok && !info.Exited {
+		if d.wake != nil {
+			// A run came up while the wake waited: nothing to wake.
+			return handlers.StartResult{}, ErrWakeLive
+		}
 		return handlers.StartResult{SessionID: r.id, State: StateRunning}, nil
+	}
+	if d.wake != nil && !slices.Contains(c.Features(), sessionhost.FeatureRowGuard) {
+		// An older host launches a second run beside a racing open: the
+		// wake waits for a host that refuses it. Before Admit: no row.
+		return handlers.StartResult{}, &NoRowGuardError{HostPid: c.Pid()}
+	}
+	if d.wake != nil && d.wake.Admit != nil {
+		ok, err := d.wake.Admit(ctx)
+		if err != nil {
+			return handlers.StartResult{}, fmt.Errorf("waking session %d: %w", r.id, err)
+		}
+		if !ok {
+			return handlers.StartResult{}, ErrWakeSkipped
+		}
 	}
 	if !known {
 		return handlers.StartResult{}, &handlers.AgentNotFoundError{Agent: r.kind}
@@ -1449,7 +1497,21 @@ func reopen(ctx context.Context, d Deps, r existingRow) (handlers.StartResult, e
 	}
 	_, _ = EnsureInstall(ctx, d, r.id, r.workbench, r.folder, agent) // logged; the launch goes on
 	m := Mode{Agent: r.kind, SessionID: r.agentSessionID, Resume: r.agentSessionID != ""}
+	if beforeReopenLaunch != nil {
+		beforeReopenLaunch(r.id)
+	}
 	run, err := launch(ctx, d, c, r.id, r.folder, m, codex, "", "")
+	release()
+	if errors.Is(err, sessionhost.ErrRowRunning) {
+		// A launch path outside the reopen lock (the Desktop's click or
+		// Restart, a new session's first launch) won the row: the host
+		// refused a second live run. An open answers that run; a wake did
+		// not bring it up, and says so.
+		if d.wake != nil {
+			return handlers.StartResult{}, ErrWakeRaced
+		}
+		return handlers.StartResult{SessionID: r.id, State: StateRunning}, nil
+	}
 	if err == nil {
 		err = watchLaunch(ctx, d, c, r.id, run, agent)
 	}

@@ -294,6 +294,16 @@ final class TerminalCenter {
     /// `watchtower workbench launch-args` for a Codex session of a workbench
     /// (`WorkbenchCLI.launchArgs`); nil when there is no CLI to ask.
     @ObservationIgnored var codexLaunchArgs: ((_ workbenchID: Int64) async throws -> CodexLaunchArgs)?
+    /// Start fresh's row hooks per row (#2965), taken by the row's next
+    /// hosted launch: refused because another run holds the row, that launch
+    /// stops the run, `reclaim`s the conversation and goes once more, and a
+    /// second refusal runs the `undo` (`HostedTerminalSession.FreshStart`).
+    /// The caller drops an entry no launch took.
+    @ObservationIgnored var freshStartHooks: [Int64: FreshStartHooks] = [:]
+    struct FreshStartHooks {
+        let reclaim: @MainActor () async -> Bool
+        let undo: @MainActor () async -> Void
+    }
     /// Codex launches waiting for their `launch-args`, by row; a close
     /// meanwhile drops the entry, and the launch then starts nothing.
     @ObservationIgnored private var pendingLaunches: [Int64: Int] = [:]
@@ -917,6 +927,13 @@ final class TerminalCenter {
         setup: String?
     ) {
         wire(process, session: session, startedAt: now())
+        if let hooks = freshStartHooks.removeValue(forKey: session.id), let hosted = process as? HostedTerminalSession {
+            let id = session.id
+            hosted.freshStart = .init(stopLive: { [weak self] in
+                guard let self else { return Self.stopCancelledReason }
+                return await stopLiveHostRuns(of: id)
+            }, reclaim: hooks.reclaim, undo: hooks.undo)
+        }
         let runMarked = !droppedRunMarkers.contains(session.id)
         process.start(.make(shell: shell(), folder: session.folderPath, mode: mode, rowID: session.id, codex: codex, setup: setup,
                             automationRunID: runMarked ? session.automationRunID : nil,
@@ -1075,7 +1092,7 @@ final class TerminalCenter {
         strayStops = Task {
             await withTaskGroup(of: Void.self) { group in
                 for info in strays {
-                    group.addTask { @MainActor in await self.stopStray(info, host: host) }
+                    group.addTask { @MainActor in _ = await self.stopStray(info, host: host) }
                 }
             }
         }
@@ -1090,16 +1107,23 @@ final class TerminalCenter {
 
     /// Stops a hosted run nothing here shows — its row is gone, or the
     /// owner stopped a row's other run (`stopLiveHostRuns`) — the way
-    /// `close` stops a session, then forgets it in the host.
-    func stopStray(_ info: SessionHostSessionInfo, host: SessionHostClient) async {
+    /// `close` stops a session, then forgets it in the host. A cancelled
+    /// stop (Start fresh's retry under Keep Sessions and Quit, PROJ-20)
+    /// leaves a live run alone: cancelled before the hang-up it signals
+    /// nothing, and cancelled during the grace it never kills; it forgets
+    /// only a run that is gone. False when it left the run alone.
+    @discardableResult
+    func stopStray(_ info: SessionHostSessionInfo, host: SessionHostClient) async -> Bool {
         let pid = pid_t(info.pid)
         if pid > 0 {
+            if Task.isCancelled { return false }
             signaller.signal(pid, SIGHUP)
             var waited: Duration = .zero
-            while waited < Self.killGrace, signaller.isAlive(pid) {
+            while waited < Self.killGrace, signaller.isAlive(pid), !Task.isCancelled {
                 await signaller.sleep(Self.pollStep)
                 waited += Self.pollStep
             }
+            if Task.isCancelled, signaller.isAlive(pid) { return false }
             if signaller.isAlive(pid) {
                 signaller.signal(pid, SIGKILL)
                 for _ in 0..<Self.reapPolls where signaller.isAlive(pid) {
@@ -1108,6 +1132,7 @@ final class TerminalCenter {
             }
         }
         await forgetReaped(info, host: host)
+        return true
     }
 
     /// The group is gone, but the host may not have reaped the child yet

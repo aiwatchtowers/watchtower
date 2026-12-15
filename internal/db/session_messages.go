@@ -51,11 +51,15 @@ const sessionMessageCols = `id, workbench_id, from_session_id, to_session_id, ki
 // InsertSessionMessage queues m (its State, Reason and stamps are ignored;
 // an empty CreatedAt takes the default) and returns its id.
 func (db *DB) InsertSessionMessage(ctx context.Context, m SessionMessage) (int64, error) {
+	return insertSessionMessage(ctx, db, m)
+}
+
+func insertSessionMessage(ctx context.Context, q Querier, m SessionMessage) (int64, error) {
 	var createdAt any
 	if m.CreatedAt != "" {
 		createdAt = m.CreatedAt
 	}
-	res, err := db.ExecContext(ctx, `INSERT INTO session_messages (workbench_id, from_session_id, to_session_id, kind, text,
+	res, err := q.ExecContext(ctx, `INSERT INTO session_messages (workbench_id, from_session_id, to_session_id, kind, text,
 		created_at, notice) VALUES (?, ?, ?, ?, ?, COALESCE(?, strftime('%Y-%m-%dT%H:%M:%SZ','now')), ?)`,
 		m.WorkbenchID, m.FromSessionID, m.ToSessionID, m.Kind, m.Text, createdAt, m.Notice)
 	if err != nil {
@@ -107,6 +111,43 @@ func (db *DB) FailQueuedSessionMessage(ctx context.Context, id int64, reason str
 	res, err := db.ExecContext(ctx, `UPDATE session_messages SET state = 'failed', reason = ? WHERE id = ? AND state = 'queued'`,
 		reason, id)
 	return requireMessageMoved(res, err, id, "failing")
+}
+
+// SessionMessageWaitingPrefix starts the reason of a queued message whose
+// stopped receiver may not be woken (agent bus, spec 2026-12-13 §4.4): its
+// sender was told once.
+const SessionMessageWaitingPrefix = "waiting:"
+
+// MarkSessionMessageWaiting stores on queued message id that its sender was
+// told why it waits (SessionMessageWaitingPrefix + reason) and, when it
+// changed the row and notice is set, queues notice (the sender's line) in
+// the same transaction: the mark and the line land together or not at all,
+// so a crash between them never leaves a row marked with no line sent. The
+// update is guarded: only a queued row with no reason yet changes, so the
+// line goes to the sender once, across ticks and daemon restarts. changed
+// is false when the row was already marked, settled or gone.
+func (db *DB) MarkSessionMessageWaiting(ctx context.Context, id int64, reason string, notice *SessionMessage) (changed bool, err error) {
+	err = db.WithTx(func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `UPDATE session_messages SET reason = ?
+			WHERE id = ? AND state = 'queued' AND (reason IS NULL OR reason = '')`,
+			SessionMessageWaitingPrefix+reason, id)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		changed = n == 1
+		if changed && notice != nil {
+			_, err = insertSessionMessage(ctx, tx, *notice)
+		}
+		return err
+	})
+	if err != nil {
+		return false, fmt.Errorf("marking session message %d waiting: %w", id, err)
+	}
+	return changed, nil
 }
 
 // RequeueSessionMessage puts claimed message id back in the queue: the

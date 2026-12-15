@@ -526,12 +526,15 @@ var cliNoContentCommands = map[string]bool{
 	"workbench session-target":         true,
 	"workbench session-state":          true,
 	"workbench session ensure-install": true, // prints ok and a flag only
+	"workbench session resume":         true, // prints an id and a flag only
 	"workbench session start":          true,
 	"workbench session stop":           true,
 	"workbench spec-review run":        true, // detached reviewer child: prints nothing, writes only the DB
 	"workbench spec-review reveal":     true, // hidden, called by the Desktop: prints nothing, writes only the loop row
 	"workbench spec-review start":      true, // prints a status line only
 	"workbench show":                   true,
+	"workbench wakes off":              true, // prints an id and a flag only
+	"workbench wakes on":               true, // prints an id and a flag only
 	"workbench target add":             true,
 	"workbench watchman-guard":         true, // PreToolUse hook: a deny line only
 	"workbench worktree create":        true,

@@ -75,6 +75,10 @@ extension TerminalCenter {
     /// the shown run (or there is no session host client). `session`: the
     /// row, for a caller that already let go of it (Start fresh), so it stays
     /// known to its workbench and the live-agent checks while its runs stop.
+    /// Cancelled before the host's list arrives, it signals nothing and
+    /// returns `stopCancelledReason`; cancelled later, each stop leaves its
+    /// run alone from then on (`stopStray`), and it returns that reason too,
+    /// the runs still tracked.
     func stopLiveHostRuns(of id: Int64, session: TerminalSession? = nil) async -> String? {
         switch await liveHostRuns(of: id) {
         case .noClient:
@@ -84,19 +88,28 @@ extension TerminalCenter {
             NSLog("TerminalCenter: could not stop session %lld's other runs: %@", id, reason)
             return reason
         case let .listed(host, runs):
+            // A caller cancelled while the host listed (Start fresh's retry
+            // under Keep Sessions and Quit) signals nothing.
+            if Task.isCancelled { return Self.stopCancelledReason }
             // Tracked while they stop, so a quit meanwhile waits for them.
             if !runs.isEmpty { setExtraHostRuns(runs, row: id, session: session) }
-            await withTaskGroup(of: Void.self) { group in
+            let left = await withTaskGroup(of: SessionHostSessionInfo?.self) { group in
                 for info in runs {
-                    group.addTask { @MainActor in await self.stopStray(info, host: host) }
+                    group.addTask { @MainActor in await self.stopStray(info, host: host) ? nil : info }
+                }
+                return await group.reduce(into: [SessionHostSessionInfo]()) { left, info in
+                    if let info { left.append(info) }
                 }
             }
             // Only now: until the kills are done the runs stay tracked, so
-            // a quit meanwhile (`closeAll`) still waits for them.
-            setExtraHostRuns([], row: id)
-            return nil
+            // a quit meanwhile (`closeAll`) still waits for them. A run a
+            // cancel left alone stays tracked: it is still live.
+            setExtraHostRuns(runs.filter { run in left.contains { $0.run == run.run } }, row: id, session: session)
+            return left.isEmpty ? nil : Self.stopCancelledReason
         }
     }
+
+    static let stopCancelledReason = "the stop was cancelled"
 
     /// The owner's Reconnect on a disconnected session (#1086).
     func reconnect(sessionID: Int64) {

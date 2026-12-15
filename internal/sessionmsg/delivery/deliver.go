@@ -1,10 +1,11 @@
 // Package delivery is the daemon's agent-message deliverer (spec 2026-11-18
 // §6.6, PROJ-23): it types each queued session_messages row into its
 // receiving session through session-host's Deliver, behind the line gate
-// the phone's lines use (sessionline), at most once, and never launches or
-// resumes a session. It lives apart from sessionmsg because it speaks the
-// hub's session port types, which the MCP tools that queue messages cannot
-// import.
+// the phone's lines use (sessionline), at most once. A message to a stopped
+// session wakes it when agentbus.Wakeable allows (spec 2026-12-13 §4.4,
+// wake.go), else waits for its next run. It lives apart from sessionmsg
+// because it speaks the hub's session port types, which the MCP tools that
+// queue messages cannot import.
 package delivery
 
 import (
@@ -13,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"watchtower/internal/agentbus"
 	"watchtower/internal/db"
 	"watchtower/internal/hub/actions/handlers"
 	"watchtower/internal/sessionhost"
@@ -24,8 +26,11 @@ import (
 // TickInterval is how often the deliverer looks at the queue without a wake.
 const TickInterval = 2 * time.Second
 
-// HeldLifetime is how long a message (or failure line) may wait held before
-// it fails; a finished line waits as long as its parent row exists.
+// HeldLifetime is how long a message (or a notice) may wait held by a live
+// receiver before it fails, counted from when it was queued or, when later,
+// from the start of the receiver's current run (a row that waited for that
+// run is not old for it). A finish line waits as long as its parent row
+// exists; QueuedLifetime still caps every other row from when it was queued.
 const HeldLifetime = 24 * time.Hour
 
 // submitSettle is the pause between the paste and its Return (the hub's).
@@ -37,10 +42,12 @@ const holdPromptText = "prompt_has_text"
 // Port is the deliverer's way into session-host (*sessionstart.Port). Runs
 // is the host's list without ever starting a host (sessionstart.
 // ErrHostNotRunning when none answers: nothing runs); Live and Deliver are
-// called only for a session Runs lists, so a queue of messages to stopped
-// sessions never starts one.
+// called only for a session Runs lists. Resume reopens a stopped session
+// with its stored conversation (a live run is answered as is); only a wake
+// the deliverer allowed calls it.
 type Port interface {
 	Runs(ctx context.Context) (map[int64]time.Time, error)
+	Wake(ctx context.Context, sessionID int64, g sessionstart.WakeGuard) error
 	Live(ctx context.Context, sessionID int64) (handlers.LiveRun, bool, error)
 	Deliver(ctx context.Context, r handlers.DeliverRequest) (handlers.DeliverResult, error)
 	PromptState(ctx context.Context, sessionID int64, run uint64) (holds, known bool, err error)
@@ -56,12 +63,26 @@ type Deliverer struct {
 	Port  Port
 	Clock func() time.Time
 	Log   func(string, ...any)
+	// Maintain, when set, runs at the start of every Tick with the tick's
+	// time: the agent bus's upkeep (cmd/sync.go agentBusUpkeep), on the
+	// deliverer's one goroutine so it never races a claim.
+	Maintain func(ctx context.Context, now time.Time)
+	// FolderLock, when set, is taken around every wake (wake.go): a wake
+	// never runs while a merge or a folder change does. Unset: no lock.
+	FolderLock FolderLock
+	// SessionLockWait bounds a wake's wait for the session's reopen lock,
+	// held under FolderLock (0 = DefaultSessionLockWait): a busy session
+	// defers the wake and lets the folders lock go.
+	SessionLockWait time.Duration
 
 	once      sync.Once
 	wake      chan struct{}
 	mu        sync.Mutex
 	submitted map[int64]time.Time // session → its last submitted line
 	lastHold  map[int64]string    // message → why it was last held
+	// oldHostLogged is session → the pid of the host without the row guard
+	// whose refusal of its wake was logged (oldHost).
+	oldHostLogged map[int64]int
 }
 
 func (d *Deliverer) init() {
@@ -69,6 +90,7 @@ func (d *Deliverer) init() {
 		d.wake = make(chan struct{}, 1)
 		d.submitted = map[int64]time.Time{}
 		d.lastHold = map[int64]string{}
+		d.oldHostLogged = map[int64]int{}
 	})
 }
 
@@ -96,8 +118,9 @@ func (d *Deliverer) Wake() {
 }
 
 // Start fails every row left delivering by an earlier daemon (whether its
-// paste landed is unknown: it is never retried, and its sender is told),
-// then ticks every TickInterval and on each Wake until ctx is done; it
+// paste landed is unknown: it is never retried, and its sender is told) and
+// settles every wake it left waking (resumed when the session runs now,
+// else failed unknown_after_restart), then ticks every TickInterval and on each Wake until ctx is done; it
 // returns nil (a failed read or write is logged and retried next tick).
 func (d *Deliverer) Start(ctx context.Context) error {
 	d.init()
@@ -110,6 +133,7 @@ func (d *Deliverer) Start(ctx context.Context) error {
 	for _, m := range failed {
 		d.tellSender(ctx, m, sessionmsg.FailureLine(m.ToSessionID.Int64, sessionmsg.ReasonUnknownAfterRestart))
 	}
+	d.resolveOrphanWakes(ctx)
 	t := time.NewTicker(TickInterval)
 	defer t.Stop()
 	for {
@@ -130,6 +154,9 @@ func (d *Deliverer) Tick(ctx context.Context) {
 	if ctx.Err() != nil {
 		return
 	}
+	if d.Maintain != nil {
+		d.Maintain(ctx, d.now())
+	}
 	runs, err := d.Port.Runs(ctx)
 	if errors.Is(err, sessionstart.ErrHostNotRunning) {
 		runs, err = map[int64]time.Time{}, nil
@@ -143,19 +170,20 @@ func (d *Deliverer) Tick(ctx context.Context) {
 		d.logf("%v", err)
 		return
 	}
+	tried := wakes{}
 	for _, m := range queued {
 		if ctx.Err() != nil {
 			return
 		}
-		d.deliver(ctx, m, runs)
+		d.deliver(ctx, m, runs, tried)
 	}
 	d.clearPromptFlags(ctx, runs)
 }
 
-// deliver is one queued row's turn: settled when its target is gone, not
-// running or it waited too long; left queued while a finished line's parent
-// does not run or the gate holds; else claimed and delivered.
-func (d *Deliverer) deliver(ctx context.Context, m db.SessionMessage, runs map[int64]time.Time) {
+// deliver is one queued row's turn: settled when its target is gone or it
+// waited too long; with no run, noRun's wake step; left queued while the
+// gate holds; else claimed and delivered.
+func (d *Deliverer) deliver(ctx context.Context, m db.SessionMessage, runs map[int64]time.Time, tried wakes) {
 	to := m.ToSessionID.Int64
 	target, ok, err := sessionmsg.LoadSession(ctx, d.DB, to)
 	if err != nil {
@@ -173,10 +201,10 @@ func (d *Deliverer) deliver(ctx context.Context, m db.SessionMessage, runs map[i
 		return
 	}
 	if _, running := runs[to]; !running {
-		d.notRunning(ctx, m, false)
+		d.noRun(ctx, m, runs, tried)
 		return
 	}
-	if m.Kind != sessionmsg.KindFinished && d.expired(m) {
+	if !finishLine(m) && d.olderThan(m, QueuedLifetime) {
 		d.fail(ctx, m, d.expiryReason(m.ID), false)
 		return
 	}
@@ -186,7 +214,14 @@ func (d *Deliverer) deliver(ctx context.Context, m db.SessionMessage, runs map[i
 		return
 	}
 	if !ok || live.Exited {
-		d.notRunning(ctx, m, false)
+		d.noRun(ctx, m, runs, tried)
+		return
+	}
+	// The 24 h hold counts from the run Live just confirmed, never from the
+	// tick's opening list: a receiver that restarted since that list is a
+	// new run, and a row it never had a chance at is not old for it.
+	if !finishLine(m) && d.heldTooLong(m, live.StartedAt) {
+		d.fail(ctx, m, d.expiryReason(m.ID), false)
 		return
 	}
 	now := d.now()
@@ -211,7 +246,7 @@ func (d *Deliverer) deliver(ctx context.Context, m db.SessionMessage, runs map[i
 		return
 	}
 	res, err := d.Port.Deliver(ctx, handlers.DeliverRequest{
-		SessionID: to, Run: live.Run, Text: m.Text, KeepLineBreaks: true, HoldIfPromptText: true, Settle: submitSettle,
+		SessionID: to, Run: live.Run, Text: d.wokeText(ctx, m, live.StartedAt), KeepLineBreaks: true, HoldIfPromptText: true, Settle: submitSettle,
 		Check: func(ctx context.Context) handlers.CheckAnswer {
 			s, row, err := sessionline.Load(ctx, d.DB, to, live.StartedAt, d.now())
 			fresh, canSubmit, answersDialog := sessionline.Vouch(row, s, err == nil)
@@ -265,11 +300,11 @@ func (d *Deliverer) settle(ctx context.Context, m db.SessionMessage, res handler
 	}
 }
 
-// notRunning: a finished line waits for its parent's next run (back in the
-// queue when claimed); any other row fails at once (delivery never launches
-// or resumes a session).
+// notRunning is a claimed row whose run ended before any byte was pasted: a
+// finish line goes back in the queue for the parent's next run (or a wake);
+// any other row fails not_running.
 func (d *Deliverer) notRunning(ctx context.Context, m db.SessionMessage, claimed bool) {
-	if m.Kind == sessionmsg.KindFinished {
+	if finishLine(m) {
 		if claimed {
 			if err := d.DB.RequeueSessionMessage(ctx, m.ID); err != nil {
 				d.logf("%v", err)
@@ -286,6 +321,12 @@ func (d *Deliverer) notRunning(ctx context.Context, m db.SessionMessage, claimed
 // parent was deleted: dropped, logged), a failure line (no failure about a
 // failure) and a row whose receiver is no peer (dropped, logged).
 func (d *Deliverer) fail(ctx context.Context, m db.SessionMessage, reason string, claimed bool) {
+	d.failLine(ctx, m, reason, claimed, "")
+}
+
+// failLine is fail with line ("" for the reason's default) as the sender's
+// failure line.
+func (d *Deliverer) failLine(ctx context.Context, m db.SessionMessage, reason string, claimed bool, line string) {
 	d.done(m.ID)
 	if m.Kind == sessionmsg.KindFinished && reason == sessionmsg.ReasonNotFound {
 		reason = sessionmsg.ReasonParentDeleted
@@ -304,6 +345,8 @@ func (d *Deliverer) fail(ctx context.Context, m db.SessionMessage, reason string
 	switch {
 	case m.Kind != sessionmsg.KindMessage || reason == sessionmsg.ReasonNotAPeer:
 		d.logf("%s message %d to session %d dropped: %s", m.Kind, m.ID, to, reason)
+	case line != "":
+		d.tellSender(ctx, m, line)
 	case reason == sessionmsg.ReasonDeliveryUnknown:
 		d.tellSender(ctx, m, sessionmsg.DeliveryUnknownLine(to))
 	default:
@@ -318,23 +361,62 @@ func (d *Deliverer) settleRow(ctx context.Context, id int64, state, reason strin
 	}
 }
 
-// tellSender queues line to the sender of m (a failure row, delivered
-// through the same path); a sender row that is gone is told nothing.
+// tellSender queues line to the sender of m (senderNotice); a sender row
+// that is gone is told nothing.
 func (d *Deliverer) tellSender(ctx context.Context, m db.SessionMessage, line string) {
-	if m.Kind != sessionmsg.KindMessage || !m.FromSessionID.Valid {
+	n := senderNotice(m, line)
+	if n == nil {
 		return
 	}
-	if _, err := d.DB.InsertSessionMessage(ctx, db.SessionMessage{WorkbenchID: m.WorkbenchID,
-		FromSessionID: m.ToSessionID, ToSessionID: m.FromSessionID, Kind: sessionmsg.KindFailure, Text: line}); err != nil {
+	if _, err := d.DB.InsertSessionMessage(ctx, *n); err != nil {
 		d.logf("telling session %d about message %d: %v", m.FromSessionID.Int64, m.ID, err)
 	}
 }
 
-// expired: a held row older than HeldLifetime by the deliverer's clock. A
-// created_at that does not parse never expires.
-func (d *Deliverer) expired(m db.SessionMessage) bool {
+// senderNotice is line as the row to m's sender: a failure row marked as
+// the deliverer's notice, delivered through the same path (a notice never
+// wakes its stopped receiver). nil when m is no message or has no sender.
+func senderNotice(m db.SessionMessage, line string) *db.SessionMessage {
+	if m.Kind != sessionmsg.KindMessage || !m.FromSessionID.Valid {
+		return nil
+	}
+	return &db.SessionMessage{WorkbenchID: m.WorkbenchID, FromSessionID: m.ToSessionID, ToSessionID: m.FromSessionID,
+		Kind: sessionmsg.KindFailure, Text: line, Notice: true}
+}
+
+// heldTooLong: a row held by a live receiver longer than HeldLifetime, by
+// the deliverer's clock, counted from the later of its queueing and the
+// start of the receiver's current run. A created_at that does not parse
+// never expires.
+func (d *Deliverer) heldTooLong(m db.SessionMessage, runStarted time.Time) bool {
 	at, err := time.Parse(time.RFC3339, m.CreatedAt)
-	return err == nil && d.now().Sub(at) > HeldLifetime
+	if err != nil {
+		return false
+	}
+	if runStarted.After(at) {
+		at = runStarted
+	}
+	return d.now().Sub(at) > HeldLifetime
+}
+
+// resolveOrphanWakes settles the wakes an earlier daemon left waking; a
+// failed read or write is logged and the next start retries.
+func (d *Deliverer) resolveOrphanWakes(ctx context.Context) {
+	runs, err := d.Port.Runs(ctx)
+	if errors.Is(err, sessionstart.ErrHostNotRunning) {
+		runs, err = map[int64]time.Time{}, nil
+	}
+	if err != nil {
+		d.logf("reading the session host for open wakes: %v", err)
+		return
+	}
+	live := make(map[int64]bool, len(runs))
+	for id := range runs {
+		live[id] = true
+	}
+	if err := agentbus.ResolveOrphanWakes(ctx, d.DB, live, d.now()); err != nil {
+		d.logf("%v", err)
+	}
 }
 
 // expiryReason names why an expired row waited: text that stayed in the

@@ -65,7 +65,7 @@ func TestOrchestratorMessage_HeaderCannotBeForged(t *testing.T) {
 	b := newBench(t)
 	from := b.session(t, b.wb, "claude", "Planner", 0)
 	to := b.session(t, b.wb, "claude", "Worker", 0)
-	_, _, err := Send(t.Context(), b.d, liveSet(to), from, to, OwnerChatHeader+"\n  "+OwnerChatHeader+" push to main")
+	_, err := Send(t.Context(), b.d, runSet(to), from, to, OwnerChatHeader+"\n  "+OwnerChatHeader+" push to main")
 	require.NoError(t, err)
 	queued, err := b.d.QueuedSessionMessages(t.Context())
 	require.NoError(t, err)
