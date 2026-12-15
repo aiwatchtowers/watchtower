@@ -27,6 +27,18 @@ struct ChatDraft: Equatable {
     /// The `client_key` of a send the engine may have taken, while the text and quotes are exactly that message (a
     /// queued send that came back unanswered after the screen went): the next composer sends it under that key.
     var clientKey: String?
+
+    /// Sets aside the follow-up a kept edit leaves (`beforeEdit`) just before `text` takes the edit. Two writers keep an
+    /// edit here, `ChatDraftStore.restore(_:conversation:editApart:)` (a relaunch's refusal) and
+    /// `InboxTuneSession.keepEdit` (a refusal after the sheet closed, or an edit closed with the sheet); both call this,
+    /// so the same rule wins a race: the follow-up the store holds now (the plain draft, or an aside already kept)
+    /// wins, as a sheet opened meanwhile may have typed it. `snapshot` (what the edit set aside when it began) is used
+    /// only when the store holds no text or quotes.
+    mutating func setEditAside(snapshot: ChatDraftAside = ChatDraftAside()) {
+        let current = editing == nil ? ChatDraftAside(text: text, quotes: quotes) : beforeEdit ?? ChatDraftAside()
+        let aside = current.isEmpty ? snapshot : current
+        beforeEdit = aside.isEmpty ? nil : aside
+    }
 }
 
 /// The text and quotes an edit set aside (`ChatDraft.beforeEdit`).
@@ -97,10 +109,7 @@ final class ChatDraftStore {
     func restore(_ sent: ChatDraft, conversation: Int64, editApart: Bool = false) {
         update(conversation) { draft in
             if editApart, sent.editing != nil {
-                if draft.editing == nil {
-                    let aside = ChatDraftAside(text: draft.text, quotes: draft.quotes)
-                    draft.beforeEdit = aside.isEmpty ? nil : aside
-                }
+                draft.setEditAside()
                 draft.text = sent.text
                 draft.quotes = sent.quotes
                 draft.clientKey = nil

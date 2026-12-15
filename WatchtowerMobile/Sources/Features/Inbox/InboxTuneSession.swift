@@ -45,6 +45,9 @@ final class InboxTuneSession: Identifiable {
     @ObservationIgnored private var draftBeforeEdit = ""
     /// The quotes the field held when the edit began, set aside with `draftBeforeEdit` (an edit carries none of them).
     @ObservationIgnored private var quotesBeforeEdit: [ChatQuoteDraft] = []
+    /// The message of the recovered edit this composer took from the kept draft (`takeEdit`), until it ends: when the
+    /// kept draft stops naming it (the session that sent that edit saw it applied), the field leaves Edit mode.
+    @ObservationIgnored private var adoptedEdit: Int64?
 
     init(center: ChatsCenter, folderID: Int64, client: TuneChatClient, conversation: ChatConversationModel) {
         self.center = center
@@ -133,6 +136,16 @@ final class InboxTuneSession: Identifiable {
             composer.draft = kept
             composer.quotes = keptDraft.quotes
             takeEdit(keptDraft, aside: aside)
+        } else if composer.inFlightKey == nil, keptDraft.editing == nil, let adopted = adoptedEdit,
+                  composer.editing == adopted {
+            // The recovered edit this field took was applied by the session that sent it (a sheet closed with that
+            // edit on its way): the field leaves Edit mode with the follow-up set aside, so the next Send is a new
+            // turn, never an edit of a message already replaced. An edit the owner began here on another message
+            // is not this one, and stays.
+            composer.cancelEditing()
+            composer.draft = draftBeforeEdit
+            composer.quotes = quotesBeforeEdit
+            clearEditStash()
         } else if composer.inFlightKey == nil, composer.draft == followed, composer.draft != kept {
             composer.draft = kept
         }
@@ -178,7 +191,7 @@ final class InboxTuneSession: Identifiable {
             }
             let applied = await composer.send()
             if applied, composer.editing == nil {
-                endEdit()
+                endEdit(editing)
             } else if !applied, composer.hasLeft, composer.editing == editing {
                 // Refused (or unanswered) after the sheet closed: the edit is kept as a recovered edit, as a
                 // relaunch's refusal is, so a sheet opened later still has its words and its target.
@@ -360,6 +373,7 @@ final class InboxTuneSession: Identifiable {
     /// `draftBeforeEdit`) and the message's words take the field. Never while a turn runs (the row hides Edit then).
     func beginEdit(_ message: ChatFeed.Message) {
         guard !conversation.isTurnRunning else { return }
+        if composer.editing != message.id { adoptedEdit = nil }
         if composer.editing == nil {
             draftBeforeEdit = composer.draft
             quotesBeforeEdit = composer.quotes
@@ -376,25 +390,31 @@ final class InboxTuneSession: Identifiable {
     /// Cancel Edit: the field gets back the text and quotes set aside, and the chat's kept draft no longer names the
     /// edit.
     func cancelEdit() {
-        guard canCancelEdit else { return }
+        guard canCancelEdit, let editing = composer.editing else { return }
         composer.cancelEditing()
         composer.draft = draftBeforeEdit
         composer.quotes = quotesBeforeEdit
-        draftBeforeEdit = ""
-        quotesBeforeEdit = []
-        forgetKeptEdit()
+        clearEditStash()
+        forgetKeptEdit(editing)
         keepDraft()
     }
 
-    /// The edit started (its send applied): what was set aside comes back after anything typed meanwhile, as on the Mac.
-    private func endEdit() {
-        let aside = draftBeforeEdit
+    private func clearEditStash() {
         draftBeforeEdit = ""
+        quotesBeforeEdit = []
+        adoptedEdit = nil
+    }
+
+    /// The edit started (its send applied): what was set aside comes back after anything typed meanwhile, as on the Mac.
+    /// After the sheet closed the kept draft is no longer this field's: it keeps its own follow-up (a sheet opened
+    /// meanwhile may have typed it), and only a kept edit of this message gives way to the text it set aside.
+    private func endEdit(_ editing: Int64) {
+        let aside = draftBeforeEdit
         if !aside.isEmpty { composer.draft = composer.draft.isEmpty ? aside : "\(composer.draft)\n\(aside)" }
         composer.quotes += quotesBeforeEdit.filter { quote in !composer.quotes.contains { $0.id == quote.id } }
-        quotesBeforeEdit = []
-        forgetKeptEdit()
-        keepDraft()
+        clearEditStash()
+        forgetKeptEdit(editing)
+        if !composer.hasLeft { keepDraft() }
     }
 
     /// A recovered edit takes the composer (its text is already in the field): its target, whether it keeps its
@@ -405,7 +425,8 @@ final class InboxTuneSession: Identifiable {
         refreshEditKeepsFiles()
         draftBeforeEdit = aside.text
         quotesBeforeEdit = aside.quotes
-        keepEdit(notice: kept.notice)
+        adoptedEdit = kept.editing
+        keepEdit(notice: kept.notice, aside: aside)
     }
 
     /// An edit's message, once the record has it, says whether a blank edit keeps its files (a recovered edit can
@@ -418,26 +439,38 @@ final class InboxTuneSession: Identifiable {
         composer.editKeepsFiles = !message.attachments.isEmpty
     }
 
-    /// The field's edit, kept as the chat's recovered edit: its words, quotes and target, with the text and quotes it
-    /// set aside kept apart (`ChatDraft.beforeEdit`). Never the chat's plain draft.
-    private func keepEdit(notice: String?) {
+    /// The field's edit, kept as the chat's recovered edit: its words, quotes and target, with the follow-up kept apart
+    /// (`ChatDraft.beforeEdit`). Never the chat's plain draft. The follow-up is the one the store holds now
+    /// (`ChatDraft.setEditAside`): a sheet opened while this edit was on its way may have typed a newer one, and this
+    /// session's snapshot from the edit's start is used only when the store holds none. `aside`, when given, is the
+    /// follow-up this field just took from the kept draft (`takeEdit`), so it is already the newest.
+    private func keepEdit(notice: String?, aside taken: ChatDraftAside? = nil) {
         guard let editing = composer.editing, let id = conversation.conversationID else { return }
-        let aside = ChatDraftAside(text: draftBeforeEdit, quotes: quotesBeforeEdit)
+        let snapshot = ChatDraftAside(text: draftBeforeEdit, quotes: quotesBeforeEdit)
         let text = composer.draft
         let quotes = composer.quotes
         center?.drafts.update(id) { draft in
+            if let taken {
+                draft.beforeEdit = taken.isEmpty ? nil : taken
+            } else {
+                draft.setEditAside(snapshot: snapshot)
+            }
             draft.text = text
             draft.quotes = quotes
             draft.editing = editing
-            draft.beforeEdit = aside.isEmpty ? nil : aside
             draft.clientKey = nil
             if let notice { draft.notice = notice }
         }
     }
 
-    private func forgetKeptEdit() {
+    /// The kept draft stops naming this edit (cancelled, or applied): it holds the follow-up the edit set aside again.
+    /// A kept edit of another message is left alone.
+    private func forgetKeptEdit(_ editing: Int64) {
         guard let id = conversation.conversationID else { return }
         center?.drafts.update(id) { draft in
+            guard draft.editing == editing else { return }
+            draft.text = draft.beforeEdit?.text ?? ""
+            draft.quotes = draft.beforeEdit?.quotes ?? []
             draft.editing = nil
             draft.beforeEdit = nil
         }
