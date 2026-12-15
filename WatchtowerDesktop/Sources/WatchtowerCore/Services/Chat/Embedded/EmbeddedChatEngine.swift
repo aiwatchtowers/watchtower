@@ -223,6 +223,9 @@ package final class EmbeddedChatEngine {
     @ObservationIgnored private var isQuitting = false
     /// The draft as it was when an edit began: Cancel puts it back, and so does a started edit.
     @ObservationIgnored private var draftBeforeEdit = ""
+    /// The quote batch as it was when an edit began, set aside with `draftBeforeEdit`: the edit never carries the
+    /// follow-up's quotes, and they come back with its text.
+    @ObservationIgnored private var quotesBeforeEdit: [ChatQuoteDraft] = []
     /// Every reply of a branching chat, on any branch, from the last read (nil for a flat chat): Retry follows the
     /// CLI's `--expect-reply` rule, which compares against the newest reply of the whole chat.
     @ObservationIgnored private var chatReplies: [ChatMessageRecord]?
@@ -474,7 +477,11 @@ package final class EmbeddedChatEngine {
     package func beginEditing(messageID: Int64) {
         guard spec.branches, !isBusy,
               let message = messages.first(where: { $0.id == messageID })?.message, message.isUser else { return }
-        if editing == nil { draftBeforeEdit = draft }
+        if editing == nil {
+            draftBeforeEdit = draft
+            quotesBeforeEdit = quotes
+            quotes = []
+        }
         editing = messageID
         draft = ChatOwnerText.displayParts(message.text).body
     }
@@ -495,6 +502,15 @@ package final class EmbeddedChatEngine {
         editing = nil
         draft = draftBeforeEdit
         draftBeforeEdit = ""
+        restoreQuotesBeforeEdit()
+    }
+
+    /// The quotes set aside when the edit began come back with its text: ahead of any picked during the edit and not
+    /// sent with it, or (`behind`, the edit's words became a new message) after them.
+    private func restoreQuotesBeforeEdit(behind: Bool = false) {
+        let kept = quotes.filter { quote in !quotesBeforeEdit.contains { $0.id == quote.id } }
+        quotes = behind ? kept + quotesBeforeEdit : quotesBeforeEdit + kept
+        quotesBeforeEdit = []
     }
 
     /// A new answer to the owner message above `replyID`, as its sibling (`--regenerate`): no owner row, the owner's
@@ -742,6 +758,7 @@ package final class EmbeddedChatEngine {
             editing = nil
             if !draftBeforeEdit.isEmpty { draft = draft.isEmpty ? draftBeforeEdit : "\(draft)\n\(draftBeforeEdit)" }
             draftBeforeEdit = ""
+            restoreQuotesBeforeEdit(behind: true)
         }
         bannerError = sentence
         refreshRows()
@@ -753,6 +770,7 @@ package final class EmbeddedChatEngine {
         editing = nil
         if !draftBeforeEdit.isEmpty { draft = draft.isEmpty ? draftBeforeEdit : "\(draftBeforeEdit)\n\(draft)" }
         draftBeforeEdit = ""
+        restoreQuotesBeforeEdit()
     }
 
     package static let editOffThePath = "That message is no longer in the chat shown, so the edit was not sent."

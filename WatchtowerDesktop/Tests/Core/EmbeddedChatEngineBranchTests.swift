@@ -162,6 +162,53 @@ final class EmbeddedChatEngineBranchTests: XCTestCase {
         XCTAssertNil(engine.editing, "a reply is not edited")
     }
 
+    /// The follow-up's quotes wait with its text while an edit is open (#3014 final review): the edit never carries
+    /// them, Cancel brings them back, and so does the edit's start, ahead of a quote picked during the edit and not
+    /// sent with it.
+    func testTheFollowUpsQuotesWaitWithItsText() async throws {
+        let engine = makeEngine()
+        engine.refresh()
+        engine.draft = "half typed"
+        engine.addQuote("passage one")
+        let followUp = engine.quotes
+        engine.beginEditing(messageID: id("u2b"))
+        XCTAssertTrue(engine.quotes.isEmpty, "the edit starts with no quotes")
+        engine.cancelEditing()
+        XCTAssertEqual(engine.quotes, followUp, "Cancel brings them back")
+        XCTAssertEqual(engine.draft, "half typed")
+
+        engine.beginEditing(messageID: id("u2b"))
+        engine.addQuote("passage two")
+        XCTAssertTrue(engine.sendDraft())
+        await engine.finished()
+        let persist = try XCTUnwrap(ai.calls.last?.persist)
+        XCTAssertEqual(persist.edit, id("u2b"))
+        XCTAssertTrue(persist.ownerText?.contains("passage two") == true, "a quote picked in the edit goes with it")
+        XCTAssertFalse(persist.ownerText?.contains("passage one") == true, "the follow-up's quote does not")
+        XCTAssertEqual(engine.quotes, followUp, "the started edit gives the follow-up its quotes back")
+        XCTAssertEqual(engine.draft, "half typed")
+        ai.finish()
+        let idle = await waitIdle(engine)
+        XCTAssertTrue(idle)
+    }
+
+    /// An edit refused off the path becomes a new message: its quote stays, the follow-up's comes back after it.
+    func testAStaleEditGivesTheFollowUpsQuotesBack() async throws {
+        let engine = makeEngine()
+        engine.refresh()
+        engine.addQuote("passage one")
+        let followUp = engine.quotes
+        engine.beginEditing(messageID: id("u2b"))
+        engine.addQuote("passage two")
+        let picked = engine.quotes
+        ai.persistStartSessionError = ChatSessionError(turnID: nil, code: .internalError, message: "stale",
+                                                       retryable: false, reason: "stale_retry")
+        XCTAssertTrue(engine.sendDraft())
+        await engine.finished()
+        XCTAssertNil(engine.editing)
+        XCTAssertEqual(engine.quotes, picked + followUp)
+    }
+
     /// A question card's answer mid-edit is a new message, not the edit.
     func testOnlyTheDraftCarriesTheEdit() async throws {
         let engine = makeEngine()
