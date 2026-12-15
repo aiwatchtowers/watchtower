@@ -171,13 +171,14 @@ func ModuleUserSkillDirs(e Env, harnessID string) []string {
 // errSkillFolderUnreadable refuses a module user skill when one of the
 // module's home skill folders could not be looked in (no permission, an I/O
 // error): a copy hidden there would make the edit land beside the one the
-// agent loads, so the coach edits none until it sees every folder.
+// agent loads, so the coach edits none until it sees every folder. Its text
+// names no path (FILES-01: a refusal names the destination, never a path).
 var errSkillFolderUnreadable = errors.New("a skills folder of the agent could not be read — the coach edits the skill once it can see every folder")
 
 // moduleSkillCopies are the copies of a module user skill that exist (any
 // kind of entry: the read refuses a symlink or special file). A folder that
 // is missing (or not a folder) holds none; any other lookup failure is
-// errSkillFolderUnreadable naming the folder.
+// errSkillFolderUnreadable.
 func moduleSkillCopies(e Env, harnessID, name string) ([]string, error) {
 	var out []string
 	for _, dir := range ModuleUserSkillDirs(e, harnessID) {
@@ -188,7 +189,7 @@ func moduleSkillCopies(e Env, harnessID, name string) ([]string, error) {
 			out = append(out, p)
 		case errors.Is(err, fs.ErrNotExist), errors.Is(err, syscall.ENOTDIR):
 		default:
-			return nil, fmt.Errorf("%s: %w", dir, errSkillFolderUnreadable)
+			return nil, errSkillFolderUnreadable
 		}
 	}
 	return out, nil

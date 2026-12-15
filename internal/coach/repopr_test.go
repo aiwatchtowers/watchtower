@@ -641,13 +641,15 @@ func TestAcceptPR_ModuleInstructionsNeedTheFolderOnTheBase(t *testing.T) {
 	before := folderFiles(t, folder)
 
 	id := propose(t, d, repoProposal(copilotInstructions, wb, "", "", "Use the board.\n"))
-	f.publishErr = fmt.Errorf("%w: .github on the base", ErrParentMissing)
+	// The seam's error as cmd builds it: the sentinel over workbenchgit's.
+	f.publishErr = fmt.Errorf("%w: the file's folder is missing on the default branch: .github on the base", ErrParentMissing)
 	_, err := a.Accept(id, "")
 	require.Error(t, err)
 	assert.True(t, IsMissing(err), "%v", err)
 	assert.ErrorIs(t, err, ErrParentMissing)
-	assert.Contains(t, err.Error(), ".github/copilot-instructions.md not found")
-	assert.Contains(t, err.Error(), "its folder does not exist in the workbench folder")
+	assert.Contains(t, err.Error(), ".github/copilot-instructions.md not found: its folder does not exist on the default branch")
+	assert.Equal(t, 1, strings.Count(err.Error(), "does not exist on the default branch"), err.Error())
+	assert.NotContains(t, err.Error(), "workbench folder", "only the base lacks the folder")
 	assert.Equal(t, "open", proposal(t, d, id).Status)
 	assert.Empty(t, proposal(t, d, id).PRURL)
 

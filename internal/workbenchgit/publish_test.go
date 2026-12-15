@@ -322,6 +322,24 @@ func TestPublish_ParentMustExist(t *testing.T) {
 	if got := gitIn(t, f.origin, "show", tip+":"+rel); got != "Use the board." {
 		t.Errorf("%s on the branch = %q", rel, got)
 	}
+
+	// A folder whose name is pathspec magic is looked up literally: ":!x"
+	// as a pathspec would match every other root entry (.github, a tree).
+	const magic = ":!x/notes.md"
+	req = f.request(9)
+	req.Rel, req.Before, req.After, req.MayCreate, req.ParentMustExist = magic, "", "Magic.\n", true, true
+	if _, err := Publish(context.Background(), f.options(nil), req); !errors.Is(err, ErrParentMissing) {
+		t.Fatalf("base without the %q folder: err = %v, want ErrParentMissing", ":!x", err)
+	}
+	if err := os.Mkdir(filepath.Join(f.dir, ":!x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	commit(t, f.dir, ":!x/other.md", "other\n", "magic folder")
+	gitIn(t, f.dir, "push", "-q", Remote, "main")
+	req.BaseSHA = gitIn(t, f.origin, "rev-parse", "refs/heads/main")
+	if _, err := Publish(context.Background(), f.options(nil), req); err != nil {
+		t.Fatalf("base with the %q folder: %v", ":!x", err)
+	}
 }
 
 // A revert of an edit that created the file deletes it again; the base must

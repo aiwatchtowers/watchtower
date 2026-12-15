@@ -13,6 +13,7 @@ import (
 
 	"watchtower/internal/agentkind"
 	"watchtower/internal/agentlog"
+	"watchtower/internal/agentlogdb"
 	"watchtower/internal/coach"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
@@ -147,15 +148,24 @@ func TestNoModule_StoredCopilotCoachRowIsRefused(t *testing.T) {
 		skills[path] = "Read the plan.\n"
 	}
 	env := coach.Env{Home: home, Getenv: func(string) string { return "" }}
-	if _, err := coach.ReadText(d, env, p.Destination, 0, "", "a"); err == nil {
-		t.Fatal("ReadText of the copilot row succeeded without the module")
+	// The coach's refusal of a destination no module serves (readCurrent's
+	// default case): anything else (a missing database, a missing skill)
+	// would pass without proving the destination check.
+	const unsupported = "unknown destination"
+	if _, err := coach.ReadText(d, env, p.Destination, 0, "", "a"); err == nil || !strings.Contains(err.Error(), unsupported) {
+		t.Fatalf("ReadText of the copilot row = %v, want %q", err, unsupported)
 	}
 	if _, ok := coach.ModuleSkillPath(env, "copilot", "a"); ok {
 		t.Fatal("ModuleSkillPath found a copilot skill without the module")
 	}
-	a := &coach.Applier{DB: d, Home: home, Now: time.Now}
-	if _, err := a.Accept(id, ""); err == nil {
-		t.Fatal("Accept of the copilot row succeeded without the module")
+	al, err := agentlogdb.Open(filepath.Join(t.TempDir(), "agentlog.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = al.Close() })
+	a := &coach.Applier{DB: d, AgentLog: al, Home: home, Getenv: env.Getenv, Now: time.Now}
+	if _, err := a.Accept(id, ""); err == nil || !strings.Contains(err.Error(), unsupported) {
+		t.Fatalf("Accept of the copilot row = %v, want %q", err, unsupported)
 	}
 	if p, err := d.GetCoachProposal(id); err != nil || p.Status != "open" {
 		t.Fatalf("after Accept: %+v, %v; want status open", p.Status, err)

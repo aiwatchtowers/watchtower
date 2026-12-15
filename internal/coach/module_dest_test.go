@@ -326,6 +326,15 @@ func TestModuleDest_UnreadableSkillFolderRefuses(t *testing.T) {
 	_, err := userFileOf(a.env(), copilotSkillUser, "a")
 	require.ErrorIs(t, err, errSkillFolderUnreadable)
 	assert.NotErrorIs(t, err, errSkillNotFound)
+	// FILES-01: a refusal names no path — neither the home nor the folder.
+	noPath := func(msg string) {
+		t.Helper()
+		assert.NotContains(t, msg, a.Home, msg)
+		assert.NotContains(t, msg, os.TempDir(), msg)
+		assert.NotContains(t, msg, ".copilot", msg)
+		assert.NotContains(t, msg, "/", msg)
+	}
+	noPath(err.Error())
 	_, ok := ModuleSkillPath(a.env(), "copilot", "a")
 	assert.False(t, ok)
 
@@ -334,6 +343,7 @@ func TestModuleDest_UnreadableSkillFolderRefuses(t *testing.T) {
 	_, err = ValidateChatProposal(context.Background(), d.DB, edit, a.env())
 	require.ErrorIs(t, err, ErrRefused)
 	assert.Contains(t, err.Error(), "could not be read")
+	noPath(err.Error())
 
 	// A proposal stored while the folder was readable: Accept writes nothing
 	// and leaves it open.
@@ -343,7 +353,9 @@ func TestModuleDest_UnreadableSkillFolderRefuses(t *testing.T) {
 	id, err := d.InsertChatCoachProposal(prop, nil, applyNow)
 	require.NoError(t, err)
 	require.NoError(t, os.Chmod(skills, 0))
-	require.ErrorIs(t, a.acceptErr(id, ""), errSkillFolderUnreadable)
+	err = a.acceptErr(id, "")
+	require.ErrorIs(t, err, errSkillFolderUnreadable)
+	noPath(err.Error())
 	assert.Equal(t, "open", proposal(t, d, id).Status)
 	require.NoError(t, os.Chmod(skills, 0o755))
 	assert.Equal(t, "Read the plan.\n", readFile(t, filepath.Join(skills, "a", "SKILL.md")))

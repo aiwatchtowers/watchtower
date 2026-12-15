@@ -303,9 +303,10 @@ func ReadText(d *db.DB, env Env, dest string, wb int64, prompt, skill string) (C
 
 // IsMissing reports whether a ReadText error only says the destination's
 // file does not exist (a skill, the Codex rules file, workflow.md, a module
-// instruction file whose folder is missing): a reader may show such a file
+// instruction file whose folder is missing, in the workbench folder or, on
+// the pull-request route, on the default branch): a reader may show such a file
 // as absent. A refused read (a symlink, too large, not text) is not missing.
 func IsMissing(err error) bool {
 	return errors.Is(err, errSkillNotFound) || errors.Is(err, errCodexRulesMissing) || errors.Is(err, errWorkflowNotFound) ||
-		errors.Is(err, errInstructionsFolderMissing)
+		errors.Is(err, errInstructionsFolderMissing) || errors.Is(err, ErrParentMissing)
 }

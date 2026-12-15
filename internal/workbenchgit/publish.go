@@ -617,7 +617,7 @@ func commitScratch(ctx context.Context, s *repo, title string) error {
 // not). A path that is not a regular file (a symlink, a submodule, a
 // folder) is an error.
 func blobAt(ctx context.Context, r *repo, rel string) (content, mode string, exists bool, err error) {
-	entry, err := r.git(ctx, "ls-tree", "-z", "HEAD", "--", rel)
+	entry, err := r.git(ctx, "--literal-pathspecs", "ls-tree", "-z", "HEAD", "--", rel)
 	switch {
 	case err != nil:
 		return "", "", false, err
@@ -633,12 +633,13 @@ func blobAt(ctx context.Context, r *repo, rel string) (content, mode string, exi
 }
 
 // treeAt is nil when dir is a folder (a tree) in the commit: "." always is,
-// a missing path or one that is not a tree is ErrParentMissing.
+// a missing path or one that is not a tree is ErrParentMissing. dir is a
+// literal path (--literal-pathspecs): a folder named ":x" or "*" is itself.
 func treeAt(ctx context.Context, r *repo, dir string) error {
 	if dir == "." {
 		return nil
 	}
-	entry, err := r.git(ctx, "ls-tree", "-z", "HEAD", "--", dir)
+	entry, err := r.git(ctx, "--literal-pathspecs", "ls-tree", "-z", "HEAD", "--", dir)
 	if err != nil {
 		return failure(nil, err)
 	}

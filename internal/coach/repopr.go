@@ -44,7 +44,7 @@ var (
 	ErrInProgress = errors.New("another decision on this proposal is running")
 	// ErrParentMissing: the default branch lacks the folder of a file a
 	// ParentMustExist request would create.
-	ErrParentMissing = errors.New("the file's folder is missing on the default branch")
+	ErrParentMissing = errors.New("its folder does not exist on the default branch")
 
 	// errPRNotWired is an Applier built without the pull-request seams
 	// meeting a pull-request route or row: never written or undone locally.
@@ -245,7 +245,8 @@ func (a *Applier) acceptPR(p db.CoachProposal, folder, edited string, baseline d
 	})
 	if errors.Is(err, ErrParentMissing) {
 		// The coach never creates the folder, on the default branch either.
-		return fail(fmt.Errorf("%s not found: %w (%w)", rel, errInstructionsFolderMissing, err))
+		// The sentinel alone: the seam's detail repeats the same sentence.
+		return fail(fmt.Errorf("%s not found: %w", rel, ErrParentMissing))
 	}
 	if err != nil {
 		return fail(prError(err, rel))
