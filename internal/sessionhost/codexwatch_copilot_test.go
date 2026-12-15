@@ -186,3 +186,38 @@ func TestCopilotWatch_ApprovalGiveUpEndsOnANewTranscriptPath(t *testing.T) {
 	require.Len(t, turns, 1, "the new path is read")
 	assert.True(t, turns[0].Aborted)
 }
+
+// A read-path permission give-up (the stat works, the open fails after
+// chmod 000) re-arms once the mode is restored: chmod moves only the inode
+// change time, which the approval give-up compares. Until then it holds:
+// no second give-up per tick.
+func TestCopilotWatch_ApprovalGiveUpEndsOnAChmodBack(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a mode-000 file")
+	}
+	w, store := copilotWatch(t, "approval", copilotAbortAt.Add(-time.Minute))
+	path := store.row.TranscriptPath
+	require.NoError(t, os.Chmod(path, 0o000))
+	t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
+	issues := 0
+	store.onSetIssue = func() { issues++ }
+	now := copilotAbortAt
+	tick := func(n int) {
+		for range n {
+			now = now.Add(CodexWatchEvery)
+			require.False(t, w.Tick(now))
+		}
+	}
+	tick(1)
+	require.True(t, w.approvalGaveUp.set, "gave up on the unreadable transcript")
+	tick(5)
+	assert.Equal(t, 1, issues, "the give-up holds while nothing changes")
+	_, turns := store.snapshot()
+	require.Empty(t, turns)
+
+	require.NoError(t, os.Chmod(path, 0o600))
+	tick(1)
+	_, turns = store.snapshot()
+	require.Len(t, turns, 1, "the readable transcript is read again")
+	assert.True(t, turns[0].Aborted)
+}
