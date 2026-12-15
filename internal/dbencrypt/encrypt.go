@@ -292,8 +292,9 @@ func (r *run) repair(states []FileState) error {
 			return err
 		}
 	}
-	if states[0].Main != dbfile.Encrypted {
-		return nil
+	// Read again: a rollback above may have made it plaintext.
+	if main, err := dbfile.Classify(r.path(Files[0])); err != nil || main != dbfile.Encrypted {
+		return err
 	}
 	sidecar, pending, err := keyFiles(r.dir)
 	if err != nil || sidecar || !pending {

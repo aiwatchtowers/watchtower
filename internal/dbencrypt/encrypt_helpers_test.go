@@ -551,7 +551,7 @@ func runHelper(mode, path string) int {
 		if _, err := in.ReadString('\n'); err != nil && !errors.Is(err, io.EOF) {
 			return 2
 		}
-		if _, err := d.Exec(`INSERT INTO messages (channel_id, ts, text) VALUES ('acme:C9', '9.000100', 'late')`); err != nil {
+		if _, err := d.Exec(`INSERT INTO db_maintenance (key, value) VALUES ('late', 'write')`); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			return 1
 		}

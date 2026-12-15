@@ -720,3 +720,74 @@ func TestRun_NeverMintsBesideAnEncryptedFile(t *testing.T) {
 	}
 	assertSnapshot(t, w.dir, before)
 }
+
+// TestRun_SourceWALRestoredAfterAbort: every abort after the switch to
+// DELETE sets WAL back on the plaintext source (R11) and removes the copy.
+func TestRun_SourceWALRestoredAfterAbort(t *testing.T) {
+	aborts := map[string]func(t *testing.T, w *ws) context.Context{
+		"export error": func(t *testing.T, _ *ws) context.Context {
+			setHook(t, func(at stage, _ string) error {
+				if at == stageExported {
+					return errors.New("export failed")
+				}
+				return nil
+			})
+			return context.Background()
+		},
+		"verification error": func(t *testing.T, w *ws) context.Context {
+			corruptingHook(t, w)
+			return context.Background()
+		},
+		"after verification": func(t *testing.T, _ *ws) context.Context {
+			setHook(t, func(at stage, _ string) error {
+				if at == stageVerified {
+					return errors.New("late failure")
+				}
+				return nil
+			})
+			return context.Background()
+		},
+		"full disk": func(t *testing.T, _ *ws) context.Context {
+			setHook(t, func(at stage, _ string) error {
+				if at == stageExported {
+					return sqlcipher.Error{Code: sqlcipher.ErrFull}
+				}
+				return nil
+			})
+			return context.Background()
+		},
+		"interrupt": func(t *testing.T, _ *ws) context.Context {
+			ctx, cancel := context.WithCancel(context.Background())
+			t.Cleanup(cancel)
+			setHook(t, func(at stage, _ string) error {
+				if at == stageDeleteMode {
+					cancel()
+				}
+				return nil
+			})
+			return ctx
+		},
+		"unsupported at the swap": func(t *testing.T, _ *ws) context.Context {
+			swapUnsupported(t, true)
+			return context.Background()
+		},
+	}
+	for name, setup := range aborts {
+		t.Run(name, func(t *testing.T) {
+			w := plainWorkspace(t)
+			ctx := setup(t, w)
+			if _, err := Run(ctx, w.dir, w.opts()); err == nil {
+				t.Fatal("Run: nil error")
+			}
+			w.assertState(Files[0], dbfile.Plaintext)
+			assertWAL(t, w.path(Files[0]))
+			// The copy goes; a minted key stays pending, for the next run
+			// to resume (spec §6.6).
+			for _, p := range withCompanions(Files[0] + SuffixEncrypting) {
+				assertNotExist(t, w.path(p))
+			}
+			w.restart()
+			w.assertRowsIntact()
+		})
+	}
+}

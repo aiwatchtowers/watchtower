@@ -1,0 +1,412 @@
+package dbencrypt
+
+import (
+	"context"
+	"errors"
+	"os"
+	"slices"
+	"testing"
+
+	"watchtower/internal/db"
+	"watchtower/internal/dbfile"
+	"watchtower/internal/dbkey"
+	"watchtower/internal/dbkey/dbkeytest"
+	"watchtower/internal/sqlcipher"
+)
+
+// swappedWorkspace is a crash right after name's swap: name encrypted, its
+// plaintext original at the temp. For watchtower.db the key is still
+// pending; for agentlog.db watchtower.db is done and dbkey.json exists. It
+// returns the key id that names the swapped file.
+func swappedWorkspace(t *testing.T, name string) (*ws, string) {
+	t.Helper()
+	w := plainWorkspace(t)
+	w.crashAt(stageSwapped, name)
+	w.assertState(name, dbfile.Encrypted)
+	if s, err := dbfile.Classify(w.path(name + SuffixEncrypting)); err != nil || s != dbfile.Plaintext {
+		t.Fatalf("temp is %v, %v; want plaintext", s, err)
+	}
+	id := ""
+	if name == Files[0] {
+		id = w.pendingSidecar().KeyID
+	} else {
+		id = w.sidecar().KeyID
+	}
+	w.restart()
+	return w, id
+}
+
+// swappedRow is one row of spec §6.3's refined table after a swap.
+type swappedRow struct {
+	name string
+	// setup changes the workspace or the Keychain before the second run.
+	setup func(t *testing.T, w *ws, file, id string)
+	// outcome: "retire", "rollback" or "unchanged" (then want is the error).
+	outcome string
+	want    error
+}
+
+func swappedRows() []swappedRow {
+	ioErr := errors.New("disk I/O error")
+	return []swappedRow{
+		{name: "key verifies", outcome: "retire",
+			setup: func(*testing.T, *ws, string, string) {}},
+		{name: "another key", outcome: "rollback",
+			setup: func(_ *testing.T, w *ws, _, id string) { w.rewrap(id) }},
+		{name: "no key files", outcome: "rollback",
+			setup: func(t *testing.T, w *ws, _, _ string) {
+				for _, f := range []string{dbkey.SidecarFile, dbkey.PendingFile} {
+					if err := os.Remove(w.path(f)); err != nil && !errors.Is(err, os.ErrNotExist) {
+						t.Fatal(err)
+					}
+				}
+			}},
+		{name: "wiped keychain", outcome: "unchanged", want: dbkey.ErrKeyMissing,
+			setup: func(_ *testing.T, w *ws, _, _ string) { w.kc.Wipe() }},
+		{name: "locked", outcome: "unchanged", want: dbkey.ErrLocked,
+			setup: func(_ *testing.T, w *ws, _, _ string) { w.kc.Fail("GetWrapped", dbkey.ErrLocked) }},
+		{name: "osstatus -50", outcome: "unchanged", want: dbkey.ErrKeychain,
+			setup: func(_ *testing.T, w *ws, _, _ string) {
+				w.kc.Fail("GetWrapped", &dbkey.OSStatusError{Op: "GetWrapped", Status: -50})
+			}},
+		{name: "unknown osstatus", outcome: "unchanged", want: dbkey.ErrKeychain,
+			setup: func(_ *testing.T, w *ws, _, _ string) {
+				w.kc.Fail("GetWrapped", &dbkey.OSStatusError{Op: "GetWrapped", Status: -99999})
+			}},
+		{name: "no entitlement", outcome: "unchanged", want: dbkey.ErrNoEntitlement,
+			setup: func(_ *testing.T, w *ws, _, _ string) {
+				w.install(dbkey.NewStore(dbkeytest.NoEntitlement()))
+			}},
+		{name: "verify io error", outcome: "unchanged", want: ioErr,
+			setup: func(t *testing.T, _ *ws, _, _ string) {
+				setVerifyKey(t, func(string, []byte) error { return ioErr })
+			}},
+	}
+}
+
+func setVerifyKey(t *testing.T, fn func(string, []byte) error) {
+	t.Helper()
+	prev := verifyKey
+	verifyKey = fn
+	t.Cleanup(func() { verifyKey = prev })
+}
+
+// stageLog records the stages a run passes; leftoverRetires counts the
+// retires of a file this run did not export (a crashed run's plaintext).
+type stageLog []struct {
+	at   stage
+	name string
+}
+
+func (l *stageLog) record(t *testing.T) {
+	t.Helper()
+	setHook(t, func(at stage, name string) error {
+		*l = append(*l, struct {
+			at   stage
+			name string
+		}{at, name})
+		return nil
+	})
+}
+
+func (l stageLog) leftoverRetires() int {
+	n := 0
+	exported := map[string]bool{}
+	for _, e := range l {
+		switch e.at {
+		case stageExported:
+			exported[e.name] = true
+		case stageRetire:
+			if !exported[e.name] {
+				n++
+			}
+		}
+	}
+	return n
+}
+
+// runSwappedRow sets up row for file, runs, and returns the run's error, the
+// stages it passed and the snapshot before it.
+func runSwappedRow(t *testing.T, row swappedRow, file string) (*ws, string, error, stageLog, map[string]string) {
+	t.Helper()
+	w, id := swappedWorkspace(t, file)
+	row.setup(t, w, file, id)
+	before := snapshot(t, w.dir)
+	created := w.seCreated()
+	var log stageLog
+	log.record(t)
+	_, err := w.run()
+	hook = nil
+	if row.outcome == "unchanged" && w.seCreated() != created {
+		t.Errorf("a key was minted")
+	}
+	return w, id, err, log, before
+}
+
+func TestRun_SwappedStateTable(t *testing.T) {
+	for _, file := range Files {
+		for _, row := range swappedRows() {
+			t.Run(file+"/"+row.name, func(t *testing.T) {
+				w, id, err, _, before := runSwappedRow(t, row, file)
+				tmp := w.path(file + SuffixEncrypting)
+				switch row.outcome {
+				case "retire":
+					if err != nil {
+						t.Fatalf("Run: %v", err)
+					}
+					for _, f := range Files {
+						w.assertState(f, dbfile.Encrypted)
+					}
+					w.assertNoLeftovers()
+					if got := w.sidecar().KeyID; got != id {
+						t.Errorf("key %s, want %s", got, id)
+					}
+					w.assertRowsIntact()
+				case "rollback":
+					assertNotExist(t, tmp)
+					if file == Files[0] {
+						// Rolled back, the pending key dropped, then a fresh run:
+						// one new key, everything encrypted with it.
+						if err != nil {
+							t.Fatalf("Run: %v", err)
+						}
+						if got := w.sidecar().KeyID; got == id {
+							t.Error("still the old key")
+						}
+						if n := w.seCreated(); n != 2 {
+							t.Errorf("%d SE keys, want the first and one new", n)
+						}
+						for _, f := range Files {
+							w.assertState(f, dbfile.Encrypted)
+						}
+						w.assertNoLeftovers()
+						w.assertRowsIntact()
+						return
+					}
+					// agentlog.db back to plaintext; watchtower.db's key is the
+					// one that failed (or gone), so the run stops at the counter
+					// read and watchtower.db is untouched.
+					if err == nil {
+						t.Error("Run: nil error, want the watchtower.db key's failure")
+					}
+					w.assertState(Files[1], dbfile.Plaintext)
+					if snapshot(t, w.dir)[Files[0]] != before[Files[0]] {
+						t.Error("watchtower.db changed")
+					}
+				case "unchanged":
+					if !errors.Is(err, row.want) {
+						t.Fatalf("Run: %v; want %v", err, row.want)
+					}
+					assertSnapshot(t, w.dir, before)
+				}
+			})
+		}
+	}
+}
+
+func TestRun_NeverRetiresWithoutVerifiedKey(t *testing.T) {
+	for _, file := range Files {
+		for _, row := range swappedRows() {
+			t.Run(file+"/"+row.name, func(t *testing.T) {
+				_, _, _, log, before := runSwappedRow(t, row, file)
+				want := 0
+				if row.outcome == "retire" {
+					want = 1
+				}
+				if got := log.leftoverRetires(); got != want {
+					t.Errorf("%d retires of the crashed run's plaintext, want %d (%v)", got, want, log)
+				}
+				_ = before
+			})
+		}
+		classes := map[string]error{
+			"wrong key": db.ErrWrongKey,
+			"io":        errors.New("disk I/O error"),
+			"busy":      sqlcipher.Error{Code: sqlcipher.ErrBusy},
+		}
+		for class, verr := range classes {
+			t.Run(file+"/verify "+class, func(t *testing.T) {
+				w, _ := swappedWorkspace(t, file)
+				tmp := w.path(file + SuffixEncrypting)
+				plain, err := os.ReadFile(tmp)
+				if err != nil {
+					t.Fatal(err)
+				}
+				setVerifyKey(t, func(string, []byte) error { return verr })
+				var log stageLog
+				log.record(t)
+				_, _ = w.run()
+				if n := log.leftoverRetires(); n != 0 {
+					t.Errorf("retired after VerifyKey failed with %v", verr)
+				}
+				if errors.Is(verr, db.ErrWrongKey) {
+					// Positive proof: the plaintext went back under its name.
+					return
+				}
+				got, err := os.ReadFile(tmp)
+				if err != nil {
+					t.Fatalf("the plaintext at the temp: %v", err)
+				}
+				if !slices.Equal(got, plain) {
+					t.Error("the plaintext at the temp changed")
+				}
+			})
+		}
+	}
+}
+
+func TestRun_Step0BeforeSwap(t *testing.T) {
+	t.Run("sidecar key fails to load", func(t *testing.T) {
+		w := plainWorkspace(t)
+		writeSidecar(t, w.dir, dbkey.SidecarFile, "00112233445566778899aabbccddeeff", dbkey.KindMac)
+		w.kc.Fail("GetWrapped", dbkey.ErrLocked)
+		before := snapshot(t, w.dir)
+		if _, err := w.run(); !errors.Is(err, dbkey.ErrLocked) {
+			t.Fatalf("Run: %v; want ErrLocked", err)
+		}
+		assertSnapshot(t, w.dir, before)
+	})
+	t.Run("pending resumed", func(t *testing.T) {
+		w := plainWorkspace(t)
+		p, err := w.store.Mint(w.dir) // a run that crashed between its mint and its export
+		if err != nil {
+			t.Fatal(err)
+		}
+		id := p.Sidecar().KeyID
+		w.restart()
+		w.mustRun()
+		if got := w.sidecar().KeyID; got != id || w.seCreated() != 1 {
+			t.Errorf("key %s (want %s), %d SE keys", got, id, w.seCreated())
+		}
+		w.assertNoLeftovers()
+	})
+	t.Run("nothing: minted", func(t *testing.T) {
+		w := plainWorkspace(t)
+		w.mustRun()
+		if w.seCreated() != 1 || w.sidecar().Kind != dbkey.KindMac {
+			t.Errorf("%d SE keys, sidecar %+v", w.seCreated(), w.sidecar())
+		}
+	})
+	t.Run("swapped file and a failing sidecar key", func(t *testing.T) {
+		w, _ := swappedWorkspace(t, Files[1])
+		w.kc.Fail("GetWrapped", dbkey.ErrLocked)
+		before := snapshot(t, w.dir)
+		created, calls := w.seCreated(), w.calls("CreateSEKey")
+		if _, err := w.run(); !errors.Is(err, dbkey.ErrLocked) {
+			t.Fatalf("Run: %v; want the table's ErrLocked row", err)
+		}
+		assertSnapshot(t, w.dir, before)
+		if w.seCreated() != created || w.calls("CreateSEKey") != calls {
+			t.Error("minted")
+		}
+	})
+}
+
+// TestRun_RollbackPendingOutcomes covers DropPending's two refusals after a
+// rollback: an opener promoted the pending key meanwhile (fs.ErrExist), or
+// an encrypted file still needs it (ErrPendingInUse). Neither fails the run:
+// the next step 0 takes the key that is left.
+func TestRun_RollbackPendingOutcomes(t *testing.T) {
+	t.Run("promoted by an opener", func(t *testing.T) {
+		w, id := swappedWorkspace(t, Files[0])
+		w.rewrap(id)
+		setVerifyKey(t, func(path string, key []byte) error {
+			// Another process opens the database first: it promotes the
+			// pending key, which loads (it is just not this file's).
+			k, err := dbkey.NewStore(w.kc).Existing(w.dir)
+			clear(k)
+			if err != nil {
+				t.Errorf("the other opener: %v", err)
+			}
+			return db.VerifyKey(path, key)
+		})
+		res, err := w.run()
+		if err != nil {
+			t.Fatalf("Run: %+v, %v", res, err)
+		}
+		if got := w.sidecar().KeyID; got != id {
+			t.Errorf("sidecar key %s, want the promoted %s", got, id)
+		}
+		for _, f := range Files {
+			w.assertState(f, dbfile.Encrypted)
+		}
+		w.assertNoLeftovers()
+		verifyKey = db.VerifyKey
+		w.restart()
+		w.assertRowsIntact()
+	})
+	t.Run("an encrypted file needs it", func(t *testing.T) {
+		w, id := swappedWorkspace(t, Files[0])
+		w.rewrap(id)
+		// agentlog.db encrypted with the pending key: DropPending refuses.
+		enc, err := os.ReadFile(w.path(Files[0]))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(w.path(Files[1]), enc, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		res, err := w.run()
+		if err != nil {
+			t.Fatalf("Run: %+v, %v", res, err)
+		}
+		if got := w.sidecar().KeyID; got != id {
+			t.Errorf("sidecar key %s, want the kept pending %s", got, id)
+		}
+		w.assertState(Files[0], dbfile.Encrypted)
+		w.assertNoLeftovers()
+		w.restart()
+		w.assertRowsIntact()
+	})
+}
+
+func TestRun_RollbackRemovesTheEncryptedWAL(t *testing.T) {
+	w, _ := swappedWorkspace(t, Files[0])
+	if err := os.Remove(w.path(dbkey.PendingFile)); err != nil {
+		t.Fatal(err)
+	}
+	// An opener keyed the encrypted file and left a WAL under its name.
+	for _, c := range []string{"-wal", "-shm"} {
+		if err := os.WriteFile(w.path(Files[0]+c), []byte("encrypted frames"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setHook(t, func(at stage, name string) error {
+		if at == stageExported && name == Files[0] {
+			// The fresh run after the rollback: no foreign WAL beside the
+			// plaintext it exported from.
+			for _, c := range []string{"-wal", "-shm"} {
+				if data, err := os.ReadFile(w.path(Files[0] + c)); err == nil && string(data) == "encrypted frames" {
+					t.Errorf("the encrypted file's %s met the plaintext", c)
+				}
+			}
+		}
+		return nil
+	})
+	if _, err := w.run(); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	w.restart()
+	w.assertRowsIntact()
+}
+
+func TestRun_CleanTempNeedsTheKey(t *testing.T) {
+	t.Run("key opens it", func(t *testing.T) {
+		w := plainWorkspace(t)
+		w.crashAt(stageZeroed, Files[0])
+		w.restart()
+		w.mustRun()
+		w.assertNoLeftovers()
+	})
+	t.Run("key does not load", func(t *testing.T) {
+		w := plainWorkspace(t)
+		w.crashAt(stageZeroed, Files[0])
+		w.restart()
+		w.kc.Fail("GetWrapped", dbkey.ErrLocked)
+		before := snapshot(t, w.dir)
+		if _, err := Run(context.Background(), w.dir, w.opts()); !errors.Is(err, dbkey.ErrLocked) {
+			t.Fatalf("Run: %v; want ErrLocked", err)
+		}
+		assertSnapshot(t, w.dir, before)
+	})
+}
