@@ -68,6 +68,35 @@ final class OnboardingAgentPathConfigTests: XCTestCase {
         XCTAssertEqual(read["plain"] as? Double, 2.5, out)
     }
 
+    /// A `!!float` on an integer spelling reads by Go yaml.v3's int rules
+    /// (underscores dropped, base prefixes, a leading `0` octal, signs);
+    /// what Go would not read as an int keeps its float text.
+    func testSettingReadsAFloatTaggedIntegerByGoRules() throws {
+        let cases: [(String, Double)] = [
+            ("012", 10), ("0o14", 12), ("1_000", 1000), ("0x10", 16), ("12", 12),
+            ("-012", -10), ("+0x10", 16), ("-0b101", -5), ("2.5", 2.5), ("1e3", 1000)
+        ]
+        for (text, want) in cases {
+            let out = try OnboardingAgentPathConfig.settingPath("/new", for: .claude, in: "ratio: !!float \(text)\n")
+            let read = try XCTUnwrap(try Yams.load(yaml: out) as? [String: Any], out)
+            XCTAssertEqual(read["ratio"] as? Double, want, "\(text): \(out)")
+            XCTAssertNil(read["ratio"] as? Int, "\(text): \(out)")
+        }
+    }
+
+    /// An anchored `!!binary` or `!!float` scalar that is rewritten keeps
+    /// what its aliases read: the document re-parses and each alias
+    /// resolves to the same value as its anchor.
+    func testSettingKeepsTheAliasOfARewrittenScalar() throws {
+        let existing = "codex_path: &p !!binary Y29kZXg=\nother: *p\nratio: &r !!float 12\nratio2: *r\n"
+        let out = try OnboardingAgentPathConfig.settingPath("/new", for: .claude, in: existing)
+        let read = try XCTUnwrap(try Yams.load(yaml: out) as? [String: Any], out)
+        XCTAssertEqual(read["codex_path"] as? String, "codex", out)
+        XCTAssertEqual(read["other"] as? String, "codex", out)
+        XCTAssertEqual(read["ratio"] as? Double, 12, out)
+        XCTAssertEqual(read["ratio2"] as? Double, 12, out)
+    }
+
     /// A path YAML would read as another type is written quoted.
     func testSettingQuotesAPathThatReadsAsAnotherType() throws {
         XCTAssertEqual(try OnboardingAgentPathConfig.settingPath("on", for: .claude, in: nil), "agents:\n  claude:\n    path: 'on'\n")

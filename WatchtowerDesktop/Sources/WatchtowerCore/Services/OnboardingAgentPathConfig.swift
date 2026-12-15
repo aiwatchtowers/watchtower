@@ -37,11 +37,14 @@ package enum OnboardingAgentPathConfig {
     /// scalar whose tag disagrees with its written form is rewritten to read
     /// back without it. Kept this way: `!!str` (single-quoted when its plain
     /// text reads as another type), a tag its plain text resolves to (plain,
-    /// `!!int "12"` → `12`), `!!float` on an integer's text (written as a
-    /// float, `!!float 12` → `12.0`) and `!!binary` (written as a string of
-    /// the text Go reads from it, `goText(binary:)`). Any other tag that
-    /// disagrees with its text is dropped. Every other node, anchors
-    /// included, stays as composed.
+    /// `!!int "12"` → `12`), `!!float` on an integer spelling (written as the
+    /// float Go reads by its int rules, `goInt`: `!!float 012` → `10.0`,
+    /// `!!float 0x10` → `16.0`) and `!!binary` (written as a string of the
+    /// text Go reads from it, `goText(binary:)`). Any other tag that
+    /// disagrees with its text is dropped. A rewritten scalar keeps its
+    /// anchor field; Yams holds composed anchors weakly, so by the time the
+    /// tree is written an alias is a copy of its anchored value and reads
+    /// back as the same value. Every other node stays as composed.
     private static func keepingTagTypes(_ node: Node) -> Node {
         switch node {
         case var .scalar(scalar):
@@ -49,10 +52,15 @@ package enum OnboardingAgentPathConfig {
             let str = Tag.Name.str.rawValue
             if tag == Tag.Name.binary.rawValue,
                let data = Data(base64Encoded: scalar.string, options: .ignoreUnknownCharacters) {
-                return .scalar(Node.Scalar(goText(binary: data), Tag(.str), .doubleQuoted))
+                // Changed in place, so the scalar keeps its anchor.
+                scalar.string = goText(binary: data)
+                scalar.tag = Tag(.str)
+                scalar.style = .doubleQuoted
+                return .scalar(scalar)
             }
             let plainReads = Node(scalar.string).tag.rawValue
-            if tag == Tag.Name.float.rawValue, plainReads != tag, let number = Double(scalar.string),
+            if tag == Tag.Name.float.rawValue, plainReads != tag,
+               let number = goInt(scalar.string).map(Double.init) ?? Double(scalar.string),
                Node("\(number)").tag.rawValue == tag {
                 scalar.string = "\(number)"
                 scalar.style = .plain
@@ -76,6 +84,38 @@ package enum OnboardingAgentPathConfig {
         default:
             return node
         }
+    }
+
+    /// An integer spelling as Go yaml.v3 reads it (`resolve`): underscores
+    /// dropped, then `strconv.ParseInt` with base 0 — a sign, `0x` / `0o` /
+    /// `0b` (either case), a leading `0` octal. Nil when Go would not read
+    /// `text` as an int64.
+    private static func goInt(_ text: String) -> Int64? {
+        var digits = Substring(text.replacingOccurrences(of: "_", with: ""))
+        var negative = false
+        if let sign = digits.first, sign == "-" || sign == "+" {
+            negative = sign == "-"
+            digits = digits.dropFirst()
+        }
+        var radix = 10
+        switch digits.prefix(2).lowercased() {
+        case "0x": radix = 16
+        case "0o": radix = 8
+        case "0b": radix = 2
+        default: break
+        }
+        if radix != 10 {
+            digits = digits.dropFirst(2)
+        } else if digits.count > 1, digits.first == "0" {
+            radix = 8
+            digits = digits.dropFirst()
+        }
+        guard let first = digits.first, first != "+", first != "-",
+              let magnitude = UInt64(digits, radix: radix) else { return nil }
+        if negative {
+            return magnitude <= UInt64(Int64.max) + 1 ? Int64(truncatingIfNeeded: 0 &- magnitude) : nil
+        }
+        return magnitude <= UInt64(Int64.max) ? Int64(magnitude) : nil
     }
 
     /// `!!binary` bytes as Go reads them into a string: their UTF-8 text;
