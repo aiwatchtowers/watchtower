@@ -127,9 +127,9 @@ package enum OnboardingAgentPathConfig {
         let name = keyPath.isEmpty ? part : "\(keyPath).\(part)"
         // A merge key, alias or anchor here could supply or share the map:
         // a literal one written in its place would shadow or fork it (Go's
-        // `config.ErrAgentPathsShared`). A merge key is one whose tag
-        // resolves to `!!merge` (`GoYAMLText.isMergeKey`: a plain `<<`; a
-        // quoted "<<" is a string). Merges are never resolved.
+        // `config.ErrAgentPathsShared`). A merge key is one Go reads as one
+        // (`GoYAMLText.isMergeKey`: a plain `<<`, `! <<` included; a quoted
+        // "<<" is a string). Merges are never resolved.
         if map.anchor != nil || map.keys.contains(where: GoYAMLText.isMergeKey) {
             throw AgentPathConfig.Unreadable(reason: "\(keyPath.isEmpty ? "config.yaml" : keyPath) comes through "
                 + "a YAML merge key, alias or anchor; nothing was written")

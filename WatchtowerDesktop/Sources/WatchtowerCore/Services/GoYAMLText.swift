@@ -57,10 +57,17 @@ package enum GoYAMLText {
         try textualBinaries(node, keyPath: "", refuse: refuse)
     }
 
-    /// Whether a mapping key merges (`<<`): its resolved tag is `!!merge`
-    /// (a plain `<<`; a quoted "<<" is a string).
+    /// Whether a mapping key merges (`<<`), as Go's yaml.v3 reads it: its
+    /// resolved tag is `!!merge` (a plain `<<`), or it is a plain `<<` under
+    /// the non-specific `!` tag, which Go merges and Yams reads as a string.
+    /// Yams resolves `!` to `!!str` while composing, so a plain `<<` that
+    /// resolves to `!!str` counts: an explicit `!!str <<` (a string to Go)
+    /// is counted too, refusing a write that might have been safe, never
+    /// writing one that is not. A quoted "<<" is a string to both.
     package static func isMergeKey(_ key: Node) -> Bool {
-        key.tag.rawValue == Tag.Name.merge.rawValue
+        guard case let .scalar(scalar) = key, scalar.string == "<<" else { return false }
+        let tag = key.tag.rawValue
+        return tag == Tag.Name.merge.rawValue || (scalar.style == .plain && tag == Tag.Name.str.rawValue)
     }
 
     /// The first value in `value` (a config as Yams loads it) that is still

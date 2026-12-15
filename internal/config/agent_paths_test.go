@@ -402,6 +402,8 @@ func TestConfigAgentPathMigrationSkipsMergeKeys(t *testing.T) {
 		"agents merges a map":        "base: &base\n  claude:\n    path: /opt/inherited\nagents:\n  <<: *base\ncodex_path: /opt/old-codex\n",
 		"agents is an alias":         "base: &base\n  claude:\n    path: /opt/inherited\nagents: *base\ncodex_path: /opt/old-codex\n",
 		"agents is anchored":         "agents: &base\n  claude:\n    path: /opt/inherited\nother: *base\ncodex_path: /opt/old-codex\n",
+		// yaml.v3 resolves a plain << under the non-specific ! tag as a merge too.
+		"agents merges through a ! <<": "base: &base\n  claude:\n    path: /opt/inherited\nagents:\n  ! <<: *base\ncodex_path: /opt/old-codex\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			path := writeAgentConfig(t, body)

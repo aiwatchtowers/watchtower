@@ -226,7 +226,9 @@ final class OnboardingAgentPathConfigTests: XCTestCase {
             "base: &base\n  claude:\n    path: /opt/inherited\nagents:\n  <<: *base\n",
             "base: &base\n  claude:\n    path: /opt/inherited\nagents: *base\n",
             "agents: &base\n  claude:\n    path: /opt/inherited\nother: *base\n",
-            "agents:\n  codex: &c\n    path: /opt/x\nother: *c\n"
+            "agents:\n  codex: &c\n    path: /opt/x\nother: *c\n",
+            // Go's yaml.v3 merges a plain << under the non-specific ! tag too.
+            "base: &base\n  claude:\n    path: /opt/inherited\nagents:\n  ! <<: *base\n"
         ] {
             XCTAssertThrowsError(try OnboardingAgentPathConfig.settingPath("/c", for: .codex, in: content), content) { error in
                 XCTAssertTrue(error.localizedDescription.contains("merge key, alias or anchor"), "\(error)")
