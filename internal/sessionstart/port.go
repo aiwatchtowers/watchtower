@@ -94,8 +94,23 @@ func (p *Port) Close() error {
 // Live reads the session from the host's list, this workspace's scope only.
 func (p *Port) Live(ctx context.Context, sessionID int64) (handlers.LiveRun, bool, error) {
 	info, ok, err := p.find(ctx, sessionID)
-	if err != nil || !ok {
+	if err != nil {
 		return handlers.LiveRun{}, false, err
+	}
+	if !ok || info.Exited {
+		// A run still live in an earlier session host (#3134) is the
+		// session's live run (StopLaunch stops it there; typing into it is
+		// not offered: Deliver and Interrupt read the primary host only).
+		lr, lok, lerr := p.d.legacyRunOf(ctx, sessionID)
+		if lerr != nil {
+			return handlers.LiveRun{}, false, lerr
+		}
+		if lok {
+			info, ok = lr.Info, true
+		}
+	}
+	if !ok {
+		return handlers.LiveRun{}, false, nil
 	}
 	l := handlers.LiveRun{SessionID: sessionID, Run: info.Launch, Agent: info.Agent, Exited: info.Exited}
 	if info.StartedAtMs > 0 {
@@ -126,6 +141,15 @@ func (p *Port) RunsWithPrompts(ctx context.Context) (runs map[int64]time.Time, p
 		if errors.Is(err, errPortClosed) {
 			return nil, nil, err
 		}
+		// No primary host: the earlier hosts' live runs (#3134) are still
+		// live; none there keeps ErrHostNotRunning.
+		legacy, lerr := p.d.legacyLive(ctx)
+		if lerr != nil {
+			return nil, nil, lerr
+		}
+		if len(legacy) > 0 {
+			return withLegacyRuns(nil, legacy), map[int64]bool{}, nil
+		}
 		return nil, nil, fmt.Errorf("%w: %w", ErrHostNotRunning, err)
 	}
 	list, err := c.List(ctx)
@@ -134,7 +158,11 @@ func (p *Port) RunsWithPrompts(ctx context.Context) (runs map[int64]time.Time, p
 		return nil, nil, fmt.Errorf("listing the session host: %w", err)
 	}
 	runs, prompts = liveRunSnapshot(list, p.d.scope())
-	return runs, prompts, nil
+	legacy, err := p.d.legacyLive(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	return withLegacyRuns(runs, legacy), prompts, nil
 }
 
 func liveRunSnapshot(list []sessionhost.SessionInfo, scope string) (runs map[int64]time.Time, prompts map[int64]bool) {
@@ -298,6 +326,10 @@ func (p *Port) Stop(ctx context.Context, sessionID int64) error {
 	}
 	err = stopOn(ctx, c, p.d.scope(), sessionID)
 	p.control.done(c, err)
+	if err != nil {
+		return err
+	}
+	_, err = p.d.stopLegacy(ctx, sessionID, 0)
 	return err
 }
 
@@ -307,6 +339,24 @@ func (p *Port) StopLaunch(ctx context.Context, sessionID int64, launch uint64) e
 	c, err := p.control.get(ctx)
 	if err != nil {
 		return err
+	}
+	list, err := c.List(ctx)
+	if err != nil {
+		p.control.done(c, err)
+		return fmt.Errorf("listing the session host: %w", err)
+	}
+	if info, ok := findRun(list, p.d.scope(), sessionID); !ok || info.Exited {
+		// Nothing live here: the launch Live read may be an earlier
+		// session host's (#3134).
+		p.control.done(c, nil)
+		stopped, lerr := p.d.stopLegacy(ctx, sessionID, launch)
+		if lerr != nil {
+			return lerr
+		}
+		if stopped || launch == 0 {
+			return nil
+		}
+		return ErrRunChanged
 	}
 	err = stopLaunchOn(ctx, c, p.d.scope(), sessionID, launch)
 	if errors.Is(err, ErrRunChanged) {

@@ -34,9 +34,40 @@ final class SessionHostPathsFixtureTests: XCTestCase {
                 case homeSuffix = "home_suffix"
             }
         }
+        /// The darwin host socket folder (#3134): the per-user temp folder,
+        /// whatever TMPDIR says; `/tmp` without one.
+        struct HostDir: Decodable {
+            let userTemp: String
+            let tmpdir: String
+            let want: String
+            enum CodingKeys: String, CodingKey {
+                case userTemp = "user_temp"
+                case tmpdir
+                case want
+            }
+        }
+        /// The earlier host sockets a reader also asks (#3134).
+        struct Legacy: Decodable {
+            let bundleID: String
+            let primary: String
+            let processTemp: String
+            let want: [String]
+            enum CodingKeys: String, CodingKey {
+                case bundleID = "bundle_id"
+                case primary
+                case processTemp = "process_temp"
+                case want
+            }
+        }
         let socket: [Socket]
         let scope: [Scope]
         let home: [Home]
+        let hostDir: [HostDir]
+        let legacy: [Legacy]
+        enum CodingKeys: String, CodingKey {
+            case socket, scope, home, legacy
+            case hostDir = "host_dir"
+        }
     }
 
     func testGoAndSwiftAgreeOnSocketAndScope() throws {
@@ -55,10 +86,69 @@ final class SessionHostPathsFixtureTests: XCTestCase {
         for c in fixture.scope {
             XCTAssertEqual(SessionHostPaths.scope(databasePath: c.dbPath), c.want, c.dbPath)
         }
+        XCTAssertFalse(fixture.hostDir.isEmpty)
+        for c in fixture.hostDir {
+            // TMPDIR is in the case to show it does not decide: Swift never reads it here.
+            XCTAssertEqual(SessionHostPaths.hostSocketDir(userTempDir: c.userTemp.isEmpty ? nil : c.userTemp), c.want, c.tmpdir)
+        }
+        XCTAssertFalse(fixture.legacy.isEmpty)
+        for c in fixture.legacy {
+            XCTAssertEqual(SessionHostPaths.legacySocketPaths(bundleID: c.bundleID, primary: c.primary, processTempDir: c.processTemp),
+                           c.want, "\(c.primary) \(c.processTemp)")
+        }
         XCTAssertFalse(fixture.home.isEmpty)
         for c in fixture.home {
             XCTAssertEqual(SessionHostPaths.scope(databasePath: c.dbPath),
                            SessionHostPaths.scope(databasePath: NSHomeDirectory() + c.homeSuffix), c.dbPath)
         }
+    }
+
+    /// The app's host socket is in the per-user temp folder `getconf
+    /// DARWIN_USER_TEMP_DIR` names (the Go twin's oracle too), never in
+    /// TMPDIR: a client without TMPDIR reaches the same host (#3134).
+    func testHostSocketIsInThePerUserTempFolder() throws {
+        let getconf = Process()
+        getconf.executableURL = URL(fileURLWithPath: "/usr/bin/getconf")
+        getconf.arguments = ["DARWIN_USER_TEMP_DIR"]
+        let out = Pipe()
+        getconf.standardOutput = out
+        try getconf.run()
+        getconf.waitUntilExit()
+        let dir = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        XCTAssertFalse(dir.isEmpty)
+        XCTAssertEqual(SessionHostPaths.userTempDir(), dir)
+        XCTAssertEqual(SessionHostPaths.hostSocketPath(bundleID: "com.example.test"),
+                       SessionHostPaths.socketPath(bundleID: "com.example.test", tempDir: dir))
+    }
+
+    /// `socketListens`: no file and a stale file (nothing listens) are
+    /// false; a listening socket is true.
+    func testSocketListens() throws {
+        let dir = try FileManager.default.url(for: .itemReplacementDirectory, in: .userDomainMask,
+                                              appropriateFor: FileManager.default.temporaryDirectory, create: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let path = dir.appendingPathComponent("l.sock").path
+        XCTAssertFalse(SessionHostPaths.socketListens(path), "no file")
+
+        let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+        XCTAssertGreaterThanOrEqual(fd, 0)
+        var address = sockaddr_un()
+        address.sun_family = sa_family_t(AF_UNIX)
+        address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
+        let bytes = Array(path.utf8)
+        withUnsafeMutableBytes(of: &address.sun_path) { raw in
+            raw.copyBytes(from: bytes)
+            raw[bytes.count] = 0
+        }
+        let bound = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+        }
+        XCTAssertEqual(bound, 0)
+        XCTAssertEqual(Darwin.listen(fd, 4), 0)
+        XCTAssertTrue(SessionHostPaths.socketListens(path), "a listening host")
+        Darwin.close(fd)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: path), "the stale file stays")
+        XCTAssertFalse(SessionHostPaths.socketListens(path), "a stale file: nothing listens")
     }
 }

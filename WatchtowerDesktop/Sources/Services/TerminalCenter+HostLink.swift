@@ -40,6 +40,10 @@ extension TerminalCenter {
         /// nothing is launched, so no second agent can start beside one
         /// still running.
         case unknown(String)
+        /// The row's live run is in an earlier session host (the socket;
+        /// #3134): not adopted — nothing is launched, and the owner stops
+        /// it there or uses Start fresh.
+        case elsewhere(String)
     }
 
     /// Before a relaunch of `session` (Restart, an open of a stopped
@@ -48,21 +52,34 @@ extension TerminalCenter {
     /// is adopted, so no `--resume` starts a second agent on one
     /// transcript; any other live run of the row goes to `extraHostRuns`.
     /// A host that does not answer (even one only slow under load) is no
-    /// answer: `.unknown`. Only with no client at all may the launch go
-    /// ahead (it then says why in its pane).
+    /// answer: `.unknown`. With none there, a live run of the row in an
+    /// earlier session host (#3134) is `.elsewhere`, one that does not
+    /// answer `.unknown`. Only with no client at all and no such run may
+    /// the launch go ahead (it then says why in its pane).
     func adoptLiveHostRun(_ session: TerminalSession) async -> LiveHostRun {
         if states[session.id] == .running { return .shown }
         switch await liveHostRuns(of: session.id) {
         case .noClient:
-            return .none
+            return await legacyHostRun(of: session.id)
         case let .unreachable(reason):
             return .unknown(reason)
         case let .listed(_, runs):
             if states[session.id] == .running { return .shown }
-            guard let newest = runs.first else { return .none }
+            guard let newest = runs.first else { return await legacyHostRun(of: session.id) }
             adopt(session, info: newest)
             setExtraHostRuns(Array(runs.dropFirst()), row: session.id)
             return .shown
+        }
+    }
+
+    /// `.elsewhere` when an earlier session host holds a live run of row
+    /// `id`, `.unknown` when one that listens does not answer, else `.none`.
+    private func legacyHostRun(of id: Int64) async -> LiveHostRun {
+        switch await legacyHostRuns(rows: [id]) {
+        case let .unreachable(reason):
+            return .unknown(reason)
+        case let .listed(runs):
+            return runs.first.map { .elsewhere($0.host.socketPath) } ?? .none
         }
     }
 
@@ -75,14 +92,35 @@ extension TerminalCenter {
     /// the shown run (or there is no session host client). `session`: the
     /// row, for a caller that already let go of it (Start fresh), so it stays
     /// known to its workbench and the live-agent checks while its runs stop.
+    ///
+    /// The row's live runs in an earlier session host (#3134) stop too, by
+    /// their pid, and are forgotten there; one that listens but does not
+    /// answer stops nothing (its reason is returned).
     func stopLiveHostRuns(of id: Int64, session: TerminalSession? = nil) async -> String? {
-        switch await liveHostRuns(of: id) {
-        case .noClient:
-            setExtraHostRuns([], row: id)
-            return nil
-        case let .unreachable(reason):
+        let primary = await liveHostRuns(of: id)
+        if case let .unreachable(reason) = primary {
             NSLog("TerminalCenter: could not stop session %lld's other runs: %@", id, reason)
             return reason
+        }
+        // Asked before anything stops: an earlier host that does not answer
+        // leaves every run as it was.
+        let legacy: [LegacyHostRun]
+        switch await legacyHostRuns(rows: [id]) {
+        case let .unreachable(reason):
+            NSLog("TerminalCenter: could not stop session %lld's runs in an earlier session host: %@", id, reason)
+            return reason
+        case let .listed(runs):
+            legacy = runs
+        }
+        await withTaskGroup(of: Void.self) { group in
+            for run in legacy {
+                group.addTask { @MainActor in await self.stopStray(run.info, host: run.host) }
+            }
+        }
+        switch primary {
+        case .noClient, .unreachable:
+            setExtraHostRuns([], row: id)
+            return nil
         case let .listed(host, runs):
             // Tracked while they stop, so a quit meanwhile waits for them.
             if !runs.isEmpty { setExtraHostRuns(runs, row: id, session: session) }
@@ -101,6 +139,47 @@ extension TerminalCenter {
     /// The owner's Reconnect on a disconnected session (#1086).
     func reconnect(sessionID: Int64) {
         (process(for: sessionID) as? HostedTerminalSession)?.reconnectNow()
+    }
+
+    /// A live run in an earlier session host (#3134), with the host.
+    struct LegacyHostRun {
+        let host: SessionHostClient
+        let info: SessionHostSessionInfo
+    }
+
+    enum LegacyHostRuns {
+        /// An earlier host listens but does not answer: the reason, naming
+        /// its socket.
+        case unreachable(String)
+        /// This workspace's live runs of the asked rows, newest first.
+        case listed([LegacyHostRun])
+    }
+
+    /// This workspace's live runs in the earlier session hosts
+    /// (`legacySessionHosts`; #3134, owner ask #2687) of `rows` (nil: of
+    /// every row). A socket with no file, or one nothing listens on, is no
+    /// host — so is one that stops listening while asked (it went away).
+    /// One that listens but does not connect, list or answer within the
+    /// client's bounds is `.unreachable`: a caller then starts nothing.
+    func legacyHostRuns(rows: Set<Int64>? = nil) async -> LegacyHostRuns {
+        var found: [LegacyHostRun] = []
+        for host in legacySessionHosts where legacyHostListens(host.socketPath) {
+            let listed: [SessionHostSessionInfo]
+            do {
+                guard await host.ensureRunning() else { throw SessionHostError.disconnected }
+                listed = try await host.list()
+            } catch {
+                if !legacyHostListens(host.socketPath) { continue }
+                NSLog("TerminalCenter: the earlier session host at %@ does not answer: %@",
+                      host.socketPath, String(describing: error))
+                return .unreachable("the earlier session host at \(host.socketPath) does not answer: \(error.localizedDescription)")
+            }
+            let scope = sessionHostScope
+            found += listed
+                .filter { !$0.exited && $0.scope == scope && (rows?.contains($0.row) ?? true) }
+                .map { LegacyHostRun(host: host, info: $0) }
+        }
+        return .listed(found.sorted { $0.info.startedAtMs > $1.info.startedAtMs })
     }
 
     private enum HostRuns {

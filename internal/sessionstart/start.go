@@ -76,6 +76,11 @@ type Deps struct {
 	DB                      *db.DB
 	Socket, CLIPath, DBPath string
 	Clock                   func() time.Time
+	// LegacySockets are earlier darwin host sockets a live run of a row may
+	// still sit in (#3134, legacy.go): asked, never started. nil with Socket
+	// "" = sessionhost.LegacySockets of the default socket; nil with Socket
+	// set = none.
+	LegacySockets []string
 
 	// Shell is the owner's login shell ("" = $SHELL, else FallbackShell).
 	Shell string
@@ -580,7 +585,7 @@ func (s *newStart) refuseIfRunning(ctx context.Context) error {
 	c, done, err := s.d.lease(ctx)
 	if err != nil {
 		if hostAbsent(err) {
-			return nil
+			return s.refuseIfLegacy(ctx)
 		}
 		return err
 	}
@@ -592,7 +597,19 @@ func (s *newStart) refuseIfRunning(ctx context.Context) error {
 	if info, ok := findRun(list, s.d.scope(), s.id); ok && !info.Exited {
 		return ErrAlreadyLaunched
 	}
-	return nil
+	return s.refuseIfLegacy(ctx)
+}
+
+// refuseIfLegacy is ErrAlreadyLaunched (with the LegacyRunError) when the
+// row runs in an earlier session host (#3134); an earlier host that cannot
+// be asked is an error, never a launch beside its run.
+func (s *newStart) refuseIfLegacy(ctx context.Context) error {
+	err := s.d.refuseLegacy(ctx, s.id)
+	var lr *LegacyRunError
+	if errors.As(err, &lr) {
+		return fmt.Errorf("%w: %w", ErrAlreadyLaunched, err)
+	}
+	return err
 }
 
 // hostAbsent reports a lease error that shows no host serves the socket:
@@ -1189,6 +1206,19 @@ func (s *newStart) occupied(ctx context.Context, c *sessionhost.Client) (occupie
 			live[info.Row] = info
 		}
 	}
+	// Runs still live in an earlier session host (#3134) work in their
+	// folders too; when such a host cannot be asked, the folder counts as
+	// taken (the start goes to a worktree rather than beside an agent).
+	legacy, lerr := s.d.legacyLive(ctx)
+	if lerr != nil {
+		log.Printf("sessionstart: session %d: %v; the folder counts as taken", s.id, lerr)
+		occupied = true
+	}
+	for _, r := range legacy {
+		if _, ok := live[r.Info.Row]; !ok {
+			live[r.Info.Row] = r.Info
+		}
+	}
 	args := append(workbenchfolders.SessionRowsArgs(s.wb.bench, s.wb.home), s.id)
 	rows, err := s.d.DB.QueryContext(ctx, `SELECT id, folder_path, COALESCE(worktree_branch, ''),
 		COALESCE(agent_cwd, ''), COALESCE(agent_cwd_at, '')
@@ -1452,6 +1482,11 @@ func reopen(ctx context.Context, d Deps, r existingRow) (handlers.StartResult, e
 	}
 	if info, ok := findRun(list, d.scope(), r.id); ok && !info.Exited {
 		return handlers.StartResult{SessionID: r.id, State: StateRunning}, nil
+	}
+	// A live run in an earlier session host (#3134) is never relaunched
+	// beside: refused with the reason (not adopted).
+	if err := d.refuseLegacy(ctx, r.id); err != nil {
+		return handlers.StartResult{}, err
 	}
 	if !known {
 		return handlers.StartResult{}, &handlers.AgentNotFoundError{Agent: r.kind}

@@ -15,6 +15,7 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/fsutil"
 	"watchtower/internal/sessioncleanup"
+	"watchtower/internal/sessionhost"
 )
 
 var workbenchCleanupCmd = &cobra.Command{
@@ -133,6 +134,39 @@ func waitCleanupLock(ctx context.Context, path string, notice io.Writer, wait ti
 	return unlock, nil
 }
 
+// cleanupLegacyLive is the rows of this workspace still live in an earlier
+// darwin session host (#3134; none off darwin). A var for the tests.
+var cleanupLegacyLive = func(ctx context.Context) ([]int64, error) {
+	cfg, err := loadWorkbenchCLIConfig()
+	if err != nil {
+		return nil, fmt.Errorf("loading config: %w", err)
+	}
+	primary, err := sessionhost.DefaultSocket()
+	if err != nil {
+		return nil, nil //nolint:nilerr // an unusable Linux socket folder: no earlier host off darwin
+	}
+	runs, err := sessionhost.LegacyLive(ctx, sessionhost.LegacySockets(primary), sessionhost.Scope(cfg.DBPath()))
+	if err != nil {
+		return nil, fmt.Errorf("reading the live sessions: %w", err)
+	}
+	ids := make([]int64, 0, len(runs))
+	for _, r := range runs {
+		ids = append(ids, r.Info.Row)
+	}
+	return ids, nil
+}
+
+// addLegacyLive adds the rows live in an earlier darwin session host to the
+// request's live sessions (#3134).
+func addLegacyLive(ctx context.Context, req *sessioncleanup.Request) error {
+	legacy, err := cleanupLegacyLive(ctx)
+	if err != nil {
+		return err
+	}
+	req.LiveSessions = append(req.LiveSessions, legacy...)
+	return nil
+}
+
 func runWorkbenchCleanup(cmd *cobra.Command, _ []string) error {
 	f := workbenchCleanupFlags
 	req, err := cleanupRequest(f, cmd.Flags().Changed("session"), os.LookupEnv)
@@ -147,6 +181,12 @@ func runWorkbenchCleanup(cmd *cobra.Command, _ []string) error {
 	ctx := cmd.Context()
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	// The Desktop's --live-session list knows only its own session host: a
+	// row still live in an earlier darwin host (#3134) is live too, and one
+	// that cannot be asked stops the cleanup rather than read as ended.
+	if err := addLegacyLive(ctx, &req); err != nil {
+		return err
 	}
 	var stream *streamObserver
 	if f.stream {

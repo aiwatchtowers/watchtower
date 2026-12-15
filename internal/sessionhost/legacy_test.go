@@ -1,0 +1,266 @@
+package sessionhost
+
+import (
+	"context"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// #3134: the earlier darwin host sockets are asked only on darwin, only
+// when they differ from the primary socket, and never under the socket
+// override (a test workspace or a pinned host has no legacy host).
+func TestLegacySocketsOnlyOnDarwinWithoutTheOverride(t *testing.T) {
+	if got := legacySocketsFor("linux", "/run/user/1/watchtower-sh-0e9113c5.sock", "/tmp"); got != nil {
+		t.Fatalf("linux legacy sockets = %q, want none", got)
+	}
+	t.Setenv(SocketEnv, "/var/folders/x/T/pinned.sock")
+	if got := LegacySockets("/var/folders/x/T/pinned.sock"); got != nil {
+		t.Fatalf("legacy sockets under %s = %q, want none", SocketEnv, got)
+	}
+}
+
+// launchScoped launches a long-running shell as row in scope on the host at
+// path and returns its info; exit makes it exit at once instead.
+func launchScoped(t *testing.T, path, scope string, row int64, exit bool) SessionInfo {
+	t.Helper()
+	c, err := Dial(ctxT(t), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	script := "echo ready; sleep 60"
+	if exit {
+		script = "exit 0"
+	}
+	info, err := c.Launch(ctxT(t), LaunchReq{
+		Row: row, Run: "r1", Executable: "/bin/sh", Args: []string{"-c", script},
+		Cwd: os.TempDir(), Cols: 80, Rows: 24, Scope: scope, Detach: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return info
+}
+
+// A legacy host's live runs of the scope are listed with the socket they
+// answer on; another scope's run and an exited run are not.
+func TestLegacyLiveListsTheScopesLiveRuns(t *testing.T) {
+	path := startServer(t, Options{})
+	launchScoped(t, path, "ws-a", 5, false)
+	launchScoped(t, path, "ws-b", 6, false)
+	launchScoped(t, path, "ws-a", 7, true)
+	waitExited(t, path, 7)
+	t.Cleanup(func() { stopAll(t, path) })
+
+	runs, err := LegacyLive(ctxT(t), []string{path}, "ws-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runs) != 1 || runs[0].Info.Row != 5 || runs[0].Socket != path {
+		t.Fatalf("legacy live = %+v, want row 5 on %s", runs, path)
+	}
+}
+
+// No socket file: no legacy host, no live run, nothing dialled.
+func TestLegacyLiveWithoutASocketFileIsNone(t *testing.T) {
+	runs, err := LegacyLive(ctxT(t), []string{filepath.Join(t.TempDir(), "none.sock")}, "ws-a")
+	if err != nil || len(runs) != 0 {
+		t.Fatalf("legacy live without a socket = %+v, %v, want none", runs, err)
+	}
+}
+
+// A stale socket file (the legacy host crashed and left it; nothing
+// listens): no live run.
+func TestLegacyLiveOnAStaleSocketIsNone(t *testing.T) {
+	path := socketPath(t)
+	l, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.(*net.UnixListener).SetUnlinkOnClose(false)
+	_ = l.Close()
+	if _, err := os.Lstat(path); err != nil {
+		t.Fatalf("the stale socket file is gone: %v", err)
+	}
+	runs, err := LegacyLive(ctxT(t), []string{path}, "ws-a")
+	if err != nil || len(runs) != 0 {
+		t.Fatalf("legacy live on a stale socket = %+v, %v, want none", runs, err)
+	}
+}
+
+// hangingHost accepts connections and answers nothing.
+func hangingHost(t *testing.T) string {
+	t.Helper()
+	path := socketPath(t)
+	l, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var conns []net.Conn
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			nc, err := l.Accept()
+			if err != nil {
+				return
+			}
+			conns = append(conns, nc)
+		}
+	}()
+	t.Cleanup(func() {
+		_ = l.Close()
+		<-done
+		for _, nc := range conns {
+			_ = nc.Close()
+		}
+	})
+	return path
+}
+
+// A legacy host that listens but never answers may own a run: an error
+// naming its socket within legacyTimeout, never "no live run" and never a
+// wait without end.
+func TestLegacyLiveOnAHungHostIsAnErrorWithinTheBound(t *testing.T) {
+	old := legacyTimeout
+	legacyTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { legacyTimeout = old })
+	path := hangingHost(t)
+	start := time.Now()
+	_, err := LegacyLive(ctxT(t), []string{path}, "ws-a")
+	if err == nil || !strings.Contains(err.Error(), path) {
+		t.Fatalf("legacy live on a hung host = %v, want an error naming %s", err, path)
+	}
+	if took := time.Since(start); took > 5*time.Second {
+		t.Fatalf("a hung legacy host held the caller %s", took)
+	}
+}
+
+// A legacy host that dies mid-handshake (accepts, then closes) cannot be
+// asked: an error, not "no live run".
+func TestLegacyLiveOnAHostDyingMidHandshakeIsAnError(t *testing.T) {
+	path := socketPath(t)
+	l, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			nc, err := l.Accept()
+			if err != nil {
+				return
+			}
+			_, _, _ = ReadFrame(nc)
+			_ = nc.Close()
+		}
+	}()
+	t.Cleanup(func() { _ = l.Close(); <-done })
+	if _, err := LegacyLive(ctxT(t), []string{path}, "ws-a"); err == nil {
+		t.Fatal("a host dying mid-handshake read as no live run")
+	}
+}
+
+// A legacy host that went away (its listener closed and the socket
+// removed) is asked afresh by every call: none once it is gone.
+func TestLegacyLiveAfterTheHostIsGoneIsNone(t *testing.T) {
+	path := socketPath(t)
+	l, err := Listen(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- NewServer(Options{}).Serve(ctx, l) }()
+	if _, err := LegacyLive(ctxT(t), []string{path}, "ws-a"); err != nil {
+		t.Fatalf("a running legacy host: %v", err)
+	}
+	cancel()
+	<-done
+	runs, err := LegacyLive(ctxT(t), []string{path}, "ws-a")
+	if err != nil || len(runs) != 0 {
+		t.Fatalf("legacy live after the host went = %+v, %v, want none", runs, err)
+	}
+}
+
+// waitExited waits (bounded) until the host at path lists row exited.
+func waitExited(t *testing.T, path string, row int64) {
+	t.Helper()
+	c, err := Dial(ctxT(t), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		list, err := c.List(ctxT(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, info := range list {
+			if info.Row == row && info.Exited {
+				return
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("row %d never exited", row)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// stopAll stops every live run on the host at path.
+func stopAll(t *testing.T, path string) {
+	t.Helper()
+	c, err := Dial(context.Background(), path)
+	if err != nil {
+		return
+	}
+	defer func() { _ = c.Close() }()
+	list, _ := c.List(context.Background())
+	for _, info := range list {
+		if !info.Exited {
+			_, _ = c.Stop(context.Background(), StopReq{Row: info.Row, Run: info.Run, Launch: info.Launch})
+		}
+	}
+}
+
+// ScopeLiveRows (a folder remove, a bench merge) counts the primary host's
+// live rows and the earlier host's; no primary socket file is no run there
+// (nothing started); a hung earlier host is an error, never a lower count.
+func TestScopeLiveRowsCountsBothHosts(t *testing.T) {
+	primary := startServer(t, Options{})
+	legacy := startServer(t, Options{})
+	launchScoped(t, primary, "ws-a", 1, false)
+	launchScoped(t, legacy, "ws-a", 2, false)
+	launchScoped(t, legacy, "ws-b", 3, false)
+	t.Cleanup(func() { stopAll(t, primary); stopAll(t, legacy) })
+
+	rows, err := scopeLiveRows(ctxT(t), primary, []string{legacy}, "ws-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 2 || !rows[1] || !rows[2] {
+		t.Fatalf("live rows = %v, want 1 and 2", rows)
+	}
+
+	absent := filepath.Join(t.TempDir(), "absent.sock")
+	rows, err = scopeLiveRows(ctxT(t), absent, []string{legacy}, "ws-a")
+	if err != nil || len(rows) != 1 || !rows[2] {
+		t.Fatalf("live rows without a primary host = %v, %v, want 2", rows, err)
+	}
+	if _, err := os.Lstat(absent); !os.IsNotExist(err) {
+		t.Fatalf("a host was started at the absent primary socket: %v", err)
+	}
+
+	t.Cleanup(SetLegacyTimeoutForTest(200 * time.Millisecond))
+	hung := hangingHost(t)
+	if _, err := scopeLiveRows(ctxT(t), primary, []string{hung}, "ws-a"); err == nil || !strings.Contains(err.Error(), hung) {
+		t.Fatalf("hung earlier host = %v, want an error naming %s", err, hung)
+	}
+}
