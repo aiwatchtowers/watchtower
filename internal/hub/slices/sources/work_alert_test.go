@@ -1210,3 +1210,35 @@ func TestConfig_GoalChatTextNeedsEveryPhone(t *testing.T) {
 		t.Fatal("one phone without the grant: generic body")
 	}
 }
+
+// A parent goal's report opens a session that shows that goal, never one
+// under a child goal that shows the child's chat (#3048 codex 8); with no
+// such session the alert opens the goal itself.
+func TestWorkAlert_CheckinOfAParentGoalSkipsAChildGoalsSession(t *testing.T) {
+	r := newAlertRig(t)
+	wb := r.workbench("acme")
+	parent, own := r.goal(wb, r.clock().Add(-30*24*time.Hour))
+	execID(t, r.d, `UPDATE watchman_goals SET reached_at = NULL WHERE target_id = ?`, parent)
+	if err := r.d.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: parent, ArmedAt: r.clock().Add(-time.Hour), ArmedBy: "desktop"}); err != nil {
+		t.Fatal(err)
+	}
+	child := execID(t, r.d, `INSERT INTO targets (text, level, custom_label, period_start, period_end, source_type, project_id, parent_id)
+		VALUES ('c', 'custom', 'project', '2026-12-01', '2026-12-01', 'chat', ?, ?)`, wb, parent)
+	execID(t, r.d, `INSERT INTO watchman_goals (target_id, goal, revision, updated_at, updated_by) VALUES (?, 'child goal', 1, ?, 'owner_ui')`,
+		child, dbStamp(r.clock()))
+	if err := r.d.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: child, ArmedAt: r.clock().Add(-time.Hour), ArmedBy: "desktop"}); err != nil {
+		t.Fatal(err)
+	}
+	other := r.session(wb)
+	execID(t, r.d, `UPDATE terminal_sessions SET target_id = ?, title = 'Child', last_active_at = '2099-01-01T00:00:00Z' WHERE id = ?`, child, other)
+	execID(t, r.d, `UPDATE terminal_sessions SET last_active_at = '2000-01-01T00:00:00Z' WHERE id = ?`, own)
+	r.checkin(parent, r.clock(), "All on track")
+	got := r.alerts()
+	if len(got) != 1 || got[0].SessionID == nil || *got[0].SessionID != own {
+		t.Fatalf("alerts %+v, want session %d (not the child goal's %d)", got, own, other)
+	}
+	r.hidden[own] = true
+	if got := r.alerts(); len(got) != 1 || got[0].SessionID != nil {
+		t.Fatalf("alerts %+v, want the goal itself", got)
+	}
+}

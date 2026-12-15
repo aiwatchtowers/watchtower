@@ -15,6 +15,7 @@ import (
 	"watchtower/internal/hub/slices"
 	"watchtower/internal/hub/state"
 	"watchtower/internal/hub/wire"
+	"watchtower/internal/watchmangoal"
 )
 
 // The work alert values (WorkAlertSlice, WorkAlertPolicy).
@@ -313,11 +314,53 @@ func checkinGoals(ctx context.Context, tx *sql.Tx, names map[int64]string, shown
 }
 
 // goalsWithSession reads the goals base selects (goal, stamp, text; one
-// placeholder, the oldest stamp kept) with their newest shown session.
+// placeholder, the oldest stamp kept) with their newest shown session that
+// shows that goal (watchmangoal.ShownGoalTarget): a session under a child
+// goal shows the child's chat, so a parent goal's alert never opens it and
+// names no session when none of its own is shown (#3048).
 func goalsWithSession(ctx context.Context, tx *sql.Tx, names map[int64]string, shown []alertSession, now time.Time, base string) ([]alertGoal, error) {
+	all, err := goalAlertCandidates(ctx, tx, names, now, base)
+	if err != nil {
+		return nil, err
+	}
+	titles := map[int64]string{}
+	for _, s := range shown {
+		titles[s.id] = s.title
+	}
+	var out []alertGoal
+	for _, c := range all {
+		if n := len(out); n == 0 || out[n-1].targetID != c.goal.targetID {
+			out = append(out, c.goal)
+		}
+		last := &out[len(out)-1]
+		title, ok := titles[c.session.Int64]
+		if !ok || !c.session.Valid || !c.target.Valid || last.sessionID != nil {
+			continue
+		}
+		goal, err := watchmangoal.ShownGoalTarget(ctx, tx, c.target.Int64)
+		if err != nil {
+			return nil, err
+		}
+		if goal == c.goal.targetID {
+			last.sessionID, last.title = int64Ptr(c.session.Int64), title
+		}
+	}
+	return out, nil
+}
+
+// goalAlertCandidate is one (goal, session under it) row goalsWithSession
+// chooses from.
+type goalAlertCandidate struct {
+	goal            alertGoal
+	session, target sql.NullInt64
+}
+
+// goalAlertCandidates reads every row before goalsWithSession queries the
+// same transaction again (watchmangoal.ShownGoalTarget).
+func goalAlertCandidates(ctx context.Context, tx *sql.Tx, names map[int64]string, now time.Time, base string) ([]goalAlertCandidate, error) {
 	rows, err := tx.QueryContext(ctx, `WITH RECURSIVE reached(goal, at, text) AS (`+base+`),
 		down(goal, id) AS (SELECT goal, goal FROM reached UNION SELECT d.goal, t.id FROM targets t JOIN down d ON t.parent_id = d.id)
-		SELECT r.goal, r.at, r.text, g.project_id, s.id FROM reached r JOIN targets g ON g.id = r.goal AND g.project_id IS NOT NULL
+		SELECT r.goal, r.at, r.text, g.project_id, s.id, s.target_id FROM reached r JOIN targets g ON g.id = r.goal AND g.project_id IS NOT NULL
 		LEFT JOIN down d ON d.goal = r.goal
 		LEFT JOIN terminal_sessions s ON s.target_id = d.id AND s.`+db.NotDeletingSQL+`
 		ORDER BY r.goal, s.last_active_at DESC, s.id DESC`, now.Add(-WorkAlertLifetime).UTC().Format(time.RFC3339))
@@ -325,37 +368,24 @@ func goalsWithSession(ctx context.Context, tx *sql.Tx, names map[int64]string, s
 		return nil, fmt.Errorf("reading the goals' alerts: %w", err)
 	}
 	defer rows.Close()
-	titles := map[int64]string{}
-	for _, s := range shown {
-		titles[s.id] = s.title
-	}
-	var out []alertGoal
+	var all []goalAlertCandidate
 	for rows.Next() {
-		var (
-			g       alertGoal
-			at      string
-			session sql.NullInt64
-		)
-		if err := rows.Scan(&g.targetID, &at, &g.text, &g.workbenchID, &session); err != nil {
+		var c goalAlertCandidate
+		var at string
+		if err := rows.Scan(&c.goal.targetID, &at, &c.goal.text, &c.goal.workbenchID, &c.session, &c.target); err != nil {
 			return nil, fmt.Errorf("reading the goals' alerts: %w", err)
 		}
 		reached := parseDate(at)
-		if _, published := names[g.workbenchID]; !published || reached == nil {
+		if _, published := names[c.goal.workbenchID]; !published || reached == nil {
 			continue
 		}
-		g.reachedAt = reached.Time
-		if n := len(out); n == 0 || out[n-1].targetID != g.targetID {
-			out = append(out, g)
-		}
-		last := &out[len(out)-1]
-		if title, ok := titles[session.Int64]; ok && session.Valid && last.sessionID == nil {
-			last.sessionID, last.title = int64Ptr(session.Int64), title
-		}
+		c.goal.reachedAt = reached.Time
+		all = append(all, c)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("reading the goals' alerts: %w", err)
 	}
-	return out, nil
+	return all, nil
 }
 
 // goalCandidates is one alert per reached goal. It travels as a session stop
