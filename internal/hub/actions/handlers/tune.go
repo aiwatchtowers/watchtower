@@ -384,54 +384,12 @@ func (h *Handlers) tuneConversationLock(conv int64) *sync.Mutex {
 func (h *Handlers) tuneTurn(ctx context.Context, r actions.Request) actions.Outcome {
 	first := func(ctx context.Context) *actions.Outcome { return h.orchestratorTurnRefused(ctx, r) }
 	return h.tuneActionFirst(ctx, "tune_turn", r, first, func(ctx context.Context, c *ChatDeps) actions.Outcome {
-		conv, okConv := intParam(r, "conversation_id")
-		ctxType, okType := stringParam(r, "context_type")
-		ctxID, okID := stringParam(r, "context_id")
-		text, okText := stringParam(r, "text")
-		key, okKey := stringParam(r, "client_key")
-		files, okFiles := attachmentIDsParam(r)
-		byContext := !isNull(r, "context_type") || !isNull(r, "context_id")
-		mode, msgID, okMode := tuneModeParams(r)
-		routing, okRouting := chatRouting(r)
-		if okMode && mode == TuneModeRegenerate {
-			// A regenerate sends no words: the owner's stored text is its
-			// prompt, read below.
-			text, okText = "", true
+		p, refused := parseTuneTurnParams(r)
+		if refused != nil {
+			return *refused
 		}
-		switch {
-		case !okMode:
-			return failed(reasonInvalidParams, tuneModeParamsMessage)
-		case mode != TuneModeSend && (byContext || (mode == TuneModeRegenerate && len(files) > 0)):
-			return failed(reasonInvalidParams, tuneModeParamsMessage)
-		case !okKey || !validTuneClientKey(key):
-			return failed(reasonInvalidParams, tuneTurnParamsMessage)
-		case byContext && (!isNull(r, "conversation_id") || !okType || !okID):
-			return failed(reasonInvalidParams, tuneTurnParamsMessage)
-		case byContext && ctxType != db.OrchestratorContextType:
-			return failed(reasonInvalidParams, "tune_turn takes a context only for the orchestrator chat")
-		case !byContext && !okConv:
-			return failed(reasonInvalidParams, tuneTurnParamsMessage)
-		case !okText || (strings.TrimSpace(text) == "" && len(files) == 0 && mode == TuneModeSend):
-			// A Watchman message may be files only (#3014 B3); a chat that
-			// takes no files is refused below. An edit may drop its text
-			// when the message keeps files (checked by FormStart below).
-			return failed(reasonInvalidParams, chatTurnInvalidMessage)
-		case utf8.RuneCountInString(text) > MaxChatText:
-			return failed(reasonInvalidParams, chatTextTooLongMessage)
-		case !okFiles || !okRouting:
-			return failed(reasonInvalidParams, tuneTurnParamsMessage)
-		case routing != nil && (byContext || chatstore.ModelIDTooLong(routing.Model) ||
-			(!routing.Automatic && !chatstore.OffersPick(routing.Provider))):
-			// The pick is a Watchman goal chat's (checked below), Auto or a
-			// provider that runs a child.
-			return failed(reasonInvalidParams, tuneRoutingMessage)
-		case byContext && len(files) > 0:
-			// A by-context turn may create the console chat, and files are
-			// uploaded into a chat that exists: they ride a turn by its
-			// conversation id only (#3014), refused here before the chat
-			// is created.
-			return failed(reasonInvalidParams, tuneNoFilesMessage)
-		}
+		conv, ctxType, ctxID, text, key := p.conv, p.ctxType, p.ctxID, p.text, p.key
+		files, byContext, mode, msgID, routing := p.files, p.byContext, p.mode, p.msgID, p.routing
 		var chatContext api.ChatContext
 		if byContext {
 			if refused := h.orchestratorRefused(); refused != nil {
@@ -480,14 +438,8 @@ func (h *Handlers) tuneTurn(ctx context.Context, r actions.Request) actions.Outc
 				return *refused
 			}
 		}
-		if routing != nil {
-			if err := h.storeTunePick(ctx, conv, routing); err != nil {
-				log.Printf("hub tune: storing the model pick of chat %d failed (%s)", conv, errClass(err))
-				if errors.Is(err, chatstore.ErrConversationGone) {
-					return failed(reasonNotFound, chatGoneMessage)
-				}
-				return failed(reasonWriteFailed, chatWriteFailedMessage)
-			}
+		if refused := h.storeTunePickRefused(ctx, conv, routing); refused != nil {
+			return *refused
 		}
 		// The wait for the start is bounded by the handlers' deadline only
 		// to free the conversation's lock when a child is stuck before its
@@ -510,6 +462,94 @@ func (h *Handlers) tuneTurn(ctx context.Context, r actions.Request) actions.Outc
 		}
 		return h.tuneStartOutcome(ctx, conv, chatContext.Type, turnID, st)
 	})
+}
+
+// tuneTurnParams are tune_turn's parsed and validated params.
+type tuneTurnParams struct {
+	conv                      int64
+	ctxType, ctxID, text, key string
+	files                     []int64
+	byContext                 bool
+	mode                      string
+	msgID                     int64
+	routing                   *chatstore.Routing
+}
+
+// parseTuneTurnParams reads tune_turn's params and checks them in order; a
+// refusal is the invalid_params answer of the first check that fails.
+func parseTuneTurnParams(r actions.Request) (tuneTurnParams, *actions.Outcome) {
+	refuse := func(msg string) (tuneTurnParams, *actions.Outcome) {
+		o := failed(reasonInvalidParams, msg)
+		return tuneTurnParams{}, &o
+	}
+	conv, okConv := intParam(r, "conversation_id")
+	ctxType, okType := stringParam(r, "context_type")
+	ctxID, okID := stringParam(r, "context_id")
+	text, okText := stringParam(r, "text")
+	key, okKey := stringParam(r, "client_key")
+	files, okFiles := attachmentIDsParam(r)
+	byContext := !isNull(r, "context_type") || !isNull(r, "context_id")
+	mode, msgID, okMode := tuneModeParams(r)
+	routing, okRouting := chatRouting(r)
+	if okMode && mode == TuneModeRegenerate {
+		// A regenerate sends no words: the owner's stored text is its
+		// prompt, read below.
+		text, okText = "", true
+	}
+	switch {
+	case !okMode:
+		return refuse(tuneModeParamsMessage)
+	case mode != TuneModeSend && (byContext || (mode == TuneModeRegenerate && len(files) > 0)):
+		return refuse(tuneModeParamsMessage)
+	case !okKey || !validTuneClientKey(key):
+		return refuse(tuneTurnParamsMessage)
+	case byContext && (!isNull(r, "conversation_id") || !okType || !okID):
+		return refuse(tuneTurnParamsMessage)
+	case byContext && ctxType != db.OrchestratorContextType:
+		return refuse("tune_turn takes a context only for the orchestrator chat")
+	case !byContext && !okConv:
+		return refuse(tuneTurnParamsMessage)
+	case !okText || (strings.TrimSpace(text) == "" && len(files) == 0 && mode == TuneModeSend):
+		// A Watchman message may be files only (#3014 B3); a chat that
+		// takes no files is refused below. An edit may drop its text
+		// when the message keeps files (checked by FormStart below).
+		return refuse(chatTurnInvalidMessage)
+	case utf8.RuneCountInString(text) > MaxChatText:
+		return refuse(chatTextTooLongMessage)
+	case !okFiles || !okRouting:
+		return refuse(tuneTurnParamsMessage)
+	case routing != nil && (byContext || chatstore.ModelIDTooLong(routing.Model) ||
+		(!routing.Automatic && !chatstore.OffersPick(routing.Provider))):
+		// The pick is a Watchman goal chat's (checked below), Auto or a
+		// provider that runs a child.
+		return refuse(tuneRoutingMessage)
+	case byContext && len(files) > 0:
+		// A by-context turn may create the console chat, and files are
+		// uploaded into a chat that exists: they ride a turn by its
+		// conversation id only (#3014), refused here before the chat
+		// is created.
+		return refuse(tuneNoFilesMessage)
+	}
+	return tuneTurnParams{conv: conv, ctxType: ctxType, ctxID: ctxID, text: text, key: key, files: files,
+		byContext: byContext, mode: mode, msgID: msgID, routing: routing}, nil
+}
+
+// storeTunePickRefused stores routing as the chat's model pick before the
+// spawn; a nil routing stores nothing. A failed write is the refusal.
+func (h *Handlers) storeTunePickRefused(ctx context.Context, conv int64, routing *chatstore.Routing) *actions.Outcome {
+	if routing == nil {
+		return nil
+	}
+	err := h.storeTunePick(ctx, conv, routing)
+	if err == nil {
+		return nil
+	}
+	log.Printf("hub tune: storing the model pick of chat %d failed (%s)", conv, errClass(err))
+	o := failed(reasonWriteFailed, chatWriteFailedMessage)
+	if errors.Is(err, chatstore.ErrConversationGone) {
+		o = failed(reasonNotFound, chatGoneMessage)
+	}
+	return &o
 }
 
 // tuneRoutingMessage refuses a tune_turn routing the chat cannot take.
