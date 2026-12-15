@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"encoding/json"
+	"maps"
 	"slices"
 	"testing"
 	"time"
@@ -143,18 +144,30 @@ func TestOrchestratorStaleNote_NamesTheSendTime(t *testing.T) {
 	assert.Contains(t, StaleNote("yesterday"), `"this message waited too long to reach the Mac — say it again to act"`)
 }
 
-// TestParseAccess_WatchmanHasMacGrants: a check-in turn (origin watchman,
-// #3048 §6) gets the Mac's grants and writes what the Mac may, but keeps its
-// own origin, so the journal and the ledger tell it from the owner's turn.
-func TestParseAccess_WatchmanHasMacGrants(t *testing.T) {
+// TestParseAccess_WatchmanOnlyProposes: a check-in turn (origin watchman,
+// #3048 D4) keeps its own origin, so the journal and the ledger tell it
+// from the owner's turn, but writes only the goal chat's three proposals,
+// each as a card (AsksOnly); every other write is refused, the goal chat's
+// session tools included. The Mac's turn asks for no card.
+func TestParseAccess_WatchmanOnlyProposes(t *testing.T) {
 	watchman, mac := ParseAccess("watchman", ""), ParseAccess("mac", "")
-	assert.Equal(t, mac.Grants, watchman.Grants)
 	assert.Equal(t, OriginWatchman, watchman.Origin)
 	assert.Equal(t, "watchman", OriginWatchman)
-	assert.Equal(t, mac.Grants, ParseAccess("watchman", "none").Grants, "a check-in reads no phone grants")
-	for _, name := range writeNames(t) {
-		assert.NoError(t, watchman.Allows(name, json.RawMessage(`{"watchman":{}}`)), name)
+	assert.True(t, watchman.AsksOnly())
+	assert.False(t, mac.AsksOnly())
+	assert.False(t, ParseAccess("phone", "typing").AsksOnly())
+	assert.Equal(t, []string{"watchman_goal_set", "watchman_instruction_set", "watchman_agent_line"}, CheckinTools)
+	for _, name := range CheckinTools {
+		assert.NoError(t, watchman.Allows(name, nil), name)
 	}
-	assert.NoError(t, watchman.Allows("not_in_the_table", nil), "as the Mac's, its writes are the registry's to refuse")
+	writes := append(writeNames(t), slices.Collect(maps.Keys(GoalToolGrants))...)
+	for _, name := range writes {
+		if slices.Contains(CheckinTools, name) {
+			continue
+		}
+		assert.ErrorIs(t, watchman.Allows(name, json.RawMessage(`{"watchman":{}}`)), ErrCheckinNotAllowed, name)
+		assert.NoError(t, mac.Allows(name, json.RawMessage(`{"watchman":{}}`)), name)
+	}
+	assert.ErrorIs(t, watchman.Allows("not_in_the_table", nil), ErrCheckinNotAllowed)
 	assert.Equal(t, OriginWatchman, TurnOrigin(OriginWatchman, "", time.Now()), "a check-in never ages into stale")
 }

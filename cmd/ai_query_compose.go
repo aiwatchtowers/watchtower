@@ -241,8 +241,18 @@ func composeCheckin(ctx context.Context, d *db.DB, conv int64, turnID string, tr
 	if err != nil {
 		return "", "", fmt.Errorf("check-in: %w", err)
 	}
-	system, prompt, workbench, anchor, err := watchmangoal.Compose(ctx, d, conv, turnID, db.CheckinTriggerText, trigger,
-		false, withTools, sessionActivity(d, os.Stderr), composeLive, logf)
+	// The daemon's run composes with the check-in's tool rules (only
+	// cards, D4); an owner's rerun is the owner's turn and keeps theirs.
+	var workbench int64
+	var anchor db.ChatAnchor
+	activity := sessionActivity(d, os.Stderr)
+	if ownerRerun {
+		system, prompt, workbench, anchor, err = watchmangoal.Compose(ctx, d, conv, turnID, db.CheckinTriggerText, trigger,
+			false, withTools, activity, composeLive, logf)
+	} else {
+		system, prompt, workbench, anchor, err = watchmangoal.ComposeCheckin(ctx, d, conv, turnID, trigger, withTools,
+			activity, composeLive, logf)
+	}
 	if err != nil {
 		return "", "", err
 	}
