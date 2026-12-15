@@ -35,6 +35,16 @@ extension HostedRelayClient {
 ///
 /// A connection must be closed: its loop keeps it alive (and keeps reconnecting) until
 /// `close()` or a `.stopped` event, whether or not anyone still holds it.
+/// What `HostedRelayConnection.wake` found (board #3119).
+public enum RelayWakeVerdict: Sendable, Equatable {
+    /// The live socket answered the ping and stays.
+    case pong
+    /// No pong in time: the socket was dropped and a second one dialled.
+    case retired
+    /// No live socket (a backoff or a dial in flight): the loop dials now.
+    case noSocket
+}
+
 public final class HostedRelayConnection: Sendable {
     static let handshakeTimeout = Duration.seconds(10)
     static let pingInterval = Duration.seconds(30)
@@ -191,8 +201,38 @@ public final class HostedRelayConnection: Sendable {
     /// `send`, its lost answers as `SocketLoss`.
     func request(_ op: Relay_V1_Request.OneOf_Op) async throws -> Relay_V1_Response {
         try await HostedRelayClient.retryingUnavailable(op, clock: clock) {
-            guard let live = state.withLock({ $0.live }) else { throw SocketLoss.notSent }
-            return try await roundTrip(op, on: live.socket, generation: live.generation)
+            guard let live = state.withLock({ $0.live }) else {
+                Self.logger.debug("relay socket: \(HostedRelayClient.name(op), privacy: .public) not sent, no live socket")
+                throw SocketLoss.notSent
+            }
+            let started = ContinuousClock.now
+            do {
+                let response = try await roundTrip(op, on: live.socket, generation: live.generation)
+                Self.logRequest(op, live.generation, since: started, verdict: "answered")
+                return response
+            } catch {
+                Self.logRequest(op, live.generation, since: started, verdict: String(describing: error))
+                throw error
+            }
+        }
+    }
+
+    /// Requests slower than this are logged at info, a failure always at error (board #3119); the rest at debug.
+    static let slowRequest: Duration = .seconds(1)
+
+    private static func logRequest(_ op: Relay_V1_Request.OneOf_Op, _ generation: Int, since started: ContinuousClock.Instant, verdict: String) {
+        let took = ContinuousClock.now - started
+        let name = HostedRelayClient.name(op)
+        let ms = ms(took)
+        if verdict != "answered" {
+            logger.error("""
+                relay socket: \(name, privacy: .public) generation \(generation, privacy: .public) \
+                \(ms, privacy: .public) ms: \(verdict, privacy: .public)
+                """)
+        } else if took >= slowRequest {
+            logger.info("relay socket: \(name, privacy: .public) generation \(generation, privacy: .public) answered in \(ms, privacy: .public) ms")
+        } else {
+            logger.debug("relay socket: \(name, privacy: .public) generation \(generation, privacy: .public) answered in \(ms, privacy: .public) ms")
         }
     }
 
@@ -573,17 +613,37 @@ public final class HostedRelayConnection: Sendable {
     ///   registered first, so the reconnect loop takes the old socket's end as a handover: no `disconnected`, no
     ///   backoff; the new socket becomes live once it says `HelloOk`, else the loop dials again at once;
     /// - no live socket: the loop's backoff is cut short and it dials now.
-    func wake(deadline limit: Duration = wakePingDeadline) async {
-        guard let old = state.withLock({ $0.closed ? nil : $0.live }) else { return dialNow() }
-        if await PongWatch(old.socket).answered(within: limit, clock: clock) == .pong { return }
+    ///
+    /// Returns what it found (board #3119), each logged with the ping's wait.
+    @discardableResult
+    func wake(deadline limit: Duration = wakePingDeadline) async -> RelayWakeVerdict {
+        guard let old = state.withLock({ $0.closed ? nil : $0.live }) else {
+            Self.logger.info("relay socket: wake, no live socket, dialling now")
+            dialNow()
+            return .noSocket
+        }
+        let started = ContinuousClock.now
+        let answered = await PongWatch(old.socket).answered(within: limit, clock: clock) == .pong
+        let waitedMs = Self.ms(ContinuousClock.now - started)
+        if answered {
+            Self.logger.info("relay socket: wake, pong in \(waitedMs, privacy: .public) ms, generation \(old.generation, privacy: .public)")
+            return .pong
+        }
         let promise = HandoverPromise()
         let retired: [Waiter]? = state.withLock { state in
             guard !state.closed, state.live?.generation == old.generation, state.redial == nil else { return nil }
             state.redial = Redial(replacing: old.generation, outcome: promise)
             return Self.retire(old.generation, in: &state)
         }
-        guard let retired else { return dialNow() }
-        Self.logger.error("relay socket: wake, no pong in time, redialling")
+        guard let retired else {
+            Self.logger.error("relay socket: wake, no pong in \(waitedMs, privacy: .public) ms, socket already replaced")
+            dialNow()
+            return .retired
+        }
+        Self.logger.error("""
+            relay socket: wake, no pong in \(waitedMs, privacy: .public) ms, \
+            generation \(old.generation, privacy: .public) retired, redialling
+            """)
         for waiter in retired { waiter.continuation.resume(throwing: SocketLoss.lost) }
         let clock = clock
         let dial = Task { await self.redial(replacing: old.generation, promise: promise) }
@@ -601,6 +661,12 @@ public final class HostedRelayConnection: Sendable {
         // Closed before the wake returns (the contract above), not in a detached task: a close only cancels the
         // socket and never waits on the network.
         await old.socket.close(code: Self.closeNormal)
+        return .retired
+    }
+
+    /// A log line's milliseconds.
+    static func ms(_ duration: Duration) -> Int64 {
+        duration.components.seconds * 1_000 + duration.components.attoseconds / 1_000_000_000_000_000
     }
 
     /// Cuts the reconnect loop's backoff short, or skips its next one.

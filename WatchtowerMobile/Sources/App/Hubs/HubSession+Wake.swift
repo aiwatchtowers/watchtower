@@ -1,5 +1,17 @@
 import Foundation
+import WatchtowerHostedRelay
+import WatchtowerKit
 import WatchtowerSync
+
+extension SessionChatOpenTiming.WakeSocket {
+    init(_ verdict: RelayWakeVerdict) {
+        switch verdict {
+        case .pong: self = .pong
+        case .retired: self = .retired
+        case .noSocket: self = .noSocket
+        }
+    }
+}
 
 /// Live link R7: the phone's wake timing.
 extension HubSession {
@@ -12,7 +24,17 @@ extension HubSession {
         let ms = Int((readAt.timeIntervalSince(activatedAt) * 1000).rounded())
         let transport = route.map(Self.transportKind(of:)) ?? .cloudKit
         store.recordWake(ms: ms, transport: transport, at: readAt)
+        chatRequests.timings.noteWakeRead(ms: ms)
         Self.logger.info("wake: all zones read in \(ms, privacy: .public) ms (\(transport.rawValue, privacy: .public))")
+    }
+
+    /// The live transport's wake, its socket verdict left for the next chat open's numbers (board #3119).
+    nonisolated static func wake(_ live: any LiveTransport, noting timings: SessionChatOpenTimings) -> @Sendable () async -> Void {
+        { [weak timings] in
+            await live.wake()
+            guard let relay = live as? HostedRelayTransport, let verdict = await relay.lastWakeVerdict() else { return }
+            await timings?.noteWakeSocket(SessionChatOpenTiming.WakeSocket(verdict))
+        }
     }
 
     /// Runs `work` in a task of its own and waits for it, the wait (not the work) ending as soon as the caller is

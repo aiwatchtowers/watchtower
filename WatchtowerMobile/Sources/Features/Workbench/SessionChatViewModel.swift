@@ -22,8 +22,14 @@ struct SessionChatRoute: Hashable {
     }
 }
 
-/// The last finished chat open's numbers, kept in memory until the next
-/// `session_chat_request` of any chat carries them to the Mac, once.
+/// The last finished chat open's numbers until the next `session_chat_request`
+/// of any chat carries them to the Mac, once. With a store they are kept in the
+/// replica too (board #3119), so a process that dies before that request leaves
+/// them to the next one, which sends them marked `carried_over`.
+///
+/// Writers of the kept copy: `record` and `putBack` store, `confirm` forgets;
+/// all run on the main actor of one process. A later process reads the copy at
+/// its start and owns it from then on; the earlier one is gone by then.
 @MainActor
 final class SessionChatOpenTimings {
     /// Numbers taken for a send, with the generation they were recorded in.
@@ -32,25 +38,128 @@ final class SessionChatOpenTimings {
         fileprivate let generation: Int
     }
 
-    private(set) var last: SessionChatOpenTiming?
-    private var generation = 0
-
-    func record(_ timing: SessionChatOpenTiming) {
-        generation += 1
-        last = timing
+    /// The replica's copy, as stored: the numbers and the process that measured them.
+    private struct Kept: Codable {
+        let process: String
+        let timing: SessionChatOpenTiming
     }
 
-    /// The numbers to send now; they are cleared.
+    /// A wake's numbers count for an open tapped at most this long after the return.
+    static let wakeWindow: TimeInterval = 60
+
+    private(set) var last: SessionChatOpenTiming?
+    private var generation = 0
+    private var skipped = 0
+    private var activatedAt: TimeInterval?
+    private var wakeMs: Int?
+    private var wakeSocket: SessionChatOpenTiming.WakeSocket?
+    private let store: ReplicaStore?
+    private let process: String
+    private let processAge: (() -> TimeInterval)?
+    private let uptime: () -> TimeInterval
+    nonisolated private static let logger = Logger(subsystem: "WatchtowerMobile", category: "SessionChatTiming")
+
+    /// `store` keeps unsent numbers across processes (nil: memory only);
+    /// `process` names this process; `processAge` (nil: not sent) and
+    /// `uptime` are its clocks. The app passes all of them (HubSession).
+    init(
+        store: ReplicaStore? = nil,
+        process: String = AppProcess.id,
+        processAge: (() -> TimeInterval)? = nil,
+        uptime: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+    ) {
+        self.store = store
+        self.process = process
+        self.processAge = processAge
+        self.uptime = uptime
+        last = loadKept()
+    }
+
+    /// The app came back to the foreground (HubSession.setActive).
+    func noteActivated() {
+        activatedAt = uptime()
+        wakeMs = nil
+        wakeSocket = nil
+    }
+
+    /// That return's read of every zone finished in `ms`.
+    func noteWakeRead(ms: Int) { wakeMs = ms }
+
+    /// That return's socket check.
+    func noteWakeSocket(_ verdict: SessionChatOpenTiming.WakeSocket) { wakeSocket = verdict }
+
+    /// A request was not sent because one still waited in the outbox.
+    func noteSkipped() { skipped += 1 }
+
+    /// Records an open tapped `tapAgo` seconds before now, with this process's
+    /// context: its age at the tap, the skipped requests since the last open,
+    /// and the last return to the foreground when it came shortly before the tap.
+    func record(_ timing: SessionChatOpenTiming, tapAgo: TimeInterval = 0) {
+        var timing = timing
+        timing.processAgeMs = processAge.map { Self.ms($0() - tapAgo) }
+        timing.requestsSkipped = skipped > 0 ? skipped : nil
+        skipped = 0
+        if let activatedAt {
+            let sinceActive = uptime() - tapAgo - activatedAt
+            if sinceActive >= 0, sinceActive <= Self.wakeWindow {
+                timing.sinceActiveMs = Self.ms(sinceActive)
+                timing.wakeMs = wakeMs
+                timing.wakeSocket = wakeSocket
+            }
+        }
+        generation += 1
+        last = timing
+        keep(timing)
+    }
+
+    /// The numbers to send now; they are cleared in memory, the kept copy
+    /// stays until `confirm`.
     func take() -> Taken? {
         guard let timing = last else { return nil }
         last = nil
         return Taken(timing: timing, generation: generation)
     }
 
+    /// The taken numbers are in the outbox: the kept copy goes, unless a newer
+    /// open was recorded since (that one is kept instead).
+    func confirm(_ taken: Taken) {
+        guard generation == taken.generation else { return }
+        keep(nil)
+    }
+
     /// A send that did not go out gives the numbers back, unless a newer open
     /// was recorded since (then these are stale, whether or not it was sent).
     func putBack(_ taken: Taken) {
         if last == nil, generation == taken.generation { last = taken.timing }
+    }
+
+    private static func ms(_ seconds: TimeInterval) -> Int { Int((max(0, seconds) * 1_000).rounded()) }
+
+    private func loadKept() -> SessionChatOpenTiming? {
+        guard let store else { return nil }
+        do {
+            guard let raw = try store.lastChatOpen() else { return nil }
+            let kept = try RelayCoder.makeDecoder().decode(Kept.self, from: Data(raw.utf8))
+            return kept.process == process ? kept.timing : kept.timing.carriedOverByLaterProcess()
+        } catch {
+            // Numbers only: a copy that cannot be read is dropped, the next open writes a new one.
+            Self.logger.error("kept chat open unreadable, dropped: \(String(describing: error), privacy: .public)")
+            keep(nil)
+            return nil
+        }
+    }
+
+    private func keep(_ timing: SessionChatOpenTiming?) {
+        guard let store else { return }
+        do {
+            let raw = try timing.flatMap {
+                String(bytes: try RelayCoder.makeEncoder().encode(Kept(process: process, timing: $0)), encoding: .utf8)
+            }
+            try store.setLastChatOpen(raw)
+        } catch {
+            // The numbers still ride in memory; only a process death loses them now.
+            Self.logger.error("chat open numbers not kept: \(String(describing: error), privacy: .public)")
+        }
     }
 }
 
@@ -89,12 +198,19 @@ final class SessionChatRequester {
     /// session's own record as its entity. A request for the same chat that
     /// still waits in the outbox (the Mac was away) is not queued again: the
     /// Mac would otherwise see a backlog of repeats once it is back.
+    ///
+    /// Only a request this process queued counts (board #3119): one an earlier
+    /// process left pending may sit behind a socket that died with it, so a
+    /// relaunched app asks at once. Both rows then reach the Mac, which takes
+    /// a repeat inside a watch as an extension of it (`ChatWatchRegistry.Watch`).
     static func sending(
         through outbox: ActionOutbox,
         store: ReplicaStore,
+        launchedAt: Date = AppProcess.launchedAt,
+        timings: SessionChatOpenTimings? = nil,
         ticks: @escaping () -> AsyncStream<Void> = SessionChatRequester.clockTicks
     ) -> SessionChatRequester {
-        let timings = SessionChatOpenTimings()
+        let timings = timings ?? SessionChatOpenTimings()
         return SessionChatRequester(ticks: ticks, timings: timings) { route in
             let entity = SliceKind.terminalSession.recordName(id: String(route.sessionID))
             let base = SessionChatRequestParams(sessionID: route.sessionID, subagentID: route.agentID, toolUseID: route.toolUseID)
@@ -106,8 +222,12 @@ final class SessionChatRequester {
                 $0.state == .pending && $0.action.kind == SessionChatRequestParams.actionKind
                     && Self.sameRoute($0.action.params, params)
                     && Date().timeIntervalSince($0.createdAt) < Self.queuedRequestFreshness
+                    && $0.createdAt >= launchedAt
             }
-            guard !queued else { return }
+            guard !queued else {
+                timings.noteSkipped()
+                return
+            }
             // The last open's numbers ride on this request once; a request that
             // did not go out gives them back.
             let taken = timings.take()
@@ -116,6 +236,7 @@ final class SessionChatRequester {
                     sessionID: route.sessionID, subagentID: route.agentID, toolUseID: route.toolUseID, lastOpen: taken?.timing
                 ).wireParams()
                 try await outbox.enqueue(kind: SessionChatRequestParams.actionKind, entityRecordName: entity, params: sent)
+                if let taken { timings.confirm(taken) }
             } catch {
                 if let taken { timings.putBack(taken) }
                 throw error
@@ -501,7 +622,7 @@ final class SessionChatViewModel {
         abandoned_ms=\(Self.field(timing.abandonedMs), privacy: .public) \
         source=\(timing.source.rawValue, privacy: .public)
         """)
-        requester.timings.record(timing)
+        requester.timings.record(timing, tapAgo: open.start.map { clock() - $0 } ?? 0)
     }
 
     /// No record after the wait limit: the Mac may be asleep. The open stays measured.

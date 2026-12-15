@@ -480,8 +480,9 @@ final class HostedRelayConnectionTests: XCTestCase {
         let first = await events.next()
         XCTAssertEqual(first, .connected)
 
-        await connection.wake()
+        let verdict = await connection.wake()
 
+        XCTAssertEqual(verdict, .pong)
         XCTAssertEqual(socket.pings, 1)
         XCTAssertNil(socket.closedWith)
         XCTAssertEqual(harness.sockets.dials.count, 1)
@@ -797,7 +798,8 @@ final class HostedRelayConnectionTests: XCTestCase {
         let down = await events.next()
         XCTAssertEqual(down, .disconnected)
         await harness.clock.waitForSleep(where: Self.reconnectDelay)
-        await connection.wake()
+        let verdict = await connection.wake()
+        XCTAssertEqual(verdict, .noSocket, "#3119: a wake in a backoff says so")
 
         let up = await events.next()
         XCTAssertEqual(up, .connected, "dialled without waiting out the backoff")
@@ -821,7 +823,8 @@ final class HostedRelayConnectionTests: XCTestCase {
         harness.clock.manual.advance(by: .milliseconds(300))
         await spin { new.sent.contains { if case .hello = $0.kind { true } else { false } } }
         await connection.close()
-        await wake.value
+        let verdict = await wake.value
+        XCTAssertEqual(verdict, .retired, "#3119: no pong retires the socket")
 
         XCTAssertEqual(new.closedWith, 1000)
         XCTAssertNil(connection.liveGeneration)

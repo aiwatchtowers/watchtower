@@ -566,8 +566,9 @@ final class HubSession {
         // Each fetch reaches CloudKit once (`remoteFetch`); the hydrator and
         // the feed then read what that buffered, so neither pulls on its own.
         // An in-memory stand-in has no engine and gets nil.
-        (self.remoteFetch, self.wake) = (remoteFetch ?? Self.cloudReach(transport), wake ?? liveTransport.map { live in { await live.wake() } })
-        let keyboxSignal = KeyboxSignal()
+        // The chat opens' numbers carry this process's wake (board #3119); kept in the replica until sent.
+        let (openTimings, keyboxSignal) = (SessionChatOpenTimings(store: store, processAge: AppProcess.age), KeyboxSignal())
+        (self.remoteFetch, self.wake) = (remoteFetch ?? Self.cloudReach(transport), wake ?? liveTransport.map { Self.wake($0, noting: openTimings) })
         self.keyboxSignal = keyboxSignal
         // Labelled: a trailing closure would bind to `pull`, the first closure parameter.
         try Self.restartPendingLoad(transport, store)
@@ -579,7 +580,7 @@ final class HubSession {
             transport: secure, store: store, deviceID: device?.deviceID, route: route ?? .cloudKit(.private), now: now)
         self.outbox = outbox
         reportRequests = SessionReportRequester.sending(through: outbox)
-        chatRequests = SessionChatRequester.sending(through: outbox, store: store)
+        chatRequests = SessionChatRequester.sending(through: outbox, store: store, timings: openTimings)
         (overlays, boardWriter, askAnswerer) = Self.makeWriters(outbox: outbox, store: store, drafts: askDrafts, hubID: hubID, route: route)
         sessionStarts = SessionStarter.sending(through: outbox, store: store)
         sessionInputs = SessionInputSender.sending(through: outbox, store: store)
@@ -1279,6 +1280,7 @@ final class HubSession {
             return
         }
         activatedAt = now()
+        chatRequests.timings.noteActivated()
         noteForegroundLoad()
         startOwedRelay()
         // A relay feed parked while away reads again on the return (relay client Phase 5).

@@ -170,3 +170,68 @@ func TestChatRequestForAnUnknownSessionLogsItsLastOpen(t *testing.T) {
 		t.Fatalf("logged %q, want %q", l, want)
 	}
 }
+
+// The #3119 fields (the Kit's relaunch golden request) parse and reach the
+// log line; an older phone's request without them logs as before; a bad new
+// field drops the whole last_open, never the request.
+func TestChatRequestLastOpenRelaunchFields(t *testing.T) {
+	logged := captureLog(t)
+	raw, err := os.ReadFile("../../../../WatchtowerKit/Tests/Fixtures/workbench/session_chat_request_last_open_relaunch.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var params map[string]any
+	if err := json.Unmarshal(raw, &params); err != nil {
+		t.Fatal(err)
+	}
+	r := newReqEnv(t)
+	r.windows.published[7] = true
+	// Stale: no watch, so the numbers get their own line at once.
+	wantOutcome(t, r.chat(7, params, ChatWatchLength), wire.StatusApplied, "")
+	want := LastOpenLine + " last_open_tap_to_record_ms=32074 last_open_first_frame_ms=32100" +
+		" last_open_process_age_ms=1800 last_open_requests_skipped=1 last_open_since_active_ms=1500" +
+		" last_open_source=kept last_open_carried_over=true last_open_wake_socket=retired\n"
+	if got := logged(); got != want {
+		t.Fatalf("logged %q, want %q", got, want)
+	}
+
+	r = newReqEnv(t)
+	r.windows.published[7] = true
+	wantOutcome(t, r.chat(7, params, 0), wire.StatusApplied, "")
+	w := r.watches.Active(r.now)
+	if len(w) != 1 || w[0].LastOpen == nil {
+		t.Fatalf("watches %+v, want one carrying last_open", w)
+	}
+	got := *w[0].LastOpen
+	if got.WakeMS != nil || got.CarriedOver == nil || !*got.CarriedOver || got.WakeSocket != "retired" ||
+		got.ProcessAgeMS == nil || *got.ProcessAgeMS != 1800 || *got.SinceActiveMS != 1500 || *got.RequestsSkipped != 1 {
+		t.Fatalf("last_open %+v, want the relaunch fixture's", got)
+	}
+
+	for name, c := range map[string]struct {
+		lastOpen any
+		class    string
+	}{
+		"flag as text":        {map[string]any{"carried_over": "yes"}, "bad_flag"},
+		"flag as number":      {map[string]any{"carried_over": 1}, "bad_flag"},
+		"unknown wake socket": {map[string]any{"wake_socket": "half"}, "bad_wake_socket"},
+		"negative wake":       {map[string]any{"wake_ms": -3}, "bad_number"},
+		"skipped as text":     {map[string]any{"requests_skipped": "1"}, "bad_number"},
+	} {
+		r := newReqEnv(t)
+		r.windows.published[7] = true
+		wantOutcome(t, r.chat(7, map[string]any{"last_open": c.lastOpen}, 0), wire.StatusApplied, "")
+		if w := r.watches.Active(r.now); len(w) != 1 || w[0].LastOpen != nil {
+			t.Errorf("%s: watches %+v, want one without last_open", name, w)
+		}
+		if !strings.Contains(logged(), "dropping a malformed last_open ("+c.class+")") {
+			t.Errorf("%s: no %s line", name, c.class)
+		}
+	}
+
+	// A false flag and the other sockets are numbers' peers: logged as sent.
+	open := &ChatOpenTiming{CarriedOver: new(bool), WakeSocket: "no_socket", WakeMS: ptr64(900)}
+	if got, want := open.Fields(), " last_open_wake_ms=900 last_open_carried_over=false last_open_wake_socket=no_socket"; got != want {
+		t.Fatalf("Fields %q, want %q", got, want)
+	}
+}

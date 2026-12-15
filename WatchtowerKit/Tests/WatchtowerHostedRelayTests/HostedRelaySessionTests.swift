@@ -576,6 +576,8 @@ final class HostedRelaySessionTests: HostedRelayScenarioCase {
         _ = await until { owner.events.filter { $0 == .connected }.count == 2 }
 
         XCTAssertEqual(connection.liveGeneration, 2)
+        let verdict = await session.lastWakeVerdict()
+        XCTAssertEqual(verdict, .retired)
         XCTAssertFalse(owner.events.contains(.disconnected), "a handover, not a disconnect")
         XCTAssertEqual(tally.dials, 2, "no third dial")
         XCTAssertTrue(connection.isLive)
@@ -618,6 +620,8 @@ final class HostedRelaySessionTests: HostedRelayScenarioCase {
         await first.value
         await second.value
         XCTAssertNil(connection.liveGeneration, "the shared wake ran to its end: the silent socket is dropped")
+        let verdict = await session.lastWakeVerdict()
+        XCTAssertEqual(verdict, .retired, "#3119: the joined wake's verdict is kept for the open numbers")
     }
 
     /// A pull that joins one its caller cancelled is not lost with it: it waits for the cancelled pull to end and

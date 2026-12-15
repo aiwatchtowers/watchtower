@@ -396,4 +396,53 @@ final class SessionChatTimingTests: XCTestCase {
         timings.putBack(stale)
         XCTAssertEqual(timings.last, newer)
     }
+
+    // MARK: - #3119: the numbers outlive the process and carry its wake
+
+    /// A process that dies before its next request leaves the numbers to the next one, marked carried over; the
+    /// same process reading them back (a new session object) does not mark them.
+    func testUnsentNumbersSurviveTheProcessMarkedCarriedOver() throws {
+        let store = try makePoolStore()
+        let timing = SessionChatOpenTiming(tapToRecordMs: 32074, firstFrameMs: 32100, source: .kept)
+        SessionChatOpenTimings(store: store, process: "p1").record(timing)
+
+        XCTAssertEqual(SessionChatOpenTimings(store: store, process: "p1").last, timing)
+        var carried = timing
+        carried.carriedOver = true
+        XCTAssertEqual(SessionChatOpenTimings(store: store, process: "p2").last, carried)
+        XCTAssertNil(SessionChatOpenTimings(process: "p2").last, "no store: memory only")
+    }
+
+    /// A kept copy that cannot be read is dropped, not fatal: the next open writes a new one.
+    func testAnUnreadableKeptCopyIsDropped() throws {
+        let store = try makePoolStore()
+        try store.setLastChatOpen("{not json")
+        XCTAssertNil(SessionChatOpenTimings(store: store, process: "p2").last)
+        XCTAssertNil(try store.lastChatOpen())
+    }
+
+    /// An open tapped within a minute of the return carries that return's wake: how long after it the tap came, the
+    /// zones' read and the socket's verdict; plus the process's age at the tap.
+    func testAnOpenSoonAfterTheReturnCarriesTheWake() {
+        var uptime: TimeInterval = 100
+        let timings = SessionChatOpenTimings(process: "p1", processAge: { 10 }, uptime: { uptime })
+        timings.noteActivated()
+        timings.noteWakeRead(ms: 900)
+        timings.noteWakeSocket(.retired)
+        uptime = 103.5
+        timings.record(SessionChatOpenTiming(tapToRecordMs: 2000, source: .replica), tapAgo: 2)
+        XCTAssertEqual(timings.last, SessionChatOpenTiming(
+            tapToRecordMs: 2000, source: .replica, processAgeMs: 8000, sinceActiveMs: 1500, wakeMs: 900, wakeSocket: .retired
+        ))
+
+        // A tap more than a minute after the return: the wake is not this open's.
+        uptime = 200
+        timings.record(SessionChatOpenTiming(abandonedMs: 40, source: .replica), tapAgo: 0)
+        XCTAssertEqual(timings.last, SessionChatOpenTiming(abandonedMs: 40, source: .replica, processAgeMs: 10000))
+
+        // A new return forgets the last one's read and verdict until its own come.
+        timings.noteActivated()
+        timings.record(SessionChatOpenTiming(abandonedMs: 50, source: .replica))
+        XCTAssertEqual(timings.last, SessionChatOpenTiming(abandonedMs: 50, source: .replica, processAgeMs: 10000, sinceActiveMs: 0))
+    }
 }

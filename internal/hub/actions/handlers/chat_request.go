@@ -59,6 +59,17 @@ type ChatOpenTiming struct {
 	// Source is where the screen's chat came from: "replica" or "kept"
 	// ("" when not sent).
 	Source string
+	// Where the open's time went (board #3119), each optional: the app
+	// process's age at the tap, requests the phone skipped because one still
+	// waited in its outbox, the last return to the foreground before the tap
+	// (at most a minute before) and that return's read of every zone.
+	ProcessAgeMS, RequestsSkipped, SinceActiveMS, WakeMS *int64
+	// CarriedOver: an earlier app process measured these numbers and died
+	// before its next request; a later one sent them.
+	CarriedOver *bool
+	// WakeSocket is that return's socket check: "pong", "retired" or
+	// "no_socket" ("" when not sent).
+	WakeSocket string
 }
 
 // LastOpenLine starts the line that logs a phone's last open on its own,
@@ -73,31 +84,52 @@ func (t *ChatOpenTiming) Fields() string {
 		return ""
 	}
 	var out string
-	for _, f := range []struct {
-		name string
-		v    *int64
-	}{
-		{"tap_to_record_ms", t.TapToRecordMS}, {"decode_ms", t.DecodeMS},
-		{"first_frame_ms", t.FirstFrameMS}, {"abandoned_ms", t.AbandonedMS},
-	} {
-		if f.v != nil {
-			out += fmt.Sprintf(" last_open_%s=%d", f.name, *f.v)
+	for _, f := range t.numbers() {
+		if *f.v != nil {
+			out += fmt.Sprintf(" last_open_%s=%d", f.name, **f.v)
 		}
 	}
 	if t.Source != "" {
 		out += " last_open_source=" + t.Source
 	}
+	if t.CarriedOver != nil {
+		out += fmt.Sprintf(" last_open_carried_over=%t", *t.CarriedOver)
+	}
+	if t.WakeSocket != "" {
+		out += " last_open_wake_socket=" + t.WakeSocket
+	}
 	return out
+}
+
+// numbers is t's number fields with their wire keys, in log order.
+func (t *ChatOpenTiming) numbers() []struct {
+	name string
+	v    **int64
+} {
+	return []struct {
+		name string
+		v    **int64
+	}{
+		{"tap_to_record_ms", &t.TapToRecordMS}, {"decode_ms", &t.DecodeMS},
+		{"first_frame_ms", &t.FirstFrameMS}, {"abandoned_ms", &t.AbandonedMS},
+		{"process_age_ms", &t.ProcessAgeMS}, {"requests_skipped", &t.RequestsSkipped},
+		{"since_active_ms", &t.SinceActiveMS}, {"wake_ms", &t.WakeMS},
+	}
 }
 
 // lastOpenSources is ChatOpenTiming.Source's enum.
 var lastOpenSources = []string{"replica", "kept"}
+
+// lastOpenWakeSockets is ChatOpenTiming.WakeSocket's enum.
+var lastOpenWakeSockets = []string{"pong", "retired", "no_socket"}
 
 // Why a `last_open` param was dropped, logged once per class.
 const (
 	lastOpenNotObject = "not_object"
 	lastOpenBadNumber = "bad_number"
 	lastOpenBadSource = "bad_source"
+	lastOpenBadFlag   = "bad_flag"
+	lastOpenBadWake   = "bad_wake_socket"
 )
 
 // lastOpenParam is params.last_open: nil when missing, null or empty; a
@@ -112,11 +144,8 @@ func lastOpenParam(r actions.Request) (*ChatOpenTiming, string) {
 		return nil, lastOpenNotObject
 	}
 	var t ChatOpenTiming
-	for name, dst := range map[string]**int64{
-		"tap_to_record_ms": &t.TapToRecordMS, "decode_ms": &t.DecodeMS,
-		"first_frame_ms": &t.FirstFrameMS, "abandoned_ms": &t.AbandonedMS,
-	} {
-		v, ok := raw[name]
+	for _, f := range t.numbers() {
+		v, ok := raw[f.name]
 		if !ok || string(v) == "null" {
 			continue
 		}
@@ -124,17 +153,35 @@ func lastOpenParam(r actions.Request) (*ChatOpenTiming, string) {
 		if err := json.Unmarshal(v, &n); err != nil || n < 0 {
 			return nil, lastOpenBadNumber
 		}
-		*dst = &n
+		*f.v = &n
 	}
-	if v, ok := raw["source"]; ok && string(v) != "null" {
-		if err := json.Unmarshal(v, &t.Source); err != nil || !slices.Contains(lastOpenSources, t.Source) {
-			return nil, lastOpenBadSource
+	if !enumParam(raw, "source", &t.Source, lastOpenSources) {
+		return nil, lastOpenBadSource
+	}
+	if v, ok := raw["carried_over"]; ok && string(v) != "null" {
+		var b bool
+		if err := json.Unmarshal(v, &b); err != nil {
+			return nil, lastOpenBadFlag
 		}
+		t.CarriedOver = &b
+	}
+	if !enumParam(raw, "wake_socket", &t.WakeSocket, lastOpenWakeSockets) {
+		return nil, lastOpenBadWake
 	}
 	if t == (ChatOpenTiming{}) {
 		return nil, ""
 	}
 	return &t, ""
+}
+
+// enumParam reads raw[name] into dst when sent and not null; false when it
+// is not one of allowed.
+func enumParam(raw map[string]json.RawMessage, name string, dst *string, allowed []string) bool {
+	v, ok := raw[name]
+	if !ok || string(v) == "null" {
+		return true
+	}
+	return json.Unmarshal(v, dst) == nil && slices.Contains(allowed, *dst)
 }
 
 // dropLastOpen logs a malformed `last_open` once per class for the hub's

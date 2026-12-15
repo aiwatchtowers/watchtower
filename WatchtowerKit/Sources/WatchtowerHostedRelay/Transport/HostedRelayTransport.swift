@@ -79,6 +79,9 @@ public actor HostedRelayTransport: LiveTransport, ConditionalTransport, Compacti
     /// starts, `endAttach` all of them): after a failure they start beside a lane still running, or are read once more
     /// when the pull has ended (`drainPulls`); the failed lane itself never.
     var eventOwedZones: Set<CloudZoneID> = []
+    /// Since when a socket event has owed each zone a read not yet started (board #3119: a lane that ends a second or
+    /// more after its event logs the wait). Set by `pullForEvent`, taken when the zone's lane starts.
+    var eventOwedSince: [CloudZoneID: ContinuousClock.Instant] = [:]
     /// Until when a stalled resync of a zone waits (`HostedRelayTransport+Pull.swift`).
     var resyncHolds: [CloudZoneID: Date] = [:]
     /// The flush in flight and how many flushes have started (`HostedRelayTransport+Save.swift`).
@@ -246,6 +249,12 @@ public actor HostedRelayTransport: LiveTransport, ConditionalTransport, Compacti
         await session.wake()
     }
 
+    /// The device socket's last wake verdict (board #3119); nil while this transport does not want the socket.
+    public func lastWakeVerdict() async -> RelayWakeVerdict? {
+        guard wantsSocket else { return nil }
+        return await session.lastWakeVerdict()
+    }
+
     /// Flushes the plain queue; a stopped flush re-reads its zone.
     public func sendNow() async {
         guard held() == nil else { return }
@@ -312,7 +321,7 @@ public actor HostedRelayTransport: LiveTransport, ConditionalTransport, Compacti
     // MARK: - The socket
 
     /// A socket event the session routed here: a zone change whose records continue the zone's
-    /// cursor is buffered from the event (`applyInline`), any other is a pull of that zone (R9; the
+    /// cursor is buffered from the event (`inlineRefusal`), any other is a pull of that zone (R9; the
     /// connection sends a record-less one per zone after every connect, so a reconnect pulls
     /// both), a connect flushes the plain queue, a refusal goes to `relayEvents`. Controls and the
     /// account state are the session's (`session.events`).
@@ -324,8 +333,15 @@ public actor HostedRelayTransport: LiveTransport, ConditionalTransport, Compacti
             // starts no read: nothing would cancel it. Nil is a direct call, the current attach.
             if let generation, generation != attachGeneration || !attached { return }
             // The lanes the event's own records do not bring up to date are read (live link R1).
-            let lanes = cloudZones(zone).filter { !applyInline(zone: $0, seq: seq, records: records) }
+            var refusals: [String] = []
+            let lanes = cloudZones(zone).filter { lane in
+                guard let refusal = inlineRefusal(zone: lane, seq: seq, records: records) else { return false }
+                refusals.append("\(Self.kind(lane)) \(refusal.rawValue)")
+                return true
+            }
             guard !lanes.isEmpty else { return }
+            // One line per event that costs a read, never per record (board #3119).
+            Self.logger.info("relay event read, not applied inline: \(refusals.joined(separator: ", "), privacy: .public)")
             // Never awaits the pull: the session delivers this owner's events one at a time, and a mailbox event
             // (the Mac's heartbeat copy) must reach the running pull while a long data-zone read goes on (#2771).
             pullForEvent(lanes)
@@ -387,6 +403,7 @@ public actor HostedRelayTransport: LiveTransport, ConditionalTransport, Compacti
         // The pull itself, not its watcher: a watcher not started yet would cancel it late, under the next attach.
         for pull in eventPullWatchers.keys { pull.cancel() }
         eventOwedZones = []
+        eventOwedSince = [:]
         afterCancelledPullWatcher?.cancel()
         afterCancelledPullWatcher = nil
         afterCancelledPullToken += 1

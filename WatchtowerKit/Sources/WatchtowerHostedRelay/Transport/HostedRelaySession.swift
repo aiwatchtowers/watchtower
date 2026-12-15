@@ -63,6 +63,7 @@ public actor HostedRelaySession {
     private var socketState: HostedRelayClientEvent?
     /// The wake in flight, fired when it ends: every hub's return to the foreground joins it.
     private var waking: Latch?
+    private var lastWake: RelayWakeVerdict?
 
     public init(client: HostedRelayClient) {
         self.init(client: client, mirror: nil)
@@ -202,13 +203,17 @@ public actor HostedRelaySession {
         let done = Latch()
         waking = done
         Task {
-            await connection.wake()
-            await self.wakeEnded(done)
+            let verdict = await connection.wake()
+            await self.wakeEnded(done, verdict)
         }
         await done.wait()
     }
 
-    private func wakeEnded(_ done: Latch) {
+    /// The last finished wake's verdict (board #3119); nil before the first.
+    public func lastWakeVerdict() -> RelayWakeVerdict? { lastWake }
+
+    private func wakeEnded(_ done: Latch, _ verdict: RelayWakeVerdict) {
+        lastWake = verdict
         if waking === done { waking = nil }
         done.fire()
     }
