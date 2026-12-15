@@ -1,3 +1,5 @@
+import Observation
+import os
 import XCTest
 import WatchtowerCore
 import WatchtowerTestSupport
@@ -255,6 +257,25 @@ final class AssistantConnectorsModelTests: XCTestCase {
         snapshot.rows[index].connectors = nil
         registry.replace(snapshot)
         XCTAssertNil(model.copy, "no harness with the copy: no section")
+    }
+
+    /// The Profile settings section reads `model.copy` in its body: a registry
+    /// replace must re-render it, so the section appears or goes with no reload.
+    func testReadingTheCopyObservesTheRegistry() throws {
+        let registry = AgentRegistry()
+        let model = AssistantConnectorsModel(copy: { AssistantConnectorsCopy.current(registry) }, dbPath: { nil },
+                                             configPath: configPath)
+        let changed = OSAllocatedUnfairLock(initialState: false)
+        withObservationTracking {
+            _ = model.copy
+        } onChange: {
+            changed.withLock { $0 = true }
+        }
+        var snapshot = registry.snapshot
+        let index = try XCTUnwrap(snapshot.rows.firstIndex { $0.connectors != nil })
+        snapshot.rows[index].connectors = nil
+        registry.replace(snapshot)
+        XCTAssertTrue(changed.withLock { $0 }, "the section re-renders on a registry replace")
     }
 
     func testToggleWritesSortedCSVAndRetires() async throws {
