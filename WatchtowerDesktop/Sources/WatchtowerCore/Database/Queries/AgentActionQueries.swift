@@ -24,9 +24,11 @@ package enum AgentActionQueries {
     /// (`ConnectorCallProposal.tool`) and the registry's as the cards read
     /// them (`ConnectorCallProposal.connectorCallToolNames`, set by
     /// `AgentRegistryLoader` and only ever grown, since a stored row keeps its
-    /// name), so the badge and a card agree after a registry replace; as Go
-    /// `db.ConnectorCallTools`. `toolIn` quotes them; the error constant is a
-    /// fixed string without a quote.
+    /// name), so the badge and a card agree after a registry replace. Go's
+    /// `db.ConnectorCallTools` reads the registry fresh instead, so a name a
+    /// replace drops stays settled on the Mac on purpose (until relaunch)
+    /// while Go stops counting it. `toolIn` quotes them; the error constant
+    /// is a fixed string without a quote.
     private static var settledSessionCall: String {
         "(status = 'failed' AND "
             + toolIn((ConnectorCallProposal.connectorCallToolNames() ?? []).union([ConnectorCallProposal.tool]))

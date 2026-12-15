@@ -294,14 +294,14 @@ final class AgentActionQueriesTests: XCTestCase {
         XCTAssertEqual(try dbq.read { try AgentActionQueries.awaitingOwnerCount($0) }, 2)
     }
 
-    /// A failed session-applied connector call is settled by the registry's
-    /// connector-call names (harness modules Task 10), not by a literal: an
-    /// ordinary failure of one waits on nobody, an unknown outcome waits until
-    /// dismissed, and a failed row of another tool still waits.
-    func testSettledConnectorCallKeysOnTheRegistryNames() throws {
-        let names = AgentRegistry.shared.connectorCallToolNames
-        XCTAssertEqual(names, AgentFixtures.connectorCallToolNames)
-        let tool = try XCTUnwrap(names.first)
+    /// A failed session-applied connector call is settled by the names the
+    /// cards read (`ConnectorCallProposal`'s set and its stored floor, harness
+    /// modules Task 10), not by a literal: an ordinary failure of one waits on
+    /// nobody, an unknown outcome waits until dismissed, and a failed row of
+    /// another tool still waits.
+    func testSettledConnectorCallKeysOnTheCardsNames() throws {
+        let names = (ConnectorCallProposal.connectorCallToolNames() ?? []).union([ConnectorCallProposal.tool])
+        let tool = try XCTUnwrap(names.min())
         let dbq = try TestDatabase.create()
         try dbq.write { db in
             _ = try TestDatabase.insertAgentAction(db, tool: tool, turnID: "call-failed", status: "failed",
