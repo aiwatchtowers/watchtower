@@ -60,6 +60,7 @@ var knownNonLLMExec = map[string]string{
 	"codex.loginShellPATH":               "login shell `echo $PATH`",
 	"codex.loginShellWhich":              "login shell `which codex`",
 	"codex.appServerProcess":             "codex app-server for hook trust and quota reads, no model call",
+	"copilot.readLoginPATH":              "login shell `echo $PATH` for the copilot binary lookup, no model call",
 	"copilot.probeAuth":                  "copilot sessions list --remote --json: the sign-in probe, lists the account's remote sessions, no model call",
 	"daemon.runPSLocaleIndependent":      "ps -p",
 	"externalmcp.stdioTransport":         "starts an owner Quick Connection's MCP server (a tool server, not an LLM) to list its tools, and the agent browser's @playwright/mcp child",
