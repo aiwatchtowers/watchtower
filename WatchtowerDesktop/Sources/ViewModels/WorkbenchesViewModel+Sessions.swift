@@ -855,6 +855,13 @@ extension WorkbenchesViewModel {
             return
         }
         clearSwitchError(projectID: session.projectID, ticket: ticket)
+        // An earlier session host that does not answer (#3134) stops
+        // nothing, the shown run included: asked before the close.
+        if case let .unreachable(reason)? = await terminalCenter?.legacyHostRuns(rows: [session.id]) {
+            reportSwitchError("Could not stop this session's earlier run in the session host, so nothing was started: \(reason)",
+                              projectID: session.projectID, ticket: ticket)
+            return
+        }
         // A running process would keep its old id: `start` skips a running row.
         await terminalCenter?.close(sessionID: session.id)
         // A live run the host still holds for the row would run beside the

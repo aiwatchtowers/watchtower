@@ -178,6 +178,10 @@ final class TerminalCenter {
     /// (`liveIDs`), stopped by the pane's Stop, a close and Start fresh
     /// (`stopLiveHostRuns`), left running by an update's quit.
     private(set) var extraHostRuns: [Int64: [SessionHostSessionInfo]] = [:]
+    /// Rows a relaunch was refused for because their live run is in an
+    /// earlier session host (#3134): the pane offers the Stop of that run
+    /// (`stopLiveHostRuns`), which clears the row here.
+    var earlierHostRows: Set<Int64> = []
     /// Sessions whose last prompt went to the clipboard: the terminal pane
     /// shows the ⌘V hint until the owner dismisses it or the next delivery.
     var clipboardHints: Set<Int64> = []

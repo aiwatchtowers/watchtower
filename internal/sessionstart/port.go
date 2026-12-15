@@ -141,6 +141,12 @@ func (p *Port) RunsWithPrompts(ctx context.Context) (runs map[int64]time.Time, p
 		if errors.Is(err, errPortClosed) {
 			return nil, nil, err
 		}
+		if !hostAbsent(err) {
+			// A primary host that is there but does not answer is not "no
+			// run": the error stays as it was, and the caller (cleanup's
+			// LiveRows) refuses it (fail closed).
+			return nil, nil, fmt.Errorf("%w: %w", ErrHostNotRunning, err)
+		}
 		// No primary host: the earlier hosts' live runs (#3134) are still
 		// live; none there keeps ErrHostNotRunning.
 		legacy, lerr := p.d.legacyLive(ctx)
@@ -320,6 +326,10 @@ func (p *Port) Start(ctx context.Context, r handlers.StartRequest) (handlers.Sta
 
 // Stop is a host Stop request (Stop).
 func (p *Port) Stop(ctx context.Context, sessionID int64) error {
+	// An earlier host that cannot be asked stops nothing (Stop).
+	if _, err := p.d.legacyLive(ctx); err != nil {
+		return err
+	}
 	c, err := p.control.get(ctx)
 	if err != nil {
 		return err

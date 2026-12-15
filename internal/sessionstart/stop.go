@@ -32,6 +32,11 @@ var ErrStopNoExit = handlers.ErrStopNoExit
 // this workspace's scope is left as it is (nil). Its runs still live in an
 // earlier session host (#3134) are stopped there the same way.
 func Stop(ctx context.Context, d Deps, sessionID int64) error {
+	// An earlier host that cannot be asked stops nothing, the primary run
+	// included (fail closed).
+	if _, err := d.legacyLive(ctx); err != nil {
+		return err
+	}
 	c, done, err := d.lease(ctx)
 	if err != nil {
 		return err

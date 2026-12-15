@@ -44,27 +44,41 @@ package enum SessionHostPaths {
     /// `legacySocketsFor`). Only asked, never started.
     package static func legacySocketPaths(bundleID: String, primary: String, processTempDir: String) -> [String] {
         var out: [String] = []
+        var seen = [canonical(primary)]
         for dir in ["/tmp", processTempDir] {
             let socket = socketPath(bundleID: bundleID, tempDir: dir)
-            if cleaned(socket) == cleaned(primary) || out.contains(socket) { continue }
+            let key = canonical(socket)
+            if seen.contains(key) { continue }
+            seen.append(key)
             out.append(socket)
         }
         return out
     }
 
-    private static func cleaned(_ path: String) -> String {
+    /// `path` with its folder's symlinks resolved (`/tmp` and `/private/tmp`
+    /// are one folder) and `//` collapsed: two spellings of one socket are
+    /// one host.
+    private static func canonical(_ path: String) -> String {
         var path = path
         while path.contains("//") { path = path.replacingOccurrences(of: "//", with: "/") }
-        return path
+        let url = URL(fileURLWithPath: path)
+        let dir = url.deletingLastPathComponent().path
+        guard let real = realpath(dir, nil) else { return path }
+        defer { free(real) }
+        return String(cString: real) + "/" + url.lastPathComponent
     }
 
-    /// Whether something may serve the unix socket at `path`: false when no
-    /// file is there or nothing listens (a crashed host's stale file: the
-    /// connection is refused); true otherwise — a host that answers, or one
+    /// Whether something of `owner`'s may serve the unix socket at `path`:
+    /// false when no file is there, another user owns it, or nothing
+    /// listens (a crashed host's stale file: the connection is refused);
+    /// true otherwise — a host that answers, or one
     /// that hangs, which the caller asks under its own bound.
-    package static func socketListens(_ path: String) -> Bool {
+    package static func socketListens(_ path: String, owner: uid_t = getuid()) -> Bool {
         var info = stat()
         if lstat(path, &info) != 0 { return errno != ENOENT }
+        // Another user's socket (anyone may make one in /tmp) is not our
+        // host: never asked, its pids never signalled.
+        if info.st_uid != owner { return false }
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { return true }
         defer { close(fd) }

@@ -264,3 +264,33 @@ func TestScopeLiveRowsCountsBothHosts(t *testing.T) {
 		t.Fatalf("hung earlier host = %v, want an error naming %s", err, hung)
 	}
 }
+
+// A socket another user owns is not an earlier host of ours (anyone may
+// create one in /tmp): it is never asked, its "runs" never stopped.
+func TestLegacyLiveOnAnotherUsersSocketIsNone(t *testing.T) {
+	path := startServer(t, Options{})
+	launchScoped(t, path, "ws-a", 5, false)
+	t.Cleanup(func() { stopAll(t, path) })
+	prev := legacyUID
+	legacyUID = func() int { return os.Getuid() + 1 }
+	t.Cleanup(func() { legacyUID = prev })
+
+	runs, err := LegacyLive(ctxT(t), []string{path}, "ws-a")
+	if err != nil || len(runs) != 0 {
+		t.Fatalf("legacy live on another user's socket = %+v, %v; want none", runs, err)
+	}
+}
+
+// Two spellings of one folder (/tmp and /private/tmp on darwin) are one
+// host: the primary is never asked again as an earlier host.
+func TestLegacySocketsResolveFolderSymlinks(t *testing.T) {
+	real := t.TempDir()
+	link := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	primary := SocketPath(BundleID, real)
+	if got := legacySocketsFor("darwin", primary, link); len(got) != 1 || got[0] != SocketPath(BundleID, "/tmp") {
+		t.Fatalf("legacy sockets = %q, want only /tmp's (the alias is the primary's folder)", got)
+	}
+}

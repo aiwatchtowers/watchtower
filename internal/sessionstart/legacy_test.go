@@ -222,6 +222,57 @@ func TestStopWithAHungEarlierHostIsAnError(t *testing.T) {
 	assert.Contains(t, err.Error(), hung)
 }
 
+// A hung earlier host stops nothing: the row's run in this host is still
+// running after the refused Stop (fail closed, both reviews).
+func TestStopWithAHungEarlierHostLeavesThePrimaryRun(t *testing.T) {
+	t.Cleanup(sessionhost.SetLegacyTimeoutForTest(200 * time.Millisecond))
+	w := newWorld(t)
+	t.Cleanup(w.reapAll)
+	res, err := Start(context.Background(), w.deps(), handlers.StartRequest{Workbench: w.wb, Brief: "first"})
+	require.NoError(t, err)
+	w.launched(res.SessionID)
+	hung := hungSocket(t)
+
+	require.Error(t, Stop(context.Background(), w.legacyDeps(hung), res.SessionID))
+	info, ok := findRun(w.list(), sessionhost.Scope(w.dbPath), res.SessionID)
+	assert.True(t, ok && !info.Exited, "Stop: the primary run survives")
+
+	p := NewPort(w.legacyDeps(hung), nil)
+	t.Cleanup(func() { _ = p.Close() })
+	require.Error(t, p.Stop(context.Background(), res.SessionID))
+	info, ok = findRun(w.list(), sessionhost.Scope(w.dbPath), res.SessionID)
+	assert.True(t, ok && !info.Exited, "Port.Stop: the primary run survives")
+}
+
+// A primary host that is there but fails its handshake is not "no primary
+// host": Runs is an error, never a snapshot of the earlier host's runs
+// alone (cleanup would read every primary run as ended).
+func TestRunsWithAFailingPrimaryIsAnErrorEvenWithEarlierRuns(t *testing.T) {
+	w := newWorld(t)
+	legacy := w.legacyHost()
+	id := w.existingSession(w.target("Ship it"))
+	w.legacyRun(legacy, id)
+
+	d := w.legacyDeps(legacy)
+	d.Socket = droppingSocket(t)
+	p := NewPort(d, nil)
+	t.Cleanup(func() { _ = p.Close() })
+	runs, err := p.Runs(context.Background())
+	require.Error(t, err, "runs = %v", runs)
+	assert.Nil(t, runs)
+}
+
+// The daemon's hub names the default socket: its earlier hosts are still
+// asked (a port built with Socket alone, as startGoHub once did, asked none).
+func TestDepsOnTheDefaultSocketAskItsEarlierHosts(t *testing.T) {
+	t.Setenv(sessionhost.SocketEnv, "")
+	primary, err := sessionhost.DefaultSocket()
+	require.NoError(t, err)
+	assert.Equal(t, sessionhost.LegacySockets(primary), Deps{Socket: primary}.legacySockets())
+	assert.Equal(t, sessionhost.LegacySockets(primary), Deps{}.legacySockets())
+	assert.Nil(t, Deps{Socket: filepath.Join(t.TempDir(), "other.sock")}.legacySockets())
+}
+
 // The port (the hub, the phone, the watchman) sees the earlier host's run as
 // the row's live run, lists it among Runs and stops it with StopLaunch.
 func TestPortSeesAndStopsTheEarlierHostsRun(t *testing.T) {

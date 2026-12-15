@@ -79,7 +79,12 @@ extension TerminalCenter {
         case let .unreachable(reason):
             return .unknown(reason)
         case let .listed(runs):
-            return runs.first.map { .elsewhere($0.host.socketPath) } ?? .none
+            guard let run = runs.first else {
+                earlierHostRows.remove(id)
+                return .none
+            }
+            earlierHostRows.insert(id)
+            return .elsewhere(run.host.socketPath)
         }
     }
 
@@ -117,6 +122,7 @@ extension TerminalCenter {
                 group.addTask { @MainActor in await self.stopStray(run.info, host: run.host) }
             }
         }
+        earlierHostRows.remove(id)
         switch primary {
         case .noClient, .unreachable:
             setExtraHostRuns([], row: id)

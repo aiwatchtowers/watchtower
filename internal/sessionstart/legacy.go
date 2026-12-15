@@ -27,16 +27,18 @@ func (e *LegacyRunError) Error() string {
 	return "This session still runs in an earlier session host (" + e.Socket + "); stop it there or Start fresh."
 }
 
-// legacySockets is d.LegacySockets, else (Socket "") the earlier hosts of
-// the default socket; none for an explicit Socket without LegacySockets.
+// legacySockets is d.LegacySockets, else the earlier hosts of the default
+// socket when Socket is it (or ""); none for another Socket.
 func (d Deps) legacySockets() []string {
-	if d.LegacySockets != nil || d.Socket != "" {
+	if d.LegacySockets != nil {
 		return d.LegacySockets
 	}
 	primary, err := sessionhost.DefaultSocket()
-	if err != nil {
+	if err != nil || (d.Socket != "" && d.Socket != primary) {
 		return nil
 	}
+	// The default socket, named or not (the daemon's hub port names it):
+	// its earlier hosts.
 	return sessionhost.LegacySockets(primary)
 }
 
@@ -85,6 +87,10 @@ func (d Deps) refuseLegacy(ctx context.Context, row int64) error {
 // that launch; stopped reports whether one was). A host that cannot be
 // asked is an error.
 func (d Deps) stopLegacy(ctx context.Context, row int64, launch uint64) (stopped bool, err error) {
+	// Bounded: an earlier host that answers the hello and then stalls is an
+	// error, never a stop without end (the CLI's context has no deadline).
+	ctx, cancel := context.WithTimeout(ctx, 2*sessionhost.LegacyTimeout()+stopExitWait)
+	defer cancel()
 	for _, socket := range d.legacySockets() {
 		c, err := sessionhost.DialLegacy(ctx, socket)
 		if err != nil {

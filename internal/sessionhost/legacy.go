@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"syscall"
 	"time"
 )
 
@@ -16,6 +17,15 @@ import (
 // legacy host that listens but does not answer is an error after it, never
 // a wait without end. A var for the tests.
 var legacyTimeout = 3 * time.Second
+
+// LegacyTimeout is the bound of one legacy host exchange (dial, hello, a
+// list): a caller's own exchanges with a legacy host use it too.
+func LegacyTimeout() time.Duration { return legacyTimeout }
+
+// legacyUID is the user an earlier host must belong to: a socket another
+// user owns (anyone may create one in /tmp) is not ours and is never asked
+// (codex review). A var for the tests.
+var legacyUID = os.Getuid
 
 // SetLegacyTimeoutForTest sets legacyTimeout for a test of another package
 // (a hung earlier host); restore puts it back.
@@ -45,15 +55,32 @@ func legacySocketsFor(goos, primary, processTemp string) []string {
 	if goos != "darwin" {
 		return nil
 	}
-	var out []string
+	var out, seen []string
+	seen = append(seen, canonicalSocket(primary))
 	for _, dir := range []string{"/tmp", processTemp} {
 		s := SocketPath(BundleID, dir)
-		if filepath.Clean(s) == filepath.Clean(primary) || slices.Contains(out, s) {
-			continue
+		if c := canonicalSocket(s); !slices.Contains(seen, c) {
+			seen = append(seen, c)
+			out = append(out, s)
 		}
-		out = append(out, s)
 	}
 	return out
+}
+
+// canonicalSocket is socket with its folder's symlinks resolved (/tmp and
+// /private/tmp, /var and /private/var are one folder on darwin), else
+// cleaned: two spellings of one socket are one host.
+func canonicalSocket(socket string) string {
+	if dir, err := filepath.EvalSymlinks(filepath.Dir(socket)); err == nil {
+		return filepath.Join(dir, filepath.Base(socket))
+	}
+	return filepath.Clean(socket)
+}
+
+// ownedBy reports whether fi belongs to uid.
+func ownedBy(fi fs.FileInfo, uid int) bool {
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	return ok && int(st.Uid) == uid
 }
 
 // LegacyRun is a live run in a legacy host and the socket that host answers
@@ -69,7 +96,11 @@ type LegacyRun struct {
 // legacyTimeout, refuses the handshake (a v1 host) or drops it is an error
 // naming the socket: it may still own a run.
 func DialLegacy(ctx context.Context, socket string) (*Client, error) {
-	if _, err := os.Lstat(socket); errors.Is(err, fs.ErrNotExist) {
+	fi, err := os.Lstat(socket)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err == nil && !ownedBy(fi, legacyUID()) {
 		return nil, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, legacyTimeout)

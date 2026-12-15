@@ -1044,6 +1044,24 @@ final class TerminalCenterReattachTests: XCTestCase {
         XCTAssertEqual(vm.sessionActionErrors[row.projectID],
                        "This session still runs in an earlier session host (/tmp/wt-earlier.sock); stop it there or Start fresh.")
         XCTAssertTrue(signals.isEmpty)
+        XCTAssertTrue(center.earlierHostRows.contains(row.id), "the pane offers the Stop of that run")
+    }
+
+    /// The pane's Stop on a refused row stops the earlier host's run and
+    /// drops the row's bar; the next open launches.
+    func testThePanesStopEndsTheEarlierRunAndItsBar() async throws {
+        let row = try await endedRow()
+        alive = [7900]
+        diesOnHangup = [7900]
+        useEarlierHost { [weak self] in $0.listed = [self!.earlierRun(row.id)] }
+        await vm.open(row, placement: .inPlace)
+        XCTAssertTrue(center.earlierHostRows.contains(row.id))
+
+        let reason = await center.stopLiveHostRuns(of: row.id)
+
+        XCTAssertNil(reason)
+        XCTAssertEqual(signals.map(\.0), [7900])
+        XCTAssertFalse(center.earlierHostRows.contains(row.id), "the bar is gone")
     }
 
     /// No earlier host socket (nothing listens there): nothing is asked
@@ -1139,9 +1157,29 @@ final class TerminalCenterReattachTests: XCTestCase {
         await vm.startFresh(row, placement: .inPlace)
 
         XCTAssertTrue(signals.isEmpty, "nothing stopped")
-        XCTAssertNil(center.process(for: row.id), "none launched")
+        XCTAssertEqual(factoryCalls, 1, "none launched")
+        XCTAssertNotEqual(center.states[row.id], .running)
         let error = try XCTUnwrap(vm.sessionActionErrors[row.projectID])
         XCTAssertTrue(error.contains("so nothing was started"), error)
+        XCTAssertTrue(error.contains(Self.earlierSocket), error)
+    }
+
+    /// Start fresh on a row that shows its run, with an earlier host that
+    /// does not answer: the shown run is not closed (asked before the
+    /// close), nothing starts.
+    func testStartFreshWithAnEarlierHostThatDoesNotAnswerKeepsTheShownRun() async throws {
+        let row = try await sessionRow()
+        center.start(row, fresh: false)
+        let shown = try XCTUnwrap(center.process(for: row.id) as? FakeTerminalSession)
+        useEarlierHost { $0.openError = CocoaError(.fileReadUnknown) }
+
+        await vm.startFresh(row, placement: .inPlace)
+
+        XCTAssertTrue(center.process(for: row.id) === shown, "the shown run stays")
+        XCTAssertEqual(center.states[row.id], .running)
+        XCTAssertFalse(shown.exitRequested)
+        XCTAssertEqual(shown.launches.count, 1, "nothing launched fresh")
+        let error = try XCTUnwrap(vm.sessionActionErrors[row.projectID])
         XCTAssertTrue(error.contains(Self.earlierSocket), error)
     }
 }

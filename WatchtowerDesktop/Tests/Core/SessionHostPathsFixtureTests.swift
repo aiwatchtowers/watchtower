@@ -124,6 +124,22 @@ final class SessionHostPathsFixtureTests: XCTestCase {
 
     /// `socketListens`: no file and a stale file (nothing listens) are
     /// false; a listening socket is true.
+    /// Two spellings of one folder (`/tmp` and `/private/tmp`) are one host:
+    /// the primary is never asked again as an earlier host.
+    func testLegacySocketsResolveFolderSymlinks() throws {
+        let fm = FileManager.default
+        let real = try fm.url(for: .itemReplacementDirectory, in: .userDomainMask,
+                              appropriateFor: fm.temporaryDirectory, create: true)
+        defer { try? fm.removeItem(at: real) }
+        let alias = real.deletingLastPathComponent().appendingPathComponent("alias-\(UUID().uuidString)")
+        try fm.createSymbolicLink(at: alias, withDestinationURL: real)
+        defer { try? fm.removeItem(at: alias) }
+        let primary = SessionHostPaths.socketPath(bundleID: "com.watchtower.desktop", tempDir: real.path)
+        let got = SessionHostPaths.legacySocketPaths(bundleID: "com.watchtower.desktop", primary: primary,
+                                                     processTempDir: alias.path)
+        XCTAssertEqual(got, [SessionHostPaths.socketPath(bundleID: "com.watchtower.desktop", tempDir: "/tmp")])
+    }
+
     func testSocketListens() throws {
         let dir = try FileManager.default.url(for: .itemReplacementDirectory, in: .userDomainMask,
                                               appropriateFor: FileManager.default.temporaryDirectory, create: true)
@@ -147,6 +163,8 @@ final class SessionHostPathsFixtureTests: XCTestCase {
         XCTAssertEqual(bound, 0)
         XCTAssertEqual(Darwin.listen(fd, 4), 0)
         XCTAssertTrue(SessionHostPaths.socketListens(path), "a listening host")
+        XCTAssertFalse(SessionHostPaths.socketListens(path, owner: getuid() + 1),
+                       "another user's socket is never our host")
         Darwin.close(fd)
         XCTAssertTrue(FileManager.default.fileExists(atPath: path), "the stale file stays")
         XCTAssertFalse(SessionHostPaths.socketListens(path), "a stale file: nothing listens")
