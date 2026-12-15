@@ -45,6 +45,20 @@ func (module) Presentation() harness.Presentation {
 			NotFoundReason: adapter{}.NotFoundReason(),
 		},
 		ToolClasses: map[string]string{ConnectorCallTool: harness.ToolClassConnectorCall},
+		Connectors: &harness.ConnectorsCopy{
+			Title: "claude.ai tools",
+			Footer: "The main chat on the Claude provider can use your claude.ai account's connectors. A write " +
+				"through one waits for your approval, except a private Claude Docs doc the chat made itself. " +
+				"Switches apply to new chat turns — a turn already running keeps the tools it started with.",
+			Empty:         "No connectors listed yet. They appear once a main chat on the Claude provider has started.",
+			Off:           "claude.ai tools are off in the chat.",
+			ConnectLabel:  "Connect on claude.ai",
+			ConnectURL:    "https://claude.ai/customize/connectors",
+			ListError:     "Couldn't read the claude.ai connector list",
+			SwitchesError: "Couldn't read the claude.ai switches",
+			ConfigKey:     "ai.claude_ai",
+			ServerPrefix:  "claude.ai ",
+		},
 		Setup: harness.SetupCopy{
 			PathKey:   "claude_path",
 			LoginHelp: &harness.LoginHelp{Argv: []string{"claude", "auth", "--help"}, IndentedRow: "login"},

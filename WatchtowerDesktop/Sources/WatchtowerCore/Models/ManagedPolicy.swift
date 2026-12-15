@@ -15,7 +15,9 @@ package struct ManagedPolicy: Equatable, Sendable {
         case allowedQuickConnections = "AllowedQuickConnections"
         case allowAutomationShell = "AllowAutomationShell"
         case allowedAIProviders = "AllowedAIProviders"
-        case allowClaudeAITools = "AllowClaudeAITools"
+        /// The assistant-connectors switch; the profile key keeps Go's name
+        /// (`policy.KeyAllowClaudeAITools`), which admins' profiles carry.
+        case allowAssistantConnectors = "AllowClaudeAITools"
         case purgeRevokedData = "PurgeRevokedData"
         case purgeGraceHours = "PurgeGraceHours"
         case allowBackgroundAI = "AllowBackgroundAI"
@@ -70,7 +72,7 @@ package struct ManagedPolicy: Equatable, Sendable {
     package var allowedQuickConnections: [String]?
     package var allowAutomationShell: Bool? // swiftlint:disable:this discouraged_optional_boolean
     package var allowedAIProviders: [String]?
-    package var allowClaudeAITools: Bool? // swiftlint:disable:this discouraged_optional_boolean
+    package var allowAssistantConnectors: Bool? // swiftlint:disable:this discouraged_optional_boolean
     package var purgeRevokedData: Bool? // swiftlint:disable:this discouraged_optional_boolean
     /// The notice before a purge, in hours; kept only as an integer in
     /// 0…`maxPurgeGraceHours`, else absent (the standard 72 h).
@@ -213,8 +215,8 @@ package struct ManagedPolicy: Equatable, Sendable {
     /// The keys after AllowedAIProviders (booleans and PurgeGraceHours), in Go's
     /// validation order.
     private mutating func normalizeTrailingKeys(_ raw: [String: Any]) {
-        if let v = raw[Key.allowClaudeAITools.rawValue] {
-            allowClaudeAITools = boolean(.allowClaudeAITools, v, restrictive: false)
+        if let v = raw[Key.allowAssistantConnectors.rawValue] {
+            allowAssistantConnectors = boolean(.allowAssistantConnectors, v, restrictive: false)
         }
         if let v = raw[Key.purgeRevokedData.rawValue] {
             purgeRevokedData = boolean(.purgeRevokedData, v, restrictive: true)
@@ -325,7 +327,7 @@ package struct ManagedPolicy: Equatable, Sendable {
         return Self.byteIn(resolved, Self.knownProviders(in: registry)) && Self.byteIn(resolved, allowedAIProviders)
     }
 
-    package var claudeAIToolsAllowed: Bool { allowClaudeAITools ?? true }
+    package var assistantConnectorsAllowed: Bool { allowAssistantConnectors ?? true }
 
     package var atlassianAPITokenAllowed: Bool { allowAtlassianAPIToken ?? true }
 
@@ -339,7 +341,7 @@ package struct ManagedPolicy: Equatable, Sendable {
         case .allowedQuickConnections: allowedQuickConnections != nil
         case .allowAutomationShell: allowAutomationShell != nil
         case .allowedAIProviders: allowedAIProviders != nil
-        case .allowClaudeAITools: allowClaudeAITools != nil
+        case .allowAssistantConnectors: allowAssistantConnectors != nil
         case .purgeRevokedData: purgeRevokedData != nil
         case .purgeGraceHours: purgeGraceHours != nil
         case .allowBackgroundAI: allowBackgroundAI != nil

@@ -27,7 +27,7 @@ struct ManagedPolicyTests {
             "AllowedQuickConnections": opt(p.allowedQuickConnections),
             "AllowAutomationShell": opt(p.allowAutomationShell),
             "AllowedAIProviders": opt(p.allowedAIProviders),
-            "AllowClaudeAITools": opt(p.allowClaudeAITools),
+            "AllowClaudeAITools": opt(p.allowAssistantConnectors),
             "PurgeRevokedData": opt(p.purgeRevokedData),
             "PurgeGraceHours": opt(p.purgeGraceHours),
             "AllowBackgroundAI": opt(p.allowBackgroundAI),
@@ -83,7 +83,7 @@ struct ManagedPolicyTests {
     func boolAsIntegerIsWrongType() {
         let p = ManagedPolicy.normalize(["AllowAutomationShell": NSNumber(value: 1), "AllowClaudeAITools": 1])
         #expect(p.allowAutomationShell == false)
-        #expect(p.allowClaudeAITools == false)
+        #expect(p.allowAssistantConnectors == false)
         #expect(!p.shellAllowed)
         #expect(p.problems.map(\.problem) == ["wrong_type", "wrong_type"])
         #expect(ManagedPolicy.normalize(["AllowAutomationShell": true]).shellAllowed)
@@ -125,7 +125,7 @@ struct ManagedPolicyTests {
         #expect(p.sourceAllowed("linear"))
         #expect(p.mobileSyncMode == "allowed")
         #expect(p.providerAllowed("codex"))
-        #expect(p.claudeAIToolsAllowed)
+        #expect(p.assistantConnectorsAllowed)
         #expect(p.atlassianAPITokenAllowed)
         #expect(p.ownGoogleProjectAllowed)
         #expect(p.companyBundle == nil)

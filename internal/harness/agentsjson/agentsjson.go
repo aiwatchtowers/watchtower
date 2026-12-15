@@ -63,6 +63,9 @@ type Row struct {
 	PlanUsage   harness.PlanUsageCopy `json:"plan_usage"`
 	Copy        harness.Copy          `json:"copy"`
 	ToolClasses map[string]string     `json:"tool_classes,omitempty"`
+	// Connectors is set only on the row whose caps carry
+	// assistant_connectors.
+	Connectors *harness.ConnectorsCopy `json:"connectors,omitempty"`
 }
 
 // Roles is which facets the module plays.
@@ -200,6 +203,7 @@ func rows(live func(harness.Harness, *Setup)) []Row {
 		if p, ok := harness.As[harness.Presenter](h); ok {
 			pr := p.Presentation()
 			r.Session, r.PlanUsage, r.Copy, r.ToolClasses = pr.Session, pr.PlanUsage, pr.Copy, pr.ToolClasses
+			r.Connectors = pr.Connectors
 			r.Setup.PathKey, r.Setup.LoginHelp, r.Setup.Updates = pr.Setup.PathKey, pr.Setup.LoginHelp, pr.Setup.Updates
 		}
 		if l, ok := harness.As[harness.Launcher](h); ok && !c.LaunchViaCLI {

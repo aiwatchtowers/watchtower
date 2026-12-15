@@ -264,8 +264,8 @@ final class AppState {
     /// Every main chat's running turn, from the engine's list (`followChatForActionStrip`): the Inbox strip's
     /// "the session still holds this call" for any chat, shown or not, Chat tab opened or not.
     var chatRunningTurns: [Int64: String] = [:]
-    /// Settings → Profile → claude.ai tools (#737); `AppState+Chat.swift`.
-    @ObservationIgnored private(set) lazy var claudeAIConnectors = makeClaudeAIConnectors()
+    /// Settings → Profile → assistant connectors (#737); `AppState+Chat.swift`. Its copy is the registry's at each read.
+    @ObservationIgnored private(set) lazy var assistantConnectors = makeAssistantConnectors()
 
     /// Calendar ViewModel — persists across tab switches.
     private(set) var calendarViewModel: CalendarViewModel?

@@ -82,7 +82,7 @@ public struct InboxApprovalModel: Equatable, Sendable {
 
     /// Go `Tool.AppliedBySession` (`internal/tools/testdata/session_applied_tools.json`; ChatWire's
     /// `ChatAgentAction.sessionAppliedTools`): a failed call is its session's or Dismiss's, never Reject's.
-    public static let sessionAppliedTools: Set<String> = ["claude_ai_connector_call", "builtin_tool_call"]
+    public static let sessionAppliedTools: Set<String> = [InboxListEntry.connectorCallFloor, "builtin_tool_call"]
 
     /// The approval is session-applied: its tool is in `sessionAppliedTools` (Go's list, the stored names) or it is a
     /// connector call by class or registry name (`InboxListEntry.isConnectorCall`), whatever the tool is named.

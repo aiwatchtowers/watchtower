@@ -1,5 +1,6 @@
 import XCTest
 import GRDB
+import ChatWire
 @testable import WatchtowerCore
 import WatchtowerTestSupport
 
@@ -290,5 +291,56 @@ final class AgentActionQueriesTests: XCTestCase {
         let rows = try dbq.read { try AgentActionQueries.fetchStrip($0, terminalSince: "2026-09-04T00:00:00Z") }
         XCTAssertEqual(rows.map(\.turnID), ["slack-pending", "slack-failed"])
         XCTAssertEqual(try dbq.read { try AgentActionQueries.awaitingOwnerCount($0) }, 2)
+    }
+
+    /// A failed session-applied connector call is settled by the registry's
+    /// connector-call names (harness modules Task 10), not by a literal: an
+    /// ordinary failure of one waits on nobody, an unknown outcome waits until
+    /// dismissed, and a failed row of another tool still waits.
+    func testSettledConnectorCallKeysOnTheRegistryNames() throws {
+        let names = AgentRegistry.shared.connectorCallToolNames
+        XCTAssertEqual(names, AgentFixtures.connectorCallToolNames)
+        let tool = try XCTUnwrap(names.first)
+        let dbq = try TestDatabase.create()
+        try dbq.write { db in
+            _ = try TestDatabase.insertAgentAction(db, tool: tool, turnID: "call-failed", status: "failed",
+                                                   error: "the connector refused")
+            _ = try TestDatabase.insertAgentAction(db, tool: tool, turnID: "call-unknown", status: "failed",
+                                                   error: ConnectorCallProposal.sessionEndedWhileRunning)
+            _ = try TestDatabase.insertAgentAction(db, tool: "other_call", turnID: "other-failed", status: "failed")
+        }
+        XCTAssertEqual(try dbq.read { try AgentActionQueries.awaitingOwner($0, limit: 10) }.map(\.turnID).sorted(),
+                       ["call-unknown", "other-failed"])
+    }
+
+    /// A name with a quote can't break the clause; no names is a false
+    /// predicate, never `IN (NULL)` (whose three-valued NOT hides every row).
+    func testSettledClauseQuotesNames() {
+        XCTAssertEqual(AgentActionQueries.toolIn(["a'b", "c"]), "tool IN ('a''b','c')")
+        XCTAssertEqual(AgentActionQueries.toolIn([]), "0")
+    }
+
+    /// Go's stored floor (`db.ConnectorCallTools`): with no connector-call
+    /// name in the registry, a failed row of another tool still waits on the
+    /// owner, and a failed row under the stored connector-call name is still
+    /// settled.
+    @MainActor
+    func testSettledConnectorCallKeepsTheStoredFloorWithAnEmptyRegistry() throws {
+        let saved = AgentRegistry.shared.snapshot
+        defer { AgentRegistry.shared.replace(saved) }
+        AgentRegistry.shared.replace(.init(rows: [], defaultAgent: ""))
+        XCTAssertTrue(AgentRegistry.shared.connectorCallToolNames.isEmpty)
+        let dbq = try TestDatabase.create()
+        try dbq.write { db in
+            _ = try TestDatabase.insertAgentAction(db, tool: SlackSendProposal.tool, turnID: "slack-failed",
+                                                   status: "failed", error: "channel_not_found")
+            _ = try TestDatabase.insertAgentAction(db, tool: ConnectorCallProposal.tool, turnID: "call-failed",
+                                                   status: "failed", error: "the connector refused")
+        }
+        XCTAssertEqual(try dbq.read { try AgentActionQueries.awaitingOwner($0, limit: 10) }.map(\.turnID),
+                       ["slack-failed"])
+        XCTAssertEqual(try dbq.read { try AgentActionQueries.awaitingOwnerCount($0) }, 1)
+        let strip = try dbq.read { try AgentActionQueries.fetchStrip($0, terminalSince: "2999-01-01T00:00:00Z") }
+        XCTAssertEqual(strip.map(\.turnID), ["slack-failed"])
     }
 }

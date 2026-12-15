@@ -1,3 +1,4 @@
+import ChatWire
 import Foundation
 import Observation
 
@@ -103,6 +104,15 @@ package final class AgentRegistry: Observable, @unchecked Sendable {
     package var sessionRows: [AgentRow] { snapshot.sessionRows }
 
     package func row(_ id: String) -> AgentRow? { snapshot.row(id) }
+
+    /// The stored tool names of class `connector_call` across the rows'
+    /// `tool_classes`: how a stored row, which carries no class, is known as
+    /// an assistant connector call.
+    package var connectorCallToolNames: Set<String> {
+        Set(rows.flatMap { row in
+            row.toolClasses.filter { $0.value == ConnectorCallProposal.connectorCallClass }.map(\.key)
+        })
+    }
 
     /// The session row of `id`; nil for an id no session row has.
     package func sessionRow(_ id: String) -> AgentRow? { snapshot.sessionRow(id) }

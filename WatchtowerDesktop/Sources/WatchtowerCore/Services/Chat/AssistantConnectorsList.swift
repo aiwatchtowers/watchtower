@@ -1,15 +1,12 @@
 import Foundation
 
-/// The claude.ai connector list the main chat's `ai session` writes beside
-/// the database (#737, spec D2). Go is the only writer; the contract is the
-/// comment at the top of `internal/chat/connectors.go`, pinned by the fixture
-/// `internal/chat/testdata/claude_ai_connectors.json`. Keys this type does not
+/// The owner's assistant connectors as `watchtower chat connectors --json`
+/// prints them (#737, spec D2; harness modules Task 10): the list the main
+/// chat's session last wrote, which Go alone reads and writes. Pinned by
+/// Go's golden `cmd/testdata/chat_connectors.json`. Keys this type does not
 /// know are ignored, and a status other than the five it knows reads as
 /// `failed`, as Go writes it.
-package struct ClaudeAIConnectorsFile: Decodable, Equatable, Sendable {
-    /// Go's `chat.ConnectorsFileName`, in the database's directory.
-    package static let fileName = "claude-ai-connectors.json"
-
+package struct AssistantConnectorsList: Decodable, Equatable, Sendable {
     package enum Status: String, Sendable {
         case connected
         case needsAuth = "needs-auth"
@@ -46,8 +43,8 @@ package struct ClaudeAIConnectorsFile: Decodable, Equatable, Sendable {
 
     package struct Server: Decodable, Equatable, Sendable, Identifiable {
         package var id: String { name }
-        /// The display name without the "claude.ai " prefix — the spelling
-        /// `ai.claude_ai.disabled_connectors` holds.
+        /// The display name without the server prefix — the spelling the
+        /// disabled-connectors switch holds.
         package let name: String
         package let status: Status
         package let tools: [Tool]
@@ -69,7 +66,7 @@ package struct ClaudeAIConnectorsFile: Decodable, Equatable, Sendable {
     }
 
     package let updatedAt: Date
-    /// False: claude.ai tools are off for the main chat, for `unavailableReason`.
+    /// False: the connectors are off for the main chat, for `unavailableReason`.
     package let available: Bool
     package let unavailableReason: String
     package let servers: [Server]
@@ -101,27 +98,45 @@ package struct ClaudeAIConnectorsFile: Decodable, Equatable, Sendable {
         servers = try c.decodeIfPresent([Server].self, forKey: .servers) ?? []
     }
 
-    /// The file at `path`; nil when there is none yet (no main-chat session
-    /// has listed the connectors). A file that is present but unreadable or
-    /// undecodable throws — it is not "no file".
-    package static func read(at path: String) throws -> Self? {
-        let data: Data
+    /// The CLI's answer; nil when the chat has listed no connectors yet
+    /// (`listed` false; from an older CLI without `listed`, Go's zero
+    /// `updated_at`). An answer that can't be decoded throws — it is not
+    /// "no list".
+    package static func decode(_ data: Data) throws -> Self? {
         do {
-            data = try Data(contentsOf: URL(fileURLWithPath: path))
-        } catch CocoaError.fileReadNoSuchFile {
-            return nil
-        }
-        do {
+            guard try JSONDecoder().decode(Listed.self, from: data).isListed else { return nil }
             return try JSONDecoder().decode(Self.self, from: data)
         } catch let error as DecodingError {
-            throw ClaudeAIConnectorsReadError(message: "\(fileName) is not in the expected shape: \(error.detail)")
+            throw AssistantConnectorsReadError(message: "the list is not in the expected shape: \(error.detail)")
+        }
+    }
+
+    /// `listed`; from an older CLI without it, a non-zero `updated_at`.
+    private struct Listed: Decodable {
+        let isListed: Bool
+
+        private enum CodingKeys: String, CodingKey {
+            case listed
+            case updatedAt = "updated_at"
+        }
+
+        /// Go's zero `time.Time`, as an older CLI printed "no file yet".
+        private static let goZeroTime = "0001-01-01T00:00:00Z"
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            if c.contains(.listed) {
+                isListed = try c.decode(Bool.self, forKey: .listed)
+            } else {
+                isListed = try c.decodeIfPresent(String.self, forKey: .updatedAt).map { $0 != Self.goZeroTime } ?? false
+            }
         }
     }
 }
 
-/// A file the claude.ai section reads is present but can't be used; the
+/// What the connectors section reads is there but can't be used; the
 /// message says which and why.
-package struct ClaudeAIConnectorsReadError: LocalizedError, Equatable {
+package struct AssistantConnectorsReadError: LocalizedError, Equatable {
     package let message: String
     package var errorDescription: String? { message }
 }
