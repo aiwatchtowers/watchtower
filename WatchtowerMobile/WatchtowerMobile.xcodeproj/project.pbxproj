@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		00CB4B61C4A931D86A52F446 /* BottomAnchoredScrollPhoneTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 729648FA2D2FF416AB380CC6 /* BottomAnchoredScrollPhoneTests.swift */; };
 		00E171B38EA7C54433CC1031 /* RelayFakes.swift in Sources */ = {isa = PBXBuildFile; fileRef = 93AAD7B9BB253AC098F3229D /* RelayFakes.swift */; };
 		02256DE705F39E629063D8C3 /* TransportFollower.swift in Sources */ = {isa = PBXBuildFile; fileRef = 74E5581315BD167F485A1318 /* TransportFollower.swift */; };
 		04B35957623707A41C2781B9 /* PhoneRecorderController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02DCE8DDB1FC8393DD7264FF /* PhoneRecorderController.swift */; };
@@ -721,6 +722,7 @@
 		70A84FF431C507907A786799 /* ScreenshotTourTests+Usage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ScreenshotTourTests+Usage.swift"; sourceTree = "<group>"; };
 		70E45893536CCF049E743DFC /* FetchCadenceWiringTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FetchCadenceWiringTests.swift; sourceTree = "<group>"; };
 		71E04F6C4A52AE21410A7EE5 /* BoardCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BoardCard.swift; sourceTree = "<group>"; };
+		729648FA2D2FF416AB380CC6 /* BottomAnchoredScrollPhoneTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BottomAnchoredScrollPhoneTests.swift; sourceTree = "<group>"; };
 		732AD6EBE7102F126A7FD739 /* HubSwitcherTourPages.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HubSwitcherTourPages.swift; sourceTree = "<group>"; };
 		73C44BFFCC7A9B45EC6C8469 /* WorkbenchComponents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkbenchComponents.swift; sourceTree = "<group>"; };
 		74735C878ABC978550C31535 /* WatchmanModeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchmanModeTests.swift; sourceTree = "<group>"; };
@@ -1142,6 +1144,7 @@
 				51697B0A1DB4115D387483C5 /* BoardFilterTests.swift */,
 				F270954E959932DD49D7C63D /* BoardModelTests.swift */,
 				A726D48C0E150B13F9CC3511 /* BoardWriteWiringTests.swift */,
+				729648FA2D2FF416AB380CC6 /* BottomAnchoredScrollPhoneTests.swift */,
 				AD2F51E78CE7087FEF717E89 /* BuiltinCallCardTests.swift */,
 				D467487E4F392B60617E94FE /* CachingPhoneKeyStoreTests.swift */,
 				4A19A75AFD15E6FBEE8798CB /* CalendarWiringTests.swift */,
@@ -2222,6 +2225,7 @@
 				3DCA97C1B1714F027E9818BA /* BoardFilterTests.swift in Sources */,
 				AEA7D9B707722CCC72F5720A /* BoardModelTests.swift in Sources */,
 				D727E454FC516499DCFF3DC0 /* BoardWriteWiringTests.swift in Sources */,
+				00CB4B61C4A931D86A52F446 /* BottomAnchoredScrollPhoneTests.swift in Sources */,
 				6C82CBEE0A9869E5156F260C /* BuiltinCallCardTests.swift in Sources */,
 				FCD29A2F591EE6CBFA85E2E2 /* CachingPhoneKeyStoreTests.swift in Sources */,
 				3F6F9974DD5384B247B7FCDD /* CalendarWiringTests.swift in Sources */,
