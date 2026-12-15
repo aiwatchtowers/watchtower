@@ -606,7 +606,8 @@ final class WorkbenchesViewModelTests: XCTestCase {
     /// runs nothing and leaves no error, from either status shape.
     func testSetUpCodexRunsNothingWithoutANeedAtClickTime() async throws {
         let id = try await pool.write { try TestDatabase.insertWorkbench($0) }
-        let unread = ScriptedCLIRunner(results: [])
+        let sentinel = Result<Data, Error>.failure(CLIRunnerError.nonZeroExit(code: 1, stderr: "unexpected run"))
+        let unread = ScriptedCLIRunner(results: [sentinel])
         let vm = makeVM(unread)
         await vm.setUpCodex(projectID: id)
         XCTAssertEqual(unread.invocations, [], "no status: nothing runs")
@@ -616,7 +617,7 @@ final class WorkbenchesViewModelTests: XCTestCase {
             + #""repair_argv":["integrate","codex","--workbench","1"]}"#
         let rowStatus = Data(#"{"skill":"unchanged","hook":true,"mcp":true,"agents":[\#(readyRow)]}"#.utf8)
         for ready in [rowStatus, statusJSON(codex: codexReady)] {
-            let runner = ScriptedCLIRunner(results: [.success(ready)])
+            let runner = ScriptedCLIRunner(results: [.success(ready), sentinel])
             let vm = makeVM(runner)
             await vm.refreshInstallStatus(projectID: id)
             await vm.setUpCodex(projectID: id)

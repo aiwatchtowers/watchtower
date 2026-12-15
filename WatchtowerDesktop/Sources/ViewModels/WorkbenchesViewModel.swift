@@ -1422,8 +1422,9 @@ final class WorkbenchesViewModel {
     /// The header's "Set up Codex" (a workbench whose Codex part was never
     /// set up — `canSetUpCodex`): Setup's Codex step (`setUpCodexPart`) —
     /// the row's own argv with `agents[]`, else `integrate codex`. Re-checked
-    /// at click time: no status read, or a Codex part that no longer needs
-    /// setup or repair, runs nothing. Nothing ran, no status read.
+    /// at click time: with no install status yet nothing runs, and a Codex
+    /// part that no longer needs setup or repair runs nothing either. A
+    /// no-op does not refresh the status.
     func setUpCodex(projectID: Int64) async {
         guard !isInstalling(projectID: projectID),
               let status = installStatus[projectID],

@@ -913,16 +913,15 @@ struct WorkbenchInstallStatus: Decodable, Equatable {
     /// The header's Codex setup control (board #399): nil unless codex is
     /// found and this folder's Codex part was never set up. Neutral by
     /// default; a warning only after a setup that failed (`failure`).
-    /// A row with no step to run is a state, not a failed run: a neutral
-    /// title over its setup error, and no "tries again".
+    /// A row with no step to run is a state, not a failed run: the neutral
+    /// "Codex: not set up" over its setup error, and no "tries again".
     func codexSetupNotice(failure: String?) -> CodexSetupNotice? {
         guard codexNeedsSetup else { return nil }
         guard canSetUpCodex else {
             if let failure, failure != codexNoStepError {
                 return CodexSetupNotice(title: "Codex setup failed", help: failure, isWarning: true)
             }
-            let title = codexNeedsRepair ? "Codex needs repair" : "Codex: not set up"
-            return CodexSetupNotice(title: title, help: codexNoStepError, isWarning: true)
+            return CodexSetupNotice(title: "Codex: not set up", help: codexNoStepError, isWarning: false)
         }
         guard let failure else {
             return CodexSetupNotice(

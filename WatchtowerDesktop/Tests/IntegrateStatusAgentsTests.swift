@@ -203,10 +203,12 @@ final class IntegrateStatusAgentsTests: XCTestCase {
             let notice = try XCTUnwrap(status.codexSetupNotice(failure: failure))
             XCTAssertEqual(notice.title, "Codex: not set up", failure ?? "no failure")
             XCTAssertEqual(notice.help, status.codexNoStepError)
+            XCTAssertFalse(notice.isWarning, "a state, not a broken install or a failed run")
         }
         let failed = try XCTUnwrap(status.codexSetupNotice(failure: "Setting up Codex failed: timed out"))
         XCTAssertEqual(failed.title, "Codex setup failed")
         XCTAssertEqual(failed.help, "Setting up Codex failed: timed out")
+        XCTAssertTrue(failed.isWarning, "a real failed run is the warning")
 
         XCTAssertEqual(status.codexSetUpHelp, status.codexNoStepError, "the disabled button carries its reason")
         let bareRow = #"{"id":"codex","found":true,"skill":false,"group_prompt":true,"state":"not_set_up","#
