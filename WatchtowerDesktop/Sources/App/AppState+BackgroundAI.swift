@@ -90,12 +90,13 @@ extension AppState {
         // The reserve pairs follow the config as saved now: read the catalog
         // once, then open whether or not that read worked (a failed read
         // lists the saved reserve: over-report, never under). A request
-        // while that read runs joins it; an answer meanwhile drops it.
-        guard backgroundAIConsentSheet.beginPendingPresentation() else { return }
+        // while that read runs joins it; a close or an answer meanwhile
+        // drops it, and only this request's token may open.
+        guard let token = backgroundAIConsentSheet.beginPendingPresentation() else { return }
         Task { @MainActor [weak self] in
             guard let self else { return }
             let read = await self.reloadCatalogForConsent()
-            guard self.backgroundAIConsentSheet.endPendingPresentation() else { return }
+            guard self.backgroundAIConsentSheet.endPendingPresentation(token) else { return }
             self.openBackgroundAIConsent(catalogRead: read)
         }
     }
@@ -185,12 +186,20 @@ extension AppState {
         return true
     }
 
+    /// An answer saved outside the sheet (Settings' pause, onboarding's
+    /// step): a re-entry still waiting for its read does not open, and the
+    /// answer is re-read.
+    func backgroundAIAnsweredElsewhere() {
+        backgroundAIConsentSheet.dropPendingPresentation()
+        reloadBackgroundAI()
+    }
+
     /// Onboarding's consent step was answered: re-read it (so the route
     /// skips the step), then finish onboarding. False when the finish
     /// failed (`onboardingStepError` says why); calling it again retries the
     /// finish only, the answer is already saved.
     func answerBackgroundAIConsentStep(onRetry: () -> Void) async -> Bool {
-        reloadBackgroundAI()
+        backgroundAIAnsweredElsewhere()
         await leaveOnboardingStep(.aiConsent, route: onboardingRoute, onRetry: onRetry)
         return onboarding.currentStep == .complete
     }

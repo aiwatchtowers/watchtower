@@ -48,9 +48,11 @@ package struct BackgroundAIConsentSheet {
     /// Which sheet the shown catalog retry stands in for; it goes once that
     /// sheet would have closed (answered meanwhile, Decision 12).
     private var catalogRetry: BackgroundAIConsentPrompt.Opened?
-    /// A re-entry waits for its catalog read before it opens: later
-    /// requests join it, and closing the sheet (an answer) drops it.
-    private var presentationPending = false
+    /// The re-entry waiting for its catalog read, by token: later requests
+    /// join it; closing the sheet or any answer drops it, so only the
+    /// matching completion may open the sheet.
+    private var pendingPresentation: Int?
+    private var presentationTokens = 0
     /// The upgrade sheet opens once per launch.
     private var upgradeShown = false
     /// Its config error (`makeModel` gave nil) shows once per launch.
@@ -169,23 +171,31 @@ package struct BackgroundAIConsentSheet {
         if let catalogRetry, BackgroundAIConsentPrompt.shouldClose(opened: catalogRetry, state: state) { self.catalogRetry = nil }
     }
 
-    /// A re-entry starts waiting for its catalog read; false when one
-    /// already waits (the caller joins it, no second read).
-    package mutating func beginPendingPresentation() -> Bool {
-        guard !presentationPending else { return false }
-        presentationPending = true
+    /// A re-entry starts waiting for its catalog read: its token, or nil
+    /// when one already waits (the caller joins it, no second read).
+    package mutating func beginPendingPresentation() -> Int? {
+        guard pendingPresentation == nil else { return nil }
+        presentationTokens += 1
+        pendingPresentation = presentationTokens
+        return presentationTokens
+    }
+
+    /// The re-entry with `token` has its read: whether it may still open
+    /// (false once it was dropped — the sheet closed or answered — even if
+    /// a later re-entry waits now).
+    package mutating func endPendingPresentation(_ token: Int) -> Bool {
+        guard pendingPresentation == token else { return false }
+        pendingPresentation = nil
         return true
     }
 
-    /// The waiting re-entry's read is done: whether it may still open
-    /// (false once the sheet was closed or answered meanwhile).
-    package mutating func endPendingPresentation() -> Bool {
-        defer { presentationPending = false }
-        return presentationPending
+    /// An answer on any surface: the waiting re-entry does not open.
+    package mutating func dropPendingPresentation() {
+        pendingPresentation = nil
     }
 
     package mutating func close() {
-        presentationPending = false
+        dropPendingPresentation()
         opened = nil
         model = nil
         isMounted = false

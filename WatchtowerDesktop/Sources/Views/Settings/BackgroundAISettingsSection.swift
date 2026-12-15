@@ -22,7 +22,7 @@ struct BackgroundAISettingsSection: View {
                     Task {
                         await settings.pause(
                             make: { appState.makeBackgroundAIConsentModel() },
-                            reload: { appState.reloadBackgroundAI() }
+                            reload: { appState.backgroundAIAnsweredElsewhere() }
                         )
                     }
                 }

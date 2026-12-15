@@ -117,8 +117,8 @@ final class AppStateBackgroundAITests: XCTestCase {
         XCTAssertEqual(reads, 1)
     }
 
-    /// An answer that lands while the opening's read is still running
-    /// (Not now on another surface) drops that opening.
+    /// A sheet answer that lands while the opening's read is still running
+    /// drops that opening.
     func testAnAnswerDuringTheReadDropsThePendingOpening() async throws {
         let (state, _) = try appState(config: "ai: {provider: claude}\n")
         let (gate, release) = AsyncStream<Void>.makeStream()
@@ -134,6 +134,54 @@ final class AppStateBackgroundAITests: XCTestCase {
         for _ in 0..<20 { await Task.yield() }
 
         XCTAssertNil(state.backgroundAIConsentSheet.opened)
+    }
+
+    /// An answer on a surface other than the sheet (onboarding's consent
+    /// step) while the opening's read runs drops that opening too.
+    func testAnOnboardingAnswerDuringTheReadDropsThePendingOpening() async throws {
+        let (state, _) = try appState(config: "ai: {provider: claude}\n")
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        state.consentCatalogReloadOverride = {
+            for await _ in gate { break }
+            return true
+        }
+
+        state.presentBackgroundAIConsent()
+        for _ in 0..<10 { await Task.yield() }
+        _ = await state.answerBackgroundAIConsentStep {}
+        release.yield()
+        for _ in 0..<20 { await Task.yield() }
+
+        XCTAssertNil(state.backgroundAIConsentSheet.opened)
+    }
+
+    /// A request (A) whose sheet is closed while its read runs, then a new
+    /// request (B): only B's completion may open the sheet, never A's.
+    func testOnlyTheLatestRequestsReadOpensAfterAClose() async throws {
+        let (state, _) = try appState(config: "ai: {provider: claude}\n")
+        let (gateA, releaseA) = AsyncStream<Void>.makeStream()
+        let (gateB, releaseB) = AsyncStream<Void>.makeStream()
+        var reads = 0
+        state.consentCatalogReloadOverride = {
+            reads += 1
+            for await _ in reads == 1 ? gateA : gateB { break }
+            return true
+        }
+
+        state.presentBackgroundAIConsent()
+        for _ in 0..<10 { await Task.yield() }
+        state.backgroundAIConsentSheet.close()
+        state.presentBackgroundAIConsent()
+        for _ in 0..<10 { await Task.yield() }
+        XCTAssertEqual(reads, 2, "B makes its own read")
+
+        releaseA.yield()
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertNil(state.backgroundAIConsentSheet.opened, "A's read never opens the sheet")
+
+        releaseB.yield()
+        for _ in 0..<20 where state.backgroundAIConsentSheet.opened == nil { await Task.yield() }
+        XCTAssertEqual(state.backgroundAIConsentSheet.opened, .reEntry, "B's read opens it")
     }
 
     /// A read that fails still opens the sheet, with the saved reserve
