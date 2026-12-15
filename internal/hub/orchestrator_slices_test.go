@@ -1,9 +1,13 @@
 package hub
 
 import (
+	"context"
+	"database/sql"
+	"errors"
 	"slices"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	hubslices "watchtower/internal/hub/slices"
 	"watchtower/internal/hub/state"
@@ -141,6 +145,105 @@ func TestOrchestratorPolicy_WorkbenchOnlyKeepsTheRecords(t *testing.T) {
 					t.Fatalf("%s stays on the relay under off", k)
 				}
 			}
+		}
+	})
+}
+
+// retiredChat is the console's chat kind (#3058): no source publishes it, so
+// only a wipe walks it (slices.RetiredKinds).
+const retiredChat hubslices.Kind = "orchestrator_chat"
+
+// seedRetiredChat puts what an earlier build published for the console's
+// chat: a slice_state row and its sealed record on the relay. It returns the
+// record's wire name.
+func (h *orchHub) seedRetiredChat() []string {
+	h.t.Helper()
+	const wire = "0123456789abcdef0123456789abcdef"
+	if _, err := h.r.fake.Write(h.data, wire, []byte("sealed by an earlier build"), transport.Expect{}); err != nil {
+		h.t.Fatal(err)
+	}
+	st, err := state.Open(h.dir)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	if err := st.WithTx(context.Background(), func(tx *sql.Tx) error {
+		return state.SetSliceState(tx, string(retiredChat)+"-7", wire, "h", time.Now())
+	}); err != nil {
+		h.t.Fatal(err)
+	}
+	if !h.live(retiredChat) {
+		h.t.Fatal("the seeded chat record is not live")
+	}
+	return []string{wire}
+}
+
+// TestRetiredChat_DeletedUnderFull: on upgrade, under allowed, the cycle's
+// housekeeping deletes the console's chat record an earlier build published
+// and keeps the Watchman's records.
+func TestRetiredChat_DeletedUnderFull(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		h := newOrchHub(t)
+		had := h.seedRetiredChat()
+		h.cycle <- struct{}{}
+		synctest.Wait()
+		if !h.gone(retiredChat, had) {
+			t.Fatal("the retired chat record stays under full")
+		}
+		if !h.live(hubslices.KindOrchestratorFeed) || !h.live(hubslices.KindOrchestratorSetup) {
+			t.Fatal("the sweep took the feed or the setup")
+		}
+	})
+}
+
+// TestRetiredChat_DeletedOnWorkbenchOnly: the switch to workbench_only takes
+// the retired chat record with the kinds it stops.
+func TestRetiredChat_DeletedOnWorkbenchOnly(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		h := newOrchHub(t)
+		had := h.seedRetiredChat()
+		policytest.Set(t, map[string]any{"MobileSync": "workbench_only"})
+		h.r.waitState(StateRunning, "")
+		h.cycle <- struct{}{}
+		synctest.Wait()
+		if !h.gone(retiredChat, had) {
+			t.Fatal("the retired chat record stays under workbench_only")
+		}
+	})
+}
+
+// TestRetiredChat_DeletedOnOff: off deletes the retired chat record, and the
+// off status counts it until it is gone.
+func TestRetiredChat_DeletedOnOff(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		h := newOrchHub(t)
+		had := h.seedRetiredChat()
+		policytest.Set(t, map[string]any{"MobileSync": "off"})
+		h.r.waitState(StateOff, ReasonPolicyOff)
+		if !h.gone(retiredChat, had) {
+			t.Fatal("the retired chat record stays under off")
+		}
+	})
+}
+
+// TestRetiredChat_FailedDeleteRetriedAfterRestart: a relay delete that fails
+// keeps the slice_state row, and the restarted hub's first cycle deletes it.
+func TestRetiredChat_FailedDeleteRetriedAfterRestart(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		h := newOrchHub(t)
+		had := h.seedRetiredChat()
+		h.r.fake.FailNext("delete", errors.New("relay hiccup"))
+		h.cycle <- struct{}{}
+		synctest.Wait()
+		if !h.live(retiredChat) {
+			t.Fatal("a failed delete dropped the record's state, so nothing retries it")
+		}
+		h.stop()
+		h.start()
+		h.cycle <- struct{}{}
+		synctest.Wait()
+		if !h.gone(retiredChat, had) {
+			t.Fatal("the restarted hub did not retry the retired chat record")
 		}
 	})
 }

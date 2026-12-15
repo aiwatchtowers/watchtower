@@ -1401,11 +1401,17 @@ func (h *hubRuntime) housekeeping(ctx context.Context) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, opTimeout)
 	defer cancel()
-	if h.mode == policy.MobileWorkbenchOnly && !h.isHeld() {
-		// What the switch to workbench_only failed to delete: no source
-		// publishes those kinds now, so whatever is left is retried here
-		// (not while paused or unvouched: then the hub deletes nothing).
-		if left, err := publishedRecords(h.st, workbenchOnly); err != nil {
+	if !h.isHeld() {
+		// What the switch to workbench_only failed to delete, and under any
+		// policy a retired kind's records an earlier build published (#3058):
+		// no source publishes those kinds now, so whatever is left is
+		// retried here (not while paused or unvouched: then the hub deletes
+		// nothing). Under full only the retired kinds are read.
+		keep := keepAll
+		if h.mode == policy.MobileWorkbenchOnly {
+			keep = workbenchOnly
+		}
+		if left, err := publishedRecords(h.st, keep); err != nil {
 			log.Printf("hub: reading what was published failed (%s)", errClass(err))
 		} else {
 			wipe(ctx, h.st, h.tr, h.data, left)
@@ -1502,14 +1508,21 @@ func (h *hubRuntime) stop(keep func(slices.Kind) bool) {
 // wire name.
 type published struct{ record, wire string }
 
+// keepAll is the filter that deletes only the retired kinds.
+func keepAll(slices.Kind) bool { return true }
+
 // publishedRecords lists the pushed records (slice_state) whose kind keep
-// refuses.
+// refuses, and every record of a retired kind (slices.RetiredKinds), which
+// nothing keeps.
 func publishedRecords(st *state.Store, keep func(slices.Kind) bool) ([]published, error) {
 	var out []published
+	kinds := make([]slices.Kind, 0, len(slices.AllKinds)+len(slices.RetiredKinds))
 	for _, k := range slices.AllKinds {
-		if keep(k) {
-			continue
+		if !keep(k) {
+			kinds = append(kinds, k)
 		}
+	}
+	for _, k := range append(kinds, slices.RetiredKinds...) {
 		recs, err := st.SliceHashes(string(k))
 		if err != nil {
 			return nil, err

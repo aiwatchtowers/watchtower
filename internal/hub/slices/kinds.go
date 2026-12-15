@@ -60,6 +60,13 @@ var AllKinds = []Kind{
 	KindUsage,
 }
 
+// RetiredKinds are kinds no source publishes any more whose records an
+// earlier build may have left on the relay: every wipe walks them besides
+// AllKinds, and the hub's housekeeping deletes them under any policy, so an
+// old phone falls back to waiting for the Mac instead of showing them.
+// orchestrator_chat is the project console's chat, removed in #3058.
+var RetiredKinds = []Kind{"orchestrator_chat"}
+
 // UrgentKinds is what the owner waits for at once (the Swift hub's
 // urgentKinds): a cycle diffs them before every other kind.
 var UrgentKinds = []Kind{"owner_ask", KindAskAlert, KindDeviceGrant, "permission_request", KindSessionChat, KindChatFeed, KindTuneFeed}

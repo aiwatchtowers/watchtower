@@ -65,7 +65,7 @@ const tunePublishEvery = time.Second
 // tuneRunnerConfig is a runner's setup: TuneOptions with the hub's database
 // file, its tracked background (wiring.spawn: the hub's stop waits for the
 // children's readers), the tune_feed nudge, the clock and the device
-// records an orchestrator turn's grants are read from (nil = unreadable).
+// records a Watchman goal turn's grants are read from (nil = unreadable).
 type tuneRunnerConfig struct {
 	Exe, Workspace, Config, DBPath string
 	Provider                       func() string
@@ -80,8 +80,7 @@ type deviceReader interface {
 	Device(id string) (state.Device, bool, error)
 }
 
-// turnGrants are the grants a phone turn of the orchestrator or a Watchman
-// goal chat carries,
+// turnGrants are the grants a phone turn of a Watchman goal chat carries,
 // as orchestrator.ParseAccess names, read from the device record at the
 // spawn (a grant revoked while the turn waited is gone): "none" for a
 // device that holds none, "" when the record cannot be read (no
@@ -212,7 +211,7 @@ func ownerTurnChat(contextType string) bool {
 // conversation t.ConversationID with turn id t.TurnID on the hub's
 // workspace, database and config, with its chat's tools (composedChats) bound
 // to the conversation's context when withTools is true. The text is never on it: it goes on stdin (CHAT-04).
-// An orchestrator or Watchman goal turn is always the phone's (--turn-origin
+// A Watchman goal turn is always the phone's (--turn-origin
 // phone, never the Mac's) with its send time and, when they were read, its
 // grants.
 func TuneArgv(workspace, config, dbPath string, t handlers.TuneTurn, withTools bool) []string {
