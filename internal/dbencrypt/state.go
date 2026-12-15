@@ -164,8 +164,10 @@ func Inspect(dir string) ([]FileState, error) {
 		}
 		if s.TempExists {
 			// Transient: Inspect never runs while this process has the temp
-			// open in SQLite (only encryptFile does), and a kept descriptor
-			// would hold a removed temp's full size on disk.
+			// open in SQLite (encryptFile, retireLeftover and quickCheck
+			// do, and retireLeftover keeps its descriptor through
+			// dbfile.Classify), and a kept descriptor would hold a removed
+			// temp's full size on disk.
 			if s.Temp, err = dbfile.ClassifyTransient(temp); err != nil {
 				return nil, fmt.Errorf("dbencrypt: inspect: %w", err)
 			}

@@ -21,9 +21,9 @@ type inode struct{ dev, ino uint64 }
 // The set stays small only because Classify is used on database files
 // alone (a handful per process); every other file goes through
 // ClassifyTransient. Do not close a kept descriptor even for an unlinked
-// file: a pool connection may still hold locks on it. stray holds a descriptor that turned out to duplicate a kept one (the
-// path changed between the stat and the open); it is kept for the same
-// reason.
+// file: a pool connection may still hold locks on it. stray holds a
+// descriptor that turned out to duplicate a kept one (the path changed
+// between the stat and the open); it is kept for the same reason.
 var held = struct {
 	sync.Mutex
 	byInode map[inode]*os.File

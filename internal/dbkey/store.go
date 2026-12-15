@@ -755,8 +755,8 @@ func databasePresent(dir string) (bool, error) {
 	for _, main := range mainDatabaseFiles {
 		for _, name := range []string{main, main + "-wal"} {
 			// A -wal is read transiently: SQLite takes no POSIX lock on one,
-			// and each checkpointed-away -wal is a new file a kept
-			// descriptor would hold on disk.
+			// and every open/close cycle of the database leaves a new -wal
+			// inode, which a kept descriptor would hold on disk.
 			classify := dbfile.Classify
 			if name != main {
 				classify = dbfile.ClassifyTransient
