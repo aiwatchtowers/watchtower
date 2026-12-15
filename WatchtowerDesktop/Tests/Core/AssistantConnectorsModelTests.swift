@@ -323,6 +323,68 @@ final class AssistantConnectorsModelTests: XCTestCase {
         XCTAssertEqual(model.servers.map(\.name), ["Connector A"])
     }
 
+    /// Stands in for the CLI: answers `chat connectors` with `listedA` at
+    /// once and holds each `config set` until released (it suspends, so the
+    /// strict one-thread pool still runs the reload meanwhile).
+    final class GatedWriteRunner: CLIRunnerProtocol, @unchecked Sendable {
+        let asked: AsyncStream<Void>
+        private let askedContinuation: AsyncStream<Void>.Continuation
+        private let lock = NSLock()
+        private var release: CheckedContinuation<Void, Never>?
+
+        init() { (asked, askedContinuation) = AsyncStream.makeStream() }
+
+        func open() {
+            lock.lock()
+            let release = self.release
+            self.release = nil
+            lock.unlock()
+            release?.resume()
+        }
+
+        func run(args: [String]) async throws -> Data {
+            if args.starts(with: ["chat", "connectors"]) { return Data(AssistantConnectorsModelTests.listedA.utf8) }
+            await withCheckedContinuation { continuation in
+                lock.lock()
+                release = continuation
+                lock.unlock()
+                askedContinuation.yield()
+            }
+            return Data()
+        }
+    }
+
+    /// A switch written under one copy that lands after a replace (and a
+    /// reload under the new copy) is not adopted: it would tie the shown
+    /// state back to the old copy and hide the new copy's list.
+    func testAWriteLandingAfterAReplaceAndAReloadKeepsTheNewCopy() async throws {
+        try "ai:\n  claude_ai:\n    connectors: true\n  other_connectors:\n    connectors: true\n"
+            .write(toFile: configPath, atomically: true, encoding: .utf8)
+        let registry = AgentRegistry()
+        let runner = GatedWriteRunner()
+        let makeRunner: @Sendable (Bool) -> (any CLIRunnerProtocol)? = { _ in runner }
+        let model = AssistantConnectorsModel(copy: { AssistantConnectorsCopy.current(registry) }, dbPath: { nil },
+                                             configPath: configPath, makeRunner: makeRunner)
+        await model.reload()
+        XCTAssertTrue(model.connectorsOn)
+        let write = Task { await model.setAllEnabled(false) }
+        var asked = runner.asked.makeAsyncIterator()
+        _ = await asked.next()
+        var snapshot = registry.snapshot
+        let index = try XCTUnwrap(snapshot.rows.firstIndex { $0.connectors != nil })
+        snapshot.rows[index].connectors?.configKey = "ai.other_connectors"
+        registry.replace(snapshot)
+        await model.reload()
+        XCTAssertTrue(model.switchesKnown, "read under the new copy")
+        XCTAssertEqual(model.servers.map(\.name), ["Connector A"])
+        runner.open()
+        await write.value
+        XCTAssertTrue(model.switchesKnown, "the old copy's write does not take the new copy's state")
+        XCTAssertTrue(model.connectorsOn, "the new copy's saved value stays")
+        XCTAssertNotNil(model.file)
+        XCTAssertEqual(model.servers.map(\.name), ["Connector A"])
+    }
+
     /// The Profile settings section reads `model.copy` in its body: a registry
     /// replace must re-render it, so the section appears or goes with no reload.
     func testReadingTheCopyObservesTheRegistry() throws {

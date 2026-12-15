@@ -162,7 +162,7 @@ package final class AssistantConnectorsModel {
             guard let copy = self.copy, var current = await self.currentSwitches(copy),
                   await self.write(key: "\(copy.configKey).connectors", value: on ? "true" : "false") else { return }
             current.connectors = on
-            self.adopt(current, under: copy)
+            self.adoptWritten(current, under: copy)
         }
     }
 
@@ -181,7 +181,7 @@ package final class AssistantConnectorsModel {
             guard await self.write(key: "\(copy.configKey).disabled_connectors",
                                    value: disabled.joined(separator: ",")) else { return }
             current.disabled = disabled
-            self.adopt(current, under: copy)
+            self.adoptWritten(current, under: copy)
         }
     }
 
@@ -213,6 +213,15 @@ package final class AssistantConnectorsModel {
         adopt(under: copy)
         switches = read
         switchesRead = true
+    }
+
+    /// Shows the switches a write saved under `copy` only while `copy` is
+    /// still today's. After a replace they belong to the old copy's key and
+    /// would hide what a reload under the new copy showed; the next reload
+    /// reads under the new copy instead.
+    private func adoptWritten(_ written: AssistantConnectorSwitches, under copy: AssistantConnectorsCopy) {
+        guard self.copy.map(ReadKey.init) == ReadKey(copy) else { return }
+        adopt(written, under: copy)
     }
 
     private func serialized(_ body: @escaping @MainActor () async -> Void) async {
