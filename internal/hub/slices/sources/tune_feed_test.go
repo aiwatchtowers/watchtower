@@ -14,6 +14,7 @@ import (
 	"watchtower/internal/chatstore"
 	"watchtower/internal/db"
 	"watchtower/internal/fsutil"
+	"watchtower/internal/providers"
 	"watchtower/internal/tower/api"
 )
 
@@ -126,7 +127,9 @@ type tuneFeedWire struct {
 	TurnID    string          `json:"turn_id"`
 	StartedBy string          `json:"started_by"`
 	// RunningMessageID is a pointer so a test tells an omitted key from 0.
-	RunningMessageID *int64 `json:"running_message_id"`
+	RunningMessageID *int64                  `json:"running_message_id"`
+	Routing          *chatengine.FeedRouting `json:"routing"`
+	Models           []chatengine.ChatModel  `json:"models"`
 	Proposals        []struct {
 		ActionID  int64  `json:"action_id"`
 		Tool      string `json:"tool"`
@@ -632,6 +635,37 @@ func TestTuneFeed_BranchesOnlyOnTheWatchmanChat(t *testing.T) {
 	}
 	if seen != 2 {
 		t.Fatalf("%d of 2 records", seen)
+	}
+}
+
+// TestTuneFeed_RoutingAndModelsOnlyOnTheWatchmanChat: a Watchman goal
+// chat's record carries its pick and the pickable models (#3014 D-M5); an
+// Inbox Tune chat's record has neither key.
+func TestTuneFeed_RoutingAndModelsOnlyOnTheWatchmanChat(t *testing.T) {
+	r := newTuneRig(t)
+	goal := r.seed.conversation("31")
+	exec(t, r.d, `UPDATE chat_conversations SET context_type = 'watchman_goal', provider = 'codex', model = 'gpt-x' WHERE id = ?`, goal)
+	r.seed.turn(goal, "hub-K1", "How far?", "Two criteria left", "complete")
+	tune := r.seed.conversation("7")
+	r.seed.turn(tune, "hub-K2", "Why?", "Because", "complete")
+	r.watch(goal)
+	r.watch(tune)
+	got := r.records(t)
+	g := got[idStr(goal)]
+	if g.Routing == nil || g.Routing.Mode != "pinned" || g.Routing.Provider == nil || *g.Routing.Provider != "codex" ||
+		g.Routing.Model == nil || *g.Routing.Model != "gpt-x" {
+		t.Errorf("the Watchman record's routing: %+v", g.Routing)
+	}
+	if len(g.Models) == 0 {
+		t.Error("the Watchman record carries no models")
+	}
+	for _, m := range g.Models {
+		if !providers.RunsChild(m.Provider) {
+			t.Errorf("model %s/%s runs no child", m.Provider, m.Model)
+		}
+	}
+	if in := got[idStr(tune)]; in.Routing != nil || in.Models != nil {
+		t.Errorf("the Inbox Tune record carries a pick: %+v %v", in.Routing, in.Models)
 	}
 }
 

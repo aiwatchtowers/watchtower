@@ -22,6 +22,7 @@ import (
 	"watchtower/internal/fsutil"
 	"watchtower/internal/inboxtune"
 	"watchtower/internal/orchestrator"
+	"watchtower/internal/providers"
 	"watchtower/internal/tools"
 	"watchtower/internal/watchmangoal"
 
@@ -386,6 +387,7 @@ func beginCompose(ctx context.Context, cfg *config.Config, dbPath, text string) 
 		// The chat can be deleted while this child waited for the lock.
 		return nil, composeNotFound(err)
 	}
+	applyModelPick(ctx, cfg, database)
 	// The lock names its holder only now, past the turn-id dedupe: a
 	// refused resend never names a stopped reply of its key as running.
 	if err := chatstore.WriteTurnLockHolder(lockPath, aiFlagTurn); err != nil {
@@ -570,4 +572,38 @@ func rememberComposed(store *chatstore.Store, d *db.DB, conv, ownerID int64, tex
 
 func watchmanChatTarget(ctx context.Context, d *db.DB, conv int64) (string, error) {
 	return watchmangoal.ContextID(ctx, d, conv)
+}
+
+// applyModelPick pins a Watchman goal chat's turn to the chat's model pick
+// (#3014 D-M2), read once, here at the turn's start under its lock: with no
+// --provider and no --model, a stored provider (and model; none = its strong
+// tier) applies as those flags would, so the turn is pinned and never falls
+// back. A stored provider no longer offered (chatstore.OffersPick) is
+// ignored for this turn, which runs Auto; its class is logged. A failed
+// read runs Auto too. The pick reaches the child through the database only
+// (CHAT-04: argv carries ids).
+func applyModelPick(ctx context.Context, cfg *config.Config, database *db.DB) {
+	if !chatstore.PicksModel(aiFlagCompose) || flagProvider != "" || aiFlagModel != "" {
+		return
+	}
+	pick, err := chatstore.ReadModelPick(ctx, database, aiFlagConversation)
+	switch {
+	case err != nil:
+		stderrLogf("compose: conversation %d: reading the model pick: %s; the turn runs Auto", aiFlagConversation, diagnostics.ErrorClass(err.Error()))
+	case pick.Dropped != "":
+		stderrLogf("compose: conversation %d: the picked provider is no longer offered (%s); the turn runs Auto",
+			aiFlagConversation, providerClass(pick.Dropped))
+	case pick.Provider != "":
+		flagProvider, aiFlagModel = pick.Provider, pick.Model
+		applyProviderOverride(cfg)
+	}
+}
+
+// providerClass names a stored provider id for a log line: a registered id
+// as is, anything else as "unknown" (a stored value is not echoed).
+func providerClass(p string) string {
+	if slices.Contains(providers.IDs(), p) {
+		return p
+	}
+	return "unknown"
 }

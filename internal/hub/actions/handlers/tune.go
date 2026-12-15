@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"os"
 	"slices"
@@ -368,13 +369,15 @@ func (h *Handlers) tuneConversationLock(conv int64) *sync.Mutex {
 }
 
 // tuneTurn is `tune_turn` (params {conversation_id | context_type +
-// context_id, text, client_key, attachment_ids?}): a turn of turn id hub-<client_key> on the
+// context_id, text, client_key, attachment_ids?, routing?}): a turn of turn id hub-<client_key> on the
 // runner. The context form names the orchestrator's chat of a workbench
 // only, made on first use through the tower's chat.new (one per workbench).
 // A resend of the key is answered with the first turn (already: true);
 // otherwise the child is spawned and the answer waits for its start, judged
 // by its events (see tuneStartOutcome). Result {conversation_id, turn_id,
-// owner_message_id, already}.
+// owner_message_id, already}. routing {mode auto|pinned, provider, model}
+// (a Watchman goal chat only) is stored as the chat's model pick before the
+// spawn (#3014 D-M5).
 func (h *Handlers) tuneTurn(ctx context.Context, r actions.Request) actions.Outcome {
 	first := func(ctx context.Context) *actions.Outcome { return h.orchestratorTurnRefused(ctx, r) }
 	return h.tuneActionFirst(ctx, "tune_turn", r, first, func(ctx context.Context, c *ChatDeps) actions.Outcome {
@@ -386,6 +389,7 @@ func (h *Handlers) tuneTurn(ctx context.Context, r actions.Request) actions.Outc
 		files, okFiles := attachmentIDsParam(r)
 		byContext := !isNull(r, "context_type") || !isNull(r, "context_id")
 		mode, msgID, okMode := tuneModeParams(r)
+		routing, okRouting := chatRouting(r)
 		if okMode && mode == TuneModeRegenerate {
 			// A regenerate sends no words: the owner's stored text is its
 			// prompt, read below.
@@ -411,8 +415,12 @@ func (h *Handlers) tuneTurn(ctx context.Context, r actions.Request) actions.Outc
 			return failed(reasonInvalidParams, chatTurnInvalidMessage)
 		case utf8.RuneCountInString(text) > MaxChatText:
 			return failed(reasonInvalidParams, chatTextTooLongMessage)
-		case !okFiles:
+		case !okFiles || !okRouting:
 			return failed(reasonInvalidParams, tuneTurnParamsMessage)
+		case routing != nil && (byContext || (!routing.Automatic && !chatstore.OffersPick(routing.Provider))):
+			// The pick is a Watchman goal chat's (checked below), Auto or a
+			// provider that runs a child.
+			return failed(reasonInvalidParams, tuneRoutingMessage)
 		case byContext && len(files) > 0:
 			// A by-context turn may create the console chat, and files are
 			// uploaded into a chat that exists: they ride a turn by its
@@ -447,6 +455,9 @@ func (h *Handlers) tuneTurn(ctx context.Context, r actions.Request) actions.Outc
 		if len(files) > 0 && !chatstore.TakesFiles(chatContext.Type) {
 			return failed(reasonInvalidParams, tuneNoFilesMessage)
 		}
+		if routing != nil && !chatstore.PicksModel(chatContext.Type) {
+			return failed(reasonInvalidParams, tuneRoutingMessage)
+		}
 		if strings.TrimSpace(text) == "" {
 			// Files only: the owner row stores no text, as the main chat's.
 			text = ""
@@ -463,6 +474,15 @@ func (h *Handlers) tuneTurn(ctx context.Context, r actions.Request) actions.Outc
 			var refused *actions.Outcome
 			if text, formOwner, refused = h.tuneFormPrecheck(ctx, conv, mode, msgID, text, len(files)); refused != nil {
 				return *refused
+			}
+		}
+		if routing != nil {
+			if err := h.storeTunePick(ctx, conv, routing); err != nil {
+				log.Printf("hub tune: storing the model pick of chat %d failed (%s)", conv, errClass(err))
+				if errors.Is(err, chatstore.ErrConversationGone) {
+					return failed(reasonNotFound, chatGoneMessage)
+				}
+				return failed(reasonWriteFailed, chatWriteFailedMessage)
 			}
 		}
 		// The wait for the start is bounded by the handlers' deadline only
@@ -486,6 +506,32 @@ func (h *Handlers) tuneTurn(ctx context.Context, r actions.Request) actions.Outc
 		}
 		return h.tuneStartOutcome(ctx, conv, chatContext.Type, turnID, st)
 	})
+}
+
+// tuneRoutingMessage refuses a tune_turn routing the chat cannot take.
+const tuneRoutingMessage = "Only a Watchman chat picks its model, from Auto or a provider that runs tools."
+
+// storeTunePick stores tune_turn's routing as the Watchman goal chat's model
+// pick (chatstore.SetEmbeddedModel; Auto = provider and model NULL) before
+// the turn's spawn, in one short write transaction: the child reads it at
+// its start (CHAT-04: the pick reaches it through the database, never
+// argv). A spawn that fails after it leaves the pick stored, as the Mac's
+// picker keeps it. The other writer is the Mac's chat.set_model; neither
+// reads first, so the last write wins.
+func (h *Handlers) storeTunePick(ctx context.Context, conv int64, routing *chatstore.Routing) error {
+	provider, model := routing.Provider, routing.Model
+	if routing.Automatic {
+		provider, model = "", ""
+	}
+	tx, err := h.d.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("storing a chat's model pick: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := chatstore.SetEmbeddedModel(tx, conv, provider, model); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // orchestratorRefused refuses the console chat's phone writes (a turn, and

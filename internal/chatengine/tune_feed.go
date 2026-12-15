@@ -50,6 +50,13 @@ type TuneFeed struct {
 	// Watchman goal chat sets it. An older tower already sent siblings
 	// {1,1} on every row, so siblings alone cannot tell the phone.
 	Branches bool
+	// Routing and Models are a Watchman goal chat's model pick and what it
+	// may pick (#3014 D-M5): Routing is "auto" or "pinned" with the stored
+	// provider and model (a stored provider no longer offered reads as auto,
+	// as the turn runs it); Models are the registry's chat models whose
+	// provider runs a child (providers.RunsChild). nil for any other chat.
+	Routing *FeedRouting
+	Models  []ChatModel
 }
 
 // ReadTuneFeed reads composed conversation conv (an Inbox Tune or a Watchman
@@ -76,6 +83,7 @@ func ReadTuneFeed(ctx context.Context, d *db.DB, conv int64, maxProposals int, n
 		window := tuneWindowTx
 		if contextType == db.WatchmanGoalContextType {
 			window, out.Branches = goalWindowTx, true
+			out.Routing, out.Models = pickRouting(meta.Routing), PickableModels()
 		}
 		path, more, err := window(ctx, tx, conv)
 		if err != nil {
@@ -101,6 +109,22 @@ func ReadTuneFeed(ctx context.Context, d *db.DB, conv int64, maxProposals int, n
 		return err
 	})
 	return out, err
+}
+
+// pickRouting is a Watchman goal chat's pick as the next turn runs it
+// (chatstore.ReadModelPick): pinned on an offered provider, else auto.
+func pickRouting(stored FeedRouting) *FeedRouting {
+	if stored.Provider == nil || !chatstore.OffersPick(*stored.Provider) {
+		return &FeedRouting{Mode: "auto"}
+	}
+	return &FeedRouting{Mode: "pinned", Provider: stored.Provider, Model: stored.Model}
+}
+
+// PickableModels are the chat models a Watchman goal chat may pick: the
+// registry's (RegistryChatModels, policy applied) whose provider runs a
+// child, filtered on the capability, never a name (LLMTRANSPORT-01).
+func PickableModels() []ChatModel {
+	return slices.DeleteFunc(RegistryChatModels(), func(m ChatModel) bool { return !chatstore.OffersPick(m.Provider) })
 }
 
 // RunningReply is the id of the reply turn turnID of composed chat conv

@@ -1118,3 +1118,61 @@ func TestTuneTurn_RegenerateResendWithItsOwnerGone(t *testing.T) {
 		t.Fatal("a found turn ran again")
 	}
 }
+
+// TestTuneTurn_RoutingStoredBeforeSpawn: tune_turn's routing is the
+// Watchman goal chat's model pick, stored before the spawn (#3014 D-M5): the
+// runner reads it at the start, a spawn that fails leaves it stored, Auto
+// clears it; a provider that runs no child, or routing on another chat, is
+// refused with nothing stored.
+func TestTuneTurn_RoutingStoredBeforeSpawn(t *testing.T) {
+	c := newChatEnv(t, false)
+	conv := c.goalChat()
+	pick := func(id int64) [2]sql.NullString {
+		t.Helper()
+		var p [2]sql.NullString
+		if err := c.db.QueryRow(`SELECT provider, model FROM chat_conversations WHERE id = ?`, id).Scan(&p[0], &p[1]); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	var atSpawn [2]sql.NullString
+	c.tune.start = func(tt TuneTurn) (TuneStart, error) {
+		atSpawn = pick(tt.ConversationID)
+		return TuneStart{}, ErrTuneFull // the spawn fails
+	}
+	pinned := map[string]any{"mode": "pinned", "provider": "codex", "model": "gpt-x"}
+	out := c.runTune("tune_turn", map[string]any{"conversation_id": conv, "text": "Hi", "client_key": "R1", "routing": pinned})
+	if out.Reason != reasonConversationBusy {
+		t.Fatalf("%+v", out)
+	}
+	want := [2]sql.NullString{{String: "codex", Valid: true}, {String: "gpt-x", Valid: true}}
+	if atSpawn != want {
+		t.Fatalf("the runner saw %v, want %v", atSpawn, want)
+	}
+	if got := pick(conv); got != want {
+		t.Fatalf("after a failed spawn the pick is %v, want %v", got, want)
+	}
+
+	c.tune.start = func(tt TuneTurn) (TuneStart, error) {
+		atSpawn = pick(tt.ConversationID)
+		return TuneStart{Started: true, OwnerMessageID: c.commitTurn(tt.ConversationID, tt.TurnID, tt.Text)}, nil
+	}
+	out = c.runTune("tune_turn", map[string]any{"conversation_id": conv, "text": "Hi", "client_key": "R2", "routing": map[string]any{"mode": "auto"}})
+	if out.Status != wire.StatusApplied || atSpawn != ([2]sql.NullString{}) {
+		t.Fatalf("auto: %+v, the runner saw %v", out, atSpawn)
+	}
+
+	for name, params := range map[string]map[string]any{
+		"no child": {"conversation_id": conv, "text": "Hi", "client_key": "R3", "routing": map[string]any{"mode": "pinned", "provider": "ollama"}},
+		"unknown":  {"conversation_id": conv, "text": "Hi", "client_key": "R4", "routing": map[string]any{"mode": "pinned", "provider": "gone-ai"}},
+		"bad mode": {"conversation_id": conv, "text": "Hi", "client_key": "R5", "routing": map[string]any{"mode": "fast"}},
+		"tune":     {"conversation_id": c.tuneChat("9"), "text": "Hi", "client_key": "R6", "routing": pinned},
+	} {
+		if out := c.runTune("tune_turn", params); out.Reason != reasonInvalidParams {
+			t.Errorf("%s: %+v", name, out)
+		}
+	}
+	if got := pick(conv); got != ([2]sql.NullString{}) {
+		t.Fatalf("a refused routing stored %v", got)
+	}
+}

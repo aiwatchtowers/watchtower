@@ -107,6 +107,10 @@ func requireEmbeddedTx(tx *sql.Tx, conv int64) error {
 	return nil
 }
 
+func sentenceNoToolRuntime(p string) string {
+	return fmt.Sprintf("A Watchman chat runs tools, which the AI provider %q cannot run here.", p)
+}
+
 func sentenceUnknownProvider(p string) string {
 	return fmt.Sprintf("Watchtower doesn't know the AI provider %q.", p)
 }
@@ -358,16 +362,33 @@ func chatDelete(ctx context.Context, c *tower.Ctx, q api.ChatDeleteRequest) (api
 	return out, nil
 }
 
+// chatSetModel is the Mac's model pick of an embedded chat. A Watchman goal
+// chat (PicksModel) takes "" as Auto (provider and model NULL) and only a
+// provider that runs a child (OffersPick); any other embedded chat keeps a
+// registered provider, "" refused. The write is SetEmbeddedModel, the same
+// one the hub's tune_turn `routing` runs: the last write wins.
 func chatSetModel(ctx context.Context, c *tower.Ctx, q api.ChatSetModelRequest) (api.ChatDone, error) {
-	if !knownProvider(q.Provider) {
+	if q.Provider != "" && !knownProvider(q.Provider) {
 		return api.ChatDone{}, tower.Refuse(api.CodeUnsupported, sentenceUnknownProvider(q.Provider))
 	}
 	return write(ctx, c, "", func(tx *sql.Tx) (api.ChatDone, error) {
-		if err := refuseMainChatTx(tx, q.ConversationID); err != nil {
-			return api.ChatDone{}, err
+		var contextType sql.NullString
+		err := tx.QueryRow(`SELECT context_type FROM chat_conversations WHERE id = ?`, q.ConversationID).Scan(&contextType)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			return api.ChatDone{}, ErrConversationGone
+		case err != nil:
+			return api.ChatDone{}, fmt.Errorf("reading chat conversation %d: %w", q.ConversationID, err)
+		case !contextType.Valid:
+			return api.ChatDone{}, errMainChat
+		case PicksModel(contextType.String):
+			if q.Provider != "" && !OffersPick(q.Provider) {
+				return api.ChatDone{}, tower.Refuse(api.CodeUnsupported, sentenceNoToolRuntime(q.Provider))
+			}
+		case q.Provider == "":
+			return api.ChatDone{}, tower.Refuse(api.CodeUnsupported, sentenceUnknownProvider(q.Provider))
 		}
-		return api.ChatDone{}, requireConversation(tx.Exec(`UPDATE chat_conversations SET provider = ?, model = ? WHERE id = ?`,
-			q.Provider, nullString(q.Model), q.ConversationID))
+		return api.ChatDone{}, SetEmbeddedModel(tx, q.ConversationID, q.Provider, q.Model)
 	})
 }
 

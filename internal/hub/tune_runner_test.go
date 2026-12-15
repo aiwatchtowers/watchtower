@@ -23,6 +23,7 @@ import (
 	"watchtower/internal/aiconsent"
 	"watchtower/internal/chat"
 	"watchtower/internal/chatstore"
+	"watchtower/internal/db"
 	"watchtower/internal/fsutil"
 	"watchtower/internal/hub/actions/handlers"
 	hubslices "watchtower/internal/hub/slices"
@@ -698,6 +699,33 @@ func TestTuneRunner_WatchmanTurnArgv(t *testing.T) {
 	}
 	if got := slices.Sorted(maps.Keys(composedChats)); !slices.Equal(got, slices.Sorted(slices.Values(chatstore.ComposedContextTypes))) {
 		t.Fatalf("the hub runs %v, the chat store lists %v", got, chatstore.ComposedContextTypes)
+	}
+}
+
+// TestTuneRunner_WatchmanPickGatesTools: the tools gate reads a Watchman
+// chat's model pick (#3014 D-M4): a chat pinned to Codex under an Ollama
+// config gets tools, a chat on Auto follows the configured provider.
+func TestTuneRunner_WatchmanPickGatesTools(t *testing.T) {
+	g := newTuneRunnerRig(t)
+	d, err := db.Open(filepath.Join(t.TempDir(), "watchtower.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+	if _, err := d.Exec(`INSERT INTO chat_conversations (id, title, context_type, context_id, provider, created_at, updated_at)
+		VALUES (5, 'G', 'watchman_goal', '31', 'codex', 1, 1), (6, 'G', 'watchman_goal', '32', NULL, 1, 1)`); err != nil {
+		t.Fatal(err)
+	}
+	g.r.c.DB = d
+	g.r.c.Provider = func() string { return "ollama" }
+	for conv, tools := range map[int64]bool{5: true, 6: false} {
+		cmd, _, err := g.r.command(handlers.TuneTurn{ConversationID: conv, ContextType: "watchman_goal", ContextID: "31", TurnID: "hub-K", Text: "x"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(strings.Join(cmd.Args, " "), "--tools"); got != tools {
+			t.Errorf("chat %d: tools %v, want %v", conv, got, tools)
+		}
 	}
 }
 

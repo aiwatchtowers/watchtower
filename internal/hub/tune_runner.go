@@ -69,10 +69,13 @@ const tunePublishEvery = time.Second
 type tuneRunnerConfig struct {
 	Exe, Workspace, Config, DBPath string
 	Provider                       func() string
-	Spawn                          func(work func()) bool
-	Publish                        func()
-	Now                            func() time.Time
-	Devices                        deviceReader
+	// DB is the hub's database handle a Watchman chat's model pick is read
+	// from (chatstore.EffectiveProvider); nil = the configured provider.
+	DB      *db.DB
+	Spawn   func(work func()) bool
+	Publish func()
+	Now     func() time.Time
+	Devices deviceReader
 }
 
 // deviceReader reads one device record (state.Store.Device).
@@ -265,7 +268,17 @@ func TuneArgv(workspace, config, dbPath string, t handlers.TuneTurn, withTools b
 // stdin and its stderr reduced to one content-free log line (tuneStderr). The
 // child records its model call's usage itself (`ai query`).
 func (r *tuneRunner) command(t handlers.TuneTurn) (*exec.Cmd, []byte, error) {
-	withTools := r.c.Provider != nil && providers.RunsChild(r.c.Provider())
+	withTools := false
+	if r.c.Provider != nil {
+		// A Watchman chat's pick, else the configured provider: a chat
+		// pinned to Codex under a Claude config runs Codex's tools (#3014
+		// D-M4). Read here, at the spawn, as the child reads it at its start.
+		provider := r.c.Provider()
+		if r.c.DB != nil {
+			provider = chatstore.EffectiveProvider(context.Background(), r.c.DB, t.ConversationID, provider)
+		}
+		withTools = providers.RunsChild(provider)
+	}
 	var err error
 	if ownerTurnChat(t.ContextType) {
 		if t.Grants, err = turnGrants(r.c.Devices, t.Device); err != nil {
