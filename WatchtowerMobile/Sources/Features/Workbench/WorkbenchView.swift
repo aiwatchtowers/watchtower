@@ -1,11 +1,13 @@
 import SwiftUI
+import WatchtowerKit
 import WatchtowerSync
 
 /// The Workbench tab, level 2: a title switcher over the workbenches, New
 /// session (the start sheet with a target picker), the branch (the board counts
 /// beside it on Board only, #1788) and the Sessions | Board segment. Sessions lists
-/// the workbench's sessions split as Now splits them, with the closed asks folded at
-/// the end. On Board, + opens New target; on Watchman, ⚙ opens Project setup.
+/// the workbench's sessions split as Now splits them, the Watchman's merge cards on
+/// top and the closed asks folded at the end (#3058). On Board, + opens New target;
+/// the switcher's Project Setup… opens the project's setup.
 /// A session row's long press offers Close Session… (phone session close,
 /// mockup screen 6); a close the tower kept or refused opens its session to
 /// show the kept card or the refusal.
@@ -13,8 +15,6 @@ struct WorkbenchView: View {
     enum Segment: String, CaseIterable, Identifiable {
         case sessions = "Sessions"
         case board = "Board"
-        /// The Watchman's feed and chat on this project (orchestrator spec §5); always there.
-        case watchman = "Watchman"
         /// Only when the workbench has automations (ask #692).
         case automations = "Automations"
 
@@ -36,13 +36,26 @@ struct WorkbenchView: View {
     @State private var closingSession: Int64?
     @State private var closeShown: SessionActionsModel.CloseConfirmation?
     @State private var sendError: String?
+    /// The workbench's `orchestrator_feed` record: its merge cards stand on top of Sessions.
+    @State private var feed: WatchmanFeedSource?
 
-    /// `segment` is for the screenshot tour; the app always opens Sessions.
-    init(replica: WorkbenchReplicaModel, writer: BoardWriter, workbenchID: Int64, segment: Segment = .sessions) {
+    /// A feed record in hand instead of the replica's (the shots and the tests).
+    private let givenFeed: WatchmanFeedSource?
+
+    /// `segment` and `feed` are for the screenshot tour and the tests; the app always opens Sessions over the replica.
+    init(
+        replica: WorkbenchReplicaModel,
+        writer: BoardWriter,
+        workbenchID: Int64,
+        segment: Segment = .sessions,
+        feed: WatchmanFeedSource? = nil
+    ) {
         self.replica = replica
         self.writer = writer
         _workbenchID = State(initialValue: workbenchID)
         _segment = State(initialValue: segment)
+        givenFeed = feed
+        _feed = State(initialValue: feed)
     }
 
     var body: some View {
@@ -63,16 +76,7 @@ struct WorkbenchView: View {
         .toolbar {
             ToolbarItem(placement: .principal) { switcher }
             // Automations only runs what the Mac has: nothing to add there.
-            if segment == .watchman {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        openSetup = true
-                    } label: {
-                        Label(ProjectSetupText.title, systemImage: "gearshape")
-                    }
-                    .disabled(replica.snapshot.workbench(workbenchID) == nil)
-                }
-            } else if segment != .automations {
+            if segment != .automations {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         if segment == .board {
@@ -99,6 +103,7 @@ struct WorkbenchView: View {
         .navigationDestination(isPresented: $openSetup) {
             ProjectSetupScreen(replica: replica, workbenchID: workbenchID)
         }
+        .task(id: workbenchID) { feed = givenFeed ?? WatchmanFeedSource(store: env.store, workbenchID: workbenchID) }
         .closeConfirmation(
             $closeShown,
             current: { [closingSession] in closeConfirmation(closingSession) },
@@ -186,7 +191,7 @@ struct WorkbenchView: View {
     /// Automations shows only when the workbench has some.
     private var segments: [Segment] {
         let automations = replica.snapshot.workbench(workbenchID)?.automations ?? []
-        return automations.isEmpty ? [.sessions, .board, .watchman] : Segment.allCases
+        return automations.isEmpty ? [.sessions, .board] : Segment.allCases
     }
 
     private func menu(at date: Date) -> WorkbenchMenuModel? {
@@ -198,11 +203,9 @@ struct WorkbenchView: View {
 
     private var switcher: some View {
         Menu {
-            Picker("Workbench", selection: $workbenchID) {
-                ForEach(replica.snapshot.orderedWorkbenches) { workbench in
-                    Text(workbench.name).tag(workbench.id)
-                }
-            }
+            WorkbenchSwitcherItems(
+                workbenches: replica.snapshot.orderedWorkbenches, selection: $workbenchID, openSetup: $openSetup,
+                hasWorkbench: replica.snapshot.workbench(workbenchID) != nil)
         } label: {
             HStack(spacing: Spacing.small) {
                 Text(replica.snapshot.workbench(workbenchID)?.name ?? "Workbench")
@@ -244,24 +247,24 @@ struct WorkbenchView: View {
                     sessions(self.menu(at: context.date) ?? menu)
                 }
             case .board: BoardView(replica: replica, writer: writer, workbenchID: menu.id, now: now)
-            case .watchman:
-                WatchmanSegmentView(
-                    replica: replica, workbenchID: menu.id,
-                    workbenchName: replica.snapshot.workbench(menu.id)?.name ?? "", now: now,
-                    openSession: { openSession = SessionRoute(id: $0) }, openSetup: { openSetup = true })
-                // One project's folds and dialogs never carry into another's.
-                .id(menu.id)
             case .automations: WorkbenchAutomationsView(replica: replica, writer: writer, workbenchID: menu.id, now: now)
             }
         }
     }
 
-    /// Sessions (spec §5.5, mockup 2; #1788): one card per section, the
-    /// older fold, then the closed asks. A `ScrollView`, so each row is its own
-    /// link.
+    /// Sessions (spec §5.5, mockup 2; #1788): the Watchman's merge cards, one
+    /// card per section, the older fold, then the closed asks. A `ScrollView`,
+    /// so each row is its own link.
     private func sessions(_ menu: WorkbenchMenuModel) -> some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
+                // A record of the workbench switched from never shows on this one.
+                let record = feed?.record.flatMap { $0.workbenchID == menu.id ? $0 : nil }
+                let merges = WatchmanMergeRow.rows(record, taps: env.watchmanChat.taps)
+                if !merges.isEmpty {
+                    let client = env.watchmanChat
+                    WatchmanMergeCards(rows: merges) { params in Task { await client.tap(params) } }
+                }
                 if !menu.unattachedAsks.isEmpty {
                     SectionHeader("Asks", count: menu.unattachedAsks.count, tone: .waitingForYou)
                     WaitingStack(asks: menu.unattachedAsks)
@@ -337,5 +340,27 @@ private struct SessionCard: View {
             }
         }
         .card(padding: PhoneStateRow.plateInsets)
+    }
+}
+
+/// The switcher menu's items: the workbench list, then Project Setup… for the current workbench (the gear on the
+/// Watchman segment went with the segment, #3058).
+struct WorkbenchSwitcherItems: View {
+    static let projectSetupItem = "Project Setup…"
+
+    let workbenches: [Workbench]
+    @Binding var selection: Int64
+    @Binding var openSetup: Bool
+    let hasWorkbench: Bool
+
+    var body: some View {
+        Picker("Workbench", selection: $selection) {
+            ForEach(workbenches) { workbench in
+                Text(workbench.name).tag(workbench.id)
+            }
+        }
+        Divider()
+        Button(Self.projectSetupItem, systemImage: "gearshape") { openSetup = true }
+            .disabled(!hasWorkbench)
     }
 }

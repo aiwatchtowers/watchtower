@@ -33,7 +33,7 @@ final class ProjectSetupSource {
     }
 }
 
-/// Project setup behind the workbench's ⚙ (orchestrator spec §5, D14): who merges, who approves and the goal edit
+/// Project setup from the workbench switcher's Project Setup… (orchestrator spec §5, D14): who merges, who approves and the goal edit
 /// here through #2730's Watchman section; instructions, procedure and columns only read.
 struct ProjectSetupPage: View {
     let setup: OrchestratorSetup?
@@ -122,7 +122,7 @@ struct ProjectSetupScreen: View {
     var body: some View {
         ProjectSetupPage(
             setup: source?.setup, settings: env.watchmanSettings.model(workbenchID: workbenchID),
-            policyOff: WatchmanSegmentView.policyOff(replica.snapshot.heartbeat),
+            policyOff: ProjectSetupPolicy.policyOff(replica.snapshot.heartbeat),
             host: TowerHost(replica.snapshot.heartbeat, device: replica.snapshot.grant(for: env.linkedDevice?.deviceID)?.deviceID))
         .task(id: workbenchID) {
             if let reading = env.watchmanSettings.reading {
