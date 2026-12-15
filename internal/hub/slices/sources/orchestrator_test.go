@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,7 +13,6 @@ import (
 	"time"
 
 	"watchtower/internal/db"
-	"watchtower/internal/fsutil"
 	"watchtower/internal/hub/identity"
 	"watchtower/internal/hub/secure"
 	hubslices "watchtower/internal/hub/slices"
@@ -24,56 +21,31 @@ import (
 	"watchtower/internal/hub/transport/memfake"
 	"watchtower/internal/hub/wire"
 	"watchtower/internal/orchestrator"
-	"watchtower/internal/tools"
-	"watchtower/internal/tower"
-	"watchtower/internal/tower/api"
 )
 
 // orchNow is the orchestrator slices' clock in these tests.
 var orchNow = time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
 
-// orchFx is one workbench with the orchestrator's rows.
+// orchFx is one workbench with the Watchman's rows.
 type orchFx struct {
-	t     *testing.T
-	d     *db.DB
-	wb    int64
-	conv  int64
-	locks string
+	t  *testing.T
+	d  *db.DB
+	wb int64
 }
 
 func newOrchFx(t *testing.T) *orchFx {
 	t.Helper()
 	d := openDB(t)
-	fx := &orchFx{t: t, d: d, locks: t.TempDir()}
+	fx := &orchFx{t: t, d: d}
 	fx.wb = insertWorkbench(t, d, "acme-web", "/tmp/acme-web")
-	fx.conv = lastID(t, exec(t, d, `INSERT INTO chat_conversations (title, context_type, context_id, created_at, updated_at)
-		VALUES ('', ?, ?, 0, 0)`, db.OrchestratorContextType, strconv.FormatInt(fx.wb, 10)))
 	return fx
 }
 
-func (fx *orchFx) opts(grant bool) OrchestratorOptions {
+func (fx *orchFx) opts() OrchestratorOptions {
 	return OrchestratorOptions{
-		Grant:    func() (bool, error) { return grant, nil },
-		Paused:   func() bool { return false },
-		LockPath: fx.lockPath,
-		Now:      func() time.Time { return orchNow },
-		Logf:     func(string, ...any) {},
+		Now:  func() time.Time { return orchNow },
+		Logf: func(string, ...any) {},
 	}
-}
-
-func (fx *orchFx) lockPath(conv int64) (string, error) {
-	return filepath.Join(fx.locks, strconv.FormatInt(conv, 10)+".lock"), nil
-}
-
-func (fx *orchFx) message(role, text string, at time.Time) int64 {
-	return lastID(fx.t, exec(fx.t, fx.d, `INSERT INTO chat_messages (conversation_id, role, text, created_at, turn_id) VALUES (?, ?, ?, ?, 'turn-1')`,
-		fx.conv, role, text, float64(at.UnixNano())/1e9))
-}
-
-func (fx *orchFx) action(status, args string, at time.Time) int64 {
-	return lastID(fx.t, exec(fx.t, fx.d, `INSERT INTO agent_actions (tool, args_json, reason, surface, conversation_id, context_type, context_id,
-		turn_id, status, created_at) VALUES ('move_target', ?, 'asked', 'orchestrator', ?, ?, ?, 'turn-1', ?, ?)`,
-		args, fx.conv, db.OrchestratorContextType, strconv.FormatInt(fx.wb, 10), status, dbStamp(at)))
 }
 
 func (fx *orchFx) session() int64 { return insertSession(fx.t, fx.d, fx.wb, sessionSeed{}) }
@@ -97,19 +69,11 @@ func (fx *orchFx) merge(session int64, since time.Time) {
 		session, dbStamp(since))
 }
 
-func (fx *orchFx) coach(title string, at time.Time) {
-	exec(fx.t, fx.d, `INSERT INTO coach_proposals (fingerprint, kind, destination, workbench_id, title, why, metric, sources, created_at)
-		VALUES (?, 'add', 'session', ?, ?, 'because', 'corrections', 2, ?)`, "fp-"+title, fx.wb, title, dbStamp(at))
-}
-
 // seedEveryKind writes an entry of each orchestrator feed kind.
 func (fx *orchFx) seedEveryKind() {
 	s := fx.session()
-	fx.message("user", "Move billing", orchNow.Add(-3*time.Hour))
-	fx.action("applied", `{"target_id":1}`, orchNow.Add(-3*time.Hour))
 	fx.twinItem(s, "Use EUR?", orchNow.Add(-2*time.Hour))
 	fx.merge(s, orchNow.Add(-time.Hour))
-	fx.coach("Shorter briefs", orchNow.Add(-30*time.Minute))
 }
 
 // record is src's one item, decoded.
@@ -141,7 +105,7 @@ func entryKinds(t *testing.T, p map[string]any) []string {
 func TestOrchestratorFeedSlice_HasOnlyLogAndMerge(t *testing.T) {
 	fx := newOrchFx(t)
 	fx.seedEveryKind()
-	src := OrchestratorFeed(fx.d, fx.opts(true)).(*orchestratorSource)
+	src := OrchestratorFeed(fx.d, fx.opts()).(*orchestratorSource)
 	read := src.feed
 	src.feed = func(ctx context.Context, d *db.DB, wb int64, since time.Time) ([]orchestrator.Entry, error) {
 		entries, err := read(ctx, d, wb, since)
@@ -154,11 +118,6 @@ func TestOrchestratorFeedSlice_HasOnlyLogAndMerge(t *testing.T) {
 	if got := entryKinds(t, p); !slices.Equal(got, []string{"watchman", "merge"}) {
 		t.Fatalf("feed entry kinds %v", got)
 	}
-	chat := OrchestratorChat(fx.d, fx.opts(true)).(*orchestratorSource)
-	chat.feed = src.feed
-	if _, p := record(t, chat); !slices.Equal(entryKinds(t, p), []string{"message", "action", "coach"}) {
-		t.Fatalf("chat entry kinds %v", entryKinds(t, p))
-	}
 }
 
 // TestOrchestratorFeedSlice_MergeCardCarriesPRURL: the merge card goes out
@@ -166,7 +125,7 @@ func TestOrchestratorFeedSlice_HasOnlyLogAndMerge(t *testing.T) {
 func TestOrchestratorFeedSlice_MergeCardCarriesPRURL(t *testing.T) {
 	fx := newOrchFx(t)
 	fx.merge(fx.session(), orchNow.Add(-time.Hour))
-	_, p := record(t, OrchestratorFeed(fx.d, fx.opts(true)))
+	_, p := record(t, OrchestratorFeed(fx.d, fx.opts()))
 	entries, _ := p["entries"].([]any)
 	var card map[string]any
 	for _, e := range entries {
@@ -176,57 +135,6 @@ func TestOrchestratorFeedSlice_MergeCardCarriesPRURL(t *testing.T) {
 	}
 	if card["pr_url"] != "https://github.com/acme/acme-web/pull/12" {
 		t.Fatalf("merge card %v", card)
-	}
-}
-
-// TestOrchestratorChatSlice_Fields: the chat record carries the conversation,
-// whether a turn runs, and a pending action's args_sha256 (the Confirm card's
-// answer); the Now card went with the console's turn path (#3058).
-func TestOrchestratorChatSlice_Fields(t *testing.T) {
-	fx := newOrchFx(t)
-	args := `{"target_id":7,"status":"done"}`
-	fx.action("pending", args, orchNow.Add(-time.Hour))
-	fx.action("applied", `{"target_id":8}`, orchNow.Add(-time.Hour))
-	src := OrchestratorChat(fx.d, fx.opts(true))
-	_, p := record(t, src)
-	if now, ok := p["now"]; ok {
-		t.Fatalf("a Now card %v", now)
-	}
-	if p["conversation_id"] != json.Number(strconv.FormatInt(fx.conv, 10)) || p["turn_running"] != false {
-		t.Fatalf("conversation %v, running %v", p["conversation_id"], p["turn_running"])
-	}
-	var hashes []any
-	for _, e := range p["entries"].([]any) {
-		a := e.(map[string]any)["action"].(map[string]any)
-		hashes = append(hashes, a["args_sha256"])
-	}
-	if !slices.Equal(hashes, []any{tools.ArgsSHA256(args), nil}) {
-		t.Fatalf("args_sha256 %v", hashes)
-	}
-
-	path, _ := fx.lockPath(fx.conv)
-	unlock, err := fsutil.LockFile(context.Background(), path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer unlock()
-	if _, p := record(t, src); p["turn_running"] != true {
-		t.Fatalf("a held turn lock: turn_running %v", p["turn_running"])
-	}
-}
-
-// TestOrchestratorChatSlice_NoRowsYet: a workbench with no chat still has its
-// record.
-func TestOrchestratorChatSlice_NoRowsYet(t *testing.T) {
-	d := openDB(t)
-	wb := insertWorkbench(t, d, "acme-web", "/tmp/acme-web")
-	fx := &orchFx{t: t, d: d, wb: wb, locks: t.TempDir()}
-	_, p := record(t, OrchestratorChat(d, fx.opts(true)))
-	if p["conversation_id"] != json.Number("0") {
-		t.Fatalf("record %v", p)
-	}
-	if e, ok := p["entries"].([]any); !ok || len(e) != 0 {
-		t.Fatalf("entries %v", p["entries"])
 	}
 }
 
@@ -268,7 +176,7 @@ func TestOrchestratorFeedSlice_MacAway(t *testing.T) {
 	fx := newOrchFx(t)
 	s := fx.session()
 	fx.twinItem(s, "Use EUR?", orchNow.Add(-2*time.Hour))
-	st, fake, publisher := orchPublisher(t, OrchestratorFeed(fx.d, fx.opts(true)))
+	st, fake, publisher := orchPublisher(t, OrchestratorFeed(fx.d, fx.opts()))
 	ctx := context.Background()
 	first, err := publisher().Cycle(ctx, nil)
 	if err != nil || first.Saved != 1 {
@@ -318,27 +226,26 @@ func TestOrchestratorFeedSlice_MacAway(t *testing.T) {
 	}
 }
 
-// TestOrchestratorSetupSlice_MatchesCommand: the setup record is the JSON
-// the tower command orchestrator.setup answers.
-func TestOrchestratorSetupSlice_MatchesCommand(t *testing.T) {
+// TestOrchestratorSetupSlice_MatchesSetup: the setup record is the record
+// orchestrator.Setup reads (the tower command that answered it is gone,
+// #3058).
+func TestOrchestratorSetupSlice_MatchesSetup(t *testing.T) {
 	fx := newOrchFx(t)
 	exec(t, fx.d, `INSERT INTO watchman_extra_limits (kind, pattern, created_at) VALUES ('command', 'make deploy', ?)`, dbStamp(orchNow))
-	_, slice := record(t, OrchestratorSetup(fx.d, fx.opts(true)))
+	_, slice := record(t, OrchestratorSetup(fx.d, fx.opts()))
 
-	r := &tower.Registry{}
-	orchestrator.RegisterCommands(r, orchestrator.CommandDeps{})
-	tw := tower.New(fx.d, tower.Options{Registry: r})
-	params, _ := json.Marshal(map[string]any{"workbench_id": fx.wb})
-	resp := tw.Call(context.Background(), api.Request{V: api.EnvelopeVersion, ID: "c", Command: "orchestrator.setup", Params: params},
-		tower.Origin{Transport: "socket", Desktop: func(context.Context) error { return nil }})
-	if resp.Status != api.StatusOK {
-		t.Fatalf("orchestrator.setup: %+v", resp.Refusal)
+	rec, err := orchestrator.Setup(context.Background(), fx.d, fx.wb, func(string, ...any) {})
+	if err != nil {
+		t.Fatal(err)
 	}
-	command := decode(t, resp.Result)
+	raw, err := wire.Marshal(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
 	a, _ := json.Marshal(slice)
-	b, _ := json.Marshal(command)
+	b, _ := json.Marshal(decode(t, raw))
 	if string(a) != string(b) {
-		t.Fatalf("the slice differs from the command:\nslice   %s\ncommand %s", a, b)
+		t.Fatalf("the slice differs from orchestrator.Setup:\nslice %s\nsetup %s", a, b)
 	}
 }
 
@@ -348,7 +255,7 @@ func TestProjectSetupSlice_Reviews(t *testing.T) {
 	fx := newOrchFx(t)
 	exec(t, fx.d, `INSERT INTO watchman_project_settings (workbench_id, key, value, updated_at) VALUES (?, 'review_spec', 'me', ?)`,
 		fx.wb, dbStamp(orchNow))
-	_, p := record(t, OrchestratorSetup(fx.d, fx.opts(true)))
+	_, p := record(t, OrchestratorSetup(fx.d, fx.opts()))
 	w := p["watchman"].(map[string]any)
 	settings := w["settings"].(map[string]any)
 	for _, key := range []string{"review_design", "review_spec", "review_plan"} {
@@ -375,111 +282,12 @@ func TestOrchestratorSetupSlice_LearningLineErrorKeepsTheRest(t *testing.T) {
 		fx.wb, dbStamp(orchNow))
 	exec(t, fx.d, "DROP TABLE watchman_workbenches")
 	var logged []string
-	o := fx.opts(true)
+	o := fx.opts()
 	o.Logf = func(f string, a ...any) { logged = append(logged, fmt.Sprintf(f, a...)) }
 	_, p := record(t, OrchestratorSetup(fx.d, o))
 	w := p["watchman"].(map[string]any)
 	if w["learning_line"] != "" || p["goal"] != "Ship billing" || len(logged) == 0 {
 		t.Fatalf("learning line %q, goal %q, logged %v", w["learning_line"], p["goal"], logged)
-	}
-}
-
-// TestOrchestratorSlices_OversizeDropsOldest: 5 000 long messages are cut
-// to the cap, the oldest first; the newest entry and an old pending Confirm
-// card stay, and the record is published.
-func TestOrchestratorSlices_OversizeDropsOldest(t *testing.T) {
-	fx := newOrchFx(t)
-	pending := fx.action("pending", `{"target_id":7}`, orchNow.Add(-9*24*time.Hour))
-	tx, err := fx.d.Begin()
-	if err != nil {
-		t.Fatal(err)
-	}
-	text := strings.Repeat("billing ", 40)
-	start := orchNow.Add(-8 * 24 * time.Hour)
-	for i := range 5000 {
-		if _, err := tx.Exec(`INSERT INTO chat_messages (conversation_id, role, text, created_at, turn_id) VALUES (?, 'assistant', ?, ?, 'turn-1')`,
-			fx.conv, fmt.Sprintf("%d %s", i, text), float64(start.Add(time.Duration(i)*time.Minute).Unix())); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		t.Fatal(err)
-	}
-	src := OrchestratorChat(fx.d, fx.opts(true))
-	items, err := src.Items(context.Background())
-	if err != nil || len(items) != 1 {
-		t.Fatalf("%d items, %v", len(items), err)
-	}
-	if n := len(items[0].Payload); n > MaxOrchestratorBytes {
-		t.Fatalf("the record is %d bytes, over %d", n, MaxOrchestratorBytes)
-	}
-	p := decode(t, items[0].Payload)
-	entries := p["entries"].([]any)
-	first := entries[0].(map[string]any)
-	if first["kind"] != "action" || first["action"].(map[string]any)["action_id"] != json.Number(strconv.FormatInt(pending, 10)) {
-		t.Fatalf("the old pending Confirm card was dropped: %v", first)
-	}
-	last := entries[len(entries)-1].(map[string]any)["message"].(map[string]any)
-	if !strings.HasPrefix(last["text"].(string), "4999 ") || p["more"] != true {
-		t.Fatalf("newest %q, more %v", last["text"], p["more"])
-	}
-	if len(entries) >= 5001 {
-		t.Fatalf("nothing dropped: %d entries", len(entries))
-	}
-
-	_, _, publisher := orchPublisher(t, src)
-	if res, err := publisher().Cycle(context.Background(), nil); err != nil || res.Saved != 1 {
-		t.Fatalf("published %d, %v", res.Saved, err)
-	}
-}
-
-// TestOrchestratorSlices_LastResortCuts: one message alone over the cap is
-// cut, never left out.
-func TestOrchestratorSlices_LastResortCuts(t *testing.T) {
-	fx := newOrchFx(t)
-	fx.message("assistant", strings.Repeat("é", MaxOrchestratorBytes), orchNow.Add(-time.Hour))
-	items, err := OrchestratorChat(fx.d, fx.opts(true)).Items(context.Background())
-	if err != nil || len(items) != 1 || len(items[0].Payload) > MaxOrchestratorBytes {
-		t.Fatalf("%d items, %v", len(items), err)
-	}
-	if e := decode(t, items[0].Payload)["entries"].([]any); len(e) != 1 {
-		t.Fatalf("%d entries", len(e))
-	}
-}
-
-// TestOrchestratorChatSlice_OnlyWithChatGrant: no phone holding the chat
-// grant, no chat records (the publisher deletes what was published); the
-// feed and the setup do not depend on it; a failed grant read fails the
-// cycle of the kind, never publishes.
-func TestOrchestratorChatSlice_OnlyWithChatGrant(t *testing.T) {
-	fx := newOrchFx(t)
-	var granted bool
-	var grantErr error
-	o := fx.opts(false)
-	o.Grant = func() (bool, error) { return granted, grantErr }
-	chat, feed, setup := OrchestratorChat(fx.d, o), OrchestratorFeed(fx.d, o), OrchestratorSetup(fx.d, o)
-	count := func(s hubslices.Source) int {
-		t.Helper()
-		items, err := s.Items(context.Background())
-		if err != nil {
-			t.Fatal(err)
-		}
-		return len(items)
-	}
-	if count(chat) != 0 || count(feed) != 1 || count(setup) != 1 {
-		t.Fatal("no phone: chat published or feed/setup missing")
-	}
-	granted = true
-	if count(chat) != 1 {
-		t.Fatal("granted: no chat record")
-	}
-	granted = false
-	if count(chat) != 0 || count(feed) != 1 || count(setup) != 1 {
-		t.Fatal("revoked: chat published or feed/setup missing")
-	}
-	grantErr = errors.New("state unreadable")
-	if _, err := chat.Items(context.Background()); err == nil {
-		t.Fatal("a failed grant read published")
 	}
 }
 
@@ -521,7 +329,7 @@ func TestOrchestratorFeedSlice_OversizeDropsOldest(t *testing.T) {
 	for day := 13; day >= 1; day-- {
 		fx.twinItems(s, 200, 300, orchNow.Add(-time.Duration(day)*24*time.Hour))
 	}
-	_, p := record(t, OrchestratorFeed(fx.d, fx.opts(true)))
+	_, p := record(t, OrchestratorFeed(fx.d, fx.opts()))
 	entries := p["entries"].([]any)
 	kinds := entryKinds(t, p)
 	if kinds[0] != "merge" || p["more"] != true || len(entries) >= 14 {
@@ -538,7 +346,7 @@ func TestOrchestratorFeedSlice_OversizeDropsOldest(t *testing.T) {
 func TestOrchestratorFeedSlice_OversizeDayGroup(t *testing.T) {
 	fx := newOrchFx(t)
 	fx.twinItems(fx.session(), 2500, 300, orchNow.Add(-time.Hour))
-	src := OrchestratorFeed(fx.d, fx.opts(true))
+	src := OrchestratorFeed(fx.d, fx.opts())
 	items, err := src.Items(context.Background())
 	if err != nil || len(items) != 1 || len(items[0].Payload) > MaxOrchestratorBytes {
 		t.Fatalf("%d items, %v", len(items), err)
@@ -556,9 +364,9 @@ func TestOrchestratorFeedSlice_OversizeDayGroup(t *testing.T) {
 // before entries are dropped, so dropping exactly enough without it does
 // not leave the record over the cap.
 func TestEncodeOrchestrator_CountsTheMarker(t *testing.T) {
-	entry := func(i, pad int) orchestratorEntry {
-		return orchestratorEntry{Entry: orchestrator.Entry{ID: fmt.Sprintf("w-%d", i), Kind: orchestrator.EntryWatchman,
-			Watchman: &orchestrator.WatchmanEntry{Items: []orchestrator.WatchmanItemEntry{{ID: int64(i), Question: strings.Repeat("b", pad)}}}}}
+	entry := func(i, pad int) orchestrator.Entry {
+		return orchestrator.Entry{ID: fmt.Sprintf("w-%d", i), Kind: orchestrator.EntryWatchman,
+			Watchman: &orchestrator.WatchmanEntry{Items: []orchestrator.WatchmanItemEntry{{ID: int64(i), Question: strings.Repeat("b", pad)}}}}
 	}
 	p := orchestratorPayload{WorkbenchID: 1}
 	for i := range 6 {
@@ -606,7 +414,7 @@ func TestOrchestratorSlices_OneWorkbenchFailureKeepsItsRecord(t *testing.T) {
 			fx := newOrchFx(t)
 			other := insertWorkbench(t, fx.d, "acme-api", "/tmp/acme-api")
 			var logged []string
-			o := fx.opts(true)
+			o := fx.opts()
 			o.Logf = func(f string, a ...any) { logged = append(logged, fmt.Sprintf(f, a...)) }
 			src := OrchestratorFeed(fx.d, o).(*orchestratorSource)
 			read, fail := src.feed, false
@@ -666,106 +474,6 @@ func TestOrchestratorSlices_OneWorkbenchFailureKeepsItsRecord(t *testing.T) {
 	}
 }
 
-// TestOrchestratorTurnWatch_ProbeErrorKeepsThatConversation: a turn lock
-// that cannot be probed keeps its conversation's last state, not a free
-// lock, and the other conversation's lock still moves the signature; a
-// failed conversation list is an error.
-func TestOrchestratorTurnWatch_ProbeErrorKeepsThatConversation(t *testing.T) {
-	fx := newOrchFx(t)
-	wb2 := insertWorkbench(t, fx.d, "acme-api", "/tmp/acme-api")
-	conv2 := lastID(t, exec(t, fx.d, `INSERT INTO chat_conversations (title, context_type, context_id, created_at, updated_at)
-		VALUES ('', ?, ?, 0, 0)`, db.OrchestratorContextType, strconv.FormatInt(wb2, 10)))
-	o := fx.opts(true)
-	broken := false
-	notDir := filepath.Join(fx.locks, "plain-file")
-	if err := os.WriteFile(notDir, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	o.LockPath = func(conv int64) (string, error) {
-		if broken && conv == fx.conv {
-			return filepath.Join(notDir, "x.lock"), nil // ENOTDIR
-		}
-		return fx.lockPath(conv)
-	}
-	w := NewOrchestratorTurnWatch(fx.d, o)
-	lock := func(conv int64) func() {
-		path, _ := fx.lockPath(conv)
-		unlock, err := fsutil.LockFile(context.Background(), path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return unlock
-	}
-	read := func() string {
-		t.Helper()
-		sig, err := w.Read(context.Background())
-		if err != nil {
-			t.Fatal(err)
-		}
-		return sig
-	}
-	unlock1 := lock(fx.conv)
-	if sig := read(); !strings.Contains(sig, fmt.Sprintf("%d:true", fx.conv)) || !strings.Contains(sig, fmt.Sprintf("%d:false", conv2)) {
-		t.Fatalf("held turn: %q", sig)
-	}
-	unlock1()
-	broken = true
-	unlock2 := lock(conv2)
-	defer unlock2()
-	if sig := read(); !strings.Contains(sig, fmt.Sprintf("%d:true", fx.conv)) || !strings.Contains(sig, fmt.Sprintf("%d:true", conv2)) {
-		t.Fatalf("a failed probe: want the first conversation's last state and the second's new lock, got %q", sig)
-	}
-	broken = false
-	if sig := read(); !strings.Contains(sig, fmt.Sprintf("%d:false", fx.conv)) {
-		t.Fatalf("after the probe recovers: %q", sig)
-	}
-
-	if err := fx.d.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := w.Read(context.Background()); err == nil {
-		t.Fatal("a failed conversation list read as a signature")
-	}
-}
-
-// TestOrchestratorTurnWatch_FirstProbeErrorIsUnknown: a first probe that
-// fails reads as unknown, not free, so a later free probe moves the
-// signature (the chat record republishes and a stale running turn clears).
-func TestOrchestratorTurnWatch_FirstProbeErrorIsUnknown(t *testing.T) {
-	fx := newOrchFx(t)
-	o := fx.opts(true)
-	broken := true
-	notDir := filepath.Join(fx.locks, "plain-file")
-	if err := os.WriteFile(notDir, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	o.LockPath = func(conv int64) (string, error) {
-		if broken {
-			return filepath.Join(notDir, "x.lock"), nil // ENOTDIR
-		}
-		return fx.lockPath(conv)
-	}
-	w := NewOrchestratorTurnWatch(fx.d, o)
-	first, err := w.Read(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(first, fmt.Sprintf("%d:unknown", fx.conv)) {
-		t.Fatalf("a failed first probe: %q", first)
-	}
-	if again, err := w.Read(context.Background()); err != nil || again != first {
-		t.Fatalf("a second failed probe moved the signature: %q -> %q (%v)", first, again, err)
-	}
-	broken = false
-	free, err := w.Read(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if free == first || !strings.Contains(free, fmt.Sprintf("%d:false", fx.conv)) {
-		t.Fatalf("a free probe after an unknown one: %q -> %q", first, free)
-	}
-}
-
 // TestOrchestratorSetupSlice_BoundsLimits: past MaxSetupLimits the setup
 // record keeps the first limits, cuts long patterns, and says so.
 func TestOrchestratorSetupSlice_BoundsLimits(t *testing.T) {
@@ -775,7 +483,7 @@ func TestOrchestratorSetupSlice_BoundsLimits(t *testing.T) {
 		exec(t, fx.d, `INSERT INTO watchman_extra_limits (kind, pattern, created_at) VALUES ('command', ?, ?)`,
 			fmt.Sprintf("deploy-%d %s", i, long), dbStamp(orchNow))
 	}
-	_, p := record(t, OrchestratorSetup(fx.d, fx.opts(true)))
+	_, p := record(t, OrchestratorSetup(fx.d, fx.opts()))
 	limits := p["watchman"].(map[string]any)["limits"].([]any)
 	if len(limits) != MaxSetupLimits || p["limits_truncated"] != true {
 		t.Fatalf("%d limits, truncated %v", len(limits), p["limits_truncated"])

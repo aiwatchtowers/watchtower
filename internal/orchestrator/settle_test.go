@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -108,14 +107,8 @@ func TestOrchestratorSettle_InterruptedStartShowsSessions(t *testing.T) {
 	n, err := SettleInterrupted(context.Background(), fx.d, filepath.Dir(fx.file))
 	require.NoError(t, err)
 	require.Equal(t, 1, n)
-	entries, err := Feed(context.Background(), fx.d, fx.wb, time.Time{})
+	line, err := AfterInterrupted(context.Background(), fx.d, *fx.action(id))
 	require.NoError(t, err)
-	var line string
-	for _, e := range entries {
-		if e.Action != nil && e.Action.ActionID == id {
-			line = e.Action.Interrupted
-		}
-	}
 	assert.Equal(t, fmt.Sprintf("Started since: #%d", s), line)
 }
 
@@ -129,14 +122,8 @@ func TestOrchestratorSettle_InterruptedFirstGoalKeepsTheFeed(t *testing.T) {
 	n, err := SettleInterrupted(context.Background(), fx.d, filepath.Dir(fx.file))
 	require.NoError(t, err)
 	require.Equal(t, 1, n)
-	entries, err := Feed(context.Background(), fx.d, fx.wb, time.Time{})
+	line, err := AfterInterrupted(context.Background(), fx.d, *fx.action(id))
 	require.NoError(t, err)
-	var line string
-	for _, e := range entries {
-		if e.Action != nil && e.Action.ActionID == id {
-			line = e.Action.Interrupted
-		}
-	}
 	assert.Equal(t, fmt.Sprintf("#%d's goal now: no goal — change it in the target's goal", target), line)
 }
 

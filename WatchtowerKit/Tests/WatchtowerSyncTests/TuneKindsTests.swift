@@ -11,10 +11,10 @@ final class TuneKindsTests: XCTestCase {
         for kind in kinds {
             let data = try JSONEncoder().encode(kind)
             XCTAssertEqual(try JSONDecoder().decode(ActionKind.self, from: data), kind)
-            // A tune_turn may be a turn of the orchestrator chat (orchestrator spec §6.6), so it also nudges its
-            // three records.
+            // A tune_turn also nudges the Watchman's feed and setup records (the hub's nudge table); the console's
+            // orchestrator_chat is gone (#3058).
             let expected = kind == .tuneTurn
-                ? ["tune_feed", "orchestrator_feed", "orchestrator_setup", "orchestrator_chat"] : ["tune_feed"]
+                ? ["tune_feed", "orchestrator_feed", "orchestrator_setup"] : ["tune_feed"]
             XCTAssertEqual(ActionEffectKinds.kinds(for: kind.rawValue), expected, kind.rawValue)
         }
         XCTAssertEqual(SliceKind.tuneFeed.rawValue, "tune_feed")

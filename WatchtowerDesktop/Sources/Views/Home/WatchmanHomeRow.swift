@@ -3,7 +3,7 @@ import WatchtowerCore
 
 /// Home's Watchman block (Home switches spec, "5 · Watchman"), as tall as
 /// its content: the title and last night in one line, which opens the
-/// journal — the Inbox's Watchman entry (`AppState.openWatchmanConsole`;
+/// journal — the Inbox's Watchman entry (`AppState.openWatchmanJournal`;
 /// the project console is gone, #3058) — with "Journal ›" on the right; a quiet night says
 /// so. A failed read says so with Retry (C11), never the quiet line and
 /// never Turn On. With Watchman off (on for no workbench) it says what
@@ -71,9 +71,12 @@ struct WatchmanHomeRow: View {
                     Image(systemName: WatchmanStyle.icon)
                         .foregroundStyle(WatchmanJournalStyle.tone)
                         .accessibilityHidden(true)
+                    // Wraps in Home's narrow column (~352 pt) rather than
+                    // cutting off the merges part.
                     Text(Self.nightLine(counts))
                         .font(.callout)
-                        .lineLimit(1)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .buttonStyle(.plain)
@@ -86,14 +89,14 @@ struct WatchmanHomeRow: View {
         }
     }
 
-    /// "Night: 4 decisions · 1 unsure" with the unsure part amber
-    /// (`Tone.warning`); no unsure part at 0.
+    /// "Night: 4 decisions · 1 unsure · 2 merges wait for you" with the
+    /// unsure and merges parts amber (`Tone.warning`); either left out at 0.
     static func nightLine(_ counts: WatchmanNightCounts) -> AttributedString {
         let parts = WatchmanJournalCopy.homeRowParts(counts)
         var line = AttributedString(parts.decisions)
-        if let unsure = parts.unsure {
+        for part in [parts.unsure, parts.merges].compactMap({ $0 }) {
             line += AttributedString(" · ")
-            var amber = AttributedString(unsure)
+            var amber = AttributedString(part)
             amber.foregroundColor = Tone.warning
             line += amber
         }

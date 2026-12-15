@@ -2,20 +2,17 @@ import Foundation
 import XCTest
 @testable import WatchtowerKit
 
-/// The phone reads parked and unsure from the tower's own feed entry (`internal/tower/api/testdata`), the golden Go
-/// round-trips: a parked item is `state = done, outcome = parked`, an unsure one carries `unsure`.
+/// The phone reads parked and unsure from an `orchestrator_feed` record (`Fixtures/workbench/orchestrator_feed.json`,
+/// the feed entries of the tower command's golden, which went with the console in #3058): a parked item is
+/// `state = done, outcome = parked`, an unsure one carries `unsure`.
 final class OrchestratorWatchmanItemTests: XCTestCase {
-    private static let goGolden = URL(fileURLWithPath: #filePath)
+    private static let fixture = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent() // WatchtowerKitTests
         .deletingLastPathComponent() // Tests
-        .deletingLastPathComponent() // WatchtowerKit
-        .deletingLastPathComponent() // repository root
-        .appendingPathComponent("internal/tower/api/testdata/OrchestratorFeed.json")
+        .appendingPathComponent("Fixtures/workbench/orchestrator_feed.json")
 
     private func goldenItems() throws -> [OrchestratorWatchmanGroup.Item] {
-        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: Self.goGolden)) as? [String: Any])
-        object["workbench_id"] = 1 // the slice record's own field
-        let record = try XCTUnwrap(OrchestratorRecord.decode(JSONSerialization.data(withJSONObject: object)))
+        let record = try XCTUnwrap(OrchestratorRecord.decode(Data(contentsOf: Self.fixture)))
         for entry in record.entries {
             if case .watchman(let group) = entry.body { return group.items }
         }

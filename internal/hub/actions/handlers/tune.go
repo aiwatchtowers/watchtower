@@ -18,7 +18,6 @@ import (
 	"watchtower/internal/chatstore"
 	"watchtower/internal/db"
 	"watchtower/internal/hub/actions"
-	"watchtower/internal/policy"
 	"watchtower/internal/tower"
 	"watchtower/internal/tower/api"
 )
@@ -48,17 +47,11 @@ const (
 	tuneNoRunnerMessage   = "Inbox Tune can't run on your Mac right now"
 	composedFullMessage   = "Your Mac is answering two chats already — try again in a moment"
 	composedStopMessage   = "Your Mac is stopping its chats right now — try again in a moment"
-	// orchestratorPolicyMsg refuses the console chat's turns and taps under
-	// any MobileSync but allowed (spec §6.6: the chat reads knowledge).
-	orchestratorPolicyMsg = "Your organization turned the chat on iPhone off"
 	// deviceUnlinkedMessage refuses a turn of a phone unlinked while it
 	// waited: its next step is to link it again, not a grant.
 	deviceUnlinkedMessage = "This iPhone is no longer linked to your tower — link it again to chat"
-	// orchestratorWorkbenchGone is the tower's sentence for a gone
-	// workbench (chatstore), for a console chat that left its workbench.
-	orchestratorWorkbenchGone = "This workbench no longer exists."
-	tuneNoFilesMessage        = "This chat takes no files"
-	tuneTurnParamsMessage     = "tune_turn needs a conversation_id or the orchestrator's context_type and context_id, a text and a client_key"
+	tuneNoFilesMessage    = "This chat takes no files"
+	tuneTurnParamsMessage = "tune_turn needs a conversation_id, a text and a client_key"
 )
 
 // The hub's own Tune turn ids: hub-<client_key>.
@@ -337,32 +330,25 @@ func (h *Handlers) tuneConversationLock(conv int64) *sync.Mutex {
 	return mu
 }
 
-// tuneTurn is `tune_turn` (params {conversation_id | context_type +
-// context_id, text, client_key, attachment_ids?}): a turn of turn id hub-<client_key> on the
-// runner. The context form names the orchestrator's chat of a workbench
-// only, made on first use through the tower's chat.new (one per workbench).
+// tuneTurn is `tune_turn` (params {conversation_id, text, client_key,
+// attachment_ids?}): a turn of turn id hub-<client_key> on the runner. The
+// project console's turns an older phone sends (by context_type +
+// context_id, or a console chat's id) answer unsupported (#3058).
 // A resend of the key is answered with the first turn (already: true);
 // otherwise the child is spawned and the answer waits for its start, judged
 // by its events (see tuneStartOutcome). Result {conversation_id, turn_id,
 // owner_message_id, already}.
 func (h *Handlers) tuneTurn(ctx context.Context, r actions.Request) actions.Outcome {
-	first := func(ctx context.Context) *actions.Outcome { return h.orchestratorTurnRefused(ctx, r) }
+	first := func(ctx context.Context) *actions.Outcome { return h.consoleTurnRefused(ctx, r) }
 	return h.tuneActionFirst(ctx, "tune_turn", r, first, func(ctx context.Context, c *ChatDeps) actions.Outcome {
 		conv, okConv := intParam(r, "conversation_id")
-		ctxType, okType := stringParam(r, "context_type")
-		ctxID, okID := stringParam(r, "context_id")
 		text, okText := stringParam(r, "text")
 		key, okKey := stringParam(r, "client_key")
 		files, okFiles := attachmentIDsParam(r)
-		byContext := !isNull(r, "context_type") || !isNull(r, "context_id")
 		switch {
 		case !okKey || !validTuneClientKey(key):
 			return failed(reasonInvalidParams, tuneTurnParamsMessage)
-		case byContext && (!isNull(r, "conversation_id") || !okType || !okID):
-			return failed(reasonInvalidParams, tuneTurnParamsMessage)
-		case byContext && ctxType != db.OrchestratorContextType:
-			return failed(reasonInvalidParams, "tune_turn takes a context only for the orchestrator chat")
-		case !byContext && !okConv:
+		case !okConv:
 			return failed(reasonInvalidParams, tuneTurnParamsMessage)
 		case !okText || strings.TrimSpace(text) == "":
 			return failed(reasonInvalidParams, chatTurnInvalidMessage)
@@ -370,31 +356,10 @@ func (h *Handlers) tuneTurn(ctx context.Context, r actions.Request) actions.Outc
 			return failed(reasonInvalidParams, chatTextTooLongMessage)
 		case !okFiles:
 			return failed(reasonInvalidParams, tuneTurnParamsMessage)
-		case byContext && len(files) > 0:
-			// A by-context turn starts a console chat, which takes no files:
-			// refused before that chat is created.
-			return failed(reasonInvalidParams, tuneNoFilesMessage)
 		}
-		var chatContext api.ChatContext
-		if byContext {
-			if refused := h.orchestratorRefused(); refused != nil {
-				return *refused
-			}
-			var refused *actions.Outcome
-			if conv, refused = h.newOrchestratorChat(ctx, r, key, ctxID); refused != nil {
-				return *refused
-			}
-			chatContext = api.ChatContext{Type: ctxType, ID: ctxID}
-		} else {
-			var refused *actions.Outcome
-			if chatContext, refused = h.tuneChat(ctx, conv); refused != nil {
-				return *refused
-			}
-			if chatContext.Type == db.OrchestratorContextType {
-				if refused := h.orchestratorRefused(); refused != nil {
-					return *refused
-				}
-			}
+		chatContext, refused := h.tuneChat(ctx, conv)
+		if refused != nil {
+			return *refused
 		}
 		if len(files) > 0 && chatContext.Type != db.WatchmanGoalContextType {
 			return failed(reasonInvalidParams, tuneNoFilesMessage)
@@ -403,7 +368,7 @@ func (h *Handlers) tuneTurn(ctx context.Context, r actions.Request) actions.Outc
 		mu := h.tuneConversationLock(conv)
 		mu.Lock()
 		defer mu.Unlock()
-		if o, done := h.tuneTurnFound(ctx, conv, chatContext.Type, turnID, true, false); done {
+		if o, done := h.tuneTurnFound(ctx, conv, turnID, true, false); done {
 			return o
 		}
 		// The wait for the start is bounded by the handlers' deadline only
@@ -419,7 +384,7 @@ func (h *Handlers) tuneTurn(ctx context.Context, r actions.Request) actions.Outc
 		case errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled):
 			return failed(reasonOutcomeUnknown, aiChatTimeoutMessage)
 		case errors.Is(err, ErrTuneTurnRunning):
-			if o, done := h.tuneTurnFound(ctx, conv, chatContext.Type, turnID, true, true); done {
+			if o, done := h.tuneTurnFound(ctx, conv, turnID, true, true); done {
 				return o
 			}
 			return failed(reasonOutcomeUnknown, tuneStillStarting)
@@ -441,79 +406,26 @@ func (h *Handlers) tuneTurn(ctx context.Context, r actions.Request) actions.Outc
 			log.Printf("hub tune: starting a turn of chat %d failed (%s)", conv, errClass(err))
 			return failed(reasonWriteFailed, tuneStartFailed)
 		}
-		return h.tuneStartOutcome(ctx, conv, chatContext.Type, turnID, st)
+		return h.tuneStartOutcome(ctx, conv, turnID, st)
 	})
 }
 
-// orchestratorRefused refuses the console chat's phone writes (a turn, and
-// every orchestrator.* row of watchman_act) under any MobileSync but allowed:
-// the chat reads knowledge, which workbench_only keeps off the phone. It is
-// read at the call, so a turn queued before the switch is refused too.
-func (h *Handlers) orchestratorRefused() *actions.Outcome {
-	if h.d.Policy == nil || h.d.Policy() == policy.MobileAllowed {
-		return nil
-	}
-	o := failed(reasonNotSupported, orchestratorPolicyMsg)
-	return &o
-}
-
-// newOrchestratorChat is chat.new of workbench rawID's console chat, through
-// the tower as the hub: the tower answers the workbench's one chat (made on
-// first use), so two first turns at once land in one conversation; a
-// refusal (a gone workbench, a bad id) answers its code's reason with the
-// tower's sentence (refusalReason). The tower's ledger keeps the first
-// answer of the key, so a resend after a workbench merge moved that chat
-// would land in the other workbench's: the answer is checked to still be
-// rawID's console chat, else the workbench is gone (not_found).
-func (h *Handlers) newOrchestratorChat(ctx context.Context, r actions.Request, key, rawID string) (int64, *actions.Outcome) {
-	conv, refused := h.towerChatNew(ctx, r, "orchestrator-turn-"+key,
-		api.ChatContext{Type: db.OrchestratorContextType, ID: rawID}, refusalReason)
-	if refused != nil {
-		return 0, refused
-	}
-	c, ok, err := tuneChatFolder(ctx, h.d.DB, conv)
-	if err != nil {
-		log.Printf("hub tune: reading chat %d failed (%s)", conv, errClass(err))
-		o := failed(reasonWriteFailed, chatReadFailedMessage)
-		return 0, &o
-	}
-	if !ok || c.Type != db.OrchestratorContextType || !sameID(c.ID, rawID) {
-		o := failed(reasonNotFound, orchestratorWorkbenchGone)
-		return 0, &o
-	}
-	return conv, nil
-}
-
-// sameID says whether a and b name one row id ("7" and "07" do).
-func sameID(a, b string) bool {
-	x, errA := strconv.ParseInt(a, 10, 64)
-	y, errB := strconv.ParseInt(b, 10, 64)
-	return errA == nil && errB == nil && x == y
-}
-
-// orchestratorTurnRefused is orchestratorRefused for a tune_turn of the
-// console chat — its context form, or its conversation_id when that names
-// one — read before chatGate (inside the handlers' deadline), so the
-// policy's sentence wins over a hub with chat off or without a Tune runner
-// (after a restart too). An unreadable
-// chat is left to the turn's own reads.
-func (h *Handlers) orchestratorTurnRefused(ctx context.Context, r actions.Request) *actions.Outcome {
-	refused := h.orchestratorRefused()
-	if refused == nil {
-		return nil
-	}
-	if ctxType, ok := stringParam(r, "context_type"); ok {
-		if ctxType == db.OrchestratorContextType {
-			return refused
-		}
-		return nil
+// consoleTurnRefused answers unsupported to a project console turn an
+// older phone sends (#3058): the context form, or a conversation_id naming
+// an old console chat. It runs before chatGate (inside the handlers'
+// deadline), so the console's line wins over a hub with chat off or without
+// a Tune runner. An unreadable chat is left to the turn's own reads.
+func (h *Handlers) consoleTurnRefused(ctx context.Context, r actions.Request) *actions.Outcome {
+	refused := failed(reasonNotSupported, consoleRemovedMsg)
+	if !isNull(r, "context_type") || !isNull(r, "context_id") {
+		return &refused
 	}
 	conv, ok := intParam(r, "conversation_id")
 	if !ok || h.d.DB == nil {
 		return nil
 	}
-	if c, found, err := tuneChatFolder(ctx, h.d.DB, conv); err == nil && found && c.Type == db.OrchestratorContextType {
-		return refused
+	if c, _, err := tuneChatFolder(ctx, h.d.DB, conv); err == nil && c.Type == db.OrchestratorContextType {
+		return &refused
 	}
 	return nil
 }
@@ -525,12 +437,12 @@ func (h *Handlers) orchestratorTurnRefused(ctx context.Context, r actions.Reques
 // committed — so a row there is the turn (already when the child said its
 // turn exists or was busy). Only with no row does the reason decide:
 // conversation_busy, not_found, else write_failed.
-func (h *Handlers) tuneStartOutcome(ctx context.Context, conv int64, ctxType, turnID string, st TuneStart) actions.Outcome {
+func (h *Handlers) tuneStartOutcome(ctx context.Context, conv int64, turnID string, st TuneStart) actions.Outcome {
 	if st.Started {
 		return tuneTurnApplied(conv, turnID, st.OwnerMessageID, false)
 	}
 	already := st.Errored && (st.Reason == chat.ReasonTurnExists || st.Reason == chat.ReasonConversationBusy)
-	if o, done := h.tuneTurnFound(ctx, conv, ctxType, turnID, already, true); done {
+	if o, done := h.tuneTurnFound(ctx, conv, turnID, already, true); done {
 		return o
 	}
 	switch {
@@ -556,8 +468,8 @@ func (h *Handlers) tuneStartOutcome(ctx context.Context, conv int64, ctxType, tu
 // is false when it is not. A failed read answers write_failed before a
 // child was spawned and outcome_unknown after (spawned: the child may have
 // written its turn).
-func (h *Handlers) tuneTurnFound(ctx context.Context, conv int64, ctxType, turnID string, already, spawned bool) (actions.Outcome, bool) {
-	owner, ok, err := tuneTurnOwner(ctx, h.d.DB, conv, ctxType, turnID)
+func (h *Handlers) tuneTurnFound(ctx context.Context, conv int64, turnID string, already, spawned bool) (actions.Outcome, bool) {
+	owner, ok, err := tuneTurnOwner(ctx, h.d.DB, conv, turnID)
 	if err != nil {
 		log.Printf("hub tune: looking up a turn of chat %d failed (%s)", conv, errClass(err))
 		if spawned {
@@ -680,24 +592,16 @@ func newestTuneChat(ctx context.Context, d *db.DB) (int64, bool, error) {
 }
 
 // tuneTurnOwner is the owner row of turn turnID in conv; ok is false when
-// none was committed. An orchestrator chat's turn is also found by its key
-// (orchestrator_turns), which a Clear keeps: a resend after a Clear answers
-// the first turn instead of running it again.
-func tuneTurnOwner(ctx context.Context, d *db.DB, conv int64, ctxType, turnID string) (int64, bool, error) {
+// none was committed.
+func tuneTurnOwner(ctx context.Context, d *db.DB, conv int64, turnID string) (int64, bool, error) {
 	var id int64
 	err := d.QueryRowContext(ctx, `SELECT id FROM chat_messages WHERE conversation_id = ? AND turn_id = ? AND role = 'user'
 		ORDER BY id LIMIT 1`, conv, turnID).Scan(&id)
 	switch {
 	case err == nil:
 		return id, true, nil
-	case !errors.Is(err, sql.ErrNoRows):
-		return 0, false, err
-	case ctxType != db.OrchestratorContextType:
+	case errors.Is(err, sql.ErrNoRows):
 		return 0, false, nil
 	}
-	rec, ok, err := db.OrchestratorTurn(d, conv, turnID)
-	if err != nil || !ok {
-		return 0, false, err
-	}
-	return rec.OwnerMessageID, true, nil
+	return 0, false, err
 }

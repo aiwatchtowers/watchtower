@@ -121,5 +121,9 @@ final class WatchmanMockCopyTests: XCTestCase {
                      "arm-first-time", "tray-menu", "target-panel-armed", "target-panel-unarmed", "journal-not-running", "journal-night-unsure"] {
             XCTAssertTrue(names.contains("watchman-\(name)"), name)
         }
+        // The one-Watchman frames (#3058): the journal's merge card, Home's merges part, Journal ›.
+        for name in ["journal-merge", "home-merges", "legacy-journal"] {
+            XCTAssertTrue(names.contains("watchman-\(name)"), name)
+        }
     }
 }

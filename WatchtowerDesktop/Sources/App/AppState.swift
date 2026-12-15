@@ -418,7 +418,7 @@ final class AppState {
     private(set) var coachCenter: CoachCenter?
     /// Watchman: arming and Project setup (#1823, #2730), and the Inbox's Watchman entry (the morning journal).
     private(set) var watchmanCenter: WatchmanCenter?
-    private(set) var watchmanJournal: WatchmanJournalViewModel?
+    var watchmanJournal: WatchmanJournalViewModel?
     /// Which workbench session the owner is in (owner asks v2, Part 2),
     /// written for Go's Stop guard and read by the chat question escalation.
     private(set) var ownerPresenceCenter: OwnerPresenceCenter?
