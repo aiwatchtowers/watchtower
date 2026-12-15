@@ -34,7 +34,7 @@ Per section:
 | Setup | 2,005 | one line: on the setup prompt or an empty description, read topic `setup` | `setup` (verbatim) |
 | Folder rules | 1,283 | all | — |
 | Working a target | 1,550 | all | — |
-| Asking the owner | 8,164 | levels (Chat/Quick/Full), the ask-guard modes, when to ask, what not to ask, collect decisions, after filing, the answer, `ask #<id>` naming | `asks`: the design/spec/plan order, the spec review author loop, the owner's review-thread question, re-rounds, withdraw rules, raised-from-chat |
+| Asking the owner | 8,164 | levels (Chat/Quick/Full), the ask-guard modes, when to ask, what not to ask, collect decisions, after filing, the answer, `ask #<id>` naming, **and the review rules agents need often, in short form:** the design → spec → plan order, the spec review author loop (wait for the findings line, `get_spec_review`, fix or disagree, re-round with `previous_ask_id` + `review_replies`), a re-round after every revision | `asks`: the long wording of the loop (refusals, the 3-round and 30-minute ends, `spec_loop` state), the owner's review-thread question, withdraw rules, raised-from-chat |
 | Decisions | 380 | all | — |
 | Review rounds | 1,898 | one line: before you hand work back, and when a `Review round #N` line arrives, read topic `review-rounds` | `review-rounds` (verbatim) |
 | Finishing a session | 3,700 | when to finish, "the work is the whole ticket", the finish check, and "read topic `finishing` before you call `finish_session`" | `finishing`: the overview check, cleanup steps, the summary format |
@@ -44,7 +44,14 @@ Per section:
 
 The text that moves is moved word for word, so the guards that pin it keep pinning the same sentences (see "Guard tests").
 
-`watchtower-flow` (6,966 chars) stays as it is: its sections are pinned verbatim against v8, and cutting it would save little.
+What breaks if an agent skips a topic, and what catches it:
+- `finishing` — `finish_session` already refuses without the overview and with open leaves, and its refusal names the command (finish check). A skipped topic is caught by the server, not left to the agent.
+- `asks` — the core keeps the review order and the loop's steps, and `ask_owner` refuses a wrong order or a reply sent at the wrong time. Only the rare cases (a review-thread question, a withdrawn ask, raised-from-chat) depend on the topic. Each arrives as a typed line or a refusal, and the core tells the agent to read `asks` when one comes.
+- `review-rounds` — the trigger is the typed `Review round #N` line, and the core tells the agent to read the topic on that line.
+- `git` — the Stop hook hands the agent its drift list and points at the topic.
+- `setup`, `images` — rare. A miss costs one wrong step that the owner sees on the board.
+
+`watchtower-flow` (6,966 chars) stays as it is. Its sections are pinned verbatim against v8, and nearly all of it is used on every planned feature (specs, groups, plans, comments). The only section that could move, "Running a plan" (1,130 chars), would save about 3% of what the core cut saves.
 
 ### 2. The guide is served by the workbench MCP server
 
@@ -60,7 +67,7 @@ This adds one tool to the set. It does not merge or drop tools (ask #2673 forbid
 ### 3. Shorter tool descriptions
 
 These edit only `Description` strings and `jsonschema` property descriptions. Names, parameters, types and the required lists do not change.
-- `workbench_id` (on 19 tools, 197 chars each) becomes about 70 chars: "The workbench id (list_workbenches); omit in a workbench session or a bound chat."
+- `workbench_id` (on 19 tools, 197 chars each) becomes about 90 chars: "The workbench id (list_workbenches); omit it in a workbench session or a chat bound to a workbench."
 - The ten longest tool descriptions and the longest property descriptions (`ask_owner`, `update_target`, `search_knowledge`, `create_targets`, `propose_tuning_edit`, `annotate_changes`, `start_session`, `suggest_workbench_folder`, `list_coach_proposals`, `finish_session`) lose the guidance the skill already teaches. A description keeps what the tool does, its limits and its refusals.
 - Goal: from 42.3k to about 30k description chars (−25%).
 
@@ -85,9 +92,26 @@ These edit only `Description` strings and `jsonschema` property descriptions. Na
 
 ## Measurement
 
+Durable numbers come from Watchtower's own agent analytics, which do not depend on the temporary `tokcat.py`:
+- `agent_log_context_parts`: the skills and MCP bytes of each session's first call.
+- compaction rows with `pre_tokens`/`post_tokens`.
+- tool events by name with `result_bytes` and `error_class`.
+
+The owner reads them through `get_agent_report`.
+
+**Behaviour check (does it still work).** Compare two weeks of root workbench sessions, the one before the release and the one after:
+1. `workbench_guide` calls per topic and per session, which shows that the topics are read.
+2. `finish_session` refusals per finished session.
+3. ask-guard Stop bounces per session.
+4. `ask_owner` refusals for review order or loop timing.
+
+A rise in 2–4 by more than half against the week before marks a regression. The fix is to move the topic's trigger text back into the core. The comparison is written to the target as its done summary.
+
+Before the PR, one real workbench session runs on the new core through a manual `/compact`, files a spec review and finishes. The transcript must show `workbench_guide` reads before `finish_session` and on the findings line.
+
 Before (measured on 2026-12-15): core 34,290 chars, flow 6,966, workbench `tools/list` 68,938 JSON (42,325 description chars).
 
-After: the same three numbers from the built binary and the shipped files, put in the PR body. The weekly effect is estimated as Δchars × 1413 compactions (the #508 week) plus Δ description chars × ToolSearch loads, both priced like the #508 analysis (`tokcat.py` method). A rerun of `tokcat.py` on the week after the release confirms it.
+After: the same three numbers from the built binary and the shipped files, put in the PR body. The weekly effect is estimated as Δchars × 1413 compactions (the #508 week) plus Δ description chars × ToolSearch loads. Agent analytics on the week after the release confirm it (skills bytes per session, ToolSearch result bytes). `tokcat.py`, if it still exists, is only a cross-check.
 
 ## Guard tests
 
@@ -107,13 +131,21 @@ Each grep hit that reads the touched text, whether it fails, and how it is fixed
 | `TestFlowSkill_*` | no | — |
 | `workbench_skill_tools_test.go` `TestWorkbenchSkill_NamesOnlyCurrentToolsAndServer` | yes, until `workbench_guide` is listed | list it in the Tools section |
 | `workbench_methodology_test.go` `TestShippedCoreDigestsAreTheFixtures` | yes | add `v29CoreSHA256` and the fixture |
-| `workbench_media_skill_test.go` | to check: reads the reader line for AI-described images | moved phrase checked in core+guide |
 | `workbench_group_prompt_test.go`, `cleanup_judge_test.go`, `skill_symlink_test.go`, `overlay_test.go`, `codex_install_test.go` | no (they read the shipped bytes, whatever they are) | re-run |
 | `cmd/workbench_check_test.go` (cites "Keeping the board in step with git") | no (the core keeps the heading) | — |
 | `cmd/workbench_brief_method_test.go`, `cmd/workbench_preset_install_test.go`, `cmd/integrate_overlays_test.go`, `internal/sessioncleanup/ignored_test.go`, `internal/tuning/tools_skills_test.go` | no (version-agnostic) | re-run |
-| `internal/tools/*_test.go` description pins | to check per tool in the plan | a test that pins a removed sentence is updated only where the sentence was guidance; refusal wording stays |
+| `internal/tools/workbench_asks_test.go` (line ~208: every `ask_owner` property description `Equal`; ~215: the whole `ask_owner` description `Equal`) | yes, for each shortened text | the pinned strings are replaced by the new text in the same `Equal` form, no `Contains` relaxation |
+| `internal/tools/registry_workbench_test.go` (~440–475: `Applied immediately`, `this session`, `this session's folder`, the chat copy's `records a proposal`) | yes, if a shortened text loses those phrases | every shortened text keeps them; the `chatWording` replacer depends on them |
+| `internal/tools/chat_workbench_test.go` (~258: `a chat bound to a workbench` in each workbench-tool description) | yes, if `workbench_id`'s wording drops it | the new `workbench_id` text keeps "a chat bound to a workbench" |
+| `internal/tools/knowledge_test.go` (~121: `search_knowledge` carries `kb.MediaReaderLine`) | no | the line stays in the description |
+| `internal/devpack/workbench_media_skill_test.go` (the core carries `kb.MediaReaderLine`) | no | the core's `search_knowledge` tool line keeps the reader line |
+| `internal/tools/confluence_page_test.go` (~158–160) | no (Confluence tools are not on the workbench surface's cut list) | — |
 
 The inventory (`docs/inventory/dev-surface.md` DEV-04 and the tool list, `docs/inventory/workbench.md`) gets a dated note: a new read tool and pack v30, no guard relaxed or renamed.
+
+## Delivery
+
+An umbrella branch `feature/3123-lean-agent-context` off main. Each task gets its own branch off the umbrella and is merged into it locally after the local CI run, as the owner's target procedure says. One PR goes from the umbrella into main.
 
 ## Tasks (for the plan)
 
@@ -130,3 +162,6 @@ The inventory (`docs/inventory/dev-surface.md` DEV-04 and the tool list, `docs/i
 - Tools are not merged or dropped; only descriptions change. — ask #2673
 - The on-demand parts come from an MCP read tool, not from files beside SKILL.md. — this spec, owner check in the review
 - `watchtower-flow` stays unchanged. — this spec, owner check in the review
+- The core keeps the review order and the author loop in short form; only their rare cases go to the guide. — spec review round 1
+- Delivery: umbrella `feature/3123-lean-agent-context`, one PR into main. — the owner's target procedure (the brief of #3123)
+- The measurement uses agent analytics, not `tokcat.py`. — spec review round 1
