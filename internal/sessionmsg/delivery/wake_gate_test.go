@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -191,4 +192,22 @@ func TestWake_SwitchOffBeforeTheLaunch(t *testing.T) {
 	assert.Equal(t, row{state: "queued"}, w.row(t, id))
 	w.del.Tick(t.Context())
 	assert.Equal(t, fmt.Sprintf("%sagent wakes are off for this workbench", db.SessionMessageWaitingPrefix), w.row(t, id).reason)
+}
+
+// The switch cannot be read right before the launch: fail closed (no
+// launch, no charge, the message stays queued) and the read error is logged.
+func TestWake_SwitchUnreadableBeforeTheLaunchIsLogged(t *testing.T) {
+	w := newWorld(t)
+	from, to := w.session(t, "A", "waiting", 0), w.session(t, "B", "waiting", 0)
+	w.port.beforeLaunch = func() {
+		_, err := w.d.Exec(`ALTER TABLE workbench_bus_settings RENAME TO workbench_bus_settings_gone`)
+		require.NoError(t, err)
+	}
+	id := w.queue(t, sessionmsg.KindMessage, from, to, "hi")
+
+	w.del.Tick(t.Context())
+	assert.Empty(t, w.port.resumes())
+	assert.Empty(t, w.wakeStates(t, to), "dropped: nothing charged")
+	assert.Equal(t, row{state: "queued"}, w.row(t, id))
+	assert.Contains(t, strings.Join(w.logs, "\n"), "reading the wake switch")
 }

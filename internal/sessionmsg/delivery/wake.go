@@ -298,7 +298,11 @@ func (d *Deliverer) wakeSession(ctx context.Context, id, cause, sender int64, li
 	// The switch is read once more right before the launch: turned off
 	// while the agent's install ran, nothing launches (ErrWakeOff).
 	stillOn := func(ctx context.Context) (bool, error) {
-		return agentbus.WakesOn(ctx, d.DB, dec.Workbench)
+		on, err := agentbus.WakesOn(ctx, d.DB, dec.Workbench)
+		if err != nil {
+			d.logf("waking session %d: reading the wake switch: %v", id, err)
+		}
+		return on, err
 	}
 	err = d.Port.Wake(ctx, id, sessionstart.WakeGuard{LockWait: d.sessionLockWait(), Admit: admit, Unit: unit, StillOn: stillOn})
 	if !admitted {
@@ -334,8 +338,9 @@ func (d *Deliverer) wakeSession(ctx context.Context, id, cause, sender int64, li
 		}
 	}
 	if errors.Is(err, sessionstart.ErrWakeOff) {
-		// The switch went off after the admission: no launch, no charge;
-		// the message stays queued and the next tick marks it waiting.
+		// The switch went off after the admission, or could not be read
+		// (fail closed; stillOn logged the error): no launch, no charge; the
+		// message stays queued and the next tick marks it waiting.
 		if derr := agentbus.DropWake(context.WithoutCancel(ctx), d.DB, wake); derr != nil {
 			d.logf("%v", derr)
 		}

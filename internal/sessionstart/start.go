@@ -1540,7 +1540,10 @@ func reopen(ctx context.Context, d Deps, r existingRow) (handlers.StartResult, e
 	// uncharged and keeps the message queued.
 	// The install goes before the touch, so a wake that StillOn refuses
 	// after it leaves launch_gen (a pending Start fresh undo's generation)
-	// as it was.
+	// as it was. StillOn must follow the install (the slow step the switch
+	// can change during) and precede the touch, so a wake refused there
+	// (or by the touch) has still installed its files: they are the same
+	// files every launch writes, harmless in a folder that does not launch.
 	_, _ = EnsureInstall(ctx, d, r.id, r.workbench, r.folder, agent) // logged; the launch goes on
 	if d.wake != nil && d.wake.StillOn != nil {
 		on, err := d.wake.StillOn(ctx)
