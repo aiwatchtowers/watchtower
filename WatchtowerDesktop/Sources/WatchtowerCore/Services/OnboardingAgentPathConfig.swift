@@ -40,7 +40,7 @@ package enum OnboardingAgentPathConfig {
     /// `!!int "12"` → `12`), `!!float` on an integer spelling (written as the
     /// float Go reads by its int rules, `goInt`: `!!float 012` → `10.0`,
     /// `!!float 0x10` → `16.0`) and `!!binary` (written as a string of the
-    /// text Go reads from it, `goText(binary:)`). Any other tag that
+    /// text Go reads from it, `GoYAMLText.binary`). Any other tag that
     /// disagrees with its text is dropped. Every other node stays as
     /// composed. Yams writes an alias as a copy of its anchored value, so a
     /// rewritten anchored scalar's aliases read back the same value.
@@ -51,7 +51,7 @@ package enum OnboardingAgentPathConfig {
             let str = Tag.Name.str.rawValue
             if tag == Tag.Name.binary.rawValue,
                let data = Data(base64Encoded: scalar.string, options: .ignoreUnknownCharacters) {
-                return .scalar(Node.Scalar(goText(binary: data), Tag(.str), .doubleQuoted))
+                return .scalar(Node.Scalar(GoYAMLText.binary(data), Tag(.str), .doubleQuoted))
             }
             let plainReads = Node(scalar.string).tag.rawValue
             if tag == Tag.Name.float.rawValue, plainReads != tag,
@@ -111,15 +111,6 @@ package enum OnboardingAgentPathConfig {
             return magnitude <= UInt64(Int64.max) + 1 ? Int64(truncatingIfNeeded: 0 &- magnitude) : nil
         }
         return magnitude <= UInt64(Int64.max) ? Int64(magnitude) : nil
-    }
-
-    /// `!!binary` bytes as Go reads them into a string: their UTF-8 text;
-    /// bytes that are not UTF-8, or start with a BOM (Go keeps it, Foundation
-    /// drops it), read as "binary <base64>", an id no row has. The same rule
-    /// as the Settings writer's `goString`.
-    private static func goText(binary data: Data) -> String {
-        if !data.starts(with: [0xEF, 0xBB, 0xBF]), let text = String(bytes: data, encoding: .utf8) { return text }
-        return "binary " + data.base64EncodedString()
     }
 
     private static func setting(

@@ -788,11 +788,7 @@ final class ConfigService {
         case let i as Int: return String(i)
         case let d as Double:
             return d == d.rounded() && abs(d) < 1e15 ? String(Int64(d)) : String(d)
-        case let data as Data:
-            // Foundation drops a leading BOM that Go keeps: such bytes are
-            // an unknown id in Go, so they read as one here too.
-            if !data.starts(with: [0xEF, 0xBB, 0xBF]), let text = String(bytes: data, encoding: .utf8) { return text }
-            return "binary " + data.base64EncodedString()
+        case let data as Data: return GoYAMLText.binary(data)
         default: return String(describing: value)
         }
     }
