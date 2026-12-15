@@ -1104,17 +1104,22 @@ final class WorkbenchesViewModel {
     /// A deep link puts its pane on screen the way a panel click does. An
     /// ask's notice (`route.askID`) opens that ask the way a stack row does
     /// (`showAsk`): its session on screen and the drawer on it; an ask gone
-    /// meanwhile falls back to the notice's pane and session.
-    func reveal(_ route: WorkbenchRoute) {
+    /// meanwhile falls back to the notice's pane and session — unless a
+    /// later click in that workbench (a Project link, another row) took over
+    /// while the ask was read. Returns the ask's task, for tests.
+    @discardableResult
+    func reveal(_ route: WorkbenchRoute) -> Task<Void, Never>? {
         selectedWorkbenchID = route.projectID
         if let askID = route.askID {
-            Task {
-                guard await !showAsk(askID, projectID: route.projectID) else { return }
+            let ticket = beginSwitch(projectID: route.projectID)
+            return Task {
+                guard await !showAsk(askID, projectID: route.projectID, ticket: ticket),
+                      isLatestSwitch(ticket, projectID: route.projectID) else { return }
                 showPane(of: route)
             }
-            return
         }
         showPane(of: route)
+        return nil
     }
 
     private func showPane(of route: WorkbenchRoute) {

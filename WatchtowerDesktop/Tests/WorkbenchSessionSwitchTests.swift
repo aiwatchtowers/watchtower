@@ -120,18 +120,53 @@ final class WorkbenchSessionSwitchTests: XCTestCase {
     /// when the owner follows a Watchman Project link: the link came last, so
     /// the switch landing afterwards neither closes Project setup nor puts
     /// its session on screen (#3058).
+    /// The order is fixed without yielding: the switch's ticket is taken
+    /// first, the link runs before the switch's task can start (both on the
+    /// main actor), and the switch then finishes with its older ticket.
     func testAProjectLinkAfterAPendingSwitchKeepsSetup() async throws {
         let a = try await insertSession("a")
         let vm = try await page(running: [a])
         let b = try await insertSession("b")
 
-        let pending = Task { await vm.showSession(id: b.id) }
-        await Task.yield()
+        _ = NSApplication.shared // the link shows the Workbench tab; its on-screen check reads NSApp
+        let ticket = vm.beginSwitch(projectID: projectID)
+        let pending = Task { await vm.showSession(id: b.id, ticket: ticket) }
         appState.openWatchmanProjectSetup(workbench: projectID)
         await pending.value
 
         XCTAssertEqual(vm.pageScreen(projectID: projectID), .projectSetup, "the link came last")
         XCTAssertEqual(onScreen(vm), .session(a.id))
+    }
+
+    /// An ask notice whose ask is gone falls back to its Board route; when
+    /// that read comes back after the owner followed a Project link in the
+    /// same workbench, the older fallback leaves Project setup open. The
+    /// notice takes its ticket in `reveal`, before the link takes its own;
+    /// the read resolves only once the test awaits the notice's task.
+    func testALateAskFallbackKeepsSetupOpenedAfterIt() async throws {
+        let a = try await insertSession("a")
+        let vm = try await page(running: [a])
+
+        _ = NSApplication.shared // the link shows the Workbench tab; its on-screen check reads NSApp
+        let notice = try XCTUnwrap(vm.reveal(WorkbenchRoute(projectID: projectID, pane: .board, askID: 999_999)))
+        appState.openWatchmanProjectSetup(workbench: projectID)
+        await notice.value
+
+        XCTAssertEqual(vm.pageScreen(projectID: projectID), .projectSetup, "the link came last")
+        XCTAssertEqual(vm.takeProjectSetupSection(projectID: projectID), .watchman)
+    }
+
+    /// Nothing after it: the gone ask's notice still lands on its Board.
+    func testAGoneAskFallsBackToTheBoard() async throws {
+        let a = try await insertSession("a")
+        let vm = try await page(running: [a])
+        vm.openProjectSetup(projectID: projectID, section: .watchman)
+
+        let notice = try XCTUnwrap(vm.reveal(WorkbenchRoute(projectID: projectID, pane: .board, askID: 999_999)))
+        await notice.value
+
+        XCTAssertNil(vm.pageScreen(projectID: projectID))
+        XCTAssertTrue(vm.layout(projectID: projectID).visiblePanes.contains(.board))
     }
 
     /// One click alone still switches (the ordering guard never blocks the
