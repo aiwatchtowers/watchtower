@@ -488,70 +488,110 @@ func TestExecCheckinSpawner_ReadsReasonAndExit(t *testing.T) {
 // TestExecCheckinSpawner_CancelKillsGroupHoldingStdout: a cancelled child
 // whose descendant ignores SIGTERM and keeps stdout open is killed with its
 // whole group once the grace is over; the spawner returns. A regression
-// fails the test at its deadline instead of hanging the package, and the
-// cleanup kills the group and waits for the spawner to reap it.
+// fails the test at its deadline instead of hanging the package.
 func TestExecCheckinSpawner_CancelKillsGroupHoldingStdout(t *testing.T) {
 	dir := t.TempDir()
 	fifo := filepath.Join(dir, "ready")
 	require.NoError(t, syscall.Mkfifo(fifo, 0o600))
 	stub := filepath.Join(dir, "watchtower")
 	// The subshell inherits stdout, ignores SIGTERM (and so does its
-	// sleep), and names the group (the stub's pid) on the fifo.
-	script := "#!/bin/sh\n( trap '' TERM; echo $$ > " + fifo + "; while :; do sleep 1; done ) &\nwait\n"
+	// sleep), and says it is up on the fifo.
+	script := "#!/bin/sh\n( trap '' TERM; echo up > " + fifo + "; while :; do sleep 1; done ) &\nwait\n"
 	require.NoError(t, os.WriteFile(stub, []byte(script), 0o700))
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	type spawned struct{ err error }
-	done := make(chan spawned, 1)
-	ready := make(chan int, 1)
-	var pgid atomic.Int64
-	t.Cleanup(func() {
-		if g := pgid.Load(); g > 1 {
-			_ = syscall.Kill(-int(g), syscall.SIGKILL)
+	ready := make(chan struct{})
+	go func() {
+		// Blocks until the subshell is up; the cleanup's open releases it
+		// when the stub never got there.
+		if b, err := os.ReadFile(fifo); err == nil && len(b) > 0 {
+			close(ready)
 		}
-		// Release a reader still blocked opening the fifo (no stub wrote it).
+	}()
+	t.Cleanup(func() {
 		if w, err := os.OpenFile(fifo, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
 			_ = w.Close()
 		}
-		if pgid.Load() > 1 {
-			<-done // the spawner reaps the stub once its group is dead
-		}
 	})
-	go func() {
-		b, err := os.ReadFile(fifo) // blocks until the subshell is up
-		var g int
-		if err == nil {
-			_, err = fmt.Sscan(string(b), &g)
-		}
-		if err != nil || g <= 1 {
-			g = 0
-		}
-		ready <- g
-	}()
-	go func() {
-		_, _, err := execCheckinSpawner(stub, "", "/cfg.yaml", "/w.db", 0)(ctx, nil, nil)
-		done <- spawned{err}
-	}()
+	run := startCheckinStub(t, ctx, stub, 0)
 	deadline := checkinTestDeadline(t)
 
 	select {
-	case g := <-ready:
-		require.Positive(t, g, "the stub named no group")
-		pgid.Store(int64(g))
-	case r := <-done:
-		t.Fatalf("the spawner returned before the stub was up: %v", r.err)
+	case <-ready:
+	case <-run.finished:
+		t.Fatalf("the spawner returned before the stub was up: %v", run.err)
 	case <-deadline:
 		t.Fatal("the stub never came up")
 	}
 	cancel()
 	select {
-	case r := <-done:
-		done <- r // for the cleanup
-		require.ErrorIs(t, r.err, context.Canceled)
+	case <-run.finished:
+		require.ErrorIs(t, run.err, context.Canceled)
 	case <-deadline:
 		t.Fatal("the spawner did not return after the cancel")
 	}
+}
+
+// TestExecCheckinSpawner_ChildClosingStdoutKeepsItsExit: a child that
+// closes stdout and runs on is not killed when its stdout ends; its own exit
+// code comes back.
+func TestExecCheckinSpawner_ChildClosingStdoutKeepsItsExit(t *testing.T) {
+	dir := t.TempDir()
+	fifo := filepath.Join(dir, "go")
+	require.NoError(t, syscall.Mkfifo(fifo, 0o600))
+	stub := filepath.Join(dir, "watchtower")
+	script := "#!/bin/sh\nexec 1>&-\nread x < " + fifo + "\nexit 5\n"
+	require.NoError(t, os.WriteFile(stub, []byte(script), 0o700))
+	// Released only once the spawner saw stdout end: the child is still
+	// running then. The open waits for the child's own open of the fifo.
+	checkinStdoutEnded = func(int) {
+		w, err := os.OpenFile(fifo, os.O_WRONLY, 0)
+		if err != nil {
+			return
+		}
+		_, _ = w.WriteString("go\n")
+		_ = w.Close()
+	}
+	run := startCheckinStub(t, context.Background(), stub, time.Hour)
+	select {
+	case <-run.finished:
+		require.NoError(t, run.err)
+		assert.Equal(t, 5, run.code)
+	case <-checkinTestDeadline(t):
+		t.Fatal("the spawner did not return")
+	}
+}
+
+// checkinStubRun is one execCheckinSpawner run of a test stub; its fields
+// are set once finished is closed.
+type checkinStubRun struct {
+	code     int
+	err      error
+	finished chan struct{}
+}
+
+// startCheckinStub runs the spawner on stub in a goroutine. The stub's group
+// is recorded as the spawner starts it (checkinChildStarted), and the
+// cleanup kills that group and waits for the spawner to reap the stub, even
+// when the test ended before the stub got anywhere.
+func startCheckinStub(t *testing.T, ctx context.Context, stub string, grace time.Duration) *checkinStubRun {
+	t.Helper()
+	var pgid atomic.Int64
+	checkinChildStarted = func(pid int) { pgid.Store(int64(pid)) }
+	run := &checkinStubRun{finished: make(chan struct{})}
+	t.Cleanup(func() {
+		if g := pgid.Load(); g > 1 {
+			_ = syscall.Kill(-int(g), syscall.SIGKILL)
+		}
+		<-run.finished
+		checkinChildStarted, checkinStdoutEnded = nil, nil
+	})
+	go func() {
+		defer close(run.finished)
+		run.code, _, run.err = execCheckinSpawner(stub, "", "/cfg.yaml", "/w.db", grace)(ctx, nil, nil)
+	}()
+	return run
 }
 
 // checkinTestDeadline fires shortly before the test binary's own timeout,
@@ -667,7 +707,8 @@ func TestRunCheckin_DigestAtIsBeforeTheTurn(t *testing.T) {
 	require.NoError(t, err)
 	changedAt := checkinRunNow.Add(3 * time.Minute)
 	c := &fakeCompose{d: f.d, reply: "All on track.", during: func() {
-		// The child read its digest; the owner moves a target; the turn ends.
+		// The child read its digest; the turn ends at +7m. Anything changed
+		// in between (changedAt stands for it) must be in the next digest.
 		f.clock = checkinRunNow.Add(7 * time.Minute)
 	}}
 	res, err := f.run(t, c.spawn)

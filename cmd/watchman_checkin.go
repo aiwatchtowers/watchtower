@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"os/exec"
@@ -394,6 +395,12 @@ func joinCheckinText(rest, line string) string {
 // before its process group is killed.
 const checkinKillGrace = 10 * time.Second
 
+// Test seams of execCheckinSpawner, nil outside tests: checkinChildStarted
+// gets the child's pid (its group id) right after the start;
+// checkinStdoutEnded runs once the child's stdout ended, before the
+// spawner waits for the child's exit.
+var checkinChildStarted, checkinStdoutEnded func(pid int)
+
 // execCheckinSpawner runs `exe <argv…> --workspace … --config … --db-path …`
 // as the hub's Tune children run: its own process group, the owner's
 // environment plus originEnv, checkinStdin on stdin, its stdout's events read
@@ -401,11 +408,14 @@ const checkinKillGrace = 10 * time.Second
 // result is logged by ids and reasons only). ctx's end sends the whole group
 // SIGTERM and, grace later, SIGKILL, apart from the stdout reader: a
 // descendant that ignores SIGTERM and holds stdout open dies with the group,
-// which ends the read. Once stdout ends the group is killed once more (what
-// the child left behind goes with it) and only then is the child reaped:
-// every signal goes out under mu while the child is unreaped, so its pid
-// still names this group and never a later one that reused it. A ctx
-// already ended starts nothing.
+// which ends the read. Once stdout ends (the rest of it is drained should a
+// line be too long to read), the spawner waits for the child's own exit
+// without reaping it (waitChildExit), kills what the child left in its group,
+// and only then reaps it: a child that closed stdout early keeps running and
+// keeps its exit code, and every signal goes out under mu while the child is
+// unreaped, so its pid still names this group and never a later one that
+// reused it. With no exit watch the leftovers are not signalled: the child
+// is reaped blind. A ctx already ended starts nothing.
 func execCheckinSpawner(exe, workspace, configPath, dbPath string, grace time.Duration) checkinSpawner {
 	return func(ctx context.Context, argv []string, originEnv []string) (int, string, error) {
 		args := slices.Clone(argv)
@@ -428,6 +438,9 @@ func execCheckinSpawner(exe, workspace, configPath, dbPath string, grace time.Du
 			return -1, "", err
 		}
 		pid := c.Process.Pid
+		if checkinChildStarted != nil {
+			checkinChildStarted(pid)
+		}
 		var mu sync.Mutex
 		reaped := false
 		signal := func(sig syscall.Signal) {
@@ -463,9 +476,17 @@ func execCheckinSpawner(exe, workspace, configPath, dbPath string, grace time.Du
 				reason = ev.Reason
 			}
 		}
-		// Whatever the child left in its group goes with it, before the
-		// child is reaped; no signal after.
-		signal(syscall.SIGKILL)
+		// A line past the buffer stops the scan: drain the rest, so the
+		// child never blocks writing to a pipe nobody reads.
+		_, _ = io.Copy(io.Discard, out)
+		if checkinStdoutEnded != nil {
+			checkinStdoutEnded(pid)
+		}
+		if waitChildExit(pid) == nil {
+			// Whatever the child left in its group goes with it, while
+			// its zombie still holds the group id.
+			signal(syscall.SIGKILL)
+		}
 		mu.Lock()
 		reaped = true
 		mu.Unlock()
