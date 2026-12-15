@@ -71,11 +71,14 @@ public struct InboxApprovalModel: Equatable, Sendable {
     /// propose it again." (propose_inbox_route, FOLDER-02). builtin_tool_call (a chat's built-in call, #2595) is
     /// never re-run either: the chat that held it is gone.
     /// The Watchman chat's three (`internal/watchmangoal`) are proposed again in that chat; the goal chat's session
-    /// writes (`internal/orchestrator`) are asked again in that chat.
+    /// writes (`internal/orchestrator`) are asked again in that chat. The project console's ten tools are retired (#3058,
+    /// Go `tools.RetiredTools`): nothing can call them, and they stay here so an old failed row shows Dismiss, not a
+    /// Retry the tower refuses.
     public static let noRetryTools: Set<String> = [
-        "answer_ask", "builtin_tool_call", "close_session", "message_session", "propose_inbox_route",
-        "restart_session", "start_project_session", "stop_session", "watchman_agent_line", "watchman_goal_set",
-        "watchman_instruction_set"
+        "add_hard_limit", "answer_ask", "builtin_tool_call", "close_session", "hand_over", "message_session",
+        "move_target", "propose_inbox_route", "restart_session", "set_board_columns", "set_goal", "set_instructions",
+        "set_project_goal", "set_watchman_setting", "start_project_session", "stop_session", "take_back", "undo",
+        "watchman_agent_line", "watchman_goal_set", "watchman_instruction_set"
     ]
 
     /// Go `Tool.AppliedBySession` (`internal/tools/testdata/session_applied_tools.json`; ChatWire's

@@ -121,22 +121,25 @@ func TestDismissFailed_OnlyAFailedNoRetryRow(t *testing.T) {
 	assert.ErrorIs(t, reg.DismissFailed(999999), ErrNotFound)
 }
 
-// TestDismiss_FailedRowOfARemovedTool: a failed row of a tool this build no
-// longer registers (the project console's, gone in #3058) is the owner's to
-// dismiss — no Retry can clear it — while the tool stays uncallable: Apply
-// still refuses the row. A pending row of such a tool is not dismissed.
+// TestDismiss_FailedRowOfARemovedTool: a failed row of a retired tool (the
+// project console's, gone in #3058; RetiredTools) is the owner's to dismiss
+// — no Retry can clear it — while the tool stays uncallable: Apply still
+// refuses the row. A pending row of such a tool is not dismissed, and a
+// failed row of a name that is neither registered nor retired fails closed.
 func TestDismiss_FailedRowOfARemovedTool(t *testing.T) {
 	database := openDB(t)
 	reg := New(database)
-	insert := func(status string) int64 {
+	insertTool := func(tool, status string) int64 {
 		res, err := database.Exec(`INSERT INTO agent_actions (tool, args_json, status, error, surface)
-			VALUES ('set_project_goal', '{}', ?, ?, 'orchestrator')`,
-			status, map[bool]string{true: "the host closed"}[status == "failed"])
+			VALUES (?, '{}', ?, ?, 'orchestrator')`,
+			tool, status, map[bool]string{true: "the host closed"}[status == "failed"])
 		require.NoError(t, err)
 		id, err := res.LastInsertId()
 		require.NoError(t, err)
 		return id
 	}
+	insert := func(status string) int64 { return insertTool("set_project_goal", status) }
+	require.Contains(t, RetiredTools(), "set_project_goal")
 	failed := insert("failed")
 	stamped, err := reg.Dismiss(failed)
 	require.NoError(t, err)
@@ -155,9 +158,15 @@ func TestDismiss_FailedRowOfARemovedTool(t *testing.T) {
 	pending := insert("pending")
 	_, err = reg.Dismiss(pending)
 	require.ErrorIs(t, err, ErrBadTransition)
+
+	unknown := insertTool("never_a_tool", "failed")
+	_, err = reg.Dismiss(unknown)
+	require.ErrorIs(t, err, ErrBadTransition)
+	require.ErrorIs(t, reg.DismissFailed(unknown), ErrBadTransition)
 }
 
-// testdata/no_retry_tools.json lists the NoRetry tools, sorted. cmd's
+// testdata/no_retry_tools.json lists the NoRetry tools and the retired ones
+// (RetiredTools), sorted. cmd's
 // TestBuildToolRegistry_NoRetryToolsMatchFixture checks it against the real
 // registry; the Swift sets (ChatWire ChatAgentAction.noRetryTools,
 // WatchtowerInterface InboxApprovalModel.noRetryTools) read it in their
