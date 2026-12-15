@@ -275,7 +275,7 @@ func (rs *restorer) prepare(name string, locks map[string]*shmLock) (*shmLock, e
 	if err := runHook(stageRestoreProve, name); err != nil {
 		return nil, err
 	}
-	if err := proveKeyGone(rs.dir, rs.opts.Store, name); err != nil {
+	if err := proveKeyGone(rs.dir, rs.opts.Store, name, true); err != nil {
 		return nil, err
 	}
 	return l, nil
@@ -314,13 +314,24 @@ func classifyRestoreKey(err error) restoreKey {
 	return transient
 }
 
+// loadPending reads the workspace's key without promoting it; a test seam.
+var loadPending = (*dbkey.Store).LoadPending
+
 // proveKeyGone loads the key that names the file (dbkey.json's, else the
-// pending key; nothing promoted, no lock) and verifies it on the file
+// pending key; nothing promoted) and verifies it on the file
 // (verifyKeyImmutable). Only a permanent failure is nil; a key that opens
 // the file is ErrKeyWorks; any other failure is ErrKeyUnavailable wrapping
 // it.
-func proveKeyGone(dir string, store *dbkey.Store, name string) error {
-	key, err := store.LoadPending(dir)
+//
+// The load must not race another process promoting the pending key: read
+// between the two renames' views, LoadPending can find neither dbkey.json
+// nor dbkey.json.pending and report ErrKeyMissing for a key that is there.
+// locked (the restore) loads under dbkey.lock, where no promotion runs; a
+// lock that cannot be had in time is ErrCreateBusy, transient. Unlocked
+// (RestoreOffered, a check that takes no lock), an ErrKeyMissing is read
+// once more: a promotion between the reads leaves dbkey.json for the second.
+func proveKeyGone(dir string, store *dbkey.Store, name string, locked bool) error {
+	key, err := loadProofKey(dir, store, locked)
 	if err == nil {
 		err = verifyKeyImmutable(filepath.Join(dir, name), key)
 		clear(key)
@@ -333,6 +344,23 @@ func proveKeyGone(dir string, store *dbkey.Store, name string) error {
 	case permanent:
 	}
 	return nil
+}
+
+// loadProofKey is proveKeyGone's key load, under dbkey.lock when locked,
+// and read twice on ErrKeyMissing either way.
+func loadProofKey(dir string, store *dbkey.Store, locked bool) ([]byte, error) {
+	if locked {
+		unlock, err := store.Lock(dir)
+		if err != nil {
+			return nil, err
+		}
+		defer unlock()
+	}
+	key, err := loadPending(store, dir)
+	if errors.Is(err, dbkey.ErrKeyMissing) {
+		key, err = loadPending(store, dir)
+	}
+	return key, err
 }
 
 // verifyKeyImmutable is db.VerifyKey on a read-only, immutable private
@@ -377,7 +405,7 @@ func RestoreOffered(dir string, store *dbkey.Store) (bool, error) {
 	swapped := swappedFiles(states)
 	offered := len(swapped) > 0
 	for _, name := range swapped {
-		offered = offered && proveKeyGone(dir, store, name) == nil
+		offered = offered && proveKeyGone(dir, store, name, false) == nil
 	}
 	return offered, nil
 }

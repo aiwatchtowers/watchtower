@@ -950,3 +950,76 @@ func TestRestore_ResumeGivesBackTheWALBeforeTheProof(t *testing.T) {
 	}
 	assertNotExist(t, w.path(RestoreMarker))
 }
+
+// TestRestore_KeyLoadWaitsForAPromotion: the restore loads the key under
+// dbkey.lock, so a promotion of the pending key under way (the moment both
+// key files are out of their names) is waited for, and the key it commits
+// opens the file: ErrKeyWorks, nothing changed, never a restore.
+func TestRestore_KeyLoadWaitsForAPromotion(t *testing.T) {
+	w := swappedForRestore(t)
+	promoter := dbkey.NewStore(w.kc)
+	unlock, err := promoter.Lock(w.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	// Mid-promotion: the pending file is out of its name, dbkey.json not
+	// yet in.
+	pending, err := os.ReadFile(w.path(dbkey.PendingFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(w.path(dbkey.PendingFile)); err != nil {
+		t.Fatal(err)
+	}
+	proving := make(chan struct{})
+	setHook(t, func(at stage, _ string) error {
+		if at == stageRestoreProve {
+			close(proving)
+		}
+		return nil
+	})
+	done := make(chan error, 1)
+	go func() {
+		_, err := w.restore()
+		done <- err
+	}()
+	<-proving
+	// Long enough for a restore that loads without the lock to read
+	// neither file and go ahead.
+	time.Sleep(300 * time.Millisecond)
+	writeFile(t, w.path(dbkey.SidecarFile), string(pending))
+	unlock()
+	if err := <-done; !errors.Is(err, ErrKeyWorks) {
+		t.Fatalf("RestorePlaintext: %v; want ErrKeyWorks", err)
+	}
+	w.assertState(Files[0], dbfile.Encrypted)
+	w.assertState(Files[0]+SuffixEncrypting, dbfile.Plaintext)
+	assertNotExist(t, w.path(RestoreMarker))
+	if got := w.unreadable(); len(got) != 0 {
+		t.Errorf("set aside %v", got)
+	}
+}
+
+// TestRestoreOffered_RereadsAMissingKey: the lock-free check reads the key
+// again after ErrKeyMissing, so a promotion between its two reads (dbkey.json
+// committed meanwhile) is no offer.
+func TestRestoreOffered_RereadsAMissingKey(t *testing.T) {
+	w := swappedForRestore(t)
+	calls := 0
+	prev := loadPending
+	loadPending = func(s *dbkey.Store, dir string) ([]byte, error) {
+		calls++
+		if calls == 1 {
+			return nil, fmt.Errorf("%w: neither file", dbkey.ErrKeyMissing)
+		}
+		return prev(s, dir)
+	}
+	t.Cleanup(func() { loadPending = prev })
+	if ok, err := RestoreOffered(w.dir, w.store); err != nil || ok {
+		t.Errorf("RestoreOffered = %v, %v; want false", ok, err)
+	}
+	if calls != 2 {
+		t.Errorf("%d key loads, want 2", calls)
+	}
+}
