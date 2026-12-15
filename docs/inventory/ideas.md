@@ -44,6 +44,7 @@ Floors are seeded at install time: migration 00050 stamps the three original `wo
 - `internal/ideas/consolidate_floors_test.go::TestIdeas01_ReplyWithoutOpsKey_NothingWritten`
 - `internal/ideas/consolidate_floors_test.go::TestIdeas01_EmptyOpsArray_FloorsAdvance`
 - `internal/ideas/consolidate_floors_test.go::TestIdeas01_NoWorkspaceRow_ErrorsAndRollsBack`
+- `internal/ideas/consolidate_floors_test.go::TestIdeas01_FreshInstall_RunMakesTheRow`
 - `internal/ideas/consolidate_floors_test.go::TestIdeas01_InertStreamDigestRows_FloorAdvancesWithoutAICall`
 - `internal/ideas/consolidate_floors_test.go::TestIdeas01_StaleRecaplessTranscripts_FloorAdvancesWithoutAICall`
 - `internal/ideas/consolidate_floors_test.go::TestIdeas01_OversizedUnit_SkippedAndFloorAdvances`
@@ -182,6 +183,8 @@ The check is a lookup per mention inside `applyConsolidateOps`, backed by `idx_i
 **Locked since:** 2026-08-08
 
 ## Changelog
+
+- 2026-12-15 (workspace singleton row, #3120): **IDEA-01 extended, no guard relaxed.** Production never inserted the `workspace` row on an install newer than multi-account Slack (00048), so 00050/00154 seeded no floor there and every consolidate run failed its floor write (`TestIdeas01_NoWorkspaceRow_ErrorsAndRollsBack`, unchanged) and rolled back. `Run`, `Backfill` and the Feature Manager fast-forward now create the row first (`db.EnsureWorkspaceRow`; every other persisting `UPDATE workspace` writer does the same), and the row is born with the four workspace floors at the current top of their tables, as 00050/00154 would have seeded them, so material from before the row (old chats included) is never mined. The floor setters keep their strict error. Guard added: `TestIdeas01_FreshInstall_RunMakesTheRow`.
 
 - 2026-12-10 (Watchman mode, #2732, spec `docs/superpowers/specs/2026-12-09-watchman-mode-design.md`, **IDEA-01's list of chats left out extended, owner approved in ask #2337**): a target's Watchman chat (`context_type = 'watchman_goal'`) is never mined: it repeats its sessions' text. Guard added: `TestListChatTurnsForIdeas_SkipsWatchmanChats`. No guard relaxed.
 

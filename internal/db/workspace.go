@@ -17,8 +17,19 @@ import (
 // fallbackSlackTeam). The statement is atomic under SQLite's write lock, and
 // the Desktop's twin in SecretaryProfileQueries is the same statement, so two
 // writers racing on an empty table still leave one row.
-const ensureWorkspaceRowSQL = `INSERT OR IGNORE INTO workspace (id, name)
-	SELECT '', '' WHERE NOT EXISTS (SELECT 1 FROM workspace)`
+//
+// The ideas floors start at the current top of their source tables, as
+// 00050 and 00154 seeded them on an install that had the row: the registry
+// mines what comes after it starts, never the history (IDEA-01: chats from
+// before the row are never mined).
+const ensureWorkspaceRowSQL = `INSERT OR IGNORE INTO workspace
+	(id, name, ideas_digest_floor, ideas_stream_digest_floor, ideas_transcript_floor, ideas_chat_floor)
+	SELECT '', '',
+		(SELECT COALESCE(MAX(id), 0) FROM digest_topics),
+		(SELECT COALESCE(MAX(id), 0) FROM stream_digests),
+		(SELECT COALESCE(MAX(id), 0) FROM meeting_transcripts),
+		(SELECT COALESCE(MAX(id), 0) FROM chat_messages)
+	WHERE NOT EXISTS (SELECT 1 FROM workspace)`
 
 // ensureWorkspaceRow runs ensureWorkspaceRowSQL on ex (the DB or a tx).
 func ensureWorkspaceRow(ex execer) error {

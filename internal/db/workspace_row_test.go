@@ -84,3 +84,23 @@ func TestEnsureWorkspaceRow_KeepsTheExistingRow(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, float64(7), ts)
 }
+
+// The row a writer creates starts the ideas floors at the top of their
+// tables, as 00050/00154 seeded them: history is never mined (IDEA-01).
+func TestEnsureWorkspaceRow_SeedsIdeasFloorsAtTop(t *testing.T) {
+	d := openTestDB(t)
+	_, err := d.Exec(`INSERT INTO chat_conversations (title, created_at, updated_at) VALUES ('c', 0, 0)`)
+	require.NoError(t, err)
+	res, err := d.Exec(`INSERT INTO chat_messages (conversation_id, role, text, created_at) VALUES (1, 'user', 'x', 0)`)
+	require.NoError(t, err)
+	turn, err := res.LastInsertId()
+	require.NoError(t, err)
+
+	require.NoError(t, d.SetInboxLastProcessedTS(1))
+	chat, err := d.GetIdeasChatFloor()
+	require.NoError(t, err)
+	assert.Equal(t, turn, chat)
+	dg, sd, tr, err := d.GetIdeasFloors()
+	require.NoError(t, err)
+	assert.Zero(t, dg+sd+tr, "empty tables: floors at 0")
+}

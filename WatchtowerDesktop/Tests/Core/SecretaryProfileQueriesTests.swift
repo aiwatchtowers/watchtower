@@ -45,6 +45,7 @@ final class SecretaryProfileQueriesTests: XCTestCase {
             try SecretaryProfileQueries.save(db, text: "brief")
             XCTAssertEqual(try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM workspace"), 1)
             XCTAssertEqual(try String.fetchOne(db, sql: "SELECT id FROM workspace"), id)
+            XCTAssertEqual(try String.fetchOne(db, sql: "SELECT secretary_profile FROM workspace"), "brief")
         }
     }
 }
