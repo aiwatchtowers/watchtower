@@ -53,9 +53,13 @@ package final class AssistantConnectorsModel {
         -> AssistantConnectorSwitches
     /// Writes run one after another, each from the state the previous one left.
     @ObservationIgnored private var lastWrite: Task<Void, Never>?
-    /// Bumped by every reload start and every saved switch: a reload shows
-    /// the switches it read only if nothing newer happened meanwhile.
-    @ObservationIgnored private var generation = 0
+    /// Bumped by every reload start and every switch saved under today's
+    /// copy: a reload shows the switches it read only if nothing newer
+    /// happened meanwhile.
+    @ObservationIgnored private var switchesGeneration = 0
+    /// Bumped by every reload start only: a saved switch does not make a
+    /// list older, only a newer reload does.
+    @ObservationIgnored private var listGeneration = 0
     /// The last read failure logged (with the CLI's exit status); nil after
     /// a read without one.
     @ObservationIgnored private var loggedReadError: String?
@@ -120,17 +124,21 @@ package final class AssistantConnectorsModel {
     /// a failure of one never holds back the other. A failed read keeps what
     /// was shown and reports it; a cancelled one (the section left the
     /// screen) changes nothing more. Switches read before a newer reload
-    /// started or a switch was saved are dropped: they may be older.
+    /// started or a switch was saved are dropped: they may be older. A list
+    /// is dropped only by a newer reload, or when the copy it was read under
+    /// is no longer today's.
     package func reload() async {
         guard let copy else { return }
-        generation += 1
-        let started = generation
+        switchesGeneration += 1
+        listGeneration += 1
+        let switchesStarted = switchesGeneration
+        let listStarted = listGeneration
         var errors: [String] = []
         var exitStatus: String?
         do {
             let read = try await Self.read(configPath, copy, readSwitches)
             if Task.isCancelled { return }
-            if generation == started { adopt(read, under: copy) }
+            if switchesGeneration == switchesStarted { adopt(read, under: copy) }
         } catch {
             errors.append("\(copy.switchesError): \(error.localizedDescription)")
         }
@@ -138,7 +146,7 @@ package final class AssistantConnectorsModel {
         do {
             let read = try AssistantConnectorsList.decode(
                 await Self.run(listArgs(), timeout: Self.readTimeout, logsFailures: false, makeRunner: makeRunner))
-            if generation == started {
+            if listGeneration == listStarted, isCurrent(copy) {
                 adopt(under: copy)
                 list = read
             }
@@ -199,6 +207,8 @@ package final class AssistantConnectorsModel {
 
     private var readUnderCurrentCopy: Bool { readUnder != nil && readUnder == copy.map(ReadKey.init) }
 
+    private func isCurrent(_ copy: AssistantConnectorsCopy) -> Bool { self.copy.map(ReadKey.init) == ReadKey(copy) }
+
     /// Notes what is about to be stored was read under `copy`; what was read
     /// under another copy goes.
     private func adopt(under copy: AssistantConnectorsCopy) {
@@ -218,9 +228,11 @@ package final class AssistantConnectorsModel {
     /// Shows the switches a write saved under `copy` only while `copy` is
     /// still today's. After a replace they belong to the old copy's key and
     /// would hide what a reload under the new copy showed; the next reload
-    /// reads under the new copy instead.
+    /// reads under the new copy instead, and the write does not make that
+    /// reload's switches older.
     private func adoptWritten(_ written: AssistantConnectorSwitches, under copy: AssistantConnectorsCopy) {
-        guard self.copy.map(ReadKey.init) == ReadKey(copy) else { return }
+        guard isCurrent(copy) else { return }
+        switchesGeneration += 1
         adopt(written, under: copy)
     }
 
@@ -256,7 +268,6 @@ package final class AssistantConnectorsModel {
             writeError = logged("Couldn't save the switch: \(error.localizedDescription)")
             return false
         }
-        generation += 1
         writeError = nil
         onSwitched?()
         return true

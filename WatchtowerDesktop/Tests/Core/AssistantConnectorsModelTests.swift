@@ -174,7 +174,7 @@ final class AssistantConnectorsModelTests: XCTestCase {
     }
 
     /// Stands in for `chat connectors`: holds its answer until released, and
-    /// says when it was asked.
+    /// says when it was asked. Any other call (`config set`) answers at once.
     final class GatedListRunner: CLIRunnerProtocol, @unchecked Sendable {
         let asked: AsyncStream<Void>
         private let askedContinuation: AsyncStream<Void>.Continuation
@@ -196,6 +196,7 @@ final class AssistantConnectorsModelTests: XCTestCase {
         }
 
         func run(args: [String]) async throws -> Data {
+            guard args.starts(with: ["chat", "connectors"]) else { return Data() }
             await withCheckedContinuation { continuation in
                 lock.lock()
                 release = continuation
@@ -323,7 +324,26 @@ final class AssistantConnectorsModelTests: XCTestCase {
         XCTAssertEqual(model.servers.map(\.name), ["Connector A"])
     }
 
-    /// Stands in for the CLI: answers `chat connectors` with `listedA` at
+    /// A switch saved while a reload's list is still being asked does not
+    /// drop that list: only a newer reload supersedes it.
+    func testASwitchSavedWhileTheListIsAskedKeepsTheList() async throws {
+        try "ai:\n  claude_ai:\n    connectors: true\n".write(toFile: configPath, atomically: true, encoding: .utf8)
+        let runner = GatedListRunner(answer: Data(Self.listedA.utf8))
+        let model = try Self.makeModel(configPath: configPath, runner: runner)
+        let reload = Task { await model.reload() }
+        var asked = runner.asked.makeAsyncIterator()
+        _ = await asked.next()
+        await model.setAllEnabled(false)
+        XCTAssertNil(model.writeError)
+        XCTAssertFalse(model.connectorsOn, "the saved switch is shown")
+        runner.open()
+        await reload.value
+        XCTAssertEqual(model.servers.map(\.name), ["Connector A"], "the list answered after the save is shown")
+        XCTAssertTrue(model.switchesKnown)
+        XCTAssertFalse(model.connectorsOn, "the saved switch stays")
+    }
+
+    /// Stands in for the CLI: answers `chat connectors` with `listed` at
     /// once and holds each `config set` until released (it suspends, so the
     /// strict one-thread pool still runs the reload meanwhile).
     final class GatedWriteRunner: CLIRunnerProtocol, @unchecked Sendable {
@@ -331,8 +351,12 @@ final class AssistantConnectorsModelTests: XCTestCase {
         private let askedContinuation: AsyncStream<Void>.Continuation
         private let lock = NSLock()
         private var release: CheckedContinuation<Void, Never>?
+        private let listed: Data
 
-        init() { (asked, askedContinuation) = AsyncStream.makeStream() }
+        init(listed: Data) {
+            self.listed = listed
+            (asked, askedContinuation) = AsyncStream.makeStream()
+        }
 
         func open() {
             lock.lock()
@@ -343,7 +367,7 @@ final class AssistantConnectorsModelTests: XCTestCase {
         }
 
         func run(args: [String]) async throws -> Data {
-            if args.starts(with: ["chat", "connectors"]) { return Data(AssistantConnectorsModelTests.listedA.utf8) }
+            if args.starts(with: ["chat", "connectors"]) { return listed }
             await withCheckedContinuation { continuation in
                 lock.lock()
                 release = continuation
@@ -361,7 +385,7 @@ final class AssistantConnectorsModelTests: XCTestCase {
         try "ai:\n  claude_ai:\n    connectors: true\n  other_connectors:\n    connectors: true\n"
             .write(toFile: configPath, atomically: true, encoding: .utf8)
         let registry = AgentRegistry()
-        let runner = GatedWriteRunner()
+        let runner = GatedWriteRunner(listed: Data(Self.listedA.utf8))
         let makeRunner: @Sendable (Bool) -> (any CLIRunnerProtocol)? = { _ in runner }
         let model = AssistantConnectorsModel(copy: { AssistantConnectorsCopy.current(registry) }, dbPath: { nil },
                                              configPath: configPath, makeRunner: makeRunner)
