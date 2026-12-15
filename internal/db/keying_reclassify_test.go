@@ -566,3 +566,49 @@ func TestHeaderConnector_LogsOncePerHandleWhenEncrypted(t *testing.T) {
 		t.Fatalf("a handle opened keyed logged %q", lines)
 	}
 }
+
+// Several connections of one plaintext-opened handle open keyed at once:
+// the latch flips once and logs once (run with -race).
+func TestHeaderConnector_LogsOnceUnderConcurrentKeyedConnects(t *testing.T) {
+	path, _ := plaintextWorkspace(t)
+	d, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer d.Close()
+	dropIdle(d)
+	schemaTables(t, d)
+	encryptUnderneath(t, path, testDBKey)
+	buf := captureSlog(t)
+
+	const n = 4
+	d.SetMaxOpenConns(n)
+	ctx := context.Background()
+	conns := make([]*sql.Conn, n)
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Go(func() {
+			c, err := d.Conn(ctx)
+			if err == nil {
+				err = c.PingContext(ctx)
+			}
+			conns[i], errs[i] = c, err
+		})
+	}
+	wg.Wait()
+	for i, c := range conns {
+		if errs[i] != nil {
+			t.Errorf("connection %d: %v", i, errs[i])
+		}
+		if c != nil {
+			_ = c.Close()
+		}
+	}
+	if !d.Keyed() {
+		t.Error("Keyed() = false after keyed connections")
+	}
+	if lines := buf.lines(encryptedNowLine); len(lines) != 1 {
+		t.Fatalf("%d lines, want 1: %q", len(lines), lines)
+	}
+}

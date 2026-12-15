@@ -80,9 +80,15 @@ func (c *pragmaConnector) Connect(ctx context.Context) (driver.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The latch flips before the state is read: a SetCacheBudget that stores
+	// its budget after this read sees Keyed() and runs its Exec itself.
+	flipped := opening.keyed && c.keyed.CompareAndSwap(false, true)
 	c.mu.Lock()
 	st := c.state
 	c.mu.Unlock()
+	if flipped {
+		slog.Info(encryptedNowMessage, "path", c.path, "budget", st.requestedCache.String())
+	}
 	var pragmas []string
 	if st.busyTimeoutSet {
 		pragmas = append(pragmas, fmt.Sprintf("PRAGMA busy_timeout=%d", st.busyTimeoutMS))
@@ -107,9 +113,6 @@ func (c *pragmaConnector) Connect(ctx context.Context) (driver.Conn, error) {
 				return nil, fmt.Errorf("executing %q: %w", p, err)
 			}
 		}
-	}
-	if opening.keyed && c.keyed.CompareAndSwap(false, true) {
-		slog.Info(encryptedNowMessage, "path", c.path, "budget", st.requestedCache.String())
 	}
 	return conn, nil
 }

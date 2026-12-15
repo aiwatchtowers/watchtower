@@ -89,7 +89,11 @@ func cacheSizePragma(b CacheBudget, path string) string {
 // keyed after the file was encrypted underneath gets it; a plaintext
 // connection never runs the pragma (spec Decision 10: plaintext databases
 // keep today's sizes). A pragma that fails on the current connection is
-// logged; the budget stays recorded, so the next connection gets it.
+// logged; the budget stays recorded, so the next connection gets it. Known
+// limit: Keyed is a latch, so on a handle latched keyed whose file was
+// restored to plaintext the immediate Exec still runs on its current
+// connection, which may be a plaintext one; new connections follow their
+// own header.
 func (db *DB) SetCacheBudget(b CacheBudget) {
 	c := db.connector
 	if c == nil {
