@@ -37,7 +37,29 @@ package enum OnboardingAgentPathConfig {
         let updated = try withExtendedLifetime(parser) {
             try setting(path, at: parts[...], in: root, keyPath: "")
         }
+        try refuseUntextualBinaryPaths(in: updated)
         return try Yams.serialize(node: keepingTagTypes(.mapping(updated)), allowUnicode: true)
+    }
+
+    /// Throws when an agent path key (every registry agent's, new or
+    /// legacy) left in `root` holds `!!binary` bytes that are no text:
+    /// `keepingTagTypes` would write their "binary <base64>" placeholder as
+    /// that path (`AgentPathConfig.untextualBinary`).
+    private static func refuseUntextualBinaryPaths(in root: Node.Mapping) throws {
+        for row in AgentRegistry.shared.rows where !row.setup.pathKey.isEmpty {
+            for key in AgentPathConfig.keys(id: row.id, pathKey: row.setup.pathKey, legacyKey: row.setup.legacyPathKey) {
+                var node: Node? = .mapping(root)
+                for part in key.split(separator: ".").map(String.init) {
+                    guard case let .mapping(map)? = node else { node = nil; break }
+                    node = map.first { $0.key.string?.caseInsensitiveCompare(part) == .orderedSame }?.value
+                }
+                if case let .scalar(scalar)? = node, scalar.tag.rawValue == Tag.Name.binary.rawValue,
+                   let data = Data(base64Encoded: scalar.string, options: .ignoreUnknownCharacters),
+                   GoYAMLText.text(data) == nil {
+                    throw AgentPathConfig.untextualBinary(key, written: true)
+                }
+            }
+        }
     }
 
     /// The serializer drops a scalar's explicit tag (`!!str 0123`), so a

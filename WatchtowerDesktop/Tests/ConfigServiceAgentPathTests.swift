@@ -194,6 +194,38 @@ struct ConfigServiceAgentPathTests {
         #expect((try onDisk(path)["ai"] as? [String: Any])?["background_runs"] as? String != "allowed", "\(text)")
     }
 
+    /// A `!!binary` path whose bytes are no text (not UTF-8, or a leading
+    /// BOM) is unreadable, never a path; a save refuses to write over it
+    /// (neither the placeholder nor its base64 text) unless the owner set a
+    /// new path in its place (#2850).
+    @Test("A binary path that is no text is an error; a save refuses to write over it", arguments: ["/w==", "77u/L29wdC94"])
+    func untextualBinaryPath(_ base64: String) throws {
+        let original = "agents:\n  codex:\n    path: !!binary \(base64)\nsync: {workers: 2}\n"
+        let path = makeTempConfig(original)
+        let svc = ConfigService(configPath: path)
+        #expect(svc.agentPath("codex") == nil)
+        #expect(svc.agentPathError("codex") != nil)
+
+        svc.syncWorkers = 4
+        #expect(throws: AgentPathConfig.Unreadable.self) { try svc.save() }
+        #expect(try String(contentsOfFile: path, encoding: .utf8) == original, "nothing was written")
+
+        svc.setAgentPath("codex", "/opt/codex")
+        try svc.save()
+        #expect(agentPath(try onDisk(path), "codex") == "/opt/codex", "a new path replaces it")
+    }
+
+    @Test("A legacy binary path that is no text refuses a save")
+    func untextualLegacyBinaryPath() throws {
+        let original = "codex_path: !!binary /w==\nsync: {workers: 2}\n"
+        let path = makeTempConfig(original)
+        let svc = ConfigService(configPath: path)
+        #expect(svc.agentPathError("codex") != nil)
+        svc.syncWorkers = 4
+        #expect(throws: AgentPathConfig.Unreadable.self) { try svc.save() }
+        #expect(try String(contentsOfFile: path, encoding: .utf8) == original)
+    }
+
     /// A path another writer (`watchtower config set`, the daemon's
     /// migration) changed after the load is what the form shows after an
     /// unrelated save: adopted from the file that save wrote (#2850).

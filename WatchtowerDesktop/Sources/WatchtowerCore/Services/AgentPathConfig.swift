@@ -25,10 +25,23 @@ package enum AgentPathConfig {
     /// older CLI's registry), else `legacyKey`; nil when none is set. A
     /// non-mapping on the way to a key reads as absent, as viper reads it.
     package static func path(id: String, pathKey: String, legacyKey: String, in yaml: [String: Any]) throws -> String? {
-        for key in [key(for: id)] + fallbackKeys(id: id, pathKey: pathKey, legacyKey: legacyKey) {
+        for key in keys(id: id, pathKey: pathKey, legacyKey: legacyKey) {
             if let value = try lookup(key, in: yaml) { return value }
         }
         return nil
+    }
+
+    /// Agent `id`'s path keys, in the order they are read:
+    /// `agents.<id>.path`, then the fallback keys.
+    package static func keys(id: String, pathKey: String, legacyKey: String) -> [String] {
+        [key(for: id)] + fallbackKeys(id: id, pathKey: pathKey, legacyKey: legacyKey)
+    }
+
+    /// Why `key`'s `!!binary` bytes are no path: Go keeps them, but they are
+    /// not UTF-8 text (or start with a BOM), so no Swift string carries them
+    /// and their "binary <base64>" placeholder is an id, never a path.
+    package static func untextualBinary(_ key: String, written: Bool = false) -> Unreadable {
+        Unreadable(reason: "\(key) holds !!binary bytes that are not UTF-8 text" + (written ? "; nothing was written" : ""))
     }
 
     /// The keys read only when `agents.<id>.path` is absent, in order.
@@ -42,14 +55,18 @@ package enum AgentPathConfig {
     }
 
     /// Whether `yaml` holds a string under the dotted `key`; a `!!binary`
-    /// value (Yams: `Data`) is the text Go reads from it (`GoYAMLText.binary`).
+    /// value (Yams: `Data`) is the text Go reads from it (`GoYAMLText.text`);
+    /// bytes that are no text throw (`untextualBinary`).
     static func lookup(_ key: String, in yaml: [String: Any]) throws -> String? {
         var node: [String: Any] = yaml
         let parts = components(key)
         for (i, part) in parts.enumerated() {
             guard let found = try fold(node, part) else { return nil }
             if i == parts.count - 1 {
-                if let data = node[found] as? Data { return GoYAMLText.binary(data) }
+                if let data = node[found] as? Data {
+                    guard let text = GoYAMLText.text(data) else { throw untextualBinary(key) }
+                    return text
+                }
                 return node[found] as? String
             }
             guard let next = node[found] as? [String: Any] else { return nil }
@@ -60,12 +77,14 @@ package enum AgentPathConfig {
 
     /// `yaml` with each of agent `id`'s path keys (`agents.<id>.path` and
     /// the fallback keys) that holds a `!!binary` value (Yams: `Data`) set to
-    /// the text Go reads from it (`GoYAMLText.binary`): Yams's dump drops the
-    /// tag, which would write the bytes as their base64 text. A key present
-    /// twice in different cases is left as it is (the read reports it).
+    /// the text Go reads from it (`GoYAMLText.text`): Yams's dump drops the
+    /// tag, which would write the bytes as their base64 text. Bytes that are
+    /// no text throw (`untextualBinary`): neither their placeholder nor their
+    /// base64 is written over them. A key present twice in different cases
+    /// is left as it is (the read reports it).
     package static func binaryAsText(id: String, pathKey: String, legacyKey: String, in yaml: [String: Any]) throws -> [String: Any] {
         var out = yaml
-        for key in [key(for: id)] + fallbackKeys(id: id, pathKey: pathKey, legacyKey: legacyKey) {
+        for key in keys(id: id, pathKey: pathKey, legacyKey: legacyKey) {
             out = try binaryAsText(components(key)[...], in: out, key: key)
         }
         return out
@@ -75,7 +94,10 @@ package enum AgentPathConfig {
         guard let part = parts.first, let found = try? fold(node, part) else { return node }
         var node = node
         if parts.count == 1 {
-            if let data = node[found] as? Data { node[found] = GoYAMLText.binary(data) }
+            if let data = node[found] as? Data {
+                guard let text = GoYAMLText.text(data) else { throw untextualBinary(key, written: true) }
+                node[found] = text
+            }
             return node
         }
         guard let child = node[found] as? [String: Any] else { return node }

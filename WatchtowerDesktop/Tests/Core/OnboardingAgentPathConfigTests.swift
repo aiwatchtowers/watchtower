@@ -55,6 +55,25 @@ final class OnboardingAgentPathConfigTests: XCTestCase {
         XCTAssertEqual(read["bad"] as? String, "binary /w==", out)
     }
 
+    /// An agent path key (any agent's new or legacy key) holding `!!binary`
+    /// bytes that are no text (not UTF-8, or a leading BOM) refuses the
+    /// write: its "binary <base64>" placeholder is never written as a path.
+    /// The key being set replaces such a value (#2850).
+    func testSettingRefusesToRewriteABinaryPathThatIsNoText() throws {
+        for (content, agent) in [
+            ("codex_path: !!binary /w==\n", OnboardingAgentChoice.Agent.codex),
+            ("agents:\n  codex:\n    path: !!binary 77u/L29wdC94\n", .claude),
+            ("claude_path: !!binary /w==\n", .codex)
+        ] {
+            XCTAssertThrowsError(try OnboardingAgentPathConfig.settingPath("/c", for: agent, in: content), content) { error in
+                XCTAssertTrue(error.localizedDescription.contains("not UTF-8 text"), "\(error)")
+            }
+        }
+        let out = try OnboardingAgentPathConfig.settingPath("/c", for: .claude, in: "agents:\n  claude:\n    path: !!binary /w==\n")
+        let yaml = try XCTUnwrap(try Yams.load(yaml: out) as? [String: Any], out)
+        XCTAssertEqual(try AgentPathConfig.path(id: "claude", pathKey: "", legacyKey: "", in: yaml), "/c", out)
+    }
+
     /// A `!!float` on an integer's text reads back as a float (`12.0`), in
     /// either style.
     func testSettingKeepsAFloatTaggedInteger() throws {

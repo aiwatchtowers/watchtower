@@ -8,7 +8,12 @@ package enum GoYAMLText {
     /// bytes that are not UTF-8, or start with a BOM (Go keeps it,
     /// Foundation drops it), read as "binary <base64>", an id no row has.
     package static func binary(_ data: Data) -> String {
-        if !data.starts(with: [0xEF, 0xBB, 0xBF]), let text = String(bytes: data, encoding: .utf8) { return text }
-        return "binary " + data.base64EncodedString()
+        text(data) ?? "binary " + data.base64EncodedString()
+    }
+
+    /// `!!binary` bytes as the text Go reads from them; nil when no Swift
+    /// string carries those bytes (not UTF-8, or a leading BOM).
+    package static func text(_ data: Data) -> String? {
+        data.starts(with: [0xEF, 0xBB, 0xBF]) ? nil : String(bytes: data, encoding: .utf8)
     }
 }

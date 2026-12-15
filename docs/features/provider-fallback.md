@@ -92,11 +92,17 @@ as the migration skips such a file. No writer changes or removes a legacy key (P
 `config.MigrateAgentPaths` once per start: under the config write lock it
 copies a legacy key into an absent `agents.<id>.path` and never overwrites an
 existing one, so an explicit write, before or after it, wins. When a YAML
-merge key (`<<`), an alias or an anchor sits on the way to the key (the root
+merge key (a plain `<<`, tagged `!!merge`; a quoted `"<<"` is a plain string
+key), an alias or an anchor sits on the way to the key (the root
 mapping, `agents` or `agents.<id>`), the migration and the onboarding writer
 write nothing (`config.ErrAgentPathsShared`, logged once per daemon start):
 a literal `agents` map would shadow the inherited one. The legacy key is still
-read.
+read. A `!!binary` path reads as the UTF-8 text Go reads from it; bytes that
+are no text (not UTF-8, or a leading BOM) are an unreadable path, and a
+Settings save or the onboarding writer refuses to write over them (nothing is
+written) unless that very key gets a new path. A Settings save rewrites
+`!!binary` only on `workbench.default_agent` and the agent path keys; every
+other `!!binary` value is written as Yams leaves it, never decoded.
 
 A Settings save re-reads the file under the config write lock. These fields
 are edit-gated, written only when edited since the load: `ai.provider`,

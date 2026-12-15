@@ -61,6 +61,19 @@ struct AgentPathConfigTests {
                 "a binary legacy key is set: clearing writes an explicit empty path")
     }
 
+    /// `!!binary` bytes that are no text (not UTF-8, or a leading BOM) are
+    /// a path Go keeps but no Swift string carries: unreadable, never the
+    /// "binary <base64>" placeholder read as a path (#2850).
+    @Test("A binary path that is no text is unreadable", arguments: [[0xFF], [0xEF, 0xBB, 0xBF, 0x2F, 0x78]] as [[UInt8]])
+    func untextualBinaryPath(_ raw: [UInt8]) {
+        let bytes = Data(raw)
+        for yaml: [String: Any] in [["agents": ["codex": ["path": bytes]]], ["codex_path": bytes]] {
+            #expect(throws: AgentPathConfig.Unreadable.self) {
+                try AgentPathConfig.path(id: "codex", pathKey: "agents.codex.path", legacyKey: "codex_path", in: yaml)
+            }
+        }
+    }
+
     @Test("Any other non-mapping on the way still throws")
     func otherNonMappingsThrow() {
         for yaml: [String: Any] in [["agents": "x"], ["agents": ["claude": 3]], ["agents": [1, 2]]] {
