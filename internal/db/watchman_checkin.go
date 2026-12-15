@@ -342,15 +342,18 @@ func (db *DB) watchmanCheckinNextDue(c WatchmanCheckinClaim, from time.Time) (st
 
 // FinishWatchmanCheckin ends claim c with its reply replyID landed at
 // replyAt: the next check-in is due an interval after the reply (see
-// watchmanCheckinNextDue). A claim that lost its slot changes nothing.
-func (db *DB) FinishWatchmanCheckin(ctx context.Context, c WatchmanCheckinClaim, replyAt time.Time, replyID int64) error {
+// watchmanCheckinNextDue), and checkin_at, where the next digest starts
+// (WatchmanCheckinSince), is digestAt, no later than when this turn read its
+// digest, so a change made while the model wrote is in the next report. A
+// claim that lost its slot changes nothing.
+func (db *DB) FinishWatchmanCheckin(ctx context.Context, c WatchmanCheckinClaim, replyAt, digestAt time.Time, replyID int64) error {
 	due, err := db.watchmanCheckinNextDue(c, replyAt)
 	if err != nil {
 		return err
 	}
 	return db.endWatchmanCheckin(ctx, `UPDATE watchman_goals SET checkin_at = ?, checkin_due_at = ?, checkin_slot = NULL,
 		checkin_failures = 0, checkin_reply_id = ? WHERE target_id = ? AND checkin_slot = ? AND checkin_due_at = ?`,
-		c, wmTime(replyAt), due, replyID)
+		c, wmTime(digestAt), due, replyID)
 }
 
 // DropWatchmanCheckin ends claim c without a report: the goal was reached or

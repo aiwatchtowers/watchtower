@@ -179,6 +179,8 @@ func TestWatchmanCheckin_OutcomesMapToDB(t *testing.T) {
 	}{
 		{"done", CheckinResult{Outcome: CheckinDone, ReplyAt: replyAt, ReplyID: 42}, nil,
 			checkinRow{Due: rfc(replyAt.Add(2 * time.Hour)), At: rfc(replyAt), ReplyID: sql.NullInt64{Int64: 42, Valid: true}}},
+		{"done with its digest time", CheckinResult{Outcome: CheckinDone, ReplyAt: replyAt, DigestAt: checkinNow.Add(time.Minute), ReplyID: 5}, nil,
+			checkinRow{Due: rfc(replyAt.Add(2 * time.Hour)), At: rfc(checkinNow.Add(time.Minute)), ReplyID: sql.NullInt64{Int64: 5, Valid: true}}},
 		{"busy", CheckinResult{Outcome: CheckinBusy}, nil,
 			checkinRow{Due: rfc(runAt.Add(db.WatchmanCheckinBusyBackoff)), Slot: rfc(checkinNow)}},
 		{"failed", CheckinResult{Outcome: CheckinFailed}, nil,

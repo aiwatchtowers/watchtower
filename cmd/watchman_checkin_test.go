@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -76,7 +77,7 @@ func (f *checkinFixture) claimAt(t *testing.T, now time.Time) {
 // slot when it is due.
 func (f *checkinFixture) finishAndClaimNext(t *testing.T, res daemon.CheckinResult) {
 	t.Helper()
-	require.NoError(t, f.d.FinishWatchmanCheckin(context.Background(), f.claim, res.ReplyAt, res.ReplyID))
+	require.NoError(t, f.d.FinishWatchmanCheckin(context.Background(), f.claim, res.ReplyAt, res.DigestAt, res.ReplyID))
 	f.claimAt(t, res.ReplyAt.Add(2*time.Hour))
 }
 
@@ -231,6 +232,9 @@ func TestRunCheckin_DoneReplyFinishesWithoutTurn(t *testing.T) {
 	assert.Zero(t, again.calls)
 	assert.Equal(t, daemon.CheckinDone, res.Outcome)
 	assert.Equal(t, want.ReplyID, res.ReplyID)
+	// The earlier run's digest time is unknown; any run of the slot read
+	// it at or after the slot.
+	assert.Equal(t, checkinRunSlot, res.DigestAt)
 }
 
 // TestRunCheckin_DoneReplyWithFenceFilesAsk: a done reply still carrying
@@ -483,7 +487,9 @@ func TestExecCheckinSpawner_ReadsReasonAndExit(t *testing.T) {
 
 // TestExecCheckinSpawner_CancelKillsGroupHoldingStdout: a cancelled child
 // whose descendant ignores SIGTERM and keeps stdout open is killed with its
-// whole group once the grace is over; the spawner returns.
+// whole group once the grace is over; the spawner returns. A regression
+// fails the test at its deadline instead of hanging the package, and the
+// cleanup kills the group and waits for the spawner to reap it.
 func TestExecCheckinSpawner_CancelKillsGroupHoldingStdout(t *testing.T) {
 	dir := t.TempDir()
 	fifo := filepath.Join(dir, "ready")
@@ -495,19 +501,82 @@ func TestExecCheckinSpawner_CancelKillsGroupHoldingStdout(t *testing.T) {
 	require.NoError(t, os.WriteFile(stub, []byte(script), 0o700))
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+
+	type spawned struct{ err error }
+	done := make(chan spawned, 1)
+	ready := make(chan int, 1)
+	var pgid atomic.Int64
+	t.Cleanup(func() {
+		if g := pgid.Load(); g > 1 {
+			_ = syscall.Kill(-int(g), syscall.SIGKILL)
+		}
+		// Release a reader still blocked opening the fifo (no stub wrote it).
+		if w, err := os.OpenFile(fifo, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
+			_ = w.Close()
+		}
+		if pgid.Load() > 1 {
+			<-done // the spawner reaps the stub once its group is dead
+		}
+	})
 	go func() {
-		defer cancel()
 		b, err := os.ReadFile(fifo) // blocks until the subshell is up
-		if err != nil {
-			return
+		var g int
+		if err == nil {
+			_, err = fmt.Sscan(string(b), &g)
 		}
-		var pgid int
-		if _, err := fmt.Sscan(string(b), &pgid); err == nil && pgid > 1 {
-			t.Cleanup(func() { _ = syscall.Kill(-pgid, syscall.SIGKILL) })
+		if err != nil || g <= 1 {
+			g = 0
 		}
+		ready <- g
 	}()
-	_, _, err := execCheckinSpawner(stub, "", "/cfg.yaml", "/w.db", 0)(ctx, nil, nil)
+	go func() {
+		_, _, err := execCheckinSpawner(stub, "", "/cfg.yaml", "/w.db", 0)(ctx, nil, nil)
+		done <- spawned{err}
+	}()
+	deadline := checkinTestDeadline(t)
+
+	select {
+	case g := <-ready:
+		require.Positive(t, g, "the stub named no group")
+		pgid.Store(int64(g))
+	case r := <-done:
+		t.Fatalf("the spawner returned before the stub was up: %v", r.err)
+	case <-deadline:
+		t.Fatal("the stub never came up")
+	}
+	cancel()
+	select {
+	case r := <-done:
+		done <- r // for the cleanup
+		require.ErrorIs(t, r.err, context.Canceled)
+	case <-deadline:
+		t.Fatal("the spawner did not return after the cancel")
+	}
+}
+
+// checkinTestDeadline fires shortly before the test binary's own timeout,
+// so a hung spawner fails its test (and runs its cleanup) instead of the
+// package panicking with the stub still alive. Never fires without one.
+func checkinTestDeadline(t *testing.T) <-chan time.Time {
+	d, ok := t.Deadline()
+	if !ok {
+		return nil
+	}
+	timer := time.NewTimer(time.Until(d) * 9 / 10)
+	t.Cleanup(func() { timer.Stop() })
+	return timer.C
+}
+
+// TestExecCheckinSpawner_CancelledBeforeStartRunsNothing: a context already
+// ended starts no child: the cancel is the error, not the start's (the
+// binary is missing, so any start attempt would fail differently).
+func TestExecCheckinSpawner_CancelledBeforeStartRunsNothing(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "watchtower")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	code, _, err := execCheckinSpawner(missing, "", "/cfg.yaml", "/w.db", time.Hour)(ctx, nil, nil)
 	require.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, -1, code)
 }
 
 // TestRunCheckin_GoalReachedDuringTurnFilesNoAsk: the goal reached while
@@ -585,6 +654,31 @@ func TestRunCheckin_ReplyAtIsCompletion(t *testing.T) {
 	res, err := f.run(t, (&fakeCompose{d: f.d, reply: "All on track."}).spawn)
 	require.NoError(t, err)
 	assert.Equal(t, checkinRunNow.Add(7*time.Minute), res.ReplyAt)
+}
+
+// TestRunCheckin_DigestAtIsBeforeTheTurn: the digest watermark is the host
+// time before the child started (the child reads its digest after it), so a
+// change made while the model wrote shows in the next check-in's digest;
+// the next one is still due an interval after the turn ended.
+func TestRunCheckin_DigestAtIsBeforeTheTurn(t *testing.T) {
+	f := newCheckinFixture(t)
+	// The digest never starts before the goal's target was made.
+	_, err := f.d.Exec(`UPDATE targets SET created_at = '2026-12-01T00:00:00Z' WHERE id = ?`, f.goal)
+	require.NoError(t, err)
+	changedAt := checkinRunNow.Add(3 * time.Minute)
+	c := &fakeCompose{d: f.d, reply: "All on track.", during: func() {
+		// The child read its digest; the owner moves a target; the turn ends.
+		f.clock = checkinRunNow.Add(7 * time.Minute)
+	}}
+	res, err := f.run(t, c.spawn)
+	require.NoError(t, err)
+	assert.Equal(t, checkinRunNow, res.DigestAt)
+	assert.Equal(t, checkinRunNow.Add(7*time.Minute), res.ReplyAt)
+	f.finishAndClaimNext(t, res)
+	assert.Equal(t, checkinRunNow.Add(7*time.Minute+2*time.Hour), f.claim.Slot)
+	since, err := db.WatchmanCheckinSince(context.Background(), f.d, f.goal, f.claim.Slot)
+	require.NoError(t, err)
+	assert.False(t, since.After(changedAt), "next digest starts at %s, after the change at %s", since, changedAt)
 }
 
 // TestRunCheckin_FilesOwnerAsk_WorkbenchMovedFilesOnCurrent: the goal moved

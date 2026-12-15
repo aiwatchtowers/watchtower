@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -79,7 +80,7 @@ type checkinSlotRows struct {
 // The child's busy refusal is CheckinBusy; checkin_stale (the owner chatted
 // past a failed run) is CheckinStale; a done reply files its owner ask
 // (fileCheckinAsk) and is CheckinDone, at the time the turn's reply was
-// read; anything else is an error (CheckinFailed).
+// read, with the host's time before the spawn as its digest time; anything else is an error (CheckinFailed).
 func runCheckin(ctx context.Context, d *db.DB, h checkinHost, c db.WatchmanCheckinClaim) (daemon.CheckinResult, error) {
 	s, gone, err := openCheckinSlot(ctx, d, c)
 	if err != nil {
@@ -89,13 +90,18 @@ func runCheckin(ctx context.Context, d *db.DB, h checkinHost, c db.WatchmanCheck
 		return daemon.CheckinResult{Outcome: daemon.CheckinGone}, nil
 	}
 	if s.reply != 0 {
-		// Landed under an earlier run: its row's time is the closest known.
-		return finishCheckin(ctx, d, h, c, s, s.replyAt)
+		// Landed under an earlier run: its row's time is the closest known;
+		// that run read its digest at some time at or after the slot.
+		return finishCheckin(ctx, d, h, c, s, s.replyAt, c.Slot)
 	}
 	turn := s.turn
 	if turn == "" {
 		turn = fmt.Sprintf("checkin-%d-%d", c.TargetID, c.Slot.Unix())
 	}
+	// The child reads its digest after it starts: the time before it is
+	// the turn's digest time (a change after it comes again next report,
+	// never goes missing).
+	digestAt := h.now()
 	runCtx, cancel := context.WithTimeout(ctx, db.WatchmanCheckinLease)
 	defer cancel()
 	code, reason, spawnErr := h.spawn(runCtx, checkinArgv(s.conv, turn, c, h.withTools()), checkinEnv(ctx))
@@ -109,7 +115,7 @@ func runCheckin(ctx context.Context, d *db.DB, h checkinHost, c db.WatchmanCheck
 	}
 	if after.reply != 0 {
 		// The reply row is written when the turn starts; it is done now.
-		return finishCheckin(ctx, d, h, c, after, h.now())
+		return finishCheckin(ctx, d, h, c, after, h.now(), digestAt)
 	}
 	switch {
 	case spawnErr != nil:
@@ -128,8 +134,9 @@ func runCheckin(ctx context.Context, d *db.DB, h checkinHost, c db.WatchmanCheck
 // (a failure is logged; the report stands and is never doubled), and the
 // result is CheckinDone with the reply. A lost lease is the error: the run
 // that took the slot over files the ask.
-func finishCheckin(ctx context.Context, d *db.DB, h checkinHost, c db.WatchmanCheckinClaim, s checkinSlotRows, replyAt time.Time) (daemon.CheckinResult, error) {
-	done := daemon.CheckinResult{Outcome: daemon.CheckinDone, ReplyAt: replyAt, ReplyID: s.reply}
+func finishCheckin(ctx context.Context, d *db.DB, h checkinHost, c db.WatchmanCheckinClaim, s checkinSlotRows,
+	replyAt, digestAt time.Time) (daemon.CheckinResult, error) {
+	done := daemon.CheckinResult{Outcome: daemon.CheckinDone, ReplyAt: replyAt, DigestAt: digestAt, ReplyID: s.reply}
 	ask, rest, ok := parseOwnerAsk(s.replyText)
 	switch {
 	case ok:
@@ -394,7 +401,11 @@ const checkinKillGrace = 10 * time.Second
 // result is logged by ids and reasons only). ctx's end sends the whole group
 // SIGTERM and, grace later, SIGKILL, apart from the stdout reader: a
 // descendant that ignores SIGTERM and holds stdout open dies with the group,
-// which ends the read. The group is killed once more after the child.
+// which ends the read. Once stdout ends the group is killed once more (what
+// the child left behind goes with it) and only then is the child reaped:
+// every signal goes out under mu while the child is unreaped, so its pid
+// still names this group and never a later one that reused it. A ctx
+// already ended starts nothing.
 func execCheckinSpawner(exe, workspace, configPath, dbPath string, grace time.Duration) checkinSpawner {
 	return func(ctx context.Context, argv []string, originEnv []string) (int, string, error) {
 		args := slices.Clone(argv)
@@ -402,6 +413,9 @@ func execCheckinSpawner(exe, workspace, configPath, dbPath string, grace time.Du
 			args = append(args, "--workspace", workspace)
 		}
 		args = append(args, "--config", configPath, "--db-path", dbPath)
+		if err := ctx.Err(); err != nil {
+			return -1, "", err
+		}
 		c := exec.Command(exe, args...)
 		c.Env = append(aiconsent.OwnerEnv(os.Environ()), originEnv...)
 		c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -414,6 +428,15 @@ func execCheckinSpawner(exe, workspace, configPath, dbPath string, grace time.Du
 			return -1, "", err
 		}
 		pid := c.Process.Pid
+		var mu sync.Mutex
+		reaped := false
+		signal := func(sig syscall.Signal) {
+			mu.Lock()
+			defer mu.Unlock()
+			if !reaped && pid > 1 {
+				_ = syscall.Kill(-pid, sig)
+			}
+		}
 		exited := make(chan struct{})
 		go func() {
 			select {
@@ -421,14 +444,15 @@ func execCheckinSpawner(exe, workspace, configPath, dbPath string, grace time.Du
 			case <-exited:
 				return
 			}
-			_ = syscall.Kill(-pid, syscall.SIGTERM)
+			signal(syscall.SIGTERM)
 			t := time.NewTimer(grace)
 			defer t.Stop()
 			select {
 			case <-t.C:
 			case <-exited:
+				return
 			}
-			_ = syscall.Kill(-pid, syscall.SIGKILL)
+			signal(syscall.SIGKILL)
 		}()
 		var reason string
 		sc := bufio.NewScanner(out)
@@ -439,10 +463,14 @@ func execCheckinSpawner(exe, workspace, configPath, dbPath string, grace time.Du
 				reason = ev.Reason
 			}
 		}
+		// Whatever the child left in its group goes with it, before the
+		// child is reaped; no signal after.
+		signal(syscall.SIGKILL)
+		mu.Lock()
+		reaped = true
+		mu.Unlock()
 		waitErr := c.Wait()
 		close(exited)
-		// Whatever the child left in its group goes with it.
-		_ = syscall.Kill(-pid, syscall.SIGKILL)
 		code := c.ProcessState.ExitCode()
 		if ctx.Err() != nil {
 			return code, reason, ctx.Err()
