@@ -43,6 +43,8 @@ final class ConfigService {
     var aiFallbackProvider: String?
     @ObservationIgnored private var loadedFallbackEnabled = false
     @ObservationIgnored private var loadedFallbackProvider: String?
+    /// `ai.provider` as at the load or the last save (raw: "" stays "").
+    @ObservationIgnored private var loadedAIProvider: String?
     let providerConnection: ProviderConnection
     let providerHealth = ProviderSettingsHealth()
     /// Each session agent's executable path by registry id, read as Go's
@@ -359,6 +361,7 @@ final class ConfigService {
     private func resetModelEditTracking() {
         editedModelTiers = []
         editedProviderBuckets = [:]
+        loadedAIProvider = aiProvider
         loadedFields = editableFields
     }
 
@@ -407,6 +410,10 @@ final class ConfigService {
         return model
     }
 
+    /// The provider the form shows and routes by: `ai.provider`, an
+    /// absent or empty one being the default provider, as Go reads it.
+    var effectiveAIProvider: String { Self.providerID(aiProvider) }
+
     func selectAIProvider(_ provider: String) {
         let old = Self.providerID(aiProvider)
         guard old != provider else { return }
@@ -422,7 +429,9 @@ final class ConfigService {
         var cached = providerBuckets[old] ?? [:]
         cached["models"] = currentModels
         providerBuckets[old] = cached
-        aiProvider = provider
+        // Back to the provider loaded: its raw value again, so an empty
+        // `ai.provider` is no edit.
+        aiProvider = provider == Self.providerID(loadedAIProvider) ? loadedAIProvider : provider
         providerConnection.invalidate()
         let models = providerBuckets[provider]?["models"] as? [String: Any] ?? [:]
         aiModelLight = models["light"] as? String
@@ -570,8 +579,10 @@ final class ConfigService {
     }
 
     /// `ai.provider` was edited since the load: a save writes it. Unedited,
-    /// the file's value (another writer's, maybe) is kept.
-    private var aiProviderEdited: Bool { editableFields["_aiProvider"] != loadedFields["_aiProvider"] }
+    /// the file's value (another writer's, maybe) is kept. The picker going
+    /// back to the loaded provider restores its raw value
+    /// (`selectAIProvider`), so an empty one stays unwritten.
+    private var aiProviderEdited: Bool { aiProvider != loadedAIProvider }
 
     /// Writes only the fallback fields edited since the load; the others keep
     /// the file's values as re-read under the lock.
@@ -658,8 +669,9 @@ final class ConfigService {
         var bucket = buckets[id] ?? [:]
         var models = bucket["models"] as? [String: Any] ?? [:]
         for (tier, value) in edits { models[tier] = value }
-        models["light"] = models["light"] as? String ?? ""
-        models["strong"] = models["strong"] as? String ?? ""
+        // A tier the file holds (a numeric model id too) stays as written.
+        models["light"] = models["light"] ?? ""
+        models["strong"] = models["strong"] ?? ""
         bucket["models"] = models
         return bucket
     }
@@ -685,7 +697,9 @@ final class ConfigService {
             buckets[shown] = Self.bucket(shown, in: buckets, edits: tiers)
             ai["providers"] = buckets
         }
-        if buckets[selected] != nil || !editedProviderBuckets.isEmpty || original != selected {
+        // A bucket is written only for a tier edit or a switch: an unrelated
+        // save leaves the file's buckets as they are.
+        if !editedProviderBuckets.isEmpty || original != selected {
             buckets[selected] = Self.bucket(selected, in: buckets)
             ai["providers"] = buckets
         }
@@ -962,7 +976,8 @@ final class ConfigService {
         "_backgroundRuns", "_backgroundRunsUnreadable", "_savedAIProvider",
         "_diskCalendarEnabled", "_diskGmailEnabled", "_diskPurgeRevokedData", "loadedFields", "loadedAgentPaths", "_agentPathErrors",
         "_providerBuckets", "_editedProviderBuckets", "editedModelTiers",
-        "_providerConnection", "_providerHealth", "providerConnection", "providerHealth", "loadedFallbackEnabled", "loadedFallbackProvider"
+        "_providerConnection", "_providerHealth", "providerConnection", "providerHealth", "loadedFallbackEnabled", "loadedFallbackProvider",
+        "loadedAIProvider"
     ]
 
     /// Every settings field (the stored properties, by reflection, so a new

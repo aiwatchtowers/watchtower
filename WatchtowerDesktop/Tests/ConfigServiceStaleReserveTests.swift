@@ -208,6 +208,59 @@ struct ConfigServiceStaleReserveTests {
         #expect(models(ai, "claude")?["strong"] as? String == "sonnet")
     }
 
+    @Test("An empty ai.provider is no switch: an unrelated save leaves the default provider's bucket and the provider as on disk")
+    func emptyProviderUnrelatedSaveWritesNoBucket() throws {
+        let path = makeTempConfig("ai: {provider: '', providers: {claude: {models: {light: 123}}}}\nsync: {workers: 2}\n")
+        let svc = ConfigService(configPath: path)
+        svc.syncWorkers = 4
+
+        try svc.save()
+
+        let ai = try aiSection(path)
+        #expect((ai?["provider"] as? String)?.isEmpty == true)
+        let bucket = models(ai, "claude")
+        #expect(bucket?["light"] as? Int == 123, "a numeric model id stays as written")
+        #expect(bucket?["strong"] == nil, "no missing tier is filled in")
+        #expect(bucket?.count == 1)
+        #expect((ai?["providers"] as? [String: Any])?.count == 1)
+    }
+
+    @Test("With an empty ai.provider the form shows the default provider, and a round trip back to it writes no provider")
+    func emptyProviderFormShowsTheDefault() throws {
+        let path = makeTempConfig("ai: {provider: '', providers: {claude: {models: {strong: opus}}}}\nsync: {workers: 2}\n")
+        let svc = ConfigService(configPath: path)
+        #expect(svc.effectiveAIProvider == "claude")
+        let choices = ProviderSettingsCopy.preferredChoices(
+            catalogIDs: ["claude", "codex"], preferred: svc.effectiveAIProvider) { _ in true }
+        #expect(!choices.contains(""))
+
+        svc.selectPreferredProvider("codex")
+        #expect(svc.effectiveAIProvider == "codex")
+        svc.selectPreferredProvider("claude")
+        #expect(svc.effectiveAIProvider == "claude")
+        #expect(svc.aiModelStrong == "opus")
+        svc.syncWorkers = 4
+
+        try svc.save()
+
+        let ai = try aiSection(path)
+        #expect((ai?["provider"] as? String)?.isEmpty == true, "ai.provider is not rewritten to claude")
+        #expect(models(ai, "claude")?["strong"] as? String == "opus")
+        #expect(models(ai, "claude")?["light"] == nil)
+        #expect(models(ai, "codex") == nil)
+    }
+
+    @Test("With an empty ai.provider, picking another provider writes it")
+    func emptyProviderPickingAnotherWritesIt() throws {
+        let path = makeTempConfig("ai: {provider: ''}\n")
+        let svc = ConfigService(configPath: path)
+        svc.selectPreferredProvider("codex")
+
+        try svc.save()
+
+        #expect(try aiSection(path)?["provider"] as? String == "codex")
+    }
+
     @Test("An unrelated save writes no model field, flat or bucketed")
     func unrelatedSaveWritesNoModels() throws {
         let path = makeTempConfig("ai: {provider: claude, model: opus, models: {light: haiku}}\nsync: {workers: 2}\n")

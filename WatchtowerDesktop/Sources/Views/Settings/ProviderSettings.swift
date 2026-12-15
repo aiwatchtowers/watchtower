@@ -8,7 +8,7 @@ struct ProviderSettings: View {
     let catalog: AIModelCatalog
     let policy: ManagedPolicy
 
-    private var preferred: String { config.aiProvider ?? "claude" }
+    private var preferred: String { config.effectiveAIProvider }
     /// The reserve the preferred provider pairs with: the catalog's
     /// `reserve_peer` (LLMTRANSPORT-01); nil hides the reserve section.
     private var reserve: String? { config.reservePeer }
