@@ -15,7 +15,11 @@ public extension View {
     /// record; a kept copy replaced) is held at its new bottom for a second (`BottomHold`, #3118): one pull does not
     /// land in a lazy stack. A record that arrives late is held from whenever it arrives; a second step that grows an
     /// overflowing feed at its bottom is followed by the growth rule; a reader who scrolled up is neither held nor
-    /// followed; the reader's touch, drag or wheel ends a hold; a screen closed mid-open takes its state with it.
+    /// followed; a feed the reader is moving when it overflows is not held, and the reader's touch, drag or wheel, or
+    /// a caller's animated jump to a row, ends a hold; a screen closed mid-open takes its state with it.
+    ///
+    /// `FitShift` (the macOS 26 move back after the overflow) is undone for every caller, but only the
+    /// `followsGrowth: false` ones need it: a held feed is pulled back by the hold anyway.
     ///
     /// `followsGrowth` false leaves the growth to the caller: a feed with its own follow logic, or one showing a
     /// focused row that a growth must not pull away from.
@@ -80,16 +84,20 @@ struct BottomScrollMetrics: Equatable {
 /// estimated rows resize under it, and the system moves it back by the offset it had while it fitted — traced on
 /// macOS 27: the fitting view at -652, the content at 4860, pulled, then 7035, then back to -652 and the top).
 ///
-/// Writers while held: the modifier's pull (`scrollTo(edge: .bottom)`) wins over the system's moves and the lazy stack's
-/// resizes; the reader's touch, drag or wheel wins over the modifier (the hold ends at once and is not taken up again).
-/// It ends by itself `window` after the overflow; later growth at the bottom is followed by `followsGrowth(from:to:)`.
+/// Writers while held: the modifier's pull (`scrollTo(edge: .bottom)`, unanimated) wins over the system's moves and the
+/// lazy stack's resizes. Any other scroll wins over the modifier: the reader's touch, drag or wheel, and a caller's
+/// animated jump to a row, end the hold at once (it is not taken up again), and a feed the reader is already moving
+/// when it overflows is not held at all. The hold ends by itself `window` after the overflow (a scheduled end, not the
+/// next layout), when the content fits again, or when the caller turns `followsGrowth` off; its bottom target is
+/// dropped as soon as the pull lands and when the hold ends, so a later jump to a row is never snapped back. Later
+/// growth at the bottom is followed by `followsGrowth(from:to:)`.
 enum BottomHold {
     static let window: TimeInterval = 1
 
     enum Step: Equatable {
         /// Scroll to the bottom.
         case pull
-        /// At the bottom: keep holding (and keep the pull's target).
+        /// At the bottom: keep holding, with no target left (the pull has landed).
         case stay
         /// The hold is over.
         case release
@@ -103,9 +111,28 @@ enum BottomHold {
 
 @available(macOS 15, iOS 18, *)
 extension BottomHold {
-    /// The reader is moving the view: their input ends the hold. (`.animating` is a programmatic scroll.)
-    static func readerMoves(_ phase: ScrollPhase) -> Bool {
-        phase == .tracking || phase == .interacting || phase == .decelerating
+    /// Whether a feed that just grew past its view is held, given the scroll phase it is in: only a view at rest (a
+    /// reader dragging, flicking or wheeling, or a caller's jump still animating, keeps their scroll).
+    static func arms(in phase: ScrollPhase) -> Bool {
+        phase == .idle
+    }
+
+    /// Whether a phase change ends a hold: every phase but rest. The modifier's own pull is unanimated and does not
+    /// move the view through a phase, so `.animating` is a caller's jump.
+    static func ends(at phase: ScrollPhase) -> Bool {
+        phase != .idle
+    }
+}
+
+/// How long `BottomHold` holds; tests set it (a long one, so a slow machine still runs its layouts inside it).
+private struct BottomHoldWindowKey: EnvironmentKey {
+    static let defaultValue: TimeInterval = BottomHold.window
+}
+
+extension EnvironmentValues {
+    var bottomHoldWindow: TimeInterval {
+        get { self[BottomHoldWindowKey.self] }
+        set { self[BottomHoldWindowKey.self] = newValue }
     }
 }
 
@@ -121,12 +148,15 @@ extension BottomScrollMetrics {
 @available(macOS 15, iOS 18, *)
 private struct SplitRoles: ViewModifier {
     let followsGrowth: Bool
+    @Environment(\.bottomHoldWindow) private var holdWindow
     /// The content is taller than the view: read after a layout, so the initial offset is applied by then.
     @State private var overflows = false
     @State private var position = ScrollPosition()
     /// The offset the view had while the content last fitted (negative: a short chat drawn at the bottom), and until
     /// when, once the content overflowed, a move may still be the system's.
     @State private var fitWatch: (offset: CGFloat, until: Date?)?
+    /// The view's scroll phase, kept so a hold is not armed under a reader's moving finger.
+    @State private var phase = ScrollPhase.idle
     /// Until when a feed that grew past its view is held at its bottom (`BottomHold`).
     @State private var holdUntil: Date?
 
@@ -138,8 +168,18 @@ private struct SplitRoles: ViewModifier {
             .defaultScrollAnchor(whileFits, for: .alignment)
             .defaultScrollAnchor(.bottom, for: .sizeChanges)
             .scrollPosition($position)
-            .onScrollPhaseChange { _, phase in
-                if holdUntil != nil, BottomHold.readerMoves(phase) { holdUntil = nil }
+            .onScrollPhaseChange { _, new in
+                phase = new
+                if BottomHold.ends(at: new) { endHold() }
+            }
+            .onChange(of: followsGrowth) { _, follows in
+                if !follows { endHold() }
+            }
+            // The hold's own end: without it the bottom target would outlive the window until the next layout.
+            .task(id: holdUntil) {
+                guard let until = holdUntil else { return }
+                try? await Task.sleep(for: .seconds(max(0, until.timeIntervalSinceNow)))
+                if !Task.isCancelled, holdUntil == until { endHold() }
             }
             .onScrollGeometryChange(for: BottomScrollMetrics.self, of: BottomScrollMetrics.init) { old, new in
                 if overflows != new.overflows { overflows = new.overflows }
@@ -148,6 +188,7 @@ private struct SplitRoles: ViewModifier {
                 } else if let watch = fitWatch {
                     // The watch ends at the first move with the content unchanged, or shortly after the overflow (the
                     // system's move comes in the same burst of layouts): a reader's later scroll is never taken for it.
+                    // A held feed (`followsGrowth`) needs none of this; it is for the callers that follow on their own.
                     let now = Date()
                     let until = watch.until ?? now.addingTimeInterval(FitShift.window)
                     let settled = old.overflows && new.content == old.content && new.offset != old.offset
@@ -155,21 +196,21 @@ private struct SplitRoles: ViewModifier {
                     let move = new.offset - old.offset
                     if settled, now <= until,
                        FitShift.isSystemMove(fitOffset: watch.offset, wasAtBottom: old.atBottom, by: move) {
-                        position.scrollTo(edge: .bottom)
+                        pullToBottom()
                         return
                     }
                 }
-                if followsGrowth, !old.overflows, new.overflows {
+                if followsGrowth, !old.overflows, new.overflows, BottomHold.arms(in: phase) {
                     // Grew past the view: the size-change role does not carry a fitting feed's bottom over.
-                    holdUntil = Date().addingTimeInterval(BottomHold.window)
+                    holdUntil = Date().addingTimeInterval(holdWindow)
                 }
                 if let until = holdUntil {
-                    // A caller that takes the growth over (a jump to a row) ends the hold too.
                     switch followsGrowth ? BottomHold.step(new, now: Date(), until: until) : .release {
                     case .pull:
-                        position.scrollTo(edge: .bottom)
+                        pullToBottom()
                         return
                     case .stay:
+                        dropTarget()
                         return
                     case .release:
                         holdUntil = nil
@@ -178,12 +219,28 @@ private struct SplitRoles: ViewModifier {
                 // A lazy stack's size-change role alone lets a growing last row push the bottom out of view (it is
                 // the initial-offset role that held it): a view that sat at the bottom follows the growth.
                 if followsGrowth, BottomScrollMetrics.followsGrowth(from: old, to: new) {
-                    position.scrollTo(edge: .bottom)
-                } else if position.edge != nil {
-                    // The pull has landed: drop its target, or a later jump to a row would snap back to the bottom
-                    // on the next content change.
-                    position = ScrollPosition()
+                    pullToBottom()
+                } else {
+                    dropTarget()
                 }
             }
+    }
+
+    /// Unanimated, so it moves the view through no scroll phase and is never taken for a caller's jump.
+    private func pullToBottom() {
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) { position.scrollTo(edge: .bottom) }
+    }
+
+    /// The pull has landed: drop its target, or a later jump to a row would snap back to the bottom on the next
+    /// content change.
+    private func dropTarget() {
+        if position.edge != nil { position = ScrollPosition() }
+    }
+
+    private func endHold() {
+        holdUntil = nil
+        dropTarget()
     }
 }

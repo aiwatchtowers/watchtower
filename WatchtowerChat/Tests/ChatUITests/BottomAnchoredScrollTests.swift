@@ -6,6 +6,9 @@ import XCTest
 
 /// The bare modifier on a plain lazy feed, as the phone's Workchat and session chat use it (no bottom marker, no
 /// follow logic of their own): a feed opened while it fitted its view ends at the bottom when its rows arrive.
+///
+/// The hold's window is injected (`bottomHoldWindow`): a long one where a test needs the hold to last through its
+/// layouts however slow the machine, a short one passed on the run loop's clock where it needs the hold over.
 @MainActor
 final class BottomAnchoredScrollTests: XCTestCase {
     private var windows: [NSWindow] = []
@@ -19,22 +22,34 @@ final class BottomAnchoredScrollTests: XCTestCase {
     @Observable final class Source {
         var ids: [Int] = []
         var placeholder = true
+        /// A caller's animated jump to a row (`withAnimation { proxy.scrollTo }`, as Watchman's setup card does).
+        var jump: Int?
     }
+
+    /// Long enough that a loaded machine runs every layout of a test inside the hold.
+    private static let longHold: TimeInterval = 600
 
     private struct Feed: View {
         let source: Source
+        let holdWindow: TimeInterval
         var body: some View {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 12) {
-                    if source.placeholder { Text("Asking your Mac…") }
-                    ForEach(source.ids, id: \.self) { id in
-                        Text("Row \(id) " + String(repeating: "word ", count: (id % 9) * 8))
-                            .frame(maxWidth: .infinity, alignment: .leading)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 12) {
+                        if source.placeholder { Text("Asking your Mac…") }
+                        ForEach(source.ids, id: \.self) { id in
+                            Text("Row \(id) " + String(repeating: "word ", count: (id % 9) * 8))
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
                     }
+                    .padding()
                 }
-                .padding()
+                .bottomAnchoredScroll()
+                .environment(\.bottomHoldWindow, holdWindow)
+                .onChange(of: source.jump) { _, row in
+                    if let row { withAnimation { proxy.scrollTo(row, anchor: .top) } }
+                }
             }
-            .bottomAnchoredScroll()
         }
     }
 
@@ -61,11 +76,23 @@ final class BottomAnchoredScrollTests: XCTestCase {
         }
     }
 
-    private func open(_ source: Source) throws -> Hosted {
+    /// Pumps layouts until `seconds` have passed on the run loop's clock (an animation, the hold's scheduled end).
+    private func pump(_ hosted: Hosted, for seconds: TimeInterval) {
+        let end = Date().addingTimeInterval(seconds)
+        while Date() < end {
+            hosted.view.layoutSubtreeIfNeeded()
+            hosted.window.displayIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        pump(hosted, times: 10)
+    }
+
+    private func open(_ source: Source, holdWindow: TimeInterval = longHold) throws -> Hosted {
+        guard #available(macOS 15, *) else { throw XCTSkip("the anchor's roles are split from macOS 15") }
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 700), styleMask: [.titled],
                               backing: .buffered, defer: true)
         window.isReleasedWhenClosed = false
-        let hosting = NSHostingView(rootView: Feed(source: source))
+        let hosting = NSHostingView(rootView: Feed(source: source, holdWindow: holdWindow))
         hosting.frame = window.contentLayoutRect
         window.contentView = hosting
         windows.append(window)
@@ -83,7 +110,7 @@ final class BottomAnchoredScrollTests: XCTestCase {
         pump(hosted, times: 5)
     }
 
-    /// The phone's open: a placeholder that fits, then the whole record (300 rows) in one update.
+    /// The phone's open: a placeholder that fits, then the whole record (300 rows) in one update. Red before #3118.
     func testFeedThatJumpsFromAPlaceholderToALongChatEndsAtBottom() throws {
         let source = Source()
         let hosted = try open(source)
@@ -94,7 +121,8 @@ final class BottomAnchoredScrollTests: XCTestCase {
         XCTAssertEqual(hosted.offset, hosted.bottomOffset, accuracy: 1)
     }
 
-    /// The fast open: a short tail first, then the full record that grows the content above it.
+    /// The fast open: a short tail first, then the full record that grows the content above it. Red on the modifier
+    /// before #3118 (the tail, from the placeholder, stayed at the top).
     func testTailThenFullRecordEndsAtBottom() throws {
         let source = Source()
         let hosted = try open(source)
@@ -107,7 +135,7 @@ final class BottomAnchoredScrollTests: XCTestCase {
         XCTAssertEqual(hosted.offset, hosted.bottomOffset, accuracy: 1, "full")
     }
 
-    /// A tail that only just fits, replaced by the full record (the kept copy replaced).
+    /// A tail that only just fits, replaced by the full record (the kept copy replaced). Red before #3118.
     func testShortTailReplacedByAFullRecordEndsAtBottom() throws {
         let source = Source()
         source.placeholder = false
@@ -145,17 +173,59 @@ final class BottomAnchoredScrollTests: XCTestCase {
         XCTAssertEqual(BottomHold.step(metrics(300, -400), now: now, until: until), .release, "fits again")
     }
 
-    /// The reader's own input ends the hold; the modifier's programmatic scroll does not.
-    func testReaderInputEndsTheHold() throws {
+    /// A view at rest is held when it grows past its view; one the reader is dragging, flicking or wheeling (or a
+    /// caller's jump still animating) is not. Every phase but rest ends a hold: the modifier's own pull is unanimated.
+    func testHoldArmsOnlyAtRestAndAnyMoveEndsIt() throws {
         guard #available(macOS 15, *) else { throw XCTSkip("scroll phases from macOS 15") }
-        XCTAssertTrue(BottomHold.readerMoves(.tracking))
-        XCTAssertTrue(BottomHold.readerMoves(.interacting))
-        XCTAssertTrue(BottomHold.readerMoves(.decelerating))
-        XCTAssertFalse(BottomHold.readerMoves(.animating))
-        XCTAssertFalse(BottomHold.readerMoves(.idle))
+        XCTAssertTrue(BottomHold.arms(in: .idle))
+        for phase in [ScrollPhase.tracking, .interacting, .decelerating, .animating] {
+            XCTAssertFalse(BottomHold.arms(in: phase), "\(phase)")
+            XCTAssertTrue(BottomHold.ends(at: phase), "\(phase)")
+        }
+        XCTAssertFalse(BottomHold.ends(at: .idle))
     }
 
-    /// A reader who scrolled up in a long chat keeps their place when the full record grows it upward.
+    /// A caller's animated jump to a row inside the hold wins: the feed is not pulled back to its bottom. (Through the
+    /// view: the jump reaches the hold only by the scroll-phase wiring.)
+    func testAnimatedJumpEndsTheHold() throws {
+        let source = Source()
+        let hosted = try open(source)
+        source.placeholder = false
+        source.ids = Array(1...300)
+        pump(hosted)
+        XCTAssertEqual(hosted.offset, hosted.bottomOffset, accuracy: 1, "held at the bottom")
+        source.jump = 10
+        pump(hosted, for: 1)
+        XCTAssertLessThan(hosted.offset, hosted.bottomOffset / 2, "the jump stays")
+    }
+
+    /// Once the hold is over the feed keeps no bottom target: a reader who then scrolls up stays put while rows are
+    /// appended, and a jump to a row is not snapped back by a later content change.
+    func testAfterTheHoldTheReaderAndAJumpStay() throws {
+        let source = Source()
+        let hosted = try open(source, holdWindow: 0.05)
+        source.placeholder = false
+        source.ids = Array(1...300)
+        pump(hosted)
+        XCTAssertEqual(hosted.offset, hosted.bottomOffset, accuracy: 1, "held at the bottom")
+        pump(hosted, for: 0.3)
+        scroll(hosted, to: hosted.bottomOffset - 400)
+        let readerAt = hosted.offset
+        source.ids = Array(1...320)
+        pump(hosted)
+        XCTAssertEqual(hosted.offset, readerAt, accuracy: 1, "the reader stays")
+
+        source.jump = 10
+        pump(hosted, for: 1)
+        let jumpedTo = hosted.offset
+        XCTAssertLessThan(jumpedTo, hosted.bottomOffset / 2)
+        source.ids = Array(1...330)
+        pump(hosted)
+        XCTAssertEqual(hosted.offset, jumpedTo, accuracy: 1, "the jump stays")
+    }
+
+    /// A reader who scrolled up in a long chat keeps their place when rows are appended below (an overflowing feed
+    /// is never held: this guards the growth rule's "only from the bottom", not the hold).
     func testReaderWhoScrolledUpIsNotPulledDown() throws {
         let source = Source()
         source.placeholder = false
