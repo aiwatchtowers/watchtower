@@ -19,9 +19,10 @@ final class TuneChatPaneRoutingTests: WatchmanBranchHarness {
     private func record(
         routing: ChatRouting? = ChatRouting(mode: "auto"),
         models: [ChatList.Model]? = models,
-        running: Bool = false
+        running: Bool = false,
+        messages: [ChatFeed.Message]? = nil
     ) -> TuneFeed {
-        let base = Self.record(running: running)
+        let base = messages.map { Self.record(messages: $0, running: running) } ?? Self.record(running: running)
         return TuneFeed(feed: base.feed, running: running, stoppable: running, turnID: base.turnID, startedBy: nil, proposals: [],
                         notice: nil, more: false, branches: true, routing: routing, models: models)
     }
@@ -174,33 +175,114 @@ final class TuneChatPaneRoutingTests: WatchmanBranchHarness {
         _ = try await finished(again)
     }
 
-    /// A lost answer and a relaunch: the outbox keeps the send's params, so the resend repeats the routing the first
-    /// try carried (the hub answers `already` for the same key).
+    /// A lost answer and a relaunch: the send's params go through the real outbox (persisted, then read by a fresh
+    /// outbox on the same store), and what it replays still carries the routing the first try had.
     func testOutboxResendRepeatsTheRouting() async throws {
-        let copy = try ChatOfflineCopy(path: nil)
-        let sleeper: TickSleeper = sleeper
-        let first = ChatsCenter(sender: recorder.sender, copy: copy, now: { ChatFixture.now }, sleep: { try await sleeper.sleep($0) })
-        let made = try await openedWatchman(first, record())
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let made = try await openedWatchman(center, record())
         made.routing.selectProvider("codex")
         made.composer.draft = "Use the other model"
         let send = Task { await made.composer.send() }
-        try await pollBounded({ (try? copy.outgoing().sends.first?.turnActionID) != nil }, "kept")
-        let kept = try XCTUnwrap(try copy.outgoing().sends.first)
+        try await pollBounded({ self.recorder.sent.contains { $0.kind == .tuneTurn } }, "tune_turn sent")
         let sent = try XCTUnwrap(recorder.sent.first { $0.kind == .tuneTurn })
-        let wire = try TuneTurnParams(wireParams: sent.params)
-        XCTAssertEqual(wire.routing, pinned("codex"))
+        let firstKey = try TuneTurnParams(wireParams: sent.params).clientKey
 
-        // Killed. The next launch finds it still queued with the same params: the routing is still on them.
-        let second = ChatsCenter(sender: RecordingChatSender().sender, copy: copy, now: { ChatFixture.now },
-                                 sleep: { try await sleeper.sleep($0) })
-        var queued = ChatsSnapshot()
-        queued.queued = [try XCTUnwrap(kept.turnActionID): QueuedChatAction(kind: .tuneTurn, params: sent.params)]
-        second.apply(queued)
-        let queuedWire = try TuneTurnParams(wireParams: try XCTUnwrap(queued.queued.values.first).params)
-        XCTAssertEqual(queuedWire.routing, pinned("codex"))
-        XCTAssertEqual(queuedWire.clientKey, kept.clientKey)
-        first.receiveApplied(applied(try sentIndex(.tuneTurn), .tuneTurn, ["owner_message_id": .integer(4)]))
+        let store = try makePoolStore()
+        let outbox = ActionOutbox(transport: try TestPhone.transport(), store: store, deviceID: DemoSeed.device.deviceID)
+        try await outbox.enqueue(kind: .tuneTurn, entityRecordName: nil, params: sent.params)
+        // Killed. A fresh outbox on the same store finds the row, as the next launch does.
+        let relaunched = ActionOutbox(transport: try TestPhone.transport(), store: store, deviceID: DemoSeed.device.deviceID)
+        _ = relaunched
+        let rows = try store.pendingActions()
+        let replayed = try TuneTurnParams(wireParams: try XCTUnwrap(rows.first { $0.action.kind == .tuneTurn }).action.params)
+        XCTAssertEqual(replayed.routing, pinned("codex"))
+        XCTAssertEqual(replayed.clientKey, firstKey)
+        XCTAssertEqual(replayed.text, "Use the other model")
+        center.receiveApplied(applied(try sentIndex(.tuneTurn), .tuneTurn, ["owner_message_id": .integer(4)]))
         _ = try await finished(send)
+    }
+
+    /// The hub stores the pick before it spawns the turn, so a busy answer left it stored: the pick is settled (the
+    /// composer lets it go, the pill shows it), the text stays, and a Mac change after it is never overridden by the
+    /// next turn.
+    func testBusyAnswerSettlesThePickTheHubStored() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let made = try await openedWatchman(center, record())
+        made.routing.selectProvider("codex")
+        made.composer.draft = "Use the other model"
+        let first = Task { await made.composer.send() }
+        try await pollBounded({ self.recorder.sent.contains { $0.kind == .tuneTurn } }, "tune_turn sent")
+        refuse(center, try sentIndex(.tuneTurn), .conversationBusy, "This chat is already answering. Wait for it or stop it.")
+        let sent = try await finished(first)
+        XCTAssertFalse(sent)
+        XCTAssertEqual(made.composer.draft, "Use the other model", "the owner's words stay")
+        XCTAssertNil(made.composer.routing, "the hub holds the pick")
+        try await pollBounded({ made.routing.provider == "codex" }, "the stored pick shows")
+        publish(center, record(routing: pinned("claude")))
+        try await pollBounded({ made.routing.provider == "claude" }, "the Mac's change shows")
+        let second = Task { await made.composer.send() }
+        try await pollBounded({ (try? self.recorder.params(TuneTurnParams.self).count) == 2 }, "second turn sent")
+        XCTAssertNil(try recorder.params(TuneTurnParams.self)[1].routing, "nothing of this phone's old pick over the Mac's")
+        center.receiveApplied(applied(try sentIndex(.tuneTurn), .tuneTurn, ["owner_message_id": .integer(4)]))
+        _ = try await finished(second)
+    }
+
+    /// A refusal that does not say whether the pick was written (a failed spawn looks like a refused precheck) keeps
+    /// the pick carried; only the busy answer settles it.
+    func testAWriteFailedAnswerKeepsThePickCarried() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let made = try await openedWatchman(center, record())
+        made.routing.selectProvider("codex")
+        made.composer.draft = "Use the other model"
+        let first = Task { await made.composer.send() }
+        try await pollBounded({ self.recorder.sent.contains { $0.kind == .tuneTurn } }, "tune_turn sent")
+        refuse(center, try sentIndex(.tuneTurn), .writeFailed, "Your Mac couldn't start this reply")
+        _ = try await finished(first)
+        XCTAssertEqual(made.composer.routing, pinned("codex"))
+    }
+
+    /// The pill keeps the confirmed choice until a record that moved on arrives: no flash back to the old model
+    /// between the answer and the fresh record.
+    func testPillKeepsTheConfirmedPickUntilTheRecordMovesOn() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let made = try await openedWatchman(center, record())
+        made.routing.selectProvider("codex")
+        made.composer.draft = "Use the other model"
+        let send = Task { await made.composer.send() }
+        try await pollBounded({ self.recorder.sent.contains { $0.kind == .tuneTurn } }, "tune_turn sent")
+        center.receiveApplied(applied(try sentIndex(.tuneTurn), .tuneTurn, ["owner_message_id": .integer(4)]))
+        _ = try await finished(send)
+        XCTAssertNil(made.composer.routing)
+        try await pollBounded({ made.routing.provider == "codex" }, "the confirmed pick shows")
+        // A record still over the old model (the turn running) does not bring it back.
+        publish(center, record(routing: ChatRouting(mode: "auto"), running: true))
+        for _ in 0..<50 { await Task.yield() }
+        XCTAssertEqual(made.routing.provider, "codex")
+        publish(center, record(routing: pinned("codex"), running: true))
+        try await pollBounded({ made.routing.provider == "codex" && !made.routing.automatic }, "the record shows it")
+        publish(center, record(routing: pinned("claude")))
+        try await pollBounded({ made.routing.provider == "claude" }, "a later Mac change shows")
+    }
+
+    /// Only Retry and Regenerate take the composer's pick as their own: a message queued before the pick does not
+    /// carry it, and its ack does not use the pick up.
+    func testAPickMadeWhileAMessageIsQueuedIsNotAttachedToIt() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let working = [ChatFixture.message(1, "user", "Go"), ChatFixture.message(2, "assistant", "Wor", status: "pending")]
+        let done = [ChatFixture.message(1, "user", "Go"), ChatFixture.message(2, "assistant", "Done.")]
+        let made = try await openedWatchman(center, record(running: true, messages: working))
+        try await pollBounded({ made.conversation.isTurnRunning }, "answering")
+        made.composer.draft = "Also this"
+        let queued = await made.composer.send()
+        XCTAssertFalse(queued, "queued, not sent")
+        // The pill is off while a turn runs; this is the pick the owner made once it was back (set as it would be).
+        made.composer.routing = pinned("codex")
+        publish(center, record(messages: done))
+        try await pollBounded({ (try? self.recorder.params(TuneTurnParams.self).count) == 1 }, "the queued message went")
+        XCTAssertNil(try recorder.params(TuneTurnParams.self)[0].routing, "not this message's pick")
+        center.receiveApplied(applied(try sentIndex(.tuneTurn), .tuneTurn, ["owner_message_id": .integer(4)]))
+        try await pollBounded({ made.composer.queued.isEmpty && !made.composer.isSending }, "applied")
+        XCTAssertEqual(made.composer.routing, pinned("codex"), "its ack did not use the pick up")
     }
 
     /// CHAT-01: the hub refuses the routing; the owner's words stay in the field, the pick stays carried and the

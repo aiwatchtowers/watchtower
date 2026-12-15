@@ -103,6 +103,36 @@ final class TuneChatClient: ChatClient {
     /// The relay's echo takes a round trip: the bubble shows at once.
     var provisionalDrawDelay: Duration { .zero }
 
+    /// A pick the hub confirmed, shown until a record that differs from the one it was confirmed over arrives (the
+    /// hub stores the pick before the turn starts, so the next record carries it, or the Mac's later change): the pill
+    /// never flashes back to the old model between the answer and that record.
+    private struct HeldPick {
+        let pick: ChatRouting
+        let baseline: ChatRouting?
+    }
+
+    @ObservationIgnored private var heldPicks: [Int64: HeldPick] = [:]
+
+    /// The pick to show over `tune`'s routing, if any; a record that moved on from the baseline lets it go.
+    private func shownPick(_ tune: TuneFeed) -> ChatRouting? {
+        let id = tune.feed.conversation.id
+        guard let held = heldPicks[id] else { return nil }
+        guard tune.routing == held.baseline else {
+            heldPicks[id] = nil
+            return nil
+        }
+        return held.pick
+    }
+
+    /// The hub stored `routing` for `conversation` (it answered the turn, or refused it busy: the pick is written before
+    /// the turn spawns): show it, and let the composer's carried pick go.
+    private func confirmed(_ routing: ChatRouting, conversation: Int64) {
+        let baseline = tuneFeed(conversation)?.routing
+        if baseline != routing { heldPicks[conversation] = HeldPick(pick: routing, baseline: baseline) }
+        snapshotChanged()
+        pickSettled(routing)
+    }
+
     /// The record of `conversation` the hub published last.
     func tuneFeed(_ conversation: Int64) -> TuneFeed? { snapshot.tuneFeeds[conversation] }
 
@@ -119,7 +149,7 @@ final class TuneChatClient: ChatClient {
     ///   (`runningMessageID`), so a stopped reply at the end of the shown branch keeps its Stopped mark while another
     ///   branch streams; none named yet, none is live. Without `branches` every message reads as the only one of its
     ///   branch, so no switcher shows from the siblings alone.
-    static func chatFeed(_ tune: TuneFeed, deviceID: String?) -> ChatFeed {
+    static func chatFeed(_ tune: TuneFeed, deviceID: String?, routing held: ChatRouting? = nil) -> ChatFeed {
         let feed = tune.feed
         let live: Int64?
         if tune.branches {
@@ -140,7 +170,7 @@ final class TuneChatClient: ChatClient {
         let c = feed.conversation
         let own = tune.ownTurnID(deviceID: deviceID)
         let conversation = ChatFeed.Conversation(
-            id: c.id, title: c.title, project: c.project, routing: tune.routing ?? c.routing, actualProvider: c.actualProvider,
+            id: c.id, title: c.title, project: c.project, routing: held ?? tune.routing ?? c.routing, actualProvider: c.actualProvider,
             actualModel: c.actualModel, routingReason: c.routingReason, liveSlackSince: c.liveSlackSince,
             lease: tune.running ? ChatFeed.Lease(owner: own == nil ? "desktop" : "hub", turnID: own ?? "") : nil
         )
@@ -243,7 +273,7 @@ final class TuneChatClient: ChatClient {
         guard ended.remove(id) == nil else { return }
         var watch = FeedWatch(conversation: conversation, continuation: continuation)
         if let tune = tuneFeed(conversation) {
-            let first = Self.chatFeed(tune, deviceID: deviceID)
+            let first = Self.chatFeed(tune, deviceID: deviceID, routing: shownPick(tune))
             continuation.yield(.snapshot(first))
             watch.shown = first
         }
@@ -289,11 +319,12 @@ final class TuneChatClient: ChatClient {
                 // A chat the hub no longer has is not asked for again.
                 repeats.stop(watch.conversation)
                 watch.gone = true
-                watch.goneOn = snapshot.tuneFeeds[watch.conversation].map { Self.chatFeed($0, deviceID: deviceID) } ?? watch.shown
+                watch.goneOn = snapshot.tuneFeeds[watch.conversation]
+                    .map { Self.chatFeed($0, deviceID: deviceID, routing: shownPick($0)) } ?? watch.shown
                 watch.shown = nil
                 watch.continuation.yield(.gone)
             } else if let tune = snapshot.tuneFeeds[watch.conversation] {
-                let feed = Self.chatFeed(tune, deviceID: deviceID)
+                let feed = Self.chatFeed(tune, deviceID: deviceID, routing: shownPick(tune))
                 guard feed != watch.shown, !(watch.gone && feed == watch.goneOn) else { continue }
                 if watch.gone {
                     let conversation = watch.conversation
@@ -395,7 +426,9 @@ final class TuneChatClient: ChatClient {
             []
         }
         if let over = ComposerAttachment.overCap(files) { return over }
-        let routing = watchman != nil ? request.routing ?? pendingPick() : nil
+        // Only a Retry or a Regenerate takes the composer's pick as its own: a send, an edit and a queued message carry
+        // what was chosen when they were made (a pick made after a message was queued is not that message's).
+        let routing = watchman == nil ? nil : request.routing ?? (mode == .regenerate ? pendingPick() : nil)
         let send = ChatSendCoordinator.Request(
             conversationID: request.conversationID, mode: mode, messageID: mode == .send ? nil : request.messageID,
             text: mode == .regenerate ? "" : request.text, attachments: files,
@@ -406,14 +439,19 @@ final class TuneChatClient: ChatClient {
         switch await sender.sendTurn(send, clientKey: request.clientKey) {
         case let .applied(_, result):
             if let frozenKey { center?.drafts.forgetFrozenFiles(frozenKey) }
-            if let routing { pickSettled(routing) }
+            if let routing { confirmed(routing, conversation: request.conversationID) }
             // A regenerate writes no owner message: the one it names is the replaced reply's, already shown.
             guard mode != .regenerate, case let .integer(id)? = result?["owner_message_id"], id > 0 else { return .applied(.none) }
             return .applied(.turn(ChatTurnStarted(userMessageID: id, assistantMessageID: 0, turnID: "")))
         case .refused(.attachmentMissing, _):
             center?.drafts.dropSent(files, frozenKey: frozenKey)
             return .refused(code: "attachment_missing", message: Self.filesExpiredLine)
-        case let .refused(reason, message): return RelayChatClient.refusal(reason, message)
+        case let .refused(reason, message):
+            // The hub writes the pick before it spawns the turn: a busy answer (the Mac or the runner has the chat) left
+            // it stored, and the owner's text comes back with a pick the hub already holds. Every other refusal is not
+            // told apart by its reason (a precheck refuses before the write, a failed spawn after it), so it stays carried.
+            if reason == .conversationBusy, let routing { confirmed(routing, conversation: request.conversationID) }
+            return RelayChatClient.refusal(reason, message)
         case .lost: throw RelayAnswerLost()
         }
     }
