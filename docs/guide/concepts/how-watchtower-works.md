@@ -1,5 +1,7 @@
 # How Watchtower works
 
+Watchtower is an IAE, an *Integrated Agent Environment*: communication, knowledge and work in one environment. The [welcome tour](../features/welcome-tour.md) shows how the parts fit.
+
 Watchtower copies your work into a database on your Mac, then a background sync turns it into summaries, plans and an inbox. Most of what you see is not made when you open a tab. It is prepared on a schedule, which is why a new tab can be empty.
 
 ## The three layers

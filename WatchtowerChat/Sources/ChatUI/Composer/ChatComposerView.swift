@@ -108,8 +108,8 @@ public struct ChatComposerView: View {
                 onRemoveMention: { picker.removeMention($0) },
                 onRemoveSkill: { picker.clearSkill() }
             )
-            if !model.queued.isEmpty {
-                QueuedMessagesView(messages: model.queued, caption: model.queueCaption, onEdit: { model.editQueued($0) },
+            if !model.visibleQueued.isEmpty {
+                QueuedMessagesView(messages: model.visibleQueued, caption: model.queueCaption, onEdit: { model.editQueued($0) },
                                    onRemove: { model.removeQueued($0) })
             }
             ChatComposerBar(status: status, input: input) {
@@ -136,6 +136,7 @@ public struct ChatComposerView: View {
         var config = field
         config.hasPendingContent = config.hasPendingContent || !model.quotes.isEmpty
         config.sendBlocked = config.sendBlocked || !model.canSend
+        config.filesNeedText = config.filesNeedText || model.filesNeedText
         // The AI chat queues a message sent while the assistant answers (`ChatComposerModel.queued`).
         config.sendWhileStreaming = true
         config.overLimit = !model.fits

@@ -52,6 +52,9 @@ package struct ChatQueryPersist: Equatable, Sendable {
     package let expectReply: Int64?
     /// The surface's flags after `--compose` (`ChatSurfaceSpec.composeArgs`).
     package let composeArgs: [String]
+    /// `--attachment <id>` per id: the draft's pending files the turn links to
+    /// its owner message (only ids on argv, CHAT-04); empty adds no flag.
+    package let attachmentIDs: [Int64]
 
     package init(
         conversationID: Int64,
@@ -59,7 +62,8 @@ package struct ChatQueryPersist: Equatable, Sendable {
         ownerText: String?,
         compose: String? = nil,
         expectReply: Int64? = nil,
-        composeArgs: [String] = []
+        composeArgs: [String] = [],
+        attachmentIDs: [Int64] = []
     ) {
         self.conversationID = conversationID
         self.turnID = turnID
@@ -67,6 +71,7 @@ package struct ChatQueryPersist: Equatable, Sendable {
         self.compose = compose
         self.expectReply = expectReply
         self.composeArgs = composeArgs
+        self.attachmentIDs = attachmentIDs
     }
 }
 

@@ -82,12 +82,43 @@ final class TuneWireTests: XCTestCase {
         XCTAssertTrue(tune.stoppable)
         XCTAssertEqual(tune.turnID, "hub-8F1C2B3A-0000-4000-8000-000000000002")
         XCTAssertEqual(tune.startedBy, "AAAAAAAA-0000-4000-8000-0000000000A1")
-        XCTAssertEqual(
-            tune.proposals,
-            [TuneFeed.Proposal(actionID: 1, tool: "propose_inbox_route", status: "pending", messageID: 2)]
-        )
+        let proposal = try XCTUnwrap(tune.proposals.first)
+        XCTAssertEqual(tune.proposals.count, 1)
+        XCTAssertEqual([proposal.actionID, proposal.messageID], [1, 2])
+        XCTAssertEqual([proposal.tool, proposal.status], ["propose_inbox_route", "pending"])
+        let card = try XCTUnwrap(proposal.carriedCard, "a pending proposal's card decodes with the interface's keys")
+        XCTAssertEqual(card.id, "a1")
+        XCTAssertEqual(card.approval?.title, "Move to a folder")
+        XCTAssertEqual(card.approval?.argsSHA256, card.contentHash)
         XCTAssertEqual(tune.notice, "Your Mac could not save the end of this reply")
         XCTAssertFalse(tune.more)
+    }
+
+    /// A goal chat proposal's `line` decodes and the strip shows it under "tool · status"; a proposal without one
+    /// (an older tower) decodes with "" and shows the head alone.
+    func testProposalLineDecodesAndShows() throws {
+        let dec = JSONDecoder()
+        let withLine = try dec.decode(TuneFeed.Proposal.self, from: Data(
+            #"{"actionId":3,"tool":"close_session","status":"applied","messageId":2,"line":"Closed #12: worktree removed"}"#.utf8))
+        XCTAssertEqual(TuneText.proposalLine(withLine), "Close a session · Done\nClosed #12: worktree removed")
+        let bare = try dec.decode(TuneFeed.Proposal.self, from: Data(
+            #"{"actionId":3,"tool":"close_session","status":"applied","messageId":2}"#.utf8))
+        XCTAssertEqual(TuneText.proposalLine(bare), "Close a session · Done")
+    }
+
+    /// An applied goal chat goal or instruction write's `previous` decodes and the strip shows it as the Mac card's
+    /// "Was:" row under "tool · status"; a proposal without one (nothing replaced, an older tower) shows no such row.
+    func testProposalPreviousDecodesAndShowsAsWas() throws {
+        let dec = JSONDecoder()
+        let withPrevious = try dec.decode(TuneFeed.Proposal.self, from: Data(
+            #"{"actionId":4,"tool":"watchman_instruction_set","status":"applied","messageId":2,"previous":"keep the tests green"}"#
+                .utf8))
+        XCTAssertEqual(withPrevious.previous, "keep the tests green")
+        XCTAssertEqual(TuneText.proposalLine(withPrevious).components(separatedBy: "\n").last, "Was: keep the tests green")
+        let bare = try dec.decode(TuneFeed.Proposal.self, from: Data(
+            #"{"actionId":4,"tool":"watchman_instruction_set","status":"applied","messageId":2}"#.utf8))
+        XCTAssertEqual(bare.previous, "")
+        XCTAssertFalse(TuneText.proposalLine(bare).contains("Was:"))
     }
 
     /// A record with nothing running: the optional keys are absent and `proposals` may be null (a Go nil slice).
@@ -123,5 +154,18 @@ final class TuneWireTests: XCTestCase {
         XCTAssertEqual(decoded.reason, .conversationBusy)
         XCTAssertEqual(ChatActionReason(decoded.reason), .conversationBusy)
         XCTAssertEqual(decoded.errorMessage, "This chat is already answering. Wait for it or stop it.")
+    }
+
+    /// A Watchman turn's files go as `attachment_ids` and read back; a turn without files has no such key (the hub
+    /// and an older tower read the fixture's shape).
+    func testTurnAttachmentIDsRoundTripAndAbsentWhenNone() throws {
+        let withFiles = TuneTurnParams(conversationID: 9, text: "Read this", clientKey: "k", attachmentIDs: [501, 502])
+        let wire = try withFiles.wireParams()
+        XCTAssertEqual(wire["attachment_ids"], .array([.integer(501), .integer(502)]))
+        XCTAssertEqual(try TuneTurnParams(wireParams: wire), withFiles)
+
+        let bare = TuneTurnParams(conversationID: 9, text: "Hi", clientKey: "k", attachmentIDs: [])
+        XCTAssertNil(try bare.wireParams()["attachment_ids"], "no files, no key")
+        XCTAssertNil(try TuneTurnParams(wireParams: try bare.wireParams()).attachmentIDs)
     }
 }

@@ -20,6 +20,7 @@ import (
 // newGoalComposeEnv is composeEnv with a target's Watchman chat as its chat.
 func newGoalComposeEnv(t *testing.T) (e *composeEnv, target string) {
 	t.Helper()
+	clearAgentMarkers(t) // a goal-chat turn never starts under an agent
 	e = newComposeEnv(t, false)
 	id, err := e.d.CreateTarget(db.Target{Text: "Ship the search", Intent: "", Level: "day", PeriodStart: "2026-12-10", PeriodEnd: "2026-12-10",
 		Status: "todo", Priority: "medium", Ownership: "mine", SourceType: "manual"})

@@ -19,7 +19,9 @@ import WatchtowerSync
 /// - every other operation answers `unsupported` without sending (no regenerate, edit, branches, pages, pickers,
 ///   attachments, routing or row actions).
 /// A session's Watchman chat runs on the same client: it opens with `watchman_chat_start` for the session and its target
-/// (one chat per target on the Mac), then the turns, Stop and the feed are the Tune kinds'.
+/// (one chat per target on the Mac), then the turns, Stop and the feed are the Tune kinds'. It also takes files, as the
+/// main chat does: the draft's pills upload before the turn and go as its `attachment_ids`; a turn refused
+/// `attachment_missing` drops the files it carried (the text comes back), any other refusal keeps them.
 /// A send is kept in `chat_outgoing` until its turn is applied (CHAT-01's phone half, as the main chat's): a kill
 /// gives the text back on the next launch, and a refusal after a relaunch comes back as the Tune chat's draft.
 @MainActor
@@ -79,6 +81,14 @@ final class TuneChatClient: ChatClient {
 
     /// The center's snapshot now (empty once the center is gone).
     private var snapshot: ChatsSnapshot { center?.snapshot ?? ChatsSnapshot() }
+
+    /// The provisional bubble's stage: a Tune send waits in the same outbox (`ChatsCenter.stage(clientKey:)`).
+    func sendStage(clientKey: String) -> ChatSendStage { center?.stage(clientKey: clientKey) ?? .sending }
+
+    /// "Waiting for your Mac…" under a stalled send's bubble.
+    var waitingForHostLine: String? { ChatText.waitingForHub(host) }
+    /// The relay's echo takes a round trip: the bubble shows at once.
+    var provisionalDrawDelay: Duration { .zero }
 
     /// The record of `conversation` the hub published last.
     func tuneFeed(_ conversation: Int64) -> TuneFeed? { snapshot.tuneFeeds[conversation] }
@@ -248,6 +258,9 @@ final class TuneChatClient: ChatClient {
         case let .turn(request) where request.mode == .send:
             guard isConnected else { return offlineRefusal }
             return try await turn(request)
+        case let .attach(conversationID, .sealedUpload(upload)) where watchman != nil:
+            guard isConnected else { return offlineRefusal }
+            return await sender.attach(upload, conversationID: conversationID)
         case let .cancel(conversationID, turnID):
             guard tuneFeed(conversationID)?.ownTurnID(deviceID: deviceID) == turnID else { return unsupported }
             guard isConnected else { return offlineRefusal }
@@ -280,6 +293,8 @@ final class TuneChatClient: ChatClient {
 
     /// `tune_turn`, kept in `chat_outgoing` until applied. The applied answer carries no turn id for the model to
     /// keep: Stop comes from the record alone (`chatFeed`), so a stale id never offers Stop on someone else's turn.
+    /// Its `owner_message_id` goes on as the started turn's message (empty turn id, no reply id): the provisional
+    /// bubble then waits for that row, never an older one with the same text.
     private func turn(_ request: ChatTurnRequest) async throws -> ChatEcho {
         // One turn at a time: a fixed answer while a send of this chat is still on its way waits (the hold says so).
         guard !sender.isSending(request.conversationID) else {
@@ -288,16 +303,36 @@ final class TuneChatClient: ChatClient {
         // A fixed answer (a card's) carries no draft: nothing of the kept draft is settled by it; nor is it by a queued
         // message, whose text left the field when it was queued.
         let draft = request.draft.map { ChatDraft(text: $0.text, quotes: $0.quoteDrafts) }
+        // Only the Watchman chat takes files: the composer's own send carries the staged pills (a queued message only
+        // the files frozen with it), as the main chat's `RelayChatClient.turn` picks them.
+        let frozenKey = watchman == nil ? nil : request.draft?.frozenFilesKey
+        let files: [ComposerAttachment] = if let frozenKey {
+            center?.drafts.frozenFiles(frozenKey) ?? []
+        } else if watchman != nil, request.draft != nil {
+            center?.drafts.draft(request.conversationID).attachments ?? []
+        } else {
+            []
+        }
+        if let over = ComposerAttachment.overCap(files) { return over }
         let send = ChatSendCoordinator.Request(
-            conversationID: request.conversationID, text: request.text, draft: draft, restoresDraft: false, tune: true,
+            conversationID: request.conversationID, text: request.text, attachments: files, draft: draft,
+            attachmentIDs: watchman == nil ? [] : request.attachmentIDs, restoresDraft: false, tune: true,
             queued: request.draft?.queued ?? false
         )
         switch await sender.sendTurn(send, clientKey: request.clientKey) {
-        case .applied: return .applied(.none)
+        case let .applied(_, result):
+            if let frozenKey { center?.drafts.forgetFrozenFiles(frozenKey) }
+            guard case let .integer(id)? = result?["owner_message_id"], id > 0 else { return .applied(.none) }
+            return .applied(.turn(ChatTurnStarted(userMessageID: id, assistantMessageID: 0, turnID: "")))
+        case .refused(.attachmentMissing, _):
+            center?.drafts.dropSent(files, frozenKey: frozenKey)
+            return .refused(code: "attachment_missing", message: Self.filesExpiredLine)
         case let .refused(reason, message): return RelayChatClient.refusal(reason, message)
         case .lost: throw RelayAnswerLost()
         }
     }
+
+    static let filesExpiredLine = "Attached files expired — attach them again"
 
     private func answer<P: ActionParams>(
         of params: P,

@@ -8,7 +8,26 @@ A handed session used to show a terminal you were not meant to type in. The view
 ## How it works
 <!-- learn: none -->
 ### The chat
-Talk to Watchman about the goal: ask how far it is, or ask it to change the goal, the criteria, its instruction, or to send the agent a line. Each change is a card that runs only when you press **Approve**; a line to the agent is typed only while Watchtower runs on this Mac. Each decision Watchman makes shows in the chat as one line with **OK** and **Correct…**, as in the journal. The line under the chat says what the agent is doing now.
+Talk to Watchman about the goal: ask how far it is, or ask it to change the goal, the criteria or its instruction. By default it acts right away, with no card to approve, and the chat shows what it did and what it replaced ("Was: …"). A tool you unchecked under **Watchman** in **Run without approval in:** (Settings → Profile → Assistant tools), or that was already set that way, still waits for **Approve**. Attach a screenshot, a PDF or a text file as in any chat: the paperclip, drag and drop, or paste on the Mac; the photo button or paste on the phone. A file goes with a message, so type a line too: Send stays off for files alone.
+
+### What the chat does to the goal's sessions
+<!-- learn
+id: watchman-view-session-control
+title: Let Watchman run the goal's sessions
+text: Ask the chat to stop, restart, start or close a session under the goal, or to answer its question.
+area: development
+level: power
+kind: feature
+since: next
+-->
+It sees the goal's sessions, including sub-sessions and finished ones, and can **stop**, **restart**, **start**, **close** and message them, and answer their questions. It touches only sessions under this goal, and it does not start a session handed to Watchman: ask the chat in the workbench's [Watchman tab](watchman-tab.md) for that. A line to an agent is typed into the session and sent when the session can take it. Taking the session back from Watchman before then drops the line, or leaves it typed but not sent if the take-back lands during the paste; taking the session back does not cancel a message to a session still under the goal. Such a message is not promised to arrive: it fails if the session is not running when its turn comes, or after 24 hours held, and it can end up typed in the prompt but not sent. The chat is not told: text left in the session's prompt was typed but not sent, while an empty prompt can still mean the line is waiting its turn. A restarted sub-session keeps its parent; one started without a target cannot be restarted, so ask for a new one.
+
+**Close** never loses unmerged work: a branch or worktree with unmerged work stays, and so does the session's row until you close it again. A session with sub-sessions keeps its row until they are gone, and a close is refused while one of them is running or still starting.
+
+On the iPhone the chat needs the phone's grants. Messaging, stopping, closing a session and sending the agent a line need typing. Starting or restarting needs starting sessions and typing. Answering a question, and changing the goal or the instruction, need permissions. Without the grant that step is refused.
+
+### Decisions in the chat
+Each decision Watchman makes shows in the chat as one line with **OK** and **Correct…**, as in the journal. The line under the chat says what the agent is doing now.
 
 ### The side panel
 - **Goal**, with its target's link. The line under it ("Working", the criteria met, the tasks merged) opens Progress.
@@ -24,7 +43,7 @@ The line under the goal opens the whole picture: the counters, a table of tasks 
 When every criterion is met, Watchman stops, gives the session back and posts a report in the chat: the criteria, the tasks merged, its decisions, and what is left for you (for example, merging the umbrella into main). **Finish session** cleans the session up, **New goal…** hands it over again, **Progress ›** shows how it got there. The view stays as it is after a restart, so you can read the report before you go back to the terminal.
 
 ### On the iPhone
-A session handed over with a goal opens a Watchman chat on the phone, with the goal, Progress and the criteria one tap away. **Hand to Watchman** is in the session's **⋯** menu. **OK** and **Correct…** on a decision work there too: the phone sends your judgement, and the first one wins, wherever it was made. A correction is typed into the session only by your Mac, only into the live session, and only while the phone may type into it; until your Mac reports, the phone says "Saved. Your tower sends it to the session when it can."; if your Mac could not send it, the decision says "Not sent — …" with the reason, and you press **Retry** in the journal on your Mac. The automatic send never starts a new session and never touches the clipboard, and each time it tries to send a correction it checks again that the phone may still type into the session.
+A session handed over with a goal opens a Watchman chat on the phone, with the goal, Progress and the criteria one tap away. **Hand to Watchman** is in the session's **⋯** menu. The changes Watchman proposes in its chat are cards there too, with **Approve** and **Reject**, as soon as the chat shows them. **OK** and **Correct…** on a decision work there too: the phone sends your judgement, and the first one wins, wherever it was made. A correction is typed into the session only by your Mac, only into the live session, and only while the phone may type into it; until your Mac reports, the phone says "Saved. Your tower sends it to the session when it can."; if your Mac could not send it, the decision says "Not sent — …" with the reason, and you press **Retry** in the journal on your Mac. The automatic send never starts a new session and never touches the clipboard, and each time it tries to send a correction it checks again that the phone may still type into the session.
 
 ## Using it
 <!-- learn: none -->
@@ -39,6 +58,8 @@ A session handed over with a goal opens a Watchman chat on the phone, with the g
 - "Couldn't read the goal again — this may be out of date": the panel shows the last good read; it reads again by itself.
 - "Couldn't read the progress": press **Retry**.
 - "The chat is off": the app could not open the chat; the panel still works.
+- "Attached files expired — attach them again": a file you attached was removed before you sent it (files left unsent for a week are cleared); your text is still in the field.
+- "images need a provider that reads them" (or "PDFs need …") under your message: the AI provider in use cannot read that file; remove the file, or switch the provider in Settings.
 - "A Watchman decision no longer shown here" on the phone: your tower refused a judgement after its decision left the chat, or after **Take back**; it stays over the session until **Dismiss**.
 - A session handed over without a goal keeps the plain look: what it was handed over through, and its links.
 

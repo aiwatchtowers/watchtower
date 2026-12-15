@@ -17,6 +17,9 @@ public struct ChatComposerFieldConfig {
     /// Content outside the text that is also sent (the quote batch, the Workchat's files): Send is on with an
     /// empty field.
     public var hasPendingContent = false
+    /// Files alone never make a message: Send needs text (the Watchman chat, whose turn is the owner's words; the
+    /// main chat sends a message of files only).
+    public var filesNeedText = false
     /// The field takes the keyboard as it is made (the ⌘/ panel).
     public var autoFocus = false
     /// Each new value puts the keyboard in the field, caret at the end.
@@ -64,6 +67,7 @@ public struct ChatComposerFieldConfig {
         attachUnavailableReason: String? = nil,
         pdfUnavailableReason: String? = nil,
         hasPendingContent: Bool = false,
+        filesNeedText: Bool = false,
         autoFocus: Bool = false,
         focusRequest: UUID? = nil,
         sendBlocked: Bool = false,
@@ -82,6 +86,7 @@ public struct ChatComposerFieldConfig {
         self.attachUnavailableReason = attachUnavailableReason
         self.pdfUnavailableReason = pdfUnavailableReason
         self.hasPendingContent = hasPendingContent
+        self.filesNeedText = filesNeedText
         self.autoFocus = autoFocus
         self.focusRequest = focusRequest
         self.sendBlocked = sendBlocked
@@ -503,11 +508,11 @@ public struct ChatComposerField: View {
         }
     }
 
-    /// A message may carry only attachments, or only pending content (no text).
+    /// A message may carry only attachments (unless the surface's files need text), or only pending content.
     private var canSend: Bool {
         guard !config.sendBlocked else { return false }
-        return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty
-            || config.hasPendingContent
+        return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || (!attachments.isEmpty && !config.filesNeedText) || config.hasPendingContent
     }
 
     private var buttonMode: ComposerButtonMode {

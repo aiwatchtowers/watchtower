@@ -1,3 +1,4 @@
+import ChatUI
 import SwiftUI
 import WatchtowerKit
 import WatchtowerSync
@@ -108,7 +109,7 @@ struct SessionChatView: View {
             .padding(.horizontal, Spacing.large)
             .padding(.vertical, Spacing.regular)
         }
-        .defaultScrollAnchor(.bottom)
+        .bottomAnchoredScroll()
     }
 }
 

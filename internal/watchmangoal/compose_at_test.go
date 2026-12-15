@@ -1,0 +1,15 @@
+package watchmangoal
+
+import (
+	"context"
+	"time"
+
+	"watchtower/internal/db"
+)
+
+// composeAt is Compose at a fixed time with no session host.
+func composeAt(ctx context.Context, d *db.DB, conv int64, turnID, text string, withTools bool, now time.Time,
+	activity ActivityFunc, logf func(string, ...any)) (system, prompt string, err error) {
+	system, prompt, _, err = composeWorkbenchAt(ctx, d, conv, turnID, text, withTools, now, activity, nil, logf)
+	return system, prompt, err
+}

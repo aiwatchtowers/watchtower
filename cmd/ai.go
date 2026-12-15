@@ -77,6 +77,10 @@ var (
 	aiFlagPersist bool
 	// aiQueryOwnerText is --prompt-stdin's owner_text (--persist only).
 	aiQueryOwnerText *string
+	// aiFlagAttachments are the chat_attachments rows (pending, of
+	// --conversation) the owner's new message binds (--persist only). Ids
+	// only: a file's path and bytes never ride argv (CHAT-04).
+	aiFlagAttachments []int64
 	// aiFlagConnectService and aiFlagConnectMode are --tools connect's
 	// service (a connectplay service id) and mode (browser|words).
 	aiFlagConnectService string
@@ -203,6 +207,8 @@ func init() {
 		"run, like --read-folder, in the folder diff review round N was taken from; exit 2 if it is no such round")
 	aiQueryCmd.Flags().BoolVar(&aiFlagPersist, "persist", false,
 		"save the turn's rows here (an embedded chat): needs --events v2, --conversation and --turn; owner_text rides --prompt-stdin")
+	aiQueryCmd.Flags().Int64SliceVar(&aiFlagAttachments, "attachment", nil,
+		"with --persist: a pending chat attachment (its id) the owner's message carries; repeatable")
 	aiQueryCmd.Flags().StringVar(&aiFlagCompose, "compose", "",
 		"build the turn's prompts from the database ("+composeKindNames()+"; with --persist): stdin's prompt is the owner's text, and no system_prompt")
 	aiQueryCmd.Flags().Int64Var(&aiFlagExpectReply, "expect-reply", 0,
@@ -398,10 +404,11 @@ func runAIQuery(cmd *cobra.Command, args []string) error {
 		emitError(enc, err.Error())
 		return nil
 	}
-	if aiFlagCompose == db.OrchestratorContextType {
-		// The console chat acts without a card, so only the owner starts
-		// its turn: never an agent's shell (spec §6.2, Binding).
-		if err := refuseUnderAgent("start a project console turn"); err != nil {
+	if ownerTurnCompose(aiFlagCompose) {
+		// The console chat and the goal chat's session tools act without a
+		// card, so only the owner starts their turn: never an agent's shell
+		// (spec §6.2, Binding; 2026-12-13-watchman-chat-session-control §4).
+		if err := refuseUnderAgent("start an owner's chat turn"); err != nil {
 			return err
 		}
 	}
@@ -504,10 +511,10 @@ func runAIQuery(cmd *cobra.Command, args []string) error {
 	}
 
 	queryOpts.ReadFolder, queryOpts.ToolEvents = readFolder, aiFlagEvents == "v2"
-	if aiFlagCompose == db.OrchestratorContextType && aiFlagTools == "chat" {
-		// The console chat's MCP child checks this turn and reads its
-		// access from the turn's row (checkOrchestratorBinding); only the
-		// turn id rides the environment.
+	if ownerTurnCompose(aiFlagCompose) && aiFlagTools == "chat" {
+		// The console's or goal chat's MCP child checks this turn and reads
+		// its access from the turn's row (checkOrchestratorBinding); only
+		// the turn id rides the environment.
 		if err := os.Setenv(orchestrator.TurnEnv, aiFlagTurn); err != nil {
 			emitError(enc, fmt.Sprintf("setting %s: %v", orchestrator.TurnEnv, err))
 			return nil
@@ -534,6 +541,13 @@ func runAIQuery(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
+	// A file the provider cannot take is refused before the turn is
+	// written (spec G3): the owner's text and files stay in the draft.
+	if err := precheckQueryFiles(ctx, dbPath, aiClient); err != nil {
+		emitComposeError(enc, err)
+		return nil
+	}
+
 	var persisted *queryPersist
 	if aiFlagPersist {
 		// The owner's row and the reply's placeholder are on disk before the
@@ -550,7 +564,12 @@ func runAIQuery(cmd *cobra.Command, args []string) error {
 		defer persisted.close()
 	}
 
-	textCh, errCh, sidCh := queryStream(ctx, aiClient, systemPrompt, prompt, aiFlagSessionID)
+	// The owner's files go to the provider as it takes them (claude: content
+	// blocks; codex: --image temp files; text files inline). The precheck
+	// above refused a new message's file the provider cannot take; a Retry's
+	// files, or a routed attempt's leaf, can still fail the written turn.
+	textCh, errCh, sidCh, releaseFiles := turnStream(ctx, aiClient, systemPrompt, prompt, aiFlagSessionID, persisted.files())
+	defer releaseFiles()
 
 	if aiFlagEvents == "v2" {
 		streamQueryV2Observed(os.Stdout, v2TurnID(), textCh, errCh, sidCh, persisted.observer(ctx))
@@ -834,9 +853,14 @@ func streamQueryV2Observed(w io.Writer, turnID string, textCh <-chan ai.StreamCh
 }
 
 // queryErrorClass is a failed query's code, reason and retry hint: the
-// router's deferral is "quota_wait", anything else chat.ClassifyFailure (a
-// typed failure first, the Claude text matcher only for an untyped error).
+// router's deferral is "quota_wait", a refused file attachment_unsupported,
+// anything else chat.ClassifyFailure (a typed failure first, the Claude text
+// matcher only for an untyped error).
 func queryErrorClass(err error) (code, reason string, retryable bool) {
+	var refused *chat.AttachmentError
+	if errors.As(err, &refused) {
+		return chat.CodeAttachmentUnsupported, "", false // a file this provider cannot take: retrying the same turn fails again
+	}
 	code, reason, retryable = chat.ClassifyFailure(err)
 	if errors.Is(err, providerrouting.ErrDeferred) {
 		return code, "quota_wait", false

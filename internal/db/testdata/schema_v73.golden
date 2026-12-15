@@ -3249,7 +3249,7 @@ state TEXT NOT NULL DEFAULT 'queued' CHECK (state IN ('queued','delivering','del
 reason TEXT NOT NULL DEFAULT '',
 delivered_at TEXT,
 prompt_cleared_at TEXT
-)
+, goal_target_id INTEGER, goal_armed INTEGER NOT NULL DEFAULT 0)
 
 table	session_outside_touches
 CREATE TABLE session_outside_touches (
@@ -4209,6 +4209,8 @@ trigger	chat_attachments_media
 CREATE TRIGGER chat_attachments_media AFTER INSERT ON chat_attachments
 WHEN NEW.conversation_id IS NOT NULL
 AND NEW.mime IN ('image/png','image/jpeg','image/gif','image/webp')
+AND NOT EXISTS (SELECT 1 FROM chat_conversations c
+WHERE c.id = NEW.conversation_id AND c.context_type = 'watchman_goal')
 BEGIN
 INSERT INTO media_items (kind, parent_kind, parent_key, chat_attachment_id, locator, name,
 media_type, size_bytes, scope, from_owner, content_at)
@@ -7084,6 +7086,8 @@ GROUP BY up.ancestor
 8	reason	TEXT	notnull=1	dflt=''	pk=0
 9	delivered_at	TEXT	notnull=0	dflt=NULL	pk=0
 10	prompt_cleared_at	TEXT	notnull=0	dflt=NULL	pk=0
+11	goal_target_id	INTEGER	notnull=0	dflt=NULL	pk=0
+12	goal_armed	INTEGER	notnull=1	dflt=0	pk=0
 
 ## session_outside_touches
 0	session_id	INTEGER	notnull=1	dflt=NULL	pk=1

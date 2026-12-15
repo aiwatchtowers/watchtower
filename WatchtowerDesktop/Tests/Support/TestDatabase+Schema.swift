@@ -2615,7 +2615,7 @@ CREATE TABLE IF NOT EXISTS session_messages (
     reason            TEXT NOT NULL DEFAULT '',
     delivered_at      TEXT,
     prompt_cleared_at TEXT
-);
+, goal_target_id INTEGER, goal_armed INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS session_outside_touches (
     session_id INTEGER NOT NULL REFERENCES terminal_sessions(id) ON DELETE CASCADE,
     repo_root  TEXT NOT NULL,
@@ -3606,15 +3606,6 @@ BEGIN
     INSERT INTO kb_dirty (source, key) VALUES (OLD.kb_source, OLD.kb_ref)
         ON CONFLICT (source, key) DO UPDATE SET gen = gen + 1;
 END;
-CREATE TRIGGER IF NOT EXISTS chat_attachments_media AFTER INSERT ON chat_attachments
-WHEN NEW.conversation_id IS NOT NULL
- AND NEW.mime IN ('image/png','image/jpeg','image/gif','image/webp')
-BEGIN
-    INSERT INTO media_items (kind, parent_kind, parent_key, chat_attachment_id, locator, name,
-                             media_type, size_bytes, scope, from_owner, content_at)
-    VALUES ('image', 'chat', 'chat:' || NEW.id, NEW.id, NEW.path, NEW.name,
-            NEW.mime, NEW.size, 'owner', 1, strftime('%Y-%m-%dT%H:%M:%SZ','now'));
-END;
 CREATE TRIGGER IF NOT EXISTS project_target_images_media AFTER INSERT ON project_target_images
 BEGIN
     INSERT INTO media_items (kind, parent_kind, parent_key, target_image_id, locator, name,
@@ -3708,6 +3699,17 @@ BEGIN
     DELETE FROM chat_conversations WHERE context_type = 'watchman_goal' AND context_id = CAST(OLD.id AS TEXT);
     DELETE FROM chat_queued_drafts
     WHERE substr(surface_key, 1, length('watchman_goal.' || OLD.id || '.')) = 'watchman_goal.' || OLD.id || '.';
+END;
+CREATE TRIGGER IF NOT EXISTS chat_attachments_media AFTER INSERT ON chat_attachments
+WHEN NEW.conversation_id IS NOT NULL
+ AND NEW.mime IN ('image/png','image/jpeg','image/gif','image/webp')
+ AND NOT EXISTS (SELECT 1 FROM chat_conversations c
+                 WHERE c.id = NEW.conversation_id AND c.context_type = 'watchman_goal')
+BEGIN
+    INSERT INTO media_items (kind, parent_kind, parent_key, chat_attachment_id, locator, name,
+                             media_type, size_bytes, scope, from_owner, content_at)
+    VALUES ('image', 'chat', 'chat:' || NEW.id, NEW.id, NEW.path, NEW.name,
+            NEW.mime, NEW.size, 'owner', 1, strftime('%Y-%m-%dT%H:%M:%SZ','now'));
 END;
 """#
 }

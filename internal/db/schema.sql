@@ -2904,7 +2904,10 @@ CREATE INDEX IF NOT EXISTS idx_owner_asks_session ON owner_asks(session_id);
 -- why (typed_not_submitted, not_running, unknown_after_restart, …).
 -- prompt_cleared_at: on a typed_not_submitted row, when the text left the
 -- receiver's prompt; NULL while it may still sit there. The text is never
--- indexed and never leaves the Mac.
+-- indexed and never leaves the Mac. goal_target_id (00234): a Watchman goal
+-- chat's line, typed only while the receiver is still the goal's — handed
+-- over when goal_armed = 1, else in the goal's session tree; NULL for every
+-- other sender.
 CREATE TABLE IF NOT EXISTS session_messages (
     id                INTEGER PRIMARY KEY AUTOINCREMENT,
     workbench_id      INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -2916,7 +2919,9 @@ CREATE TABLE IF NOT EXISTS session_messages (
     state             TEXT NOT NULL DEFAULT 'queued' CHECK (state IN ('queued','delivering','delivered','failed')),
     reason            TEXT NOT NULL DEFAULT '',
     delivered_at      TEXT, -- when it was delivered (RFC 3339 UTC); NULL otherwise
-    prompt_cleared_at TEXT
+    prompt_cleared_at TEXT,
+    goal_target_id    INTEGER,
+    goal_armed        INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_session_messages_state ON session_messages(state);
 CREATE INDEX IF NOT EXISTS idx_session_messages_to ON session_messages(to_session_id, state);
@@ -3852,9 +3857,12 @@ BEGIN
     INSERT INTO kb_dirty (source, key) VALUES (OLD.kb_source, OLD.kb_ref)
         ON CONFLICT (source, key) DO UPDATE SET gen = gen + 1;
 END;
+-- A Watchman goal chat's files are that turn's input, not knowledge (00233, #3001).
 CREATE TRIGGER IF NOT EXISTS chat_attachments_media AFTER INSERT ON chat_attachments
 WHEN NEW.conversation_id IS NOT NULL
  AND NEW.mime IN ('image/png','image/jpeg','image/gif','image/webp')
+ AND NOT EXISTS (SELECT 1 FROM chat_conversations c
+                 WHERE c.id = NEW.conversation_id AND c.context_type = 'watchman_goal')
 BEGIN
     INSERT INTO media_items (kind, parent_kind, parent_key, chat_attachment_id, locator, name,
                              media_type, size_bytes, scope, from_owner, content_at)

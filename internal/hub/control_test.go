@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"watchtower/internal/db"
 	"watchtower/internal/hub/link"
 	"watchtower/internal/hub/secure"
 	hubslices "watchtower/internal/hub/slices"
@@ -462,6 +463,51 @@ func TestDesktopWatchHearsBringForward(t *testing.T) {
 	}
 }
 
+// TestNotificationsOffFlipReachesTheDesktopWatchAsAStatusEvent: the status
+// itself is unchanged, so setStatus stays quiet; the seam sends the event.
+func TestNotificationsOffFlipReachesTheDesktopWatchAsAStatusEvent(t *testing.T) {
+	w := &pairListener{queue: make(chan ControlAnswer, 4)}
+	s := &supervisor{o: Options{Dir: t.TempDir()}, pairs: map[*pairListener]bool{}, watches: map[*pairListener]bool{w: true}}
+	s.setStatus(Status{State: StateRunning})
+	<-w.queue
+	h := &hubRuntime{sup: s}
+	h.notificationsOffChanged("AAAA")
+	select {
+	case a := <-w.queue:
+		if a.Event != EventStatus || a.State != StateRunning {
+			t.Fatalf("event = %+v", a)
+		}
+	default:
+		t.Fatal("no status event")
+	}
+	(&hubRuntime{}).notificationsOffChanged("AAAA") // no supervisor: no panic
+}
+
+// TestNotificationsOffFlipHoldsTheStatusLockThroughTheNotify: between reading
+// the status and queueing the event no setStatus can run, so a status change
+// racing a flip is always queued after the flip's event (the watcher ends on
+// the new status).
+func TestNotificationsOffFlipHoldsTheStatusLockThroughTheNotify(t *testing.T) {
+	w := &pairListener{queue: make(chan ControlAnswer, 4)}
+	s := &supervisor{o: Options{Dir: t.TempDir()}, pairs: map[*pairListener]bool{}, watches: map[*pairListener]bool{w: true}}
+	s.setStatus(Status{State: StateRunning})
+	<-w.queue
+	h := &hubRuntime{sup: s}
+	h.afterStatusRead = func() {
+		if s.statusMu.TryLock() {
+			s.statusMu.Unlock()
+			t.Error("statusMu is free between the read and the notify")
+		}
+	}
+	h.notificationsOffChanged("AAAA")
+	// The status moves on afterwards: its event is the last one.
+	s.setStatus(Status{State: StatePaused})
+	first, last := <-w.queue, <-w.queue
+	if first.Event != EventStatus || first.State != StateRunning || last.State != StatePaused {
+		t.Fatalf("events = %+v then %+v", first, last)
+	}
+}
+
 // TestPairSASAnswerCarriesTypingRequested: the pairing stream's sas answer
 // carries the phone's typing request from the event (#2865).
 func TestPairSASAnswerCarriesTypingRequested(t *testing.T) {
@@ -481,5 +527,89 @@ func TestPairSASAnswerCarriesTypingRequested(t *testing.T) {
 	}
 	if sas.Event != link.EventSAS || m["typing_requested"] != true {
 		t.Fatalf("sas answer %s, want typing_requested true", b)
+	}
+}
+
+// sessionClosedDB is a hub database holding session 7 of workbench 1
+// (session 9 has no row).
+func sessionClosedDB(t *testing.T) *db.DB {
+	t.Helper()
+	d := db.OpenTestDB(t)
+	for _, q := range []string{
+		`INSERT INTO projects(id, name, folder_path) VALUES (1, 'acme', '/tmp/acme')`,
+		`INSERT INTO terminal_sessions(id, project_id, kind, title, folder_path, claude_session_id) VALUES (7, 1, 'claude', 't', '/tmp/acme', 'sid-7')`,
+	} {
+		if _, err := d.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return d
+}
+
+// TestControl_SessionClosedRelaysEvent: a session_closed request (the
+// Watchman goal chat's close_session, spec 2026-12-13 §3.6) for a row gone
+// from the hub's database reaches every desktop watch as the phone close's
+// session_closed event, ids only.
+func TestControl_SessionClosedRelaysEvent(t *testing.T) {
+	w := &pairListener{queue: make(chan ControlAnswer, 1)}
+	s := &supervisor{o: Options{Dir: t.TempDir(), DB: sessionClosedDB(t)}, pairs: map[*pairListener]bool{}, watches: map[*pairListener]bool{w: true}}
+	if a := s.handle(ControlRequest{Op: OpSessionClosed, WorkbenchID: 3, SessionID: 9}, nil); !a.OK || a.Error != "" {
+		t.Fatalf("session_closed answer = %+v, want ok", a)
+	}
+	raw, err := json.Marshal(<-w.queue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(raw) != `{"event":"session_closed","ok":true,"workbench_id":3,"session_id":9}` {
+		t.Errorf("session_closed = %s", raw)
+	}
+	if opClass(OpSessionClosed) != OpSessionClosed {
+		t.Errorf("opClass(session_closed) = %q", opClass(OpSessionClosed))
+	}
+}
+
+// TestControl_SessionClosedRowStillThereRefused: a session_closed for a row
+// still in the hub's database (marked for deletion or not) is bad_request
+// and relays nothing, so the Desktop never drops a live row; with no
+// database it fails and relays nothing either.
+func TestControl_SessionClosedRowStillThereRefused(t *testing.T) {
+	w := &pairListener{queue: make(chan ControlAnswer, 3)}
+	d := sessionClosedDB(t)
+	s := &supervisor{o: Options{Dir: t.TempDir(), DB: d}, pairs: map[*pairListener]bool{}, watches: map[*pairListener]bool{w: true}}
+	if a := s.handle(ControlRequest{Op: OpSessionClosed, WorkbenchID: 1, SessionID: 7}, nil); a.OK || a.Error != ErrClassBadRequest {
+		t.Errorf("row present: answer = %+v, want bad_request", a)
+	}
+	if _, err := d.Exec(`UPDATE terminal_sessions SET delete_requested_at = '2026-12-10T12:00:00Z' WHERE id = 7`); err != nil {
+		t.Fatal(err)
+	}
+	if a := s.handle(ControlRequest{Op: OpSessionClosed, WorkbenchID: 1, SessionID: 7}, nil); a.OK || a.Error != ErrClassBadRequest {
+		t.Errorf("row marked: answer = %+v, want bad_request", a)
+	}
+	noDB := &supervisor{o: Options{Dir: t.TempDir()}, pairs: map[*pairListener]bool{}, watches: map[*pairListener]bool{w: true}}
+	if a := noDB.handle(ControlRequest{Op: OpSessionClosed, WorkbenchID: 1, SessionID: 9}, nil); a.OK || a.Error != ErrClassFailed {
+		t.Errorf("no database: answer = %+v, want failed", a)
+	}
+	if len(w.queue) != 0 {
+		t.Errorf("a refused session_closed sent %d events", len(w.queue))
+	}
+}
+
+// TestControl_SessionClosedBadIDsRefused: a session_closed without both ids
+// is bad_request and sends no event.
+func TestControl_SessionClosedBadIDsRefused(t *testing.T) {
+	w := &pairListener{queue: make(chan ControlAnswer, 3)}
+	s := &supervisor{o: Options{Dir: t.TempDir()}, pairs: map[*pairListener]bool{}, watches: map[*pairListener]bool{w: true}}
+	for _, r := range []ControlRequest{
+		{Op: OpSessionClosed},
+		{Op: OpSessionClosed, WorkbenchID: 3},
+		{Op: OpSessionClosed, SessionID: 9},
+		{Op: OpSessionClosed, WorkbenchID: -1, SessionID: 9},
+	} {
+		if a := s.handle(r, nil); a.OK || a.Error != ErrClassBadRequest {
+			t.Errorf("%+v answer = %+v, want bad_request", r, a)
+		}
+	}
+	if len(w.queue) != 0 {
+		t.Errorf("a refused session_closed sent %d events", len(w.queue))
 	}
 }

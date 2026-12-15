@@ -146,18 +146,19 @@ type actionRow struct {
 	Tool, ArgsJSON, ResultJSON, Reason, Status, Error string
 	ContextType, ContextID, CreatedAt                 string
 	External                                          bool
+	Surface                                           string
 }
 
 func actionRowOfOpen(o db.OpenApproval) actionRow {
 	return actionRow{ID: o.ID, Tool: o.Tool, ArgsJSON: o.ArgsJSON, ResultJSON: o.ResultJSON, Reason: o.Reason,
 		Status: o.Status, Error: o.Error, ContextType: o.ContextType, ContextID: o.ContextID, CreatedAt: o.CreatedAt,
-		External: o.External}
+		External: o.External, Surface: o.Surface}
 }
 
 func actionRowOf(a db.AgentAction) actionRow {
 	return actionRow{ID: a.ID, Tool: a.Tool, ArgsJSON: a.ArgsJSON, ResultJSON: a.ResultJSON, Reason: a.Reason,
 		Status: a.Status, Error: a.Error, ContextType: a.ContextType, ContextID: a.ContextID, CreatedAt: a.CreatedAt,
-		External: a.External}
+		External: a.External, Surface: a.Surface}
 }
 
 // actionCard is a proposal's native card (a<id>): the folder row's title,
@@ -190,7 +191,7 @@ func (s *snapshot) approvalOf(a actionRow) *api.Approval {
 		Tool: a.Tool, Title: t.Title, Summary: strings.Join(t.Summary, "\n"),
 		ArgsSHA256: tools.ArgsSHA256(a.ArgsJSON), Status: a.Status, Error: a.Error,
 		Proposer: s.proposer(a), Reason: a.Reason, EditOnMac: t.EditOnMac && a.Status == "pending",
-		Recipient:  t.Recipient,
+		Recipient: t.Recipient, Surface: a.Surface,
 		Disclosure: t.Disclosure, RecipeText: t.RecipeText, Diff: t.Diff, External: a.External,
 		NeedsWorkspace: a.Status == "pending" && tools.SlackSendNeedsWorkspace(a.Tool, a.ArgsJSON),
 	}

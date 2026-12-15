@@ -82,6 +82,101 @@ final class ChatSendTests: XCTestCase {
         XCTAssertEqual(reopened.draft, "and Q4")
     }
 
+    /// A file on its way to the hub, then the composer's Send of `text` on chat 7; returns once the turn is sent.
+    private func sendWithAFile(_ center: ChatsCenter, _ composer: ChatComposerModel, uploaded: @escaping () -> [ChatAttachmentUploadPayload])
+        async throws -> Task<Bool, Never> {
+        XCTAssertNil(center.attach(data: Data("notes".utf8), fileName: "notes.md", conversation: 7))
+        composer.draft = "Read this"
+        let send = Task { await composer.send() }
+        try await poll({ uploaded().count == 1 }, "upload sent")
+        var echo = try XCTUnwrap(uploaded().first)
+        echo.status = .applied
+        echo.attachmentID = 501
+        center.sending.receiveUpload(echo)
+        try await poll({ (try? self.recorder.params(ChatTurnParams.self).count) == 1 }, "turn sent")
+        return send
+    }
+
+    /// #3015: an applied send takes only its own files out of the draft; a pill added while it was on its way stays.
+    func testAFileAddedDuringTheSendStaysOnceItIsApplied() async throws {
+        var uploaded: [ChatAttachmentUploadPayload] = []
+        let center = ChatFixture.center(recorder, sleeper: sleeper, uploads: ChatUploads { payload, _ in uploaded.append(payload) })
+        let (_, composer) = screen(center, ChatRoute(id: 7))
+        let send = try await sendWithAFile(center, composer) { uploaded }
+        XCTAssertNil(center.attach(data: Data("later".utf8), fileName: "later.md", conversation: 7))
+        center.receiveApplied(applied(1, kind: .chatTurn, result: ["user_message_id": .integer(5)]))
+        await send.value
+        XCTAssertEqual(center.drafts.draft(7).attachments.map(\.name), ["later.md"], "the later pill stays, the sent one goes")
+        XCTAssertEqual(center.drafts.draft(7).attachments.first?.state, .ready)
+    }
+
+    /// #3015: the hub no longer holds a file the main chat's turn names (`attachment_missing`): the sent pills go
+    /// with the Watchman chat's line, the text stays, a pill added during the send stays.
+    func testMissingFilesDropTheSentPillsKeepTheText() async throws {
+        var uploaded: [ChatAttachmentUploadPayload] = []
+        let center = ChatFixture.center(recorder, sleeper: sleeper, uploads: ChatUploads { payload, _ in uploaded.append(payload) })
+        let (_, composer) = screen(center, ChatRoute(id: 7))
+        let send = try await sendWithAFile(center, composer) { uploaded }
+        XCTAssertNil(center.attach(data: Data("later".utf8), fileName: "later.md", conversation: 7))
+        var snapshot = center.snapshot
+        snapshot.failures = [RecordingChatSender.actionID(1): ChatActionFailure(reason: .attachmentMissing, message: "An attached file is gone")]
+        center.apply(snapshot)
+        await send.value
+        XCTAssertEqual(composer.draft, "Read this", "the text comes back")
+        XCTAssertEqual(composer.line, TuneChatClient.filesExpiredLine)
+        XCTAssertEqual(center.drafts.draft(7).attachments.map(\.name), ["later.md"])
+    }
+
+    /// #3015: a new chat's first turn refused as `attachment_missing` drops the pills from the chat the draft moved to.
+    func testMissingFilesOnANewChatDropThePillsWhereTheDraftMoved() async throws {
+        var uploaded: [ChatAttachmentUploadPayload] = []
+        let center = ChatFixture.center(recorder, sleeper: sleeper, uploads: ChatUploads { payload, _ in uploaded.append(payload) })
+        let (_, composer) = screen(center, .new)
+        XCTAssertNil(center.attach(data: Data("notes".utf8), fileName: "notes.md", conversation: 0))
+        composer.draft = "Read this"
+        let send = Task { await composer.send() }
+        try await poll({ !((try? self.recorder.params(ChatNewParams.self)) ?? []).isEmpty }, "chat_new")
+        center.receiveApplied(applied(1, kind: .chatNew, result: ["conversation_id": .integer(88)]))
+        try await poll({ uploaded.count == 1 }, "upload sent")
+        var echo = try XCTUnwrap(uploaded.first)
+        echo.status = .applied
+        echo.attachmentID = 501
+        center.sending.receiveUpload(echo)
+        try await poll({ (try? self.recorder.params(ChatTurnParams.self).count) == 1 }, "turn sent")
+        var snapshot = center.snapshot
+        snapshot.failures = [RecordingChatSender.actionID(2): ChatActionFailure(reason: .attachmentMissing, message: "gone")]
+        center.apply(snapshot)
+        await send.value
+        XCTAssertEqual(composer.line, TuneChatClient.filesExpiredLine)
+        XCTAssertTrue(center.drafts.draft(88).attachments.isEmpty)
+        XCTAssertTrue(center.drafts.draft(0).attachments.isEmpty)
+    }
+
+    /// #3015: a draft takes at most 32 files, the 33rd refused with the cap's line; a draft over the cap (a queued
+    /// message's files back beside newer ones) is refused at Send, nothing uploaded.
+    func testADraftHoldsAtMostThirtyTwoFiles() async throws {
+        var uploaded: [ChatAttachmentUploadPayload] = []
+        let center = ChatFixture.center(recorder, sleeper: sleeper, uploads: ChatUploads { payload, _ in uploaded.append(payload) })
+        for index in 1...ComposerAttachment.fileLimit {
+            XCTAssertNil(center.attach(data: Data("n\(index)".utf8), fileName: "n\(index).md", conversation: 7))
+        }
+        XCTAssertEqual(center.attach(data: Data("x".utf8), fileName: "x.md", conversation: 7), ComposerAttachment.fileLimitNotice)
+        XCTAssertEqual(center.drafts.draft(7).attachments.count, 32)
+        XCTAssertEqual(ComposerAttachment.fileLimitNotice, "Up to 32 files")
+
+        let extra = ComposerAttachment(
+            id: "extra", name: "extra.md", mime: "text/markdown", size: 1, file: URL(fileURLWithPath: "/nonexistent/extra.md")
+        )
+        center.drafts.update(7) { $0.attachments.append(extra) }
+        let (_, composer) = screen(center, ChatRoute(id: 7))
+        composer.draft = "Read these"
+        await composer.send()
+        XCTAssertEqual(composer.line, ComposerAttachment.fileLimitNotice)
+        XCTAssertEqual(composer.draft, "Read these")
+        XCTAssertTrue(uploaded.isEmpty, "nothing goes")
+        XCTAssertTrue(try recorder.params(ChatTurnParams.self).isEmpty)
+    }
+
     func testABusyRefusalPutsTheTextBackWithTheReason() async throws {
         let center = ChatFixture.center(recorder, sleeper: sleeper)
         let (_, composer) = screen(center, ChatRoute(id: 7))
@@ -640,5 +735,25 @@ final class ChatKeptDraftTests: XCTestCase {
         let disappearBody = source[disappear.upperBound...].prefix(200)
         XCTAssertTrue(appearBody.contains("center.composerAppeared(composer)"))
         XCTAssertTrue(disappearBody.contains("center.composerDisappeared(composer)"))
+    }
+}
+
+/// The provisional bubble's stage on the phone (spec 2026-12-13-phone-live-feedback §5): "Tower picked it up" once
+/// the hub's `received` echo is on the queued turn of this send's client key.
+@MainActor
+final class ChatsCenterTests: XCTestCase {
+    private func queued(_ key: String, echo: ActionStatus?) throws -> QueuedChatAction {
+        QueuedChatAction(kind: .chatTurn,
+                         params: try ChatTurnParams(conversationID: 7, mode: .send, text: "Hi", clientKey: key).wireParams(),
+                         echoStatus: echo)
+    }
+
+    func testStageReceivedFromEcho() throws {
+        let center = ChatFixture.center(RecordingChatSender(), sleeper: TickSleeper())
+        center.apply(ChatsSnapshot(queued: ["a1": try queued("k", echo: nil)]))
+        XCTAssertEqual(center.client.sendStage(clientKey: "k"), .sending, "queued, the hub has not said it has it")
+        center.apply(ChatsSnapshot(queued: ["a1": try queued("k", echo: .received)]))
+        XCTAssertEqual(center.client.sendStage(clientKey: "k"), .received)
+        XCTAssertEqual(center.client.sendStage(clientKey: "other"), .sending, "another send's echo is not this one's")
     }
 }
