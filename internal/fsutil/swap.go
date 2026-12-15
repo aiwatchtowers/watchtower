@@ -37,7 +37,7 @@ func SwapFiles(a, b string) error {
 		}
 		return fmt.Errorf("fsutil: swap %s and %s: %w", filepath.Base(a), filepath.Base(b), err)
 	}
-	if err := syncDir(dir); err != nil {
+	if err := SyncDir(dir); err != nil {
 		return fmt.Errorf("fsutil: swap %s and %s: sync directory: %w", filepath.Base(a), filepath.Base(b), err)
 	}
 	return nil
@@ -48,8 +48,8 @@ func swapUnsupported(err error) bool {
 	return errors.Is(err, syscall.ENOTSUP) || errors.Is(err, syscall.EINVAL) || errors.Is(err, syscall.ENOSYS)
 }
 
-// syncDir fsyncs a directory so a rename inside it is durable.
-func syncDir(dir string) error {
+// SyncDir fsyncs a directory so a rename or removal inside it is durable.
+func SyncDir(dir string) error {
 	d, err := os.Open(dir)
 	if err != nil {
 		return err
