@@ -254,9 +254,11 @@ func limits(ctx context.Context, q db.Querier, receiver, wb int64, now time.Time
 // opened true. A session has at most one open wake (the partial unique
 // index): when one is open already, nothing is inserted and its id comes
 // back with opened false — the caller settles it, never launches on it.
-func OpenWake(ctx context.Context, d *db.DB, sessionID, workbenchID int64, now time.Time) (id int64, opened bool, err error) {
-	res, err := d.ExecContext(ctx, `INSERT OR IGNORE INTO session_wakes (session_id, workbench_id, state, created_at)
-		VALUES (?, ?, 'waking', ?)`, sessionID, workbenchID, stamp(now))
+// cause is the queued session_messages row the wake is for (the one whose
+// Wakeable check admitted it); 0 records no cause.
+func OpenWake(ctx context.Context, d *db.DB, sessionID, workbenchID, cause int64, now time.Time) (id int64, opened bool, err error) {
+	res, err := d.ExecContext(ctx, `INSERT OR IGNORE INTO session_wakes (session_id, workbench_id, state, created_at, cause_message_id)
+		VALUES (?, ?, 'waking', ?, NULLIF(?, 0))`, sessionID, workbenchID, stamp(now), cause)
 	if err != nil {
 		return 0, false, fmt.Errorf("opening a wake of session %d: %w", sessionID, err)
 	}
@@ -389,7 +391,7 @@ const WakeListWindow = 7 * 24 * time.Hour
 
 // WakeEntry is one wake as ListWakes reads it: its outcome (State, Reason,
 // FinishedAt; a waking row has none yet) and its cause, the queued row it
-// was for (nil when no such row is left).
+// was opened for (nil when none was recorded or that row is gone).
 type WakeEntry struct {
 	ID           int64
 	SessionID    int64
@@ -401,11 +403,10 @@ type WakeEntry struct {
 	Cause        *WakeCause
 }
 
-// WakeCause is the row a wake was for: the oldest message, finish line or
-// start failure to the session (never a deliverer notice) that was waiting
-// when the wake opened — queued at or before it and not delivered or failed
-// before it (a row that expired later still names its wake). FromSessionID
-// is 0 when the sender row was deleted.
+// WakeCause is the row a wake was opened for: the message, finish line or
+// start failure whose Wakeable check admitted the wake
+// (session_wakes.cause_message_id), whatever became of that row since.
+// FromSessionID is 0 when the sender row was deleted.
 type WakeCause struct {
 	MessageID     int64
 	FromSessionID int64
@@ -413,22 +414,15 @@ type WakeCause struct {
 }
 
 // ListWakes is workbench workbenchID's wakes opened in the WakeListWindow
-// before now, newest first, each with its cause.
+// before now, newest first, each with its cause. A session being deleted
+// has left every list (PROJ-17), its wakes with it.
 func ListWakes(ctx context.Context, q db.Querier, workbenchID int64, now time.Time) ([]WakeEntry, error) {
-	// delivered_at has millisecond precision, created_at whole seconds: both
-	// are compared on their first 19 characters.
 	rows, err := q.QueryContext(ctx, `SELECT w.id, w.session_id, COALESCE(s.title, ''), w.state,
 			COALESCE(w.reason, ''), w.created_at, COALESCE(w.finished_at, ''),
 			m.id, COALESCE(m.from_session_id, 0), COALESCE(m.kind, '')
 		FROM session_wakes w
-		LEFT JOIN terminal_sessions s ON s.id = w.session_id
-		LEFT JOIN session_messages m ON m.id = (
-			SELECT c.id FROM session_messages c
-			WHERE c.to_session_id = w.session_id AND c.notice = 0
-				AND c.created_at <= w.created_at
-				AND NOT (c.state = 'delivered' AND substr(c.delivered_at, 1, 19) < substr(w.created_at, 1, 19))
-				AND NOT (c.state = 'failed' AND c.reason <> 'expired')
-			ORDER BY c.id LIMIT 1)
+		JOIN terminal_sessions s ON s.id = w.session_id AND s.`+db.NotDeletingSQL+`
+		LEFT JOIN session_messages m ON m.id = w.cause_message_id
 		WHERE w.workbench_id = ? AND w.created_at > ?
 		ORDER BY w.id DESC`, workbenchID, stamp(now.Add(-WakeListWindow)))
 	if err != nil {

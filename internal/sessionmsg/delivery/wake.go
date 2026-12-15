@@ -100,7 +100,7 @@ func (d *Deliverer) noRun(ctx context.Context, m db.SessionMessage, runs map[int
 	case !dec.OK:
 		d.markWaiting(ctx, m, dec.Reason)
 	default:
-		err := d.wakeSession(ctx, to, m.FromSessionID.Int64, live)
+		err := d.wakeSession(ctx, to, m.ID, m.FromSessionID.Int64, live)
 		tried[to] = err
 		d.afterWake(ctx, m, err)
 	}
@@ -153,7 +153,8 @@ func liveSet(runs map[int64]time.Time, tried wakes) map[int64]bool {
 // lock (another open of it runs) while it holds the workbench folders lock.
 const DefaultSessionLockWait = 2 * time.Second
 
-// wakeSession wakes session id under the workbench folders lock: a merge
+// wakeSession wakes session id for queued row cause (recorded on the wake
+// row, so `workbench wakes list` names it) under the workbench folders lock: a merge
 // (or any folder change) that holds it defers the wake to a later tick, and
 // the rule is read again under the lock — a merge that landed since the
 // first read may have moved the session or flipped the switch. The port's
@@ -173,7 +174,7 @@ const DefaultSessionLockWait = 2 * time.Second
 // wake deferred (the cool-down holds, no one is told each tick). A crash
 // between the open and the settle leaves the row waking; the next Start
 // resolves it.
-func (d *Deliverer) wakeSession(ctx context.Context, id, sender int64, live map[int64]bool) error {
+func (d *Deliverer) wakeSession(ctx context.Context, id, cause, sender int64, live map[int64]bool) error {
 	if d.FolderLock != nil {
 		unlock, ok, err := d.FolderLock()
 		if err != nil {
@@ -205,7 +206,7 @@ func (d *Deliverer) wakeSession(ctx context.Context, id, sender int64, live map[
 			return false, nil
 		}
 		var opened bool
-		if wake, opened, err = agentbus.OpenWake(ctx, d.DB, id, dec.Workbench, d.now()); err != nil {
+		if wake, opened, err = agentbus.OpenWake(ctx, d.DB, id, dec.Workbench, cause, d.now()); err != nil {
 			d.logf("%v", err)
 			return false, nil
 		}
@@ -236,7 +237,7 @@ func (d *Deliverer) wakeSession(ctx context.Context, id, sender int64, live map[
 		var opened bool
 		var oerr error
 		wctx := context.WithoutCancel(ctx)
-		if wake, opened, oerr = agentbus.OpenWake(wctx, d.DB, id, dec.Workbench, d.now()); oerr != nil {
+		if wake, opened, oerr = agentbus.OpenWake(wctx, d.DB, id, dec.Workbench, cause, d.now()); oerr != nil {
 			d.logf("%v", oerr)
 			d.logf("waking session %d: %v", id, err)
 			return err

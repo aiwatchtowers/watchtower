@@ -60,7 +60,7 @@ func TestBrief_HintCountsHomeChannels(t *testing.T) {
 	}
 }
 
-func TestBrief_HintNeverCarriesPostText(t *testing.T) {
+func TestProj26_PostsNeverEnterABriefOrTerminal(t *testing.T) {
 	database, pid, _ := claudeRowFixture(t)
 	briefPost(t, database, pid, "bench", "TOP-SECRET-CONTENT do the thing")
 	out := loadWorkbenchBrief(pid, io.Discard, "claude", "startup")

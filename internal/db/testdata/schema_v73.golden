@@ -3306,7 +3306,10 @@ workbench_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
 state TEXT NOT NULL CHECK (state IN ('waking','resumed','failed')),
 reason TEXT,
 created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
-finished_at TEXT
+finished_at TEXT,
+-- the queued session_messages row the wake was opened for (no FK: the
+-- row may be pruned; a NULL or missing row lists as an unknown cause)
+cause_message_id INTEGER
 )
 
 table	situation_signals
@@ -7180,6 +7183,7 @@ GROUP BY up.ancestor
 4	reason	TEXT	notnull=0	dflt=NULL	pk=0
 5	created_at	TEXT	notnull=1	dflt=strftime('%Y-%m-%dT%H:%M:%SZ','now')	pk=0
 6	finished_at	TEXT	notnull=0	dflt=NULL	pk=0
+7	cause_message_id	INTEGER	notnull=0	dflt=NULL	pk=0
 
 ## situation_signals
 0	situation_id	INTEGER	notnull=1	dflt=NULL	pk=0

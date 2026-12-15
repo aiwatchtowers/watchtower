@@ -60,7 +60,7 @@ func claimCode(t *testing.T, err error) string {
 	return r.Code
 }
 
-func TestClaim_SecondTakeRefusedHeldBy(t *testing.T) {
+func TestProj26_OneHolderPerKey(t *testing.T) {
 	w := newWorld(t)
 	a, b := w.session(t, "API lane"), w.session(t, "UI lane")
 	ctx := context.Background()

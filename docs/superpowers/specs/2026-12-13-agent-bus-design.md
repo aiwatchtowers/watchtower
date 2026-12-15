@@ -203,9 +203,9 @@ Found by grep for the files and functions this touches.
 | Promise | Task | Test |
 |---|---|---|
 | Stopped sessions with target, branch, summary, claims in `list_sessions`; `query` filter; default unchanged | T2 | `TestListSessions_IncludeStoppedCarriesTargetBranchSummary`, `TestListSessions_DefaultStaysLiveOnly`, `TestListSessions_QueryMatchesSummaryAndClaims` |
-| Implicit channels, post/read, cursor, wrapping, forged prefixes | T3 | `TestChannel_PostRefusesUnknownChannel`, `TestChannel_ReadAdvancesCursorToLastReturned`, `TestChannel_ConcurrentReadsKeepTheFurtherCursor`, `TestChannel_ForgedPrefixQuoted` |
-| Hint line counts only home channels, never content, fits the brief | T3 | `TestBrief_HintCountsHomeChannels`, `TestBrief_HintNeverCarriesPostText`, `TestBrief_MaximalBriefWithHintFits`, `TestFinishSession_ResultCarriesHint` |
-| Claims single-holder, release rules, stale sweep safe | T4 | `TestClaim_SecondTakeRefusedHeldBy`, `TestClaim_ReleaseNotYours`, `TestClaim_FinishReleases`, `TestClaim_StaleSweepSparesRetake` |
+| Implicit channels, post/read, cursor, wrapping, forged prefixes | T3 | `TestChannel_PostRefusesUnknownChannel`, `TestChannel_ReadAdvancesCursorToLastReturned`, `TestChannel_ConcurrentReadsKeepTheFurtherCursor`, `TestProj26_NoOwnerAuthorityInAPost` |
+| Hint line counts only home channels, never content, fits the brief | T3 | `TestBrief_HintCountsHomeChannels`, `TestProj26_PostsNeverEnterABriefOrTerminal`, `TestBrief_MaximalBriefWithHintFits`, `TestFinishSession_ResultCarriesHint` |
+| Claims single-holder, release rules, stale sweep safe | T4 | `TestProj26_OneHolderPerKey`, `TestClaim_ReleaseNotYours`, `TestClaim_FinishReleases`, `TestClaim_StaleSweepSparesRetake` |
 | Send queues for a stopped peer; result names the path | T5 | `TestProj23_OnlyASessionOfTheSameWorkbench`, `TestSend_ResultNamesWakingOrWaiting` |
 | Wake rules, one wake for many rows, limits, armed sibling | T5 | `TestProj23_WakesOnlyAWakeableSessionWithinLimits`, `TestWake_LimitPerReceiverAndPerDay`, `TestWake_ArmedSubtreeWithLiveSessionWaits` |
 | Finished session wakes only for its parent | T5 | `TestWake_FinishedSessionWakesOnlyForItsParent` |

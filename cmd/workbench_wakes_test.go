@@ -107,8 +107,8 @@ func TestSessionResumeCLI_JSON(t *testing.T) {
 }
 
 // list answers the workbench's wakes of the last 7 days, newest first,
-// each with the queued row it was for and its outcome; an older wake, a
-// wake of another workbench and a deliverer notice never show.
+// each with the queued row recorded as its cause and its outcome; an older
+// wake, a wake of another workbench and a deleting session's never show.
 func TestWakesList_JSON(t *testing.T) {
 	database := writeActionsConfig(t)
 	ctx := context.Background()
@@ -124,8 +124,11 @@ func TestWakesList_JSON(t *testing.T) {
 		return id
 	}
 	sender, woken, broken, elsewhere := session(wb, "lead"), session(wb, "lane a"), session(wb, "lane b"), session(other, "x")
+	deleting := session(wb, "lane c")
+	_, err = database.Exec(`UPDATE terminal_sessions SET delete_requested_at = '2026-01-01T00:00:00Z' WHERE id = ?`, deleting)
+	require.NoError(t, err)
 	now := time.Now().UTC()
-	stampAt := func(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05Z") }
+	stampAt := func(at time.Time) string { return at.UTC().Format("2006-01-02T15:04:05Z") }
 	queue := func(to int64, notice bool, at time.Time) int64 {
 		id, err := database.InsertSessionMessage(ctx, db.SessionMessage{WorkbenchID: wb,
 			FromSessionID: sql.NullInt64{Int64: sender, Valid: true}, ToSessionID: sql.NullInt64{Int64: to, Valid: true},
@@ -133,18 +136,19 @@ func TestWakesList_JSON(t *testing.T) {
 		require.NoError(t, err)
 		return id
 	}
-	queue(woken, true, now.Add(-3*time.Hour)) // a notice is no cause
+	queue(woken, true, now.Add(-3*time.Hour)) // an older notice is not the cause
 	cause := queue(woken, false, now.Add(-2*time.Hour))
-	wake := func(s, bench int64, at time.Time, state, reason string) {
-		id, opened, err := agentbus.OpenWake(ctx, database, s, bench, at)
+	wake := func(s, bench, cause int64, at time.Time, state, reason string) {
+		id, opened, err := agentbus.OpenWake(ctx, database, s, bench, cause, at)
 		require.NoError(t, err)
 		require.True(t, opened)
 		require.NoError(t, agentbus.FinishWake(ctx, database, id, state, reason, at.Add(time.Second)))
 	}
-	wake(woken, wb, now.Add(-8*24*time.Hour), agentbus.WakeResumed, "") // past the window
-	wake(woken, wb, now.Add(-time.Hour), agentbus.WakeResumed, "")
-	wake(broken, wb, now.Add(-30*time.Minute), agentbus.WakeFailed, "the resumed run ended at once")
-	wake(elsewhere, other, now.Add(-time.Minute), agentbus.WakeResumed, "")
+	wake(woken, wb, cause, now.Add(-8*24*time.Hour), agentbus.WakeResumed, "") // past the window
+	wake(woken, wb, cause, now.Add(-time.Hour), agentbus.WakeResumed, "")
+	wake(broken, wb, 0, now.Add(-30*time.Minute), agentbus.WakeFailed, "the resumed run ended at once")
+	wake(elsewhere, other, 0, now.Add(-time.Minute), agentbus.WakeResumed, "")
+	wake(deleting, wb, 0, now.Add(-2*time.Minute), agentbus.WakeResumed, "") // a deleting session left the list (PROJ-17)
 
 	out, err := runWakes(t, "list", "--workbench", strconv.FormatInt(wb, 10), "--json")
 	require.NoError(t, err, out)
@@ -156,7 +160,7 @@ func TestWakesList_JSON(t *testing.T) {
 	assert.Equal(t, "lane b", rows[0]["session_title"])
 	assert.Equal(t, "failed", rows[0]["outcome"])
 	assert.Equal(t, "the resumed run ended at once", rows[0]["reason"])
-	assert.Nil(t, rows[0]["cause"], "no queued row was waiting for it")
+	assert.Nil(t, rows[0]["cause"], "no cause was recorded")
 
 	assert.Equal(t, float64(woken), rows[1]["session_id"])
 	assert.Equal(t, "resumed", rows[1]["outcome"])

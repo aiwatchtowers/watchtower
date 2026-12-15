@@ -251,9 +251,9 @@ func TestWake_FolderVanishesBeforeLaunchFailsWake(t *testing.T) {
 func TestWake_WakingAtRestartResolves(t *testing.T) {
 	w := newWorld(t)
 	up, down := w.session(t, "A", "waiting", 0), w.session(t, "B", "waiting", 0)
-	upWake, _, err := agentbus.OpenWake(t.Context(), w.d, up, w.wb, w.now)
+	upWake, _, err := agentbus.OpenWake(t.Context(), w.d, up, w.wb, 0, w.now)
 	require.NoError(t, err)
-	_, _, err = agentbus.OpenWake(t.Context(), w.d, down, w.wb, w.now)
+	_, _, err = agentbus.OpenWake(t.Context(), w.d, down, w.wb, 0, w.now)
 	require.NoError(t, err)
 	w.port.setRun(up, runStart, true)
 
@@ -440,7 +440,7 @@ func TestWake_OneTickWakesOneSessionOfAnArmedSubtree(t *testing.T) {
 func TestWake_StaleOpenWakeIsSettledNotRelaunched(t *testing.T) {
 	w := newWorld(t)
 	from, to := w.session(t, "A", "waiting", 0), w.session(t, "B", "waiting", 0)
-	_, opened, err := agentbus.OpenWake(t.Context(), w.d, to, w.wb, w.now.Add(-time.Minute))
+	_, opened, err := agentbus.OpenWake(t.Context(), w.d, to, w.wb, 0, w.now.Add(-time.Minute))
 	require.NoError(t, err)
 	require.True(t, opened)
 	id := w.queue(t, sessionmsg.KindMessage, from, to, "hi")
@@ -717,7 +717,7 @@ func TestWake_FailureBeforeAdmitSettlesAStaleOpenRow(t *testing.T) {
 	// earlier wake whose settle never landed): Wakeable's pre-check has
 	// already passed.
 	w.port.atLock = func() {
-		_, opened, err := agentbus.OpenWake(t.Context(), w.d, to, w.wb, w.now.Add(-time.Minute))
+		_, opened, err := agentbus.OpenWake(t.Context(), w.d, to, w.wb, 0, w.now.Add(-time.Minute))
 		assert.NoError(t, err)
 		assert.True(t, opened)
 	}
@@ -830,4 +830,29 @@ func TestWake_FinishedChildWithoutHooksStaysQueued(t *testing.T) {
 	r := w.row(t, id)
 	assert.Equal(t, "queued", r.state)
 	assert.Contains(t, r.reason, agentbus.ReasonNotStarted)
+}
+
+// A wake names the row that woke it: a finished child with an older peer
+// message waiting is woken by its parent's follow-up, and `wakes list`
+// names the parent's message, not the older one the rule kept waiting.
+func TestWake_ListNamesTheMessageThatWoke(t *testing.T) {
+	w := newWorld(t)
+	parent := w.session(t, "Lead", "waiting", 0)
+	peer := w.session(t, "Peer", "waiting", 0)
+	child := w.session(t, "API", "waiting", parent)
+	_, err := w.d.Exec(`UPDATE terminal_sessions SET finished_at = ? WHERE id = ?`,
+		runStart.Add(time.Hour).Format(time.RFC3339), child)
+	require.NoError(t, err)
+	older := w.queue(t, sessionmsg.KindMessage, peer, child, "from a peer")
+	followUp := w.queue(t, sessionmsg.KindMessage, parent, child, "one more thing")
+
+	w.del.Tick(t.Context())
+	require.Equal(t, []int64{child}, w.port.resumes())
+	wakes, err := agentbus.ListWakes(t.Context(), w.d, w.wb, w.now)
+	require.NoError(t, err)
+	require.Len(t, wakes, 1)
+	require.NotNil(t, wakes[0].Cause)
+	assert.Equal(t, followUp, wakes[0].Cause.MessageID)
+	assert.Equal(t, parent, wakes[0].Cause.FromSessionID)
+	assert.NotEqual(t, older, wakes[0].Cause.MessageID)
 }

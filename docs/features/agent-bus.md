@@ -9,7 +9,7 @@ Migration `00236_agent_bus.sql` (mirrored in `schema.sql`, `TestAllTablesExist`,
 - `channel_posts(id, workbench_id → projects CASCADE, channel, from_session_id → terminal_sessions SET NULL, text, created_at)`; index `(workbench_id, channel, id)`. Posts older than 30 days (`agentbus.RetentionDays`) are pruned hourly by the daemon (`PruneChannels`).
 - `channel_cursors(session_id → CASCADE, channel, last_id)`, primary key `(session_id, channel)`; an upsert keeps `max(last_id, new)`, so two concurrent reads of one session never re-hide a post.
 - `session_claims(workbench_id, key, session_id → CASCADE, note, created_at)`, primary key `(workbench_id, key)`: one holder per key per workbench.
-- `session_wakes(id, session_id → CASCADE, workbench_id, state IN ('waking','resumed','failed'), reason, created_at, finished_at)`; a partial unique index allows one `waking` row per session, `(workbench_id, created_at)` counts the day.
+- `session_wakes(id, session_id → CASCADE, workbench_id, state IN ('waking','resumed','failed'), reason, created_at, finished_at, cause_message_id)`; a partial unique index allows one `waking` row per session, `(workbench_id, created_at)` counts the day.
 - `workbench_bus_settings(workbench_id PK, agent_wakes IN ('on','off'), updated_at)`; no row is `on`.
 - `session_messages.notice` (0/1): marks the deliverer's own notices to a sender. A notice never wakes anyone and expires after 7 days with no run; a finish line (`finished`, a child's start `failure`) wakes and never expires. The migration backfills queued deliverer notices.
 
@@ -83,6 +83,6 @@ Start fresh's undo is a compare-and-set on (row id, the fresh conversation id, `
 ## The owner's switch and log
 
 - `watchtower workbench wakes on|off --workbench N` (owner verb, refused under an AI agent). Off: nothing of that workbench is woken; messages wait for the next run. A resume already launched completes.
-- `watchtower workbench wakes list --workbench N [--json]`: the last 7 days of wakes, newest first. JSON keys: `id`, `session_id`, `session_title`, `at`, `outcome` (`waking`/`resumed`/`failed`), `reason` and `finished_at` when set, `cause` (`message_id`, `from_session_id`, `kind`; `null` when unknown). The cause is derived, not stored: the oldest non-notice row queued to that session at the wake's time and not delivered or failed (other than `expired`) before it. Inside a terminal session only its own workbench lists; an agent marker without a session is refused.
+- `watchtower workbench wakes list --workbench N [--json]`: the last 7 days of wakes, newest first. JSON keys: `id`, `session_id`, `session_title`, `at`, `outcome` (`waking`/`resumed`/`failed`), `reason` and `finished_at` when set, `cause` (`message_id`, `from_session_id`, `kind`; `null` when unknown). The cause is stored on the wake row (`session_wakes.cause_message_id`, no foreign key): the queued row whose Wakeable check admitted the wake; `from_session_id` is 0 when the sender was deleted, and a pruned row lists as unknown. A session being deleted leaves the list with its wakes (PROJ-17). Inside a terminal session only its own workbench lists; an agent marker without a session is refused.
 - `watchtower workbench session resume --session S --json`: the wake path by hand.
 - No Desktop toggle in v1; the workbench skill (pack v30) tells agents the switch is the owner's.

@@ -4,7 +4,7 @@ The sessions of one workbench can find each other, post to shared channels, mark
 
 ## Why use it
 
-Two agents on one bench used to see only each other's live sessions, and a message to a stopped one was refused. Now an agent finds who worked on what, posts a note the others read when they want, claims a migration number or a file so no one else takes it, and sends a follow-up to a session that finished. You read all of it in [Workchat](workchat.md#read-messages-between-agents) and switch the waking off with one command.
+Two agents on one bench used to see only each other's live sessions, and a message to a stopped one was refused. Now an agent finds who worked on what, posts a note the others read when they want, claims a migration number or a file so no one else takes it, and sends a follow-up to a session that finished. You read their messages to each other in [Workchat](workchat.md#read-messages-between-agents), channel posts with `watchtower workbench channel read` and claims with `watchtower workbench claim list`, and switch the waking off with one command.
 
 ## How it works
 
@@ -19,10 +19,10 @@ Two agents on one bench used to see only each other's live sessions, and a messa
 A session is woken only when all of these hold:
 
 - Its agent is Claude Code. A Codex session is never woken: its message waits until you resume it yourself.
-- It has run with Watchtower's state hooks at least once since this update. A session in a folder without the hooks, or one that has not run since the update, waits for you to open it.
+- It has run with Watchtower's state hooks before. A session in a folder without the hooks, or one whose last run kept no run mark (for example an old one cleared before this update), waits for you to open it.
 - A finished session is woken only by the session that started it.
 - Its target is not done, dismissed or archived, and no other session of the same Watchman target is running.
-- It was woken fewer than 3 times in the last hour, the bench fewer than 30 times today, and its last wake did not fail within the hour.
+- It was woken fewer than 3 times in the last hour, the bench fewer than 30 times in the last 24 hours, and its last wake did not fail within the hour.
 
 A message that waits 7 days with no run is dropped as expired, and its sender is told.
 
@@ -31,8 +31,17 @@ A message that waits 7 days with no run is dropped as expired, and its sender is
 ## Using it
 
 ### Switch waking off for a bench
+<!-- learn
+id: agents-together-wakes-off
+title: Stop agents waking stopped sessions
+text: Run `watchtower workbench wakes off` for a bench, and agent messages wait for each session's next run.
+area: development
+level: power
+kind: tip
+since: next
+-->
 
-Agents never start sessions of a bench whose waking is off. Run, with the bench's number from the workbench switcher:
+With waking off, a message from another agent no longer resumes a stopped session of the bench. It does not stop an agent from starting new sessions. Run, with the bench's number from the workbench switcher:
 
 1. `watchtower workbench wakes off --workbench N`
 2. To allow it again: `watchtower workbench wakes on --workbench N`

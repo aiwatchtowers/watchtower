@@ -134,7 +134,11 @@ func runWorkbenchWakesList(cmd *cobra.Command, _ []string) error {
 	for _, r := range rows {
 		cause := "cause unknown"
 		if r.Cause != nil {
-			cause = fmt.Sprintf("%s %d from #%d", r.Cause.Kind, r.Cause.MessageID, r.Cause.FromSessionID)
+			from := "a deleted session"
+			if r.Cause.FromSessionID != 0 {
+				from = fmt.Sprintf("#%d", r.Cause.FromSessionID)
+			}
+			cause = fmt.Sprintf("%s %d from %s", r.Cause.Kind, r.Cause.MessageID, from)
 		}
 		outcome := r.Outcome
 		if r.Reason != "" {
