@@ -95,6 +95,10 @@ func (d *Daemon) startWatchmanCheckin(ctx context.Context) (stop func()) {
 	}
 }
 
+// watchmanCheckinAllowed is the check-in's background-AI gate: the judge's
+// (BGAI-01), named for its own phase.
+func (d *Daemon) watchmanCheckinAllowed() bool { return d.watchmanJudgeAllowed() }
+
 // phaseWatchmanCheckin is one pass under the current routing, only while
 // background AI is allowed (BGAI-01): paused, nothing is claimed and the due
 // times stand, so a resume fires one report per goal.
@@ -105,7 +109,7 @@ func (d *Daemon) phaseWatchmanCheckin(ctx context.Context) {
 	if d.routingJob != nil {
 		ctx, _ = d.routingJob(ctx, ctx)
 	}
-	if !d.watchmanJudgeAllowed() {
+	if !d.watchmanCheckinAllowed() {
 		return
 	}
 	ctx = aiconsent.WithAdmitted(ctx, "phase:watchman-checkin")
@@ -117,7 +121,7 @@ func (d *Daemon) phaseWatchmanCheckin(ctx context.Context) {
 	for _, c := range claims {
 		// Read again between goals: a run takes minutes. A claim not run
 		// keeps its lease and fires again when it ends.
-		if ctx.Err() != nil || !d.watchmanJudgeAllowed() {
+		if ctx.Err() != nil || !d.watchmanCheckinAllowed() {
 			return
 		}
 		// The claims of a pass share one lease but run one after another:

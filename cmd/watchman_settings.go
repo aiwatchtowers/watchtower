@@ -64,7 +64,7 @@ func init() {
 	}
 	set.Flags().Int64Var(&watchmanSettingsSetFlagBench, "workbench", 0, "workbench id")
 	set.Flags().StringVar(&watchmanSettingsSetFlagKey, "key", "", "the setting (auto_merge, review_design, review_spec, review_plan or checkin_every)")
-	set.Flags().StringVar(&watchmanSettingsSetFlagValue, "value", "", "its value (auto_merge: off, umbrella or all; review_*: me or watchman)")
+	set.Flags().StringVar(&watchmanSettingsSetFlagValue, "value", "", "its value (auto_merge: off, umbrella or all; review_*: me or watchman; checkin_every: off, 6h, 4h, 3h, 2h or 1h)")
 	set.Flags().BoolVar(&watchmanSettingsSetFlagInherit, "inherit", false, "go back to the default")
 	set.Flags().BoolVar(&watchmanSettingsSetFlagIfUnset, "if-unset", false, "save each value only while the workbench has none of its own")
 	set.Flags().StringArrayVar(&watchmanSettingsSetFlagSet, "set", nil, "a setting as KEY=VALUE (repeatable)")

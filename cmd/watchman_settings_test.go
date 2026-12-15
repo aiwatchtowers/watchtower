@@ -418,3 +418,11 @@ func TestWatchmanMerged_AnywayWritesSettle(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "settle", ownerMergeAsk(t, d, item))
 }
+
+// The --value help names every key's values, checkin_every's too (#3048 T7).
+func TestWatchmanSettingsSet_ValueHelpNamesCheckinEvery(t *testing.T) {
+	set, _, err := watchmanCmd.Find([]string{"settings", "set"})
+	require.NoError(t, err)
+	usage := set.Flags().Lookup("value").Usage
+	assert.Contains(t, usage, "checkin_every: off, 6h, 4h, 3h, 2h or 1h")
+}
