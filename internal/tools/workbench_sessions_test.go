@@ -656,3 +656,48 @@ func TestListSessions_WakeableReadErrorIsFalse(t *testing.T) {
 	require.Len(t, rows, 1)
 	assert.False(t, rows[0].Wakeable)
 }
+
+// A starting row (its launch not yet in the host's runs) is never wakeable,
+// even when it ran before: its message waits for the launch, no wake.
+func TestListSessions_StartingRowIsNotWakeable(t *testing.T) {
+	fx := newWorkbenchFixture(t)
+	id := stoppedAt(t, fx.d, fx.a, recentTS(t, time.Hour))
+	ranAt(t, fx.d, id, t.TempDir())
+	reg := startRegistry(t, fx.d, 0, newStartWorld().deps())
+	require.True(t, wakeableByID(listDir(t, reg, fx.a, `{"include_stopped":true}`))[id], "stopped and ran")
+
+	_, err := fx.d.Exec(`UPDATE terminal_sessions SET agent_state = NULL, created_at = ? WHERE id = ?`,
+		recentTS(t, time.Second), id)
+	require.NoError(t, err)
+	rows := listDir(t, reg, fx.a, `{"include_stopped":true}`)
+	require.Len(t, rows, 1)
+	assert.Equal(t, "starting", rows[0].State)
+	assert.False(t, rows[0].Wakeable)
+}
+
+// A chat whose process inherited a terminal's WATCHTOWER_TERMINAL_SESSION_ID
+// is not that terminal: list_sessions reads its wakeable with no sender, so
+// the terminal's finished child is not wakeable for it.
+func TestListSessions_ChatCallerIsNotTheInheritedTerminal(t *testing.T) {
+	fx := newWorkbenchFixture(t)
+	parent := stoppedAt(t, fx.d, fx.a, recentTS(t, time.Minute))
+	child := childOf(t, fx.d, fx.a, parent)
+	_, err := fx.d.Exec(`UPDATE terminal_sessions SET agent_state_at = ?, finished_at = ? WHERE id = ?`,
+		recentTS(t, time.Hour), recentTS(t, time.Hour), child)
+	require.NoError(t, err)
+	ranAt(t, fx.d, child, t.TempDir())
+	reg := startRegistry(t, fx.d, parent, newStartWorld().deps())
+
+	read := func(b Binding) bool {
+		t.Helper()
+		data, err := reg.CallRead(context.Background(), "list_sessions", json.RawMessage(`{"include_stopped":true}`), b)
+		require.NoError(t, err)
+		raw, err := json.Marshal(data)
+		require.NoError(t, err)
+		var rows []dirRow
+		require.NoError(t, json.Unmarshal(raw, &rows))
+		return wakeableByID(rows)[child]
+	}
+	assert.True(t, read(directBinding(fx.a)), "the terminal itself is the child's parent")
+	assert.False(t, read(Binding{Surface: "main", WorkbenchID: fx.a}), "a chat is no terminal session")
+}

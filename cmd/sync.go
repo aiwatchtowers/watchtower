@@ -2622,7 +2622,9 @@ func orchestratorLive(port *sessionstart.Port) orchestrator.Live {
 // its next turn (a minute or an hour later, not on every deliverer tick, so
 // a lasting fault logs once per turn); it never stops the deliverer. When
 // the live runs cannot be read the sweep is skipped: an unknown run must
-// not lose its claims.
+// not lose its claims. The sweep's clock is the tick's now, taken before
+// live is read, so a holder a launch touched since (its run missing from
+// the read) is spared (agentbus.SweepStaleClaims, launchGrace).
 func agentBusUpkeep(d *db.DB, live orchestrator.Live, logf func(string, ...any)) func(ctx context.Context, now time.Time) {
 	var minute, hour time.Time
 	return func(ctx context.Context, now time.Time) {

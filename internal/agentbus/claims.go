@@ -36,6 +36,17 @@ const (
 // activity before its claims are released.
 const StaleAfter = 24 * time.Hour
 
+// launchGrace is how long before the sweep's clock a launch counts as one
+// the live read may have missed. Every launch writes the row's
+// last_active_at before it asks the host for the run (the Desktop's open and
+// Start fresh through TerminalSessionQueries.touch, Go's reopen in
+// sessionstart), a Codex row's too, which writes nothing else before its
+// first SessionStart; the run reaches the host's runs (live) only later, and
+// its first hook later still. A holder touched within this grace keeps its
+// claims for this sweep; a later sweep that still finds no run releases
+// them.
+const launchGrace = time.Minute
+
 // claimTimeLayout is session_claims.created_at's column default form.
 const claimTimeLayout = "2006-01-02T15:04:05Z"
 
@@ -240,12 +251,16 @@ var afterSweepRead func()
 // no agent activity for StaleAfter, returning how many it deleted. Activity
 // is agent_state_at, written only by the agent's hooks (a resume does not
 // move it; a session that never reported falls back to its creation), never
-// the claim's own age. Each claim goes in one statement keyed on (key,
-// holder, created_at) that re-checks staleness, so a key re-taken by another
-// session, or a holder that became active since the read, is spared.
+// the claim's own age. A holder whose row a launch touched (last_active_at)
+// at or after now less launchGrace is spared too: its run may have started
+// after live was read, so now must be taken before live is read. Each claim
+// goes in one statement keyed on (key, holder, created_at) that re-checks
+// staleness and the launch, so a key re-taken by another session, or a
+// holder that became active or launched since the read, is spared.
 func SweepStaleClaims(ctx context.Context, d *db.DB, live map[int64]bool, now time.Time) (int64, error) {
 	cutoff := db.AgentStateStamp(now.Add(-StaleAfter))
-	cands, err := staleCandidates(ctx, d, cutoff, live)
+	launched := now.Add(-launchGrace).UTC().Format(claimTimeLayout)
+	cands, err := staleCandidates(ctx, d, cutoff, launched, live)
 	if err != nil {
 		return 0, err
 	}
@@ -256,8 +271,9 @@ func SweepStaleClaims(ctx context.Context, d *db.DB, live map[int64]bool, now ti
 	for _, c := range cands {
 		res, err := d.ExecContext(ctx, `DELETE FROM session_claims
 			WHERE workbench_id = ? AND key = ? AND session_id = ? AND created_at = ?
-			  AND session_id IN (SELECT id FROM terminal_sessions WHERE COALESCE(agent_state_at, created_at) < ?)`,
-			c.wb, c.key, c.session, c.at, cutoff)
+			  AND session_id IN (SELECT id FROM terminal_sessions
+			    WHERE COALESCE(agent_state_at, created_at) < ? AND last_active_at < ?)`,
+			c.wb, c.key, c.session, c.at, cutoff, launched)
 		if err != nil {
 			return released, fmt.Errorf("releasing stale claim %q: %w", c.key, err)
 		}
@@ -276,11 +292,11 @@ type staleCand struct {
 }
 
 // staleCandidates reads the claims whose holder last showed activity before
-// cutoff and has no live run.
-func staleCandidates(ctx context.Context, d *db.DB, cutoff string, live map[int64]bool) ([]staleCand, error) {
+// cutoff, was not launched at or after launched and has no live run.
+func staleCandidates(ctx context.Context, d *db.DB, cutoff, launched string, live map[int64]bool) ([]staleCand, error) {
 	rows, err := d.QueryContext(ctx, `SELECT c.workbench_id, c.key, c.session_id, c.created_at
 		FROM session_claims c JOIN terminal_sessions s ON s.id = c.session_id
-		WHERE COALESCE(s.agent_state_at, s.created_at) < ?`, cutoff)
+		WHERE COALESCE(s.agent_state_at, s.created_at) < ? AND s.last_active_at < ?`, cutoff, launched)
 	if err != nil {
 		return nil, fmt.Errorf("reading stale claim candidates: %w", err)
 	}

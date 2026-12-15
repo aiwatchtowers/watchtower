@@ -1108,8 +1108,8 @@ final class HostedTerminalSessionTests: XCTestCase {
         XCTAssertEqual(transports.count, 3, "no attach")
     }
 
-    /// The pane closed while the lost retry's look-up is pending: the undo
-    /// runs once on close; the host's later answer runs it no more.
+    /// The pane closed while the lost retry's look-up is pending and the
+    /// host does not list the run: the undo runs once.
     func testAStartFreshRetryLostThenClosedUndoesOnce() async throws {
         let (session, retry, calls) = try await freshRetrySent()
         var exits: [Int32?] = []
@@ -1136,6 +1136,73 @@ final class HostedTerminalSessionTests: XCTestCase {
         await session.settled()
         for _ in 0..<1000 { await Task.yield() }
         XCTAssertEqual(calls.undos, 0)
+    }
+
+    /// The pane closed while the lost retry's run still goes in the host:
+    /// the undo waits until the host lists the run exited (the close's stop
+    /// landed), then runs once.
+    func testAStartFreshRetryLostThenClosedUndoesOnlyAfterItsRunStopped() async throws {
+        let (session, retry, calls) = try await freshRetrySent()
+        let key = try XCTUnwrap(session.key)
+        let control = transports[0]
+        func info(exited: Bool) -> SessionHostSessionInfo {
+            SessionHostSessionInfo(row: key.row, run: key.run, pid: 5151, startedAtMs: 1, exited: exited, code: exited ? 0 : nil)
+        }
+        control.listed = [info(exited: false)]
+        var polls = 0
+        var undosAtStop: Int?
+        session.sleep = { _ in
+            polls += 1
+            if polls == 3 {
+                undosAtStop = calls.undos
+                control.listed = [info(exited: true)]
+            }
+            await Task.yield()
+        }
+        retry.hangUp()
+        session.detach()
+        await session.settled()
+        await waitBounded { calls.undos == 1 }
+        for _ in 0..<1000 { await Task.yield() }
+        XCTAssertEqual(undosAtStop, 0, "no undo while the retry's run goes")
+        XCTAssertEqual(calls.undos, 1, "the undo lands once the run stopped")
+        await waitUntil { !control.sent(.forget).isEmpty }
+        XCTAssertEqual(transports.count, 3, "no attach")
+    }
+
+    /// The pane closed while the lost retry's run goes, and it outlives the
+    /// settle wait: the row stays on Start fresh's conversation, no undo.
+    func testAStartFreshRetryLostThenClosedThatSurvivesDropsTheUndo() async throws {
+        let (session, retry, calls) = try await freshRetrySent()
+        let key = try XCTUnwrap(session.key)
+        let control = transports[0]
+        control.listed = [SessionHostSessionInfo(row: key.row, run: key.run, pid: 5151, startedAtMs: 1, exited: false, code: nil)]
+        retry.hangUp()
+        session.detach()
+        await session.settled()
+        for _ in 0..<1000 { await Task.yield() }
+        XCTAssertEqual(calls.undos, 0)
+        XCTAssertTrue(control.sent(.forget).isEmpty)
+        XCTAssertEqual(transports.count, 3, "no attach")
+    }
+
+    /// The lost retry's run is listed as already exited: its child started,
+    /// so the row keeps Start fresh's conversation; the exit is reported
+    /// and forgotten, no undo.
+    func testAStartFreshRetryLostAndListedExitedReportsTheExitWithoutUndo() async throws {
+        let (session, retry, calls) = try await freshRetrySent()
+        var exits: [Int32?] = []
+        session.onExit = { exits.append($0) }
+        let key = try XCTUnwrap(session.key)
+        let control = transports[0]
+        control.listed = [SessionHostSessionInfo(row: key.row, run: key.run, pid: 5151, startedAtMs: 1, exited: true, code: 3)]
+        retry.hangUp()
+        await session.settled()
+        for _ in 0..<1000 { await Task.yield() }
+        XCTAssertEqual(exits, [3])
+        XCTAssertEqual(calls.undos, 0)
+        await waitUntil { !control.sent(.forget).isEmpty }
+        XCTAssertEqual(transports.count, 3, "no attach")
     }
 
     // MARK: SessionHostClient

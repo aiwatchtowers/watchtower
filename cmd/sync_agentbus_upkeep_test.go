@@ -20,6 +20,8 @@ type upkeepWorld struct {
 	runs map[int64]bool
 	err  error
 	logs []string
+	// onRead, when set, runs inside the live read (a launch racing it).
+	onRead func()
 }
 
 func newUpkeepWorld(t *testing.T) *upkeepWorld {
@@ -31,16 +33,21 @@ func newUpkeepWorld(t *testing.T) *upkeepWorld {
 }
 
 func (w *upkeepWorld) upkeep() func(context.Context, time.Time) {
-	return agentBusUpkeep(w.d, func(context.Context) (map[int64]bool, error) { return w.runs, w.err },
+	return agentBusUpkeep(w.d, func(context.Context) (map[int64]bool, error) {
+		if w.onRead != nil {
+			w.onRead()
+		}
+		return w.runs, w.err
+	},
 		func(f string, a ...any) { w.logs = append(w.logs, fmt.Sprintf(f, a...)) })
 }
 
 // quietHolder is a session last active two days ago holding claim key.
 func (w *upkeepWorld) quietHolder(t *testing.T, key string) int64 {
 	t.Helper()
-	old := db.AgentStateStamp(w.now.Add(-48 * time.Hour))
-	res, err := w.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, agent_state_at)
-		VALUES (?, 'claude', 's', '/tmp/acme', 'uuid', ?)`, w.wb, old)
+	old := w.now.Add(-48 * time.Hour)
+	res, err := w.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, agent_state_at, last_active_at)
+		VALUES (?, 'claude', 's', '/tmp/acme', 'uuid', ?, ?)`, w.wb, db.AgentStateStamp(old), old.Format(time.RFC3339))
 	require.NoError(t, err)
 	id, err := res.LastInsertId()
 	require.NoError(t, err)
@@ -82,6 +89,22 @@ func TestSyncAgentBusUpkeep_SweepsStaleClaimsEveryMinute(t *testing.T) {
 	require.NoError(t, w.d.QueryRow(`SELECT session_id FROM session_claims`).Scan(&holder))
 	assert.Equal(t, live, holder, "the stale holder %d lost its claim, the live one kept it", stale)
 	assert.Len(t, w.logs, 1)
+}
+
+// A quiet holder launched while the live set is read (its row touched by
+// the launch, its run not yet in the host's answer) keeps its claim: the
+// sweep's clock is the tick's, taken before the read.
+func TestSyncAgentBusUpkeep_HolderLaunchedDuringTheLiveReadKeepsItsClaim(t *testing.T) {
+	w := newUpkeepWorld(t)
+	holder := w.quietHolder(t, "FILE:a.go")
+	w.onRead = func() {
+		_, err := w.d.Exec(`UPDATE terminal_sessions SET last_active_at = ? WHERE id = ?`,
+			w.now.Add(time.Second).Format(time.RFC3339), holder)
+		require.NoError(t, err)
+	}
+	w.upkeep()(t.Context(), w.now)
+	assert.Equal(t, 1, w.count(t, "session_claims"))
+	assert.Empty(t, w.logs)
 }
 
 // The hour step prunes channel posts past retention; a failure logs one

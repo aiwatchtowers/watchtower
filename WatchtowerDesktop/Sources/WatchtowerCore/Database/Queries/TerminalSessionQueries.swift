@@ -394,11 +394,11 @@ package enum TerminalSessionQueries {
     /// background agent count, the agent turns and the chat question. The
     /// working directory (`agent_cwd`) stays. The background shell count
     /// (migration 00186, board #1712) goes too where the column exists.
-    /// `agent_turns` goes whole, its run mark (`since`) included: Go's
-    /// `SetTerminalClaudeSessionID` and `SetTerminalAgentSessionID` keep the
-    /// run mark through a conversation switch (the row's run goes on), but
-    /// Start fresh hands the row a conversation no run has opened yet, so
-    /// the mark goes until that conversation's first run sets it.
+    /// `agent_turns` goes whole, its run mark (`since`) included. Of Go's id
+    /// writers only `SetTerminalClaudeSessionID` keeps the run mark through
+    /// a conversation switch (the row's run goes on); Start fresh hands the
+    /// row a conversation no run has opened yet, so the mark goes until
+    /// that conversation's first run sets it (`MarkTerminalAgentRun`).
     private static func conversationResetColumns(_ db: Database) throws -> String {
         let shells = try hasColumn(db, "agent_background_shells") ? "agent_background_shells = NULL, " : ""
         return """
@@ -430,8 +430,9 @@ package enum TerminalSessionQueries {
     /// transcript path, so the next launch starts a new Codex session whose
     /// first SessionStart reports the new id, and clears the old
     /// conversation's columns, run mark included, as `replaceClaudeSessionID`
-    /// does (Go clears the same ones but the run mark when that first
-    /// SessionStart stores the id). Any other kind is left
+    /// does. Go's first Codex SessionStart (`SetTerminalAgentSessionID`)
+    /// clears the same ones, run mark included, when it stores the id, and
+    /// `MarkTerminalAgentRun` then sets the new run's mark. Any other kind is left
     /// untouched (a claude row keeps its id: see `replaceClaudeSessionID`).
     /// Throws `notFound` when the row is gone.
     package static func resetAgentSession(_ db: Database, id: Int64) throws {

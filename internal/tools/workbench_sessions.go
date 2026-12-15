@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"slices"
 	"strconv"
 	"strings"
@@ -389,10 +390,14 @@ func NewListSessions(sessionEnv func() string, deps SessionDeps) *Tool {
 				return nil, err
 			}
 			// The caller is the sender wakeable is read for; outside a
-			// session of this bench (a chat), or when the lookup fails, it
-			// is 0: no parent, so a finished row reads as not wakeable.
-			caller, err := terminalSessionOf(d, p.ID, sessionEnv)
+			// session of this bench (a chat, even one whose process
+			// inherited a terminal's WATCHTOWER_TERMINAL_SESSION_ID), or
+			// when the lookup fails, it is 0: no parent, so a finished row
+			// reads as not wakeable. A failed lookup is logged: the field is
+			// a hint, so the listing still answers.
+			caller, err := terminalSessionOf(d, p.ID, callSessionEnv(call.Binding, sessionEnv))
 			if err != nil {
+				log.Printf("list_sessions: reading the calling session: %v; wakeable is read with no sender", err)
 				caller = sql.NullInt64{}
 			}
 			return listSessions(ctx, d, p.ID, caller.Int64, runs, a)
@@ -528,11 +533,12 @@ func listSessions(ctx context.Context, d *db.DB, wb, sender int64, runs map[int6
 // wakeable is a row's wakeable: a message from sender to it would wake it
 // now (agentbus.Wakeable answers OK), read with the same running set
 // send_to_session hands Send (SessionDeps.Runs, the host's live runs). A
-// live row is never woken (its message is delivered as is), so false. A
+// live or starting row (v.active) is never woken: a live one gets its
+// message as is, a starting one once its launch lands, so false. A
 // failed read is false and never fails list_sessions: the field is a hint,
 // the deliverer decides on its own tick.
 func wakeable(ctx context.Context, d *db.DB, v sessionView, sender int64, runs map[int64]bool, now time.Time) bool {
-	if v.Live {
+	if v.active {
 		return false
 	}
 	dec, err := agentbus.Wakeable(ctx, d, v.SessionID, sender, runs, now)
