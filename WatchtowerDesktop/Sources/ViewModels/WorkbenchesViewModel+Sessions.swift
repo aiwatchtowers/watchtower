@@ -970,9 +970,12 @@ extension WorkbenchesViewModel {
             stillOwns: {
                 do {
                     let held = token.launchGen
+                    // A row marked deleting is not owned either: its reclaim
+                    // would be refused, so its run is not stopped for it.
                     let gen = try await dbPool.read { db in
-                        try Int64.fetchOne(db, sql: "SELECT launch_gen FROM terminal_sessions WHERE id = ?",
-                                           arguments: [replaced.id])
+                        try Int64.fetchOne(db, sql: """
+                            SELECT launch_gen FROM terminal_sessions WHERE id = ? AND delete_requested_at IS NULL
+                            """, arguments: [replaced.id])
                     }
                     return gen == held
                 } catch {

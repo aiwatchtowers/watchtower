@@ -464,10 +464,13 @@ package enum TerminalSessionQueries {
     }
 
     /// The row's raw `agent_turns` (its run mark, among the turn counts);
-    /// nil when the row has none or is gone. Start fresh reads it before it
-    /// clears the column, so its undo can put the mark back.
+    /// nil when the row has none, is gone or is marked deleting. Start
+    /// fresh reads it before it clears the column, so its undo can put the
+    /// mark back.
     package static func agentTurns(_ db: Database, id: Int64) throws -> String? {
-        try String.fetchOne(db, sql: "SELECT agent_turns FROM terminal_sessions WHERE id = ?", arguments: [id])
+        try String.fetchOne(
+            db, sql: "SELECT agent_turns FROM terminal_sessions WHERE id = ? AND delete_requested_at IS NULL", arguments: [id]
+        )
     }
 
     /// Undoes a Start fresh that never launched (#2965): the replaced
