@@ -602,7 +602,7 @@ func TestRestore_SHMLockHeldUntilSwapBack(t *testing.T) {
 		t.Fatalf("RestorePlaintext: %v", err)
 	}
 	if seen[stageRestoreProve] != "held" || seen[stageRestoreWALAside] != "held" || seen[stageRestoreSwapped] != "free" {
-		t.Errorf("lock at the proof, before and after the swap back: %v; want held, held, free", seen)
+		t.Errorf("lock at the proof, before and after the swap back: %v; want held at both, then free", seen)
 	}
 }
 
