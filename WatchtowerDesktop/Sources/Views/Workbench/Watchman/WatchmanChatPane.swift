@@ -101,6 +101,9 @@ struct WatchmanModelPillRow: View {
             if let error = pill.error {
                 Text(error).font(.caption).foregroundStyle(Tone.warning)
             }
+            if let line = pill.toolsLine {
+                Text(line).font(.caption).foregroundStyle(.secondary)
+            }
             ChatRoutingPill(label: pill.label, menu: pill.menu, enabled: !pill.storing) { item in
                 Task { await pill.pick(item) }
             }

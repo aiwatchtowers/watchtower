@@ -395,8 +395,8 @@ package final class EmbeddedChatEngine {
         let filesOnly = !spec.filesNeedText && (!(attachmentTray?.sendableIDs.isEmpty ?? true) || editKeeps)
         // A file still attaching or being removed would be missed or sent
         // discarded: the send waits for the tray.
-        guard !trimmed.isEmpty || filesOnly, !isBusy, attachmentTray?.isBusy != true, historyLoaded(),
-              spec.willSend(trimmed) else { return false }
+        guard !trimmed.isEmpty || filesOnly, !isBusy, attachmentTray?.isBusy != true, !spec.holdsTurns(),
+              historyLoaded(), spec.willSend(trimmed) else { return false }
         let previous = messages.last { $0.message.isUser }?.message.createdDate
         var request = TurnRequest(ownerText: trimmed, basePrompt: trimmed, carriedFollowUps: takeFollowUps(),
                                   previousOwnerMessageAt: previous)
@@ -502,7 +502,7 @@ package final class EmbeddedChatEngine {
     /// stopped (`quota_exhausted`, provider-fallback's no-replay contract: a resend could run its actions again on
     /// the reserve provider). The CLI refuses a reply off the active path (`stale_retry`, nothing written).
     package func regenerate(replyID: Int64) {
-        guard spec.branches, !isBusy, !turnHeldElsewhere, historyLoaded(),
+        guard spec.branches, !isBusy, !turnHeldElsewhere, !spec.holdsTurns(), historyLoaded(),
               let index = messages.firstIndex(where: { $0.id == replyID }),
               messages[index].message.isAssistant, !spec.isNote(messages[index].message),
               messages[index].message.errorCode != ChatErrorCode.quotaExhausted.rawValue else { return }
@@ -535,7 +535,8 @@ package final class EmbeddedChatEngine {
     /// Reruns the failed latest turn under a new reply row, with every
     /// follow-up waiting since; the owner row is never written twice.
     package func retry() {
-        guard canRetry, !isBusy, !turnHeldElsewhere, let last = lastRequest, spec.mayContinue() else { return }
+        guard canRetry, !isBusy, !turnHeldElsewhere, !spec.holdsTurns(), let last = lastRequest,
+              spec.mayContinue() else { return }
         var request = TurnRequest(ownerText: nil, basePrompt: last.basePrompt, carriedFollowUps: takeFollowUps(),
                                   previousOwnerMessageAt: last.previousOwnerMessageAt,
                                   alreadyApplied: appliedBeforeFailure,
@@ -1524,10 +1525,15 @@ package final class EmbeddedChatEngine {
         return queuedFollowUps
     }
 
+    /// The surface stopped holding turns (`ChatSurfaceSpec.holdsTurns`): follow-ups queued meanwhile go out now.
+    package func turnsReleased() {
+        startFollowUps()
+    }
+
     /// Queued follow-ups go out together as one turn — unless the surface
     /// says its context is gone (then they are dropped, with a log line).
     private func startFollowUps() {
-        guard !queuedFollowUps.isEmpty, !isBusy, !isQuitting else { return }
+        guard !queuedFollowUps.isEmpty, !isBusy, !isQuitting, !spec.holdsTurns() else { return }
         guard spec.mayContinue() else {
             log("dropping \(queuedFollowUps.count) follow-up(s): the chat's context is gone")
             queuedFollowUps.removeAll()

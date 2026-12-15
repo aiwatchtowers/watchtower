@@ -37,8 +37,10 @@ enum WatchmanChatSurface {
     /// No system prompt, replay, purpose, provider or model from here: Go composes them, and `ai query` reads the
     /// chat's model pick from its row (#3014 D-M2; argv carries ids only, CHAT-04). The chat's tools are always
     /// mounted, whatever the pick, as the hub mounts them for the phone (`--tools chat --surface watchman`): Go decides
-    /// from the turn's provider (D-M4), and a provider that cannot run them fails the turn visibly.
-    @MainActor static func spec(target: Int64, conversationID: Int64) -> ChatSurfaceSpec {
+    /// from the turn's provider (D-M4) and, on a provider with no tool child, drops them and answers draft-only; the
+    /// pill's `toolsLine` says so beforehand. `pick` (the chat's pill) only informs the composer: its attachment
+    /// controls follow the provider the turn will run on, and no turn starts while a pick is being stored.
+    @MainActor static func spec(target: Int64, conversationID: Int64, pick: WatchmanModelPill? = nil) -> ChatSurfaceSpec {
         ChatSurfaceSpec(
             key: EmbeddedChatKey(contextType: contextType, contextID: String(target), conversationID: conversationID),
             persistence: .database(conversationID: conversationID),
@@ -49,8 +51,10 @@ enum WatchmanChatSurface {
             historyInPrompt: false,
             compose: contextType,
             composeArgs: turnOriginArgs,
+            holdsTurns: { pick?.storing ?? false },
             emptyHint: emptyHint,
             starterPrompts: [],
+            proposedProvider: { pick?.effectiveProvider },
             isNote: isNote,
             attachments: true,
             filesNeedText: false,
@@ -103,6 +107,7 @@ final class WatchmanChat {
         dbPool: DatabasePool,
         center: EmbeddedChatCenter,
         writes: ChatWrites,
+        providerAllowed: @escaping @MainActor (String) -> Bool = { _ in true },
         decide: @escaping Decide,
         lockHeld: (@MainActor (Int64) -> Bool)? = nil,
         remember: RememberCenter? = nil
@@ -113,8 +118,13 @@ final class WatchmanChat {
         self.center = center
         self.lockHeld = lockHeld ?? Self.probe(dbPath: dbPool.path)
         self.remember = remember
-        modelPick = WatchmanModelPill(conversationID: conversationID, dbPool: dbPool, writes: writes)
-        engine = center.engine(for: WatchmanChatSurface.spec(target: targetID, conversationID: conversationID))
+        modelPick = WatchmanModelPill(conversationID: conversationID, dbPool: dbPool, writes: writes,
+                                      allowed: providerAllowed)
+        let spec = WatchmanChatSurface.spec(target: targetID, conversationID: conversationID, pick: modelPick)
+        engine = center.engine(for: spec)
+        // An engine the center kept from an earlier look carries that look's pill: this one's from here on.
+        engine.update(spec: spec)
+        modelPick.onSettled = { [weak engine] in engine?.turnsReleased() }
         // Only the daemon can run what this chat proposes: a decision never goes to the `watchtower actions` child.
         engine.actionFeed?.towerDecide = decide
         engine.onTurnFinished = { [weak self] _ in Task { @MainActor in await self?.follow() } }

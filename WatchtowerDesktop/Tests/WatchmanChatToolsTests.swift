@@ -32,18 +32,30 @@ final class WatchmanChatToolsTests: XCTestCase {
 
     private var pool: DatabasePool { dbManager.dbPool }
 
-    private func chat(_ ai: ScriptedAIService) -> WatchmanChat {
+    private func center(_ ai: ScriptedAIService) -> EmbeddedChatCenter {
         let pool = self.pool
-        let center = EmbeddedChatCenter(idleTTL: 300, clock: Date.init) { spec, gate in
+        return EmbeddedChatCenter(idleTTL: 300, clock: Date.init) { spec, gate in
             makeSurfaceEngine(spec, dbPool: pool, ai: ai, gate: gate)
         }
-        return WatchmanChat(targetID: 4, conversationID: 1, dbPool: pool, center: center, writes: .fake(pool),
-                            decide: { _, _ in nil }, lockHeld: { _ in false })
     }
 
-    private func start(_ chat: WatchmanChat, _ ai: ScriptedAIService, _ text: String) async throws -> ScriptedAIService.Call {
+    private func chat(_ ai: ScriptedAIService, writes: ChatWrites? = nil) -> WatchmanChat {
+        WatchmanChat(targetID: 4, conversationID: 1, dbPool: pool, center: center(ai), writes: writes ?? .fake(pool),
+                     decide: { _, _ in nil }, lockHeld: { _ in false })
+    }
+
+    private func start(
+        _ chat: WatchmanChat,
+        _ ai: ScriptedAIService,
+        _ text: String,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) async throws -> ScriptedAIService.Call {
         let calls = ai.calls.count
-        XCTAssertTrue(chat.engine.send(text))
+        // A refused send fails here rather than waiting for a call that never comes.
+        let sent = chat.engine.send(text)
+        try XCTUnwrap(sent ? true : nil, "send refused: busy \(chat.engine.isBusy), held \(chat.engine.spec.holdsTurns())",
+                      file: file, line: line)
         await chat.engine.started()
         await ai.untilCalls(calls + 1)
         return try XCTUnwrap(ai.calls.last)
@@ -109,6 +121,59 @@ final class WatchmanChatToolsTests: XCTestCase {
         try assertToolsAndNoPick(running, "running")
         await finish(chat, ai)
         try assertToolsAndNoPick(try await start(chat, ai, "And now?"), "next")
+        await finish(chat, ai)
+    }
+
+    /// The composer's attachment controls follow the provider the turn runs on (the pill's offered pick, else the
+    /// configured one), never the app-wide one alone: configured Codex refuses PDFs, a chat pinned to Claude takes them.
+    func testAttachmentControlsFollowThePick() async throws {
+        ProviderCatalogFixture.seedShared()
+        let (writes, _) = FakeChatTower.writes(pool)
+        let configured: @MainActor () -> String = { "codex" }
+        let pill = WatchmanModelPill(conversationID: 1, dbPool: pool, writes: writes,
+                                     catalog: AIModelCatalog(providers: ProviderCatalogFixture.providers()),
+                                     configured: configured)
+        let engine = center(ScriptedAIService())
+            .engine(for: WatchmanChatSurface.spec(target: 4, conversationID: 1, pick: pill))
+        XCTAssertEqual(engine.nextTurnProvider, "codex")
+        XCTAssertNotNil(AIModelCatalog.shared.capabilities(for: engine.nextTurnProvider).pdfUnavailableReason)
+
+        await pill.pick(.init(label: "", pick: .provider("claude")))
+        XCTAssertEqual(engine.nextTurnProvider, "claude")
+        XCTAssertNil(AIModelCatalog.shared.capabilities(for: engine.nextTurnProvider).pdfUnavailableReason)
+    }
+
+    /// While a pick is being stored no turn starts, so none runs on the old pick: Send and Regenerate start nothing,
+    /// a follow-up waits in its queue and goes out once the write settles; Send works again after.
+    func testNoTurnStartsWhileAPickIsBeingStored() async throws {
+        ProviderCatalogFixture.seedShared()
+        let ai = ScriptedAIService()
+        let (writes, tower) = FakeChatTower.writes(pool)
+        let chat = chat(ai, writes: writes)
+        _ = try await start(chat, ai, "How is the goal going?")
+        await finish(chat, ai)
+        let reply = try XCTUnwrap(chat.engine.newestReply?.id)
+
+        let held = TowerHold(tower)
+        let picking = Task { await chat.modelPick.pick(.init(label: "", pick: .provider("codex"))) }
+        _ = await eventually { chat.modelPick.storing }
+        XCTAssertTrue(chat.engine.spec.holdsTurns())
+        XCTAssertFalse(chat.engine.send("And now?"))
+        chat.engine.regenerate(replyID: reply)
+        chat.engine.sendFollowUp(prompt: "The change was approved.")
+        XCTAssertFalse(chat.engine.isBusy)
+        XCTAssertEqual(ai.calls.count, 1, "nothing started on the old pick")
+
+        held.release()
+        await picking.value
+        XCTAssertFalse(chat.engine.spec.holdsTurns())
+        await chat.engine.started()
+        await ai.untilCalls(2)
+        try assertToolsAndNoPick(try XCTUnwrap(ai.calls.last), "the held follow-up")
+        let stored = try await pool.read { try String.fetchOne($0, sql: "SELECT provider FROM chat_conversations WHERE id = 1") }
+        XCTAssertEqual(stored, "codex", "stored before the held turn started")
+        await finish(chat, ai)
+        try assertToolsAndNoPick(try await start(chat, ai, "And now?"), "after the pick")
         await finish(chat, ai)
     }
 }

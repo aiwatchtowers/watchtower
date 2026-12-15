@@ -31,10 +31,22 @@ final class WatchmanModelPillTests: XCTestCase {
 
     private var pool: DatabasePool { dbManager.dbPool }
 
-    private func pill() -> (WatchmanModelPill, FakeChatTower) {
+    private func pill(
+        catalog: AIModelCatalog? = nil,
+        allowed: @escaping @MainActor (String) -> Bool = { _ in true },
+        configured: String = "claude"
+    ) -> (WatchmanModelPill, FakeChatTower) {
         let (writes, tower) = FakeChatTower.writes(pool)
-        let catalog = AIModelCatalog(providers: ProviderCatalogFixture.providers())
-        return (WatchmanModelPill(conversationID: 1, dbPool: pool, writes: writes, catalog: catalog), tower)
+        let pill = WatchmanModelPill(conversationID: 1, dbPool: pool, writes: writes,
+                                     catalog: catalog ?? AIModelCatalog(providers: ProviderCatalogFixture.providers()),
+                                     allowed: allowed) { configured }
+        return (pill, tower)
+    }
+
+    private func store(_ provider: String?) async throws {
+        try await pool.write { db in
+            try db.execute(sql: "UPDATE chat_conversations SET provider = ? WHERE id = 1", arguments: [provider])
+        }
     }
 
     private func stored() throws -> [String?] {
@@ -109,5 +121,69 @@ final class WatchmanModelPillTests: XCTestCase {
         await pill.pick(item(.provider("codex")))
         XCTAssertNil(pill.error)
         XCTAssertEqual(pill.label, "Codex")
+    }
+
+    /// Before `ai models` is read the menu offers Auto alone, and a stored pick still shows by its name (Go still runs
+    /// it); Auto can still be picked.
+    func testBeforeTheCatalogLoadsOnlyAutoIsOfferedAndThePickShows() async throws {
+        let catalog = AIModelCatalog(providers: [])
+        let (pill, tower) = pill(catalog: catalog)
+        try await store("codex")
+        await pill.read()
+        XCTAssertEqual(pill.menu.flatMap(\.items), [ChatRoutingMenuItem(label: "Auto", pick: .automatic)])
+        XCTAssertEqual(pill.label, catalog.displayName("codex"))
+        XCTAssertNotEqual(pill.label, WatchmanModelPill.autoLabel)
+        XCTAssertNil(pill.toolsLine, "an unread catalog cannot tell a tool runtime")
+
+        await pill.pick(item(.automatic))
+        XCTAssertEqual(tower.calls(.chatSetModel).last?["provider"] as? String, "")
+        XCTAssertEqual(try stored(), [nil, nil])
+        XCTAssertEqual(pill.label, "Auto")
+    }
+
+    /// The organization's policy filters the menu; a stored pick it blocks shows as Auto (Go runs that turn Auto)
+    /// and the next turn's provider is the configured one.
+    func testPolicyFiltersTheMenuAndABlockedPickShowsAuto() async throws {
+        let (pill, _) = pill { $0 != "codex" }
+        XCTAssertEqual(pill.menu.flatMap(\.items), [
+            ChatRoutingMenuItem(label: "Auto", pick: .automatic),
+            ChatRoutingMenuItem(label: "Claude", pick: .provider("claude"))
+        ])
+        try await store("codex")
+        await pill.read()
+        XCTAssertEqual(pill.pick.provider, "codex", "the stored pick is kept")
+        XCTAssertEqual(pill.label, "Auto")
+        XCTAssertEqual(pill.effectiveProvider, "claude")
+    }
+
+    /// The no-tools line follows the provider the next turn runs on: Auto on a configured provider with no tool
+    /// child shows it, a pick of Claude clears it, Auto on Claude never shows it.
+    func testToolsLineFollowsTheProviderTheTurnRunsOn() async throws {
+        let (onOllama, _) = pill(configured: "ollama")
+        XCTAssertEqual(onOllama.effectiveProvider, "ollama")
+        XCTAssertEqual(onOllama.toolsLine, WatchmanModelPill.noTools)
+        await onOllama.pick(item(.provider("claude")))
+        XCTAssertEqual(onOllama.effectiveProvider, "claude")
+        XCTAssertNil(onOllama.toolsLine)
+
+        let (onClaude, _) = pill(configured: "claude")
+        try await store(nil)
+        await onClaude.read()
+        XCTAssertNil(onClaude.toolsLine)
+    }
+
+    /// A failed pick's line goes once a read finds another pick stored (the phone's, say): it no longer describes
+    /// what the chat holds.
+    func testAReadThatChangesThePickClearsTheFailedLine() async throws {
+        let (pill, tower) = pill()
+        tower.refuse(.chatSetModel, with: "This chat no longer exists.")
+        await pill.pick(item(.provider("codex")))
+        XCTAssertNotNil(pill.error)
+        await pill.read()
+        XCTAssertNotNil(pill.error, "the same pick read again keeps the line")
+        try await store("claude")
+        await pill.read()
+        XCTAssertNil(pill.error)
+        XCTAssertEqual(pill.label, "Claude")
     }
 }

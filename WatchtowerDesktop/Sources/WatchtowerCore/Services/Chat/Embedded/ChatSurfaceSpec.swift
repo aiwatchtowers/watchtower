@@ -380,6 +380,10 @@ package struct ChatSurfaceSpec {
     /// Retry); false drops the follow-ups and refuses the retry — the target
     /// chat stops once its task is deleted.
     package let mayContinue: @MainActor () -> Bool
+    /// True while the surface holds new turns back for a moment (the Watchman goal chat while its model pick is being
+    /// stored, #3014): Send, Retry and Regenerate start nothing and the composer's Send is off; follow-ups wait in
+    /// their queue. Unlike `willSend`/`mayContinue` it drops nothing and is read with no side effects.
+    package let holdsTurns: @MainActor () -> Bool
     package let emptyHint: String
     package let starterPrompts: [ChatStarterPrompt]
     /// Read when each turn starts, so a choice stored between turns (the
@@ -430,6 +434,7 @@ package struct ChatSurfaceSpec {
         postTurn: @escaping @MainActor (ChatPostTurnInput) async -> ChatPostTurnResult = ChatPostTurnResult.identity,
         willSend: @escaping @MainActor (String) -> Bool = { _ in true },
         mayContinue: @escaping @MainActor () -> Bool = { true },
+        holdsTurns: @escaping @MainActor () -> Bool = { false },
         emptyHint: String,
         starterPrompts: [ChatStarterPrompt] = [],
         runOptions: @escaping @MainActor () -> ChatRunOptions = { ChatRunOptions() },
@@ -457,6 +462,7 @@ package struct ChatSurfaceSpec {
         self.postTurn = postTurn
         self.willSend = willSend
         self.mayContinue = mayContinue
+        self.holdsTurns = holdsTurns
         self.emptyHint = emptyHint
         self.starterPrompts = starterPrompts
         self.runOptions = runOptions

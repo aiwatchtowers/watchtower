@@ -402,8 +402,9 @@ struct EmbeddedChatComposer: View {
                     hasPendingContent: !engine.visibleQuotes.isEmpty || engine.editKeepsFiles,
                     filesNeedText: engine.spec.filesNeedText,
                     autoFocus: autoFocus,
-                    // A file attaching or being removed holds Send (the engine refuses it meanwhile).
-                    sendBlocked: tray?.isBusy ?? false,
+                    // A file attaching or being removed holds Send, as does a surface holding its turns (the
+                    // engine refuses both meanwhile).
+                    sendBlocked: (tray?.isBusy ?? false) || engine.spec.holdsTurns(),
                     chipsKey: chipsKey ?? dictationTargetID ?? "embedded.\(ObjectIdentifier(engine))"
                 ),
                 onSend: { engine.sendDraft() },
