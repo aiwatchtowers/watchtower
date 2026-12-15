@@ -1,6 +1,7 @@
 package dbencrypt
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -314,7 +315,7 @@ func TestRun_CapHeldWhenTheCounterIsInAWAL(t *testing.T) {
 	t.Run("plaintext watchtower.db", func(t *testing.T) {
 		w := plainWorkspace(t)
 		leaveWAL(t, w, walWriter(t, w, db.EncryptMaxFailures))
-		res, err := w.run()
+		res, err := w.capRun(t)
 		if !errors.Is(err, ErrGaveUp) || res.Skipped != "gave_up" || res.Failures != db.EncryptMaxFailures || res.GaveUp {
 			t.Fatalf("Run = %+v, %v; want gave_up", res, err)
 		}
@@ -331,7 +332,7 @@ func TestRun_CapHeldWhenTheCounterIsInAWAL(t *testing.T) {
 		leaveWAL(t, w, walWriterKeyed(t, w, db.EncryptMaxFailures, key))
 		w.restart()
 		agentlog := snapshot(t, w.dir)[Files[1]]
-		res, err := w.run()
+		res, err := w.capRun(t)
 		if !errors.Is(err, ErrGaveUp) || res.Skipped != "gave_up" {
 			t.Fatalf("Run = %+v, %v; want gave_up", res, err)
 		}
@@ -349,4 +350,24 @@ func TestRun_CapHeldWhenTheCounterIsInAWAL(t *testing.T) {
 		w.mustRun()
 		w.assertState(Files[0], dbfile.Encrypted)
 	})
+}
+
+// capRun runs a capped workspace and asserts the run stopped before the
+// key: no key minted, no pending file, no encrypt phase, nothing left over.
+func (w *ws) capRun(t *testing.T) (Result, error) {
+	t.Helper()
+	created, calls := w.seCreated(), w.calls("CreateSEKey")
+	var phases []string
+	opts := w.opts()
+	opts.Phase = func(p string) { phases = append(phases, p) }
+	res, err := Run(context.Background(), w.dir, opts)
+	w.assertNoLeftovers()
+	if w.seCreated() != created || w.calls("CreateSEKey") != calls {
+		t.Error("a key was minted at the cap")
+	}
+	assertNotExist(t, w.path(dbkey.PendingFile))
+	if len(phases) != 0 {
+		t.Errorf("phases %v before gave_up", phases)
+	}
+	return res, err
 }

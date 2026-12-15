@@ -1,7 +1,6 @@
 package dbencrypt
 
 import (
-	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -73,17 +72,6 @@ func readFailures(dir string, store *dbkey.Store, version string) (failures int,
 		return 0, false, false, fmt.Errorf("dbencrypt: reading the failure counter: %w", err)
 	}
 	return failures, gaveUp, true, nil
-}
-
-// rowerConn gives a *sql.Conn the QueryRow internal/db's counter readers
-// take.
-type rowerConn struct {
-	ctx context.Context
-	c   *sql.Conn
-}
-
-func (r rowerConn) QueryRow(q string, args ...any) *sql.Row {
-	return r.c.QueryRowContext(r.ctx, q, args...)
 }
 
 // countFailure counts one failure in dir's watchtower.db under version
