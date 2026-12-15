@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -571,4 +572,82 @@ func TestStartFresh_SetsAsidePendingSidecar(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotEqual(t, pendingID, sc.KeyID, "a clean key, not the old pending one")
 	assert.NoFileExists(t, filepath.Join(w.dir, dbkey.PendingFile))
+}
+
+// startFreshAnswersDir holds one golden line per `db start-fresh --json`
+// outcome, which the Desktop decodes (StartFreshAnswerDecodingTests).
+// Rewritten with -update.
+var startFreshAnswersDir = filepath.Join("testdata", "start_fresh_answers")
+
+// stubStartFreshLock swaps the key-lock seam for fn.
+func stubStartFreshLock(t *testing.T, fn func(s *dbkey.Store, dir string) (func(), error)) {
+	t.Helper()
+	prev := startFreshLock
+	t.Cleanup(func() { startFreshLock = prev })
+	startFreshLock = fn
+}
+
+// TestStartFresh_Goldens: each outcome's --json line equals its golden in
+// testdata/start_fresh_answers. A new outcome adds a row here and its file
+// (-update).
+func TestStartFresh_Goldens(t *testing.T) {
+	refusal := func(code string) func(t *testing.T) (keyWorkspace, bool) {
+		return func(t *testing.T) (keyWorkspace, bool) {
+			for _, r := range startFreshRefusals() {
+				if r.code == code {
+					return r.setup(t), r.daemon
+				}
+			}
+			t.Fatalf("no refusal with code %s", code)
+			return keyWorkspace{}, false
+		}
+	}
+	answers := []struct {
+		name     string
+		wantCode int
+		setup    func(t *testing.T) (keyWorkspace, bool)
+	}{
+		{"set_aside", 0, func(t *testing.T) (keyWorkspace, bool) { return fullStartFreshWorkspace(t), false }},
+		{"refused_under_agent", 1, refusal("refused_under_agent")},
+		{"daemon_running", 1, refusal("daemon_running")},
+		{"not_needed", 1, refusal("not_needed")},
+		{"locked", 1, refusal("locked")},
+		{"no_entitlement", 1, refusal("no_entitlement")},
+		{"keychain", 1, refusal("keychain")},
+		{"sidecar_corrupt", 1, func(t *testing.T) (keyWorkspace, bool) {
+			w := newKeyWorkspace(t)
+			kc := w.macWorkspace(t)
+			require.NoError(t, os.WriteFile(filepath.Join(w.dir, dbkey.SidecarFile), []byte("{not json"), 0o600))
+			withTestKeyStore(t, dbkey.NewStore(kc))
+			return w, false
+		}},
+		{"create_busy", 1, func(t *testing.T) (keyWorkspace, bool) {
+			stubStartFreshLock(t, func(*dbkey.Store, string) (func(), error) {
+				return nil, fmt.Errorf("%w: %s held for 10s", dbkey.ErrCreateBusy, dbkey.LockFile)
+			})
+			return keyMissingWorkspace(t), false
+		}},
+		{"no_key_source", 1, refusal("no_key_source")},
+		{"failed", 1, func(t *testing.T) (keyWorkspace, bool) {
+			stubStartFreshRename(t, func(string, string) error { return errors.New("no space left on device") })
+			return keyMissingWorkspace(t), false
+		}},
+	}
+	for _, a := range answers {
+		t.Run(a.name, func(t *testing.T) {
+			_, daemonRunning := a.setup(t)
+			startFreshSeams(t, daemonRunning)
+			code, stdout, stderr := runStartFresh(t, true)
+			require.Equal(t, a.wantCode, code, "stdout %q stderr %q", stdout, stderr)
+			got := lastLineOf(stdout)
+			path := filepath.Join(startFreshAnswersDir, a.name+".json")
+			if *updateSessionReportGolden {
+				require.NoError(t, os.MkdirAll(startFreshAnswersDir, 0o755))
+				require.NoError(t, os.WriteFile(path, []byte(got+"\n"), 0o644))
+			}
+			data, err := os.ReadFile(path)
+			require.NoError(t, err, "golden %s (rewrite with -update)", path)
+			assert.Equal(t, strings.TrimSpace(string(data)), got)
+		})
+	}
 }
