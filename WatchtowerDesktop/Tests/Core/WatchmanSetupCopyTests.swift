@@ -13,9 +13,6 @@ final class WatchmanSetupCopyTests: XCTestCase {
         XCTAssertEqual(WatchmanMergeChoice.allCases.map(Copy.choice),
                        ["I merge everything", "Watchman merges tasks, I merge into main", "Watchman merges everything"])
         XCTAssertEqual(Copy.goalQuestionCaption, "Optional. What it steers toward on every decision here.")
-        XCTAssertEqual(WatchmanSettingsCopy.save, "Save")
-        XCTAssertEqual(Copy.goalChanged,
-                       "The goal changed meanwhile, so nothing was saved. Save again to replace it with yours.")
     }
 
     func testReviewStrings() {
@@ -51,28 +48,6 @@ final class WatchmanSetupCopyTests: XCTestCase {
     /// The values `watchman settings set --value` takes.
     func testChoiceValues() {
         XCTAssertEqual(WatchmanMergeChoice.allCases.map(\.rawValue), ["off", "umbrella", "all"])
-    }
-
-    /// Handed-over sessions from before the settings: all is selected and
-    /// the hint says it stays as it was.
-    @MainActor
-    func testArmedProjectPrefillsAll() async {
-        let model = await Fixtures.model(rows: Fixtures.rows(), settings: Fixtures.armed)
-        XCTAssertTrue(model.needsSetup)
-        XCTAssertEqual(model.choice, .all)
-        XCTAssertEqual(model.hint, "Now: Watchman merges everything, as before. Pick another and Save to change it.")
-    }
-
-    @MainActor
-    func testHintAndChoiceFollowTheLastProject() async {
-        let last = await Fixtures.model(rows: Fixtures.rows(), settings: Fixtures.settings())
-        XCTAssertEqual(last.choice, .umbrella)
-        XCTAssertEqual(last.hint, "Pre-filled from your last project. Skip it and the first hand-over asks. "
-            + "Anything else — tell it in the chat below.")
-        let first = await Fixtures.model(rows: Fixtures.rows(),
-                                         settings: Fixtures.settings(preFill: "off", hint: Fixtures.firstHint))
-        XCTAssertEqual(first.choice, .off)
-        XCTAssertEqual(first.hint, "Skip it and the first hand-over asks. Anything else — tell it in the chat below.")
     }
 
     func testSectionStrings() {

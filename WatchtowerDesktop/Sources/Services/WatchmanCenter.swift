@@ -137,7 +137,7 @@ final class WatchmanCenter {
     /// `setup(workbench:)`. AppState wires the database; nil: the read fails
     /// with its line.
     @ObservationIgnored var readProjectRows: (@Sendable (Int64) async throws -> WatchmanProjectRows?)?
-    /// One per workbench, so a draft and a running Save outlive the view.
+    /// One per workbench, so a running save outlives the view.
     @ObservationIgnored private var setups: [Int64: WatchmanProjectSetupModel] = [:]
 
     /// The strip menu's Journal: the Inbox's Watchman entry

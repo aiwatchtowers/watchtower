@@ -17,9 +17,6 @@ package enum WatchmanSetupCopy {
         }
     }
 
-    /// A Save that wrote nothing; the typed text stays.
-    package static let goalChanged = "The goal changed meanwhile, so nothing was saved. Save again to replace it with yours."
-
     package static func readFailed(_ message: String) -> String { "Couldn't read the project's setup: \(message)" }
     package static func settingsFailed(_ message: String) -> String {
         "Couldn't read the Watchman settings: \(message)"
