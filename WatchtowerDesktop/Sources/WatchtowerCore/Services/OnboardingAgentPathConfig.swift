@@ -11,7 +11,8 @@ package enum OnboardingAgentPathConfig {
     /// other key keeps its place and every scalar its written form (`on`
     /// stays a bare `on`, a quoted string stays quoted, `0123` is not turned
     /// into a number; an explicitly tagged scalar reads back as its type or,
-    /// for `!!binary`, as the text Go reads from it: `keepingTagTypes`).
+    /// for `!!binary` on an agent key, as the text Go reads from it:
+    /// `keepingTagTypes`).
     /// Comments are not kept. Keys match case-insensitively,
     /// as Viper reads them; a key that appears more than once, content that is
     /// not a YAML mapping, a non-mapping on the way to the key, or a mapping
@@ -37,50 +38,66 @@ package enum OnboardingAgentPathConfig {
         let updated = try withExtendedLifetime(parser) {
             try setting(path, at: parts[...], in: root, keyPath: "")
         }
-        try refuseUntextualBinaryPaths(in: updated)
-        return try Yams.serialize(node: keepingTagTypes(.mapping(updated)), allowUnicode: true)
+        var textAnchors: [String: TextAnchor] = [:]
+        let kept = try keepingTagTypes(.mapping(updated), keyPath: "", binaryTextKeys: binaryTextKeys(), textAnchors: &textAnchors)
+        return try Yams.serialize(node: kept, allowUnicode: true)
     }
 
-    /// Throws when an agent path key (every registry agent's, new or
-    /// legacy) left in `root` holds `!!binary` bytes that are no text:
-    /// `keepingTagTypes` would write their "binary <base64>" placeholder as
-    /// that path (`AgentPathConfig.untextualBinary`).
-    private static func refuseUntextualBinaryPaths(in root: Node.Mapping) throws {
-        for row in AgentRegistry.shared.rows where !row.setup.pathKey.isEmpty {
-            for key in AgentPathConfig.keys(id: row.id, pathKey: row.setup.pathKey, legacyKey: row.setup.legacyPathKey) {
-                var node: Node? = .mapping(root)
-                for part in key.split(separator: ".").map(String.init) {
-                    guard case let .mapping(map)? = node else { node = nil; break }
-                    node = map.first { $0.key.string?.caseInsensitiveCompare(part) == .orderedSame }?.value
-                }
-                if case let .scalar(scalar)? = node, scalar.tag.rawValue == Tag.Name.binary.rawValue,
-                   let data = Data(base64Encoded: scalar.string, options: .ignoreUnknownCharacters),
-                   GoYAMLText.text(data) == nil {
-                    throw AgentPathConfig.untextualBinary(key, written: true)
-                }
-            }
-        }
+    /// A rewritten anchored `!!binary` scalar: its base64 and its text.
+    private struct TextAnchor {
+        let base64: String
+        let text: Node
+    }
+
+    /// The keys whose `!!binary` value is written as the text Go reads from
+    /// it, lowercased: `workbench.default_agent` and every registry agent's
+    /// path keys (`AgentPathConfig.registryKeys`), as `ConfigService` writes
+    /// them (#2850).
+    private static func binaryTextKeys() -> Set<String> {
+        Set((["workbench.default_agent"] + AgentPathConfig.registryKeys()).map { $0.lowercased() })
     }
 
     /// The serializer drops a scalar's explicit tag (`!!str 0123`), so a
     /// scalar whose tag disagrees with its written form is rewritten to read
     /// back without it. Kept this way: `!!str` (single-quoted when its plain
     /// text reads as another type), a tag its plain text resolves to (plain,
-    /// `!!int "12"` → `12`), `!!float` on an integer spelling (written as the
-    /// float Go reads by its int rules, `goInt`: `!!float 012` → `10.0`,
-    /// `!!float 0x10` → `16.0`) and `!!binary` (written as a string of the
-    /// text Go reads from it, `GoYAMLText.binary`). Any other tag that
-    /// disagrees with its text is dropped. Every other node stays as
-    /// composed. Yams writes an alias as a copy of its anchored value, so a
-    /// rewritten anchored scalar's aliases read back the same value.
-    private static func keepingTagTypes(_ node: Node) -> Node {
+    /// `!!int "12"` → `12`) and `!!float` on an integer spelling (written as
+    /// the float Go reads by its int rules, `goInt`: `!!float 012` → `10.0`,
+    /// `!!float 0x10` → `16.0`). `!!binary` under one of `binaryTextKeys`
+    /// (`keyPath`, matched without regard to case) is written as a string of
+    /// the text Go reads from it (`GoYAMLText`); base64 Go refuses is
+    /// unreadable, and on an agent path key so are bytes that are no text
+    /// (`AgentPathConfig.untextualBinary`): their "binary <base64>"
+    /// placeholder is never written as a path. Any other `!!binary` is never
+    /// decoded (Yams decodes base64 Go refuses): it is written as Yams writes
+    /// it, its base64 text. Any other tag that disagrees with its text is
+    /// dropped. Every other node stays as composed. Yams composes an alias as
+    /// a copy of its anchored value, so a copy of a rewritten anchored scalar
+    /// (`textAnchors`) is rewritten the same and reads back the same value.
+    private static func keepingTagTypes(
+        _ node: Node, keyPath: String?, binaryTextKeys: Set<String>, textAnchors: inout [String: TextAnchor]
+    ) throws -> Node {
         switch node {
         case var .scalar(scalar):
             let tag = scalar.tag.rawValue
             let str = Tag.Name.str.rawValue
-            if tag == Tag.Name.binary.rawValue,
-               let data = Data(base64Encoded: scalar.string, options: .ignoreUnknownCharacters) {
-                return .scalar(Node.Scalar(GoYAMLText.binary(data), Tag(.str), .doubleQuoted))
+            if tag == Tag.Name.binary.rawValue {
+                if let anchor = scalar.anchor?.rawValue, let rewritten = textAnchors[anchor],
+                   rewritten.base64 == scalar.string {
+                    return rewritten.text
+                }
+                if let key = keyPath, binaryTextKeys.contains(key.lowercased()) {
+                    guard let data = GoYAMLText.base64(scalar.string) else { throw AgentPathConfig.invalidBinary(key) }
+                    if GoYAMLText.text(data) == nil, key.lowercased() != "workbench.default_agent" {
+                        throw AgentPathConfig.untextualBinary(key, written: true)
+                    }
+                    let text = Node.scalar(Node.Scalar(GoYAMLText.binary(data), Tag(.str), .doubleQuoted))
+                    if let anchor = scalar.anchor?.rawValue {
+                        textAnchors[anchor] = TextAnchor(base64: scalar.string, text: text)
+                    }
+                    return text
+                }
+                return .scalar(scalar)
             }
             let plainReads = Node(scalar.string).tag.rawValue
             if tag == Tag.Name.float.rawValue, plainReads != tag,
@@ -99,11 +116,18 @@ package enum OnboardingAgentPathConfig {
             return .scalar(scalar)
         case var .mapping(map):
             for index in map.indices {
-                map[index] = (key: keepingTagTypes(map[index].key), value: keepingTagTypes(map[index].value))
+                let (key, value) = map[index]
+                let childPath = keyPath.flatMap { path in key.string.map { path.isEmpty ? $0 : "\(path).\($0)" } }
+                map[index] = (
+                    key: try keepingTagTypes(key, keyPath: nil, binaryTextKeys: binaryTextKeys, textAnchors: &textAnchors),
+                    value: try keepingTagTypes(value, keyPath: childPath, binaryTextKeys: binaryTextKeys, textAnchors: &textAnchors)
+                )
             }
             return .mapping(map)
         case var .sequence(seq):
-            for index in seq.indices { seq[index] = keepingTagTypes(seq[index]) }
+            for index in seq.indices {
+                seq[index] = try keepingTagTypes(seq[index], keyPath: nil, binaryTextKeys: binaryTextKeys, textAnchors: &textAnchors)
+            }
             return .sequence(seq)
         default:
             return node

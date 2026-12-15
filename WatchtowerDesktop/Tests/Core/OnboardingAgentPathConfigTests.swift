@@ -40,19 +40,41 @@ final class OnboardingAgentPathConfigTests: XCTestCase {
         XCTAssertEqual(read["port"] as? Int, 12, out)
     }
 
-    /// A `!!binary` scalar is written as the text Go reads from it, never
-    /// as its bare base64: UTF-8 text stays that text (a string even when it
-    /// looks like a number); bytes that are not UTF-8, or start with a BOM,
-    /// become "binary <base64>" (an unknown id in Go and Swift alike).
+    /// `workbench.default_agent` holding `!!binary` is written as the text
+    /// Go reads from it, never as its bare base64: UTF-8 text stays that
+    /// text; bytes that are not UTF-8, or start with a BOM, become
+    /// "binary <base64>" (an unknown id in Go and Swift alike). Any other
+    /// key's `!!binary` is never decoded: it is written as Yams writes it,
+    /// its base64 text (#2850).
     func testSettingWritesABinaryScalarAsTheTextGoReads() throws {
-        let existing = "workbench:\n  default_agent: !!binary Y29kZXg=\nnum: !!binary MTI=\n"
-            + "bom: !!binary 77u/Y29kZXg=\nbad: !!binary /w==\n"
-        let out = try OnboardingAgentPathConfig.settingPath("/new", for: .claude, in: existing)
-        let read = try XCTUnwrap(try Yams.load(yaml: out) as? [String: Any])
-        XCTAssertEqual((read["workbench"] as? [String: Any])?["default_agent"] as? String, "codex", out)
-        XCTAssertEqual(read["num"] as? String, "12", out)
-        XCTAssertEqual(read["bom"] as? String, "binary 77u/Y29kZXg=", out)
-        XCTAssertEqual(read["bad"] as? String, "binary /w==", out)
+        for (encoded, want) in [("Y29kZXg=", "codex"), ("77u/Y29kZXg=", "binary 77u/Y29kZXg="), ("/w==", "binary /w==")] {
+            let existing = "workbench:\n  default_agent: !!binary \(encoded)\nnum: !!binary MTI=\n"
+            let out = try OnboardingAgentPathConfig.settingPath("/new", for: .claude, in: existing)
+            let read = try XCTUnwrap(try Yams.load(yaml: out) as? [String: Any])
+            XCTAssertEqual((read["workbench"] as? [String: Any])?["default_agent"] as? String, want, out)
+            XCTAssertEqual(read["num"] as? String, "MTI=", out)
+        }
+    }
+
+    /// A `!!binary` value off the agent keys is never decoded: Yams decodes
+    /// base64 Go refuses, so a malformed `ai.background_runs` must not turn
+    /// into `allowed` through a path save. On an agent key, base64 Go
+    /// refuses is unreadable: nothing is written (#2850).
+    func testSettingNeverDecodesMalformedBinaryBase64() throws {
+        let out = try OnboardingAgentPathConfig.settingPath("/new", for: .claude, in: "ai:\n  background_runs: !!binary YWxsb3dl!ZA==\n")
+        let read = try XCTUnwrap(try Yams.load(yaml: out) as? [String: Any], out)
+        XCTAssertNotEqual((read["ai"] as? [String: Any])?["background_runs"] as? String, "allowed", out)
+        for content in [
+            "codex_path: !!binary L29wdC94!\n",
+            "workbench:\n  default_agent: !!binary Y29k!ZXg=\n"
+        ] {
+            XCTAssertThrowsError(try OnboardingAgentPathConfig.settingPath("/c", for: .claude, in: content), content) { error in
+                XCTAssertTrue(error.localizedDescription.contains("not valid base64"), "\(error)")
+            }
+        }
+        let wrapped = try OnboardingAgentPathConfig.settingPath("/c", for: .claude, in: "codex_path: !!binary |\n  L29w\n  dC94\n")
+        let yaml = try XCTUnwrap(try Yams.load(yaml: wrapped) as? [String: Any], wrapped)
+        XCTAssertEqual(yaml["codex_path"] as? String, "/opt/x", wrapped)
     }
 
     /// An agent path key (any agent's new or legacy key) holding `!!binary`

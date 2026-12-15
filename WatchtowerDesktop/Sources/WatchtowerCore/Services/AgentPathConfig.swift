@@ -44,6 +44,17 @@ package enum AgentPathConfig {
         Unreadable(reason: "\(key) holds !!binary bytes that are not UTF-8 text" + (written ? "; nothing was written" : ""))
     }
 
+    /// Every registry agent's path keys (`keys`), new and legacy.
+    package static func registryKeys() -> [String] {
+        AgentRegistry.shared.rows.filter { !$0.setup.pathKey.isEmpty }
+            .flatMap { keys(id: $0.id, pathKey: $0.setup.pathKey, legacyKey: $0.setup.legacyPathKey) }
+    }
+
+    /// Why `key`'s `!!binary` value is unreadable: Go refuses its base64.
+    package static func invalidBinary(_ key: String) -> Unreadable {
+        Unreadable(reason: "\(key) holds !!binary data that is not valid base64; nothing was written")
+    }
+
     /// The keys read only when `agents.<id>.path` is absent, in order.
     private static func fallbackKeys(id: String, pathKey: String, legacyKey: String) -> [String] {
         var keys: [String] = []

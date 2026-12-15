@@ -16,4 +16,11 @@ package enum GoYAMLText {
     package static func text(_ data: Data) -> String? {
         data.starts(with: [0xEF, 0xBB, 0xBF]) ? nil : String(bytes: data, encoding: .utf8)
     }
+
+    /// A `!!binary` scalar's bytes as Go decodes them
+    /// (`base64.StdEncoding`: line breaks skipped, any other stray character
+    /// refused); nil when Go refuses the base64. Yams decodes leniently.
+    package static func base64(_ scalar: String) -> Data? {
+        Data(base64Encoded: scalar.filter { $0 != "\r" && $0 != "\n" && $0 != "\r\n" })
+    }
 }
