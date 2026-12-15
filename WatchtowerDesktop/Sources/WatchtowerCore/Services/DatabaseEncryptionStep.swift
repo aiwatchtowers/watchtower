@@ -130,7 +130,7 @@ package final class DatabaseEncryptionStep {
         // are silent: the gave-up notice comes only from the run that
         // reached the cap (O12).
         guard check.due else {
-            if !check.skipped.isEmpty { log("DB encryption: not due (\(check.skipped))") }
+            log("DB encryption: not due (\(check.skipped.isEmpty ? "nothing to encrypt" : check.skipped))")
             return
         }
         guard check.diskOk else {
@@ -252,13 +252,18 @@ package final class DatabaseEncryptionStep {
     /// any other combination is logged with stderr.
     private func handle(_ exit: CompactionExit, check: EncryptionCheck) {
         let output: EncryptionRunOutput?
+        var decodeError: String?
         do {
             output = try decodeLastJSONLine(EncryptionRunOutput.self, from: exit.stdout)
         } catch {
             output = nil
-            log("DB encryption: no result line (exit \(exit.status)): \(error.localizedDescription)")
+            decodeError = error.localizedDescription
         }
         let stderr = CLILog.detail(exit.stderr)
+        // Exit 0 logs its missing line once, in `logSuccess`.
+        if let decodeError, exit.status != 0 || exit.reason != .exit {
+            log("DB encryption: no result line (exit \(exit.status)): \(decodeError)")
+        }
         if exit.reason == .uncaughtSignal {
             log("DB encryption: the child was killed by signal \(exit.status): \(stderr)")
             return
@@ -270,7 +275,7 @@ package final class DatabaseEncryptionStep {
         }
         switch (exit.status, output?.skipped) {
         case (0, _):
-            logSuccess(output, stderr: stderr)
+            logSuccess(output, decodeError: decodeError, stderr: stderr)
         case (1, nil):
             log("DB encryption failed: \(output?.error ?? stderr)")
             notice = output?.gaveUp == true ? DatabaseEncryptionCopy.gaveUpNotice : DatabaseEncryptionCopy.failedNotice
@@ -299,13 +304,19 @@ package final class DatabaseEncryptionStep {
         }
     }
 
-    private func logSuccess(_ output: EncryptionRunOutput?, stderr: String) {
+    private func logSuccess(_ output: EncryptionRunOutput?, decodeError: String?, stderr: String) {
         guard let output else {
-            log("DB encryption: exit 0 without a result line: \(stderr)")
+            log("DB encryption: exit 0 without a result line (\(decodeError ?? "no line")): \(stderr)")
             return
         }
         guard output.encrypted else {
             log("DB encryption: nothing done (\(output.skipped ?? "no reason given"))")
+            return
+        }
+        guard !output.files.isEmpty else {
+            // A run that only repaired an earlier run's state (a pending key
+            // committed, a swap retired) encrypts no file.
+            log("DB encryption: an earlier run's state repaired, no file encrypted, in \(output.durationMs ?? 0) ms")
             return
         }
         let files = output.files.joined(separator: ", ")

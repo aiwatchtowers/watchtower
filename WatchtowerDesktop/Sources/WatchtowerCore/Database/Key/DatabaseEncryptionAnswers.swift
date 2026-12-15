@@ -126,7 +126,7 @@ package struct EncryptionRunOutput: Decodable, Equatable, Sendable {
 }
 
 /// A refusal or failure code of `db encrypt --restore-plaintext`.
-package enum RestoreErrorCode: String, Decodable, Equatable, Sendable, CaseIterable {
+package enum RestoreErrorCode: String, Decodable, Equatable, Sendable {
     case busy
     case copyDamaged = "copy_damaged"
     case daemonRunning = "daemon_running"
@@ -178,7 +178,7 @@ package struct PlaintextCopiesList: Decodable, Equatable, Sendable {
 }
 
 /// A refusal or failure code of `db plaintext-copies --delete`.
-package enum PlaintextCopiesErrorCode: String, Decodable, Equatable, Sendable, CaseIterable {
+package enum PlaintextCopiesErrorCode: String, Decodable, Equatable, Sendable {
     case notACopy = "not_a_copy"
     case refusedUnderAgent = "refused_under_agent"
     case failed

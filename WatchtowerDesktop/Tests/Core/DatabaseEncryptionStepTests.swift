@@ -36,6 +36,7 @@ final class DatabaseEncryptionStepTests: XCTestCase {
         XCTAssertEqual(step.phase, .finished)
         XCTAssertNil(step.notice)
         XCTAssertNil(step.done)
+        XCTAssertEqual(logs.items, ["DB encryption: not due (nothing to encrypt)"], "spec §6.5: not due is logged")
     }
 
     /// `no_keychain`, `restored` and the failure cap (`gave_up`, O12) answer
@@ -214,7 +215,7 @@ final class DatabaseEncryptionStepTests: XCTestCase {
     }
 
     func testExit1FailureShowsFailedNotice() async throws {
-        for name in ["failed.json", "key_missing.json", "orphan_temp.json", "unfinished_restore.json"] {
+        for name in ["failed.json", "key_missing.json", "locked.json", "orphan_temp.json", "unfinished_restore.json"] {
             logs.clear()
             let output = try await runExit(1, golden: name)
             XCTAssertEqual(output.notice, DatabaseEncryptionCopy.failedNotice, name)
@@ -314,7 +315,43 @@ final class DatabaseEncryptionStepTests: XCTestCase {
         let output = try await runExit(0, stdout: "", stderr: "warning: something")
         XCTAssertNil(output.notice)
         XCTAssertNil(output.done)
+        XCTAssertEqual(logs.items.count, 1, "the missing line is logged once: \(logs.items)")
         XCTAssertTrue(logs.items.contains { $0.contains("exit 0 without a result line") && $0.contains("warning: something") })
+    }
+
+    /// A run that only repaired an earlier run's state encrypts no file: its
+    /// own log line, no done notice.
+    func testExit0RepairRunIsLogged() async throws {
+        let output = try await runExit(0, stdout: #"{"encrypted":true,"duration_ms":12}"#, stderr: "")
+        XCTAssertNil(output.notice)
+        XCTAssertNil(output.done)
+        XCTAssertTrue(logs.items.contains { $0.contains("state repaired, no file encrypted") }, "\(logs.items)")
+        XCTAssertFalse(logs.items.contains { $0.hasPrefix("DB encrypted (") }, "\(logs.items)")
+    }
+
+    /// Every `skipped` value a result golden carries, at its Go exit
+    /// (`encryptExitCodes` in cmd/db_encrypt.go), is one the exit table
+    /// handles: a new Go skip lands in the catch-all and fails here.
+    func testEveryGoldenSkipIsHandled() async throws {
+        let exits: [String: Int32] = [
+            "not_due": 0, "no_keychain": 0, "restored": 0, "gave_up": 1, "disk": 2,
+            "daemon_running": 3, "interrupted": 4, "in_use": 5, "busy": 6, "unsupported_fs": 7
+        ]
+        let names = try FileManager.default.contentsOfDirectory(atPath: Self.goldens.path).filter { $0.hasSuffix(".json") }
+        var seen: Set<String> = []
+        for name in names.sorted() {
+            let data = Data(try goldenText(name).utf8)
+            guard let line = try? JSONDecoder().decode(EncryptionRunOutput.self, from: data),
+                  let skipped = line.skipped else { continue }
+            seen.insert(skipped)
+            let status = try XCTUnwrap(exits[skipped], "\(name): skip \(skipped) has no exit in the table")
+            logs.clear()
+            _ = try await runExit(status, golden: name)
+            XCTAssertFalse(
+                logs.items.contains { $0.contains("ended with exit status") }, "\(name): \(skipped) unhandled: \(logs.items)"
+            )
+        }
+        XCTAssertEqual(seen, Set(exits.keys), "a skip in the table with no golden")
     }
 
     // MARK: - Skip

@@ -77,10 +77,10 @@ final class DatabaseEncryptionCopyTests: XCTestCase {
         )
         XCTAssertEqual(
             DatabaseEncryptionCopy.deleteCopiesButton(count: 1, bytes: 4_096, size: enUS),
-            "Delete 1 plaintext backup (4 KB)…"
+            "Delete 1 plaintext backups (4 KB)…"
         )
         XCTAssertEqual(DatabaseEncryptionCopy.deleteConfirmTitle(count: 2), "Delete 2 plaintext backups?")
-        XCTAssertEqual(DatabaseEncryptionCopy.deleteConfirmTitle(count: 1), "Delete 1 plaintext backup?")
+        XCTAssertEqual(DatabaseEncryptionCopy.deleteConfirmTitle(count: 1), "Delete 1 plaintext backups?", "spec §6.5's wording for every count")
         XCTAssertEqual(
             DatabaseEncryptionCopy.deleteConfirmMessage,
             "They hold your Watchtower data without encryption. They are deleted from this Mac for good."

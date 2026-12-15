@@ -41,22 +41,19 @@ package enum DatabaseEncryptionCopy {
         "Older unencrypted copies of your database are still in its folder: \(names.joined(separator: ", "))."
     }
 
-    /// "Delete N plaintext backups (<size>)…"; one backup reads singular.
+    /// "Delete N plaintext backups (<size>)…", spec §6.5's wording for
+    /// every count.
     package static func deleteCopiesButton(count: Int, bytes: Int64, size: (Int64) -> String = byteText) -> String {
-        "Delete \(backups(count)) (\(size(bytes)))…"
+        "Delete \(count) plaintext backups (\(size(bytes)))…"
     }
 
     package static func deleteConfirmTitle(count: Int) -> String {
-        "Delete \(backups(count))?"
+        "Delete \(count) plaintext backups?"
     }
 
     package static let deleteConfirmMessage =
         "They hold your Watchtower data without encryption. They are deleted from this Mac for good."
     package static let deleteButton = "Delete"
-
-    private static func backups(_ count: Int) -> String {
-        count == 1 ? "1 plaintext backup" : "\(count) plaintext backups"
-    }
 
     /// Sizes in the owner's locale, file style (1000-based, as Finder shows),
     /// as compaction's.
