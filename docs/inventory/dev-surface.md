@@ -310,7 +310,7 @@ does not exist or together with `--chat`, keeps the connection writable, and
 mounts the registry (`buildToolRegistry`) on the `project` surface (the
 stored surface value keeps its pre-rename spelling) with
 `tools.Binding{Surface: "project", WorkbenchID: N, DirectApply: true}`: the
-twenty-seven workbench tools (`internal/tools/workbenches.go`, `workbench_targets.go`,
+twenty-eight workbench tools (since 2026-12-14 the write `set_cache_folder` in `workbench_cache_folders.go` and since 2026-12-15 the read `workbench_guide` in `workbench_guide.go`, both on `project` only; `internal/tools/workbenches.go`, `workbench_targets.go`,
 `workbench_docs.go`, since 2026-10-03 the owner-ask tools `ask_owner`,
 `get_ask`, `list_asks` and `withdraw_ask` in `workbench_asks.go`, `finish_session` in `workbench_finish.go`, since 2026-10-31 `set_session_target` in `workbench_session_target.go`, since 2026-10-16 `get_review` in
 `workbench_review.go`, and the diff reviewer's two writes `annotate_changes`
@@ -394,7 +394,8 @@ every call).
 #2068, #2069, #2078).** Every workbench tool but the six that act for the
 calling terminal session (`finish_session`, `set_session_target`,
 `annotate_changes`, `send_to_session`, `start_session`,
-`answer_review_question`, which stay on `project` only) is also on every chat
+`answer_review_question`, which stay on `project` only), `set_cache_folder`
+and the guide read `workbench_guide` (also `project` only) is also on every chat
 surface (`main`, `target`, `automation_editor`, `inbox_tuning`), with a new
 read `list_workbenches` (chats only). A chat never runs one under
 `DirectApply`: its writes are ordinary chat proposals (AGENT-01) — pending

@@ -36,11 +36,11 @@ Per section:
 | Working a target | 1,550 | condensed | — |
 | Asking the owner | 8,164 | levels (Chat/Quick/Full), the ask-guard modes, when to ask, what not to ask, collect decisions, after filing, the answer, `ask #<id>` naming, **and the review rules agents need often, in short form:** the design → spec → plan order, the spec review author loop (wait for the findings line, `get_spec_review`, fix or disagree, re-round with `previous_ask_id` + `review_replies`), a re-round after every revision | `asks`: the long wording of the loop (refusals, the 3-round and 30-minute ends, `spec_loop` state), the owner's review-thread question, withdraw rules, raised-from-chat |
 | Decisions | 380 | condensed | — |
-| Review rounds | 1,898 | one line: before you hand work back, and when a `Review round #N` line arrives, read topic `review-rounds` | `review-rounds` (verbatim) |
+| Review rounds | 1,898 | one line: before you hand work back, and when a `Review round #N` line arrives, read topic `review-rounds` | `review-rounds` (verbatim, with the Watchman merge rule, decision #219) |
 | Finishing a session | 3,700 | when to finish, "the work is the whole ticket", the finish check, and "read topic `finishing` before you call `finish_session`" | `finishing`: the overview check, cleanup steps, the summary format |
 | Images | 776 | one line: when the owner shared an image, read topic `images` | `images` (verbatim) |
 | Keeping the board in step with git | 2,485 | the heading (cited by `workbench check`), the start/merge rules and "when the hook reports drift, read topic `git`" | `git`: partial merges, `done_but_unmerged`, `stale` |
-| Blocked, Board language, Your replies, Rules | 3,190 | condensed (Rules kept as hard rules) | the Watchman merge rule goes to `review-rounds` (decision #219) |
+| Blocked, Board language, Your replies, Rules | 3,190 | condensed (Rules kept as hard rules) | — |
 
 The text that moves is moved word for word, so the guards that pin it keep pinning the same sentences (see "Guard tests").
 
