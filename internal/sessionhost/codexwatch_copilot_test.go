@@ -119,3 +119,70 @@ func TestCopilotWatch_NullStateAtApprovalReadOnFirstTick(t *testing.T) {
 	require.Len(t, turns, 1)
 	assert.True(t, turns[0].Aborted)
 }
+
+// The give-up remembers the transcript as the failed attempt saw it, not as
+// it stands after the not-watched write: an abort that lands while
+// SetIssue runs (the file appears with it) is a change, and the next tick
+// reads it.
+func TestCopilotWatch_AbortAppendedDuringGiveUpIsRead(t *testing.T) {
+	w, store := copilotWatch(t, "approval", copilotAbortAt.Add(-time.Minute))
+	path := store.row.TranscriptPath
+	src, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(path))
+	w.locate = func(string, string, string) (string, bool) { return "", false }
+	store.onSetIssue = func() {
+		if _, err := os.Stat(path); err != nil {
+			require.NoError(t, os.WriteFile(path, src, 0o600))
+		}
+	}
+	now := copilotAbortAt
+	tick := func(n int) {
+		for range n {
+			now = now.Add(CodexWatchEvery)
+			require.False(t, w.Tick(now))
+		}
+	}
+	for i := 0; !w.approvalGaveUp.set; i++ {
+		require.Less(t, i, 20, "no give-up past CodexMissingGiveUp")
+		tick(1)
+	}
+	require.FileExists(t, path, "SetIssue wrote the file")
+	_, turns := store.snapshot()
+	require.Empty(t, turns, "gave up on this tick, read on the next")
+
+	tick(1)
+	_, turns = store.snapshot()
+	require.Len(t, turns, 1, "the file written during the give-up is read")
+	assert.True(t, turns[0].Aborted)
+}
+
+// A give-up holds for the stored transcript path it was taken on: a new
+// agent_transcript_path (agent_state_at unchanged) re-arms the watch, which
+// reads the new file.
+func TestCopilotWatch_ApprovalGiveUpEndsOnANewTranscriptPath(t *testing.T) {
+	w, store := copilotWatch(t, "approval", copilotAbortAt.Add(-time.Minute))
+	src, err := os.ReadFile(store.row.TranscriptPath)
+	require.NoError(t, err)
+	stateAt := store.row.StateAt
+	store.set(func(r *db.CodexWatchRow) { r.TranscriptPath = filepath.Join(t.TempDir(), "gone", "events.jsonl") })
+	w.locate = func(string, string, string) (string, bool) { return "", false }
+	now := copilotAbortAt
+	tick := func(n int) {
+		for range n {
+			now = now.Add(CodexWatchEvery)
+			require.False(t, w.Tick(now))
+		}
+	}
+	tick(20)
+	require.True(t, w.approvalGaveUp.set, "gave up on the missing transcript")
+
+	moved := filepath.Join(t.TempDir(), "events.jsonl")
+	require.NoError(t, os.WriteFile(moved, src, 0o600))
+	store.set(func(r *db.CodexWatchRow) { r.TranscriptPath = moved })
+	require.True(t, stateAt.Equal(store.row.StateAt), "agent_state_at unchanged")
+	tick(1)
+	_, turns := store.snapshot()
+	require.Len(t, turns, 1, "the new path is read")
+	assert.True(t, turns[0].Aborted)
+}

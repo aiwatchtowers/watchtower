@@ -111,26 +111,34 @@ type codexArm struct {
 	clean        bool      // the last read was complete: an unchanged file is not read again
 	undecodable  int       // ticks in a row with an undecodable tail or a failed read
 	lastTurnAt   time.Time // the newest failed/aborted turn the store took
+	// tried is path's stat at this tick's attempt (triedOK false when it
+	// could not be stat'ed): what a give-up remembers, taken before the
+	// failed read, so a line appended after it still changes the file.
+	tried   fileStamp
+	triedOK bool
 }
 
 // approvalGiveUp is a give-up over an approval row: its agent_state_at,
-// and the transcript as it stood then (statOK false when it could not be
-// stat'ed).
+// its stored agent_transcript_path, the file the failed attempt read
+// (storedPath or what LocateCodex found) and that file as the attempt
+// stat'ed it (statOK false when it could not be).
 type approvalGiveUp struct {
-	set     bool
-	stateAt time.Time
-	path    string
-	statOK  bool
-	file    fileStamp
+	set        bool
+	stateAt    time.Time
+	storedPath string
+	path       string
+	statOK     bool
+	file       fileStamp
 }
 
 // holds reports whether the give-up still covers a row in state, stamped
-// stateAt, at this tick: the
-// same approval, and a transcript that cannot be stat'ed or is unchanged.
-// A transcript that appeared or changed (a recovered file that gained the
-// abort line) ends it, as does any state change.
-func (g approvalGiveUp) holds(state string, stateAt time.Time) bool {
-	if !g.set || state != "approval" || !stateAt.Equal(g.stateAt) {
+// stateAt, following transcriptPath, at this tick: the same approval and
+// stored path, and a transcript that cannot be stat'ed or is unchanged
+// since the failed attempt. A transcript that appeared or changed (a
+// recovered file that gained the abort line) ends it, as does any change
+// of state, agent_state_at or stored path.
+func (g approvalGiveUp) holds(state string, stateAt time.Time, transcriptPath string) bool {
+	if !g.set || state != "approval" || !stateAt.Equal(g.stateAt) || transcriptPath != g.storedPath {
 		return false
 	}
 	st, err := os.Stat(g.path)
@@ -235,7 +243,7 @@ func (w *CodexWatch) step(now time.Time) (done bool) {
 	// the permission dialog fires no hook) reads an approval row like a
 	// working one; RecordTurn sees the row's own state. An approval it gave
 	// up on is left alone while the give-up holds.
-	if w.approvalGaveUp.set && !w.approvalGaveUp.holds(r.State, r.StateAt) {
+	if w.approvalGaveUp.set && !w.approvalGaveUp.holds(r.State, r.StateAt, r.TranscriptPath) {
 		w.approvalGaveUp = approvalGiveUp{}
 	}
 	pulled := r.State == "working" || r.State == "approval" && w.abortEndsApproval && !w.approvalGaveUp.set
@@ -252,7 +260,11 @@ func (w *CodexWatch) step(now time.Time) (done bool) {
 		w.disarm()
 		w.arm.armed, w.arm.storedPath, w.arm.path = true, r.TranscriptPath, r.TranscriptPath
 	}
+	w.arm.tried, w.arm.triedOK = fileStamp{}, false
 	st, err := os.Stat(w.arm.path)
+	if err == nil {
+		w.arm.tried, w.arm.triedOK = stampOf(st), true
+	}
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		w.missing(r, now)
@@ -265,7 +277,7 @@ func (w *CodexWatch) step(now time.Time) (done bool) {
 		return false
 	}
 	w.arm.missingSince = time.Time{}
-	stamp := stampOf(st)
+	stamp := w.arm.tried
 	if w.arm.file != (fileStamp{}) && (stamp.ino != w.arm.file.ino || stamp.size < w.arm.file.size) {
 		// Rotated: replaced or rewritten shorter. Read it from the start.
 		w.arm.file, w.arm.clean, w.arm.undecodable, w.arm.lastTurnAt = fileStamp{}, false, 0, time.Time{}
@@ -371,6 +383,10 @@ func (w *CodexWatch) unreadableTick(now time.Time) {
 // starts a fresh arm, never this one's expired grace. A failed write leaves
 // the file to be read again next tick, so the verdict is retried.
 func (w *CodexWatch) giveUp(issue string, now time.Time) {
+	// The transcript as the failed attempt saw it, taken before the write:
+	// a line appended while SetIssue runs must still read as a change.
+	tried := approvalGiveUp{set: true, stateAt: w.seen.StateAt, storedPath: w.seen.TranscriptPath,
+		path: w.arm.path, statOK: w.arm.triedOK, file: w.arm.tried}
 	ok, err := w.store.SetIssue(w.seen, issue, now)
 	if err != nil {
 		w.storeError("marking the row not watched", err)
@@ -380,15 +396,9 @@ func (w *CodexWatch) giveUp(issue string, now time.Time) {
 	if w.seen.State == "approval" {
 		// No mark lands on an approval row (SetAgentWatchIssue writes over
 		// `working` only): without this the next tick would arm and fail
-		// again, forever. A state change or a changed transcript re-arms.
-		g := approvalGiveUp{set: true, stateAt: w.seen.StateAt, path: w.arm.path}
-		if g.path == "" {
-			g.path = w.seen.TranscriptPath
-		}
-		if st, err := os.Stat(g.path); err == nil {
-			g.statOK, g.file = true, stampOf(st)
-		}
-		w.approvalGaveUp = g
+		// again, forever. A change of state or stored path, or a changed
+		// transcript, re-arms.
+		w.approvalGaveUp = tried
 	}
 	w.disarm()
 	w.logNotWatched(ok, issue)
