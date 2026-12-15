@@ -10,6 +10,8 @@ A handed session used to show a terminal you were not meant to type in. The view
 ### The chat
 Talk to Watchman about the goal: ask how far it is, or ask it to change the goal, the criteria or its instruction. By default it acts right away, with no card to approve, and the chat shows what it did and what it replaced ("Was: …"). A tool you unchecked under **Watchman** in **Run without approval in:** (Settings → Profile → Assistant tools), or that was already set that way, still waits for **Approve**. Attach a screenshot, a PDF or a text file as in any chat: the paperclip, drag and drop, or paste on the Mac; the photo button or paste on the phone. A file goes with a message, so type a line too: Send stays off for files alone.
 
+The pill under the message field picks who answers: **Auto** (the provider in Settings) or **Claude** or **Codex**. The pick is saved for this chat at once and applies from the next message, also one sent from the phone. If it can't be saved, the pill keeps the old pick and a line says why.
+
 ### What the chat does to the goal's sessions
 <!-- learn
 id: watchman-view-session-control

@@ -45,12 +45,12 @@ final class WatchmanSessionChatTests: XCTestCase {
             engine.attach(actionFeed: AgentActionFeed(dbPool: pool, cliRunner: runner))
             return engine
         }
-        return WatchmanChat(targetID: 4, conversationID: 1, dbPool: pool, center: center,
+        return WatchmanChat(targetID: 4, conversationID: 1, dbPool: pool, center: center, writes: .fake(pool),
                             decide: { [weak self] decision, id in
                                 self?.decided.append((decision, id))
                                 return self?.answer
                             },
-                            decideTools: { true }, lockHeld: { _ in false })
+                            lockHeld: { _ in false })
     }
 
     private func pending() throws -> Int64 {
@@ -68,16 +68,14 @@ final class WatchmanSessionChatTests: XCTestCase {
     /// A turn sent from the Mac names itself (`--turn-origin mac`): the goal chat's session tools write only inside a
     /// turn whose origin was read.
     func testSpecComposesWithTurnOrigin() {
-        let spec = WatchmanChatSurface.spec(target: 4, conversationID: 1, tools: true) {}
+        let spec = WatchmanChatSurface.spec(target: 4, conversationID: 1)
         XCTAssertEqual(spec.compose, "watchman_goal")
         XCTAssertEqual(spec.composeArgs, ["--turn-origin", "mac"])
-        let draft = WatchmanChatSurface.spec(target: 4, conversationID: 1, tools: false) {}
-        XCTAssertEqual(draft.composeArgs, ["--turn-origin", "mac"], "a turn without tools names itself too")
     }
 
     /// The goal chat is the one surface with versions; a spec that does not ask for them has none (#3014 D7b).
     func testOnlyTheGoalSpecHasVersions() {
-        XCTAssertTrue(WatchmanChatSurface.spec(target: 4, conversationID: 1, tools: true) {}.branches)
+        XCTAssertTrue(WatchmanChatSurface.spec(target: 4, conversationID: 1).branches)
         XCTAssertFalse(ChatSurfaceSpec(key: EmbeddedChatKey(contextType: "idea", contextID: "1", conversationID: 1),
                                        persistence: .database(conversationID: 1), toolAccess: .draftOnly,
                                        ownerInstructions: false, systemPrompt: { "" }, compose: "x",

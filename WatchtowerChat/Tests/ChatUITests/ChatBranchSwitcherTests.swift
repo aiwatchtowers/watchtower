@@ -1,4 +1,5 @@
 import XCTest
+import ChatWire
 @testable import ChatUI
 
 /// The `‹ i/n ›` switcher the main chat's row and the Watchman goal chat share (#3014 D7b).
@@ -51,5 +52,26 @@ final class ChatBranchSwitcherTests: XCTestCase {
         XCTAssertTrue(ChatMessageRow.isQuotaStopped("quota_exhausted"))
         XCTAssertFalse(ChatMessageRow.isQuotaStopped("rate_limit"))
         XCTAssertFalse(ChatMessageRow.isQuotaStopped(nil))
+    }
+
+    /// The row's own selection (`actionsShown(for:)`, what `actionsRow` draws): an idle embedded-look reply that failed
+    /// or stopped on the quota gets no Regenerate, and its switcher stays; the same reply without the quota code gets
+    /// Regenerate.
+    func testAnIdleQuotaStoppedReplyKeepsItsSwitcherWithoutRegenerate() {
+        let versions = ChatFeed.Siblings(index: 2, count: 2, ids: [7, 8])
+        for status in [ChatMessageStatus.error, ChatMessageStatus.partial] {
+            let stopped = ChatFeed.Message(id: 8, role: "assistant", text: "", status: status,
+                                           errorCode: "quota_exhausted", createdAt: Date(), siblings: versions)
+            XCTAssertEqual(ChatMessageRow.actionsShown(for: stopped, completeOnly: true, isTurnRunning: false,
+                                                       allowsRegenerate: true), .switcherOnly, status)
+            let alone = ChatFeed.Message(id: 8, role: "assistant", text: "", status: status,
+                                         errorCode: "quota_exhausted", createdAt: Date())
+            XCTAssertEqual(ChatMessageRow.actionsShown(for: alone, completeOnly: true, isTurnRunning: false,
+                                                       allowsRegenerate: true), ChatMessageRow.ActionsShown.none, status)
+            let failed = ChatFeed.Message(id: 8, role: "assistant", text: "", status: status,
+                                          errorCode: "rate_limit", createdAt: Date(), siblings: versions)
+            XCTAssertEqual(ChatMessageRow.actionsShown(for: failed, completeOnly: true, isTurnRunning: false,
+                                                       allowsRegenerate: true), .rerun, status)
+        }
     }
 }

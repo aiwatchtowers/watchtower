@@ -34,7 +34,7 @@ final class EmbeddedChatEngineQuoteTests: XCTestCase {
     }
 
     private func spec() -> ChatSurfaceSpec {
-        WatchmanChatSurface.spec(target: 1, conversationID: conversationID, tools: false) {}
+        WatchmanChatSurface.spec(target: 1, conversationID: conversationID)
     }
 
     /// A gate whose only slot another chat holds: the next send waits in the queue.
@@ -102,7 +102,7 @@ final class EmbeddedChatEngineQuoteTests: XCTestCase {
     }
 
     func testBothWatchmanChatsTakeQuotes() {
-        XCTAssertTrue(WatchmanChatSurface.spec(target: 1, conversationID: 5, tools: false) {}.quotes)
+        XCTAssertTrue(WatchmanChatSurface.spec(target: 1, conversationID: 5).quotes)
         XCTAssertTrue(OrchestratorChatSurface.spec(workbenchID: 7, conversationID: 5).quotes)
     }
 

@@ -15,7 +15,6 @@ enum WatchmanChatSurface {
     static let placeholder = "Message Watchman…"
     static let emptyHint = "Ask Watchman how the goal goes, or tell it what to change."
     static let runningElsewhere = "Answering from your iPhone…"
-    static let noTools = "Changes to the goal need Claude or Codex — pick one in Settings → System → AI"
     /// A turn sent from the Mac names itself, as the console's does: the session tools write only inside a turn whose
     /// origin was read (absence never means the Mac; spec 2026-12-13-watchman-chat-session-control §4).
     static let turnOriginArgs = OrchestratorChatSurface.turnOriginArgs
@@ -35,25 +34,21 @@ enum WatchmanChatSurface {
         return created.conversationID
     }
 
-    /// No system prompt, replay or purpose from here: Go composes them. Tools only on a provider the catalog knows as
-    /// a CLI child (AGENT-04).
-    @MainActor static func spec(
-        target: Int64, conversationID: Int64, tools: Bool, onWillSend: @escaping @MainActor () -> Void
-    ) -> ChatSurfaceSpec {
+    /// No system prompt, replay, purpose, provider or model from here: Go composes them, and `ai query` reads the
+    /// chat's model pick from its row (#3014 D-M2; argv carries ids only, CHAT-04). The chat's tools are always
+    /// mounted, whatever the pick, as the hub mounts them for the phone (`--tools chat --surface watchman`): Go decides
+    /// from the turn's provider (D-M4), and a provider that cannot run them fails the turn visibly.
+    @MainActor static func spec(target: Int64, conversationID: Int64) -> ChatSurfaceSpec {
         ChatSurfaceSpec(
             key: EmbeddedChatKey(contextType: contextType, contextID: String(target), conversationID: conversationID),
             persistence: .database(conversationID: conversationID),
-            toolAccess: tools ? .actions(surface: surface) : .draftOnly,
+            toolAccess: .actions(surface: surface),
             ownerInstructions: true,
             systemPrompt: { "" },
             feedDrawsActionCards: true,
             historyInPrompt: false,
             compose: contextType,
             composeArgs: turnOriginArgs,
-            willSend: { _ in
-                onWillSend()
-                return true
-            },
             emptyHint: emptyHint,
             starterPrompts: [],
             isNote: isNote,
@@ -80,8 +75,9 @@ final class WatchmanChat {
 
     let targetID: Int64
     let conversationID: Int64
-    private(set) var engine: EmbeddedChatEngine
-    private(set) var toolsAvailable: Bool
+    let engine: EmbeddedChatEngine
+    /// The chat's model pick (D-M3).
+    let modelPick: WatchmanModelPill
     /// Watchman's own notes, by message id.
     private(set) var marks: [Int64: WatchmanChatMark] = [:]
     /// The decisions those notes tell of, by item id.
@@ -89,7 +85,6 @@ final class WatchmanChat {
 
     @ObservationIgnored private let dbPool: DatabasePool
     @ObservationIgnored private let center: EmbeddedChatCenter
-    @ObservationIgnored private let decideTools: @MainActor () -> Bool
     @ObservationIgnored private let lockHeld: @MainActor (Int64) -> Bool
     @ObservationIgnored private let remember: RememberCenter?
     @ObservationIgnored private var rememberRead: Set<Int64> = []
@@ -107,8 +102,8 @@ final class WatchmanChat {
         conversationID: Int64,
         dbPool: DatabasePool,
         center: EmbeddedChatCenter,
+        writes: ChatWrites,
         decide: @escaping Decide,
-        decideTools: @escaping @MainActor () -> Bool = { AIModelCatalog.shared.isKnownCLI(Constants.aiProviderID()) },
         lockHeld: (@MainActor (Int64) -> Bool)? = nil,
         remember: RememberCenter? = nil
     ) {
@@ -116,27 +111,14 @@ final class WatchmanChat {
         self.conversationID = conversationID
         self.dbPool = dbPool
         self.center = center
-        self.decideTools = decideTools
         self.lockHeld = lockHeld ?? Self.probe(dbPath: dbPool.path)
         self.remember = remember
-        let tools = decideTools()
-        toolsAvailable = tools
-        let willSend = WillSend()
-        self.willSend = willSend
-        engine = center.engine(for: WatchmanChatSurface.spec(
-            target: targetID, conversationID: conversationID, tools: tools) { willSend.run() })
+        modelPick = WatchmanModelPill(conversationID: conversationID, dbPool: dbPool, writes: writes)
+        engine = center.engine(for: WatchmanChatSurface.spec(target: targetID, conversationID: conversationID))
         // Only the daemon can run what this chat proposes: a decision never goes to the `watchtower actions` child.
         engine.actionFeed?.towerDecide = decide
         engine.onTurnFinished = { [weak self] _ in Task { @MainActor in await self?.follow() } }
-        willSend.run = { [weak self] in self?.refreshToolAccess() }
     }
-
-    /// The spec outlives this object (the engine stays in the center): it calls through here.
-    @MainActor private final class WillSend {
-        var run: @MainActor () -> Void = {}
-    }
-
-    @ObservationIgnored private let willSend: WillSend
 
     /// The decision line of journal item `item` in this chat, if Watchman wrote one and the version shown holds it
     /// (#3014 D7b): a line on another branch has no row to focus, so "In chat" is not offered, as for a missing one.
@@ -163,15 +145,6 @@ final class WatchmanChat {
         if viewers == 0 { center.markHidden(engine.spec.key) }
     }
 
-    /// Decided again before each turn: the provider may have changed.
-    func refreshToolAccess() {
-        let tools = decideTools()
-        guard tools != toolsAvailable else { return }
-        toolsAvailable = tools
-        engine = center.engine(for: WatchmanChatSurface.spec(
-            target: targetID, conversationID: conversationID, tools: tools) { [willSend] in willSend.run() })
-    }
-
     /// One look at the conversation as other processes left it: the daemon's notes, the phone's turn. While another
     /// process holds the turn lock its reply says so and offers no Retry (`InboxTuningChat.followTurns`).
     func follow() async {
@@ -186,6 +159,7 @@ final class WatchmanChat {
         }
         engine.retryFromNewestReply()
         readRememberMarks()
+        await modelPick.read()
         await readNotes()
     }
 

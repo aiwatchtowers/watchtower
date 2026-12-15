@@ -149,7 +149,10 @@ package final class FakeChatTower: ChatTowerSending, @unchecked Sendable {
             let q = try request(ChatSetModelRequest.self)
             try await write(gone: Self.chatGone) { db in
                 try Self.refuseMainChat(db, q.conversationID)
-                try ChatConversationQueries.setProviderModel(db, id: q.conversationID, provider: q.provider, model: q.model)
+                // Go's SetEmbeddedModel: "" is Auto, provider and model both NULL (#3014 D-M1).
+                try db.execute(sql: "UPDATE chat_conversations SET provider = ?, model = ? WHERE id = ?",
+                               arguments: [q.provider.isEmpty ? nil : q.provider,
+                                           q.provider.isEmpty ? nil : q.model, q.conversationID])
                 guard db.changesCount > 0 else { throw Refusal(sentence: Self.chatGone) }
             }
             return done

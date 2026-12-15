@@ -39,7 +39,7 @@ final class EmbeddedChatEngineAttachmentTests: XCTestCase {
     }
 
     private func makeEngine() -> EmbeddedChatEngine {
-        let spec = WatchmanChatSurface.spec(target: 1, conversationID: conversationID, tools: false) {}
+        let spec = WatchmanChatSurface.spec(target: 1, conversationID: conversationID)
         let engine = EmbeddedChatEngine(spec: spec,
                                         store: DatabaseEmbeddedChatStore(dbPool: pool, conversationID: conversationID),
                                         aiService: ai, gate: EmbeddedStreamGate(limit: 3))
@@ -150,7 +150,7 @@ final class EmbeddedChatEngineAttachmentTests: XCTestCase {
         await attachTwo()
         XCTAssertFalse(try sendDisabled(watchman), "the Watchman chat: files without text")
 
-        let base = WatchmanChatSurface.spec(target: 1, conversationID: conversationID, tools: false) {}
+        let base = WatchmanChatSurface.spec(target: 1, conversationID: conversationID)
         let needsText = EmbeddedChatEngine(
             spec: ChatSurfaceSpec(key: base.key, persistence: base.persistence, toolAccess: .draftOnly,
                                   ownerInstructions: false, systemPrompt: { "" }, historyInPrompt: false,
@@ -299,7 +299,7 @@ final class EmbeddedChatEngineAttachmentTests: XCTestCase {
         factory.dbPool = pool
         factory.chatClient = { [client] in client }
         let watchman = factory.center.engine(
-            for: WatchmanChatSurface.spec(target: 1, conversationID: conversationID, tools: false) {})
+            for: WatchmanChatSurface.spec(target: 1, conversationID: conversationID))
         let other = factory.center.engine(for: ChatSurfaceSpec(
             key: EmbeddedChatKey(contextType: "idea", contextID: "1", conversationID: conversationID),
             persistence: .database(conversationID: conversationID), toolAccess: .draftOnly, ownerInstructions: false,
