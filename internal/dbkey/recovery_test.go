@@ -1399,6 +1399,24 @@ func TestStatus_Recovery(t *testing.T) {
 	})
 }
 
+// TestStatus_RecoveryUnreadable: a recovery file that exists but cannot be
+// read (permissions, an I/O error) is "unreadable", not "corrupt" (spec §8.1
+// Stage 3 additions, O16 m10).
+func TestStatus_RecoveryUnreadable(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a 0000-mode file")
+	}
+	w := newRecWorkspaceOn(t, dbkeytest.NewFakeKeychain(group))
+	path := filepath.Join(w.dir, dbkey.RecoveryFile)
+	if err := os.Chmod(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
+	if st := w.s.Status(w.dir); st.Recovery != "unreadable" || st.RecoveryCreatedAt != "" {
+		t.Fatalf("status %+v", st)
+	}
+}
+
 // requireNoSecret: no field of st carries the phrase or the ciphertext.
 func requireNoSecret(t *testing.T, st dbkey.Status, w recWorkspace) {
 	t.Helper()

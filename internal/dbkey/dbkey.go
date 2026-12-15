@@ -71,9 +71,10 @@ type Status struct {
 	Keychain string
 	// OtherKeys are the group's wrapped keys this workspace does not use.
 	OtherKeys []OtherKey
-	// Recovery is the recovery file's state: ready, absent, corrupt, or
-	// other_key (it names another key than dbkey.json). Swift's
-	// RecoveryFileState uses the same words.
+	// Recovery is the recovery file's state: ready, absent, corrupt,
+	// unreadable (it exists but cannot be read), or other_key (it names
+	// another key than dbkey.json). Swift's RecoveryFileState uses the same
+	// words.
 	Recovery string
 	// RecoveryCreatedAt is the recovery file's created_at when its header
 	// parses.
