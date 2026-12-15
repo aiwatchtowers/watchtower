@@ -21,6 +21,11 @@ Files:
 - new `internal/tools/workbench_guide.go`, `workbench_guide_test.go`
 - `internal/tools/workbenches.go` (register in `workbenchTools`)
 - `cmd/actions_registry_test.go` (add `workbench_guide` to `pinProjectSurface`'s workbench list; the surface is session-only, so it does not join the chat list)
+- `internal/mcp/workbench_test.go` (~line 165: the workbench tool count goes from 26 to 27, and `workbench_guide` is named in the listed set)
+- `internal/agentlog/claude_tools.go` and `claude_tools_test.go` (the topic of a `workbench_guide` call, see step 6)
+- new `internal/devpack/testdata/watchtower-workbench-v29.md` (a copy of today's shipped SKILL.md, next to v8…v28) and new `internal/devpack/workbench_guide_verbatim_test.go`
+
+**Why session-only.** Chats bound to a workbench never load the skill. Chat children run with `--setting-sources ""`, so no project skill loads; `internal/chat/claudeai_test.go` pins that flag. Every topic is also about a session-only tool: `finish_session`, `annotate_changes`, `get_spec_review`, `answer_review_question` and the Stop hook's drift. A chat has nothing to read a topic for.
 
 Steps:
 1. Fill each topic with the text the spec's table moves out of the v29 core, **verbatim** from `internal/devpack/workbenchskill/watchtower-workbench/SKILL.md`. Each topic file starts with its section heading as in v29 (`## Setup`, `## Images`, `## Keeping the board in step with git` for `git`, and so on), so the v8 guards can compare by heading.
@@ -41,9 +46,11 @@ Steps:
    - `TestWorkbenchGuide_UnknownTopicListsTopics`
    - `TestWorkbenchGuide_EmptyTopicListsTopics`
    - `TestTopics_EveryFileHasAnEntryAndBack`
-   - `TestTopics_TextIsVerbatimFromV29`: each topic's paragraphs appear byte for byte in `testdata/watchtower-workbench-v29.md`. Task 1 adds that fixture, a copy of today's shipped SKILL.md.
+   - `TestWorkbenchGuide_TopicsAreVerbatimFromV29`, in `internal/devpack` (it imports `workbenchguide` and reads its own `testdata/watchtower-workbench-v29.md`; no test reads another package's testdata): each topic's paragraphs appear byte for byte in the fixture.
    - `cmd` `-run 'TestActionsRegistry|TestPinProjectSurface'`, or the test names that hold `pinProjectSurface`.
+   - `go test ./internal/mcp ./internal/agentlog ./internal/devpack ./internal/workbenchguide ./internal/tools`.
 5. Failure paths: the tool reads only embedded data. No disk, no DB and no network are touched, so a host close or a restart in the middle loses nothing. The test is that the tool works with a nil `*db.DB` (`TestWorkbenchGuide_NeedsNoDatabase`).
+6. Analytics see the topic. `toolTarget` records a `workbench_guide` call as `topic:<name>` when `workbenchguide.Lookup` knows the name, and as `""` otherwise. The topic names are a fixed enum, so AGENTLOG-01 (no content) holds. No parser-version bump is needed: no old row has this tool. Test: `TestToolTarget_WorkbenchGuideTopic` covers a known topic, an unknown topic with the `SENTINEL` text, which must not leak, and both server spellings.
 
 ## Task 2 — core v30 and the guard repairs
 
@@ -80,7 +87,12 @@ Steps:
 
 ## Task 3 — shorter tool descriptions
 
-**Depends on:** none. It can run in parallel with Task 1. It touches only `internal/tools`; Task 1's files in `internal/tools` are new, and its one-line edit in `workbenches.go` is the `workbenchTools` list, away from line 106. Any conflict is a trivial one at umbrella merge.
+**Depends on:** Task 2, merged into the umbrella. The branch is cut from the umbrella after that merge.
+
+**Who keeps each hint.** The core and the descriptions must not both drop the same hint, so the order is fixed:
+- Task 2 drops parameter detail from the core's Tools section only where the tool's description or its property descriptions on main carry it. The Task 2 brief lists each dropped Tools line with the description that carries it.
+- Task 3 cuts a description sentence only if the same rule is reachable in `core + guide` after Task 2. A sentence that is reachable nowhere else stays.
+- The Task 3 commit message carries a table: the cut sentence, then where it lives now (a core section or a topic). The task reviewer checks every row against the v30 core and the topics.
 
 Files:
 - `internal/tools/workbenches.go` (the `workbench_id` text, ~line 106)
@@ -96,11 +108,11 @@ Steps:
    - `kb.MediaReaderLine` on `search_knowledge`.
 3. A scratch measuring script, which is not committed, dumps `tools/list` of `watchtower mcp --workbench` built from the branch and sums the description chars. Goal: ≤ 30,000 (from 42,325).
 4. Pin tests: `workbench_asks_test.go` keeps `Equal` on the new strings. The others listed in the spec run unchanged. Run `go test ./internal/tools` and `go test ./cmd -run 'TestActionsRegistry'`.
-5. Failure paths: strings only. Names, schemas and required lists do not change, so no client-side contract moves. `TestToolSchemasUnchanged` is new: it compares names, property names, types and required lists against a golden file made from main before the edit.
+5. Failure paths: strings only. Names, schemas and required lists do not change, so no client-side contract moves. `TestToolSchemasUnchanged` is new. It compares names, property names, types and required lists against a golden file. The golden file is made in the first commit of Task 3, on the umbrella head that already holds Task 1 and `workbench_guide`, before any description edit. Each later commit is checked against it unchanged, and regenerating it inside Task 3 is not allowed.
 
 ## Task 4 — docs, inventory and the measurement
 
-**Depends on:** Tasks 1–3.
+**Depends on:** Tasks 1–3. The order is 1 → 2 → 3 → 4, with no parallel lane: Task 2 needs Task 1's topics, Task 3 needs Task 2's core, and Task 3's golden file needs Task 1's tool.
 
 Files: `docs/features/workbench.md`, `docs/features/README.md` (the summary line), `docs/inventory/dev-surface.md`, `docs/inventory/workbench.md`.
 
@@ -109,7 +121,13 @@ Steps:
 2. Inventory: a dated note on the new read tool and pack v30, saying no guard was relaxed or renamed.
 3. Measurement table for the PR body: core, flow and `tools/list` description chars, before and after.
 4. The manual check from the spec: one workbench session on the new core runs `/compact`, files a spec review and finishes. The agent session report (`get_agent_session`) must show `workbench_guide` reads before `finish_session` and after the findings line. The run is recorded in the PR body.
-5. After the release, the behaviour check: compare the week before and the week after through `get_agent_report`. The result is written as the done summary of #3123.
+5. After the release, the behaviour check. It compares the week before with the week after through `get_agent_report` and the `agent_log_events` rows of root workbench sessions, on four numbers:
+   1. `workbench_guide` calls per topic (`target` = `topic:<name>`, Task 1 step 6) and per session.
+   2. `finish_session` refusals (`outcome = error`) per finished session.
+   3. ask-guard Stop bounces per session.
+   4. `ask_owner` refusals for review order or loop timing.
+
+   A rise in 2, 3 or 4 of more than half (×1.5) against the week before is a regression. The fix is a follow-up target that moves the trigger text of the topic in question back into the core. The four numbers, and the follow-up if there is one, go into the done summary of #3123.
 
 ## Gate and delivery
 
