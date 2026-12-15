@@ -864,3 +864,35 @@ func TestRun_InterruptWhileTakingTheSource(t *testing.T) {
 		t.Error("counted")
 	}
 }
+
+// TestRun_BackToWALBeforeTheLockIsInUse: another process switches the file
+// back to WAL between the switch to DELETE and the exclusive lock; the run
+// must not export under a WAL it does not hold alone.
+func TestRun_BackToWALBeforeTheLockIsInUse(t *testing.T) {
+	w := plainWorkspace(t)
+	setHook(t, func(at stage, name string) error {
+		if at != stageDeleteMode || name != Files[0] {
+			return nil
+		}
+		other := openPrivate(w.path(name), "mode=rw", nil)
+		defer other.Close()
+		var mode string
+		if err := other.QueryRow(`PRAGMA journal_mode = WAL`).Scan(&mode); err != nil || mode != "wal" {
+			t.Fatalf("the other connection: %q, %v", mode, err)
+		}
+		return nil
+	})
+	res, err := w.run()
+	if !errors.Is(err, ErrInUse) || res.Skipped != "in_use" {
+		t.Fatalf("Run = %+v, %v; want ErrInUse", res, err)
+	}
+	w.assertState(Files[0], dbfile.Plaintext)
+	assertWAL(t, w.path(Files[0]))
+	assertNotExist(t, w.path(Files[0]+SuffixEncrypting))
+	if w.failures() != 0 {
+		t.Error("counted")
+	}
+	hook = nil
+	w.restart()
+	w.assertRowsIntact()
+}

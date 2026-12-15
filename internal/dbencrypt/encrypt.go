@@ -550,6 +550,15 @@ func (r *run) openSource(name string) (*source, error) {
 	if err := tx.Commit(); err != nil {
 		return s, inUse(fmt.Errorf("dbencrypt: taking the exclusive lock: %w", err))
 	}
+	// Under the lock now: another process may have set WAL back between the
+	// switch and the lock, and the export must not run beside a WAL that
+	// others can still write.
+	if err := s.conn.QueryRowContext(ctx, `PRAGMA journal_mode`).Scan(&mode); err != nil {
+		return s, inUse(fmt.Errorf("dbencrypt: journal_mode: %w", err))
+	}
+	if mode != "delete" {
+		return s, fmt.Errorf("%w: %s went back to journal_mode %s before the lock", ErrInUse, name, mode)
+	}
 	if err := s.conn.QueryRowContext(ctx, `PRAGMA page_size`).Scan(&s.pageSize); err != nil {
 		return s, fmt.Errorf("dbencrypt: page_size: %w", err)
 	}
