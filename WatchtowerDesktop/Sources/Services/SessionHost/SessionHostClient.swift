@@ -464,6 +464,8 @@ final class SessionHostClient {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: cli)
         process.arguments = ["session-host", "--socket", socket]
+        // Its terminals are the owner's: no marker of the shell that launched the app.
+        process.environment = Constants.appEnvironment()
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = log
         process.standardError = log
