@@ -405,3 +405,18 @@ func TestIdeas01_FreshInstall_RunMakesTheRow(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, topicID, dFloor)
 }
+
+// On a fresh install the stream digests pass makes the workspace row before
+// it writes: the digests it writes sit above the stream floor, so the Run
+// after it mines them.
+func TestIdeas01_FreshInstall_StreamDigestsMakeTheRowFirst(t *testing.T) {
+	d := newTestDB(t) // deliberately NO seedWorkspace: the fresh install
+	p := New(d, testCfg(), &fakeGen{reply: func(string) (string, error) { return `{"ops":[]}`, nil }}, testLogger())
+	require.NoError(t, p.RunStreamDigests(context.Background()))
+	var n int
+	require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM workspace`).Scan(&n))
+	assert.Equal(t, 1, n, "the row is there before any digest is written")
+	_, stream, _, err := d.GetIdeasFloors()
+	require.NoError(t, err)
+	assert.Zero(t, stream)
+}

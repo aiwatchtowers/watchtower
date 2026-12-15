@@ -168,6 +168,12 @@ func (p *Pipeline) language() string {
 // other" principle carried over from the pre-split Run. Returns all pass errors, so a provider wait cannot hide an ordinary cause.
 func (p *Pipeline) RunStreamDigests(ctx context.Context) error {
 	p.lastPromptNote = ""
+	// The workspace row (and its ideas floors, at the top of their tables)
+	// is made before this run writes stream digests: made after, by Run, its
+	// stream floor would start past them and they would never be mined.
+	if err := p.db.EnsureWorkspaceRow(); err != nil {
+		return fmt.Errorf("ideas: %w", err)
+	}
 	return errors.Join(p.runEmailDigests(ctx), p.runJiraDigests(ctx, time.Time{}), p.runLinearDigests(ctx))
 }
 

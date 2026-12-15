@@ -1,6 +1,8 @@
 package db
 
 import (
+	"os"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -103,4 +105,23 @@ func TestEnsureWorkspaceRow_SeedsIdeasFloorsAtTop(t *testing.T) {
 	dg, sd, tr, err := d.GetIdeasFloors()
 	require.NoError(t, err)
 	assert.Zero(t, dg+sd+tr, "empty tables: floors at 0")
+}
+
+// The Desktop creates the row with the same statement (SecretaryProfileQueries
+// .ensureWorkspaceRow): a Swift twin seeding the ideas floors at 0 would have
+// the next ideas run mine the history (IDEA-01).
+func TestEnsureWorkspaceRow_SwiftTwinIsTheSameStatement(t *testing.T) {
+	src, err := os.ReadFile("../../WatchtowerDesktop/Sources/WatchtowerCore/Database/Queries/SecretaryProfileQueries.swift")
+	require.NoError(t, err)
+	body := string(src)
+	i := strings.Index(body, "func ensureWorkspaceRow(")
+	require.GreaterOrEqual(t, i, 0, "the Swift twin is gone")
+	body = body[i:]
+	start := strings.Index(body, `"""`)
+	require.GreaterOrEqual(t, start, 0)
+	body = body[start+3:]
+	end := strings.Index(body, `"""`)
+	require.GreaterOrEqual(t, end, 0)
+	norm := func(s string) string { return strings.Join(strings.Fields(s), " ") }
+	assert.Equal(t, norm(ensureWorkspaceRowSQL), norm(body[:end]))
 }
