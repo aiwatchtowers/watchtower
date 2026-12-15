@@ -91,8 +91,8 @@ func NewFinishSession(sessionEnv func() string, wake func(), msgs SessionDeps) *
 	return &Tool{
 		Name: "finish_session",
 		Description: "Mark this terminal session finished once its work is done or handed to the owner, with a summary the owner " +
-			"reads in the app. With the finish check on it is refused while the ticket's work is open, unless " +
-			"handover_ask_id is given (the refusal lists what is open). Open asks may stay open. Calling it again replaces " +
+			"reads in the app. With the finish check on it is refused while the ticket has open leaves, or the " +
+			"reviewer's AI overview of your changes is missing or sees work not done, unless handover_ask_id is given (the refusal lists what is open). Open asks may stay open. Calling it again replaces " +
 			"the summary. Applied immediately.",
 		InputSchema: mustSchema[finishSessionArgs]("finish_session"),
 		Access:      AccessWrite,

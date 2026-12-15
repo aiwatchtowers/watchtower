@@ -23,12 +23,12 @@ type searchKnowledgeArgs struct {
 	// --workbench N), a chat bound to a workbench (ask #2118) or a chat
 	// project's chat (--chat-project N); elsewhere a value is refused rather
 	// than ignored.
-	WorkbenchScope string `json:"workbench_scope,omitempty" jsonschema:"for a caller tied to a workbench (its sessions, a chat bound to a workbench, its automations) or a chat project's chat: boost (default) ranks hits from its own Slack, Jira and Confluence sources first (in_scope); only keeps just those; off ignores them"`
+	WorkbenchScope string `json:"workbench_scope,omitempty" jsonschema:"for a caller tied to a workbench (its sessions, a chat bound to a workbench, its automations) or a chat project's chat: boost (default) ranks hits from its own Slack, Jira and Confluence sources first (in_scope) and drops nothing; only returns just those; off ignores them"`
 }
 
 type getKnowledgeDocumentArgs struct {
 	Ref       string `json:"ref" jsonschema:"document ref from search_knowledge"`
-	FromChunk int    `json:"from_chunk,omitempty" jsonschema:"a hit's chunk to start the text at; 0 = the start"`
+	FromChunk int    `json:"from_chunk,omitempty" jsonschema:"a hit's chunk (the integer, not chunk_anchor) to start the text at; 0 = the start"`
 	MaxChars  int    `json:"max_chars,omitempty" jsonschema:"max characters of text, 0 = default (12000), capped at 50000"`
 }
 
@@ -38,8 +38,8 @@ func NewSearchKnowledge() *Tool {
 		Name: "search_knowledge",
 		Description: "Search everything Watchtower has seen (Slack, mail, Jira and Linear issues, Confluence pages " +
 			"with comments and attachments, calendar, meeting transcripts and recaps, digests, decisions, ideas) by " +
-			"relevance: documents with snippets, a ref for get_knowledge_document, the best chunk (chunk_anchor; " +
-			"from_chunk opens it there), a source anchor and permalink. A caller tied to a workbench (its sessions, " +
+			"relevance: documents with snippets, a ref for get_knowledge_document, the best chunk (chunk, " +
+			"which from_chunk takes to open it there, and its chunk_anchor), a source anchor and permalink. A caller tied to a workbench (its sessions, " +
 			"a chat bound to a workbench, its automations) or a chat project's chat gets its own sources' hits " +
 			"first (in_scope); one tied to a workbench also searches that workbench's folder text files " +
 			"(project_doc), never another's. " + kb.MediaReaderLine,

@@ -57,8 +57,8 @@ func NewWorkbenchBoard() *Tool {
 		Name: WorkbenchBoardTool,
 		Description: "The workbench board: the target tree (ids, status and since when, priority, progress, comment " +
 			"counters; siblings by priority, then status). Read it before changing the board. By default: open work " +
-			"and the closed targets above it; other closed and archived targets are only counted (closed_children " +
-			"and closed, archived_children and archived). get_target #id reads any target.",
+			"and the closed targets above it; other closed and archived targets are only counted: per target in " +
+			"closed_children and archived_children, for the whole board in closed and archived. get_target #id reads any target.",
 		InputSchema: mustSchema[workbenchBoardArgs](WorkbenchBoardTool),
 		Access:      AccessRead,
 		Surfaces:    workbenchSurfaces,

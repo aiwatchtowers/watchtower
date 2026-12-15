@@ -428,7 +428,7 @@ func NewAddWorkbenchSource() *Tool {
 	return &Tool{
 		Name: AddWorkbenchSourceTool,
 		Description: "Record a source that belongs to this workbench (a Slack channel, Jira project, Confluence " +
-			"space, person or link). Applied immediately.",
+			"space, person or link); add only sources the workbench's docs clearly name. Applied immediately.",
 		InputSchema: mustSchema[addWorkbenchSourceArgs](AddWorkbenchSourceTool),
 		Access:      AccessWrite,
 		Surfaces:    workbenchSurfaces,

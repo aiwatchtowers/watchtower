@@ -229,7 +229,8 @@ func NewGetSpecReview() *Tool {
 	return &Tool{
 		Name: "get_spec_review",
 		Description: "Read the independent review of a spec or plan ask you filed; in an author loop (loop author) " +
-			"a finished round's findings are in items.",
+			"a finished round's findings are in items: fix each or disagree, and answer them in the next round's ask_owner " +
+			"(previous_ask_id, review_replies).",
 		InputSchema: mustSchema[getSpecReviewArgs]("get_spec_review"),
 		Access:      AccessRead,
 		Surfaces:    workbenchSurfaces,

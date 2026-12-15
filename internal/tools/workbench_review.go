@@ -52,7 +52,7 @@ func NewGetReview() *Tool {
 	return &Tool{
 		Name: "get_review",
 		Description: "Read a review round the owner sent from the diff reviewer: every comment with its file, lines, " +
-			"the quoted code and the owner's text.",
+			"the quoted code and the owner's text. Answer each comment with reply_review_comment.",
 		InputSchema: mustSchema[getReviewArgs]("get_review"),
 		Access:      AccessRead,
 		Surfaces:    workbenchSurfaces,

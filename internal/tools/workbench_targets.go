@@ -25,7 +25,7 @@ type newTargetItem struct {
 	Priority  string   `json:"priority,omitempty" jsonschema:"high | medium | low; default medium"`
 	ParentID  int64    `json:"parent_id,omitempty" jsonschema:"an existing target of this workbench to nest under"`
 	ParentKey string   `json:"parent_key,omitempty" jsonschema:"the key of an EARLIER item in this call to nest under"`
-	Images    []string `json:"images,omitempty" jsonschema:"absolute paths of PNG, JPEG, GIF or WebP files to attach"`
+	Images    []string `json:"images,omitempty" jsonschema:"absolute paths of PNG, JPEG, GIF or WebP files (at most 5 MB each) to attach; Watchtower keeps a copy"`
 	Branch    string   `json:"branch,omitempty" jsonschema:"the local git branch of the work (e.g. feature/x, no origin/), if known"`
 	PR        string   `json:"pr,omitempty" jsonschema:"the pull request (number or URL), if open"`
 	Folder    string   `json:"folder,omitempty" jsonschema:"the bench folder (name or path, from workbench_info); default with a branch or pr: this session's folder"`
@@ -323,7 +323,7 @@ type updateTargetArgs struct {
 	// ParentID moves the target (board #186): nil leaves it, 0 = top level.
 	ParentID *int64 `json:"parent_id,omitempty" jsonschema:"move under this target of the workbench; 0 moves it to the top level"`
 	// AddImages / RemoveImageIDs attach and detach images (board target #117).
-	AddImages      []string `json:"add_images,omitempty" jsonschema:"absolute paths of PNG, JPEG, GIF or WebP files to attach"`
+	AddImages      []string `json:"add_images,omitempty" jsonschema:"absolute paths of PNG, JPEG, GIF or WebP files (at most 5 MB each) to attach; Watchtower keeps a copy"`
 	Branch         *string  `json:"branch,omitempty" jsonschema:"the local git branch of the work (e.g. feature/x, no origin/); \"\" clears it"`
 	PR             *string  `json:"pr,omitempty" jsonschema:"the pull request (number or URL); \"\" clears it"`
 	Folder         string   `json:"folder,omitempty" jsonschema:"the bench folder (name or path, from workbench_info); setting a branch or pr without it stores this session's folder"`
