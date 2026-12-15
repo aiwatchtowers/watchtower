@@ -219,6 +219,11 @@ final class TuneWireTests: XCTestCase {
         // Watchman's goal report after it is a note, no reply (`notes`).
         XCTAssertEqual(tune.notes, [4])
         XCTAssertEqual(tune.feed.messages.last?.id, 4)
+        // The model pick: the hub's `routing` and `models` (`display_name`, `pdf`) read through the relay decoder.
+        XCTAssertEqual(tune.routing, ChatRouting(mode: "pinned", provider: "codex", model: "gpt-x"))
+        XCTAssertEqual(tune.models?.map(\.displayName), ["Claude", "Codex"])
+        XCTAssertEqual(tune.models?.map(\.pdf), [true, false])
+        XCTAssertEqual(tune.models?.map(\.model), ["sonnet", "gpt-x"])
 
         // The Inbox Tune record has neither key: no branches, no running reply.
         let inbox = try TuneFeed.decode(payload: JSONSerialization.data(withJSONObject: try XCTUnwrap(try fixture()["tune_feed"])))

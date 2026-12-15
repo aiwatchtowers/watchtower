@@ -52,6 +52,11 @@ final class TuneChatClient: ChatClient {
     @ObservationIgnored private let startKey = UUID().uuidString
     /// The chat the last start answered with (`sheetConversation`).
     @ObservationIgnored private var started: Int64?
+    /// The model pick the composer carries for the next turn (`InboxTuneSession`), and its settling: a Retry or a
+    /// Regenerate takes the pick as a send does, and the hub's confirmation of the turn that carried it lets the
+    /// composer go (a refusal keeps it).
+    @ObservationIgnored var pendingPick: () -> ChatRouting? = { nil }
+    @ObservationIgnored var pickSettled: (ChatRouting) -> Void = { _ in }
     @ObservationIgnored private var current: ChatReachability = .offline(reason: "")
     @ObservationIgnored private var host = TowerHost.mac
     @ObservationIgnored private var reachabilityWatches: [UUID: AsyncStream<ChatReachability>.Continuation] = [:]
@@ -390,16 +395,18 @@ final class TuneChatClient: ChatClient {
             []
         }
         if let over = ComposerAttachment.overCap(files) { return over }
+        let routing = watchman != nil ? request.routing ?? pendingPick() : nil
         let send = ChatSendCoordinator.Request(
             conversationID: request.conversationID, mode: mode, messageID: mode == .send ? nil : request.messageID,
             text: mode == .regenerate ? "" : request.text, attachments: files,
-            routing: watchman != nil ? request.routing : nil, draft: draft,
+            routing: routing, draft: draft,
             attachmentIDs: takesFiles ? request.attachmentIDs : [], restoresDraft: false, tune: true,
             queued: request.draft?.queued ?? false
         )
         switch await sender.sendTurn(send, clientKey: request.clientKey) {
         case let .applied(_, result):
             if let frozenKey { center?.drafts.forgetFrozenFiles(frozenKey) }
+            if let routing { pickSettled(routing) }
             // A regenerate writes no owner message: the one it names is the replaced reply's, already shown.
             guard mode != .regenerate, case let .integer(id)? = result?["owner_message_id"], id > 0 else { return .applied(.none) }
             return .applied(.turn(ChatTurnStarted(userMessageID: id, assistantMessageID: 0, turnID: "")))

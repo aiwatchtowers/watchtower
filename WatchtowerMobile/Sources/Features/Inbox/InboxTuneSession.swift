@@ -60,6 +60,8 @@ final class InboxTuneSession: Identifiable {
         self.composer = composer
         routing = ChatRoutingModel(client: client) { composer }
         conversation.onConversationCreated = { [weak self] id in self?.adopted(id) }
+        client.pendingPick = { [weak composer] in composer?.routing }
+        client.pickSettled = { [weak self] carried in self?.pickSettled(carried) }
         // As the Chats tab's screens (`ChatsCenter.conversation`): a queued message on its way when the sheet closed
         // comes back unsent into the chat's open composer or its kept draft (with its key); a Send applied after the
         // sheet closed leaves only its key there (the coordinator settled the kept text). The closures outlive the
@@ -127,25 +129,16 @@ final class InboxTuneSession: Identifiable {
         syncRouting()
     }
 
-    /// The pill's menu from the record's `models`, and the pick settled: once the record reports the pick the composer
-    /// carries (the hub stored it with a turn), the composer lets it go, so the pill shows what the tower holds and a
-    /// pick made on the Mac meanwhile is never overridden by this phone's old one. A pick the hub refused stays
-    /// carried and shown, and goes again with the next turn.
+    /// The pill's menu from the record's `models`.
     func syncRouting() {
-        guard let id = conversation.conversationID else {
-            routing.catalog = nil
-            return
-        }
-        routing.catalog = client.routingCatalog(id)
-        guard let carried = composer.routing, let held = client.tuneFeed(id)?.routing,
-              Self.samePick(carried, held) else { return }
-        composer.routing = nil
+        routing.catalog = conversation.conversationID.flatMap(client.routingCatalog)
     }
 
-    /// Auto is one pick whatever else the record names; a pinned provider with no model is Auto's model.
-    private static func samePick(_ a: ChatRouting, _ b: ChatRouting) -> Bool {
-        guard a.mode == b.mode else { return false }
-        return a.mode != "pinned" || (a.provider == b.provider && (a.model ?? "") == (b.model ?? ""))
+    /// The hub confirmed the turn that carried `carried`: it stored the pick, so the composer lets it go and the pill
+    /// shows the record. A later Mac pick is never overridden by this phone's old one, and a newer pick made here
+    /// since stays. A refused turn never gets here: its pick stays carried and goes with the next one.
+    private func pickSettled(_ carried: ChatRouting) {
+        if composer.routing == carried { composer.routing = nil }
     }
 
     /// The chat's kept follow-up now.

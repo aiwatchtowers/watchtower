@@ -113,9 +113,10 @@ struct InboxTuneShot {
 }
 
 /// The Tune sheet (inbox redesign spec, "Phone Tune over the hub"): `ChatUI`'s feed and composer over
-/// `TuneChatClient` — "Tune Inbox", Close leading, "Tell me what to change…"; no paperclip, pickers,
+/// `TuneChatClient` — "Tune Inbox", Close leading, "Tell me what to change…"; no paperclip, routing pill, pickers,
 /// regenerate or edit; Stop only on this phone's own turn; the proposals strip; Send held with "Waiting for your Mac…"
-/// while the Mac is away. A reply that ends after the sheet closed is in the record when it opens again (no push).
+/// while the Mac is away (the Watchman goal chat has the paperclip and the model pill). A reply that ends after the
+/// sheet closed is in the record when it opens again (no push).
 struct InboxTuneSheet: View {
     @Environment(\.dismiss) private var dismiss
     let session: InboxTuneSession

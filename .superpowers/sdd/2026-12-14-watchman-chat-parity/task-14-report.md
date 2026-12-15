@@ -13,3 +13,15 @@ Tests (WatchtowerMobile/Tests/TuneChatPaneRoutingTests.swift, 8): pill from mode
 Run: mobile-test with TuneChatPaneRoutingTests|WatchmanBranchReviewTests|InboxTuneSheetTests|TuneWireTests|TuneChatPaneTests|TuneChatClientBranchTests on iPhone 17 Pro / iOS 26.4 (temporary sim, deleted): 111 tests, 0 failures. make lint-swift: 0 violations.
 
 Notes: the shared control refuses a pick while a turn runs or a send is on its way (`isBusy`), so "in flight" is covered by a pick carried on the composer; the control itself stays off. The shared menu labels read "Preferred + reserve" for Auto and "Only Claude/Codex" (the shared control, unchanged). No Go, schema or inventory change; CHAT-01 guard unchanged.
+
+## Fix round 1
+
+- Codex 1: `TuneChatClient.turn` takes the composer's pending pick (`pendingPick`) when the request carries none, so Retry and Regenerate send `routing`. Test `testRegenerateCarriesThePendingPick`.
+- Codex 3: the carried pick is settled when the hub confirms the turn that carried it (`pickSettled`), not on a feed match; a refusal keeps it. The feed-echo clearing in `syncRouting` is gone. Tests `testConfirmedPickIsLetGoAndTheRecordShows`, `testMacPickInBetweenIsNotOverriddenByTheNextTurn`, `testASendRepeatedAfterARefusalRepeatsTheRouting`; the refusal test is unchanged.
+- Minor 1: `testWatchmanTuneFeedDecodesTheGoFixture` asserts `routing` and `models` (`displayName`, `pdf`, `model`).
+- Minor 2: the `InboxTuneSheet` doc comment lists "routing pill" for the Inbox sheet and says the Watchman goal chat has it.
+- Minor 3: the mid-turn test is renamed `testACarriedPickGoesWithTheNextTurnNotTheOneOnItsWay`, with a comment.
+- Minor 4: `testOutboxResendRepeatsTheRouting`.
+- Codex 2 (staging a pick mid-turn) not done, per the ruling (D6).
+- Found: `TuneChatPaneRoutingTests.swift` was not in the committed `project.pbxproj`, so the round-0 suite never ran. `make mobile-gen` regenerated the project; the suite (now 12 tests) passes.
+- Tests: filtered run 122 tests, 0 failures (before the outbox test was added); `TuneChatPaneRoutingTests` alone 12 tests, 0 failures. `make lint-swift` clean.
