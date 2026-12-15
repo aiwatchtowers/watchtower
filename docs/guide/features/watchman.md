@@ -96,9 +96,17 @@ since: 0.31.0
 Per project, a design, spec or plan sent for review goes to you (it waits in your asks) or to Watchman. Set it in **Project setup → Who approves**, on the setup card or on the first hand-over's sheet. A change counts from the next review; one waiting for you stays yours.
 
 ### Get progress reports
-<!-- learn: none -->
+<!-- learn
+id: watchman-progress-report
+title: Get a progress report from Watchman
+text: While a session is handed over, Watchman reports in its chat every two hours; change it under **Progress report**.
+area: development
+level: power
+kind: feature
+since: next
+-->
 
-While a session is handed to Watchman, it writes a short progress report in the project's chat every two hours: what moved, what is stuck, what it did about it. If it needs you, it asks, and your answer brings the next report sooner. Change the interval, or turn reports off, under **Progress report** in the project's Watchman settings (Mac or iPhone), or with `watchtower watchman settings set --key checkin_every --value 4h`. Your phone gets one notification per report. Reports stop when the goal is reached or taken back.
+While a session is handed to Watchman, it posts a short progress report in that session's Watchman view on the Mac and on the session screen on the iPhone: what moved, what is stuck, what it did about it. The default is every two hours. Change the interval, or turn reports off, under **Progress report** in the project's Watchman settings (Mac or iPhone), or in a terminal with `watchtower watchman settings set --workbench N --key checkin_every --value 4h`, where N is the project's workbench id. If it needs you, it asks, and your answer brings the next report sooner. While you are away, your phone gets one notification per report, as with [iPhone alerts](iphone-alerts.md). Reports stop when the goal is reached or taken back.
 
 ### Read the night's journal
 <!-- learn: none -->
