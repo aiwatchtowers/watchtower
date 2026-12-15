@@ -243,11 +243,16 @@ final class InboxTuneSession: Identifiable {
         startChat()
     }
 
-    /// The feed's context: copy, links, artifacts and fixed answers — no regenerate, edit, retry, continue, sources
-    /// or branches. The Watchman chat also quotes an answer into the next message (#3014 C3), the main chat's
-    /// `ChatQuoteReply` path through the composer; the Inbox Tune sheet does not.
+    /// The feed's context: copy, links, artifacts and fixed answers — no continue or sources. The Watchman chat also
+    /// quotes an answer into the next message (#3014 C3), the main chat's `ChatQuoteReply` path through the composer;
+    /// the Inbox Tune sheet does not. On a tower whose record says `branches` (#3014 D8b) the Watchman chat edits an
+    /// owner message (the composer's edit mode), regenerates a reply, switches branches and offers Retry on the chat's
+    /// newest failed reply only (as the Mac: the tower refuses an older one as stale); without the flag none of these
+    /// show, whatever the siblings say.
     func feedContext(openURL: @escaping (URL) -> Void, copy: @escaping (String) -> Void) -> ChatFeedContext {
         let composer = composer
+        let conversation = conversation
+        let branches = conversation.conversationID.map(client.branches) ?? false
         var actions = ChatPartActions(
             // A card's answer goes only when Send could: never queued behind a hold, never noted or put in the field
             // without an attempt.
@@ -259,13 +264,19 @@ final class InboxTuneSession: Identifiable {
             copy: copy
         )
         actions.openArtifact = { [weak self] in self?.artifact = $0 }
-        actions.canRetry = { _ in false }
+        actions.canRetry = { id in branches && Self.isNewestFailedReply(id, of: conversation) }
+        if branches { actions.retry = { id in Task { await conversation.retry(id) } } }
         actions.offersContinue = false
         actions.showsSources = false
         var rows = ChatRowActions()
         rows.copy = copy
-        rows.allowsEdit = false
-        rows.allowsRegenerate = false
+        rows.allowsEdit = branches
+        rows.allowsRegenerate = branches
+        if branches {
+            rows.edit = composer.beginEditing
+            rows.regenerate = { id in Task { await conversation.regenerate(id) } }
+            rows.selectBranch = { id in Task { await conversation.selectBranch(id) } }
+        }
         if client.watchman != nil { rows.quote = composer.addQuote }
         var context = ChatFeedContext(
             isTurnRunning: conversation.isTurnRunning, partActions: actions, rowActions: rows,
@@ -273,6 +284,12 @@ final class InboxTuneSession: Identifiable {
         )
         context.provisional = conversation.provisional(of: composer)
         return context
+    }
+
+    /// Retry is offered on the chat's newest reply alone, once no turn runs: the tower refuses an older one as stale.
+    static func isNewestFailedReply(_ id: Int64, of conversation: ChatConversationModel) -> Bool {
+        guard !conversation.isTurnRunning, let newest = conversation.messages.last else { return false }
+        return newest.id == id && newest.role == "assistant" && newest.status == ChatMessageStatus.error
     }
 
     /// This chat's field: a Watchman chat's placeholder names Watchman.

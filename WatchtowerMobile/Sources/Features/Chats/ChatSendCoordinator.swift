@@ -474,8 +474,11 @@ final class ChatSendCoordinator {
         }
         let echo: Echo
         if request.tune {
+            // A Watchman goal chat's edit or regenerate keeps its mode and message on the kept params: an outbox resend
+            // sends the same three (mode, message, key), so the hub answers it `already`, never as a plain send.
             let turn = TuneTurnParams(
-                conversationID: conversation, text: request.text, clientKey: clientKey, attachmentIDs: request.attachmentIDs + uploaded
+                conversationID: conversation, text: request.text, clientKey: clientKey, attachmentIDs: request.attachmentIDs + uploaded,
+                mode: request.mode, messageID: request.messageID
             )
             echo = await run(turn, record: &record, \.turnActionID)
         } else {

@@ -23,6 +23,18 @@
       "kind": "tune_feed_request",
       "params": {"conversation_id": 1, "purpose": "open"},
       "result_keys": []
+    },
+    {
+      "name": "edit an owner message of a Watchman goal chat",
+      "kind": "tune_turn",
+      "params": {"conversation_id": 2, "text": "How far now?", "client_key": "8F1C2B3A-0000-4000-8000-000000000003", "mode": "edit", "message_id": 1},
+      "result_keys": ["already", "conversation_id", "owner_message_id", "turn_id"]
+    },
+    {
+      "name": "show another branch of a Watchman goal chat",
+      "kind": "tune_branch_select",
+      "params": {"conversation_id": 2, "message_id": 1},
+      "result_keys": []
     }
   ],
   "tune_feed": {
@@ -96,6 +108,42 @@
     ],
     "notice": "Your Mac could not save the end of this reply",
     "more": false
+  },
+  "watchman_tune_feed": {
+    "feed": {
+      "conversation": {
+        "id": 2, "title": "", "routing": {"mode": "auto", "provider": "codex", "model": "gpt-x"},
+        "actual_provider": "", "actual_model": "", "routing_reason": ""
+      },
+      "messages": [
+        {
+          "id": 1, "role": "user", "text": "How far?", "text_cut": false, "status": "complete", "created_at": 1764496800,
+          "siblings": {"index": 1, "count": 1}, "attachments": [], "steps": [],
+          "parts": [{"kind": "text", "payload": {"text": "How far?", "text_cut": false}, "fallback": {"text": "How far?", "actions": []}}]
+        },
+        {
+          "id": 2, "role": "assistant", "text": "Two crit", "text_cut": false, "status": "partial", "created_at": 1764496801,
+          "siblings": {"index": 1, "count": 2, "ids": [2, 3]}, "attachments": [], "steps": [],
+          "parts": [{"kind": "text", "payload": {"text": "Two crit", "text_cut": false}, "fallback": {"text": "Two crit", "actions": []}}]
+        }
+      ],
+      "has_more": false,
+      "artifacts": [],
+      "actions": []
+    },
+    "running": true,
+    "stoppable": true,
+    "turn_id": "hub-8F1C2B3A-0000-4000-8000-000000000004",
+    "started_by": "PHONE-0000-4000-8000-000000000001",
+    "proposals": null,
+    "more": false,
+    "branches": true,
+    "running_message_id": 3,
+    "routing": {"mode": "pinned", "provider": "codex", "model": "gpt-x"},
+    "models": [
+      {"provider": "claude", "model": "sonnet", "display_name": "Claude", "images": true, "pdf": true},
+      {"provider": "codex", "model": "gpt-x", "display_name": "Codex", "images": true, "pdf": false}
+    ]
   },
   "refusal": {
     "kind": "tune_turn",

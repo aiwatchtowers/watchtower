@@ -27,6 +27,9 @@ struct TuneStartParams: ActionParams {
 
 /// `tune_turn`: one owner message. The hub's turn id is `hub-<clientKey>`, so a resend with the same key answers
 /// the first turn (`already: true`). Applied result: `conversation_id`, `turn_id`, `owner_message_id`, `already`.
+/// A Watchman goal chat also edits an owner message (`mode` edit, `messageID` the message, `text` its new words) or
+/// regenerates a reply (`mode` regenerate, `messageID` the reply, no text, no files) (#3014 D8b); a plain send
+/// carries neither key, as before, so a tower without modes reads it unchanged.
 struct TuneTurnParams: ActionParams {
     static let actionKind = ActionKind.tuneTurn
 
@@ -36,18 +39,51 @@ struct TuneTurnParams: ActionParams {
     let clientKey: String
     /// The Watchman chat's uploaded files (`chat_attachment` ids); nil, and the key absent, when none.
     let attachmentIDs: [Int64]?
+    /// `edit` or `regenerate`; nil, and the key absent, for a send.
+    let mode: String?
+    /// The edited owner message or the regenerated reply; nil for a send.
+    let messageID: Int64?
 
     enum CodingKeys: String, CodingKey {
         case conversationID = "conversationId"
         case text, clientKey
         case attachmentIDs = "attachmentIds"
+        case mode
+        case messageID = "messageId"
     }
 
-    init(conversationID: Int64, text: String, clientKey: String, attachmentIDs: [Int64] = []) {
+    init(
+        conversationID: Int64,
+        text: String,
+        clientKey: String,
+        attachmentIDs: [Int64] = [],
+        mode: ChatTurnMode = .send,
+        messageID: Int64? = nil
+    ) {
         self.conversationID = conversationID
         self.text = text
         self.clientKey = clientKey
         self.attachmentIDs = attachmentIDs.isEmpty ? nil : attachmentIDs
+        self.mode = mode == .send ? nil : mode.rawValue
+        self.messageID = mode == .send ? nil : messageID
+    }
+
+    /// The turn's mode: a send when the key is absent.
+    var turnMode: ChatTurnMode { mode.flatMap(ChatTurnMode.init(rawValue:)) ?? .send }
+}
+
+/// `tune_branch_select`: a Watchman goal chat shows the branch `messageID` is on (the Mac's branch switcher, #3014
+/// D8b). Idempotent; never refused mid-turn (the running turn's branch stays its own). Any other chat is `not_found`.
+/// Applied result: none.
+struct TuneBranchSelectParams: ActionParams {
+    static let actionKind = ActionKind.tuneBranchSelect
+
+    let conversationID: Int64
+    let messageID: Int64
+
+    enum CodingKeys: String, CodingKey {
+        case conversationID = "conversationId"
+        case messageID = "messageId"
     }
 }
 
@@ -170,6 +206,12 @@ struct TuneFeed: SliceMirror {
     let notice: String?
     /// Older messages were cut to fit the record.
     let more: Bool
+    /// A Watchman goal chat on a tower that edits, regenerates and switches branches (#3014 D8b): the only gate for
+    /// those controls. False from an older tower and for any other chat, whose `siblings` (`{1,1}` there) never
+    /// turn them on.
+    let branches: Bool
+    /// The reply the running turn writes, while `running` (a goal chat's turn on a tower that names it); nil otherwise.
+    let runningMessageID: Int64?
 
     init(
         feed: ChatFeed,
@@ -179,7 +221,9 @@ struct TuneFeed: SliceMirror {
         startedBy: String?,
         proposals: [Proposal],
         notice: String?,
-        more: Bool
+        more: Bool,
+        branches: Bool = false,
+        runningMessageID: Int64? = nil
     ) {
         self.feed = feed
         self.running = running
@@ -189,6 +233,8 @@ struct TuneFeed: SliceMirror {
         self.proposals = proposals
         self.notice = notice
         self.more = more
+        self.branches = branches
+        self.runningMessageID = runningMessageID
     }
 
     /// The running turn's id when it is the hub's and was sent from `deviceID`: only then does this phone show Stop (the hub
@@ -210,12 +256,16 @@ struct TuneFeed: SliceMirror {
         proposals = try c.decodeIfPresent([Proposal].self, forKey: .proposals) ?? []
         notice = try c.decodeIfPresent(String.self, forKey: .notice)
         more = try c.decodeIfPresent(Bool.self, forKey: .more) ?? false
+        branches = try c.decodeIfPresent(Bool.self, forKey: .branches) ?? false
+        runningMessageID = try c.decodeIfPresent(Int64.self, forKey: .runningMessageID)
+        // `routing` and `models` (the goal chat's model pick, #3014 D-M5) are read by the model picker, not here.
     }
 
     enum CodingKeys: String, CodingKey {
         case feed, running, stoppable
         case turnID = "turnId"
-        case startedBy, proposals, notice, more
+        case startedBy, proposals, notice, more, branches
+        case runningMessageID = "runningMessageId"
     }
 
     /// `tune_feed-<conversation id>`.

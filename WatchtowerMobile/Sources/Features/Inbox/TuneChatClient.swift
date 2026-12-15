@@ -16,12 +16,18 @@ import WatchtowerSync
 ///   hub's sentence; a lost echo goes again under the same client key (the hub answers it `already`);
 /// - stop: `tune_cancel`, only for this phone's own running turn (`TuneFeed.ownTurnID`);
 /// - the feed: the `tune_feed` record, asked for with `tune_feed_request open` and again every 60 s while shown;
-/// - every other operation answers `unsupported` without sending (no regenerate, edit, branches, pages, pickers,
-///   attachments, routing or row actions).
+/// - every other operation answers `unsupported` without sending (no pages, pickers, routing or row actions; no
+///   edit, regenerate or branches outside a Watchman goal chat whose record says `branches`).
 /// A session's Watchman chat runs on the same client: it opens with `watchman_chat_start` for the session and its target
 /// (one chat per target on the Mac), then the turns, Stop and the feed are the Tune kinds'. It also takes files, as the
 /// main chat does: the draft's pills upload before the turn and go as its `attachment_ids`; a turn refused
 /// `attachment_missing` drops the files it carried (the text comes back), any other refusal keeps them.
+/// On a tower whose record carries `branches: true` (#3014 D8b) the Watchman chat also edits an owner message and
+/// regenerates (or retries) a reply as a `tune_turn` with its `mode` and `message_id`, and switches branches with
+/// `tune_branch_select`; the gate is that flag alone, never the siblings (an older tower sends `{1,1}` and no flag).
+/// A Mac turn or select on the same chat races these: the one the tower commits first wins, a later edit or
+/// regenerate off the branch now shown is refused `conflict` with the tower's sentence (shown, never swallowed), and
+/// two selects are last writer wins.
 /// A send is kept in `chat_outgoing` until its turn is applied (CHAT-01's phone half, as the main chat's): a kill
 /// gives the text back on the next launch, and a refusal after a relaunch comes back as the Tune chat's draft.
 @MainActor
@@ -102,13 +108,23 @@ final class TuneChatClient: ChatClient {
     /// - The embedded writer stores a reply `partial` from its first row to a Stop: the newest reply while the turn
     ///   lock is held is live (`pending`, streaming); any other `partial` reply was stopped and says so (a part
     ///   drawn from its fallback, "Stopped"), so it never reads as finished nor shows blank.
+    /// - Branches (a Watchman goal chat, `branches`): the live reply is the one the record names
+    ///   (`runningMessageID`), so a stopped reply at the end of the shown branch keeps its Stopped mark while another
+    ///   branch streams; none named yet, none is live. Without `branches` every message reads as the only one of its
+    ///   branch, so no switcher shows from the siblings alone.
     static func chatFeed(_ tune: TuneFeed, deviceID: String?) -> ChatFeed {
         let feed = tune.feed
-        // Live only when it answers the newest owner message: in the window where the lock is held for a new turn
-        // whose rows are not written yet, the older reply is still the stopped one it was.
-        let newest = feed.messages.last
-        let live = tune.running && newest?.role == "assistant" ? newest?.id : nil
+        let live: Int64?
+        if tune.branches {
+            live = tune.running ? tune.runningMessageID : nil
+        } else {
+            // Live only when it answers the newest owner message: in the window where the lock is held for a new turn
+            // whose rows are not written yet, the older reply is still the stopped one it was.
+            let newest = feed.messages.last
+            live = tune.running && newest?.role == "assistant" ? newest?.id : nil
+        }
         let messages = feed.messages.map { message -> ChatFeed.Message in
+            let message = tune.branches ? message : restated(message, siblings: ChatFeed.Siblings())
             guard message.role == "assistant", message.status == ChatMessageStatus.partial else { return message }
             if message.id == live { return restated(message, status: ChatMessageStatus.pending, parts: message.parts) }
             let stopped = ChatPart(kind: stoppedKind, payload: nil, fallback: ChatPartFallback(text: stoppedLine))
@@ -124,12 +140,28 @@ final class TuneChatClient: ChatClient {
         return ChatFeed(conversation: conversation, messages: messages, hasMore: false, artifacts: feed.artifacts, actions: feed.actions)
     }
 
-    private static func restated(_ m: ChatFeed.Message, status: String, parts: [ChatPart]?) -> ChatFeed.Message {
+    private static func restated(
+        _ m: ChatFeed.Message, status: String? = nil, parts: [ChatPart]? = nil, siblings: ChatFeed.Siblings? = nil
+    ) -> ChatFeed.Message {
         ChatFeed.Message(
-            id: m.id, role: m.role, text: m.text, textCut: m.textCut, status: status, errorCode: m.errorCode,
-            errorMessage: m.errorMessage, createdAt: m.createdAt, siblings: m.siblings, attachments: m.attachments,
-            steps: m.steps, parts: parts
+            id: m.id, role: m.role, text: m.text, textCut: m.textCut, status: status ?? m.status, errorCode: m.errorCode,
+            errorMessage: m.errorMessage, createdAt: m.createdAt, siblings: siblings ?? m.siblings, attachments: m.attachments,
+            steps: m.steps, parts: parts ?? m.parts
         )
+    }
+
+    /// The Watchman goal chat's edit, regenerate and branch switcher are on: the tower's record says `branches`.
+    func branches(_ conversation: Int64) -> Bool {
+        watchman != nil && tuneFeed(conversation)?.branches == true
+    }
+
+    /// The watched goal chat (with `branches`) whose shown messages or their siblings hold `messageID`: a branch
+    /// select names a message only, as the shared feed's switcher sends it.
+    private func branchConversation(of messageID: Int64) -> Int64? {
+        Set(feedWatches.values.map(\.conversation)).sorted().first { conversation in
+            guard branches(conversation), let feed = tuneFeed(conversation)?.feed else { return false }
+            return feed.messages.contains { $0.id == messageID || $0.siblings.ids.contains(messageID) }
+        }
     }
 
     // MARK: - Reachability
@@ -258,6 +290,13 @@ final class TuneChatClient: ChatClient {
         case let .turn(request) where request.mode == .send:
             guard isConnected else { return offlineRefusal }
             return try await turn(request)
+        case let .turn(request) where [.edit, .regenerate, .retry].contains(request.mode) && branches(request.conversationID):
+            guard isConnected else { return offlineRefusal }
+            return try await turn(request)
+        case let .branchSelect(messageID):
+            guard let conversation = branchConversation(of: messageID) else { return unsupported }
+            guard isConnected else { return offlineRefusal }
+            return await answer(of: TuneBranchSelectParams(conversationID: conversation, messageID: messageID)) { _ in ChatEchoResult.none }
         case let .attach(conversationID, .sealedUpload(upload)) where watchman != nil:
             guard isConnected else { return offlineRefusal }
             return await sender.attach(upload, conversationID: conversationID)
@@ -295,7 +334,10 @@ final class TuneChatClient: ChatClient {
     /// keep: Stop comes from the record alone (`chatFeed`), so a stale id never offers Stop on someone else's turn.
     /// Its `owner_message_id` goes on as the started turn's message (empty turn id, no reply id): the provisional
     /// bubble then waits for that row, never an older one with the same text.
+    /// An edit or a regenerate (a retry is the tower's regenerate) goes the same way with its `mode` and `message_id`;
+    /// a regenerate carries no text and no files.
     private func turn(_ request: ChatTurnRequest) async throws -> ChatEcho {
+        let mode = request.mode == .retry ? ChatTurnMode.regenerate : request.mode
         // One turn at a time: a fixed answer while a send of this chat is still on its way waits (the hold says so).
         guard !sender.isSending(request.conversationID) else {
             return .refused(code: "conversation_busy", message: ChatText.waitingForHub(host))
@@ -305,24 +347,27 @@ final class TuneChatClient: ChatClient {
         let draft = request.draft.map { ChatDraft(text: $0.text, quotes: $0.quoteDrafts) }
         // Only the Watchman chat takes files: the composer's own send carries the staged pills (a queued message only
         // the files frozen with it), as the main chat's `RelayChatClient.turn` picks them.
-        let frozenKey = watchman == nil ? nil : request.draft?.frozenFilesKey
+        let takesFiles = watchman != nil && mode != .regenerate
+        let frozenKey = takesFiles ? request.draft?.frozenFilesKey : nil
         let files: [ComposerAttachment] = if let frozenKey {
             center?.drafts.frozenFiles(frozenKey) ?? []
-        } else if watchman != nil, request.draft != nil {
+        } else if takesFiles, request.draft != nil {
             center?.drafts.draft(request.conversationID).attachments ?? []
         } else {
             []
         }
         if let over = ComposerAttachment.overCap(files) { return over }
         let send = ChatSendCoordinator.Request(
-            conversationID: request.conversationID, text: request.text, attachments: files, draft: draft,
-            attachmentIDs: watchman == nil ? [] : request.attachmentIDs, restoresDraft: false, tune: true,
+            conversationID: request.conversationID, mode: mode, messageID: mode == .send ? nil : request.messageID,
+            text: mode == .regenerate ? "" : request.text, attachments: files, draft: draft,
+            attachmentIDs: takesFiles ? request.attachmentIDs : [], restoresDraft: false, tune: true,
             queued: request.draft?.queued ?? false
         )
         switch await sender.sendTurn(send, clientKey: request.clientKey) {
         case let .applied(_, result):
             if let frozenKey { center?.drafts.forgetFrozenFiles(frozenKey) }
-            guard case let .integer(id)? = result?["owner_message_id"], id > 0 else { return .applied(.none) }
+            // A regenerate writes no owner message: the one it names is the replaced reply's, already shown.
+            guard mode != .regenerate, case let .integer(id)? = result?["owner_message_id"], id > 0 else { return .applied(.none) }
             return .applied(.turn(ChatTurnStarted(userMessageID: id, assistantMessageID: 0, turnID: "")))
         case .refused(.attachmentMissing, _):
             center?.drafts.dropSent(files, frozenKey: frozenKey)

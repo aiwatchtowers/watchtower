@@ -567,6 +567,13 @@ func TestTuneKinds_MatchTheKitFixture(t *testing.T) {
 		return TuneStart{Started: true, OwnerMessageID: c.commitTurn(tt.ConversationID, tt.TurnID, tt.Text)}, nil
 	}
 	c.tune.running["1/hub-8F1C2B3A-0000-4000-8000-000000000002"] = c.device.String()
+	// The Watchman goal chat the edit and branch cases name: chat 2, its
+	// owner message 1 with a reply on the shown branch.
+	goal := c.goalChat()
+	if owner := c.row(goal, "user", "How far?", 0, "t0"); goal != 2 || owner != 1 {
+		t.Fatalf("seed goal chat %d, owner %d", goal, owner)
+	}
+	c.row(goal, "assistant", "Two criteria left", 1, "t0")
 	seen := map[string]bool{}
 	for _, tc := range f.Actions {
 		seen[tc.Kind] = true
@@ -584,11 +591,7 @@ func TestTuneKinds_MatchTheKitFixture(t *testing.T) {
 		}
 	}
 	for kind := range c.h.tuneKinds() {
-		// tune_branch_select acts on a Watchman goal chat only, and the
-		// fixture's chat 1 is an Inbox Tune chat; its case joins the fixture
-		// with the phone's params type (#3014 Task 13, TuneWireTests lists
-		// the fixture's kinds). TestTuneBranchSelect_Applies pins it here.
-		if !seen[kind] && kind != "tune_branch_select" {
+		if !seen[kind] {
 			t.Errorf("no fixture case of %s", kind)
 		}
 	}
