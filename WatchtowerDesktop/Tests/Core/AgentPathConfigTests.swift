@@ -57,7 +57,7 @@ struct AgentPathConfigTests {
         let legacy: [String: Any] = ["codex_path": Data("/opt/legacy".utf8)]
         #expect(try AgentPathConfig.path(id: "codex", pathKey: "agents.codex.path", legacyKey: "codex_path", in: legacy) == "/opt/legacy")
         let cleared = try AgentPathConfig.setting("", id: "codex", pathKey: "agents.codex.path", legacyKey: "codex_path", in: legacy)
-        #expect(try AgentPathConfig.path(id: "codex", pathKey: "agents.codex.path", legacyKey: "codex_path", in: cleared) == "",
+        #expect(try AgentPathConfig.path(id: "codex", pathKey: "agents.codex.path", legacyKey: "codex_path", in: cleared)?.isEmpty == true,
                 "a binary legacy key is set: clearing writes an explicit empty path")
     }
 
