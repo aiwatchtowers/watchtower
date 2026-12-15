@@ -86,6 +86,8 @@ var lookupByID = map[string]allowedRead{
 	"internal/db/workbench_agent_analytics.go:DB.ClaudeTerminalSessionIDs":     {1, "agent analytics: a transcript uuid to its row (spec §4)"},
 	"internal/db/workbench_agent_analytics.go:DB.CodexTerminalSessionIDs":      {1, "agent analytics: a transcript uuid to its row (spec §4)"},
 	"internal/db/workbench_agent_analytics.go:DB.WorkbenchCodexSessions":       {1, "agent analytics ingest: a deleting row's spend is still real (spec §4)"},
+	"internal/db/workbench_agent_analytics.go:DB.AgentTerminalSessionIDs":      {1, "agent analytics: a log's session id to its row (spec §4)"},
+	"internal/db/workbench_agent_analytics.go:DB.WorkbenchAgentSessions":       {1, "agent analytics ingest: a deleting row's spend is still real (spec §4)"},
 	"internal/db/watchman_autofinish.go:watchmanMergeFolderTx":                 {1, "a new merge item's own session's folder by id, stored on the item at queue time: a deleting session's approved branch still lives in its folder"},
 	// session report: by id, and summaries the Desktop shows on a Not fully
 	// cleaned row; the phone joins them only to the sessions its filtered

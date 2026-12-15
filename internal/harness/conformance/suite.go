@@ -30,6 +30,7 @@ import (
 	"strings"
 	"testing"
 
+	"watchtower/internal/agentlog"
 	"watchtower/internal/harness"
 )
 
@@ -114,6 +115,10 @@ func evaluate(h harness.Harness, fx Fixtures, tmp string) (*result, error) {
 	}
 	if _, ok := harness.As[harness.PlanUsage](h); ok {
 		cells, gs := planUsageCells(h, fx)
+		r.cells, r.goldens = append(r.cells, cells...), append(r.goldens, gs...)
+	}
+	if d, ok := harness.As[agentlog.SessionLogs](h); ok {
+		cells, gs := analyticsCells(d, fx)
 		r.cells, r.goldens = append(r.cells, cells...), append(r.goldens, gs...)
 	}
 	if c, ok := harness.As[harness.Coach](h); ok {

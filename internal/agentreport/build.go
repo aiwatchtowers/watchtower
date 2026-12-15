@@ -56,7 +56,7 @@ type Totals struct {
 // (stored before the parser kept timing) has no time fields.
 type SessionRow struct {
 	UUID               string   `json:"session_uuid"`
-	Agent              string   `json:"agent"`                // "claude" or "codex"
+	Agent              string   `json:"agent"`                // the session's agent kind
 	CostEstimatedCalls int      `json:"cost_estimated_calls"` // API calls of a model without a price: tokens only, cost 0 ("no price")
 	StartedAt          string   `json:"started_at"`
 	EndedAt            string   `json:"ended_at"`
@@ -67,6 +67,10 @@ type SessionRow struct {
 	AvgParallel        float64  `json:"avg_parallel"`
 	OldFormat          bool     `json:"old_format"`
 	PRs                []string `json:"prs"`
+	// TokensNote says the session's API calls carry no token counts: its
+	// agent's log records the calls without them ("tokens not reported by
+	// <agent>"); "" when any call carries tokens, or there is no call.
+	TokensNote string `json:"tokens_note,omitempty"`
 }
 
 // Overview is the report of one workbench over a period (`agents report --json`).
@@ -158,10 +162,11 @@ func assemble(sessions []agentlogdb.AgentReportSession, allEvents map[string][]a
 		row := SessionRow{UUID: s.SessionUUID, Agent: s.Agent, StartedAt: s.StartedAt, EndedAt: s.EndedAt, Model: s.Model,
 			Branch: s.GitBranch, OldFormat: s.OldFormat, PRs: []string{}}
 		var in, out, read, w5m, w1h int64
-		compactions := 0
+		compactions, calls := 0, 0
 		for _, e := range evs {
 			switch e.Kind {
 			case "api_call":
+				calls++
 				row.CostUSD += e.CostUSD
 				if e.CostEstimated {
 					b.totals.CostEstimatedCalls++
@@ -179,6 +184,9 @@ func assemble(sessions []agentlogdb.AgentReportSession, allEvents map[string][]a
 					row.PRs = append(row.PRs, e.Target)
 				}
 			}
+		}
+		if calls > 0 && in+out+read+w5m+w1h == 0 {
+			row.TokensNote = tokensNotReported(s.Agent)
 		}
 		b.totals.Sessions++
 		b.totals.CostUSD += row.CostUSD
@@ -203,6 +211,11 @@ func assemble(sessions []agentlogdb.AgentReportSession, allEvents map[string][]a
 		b.rows = append(b.rows, row)
 	}
 	return b
+}
+
+// tokensNotReported is a SessionRow's TokensNote for agent.
+func tokensNotReported(agent string) string {
+	return "tokens not reported by " + cmp.Or(agentkind.Kind(agent).DisplayName(), agent)
 }
 
 func nonNil[T any](s []T) []T {
@@ -469,7 +482,11 @@ func sessionFolder(main *db.DB, workbenchID int64, s agentlogdb.AgentReportSessi
 		string(agentkind.Codex):  main.CodexTerminalSessionIDs,
 	}
 	lookup, known := lookups[s.Agent]
-	if !known {
+	switch {
+	case known:
+	case s.Agent != "" && agentkind.IsAgent(s.Agent): // another agent's rows, by its own kind
+		lookup = func(u []string) (map[string]int64, error) { return main.AgentTerminalSessionIDs(s.Agent, u) }
+	default:
 		lookup = main.ClaudeTerminalSessionIDs
 	}
 	ids, err := lookup([]string{s.SessionUUID})

@@ -522,3 +522,36 @@ func TestAgentsReport_AgentFlagRefusesUnknown(t *testing.T) {
 	// No workspace is configured: the flag is refused before anything is read.
 	assert.EqualError(t, rootCmd.Execute(), "--agent must be all, claude or codex")
 }
+
+// The text report prints a session's tokens note (the JSON's tokens_note)
+// once, in the overview and in the session's detail: a session whose API
+// calls carry no token counts does not read as measured zero tokens.
+func TestAgentsReportText_PrintsTokensNote(t *testing.T) {
+	wb := agentsFixture(t)
+	id := strconv.FormatInt(wb, 10)
+	runAgentsCmd(t, "enable", "--workbench", id)
+	runAgentsCmd(t, "scan", "--workbench", id)
+	al := openAgentsTestLog(t)
+	const path = "/w/rollout-nt1.jsonl"
+	sess := agentlogdb.AgentLogSession{SessionUUID: "nt1", Agent: "codex", ProjectID: &wb, FolderPath: "/w", HomeCWD: "/w",
+		SourcePath: path, StartedAt: "2026-10-01T11:00:00.000Z", EndedAt: "2026-10-01T11:00:05.000Z", Model: "gpt-test"}
+	call := func(n string) agentlogdb.AgentLogEvent {
+		return agentlogdb.AgentLogEvent{SessionUUID: "nt1", Key: "api_call:nt1:" + n, Kind: "api_call", TS: "2026-10-01T11:00:0" + n + ".000Z",
+			Name: "gpt-test", SrcPath: path}
+	}
+	_, err := al.ApplyAgentLogBatch(agentlogdb.AgentLogBatch{
+		File: agentlogdb.AgentLogFile{Path: path, Agent: "codex", ReadOffset: 10, ParserVersion: agentlog.ParserVersion}, ExpectOffset: -1,
+		Sessions: []agentlogdb.AgentLogSession{sess},
+		Events:   []agentlogdb.AgentLogEvent{call("1"), call("2")},
+	})
+	require.NoError(t, err)
+
+	flagAgentsJSON = false // flags persist between Execute calls
+	t.Cleanup(func() { flagAgentsSession = "" })
+	out := runAgentsCmd(t, "report", "--workbench", id, "--days", "0")
+	assert.Equal(t, 1, strings.Count(out, "note: tokens not reported by "), out)
+	out = runAgentsCmd(t, "report", "--workbench", id, "--session", "nt1")
+	assert.Equal(t, 1, strings.Count(out, "note: tokens not reported by "), out)
+	out = runAgentsCmd(t, "report", "--workbench", id, "--session", "s1")
+	assert.NotContains(t, out, "note: tokens not reported", "a session with token counts has no note")
+}

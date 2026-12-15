@@ -402,7 +402,7 @@ internal/agentlog/scan.go | ident ParseCodex | 1
 internal/agentlog/scan.go | ident WorkbenchCodexSessions | 1
 internal/agentlog/scan.go | ident codex | 2
 internal/agentlog/scan.go | ident codexFailed | 2
-internal/agentlog/scan.go | ident codexFailure | 13
+internal/agentlog/scan.go | ident codexFailure | 12
 internal/agentlog/scan.go | ident codexFiles | 3
 internal/agentlog/scan.go | ident codexHead | 3
 internal/agentlog/scan.go | ident codexMissing | 2
@@ -688,7 +688,7 @@ internal/db/terminal_sessions.go | ident claudeSessionID | 4
 internal/db/terminal_watch_issue.go | ident CodexWatchRow | 4
 internal/db/terminal_watch_issue.go | ident GetCodexWatchRow | 1
 internal/db/workbench_agent_analytics.go | ident ClaudeTerminalSessionIDs | 1
-internal/db/workbench_agent_analytics.go | ident CodexAnalyticsRow | 4
+internal/db/workbench_agent_analytics.go | ident CodexAnalyticsRow | 2
 internal/db/workbench_agent_analytics.go | ident CodexTerminalSessionIDs | 1
 internal/db/workbench_agent_analytics.go | ident WorkbenchCodexSessions | 1
 internal/devpack/browser.go | ident ErrClaudeNotFound | 2
