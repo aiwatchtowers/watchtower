@@ -305,7 +305,7 @@ func (r *Registry) dismissFailed(id int64) (bool, error) {
 	if row == nil {
 		return false, ErrNotFound
 	}
-	if !r.neverRetried(row.Tool) || row.Status != "failed" {
+	if !r.NeverRetried(row.Tool) || row.Status != "failed" {
 		return false, fmt.Errorf("%w: #%d is not a failed row of a tool that is never retried", ErrBadTransition, id)
 	}
 	if row.DismissedAt != "" {
@@ -331,7 +331,7 @@ func (r *Registry) Dismiss(id int64) (bool, error) {
 	if row == nil {
 		return false, ErrNotFound
 	}
-	if r.neverRetried(row.Tool) {
+	if r.NeverRetried(row.Tool) {
 		return r.dismissFailed(id)
 	}
 	return r.dismissSessionCall(id)
@@ -352,10 +352,11 @@ var retiredTools = []string{
 // contract lists next to the registered NoRetry tools.
 func RetiredTools() []string { return slices.Clone(retiredTools) }
 
-// neverRetried reports whether a failed row of name is never run again: a
-// registered NoRetry tool, or a retired one. Any other unregistered name
-// fails closed.
-func (r *Registry) neverRetried(name string) bool {
+// NeverRetried reports whether a failed row of name is never run again: a
+// registered NoRetry tool, or a retired one. Any other unregistered name is
+// not, and Dismiss fails closed on it. Apply, Dismiss and inboxfeed's
+// RetryAction all ask this one check.
+func (r *Registry) NeverRetried(name string) bool {
 	if t, ok := r.Get(name); ok {
 		return t.NoRetry
 	}

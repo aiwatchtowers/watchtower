@@ -100,6 +100,25 @@ func TestRetryAction_NoRetryToolFailedIsUnsupported(t *testing.T) {
 	}
 }
 
+// A failed row of a retired tool (tools.RetiredTools, the project console's,
+// #3058) is refused like a NoRetry one, before anything claims it: the row
+// stays failed with its own error.
+func TestRetryAction_RetiredToolFailedIsUnsupported(t *testing.T) {
+	d, _, reg := approvalRig(t, nil)
+	if _, err := d.Exec(`UPDATE agent_actions SET tool = 'set_project_goal', surface = 'orchestrator', status = 'failed', error = 'the host closed' WHERE id = 1`); err != nil {
+		t.Fatal(err)
+	}
+	_, _, run, err := RetryAction(d, reg, 1, actNow)
+	var r *ActionRefusal
+	if !errors.As(err, &r) || r.Code != api.CodeUnsupported || run {
+		t.Fatalf("a failed retired row was retried: run %v err %v", run, err)
+	}
+	row, err := d.GetAgentAction(1)
+	if err != nil || row.Status != "failed" || row.Error != "the host closed" {
+		t.Fatalf("the refusal changed the row: %+v %v", row, err)
+	}
+}
+
 // The refusal names the chat by the row's surface, not the tool's: the same
 // tool fails in the goal chat and on an old project console row (#3058
 // removed the console; its rows stay).

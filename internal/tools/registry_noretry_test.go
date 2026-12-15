@@ -165,6 +165,27 @@ func TestDismiss_FailedRowOfARemovedTool(t *testing.T) {
 	require.ErrorIs(t, reg.DismissFailed(unknown), ErrBadTransition)
 }
 
+// TestApply_FailedRowOfARetiredToolRefusedBeforeClaim: a Retry of a failed
+// retired tool's row (an older client, `actions apply`) is refused before the
+// claim, like a NoRetry tool's: the row stays failed with its own error, not
+// "unknown tool".
+func TestApply_FailedRowOfARetiredToolRefusedBeforeClaim(t *testing.T) {
+	database := openDB(t)
+	reg := New(database)
+	res, err := database.Exec(`INSERT INTO agent_actions (tool, args_json, status, error, surface)
+		VALUES ('undo', '{}', 'failed', 'the host closed', 'orchestrator')`)
+	require.NoError(t, err)
+	id, err := res.LastInsertId()
+	require.NoError(t, err)
+	_, err = reg.Apply(context.Background(), id)
+	require.ErrorIs(t, err, ErrBadTransition)
+	row, err := database.GetAgentAction(id)
+	require.NoError(t, err)
+	assert.Equal(t, "failed", row.Status)
+	assert.Equal(t, "the host closed", row.Error)
+	assert.Empty(t, row.DismissedAt)
+}
+
 // testdata/no_retry_tools.json lists the NoRetry tools and the retired ones
 // (RetiredTools), sorted. cmd's
 // TestBuildToolRegistry_NoRetryToolsMatchFixture checks it against the real

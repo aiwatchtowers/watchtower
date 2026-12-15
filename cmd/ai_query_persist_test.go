@@ -207,7 +207,7 @@ ai:
 			errs = append(errs, e)
 		}
 	}
-	_ = p.wait()
+	assert.Equal(t, 1, exitCode(p.wait()), "a refused query exits 1 (shell callers check it)")
 	assert.NotContains(t, types, chat.EventStarted)
 	require.Len(t, errs, 1, "%v", types)
 	assert.Equal(t, "the project console was removed (#3058); talk to Watchman in a session's goal chat", errs[0].Message)

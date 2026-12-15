@@ -220,7 +220,8 @@ func noRetryReason(surface string) string {
 // never both run the tool); a stuck Inbox target row's executing claim is
 // reclaimed first; executing (not stuck) or applied is already, with its
 // state; an older row of a button whose newer proposal is open, a rejected
-// row, a session-applied call, a failed row of a NoRetry tool and a settled
+// row, a session-applied call, a failed row of a NoRetry or retired tool
+// (tools.Registry.NeverRetried) and a settled
 // (dismissed) failed row are refused (*ActionRefusal). A missing
 // row is refused not_found.
 func RetryAction(d *db.DB, reg *tools.Registry, id int64, now time.Time) (*db.AgentAction, api.ActResult, bool, error) {
@@ -242,7 +243,7 @@ func RetryAction(d *db.DB, reg *tools.Registry, id int64, now time.Time) (*db.Ag
 	if known && t.AppliedBySession {
 		return nil, api.ActResult{}, false, &ActionRefusal{Code: api.CodeUnsupported, Reason: reasonSessionOnly}
 	}
-	if known && t.NoRetry && row.Status == "failed" {
+	if reg.NeverRetried(row.Tool) && row.Status == "failed" {
 		return nil, api.ActResult{}, false, &ActionRefusal{Code: api.CodeUnsupported, Reason: noRetryReason(row.Surface)}
 	}
 	// A dismissed failed row is settled (db.TransitionAgentAction never moves

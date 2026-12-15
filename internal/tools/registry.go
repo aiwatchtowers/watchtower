@@ -1379,11 +1379,13 @@ func (r *Registry) apply(ctx context.Context, id int64, live Binding) (*db.Agent
 	if row.Status == "failed" && row.DismissedAt != "" {
 		return nil, fmt.Errorf("%w: #%d is closed (%s); a fresh proposal is", ErrBadTransition, id, row.Error)
 	}
-	// A NoRetry tool's failed row is never run again, and its claim takes
-	// only `approved`: an Apply that read `approved` before another Apply
-	// failed the row must not re-run it (Call.Retry is false off that read).
+	// A NoRetry or retired tool's failed row is never run again, and its
+	// claim takes only `approved`: an Apply that read `approved` before
+	// another Apply failed the row must not re-run it (Call.Retry is false off
+	// that read). A retired tool's row is refused here, before the claim, so
+	// its own error stays.
 	claimFrom := []string{"approved", "failed"}
-	if known, ok := r.Get(row.Tool); ok && known.NoRetry {
+	if r.NeverRetried(row.Tool) {
 		if row.Status == "failed" {
 			return nil, fmt.Errorf("%w: #%d failed and %s is never retried; a fresh proposal is", ErrBadTransition, id, row.Tool)
 		}
