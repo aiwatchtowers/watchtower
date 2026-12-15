@@ -285,7 +285,7 @@ func mcpChatOptions(cfg *config.Config, database *db.DB, turn string, turnFunc f
 }
 
 // checkedChatBinding is the chat binding the flags name, checked against the
-// stored conversation, with the console turn's write gate.
+// stored conversation, with the goal chat turn's write gate.
 func checkedChatBinding(database *db.DB, turn string, turnFunc func() string) (tools.Binding, error) {
 	binding, err := mcpChatBinding(turn, turnFunc)
 	if err != nil {
@@ -295,15 +295,9 @@ func checkedChatBinding(database *db.DB, turn string, turnFunc func() string) (t
 		return tools.Binding{}, err
 	}
 	switch binding.Surface {
-	case tools.SurfaceOrchestrator:
-		access, err := checkOrchestratorBinding(database, binding.ConversationID, turn, os.Getenv)
-		if err != nil {
-			return tools.Binding{}, err
-		}
-		binding.TurnGate = orchestrator.ParseAccess(ownerTurnOrigin(database, binding.ConversationID, turn, access), access.Grants).Allows
 	case tools.SurfaceWatchman:
-		// A goal chat's tools write as the console's do, inside the owner's
-		// running turn and by its access (spec
+		// A goal chat's tools write inside the owner's running turn and by
+		// its access (spec
 		// 2026-12-13-watchman-chat-session-control §4; its three watchman_*
 		// tools too since ask #2543). A turn that fails the checks still
 		// mounts its tools, which then only read.
@@ -405,31 +399,17 @@ func checkComposedBinding(surface string, conversation int64, contextType string
 	return nil
 }
 
-// checkOrchestratorBinding is who may mount the console chat's tools (spec
-// 2026-12-09-watchman-orchestrator-design §6.2, Binding), checked after the
-// composed checks: conversation is a console chat; turn is its newest turn
-// the owner started (the newest orchestrator_turns row, whose owner message
-// has role user), its reply is still in flight (`partial`) and it is running
-// (its turn lock is held); env carries that turn in
-// WATCHTOWER_ORCHESTRATOR_TURN, which only `ai query --compose orchestrator`
-// sets on its own child; and env carries no terminal session's or automation
-// run's marker. The provider CLI's own markers (CLAUDECODE, CODEX_*) are not
-// checked here: the claude CLI sets CLAUDECODE on every MCP server it starts,
-// and `ai query` refused to start the turn under any of them. It answers the
-// turn's stored access.
-func checkOrchestratorBinding(database *db.DB, conversation int64, turn string, env func(string) string) (db.OrchestratorTurnAccess, error) {
-	if conversation > 0 {
-		if _, err := orchestrator.ContextID(context.Background(), database, conversation); err != nil {
-			return db.OrchestratorTurnAccess{}, fmt.Errorf("--surface %s: %w", tools.SurfaceOrchestrator, err)
-		}
-	}
-	return checkTurnBinding(database, tools.SurfaceOrchestrator, conversation, turn, env)
-}
-
-// checkTurnBinding is checkOrchestratorBinding but for the chat's kind
-// (checkNarrowContext checks a Watchman goal chat's): the owner's newest
-// running turn of conversation, served to its own child only and never
-// under an agent. It answers the turn's stored access.
+// checkTurnBinding is who may write with a Watchman goal chat's tools
+// (checkNarrowContext checks the chat's kind first): turn is the
+// conversation's newest turn the owner started (the newest
+// orchestrator_turns row, whose owner message has role user), its reply is
+// still in flight (`partial`) and it is running (its turn lock is held); env
+// carries that turn in WATCHTOWER_ORCHESTRATOR_TURN, which only `ai query
+// --compose watchman_goal` sets on its own child; and env carries no
+// terminal session's or automation run's marker. The provider CLI's own
+// markers (CLAUDECODE, CODEX_*) are not checked here: the claude CLI sets
+// CLAUDECODE on every MCP server it starts, and `ai query` refused to start
+// the turn under any of them. It answers the turn's stored access.
 func checkTurnBinding(database *db.DB, surface string, conversation int64, turn string, env func(string) string) (db.OrchestratorTurnAccess, error) {
 	refuse := func(format string, a ...any) (db.OrchestratorTurnAccess, error) {
 		return db.OrchestratorTurnAccess{}, fmt.Errorf("--surface %s: "+format, append([]any{surface}, a...)...)

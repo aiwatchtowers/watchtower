@@ -33,56 +33,6 @@ func orchestratorTrust(t *testing.T, q interface {
 	return out
 }
 
-// AGENT-07: the orchestrator's trust is seed only (db half). An owner's earlier
-// row for one of the names survives the migration.
-func TestAgent07_OrchestratorTrustIsSeedOnly(t *testing.T) {
-	raw, err := sql.Open("sqlite3", ":memory:")
-	require.NoError(t, err)
-	defer raw.Close()
-	raw.SetMaxOpenConns(1)
-	require.NoError(t, gooseUpTo(raw, "migrations", 224))
-	_, err = raw.Exec(`INSERT INTO tool_trust (tool, surface, trust) VALUES ('stop_session', 'orchestrator', 'ask')`)
-	require.NoError(t, err)
-	require.NoError(t, gooseUpTo(raw, "migrations", 225))
-
-	got := orchestratorTrust(t, raw)
-	assert.Len(t, got, len(orchestratorSeed))
-	for _, tool := range orchestratorSeed {
-		want := "execute"
-		if tool == "stop_session" {
-			want = "ask"
-		}
-		assert.Equal(t, want, got[tool], tool)
-	}
-	var other int
-	require.NoError(t, raw.QueryRow(`SELECT COUNT(*) FROM tool_trust WHERE surface <> 'orchestrator' AND tool IN
-		('start_project_session','hand_over','undo')`).Scan(&other))
-	assert.Zero(t, other, "no other surface gets the seed")
-}
-
-func TestOrchestratorChat_OnePerWorkbench(t *testing.T) {
-	d := openTestDB(t)
-	wb := newTestWorkbench(t, d)
-	// An AI Chat project that has the workbench's number: the chat must not point at it.
-	_, err := d.Exec(`INSERT INTO chat_projects (id, name, created_at, updated_at) VALUES (?, 'p', 0, 0)`, wb)
-	require.NoError(t, err)
-
-	id := insertChatConversation(t, d, OrchestratorContextType, strconv.FormatInt(wb, 10))
-	var project sql.NullInt64
-	require.NoError(t, d.QueryRow(`SELECT project_id FROM chat_conversations WHERE id = ?`, id).Scan(&project))
-	assert.False(t, project.Valid, "project_id stays NULL")
-
-	_, err = d.Exec(`INSERT INTO chat_conversations (title, context_type, context_id, created_at, updated_at)
-		VALUES ('', ?, ?, 0, 0)`, OrchestratorContextType, strconv.FormatInt(wb, 10))
-	require.Error(t, err, "a second chat of the workbench fails on the index")
-	assert.Contains(t, err.Error(), "UNIQUE")
-
-	// The same context_id under another context type is fine.
-	insertChatConversation(t, d, WatchmanGoalContextType, strconv.FormatInt(wb, 10))
-	// Another workbench is fine.
-	insertChatConversation(t, d, OrchestratorContextType, strconv.FormatInt(wb+1, 10))
-}
-
 type retentionFixture struct{ oldMsg, freshMsg, mainOld int64 }
 
 func seedRetention(t *testing.T, d *DB, now time.Time) retentionFixture {
@@ -256,46 +206,6 @@ func TestOrchestratorRetention_Idempotent(t *testing.T) {
 	assert.Equal(t, wantActions, actions)
 }
 
-func TestOrchestratorNow_FailKeepsBody(t *testing.T) {
-	d := openTestDB(t)
-	ctx := context.Background()
-	at := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
-	wb := newTestWorkbench(t, d)
-
-	_, ok, err := d.GetOrchestratorNow(ctx, wb)
-	require.NoError(t, err)
-	assert.False(t, ok)
-
-	// No row yet: the failure creates one with an empty body and built_at.
-	require.NoError(t, d.FailOrchestratorNow(ctx, wb, "ask_opened", "model down", at))
-	n, ok, err := d.GetOrchestratorNow(ctx, wb)
-	require.NoError(t, err)
-	require.True(t, ok)
-	assert.Equal(t, OrchestratorNow{WorkbenchID: wb, Trigger: "ask_opened", Error: "model down", ErrorAt: "2026-12-10T12:00:00Z"}, n)
-
-	ids := func() string {
-		var v string
-		require.NoError(t, d.QueryRow(`SELECT finished_ids FROM orchestrator_now WHERE workbench_id = ?`, wb).Scan(&v))
-		return v
-	}
-	assert.Equal(t, "[]", ids(), "a failure-only row has an empty finished set")
-
-	require.NoError(t, d.SaveOrchestratorNow(ctx, wb, "Two sessions run.", "session_started", at.Add(time.Minute), []int64{3, 7}))
-	assert.Equal(t, "[3,7]", ids())
-	n, _, err = d.GetOrchestratorNow(ctx, wb)
-	require.NoError(t, err)
-	assert.Equal(t, OrchestratorNow{WorkbenchID: wb, Body: "Two sessions run.", Trigger: "session_started",
-		BuiltAt: "2026-12-10T12:01:00Z"}, n, "a good build clears the error")
-
-	require.NoError(t, d.FailOrchestratorNow(ctx, wb, "ask_answered", "timeout", at.Add(2*time.Minute)))
-	n, _, err = d.GetOrchestratorNow(ctx, wb)
-	require.NoError(t, err)
-	assert.Equal(t, OrchestratorNow{WorkbenchID: wb, Body: "Two sessions run.", Trigger: "session_started",
-		BuiltAt: "2026-12-10T12:01:00Z", Error: "timeout", ErrorAt: "2026-12-10T12:02:00Z"}, n,
-		"body, built_at and the trigger of the good build stay: the card never names an event its body does not cover")
-	assert.Equal(t, "[3,7]", ids(), "a failure keeps the good build's finished set")
-}
-
 func insertAction(t *testing.T, d *DB, tool, contextType, contextID, status string) int64 {
 	t.Helper()
 	res, err := d.Exec(`INSERT INTO agent_actions (tool, args_json, surface, context_type, context_id, status)
@@ -304,36 +214,6 @@ func insertAction(t *testing.T, d *DB, tool, contextType, contextID, status stri
 	id, err := res.LastInsertId()
 	require.NoError(t, err)
 	return id
-}
-
-func TestOrchestratorUndo_ClaimOnce(t *testing.T) {
-	d := openTestDB(t)
-	action := insertAction(t, d, "set_goal", OrchestratorContextType, "1", "applied")
-	_, ok, err := GetOrchestratorUndo(d, action)
-	require.NoError(t, err)
-	assert.False(t, ok)
-
-	require.NoError(t, InsertOrchestratorUndo(d, OrchestratorUndo{ActionID: action, Kind: "set_goal", BeforeJSON: `{"a":1}`, AfterJSON: `{"a":2}`}))
-	u, ok, err := GetOrchestratorUndo(d, action)
-	require.NoError(t, err)
-	require.True(t, ok)
-	assert.Equal(t, OrchestratorUndo{ActionID: action, Kind: "set_goal", BeforeJSON: `{"a":1}`, AfterJSON: `{"a":2}`}, u)
-
-	at := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
-	claim := func() bool {
-		var won bool
-		require.NoError(t, d.WithTx(func(tx *sql.Tx) error {
-			var err error
-			won, err = ClaimOrchestratorUndoTx(tx, action, at)
-			return err
-		}))
-		return won
-	}
-	assert.True(t, claim())
-	assert.False(t, claim(), "the second claim loses")
-	u, _, err = GetOrchestratorUndo(d, action)
-	require.NoError(t, err)
-	assert.Equal(t, "2026-12-10T12:00:00Z", u.UndoneAt)
 }
 
 func TestOrchestratorTurn_Roundtrip(t *testing.T) {
@@ -474,7 +354,9 @@ func TestDeleteWorkbench_RemovesOrchestratorRows(t *testing.T) {
 		require.NoError(t, d.WithTx(func(tx *sql.Tx) error {
 			return InsertOrchestratorTurnTx(tx, "hub-"+strconv.FormatInt(id, 10), conv, msg, OrchestratorTurnAccess{}, now)
 		}))
-		require.NoError(t, d.SaveOrchestratorNow(ctx, id, "now", "t", now, nil))
+		_, err := d.ExecContext(ctx, `INSERT INTO orchestrator_now (workbench_id, body, trigger, built_at, finished_ids)
+			VALUES (?, 'now', 't', ?, '[]')`, id, orchestratorTime(now))
+		require.NoError(t, err)
 		return conv
 	}
 	conv := mk(wb)
@@ -497,22 +379,6 @@ func TestDeleteWorkbench_RemovesOrchestratorRows(t *testing.T) {
 	assert.Equal(t, 1, count(`SELECT COUNT(*) FROM chat_messages WHERE conversation_id = ?`, otherConv))
 	assert.Equal(t, 1, count(`SELECT COUNT(*) FROM orchestrator_turns WHERE conversation_id = ?`, otherConv))
 	assert.Equal(t, 1, count(`SELECT COUNT(*) FROM orchestrator_now WHERE workbench_id = ?`, other))
-}
-
-func TestOrchestratorNow_GoneWorkbenchWritesNothing(t *testing.T) {
-	d := openTestDB(t)
-	ctx := context.Background()
-	wb := newTestWorkbench(t, d)
-	at := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
-	require.NoError(t, d.SaveOrchestratorNow(ctx, wb, "now", "t", at, nil))
-	require.NoError(t, d.DeleteWorkbench(wb))
-
-	// A build that finishes after the delete (or the merge) must not bring the row back.
-	require.NoError(t, d.SaveOrchestratorNow(ctx, wb, "late", "t", at, nil))
-	require.NoError(t, d.FailOrchestratorNow(ctx, wb, "t", "late failure", at))
-	_, ok, err := d.GetOrchestratorNow(ctx, wb)
-	require.NoError(t, err)
-	assert.False(t, ok)
 }
 
 func TestDeleteWorkbench_ClosesOrchestratorActions(t *testing.T) {

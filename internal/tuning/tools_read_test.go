@@ -205,26 +205,8 @@ func TestGetAgentSession(t *testing.T) {
 	require.ErrorContains(t, err, "workbench 99 not found")
 }
 
-// TestGetAgentSession_OrchestratorChat: the project console chat reads a
-// session of its own workbench without naming one (spec
-// 2026-12-09-watchman-orchestrator-design §6.2), and cannot name another.
-func TestGetAgentSession_OrchestratorChat(t *testing.T) {
-	f := newFixture(t)
-	b := tools.Binding{Surface: tools.SurfaceOrchestrator, ConversationID: 1, ContextType: db.OrchestratorContextType,
-		ContextID: fmt.Sprint(f.wb), WorkbenchID: f.wb}
-	res, err := f.reg.CallRead(context.Background(), "get_agent_session", json.RawMessage(`{"session":"s-1"}`), b)
-	require.NoError(t, err)
-	raw, err := json.Marshal(res)
-	require.NoError(t, err)
-	assert.Contains(t, string(raw), `"uuid":"s-1"`)
-
-	_, err = f.reg.CallRead(context.Background(), "get_agent_session", json.RawMessage(`{"session":"s-1","workbench_id":99}`), b)
-	require.ErrorContains(t, err, "leave workbench_id out")
-}
-
 // TestGetAgentSession_ByListSessionsID: get_agent_session takes the numeric
-// id list_sessions shows (the console surface has no list_agent_sessions),
-// resolved to its agent session within this workbench only (codex P2 #2731).
+// id list_sessions shows, resolved to its agent session within this workbench only (codex P2 #2731).
 func TestGetAgentSession_ByListSessionsID(t *testing.T) {
 	f := newFixture(t)
 	insert := func(wb int64, uuid any) int64 {
@@ -244,8 +226,7 @@ func TestGetAgentSession_ByListSessionsID(t *testing.T) {
 	require.NoError(t, err)
 	theirs := insert(other, "s-1")
 	unstarted := insert(f.wb, nil)
-	b := tools.Binding{Surface: tools.SurfaceOrchestrator, ConversationID: 1, ContextType: db.OrchestratorContextType,
-		ContextID: fmt.Sprint(f.wb), WorkbenchID: f.wb}
+	b := f.binding(fmt.Sprint(f.wb))
 	call := func(session int64) error {
 		_, err := f.reg.CallRead(context.Background(), "get_agent_session", json.RawMessage(fmt.Sprintf(`{"session":"%d"}`, session)), b)
 		return err
@@ -337,7 +318,7 @@ func TestGetPrompt_NotFound(t *testing.T) {
 // TestGoalScope_GetAgentSession: on a Watchman goal chat get_agent_session
 // reads only a session of the goal's tree (spec
 // 2026-12-13-watchman-chat-session-control §3.3), by its id or its uuid; the
-// console's same call on the same session passes.
+// workbench MCP's same call on the same session passes.
 func TestGoalScope_GetAgentSession(t *testing.T) {
 	f := newFixture(t)
 	deps := f.deps
@@ -369,8 +350,7 @@ func TestGoalScope_GetAgentSession(t *testing.T) {
 	out := session(other, "s-2")
 	goalChat := tools.Binding{Surface: tools.SurfaceWatchman, ConversationID: 1, ContextType: db.WatchmanGoalContextType,
 		ContextID: fmt.Sprint(goal), WorkbenchID: f.wb}
-	console := tools.Binding{Surface: tools.SurfaceOrchestrator, ConversationID: 2, ContextType: db.OrchestratorContextType,
-		ContextID: fmt.Sprint(f.wb), WorkbenchID: f.wb}
+	project := f.binding(fmt.Sprint(f.wb))
 	call := func(b tools.Binding, session string) error {
 		_, err := reg.CallRead(context.Background(), "get_agent_session", json.RawMessage(fmt.Sprintf(`{"session":%q}`, session)), b)
 		return err
@@ -385,9 +365,9 @@ func TestGoalScope_GetAgentSession(t *testing.T) {
 	require.ErrorAs(t, err, &ve)
 	assert.Equal(t, "session s-2 is not in this goal's sessions", ve.Msg)
 
-	// The console reads the same session: it is the project's.
-	require.NoError(t, call(console, fmt.Sprint(out)))
-	require.NoError(t, call(console, "s-2"))
+	// The workbench MCP reads the same session: it is the project's.
+	require.NoError(t, call(project, fmt.Sprint(out)))
+	require.NoError(t, call(project, "s-2"))
 
 	// One uuid on two rows (a resume in another tab), one in the tree and one
 	// out: its report covers both, so neither form reads it.
@@ -399,7 +379,7 @@ func TestGoalScope_GetAgentSession(t *testing.T) {
 	err = call(goalChat, fmt.Sprint(shared))
 	require.ErrorAs(t, err, &ve)
 	assert.Equal(t, fmt.Sprintf("session #%d is not in this goal's sessions", shared), ve.Msg)
-	require.NoError(t, call(console, "s-3"))
+	require.NoError(t, call(project, "s-3"))
 
 	// The workbench is the chat's: a call cannot name another, and a goal
 	// chat with no project reads nothing.

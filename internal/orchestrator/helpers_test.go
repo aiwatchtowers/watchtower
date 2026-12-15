@@ -1,7 +1,6 @@
 package orchestrator
 
 import (
-	"context"
 	"fmt"
 	"strconv"
 	"testing"
@@ -119,14 +118,4 @@ func nullID(id int64) any {
 		return nil
 	}
 	return id
-}
-
-func liveOf(ids ...int64) Live {
-	return func(context.Context) (map[int64]bool, error) {
-		out := map[int64]bool{}
-		for _, id := range ids {
-			out[id] = true
-		}
-		return out, nil
-	}
 }

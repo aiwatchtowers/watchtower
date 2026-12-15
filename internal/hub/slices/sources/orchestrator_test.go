@@ -179,27 +179,18 @@ func TestOrchestratorFeedSlice_MergeCardCarriesPRURL(t *testing.T) {
 	}
 }
 
-// TestOrchestratorChatSlice_Fields: the chat record carries the Now card
-// (paused from the background AI state), the conversation, whether a turn
-// runs, and a pending action's args_sha256 (the Confirm card's answer).
+// TestOrchestratorChatSlice_Fields: the chat record carries the conversation,
+// whether a turn runs, and a pending action's args_sha256 (the Confirm card's
+// answer); the Now card went with the console's turn path (#3058).
 func TestOrchestratorChatSlice_Fields(t *testing.T) {
 	fx := newOrchFx(t)
 	args := `{"target_id":7,"status":"done"}`
 	fx.action("pending", args, orchNow.Add(-time.Hour))
 	fx.action("applied", `{"target_id":8}`, orchNow.Add(-time.Hour))
-	if err := fx.d.SaveOrchestratorNow(context.Background(), fx.wb, "Two sessions run.", "manual", orchNow.Add(-time.Minute), nil); err != nil {
-		t.Fatal(err)
-	}
-	o := fx.opts(true)
-	o.Paused = func() bool { return true }
-	src := OrchestratorChat(fx.d, o)
+	src := OrchestratorChat(fx.d, fx.opts(true))
 	_, p := record(t, src)
-	now := p["now"].(map[string]any)
-	if now["body"] != "Two sessions run." || now["paused"] != true || now["built_at"] == "" {
-		t.Fatalf("now %v", now)
-	}
-	if _, ok := now["error"]; !ok {
-		t.Fatalf("now has no error field: %v", now)
+	if now, ok := p["now"]; ok {
+		t.Fatalf("a Now card %v", now)
 	}
 	if p["conversation_id"] != json.Number(strconv.FormatInt(fx.conv, 10)) || p["turn_running"] != false {
 		t.Fatalf("conversation %v, running %v", p["conversation_id"], p["turn_running"])
@@ -224,42 +215,14 @@ func TestOrchestratorChatSlice_Fields(t *testing.T) {
 	}
 }
 
-// TestOrchestratorChatSlice_NowTriggerAndStale: the phone's Now card names
-// its trigger and says when the feed has an event at or after the build, as
-// the Mac's does (spec §4 item 1, §5).
-func TestOrchestratorChatSlice_NowTriggerAndStale(t *testing.T) {
-	fx := newOrchFx(t)
-	built := orchNow.Add(-time.Minute)
-	if err := fx.d.SaveOrchestratorNow(context.Background(), fx.wb, "Two sessions run.", "after #5 finished", built, nil); err != nil {
-		t.Fatal(err)
-	}
-	src := OrchestratorChat(fx.d, fx.opts(true))
-	_, p := record(t, src)
-	now := p["now"].(map[string]any)
-	if now["trigger"] != "after #5 finished" || now["stale"] != false {
-		t.Fatalf("fresh now %v", now)
-	}
-	// A twin item decided after the build, in a fraction of the same second's
-	// neighbour: the paragraph is behind the feed.
-	if _, err := fx.d.Exec(`INSERT INTO watchman_items (workbench_id, kind, ref_kind, ref_id, state, outcome, created_at, decided_at)
-		VALUES (?, 'ask', 'ask', 1, 'done', 'answered', ?, ?)`, fx.wb,
-		built.Add(-time.Hour).Format(time.RFC3339), built.Add(500*time.Millisecond).Format(time.RFC3339Nano)); err != nil {
-		t.Fatal(err)
-	}
-	if _, p := record(t, src); p["now"].(map[string]any)["stale"] != true {
-		t.Fatalf("an event after the build: now %v", p["now"])
-	}
-}
-
-// TestOrchestratorChatSlice_NoRowsYet: a workbench with no chat and no Now
-// still has its record, every field present.
+// TestOrchestratorChatSlice_NoRowsYet: a workbench with no chat still has its
+// record.
 func TestOrchestratorChatSlice_NoRowsYet(t *testing.T) {
 	d := openDB(t)
 	wb := insertWorkbench(t, d, "acme-web", "/tmp/acme-web")
 	fx := &orchFx{t: t, d: d, wb: wb, locks: t.TempDir()}
 	_, p := record(t, OrchestratorChat(d, fx.opts(true)))
-	now := p["now"].(map[string]any)
-	if p["conversation_id"] != json.Number("0") || now["body"] != "" || now["error"] != "" || now["built_at"] != "" {
+	if p["conversation_id"] != json.Number("0") {
 		t.Fatalf("record %v", p)
 	}
 	if e, ok := p["entries"].([]any); !ok || len(e) != 0 {

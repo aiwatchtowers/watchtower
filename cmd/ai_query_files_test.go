@@ -118,15 +118,14 @@ func TestHandTurnFiles_NoFilesLeavesTheProviderAlone(t *testing.T) {
 }
 
 // TestAIQuery_AttachmentFlagNeedsAPersistedTurn: --attachment rides only a
-// persisted turn, never the project console's, and its argv carries ids only
-// (CHAT-04).
+// persisted turn, and its argv carries ids only (CHAT-04). The project
+// console that took no files is gone (#3058).
 func TestAIQuery_AttachmentFlagNeedsAPersistedTurn(t *testing.T) {
 	cases := []struct {
 		argv []string
 		want string
 	}{
 		{[]string{"--attachment", "7"}, "--attachment needs --persist"},
-		{[]string{"--persist", "--events", "v2", "--conversation", "3", "--turn", "t1", "--compose", "orchestrator", "--attachment", "7"}, "takes no files"},
 		{[]string{"--persist", "--events", "v2", "--conversation", "3", "--turn", "t1", "--compose", "watchman_goal", "--attachment", "7", "--attachment", "8"}, ""},
 	}
 	for _, c := range cases {

@@ -51,8 +51,8 @@ type EmbeddedTurn struct {
 // transaction, the owner row (nil ownerText: none) and the reply's empty
 // `partial` row recording provider ("" = NULL). ErrConversationGone when the
 // conversation does not exist, ErrNotEmbedded (nothing written) when it is a
-// main chat, ErrConsoleNeedsCompose when it is a project console chat (its
-// turns start through BeginOrchestratorTurn only).
+// main chat, ErrConsoleRetired (nothing written) when it is an old project
+// console chat.
 func (s *Store) BeginEmbedded(ctx context.Context, conv int64, ownerText *string, turnID, provider string) (*EmbeddedTurn, error) {
 	return s.beginEmbedded(ctx, conv, ownerText, turnID, provider, nil, nil)
 }
@@ -71,8 +71,8 @@ func (s *Store) BeginEmbeddedWithFiles(ctx context.Context, conv int64, ownerTex
 	return s.beginEmbedded(ctx, conv, ownerText, turnID, provider, nil, attachmentIDs)
 }
 
-// BeginOrchestratorTurn is BeginEmbedded for a project console chat (`ai
-// query --compose orchestrator`): the owner row's turn key is recorded with
+// BeginOrchestratorTurn is BeginEmbedded for a Watchman goal chat (`ai
+// query --compose watchman_goal`): the owner row's turn key is recorded with
 // the turn's access in the same transaction (spec 2026-12-09 §6.6). A Retry
 // (nil ownerText) records a key of the turn it reruns instead, never with
 // its own access: retryReply is the reply it retries (`--expect-reply`,
@@ -114,18 +114,18 @@ func (s *Store) orchestratorTurnTime() time.Time {
 	return s.now()
 }
 
-// ErrConsoleNeedsCompose refuses a turn written into a project console chat
-// other than through BeginOrchestratorTurn: an owner row with no turn key
-// would be replayed as the owner's words.
-var ErrConsoleNeedsCompose = errors.New("a project console chat's turns start only through `ai query --compose orchestrator`")
-
 // ErrNotAttachable refuses files for a turn of a chat that takes none: only
 // a Watchman goal chat's turns send files (#3001).
 var ErrNotAttachable = errors.New("this chat takes no files")
 
+// ErrConsoleRetired refuses any new turn in a project console chat: the
+// console went in #3058; its old chats stay readable, but an owner row
+// written there would start a turn nothing composes.
+var ErrConsoleRetired = errors.New("the project console was removed (#3058); talk to Watchman in a session's goal chat")
+
 // ErrNotConsole refuses BeginOrchestratorTurn on a chat other than a
-// project console or a Watchman goal chat.
-var ErrNotConsole = errors.New("not a project console chat")
+// Watchman goal chat (the project console went in #3058).
+var ErrNotConsole = errors.New("not a Watchman goal chat")
 
 func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string, turnID, provider string,
 	ct *consoleTurn, attachmentIDs []int64) (*EmbeddedTurn, error) {
@@ -145,7 +145,10 @@ func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string
 	if err != nil {
 		return nil, err
 	}
-	console, goal := contextType == db.OrchestratorContextType, contextType == db.WatchmanGoalContextType
+	if contextType == db.OrchestratorContextType {
+		return nil, ErrConsoleRetired
+	}
+	goal := contextType == db.WatchmanGoalContextType
 	if len(attachmentIDs) > 0 && !goal {
 		return nil, ErrNotAttachable
 	}
@@ -153,13 +156,10 @@ func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string
 	if err != nil {
 		return nil, err
 	}
-	switch {
-	case console && ct == nil:
-		return nil, ErrConsoleNeedsCompose
-	case ct != nil && !console && !goal:
+	if ct != nil && !goal {
 		return nil, ErrNotConsole
 	}
-	// A keyed turn records its key with its access: the console's, and a
+	// A keyed turn records its key with its access: a
 	// Watchman goal chat's (spec 2026-12-13-watchman-chat-session-control
 	// §4), whose session tools read it the same way.
 	keyed := ct != nil

@@ -71,7 +71,7 @@ func TestBinding_WatchmanGoalCarriesWorkbenchAndGoal(t *testing.T) {
 	live, err := goalBinding(d, target, 0).live()
 	require.NoError(t, err)
 	assert.Equal(t, wb, live.WorkbenchID, "no hint: the target's workbench now")
-	plain, err := Binding{Surface: SurfaceOrchestrator, ContextType: db.OrchestratorContextType, ContextID: "7"}.live()
+	plain, err := Binding{Surface: "target", ContextType: "target", ContextID: "7"}.live()
 	require.NoError(t, err)
 	assert.Zero(t, plain.GoalTargetID, "0 on every other binding")
 

@@ -53,7 +53,6 @@ const (
 	sentenceBadSince        = "Watchtower couldn't read this request: since is not an RFC 3339 time."
 	sentenceArgsChanged     = "This card changed since you saw it. Look at it again."
 	sentenceChatMoved       = "This chat moved to another project meanwhile. Nothing was cleared."
-	undoOwnerReason         = "the owner pressed undo"
 )
 
 // RegisterCommands registers the orchestrator.* commands in r (spec §6.6).
@@ -149,98 +148,13 @@ func (d CommandDeps) nowRefresh(ctx context.Context, c *tower.Ctx, q api.Orchest
 	return api.OrchestratorNowRefreshResult{Started: d.Refresh(q.WorkbenchID)}, nil
 }
 
-// undo is the feed's undo link: an undo row of the chat's conversation,
-// proposed and applied through the registry, so it takes the apply lock and
-// is journalled as the chat's own undo is. An undo that loosens (it would
-// wait for a Confirm) is approved by this tap, which is the owner's.
-func (d CommandDeps) undo(ctx context.Context, c *tower.Ctx, q api.OrchestratorUndoRequest) (api.OrchestratorUndoResult, error) {
+// undo answers unsupported: the console's undo was removed (#3058); Task 2
+// removes the command.
+func (d CommandDeps) undo(ctx context.Context, c *tower.Ctx, _ api.OrchestratorUndoRequest) (api.OrchestratorUndoResult, error) {
 	if err := ownerAllowed(ctx, c.Origin, commandGrantPermissions); err != nil {
 		return api.OrchestratorUndoResult{}, err
 	}
-	if d.Registry == nil {
-		return api.OrchestratorUndoResult{}, tower.Refuse(api.CodeUnsupported, sentenceNotWired)
-	}
-	_, conv, err := undoRow(ctx, c.DB, q.WorkbenchID, q.ActionID)
-	var verr *tools.ValidationError
-	if errors.As(err, &verr) {
-		return api.OrchestratorUndoResult{}, tower.Refuse(api.CodeNotFound, verr.Msg)
-	}
-	if err != nil {
-		return api.OrchestratorUndoResult{}, err
-	}
-	args, err := json.Marshal(undoArgs{ActionID: q.ActionID, Reason: undoOwnerReason})
-	if err != nil {
-		return api.OrchestratorUndoResult{}, fmt.Errorf("encoding the undo: %w", err)
-	}
-	// The run outlives a dropped caller: its outcome lands on its row.
-	runCtx := context.WithoutCancel(ctx)
-	rc, err := d.Registry.Propose(runCtx, "undo", args, tools.Binding{
-		Surface: tools.SurfaceOrchestrator, ConversationID: conv, ContextType: db.OrchestratorContextType,
-		ContextID: strconv.FormatInt(q.WorkbenchID, 10), WorkbenchID: q.WorkbenchID,
-		// The caller was checked above: this gate admits the undo alone.
-		TurnGate: func(tool string, _ json.RawMessage) error {
-			if tool != "undo" {
-				return ErrPhoneNotAllowed
-			}
-			return nil
-		},
-	})
-	if errors.As(err, &verr) {
-		return api.OrchestratorUndoResult{}, tower.Refuse(api.CodeChanged, verr.Msg)
-	}
-	if err != nil {
-		return api.OrchestratorUndoResult{}, err
-	}
-	if rc.Status == "pending" {
-		if err := d.approveOwnUndo(runCtx, rc.ActionID); err != nil {
-			return api.OrchestratorUndoResult{}, err
-		}
-	}
-	row, err := c.DB.GetAgentAction(rc.ActionID)
-	if err != nil {
-		return api.OrchestratorUndoResult{}, fmt.Errorf("reading undo #%d: %w", rc.ActionID, err)
-	}
-	if row == nil {
-		return api.OrchestratorUndoResult{}, fmt.Errorf("undo #%d is gone", rc.ActionID)
-	}
-	return undoAnswer(row), nil
-}
-
-// approveOwnUndo approves and runs the owner's pending undo id (its tap is
-// the approval, as an inbox card's press approves the row it proposes).
-func (d CommandDeps) approveOwnUndo(ctx context.Context, id int64) error {
-	ok, err := d.Registry.ApproveSeen(ctx, id, nil, "")
-	if err != nil {
-		return fmt.Errorf("approving undo #%d: %w", id, err)
-	}
-	if !ok {
-		return nil // decided elsewhere meanwhile: its row tells
-	}
-	// A tool failure lands on the row; an error here means the run never
-	// started (the apply lock, the claim), so the row is still approved.
-	if _, err := d.Registry.Apply(ctx, id); err != nil {
-		return fmt.Errorf("running approved undo #%d: %w", id, err)
-	}
-	return nil
-}
-
-// undoAnswer is the feed's line of undo row: applied, the undo tool's
-// refusal line, or the row's state and error.
-func undoAnswer(row *db.AgentAction) api.OrchestratorUndoResult {
-	switch row.Status {
-	case "applied":
-		return api.OrchestratorUndoResult{Applied: true, Text: undoDoneText}
-	case "failed":
-		var r Refusal
-		if json.Unmarshal([]byte(row.ResultJSON), &r) == nil && r.Code == RefusedUndo && r.Line != "" {
-			return api.OrchestratorUndoResult{Text: r.Line}
-		}
-		return api.OrchestratorUndoResult{Text: "not undone: " + row.Error}
-	case "rejected":
-		return api.OrchestratorUndoResult{Text: undoNotDoneText}
-	}
-	// pending, approved or executing: decided or running elsewhere.
-	return api.OrchestratorUndoResult{Text: undoRunningText}
+	return api.OrchestratorUndoResult{}, tower.Refuse(api.CodeUnsupported, sentenceNotWired)
 }
 
 // clear deletes every message of the workbench's chat while no turn runs:
@@ -398,12 +312,6 @@ func (d CommandDeps) applyApproved(ctx context.Context, id int64) error {
 	}
 	return nil
 }
-
-// The undo link's lines when the undo row did not settle here.
-const (
-	undoNotDoneText = "Not undone"
-	undoRunningText = "Undo is still running; the feed shows its result"
-)
 
 // clearLocked, when set (tests), runs after Clear took the turn lock and
 // before its write: the window a workbench merge can fall into.

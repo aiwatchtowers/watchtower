@@ -92,23 +92,13 @@ var ToolGrants = map[string]Grant{
 	"stop_session":          {Grants: Grants{Typing: true}},
 	"start_project_session": {Grants: Grants{StartSessions: true, Typing: true}, WatchmanPermissions: true},
 	"restart_session":       {Grants: Grants{StartSessions: true, Typing: true}},
-	"hand_over":             {Grants: Grants{Permissions: true}},
-	"take_back":             {Grants: Grants{Permissions: true}},
-	"set_goal":              {Grants: Grants{Permissions: true}},
-	"move_target":           {Grants: Grants{Permissions: true}},
-	"set_instructions":      {Grants: Grants{Permissions: true}},
-	"set_board_columns":     {Grants: Grants{Permissions: true}},
-	"set_watchman_setting":  {Grants: Grants{Permissions: true}},
-	"add_hard_limit":        {Grants: Grants{Permissions: true}},
-	"set_project_goal":      {Grants: Grants{Permissions: true}},
 	"answer_ask":            {Grants: Grants{Permissions: true}},
-	"undo":                  {Grants: Grants{Permissions: true}},
 }
 
 // GoalToolGrants is what a phone turn needs for each write tool of the goal
 // chat only (GoalTools and watchmangoal.ChatTools, spec
 // 2026-12-13-watchman-chat-session-control §3):
-// kept apart from ToolGrants, whose set is the console's write tools.
+// kept apart from ToolGrants, whose set is WriteTools.
 var GoalToolGrants = map[string]Grant{
 	"close_session": {Grants: Grants{Typing: true}},
 	// The goal chat's own tools (ask #2543), as the console's

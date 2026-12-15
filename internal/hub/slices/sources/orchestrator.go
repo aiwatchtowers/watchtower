@@ -317,7 +317,8 @@ func (w *OrchestratorTurnWatch) probe(conv int64) (bool, error) {
 	return fsutil.ProbeLockFile(path) //nolint:wrapcheck // names the file
 }
 
-// chatFields fills the chat record's conversation, running turn and Now card.
+// chatFields fills the chat record's conversation and running turn; the Now
+// card went with the console's turn path (#3058).
 func (s *orchestratorSource) chatFields(ctx context.Context, wb int64, p *orchestratorPayload) error {
 	conv, err := orchestrator.ChatOf(ctx, s.d, wb)
 	if err != nil {
@@ -333,18 +334,7 @@ func (s *orchestratorSource) chatFields(ctx context.Context, wb int64, p *orches
 			return err //nolint:wrapcheck // names the file
 		}
 	}
-	now, _, err := s.d.GetOrchestratorNow(ctx, wb)
-	if err != nil {
-		return err //nolint:wrapcheck // names the workbench
-	}
-	stale, err := orchestrator.NowStale(ctx, s.d, wb, now.BuiltAt)
-	if err != nil {
-		return err //nolint:wrapcheck // names the workbench
-	}
-	paused := s.o.Paused != nil && s.o.Paused()
 	p.ConversationID, p.TurnRunning = &conv, &running
-	p.Now = &orchestratorNow{Body: now.Body, Trigger: now.Trigger, BuiltAt: now.BuiltAt, Error: now.Error,
-		Paused: paused, Stale: stale}
 	return nil
 }
 

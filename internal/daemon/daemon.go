@@ -44,7 +44,6 @@ import (
 	"watchtower/internal/automations/authoring"
 	"watchtower/internal/customtracks"
 	"watchtower/internal/logredact"
-	"watchtower/internal/orchestrator"
 	"watchtower/internal/reactioncmd"
 	"watchtower/internal/sessions"
 	"watchtower/internal/sync"
@@ -140,7 +139,6 @@ type Daemon struct {
 	watchmanLearnWake   chan struct{}                                  // the learner's wake, ticked with watchmanWakeCh (forwardWakes)
 	watchmanLearnCycle  chan struct{}                                  // each cycle's nudge to the learner (nudgeWatchmanLearner)
 	watchmanLearnFailed map[int64]bool                                 // workbenches whose learner pass failed, retried next cycle (learner goroutine only)
-	orchestratorNow     *orchestrator.NowRefresher                     // the Now paragraph's builds (SetOrchestratorNow); nil = not wired
 	orchestratorRetain  time.Time                                      // the last orchestrator retention run (cycle goroutine only)
 	automationScheduler AutomationRunner                               // nil = automations not wired
 	automationExecutor  AutomationRunner
@@ -667,9 +665,6 @@ func (d *Daemon) Run(ctx context.Context) error {
 	defer stopMessages()
 	stopSessionCleanup := d.startSessionCleanup(ctx)
 	defer stopSessionCleanup()
-	if r := d.orchestratorNow; r != nil {
-		defer r.Close() // a Refresh build in hand is cancelled and waited for
-	}
 
 	// Calendars first on startup: a calendar sync takes seconds, while the
 	// first cycle's Slack sync of a fresh install takes minutes and runSync
