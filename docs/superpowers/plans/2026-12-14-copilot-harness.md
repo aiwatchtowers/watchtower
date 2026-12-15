@@ -252,7 +252,8 @@ Each task's tests pin its rows (spec "Writers of the same data").
   - Only the log's first `session.start` sets the cwd and branch, in the read as in the stored row (`TestCopilotImportFirstStartCWDWins`).
   - The `analytics/import` slicing check carries the cwd between slices; the fixture's session starts in `/conformance/internal` and has a relative `view` path, so a cwd lost after slice 1 fails the cell.
   - `COPILOT_HOME`: no Go-side environment passthrough lists `CODEX_HOME` for every agent (each use is Codex's own child environment), so nothing changes in Go; the Desktop half goes to C8.
-- Known limits: whether Copilot's `inputTokens` include the cached part is unknown; a Copilot build that writes no `usage_record` has no API calls and so no tokens note.
+- Review round 3: the first `session.start` that names a cwd sets cwd and branch, judged by a known cwd (this read's or the seeded one), not by the read offset, so a slice boundary just before the start changes nothing (`TestCopilotParseSliceBeforeFirstStart`).
+- Known limits: whether Copilot's `inputTokens` include the cached part is unknown; a Copilot build that writes no `usage_record` has no API calls and so no tokens note. If a log's first committed slice holds no `session.start` (Copilot writes it as line 1, so this needs a malformed log), the stored `home_cwd` stays empty — the shared upsert never fills it on conflict — and a later resumed scan resolves relative paths against the workbench folder.
 - Left over: the `--agent` error text in `cmd/agents.go` and `agentreport.ErrUnknownAgent` still says "claude or codex" (C9); AGENTLOG inventory text (C9, owner approval); `TestLLMTRANSPORT01_SessionHarnessComplete` stays red for copilot until C7.
 
 ---
