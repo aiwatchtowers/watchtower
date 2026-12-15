@@ -231,8 +231,9 @@ struct ChatDraftAside: Equatable {
     }
 
     private static func isWholeLines(_ range: Range<String.Index>, in text: String) -> Bool {
-        let opens = range.lowerBound == text.startIndex || text[text.index(before: range.lowerBound)] == "\n"
-        let closes = range.upperBound == text.endIndex || text[range.upperBound] == "\n"
+        // Any line break, "\r\n" included: Swift reads it as one Character, never equal to "\n".
+        let opens = range.lowerBound == text.startIndex || text[text.index(before: range.lowerBound)].isNewline
+        let closes = range.upperBound == text.endIndex || text[range.upperBound].isNewline
         return opens && closes
     }
 }

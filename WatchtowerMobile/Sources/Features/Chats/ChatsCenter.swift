@@ -438,9 +438,15 @@ final class ChatsCenter {
                 let kept = ChatComposerDraft(text: draft.text, quotes: draft.quotes, hasShellFiles: staged,
                                              clientKey: draft.clientKey)
                 let merged = returned.followed(by: kept)
+                // The keyed message the field held keeps its place (counted from the end, and the return goes in
+                // front) only while the field's text is in the merge; an empty field's carried place is stale.
+                let fieldHeld = kept.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil
+                    : ChatDraftAside(text: draft.text, quotes: draft.quotes, clientKey: draft.clientKey,
+                                     carried: draft.carried).held
                 draft.text = merged.text
                 draft.quotes = merged.quotes
                 draft.clientKey = merged.clientKey
+                draft.carried = merged.clientKey == nil ? fieldHeld : nil
                 return
             }
             // A kept edit holds the field: its own files came back into the edit's tray, so they move to the follow-up.

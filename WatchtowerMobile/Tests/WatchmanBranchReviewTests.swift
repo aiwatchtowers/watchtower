@@ -888,7 +888,9 @@ final class WatchmanBranchReviewTests: WatchmanBranchHarness {
         XCTAssertNil(center.drafts.draft(Self.chat).carried)
     }
 
-    /// Words typed behind the kept message move it: the sent "OK" leaves, the owner's "Not OK" stays whole.
+    /// Words typed behind the kept message change the kept text, so its recorded place is dropped; the one line that
+    /// reads "OK" on its own is the message (the single whole-line fallback): the sent "OK" leaves, the owner's
+    /// "Not OK" stays whole.
     func testAKeyHeldMessageLeavesWhenTheOwnerTypedBehindIt() {
         let center = ChatFixture.center(recorder, sleeper: sleeper)
         center.drafts.update(Self.chat) {
@@ -897,6 +899,40 @@ final class WatchmanBranchReviewTests: WatchmanBranchHarness {
         center.keepDraft(Self.chat, text: "Earlier\nOK\nNot OK", quotes: [])
         center.drafts.update(Self.chat) { $0.settleFollowUp(sent: "OK", quoteIDs: [], clientKey: "k-1") }
         XCTAssertEqual(center.drafts.draft(Self.chat).text, "Earlier\nNot OK")
+    }
+
+    /// A line ended by CRLF is a line too (round 4): "\r\n" is one Character in Swift, so the last "OK" after it is
+    /// the sent message's place, and the owner's first "OK" stays (CHAT-01).
+    func testAKeyHeldMessageAfterACRLFLineLeavesFromItsOwnPlace() {
+        let carried = ChatDraftAside.Carried(key: "k-1", text: "OK", quoteIDs: [])
+        XCTAssertEqual(ChatDraftAside.removing(carried, from: "OK\nEarlier\r\nOK"), "OK\nEarlier")
+    }
+
+    /// A late return into an empty plain field leaves no stale place behind (round 4): the field's old carried
+    /// message is gone with its text, so the echo of its key cuts nothing from the returned words (CHAT-01).
+    func testALateReturnIntoAnEmptyFieldDropsTheStalePlace() {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        center.drafts.update(Self.chat) {
+            $0.text = ""
+            $0.carried = ChatDraftAside.Carried(key: "k-1", text: "OK", quoteIDs: [])
+        }
+        center.keepLateReturn(ChatComposerDraft(text: "Earlier\nOK"), conversation: Self.chat, from: nil)
+        XCTAssertNil(center.drafts.draft(Self.chat).carried)
+        center.drafts.update(Self.chat) { $0.settleFollowUp(sent: "OK", quoteIDs: [], clientKey: "k-1") }
+        XCTAssertEqual(center.drafts.draft(Self.chat).text, "Earlier\nOK")
+    }
+
+    /// A late return ahead of a field that holds a keyed message beside other words keeps that message's place: the
+    /// return goes in front, so the place, counted from the end, still holds it, and its echo takes out only it.
+    func testALateReturnAheadOfAFieldKeepsItsCarriedMessage() {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        center.drafts.update(Self.chat) {
+            $0.followUp = ChatDraftAside(text: "OK", clientKey: "k-1").after(ChatDraftAside(text: "Earlier"))
+        }
+        center.keepLateReturn(ChatComposerDraft(text: "OK"), conversation: Self.chat, from: nil)
+        XCTAssertEqual(center.drafts.draft(Self.chat).text, "OK\n\nEarlier\nOK")
+        center.drafts.update(Self.chat) { $0.settleFollowUp(sent: "OK", quoteIDs: [], clientKey: "k-1") }
+        XCTAssertEqual(center.drafts.draft(Self.chat).text, "OK\n\nEarlier")
     }
 
     /// A changed kept text loses the recorded place: with two lines that read as the message, none is cut, never the
