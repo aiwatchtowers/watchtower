@@ -177,7 +177,9 @@ final class ConfigService {
         case absent
         /// A blank, comments-only or `null` document: an empty config, as the Go CLI reads it.
         case empty
-        case mapping([String: Any])
+        /// `anyKeyed`: the mappings Go decodes as `map[any]any`
+        /// (`GoYAMLText.Read.anyKeyed`).
+        case mapping([String: Any], anyKeyed: Set<String>)
         case unreadable(reason: String)
     }
 
@@ -203,15 +205,15 @@ final class ConfigService {
         guard let str = String(data: data, encoding: .utf8) else {
             return .unreadable(reason: "config.yaml is not UTF-8 text")
         }
-        let loaded: Any?
-        do { loaded = try GoYAMLText.load(yaml: str) } catch {
+        let loaded: GoYAMLText.Read
+        do { loaded = try GoYAMLText.read(yaml: str) } catch {
             return .unreadable(reason: error.localizedDescription)
         }
-        guard let loaded, !(loaded is NSNull) else { return .empty }
-        guard let yaml = loaded as? [String: Any] else {
+        guard let value = loaded.value, !(value is NSNull) else { return .empty }
+        guard let yaml = value as? [String: Any] else {
             return .unreadable(reason: "config.yaml is not a YAML mapping")
         }
-        return .mapping(yaml)
+        return .mapping(yaml, anyKeyed: loaded.anyKeyed)
     }
 
     func reload() {
@@ -220,7 +222,7 @@ final class ConfigService {
         defer { resetModelEditTracking() }
         let read = Self.readConfig(atPath: configPath)
         adoptBackgroundRuns(read)
-        guard case .mapping(let yaml) = read else {
+        guard case .mapping(let yaml, _) = read else {
             if case .unreadable(let reason) = read { parseError = reason }
             return
         }
@@ -316,9 +318,9 @@ final class ConfigService {
             backgroundRuns = nil
             backgroundRunsUnreadable = false
             savedAIProvider = nil
-        case .mapping(let yaml):
+        case let .mapping(yaml, anyKeyed):
             do {
-                backgroundRuns = try Self.backgroundRuns(in: yaml)
+                backgroundRuns = try Self.backgroundRuns(in: yaml, anyKeyed: anyKeyed)
                 backgroundRunsUnreadable = false
                 savedAIProvider = try Self.aiSection(yaml)?["provider"] as? String
             } catch {
@@ -348,16 +350,17 @@ final class ConfigService {
         try foldKey(yaml, "ai").flatMap { yaml[$0] as? [String: Any] }
     }
 
-    /// `ai.background_runs` as a string, keys matched as Go's `lookupFold`
-    /// matches them; a non-string value reads as nil (absent). Throws when a
-    /// key is ambiguous, or the value is `!!binary` Go does not read as text
-    /// (still `Data` after `GoYAMLText.load`; Go refuses the whole file
-    /// when its base64 is invalid): never an answer (#2850).
-    private static func backgroundRuns(in yaml: [String: Any]) throws -> String? {
-        guard let ai = try aiSection(yaml), let key = try foldKey(ai, "background_runs") else { return nil }
-        if ai[key] is Data {
-            throw ConfigUnreadableError(reason: "ai.background_runs holds !!binary data Go does not read as text")
-        }
+    /// `ai.background_runs` as Go's `aiconsent.parseAnswer` reads it, keys
+    /// matched as its `lookupFold` matches them: absent, or a non-string
+    /// value, reads as nil; an `ai` mapping holding a key Go reads as no
+    /// string (`anyKeyed`) is no `map[string]any` to Go, so it holds no
+    /// answer either. `!!binary` bytes that are no text (still `Data`) are
+    /// the unknown answer Go reads from them (#2850). Throws when a key is
+    /// ambiguous.
+    private static func backgroundRuns(in yaml: [String: Any], anyKeyed: Set<String>) throws -> String? {
+        guard let aiKey = try foldKey(yaml, "ai"), !anyKeyed.contains(aiKey),
+              let ai = yaml[aiKey] as? [String: Any], let key = try foldKey(ai, "background_runs") else { return nil }
+        if let data = ai[key] as? Data { return GoYAMLText.binary(data) }
         return ai[key] as? String
     }
 
@@ -975,7 +978,8 @@ final class ConfigService {
         // An unedited provider adopts the file's, which save() kept.
         if !aiProviderEdited { aiProvider = (try? Self.aiSection(yaml))?["provider"] as? String }
         loadFallback((try? Self.aiSection(yaml)) ?? [:])
-        adoptBackgroundRuns(.mapping(yaml))
+        // What was written fits the allowlist: every key is a string.
+        adoptBackgroundRuns(.mapping(yaml, anyKeyed: []))
         lastSaveChangedPurge = purgeChanged
         diskPurgeRevokedData = purgeRevokedData
         // The paths and their errors as the file just written holds them: an

@@ -10,9 +10,9 @@ package enum OnboardingAgentPathConfig {
     /// `agents.<id>.path` node is patched in the composed YAML tree: every
     /// other key keeps its place and every scalar its written form (`on`
     /// stays a bare `on`, a quoted string stays quoted, `0123` is not turned
-    /// into a number; an explicitly tagged scalar reads back as its type:
-    /// `keepingTagTypes`; a `!!binary` one as the text Go reads from it, or
-    /// the write throws: `GoYAMLText.writable`).
+    /// into a number, `!!str 0123` stays a string: `keepingTagTypes`; a
+    /// `!!binary` one as the text Go reads from it). A node outside the
+    /// writers' allowlist (`GoYAMLText`) throws, naming its key.
     /// Comments are not kept. Keys match case-insensitively,
     /// as Viper reads them; a key that appears more than once, content that is
     /// not a YAML mapping, a legacy path key Settings refuses to write over
@@ -34,9 +34,11 @@ package enum OnboardingAgentPathConfig {
         case let .mapping(map)?: root = map
         default: throw AgentPathConfig.Unreadable(reason: "not a YAML mapping")
         }
-        // A fallback key Settings refuses to write over (ambiguous, or
-        // `!!binary` Go does not read as text) is refused here too.
-        if let content, let yaml = try GoYAMLText.load(yaml: content) as? [String: Any] {
+        // A node outside the writers' allowlist is refused before anything
+        // is read from the file (`GoYAMLText`), as is a fallback key Settings
+        // refuses to write over (ambiguous, or `!!binary` Go does not read
+        // as text).
+        if let content, let yaml = try GoYAMLText.load(yaml: content, forWrite: true) as? [String: Any] {
             let legacyKey = AgentRegistry.shared.row(agent.rawValue)?.setup.legacyPathKey ?? ""
             _ = try AgentPathConfig.fallbackSet(
                 id: agent.rawValue, pathKey: agent.session.setup.pathKey, legacyKey: legacyKey, in: yaml
@@ -53,33 +55,18 @@ package enum OnboardingAgentPathConfig {
         return try Yams.serialize(node: keepingTagTypes(textual), allowUnicode: true)
     }
 
-    /// The serializer drops a scalar's explicit tag (`!!str 0123`), so a
-    /// scalar whose tag disagrees with its written form is rewritten to read
-    /// back without it. Kept this way: `!!str` (single-quoted when its plain
-    /// text reads as another type), a tag its plain text resolves to (plain,
-    /// `!!int "12"` → `12`) and `!!float` on an integer spelling (written as
-    /// the float Go reads by its int rules, `goInt`: `!!float 012` → `10.0`,
-    /// `!!float 0x10` → `16.0`). Any other tag that disagrees with its text
-    /// is dropped. Every other node stays as composed. `!!binary` is gone by
-    /// now (`GoYAMLText.writable`).
+    /// The serializer drops a scalar's explicit tag, and by now the only one
+    /// left is `!!str` (`GoYAMLText.writable` refused every other): a plain
+    /// `!!str` scalar whose text alone reads as another type (`!!str 0123`)
+    /// is single-quoted so it reads back as the string. Every other node
+    /// stays as composed.
     private static func keepingTagTypes(_ node: Node) -> Node {
         switch node {
         case var .scalar(scalar):
             let tag = scalar.tag.rawValue
-            let str = Tag.Name.str.rawValue
-            let plainReads = Node(scalar.string).tag.rawValue
-            if tag == Tag.Name.float.rawValue, plainReads != tag,
-               let number = goInt(scalar.string).map(Double.init) ?? Double(scalar.string),
-               Node("\(number)").tag.rawValue == tag {
-                scalar.string = "\(number)"
-                scalar.style = .plain
-                return .scalar(scalar)
-            }
-            let plain = scalar.style == .plain || scalar.style == .any
-            if plain, tag != plainReads, tag == str {
+            if scalar.style == .plain || scalar.style == .any, tag == Tag.Name.str.rawValue,
+               Node(scalar.string).tag.rawValue != tag {
                 scalar.style = .singleQuoted
-            } else if !plain, tag != str, plainReads == tag {
-                scalar.style = .plain
             }
             return .scalar(scalar)
         case var .mapping(map):
@@ -97,38 +84,6 @@ package enum OnboardingAgentPathConfig {
         }
     }
 
-    /// An integer spelling as Go yaml.v3 reads it (`resolve`): underscores
-    /// dropped, then `strconv.ParseInt` with base 0 — a sign, `0x` / `0o` /
-    /// `0b` (either case), a leading `0` octal. Nil when Go would not read
-    /// `text` as an int64.
-    private static func goInt(_ text: String) -> Int64? {
-        var digits = Substring(text.replacingOccurrences(of: "_", with: ""))
-        var negative = false
-        if let sign = digits.first, sign == "-" || sign == "+" {
-            negative = sign == "-"
-            digits = digits.dropFirst()
-        }
-        var radix = 10
-        switch digits.prefix(2).lowercased() {
-        case "0x": radix = 16
-        case "0o": radix = 8
-        case "0b": radix = 2
-        default: break
-        }
-        if radix != 10 {
-            digits = digits.dropFirst(2)
-        } else if digits.count > 1, digits.first == "0" {
-            radix = 8
-            digits = digits.dropFirst()
-        }
-        guard let first = digits.first, first != "+", first != "-",
-              let magnitude = UInt64(digits, radix: radix) else { return nil }
-        if negative {
-            return magnitude <= UInt64(Int64.max) + 1 ? Int64(truncatingIfNeeded: 0 &- magnitude) : nil
-        }
-        return magnitude <= UInt64(Int64.max) ? Int64(magnitude) : nil
-    }
-
     private static func setting(
         _ path: String, at parts: ArraySlice<String>, in map: Node.Mapping, keyPath: String
     ) throws -> Node.Mapping {
@@ -136,9 +91,10 @@ package enum OnboardingAgentPathConfig {
         let name = keyPath.isEmpty ? part : "\(keyPath).\(part)"
         // A merge key, alias or anchor here could supply or share the map:
         // a literal one written in its place would shadow or fork it (Go's
-        // `config.ErrAgentPathsShared`). A merge key is one Go reads as one
-        // (`GoYAMLText.isMergeKey`: a plain `<<`, `! <<` included; a quoted
-        // "<<" is a string). Merges are never resolved.
+        // `config.ErrAgentPathsShared`). A merge key is a plain `<<`
+        // (`GoYAMLText.isMergeKey`; an ambiguous `! <<` or `!!str <<` was
+        // refused already, a quoted "<<" is a string). Merges are never
+        // resolved.
         if map.anchor != nil || map.keys.contains(where: GoYAMLText.isMergeKey) {
             throw AgentPathConfig.Unreadable(reason: "\(keyPath.isEmpty ? "config.yaml" : keyPath) comes through "
                 + "a YAML merge key, alias or anchor; nothing was written")

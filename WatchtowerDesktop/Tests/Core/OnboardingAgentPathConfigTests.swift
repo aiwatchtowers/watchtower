@@ -29,30 +29,37 @@ final class OnboardingAgentPathConfigTests: XCTestCase {
         )
     }
 
-    /// An untouched scalar with an explicit tag reads back as the same type:
-    /// `!!str 0123` stays a string, `!!int "12"` stays a number.
-    func testSettingKeepsExplicitlyTaggedScalarTypes() throws {
-        let existing = "codex_path: !!str 0123\nflag: !!str on\nport: !!int \"12\"\n"
-        let out = try OnboardingAgentPathConfig.settingPath("/new", for: .claude, in: existing)
+    /// An untouched `!!str` scalar reads back as a string (`!!str 0123`
+    /// stays "0123"); any other explicit tag is outside the writers'
+    /// allowlist and refuses the write, naming the key (#2850).
+    func testSettingKeepsAStrTagAndRefusesAnyOtherTag() throws {
+        let out = try OnboardingAgentPathConfig.settingPath("/new", for: .claude, in: "codex_path: !!str 0123\nflag: !!str on\n")
         let read = try XCTUnwrap(try Yams.load(yaml: out) as? [String: Any])
         XCTAssertEqual(read["codex_path"] as? String, "0123", out)
         XCTAssertEqual(read["flag"] as? String, "on", out)
-        XCTAssertEqual(read["port"] as? Int, 12, out)
+        for content in ["port: !!int \"12\"\n", "ratio: !!float 12\n", "ratio: &r !!float 12\nratio2: *r\n", "t: !!bool true\n"] {
+            XCTAssertThrowsError(try OnboardingAgentPathConfig.settingPath("/new", for: .claude, in: content), content) { error in
+                XCTAssertEqual((error as? GoYAMLText.Unwritable)?.key, content.components(separatedBy: ":").first, "\(error)")
+            }
+        }
     }
 
     /// Every `!!binary` scalar, under any key, is written as the text Go
-    /// reads from it, never as its bare base64. On `workbench.default_agent`
-    /// (either part in any case, as viper reads it) bytes that are not
-    /// UTF-8, or start with a BOM, become "binary <base64>" (an unknown id
-    /// in Go and Swift alike) (#2850).
+    /// reads from it, never as its bare base64. Bytes that are not UTF-8,
+    /// or start with a BOM, refuse the write, `workbench.default_agent`
+    /// (either part in any case) included (#2850).
     func testSettingWritesABinaryScalarAsTheTextGoReads() throws {
-        for (encoded, want) in [("Y29kZXg=", "codex"), ("77u/Y29kZXg=", "binary 77u/Y29kZXg="), ("/w==", "binary /w==")] {
-            for (section, key) in [("workbench", "default_agent"), ("Workbench", "Default_Agent")] {
-                let existing = "\(section):\n  \(key): !!binary \(encoded)\nnum: !!binary MTI=\n"
-                let out = try OnboardingAgentPathConfig.settingPath("/new", for: .claude, in: existing)
-                let read = try XCTUnwrap(try Yams.load(yaml: out) as? [String: Any])
-                XCTAssertEqual((read[section] as? [String: Any])?[key] as? String, want, out)
-                XCTAssertEqual(read["num"] as? String, "12", out)
+        for (section, key) in [("workbench", "default_agent"), ("Workbench", "Default_Agent")] {
+            let existing = "\(section):\n  \(key): !!binary Y29kZXg=\nnum: !!binary MTI=\n"
+            let out = try OnboardingAgentPathConfig.settingPath("/new", for: .claude, in: existing)
+            let read = try XCTUnwrap(try Yams.load(yaml: out) as? [String: Any])
+            XCTAssertEqual((read[section] as? [String: Any])?[key] as? String, "codex", out)
+            XCTAssertEqual(read["num"] as? String, "12", out)
+            for encoded in ["77u/Y29kZXg=", "/w=="] {
+                let content = "\(section):\n  \(key): !!binary \(encoded)\n"
+                XCTAssertThrowsError(try OnboardingAgentPathConfig.settingPath("/new", for: .claude, in: content), content) { error in
+                    XCTAssertEqual((error as? GoYAMLText.Unwritable)?.key, "\(section).\(key)", "\(error)")
+                }
             }
         }
     }
@@ -94,23 +101,21 @@ final class OnboardingAgentPathConfigTests: XCTestCase {
         XCTAssertEqual(yaml["codex_path"] as? String, "/opt/x", wrapped)
     }
 
-    /// A plain scalar under the non-specific `!` tag reads as Go reads it
-    /// (`! null` is null, never the string `'null'`); a quoted one stays a
-    /// string (#2850).
-    func testSettingKeepsANonSpecificScalarAsGoReadsIt() throws {
-        let out = try OnboardingAgentPathConfig.settingPath("/c", for: .claude, in: "ai:\n  provider: ! null\nname: ! \"null\"\n")
-        XCTAssertFalse(out.contains("'null'"), out)
-        let read = try XCTUnwrap(try Yams.load(yaml: out) as? [String: Any], out)
-        XCTAssertTrue((read["ai"] as? [String: Any])?["provider"] is NSNull, out)
-        XCTAssertEqual(read["name"] as? String, "null", out)
-    }
-
-    /// A `! <<` merge key anywhere (Yams would write it as a string key,
-    /// losing Go's merge) and a `!!binary` mapping key (written as its
-    /// base64 text) refuse the write, naming the key (#2850).
-    func testSettingRefusesAKeyNoWriterKeeps() {
+    /// A node outside the writers' allowlist (`GoYAMLText`) refuses the
+    /// write, naming its key, before anything is read from the file: a
+    /// complex key never crashes the preflight (#2850).
+    func testSettingRefusesANodeOutsideTheAllowlist() {
         for (content, key) in [
+            ("ai:\n  provider: ! on\n", "ai.provider"),
+            ("ai:\n  provider: ! 1:30\n", "ai.provider"),
+            ("ai:\n  provider: ! null\n", "ai.provider"),
+            ("ai:\n  background_runs: !!int allowed\n", "ai.background_runs"),
+            ("base: &c {background_runs: paused}\nai:\n  !!str <<: *c\n", "ai.<<"),
             ("base: &c {background_runs: paused}\nai:\n  ! <<: *c\n", "ai.<<"),
+            ("ai: {1: x, background_runs: allowed}\n", "ai.1"),
+            ("~: x\n", "~"),
+            ("? [a, b]\n: x\n", "config.yaml"),
+            ("base: &c {background_runs: paused}\nai:\n  <<: [*c, x]\n", "ai.<<"),
             ("!!binary YWk=:\n  background_runs: paused\n", "YWk=")
         ] {
             XCTAssertThrowsError(try OnboardingAgentPathConfig.settingPath("/c", for: .claude, in: content), content) { error in
@@ -119,13 +124,23 @@ final class OnboardingAgentPathConfigTests: XCTestCase {
         }
     }
 
+    /// A `!!binary` background answer that is no text is refused like any
+    /// other, never written back as its placeholder (#2850).
+    func testSettingRefusesABinaryAnswerThatIsNoText() {
+        XCTAssertThrowsError(try OnboardingAgentPathConfig.settingPath(
+            "/c", for: .claude, in: "ai:\n  background_runs: !!binary /w==\n"
+        )) { error in
+            XCTAssertEqual((error as? GoYAMLText.Unwritable)?.key, "ai.background_runs", "\(error)")
+        }
+    }
+
     /// An alias copy of an anchored `!!binary` is judged by its own key: the
     /// default agent's "binary <base64>" placeholder never lands in a path
-    /// key; that copy refuses the write (#2850).
+    /// key; the write refuses at the first copy, the default agent (#2850).
     func testSettingJudgesAnAliasOfABinaryByItsOwnKey() {
         let content = "workbench:\n  default_agent: &a !!binary /w==\nagents:\n  codex:\n    path: *a\n"
         XCTAssertThrowsError(try OnboardingAgentPathConfig.settingPath("/c", for: .claude, in: content)) { error in
-            XCTAssertEqual((error as? GoYAMLText.Unwritable)?.key, "agents.codex.path", "\(error)")
+            XCTAssertEqual((error as? GoYAMLText.Unwritable)?.key, "workbench.default_agent", "\(error)")
         }
     }
 
@@ -148,46 +163,15 @@ final class OnboardingAgentPathConfigTests: XCTestCase {
         XCTAssertEqual(try AgentPathConfig.path(id: "claude", pathKey: "", legacyKey: "", in: yaml), "/c", out)
     }
 
-    /// A `!!float` on an integer's text reads back as a float (`12.0`), in
-    /// either style.
-    func testSettingKeepsAFloatTaggedInteger() throws {
-        let existing = "ratio: !!float 12\nquoted: !!float \"3\"\nplain: !!float 2.5\n"
-        let out = try OnboardingAgentPathConfig.settingPath("/new", for: .claude, in: existing)
-        let read = try XCTUnwrap(try Yams.load(yaml: out) as? [String: Any])
-        XCTAssertEqual(read["ratio"] as? Double, 12.0, out)
-        XCTAssertNil(read["ratio"] as? Int, out)
-        XCTAssertTrue(out.contains("ratio: 12.0"), out)
-        XCTAssertEqual(read["quoted"] as? Double, 3.0, out)
-        XCTAssertEqual(read["plain"] as? Double, 2.5, out)
-    }
-
-    /// A `!!float` on an integer spelling reads by Go yaml.v3's int rules
-    /// (underscores dropped, base prefixes, a leading `0` octal, signs);
-    /// what Go would not read as an int keeps its float text.
-    func testSettingReadsAFloatTaggedIntegerByGoRules() throws {
-        let cases: [(String, Double)] = [
-            ("012", 10), ("0o14", 12), ("1_000", 1000), ("0x10", 16), ("12", 12),
-            ("-012", -10), ("+0x10", 16), ("-0b101", -5), ("2.5", 2.5), ("1e3", 1000)
-        ]
-        for (text, want) in cases {
-            let out = try OnboardingAgentPathConfig.settingPath("/new", for: .claude, in: "ratio: !!float \(text)\n")
-            let read = try XCTUnwrap(try Yams.load(yaml: out) as? [String: Any], out)
-            XCTAssertEqual(read["ratio"] as? Double, want, "\(text): \(out)")
-            XCTAssertNil(read["ratio"] as? Int, "\(text): \(out)")
-        }
-    }
-
-    /// A value guard, not an anchor one: an anchored `!!binary` or `!!float`
-    /// scalar that is rewritten, and each alias of it, read back the same
-    /// value (Yams writes an alias as a copy of its value).
+    /// A value guard, not an anchor one: an anchored `!!binary` scalar
+    /// that is rewritten, and each alias of it, read back the same value
+    /// (Yams writes an alias as a copy of its value).
     func testSettingKeepsTheValueAnAliasOfARewrittenScalarReads() throws {
-        let existing = "codex_path: &p !!binary Y29kZXg=\nother: *p\nratio: &r !!float 12\nratio2: *r\n"
+        let existing = "codex_path: &p !!binary Y29kZXg=\nother: *p\n"
         let out = try OnboardingAgentPathConfig.settingPath("/new", for: .claude, in: existing)
         let read = try XCTUnwrap(try Yams.load(yaml: out) as? [String: Any], out)
         XCTAssertEqual(read["codex_path"] as? String, "codex", out)
         XCTAssertEqual(read["other"] as? String, "codex", out)
-        XCTAssertEqual(read["ratio"] as? Double, 12, out)
-        XCTAssertEqual(read["ratio2"] as? Double, 12, out)
     }
 
     /// A path YAML would read as another type is written quoted.
@@ -267,9 +251,7 @@ final class OnboardingAgentPathConfigTests: XCTestCase {
             "base: &base\n  claude:\n    path: /opt/inherited\nagents:\n  <<: *base\n",
             "base: &base\n  claude:\n    path: /opt/inherited\nagents: *base\n",
             "agents: &base\n  claude:\n    path: /opt/inherited\nother: *base\n",
-            "agents:\n  codex: &c\n    path: /opt/x\nother: *c\n",
-            // Go's yaml.v3 merges a plain << under the non-specific ! tag too.
-            "base: &base\n  claude:\n    path: /opt/inherited\nagents:\n  ! <<: *base\n"
+            "agents:\n  codex: &c\n    path: /opt/x\nother: *c\n"
         ] {
             XCTAssertThrowsError(try OnboardingAgentPathConfig.settingPath("/c", for: .codex, in: content), content) { error in
                 XCTAssertTrue(error.localizedDescription.contains("merge key, alias or anchor"), "\(error)")

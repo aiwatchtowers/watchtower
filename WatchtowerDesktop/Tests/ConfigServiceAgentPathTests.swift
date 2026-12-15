@@ -232,41 +232,62 @@ struct ConfigServiceAgentPathTests {
         #expect(try String(contentsOfFile: path, encoding: .utf8) == original)
     }
 
-    /// A plain `! null` is null to Go: an unrelated save never writes it as
-    /// the string `'null'` (#2850).
-    @Test("An unrelated save keeps a plain ! null as Go reads it")
-    func nonSpecificNullSurvivesASave() throws {
-        let path = makeTempConfig("ai:\n  provider: ! null\nsync: {workers: 2}\n")
+    /// A node outside the writers' allowlist (`GoYAMLText`) refuses an
+    /// unrelated save, naming its key, with the file left byte for byte
+    /// (#2850).
+    @Test("A save refuses a node outside the allowlist; the file is unchanged", arguments: [
+        ("ai:\n  provider: ! on\n", "ai.provider"),
+        ("ai:\n  provider: ! 1:30\n", "ai.provider"),
+        ("ai:\n  provider: ! null\n", "ai.provider"),
+        ("ai:\n  background_runs: !!int allowed\n", "ai.background_runs"),
+        ("base: &c {background_runs: paused}\nai:\n  !!str <<: *c\n", "ai.<<"),
+        ("base: &c {background_runs: paused}\nai:\n  ! <<: *c\n", "ai.<<"),
+        ("ai: {1: x, background_runs: allowed}\n", "ai.1"),
+        ("~: x\n", "~"),
+        ("? [a, b]\n: x\n", "config.yaml"),
+        ("base: &c {background_runs: paused}\nai:\n  <<: [*c, x]\n", "ai.<<"),
+        ("!!binary YWk=:\n  background_runs: paused\n", "YWk="),
+        ("ai:\n  background_runs: !!binary /w==\n", "ai.background_runs")
+    ])
+    func saveRefusesOutsideTheAllowlist(_ head: String, _ key: String) throws {
+        let original = head + "sync: {workers: 2}\n"
+        let path = makeTempConfig(original)
         let svc = ConfigService(configPath: path)
         svc.syncWorkers = 4
-        try svc.save()
-        let text = try String(contentsOfFile: path, encoding: .utf8)
-        #expect(!text.contains("'null'"), "\(text)")
-        #expect((try onDisk(path)["ai"] as? [String: Any])?["provider"] as? String == nil, "\(text)")
+        #expect { try svc.save() } throws: { error in
+            (error as? GoYAMLText.Unwritable)?.key == key
+        }
+        #expect(try String(contentsOfFile: path, encoding: .utf8) == original)
     }
 
-    /// A `! <<` merge key (Go merges it; Yams would write a string key) and
-    /// a `!!binary` mapping key refuse a save, naming the key; the reader
-    /// still merges as Go does. A plain `<<` is flattened into the values Go
-    /// reads (#2850).
-    @Test("A save refuses a ! << merge key or a !!binary key; a plain << is written as Go reads it")
-    func mergeAndBinaryKeys() throws {
-        for (original, key) in [
-            ("base: &c {background_runs: paused}\nai:\n  ! <<: *c\nsync: {workers: 2}\n", "ai.<<"),
-            ("!!binary YWk=:\n  background_runs: paused\nsync: {workers: 2}\n", "YWk=")
-        ] {
-            let path = makeTempConfig(original)
-            let svc = ConfigService(configPath: path)
-            svc.syncWorkers = 4
-            #expect { try svc.save() } throws: { error in
-                (error as? GoYAMLText.Unwritable)?.key == key
-            }
-            #expect(try String(contentsOfFile: path, encoding: .utf8) == original)
-        }
-        #expect(ConfigService(configPath: makeTempConfig(
-            "base: &c {background_runs: paused}\nai:\n  ! <<: *c\n"
-        )).backgroundRuns == "paused")
+    /// The background answer as Go's `aiconsent.parseAnswer` reads it
+    /// (checked against yaml.v3): a file Go refuses is unreadable (paused);
+    /// an `ai` mapping with a key Go reads as no string is no
+    /// `map[string]any`, so no answer; `!!binary` bytes that are no text an
+    /// unknown answer (#2850).
+    @Test("The background answer reads as Go reads it", arguments: [
+        ("ai:\n  background_runs: !!int allowed\n", nil, true),
+        ("base: &c {background_runs: paused}\nai:\n  !!str <<: *c\n", nil, true),
+        ("base: &c {background_runs: paused}\nai:\n  ! <<: *c\n", nil, true),
+        ("base: &c {background_runs: paused}\nai:\n  <<: [*c, x]\n", nil, true),
+        ("? [a, b]\n: x\nai: {background_runs: allowed}\n", nil, true),
+        ("workbench:\n  default_agent: !!binary Y29k!ZXg=\nai: {background_runs: allowed}\n", nil, true),
+        ("ai: {1: x, background_runs: allowed}\n", nil, false),
+        ("ai: {~: x, background_runs: allowed}\n", nil, false),
+        ("~: x\nai: {background_runs: allowed}\n", "allowed", false),
+        ("ai:\n  background_runs: ! on\n", "on", false),
+        ("ai:\n  background_runs: !!binary /w==\n", "binary /w==", false),
+        ("base: &c {background_runs: paused}\nai:\n  <<: *c\n", "paused", false)
+    ] as [(String, String?, Bool)])
+    func backgroundAnswerReadsAsGoReadsIt(_ text: String, _ answer: String?, _ unreadable: Bool) {
+        let svc = ConfigService(configPath: makeTempConfig(text))
+        #expect(svc.backgroundRuns == answer)
+        #expect(svc.backgroundRunsUnreadable == unreadable)
+    }
 
+    /// A plain `<<` is flattened into the values Go reads (#2850).
+    @Test("A plain << is written as Go reads it")
+    func plainMergeKeyIsWrittenAsGoReadsIt() throws {
         let path = makeTempConfig("base: &c {background_runs: paused, note: a}\nai:\n  <<: *c\n  note: b\nsync: {workers: 2}\n")
         let svc = ConfigService(configPath: path)
         #expect(svc.backgroundRuns == "paused")

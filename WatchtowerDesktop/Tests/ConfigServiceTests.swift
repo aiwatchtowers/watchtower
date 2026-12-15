@@ -1326,8 +1326,9 @@ struct ConfigServiceTests {
     }
 
     /// `workbench.default_agent` matches in any case on both parts, as viper
-    /// reads it: `Workbench: {Default_Agent: codex}` is Codex, a binary
-    /// placeholder there stays an unknown id, an edit is written into the
+    /// reads it: `Workbench: {Default_Agent: codex}` is Codex, binary bytes
+    /// that are no text there are an unknown id an unrelated save refuses
+    /// to write over, an edit is written into the
     /// file's own spelling, and the key twice in different cases is
     /// ambiguous: an unknown id, an edit of it refuses the save, an
     /// unrelated save keeps both keys (#2850).
@@ -1343,13 +1344,15 @@ struct ConfigServiceTests {
         #expect((saved["Workbench"] as? [String: Any])?["Default_Agent"] as? String == "claude", "\(saved)")
         #expect(saved["workbench"] == nil)
 
-        let binary = makeTempConfig("Workbench:\n  Default_Agent: !!binary /w==\n")
+        let binaryText = "Workbench:\n  Default_Agent: !!binary /w==\n"
+        let binary = makeTempConfig(binaryText)
         let unknown = ConfigService(configPath: binary)
         #expect(!unknown.workbenchDefaultAgent.isKnown)
         unknown.syncWorkers = 3
-        try unknown.save()
-        let kept = try #require(try Yams.load(yaml: String(contentsOfFile: binary, encoding: .utf8)) as? [String: Any])
-        #expect((kept["Workbench"] as? [String: Any])?["Default_Agent"] as? String == "binary /w==")
+        #expect { try unknown.save() } throws: { error in
+            (error as? GoYAMLText.Unwritable)?.key == "Workbench.Default_Agent"
+        }
+        #expect(try String(contentsOfFile: binary, encoding: .utf8) == binaryText, "no write keeps bytes that are no text")
 
         let original = "workbench:\n  default_agent: codex\n  Default_Agent: claude\n"
         let twice = makeTempConfig(original)
@@ -1397,12 +1400,20 @@ struct ConfigServiceTests {
             // Yams drops the `!!binary` tag on dump, so the bytes are written
             // as the text Go reads from them (`goString`): a fresh read after
             // the Save resolves to the same agent as before it.
-            ("!!binary Y29kZXg=", { $0 as? String == "codex" }),
-            // Invalid UTF-8 keeps its unknown id, never another agent.
-            ("!!binary //79", { $0 as? String == "binary //79" }),
-            // Go keeps a leading BOM: an unknown id there, never codex here.
-            ("!!binary 77u/Y29kZXg=", { $0 as? String == "binary 77u/Y29kZXg=" })
+            ("!!binary Y29kZXg=", { $0 as? String == "codex" })
         ]
+        // Bytes that are no text (invalid UTF-8; a leading BOM Go keeps) are
+        // outside the writers' allowlist: the save refuses, file unchanged.
+        for raw in ["!!binary //79", "!!binary 77u/Y29kZXg="] {
+            let original = "workbench:\n  default_agent: \(raw)\nsync:\n  workers: 1\n"
+            let path = makeTempConfig(original)
+            let svc = ConfigService(configPath: path)
+            svc.syncWorkers = 2
+            #expect { try svc.save() } throws: { error in
+                (error as? GoYAMLText.Unwritable)?.key == "workbench.default_agent"
+            }
+            #expect(try String(contentsOfFile: path, encoding: .utf8) == original, "\(raw)")
+        }
         for (raw, kept) in cases {
             let path = makeTempConfig("workbench:\n  default_agent: \(raw)\n  other_key: kept\nsync:\n  workers: 1\n")
             let svc = ConfigService(configPath: path)

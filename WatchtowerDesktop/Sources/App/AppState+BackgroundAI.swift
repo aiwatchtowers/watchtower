@@ -229,7 +229,7 @@ extension AppState {
         let (read, bytes) = ConfigService.readConfigSnapshot(atPath: path)
         switch read {
         case .absent, .empty: yaml = [:]
-        case .mapping(let read): yaml = read
+        case .mapping(let read, _): yaml = read
         case .unreadable: return nil
         }
         let catalog = AIModelCatalog.shared
