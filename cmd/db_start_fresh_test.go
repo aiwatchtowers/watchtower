@@ -109,20 +109,6 @@ func TestStartFresh_SetAsideKeepsItsWAL(t *testing.T) {
 	assert.Equal(t, "kept", v)
 }
 
-func TestSetAsideName(t *testing.T) {
-	for name, want := range map[string]string{
-		"watchtower.db":     "watchtower.db.unreadable-S",
-		"watchtower.db-wal": "watchtower.db.unreadable-S-wal",
-		"watchtower.db-shm": "watchtower.db.unreadable-S-shm",
-		"agentlog.db-wal":   "agentlog.db.unreadable-S-wal",
-		dbkey.SidecarFile:   dbkey.SidecarFile + ".unreadable-S",
-		dbkey.RecoveryFile:  dbkey.RecoveryFile + ".unreadable-S",
-		dbkey.PendingFile:   dbkey.PendingFile + ".unreadable-S",
-	} {
-		assert.Equal(t, want, setAsideName(name, "S"), name)
-	}
-}
-
 // keyMissingWorkspace is a mac workspace whose key is gone from the
 // Keychain (a new Mac), with a store on that Keychain installed.
 func keyMissingWorkspace(t *testing.T) keyWorkspace {
@@ -356,7 +342,7 @@ func TestStartFresh_NeverDeletes(t *testing.T) {
 	after := dirContents(t, w.dir)
 	require.Len(t, after, len(before), "no file removed or added")
 	for name, sum := range before {
-		if moved, ok := after[setAsideName(name, startFreshStamp)]; ok {
+		if moved, ok := after[dbkey.SetAsideName(name, startFreshStamp)]; ok {
 			assert.Equal(t, sum, moved, "%s moved intact", name)
 			assert.NotContains(t, after, name)
 			continue
@@ -534,7 +520,7 @@ func TestStartFresh_ResumesAfterAPartWayFailure(t *testing.T) {
 	assert.Equal(t, true, lastStartFreshLine(t, stdout)["ok"])
 	for _, name := range startFreshFiles {
 		assert.NoFileExists(t, filepath.Join(w.dir, name))
-		assert.FileExists(t, filepath.Join(w.dir, setAsideName(name, startFreshStamp)))
+		assert.FileExists(t, filepath.Join(w.dir, dbkey.SetAsideName(name, startFreshStamp)))
 	}
 }
 

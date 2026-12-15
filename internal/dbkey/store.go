@@ -31,6 +31,20 @@ var setAsidePrefixes = []string{SidecarFile + ".unreadable-", SidecarFile + ".st
 // too).
 const SetAsideStampLayout = "20060102T150405Z"
 
+// SetAsideName is name's set-aside name: <name>.unreadable-<stamp>, except
+// that a database's WAL and shared-memory files keep SQLite's pairing with
+// their main file, <main>.unreadable-<stamp>-wal and -shm, so renaming the
+// set-aside main file back brings its WAL with it. Start fresh and the
+// restore of the unencrypted copy name what they set aside with it.
+func SetAsideName(name, stamp string) string {
+	for _, suffix := range []string{"-wal", "-shm"} {
+		if main, ok := strings.CutSuffix(name, suffix); ok && strings.HasSuffix(main, ".db") {
+			return main + ".unreadable-" + stamp + suffix
+		}
+	}
+	return name + ".unreadable-" + stamp
+}
+
 // Store reads and creates workspace keys. It caches one copy of each loaded
 // key per directory for the process's life.
 type Store struct {

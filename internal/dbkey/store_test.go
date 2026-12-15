@@ -1135,3 +1135,19 @@ func TestForNew_StaleDevSidecarKeepsItsKeyFile(t *testing.T) {
 		t.Fatalf("set-aside dev key = %x, %v; want the old key", kept, err)
 	}
 }
+
+func TestSetAsideName(t *testing.T) {
+	for name, want := range map[string]string{
+		"watchtower.db":     "watchtower.db.unreadable-S",
+		"watchtower.db-wal": "watchtower.db.unreadable-S-wal",
+		"watchtower.db-shm": "watchtower.db.unreadable-S-shm",
+		"agentlog.db-wal":   "agentlog.db.unreadable-S-wal",
+		dbkey.SidecarFile:   dbkey.SidecarFile + ".unreadable-S",
+		dbkey.RecoveryFile:  dbkey.RecoveryFile + ".unreadable-S",
+		dbkey.PendingFile:   dbkey.PendingFile + ".unreadable-S",
+	} {
+		if got := dbkey.SetAsideName(name, "S"); got != want {
+			t.Errorf("SetAsideName(%q) = %q, want %q", name, got, want)
+		}
+	}
+}
