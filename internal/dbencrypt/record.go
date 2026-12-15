@@ -1,6 +1,7 @@
 package dbencrypt
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -28,45 +29,61 @@ const counterBusy = 5 * time.Second
 // creates it), and beside a -journal an immutable read could see a torn
 // write: in those states the counter is unreadable, which is logged and read
 // as 0, not gave_up. It is checked again by the next launch, after the run's
-// checkpoint has emptied the -wal. No watchtower.db reads 0.
-func readFailures(dir string, store *dbkey.Store, version string) (failures int, gaveUp bool, err error) {
+// checkpoint has emptied the -wal; Run itself reads it again once it holds
+// the source (read is false then). Beside a 0-byte -wal a live writer may
+// still append and checkpoint while the immutable read runs, so that read
+// can be torn: the worst case is one misread cap (a run too many or one too
+// few), never a risk to data, since the read writes nothing. No
+// watchtower.db reads 0, read.
+func readFailures(dir string, store *dbkey.Store, version string) (failures int, gaveUp, read bool, err error) {
 	path := filepath.Join(dir, Files[0])
 	state, err := dbfile.Classify(path)
 	if err != nil || state == dbfile.Absent {
-		return 0, false, err
+		return 0, false, err == nil, err
 	}
 	walBytes, err := fileSize(path + "-wal")
 	if err != nil {
-		return 0, false, err
+		return 0, false, false, err
 	}
 	journal, err := exists(path + "-journal")
 	if err != nil {
-		return 0, false, err
+		return 0, false, false, err
 	}
 	if walBytes > 0 || journal {
 		slog.Info("dbencrypt: the failure counter is unreadable without writing; read as 0",
 			"wal_bytes", walBytes, "journal", journal)
-		return 0, false, nil
+		return 0, false, false, nil
 	}
 	var key []byte
 	if state == dbfile.Encrypted {
 		if store == nil {
-			return 0, false, errors.New("dbencrypt: no key store")
+			return 0, false, false, errors.New("dbencrypt: no key store")
 		}
 		if key, err = store.LoadPending(dir); err != nil {
-			return 0, false, err
+			return 0, false, false, err
 		}
 		defer clear(key)
 	}
 	d := openPrivate(path, "mode=ro&_query_only=1&immutable=1", key)
 	defer func() { _ = d.Close() }()
 	if failures, err = db.EncryptFailures(d, version); err != nil {
-		return 0, false, fmt.Errorf("dbencrypt: reading the failure counter: %w", err)
+		return 0, false, false, fmt.Errorf("dbencrypt: reading the failure counter: %w", err)
 	}
 	if gaveUp, err = db.EncryptGaveUp(d, version); err != nil {
-		return 0, false, fmt.Errorf("dbencrypt: reading the failure counter: %w", err)
+		return 0, false, false, fmt.Errorf("dbencrypt: reading the failure counter: %w", err)
 	}
-	return failures, gaveUp, nil
+	return failures, gaveUp, true, nil
+}
+
+// rowerConn gives a *sql.Conn the QueryRow internal/db's counter readers
+// take.
+type rowerConn struct {
+	ctx context.Context
+	c   *sql.Conn
+}
+
+func (r rowerConn) QueryRow(q string, args ...any) *sql.Row {
+	return r.c.QueryRowContext(r.ctx, q, args...)
 }
 
 // countFailure counts one failure in dir's watchtower.db under version

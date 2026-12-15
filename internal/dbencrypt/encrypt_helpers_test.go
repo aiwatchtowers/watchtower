@@ -382,7 +382,7 @@ func (w *ws) rewrap(id string) {
 
 func (w *ws) failures() int {
 	w.t.Helper()
-	n, _, err := readFailures(w.dir, w.store, testVersion)
+	n, _, _, err := readFailures(w.dir, w.store, testVersion)
 	if err != nil {
 		w.t.Fatalf("readFailures: %v", err)
 	}

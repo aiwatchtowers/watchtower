@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"watchtower/internal/db"
+	"watchtower/internal/dbfile"
 	"watchtower/internal/dbkey"
 	"watchtower/internal/dbkey/dbkeytest"
 	"watchtower/internal/sqlcipher"
@@ -224,11 +225,21 @@ func TestCheck_JSONKeys(t *testing.T) {
 // -wal, and writes the encryption failure counter there.
 func walWriter(t *testing.T, w *ws, failures int) *sql.DB {
 	t.Helper()
-	d := sql.OpenDB(&sqlcipher.Connector{
+	return walWriterKeyed(t, w, failures, nil)
+}
+
+// walWriterKeyed is walWriter on a file encrypted with key.
+func walWriterKeyed(t *testing.T, w *ws, failures int, key []byte) *sql.DB {
+	t.Helper()
+	c := &sqlcipher.Connector{
 		Path:                "file:" + w.path(Files[0]),
 		Params:              "mode=rw&_busy_timeout=2000",
 		NoCheckpointOnClose: true,
-	})
+	}
+	if key != nil {
+		c.Key = func() ([]byte, error) { return append([]byte(nil), key...), nil }
+	}
+	d := sql.OpenDB(c)
 	d.SetMaxOpenConns(1)
 	if _, err := d.Exec(`INSERT INTO db_maintenance (key, value) VALUES ('encrypt_failures', ?), ('encrypt_failures_version', ?)`,
 		strconv.Itoa(failures), testVersion); err != nil {
@@ -279,5 +290,63 @@ func TestCheckDir_WritesNothingBesideAWAL(t *testing.T) {
 		if !c.Due || c.Skipped != "" {
 			t.Errorf("CheckDir = %+v", c)
 		}
+	})
+}
+
+// leaveWAL closes d without a checkpoint and removes the -shm: an unclean
+// shutdown's leftovers, frames still in the -wal.
+func leaveWAL(t *testing.T, w *ws, d *sql.DB) {
+	t.Helper()
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(w.path(Files[0] + "-shm")); err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	if size(t, w.path(Files[0]+"-wal")) == 0 {
+		t.Fatal("no frames left in the -wal")
+	}
+}
+
+// TestRun_CapHeldWhenTheCounterIsInAWAL: the check cannot read a counter
+// left in a -wal, but Run reads it again once it may write, and stops.
+func TestRun_CapHeldWhenTheCounterIsInAWAL(t *testing.T) {
+	t.Run("plaintext watchtower.db", func(t *testing.T) {
+		w := plainWorkspace(t)
+		leaveWAL(t, w, walWriter(t, w, db.EncryptMaxFailures))
+		res, err := w.run()
+		if !errors.Is(err, ErrGaveUp) || res.Skipped != "gave_up" || res.Failures != db.EncryptMaxFailures || res.GaveUp {
+			t.Fatalf("Run = %+v, %v; want gave_up", res, err)
+		}
+		w.assertState(Files[0], dbfile.Plaintext)
+		assertWAL(t, w.path(Files[0]))
+		assertNotExist(t, w.path(Files[0]+SuffixEncrypting))
+		if n := w.failures(); n != db.EncryptMaxFailures {
+			t.Errorf("counter %d, want %d unchanged", n, db.EncryptMaxFailures)
+		}
+	})
+	t.Run("encrypted watchtower.db, plaintext agentlog.db", func(t *testing.T) {
+		w := encryptedWatchtower(t, dbkeytest.NewFakeKeychain(testGroup))
+		key := mustKey(t, w)
+		leaveWAL(t, w, walWriterKeyed(t, w, db.EncryptMaxFailures, key))
+		w.restart()
+		agentlog := snapshot(t, w.dir)[Files[1]]
+		res, err := w.run()
+		if !errors.Is(err, ErrGaveUp) || res.Skipped != "gave_up" {
+			t.Fatalf("Run = %+v, %v; want gave_up", res, err)
+		}
+		w.assertState(Files[1], dbfile.Plaintext)
+		if snapshot(t, w.dir)[Files[1]] != agentlog {
+			t.Error("agentlog.db changed")
+		}
+		if n := w.failures(); n != db.EncryptMaxFailures {
+			t.Errorf("counter %d, want %d unchanged", n, db.EncryptMaxFailures)
+		}
+	})
+	t.Run("below the cap the run goes on", func(t *testing.T) {
+		w := plainWorkspace(t)
+		leaveWAL(t, w, walWriter(t, w, db.EncryptMaxFailures-1))
+		w.mustRun()
+		w.assertState(Files[0], dbfile.Encrypted)
 	})
 }

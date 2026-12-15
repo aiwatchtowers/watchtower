@@ -126,7 +126,7 @@ func CheckDir(dir string, opts Options) (Check, error) {
 				return c, err
 			}
 		}
-		failures, gaveUp, err := readFailures(dir, opts.Store, opts.Version)
+		failures, gaveUp, _, err := readFailures(dir, opts.Store, opts.Version)
 		if err != nil {
 			return c, err
 		}

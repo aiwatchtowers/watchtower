@@ -206,6 +206,9 @@ type run struct {
 	did bool
 	// pending is a minted or resumed key not yet committed.
 	pending *dbkey.Pending
+	// recheckCap: the check-time counter read was unreadable; Run reads it
+	// again before the first export.
+	recheckCap bool
 }
 
 func (r *run) path(name string) string { return filepath.Join(r.dir, name) }
@@ -335,7 +338,7 @@ func exists(path string) (bool, error) {
 // encrypt runs the steps for the plaintext files in todo (spec §6.2).
 func (r *run) encrypt(todo []string) error {
 	if !r.opts.Force {
-		failures, gaveUp, err := readFailures(r.dir, r.opts.Store, r.opts.Version)
+		failures, gaveUp, read, err := readFailures(r.dir, r.opts.Store, r.opts.Version)
 		if err != nil {
 			return err
 		}
@@ -343,6 +346,9 @@ func (r *run) encrypt(todo []string) error {
 			r.res.Failures = failures
 			return ErrGaveUp
 		}
+		// Unread beside a -wal or a -journal (an unclean shutdown leaves one):
+		// read again once the run may write, so the cap holds (O12 (a)).
+		r.recheckCap = !read
 	}
 	if err := probeSwap(r.dir); err != nil {
 		return err
@@ -355,6 +361,13 @@ func (r *run) encrypt(todo []string) error {
 		return err
 	}
 	defer clear(key)
+	if r.recheckCap && todo[0] != Files[0] {
+		// watchtower.db is encrypted (or the first file is not it): read the
+		// counter on a normal keyed handle; the run writes from here anyway.
+		if err := r.recheckCapRW(); err != nil {
+			return err
+		}
+	}
 	if r.opts.Phase != nil {
 		r.opts.Phase("encrypt")
 	}
@@ -365,6 +378,31 @@ func (r *run) encrypt(todo []string) error {
 		if err := r.encryptFile(name, key, i == 0); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// recheckCapRW reads the failure counter through internal/db's read-write
+// opener (keyed by the installed source), which checkpoints a leftover
+// -wal; past the cap it is ErrGaveUp.
+func (r *run) recheckCapRW() error {
+	r.recheckCap = false
+	path := r.path(Files[0])
+	if ok, err := exists(path); err != nil || !ok {
+		return err
+	}
+	d, err := db.OpenExistingRW(path, counterBusy)
+	if err != nil {
+		return inUse(err)
+	}
+	defer d.Close()
+	failures, err := db.EncryptFailures(d, r.opts.Version)
+	if err != nil {
+		return fmt.Errorf("dbencrypt: reading the failure counter: %w", err)
+	}
+	if failures >= db.EncryptMaxFailures {
+		r.res.Failures = failures
+		return ErrGaveUp
 	}
 	return nil
 }
@@ -590,6 +628,19 @@ func (r *run) encryptFile(name string, key []byte, first bool) (err error) {
 		return r.abort(name, src, r.classify(err, false))
 	}
 	defer src.close()
+	if r.recheckCap && name == Files[0] {
+		// The source is checkpointed, in DELETE and locked: the counter
+		// reads from the main file alone.
+		r.recheckCap = false
+		failures, err := db.EncryptFailures(rowerConn{r.ctx, src.conn}, r.opts.Version)
+		if err != nil {
+			return r.abort(name, src, r.classify(fmt.Errorf("dbencrypt: reading the failure counter: %w", err), false))
+		}
+		if failures >= db.EncryptMaxFailures {
+			r.res.Failures = failures
+			return r.abort(name, src, ErrGaveUp)
+		}
+	}
 	srcInfo, err := os.Stat(path)
 	if err != nil {
 		return r.abort(name, src, fmt.Errorf("dbencrypt: %w", err))
