@@ -1,11 +1,12 @@
-import ChatUI
+@testable import ChatUI
 import QuartzCore
 import SwiftUI
 import UIKit
 import XCTest
 
 /// The phone's Workchat open on a real UIScrollView (#3118): the feed shows a placeholder that fits, then the session's
-/// chat arrives in one update and overflows; it must end at its bottom, not at the oldest message.
+/// chat arrives in one update and overflows; it must end at its bottom, not at the oldest message. Animations stay on,
+/// as on a phone; the hold runs on a test clock with a long window, so a slow simulator's layouts all fall inside it.
 @MainActor
 final class BottomAnchoredScrollPhoneTests: XCTestCase {
     @Observable final class Source {
@@ -14,6 +15,7 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
 
     private struct Feed: View {
         let source: Source
+        let seam: BottomHoldSeam
         var body: some View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
@@ -26,6 +28,7 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
                 .padding()
             }
             .bottomAnchoredScroll()
+            .environment(\.bottomHoldSeam, seam)
         }
     }
 
@@ -48,18 +51,15 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
     }
 
     func testFeedThatJumpsFromAPlaceholderToALongChatEndsAtBottom() throws {
-        let animations = UIView.areAnimationsEnabled
-        UIView.setAnimationsEnabled(false)
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
         let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: UIScreen.main.bounds)
         if let scene { window.frame = scene.screen.bounds }
         let source = Source()
-        window.rootViewController = UIHostingController(rootView: Feed(source: source))
+        window.rootViewController = UIHostingController(rootView: Feed(source: source, seam: BottomHoldSeam(window: 600)))
         window.makeKeyAndVisible()
         defer {
             window.isHidden = true
             window.rootViewController = nil
-            UIView.setAnimationsEnabled(animations)
         }
         turn()
         let scroll = try XCTUnwrap(scrollView(in: window))

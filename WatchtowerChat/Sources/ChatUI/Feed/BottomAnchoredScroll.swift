@@ -88,16 +88,17 @@ struct BottomScrollMetrics: Equatable {
 /// lazy stack's resizes. Any other scroll wins over the modifier: the reader's touch, drag or wheel, and a caller's
 /// animated jump to a row, end the hold at once (it is not taken up again), and a feed the reader is already moving
 /// when it overflows is not held at all. The hold ends by itself `window` after the overflow (a scheduled end, not the
-/// next layout), when the content fits again, or when the caller turns `followsGrowth` off; its bottom target is
-/// dropped as soon as the pull lands and when the hold ends, so a later jump to a row is never snapped back. Later
-/// growth at the bottom is followed by `followsGrowth(from:to:)`.
+/// next layout), when the content fits again, or when the caller turns `followsGrowth` off. Its bottom target stays
+/// while the hold is live (a lazy row resizing under the landed view is held at once) and is dropped whenever the
+/// hold ends, so a later jump to a row is never snapped back. Later growth at the bottom is followed by
+/// `followsGrowth(from:to:)`.
 enum BottomHold {
     static let window: TimeInterval = 1
 
     enum Step: Equatable {
         /// Scroll to the bottom.
         case pull
-        /// At the bottom: keep holding, with no target left (the pull has landed).
+        /// At the bottom: keep holding, the pull's target kept.
         case stay
         /// The hold is over.
         case release
@@ -124,15 +125,53 @@ extension BottomHold {
     }
 }
 
-/// How long `BottomHold` holds; tests set it (a long one, so a slow machine still runs its layouts inside it).
-private struct BottomHoldWindowKey: EnvironmentKey {
-    static let defaultValue: TimeInterval = BottomHold.window
+/// The hold's clock, and what the hold is doing, for tests: production has none and holds on the wall clock for
+/// `BottomHold.window`. A test opens the feed under a seam with a long window, then moves its clock past the deadline
+/// (`advance`), so no layout of a loaded machine can outrun the hold and its end is the test's own step.
+@MainActor @Observable
+final class BottomHoldSeam {
+    let window: TimeInterval
+    private(set) var now = Date(timeIntervalSinceReferenceDate: 0)
+    /// Reported by the modifier after each change: a hold is live, a bottom target is pending.
+    var held = false
+    var targeted = false
+    @ObservationIgnored private var sleepers: [UUID: (until: Date, wake: CheckedContinuation<Void, Never>)] = [:]
+
+    init(window: TimeInterval) {
+        self.window = window
+    }
+
+    /// Moves the clock on, waking every sleep whose deadline passed.
+    func advance(by seconds: TimeInterval) {
+        now = now.addingTimeInterval(seconds)
+        for (id, sleeper) in sleepers where sleeper.until <= now {
+            sleepers[id] = nil
+            sleeper.wake.resume()
+        }
+    }
+
+    /// Returns at `until` on this clock, or at once when the task is cancelled.
+    func sleep(until: Date) async {
+        guard until > now else { return }
+        let id = UUID()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if Task.isCancelled { continuation.resume() } else { sleepers[id] = (until, continuation) }
+            }
+        } onCancel: {
+            Task { @MainActor in self.sleepers.removeValue(forKey: id)?.wake.resume() }
+        }
+    }
+}
+
+private struct BottomHoldSeamKey: EnvironmentKey {
+    static let defaultValue: BottomHoldSeam? = nil
 }
 
 extension EnvironmentValues {
-    var bottomHoldWindow: TimeInterval {
-        get { self[BottomHoldWindowKey.self] }
-        set { self[BottomHoldWindowKey.self] = newValue }
+    var bottomHoldSeam: BottomHoldSeam? {
+        get { self[BottomHoldSeamKey.self] }
+        set { self[BottomHoldSeamKey.self] = newValue }
     }
 }
 
@@ -148,7 +187,7 @@ extension BottomScrollMetrics {
 @available(macOS 15, iOS 18, *)
 private struct SplitRoles: ViewModifier {
     let followsGrowth: Bool
-    @Environment(\.bottomHoldWindow) private var holdWindow
+    @Environment(\.bottomHoldSeam) private var seam
     /// The content is taller than the view: read after a layout, so the initial offset is applied by then.
     @State private var overflows = false
     @State private var position = ScrollPosition()
@@ -175,11 +214,20 @@ private struct SplitRoles: ViewModifier {
             .onChange(of: followsGrowth) { _, follows in
                 if !follows { endHold() }
             }
-            // The hold's own end: without it the bottom target would outlive the window until the next layout.
+            // The hold's own end: without it the hold and its bottom target would outlive the window until the next
+            // layout.
             .task(id: holdUntil) {
                 guard let until = holdUntil else { return }
-                try? await Task.sleep(for: .seconds(max(0, until.timeIntervalSinceNow)))
+                if let seam {
+                    await seam.sleep(until: until)
+                } else {
+                    try? await Task.sleep(for: .seconds(max(0, until.timeIntervalSinceNow)))
+                }
                 if !Task.isCancelled, holdUntil == until { endHold() }
+            }
+            .onChange(of: HoldReport(held: holdUntil != nil, targeted: position.edge != nil), initial: true) { _, report in
+                seam?.held = report.held
+                seam?.targeted = report.targeted
             }
             .onScrollGeometryChange(for: BottomScrollMetrics.self, of: BottomScrollMetrics.init) { old, new in
                 if overflows != new.overflows { overflows = new.overflows }
@@ -202,15 +250,16 @@ private struct SplitRoles: ViewModifier {
                 }
                 if followsGrowth, !old.overflows, new.overflows, BottomHold.arms(in: phase) {
                     // Grew past the view: the size-change role does not carry a fitting feed's bottom over.
-                    holdUntil = Date().addingTimeInterval(holdWindow)
+                    holdUntil = now.addingTimeInterval(seam?.window ?? BottomHold.window)
                 }
                 if let until = holdUntil {
-                    switch followsGrowth ? BottomHold.step(new, now: Date(), until: until) : .release {
+                    switch followsGrowth ? BottomHold.step(new, now: now, until: until) : .release {
                     case .pull:
                         pullToBottom()
                         return
                     case .stay:
-                        dropTarget()
+                        // The target stays while the hold is live: a lazy row resizing under it is held at once. Every
+                        // end of the hold (its deadline, any scroll phase, `followsGrowth` off) drops it.
                         return
                     case .release:
                         holdUntil = nil
@@ -225,6 +274,13 @@ private struct SplitRoles: ViewModifier {
                 }
             }
     }
+
+    private struct HoldReport: Equatable {
+        var held: Bool
+        var targeted: Bool
+    }
+
+    private var now: Date { seam?.now ?? Date() }
 
     /// Unanimated, so it moves the view through no scroll phase and is never taken for a caller's jump.
     private func pullToBottom() {

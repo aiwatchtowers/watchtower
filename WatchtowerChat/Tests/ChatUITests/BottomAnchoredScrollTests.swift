@@ -7,8 +7,10 @@ import XCTest
 /// The bare modifier on a plain lazy feed, as the phone's Workchat and session chat use it (no bottom marker, no
 /// follow logic of their own): a feed opened while it fitted its view ends at the bottom when its rows arrive.
 ///
-/// The hold's window is injected (`bottomHoldWindow`): a long one where a test needs the hold to last through its
-/// layouts however slow the machine, a short one passed on the run loop's clock where it needs the hold over.
+/// The hold runs on a test clock (`BottomHoldSeam`): opened with a long window, so a loaded machine's layouts all
+/// fall inside it, and ended by the test moving the clock past the deadline, never by the wall clock. The seam also
+/// reports whether a hold and a bottom target are live, so a test measures the modifier, not whether AppKit drives
+/// an animation in a window that is never on screen.
 @MainActor
 final class BottomAnchoredScrollTests: XCTestCase {
     private var windows: [NSWindow] = []
@@ -22,8 +24,8 @@ final class BottomAnchoredScrollTests: XCTestCase {
     @Observable final class Source {
         var ids: [Int] = []
         var placeholder = true
-        /// A caller's animated jump to a row (`withAnimation { proxy.scrollTo }`, as Watchman's setup card does).
-        var jump: Int?
+        /// A caller's jump to a row; animated as Watchman's setup card does it (`withAnimation { proxy.scrollTo }`).
+        var jump: (row: Int, animated: Bool)?
     }
 
     /// Long enough that a loaded machine runs every layout of a test inside the hold.
@@ -31,7 +33,7 @@ final class BottomAnchoredScrollTests: XCTestCase {
 
     private struct Feed: View {
         let source: Source
-        let holdWindow: TimeInterval
+        let seam: BottomHoldSeam
         var body: some View {
             ScrollViewReader { proxy in
                 ScrollView {
@@ -45,9 +47,14 @@ final class BottomAnchoredScrollTests: XCTestCase {
                     .padding()
                 }
                 .bottomAnchoredScroll()
-                .environment(\.bottomHoldWindow, holdWindow)
-                .onChange(of: source.jump) { _, row in
-                    if let row { withAnimation { proxy.scrollTo(row, anchor: .top) } }
+                .environment(\.bottomHoldSeam, seam)
+                .onChange(of: source.jump?.row) { _, row in
+                    guard let row else { return }
+                    if source.jump?.animated == true {
+                        withAnimation { proxy.scrollTo(row, anchor: .top) }
+                    } else {
+                        proxy.scrollTo(row, anchor: .top)
+                    }
                 }
             }
         }
@@ -76,23 +83,24 @@ final class BottomAnchoredScrollTests: XCTestCase {
         }
     }
 
-    /// Pumps layouts until `seconds` have passed on the run loop's clock (an animation, the hold's scheduled end).
-    private func pump(_ hosted: Hosted, for seconds: TimeInterval) {
-        let end = Date().addingTimeInterval(seconds)
-        while Date() < end {
+    /// Turns the run loop, laying out but changing nothing, until `done` or a generous timeout: the hold's end runs
+    /// on a task the main actor resumes, which a loaded machine may run some turns later. The timeout only bounds a
+    /// failing test; the hold itself never runs on the wall clock here.
+    private func pump(_ hosted: Hosted, until done: () -> Bool) {
+        let timeout = Date().addingTimeInterval(10)
+        while !done(), Date() < timeout {
             hosted.view.layoutSubtreeIfNeeded()
             hosted.window.displayIfNeeded()
             RunLoop.main.run(until: Date().addingTimeInterval(0.01))
         }
-        pump(hosted, times: 10)
     }
 
-    private func open(_ source: Source, holdWindow: TimeInterval = longHold) throws -> Hosted {
+    private func open(_ source: Source, seam: BottomHoldSeam? = nil) throws -> Hosted {
         guard #available(macOS 15, *) else { throw XCTSkip("the anchor's roles are split from macOS 15") }
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 700), styleMask: [.titled],
                               backing: .buffered, defer: true)
         window.isReleasedWhenClosed = false
-        let hosting = NSHostingView(rootView: Feed(source: source, holdWindow: holdWindow))
+        let hosting = NSHostingView(rootView: Feed(source: source, seam: seam ?? BottomHoldSeam(window: Self.longHold)))
         hosting.frame = window.contentLayoutRect
         window.contentView = hosting
         windows.append(window)
@@ -175,6 +183,7 @@ final class BottomAnchoredScrollTests: XCTestCase {
 
     /// A view at rest is held when it grows past its view; one the reader is dragging, flicking or wheeling (or a
     /// caller's jump still animating) is not. Every phase but rest ends a hold: the modifier's own pull is unanimated.
+    /// Pure only: a hosted view cannot fake a reader's drag phase, so the arm-at-rest gate has no view test.
     func testHoldArmsOnlyAtRestAndAnyMoveEndsIt() throws {
         guard #available(macOS 15, *) else { throw XCTSkip("scroll phases from macOS 15") }
         XCTAssertTrue(BottomHold.arms(in: .idle))
@@ -185,38 +194,53 @@ final class BottomAnchoredScrollTests: XCTestCase {
         XCTAssertFalse(BottomHold.ends(at: .idle))
     }
 
-    /// A caller's animated jump to a row inside the hold wins: the feed is not pulled back to its bottom. (Through the
-    /// view: the jump reaches the hold only by the scroll-phase wiring.)
+    /// A caller's animated jump to a row inside the hold wins: its `.animating` phase ends the hold and drops the
+    /// bottom target, so nothing pulls the feed back down. Measured on the hold, not on the offset: a window never on
+    /// screen may not advance the animation. Red without the scroll-phase wiring.
     func testAnimatedJumpEndsTheHold() throws {
         let source = Source()
-        let hosted = try open(source)
+        let seam = BottomHoldSeam(window: Self.longHold)
+        let hosted = try open(source, seam: seam)
         source.placeholder = false
         source.ids = Array(1...300)
         pump(hosted)
         XCTAssertEqual(hosted.offset, hosted.bottomOffset, accuracy: 1, "held at the bottom")
-        source.jump = 10
-        pump(hosted, for: 1)
-        XCTAssertLessThan(hosted.offset, hosted.bottomOffset / 2, "the jump stays")
+        XCTAssertTrue(seam.held)
+        XCTAssertTrue(seam.targeted, "the target stays while the hold is live")
+        source.jump = (10, true)
+        pump(hosted) { !seam.held && !seam.targeted }
+        XCTAssertFalse(seam.held, "the jump's phase ended the hold")
+        XCTAssertFalse(seam.targeted)
     }
 
-    /// Once the hold is over the feed keeps no bottom target: a reader who then scrolls up stays put while rows are
-    /// appended, and a jump to a row is not snapped back by a later content change.
-    func testAfterTheHoldTheReaderAndAJumpStay() throws {
+    /// The hold ends at its deadline by itself, before any further layout change or scroll, and leaves no bottom
+    /// target: a reader who then scrolls up stays put while rows are appended, and a jump to a row is not snapped back
+    /// by a later content change. Red without the scheduled end.
+    func testHoldEndsAtItsDeadlineAndLeavesNoTarget() throws {
         let source = Source()
-        let hosted = try open(source, holdWindow: 0.05)
+        let seam = BottomHoldSeam(window: Self.longHold)
+        let hosted = try open(source, seam: seam)
         source.placeholder = false
         source.ids = Array(1...300)
         pump(hosted)
         XCTAssertEqual(hosted.offset, hosted.bottomOffset, accuracy: 1, "held at the bottom")
-        pump(hosted, for: 0.3)
+        XCTAssertTrue(seam.held)
+        let landedAt = hosted.offset
+
+        seam.advance(by: Self.longHold + 1)
+        pump(hosted) { !seam.held && !seam.targeted }
+        XCTAssertEqual(hosted.offset, landedAt, accuracy: 1, "nothing moved the view")
+        XCTAssertFalse(seam.held, "the deadline ended the hold")
+        XCTAssertFalse(seam.targeted, "and dropped its target")
+
         scroll(hosted, to: hosted.bottomOffset - 400)
         let readerAt = hosted.offset
         source.ids = Array(1...320)
         pump(hosted)
         XCTAssertEqual(hosted.offset, readerAt, accuracy: 1, "the reader stays")
 
-        source.jump = 10
-        pump(hosted, for: 1)
+        source.jump = (10, false)
+        pump(hosted)
         let jumpedTo = hosted.offset
         XCTAssertLessThan(jumpedTo, hosted.bottomOffset / 2)
         source.ids = Array(1...330)
