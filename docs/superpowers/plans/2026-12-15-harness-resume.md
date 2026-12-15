@@ -13,7 +13,7 @@ Paused by the owner on 2026-12-15 to cut resource use. Nothing was merged into t
 | OpenCode | #3013 | `wt/harness-opencode` | `ceb432481` | Spec approved (ask #2637). Plan in review round 3 (ask #2644). L0 signed-out captures done. No code. |
 | agy | #3033 | `wt/harness-agy` | `0889bd06f` | Plan approved (ask #2632). L0 mostly captured. Rest waits on ask #2641. No code. |
 | Copilot CLI | #3035 | `wt/harness-copilot` | `52845b2b3` | C0–C6 done on the track branch. C7 waits on OpenCode K1–K4 (`acpkit`). |
-| Pi | — | — | — | Out of scope (owner); do not start. |
+| Pi | #2998 | — (spec merged into the umbrella, `40f82f6e5`) | — | Spec and mockup approved (ask #2556). No implementation plan, no code. Part of #2850; its implementation was held back only by the one-thread mode. |
 | Desktop config parity | #3115 | — | — | Old Yams/yaml.v3 divergences split out of T10. Start only when nothing else is in work. |
 
 Open asks the restart depends on: #2641 (agy first-run wizard consent), #2644 (OpenCode plan round 3), #2648 (`ident claude` baseline 7→8 and `TestHARNESS03_BaselineNoWiderThanBase`), #2651, #2652, #2655 (Copilot), #2658 (T10 pause point).
@@ -31,7 +31,8 @@ Open asks the restart depends on: #2641 (agy first-run wizard consent), #2644 (O
 4. **OpenCode (#3013)** after phase 0 lands and ask #2644 approves the plan: S1 first; K1–K4 (`acpkit`) early, since Copilot C7 and agy L1 need it. Still missing: signed-in `auth list` capture.
 5. **Copilot C7** after OpenCode K1–K4; then C5, C6, C8, C9.
 6. **agy (#3033)** after ask #2641: finish L0-2/4/5/6 (hooks, deny, `-r`, Stop continue, input keys), then S1. A broken deny/continue/isolation promise means a spec round first. Migration `00236` (`terminal_sessions.agent_tool_open_at`) is renumbered by whichever branch merges into the umbrella later.
-7. **#3115** last, when nothing else is in work.
+7. **Pi (#2998)** after OpenCode and only on the owner's go: write the implementation plan from the merged spec (native `pi --mode rpc`, ask #2489), file it for review, then code task by task.
+8. **#3115** last, when nothing else is in work.
 
 ## How to restart without the resource burn
 
