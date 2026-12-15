@@ -35,8 +35,9 @@ The owner's words (ask #2674): "у меня улетают токены … хо
 | D9 | The plain History table is replaced by "Cost per session" and "Did the tuning help?" (options 3 and 4 offered on the artifact; owner: "покажи", then "годится"). | artifact comment, conversation |
 | D10 | The design is approved: "годится, актуализируй ТЗ". | conversation (decision #220) |
 | D11 | "Watchtower's own AI" means `llm_calls` rows with surface `watchtower` or `workbench`. The `workbench` surface includes hook calls (`hook:*`) and `terminal …` processes: they are Watchtower's work for the sessions. Surface `chat` is the owner's own AI chat, not overhead. | this spec (my default, needs the owner's yes) |
-| D12 | `llm_calls` has no workbench column, so Watchtower's own AI cannot be split per workbench. It is never added to one workbench's numbers. The pane's Watchtower card shows the two per-workbench parts (tools, brief) with their share of this workbench's spend, and the own AI as a separate line "all of Watchtower: $X, Y % of all agents' spend over every analytics workbench". History's own-AI type exists only in the All workbenches view (§5); with one workbench picked its toggle is off and greyed with "only for all workbenches". | this spec (my default, needs the owner's yes) |
-| D13 | Before/after on a tuning marker compares the **median** cost per session of the same agent. The design's "sessions of a similar length" becomes "median", because the length match has no stable definition and the median already blunts outliers. | this spec (my default) |
+| D12 | `llm_calls` has no workbench column, so Watchtower's own AI cannot be split per workbench. It is never added to one workbench's numbers. The pane's Watchtower card shows the two per-workbench parts (tools, brief) with their share of this workbench's spend, and the own AI as a separate line "all of Watchtower: $X, Y % of all agents' spend over every analytics workbench". History's own-AI type exists only in the All workbenches view (§5); with one workbench picked its toggle is off and greyed with "only for all workbenches". This changes the approved mockup's card, which showed own AI as the third of three parts. | this spec (my default, needs the owner's yes) |
+| D19 | History gets a workbench picker that the approved mockup does not have, because of D12. It opens on **All workbenches**, so the first view shows every type the mockup shows, own AI included; picking the current workbench narrows the agent numbers and greys the own-AI type. | this spec (my default, needs the owner's yes) |
+| D13 | Before/after on a tuning marker compares the **median** cost per session of the same agent. The design's "sessions of a similar length" becomes "median", because the length match has no stable definition and the median already blunts outliers. | this spec (my default, needs the owner's yes) |
 | D14 | The parsers are not changed. Every new number comes from facts already stored, so there is no `ParserVersion` bump and no reparse. | this spec |
 | D15 | Codex has no measured baseline parts. Its first-call context goes to a fifth slice, "Not measured", which is not in the approved mockup and is drawn only when it is above zero, so a Claude-only workbench looks exactly like the mockup. | this spec (my default, needs the owner's yes) |
 | D16 | Tuning markers include coach proposals that were `rolled_back`, not only `accepted`: a rollback is a tuning change too and its effect is worth the same before/after row. Global proposals (`workbench_id` NULL) mark every workbench. | this spec (my default, needs the owner's yes) |
@@ -64,7 +65,7 @@ The Watchtower card shows:
 
 ### History screen
 
-- **Pickers.** Day (30 buckets), Week (26) or Month (12), the agent picker, and a workbench picker (All workbenches or the current one; it opens on the current one). Watchtower's own AI type is on only in All (D12).
+- **Pickers.** Day (30 buckets), Week (26) or Month (12), the agent picker, and a workbench picker (All workbenches or the current one; it opens on All, D19). Watchtower's own AI type is on only in All (D12).
 - **Tiles.** Agents, Watchtower's own AI, the average per bucket and the work share.
 - **Stacked columns.** Five types (Work, Instructions, Tooling, Output, Watchtower's own AI), each toggled from the legend. The scale, the tooltip and the tiles follow the shown types.
 - **Cost per session.** A line.
@@ -161,7 +162,7 @@ Session start and subagent start stay separate columns, as in the mockup. `prefi
 
 - `share` = (`tools_usd` + `brief_usd`) / this workbench's agent cost for the period.
 - `weekly_share` covers the last 8 weeks of the same share, from `agent_log_events`, which is kept forever.
-- `own_ai.usd` reads `llm_calls` in watchtower.db for the period (at most 30 days, inside the 90-day retention). `own_ai.agents_all_usd` is the agent cost of every analytics workbench for the same period, and `own_ai.share` = usd / (usd + agents_all_usd).
+- `own_ai.usd` reads `llm_calls` in watchtower.db for the period (at most 30 days, inside the 90-day retention). `own_ai.agents_all_usd` is the agent cost of every workbench with events in `agent_log_events` for the same period (analytics on or off, deleted included), and `own_ai.share` = usd / (usd + agents_all_usd).
 
 Every key is added; none is renamed or removed.
 
@@ -222,7 +223,7 @@ CREATE TABLE llm_daily (
 watchtower agents history [--workbench N] --by day|week|month [--agent all|claude|codex] --json
 ```
 
-**Scope.** Without `--workbench` the agent numbers are summed over every analytics workbench and `own_ai_usd` is filled. With `--workbench N` the agent numbers are that workbench's and `own_ai_usd` is null (D12). Markers of a disk snapshot or a skill listing need one workbench, so the All view shows only global coach markers.
+**Scope.** Without `--workbench` the agent numbers are summed over **every workbench that has rows** in `agent_log_daily` (and, for today, events in `agent_log_events`), whether its analytics is on, off or the workbench is deleted. So the kept history never shrinks after the fact (AGENTLOG-08), and `own_ai_usd` is filled. With `--workbench N` the agent numbers are that workbench's and `own_ai_usd` is null (D12). Markers of a disk snapshot or a skill listing need one workbench, so the All view shows only global coach markers.
 
 **Buckets.**
 
@@ -334,7 +335,7 @@ The new inventory entry is **AGENTLOG-08 — Daily history is kept for good**:
 | T3 | §3 report keys, own-AI part, weekly share | `TestAgentsReportJSON_PinnedKeys` (extended), `TestSpend_OwnAIScope`, `TestDesktopReportFixtures` (regen) | T1 |
 | T4 | §4 agentlog migration 00004, `RollupDaily`, bounded backfill, disk snapshot, AGENTLOG-08 | F1, F2, F3, F5, F6 and F12 tests, `TestAgentlog01_DailyRowsHoldNoText`, `TestOpen_SchemaAndPerms` | T1 |
 | T5 | §4 watchtower.db migration 00234, `RollupLLMDaily` before the prune | F4 test, `TestAgentlog08_PruneWaitsForRollup`, `TestRollupLLMDaily_Idempotent`, schema goldens | none |
-| T6 | §5 `agents history`, the All scope, markers (global coach included), before/after | `TestAgentsHistoryJSON_PinnedKeys`, `TestAgentsHistory_OneWorkbenchHasNoOwnAI`, `TestHistoryMarkers_GlobalCoach`, `TestAgentsHistory_TodayLive`, `TestAgentsHistory_WeekMonthBuckets`, `TestHistoryMarkers_*`, `TestHistoryMarkers_TooEarly`, F11 test | T4, T5 |
+| T6 | §5 `agents history`, the All scope, markers (global coach included), before/after | `TestAgentsHistoryJSON_PinnedKeys`, `TestAgentsHistory_OneWorkbenchHasNoOwnAI`, `TestAgentsHistory_AllKeepsDisabledAndDeleted`, `TestHistoryMarkers_GlobalCoach`, `TestAgentsHistory_TodayLive`, `TestAgentsHistory_WeekMonthBuckets`, `TestHistoryMarkers_*`, `TestHistoryMarkers_TooEarly`, F11 test | T4, T5 |
 | T7 | §6 pane: decoders, switch, Bash split, donut, cache columns, Watchtower card, History button | `AgentReportDecodingTests`, `AgentAnalyticsSpendViewTests`, `AgentAnalyticsPaneViewTests` (extended), the pane's new cards registered in `DesignShotsTests` with synthetic data and looked at through `make desktop-shots` | T3 |
 | T8 | §6 History screen and center | `AgentAnalyticsHistoryCenterTests` (verb refused, picker reloads), `AgentAnalyticsHistoryViewTests` (toggles rescale, own AI greyed for one workbench), the History screen registered in `DesignShotsTests` with synthetic data and looked at through `make desktop-shots` | T6 |
 | T9 | Docs: `agent-analytics.md`, `llm-usage-ledger.md`, the README summary, the inventory AGENTLOG-08 and changelog, the guide page | `go test ./docs/guide` | T7, T8 |
