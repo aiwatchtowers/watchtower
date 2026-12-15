@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 
 	"watchtower/internal/agentbus"
+	"watchtower/internal/aiconsent"
 	"watchtower/internal/db"
 	"watchtower/internal/sessionmsg"
 	"watchtower/internal/sessionstart"
@@ -104,6 +106,13 @@ func (d *Deliverer) noRun(ctx context.Context, m db.SessionMessage, runs map[int
 		d.failLine(ctx, m, sessionmsg.ReasonFolderGone, false, sessionmsg.FolderGoneLine(to, dec.Path))
 	case !dec.OK:
 		d.markWaiting(ctx, m, dec.Reason)
+	case !d.consent().Allowed():
+		// Background AI is paused (BGAI-01): no wake, no wake row, nothing
+		// charged; the row waits and a later tick wakes once it resumes.
+		d.markWaiting(ctx, m, aiconsent.ErrPaused.Error())
+	case d.stoppedRecently(to):
+		// Stopped moments ago (a Desktop delete's Undo window may be open,
+		// PROJ-17): a later tick decides; nothing is written or charged.
 	default:
 		err := d.wakeSession(ctx, to, m.ID, m.FromSessionID.Int64, live)
 		tried[to] = err
@@ -137,6 +146,54 @@ func (d *Deliverer) markWaiting(ctx context.Context, m db.SessionMessage, reason
 	}
 }
 
+// WakeStopGrace is how long after a session stopped running no wake is
+// started for it. The Desktop's delete stops the run at once but marks the
+// row deleting (delete_requested_at) only when its Undo window
+// (PendingSessionDeletes.window, 5 s, pinned below this by
+// TestWakeStopGraceOutlastsTheUndoWindow) ends and the stop has returned;
+// Undo writes nothing. A wake inside the window would bring back a session
+// the owner just deleted, unseen; past the grace the mark is written (the
+// wake rule then refuses it) or the delete was undone. Quit writes the mark
+// at once; a Desktop crash inside the window leaves the row unmarked, read
+// as undone.
+const WakeStopGrace = 30 * time.Second
+
+// noteStops records, from the host's list this tick, which sessions
+// stopped since the last list (the first tick that found each gone: no
+// earlier than the stop itself) and forgets the ones running again or
+// stopped longer than WakeStopGrace ago. A host that does not answer lists
+// nothing, so every session it ran counts as stopped now.
+func (d *Deliverer) noteStops(runs map[int64]time.Time) {
+	now := d.now()
+	for id := range d.prevLive {
+		if _, running := runs[id]; !running {
+			d.stoppedAt[id] = now
+		}
+	}
+	for id, at := range d.stoppedAt {
+		if _, running := runs[id]; running || now.Sub(at) >= WakeStopGrace {
+			delete(d.stoppedAt, id)
+		}
+	}
+	clear(d.prevLive)
+	for id := range runs {
+		d.prevLive[id] = true
+	}
+}
+
+// stoppedRecently says session id stopped less than WakeStopGrace ago, as
+// far as this deliverer knows: a stop it saw, or any session during the
+// first WakeStopGrace after it started (a stop before a daemon restart is
+// not seen).
+func (d *Deliverer) stoppedRecently(id int64) bool {
+	now := d.now()
+	if now.Sub(d.started) < WakeStopGrace {
+		return true
+	}
+	at, ok := d.stoppedAt[id]
+	return ok && now.Sub(at) < WakeStopGrace
+}
+
 // liveSet is the sessions with a run: the host's list, plus every session
 // this tick woke or found running (errWakeLive; the list was read before
 // the wake), so a second session of the same armed Watchman subtree is not
@@ -159,9 +216,10 @@ func liveSet(runs map[int64]time.Time, tried wakes) map[int64]bool {
 const DefaultSessionLockWait = 2 * time.Second
 
 // wakeSession wakes session id for queued row cause (stored on the wake).
-// It runs under the workbench folders lock: a merge (or any folder change) that holds it defers the wake to a later tick, and
-// the rule is read again under the lock — a merge that landed since the
-// first read may have moved the session or flipped the switch. The port's
+// It runs under the workbench folders lock: a merge (or any folder change)
+// that holds it defers the wake to a later tick, and the rule is read again
+// under the lock — a merge that landed since the first read may have moved
+// the session or flipped the switch. The port's
 // Wake then takes the session's reopen lock, waiting at most
 // SessionLockWait (busy: deferred, the folders lock let go); under it, with
 // no live run listed, admit reads the rule a third time (a switch turned off
@@ -172,12 +230,12 @@ const DefaultSessionLockWait = 2 * time.Second
 // launch that lost the row to another launcher: the reservation dropped,
 // no charge, no woke line) is errWakeLive. A host without the row guard
 // defers the wake before anything is read (errWakeOldHost: each row's
-// sender told once, one log line per session per host process). A failure before the row was
-// opened gets a failed row of its own, so the limits count it; if a wake
-// row is found already open there, it is settled stale instead and the
-// wake deferred (the cool-down holds, no one is told each tick). A crash
-// between the open and the settle leaves the row waking; the next Start
-// resolves it.
+// sender told once, one log line per session per host process). A failure
+// before the row was opened gets a failed row of its own, so the limits
+// count it; if a wake row is found already open there, it is settled stale
+// instead and the wake deferred (the cool-down holds, no one is told each
+// tick). A crash between the open and the settle leaves the row waking; the
+// next Start resolves it.
 func (d *Deliverer) wakeSession(ctx context.Context, id, cause, sender int64, live map[int64]bool) error {
 	if d.FolderLock != nil {
 		unlock, ok, err := d.FolderLock()
@@ -200,8 +258,18 @@ func (d *Deliverer) wakeSession(ctx context.Context, id, cause, sender int64, li
 	}
 	var wake int64
 	admitted := false
-	admit := func(ctx context.Context) (bool, error) {
-		dec, err := agentbus.Wakeable(ctx, d.DB, id, sender, live, d.now())
+	admit := func(ctx context.Context, running map[int64]bool) (bool, error) {
+		if !d.consent().Allowed() {
+			return false, nil // paused since the first read: the next tick tells the sender
+		}
+		// The host's list read under the reopen lock joins the tick's: a
+		// session of the same armed subtree launched since (Watchman's
+		// start, a Desktop click) holds the subtree.
+		all := maps.Clone(live)
+		for row := range running {
+			all[row] = true
+		}
+		dec, err := agentbus.Wakeable(ctx, d.DB, id, sender, all, d.now())
 		if err != nil {
 			d.logf("waking session %d: %v", id, err)
 			return false, nil
@@ -224,7 +292,16 @@ func (d *Deliverer) wakeSession(ctx context.Context, id, cause, sender int64, li
 		admitted = true
 		return true, nil
 	}
-	err = d.Port.Wake(ctx, id, sessionstart.WakeGuard{LockWait: d.sessionLockWait(), Admit: admit})
+	// The woken agent runs as background work admitted under its wake
+	// (BGAI-01); a wake started while allowed may finish if consent is
+	// paused meanwhile (D12).
+	unit := func() string { return fmt.Sprintf("wake:%d", wake) }
+	// The switch is read once more right before the launch: turned off
+	// while the agent's install ran, nothing launches (ErrWakeOff).
+	stillOn := func(ctx context.Context) (bool, error) {
+		return agentbus.WakesOn(ctx, d.DB, dec.Workbench)
+	}
+	err = d.Port.Wake(ctx, id, sessionstart.WakeGuard{LockWait: d.sessionLockWait(), Admit: admit, Unit: unit, StillOn: stillOn})
 	if !admitted {
 		switch {
 		case errors.Is(err, sessionstart.ErrWakeLive):
@@ -256,6 +333,14 @@ func (d *Deliverer) wakeSession(ctx context.Context, id, cause, sender int64, li
 			}
 			return errWakeDeferred
 		}
+	}
+	if errors.Is(err, sessionstart.ErrWakeOff) {
+		// The switch went off after the admission: no launch, no charge;
+		// the message stays queued and the next tick marks it waiting.
+		if derr := agentbus.DropWake(context.WithoutCancel(ctx), d.DB, wake); derr != nil {
+			d.logf("%v", derr)
+		}
+		return errWakeDeferred
 	}
 	if errors.Is(err, sessionstart.ErrWakeReplaced) {
 		// Start fresh replaced the conversation the admission judged, or the
@@ -341,7 +426,7 @@ func (d *Deliverer) wokeText(ctx context.Context, m db.SessionMessage, runStarte
 	if err != nil {
 		return m.Text
 	}
-	at, ok, err := agentbus.WokeAt(ctx, d.DB, m.ToSessionID.Int64, queued, runStarted)
+	at, ok, err := agentbus.WokeAt(ctx, d.DB, m.ToSessionID.Int64, m.ID, queued, runStarted)
 	if err != nil {
 		d.logf("message %d: %v", m.ID, err)
 	}

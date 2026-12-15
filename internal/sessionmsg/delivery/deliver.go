@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"watchtower/internal/agentbus"
+	"watchtower/internal/aiconsent"
 	"watchtower/internal/db"
 	"watchtower/internal/hub/actions/handlers"
 	"watchtower/internal/sessionhost"
@@ -74,6 +75,10 @@ type Deliverer struct {
 	// held under FolderLock (0 = DefaultSessionLockWait): a busy session
 	// defers the wake and lets the folders lock go.
 	SessionLockWait time.Duration
+	// Consent is the background-AI state a wake is gated on (BGAI-01);
+	// nil reads aiconsent.Current, which fails closed (paused) when the
+	// process has no config path. Delivery to a live run is not gated.
+	Consent aiconsent.Reader
 
 	once      sync.Once
 	wake      chan struct{}
@@ -83,6 +88,12 @@ type Deliverer struct {
 	// oldHostLogged is session → the pid of the host without the row guard
 	// whose refusal of its wake was logged (oldHost).
 	oldHostLogged map[int64]int
+	// started is when this deliverer first ticked; prevLive is the
+	// sessions the last read of the host listed running; stoppedAt is
+	// session → the first tick that found it no longer running (stopGrace).
+	started   time.Time
+	prevLive  map[int64]bool
+	stoppedAt map[int64]time.Time
 
 	beforeClaim func() // test seam: runs right before a row's claim
 }
@@ -93,7 +104,20 @@ func (d *Deliverer) init() {
 		d.submitted = map[int64]time.Time{}
 		d.lastHold = map[int64]string{}
 		d.oldHostLogged = map[int64]int{}
+		d.prevLive = map[int64]bool{}
+		d.stoppedAt = map[int64]time.Time{}
+		if d.started.IsZero() {
+			d.started = d.now()
+		}
 	})
+}
+
+// consent is the background-AI state now (Consent, else the process's).
+func (d *Deliverer) consent() aiconsent.State {
+	if d.Consent != nil {
+		return d.Consent()
+	}
+	return aiconsent.Current()
 }
 
 func (d *Deliverer) now() time.Time {
@@ -122,8 +146,9 @@ func (d *Deliverer) Wake() {
 // Start fails every row left delivering by an earlier daemon (whether its
 // paste landed is unknown: it is never retried, and its sender is told) and
 // settles every wake it left waking (resumed when the session runs now,
-// else failed unknown_after_restart), then ticks every TickInterval and on each Wake until ctx is done; it
-// returns nil (a failed read or write is logged and retried next tick).
+// else failed unknown_after_restart), then ticks every TickInterval and on
+// each Wake until ctx is done; it returns nil (a failed read or write is
+// logged and retried next tick).
 func (d *Deliverer) Start(ctx context.Context) error {
 	d.init()
 	// A row left delivering is never claimed again (a claim takes only
@@ -167,6 +192,7 @@ func (d *Deliverer) Tick(ctx context.Context) {
 		d.logf("reading the session host: %v", err)
 		return
 	}
+	d.noteStops(runs)
 	queued, err := d.DB.QueuedSessionMessages(ctx)
 	if err != nil {
 		d.logf("%v", err)

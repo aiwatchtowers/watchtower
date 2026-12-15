@@ -1214,13 +1214,33 @@ const launchErrorRunes = 60
 // later run writes over it as over any failure. ErrTerminalSessionNotFound
 // when the row is gone.
 func (db *DB) SetTerminalSessionLaunchError(ctx context.Context, id int64, reason string, at time.Time) error {
+	return db.setLaunchError(ctx, id, reason, at, false)
+}
+
+// SetTerminalSessionWakeLaunchError is SetTerminalSessionLaunchError for an
+// automatic launch (the agent bus's wake): finished_at stays, so a finished
+// sub-session whose wake failed is still finished and keeps the
+// parent-only wake rule (agentbus.Wakeable).
+func (db *DB) SetTerminalSessionWakeLaunchError(ctx context.Context, id int64, reason string, at time.Time) error {
+	return db.setLaunchError(ctx, id, reason, at, true)
+}
+
+// setLaunchError is the launch error write; keepFinished leaves
+// finished_at as it is (else it is cleared).
+func (db *DB) setLaunchError(ctx context.Context, id int64, reason string, at time.Time, keepFinished bool) error {
 	if r := []rune(reason); len(r) > launchErrorRunes {
 		reason = string(r[:launchErrorRunes])
 	}
 	stamp := AgentStateStamp(at)
-	res, err := db.ExecContext(ctx, `UPDATE terminal_sessions SET agent_state = 'waiting', agent_state_at = ?,
+	query := `UPDATE terminal_sessions SET agent_state = 'waiting', agent_state_at = ?,
 		agent_failed_at = ?, agent_error = ?, finished_at = NULL
-		WHERE id = ?`, stamp, stamp, reason, id)
+		WHERE id = ?`
+	if keepFinished {
+		query = `UPDATE terminal_sessions SET agent_state = 'waiting', agent_state_at = ?,
+		agent_failed_at = ?, agent_error = ?
+		WHERE id = ?`
+	}
+	res, err := db.ExecContext(ctx, query, stamp, stamp, reason, id)
 	if err != nil {
 		return fmt.Errorf("recording the launch error of terminal session %d: %w", id, err)
 	}

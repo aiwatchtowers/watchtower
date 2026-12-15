@@ -2,6 +2,7 @@ package sessionstart
 
 import (
 	"context"
+	"database/sql"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -94,7 +95,7 @@ func TestWake_ConversationReplacedAfterAdmitLaunchesNothing(t *testing.T) {
 	// No launch watch: a launch that slipped through returns at once and
 	// the assertions below catch it, instead of a watch on a live run.
 	err := w.resumePort(-1).Wake(context.Background(), row, WakeGuard{
-		Admit: func(context.Context) (bool, error) {
+		Admit: func(context.Context, map[int64]bool) (bool, error) {
 			// The Desktop's Start fresh, as its write does it: a new id, a
 			// launch (its own bump), and a stamp this test can tell apart.
 			_, err := w.db.Exec(`UPDATE terminal_sessions SET claude_session_id = ?, launch_gen = launch_gen + 1,
@@ -230,7 +231,7 @@ func TestWake_GuardBusySkipped(t *testing.T) {
 		admitted := false
 		err = w.resumePort(time.Hour).Wake(t.Context(), row, WakeGuard{
 			LockWait: time.Nanosecond,
-			Admit:    func(context.Context) (bool, error) { admitted = true; return true, nil },
+			Admit:    func(context.Context, map[int64]bool) (bool, error) { admitted = true; return true, nil },
 		})
 		require.ErrorIs(t, err, ErrReopenBusy)
 		assert.False(t, admitted)
@@ -241,7 +242,7 @@ func TestWake_GuardBusySkipped(t *testing.T) {
 		w := newWorld(t)
 		row := w.existingSession(w.target("Ship it"))
 		err := w.resumePort(time.Hour).Wake(t.Context(), row, WakeGuard{
-			Admit: func(context.Context) (bool, error) { return false, nil },
+			Admit: func(context.Context, map[int64]bool) (bool, error) { return false, nil },
 		})
 		require.ErrorIs(t, err, ErrWakeSkipped)
 		_, ok := findRun(w.list(), sessionhost.Scope(w.dbPath), row)
@@ -257,7 +258,7 @@ func TestWake_GuardBusySkipped(t *testing.T) {
 		require.NoError(t, err)
 		admitted := false
 		err = w.resumePort(time.Hour).Wake(t.Context(), row, WakeGuard{
-			Admit: func(context.Context) (bool, error) { admitted = true; return true, nil },
+			Admit: func(context.Context, map[int64]bool) (bool, error) { admitted = true; return true, nil },
 		})
 		require.ErrorIs(t, err, ErrWakeSkipped)
 		require.ErrorIs(t, err, ErrWakeLive, "a live run is told apart: the deliverer counts it live")
@@ -317,7 +318,7 @@ func TestWake_RacingADesktopLaunchIsRaced(t *testing.T) {
 
 	admitted := false
 	err := w.resumePort(time.Hour).Wake(context.Background(), row, WakeGuard{
-		Admit: func(context.Context) (bool, error) { admitted = true; return true, nil },
+		Admit: func(context.Context, map[int64]bool) (bool, error) { admitted = true; return true, nil },
 	})
 	require.ErrorIs(t, err, ErrWakeRaced)
 	assert.True(t, admitted, "the race comes after Admit")
@@ -347,7 +348,7 @@ func TestWake_HostWithoutTheRowGuardIsNotWoken(t *testing.T) {
 
 	admitted := false
 	err := p.Wake(ctx, row, WakeGuard{
-		Admit: func(context.Context) (bool, error) { admitted = true; return true, nil },
+		Admit: func(context.Context, map[int64]bool) (bool, error) { admitted = true; return true, nil },
 	})
 	require.ErrorIs(t, err, ErrNoRowGuard)
 	var e *NoRowGuardError
@@ -387,4 +388,109 @@ func TestResume_ClosedPortRefuses(t *testing.T) {
 	p := w.resumePort(time.Nanosecond)
 	require.NoError(t, p.Close())
 	require.ErrorIs(t, p.Resume(context.Background(), 1), errPortClosed)
+}
+
+// BGAI-01 (#2965 final review): a wake launches its agent as background
+// work admitted under the wake's unit (WakeGuard.Unit), so the agent's own
+// watchtower calls are background, not the owner's; the owner's open of
+// the same kind of row carries no origin.
+func TestBGAI01_WokenAgentRunsAdmitted(t *testing.T) {
+	w := newWorld(t)
+	row := w.existingSession(w.target("Ship it"))
+	require.NoError(t, w.resumePort(time.Nanosecond).Wake(context.Background(), row, WakeGuard{
+		Admit: func(context.Context, map[int64]bool) (bool, error) { return true, nil },
+		Unit:  func() string { return "wake:7" },
+	}))
+	w.launched(row)
+	assert.Equal(t, "background\nwake:7", w.stubFile("origin", row))
+
+	owner := newWorld(t)
+	opened := owner.existingSession(owner.target("Ship it"))
+	require.NoError(t, owner.resumePort(time.Nanosecond).Resume(context.Background(), opened))
+	owner.launched(opened)
+	assert.Empty(t, owner.stubFile("origin", opened), "the owner's open carries no origin")
+}
+
+// #2965 final review: Admit gets the rows the host lists running, read
+// under the reopen lock, so a session launched since the caller's own list
+// (Watchman's start in the same armed subtree) is seen.
+func TestWake_AdmitSeesTheRunsListedUnderTheLock(t *testing.T) {
+	w := newWorld(t)
+	row := w.existingSession(w.target("Ship it"))
+	const sibling = 9001
+	_, err := w.client().Launch(context.Background(), sessionhost.LaunchReq{
+		Row: sibling, Run: "sibling-run", Executable: "/bin/sh", Args: []string{"-c", "exec cat"},
+		Cwd: w.folder, Cols: 80, Rows: 24, Scope: sessionhost.Scope(w.dbPath),
+	})
+	require.NoError(t, err)
+	var seen map[int64]bool
+	err = w.resumePort(time.Hour).Wake(context.Background(), row, WakeGuard{
+		Admit: func(_ context.Context, live map[int64]bool) (bool, error) { seen = live; return false, nil },
+	})
+	require.ErrorIs(t, err, ErrWakeSkipped)
+	assert.True(t, seen[sibling], "the sibling launched meanwhile is live")
+	assert.False(t, seen[row])
+}
+
+// #2965 final review: a wake switch turned off after Admit (while the
+// agent's install ran) is read again right before the launch: nothing
+// launches, the row is not touched (launch_gen, last_active_at), and the
+// answer is ErrWakeOff.
+func TestWake_SwitchOffBeforeTheLaunchLaunchesNothing(t *testing.T) {
+	w := newWorld(t)
+	row := w.existingSession(w.target("Ship it"))
+	read := func() (gen int64, active string) {
+		require.NoError(t, w.db.QueryRow(`SELECT launch_gen, COALESCE(last_active_at, '') FROM terminal_sessions WHERE id = ?`,
+			row).Scan(&gen, &active))
+		return gen, active
+	}
+	gen, active := read()
+	beforeReopenLaunch = func(int64) { t.Error("a wake launched after its switch went off") }
+	t.Cleanup(func() { beforeReopenLaunch = nil })
+	admitted := false
+	err := w.resumePort(time.Hour).Wake(context.Background(), row, WakeGuard{
+		Admit:   func(context.Context, map[int64]bool) (bool, error) { admitted = true; return true, nil },
+		StillOn: func(context.Context) (bool, error) { return false, nil },
+	})
+	require.ErrorIs(t, err, ErrWakeOff)
+	assert.True(t, admitted)
+	_, ok := findRun(w.list(), sessionhost.Scope(w.dbPath), row)
+	assert.False(t, ok, "nothing launched")
+	g, a := read()
+	assert.Equal(t, gen, g, "no launch_gen bump")
+	assert.Equal(t, active, a, "no last_active_at touch")
+}
+
+// #2965 final review: a wake whose launch fails (claude not found) records
+// the launch error but keeps finished_at, so a finished sub-session stays
+// one only its parent wakes; the owner's open still clears it as before.
+func TestWake_FailedLaunchKeepsFinishedAt(t *testing.T) {
+	for _, wake := range []bool{true, false} {
+		w := newWorld(t)
+		row := w.existingSession(w.target("Ship it"))
+		_, err := w.db.Exec(`UPDATE terminal_sessions SET finished_at = '2026-11-18T09:00:00Z' WHERE id = ?`, row)
+		require.NoError(t, err)
+		shell := filepath.Join(w.stub, "exit127")
+		writeScript(t, shell, "exit 127\n")
+		d := w.deps()
+		d.LaunchWatch = time.Hour
+		d.Shell = shell
+		p := NewPort(d, nil)
+		t.Cleanup(func() { _ = p.Close() })
+		if wake {
+			err = p.Wake(context.Background(), row, WakeGuard{
+				Admit: func(context.Context, map[int64]bool) (bool, error) { return true, nil },
+			})
+		} else {
+			err = p.Resume(context.Background(), row)
+		}
+		var missing *handlers.AgentNotFoundError
+		require.ErrorAs(t, err, &missing, "wake=%v", wake)
+		var finished sql.NullString
+		var agentErr string
+		require.NoError(t, w.db.QueryRow(`SELECT finished_at, COALESCE(agent_error, '') FROM terminal_sessions WHERE id = ?`,
+			row).Scan(&finished, &agentErr))
+		assert.Equal(t, "claude was not found", agentErr, "wake=%v", wake)
+		assert.Equal(t, wake, finished.Valid, "wake=%v: finished_at kept only by the wake", wake)
+	}
 }

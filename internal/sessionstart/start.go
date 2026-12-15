@@ -1062,7 +1062,7 @@ func watchLaunch(ctx context.Context, d Deps, c *sessionhost.Client, row int64, 
 		}
 		if info.Exited {
 			if info.Code != nil && *info.Code == 127 {
-				_ = d.DB.SetTerminalSessionLaunchError(context.WithoutCancel(ctx), row, notFoundReason(agent), d.now())
+				_ = d.launchError(context.WithoutCancel(ctx), row, notFoundReason(agent))
 				return &handlers.AgentNotFoundError{Agent: string(agent)}
 			}
 			return nil
@@ -1285,7 +1285,7 @@ func launch(ctx context.Context, d Deps, c *sessionhost.Client, row int64, dir s
 		if failNotice != "" {
 			_ = d.DB.SetTerminalSessionStartNotice(bg, row, failNotice)
 		}
-		_ = d.DB.SetTerminalSessionLaunchError(bg, row, reason, d.now())
+		_ = d.launchError(bg, row, reason)
 	}
 	shell := d.Shell
 	if shell == "" {
@@ -1507,7 +1507,12 @@ func reopen(ctx context.Context, d Deps, r existingRow) (handlers.StartResult, e
 			return handlers.StartResult{}, fmt.Errorf("waking session %d: %w", r.id, err)
 		}
 		bindWake = true
-		ok, err := d.wake.Admit(ctx)
+		live, _ := liveRunSnapshot(list, d.scope())
+		running := make(map[int64]bool, len(live))
+		for row := range live {
+			running[row] = true
+		}
+		ok, err := d.wake.Admit(ctx, running)
 		if err != nil {
 			return handlers.StartResult{}, fmt.Errorf("waking session %d: %w", r.id, err)
 		}
@@ -1533,6 +1538,16 @@ func reopen(ctx context.Context, d Deps, r existingRow) (handlers.StartResult, e
 	// last_active_at touch (ErrWakeReplaced), so a pending Start fresh undo
 	// still holds its generation, and the deliverer drops its row
 	// uncharged and keeps the message queued.
+	// The install goes before the touch, so a wake that StillOn refuses
+	// after it leaves launch_gen (a pending Start fresh undo's generation)
+	// as it was.
+	_, _ = EnsureInstall(ctx, d, r.id, r.workbench, r.folder, agent) // logged; the launch goes on
+	if d.wake != nil && d.wake.StillOn != nil {
+		on, err := d.wake.StillOn(ctx)
+		if err != nil || !on {
+			return handlers.StartResult{}, errors.Join(ErrWakeOff, err)
+		}
+	}
 	var stored string
 	touch, args := `UPDATE terminal_sessions SET last_active_at = strftime('%Y-%m-%dT%H:%M:%SZ','now'),
 		launch_gen = launch_gen + 1
@@ -1550,8 +1565,12 @@ func reopen(ctx context.Context, d Deps, r existingRow) (handlers.StartResult, e
 	case !errors.Is(err, sql.ErrNoRows): // a row gone meanwhile launches as read, as before
 		return handlers.StartResult{}, fmt.Errorf("opening session %d: %w", r.id, err)
 	}
-	_, _ = EnsureInstall(ctx, d, r.id, r.workbench, r.folder, agent) // logged; the launch goes on
 	m := Mode{Agent: r.kind, SessionID: r.agentSessionID, Resume: r.agentSessionID != ""}
+	if d.wake != nil && d.wake.Unit != nil {
+		// A wake is background work admitted under consent (BGAI-01): the
+		// agent's own watchtower calls carry that admission.
+		m.OriginEnv = aiconsent.ChildEnv(aiconsent.WithAdmitted(ctx, d.wake.Unit()))
+	}
 	if beforeReopenLaunch != nil {
 		beforeReopenLaunch(r.id)
 	}
@@ -1575,6 +1594,17 @@ func reopen(ctx context.Context, d Deps, r existingRow) (handlers.StartResult, e
 		return handlers.StartResult{SessionID: r.id, State: StateFailed}, err
 	}
 	return handlers.StartResult{SessionID: r.id, State: StateRunning}, nil
+}
+
+// launchError records on row a launch that never ran. A wake's launch
+// keeps finished_at (SetTerminalSessionWakeLaunchError): a failed
+// automatic launch must not turn a finished sub-session into one any peer
+// may wake.
+func (d Deps) launchError(ctx context.Context, row int64, reason string) error {
+	if d.wake != nil {
+		return d.DB.SetTerminalSessionWakeLaunchError(ctx, row, reason, d.now()) //nolint:wrapcheck // the db names the row
+	}
+	return d.DB.SetTerminalSessionLaunchError(ctx, row, reason, d.now()) //nolint:wrapcheck // the db names the row
 }
 
 // findRun is the row's run in this scope: the running one, else the latest
