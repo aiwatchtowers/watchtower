@@ -168,8 +168,8 @@ func TestChannel_ConcurrentReadsKeepTheFurtherCursor(t *testing.T) {
 	// The read that got further commits first; the slower one must not pull
 	// the cursor back.
 	all := []ChannelPost{{ID: first, Channel: "bench"}, {ID: second, Channel: "bench"}}
-	require.NoError(t, moveCursors(t.Context(), b.d, r, []Channel{bench}, all, readFrom{}))
-	require.NoError(t, moveCursors(t.Context(), b.d, r, []Channel{bench}, all[:1], readFrom{}))
+	require.NoError(t, moveCursors(t.Context(), b.d, b.wb, r, []Channel{bench}, all, readFrom{}))
+	require.NoError(t, moveCursors(t.Context(), b.d, b.wb, r, []Channel{bench}, all[:1], readFrom{}))
 	assert.Equal(t, second, b.cursor(t, r, "bench"))
 }
 

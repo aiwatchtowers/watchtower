@@ -231,7 +231,7 @@ func Read(ctx context.Context, d *db.DB, workbenchID, sessionID int64, ch *Chann
 		if afterReadSnapshot != nil {
 			afterReadSnapshot()
 		}
-		if err := moveCursors(ctx, d, sessionID, chans, out.Posts, readFrom{stored: starts, after: afters}); err != nil {
+		if err := moveCursors(ctx, d, workbenchID, sessionID, chans, out.Posts, readFrom{stored: starts, after: afters}); err != nil {
 			return ReadResult{}, err
 		}
 	}
@@ -301,11 +301,12 @@ type readFrom struct{ stored, after map[string]int64 }
 // cursor row has nothing a merge's rewind can lower, so the write also
 // checks that every post of the channel the read could have returned (after
 // from.after up to the new cursor, not the session's own) is one it
-// returned: a merge that moved older posts into the session's bench since
-// the read leaves the cursor unwritten, and they stay unread. Post ids only
+// returned, on the bench it read (workbenchID): a merge that moved older
+// posts into that bench, or moved the session out of it, since the read
+// leaves the cursor unwritten, and they stay unread. Post ids only
 // grow, so a post made after the read is never below the new cursor. A
 // group with no post returned is still joined.
-func moveCursors(ctx context.Context, d *db.DB, sessionID int64, chans []Channel, returned []ChannelPost, from readFrom) error {
+func moveCursors(ctx context.Context, d *db.DB, workbenchID, sessionID int64, chans []Channel, returned []ChannelPost, from readFrom) error {
 	last, count := map[string]int64{}, map[string]int{}
 	for _, p := range returned {
 		last[p.Channel] = max(last[p.Channel], p.ID)
@@ -324,9 +325,9 @@ func moveCursors(ctx context.Context, d *db.DB, sessionID int64, chans []Channel
 		if _, err := tx.ExecContext(ctx, `INSERT INTO channel_cursors (session_id, channel, last_id)
 			SELECT ?1, ?2, ?3 WHERE (SELECT COUNT(*) FROM channel_posts p
 				WHERE p.channel = ?2 AND p.id > ?5 AND p.id <= ?3 AND COALESCE(p.from_session_id, 0) != ?1
-					AND p.workbench_id = (SELECT project_id FROM terminal_sessions WHERE id = ?1)) = ?6
+					AND p.workbench_id = ?7) = ?6
 			ON CONFLICT(session_id, channel) DO UPDATE SET last_id = max(last_id, excluded.last_id) WHERE last_id >= ?4`,
-			sessionID, c.Name, id, from.stored[c.Name], from.after[c.Name], count[c.Name]); err != nil {
+			sessionID, c.Name, id, from.stored[c.Name], from.after[c.Name], count[c.Name], workbenchID); err != nil {
 			return fmt.Errorf("moving the cursor of %s: %w", c.Name, err)
 		}
 	}
