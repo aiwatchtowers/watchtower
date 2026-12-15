@@ -60,6 +60,13 @@ enum FitShift {
     }
 }
 
+@available(macOS 15, iOS 18, *)
+extension FitShift {
+    /// The shift is watched only while the view is at rest: any scroll phase (a reader's drag, flick or wheel, a
+    /// caller's animated jump) drops the watch, so the gesture's move is never pulled back to the bottom.
+    static func watches(in phase: ScrollPhase) -> Bool { phase == .idle }
+}
+
 /// What the modifier reads off the scroll view's geometry. The container already leaves out a bottom inset (a composer
 /// laid over the bottom: measured, a 400 pt view with a 108 pt inset reports a 292 pt container).
 struct BottomScrollMetrics: Equatable {
@@ -210,6 +217,8 @@ private struct SplitRoles: ViewModifier {
             .onScrollPhaseChange { _, new in
                 phase = new
                 if BottomHold.ends(at: new) { endHold() }
+                // A reader's gesture (or a caller's jump) wins over the fit shift too: its move is never undone.
+                if !FitShift.watches(in: new) { fitWatch = nil }
             }
             .onChange(of: followsGrowth) { _, follows in
                 if !follows { endHold() }
@@ -225,28 +234,20 @@ private struct SplitRoles: ViewModifier {
                 }
                 if !Task.isCancelled, holdUntil == until { endHold() }
             }
-            .onChange(of: HoldReport(held: holdUntil != nil, targeted: position.edge != nil), initial: true) { _, report in
+            // Read only under a test's seam: in production the body never depends on `position`, so a pull or a drop
+            // during a followed stream does not re-run it.
+            .onChange(
+                of: HoldReport(held: seam != nil && holdUntil != nil, targeted: seam != nil && position.edge != nil),
+                initial: true
+            ) { _, report in
                 seam?.held = report.held
                 seam?.targeted = report.targeted
             }
             .onScrollGeometryChange(for: BottomScrollMetrics.self, of: BottomScrollMetrics.init) { old, new in
                 if overflows != new.overflows { overflows = new.overflows }
-                if !new.overflows {
-                    fitWatch = (new.offset, nil)
-                } else if let watch = fitWatch {
-                    // The watch ends at the first move with the content unchanged, or shortly after the overflow (the
-                    // system's move comes in the same burst of layouts): a reader's later scroll is never taken for it.
-                    // A held feed (`followsGrowth`) needs none of this; it is for the callers that follow on their own.
-                    let now = Date()
-                    let until = watch.until ?? now.addingTimeInterval(FitShift.window)
-                    let settled = old.overflows && new.content == old.content && new.offset != old.offset
-                    fitWatch = settled || now > until ? nil : (watch.offset, until)
-                    let move = new.offset - old.offset
-                    if settled, now <= until,
-                       FitShift.isSystemMove(fitOffset: watch.offset, wasAtBottom: old.atBottom, by: move) {
-                        pullToBottom()
-                        return
-                    }
+                if undoesFitShift(from: old, to: new) {
+                    pullToBottom()
+                    return
                 }
                 if followsGrowth, !old.overflows, new.overflows, BottomHold.arms(in: phase) {
                     // Grew past the view: the size-change role does not carry a fitting feed's bottom over.
@@ -273,6 +274,24 @@ private struct SplitRoles: ViewModifier {
                     dropTarget()
                 }
             }
+    }
+
+    /// Watches the system's move back by the fit offset after the content overflowed, and says whether `new` is it.
+    /// The watch ends at the first move with the content unchanged, or shortly after the overflow (the system's move
+    /// comes in the same burst of layouts): a reader's later scroll is never taken for it. A held feed
+    /// (`followsGrowth`) needs none of this; it is for the callers that follow on their own.
+    private func undoesFitShift(from old: BottomScrollMetrics, to new: BottomScrollMetrics) -> Bool {
+        if !new.overflows {
+            fitWatch = (new.offset, nil)
+            return false
+        }
+        guard let watch = fitWatch else { return false }
+        let now = Date()
+        let until = watch.until ?? now.addingTimeInterval(FitShift.window)
+        let settled = old.overflows && new.content == old.content && new.offset != old.offset
+        fitWatch = settled || now > until ? nil : (watch.offset, until)
+        return settled && now <= until && FitShift.watches(in: phase)
+            && FitShift.isSystemMove(fitOffset: watch.offset, wasAtBottom: old.atBottom, by: new.offset - old.offset)
     }
 
     private struct HoldReport: Equatable {

@@ -55,7 +55,8 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
         let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: UIScreen.main.bounds)
         if let scene { window.frame = scene.screen.bounds }
         let source = Source()
-        window.rootViewController = UIHostingController(rootView: Feed(source: source, seam: BottomHoldSeam(window: 600)))
+        let seam = BottomHoldSeam(window: 600)
+        window.rootViewController = UIHostingController(rootView: Feed(source: source, seam: seam))
         window.makeKeyAndVisible()
         defer {
             window.isHidden = true
@@ -67,6 +68,7 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
         source.ids = Array(1...300)
         turn()
         XCTAssertGreaterThan(scroll.contentSize.height, scroll.bounds.height)
+        XCTAssertTrue(seam.held, "the hold put it at the bottom")
         XCTAssertEqual(distanceFromBottom(scroll), 0, accuracy: 1, "offset \(scroll.contentOffset.y) of \(scroll.contentSize.height)")
     }
 }

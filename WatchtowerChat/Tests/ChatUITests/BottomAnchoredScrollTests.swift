@@ -84,10 +84,11 @@ final class BottomAnchoredScrollTests: XCTestCase {
     }
 
     /// Turns the run loop, laying out but changing nothing, until `done` or a generous timeout: the hold's end runs
-    /// on a task the main actor resumes, which a loaded machine may run some turns later. The timeout only bounds a
-    /// failing test; the hold itself never runs on the wall clock here.
+    /// on a task the main actor resumes, which a loaded machine may run some turns later, and an offscreen window
+    /// reports an animated jump's `.animating` phase only after ~2.5 s. The timeout only bounds a failing test; the
+    /// hold itself never runs on the wall clock here.
     private func pump(_ hosted: Hosted, until done: () -> Bool) {
-        let timeout = Date().addingTimeInterval(10)
+        let timeout = Date().addingTimeInterval(30)
         while !done(), Date() < timeout {
             hosted.view.layoutSubtreeIfNeeded()
             hosted.window.displayIfNeeded()
@@ -143,6 +144,29 @@ final class BottomAnchoredScrollTests: XCTestCase {
         XCTAssertEqual(hosted.offset, hosted.bottomOffset, accuracy: 1, "full")
     }
 
+    /// The hold is over (its deadline passed, its target dropped) before the full record arrives, growing above and
+    /// below the tail: the feed still ends at its bottom, with no new hold. Here the size-change anchor alone carries
+    /// the bottom (the test stays green without `followsGrowth(from:to:)`'s pull); it guards that an ended hold leaves
+    /// nothing behind that keeps the record off its bottom.
+    func testFullRecordAfterTheHoldEndedEndsAtBottom() throws {
+        let source = Source()
+        let seam = BottomHoldSeam(window: Self.longHold)
+        let hosted = try open(source, seam: seam)
+        source.placeholder = false
+        source.ids = Array(261...300)
+        pump(hosted)
+        XCTAssertEqual(hosted.offset, hosted.bottomOffset, accuracy: 1, "tail")
+        XCTAssertTrue(seam.held)
+        seam.advance(by: Self.longHold + 1)
+        pump(hosted) { !seam.held && !seam.targeted }
+        XCTAssertFalse(seam.held)
+        XCTAssertFalse(seam.targeted)
+        source.ids = Array(1...330)
+        pump(hosted)
+        XCTAssertFalse(seam.held, "no new hold: the content overflowed already")
+        XCTAssertEqual(hosted.offset, hosted.bottomOffset, accuracy: 1, "full")
+    }
+
     /// A tail that only just fits, replaced by the full record (the kept copy replaced). Red before #3118.
     func testShortTailReplacedByAFullRecordEndsAtBottom() throws {
         let source = Source()
@@ -192,6 +216,16 @@ final class BottomAnchoredScrollTests: XCTestCase {
             XCTAssertTrue(BottomHold.ends(at: phase), "\(phase)")
         }
         XCTAssertFalse(BottomHold.ends(at: .idle))
+    }
+
+    /// The fit shift is watched only at rest: a reader's gesture right after the overflow is never undone. Pure only,
+    /// for the same reason as above (no drag phase in a hosted view).
+    func testFitShiftIsWatchedOnlyAtRest() throws {
+        guard #available(macOS 15, *) else { throw XCTSkip("scroll phases from macOS 15") }
+        XCTAssertTrue(FitShift.watches(in: .idle))
+        for phase in [ScrollPhase.tracking, .interacting, .decelerating, .animating] {
+            XCTAssertFalse(FitShift.watches(in: phase), "\(phase)")
+        }
     }
 
     /// A caller's animated jump to a row inside the hold wins: its `.animating` phase ends the hold and drops the
