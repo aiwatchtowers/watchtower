@@ -784,23 +784,9 @@ func TestRestore_NotNeeded(t *testing.T) {
 
 func TestRestore_CopyDamaged(t *testing.T) {
 	w := lostKeyWorkspace(t)
-	f, err := os.OpenFile(w.path(Files[0]+SuffixEncrypting), os.O_WRONLY, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	garbage := make([]byte, 4096)
-	for i := range garbage {
-		garbage[i] = 0xab
-	}
-	_, err = f.WriteAt(garbage, 4096)
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
+	damagePage2(t, w.path(Files[0]+SuffixEncrypting))
 	before := snapshot(t, w.dir)
-	_, err = w.restore()
+	_, err := w.restore()
 	w.assertRefusedUnchanged(err, ErrCopyDamaged, before)
 }
 
@@ -1093,5 +1079,41 @@ func TestLockSHMDeadMan_LostRaceKeepsTheSHM(t *testing.T) {
 	}
 	if !os.SameFile(before, after) {
 		t.Error("the -shm is another inode")
+	}
+}
+
+// TestRestore_ResumeKeyWorksBeforeADamagedCopy: under a "restoring" marker
+// the key proof runs before quick_check, so a key that works again gives
+// the restore up (marker dropped, files untouched) even when the spare
+// plaintext is damaged; a first restore would refuse it as copy_damaged.
+func TestRestore_ResumeKeyWorksBeforeADamagedCopy(t *testing.T) {
+	w := swappedForRestore(t)
+	writeMarker(t, w.dir, `{"state":"restoring","version":"`+testVersion+`","stamp":"`+restoreStamp+`"}`)
+	damagePage2(t, w.path(Files[0]+SuffixEncrypting))
+	want := snapshot(t, w.dir)
+	delete(want, RestoreMarker)
+	if _, err := w.restore(); !errors.Is(err, ErrKeyWorks) {
+		t.Fatalf("RestorePlaintext: %v; want ErrKeyWorks", err)
+	}
+	assertSnapshot(t, w.dir, want)
+}
+
+// damagePage2 overwrites the second page of the plaintext at path.
+func damagePage2(t *testing.T, path string) {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	garbage := make([]byte, 4096)
+	for i := range garbage {
+		garbage[i] = 0xab
+	}
+	_, err = f.WriteAt(garbage, 4096)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		t.Fatal(err)
 	}
 }

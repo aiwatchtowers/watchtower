@@ -200,15 +200,17 @@ func (rs *restorer) resume(states []FileState) error {
 
 // restore runs spec §6.3.1 steps 2–8 for the swapped files (none: only the
 // key files and the marker). marked: the "restoring" marker is already
-// written (a resume). quick_check of every plaintext temp runs first (it
-// needs neither the proof nor the lock); then, per file, the -shm lock and
-// the key proof under it. Any refusal up to the marker changes nothing: a
+// written (a resume). Per file, the -shm lock and the key proof under it.
+// A first restore runs quick_check of every plaintext temp before them (it
+// needs neither, and it keeps the locked window short); a resume runs it
+// after them, so a key that works again gives the restore up even beside a
+// damaged spare copy, instead of ErrCopyDamaged at every launch. Any refusal up to the marker changes nothing: a
 // -shm this call created is removed before its lock is released. Under a
 // marker, ErrKeyWorks also removes the marker, as the restore is given up
 // and the run's own §6.3 rows finish the encryption.
 func (rs *restorer) restore(swapped []string, marked bool) error {
-	for _, name := range swapped {
-		if err := rs.quickCheck(name); err != nil {
+	if !marked {
+		if err := rs.quickCheckAll(swapped); err != nil {
 			return err
 		}
 	}
@@ -236,6 +238,11 @@ func (rs *restorer) restore(swapped []string, marked bool) error {
 		}
 		locks[name] = l
 	}
+	if marked {
+		if err := rs.quickCheckAll(swapped); err != nil {
+			return err
+		}
+	}
 	if err := rs.namesFree(swapped); err != nil {
 		return err
 	}
@@ -243,7 +250,6 @@ func (rs *restorer) restore(swapped []string, marked bool) error {
 		if err := rs.writeMarker(RestoreRestoring); err != nil {
 			return err
 		}
-		written = true
 		if err := runHook(stageRestoreMarked, ""); err != nil {
 			return err
 		}
@@ -486,6 +492,16 @@ func lockSHMDeadMan(path string) (*shmLock, error) {
 		return nil, fmt.Errorf("dbencrypt: lock %s: %w", filepath.Base(shm), err)
 	}
 	return l, nil
+}
+
+// quickCheckAll runs quickCheck on each file's temp.
+func (rs *restorer) quickCheckAll(names []string) error {
+	for _, name := range names {
+		if err := rs.quickCheck(name); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // quickCheck is spec §6.3.1 step 3: PRAGMA quick_check on the plaintext at
