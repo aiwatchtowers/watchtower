@@ -754,7 +754,14 @@ func setAsideKeyIDs(dir string) map[string]bool {
 func databasePresent(dir string) (bool, error) {
 	for _, main := range mainDatabaseFiles {
 		for _, name := range []string{main, main + "-wal"} {
-			state, err := dbfile.Classify(filepath.Join(dir, name))
+			// A -wal is read transiently: SQLite takes no POSIX lock on one,
+			// and every open/close cycle of the database leaves a new -wal
+			// inode, which a kept descriptor would hold on disk.
+			classify := dbfile.Classify
+			if name != main {
+				classify = dbfile.ClassifyTransient
+			}
+			state, err := classify(filepath.Join(dir, name))
 			if err != nil {
 				return false, err
 			}

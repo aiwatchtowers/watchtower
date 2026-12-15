@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 
 	"watchtower/internal/db"
+	"watchtower/internal/dbfile"
 	"watchtower/internal/dbkey"
 	"watchtower/internal/fsutil"
 )
@@ -164,6 +165,13 @@ func (r *run) swappedKey() ([]byte, *dbkey.Pending, error) {
 // retire.
 func (r *run) retireLeftover(name string) (err error) {
 	tmp := r.path(name) + SuffixEncrypting
+	// Keep the temp's descriptor (dbfile.Classify) before SQLite opens it,
+	// so no later header read in this process closes a descriptor on it
+	// and drops the exclusive lock before zeroFirstPage. The kept
+	// descriptor holds one page: retire truncates the file first.
+	if _, err := dbfile.Classify(tmp); err != nil {
+		return fmt.Errorf("dbencrypt: retire: %w", err)
+	}
 	d := openPrivate(tmp, "mode=rw&_txlock=immediate", nil)
 	closed := false
 	closeDB := func() {
