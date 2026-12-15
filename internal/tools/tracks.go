@@ -116,10 +116,9 @@ func (f trackFilterArgs) describe() []string {
 func NewGetTrackCounts() *Tool {
 	return &Tool{
 		Name: "get_track_counts",
-		Description: "Count tracks without listing them: active and dismissed totals, active tracks grouped by origin " +
-			"(auto/custom), ownership, priority and last-update age (7d/30d/90d/older), plus the 3 most recently " +
-			"updated. Optional filters: origin, updated_before, created_before. Use it to answer \"how many tracks\" " +
-			"and before proposing dismiss_tracks.",
+		Description: "Count tracks without listing them: active and dismissed totals, active ones by origin, ownership, priority and " +
+			"last-update age (7d/30d/90d/older), and the 3 most recently updated. Use it for \"how many tracks\" and before " +
+			"proposing dismiss_tracks.",
 		InputSchema: mustSchema[trackFilterArgs]("get_track_counts"),
 		Access:      AccessRead,
 		Execute: func(_ context.Context, d *db.DB, call Call) (any, error) {

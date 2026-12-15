@@ -32,12 +32,10 @@ var ErrNotFound = errors.New("not found")
 func ReadTools(deps Deps) []*tools.Tool {
 	return append([]*tools.Tool{
 		readTool[reportArgs]("get_agent_report",
-			"Read the agent analytics report of one workbench (agents report JSON): totals, time, subagents, models, "+
-				"commands, hints, context, skills (used rows and never_used), trouble, tasks and sessions. days 0 = the whole "+
-				"retention, at most 90; agent claude or codex narrows it to one agent. sections picks the sections to return "+
-				"(all when omitted); limit cuts every list section to that many rows (default 50, at most 200; the rest is "+
-				"counted in <section>_more). A result too big for one read is refused with each section's size: ask again "+
-				"for fewer sections.",
+			"Read one workbench's agent analytics report (agents report JSON): totals, time, subagents, models, "+
+				"commands, hints, context, skills (used rows and never_used), trouble, tasks and sessions. Rows past "+
+				"limit are counted in <section>_more. Too big for one read: refused with each section's size; ask for "+
+				"fewer sections.",
 			func(ctx context.Context, d *db.DB, b tools.Binding, a reportArgs) (any, error) {
 				wb, err := reportScope(d, b, &a)
 				if err != nil {
@@ -50,9 +48,8 @@ func ReadTools(deps Deps) []*tools.Tool {
 				return shapeReport(rep, reportMeta, a.Sections, reportRows(a.Limit), retryReport)
 			}),
 		readTool[sessionListArgs]("list_agent_sessions",
-			"List one workbench's agent sessions in a period with their cost, time and PRs (the sessions section of "+
-				"get_agent_report, newest first), limit rows (default 50, at most 200; the rest counted in sessions_more). Open one "+
-				"with get_agent_session.",
+			"List one workbench's agent sessions in a period, newest first, with cost, time and PRs (get_agent_report's "+
+				"sessions section); rows past limit are counted in sessions_more.",
 			func(ctx context.Context, d *db.DB, b tools.Binding, a sessionListArgs) (any, error) {
 				ra := reportArgs{WorkbenchID: a.WorkbenchID, Days: a.Days, Agent: a.Agent}
 				wb, err := reportScope(d, b, &ra)

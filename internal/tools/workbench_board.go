@@ -44,8 +44,8 @@ type workbenchBoardView struct {
 }
 
 type workbenchBoardArgs struct {
-	IncludeClosed   bool `json:"include_closed,omitempty" jsonschema:"also list the closed (done/dismissed) targets with nothing open under them, as id, text, status and since only"`
-	IncludeArchived bool `json:"include_archived,omitempty" jsonschema:"also list the archived targets (closed long enough ago, or archived with Archive Now); implies include_closed"`
+	IncludeClosed   bool `json:"include_closed,omitempty" jsonschema:"also list closed (done/dismissed) targets with nothing open under them, briefly (id, text, status, since)"`
+	IncludeArchived bool `json:"include_archived,omitempty" jsonschema:"also list archived targets (closed long enough ago, or archived with Archive Now); implies include_closed"`
 }
 
 // NewWorkbenchBoard returns the bound workbench's target tree with comment
@@ -55,11 +55,10 @@ type workbenchBoardArgs struct {
 func NewWorkbenchBoard() *Tool {
 	return &Tool{
 		Name: WorkbenchBoardTool,
-		Description: "The workbench board: the target tree (ids, status and since when, priority, progress, comment counters; " +
-			"siblings sorted by priority, then status). Read it before changing the board. By default it lists open work " +
-			"and the closed targets above it; other closed targets are counted (closed_children per target, closed in " +
-			"total) and archived ones too (archived_children, archived). include_closed lists the closed ones briefly, " +
-			"include_archived the archived ones as well; get_target #id reads any target.",
+		Description: "The workbench board: the target tree (ids, status and since when, priority, progress, comment " +
+			"counters; siblings by priority, then status). Read it before changing the board. By default: open work " +
+			"and the closed targets above it; other closed and archived targets are only counted (closed_children " +
+			"and closed, archived_children and archived). get_target #id reads any target.",
 		InputSchema: mustSchema[workbenchBoardArgs](WorkbenchBoardTool),
 		Access:      AccessRead,
 		Surfaces:    workbenchSurfaces,

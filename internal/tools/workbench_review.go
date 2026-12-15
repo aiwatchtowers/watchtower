@@ -51,9 +51,8 @@ type reviewView struct {
 func NewGetReview() *Tool {
 	return &Tool{
 		Name: "get_review",
-		Description: "Read a review round the owner sent from Watchtower's diff reviewer: every comment with its file, " +
-			"lines, the quoted code and the owner's text. Answer each comment with reply_review_comment and fix the code; the " +
-			"line 'Review round #N sent' or the session brief names the round.",
+		Description: "Read a review round the owner sent from the diff reviewer: every comment with its file, lines, " +
+			"the quoted code and the owner's text.",
 		InputSchema: mustSchema[getReviewArgs]("get_review"),
 		Access:      AccessRead,
 		Surfaces:    workbenchSurfaces,

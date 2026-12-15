@@ -190,29 +190,21 @@ func TestAskOwnerLongSummaryOnAReviewOrCheckIsPlain(t *testing.T) {
 func TestAskOwnerSchemaTeachesTheReviewRoute(t *testing.T) {
 	tool := NewAskOwner(func() string { return "" }, nil, nil)
 	for prop, want := range map[string]string{
-		"kind": "review (the owner reads a document of this folder and approves or requests changes; a review with " +
-			"questions and doc_type other is answered by its questions, no verdict), check (the owner runs a " +
-			"checklist) or question (the owner picks answers)",
-		"summary": "the context the owner needs, at most 2000 characters; longer context goes in a .md file of " +
-			"this folder filed as kind review with doc_type other and questions",
-		"questions": "up to 4 questions (1-4 for kind question), each with 2-4 options; multi allows several " +
-			"labels. On a review with doc_type other they are the decision: answering them is the answer",
-		"doc_type": "review only: design | spec | plan | other; design = a mockup or a layout to approve before " +
-			"the spec (a Markdown file that links it), named on every round; file them in the order design, spec, " +
-			"plan, the next one only after an approval; a spec or plan gets an independent reviewer agent before " +
-			"the owner opens it; a design, spec or plan always needs a verdict (default: from the path, never " +
-			"design — a file under specs/ or named *-design.md is a spec, so pass other for a decision document)",
+		"kind": "review (the owner approves a document or requests changes; with doc_type other and questions " +
+			"the owner answers them, no verdict), check (runs a checklist) or question (picks answers)",
+		"summary": "the context the owner needs, at most 2000 characters; longer goes in a .md file (kind review, " +
+			"doc_type other, questions)",
+		"questions": "up to 4 (1-4 for kind question), each with 2-4 options; multi allows several labels. On a " +
+			"review with doc_type other they are the decision",
+		"doc_type": "review only: design | spec | plan (each needs a verdict) | other. Default from the path, " +
+			"never design: under specs/ or *-design.md is a spec, so pass other for a decision document",
 	} {
 		p := tool.InputSchema.Properties[prop]
 		require.NotNil(t, p, prop)
 		assert.Equal(t, want, p.Description, prop)
 	}
-	assert.Equal(t, "Ask the owner for a document review (kind review, doc_path), a check they run (kind check, "+
-		"checklist) or a decision (kind question, questions). A decision that needs more context than summary holds "+
-		"is a review of a .md file of this folder with doc_type other and questions: the owner reads it and answers "+
-		"the questions, without a verdict. Returns at once with the ask id — do not wait: the answer reaches this "+
-		"session as a typed line; read it with get_ask. A follow-up round names the earlier ask in previous_ask_id "+
-		"(and what changed in changes). Applied immediately.", tool.Description)
+	assert.Equal(t, "Ask the owner for a review, a check or a decision (kind). Returns at once with the ask id — do not wait: the "+
+		"answer reaches this session as a typed line; read it with get_ask. Applied immediately.", tool.Description)
 }
 
 func TestAskOwner_TheOpenCapIsTheAgentFacingText(t *testing.T) {

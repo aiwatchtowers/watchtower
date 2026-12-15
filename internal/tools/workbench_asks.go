@@ -258,19 +258,19 @@ func nullID(id int64) sql.NullInt64 {
 // ---- ask_owner ---------------------------------------------------------
 
 type askOwnerArgs struct {
-	Kind          string               `json:"kind" jsonschema:"review (the owner reads a document of this folder and approves or requests changes; a review with questions and doc_type other is answered by its questions, no verdict), check (the owner runs a checklist) or question (the owner picks answers)"`
+	Kind          string               `json:"kind" jsonschema:"review (the owner approves a document or requests changes; with doc_type other and questions the owner answers them, no verdict), check (runs a checklist) or question (picks answers)"`
 	Title         string               `json:"title" jsonschema:"what you ask, at most 120 characters"`
-	Summary       string               `json:"summary,omitempty" jsonschema:"the context the owner needs, at most 2000 characters; longer context goes in a .md file of this folder filed as kind review with doc_type other and questions"`
+	Summary       string               `json:"summary,omitempty" jsonschema:"the context the owner needs, at most 2000 characters; longer goes in a .md file (kind review, doc_type other, questions)"`
 	Changes       string               `json:"changes,omitempty" jsonschema:"with previous_ask_id only: what changed since that ask, at most 1000 characters"`
 	Focus         []asks.Focus         `json:"focus,omitempty" jsonschema:"up to 5 points to look at; heading and quote (review only) anchor one in the document"`
-	Questions     []asks.Question      `json:"questions,omitempty" jsonschema:"up to 4 questions (1-4 for kind question), each with 2-4 options; multi allows several labels. On a review with doc_type other they are the decision: answering them is the answer"`
+	Questions     []asks.Question      `json:"questions,omitempty" jsonschema:"up to 4 (1-4 for kind question), each with 2-4 options; multi allows several labels. On a review with doc_type other they are the decision"`
 	Checklist     []asks.ChecklistItem `json:"checklist,omitempty" jsonschema:"check only: 1-30 steps for the owner to run"`
-	DocPath       string               `json:"doc_path,omitempty" jsonschema:"review only, required: the .md/.markdown/.txt file of this folder to review (relative or absolute); its text at this moment is what the owner sees"`
-	DocType       string               `json:"doc_type,omitempty" jsonschema:"review only: design | spec | plan | other; design = a mockup or a layout to approve before the spec (a Markdown file that links it), named on every round; file them in the order design, spec, plan, the next one only after an approval; a spec or plan gets an independent reviewer agent before the owner opens it; a design, spec or plan always needs a verdict (default: from the path, never design — a file under specs/ or named *-design.md is a spec, so pass other for a decision document)"`
-	PreviousAskID int64                `json:"previous_ask_id,omitempty" jsonschema:"an earlier ask of this workbench of the same kind this one follows up; if still open it is withdrawn as superseded"`
+	DocPath       string               `json:"doc_path,omitempty" jsonschema:"review only, required: a .md/.markdown/.txt file of this folder (relative or absolute); the owner sees its text as of now"`
+	DocType       string               `json:"doc_type,omitempty" jsonschema:"review only: design | spec | plan (each needs a verdict) | other. Default from the path, never design: under specs/ or *-design.md is a spec, so pass other for a decision document"`
+	PreviousAskID int64                `json:"previous_ask_id,omitempty" jsonschema:"the earlier ask (same kind) this one follows up; if still open it is withdrawn as superseded"`
 	TargetID      int64                `json:"target_id,omitempty" jsonschema:"the workbench target the ask is about"`
-	Level         string               `json:"level,omitempty" jsonschema:"quick (one question, 2-3 short options, answered with one tap) or full (the owner opens the ask); default: from its shape. quick on a shape that is not one is stored full with level_note saying why"`
-	ReviewReplies []reviewReply        `json:"review_replies,omitempty" jsonschema:"with previous_ask_id on a spec review the reviewer is looping with you: one reply per finding of get_spec_review — fixed (optional note) or disagree (reason required)"`
+	Level         string               `json:"level,omitempty" jsonschema:"quick (one question, 2-3 short options, one tap) or full; default from the shape; quick on another shape is stored full (level_note says why)"`
+	ReviewReplies []reviewReply        `json:"review_replies,omitempty" jsonschema:"with previous_ask_id in a spec review loop: one reply per get_spec_review finding"`
 	Reason        string               `json:"reason" jsonschema:"one sentence: why you need the owner now"`
 }
 
@@ -315,12 +315,8 @@ func (e ErrSpecReviewSkipped) Error() string { return e.Reason }
 func NewAskOwner(sessionEnv func() string, launch SpecReviewLauncher, wake func()) *Tool {
 	return &Tool{
 		Name: "ask_owner",
-		Description: "Ask the owner for a document review (kind review, doc_path), a check they run (kind check, " +
-			"checklist) or a decision (kind question, questions). A decision that needs more context than summary " +
-			"holds is a review of a .md file of this folder with doc_type other and questions: the owner reads it and " +
-			"answers the questions, without a verdict. Returns at once with the ask id — do not wait: " +
-			"the answer reaches this session as a typed line; read it with get_ask. A follow-up round names the " +
-			"earlier ask in previous_ask_id (and what changed in changes). Applied immediately.",
+		Description: "Ask the owner for a review, a check or a decision (kind). Returns at once with the ask id — do not wait: " +
+			"the answer reaches this session as a typed line; read it with get_ask. Applied immediately.",
 		InputSchema: mustSchema[askOwnerArgs]("ask_owner"),
 		Access:      AccessWrite,
 		Surfaces:    workbenchSurfaces,

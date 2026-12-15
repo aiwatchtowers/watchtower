@@ -19,16 +19,16 @@ import (
 // ---- create_targets ----------------------------------------------------
 
 type newTargetItem struct {
-	Key       string   `json:"key,omitempty" jsonschema:"a short handle for this item, unique in the call, so a later item can name it as parent_key"`
+	Key       string   `json:"key,omitempty" jsonschema:"a handle unique in the call, for a later item's parent_key"`
 	Text      string   `json:"text" jsonschema:"the target title, imperative, at most 200 characters"`
 	Intent    string   `json:"intent,omitempty" jsonschema:"why it matters / what done means; for a plan task, the plan path and task number"`
 	Priority  string   `json:"priority,omitempty" jsonschema:"high | medium | low; default medium"`
 	ParentID  int64    `json:"parent_id,omitempty" jsonschema:"an existing target of this workbench to nest under"`
 	ParentKey string   `json:"parent_key,omitempty" jsonschema:"the key of an EARLIER item in this call to nest under"`
-	Images    []string `json:"images,omitempty" jsonschema:"absolute paths of image files (PNG, JPEG, GIF or WebP, at most 5 MB each) to attach, e.g. a screenshot the owner shared in the message this target comes from; Watchtower keeps its own copy"`
-	Branch    string   `json:"branch,omitempty" jsonschema:"the local git branch the work happens on (e.g. feature/x, no origin/ prefix), if already known"`
-	PR        string   `json:"pr,omitempty" jsonschema:"the pull request (number or URL), if already open"`
-	Folder    string   `json:"folder,omitempty" jsonschema:"the bench folder the work is in (its name or path, from workbench_info); default with a branch or pr: this session's folder"`
+	Images    []string `json:"images,omitempty" jsonschema:"absolute paths of PNG, JPEG, GIF or WebP files to attach"`
+	Branch    string   `json:"branch,omitempty" jsonschema:"the local git branch of the work (e.g. feature/x, no origin/), if known"`
+	PR        string   `json:"pr,omitempty" jsonschema:"the pull request (number or URL), if open"`
+	Folder    string   `json:"folder,omitempty" jsonschema:"the bench folder (name or path, from workbench_info); default with a branch or pr: this session's folder"`
 }
 
 type createTargetsArgs struct {
@@ -50,11 +50,9 @@ func NewCreateTargets(store workbenchfiles.Store, sessionEnv func() string) *Too
 	return &Tool{
 		Name: "create_targets",
 		Description: "Create targets on this workbench's board in one all-or-nothing call — e.g. a feature " +
-			"target plus one sub-target per plan task. Nest with parent_id (an existing target of this " +
-			"workbench) or parent_key (the key of an earlier item in the same call). Optional priority " +
-			"high | medium | low (default medium). Optional images: absolute paths of image files to " +
-			"attach to that target (PNG, JPEG, GIF or WebP, at most 5 MB each); the git branch / pull request " +
-			"carrying the work (branch, pr) and the bench folder it is in (folder; default this session's). Applied immediately.",
+			"target plus one sub-target per plan task. Nest with parent_id (an existing target) or parent_key " +
+			"(an earlier item's key). Each item may carry a priority (default medium), images to attach, its " +
+			"branch and pr, and its bench folder (folder; default this session's). Applied immediately.",
 		InputSchema: mustSchema[createTargetsArgs]("create_targets"),
 		Access:      AccessWrite,
 		Surfaces:    workbenchSurfaces,
@@ -317,7 +315,7 @@ type updateTargetArgs struct {
 	TargetID int64  `json:"target_id" jsonschema:"the workbench target to change"`
 	Status   string `json:"status,omitempty" jsonschema:"todo | in_progress | in_review | blocked | done | dismissed"`
 	// Column moves the card to a board column (PROJ-19): nil leaves it.
-	Column   *string  `json:"column,omitempty" jsonschema:"move the card to this board column (title from the brief or workbench_info, or its id); sets the status to the column's category; \"\" = first column of its status"`
+	Column   *string  `json:"column,omitempty" jsonschema:"a board column (title from the brief or workbench_info, or id); sets the status to its category; \"\" = first column of its status"`
 	Progress *float64 `json:"progress,omitempty" jsonschema:"0.0 to 1.0; set after status (a status change resets a leaf's progress)"`
 	Text     string   `json:"text,omitempty" jsonschema:"new title, at most 200 characters"`
 	Intent   string   `json:"intent,omitempty" jsonschema:"new intent"`
@@ -325,10 +323,10 @@ type updateTargetArgs struct {
 	// ParentID moves the target (board #186): nil leaves it, 0 = top level.
 	ParentID *int64 `json:"parent_id,omitempty" jsonschema:"move under this target of the workbench; 0 moves it to the top level"`
 	// AddImages / RemoveImageIDs attach and detach images (board target #117).
-	AddImages      []string `json:"add_images,omitempty" jsonschema:"absolute paths of image files (PNG, JPEG, GIF or WebP, at most 5 MB each) to attach"`
-	Branch         *string  `json:"branch,omitempty" jsonschema:"the local git branch carrying the work (e.g. feature/x, no origin/ prefix); \"\" clears it"`
+	AddImages      []string `json:"add_images,omitempty" jsonschema:"absolute paths of PNG, JPEG, GIF or WebP files to attach"`
+	Branch         *string  `json:"branch,omitempty" jsonschema:"the local git branch of the work (e.g. feature/x, no origin/); \"\" clears it"`
 	PR             *string  `json:"pr,omitempty" jsonschema:"the pull request (number or URL); \"\" clears it"`
-	Folder         string   `json:"folder,omitempty" jsonschema:"the bench folder the work is in (its name or path, from workbench_info); setting a branch or pr without it stores this session's folder"`
+	Folder         string   `json:"folder,omitempty" jsonschema:"the bench folder (name or path, from workbench_info); setting a branch or pr without it stores this session's folder"`
 	RemoveImageIDs []int64  `json:"remove_image_ids,omitempty" jsonschema:"ids of this target's images to detach (from get_target)"`
 	Reason         string   `json:"reason" jsonschema:"one sentence: why, e.g. 'task 3 passed review'"`
 }
@@ -340,14 +338,10 @@ type updateTargetArgs struct {
 func NewUpdateTarget(store workbenchfiles.Store, sessionEnv func() string) *Tool {
 	return &Tool{
 		Name: "update_target",
-		Description: "Change a target on this workbench's board: status (todo, in_progress, in_review, blocked, done, " +
-			"dismissed; in_review while the work is being reviewed), progress (0..1), title, intent or priority (high, medium, low); " +
-			"attach images (add_images: absolute paths of PNG, JPEG, GIF or WebP files, at most 5 MB each) or detach them " +
-			"(remove_image_ids, from get_target); set the git branch / pull request carrying the work (branch, pr; " +
-			"\"\" clears one) and the bench folder it is in (folder: a name or path; a branch or pr set without it takes this " +
-			"session's folder); move it under another target of this workbench (parent_id; 0 = top level — never under " +
-			"itself or one of its sub-targets); move the card to a board column the owner defined (column: its title or id; it sets " +
-			"the status too). Applied immediately.",
+		Description: "Change a target on this workbench's board: status, progress, title, intent, priority, images " +
+			"(add_images, remove_image_ids), branch, pr and bench folder (folder; a branch or pr set without it takes this session's folder); " +
+			"move it under another target (parent_id; 0 = top level — never under itself or one of its sub-targets) or " +
+			"to a board column the owner defined (column; it sets the status too). Applied immediately.",
 		InputSchema: mustSchema[updateTargetArgs]("update_target"),
 		Access:      AccessWrite,
 		Surfaces:    workbenchSurfaces,

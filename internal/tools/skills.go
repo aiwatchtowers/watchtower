@@ -17,7 +17,7 @@ import (
 const skillsNotConfiguredMsg = "skills are not available: no skills directory is configured for this session"
 
 type loadSkillArgs struct {
-	Name string `json:"name" jsonschema:"skill name exactly as listed in the AVAILABLE SKILLS block (lowercase letters, digits and dashes)"`
+	Name string `json:"name" jsonschema:"the name exactly as the AVAILABLE SKILLS block lists it"`
 }
 
 // loadSkillResult is the tool payload: the instructions plus enough metadata
