@@ -144,7 +144,7 @@ func Compose(ctx context.Context, d *db.DB, conv int64, turnID, text string, fro
 // text db.CheckinTriggerText), and with tools the rules say what a check-in
 // may do (checkinToolRules: only proposals, each a card), never the owner
 // turn's chatToolRules. An owner's rerun of a check-in is the owner's turn
-// and composes with Compose.
+// and composes with ComposeCheckinRerun.
 func ComposeCheckin(ctx context.Context, d *db.DB, conv int64, turnID string, trigger int64, withTools bool,
 	activity ActivityFunc, live func(context.Context) (map[int64]bool, error), logf func(string, ...any)) (system, prompt string,
 	workbench int64, anchor db.ChatAnchor, err error) {
@@ -156,8 +156,8 @@ func ComposeCheckin(ctx context.Context, d *db.DB, conv int64, turnID string, tr
 }
 
 // ComposeCheckinRerun is Compose for the owner's Retry or Regenerate of a
-// check-in turn: the owner's tool rules, but no question card, since a
-// check-in's only ask is the owner-ask fence (checkinRerunAskRules).
+// check-in turn: the owner's tool rules, but no question card: a rerun asks
+// in plain text (checkinRerunAskRules), never through a question card.
 func ComposeCheckinRerun(ctx context.Context, d *db.DB, conv int64, turnID string, trigger int64, withTools bool,
 	activity ActivityFunc, live func(context.Context) (map[int64]bool, error), logf func(string, ...any)) (system, prompt string,
 	workbench int64, anchor db.ChatAnchor, err error) {
