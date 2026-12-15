@@ -103,21 +103,22 @@ final class TuneChatClient: ChatClient {
     /// The relay's echo takes a round trip: the bubble shows at once.
     var provisionalDrawDelay: Duration { .zero }
 
-    /// A pick the hub confirmed, shown until a record that differs from the one it was confirmed over arrives (the
-    /// hub stores the pick before the turn starts, so the next record carries it, or the Mac's later change): the pill
-    /// never flashes back to the old model between the answer and that record.
+    /// A pick the hub confirmed, shown until the first record that arrives after the answer (the hub stored the pick
+    /// before the turn started, so that record is the chat's truth, whatever its routing): the pill never flashes back
+    /// to the old model between the answer and that record. A newer confirmed pick replaces an earlier hold.
     private struct HeldPick {
         let pick: ChatRouting
-        let baseline: ChatRouting?
+        /// The record the answer came over; any other record ends the hold.
+        let over: TuneFeed?
     }
 
     @ObservationIgnored private var heldPicks: [Int64: HeldPick] = [:]
 
-    /// The pick to show over `tune`'s routing, if any; a record that moved on from the baseline lets it go.
+    /// The pick to show over `tune`'s routing, if any; a record that is not the one the hold began over lets it go.
     private func shownPick(_ tune: TuneFeed) -> ChatRouting? {
         let id = tune.feed.conversation.id
         guard let held = heldPicks[id] else { return nil }
-        guard tune.routing == held.baseline else {
+        guard tune == held.over else {
             heldPicks[id] = nil
             return nil
         }
@@ -127,8 +128,7 @@ final class TuneChatClient: ChatClient {
     /// The hub stored `routing` for `conversation` (it answered the turn, or refused it busy: the pick is written before
     /// the turn spawns): show it, and let the composer's carried pick go.
     private func confirmed(_ routing: ChatRouting, conversation: Int64) {
-        let baseline = tuneFeed(conversation)?.routing
-        if baseline != routing { heldPicks[conversation] = HeldPick(pick: routing, baseline: baseline) }
+        heldPicks[conversation] = HeldPick(pick: routing, over: tuneFeed(conversation))
         snapshotChanged()
         pickSettled(routing)
     }
@@ -319,13 +319,14 @@ final class TuneChatClient: ChatClient {
                 // A chat the hub no longer has is not asked for again.
                 repeats.stop(watch.conversation)
                 watch.gone = true
-                watch.goneOn = snapshot.tuneFeeds[watch.conversation]
-                    .map { Self.chatFeed($0, deviceID: deviceID, routing: shownPick($0)) } ?? watch.shown
+                watch.goneOn = snapshot.tuneFeeds[watch.conversation].map { Self.chatFeed($0, deviceID: deviceID) } ?? watch.shown
                 watch.shown = nil
                 watch.continuation.yield(.gone)
             } else if let tune = snapshot.tuneFeeds[watch.conversation] {
+                // A gone chat is compared without the pill's overlay: a late answer must not bring it back.
+                let plain = Self.chatFeed(tune, deviceID: deviceID)
                 let feed = Self.chatFeed(tune, deviceID: deviceID, routing: shownPick(tune))
-                guard feed != watch.shown, !(watch.gone && feed == watch.goneOn) else { continue }
+                guard feed != watch.shown, !(watch.gone && plain == watch.goneOn) else { continue }
                 if watch.gone {
                     let conversation = watch.conversation
                     repeats.start(conversation, every: Self.repeatInterval, sleep: sleep) { [weak self] in self?.requestFeed(conversation) }
@@ -426,9 +427,11 @@ final class TuneChatClient: ChatClient {
             []
         }
         if let over = ComposerAttachment.overCap(files) { return over }
-        // Only a Retry or a Regenerate takes the composer's pick as its own: a send, an edit and a queued message carry
-        // what was chosen when they were made (a pick made after a message was queued is not that message's).
-        let routing = watchman == nil ? nil : request.routing ?? (mode == .regenerate ? pendingPick() : nil)
+        // A Retry, a Regenerate and a fixed answer (a question card's: a send with no draft) take the composer's pick as
+        // their own; a send, an edit and a queued message carry what they were given when they were made (a pick made
+        // after a message was queued is not that message's).
+        let takesPick = mode == .regenerate || (mode == .send && request.draft == nil)
+        let routing = watchman == nil ? nil : request.routing ?? (takesPick ? pendingPick() : nil)
         let send = ChatSendCoordinator.Request(
             conversationID: request.conversationID, mode: mode, messageID: mode == .send ? nil : request.messageID,
             text: mode == .regenerate ? "" : request.text, attachments: files,

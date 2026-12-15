@@ -175,8 +175,9 @@ final class TuneChatPaneRoutingTests: WatchmanBranchHarness {
         _ = try await finished(again)
     }
 
-    /// A lost answer and a relaunch: the send's params go through the real outbox (persisted, then read by a fresh
-    /// outbox on the same store), and what it replays still carries the routing the first try had.
+    /// A lost answer and a relaunch: the send's params are kept by the real outbox; a fresh outbox on the same store
+    /// (the next launch, on a new transport) writes them again, and the action the hub receives still carries the
+    /// routing, the client key and the text of the first try.
     func testOutboxResendRepeatsTheRouting() async throws {
         let center = ChatFixture.center(recorder, sleeper: sleeper)
         let made = try await openedWatchman(center, record())
@@ -188,13 +189,20 @@ final class TuneChatPaneRoutingTests: WatchmanBranchHarness {
         let firstKey = try TuneTurnParams(wireParams: sent.params).clientKey
 
         let store = try makePoolStore()
-        let outbox = ActionOutbox(transport: try TestPhone.transport(), store: store, deviceID: DemoSeed.device.deviceID)
-        try await outbox.enqueue(kind: .tuneTurn, entityRecordName: nil, params: sent.params)
-        // Killed. A fresh outbox on the same store finds the row, as the next launch does.
-        let relaunched = ActionOutbox(transport: try TestPhone.transport(), store: store, deviceID: DemoSeed.device.deviceID)
-        _ = relaunched
-        let rows = try store.pendingActions()
-        let replayed = try TuneTurnParams(wireParams: try XCTUnwrap(rows.first { $0.action.kind == .tuneTurn }).action.params)
+        try store.enableOrderedActions()
+        let before = ActionOutbox(transport: try TestPhone.transport(), store: store, deviceID: DemoSeed.device.deviceID)
+        try await before.enqueue(kind: .tuneTurn, entityRecordName: nil, params: sent.params)
+        await before.drain()
+        // Killed. The next launch has a fresh outbox on the same store and a new transport: nothing reached it yet.
+        let wire = InMemoryCloudTransport()
+        let relaunched = ActionOutbox(transport: try TestPhone.transport(over: wire), store: store, deviceID: DemoSeed.device.deviceID)
+        let rowsBack = try await relaunched.resendUnechoed(onNewTransport: .relay)
+        XCTAssertEqual(rowsBack, 1)
+        _ = try await relaunched.flush()
+        let onWire = try await TestPhone.hub(over: wire).changes(in: .relay, since: nil).changed
+        let actions = onWire.filter { $0.kind == RelayRecordKind.action.rawValue }
+        let received = try actions.map { try RelayCoder.makeDecoder().decode(ActionRequestPayload.self, from: $0.payload) }
+        let replayed = try TuneTurnParams(wireParams: try XCTUnwrap(received.first { $0.kind == .tuneTurn }).params)
         XCTAssertEqual(replayed.routing, pinned("codex"))
         XCTAssertEqual(replayed.clientKey, firstKey)
         XCTAssertEqual(replayed.text, "Use the other model")
@@ -241,9 +249,9 @@ final class TuneChatPaneRoutingTests: WatchmanBranchHarness {
         XCTAssertEqual(made.composer.routing, pinned("codex"))
     }
 
-    /// The pill keeps the confirmed choice until a record that moved on arrives: no flash back to the old model
-    /// between the answer and the fresh record.
-    func testPillKeepsTheConfirmedPickUntilTheRecordMovesOn() async throws {
+    /// The pill keeps the confirmed choice until the first record after the answer, whatever its routing (the Mac
+    /// switching back to the old model shows too), and never flashes back before it.
+    func testPillKeepsTheConfirmedPickUntilTheFirstRecordAfterTheAnswer() async throws {
         let center = ChatFixture.center(recorder, sleeper: sleeper)
         let made = try await openedWatchman(center, record())
         made.routing.selectProvider("codex")
@@ -254,14 +262,81 @@ final class TuneChatPaneRoutingTests: WatchmanBranchHarness {
         _ = try await finished(send)
         XCTAssertNil(made.composer.routing)
         try await pollBounded({ made.routing.provider == "codex" }, "the confirmed pick shows")
-        // A record still over the old model (the turn running) does not bring it back.
-        publish(center, record(routing: ChatRouting(mode: "auto"), running: true))
         for _ in 0..<50 { await Task.yield() }
-        XCTAssertEqual(made.routing.provider, "codex")
-        publish(center, record(routing: pinned("codex"), running: true))
-        try await pollBounded({ made.routing.provider == "codex" && !made.routing.automatic }, "the record shows it")
+        XCTAssertEqual(made.routing.provider, "codex", "no flash back before a record")
+        // The first record after the answer is the truth, here the Mac's switch back to Auto.
+        publish(center, record(routing: ChatRouting(mode: "auto"), running: true))
+        try await pollBounded({ made.routing.automatic }, "the record shows")
+    }
+
+    /// The Mac changed the model before the answer arrived: the phone's confirmed pick shows only until the next
+    /// record, which is the Mac's.
+    func testMacChangeBeforeTheAnswerShowsWithTheNextRecord() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let made = try await openedWatchman(center, record())
+        made.routing.selectProvider("codex")
+        made.composer.draft = "Use the other model"
+        let send = Task { await made.composer.send() }
+        try await pollBounded({ self.recorder.sent.contains { $0.kind == .tuneTurn } }, "tune_turn sent")
         publish(center, record(routing: pinned("claude")))
-        try await pollBounded({ made.routing.provider == "claude" }, "a later Mac change shows")
+        center.receiveApplied(applied(try sentIndex(.tuneTurn), .tuneTurn, ["owner_message_id": .integer(4)]))
+        _ = try await finished(send)
+        try await pollBounded({ made.routing.provider == "codex" }, "the confirmed pick shows after the answer")
+        publish(center, record(routing: pinned("claude"), running: true))
+        try await pollBounded({ made.routing.provider == "claude" }, "the next record shows")
+    }
+
+    /// Codex, then Auto: the later confirmed pick replaces the earlier hold, so the pill shows Auto while the record
+    /// has not moved.
+    func testANewerConfirmedPickReplacesTheEarlierHold() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let made = try await openedWatchman(center, record())
+        made.routing.selectProvider("codex")
+        made.composer.draft = "One"
+        let first = Task { await made.composer.send() }
+        try await pollBounded({ (try? self.recorder.params(TuneTurnParams.self).count) == 1 }, "first sent")
+        center.receiveApplied(applied(try sentIndex(.tuneTurn), .tuneTurn, ["owner_message_id": .integer(4)]))
+        _ = try await finished(first)
+        try await pollBounded({ made.routing.provider == "codex" }, "codex held")
+        made.routing.selectAutomatic()
+        made.composer.draft = "Two"
+        let second = Task { await made.composer.send() }
+        try await pollBounded({ (try? self.recorder.params(TuneTurnParams.self).count) == 2 }, "second sent")
+        center.receiveApplied(applied(try sentIndex(.tuneTurn), .tuneTurn, ["owner_message_id": .integer(5)]))
+        _ = try await finished(second)
+        try await pollBounded({ made.routing.automatic }, "Auto shows, not the old Codex hold")
+    }
+
+    /// A question card's answer (a send with no draft) takes the composer's pending pick as a typed send does.
+    func testAQuestionCardAnswerCarriesThePendingPick() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let made = try await openedWatchman(center, record())
+        made.routing.selectProvider("codex")
+        let answer = Task { await made.composer.sendFixed("Yes, go on") }
+        try await pollBounded({ (try? self.recorder.params(TuneTurnParams.self).count) == 1 }, "tune_turn sent")
+        let turn = try XCTUnwrap(try recorder.params(TuneTurnParams.self).first)
+        XCTAssertEqual(turn.text, "Yes, go on")
+        XCTAssertEqual(turn.routing, pinned("codex"))
+        center.receiveApplied(applied(try sentIndex(.tuneTurn), .tuneTurn, ["owner_message_id": .integer(4)]))
+        _ = await answer.value
+        XCTAssertNil(made.composer.routing)
+    }
+
+    /// A chat deleted on the Mac stays gone when the answer of the last turn arrives late.
+    func testALateAnswerDoesNotBringADeletedChatBack() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let made = try await openedWatchman(center, record())
+        made.routing.selectProvider("codex")
+        made.composer.draft = "Use the other model"
+        let send = Task { await made.composer.send() }
+        try await pollBounded({ self.recorder.sent.contains { $0.kind == .tuneTurn } }, "tune_turn sent")
+        let request = try XCTUnwrap(recorder.sent.lastIndex { $0.kind == .tuneFeedRequest }) + 1
+        refuse(center, request, .notFound, "This chat no longer exists on your Mac")
+        try await pollBounded({ made.conversation.isGone }, "gone")
+        center.receiveApplied(applied(try sentIndex(.tuneTurn), .tuneTurn, ["owner_message_id": .integer(4)]))
+        _ = try await finished(send)
+        for _ in 0..<50 { await Task.yield() }
+        XCTAssertTrue(made.conversation.isGone, "the late answer does not revive it")
     }
 
     /// Only Retry and Regenerate take the composer's pick as their own: a message queued before the pick does not
