@@ -40,7 +40,7 @@ func TestCopilotGoldensRedacted(t *testing.T) {
 		if err != nil || d.IsDir() {
 			return err
 		}
-		raw, err := os.ReadFile(path)
+		raw, err := os.ReadFile(path) //nolint:gosec // G122: a read-only scan of the package's own testdata
 		if err != nil {
 			return err
 		}
