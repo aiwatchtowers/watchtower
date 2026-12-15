@@ -1,0 +1,204 @@
+// Package dbencrypt encrypts a workspace's plaintext databases in place
+// (spec §6, Stage 3 of database encryption). This file reads the state the
+// run starts from: which files are plaintext, which crash leftovers sit
+// beside them and whether a restore of the unencrypted copy is unfinished.
+// It reads file headers only and never opens SQLite.
+package dbencrypt
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+
+	"watchtower/internal/dbfile"
+)
+
+const (
+	// SuffixEncrypting names the temp beside each database: the encrypted
+	// copy before the swap, the plaintext original after it.
+	SuffixEncrypting = ".encrypting"
+	// LockFile is the flock that lets one run at a time touch the files.
+	LockFile = "dbencrypt.lock"
+	// RestoreMarker records an unfinished or finished restore of the
+	// unencrypted copy (spec §6.3.1).
+	RestoreMarker = "dbencrypt.restore"
+
+	// RestoreRestoring and RestoreRestored are the marker's states.
+	RestoreRestoring = "restoring"
+	RestoreRestored  = "restored"
+)
+
+// Files are the databases the step encrypts, in the order it handles them.
+var Files = []string{"watchtower.db", "agentlog.db"}
+
+// FileState is what the files on disk say about one database.
+type FileState struct {
+	Name string
+	// Main is the header state of the database itself.
+	Main dbfile.State
+	// TempExists says whether Name+SuffixEncrypting exists at all; Temp is
+	// its header state, Absent for a zero-byte file as for none.
+	TempExists bool
+	Temp       dbfile.State
+	// Restoring is set when the workspace carries a "restoring" marker.
+	Restoring bool
+}
+
+// Action is what a run must do for one file, read from its FileState
+// (spec §6.3's table).
+type Action int
+
+const (
+	// ActionNone: nothing to do (already encrypted, or no database yet).
+	ActionNone Action = iota
+	// ActionEncrypt: a plaintext database and no temp.
+	ActionEncrypt
+	// ActionCleanThenEncrypt: a plaintext database and a temp of any
+	// content: crashed before the swap; delete the temp, then encrypt.
+	ActionCleanThenEncrypt
+	// ActionRetire: an encrypted database beside the plaintext original:
+	// crashed after the swap, before the retire.
+	ActionRetire
+	// ActionCleanTemp: an encrypted database beside a temp that is not
+	// plaintext (the retired, zeroed file, a zero-byte file or a copy):
+	// crashed during the retire.
+	ActionCleanTemp
+	// ActionFinishRestore: under a "restoring" marker, a plaintext database
+	// beside the encrypted file the restore swapped back: the restore must
+	// finish and set the encrypted file aside, never delete it.
+	ActionFinishRestore
+)
+
+// String names the action for messages and test output.
+func (a Action) String() string {
+	switch a {
+	case ActionNone:
+		return "none"
+	case ActionEncrypt:
+		return "encrypt"
+	case ActionCleanThenEncrypt:
+		return "clean_then_encrypt"
+	case ActionRetire:
+		return "retire"
+	case ActionCleanTemp:
+		return "clean_temp"
+	case ActionFinishRestore:
+		return "finish_restore"
+	}
+	return fmt.Sprintf("Action(%d)", int(a))
+}
+
+// Action maps the file's state to what a run does with it. A missing or
+// zero-byte database is a new one (a fresh install, or no agent log yet), so
+// nothing is due whatever sits beside it.
+func (f FileState) Action() Action {
+	switch f.Main {
+	case dbfile.Plaintext:
+		switch {
+		case !f.TempExists:
+			return ActionEncrypt
+		case f.Restoring && f.Temp == dbfile.Encrypted:
+			return ActionFinishRestore
+		default:
+			return ActionCleanThenEncrypt
+		}
+	case dbfile.Encrypted:
+		switch {
+		case !f.TempExists:
+			return ActionNone
+		case f.Temp == dbfile.Plaintext:
+			return ActionRetire
+		default:
+			return ActionCleanTemp
+		}
+	case dbfile.Absent:
+	}
+	return ActionNone
+}
+
+// Inspect reads the state of every file in Files under dir, in Files' order,
+// and the restore marker. Any file it cannot read, a torn marker included,
+// is an error: a guess here could delete the only good copy.
+func Inspect(dir string) ([]FileState, error) {
+	restore, err := ReadRestore(dir)
+	if err != nil {
+		return nil, err
+	}
+	restoring := restore != nil && restore.State == RestoreRestoring
+
+	states := make([]FileState, 0, len(Files))
+	for _, name := range Files {
+		s := FileState{Name: name, Restoring: restoring}
+		if s.Main, err = dbfile.Classify(filepath.Join(dir, name)); err != nil {
+			return nil, fmt.Errorf("dbencrypt: inspect: %w", err)
+		}
+		temp := filepath.Join(dir, name+SuffixEncrypting)
+		switch _, err := os.Lstat(temp); {
+		case err == nil:
+			s.TempExists = true
+		case !errors.Is(err, fs.ErrNotExist):
+			return nil, fmt.Errorf("dbencrypt: inspect %s: %w", temp, err)
+		}
+		if s.TempExists {
+			if s.Temp, err = dbfile.Classify(temp); err != nil {
+				return nil, fmt.Errorf("dbencrypt: inspect: %w", err)
+			}
+		}
+		states = append(states, s)
+	}
+	return states, nil
+}
+
+// Due reports whether a run has work: any file with an action, or a pending
+// key sidecar beside an encrypted watchtower.db (crashed before the sidecar
+// was committed; the run commits it, spec §6.3's last row).
+func Due(states []FileState, pendingSidecar bool) bool {
+	for _, s := range states {
+		if s.Action() != ActionNone {
+			return true
+		}
+		if pendingSidecar && s.Name == Files[0] && s.Main == dbfile.Encrypted {
+			return true
+		}
+	}
+	return false
+}
+
+// Restore is the restore marker's content (spec §6.3.1 steps 4 and 8).
+type Restore struct {
+	// State is RestoreRestoring or RestoreRestored.
+	State string `json:"state"`
+	// Version is the CLI version that wrote the marker.
+	Version string `json:"version"`
+	// Stamp is the set-aside stamp the restore names its files with.
+	Stamp string `json:"stamp"`
+}
+
+// ReadRestore reads dir's restore marker. No marker is (nil, nil). A marker
+// that cannot be read or parsed, or lacks a field, is an error naming the
+// file, never read as "no marker": a torn "restoring" marker read as absent
+// would let a run delete the encrypted file the restore set out to keep.
+func ReadRestore(dir string) (*Restore, error) {
+	path := filepath.Join(dir, RestoreMarker)
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("dbencrypt: read %s: %w", path, err)
+	}
+	var r Restore
+	if err := json.Unmarshal(data, &r); err != nil {
+		return nil, fmt.Errorf("dbencrypt: torn %s: %w", path, err)
+	}
+	if r.State != RestoreRestoring && r.State != RestoreRestored {
+		return nil, fmt.Errorf("dbencrypt: torn %s: state %q", path, r.State)
+	}
+	if r.Version == "" || r.Stamp == "" {
+		return nil, fmt.Errorf("dbencrypt: torn %s: version or stamp missing", path)
+	}
+	return &r, nil
+}
