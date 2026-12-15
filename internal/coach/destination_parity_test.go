@@ -36,11 +36,20 @@ type coachDestinationPair struct {
 // copies. A module that adds, renames or drops a coach destination changes
 // the fixture (go test ./internal/coach -run TestCoachDestinationsFixture
 // -update), and the Swift parity test then fails until legacyNames follows.
+// A pair named "<destination>:<harness>" (harness.CoachDestinationName) is
+// left out: the Swift reader already names every unknown pair so.
 func TestCoachDestinationsFixture(t *testing.T) {
 	var got coachDestinationsFixture
+	generic := 0
 	for _, h := range harness.With[harness.Coach]() {
 		c, _ := harness.As[harness.Coach](h)
 		for dest, name := range c.CoachDestinations() {
+			// A pair named in the generic form needs no Swift row: the
+			// reader's fallback spells it (testUnknownPairReadsAsDestinationColonHarness).
+			if name == harness.CoachDestinationName(dest, h.ID()) {
+				generic++
+				continue
+			}
 			got.Harness = append(got.Harness, coachDestinationPair{Destination: dest, Harness: string(h.ID()), Name: name})
 		}
 	}
@@ -51,6 +60,7 @@ func TestCoachDestinationsFixture(t *testing.T) {
 		}
 		return a.Destination < b.Destination
 	})
+	require.Positive(t, generic, "Copilot's destinations take the generic name")
 	got.Neutral = append([]string(nil), db.CoachNeutralDestinations...)
 	raw, err := json.MarshalIndent(got, "", "  ")
 	require.NoError(t, err)

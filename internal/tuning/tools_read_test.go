@@ -34,6 +34,7 @@ type fixture struct {
 	reg     *tools.Registry
 	wb      int64
 	home    string
+	getenv  func(string) string // the coach env's Getenv (nil: no variables)
 	reports []reportCall
 	report  any // what the fake AgentReport returns
 	deps    Deps
@@ -63,7 +64,7 @@ func newFixture(t *testing.T) *fixture {
 			return map[string]any{"period": period}, nil
 		},
 		Now:      func() time.Time { return testNow },
-		CoachEnv: func() coach.Env { return coach.Env{Home: f.home, RepoState: gitRepoState} },
+		CoachEnv: func() coach.Env { return coach.Env{Home: f.home, Getenv: f.getenv, RepoState: gitRepoState} },
 	}
 	for _, tl := range ReadTools(deps) {
 		require.NoError(t, f.reg.Register(tl))

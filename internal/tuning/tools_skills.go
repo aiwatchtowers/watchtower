@@ -39,17 +39,40 @@ const (
 
 // skillKind is one agent's skills: the home destination, the workbench
 // folder's destination and the folder in the workbench folder that holds
-// the skills (<repoTop>/skills).
+// the skills (slash-separated). module marks a harness module's row, whose
+// home skill folders come from its Coach facet (coach.ModuleUserSkillDirs).
 type skillKind struct {
 	agent      agentkind.Kind
 	home, repo string
-	repoTop    string
+	repoSkills string
+	module     bool
 }
 
-// skillKinds has a row for every agentkind (TestSkillKinds_EveryAgent).
-var skillKinds = map[agentkind.Kind]skillKind{
-	agentkind.Claude: {agentkind.Claude, coach.DestClaudeSkillUser, coach.DestRepoClaudeSkill, ".claude"},
-	agentkind.Codex:  {agentkind.Codex, coach.DestCodexSkillUser, coach.DestRepoCodexSkill, ".agents"},
+// skillKinds has a row for every agentkind (TestSkillKinds_EveryAgent): the
+// two built-in agents', then one per harness module with skill destinations
+// (coach.ModuleSkillKinds). Built per call: the modules register in their
+// init, which may run after this package's.
+func skillKinds() map[agentkind.Kind]skillKind {
+	out := map[agentkind.Kind]skillKind{
+		agentkind.Claude: {agentkind.Claude, coach.DestClaudeSkillUser, coach.DestRepoClaudeSkill, ".claude/skills", false},
+		agentkind.Codex:  {agentkind.Codex, coach.DestCodexSkillUser, coach.DestRepoCodexSkill, ".agents/skills", false},
+	}
+	for _, m := range coach.ModuleSkillKinds() {
+		k := agentkind.Kind(m.Harness)
+		out[k] = skillKind{agent: k, home: m.User, repo: m.Repo, repoSkills: m.RepoDir, module: true}
+	}
+	return out
+}
+
+// moduleSkillKinds are the module rows of kinds, by agent id.
+func moduleSkillKinds(kinds map[agentkind.Kind]skillKind) []skillKind {
+	var out []skillKind
+	for _, a := range slices.Sorted(maps.Keys(kinds)) {
+		if kinds[a].module {
+			out = append(out, kinds[a])
+		}
+	}
+	return out
 }
 
 // unreadableSkills is the note of a skills folder that exists but could not
@@ -58,7 +81,8 @@ const unreadableSkills = "this skills folder could not be read (a symlink, or no
 
 // codexTwoFolders is the note of a Codex skill in both folders when the
 // coach's own sentence is not at hand (a copy went between the listing and
-// the read).
+// the read, so the read succeeded). A module's skill falls back to the
+// coach's sentence, coach.SkillInTwoFoldersLine, which names no folder.
 const codexTwoFolders = "Codex sees this skill in two folders — remove one copy first."
 
 // repoFolderGone is the note and the row error of a workbench folder that
@@ -71,15 +95,16 @@ func skillTools(deps Deps) []*tools.Tool {
 	return []*tools.Tool{
 		readTool[listSkillsArgs]("list_skills",
 			"List the owner's skills: global Claude Code skills (~/.claude/skills), global Codex skills "+
-				"(~/.agents/skills and the Codex home's skills), Watchtower's pack skills with the owner's overlay "+
-				"lines, and the workbench folder's .claude/skills and .agents/skills. destination is what "+
+				"(~/.agents/skills and the Codex home's skills), each other agent's home skills (Copilot: ~/.copilot/skills), "+
+				"Watchtower's pack skills with the owner's overlay lines, and the workbench folder's .claude/skills, "+
+				".agents/skills and each other agent's (Copilot: .github/skills). destination is what "+
 				"propose_tuning_edit takes for that skill; a row without one cannot be proposed (its note says why). "+
 				"Open one with get_skill.",
 			func(_ context.Context, d *db.DB, b tools.Binding, a listSkillsArgs) (any, error) {
 				return listSkills(d, deps, b, a.WorkbenchID)
 			}),
 		readTool[getSkillArgs]("get_skill",
-			"Read one skill's text and the most runes an edit may leave in it. agent claude, codex or watchtower "+
+			"Read one skill's text and the most runes an edit may leave in it. agent: a row's agent from list_skills, or watchtower "+
 				"(a pack skill: the shipped text with the owner's overlay); scope home (default) or workbench "+
 				"(the workbench folder's copy).",
 			func(_ context.Context, d *db.DB, b tools.Binding, a getSkillArgs) (any, error) {
@@ -87,8 +112,9 @@ func skillTools(deps Deps) []*tools.Tool {
 			}),
 		readTool[listSkillsArgs]("get_agent_instructions",
 			"Read the owner's agent instructions with each one's budget: ~/.claude/CLAUDE.md, the Codex AGENTS.md, "+
-				"the Claude Code allow list, the Codex rules file, and the workbench folder's CLAUDE.md, AGENTS.md "+
-				"and .watchtower/workflow.md with their git state (clean, changed or not_git).",
+				"the Claude Code allow list, the Codex rules file, and the workbench folder's CLAUDE.md, AGENTS.md, "+
+				".watchtower/workflow.md and each other agent's instruction file (Copilot: .github/copilot-instructions.md) "+
+				"with their git state (clean, changed or not_git).",
 			func(_ context.Context, d *db.DB, b tools.Binding, a listSkillsArgs) (any, error) {
 				return agentInstructions(d, deps, b, a.WorkbenchID)
 			}),
@@ -115,7 +141,7 @@ type listSkillsArgs struct {
 }
 
 type getSkillArgs struct {
-	Agent       string `json:"agent" jsonschema:"claude, codex or watchtower"`
+	Agent       string `json:"agent" jsonschema:"the agent of a list_skills row (claude, codex, copilot…) or watchtower"`
 	Name        string `json:"name" jsonschema:"the skill's folder name, from list_skills"`
 	Scope       string `json:"scope,omitempty" jsonschema:"home (default) or workbench; a pack skill takes none"`
 	WorkbenchID int64  `json:"workbench_id,omitempty" jsonschema:"with scope workbench: the workbench; omit for this workbench"`
@@ -148,7 +174,8 @@ func listSkills(d *db.DB, deps Deps, b tools.Binding, wbArg int64) ([]skillRow, 
 	if err != nil {
 		return nil, err
 	}
-	claude, codex := skillKinds[agentkind.Claude], skillKinds[agentkind.Codex]
+	kinds := skillKinds()
+	claude, codex := kinds[agentkind.Claude], kinds[agentkind.Codex]
 	out := []skillRow{}
 	unreadable := func(k skillKind, scope, path string) {
 		out = append(out, skillRow{Agent: string(k.agent), Scope: scope, Path: path, Note: unreadableSkills})
@@ -162,28 +189,46 @@ func listSkills(d *db.DB, deps Deps, b tools.Binding, wbArg int64) ([]skillRow, 
 		out = append(out, skillRow{Agent: string(claude.agent), Scope: scopeHome, Name: name,
 			Path: homePath(env.Home, coach.ClaudeSkillPath(env, name)), Destination: claude.home})
 	}
-	in := map[string][]string{}
-	for _, top := range []string{filepath.Join(env.Home, ".agents"), codexHomeOf(env.Home, env.CodexHome)} {
-		names, ok := skillNames(top, "skills")
-		if !ok {
-			unreadable(codex, scopeHome, homePath(env.Home, filepath.Join(top, "skills")))
-		}
-		for _, name := range names {
-			in[name] = append(in[name], filepath.Join(top, "skills", name, "SKILL.md"))
+	// The agents whose user skills live in more than one home folder: Codex
+	// (~/.agents/skills and its home's) and each module with a user skill
+	// destination. A skill in two of them is loaded twice, so the coach edits
+	// neither copy (ask #1202).
+	type homeSkills struct {
+		k          skillKind
+		dirs       []string
+		twoFolders string
+	}
+	homes := []homeSkills{{k: codex, twoFolders: codexTwoFolders, dirs: []string{
+		filepath.Join(env.Home, ".agents", "skills"), filepath.Join(codexHomeOf(env.Home, env.CodexHome), "skills")}}}
+	for _, k := range moduleSkillKinds(kinds) {
+		if k.home != "" {
+			homes = append(homes, homeSkills{k: k, twoFolders: coach.SkillInTwoFoldersLine,
+				dirs: coach.ModuleUserSkillDirs(env, string(k.agent))})
 		}
 	}
-	for _, name := range slices.Sorted(maps.Keys(in)) {
-		row := skillRow{Agent: string(codex.agent), Scope: scopeHome, Name: name, Destination: codex.home}
-		if len(in[name]) > 1 {
-			// Codex loads both copies; the coach refuses to edit either (ask #1202).
-			row.Destination, row.Note = "", codexTwoFolders
-			if _, err := coach.ReadText(d, env, codex.home, 0, "", name); err != nil {
-				row.Note = err.Error() // the coach's sentence, naming the real Codex home
+	for _, h := range homes {
+		in := map[string][]string{}
+		for _, dir := range h.dirs {
+			names, ok := skillNames(filepath.Dir(dir), filepath.Base(dir))
+			if !ok {
+				unreadable(h.k, scopeHome, homePath(env.Home, dir))
+			}
+			for _, name := range names {
+				in[name] = append(in[name], filepath.Join(dir, name, "SKILL.md"))
 			}
 		}
-		for _, p := range in[name] {
-			row.Path = homePath(env.Home, p)
-			out = append(out, row)
+		for _, name := range slices.Sorted(maps.Keys(in)) {
+			row := skillRow{Agent: string(h.k.agent), Scope: scopeHome, Name: name, Destination: h.k.home}
+			if len(in[name]) > 1 {
+				row.Destination, row.Note = "", h.twoFolders
+				if _, err := coach.ReadText(d, env, h.k.home, 0, "", name); err != nil {
+					row.Note = err.Error() // the coach's sentence (Codex's names its real home)
+				}
+			}
+			for _, p := range in[name] {
+				row.Path = homePath(env.Home, p)
+				out = append(out, row)
+			}
 		}
 	}
 	overlays, err := d.AllSkillPackOverlays()
@@ -205,8 +250,11 @@ func listSkills(d *db.DB, deps Deps, b tools.Binding, wbArg int64) ([]skillRow, 
 	if err != nil {
 		return nil, err
 	}
-	for _, k := range []skillKind{claude, codex} {
-		sub := filepath.Join(k.repoTop, "skills")
+	for _, k := range append([]skillKind{claude, codex}, moduleSkillKinds(kinds)...) {
+		if k.repo == "" {
+			continue
+		}
+		sub := filepath.FromSlash(k.repoSkills)
 		if fi, err := os.Lstat(folder); err != nil || !fi.IsDir() {
 			out = append(out, skillRow{Agent: string(k.agent), Scope: scopeWorkbench, Path: filepath.ToSlash(sub),
 				Note: repoFolderGone})
@@ -273,7 +321,7 @@ func getSkill(d *db.DB, deps Deps, b tools.Binding, a getSkillArgs) (*skillText,
 	}
 	switch {
 	case a.Agent != agentWatchtower && !agentkind.IsAgent(a.Agent):
-		return nil, &tools.ValidationError{Msg: fmt.Sprintf("invalid agent %q: must be claude, codex or watchtower", a.Agent)}
+		return nil, &tools.ValidationError{Msg: fmt.Sprintf("invalid agent %q: must be an agent or watchtower", a.Agent)}
 	case a.Scope != scopeHome && a.Scope != scopeWorkbench && a.Scope != scopePack:
 		return nil, &tools.ValidationError{Msg: fmt.Sprintf("invalid scope %q: must be home, workbench or (agent watchtower) pack", a.Scope)}
 	}
@@ -292,9 +340,12 @@ func getSkill(d *db.DB, deps Deps, b tools.Binding, a getSkillArgs) (*skillText,
 	if slices.Contains(devpack.PackSkillNames(), a.Name) {
 		return nil, &tools.ValidationError{Msg: a.Name + " is a Watchtower pack skill: read it with agent watchtower"}
 	}
-	k, ok := skillKinds[agentkind.Kind(a.Agent)]
+	k, ok := skillKinds()[agentkind.Kind(a.Agent)]
 	if !ok {
 		return nil, &tools.ValidationError{Msg: fmt.Sprintf("agent %s has no skill folders", a.Agent)}
+	}
+	if (a.Scope == scopeWorkbench && k.repo == "") || (a.Scope == scopeHome && k.home == "") {
+		return nil, &tools.ValidationError{Msg: fmt.Sprintf("agent %s has no %s skills", a.Agent, a.Scope)}
 	}
 	env, err := deps.coachEnv()
 	if err != nil {
@@ -309,9 +360,13 @@ func getSkill(d *db.DB, deps Deps, b tools.Binding, a getSkillArgs) (*skillText,
 		row.Destination = k.repo
 		row.Path, _ = coach.RepoRelPath(k.repo, a.Name) // the name passed the skill-name check above
 	} else {
-		// The Claude skill's path, or the one Codex copy (none when the skill
-		// is in neither or both Codex folders: the read says which).
-		if k.home == coach.DestCodexSkillUser {
+		// The Claude skill's path, or the one Codex or module copy (none when
+		// the skill is in none or two of its folders: the read says which).
+		if k.module {
+			if p, ok := coach.ModuleSkillPath(env, string(k.agent), a.Name); ok {
+				row.Path = homePath(env.Home, p)
+			}
+		} else if k.home == coach.DestCodexSkillUser {
 			if p, ok := coach.CodexSkillPath(env, a.Name); ok {
 				row.Path = homePath(env.Home, p)
 			}
@@ -422,7 +477,8 @@ func agentInstructions(d *db.DB, deps Deps, b tools.Binding, wbArg int64) ([]ins
 	if fi, err := os.Lstat(folder); err != nil || !fi.IsDir() {
 		gone = true
 	}
-	for _, dest := range []string{coach.DestRepoClaudeMD, coach.DestRepoAgentsMD, coach.DestRepoWorkflow} {
+	for _, dest := range append([]string{coach.DestRepoClaudeMD, coach.DestRepoAgentsMD, coach.DestRepoWorkflow},
+		coach.ModuleInstructionDests()...) {
 		rel, _ := coach.RepoRelPath(dest, "")
 		row := instructionRow{Destination: dest, Path: rel}
 		if gone {

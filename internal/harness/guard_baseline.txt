@@ -990,7 +990,7 @@ internal/tuning/tools_skills.go | ident DestRepoClaudeSkill | 3
 internal/tuning/tools_skills.go | ident DestRepoCodexSkill | 1
 internal/tuning/tools_skills.go | ident claude | 5
 internal/tuning/tools_skills.go | ident claudeTop | 3
-internal/tuning/tools_skills.go | ident codex | 6
+internal/tuning/tools_skills.go | ident codex | 3
 internal/tuning/tools_skills.go | ident codexHome | 6
 internal/tuning/tools_skills.go | ident codexHomeOf | 3
 internal/tuning/tools_skills.go | ident codexTwoFolders | 2

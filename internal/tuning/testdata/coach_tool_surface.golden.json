@@ -52,6 +52,14 @@
         "text": "",
         "budget_runes": 2000,
         "git": "not_git"
+      },
+      {
+        "destination": "instructions_repo:copilot",
+        "path": ".github/copilot-instructions.md",
+        "exists": false,
+        "text": "",
+        "budget_runes": 2000,
+        "git": "not_git"
       }
     ]
   },
@@ -874,7 +882,7 @@
       }
     },
     {
-      "description": "List the owner's skills: global Claude Code skills (~/.claude/skills), global Codex skills (~/.agents/skills and the Codex home's skills), Watchtower's pack skills with the owner's overlay lines, and the workbench folder's .claude/skills and .agents/skills. destination is what propose_tuning_edit takes for that skill; a row without one cannot be proposed (its note says why). Open one with get_skill.",
+      "description": "List the owner's skills: global Claude Code skills (~/.claude/skills), global Codex skills (~/.agents/skills and the Codex home's skills), each other agent's home skills (Copilot: ~/.copilot/skills), Watchtower's pack skills with the owner's overlay lines, and the workbench folder's .claude/skills, .agents/skills and each other agent's (Copilot: .github/skills). destination is what propose_tuning_edit takes for that skill; a row without one cannot be proposed (its note says why). Open one with get_skill.",
       "name": "list_skills",
       "schema": {
         "type": "object",
@@ -888,14 +896,14 @@
       }
     },
     {
-      "description": "Read one skill's text and the most runes an edit may leave in it. agent claude, codex or watchtower (a pack skill: the shipped text with the owner's overlay); scope home (default) or workbench (the workbench folder's copy).",
+      "description": "Read one skill's text and the most runes an edit may leave in it. agent: a row's agent from list_skills, or watchtower (a pack skill: the shipped text with the owner's overlay); scope home (default) or workbench (the workbench folder's copy).",
       "name": "get_skill",
       "schema": {
         "type": "object",
         "properties": {
           "agent": {
             "type": "string",
-            "description": "claude, codex or watchtower"
+            "description": "the agent of a list_skills row (claude, codex, copilot…) or watchtower"
           },
           "name": {
             "type": "string",
@@ -918,7 +926,7 @@
       }
     },
     {
-      "description": "Read the owner's agent instructions with each one's budget: ~/.claude/CLAUDE.md, the Codex AGENTS.md, the Claude Code allow list, the Codex rules file, and the workbench folder's CLAUDE.md, AGENTS.md and .watchtower/workflow.md with their git state (clean, changed or not_git).",
+      "description": "Read the owner's agent instructions with each one's budget: ~/.claude/CLAUDE.md, the Codex AGENTS.md, the Claude Code allow list, the Codex rules file, and the workbench folder's CLAUDE.md, AGENTS.md, .watchtower/workflow.md and each other agent's instruction file (Copilot: .github/copilot-instructions.md) with their git state (clean, changed or not_git).",
       "name": "get_agent_instructions",
       "schema": {
         "type": "object",
@@ -965,11 +973,11 @@
         "properties": {
           "destination": {
             "type": "string",
-            "description": "where the edit goes: prompt_addition, chat, session, procedure, claude_md_user, claude_settings_allow, claude_skill_user, codex_skill_user, codex_agents_md_user, codex_rules_allow, pack_overlay, repo_claude_md, repo_agents_md, repo_claude_skill, repo_codex_skill or repo_workflow"
+            "description": "where the edit goes: prompt_addition, chat, session, procedure, claude_md_user, claude_settings_allow, claude_skill_user, codex_skill_user, codex_agents_md_user, codex_rules_allow, pack_overlay, repo_claude_md, repo_agents_md, repo_claude_skill, repo_codex_skill, repo_workflow, or another agent's destination named by list_skills or get_agent_instructions (e.g. skill_user:copilot, instructions_repo:copilot)"
           },
           "workbench_id": {
             "type": "integer",
-            "description": "the workbench of a per-workbench destination; a repo_* destination defaults to this workbench"
+            "description": "the workbench of a per-workbench destination; a repository destination (repo_*, skill_repo:*, instructions_repo:*) defaults to this workbench"
           },
           "prompt_id": {
             "type": "string",

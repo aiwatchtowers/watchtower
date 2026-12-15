@@ -116,6 +116,9 @@ func evaluate(h harness.Harness, fx Fixtures, tmp string) (*result, error) {
 		cells, gs := planUsageCells(h, fx)
 		r.cells, r.goldens = append(r.cells, cells...), append(r.goldens, gs...)
 	}
+	if c, ok := harness.As[harness.Coach](h); ok {
+		r.cells = append(r.cells, coachCells(c)...)
+	}
 	r.cells = append(r.cells, setupCells(h, fx, tmp)...)
 	slices.SortFunc(r.cells, func(a, b cell) int { return strings.Compare(a.id, b.id) })
 	return r, nil

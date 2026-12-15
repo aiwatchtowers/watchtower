@@ -70,6 +70,9 @@ codex/stream turn-cap-text pass
 codex/stream two-messages pass
 codex/stream usage-cache pass
 # Cells: pass, or unsupported with the module's reason.
+coach/destinations pass
+coach/instruction-files pass
+coach/skill-folders pass
 failure/auth pass
 failure/overload pass
 failure/quota pass
