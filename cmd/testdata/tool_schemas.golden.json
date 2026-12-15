@@ -1,10 +1,6 @@
 {
   "add_comment": {
-    "type": "object",
-    "required": [
-      "body",
-      "reason"
-    ],
+    "additionalProperties": false,
     "properties": {
       "body": {
         "type": "string"
@@ -19,17 +15,18 @@
         "type": "integer"
       },
       "workbench_id": {
+        "minimum": 1,
         "type": "integer"
       }
-    }
-  },
-  "add_hard_limit": {
-    "type": "object",
+    },
     "required": [
-      "kind",
-      "pattern",
+      "body",
       "reason"
     ],
+    "type": "object"
+  },
+  "add_hard_limit": {
+    "additionalProperties": false,
     "properties": {
       "kind": {
         "type": "string"
@@ -40,15 +37,16 @@
       "reason": {
         "type": "string"
       }
-    }
-  },
-  "add_jira_comment": {
-    "type": "object",
+    },
     "required": [
-      "key",
-      "body",
+      "kind",
+      "pattern",
       "reason"
     ],
+    "type": "object"
+  },
+  "add_jira_comment": {
+    "additionalProperties": false,
     "properties": {
       "account_id": {
         "type": "integer"
@@ -62,15 +60,16 @@
       "reason": {
         "type": "string"
       }
-    }
-  },
-  "add_linear_comment": {
-    "type": "object",
+    },
     "required": [
       "key",
       "body",
       "reason"
     ],
+    "type": "object"
+  },
+  "add_linear_comment": {
+    "additionalProperties": false,
     "properties": {
       "account_id": {
         "type": "integer"
@@ -87,15 +86,16 @@
       "reason": {
         "type": "string"
       }
-    }
-  },
-  "add_workbench_source": {
-    "type": "object",
+    },
     "required": [
-      "kind",
-      "ref",
+      "key",
+      "body",
       "reason"
     ],
+    "type": "object"
+  },
+  "add_workbench_source": {
+    "additionalProperties": false,
     "properties": {
       "kind": {
         "type": "string"
@@ -110,40 +110,35 @@
         "type": "string"
       },
       "workbench_id": {
+        "minimum": 1,
         "type": "integer"
       }
-    }
-  },
-  "annotate_changes": {
-    "type": "object",
+    },
     "required": [
+      "kind",
+      "ref",
       "reason"
     ],
+    "type": "object"
+  },
+  "annotate_changes": {
+    "additionalProperties": false,
     "properties": {
       "chapters": {
-        "types": [
-          "null",
-          "array"
-        ],
         "items": {
-          "type": "object",
-          "required": [
-            "title",
-            "paths",
-            "core"
-          ],
+          "additionalProperties": false,
           "properties": {
             "core": {
               "type": "boolean"
             },
             "paths": {
-              "types": [
-                "null",
-                "array"
-              ],
               "items": {
                 "type": "string"
-              }
+              },
+              "type": [
+                "null",
+                "array"
+              ]
             },
             "title": {
               "type": "string"
@@ -151,22 +146,22 @@
             "why": {
               "type": "string"
             }
-          }
-        }
-      },
-      "notes": {
-        "types": [
+          },
+          "required": [
+            "title",
+            "paths",
+            "core"
+          ],
+          "type": "object"
+        },
+        "type": [
           "null",
           "array"
-        ],
+        ]
+      },
+      "notes": {
         "items": {
-          "type": "object",
-          "required": [
-            "path",
-            "start_line",
-            "end_line",
-            "note"
-          ],
+          "additionalProperties": false,
           "properties": {
             "end_line": {
               "type": "integer"
@@ -180,23 +175,34 @@
             "start_line": {
               "type": "integer"
             }
-          }
-        }
+          },
+          "required": [
+            "path",
+            "start_line",
+            "end_line",
+            "note"
+          ],
+          "type": "object"
+        },
+        "type": [
+          "null",
+          "array"
+        ]
       },
       "reason": {
         "type": "string"
       }
-    }
-  },
-  "answer_ask": {
-    "type": "object",
+    },
     "required": [
-      "ask_id",
-      "answer",
       "reason"
     ],
+    "type": "object"
+  },
+  "answer_ask": {
+    "additionalProperties": false,
     "properties": {
       "answer": {
+        "additionalProperties": true,
         "type": "object"
       },
       "ask_id": {
@@ -205,15 +211,16 @@
       "reason": {
         "type": "string"
       }
-    }
-  },
-  "answer_review_question": {
-    "type": "object",
+    },
     "required": [
-      "question_id",
+      "ask_id",
       "answer",
       "reason"
     ],
+    "type": "object"
+  },
+  "answer_review_question": {
+    "additionalProperties": false,
     "properties": {
       "answer": {
         "type": "string"
@@ -224,40 +231,35 @@
       "reason": {
         "type": "string"
       }
-    }
+    },
+    "required": [
+      "question_id",
+      "answer",
+      "reason"
+    ],
+    "type": "object"
   },
   "apply_track_action": {
-    "type": "object",
-    "required": [
-      "event_id"
-    ],
+    "additionalProperties": false,
     "properties": {
       "event_id": {
         "type": "integer"
       }
-    }
+    },
+    "required": [
+      "event_id"
+    ],
+    "type": "object"
   },
   "ask_owner": {
-    "type": "object",
-    "required": [
-      "kind",
-      "title",
-      "reason"
-    ],
+    "additionalProperties": false,
     "properties": {
       "changes": {
         "type": "string"
       },
       "checklist": {
-        "types": [
-          "null",
-          "array"
-        ],
         "items": {
-          "type": "object",
-          "required": [
-            "text"
-          ],
+          "additionalProperties": false,
           "properties": {
             "hint": {
               "type": "string"
@@ -268,8 +270,16 @@
             "text": {
               "type": "string"
             }
-          }
-        }
+          },
+          "required": [
+            "text"
+          ],
+          "type": "object"
+        },
+        "type": [
+          "null",
+          "array"
+        ]
       },
       "doc_path": {
         "type": "string"
@@ -278,15 +288,8 @@
         "type": "string"
       },
       "focus": {
-        "types": [
-          "null",
-          "array"
-        ],
         "items": {
-          "type": "object",
-          "required": [
-            "text"
-          ],
+          "additionalProperties": false,
           "properties": {
             "heading": {
               "type": "string"
@@ -297,8 +300,16 @@
             "text": {
               "type": "string"
             }
-          }
-        }
+          },
+          "required": [
+            "text"
+          ],
+          "type": "object"
+        },
+        "type": [
+          "null",
+          "array"
+        ]
       },
       "kind": {
         "type": "string"
@@ -310,16 +321,8 @@
         "type": "integer"
       },
       "questions": {
-        "types": [
-          "null",
-          "array"
-        ],
         "items": {
-          "type": "object",
-          "required": [
-            "question",
-            "options"
-          ],
+          "additionalProperties": false,
           "properties": {
             "id": {
               "type": "string"
@@ -328,15 +331,8 @@
               "type": "boolean"
             },
             "options": {
-              "types": [
-                "null",
-                "array"
-              ],
               "items": {
-                "type": "object",
-                "required": [
-                  "label"
-                ],
+                "additionalProperties": false,
                 "properties": {
                   "description": {
                     "type": "string"
@@ -347,29 +343,38 @@
                   "recommended": {
                     "type": "boolean"
                   }
-                }
-              }
+                },
+                "required": [
+                  "label"
+                ],
+                "type": "object"
+              },
+              "type": [
+                "null",
+                "array"
+              ]
             },
             "question": {
               "type": "string"
             }
-          }
-        }
+          },
+          "required": [
+            "question",
+            "options"
+          ],
+          "type": "object"
+        },
+        "type": [
+          "null",
+          "array"
+        ]
       },
       "reason": {
         "type": "string"
       },
       "review_replies": {
-        "types": [
-          "null",
-          "array"
-        ],
         "items": {
-          "type": "object",
-          "required": [
-            "key",
-            "reply"
-          ],
+          "additionalProperties": false,
           "properties": {
             "key": {
               "type": "string"
@@ -380,8 +385,17 @@
             "reply": {
               "type": "string"
             }
-          }
-        }
+          },
+          "required": [
+            "key",
+            "reply"
+          ],
+          "type": "object"
+        },
+        "type": [
+          "null",
+          "array"
+        ]
       },
       "summary": {
         "type": "string"
@@ -393,17 +407,19 @@
         "type": "string"
       },
       "workbench_id": {
+        "minimum": 1,
         "type": "integer"
       }
-    }
-  },
-  "assign_jira_issue": {
-    "type": "object",
+    },
     "required": [
-      "key",
-      "assignee",
+      "kind",
+      "title",
       "reason"
     ],
+    "type": "object"
+  },
+  "assign_jira_issue": {
+    "additionalProperties": false,
     "properties": {
       "account_id": {
         "type": "integer"
@@ -423,15 +439,16 @@
       "resolved_assignee_name": {
         "type": "string"
       }
-    }
-  },
-  "assign_linear_issue": {
-    "type": "object",
+    },
     "required": [
       "key",
       "assignee",
       "reason"
     ],
+    "type": "object"
+  },
+  "assign_linear_issue": {
+    "additionalProperties": false,
     "properties": {
       "account_id": {
         "type": "integer"
@@ -454,14 +471,16 @@
       "reason": {
         "type": "string"
       }
-    }
-  },
-  "brief_context": {
-    "type": "object",
+    },
     "required": [
-      "summary",
+      "key",
+      "assignee",
       "reason"
     ],
+    "type": "object"
+  },
+  "brief_context": {
+    "additionalProperties": false,
     "properties": {
       "reason": {
         "type": "string"
@@ -469,32 +488,27 @@
       "summary": {
         "type": "string"
       }
-    }
-  },
-  "builtin_tool_call": {
-    "type": "object",
+    },
     "required": [
-      "tool",
-      "input",
-      "cwd",
-      "turn_id",
-      "always_key",
-      "always_label",
-      "touches_credentials",
+      "summary",
       "reason"
     ],
+    "type": "object"
+  },
+  "builtin_tool_call": {
+    "additionalProperties": false,
     "properties": {
       "always_key": {
         "type": "string"
       },
       "always_keys": {
-        "types": [
-          "null",
-          "array"
-        ],
         "items": {
           "type": "string"
-        }
+        },
+        "type": [
+          "null",
+          "array"
+        ]
       },
       "always_label": {
         "type": "string"
@@ -503,6 +517,7 @@
         "type": "string"
       },
       "input": {
+        "additionalProperties": true,
         "type": "object"
       },
       "reason": {
@@ -517,18 +532,24 @@
       "turn_id": {
         "type": "string"
       }
-    }
-  },
-  "claude_ai_connector_call": {
-    "type": "object",
+    },
     "required": [
-      "server",
       "tool",
       "input",
+      "cwd",
+      "turn_id",
+      "always_key",
+      "always_label",
+      "touches_credentials",
       "reason"
     ],
+    "type": "object"
+  },
+  "claude_ai_connector_call": {
+    "additionalProperties": false,
     "properties": {
       "input": {
+        "additionalProperties": true,
         "type": "object"
       },
       "reason": {
@@ -540,14 +561,17 @@
       "tool": {
         "type": "string"
       }
-    }
-  },
-  "close_session": {
-    "type": "object",
+    },
     "required": [
-      "session_id",
+      "server",
+      "tool",
+      "input",
       "reason"
     ],
+    "type": "object"
+  },
+  "close_session": {
+    "additionalProperties": false,
     "properties": {
       "reason": {
         "type": "string"
@@ -555,14 +579,15 @@
       "session_id": {
         "type": "integer"
       }
-    }
-  },
-  "connect_jira_board": {
-    "type": "object",
+    },
     "required": [
-      "project_key",
+      "session_id",
       "reason"
     ],
+    "type": "object"
+  },
+  "connect_jira_board": {
+    "additionalProperties": false,
     "properties": {
       "account_id": {
         "type": "integer"
@@ -576,14 +601,15 @@
       "reason": {
         "type": "string"
       }
-    }
-  },
-  "create_idea": {
-    "type": "object",
+    },
     "required": [
-      "essence",
+      "project_key",
       "reason"
     ],
+    "type": "object"
+  },
+  "create_idea": {
+    "additionalProperties": false,
     "properties": {
       "essence": {
         "type": "string"
@@ -594,16 +620,15 @@
       "title": {
         "type": "string"
       }
-    }
-  },
-  "create_jira_issue": {
-    "type": "object",
+    },
     "required": [
-      "project_key",
-      "issue_type",
-      "summary",
+      "essence",
       "reason"
     ],
+    "type": "object"
+  },
+  "create_jira_issue": {
+    "additionalProperties": false,
     "properties": {
       "account_id": {
         "type": "integer"
@@ -615,13 +640,13 @@
         "type": "string"
       },
       "labels": {
-        "types": [
-          "null",
-          "array"
-        ],
         "items": {
           "type": "string"
-        }
+        },
+        "type": [
+          "null",
+          "array"
+        ]
       },
       "priority": {
         "type": "string"
@@ -635,15 +660,17 @@
       "summary": {
         "type": "string"
       }
-    }
-  },
-  "create_linear_issue": {
-    "type": "object",
+    },
     "required": [
-      "team",
-      "title",
+      "project_key",
+      "issue_type",
+      "summary",
       "reason"
     ],
+    "type": "object"
+  },
+  "create_linear_issue": {
+    "additionalProperties": false,
     "properties": {
       "account_id": {
         "type": "integer"
@@ -661,28 +688,28 @@
         "type": "string"
       },
       "label_ids": {
-        "types": [
-          "null",
-          "array"
-        ],
         "items": {
           "type": "string"
-        }
+        },
+        "type": [
+          "null",
+          "array"
+        ]
       },
       "labels": {
-        "types": [
-          "null",
-          "array"
-        ],
         "items": {
           "type": "string"
-        }
+        },
+        "type": [
+          "null",
+          "array"
+        ]
       },
       "priority": {
         "type": "string"
       },
       "priority_value": {
-        "types": [
+        "type": [
           "null",
           "integer"
         ]
@@ -705,14 +732,16 @@
       "title": {
         "type": "string"
       }
-    }
-  },
-  "create_target": {
-    "type": "object",
+    },
     "required": [
-      "text",
+      "team",
+      "title",
       "reason"
     ],
+    "type": "object"
+  },
+  "create_target": {
+    "additionalProperties": false,
     "properties": {
       "due": {
         "type": "string"
@@ -732,25 +761,19 @@
       "text": {
         "type": "string"
       }
-    }
-  },
-  "create_targets": {
-    "type": "object",
+    },
     "required": [
-      "items",
+      "text",
       "reason"
     ],
+    "type": "object"
+  },
+  "create_targets": {
+    "additionalProperties": false,
     "properties": {
       "items": {
-        "types": [
-          "null",
-          "array"
-        ],
         "items": {
-          "type": "object",
-          "required": [
-            "text"
-          ],
+          "additionalProperties": false,
           "properties": {
             "branch": {
               "type": "string"
@@ -759,13 +782,13 @@
               "type": "string"
             },
             "images": {
-              "types": [
-                "null",
-                "array"
-              ],
               "items": {
                 "type": "string"
-              }
+              },
+              "type": [
+                "null",
+                "array"
+              ]
             },
             "intent": {
               "type": "string"
@@ -788,23 +811,33 @@
             "text": {
               "type": "string"
             }
-          }
-        }
+          },
+          "required": [
+            "text"
+          ],
+          "type": "object"
+        },
+        "type": [
+          "null",
+          "array"
+        ]
       },
       "reason": {
         "type": "string"
       },
       "workbench_id": {
+        "minimum": 1,
         "type": "integer"
       }
-    }
-  },
-  "create_track": {
-    "type": "object",
+    },
     "required": [
-      "text",
+      "items",
       "reason"
     ],
+    "type": "object"
+  },
+  "create_track": {
+    "additionalProperties": false,
     "properties": {
       "context": {
         "type": "string"
@@ -815,31 +848,30 @@
       "text": {
         "type": "string"
       }
-    }
-  },
-  "dismiss_tracks": {
-    "type": "object",
+    },
     "required": [
+      "text",
       "reason"
     ],
+    "type": "object"
+  },
+  "dismiss_tracks": {
+    "additionalProperties": false,
     "properties": {
       "filter": {
-        "types": [
-          "null",
-          "object"
-        ],
+        "additionalProperties": false,
         "properties": {
           "created_before": {
             "type": "string"
           },
           "except_ids": {
-            "types": [
-              "null",
-              "array"
-            ],
             "items": {
               "type": "integer"
-            }
+            },
+            "type": [
+              "null",
+              "array"
+            ]
           },
           "origin": {
             "type": "string"
@@ -847,60 +879,59 @@
           "updated_before": {
             "type": "string"
           }
-        }
+        },
+        "type": [
+          "null",
+          "object"
+        ]
       },
       "ids": {
-        "types": [
-          "null",
-          "array"
-        ],
         "items": {
           "type": "integer"
-        }
+        },
+        "type": [
+          "null",
+          "array"
+        ]
       },
       "reason": {
         "type": "string"
       },
       "resolved_ids": {
-        "types": [
-          "null",
-          "array"
-        ],
         "items": {
           "type": "integer"
-        }
-      },
-      "sample_titles": {
-        "types": [
+        },
+        "type": [
           "null",
           "array"
-        ],
+        ]
+      },
+      "sample_titles": {
         "items": {
           "type": "string"
-        }
+        },
+        "type": [
+          "null",
+          "array"
+        ]
       },
       "summary": {
         "type": "string"
       }
-    }
+    },
+    "required": [
+      "reason"
+    ],
+    "type": "object"
   },
   "draft_automation": {
-    "type": "object",
-    "required": [
-      "recipe_text"
-    ],
+    "additionalProperties": false,
     "properties": {
       "builtin_id": {
         "type": "string"
       },
       "folder": {
-        "types": [
-          "null",
-          "object"
-        ],
-        "required": [
-          "title"
-        ],
+        "additionalProperties": false,
         "properties": {
           "parent_slug": {
             "type": "string"
@@ -908,7 +939,14 @@
           "title": {
             "type": "string"
           }
-        }
+        },
+        "required": [
+          "title"
+        ],
+        "type": [
+          "null",
+          "object"
+        ]
       },
       "recipe_text": {
         "type": "string"
@@ -919,16 +957,14 @@
       "workbench_id": {
         "type": "integer"
       }
-    }
+    },
+    "required": [
+      "recipe_text"
+    ],
+    "type": "object"
   },
   "edit_confluence_page": {
-    "type": "object",
-    "required": [
-      "page_id",
-      "base_version",
-      "edits",
-      "reason"
-    ],
+    "additionalProperties": false,
     "properties": {
       "account_id": {
         "type": "integer"
@@ -937,18 +973,11 @@
         "type": "integer"
       },
       "edits": {
-        "types": [
-          "null",
-          "array"
-        ],
         "items": {
-          "type": "object",
-          "required": [
-            "kind"
-          ],
+          "additionalProperties": false,
           "properties": {
             "heading": {
-              "types": [
+              "type": [
                 "null",
                 "string"
               ]
@@ -957,25 +986,33 @@
               "type": "string"
             },
             "new": {
-              "types": [
+              "type": [
                 "null",
                 "string"
               ]
             },
             "new_body": {
-              "types": [
+              "type": [
                 "null",
                 "string"
               ]
             },
             "old": {
-              "types": [
+              "type": [
                 "null",
                 "string"
               ]
             }
-          }
-        }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        "type": [
+          "null",
+          "array"
+        ]
       },
       "page_id": {
         "type": "string"
@@ -983,19 +1020,26 @@
       "reason": {
         "type": "string"
       }
-    }
+    },
+    "required": [
+      "page_id",
+      "base_version",
+      "edits",
+      "reason"
+    ],
+    "type": "object"
   },
   "find_experts": {
-    "type": "object",
+    "additionalProperties": false,
     "properties": {
       "emails": {
-        "types": [
-          "null",
-          "array"
-        ],
         "items": {
           "type": "string"
-        }
+        },
+        "type": [
+          "null",
+          "array"
+        ]
       },
       "issue_key": {
         "type": "string"
@@ -1006,14 +1050,11 @@
       "topic": {
         "type": "string"
       }
-    }
+    },
+    "type": "object"
   },
   "finish_session": {
-    "type": "object",
-    "required": [
-      "summary",
-      "reason"
-    ],
+    "additionalProperties": false,
     "properties": {
       "handover_ask_id": {
         "type": "integer"
@@ -1027,21 +1068,24 @@
       "target_id": {
         "type": "integer"
       }
-    }
+    },
+    "required": [
+      "summary",
+      "reason"
+    ],
+    "type": "object"
   },
   "get_agent_instructions": {
-    "type": "object",
+    "additionalProperties": false,
     "properties": {
       "workbench_id": {
         "type": "integer"
       }
-    }
+    },
+    "type": "object"
   },
   "get_agent_report": {
-    "type": "object",
-    "required": [
-      "days"
-    ],
+    "additionalProperties": false,
     "properties": {
       "agent": {
         "type": "string"
@@ -1053,36 +1097,37 @@
         "type": "integer"
       },
       "sections": {
-        "types": [
-          "null",
-          "array"
-        ],
         "items": {
           "type": "string"
-        }
+        },
+        "type": [
+          "null",
+          "array"
+        ]
       },
       "workbench_id": {
         "type": "integer"
       }
-    }
+    },
+    "required": [
+      "days"
+    ],
+    "type": "object"
   },
   "get_agent_session": {
-    "type": "object",
-    "required": [
-      "session"
-    ],
+    "additionalProperties": false,
     "properties": {
       "limit": {
         "type": "integer"
       },
       "sections": {
-        "types": [
-          "null",
-          "array"
-        ],
         "items": {
           "type": "string"
-        }
+        },
+        "type": [
+          "null",
+          "array"
+        ]
       },
       "session": {
         "type": "string"
@@ -1090,49 +1135,54 @@
       "workbench_id": {
         "type": "integer"
       }
-    }
+    },
+    "required": [
+      "session"
+    ],
+    "type": "object"
   },
   "get_ask": {
-    "type": "object",
-    "required": [
-      "ask_id"
-    ],
+    "additionalProperties": false,
     "properties": {
       "ask_id": {
         "type": "integer"
       },
       "workbench_id": {
+        "minimum": 1,
         "type": "integer"
       }
-    }
+    },
+    "required": [
+      "ask_id"
+    ],
+    "type": "object"
   },
   "get_automation": {
-    "type": "object",
-    "required": [
-      "automation"
-    ],
+    "additionalProperties": false,
     "properties": {
       "automation": {
         "type": "string"
       }
-    }
+    },
+    "required": [
+      "automation"
+    ],
+    "type": "object"
   },
   "get_automation_run": {
-    "type": "object",
-    "required": [
-      "run_id"
-    ],
+    "additionalProperties": false,
     "properties": {
       "run_id": {
         "type": "integer"
       }
-    }
+    },
+    "required": [
+      "run_id"
+    ],
+    "type": "object"
   },
   "get_chat_artifact": {
-    "type": "object",
-    "required": [
-      "key"
-    ],
+    "additionalProperties": false,
     "properties": {
       "from_char": {
         "type": "integer"
@@ -1146,10 +1196,14 @@
       "version": {
         "type": "integer"
       }
-    }
+    },
+    "required": [
+      "key"
+    ],
+    "type": "object"
   },
   "get_chat_history": {
-    "type": "object",
+    "additionalProperties": false,
     "properties": {
       "before": {
         "type": "integer"
@@ -1163,13 +1217,11 @@
       "query": {
         "type": "string"
       }
-    }
+    },
+    "type": "object"
   },
   "get_confluence_page": {
-    "type": "object",
-    "required": [
-      "page"
-    ],
+    "additionalProperties": false,
     "properties": {
       "account": {
         "type": "integer"
@@ -1180,10 +1232,14 @@
       "page": {
         "type": "string"
       }
-    }
+    },
+    "required": [
+      "page"
+    ],
+    "type": "object"
   },
   "get_day_plan": {
-    "type": "object",
+    "additionalProperties": false,
     "properties": {
       "date": {
         "type": "string"
@@ -1191,25 +1247,23 @@
       "id": {
         "type": "integer"
       }
-    }
+    },
+    "type": "object"
   },
   "get_digest": {
-    "type": "object",
-    "required": [
-      "id"
-    ],
+    "additionalProperties": false,
     "properties": {
       "id": {
         "type": "integer"
       }
-    }
-  },
-  "get_email": {
-    "type": "object",
+    },
     "required": [
-      "account",
       "id"
     ],
+    "type": "object"
+  },
+  "get_email": {
+    "additionalProperties": false,
     "properties": {
       "account": {
         "type": "string"
@@ -1217,52 +1271,60 @@
       "id": {
         "type": "string"
       }
-    }
-  },
-  "get_idea": {
-    "type": "object",
+    },
     "required": [
+      "account",
       "id"
     ],
+    "type": "object"
+  },
+  "get_idea": {
+    "additionalProperties": false,
     "properties": {
       "id": {
         "type": "integer"
       }
-    }
+    },
+    "required": [
+      "id"
+    ],
+    "type": "object"
   },
   "get_jira_issue": {
-    "type": "object",
-    "required": [
-      "key"
-    ],
+    "additionalProperties": false,
     "properties": {
       "key": {
         "type": "string"
       }
-    }
+    },
+    "required": [
+      "key"
+    ],
+    "type": "object"
   },
   "get_jira_status_history": {
-    "type": "object",
-    "required": [
-      "keys"
-    ],
+    "additionalProperties": false,
     "properties": {
       "account_id": {
         "type": "integer"
       },
       "keys": {
-        "types": [
-          "null",
-          "array"
-        ],
         "items": {
           "type": "string"
-        }
+        },
+        "type": [
+          "null",
+          "array"
+        ]
       }
-    }
+    },
+    "required": [
+      "keys"
+    ],
+    "type": "object"
   },
   "get_jira_time_in_status": {
-    "type": "object",
+    "additionalProperties": false,
     "properties": {
       "account_id": {
         "type": "integer"
@@ -1277,19 +1339,19 @@
         "type": "boolean"
       },
       "include_linked": {
-        "types": [
+        "type": [
           "null",
           "boolean"
         ]
       },
       "issue_keys": {
-        "types": [
-          "null",
-          "array"
-        ],
         "items": {
           "type": "string"
-        }
+        },
+        "type": [
+          "null",
+          "array"
+        ]
       },
       "limit": {
         "type": "integer"
@@ -1301,24 +1363,22 @@
         "type": "string"
       },
       "statuses": {
-        "types": [
-          "null",
-          "array"
-        ],
         "items": {
           "type": "string"
-        }
+        },
+        "type": [
+          "null",
+          "array"
+        ]
       },
       "until": {
         "type": "string"
       }
-    }
+    },
+    "type": "object"
   },
   "get_knowledge_document": {
-    "type": "object",
-    "required": [
-      "ref"
-    ],
+    "additionalProperties": false,
     "properties": {
       "from_chunk": {
         "type": "integer"
@@ -1329,13 +1389,14 @@
       "ref": {
         "type": "string"
       }
-    }
+    },
+    "required": [
+      "ref"
+    ],
+    "type": "object"
   },
   "get_linear_issue": {
-    "type": "object",
-    "required": [
-      "key"
-    ],
+    "additionalProperties": false,
     "properties": {
       "account_id": {
         "type": "integer"
@@ -1343,41 +1404,47 @@
       "key": {
         "type": "string"
       }
-    }
+    },
+    "required": [
+      "key"
+    ],
+    "type": "object"
   },
   "get_linear_status_history": {
-    "type": "object",
-    "required": [
-      "keys"
-    ],
+    "additionalProperties": false,
     "properties": {
       "account_id": {
         "type": "integer"
       },
       "keys": {
-        "types": [
-          "null",
-          "array"
-        ],
         "items": {
           "type": "string"
-        }
+        },
+        "type": [
+          "null",
+          "array"
+        ]
       }
-    }
+    },
+    "required": [
+      "keys"
+    ],
+    "type": "object"
   },
   "get_llm_usage": {
-    "type": "object",
-    "required": [
-      "period"
-    ],
+    "additionalProperties": false,
     "properties": {
       "period": {
         "type": "string"
       }
-    }
+    },
+    "required": [
+      "period"
+    ],
+    "type": "object"
   },
   "get_meeting_recap": {
-    "type": "object",
+    "additionalProperties": false,
     "properties": {
       "event_id": {
         "type": "string"
@@ -1385,50 +1452,51 @@
       "id": {
         "type": "integer"
       }
-    }
+    },
+    "type": "object"
   },
   "get_person": {
-    "type": "object",
-    "required": [
-      "query"
-    ],
+    "additionalProperties": false,
     "properties": {
       "query": {
         "type": "string"
       }
-    }
+    },
+    "required": [
+      "query"
+    ],
+    "type": "object"
   },
   "get_prompt": {
-    "type": "object",
-    "required": [
-      "prompt_id"
-    ],
+    "additionalProperties": false,
     "properties": {
       "prompt_id": {
         "type": "string"
       }
-    }
+    },
+    "required": [
+      "prompt_id"
+    ],
+    "type": "object"
   },
   "get_review": {
-    "type": "object",
-    "required": [
-      "round_id"
-    ],
+    "additionalProperties": false,
     "properties": {
       "round_id": {
         "type": "integer"
       },
       "workbench_id": {
+        "minimum": 1,
         "type": "integer"
       }
-    }
+    },
+    "required": [
+      "round_id"
+    ],
+    "type": "object"
   },
   "get_skill": {
-    "type": "object",
-    "required": [
-      "agent",
-      "name"
-    ],
+    "additionalProperties": false,
     "properties": {
       "agent": {
         "type": "string"
@@ -1442,60 +1510,71 @@
       "workbench_id": {
         "type": "integer"
       }
-    }
+    },
+    "required": [
+      "agent",
+      "name"
+    ],
+    "type": "object"
   },
   "get_spec_review": {
-    "type": "object",
-    "required": [
-      "ask_id"
-    ],
+    "additionalProperties": false,
     "properties": {
       "ask_id": {
         "type": "integer"
       },
       "workbench_id": {
+        "minimum": 1,
         "type": "integer"
       }
-    }
+    },
+    "required": [
+      "ask_id"
+    ],
+    "type": "object"
   },
   "get_target": {
-    "type": "object",
-    "required": [
-      "id"
-    ],
+    "additionalProperties": false,
     "properties": {
       "id": {
         "type": "integer"
       }
-    }
+    },
+    "required": [
+      "id"
+    ],
+    "type": "object"
   },
   "get_task_context": {
-    "type": "object",
-    "required": [
-      "key"
-    ],
+    "additionalProperties": false,
     "properties": {
       "key": {
         "type": "string"
       }
-    }
+    },
+    "required": [
+      "key"
+    ],
+    "type": "object"
   },
   "get_today_briefing": {
+    "additionalProperties": false,
     "type": "object"
   },
   "get_track": {
-    "type": "object",
-    "required": [
-      "id"
-    ],
+    "additionalProperties": false,
     "properties": {
       "id": {
         "type": "integer"
       }
-    }
+    },
+    "required": [
+      "id"
+    ],
+    "type": "object"
   },
   "get_track_counts": {
-    "type": "object",
+    "additionalProperties": false,
     "properties": {
       "created_before": {
         "type": "string"
@@ -1506,37 +1585,36 @@
       "updated_before": {
         "type": "string"
       }
-    }
+    },
+    "type": "object"
   },
   "get_transcript": {
-    "type": "object",
-    "required": [
-      "id"
-    ],
+    "additionalProperties": false,
     "properties": {
       "id": {
         "type": "integer"
       }
-    }
+    },
+    "required": [
+      "id"
+    ],
+    "type": "object"
   },
   "get_writing_style": {
+    "additionalProperties": false,
     "type": "object"
   },
   "hand_over": {
-    "type": "object",
-    "required": [
-      "session_id",
-      "reason"
-    ],
+    "additionalProperties": false,
     "properties": {
       "criteria": {
-        "types": [
-          "null",
-          "array"
-        ],
         "items": {
           "type": "string"
-        }
+        },
+        "type": [
+          "null",
+          "array"
+        ]
       },
       "goal": {
         "type": "string"
@@ -1547,24 +1625,28 @@
       "session_id": {
         "type": "integer"
       }
-    }
+    },
+    "required": [
+      "session_id",
+      "reason"
+    ],
+    "type": "object"
   },
   "inbox_overview": {
+    "additionalProperties": false,
     "type": "object"
   },
   "inbox_presses": {
-    "type": "object",
+    "additionalProperties": false,
     "properties": {
       "days": {
         "type": "integer"
       }
-    }
+    },
+    "type": "object"
   },
   "list_agent_sessions": {
-    "type": "object",
-    "required": [
-      "days"
-    ],
+    "additionalProperties": false,
     "properties": {
       "agent": {
         "type": "string"
@@ -1578,10 +1660,14 @@
       "workbench_id": {
         "type": "integer"
       }
-    }
+    },
+    "required": [
+      "days"
+    ],
+    "type": "object"
   },
   "list_asks": {
-    "type": "object",
+    "additionalProperties": false,
     "properties": {
       "session": {
         "type": "string"
@@ -1590,15 +1676,14 @@
         "type": "string"
       },
       "workbench_id": {
+        "minimum": 1,
         "type": "integer"
       }
-    }
+    },
+    "type": "object"
   },
   "list_automation_runs": {
-    "type": "object",
-    "required": [
-      "automation"
-    ],
+    "additionalProperties": false,
     "properties": {
       "automation": {
         "type": "string"
@@ -1606,22 +1691,23 @@
       "limit": {
         "type": "integer"
       }
-    }
+    },
+    "required": [
+      "automation"
+    ],
+    "type": "object"
   },
   "list_automations": {
-    "type": "object",
+    "additionalProperties": false,
     "properties": {
       "query": {
         "type": "string"
       }
-    }
+    },
+    "type": "object"
   },
   "list_calendar_events": {
-    "type": "object",
-    "required": [
-      "from",
-      "to"
-    ],
+    "additionalProperties": false,
     "properties": {
       "account": {
         "type": "string"
@@ -1635,18 +1721,24 @@
       "to": {
         "type": "string"
       }
-    }
+    },
+    "required": [
+      "from",
+      "to"
+    ],
+    "type": "object"
   },
   "list_chat_artifacts": {
-    "type": "object",
+    "additionalProperties": false,
     "properties": {
       "limit": {
         "type": "integer"
       }
-    }
+    },
+    "type": "object"
   },
   "list_coach_proposals": {
-    "type": "object",
+    "additionalProperties": false,
     "properties": {
       "destination": {
         "type": "string"
@@ -1660,19 +1752,20 @@
       "skill": {
         "type": "string"
       }
-    }
+    },
+    "type": "object"
   },
   "list_comments": {
-    "type": "object",
+    "additionalProperties": false,
     "properties": {
       "document_id": {
-        "types": [
+        "type": [
           "null",
           "integer"
         ]
       },
       "new_for_agent": {
-        "types": [
+        "type": [
           "null",
           "boolean"
         ]
@@ -1681,12 +1774,14 @@
         "type": "integer"
       },
       "workbench_id": {
+        "minimum": 1,
         "type": "integer"
       }
-    }
+    },
+    "type": "object"
   },
   "list_day_plans": {
-    "type": "object",
+    "additionalProperties": false,
     "properties": {
       "limit": {
         "type": "integer"
@@ -1694,10 +1789,11 @@
       "since": {
         "type": "string"
       }
-    }
+    },
+    "type": "object"
   },
   "list_digests": {
-    "type": "object",
+    "additionalProperties": false,
     "properties": {
       "channel": {
         "type": "string"
@@ -1711,13 +1807,11 @@
       "type": {
         "type": "string"
       }
-    }
+    },
+    "type": "object"
   },
   "list_emails": {
-    "type": "object",
-    "required": [
-      "account"
-    ],
+    "additionalProperties": false,
     "properties": {
       "account": {
         "type": "string"
@@ -1734,10 +1828,14 @@
       "unread_only": {
         "type": "boolean"
       }
-    }
+    },
+    "required": [
+      "account"
+    ],
+    "type": "object"
   },
   "list_ideas": {
-    "type": "object",
+    "additionalProperties": false,
     "properties": {
       "kind": {
         "type": "string"
@@ -1751,10 +1849,11 @@
       "status": {
         "type": "string"
       }
-    }
+    },
+    "type": "object"
   },
   "list_inbox": {
-    "type": "object",
+    "additionalProperties": false,
     "properties": {
       "limit": {
         "type": "integer"
@@ -1771,13 +1870,15 @@
       "trigger_type": {
         "type": "string"
       }
-    }
+    },
+    "type": "object"
   },
   "list_inbox_folders": {
+    "additionalProperties": false,
     "type": "object"
   },
   "list_jira_issues": {
-    "type": "object",
+    "additionalProperties": false,
     "properties": {
       "assignee": {
         "type": "string"
@@ -1791,13 +1892,15 @@
       "status": {
         "type": "string"
       }
-    }
+    },
+    "type": "object"
   },
   "list_jira_projects": {
+    "additionalProperties": false,
     "type": "object"
   },
   "list_jira_releases": {
-    "type": "object",
+    "additionalProperties": false,
     "properties": {
       "include_archived": {
         "type": "boolean"
@@ -1809,15 +1912,16 @@
         "type": "string"
       },
       "released": {
-        "types": [
+        "type": [
           "null",
           "boolean"
         ]
       }
-    }
+    },
+    "type": "object"
   },
   "list_jira_sprints": {
-    "type": "object",
+    "additionalProperties": false,
     "properties": {
       "board_id": {
         "type": "integer"
@@ -1831,13 +1935,11 @@
       "state": {
         "type": "string"
       }
-    }
+    },
+    "type": "object"
   },
   "list_linear_cycles": {
-    "type": "object",
-    "required": [
-      "team"
-    ],
+    "additionalProperties": false,
     "properties": {
       "account_id": {
         "type": "integer"
@@ -1848,10 +1950,14 @@
       "team": {
         "type": "string"
       }
-    }
+    },
+    "required": [
+      "team"
+    ],
+    "type": "object"
   },
   "list_linear_issues": {
-    "type": "object",
+    "additionalProperties": false,
     "properties": {
       "account_id": {
         "type": "integer"
@@ -1874,13 +1980,15 @@
       "team": {
         "type": "string"
       }
-    }
+    },
+    "type": "object"
   },
   "list_linear_teams": {
+    "additionalProperties": false,
     "type": "object"
   },
   "list_meeting_notes": {
-    "type": "object",
+    "additionalProperties": false,
     "properties": {
       "event_id": {
         "type": "string"
@@ -1891,10 +1999,11 @@
       "since": {
         "type": "string"
       }
-    }
+    },
+    "type": "object"
   },
   "list_meeting_recaps": {
-    "type": "object",
+    "additionalProperties": false,
     "properties": {
       "limit": {
         "type": "integer"
@@ -1905,10 +2014,11 @@
       "until": {
         "type": "string"
       }
-    }
+    },
+    "type": "object"
   },
   "list_messages": {
-    "type": "object",
+    "additionalProperties": false,
     "properties": {
       "channel": {
         "type": "string"
@@ -1922,21 +2032,24 @@
       "query": {
         "type": "string"
       }
-    }
+    },
+    "type": "object"
   },
   "list_people": {
-    "type": "object",
+    "additionalProperties": false,
     "properties": {
       "limit": {
         "type": "integer"
       }
-    }
+    },
+    "type": "object"
   },
   "list_prompts": {
+    "additionalProperties": false,
     "type": "object"
   },
   "list_reminders": {
-    "type": "object",
+    "additionalProperties": false,
     "properties": {
       "due_before": {
         "type": "string"
@@ -1947,26 +2060,30 @@
       "status": {
         "type": "string"
       }
-    }
+    },
+    "type": "object"
   },
   "list_sessions": {
-    "type": "object",
+    "additionalProperties": false,
     "properties": {
       "workbench_id": {
+        "minimum": 1,
         "type": "integer"
       }
-    }
+    },
+    "type": "object"
   },
   "list_skills": {
-    "type": "object",
+    "additionalProperties": false,
     "properties": {
       "workbench_id": {
         "type": "integer"
       }
-    }
+    },
+    "type": "object"
   },
   "list_slack_channels": {
-    "type": "object",
+    "additionalProperties": false,
     "properties": {
       "account": {
         "type": "string"
@@ -1977,10 +2094,11 @@
       "query": {
         "type": "string"
       }
-    }
+    },
+    "type": "object"
   },
   "list_targets": {
-    "type": "object",
+    "additionalProperties": false,
     "properties": {
       "include_archived": {
         "type": "boolean"
@@ -2000,10 +2118,11 @@
       "status": {
         "type": "string"
       }
-    }
+    },
+    "type": "object"
   },
   "list_tracks": {
-    "type": "object",
+    "additionalProperties": false,
     "properties": {
       "limit": {
         "type": "integer"
@@ -2014,10 +2133,11 @@
       "priority": {
         "type": "string"
       }
-    }
+    },
+    "type": "object"
   },
   "list_transcripts": {
-    "type": "object",
+    "additionalProperties": false,
     "properties": {
       "event_id": {
         "type": "string"
@@ -2034,10 +2154,11 @@
       "to": {
         "type": "string"
       }
-    }
+    },
+    "type": "object"
   },
   "list_upcoming_events": {
-    "type": "object",
+    "additionalProperties": false,
     "properties": {
       "hours": {
         "type": "integer"
@@ -2045,41 +2166,43 @@
       "limit": {
         "type": "integer"
       }
-    }
+    },
+    "type": "object"
   },
   "list_workbenches": {
+    "additionalProperties": false,
     "type": "object"
   },
   "load_skill": {
-    "type": "object",
-    "required": [
-      "name"
-    ],
+    "additionalProperties": false,
     "properties": {
       "name": {
         "type": "string"
       }
-    }
+    },
+    "required": [
+      "name"
+    ],
+    "type": "object"
   },
   "memory_map": {
+    "additionalProperties": false,
     "type": "object"
   },
   "memory_open": {
-    "type": "object",
-    "required": [
-      "ref"
-    ],
+    "additionalProperties": false,
     "properties": {
       "ref": {
         "type": "string"
       }
-    }
+    },
+    "required": [
+      "ref"
+    ],
+    "type": "object"
   },
   "memory_recall": {
-    "type": "object",
-    "required": [
-      "query"
-    ],
+    "additionalProperties": false,
     "properties": {
       "limit": {
         "type": "integer"
@@ -2087,15 +2210,14 @@
       "query": {
         "type": "string"
       }
-    }
+    },
+    "required": [
+      "query"
+    ],
+    "type": "object"
   },
   "message_session": {
-    "type": "object",
-    "required": [
-      "session_id",
-      "text",
-      "reason"
-    ],
+    "additionalProperties": false,
     "properties": {
       "reason": {
         "type": "string"
@@ -2106,14 +2228,16 @@
       "text": {
         "type": "string"
       }
-    }
-  },
-  "move_target": {
-    "type": "object",
+    },
     "required": [
-      "target_id",
+      "session_id",
+      "text",
       "reason"
     ],
+    "type": "object"
+  },
+  "move_target": {
+    "additionalProperties": false,
     "properties": {
       "column_id": {
         "type": "integer"
@@ -2127,20 +2251,21 @@
       "target_id": {
         "type": "integer"
       }
-    }
-  },
-  "propose_inbox_route": {
-    "type": "object",
+    },
     "required": [
-      "automation_id",
+      "target_id",
       "reason"
     ],
+    "type": "object"
+  },
+  "propose_inbox_route": {
+    "additionalProperties": false,
     "properties": {
       "automation_id": {
         "type": "integer"
       },
       "folder_id": {
-        "types": [
+        "type": [
           "null",
           "integer"
         ]
@@ -2151,18 +2276,15 @@
       "reason": {
         "type": "string"
       }
-    }
+    },
+    "required": [
+      "automation_id",
+      "reason"
+    ],
+    "type": "object"
   },
   "propose_tuning_edit": {
-    "type": "object",
-    "required": [
-      "destination",
-      "kind",
-      "title",
-      "why",
-      "metric",
-      "signal"
-    ],
+    "additionalProperties": false,
     "properties": {
       "after": {
         "type": "string"
@@ -2183,19 +2305,18 @@
         "type": "string"
       },
       "refs": {
-        "types": [
-          "null",
-          "array"
-        ],
         "items": {
           "type": "string"
-        }
+        },
+        "type": [
+          "null",
+          "array"
+        ]
       },
       "replace": {
         "type": "string"
       },
       "signal": {
-        "type": "string",
         "enum": [
           "repeat_runs",
           "fail_streaks",
@@ -2207,7 +2328,8 @@
           "interrupts",
           "spec_findings",
           "none"
-        ]
+        ],
+        "type": "string"
       },
       "signal_arg": {
         "type": "string"
@@ -2224,14 +2346,19 @@
       "workbench_id": {
         "type": "integer"
       }
-    }
+    },
+    "required": [
+      "destination",
+      "kind",
+      "title",
+      "why",
+      "metric",
+      "signal"
+    ],
+    "type": "object"
   },
   "record_decision": {
-    "type": "object",
-    "required": [
-      "decision",
-      "reason"
-    ],
+    "additionalProperties": false,
     "properties": {
       "ask_id": {
         "type": "integer"
@@ -2254,14 +2381,15 @@
       "why": {
         "type": "string"
       }
-    }
-  },
-  "remind_me": {
-    "type": "object",
+    },
     "required": [
-      "remind_at",
+      "decision",
       "reason"
     ],
+    "type": "object"
+  },
+  "remind_me": {
+    "additionalProperties": false,
     "properties": {
       "message_ref": {
         "type": "string"
@@ -2275,14 +2403,15 @@
       "remind_at": {
         "type": "string"
       }
-    }
-  },
-  "remove_workbench_source": {
-    "type": "object",
+    },
     "required": [
-      "source_id",
+      "remind_at",
       "reason"
     ],
+    "type": "object"
+  },
+  "remove_workbench_source": {
+    "additionalProperties": false,
     "properties": {
       "reason": {
         "type": "string"
@@ -2291,18 +2420,18 @@
         "type": "integer"
       },
       "workbench_id": {
+        "minimum": 1,
         "type": "integer"
       }
-    }
-  },
-  "reply_review_comment": {
-    "type": "object",
+    },
     "required": [
-      "comment_id",
-      "reply",
-      "resolved",
+      "source_id",
       "reason"
     ],
+    "type": "object"
+  },
+  "reply_review_comment": {
+    "additionalProperties": false,
     "properties": {
       "comment_id": {
         "type": "integer"
@@ -2317,16 +2446,20 @@
         "type": "boolean"
       },
       "workbench_id": {
+        "minimum": 1,
         "type": "integer"
       }
-    }
-  },
-  "resolve_comment": {
-    "type": "object",
+    },
     "required": [
       "comment_id",
+      "reply",
+      "resolved",
       "reason"
     ],
+    "type": "object"
+  },
+  "resolve_comment": {
+    "additionalProperties": false,
     "properties": {
       "comment_id": {
         "type": "integer"
@@ -2338,16 +2471,18 @@
         "type": "string"
       },
       "workbench_id": {
+        "minimum": 1,
         "type": "integer"
       }
-    }
-  },
-  "restart_session": {
-    "type": "object",
+    },
     "required": [
-      "session_id",
+      "comment_id",
       "reason"
     ],
+    "type": "object"
+  },
+  "restart_session": {
+    "additionalProperties": false,
     "properties": {
       "reason": {
         "type": "string"
@@ -2355,15 +2490,15 @@
       "session_id": {
         "type": "integer"
       }
-    }
-  },
-  "save_automation": {
-    "type": "object",
+    },
     "required": [
-      "recipe_text",
-      "slug",
+      "session_id",
       "reason"
     ],
+    "type": "object"
+  },
+  "save_automation": {
+    "additionalProperties": false,
     "properties": {
       "builtin_id": {
         "type": "string"
@@ -2383,13 +2518,16 @@
       "workbench_id": {
         "type": "integer"
       }
-    }
+    },
+    "required": [
+      "recipe_text",
+      "slug",
+      "reason"
+    ],
+    "type": "object"
   },
   "search_knowledge": {
-    "type": "object",
-    "required": [
-      "queries"
-    ],
+    "additionalProperties": false,
     "properties": {
       "from": {
         "type": "string"
@@ -2398,22 +2536,22 @@
         "type": "integer"
       },
       "queries": {
-        "types": [
-          "null",
-          "array"
-        ],
         "items": {
           "type": "string"
-        }
+        },
+        "type": [
+          "null",
+          "array"
+        ]
       },
       "sources": {
-        "types": [
-          "null",
-          "array"
-        ],
         "items": {
           "type": "string"
-        }
+        },
+        "type": [
+          "null",
+          "array"
+        ]
       },
       "to": {
         "type": "string"
@@ -2421,14 +2559,14 @@
       "workbench_scope": {
         "type": "string"
       }
-    }
+    },
+    "required": [
+      "queries"
+    ],
+    "type": "object"
   },
   "send_slack_message": {
-    "type": "object",
-    "required": [
-      "text",
-      "reason"
-    ],
+    "additionalProperties": false,
     "properties": {
       "account_id": {
         "type": "integer"
@@ -2448,15 +2586,15 @@
       "user": {
         "type": "string"
       }
-    }
-  },
-  "send_to_session": {
-    "type": "object",
+    },
     "required": [
-      "session_id",
       "text",
       "reason"
     ],
+    "type": "object"
+  },
+  "send_to_session": {
+    "additionalProperties": false,
     "properties": {
       "reason": {
         "type": "string"
@@ -2467,26 +2605,20 @@
       "text": {
         "type": "string"
       }
-    }
-  },
-  "set_board_columns": {
-    "type": "object",
+    },
     "required": [
-      "columns",
+      "session_id",
+      "text",
       "reason"
     ],
+    "type": "object"
+  },
+  "set_board_columns": {
+    "additionalProperties": false,
     "properties": {
       "columns": {
-        "types": [
-          "null",
-          "array"
-        ],
         "items": {
-          "type": "object",
-          "required": [
-            "status",
-            "title"
-          ],
+          "additionalProperties": false,
           "properties": {
             "description": {
               "type": "string"
@@ -2500,30 +2632,39 @@
             "title": {
               "type": "string"
             }
-          }
-        }
-      },
-      "hidden": {
-        "types": [
+          },
+          "required": [
+            "status",
+            "title"
+          ],
+          "type": "object"
+        },
+        "type": [
           "null",
           "array"
-        ],
+        ]
+      },
+      "hidden": {
         "items": {
           "type": "string"
-        }
+        },
+        "type": [
+          "null",
+          "array"
+        ]
       },
       "reason": {
         "type": "string"
       }
-    }
-  },
-  "set_cache_folder": {
-    "type": "object",
+    },
     "required": [
-      "action",
-      "path",
+      "columns",
       "reason"
     ],
+    "type": "object"
+  },
+  "set_cache_folder": {
+    "additionalProperties": false,
     "properties": {
       "action": {
         "type": "string"
@@ -2534,25 +2675,25 @@
       "reason": {
         "type": "string"
       }
-    }
-  },
-  "set_goal": {
-    "type": "object",
+    },
     "required": [
-      "target_id",
-      "goal",
-      "criteria",
+      "action",
+      "path",
       "reason"
     ],
+    "type": "object"
+  },
+  "set_goal": {
+    "additionalProperties": false,
     "properties": {
       "criteria": {
-        "types": [
-          "null",
-          "array"
-        ],
         "items": {
           "type": "string"
-        }
+        },
+        "type": [
+          "null",
+          "array"
+        ]
       },
       "goal": {
         "type": "string"
@@ -2563,15 +2704,17 @@
       "target_id": {
         "type": "integer"
       }
-    }
-  },
-  "set_instructions": {
-    "type": "object",
+    },
     "required": [
-      "field",
-      "text",
+      "target_id",
+      "goal",
+      "criteria",
       "reason"
     ],
+    "type": "object"
+  },
+  "set_instructions": {
+    "additionalProperties": false,
     "properties": {
       "field": {
         "type": "string"
@@ -2582,14 +2725,16 @@
       "text": {
         "type": "string"
       }
-    }
-  },
-  "set_project_goal": {
-    "type": "object",
+    },
     "required": [
+      "field",
       "text",
       "reason"
     ],
+    "type": "object"
+  },
+  "set_project_goal": {
+    "additionalProperties": false,
     "properties": {
       "reason": {
         "type": "string"
@@ -2597,14 +2742,15 @@
       "text": {
         "type": "string"
       }
-    }
-  },
-  "set_session_target": {
-    "type": "object",
+    },
     "required": [
-      "target_id",
+      "text",
       "reason"
     ],
+    "type": "object"
+  },
+  "set_session_target": {
+    "additionalProperties": false,
     "properties": {
       "reason": {
         "type": "string"
@@ -2612,15 +2758,15 @@
       "target_id": {
         "type": "integer"
       }
-    }
-  },
-  "set_watchman_setting": {
-    "type": "object",
+    },
     "required": [
-      "key",
-      "value",
+      "target_id",
       "reason"
     ],
+    "type": "object"
+  },
+  "set_watchman_setting": {
+    "additionalProperties": false,
     "properties": {
       "from": {
         "type": "string"
@@ -2634,13 +2780,16 @@
       "value": {
         "type": "string"
       }
-    }
-  },
-  "start_project_session": {
-    "type": "object",
+    },
     "required": [
+      "key",
+      "value",
       "reason"
     ],
+    "type": "object"
+  },
+  "start_project_session": {
+    "additionalProperties": false,
     "properties": {
       "agent": {
         "type": "string"
@@ -2661,37 +2810,37 @@
         "type": "integer"
       },
       "watchman": {
-        "types": [
-          "null",
-          "object"
-        ],
-        "required": [
-          "goal"
-        ],
+        "additionalProperties": false,
         "properties": {
           "criteria": {
-            "types": [
-              "null",
-              "array"
-            ],
             "items": {
               "type": "string"
-            }
+            },
+            "type": [
+              "null",
+              "array"
+            ]
           },
           "goal": {
             "type": "string"
           }
-        }
+        },
+        "required": [
+          "goal"
+        ],
+        "type": [
+          "null",
+          "object"
+        ]
       }
-    }
-  },
-  "start_session": {
-    "type": "object",
+    },
     "required": [
-      "folder",
-      "brief",
       "reason"
     ],
+    "type": "object"
+  },
+  "start_session": {
+    "additionalProperties": false,
     "properties": {
       "agent": {
         "type": "string"
@@ -2711,14 +2860,16 @@
       "title": {
         "type": "string"
       }
-    }
-  },
-  "stop_session": {
-    "type": "object",
+    },
     "required": [
-      "session_id",
+      "folder",
+      "brief",
       "reason"
     ],
+    "type": "object"
+  },
+  "stop_session": {
+    "additionalProperties": false,
     "properties": {
       "reason": {
         "type": "string"
@@ -2726,15 +2877,15 @@
       "session_id": {
         "type": "integer"
       }
-    }
-  },
-  "suggest_workbench_folder": {
-    "type": "object",
+    },
     "required": [
-      "path",
-      "why",
+      "session_id",
       "reason"
     ],
+    "type": "object"
+  },
+  "suggest_workbench_folder": {
+    "additionalProperties": false,
     "properties": {
       "path": {
         "type": "string"
@@ -2746,16 +2897,19 @@
         "type": "string"
       },
       "workbench_id": {
+        "minimum": 1,
         "type": "integer"
       }
-    }
-  },
-  "take_back": {
-    "type": "object",
+    },
     "required": [
-      "session_id",
+      "path",
+      "why",
       "reason"
     ],
+    "type": "object"
+  },
+  "take_back": {
+    "additionalProperties": false,
     "properties": {
       "reason": {
         "type": "string"
@@ -2763,15 +2917,15 @@
       "session_id": {
         "type": "integer"
       }
-    }
-  },
-  "transition_jira_issue": {
-    "type": "object",
+    },
     "required": [
-      "key",
-      "status",
+      "session_id",
       "reason"
     ],
+    "type": "object"
+  },
+  "transition_jira_issue": {
+    "additionalProperties": false,
     "properties": {
       "account_id": {
         "type": "integer"
@@ -2785,14 +2939,16 @@
       "status": {
         "type": "string"
       }
-    }
-  },
-  "transition_linear_issue": {
-    "type": "object",
+    },
     "required": [
       "key",
+      "status",
       "reason"
     ],
+    "type": "object"
+  },
+  "transition_linear_issue": {
+    "additionalProperties": false,
     "properties": {
       "account_id": {
         "type": "integer"
@@ -2818,14 +2974,15 @@
       "state_type": {
         "type": "string"
       }
-    }
-  },
-  "undo": {
-    "type": "object",
+    },
     "required": [
-      "action_id",
+      "key",
       "reason"
     ],
+    "type": "object"
+  },
+  "undo": {
+    "additionalProperties": false,
     "properties": {
       "action_id": {
         "type": "integer"
@@ -2833,14 +2990,15 @@
       "reason": {
         "type": "string"
       }
-    }
-  },
-  "update_jira_issue": {
-    "type": "object",
+    },
     "required": [
-      "key",
+      "action_id",
       "reason"
     ],
+    "type": "object"
+  },
+  "update_jira_issue": {
+    "additionalProperties": false,
     "properties": {
       "account_id": {
         "type": "integer"
@@ -2852,22 +3010,22 @@
         "type": "string"
       },
       "labels_add": {
-        "types": [
-          "null",
-          "array"
-        ],
         "items": {
           "type": "string"
-        }
+        },
+        "type": [
+          "null",
+          "array"
+        ]
       },
       "labels_remove": {
-        "types": [
-          "null",
-          "array"
-        ],
         "items": {
           "type": "string"
-        }
+        },
+        "type": [
+          "null",
+          "array"
+        ]
       },
       "priority": {
         "type": "string"
@@ -2878,14 +3036,15 @@
       "summary": {
         "type": "string"
       }
-    }
-  },
-  "update_linear_issue": {
-    "type": "object",
+    },
     "required": [
       "key",
       "reason"
     ],
+    "type": "object"
+  },
+  "update_linear_issue": {
+    "additionalProperties": false,
     "properties": {
       "account_id": {
         "type": "integer"
@@ -2894,7 +3053,7 @@
         "type": "string"
       },
       "estimate": {
-        "types": [
+        "type": [
           "null",
           "number"
         ]
@@ -2906,46 +3065,46 @@
         "type": "string"
       },
       "label_ids_add": {
-        "types": [
-          "null",
-          "array"
-        ],
         "items": {
           "type": "string"
-        }
+        },
+        "type": [
+          "null",
+          "array"
+        ]
       },
       "label_ids_remove": {
-        "types": [
-          "null",
-          "array"
-        ],
         "items": {
           "type": "string"
-        }
+        },
+        "type": [
+          "null",
+          "array"
+        ]
       },
       "labels_add": {
-        "types": [
-          "null",
-          "array"
-        ],
         "items": {
           "type": "string"
-        }
+        },
+        "type": [
+          "null",
+          "array"
+        ]
       },
       "labels_remove": {
-        "types": [
-          "null",
-          "array"
-        ],
         "items": {
           "type": "string"
-        }
+        },
+        "type": [
+          "null",
+          "array"
+        ]
       },
       "priority": {
         "type": "string"
       },
       "priority_value": {
-        "types": [
+        "type": [
           "null",
           "integer"
         ]
@@ -2956,32 +3115,33 @@
       "title": {
         "type": "string"
       }
-    }
-  },
-  "update_target": {
-    "type": "object",
+    },
     "required": [
-      "target_id",
+      "key",
       "reason"
     ],
+    "type": "object"
+  },
+  "update_target": {
+    "additionalProperties": false,
     "properties": {
       "add_images": {
-        "types": [
-          "null",
-          "array"
-        ],
         "items": {
           "type": "string"
-        }
+        },
+        "type": [
+          "null",
+          "array"
+        ]
       },
       "branch": {
-        "types": [
+        "type": [
           "null",
           "string"
         ]
       },
       "column": {
-        "types": [
+        "type": [
           "null",
           "string"
         ]
@@ -2993,13 +3153,13 @@
         "type": "string"
       },
       "parent_id": {
-        "types": [
+        "type": [
           "null",
           "integer"
         ]
       },
       "pr": {
-        "types": [
+        "type": [
           "null",
           "string"
         ]
@@ -3008,7 +3168,7 @@
         "type": "string"
       },
       "progress": {
-        "types": [
+        "type": [
           "null",
           "number"
         ]
@@ -3017,13 +3177,13 @@
         "type": "string"
       },
       "remove_image_ids": {
-        "types": [
-          "null",
-          "array"
-        ],
         "items": {
           "type": "integer"
-        }
+        },
+        "type": [
+          "null",
+          "array"
+        ]
       },
       "status": {
         "type": "string"
@@ -3035,16 +3195,18 @@
         "type": "string"
       },
       "workbench_id": {
+        "minimum": 1,
         "type": "integer"
       }
-    }
-  },
-  "update_workbench": {
-    "type": "object",
+    },
     "required": [
-      "description",
+      "target_id",
       "reason"
     ],
+    "type": "object"
+  },
+  "update_workbench": {
+    "additionalProperties": false,
     "properties": {
       "description": {
         "type": "string"
@@ -3053,17 +3215,18 @@
         "type": "string"
       },
       "workbench_id": {
+        "minimum": 1,
         "type": "integer"
       }
-    }
-  },
-  "watchman_agent_line": {
-    "type": "object",
+    },
     "required": [
-      "session_id",
-      "text",
+      "description",
       "reason"
     ],
+    "type": "object"
+  },
+  "watchman_agent_line": {
+    "additionalProperties": false,
     "properties": {
       "reason": {
         "type": "string"
@@ -3074,26 +3237,25 @@
       "text": {
         "type": "string"
       }
-    }
-  },
-  "watchman_goal_set": {
-    "type": "object",
+    },
     "required": [
-      "target_id",
-      "goal",
-      "criteria",
-      "revision",
+      "session_id",
+      "text",
       "reason"
     ],
+    "type": "object"
+  },
+  "watchman_goal_set": {
+    "additionalProperties": false,
     "properties": {
       "criteria": {
-        "types": [
-          "null",
-          "array"
-        ],
         "items": {
           "type": "string"
-        }
+        },
+        "type": [
+          "null",
+          "array"
+        ]
       },
       "goal": {
         "type": "string"
@@ -3107,16 +3269,18 @@
       "target_id": {
         "type": "integer"
       }
-    }
-  },
-  "watchman_instruction_set": {
-    "type": "object",
+    },
     "required": [
-      "scope",
-      "ref_id",
-      "text",
+      "target_id",
+      "goal",
+      "criteria",
+      "revision",
       "reason"
     ],
+    "type": "object"
+  },
+  "watchman_instruction_set": {
+    "additionalProperties": false,
     "properties": {
       "reason": {
         "type": "string"
@@ -3130,14 +3294,17 @@
       "text": {
         "type": "string"
       }
-    }
-  },
-  "withdraw_ask": {
-    "type": "object",
+    },
     "required": [
-      "ask_id",
+      "scope",
+      "ref_id",
+      "text",
       "reason"
     ],
+    "type": "object"
+  },
+  "withdraw_ask": {
+    "additionalProperties": false,
     "properties": {
       "ask_id": {
         "type": "integer"
@@ -3146,12 +3313,18 @@
         "type": "string"
       },
       "workbench_id": {
+        "minimum": 1,
         "type": "integer"
       }
-    }
+    },
+    "required": [
+      "ask_id",
+      "reason"
+    ],
+    "type": "object"
   },
   "workbench_board": {
-    "type": "object",
+    "additionalProperties": false,
     "properties": {
       "include_archived": {
         "type": "boolean"
@@ -3160,31 +3333,33 @@
         "type": "boolean"
       },
       "workbench_id": {
+        "minimum": 1,
         "type": "integer"
       }
-    }
+    },
+    "type": "object"
   },
   "workbench_guide": {
-    "type": "object",
+    "additionalProperties": false,
     "properties": {
       "topic": {
         "type": "string"
       }
-    }
+    },
+    "type": "object"
   },
   "workbench_info": {
-    "type": "object",
+    "additionalProperties": false,
     "properties": {
       "workbench_id": {
+        "minimum": 1,
         "type": "integer"
       }
-    }
+    },
+    "type": "object"
   },
   "workbench_skills": {
-    "type": "object",
-    "required": [
-      "workbench_id"
-    ],
+    "additionalProperties": false,
     "properties": {
       "name": {
         "type": "string"
@@ -3192,6 +3367,10 @@
       "workbench_id": {
         "type": "integer"
       }
-    }
+    },
+    "required": [
+      "workbench_id"
+    ],
+    "type": "object"
   }
 }
