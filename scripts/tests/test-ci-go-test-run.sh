@@ -129,7 +129,7 @@ else
         case "|$re|" in *"|$name|"*) echo "ok: Stage 3 regex has $name" ;; *) note_fail "Stage 3 regex lost $name" ;; esac
     done
 fi
-printf '%s\n' "$job" | grep -qE '^ +run: go test .*-run ' \
+printf '%s\n' "$job" | grep -qE '^ +(run: +)?go test .*-run' \
     && note_fail "a go test -run step in the Linux job bypasses scripts/ci-go-test-run.sh" \
     || echo "ok: every go test -run in the Linux job goes through the wrapper"
 
