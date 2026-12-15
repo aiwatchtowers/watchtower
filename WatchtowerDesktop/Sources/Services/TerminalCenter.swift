@@ -178,6 +178,10 @@ final class TerminalCenter {
     /// (`liveIDs`), stopped by the pane's Stop, a close and Start fresh
     /// (`stopLiveHostRuns`), left running by an update's quit.
     private(set) var extraHostRuns: [Int64: [SessionHostSessionInfo]] = [:]
+    /// Rows a relaunch was refused for because their live run is in an
+    /// earlier session host (#3134): the pane offers the Stop of that run
+    /// (`stopLiveHostRuns`), which clears the row here.
+    var earlierHostRows: Set<Int64> = []
     /// Sessions whose last prompt went to the clipboard: the terminal pane
     /// shows the ⌘V hint until the owner dismisses it or the next delivery.
     var clipboardHints: Set<Int64> = []
@@ -282,6 +286,15 @@ final class TerminalCenter {
     /// a launch it cannot make ends with the reason in the pane
     /// (`HostedTerminalSession`).
     @ObservationIgnored private var sessionHostClient: SessionHostClient?
+    /// The session hosts at the sockets of earlier builds (#3134, owner ask
+    /// #2687): `/tmp`'s and the app's TMPDIR's
+    /// (`SessionHostPaths.legacySocketPaths`). A run one still holds blocks
+    /// a relaunch of its row, Start fresh stops it there, and placement
+    /// counts it. Only asked, never started (no CLI path).
+    @ObservationIgnored var legacySessionHosts: [SessionHostClient] = []
+    /// Whether something may serve a legacy socket: no file, or a file
+    /// nothing listens on, is no host. A seam for tests.
+    @ObservationIgnored var legacyHostListens: (String) -> Bool = { SessionHostPaths.socketListens($0) }
     @ObservationIgnored var shell: () -> String? = { ProcessInfo.processInfo.environment["SHELL"] }
     /// Whether Claude Code has a transcript for a session id. A seam for tests.
     @ObservationIgnored var transcriptExists: (String) -> Bool = { ClaudeTranscript.exists(sessionID: $0) }

@@ -1303,6 +1303,297 @@ final class TerminalCenterReattachTests: XCTestCase {
         XCTAssertNotNil(prompt.keepSessionsTitle, "Keep Sessions and Quit is offered: \(prompt.buttons)")
     }
 
+    // MARK: Earlier session hosts (#3134, owner ask #2687)
+
+    private static let earlierSocket = "/tmp/wt-earlier.sock"
+    private var earlierTransports: [FakeSessionHostTransport] = []
+
+    /// An earlier session host at `earlierSocket` that listens; `configure`
+    /// sets up each connection to it.
+    private func useEarlierHost(_ configure: @escaping (FakeSessionHostTransport) -> Void) {
+        center.sessionHostScope = "ws-a"
+        center.legacySessionHosts = [
+            SessionHostClient(socketPath: Self.earlierSocket, cliPath: { nil }, makeTransport: { [weak self] _ in
+                let transport = FakeSessionHostTransport()
+                configure(transport)
+                self?.earlierTransports.append(transport)
+                return transport
+            })
+        ]
+        center.legacyHostListens = { _ in true }
+    }
+
+    private static func earlierRun(_ row: Int64, pid: Int = 7900, exited: Bool = false, scope: String = "ws-a") -> SessionHostSessionInfo {
+        SessionHostSessionInfo(row: row, run: "run-earlier", pid: pid, startedAtMs: 1, exited: exited, code: exited ? 0 : nil,
+                               scope: scope)
+    }
+
+    /// A live run of the row in an earlier session host refuses the
+    /// relaunch: nothing launches beside it, nothing is adopted or
+    /// signalled, and the refusal names the socket.
+    func testARunInAnEarlierHostRefusesTheRelaunch() async throws {
+        let row = try await endedRow()
+        useEarlierHost { $0.listed = [Self.earlierRun(row.id)] }
+
+        await vm.open(row, placement: .inPlace)
+
+        XCTAssertEqual(factoryCalls, 1, "nothing launched")
+        XCTAssertEqual(center.states[row.id], .exited(nil))
+        XCTAssertEqual(launchesSent(), 0)
+        XCTAssertEqual(control.sent(.list).count, 1, "the app's host was asked first")
+        XCTAssertEqual(earlierTransports.first?.sent(.list).count, 1, "then the earlier host")
+        XCTAssertEqual(vm.sessionActionErrors[row.projectID],
+                       "This session still runs in an earlier session host (/tmp/wt-earlier.sock); stop it there or Start fresh.")
+        XCTAssertTrue(signals.isEmpty)
+        XCTAssertTrue(center.earlierHostRows.contains(row.id), "the pane offers the Stop of that run")
+    }
+
+    /// The pane's Stop on a refused row stops the earlier host's run and
+    /// drops the row's bar; the next open launches.
+    func testThePanesStopEndsTheEarlierRunAndItsBar() async throws {
+        let row = try await endedRow()
+        alive = [7900]
+        diesOnHangup = [7900]
+        useEarlierHost {
+            $0.listed = [Self.earlierRun(row.id)]
+            $0.forgetDropsListed = true
+        }
+        await vm.open(row, placement: .inPlace)
+        XCTAssertTrue(center.earlierHostRows.contains(row.id))
+
+        let reason = await center.stopLiveHostRuns(of: row.id)
+
+        XCTAssertNil(reason)
+        XCTAssertEqual(signals.map(\.0), [7900])
+        XCTAssertFalse(center.earlierHostRows.contains(row.id), "the bar is gone")
+    }
+
+    /// A cancel during an earlier run's hang-up grace (Keep Sessions and
+    /// Quit) never kills it, keeps its bar and reports the cancel, not a
+    /// survivor.
+    func testAStopCancelledDuringAnEarlierRunsGraceReportsTheCancel() async throws {
+        let row = try await endedRow()
+        alive = [7900]
+        useEarlierHost { $0.listed = [Self.earlierRun(row.id)] }
+        await vm.open(row, placement: .inPlace)
+        var stopping: Task<String?, Never>?
+        onSignal = { _, sig in if sig == SIGHUP { stopping?.cancel() } }
+        stopping = Task { await center.stopLiveHostRuns(of: row.id) }
+
+        let failure = await stopping?.value
+
+        XCTAssertEqual(failure, TerminalCenter.stopCancelledReason)
+        XCTAssertEqual(signals.map(\.1), [SIGHUP], "no SIGKILL after the cancel")
+        XCTAssertTrue(center.earlierHostRows.contains(row.id), "the bar stays: the run is still live")
+    }
+
+    /// A row with runs in both hosts: one stop ends both, alongside, and
+    /// clears both the tracked run and the earlier host's bar.
+    func testAStopEndsTheRunsInBothHosts() async throws {
+        let row = try await endedRow()
+        alive = [7900, 7710]
+        diesOnHangup = [7710] // the earlier run waits out its grace
+        useEarlierHost {
+            $0.listed = [Self.earlierRun(row.id)]
+            $0.forgetDropsListed = true
+        }
+        await vm.open(row, placement: .inPlace)
+        XCTAssertTrue(center.earlierHostRows.contains(row.id))
+        control.listed = [SessionHostSessionInfo(row: row.id, run: "run-primary", pid: 7710, startedAtMs: 2,
+                                                 exited: false, code: nil, scope: "ws-a")]
+        var trackedDuringTheEarlierStop: [String]?
+        var primaryStoppedBeforeTheEarlierKill = false
+        onSignal = { [weak self] pid, sig in
+            guard let self, pid == 7900 else { return }
+            if sig == SIGHUP { trackedDuringTheEarlierStop = center.extraHostRuns[row.id]?.map(\.run) }
+            if sig == SIGKILL { primaryStoppedBeforeTheEarlierKill = signals.contains { $0 == (7710, SIGHUP) } }
+        }
+
+        let failure = await center.stopLiveHostRuns(of: row.id)
+
+        XCTAssertNil(failure)
+        XCTAssertEqual(trackedDuringTheEarlierStop, ["run-primary"], "the primary run is tracked while the earlier one stops")
+        XCTAssertTrue(primaryStoppedBeforeTheEarlierKill, "the stops run alongside, not one after the other")
+        XCTAssertEqual(Set(signals.map(\.0)), [7900, 7710], "both runs stopped")
+        XCTAssertNil(center.extraHostRuns[row.id], "the primary run is no longer tracked")
+        XCTAssertFalse(center.earlierHostRows.contains(row.id), "the bar is gone")
+    }
+
+    /// Start fresh's retry of one named run (`only:`) leaves the earlier host
+    /// alone: not asked, not signalled, its bar kept.
+    func testAStopOfOneNamedRunLeavesTheEarlierHostAlone() async throws {
+        let row = try await endedRow()
+        alive = [7900, 7710]
+        diesOnHangup = [7900, 7710]
+        useEarlierHost { $0.listed = [Self.earlierRun(row.id)] }
+        await vm.open(row, placement: .inPlace)
+        let earlierLists = earlierTransports.reduce(0) { $0 + $1.sent(.list).count }
+        control.listed = [SessionHostSessionInfo(row: row.id, run: "run-named", pid: 7710, startedAtMs: 2,
+                                                 exited: false, code: nil, scope: "ws-a")]
+
+        let failure = await center.stopLiveHostRuns(of: row.id, only: "run-named")
+
+        XCTAssertNil(failure)
+        XCTAssertEqual(signals.map(\.0), [7710], "only the named run")
+        XCTAssertEqual(earlierTransports.reduce(0) { $0 + $1.sent(.list).count }, earlierLists, "the earlier host is not asked")
+        XCTAssertTrue(center.earlierHostRows.contains(row.id), "its bar stays")
+    }
+
+    /// A stop that did not take (the earlier host still lists the run live
+    /// afterwards) keeps the bar and says so.
+    func testAnEarlierRunStillListedAfterTheStopKeepsTheBar() async throws {
+        let row = try await endedRow()
+        alive = [7900]
+        diesOnHangup = [7900]
+        useEarlierHost { $0.listed = [Self.earlierRun(row.id)] }
+        await vm.open(row, placement: .inPlace)
+
+        let reason = await center.stopLiveHostRuns(of: row.id)
+
+        XCTAssertNotNil(reason)
+        XCTAssertTrue(center.earlierHostRows.contains(row.id), "the bar stays")
+    }
+
+    /// No earlier host socket (nothing listens there): nothing is asked
+    /// and the relaunch goes ahead as before.
+    func testWithoutAnEarlierHostTheRelaunchIsUnchanged() async throws {
+        let row = try await endedRow()
+        useEarlierHost { $0.listed = [Self.earlierRun(row.id)] }
+        center.legacyHostListens = { _ in false }
+
+        await vm.open(row, placement: .inPlace)
+
+        let local = try XCTUnwrap(center.process(for: row.id) as? FakeTerminalSession)
+        XCTAssertEqual(local.launches.count, 2, "relaunched")
+        XCTAssertTrue(earlierTransports.isEmpty, "the earlier socket was never dialled")
+        XCTAssertNil(vm.sessionActionErrors[row.projectID])
+    }
+
+    /// An exited run of the row, or another workspace's live run, in the
+    /// earlier host blocks nothing.
+    func testAnEarlierHostsEndedOrOtherWorkspaceRunsDoNotBlock() async throws {
+        let row = try await endedRow()
+        useEarlierHost {
+            $0.listed = [Self.earlierRun(row.id, exited: true), Self.earlierRun(row.id, pid: 7901, scope: "ws-b")]
+        }
+
+        await vm.open(row, placement: .inPlace)
+
+        let local = try XCTUnwrap(center.process(for: row.id) as? FakeTerminalSession)
+        XCTAssertEqual(local.launches.count, 2, "relaunched")
+    }
+
+    /// An earlier host that listens but does not answer (hung, or refusing
+    /// the connection): nothing launches, and the reason names its socket.
+    func testAnEarlierHostThatDoesNotAnswerLaunchesNothing() async throws {
+        let row = try await endedRow()
+        useEarlierHost { $0.openError = CocoaError(.fileReadUnknown) }
+
+        await vm.open(row, placement: .inPlace)
+
+        XCTAssertEqual(factoryCalls, 1, "nothing launched")
+        XCTAssertEqual(center.states[row.id], .exited(nil))
+        let error = try XCTUnwrap(vm.sessionActionErrors[row.projectID])
+        XCTAssertTrue(error.contains("Could not ask the session host"), error)
+        XCTAssertTrue(error.contains(Self.earlierSocket), error)
+    }
+
+    /// The delete-mark requeue's check (`hasLiveHostRuns`) counts a live run
+    /// in an earlier host, and an earlier host that does not answer, as the
+    /// row still running: its cleanup waits (#3134).
+    func testHasLiveHostRunsCountsAnEarlierHost() async throws {
+        let row = try await endedRow()
+        let live1 = await center.hasLiveHostRuns(of: row.id)
+        XCTAssertFalse(live1, "no run anywhere")
+        useEarlierHost { $0.listed = [Self.earlierRun(row.id)] }
+        let live2 = await center.hasLiveHostRuns(of: row.id)
+        XCTAssertTrue(live2, "a live run in the earlier host")
+        useEarlierHost { $0.listed = [Self.earlierRun(row.id, exited: true)] }
+        let live3 = await center.hasLiveHostRuns(of: row.id)
+        XCTAssertFalse(live3, "an exited earlier run is no run")
+        useEarlierHost { $0.openError = CocoaError(.fileReadUnknown) }
+        let live4 = await center.hasLiveHostRuns(of: row.id)
+        XCTAssertTrue(live4, "an earlier host that does not answer")
+    }
+
+    /// An earlier host that went away while asked (it stops listening, its
+    /// socket file gone or stale) is no host: the relaunch goes ahead.
+    func testAnEarlierHostGoneWhileAskedIsNoHost() async throws {
+        let row = try await endedRow()
+        useEarlierHost { $0.openError = CocoaError(.fileNoSuchFile) }
+        var probes = 0
+        center.legacyHostListens = { _ in
+            probes += 1
+            return probes == 1
+        }
+
+        await vm.open(row, placement: .inPlace)
+
+        let local = try XCTUnwrap(center.process(for: row.id) as? FakeTerminalSession)
+        XCTAssertEqual(local.launches.count, 2, "relaunched")
+        XCTAssertEqual(probes, 2, "asked again once the connection failed")
+    }
+
+    /// Start fresh stops the row's run in the earlier host too — hang-up
+    /// by its pid, then forgotten there — and launches fresh.
+    func testStartFreshStopsTheRunInTheEarlierHost() async throws {
+        let row = try await endedRow()
+        alive = [7900]
+        diesOnHangup = [7900]
+        useEarlierHost {
+            $0.listed = [Self.earlierRun(row.id)]
+            $0.forgetDropsListed = true
+        }
+
+        await vm.startFresh(row, placement: .inPlace)
+
+        XCTAssertEqual(signals.map(\.0), [7900])
+        XCTAssertEqual(signals.map(\.1), [SIGHUP])
+        let forgot = try XCTUnwrap(earlierTransports.first).sent(.forget).map { try $0.decoded(SessionHostAttachRequest.self) }
+        XCTAssertEqual(forgot, [SessionHostAttachRequest(row: row.id, run: "run-earlier")])
+        XCTAssertTrue(try forgotten().isEmpty, "nothing forgotten in the app's host")
+        let local = try XCTUnwrap(center.process(for: row.id) as? FakeTerminalSession)
+        XCTAssertEqual(local.launches.count, 1, "launched fresh after the stop")
+        XCTAssertEqual(center.states[row.id], .running)
+    }
+
+    /// Start fresh with an earlier host that does not answer stops nothing
+    /// — not even the run in the app's host — and starts nothing.
+    func testStartFreshWithAnEarlierHostThatDoesNotAnswerStartsNothing() async throws {
+        let row = try await endedRow()
+        alive = [7700]
+        control.listed = [SessionHostSessionInfo(row: row.id, run: "run-live", pid: 7700, startedAtMs: 1, exited: false, code: nil)]
+        useEarlierHost { $0.openError = CocoaError(.fileReadUnknown) }
+
+        await vm.startFresh(row, placement: .inPlace)
+
+        XCTAssertTrue(signals.isEmpty, "nothing stopped")
+        XCTAssertEqual(factoryCalls, 1, "none launched")
+        XCTAssertNotEqual(center.states[row.id], .running)
+        let error = try XCTUnwrap(vm.sessionActionErrors[row.projectID])
+        XCTAssertTrue(error.contains("so nothing was started"), error)
+        XCTAssertTrue(error.contains(Self.earlierSocket), error)
+    }
+
+    /// Start fresh on a row that shows its run, with an earlier host that
+    /// does not answer: the shown run is not closed (asked before the
+    /// close), nothing starts.
+    func testStartFreshWithAnEarlierHostThatDoesNotAnswerKeepsTheShownRun() async throws {
+        let row = try await sessionRow()
+        center.start(row, fresh: false)
+        let shown = try XCTUnwrap(center.process(for: row.id) as? FakeTerminalSession)
+        useEarlierHost { $0.openError = CocoaError(.fileReadUnknown) }
+
+        await vm.startFresh(row, placement: .inPlace)
+
+        XCTAssertTrue(center.process(for: row.id) === shown, "the shown run stays")
+        XCTAssertEqual(center.states[row.id], .running)
+        XCTAssertFalse(shown.exitRequested)
+        XCTAssertEqual(shown.launches.count, 1, "nothing launched fresh")
+        let error = try XCTUnwrap(vm.sessionActionErrors[row.projectID])
+        XCTAssertTrue(error.contains(Self.earlierSocket), error)
+    }
+
     // MARK: Agent bus #2965 — the delete commit stops a run it did not start
 
     private func isMarked(_ id: Int64) throws -> Bool {

@@ -860,6 +860,13 @@ extension WorkbenchesViewModel {
             return
         }
         clearSwitchError(projectID: session.projectID, ticket: ticket)
+        // An earlier session host that does not answer (#3134) stops
+        // nothing, the shown run included: asked before the close.
+        if case let .unreachable(reason)? = await terminalCenter?.legacyHostRuns(rows: [session.id]) {
+            reportSwitchError("Could not stop this session's earlier run in the session host, so nothing was started: \(reason)",
+                              projectID: session.projectID, ticket: ticket)
+            return
+        }
         // A running process would keep its old id: `start` skips a running row.
         await terminalCenter?.close(sessionID: session.id)
         // A live run the host still holds for the row would run beside the
@@ -1752,8 +1759,10 @@ extension WorkbenchesViewModel {
         placeInLayout(row, fresh: fresh, placement: placement, ticket: ticket)
         await loadSessions(projectID: row.projectID)
         if isLatest, let previous, previous != row.id { await refreshTitle(sessionID: previous) }
-        if case let .unknown(message) = gate { return message }
-        return nil
+        switch gate {
+        case let .unknown(message), let .elsewhere(message): return message
+        case .none, .shown: return nil
+        }
     }
 
     /// Whether a relaunch of `row` may go ahead (#1086): `.none` when it
@@ -1761,7 +1770,10 @@ extension WorkbenchesViewModel {
     /// the pane lost it and read it as ended — which is adopted instead
     /// (and focused when its switch is still the latest after the host's
     /// answer), nor when the host could not say (`.unknown` with the
-    /// message, reported; nothing starts beside an agent that may still run).
+    /// message, reported; nothing starts beside an agent that may still run),
+    /// nor when an earlier session host holds a live run of the row
+    /// (`.elsewhere` with the refusal, reported; #3134, owner ask #2687:
+    /// refused, not adopted).
     private func liveHostRunGate(_ row: TerminalSession, ticket: Int?) async -> TerminalCenter.LiveHostRun {
         guard let center = terminalCenter else { return .none }
         switch await center.adoptLiveHostRun(row) {
@@ -1774,7 +1786,17 @@ extension WorkbenchesViewModel {
             let message = "Could not ask the session host whether this session still runs, so nothing was started: \(reason)"
             reportStartError(message, projectID: row.projectID, ticket: ticket)
             return .unknown(message)
+        case let .elsewhere(socket):
+            let message = Self.earlierHostRefusal(socket: socket)
+            reportStartError(message, projectID: row.projectID, ticket: ticket)
+            return .elsewhere(message)
         }
+    }
+
+    /// The refusal of a relaunch whose row still runs in an earlier session
+    /// host (#3134); the Go twin is `sessionstart.LegacyRunError`.
+    static func earlierHostRefusal(socket: String) -> String {
+        "This session still runs in an earlier session host (\(socket)); stop it there or Start fresh."
     }
 
     /// Places `row` in its own project's layout when its switch is still

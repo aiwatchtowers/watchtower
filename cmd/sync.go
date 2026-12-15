@@ -1610,6 +1610,7 @@ func startGoHub(ctx context.Context, cfg *config.Config, database *db.DB, tw *to
 	// override only, never the Desktop's host; live: the default socket).
 	sd := sessionStartDeps(cfg, database)
 	sd.Socket = o.SessionStart.Socket
+	sd.LegacySockets = o.SessionStart.LegacySockets
 	o.SessionStart = sd
 	// The AI chat from the phone: the daemon's chat engine (nil = chat off),
 	// approvals through the same registry as `watchtower actions approve`.
