@@ -92,38 +92,55 @@ as the migration skips such a file. No writer changes or removes a legacy key (P
 `config.MigrateAgentPaths` once per start: under the config write lock it
 copies a legacy key into an absent `agents.<id>.path` and never overwrites an
 existing one, so an explicit write, before or after it, wins. When a YAML
-merge key (a plain `<<`, tagged `!!merge`, or `! <<`, which yaml.v3 merges too;
-a quoted `"<<"` is a plain string key; Swift, which reads `!` as `!!str`
-while composing, also counts a plain `!!str <<`), an alias or an anchor sits
-on the way to the key (the root
-mapping, `agents` or `agents.<id>`), the migration and the onboarding writer
-write nothing (`config.ErrAgentPathsShared`, logged once per daemon start):
-a literal `agents` map would shadow the inherited one. The legacy key is still
-read. One YAML rule holds for every key and both Desktop writers
-(Settings' `ConfigService.writeLocked`, the onboarding writer), in
-`GoYAMLText`: the file is composed as a YAML tree and read as Go's yaml.v3
-reads it, judged by each tag as written. A plain scalar under the
-non-specific `!` tag reads as untagged (`! null` is null, never the string
-`'null'`). Each value tagged `!!binary` is decoded as Go's
-`base64.StdEncoding` does (length a multiple of four, at most two `=` and
-only at the end: `YQ===`, `YQ=` and `Y=Q=` are invalid; line breaks are
-dropped first), never by Yams's lenient decode or its fallback string. Bytes
-that are text Go and Swift read alike are written as that plain text (Yams's
-dump drops the tag, which would leave the base64 text: a valid `!!binary`
-`ai.background_runs` reading `paused` would turn into not answered). Invalid
-base64, or bytes no Swift string carries (not UTF-8, or a leading BOM),
-refuse the write with an error naming the key; nothing is written. Settings
-reads such an `ai.background_runs` as unreadable, never as an answer. The
-exception is `workbench.default_agent` (either part in any case): such bytes
-are written as `binary <base64>`, an id no row has, refused as Go refuses
-the raw bytes. A key the edit itself replaces is exempt, and an alias copy
-is judged by its own key. Two keys no write keeps refuse a save in both
-writers, wherever they sit, naming the key: a `! <<` merge key (Yams would
-write it as a string key and lose Go's merge; a read merges it) and a
-`!!binary` mapping key. A plain `<<` elsewhere in the file is kept by
-Settings as the values Go reads from it (Yams flattens the merge, own keys
-winning); a quoted `"<<"` is a plain key. Settings reads through the same
-rule: such a path is an error on the agent path field, as is a path key or
+merge key (a plain `<<`, or `! <<`, which yaml.v3 merges too; a quoted `"<<"`
+is a plain string key), an alias or an anchor sits on the way to the key (the
+root mapping, `agents` or `agents.<id>`), the migration and the onboarding
+writer write nothing (`config.ErrAgentPathsShared`, logged once per daemon
+start): a literal `agents` map would shadow the inherited one. The legacy key
+is still read.
+
+Both Desktop writers (Settings' `ConfigService.writeLocked`, the onboarding
+writer) keep a file only when every node fits one closed allowlist, checked
+in one walk over the composed YAML tree (`GoYAMLText`), before anything is
+built from it; outside it the write refuses with an error naming the key and
+the file stays as it was. (1) A mapping key is a quoted scalar, or plain text
+Yams reads as a string. Refused: a key that is a sequence or mapping, a plain
+key read as null, a boolean or a number (`1:`, `~:`, `true:`), a key with an
+explicit tag (`!!binary` included), and a `!`- or `!!str`-tagged key whose
+text alone reads as another type (`! 1`, `!!str <<`: Yams reads both tags
+alike while yaml.v3 does not). A plain `<<` is the merge key. (2) A scalar
+value is untagged, `!!str`, or `!!binary`; any other explicit tag, the
+non-specific `!` included (`! on`, `! null`), is refused. A `!!binary` value
+is decoded as Go's `base64.StdEncoding` does (length a multiple of four, at
+most two `=` and only at the end: `YQ===`, `YQ=` and `Y=Q=` are invalid; line
+breaks are dropped first), never by Yams's lenient decode; bytes that are text
+Go and Swift read alike are written as that plain text (Yams's dump drops the
+tag, which would leave the base64 text). Invalid base64, or bytes no Swift
+string carries (not UTF-8, or a leading BOM), refuse the write, on any key
+(`workbench.default_agent` included), unless the edit itself replaces that
+key's value; an alias copy is judged by its own key. (3) A merge key's
+operand is a mapping or a sequence of mappings; anything else is refused.
+Settings writes a merge as the values Go reads from it (Yams flattens it, own
+keys winning). (4) Sequences and mappings are otherwise free.
+
+Settings reads the background answer (`ai.background_runs`, as
+`ConfigService` and the consent screen read it) as Go's `aiconsent` does:
+a file yaml.v3 refuses to decode is unreadable, so background runs show as
+paused. That is an undecodable `!!binary` anywhere, a core tag whose text does
+not read as it (`!!int allowed`, `!!bool on`; any `!!timestamp`, failing
+closed), a key that is a sequence or mapping, a merge of something that is no
+mapping, or a `!`/`!!str` key whose meaning differs (failing closed). An `ai`
+mapping holding a key Go reads as no string (`1:`, `~:`, a custom tag) is no
+`map[string]any` to Go, so it holds no answer; `!!binary` bytes that are no
+text are an unknown answer; a default agent of such bytes is
+`binary <base64>`, an id no row has. Known limit: Yams resolves plain
+untagged scalars by YAML 1.1 (`on`, `off`, `yes`, `no`, `1:30`) where yaml.v3
+reads YAML 1.2 strings; the allowlist does not cover them, so an unrelated
+Settings save can still rewrite such a value as another type, and a plain
+`on:` key is refused as a boolean one.
+
+Settings reads agent paths through the same walk: a path holding `!!binary`
+bytes that are no text is an error on the agent path field, as is a path key or
 `workbench.default_agent` present twice in different cases (Go could read
 either; the default agent reads as an unknown id). An unreadable legacy key
 behind a set `agents.<id>.path` is an error beside that path, which the
