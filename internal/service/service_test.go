@@ -738,7 +738,7 @@ func TestInstallLaunchd_KickstartsLoadedStoppedAgent(t *testing.T) {
 	})
 }
 
-// TestInstallLaunchd_KickstartFailureReturned: a kickstart that fails fails
+// TestInstallLaunchd_KickstartFailureReturned: a failed kickstart fails
 // the install with launchctl's answer.
 func TestInstallLaunchd_KickstartFailureReturned(t *testing.T) {
 	r := newFakeRunner()
