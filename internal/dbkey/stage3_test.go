@@ -393,6 +393,41 @@ func TestExisting_PendingUnderHeldLockDoesNotWait(t *testing.T) {
 	}
 }
 
+// A second unlock is a no-op: it must not drop the count another holder
+// of the same directory's lock still has, or a nested Existing would wait
+// on this process's own lock.
+func TestLock_DoubleUnlockKeepsOtherHolder(t *testing.T) {
+	dir := t.TempDir()
+	s, f := newMacStore(t)
+	p, err := s.Mint(dir)
+	if err != nil {
+		t.Fatalf("Mint: %v", err)
+	}
+	writeFile(t, dir, "watchtower.db", encryptedPage)
+	first, err := s.Lock(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first()
+	first()
+	held, err := s.Lock(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held()
+	first() // a third stray call while another holder has the lock
+	other := dbkey.NewStore(f)
+	other.SetLockWait(5 * time.Second)
+	start := time.Now()
+	key, err := other.Existing(dir)
+	if err != nil || !bytes.Equal(key, p.Key()) {
+		t.Fatalf("nested Existing = %x, %v; want the pending key", key, err)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("nested Existing waited %v on this process's own lock", d)
+	}
+}
+
 // --- LoadPending (preflight F8: the check loads keys without promoting) ---
 
 func TestLoadPending(t *testing.T) {
@@ -482,6 +517,9 @@ func TestDropPending_RefusesBesideEncryptedFile(t *testing.T) {
 			err = s.DropPending(dir, p.Sidecar().KeyID)
 			if err == nil {
 				t.Fatal("DropPending beside an encrypted file = nil, want a refusal")
+			}
+			if !errors.Is(err, dbkey.ErrPendingInUse) {
+				t.Fatalf("DropPending refusal = %v, want ErrPendingInUse", err)
 			}
 			if errors.Is(err, dbkey.ErrKeyMissing) {
 				t.Fatalf("DropPending refusal %v reads as key loss", err)

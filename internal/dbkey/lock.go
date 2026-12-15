@@ -32,7 +32,7 @@ func lockHeldHere(dir string) bool {
 // Lock takes dir's dbkey.lock, the lock a key's creation runs under, so a
 // caller that moves the workspace's key files (Start fresh) never races a
 // ForNew minting one. It waits as ForNew does; past the wait, ErrCreateBusy.
-// The returned func releases it. It works on any store, a nil Keychain's too.
+// The returned func releases it (a second call does nothing). It works on any store, a nil Keychain's too.
 func (s *Store) Lock(dir string) (unlock func(), err error) { return s.lock(dir) }
 
 // lock takes the exclusive flock on dir/dbkey.lock, retrying up to
@@ -50,14 +50,18 @@ func (s *Store) lock(dir string) (func(), error) {
 			heldMu.Lock()
 			heldHere[held]++
 			heldMu.Unlock()
+			// Once: a second unlock must not release another holder's count.
+			var once sync.Once
 			return func() {
-				heldMu.Lock()
-				if heldHere[held]--; heldHere[held] == 0 {
-					delete(heldHere, held)
-				}
-				heldMu.Unlock()
-				_ = unix.Flock(int(f.Fd()), unix.LOCK_UN)
-				_ = f.Close()
+				once.Do(func() {
+					heldMu.Lock()
+					if heldHere[held]--; heldHere[held] == 0 {
+						delete(heldHere, held)
+					}
+					heldMu.Unlock()
+					_ = unix.Flock(int(f.Fd()), unix.LOCK_UN)
+					_ = f.Close()
+				})
 			}, nil
 		}
 		if !errors.Is(err, unix.EWOULDBLOCK) && !errors.Is(err, unix.EINTR) {

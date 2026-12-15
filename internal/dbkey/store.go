@@ -126,7 +126,8 @@ func (s *Store) existingPending(dir string) ([]byte, error) {
 // the files: another process may have promoted it already. When this
 // process already holds dir's lock (Start fresh's check, an unlock open the
 // database under it) waiting would only time out on itself, so it loads the
-// pending key and leaves the commit to the next opener.
+// pending key and leaves the commit to the next opener; that key is not
+// cached, so each such call loads it again.
 func (s *Store) promotePending(dir string) ([]byte, error) {
 	if lockHeldHere(dir) {
 		_, key, err := s.pendingKey(dir)
@@ -236,7 +237,8 @@ func (s *Store) Resume(dir string) (*Pending, error) {
 // wrapped item (already gone is fine) and dbkey.json.pending. No pending
 // file is nil (nothing to clear). It refuses beside a dbkey.json
 // (fs.ErrExist), a pending file that names another key, and while an
-// encrypted watchtower.db or agentlog.db exists: data may need that key.
+// encrypted watchtower.db or agentlog.db exists (ErrPendingInUse): data may
+// need that key.
 func (s *Store) DropPending(dir, keyID string) error {
 	unlock, err := s.lock(dir)
 	if err != nil {
@@ -263,7 +265,7 @@ func (s *Store) DropPending(dir, keyID string) error {
 		return err
 	}
 	if encrypted {
-		return fmt.Errorf("dbkey: drop %s: an encrypted database exists, and it may need key %s", PendingFile, keyID)
+		return fmt.Errorf("%w: drop %s for key %s", ErrPendingInUse, PendingFile, keyID)
 	}
 	if sc.Kind == KindMac && s.kc == nil {
 		return ErrUnsupported
