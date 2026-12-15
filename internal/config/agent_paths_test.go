@@ -391,3 +391,31 @@ func TestSetYAMLScalarRefusesNonMapping(t *testing.T) {
 		t.Fatal("wrote into a scalar")
 	}
 }
+
+// A YAML merge key, alias or anchor on the way to agents.<id>.path can
+// supply or share the agents map: a literal agents map written there would
+// shadow the inherited one. The migration writes nothing and says why; the
+// legacy key is still read (#2850).
+func TestConfigAgentPathMigrationSkipsMergeKeys(t *testing.T) {
+	for name, body := range map[string]string{
+		"root merge supplies agents": "base: &base\n  agents:\n    claude:\n      path: /opt/inherited\n<<: *base\ncodex_path: /opt/old-codex\n",
+		"agents merges a map":        "base: &base\n  claude:\n    path: /opt/inherited\nagents:\n  <<: *base\ncodex_path: /opt/old-codex\n",
+		"agents is an alias":         "base: &base\n  claude:\n    path: /opt/inherited\nagents: *base\ncodex_path: /opt/old-codex\n",
+		"agents is anchored":         "agents: &base\n  claude:\n    path: /opt/inherited\nother: *base\ncodex_path: /opt/old-codex\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := writeAgentConfig(t, body)
+			wrote, err := MigrateAgentPaths(path)
+			if wrote || !errors.Is(err, ErrAgentPathsShared) {
+				t.Fatalf("migration = %v, %v; want ErrAgentPathsShared", wrote, err)
+			}
+			if got := readFileString(t, path); got != body {
+				t.Fatalf("file changed:\n%s", got)
+			}
+			cfg := mustLoad(t, path)
+			if cfg.AgentPath("codex") != "/opt/old-codex" || cfg.AgentPath("claude") != "/opt/inherited" {
+				t.Fatalf("codex %q, claude %q", cfg.AgentPath("codex"), cfg.AgentPath("claude"))
+			}
+		})
+	}
+}

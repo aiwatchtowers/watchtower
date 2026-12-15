@@ -182,6 +182,13 @@ func readAgentPaths(configPath string) (map[string]string, error) {
 	return pendingAgentPaths(v), nil
 }
 
+// ErrAgentPathsShared: a node on the way to agents.<id>.path is shared
+// through a YAML merge key (`<<`), an alias or an anchor, so a write there
+// could not keep what the file means (a literal agents map would shadow an
+// inherited one, or change every alias of it). MigrateAgentPaths then
+// writes nothing; the legacy key is still read.
+var ErrAgentPathsShared = errors.New("agents in config.yaml come through a YAML merge key, alias or anchor; nothing was written")
+
 // agentPathsBeforeWrite is a test seam: it runs inside the lock after the
 // re-read and before the write; an error stops the write there, as a
 // process killed at that point would.
@@ -213,7 +220,9 @@ var agentPathsBeforeWrite func() error
 // case takes no lock) and again inside it. A process killed between the
 // re-read and the write leaves the file as it was (the write is an atomic
 // rename); the next run migrates again. It reports true only when every
-// pending key was written.
+// pending key was written. A merge key, alias or anchor on the way to a
+// pending key writes nothing and returns ErrAgentPathsShared, which the
+// daemon logs once per start.
 func MigrateAgentPaths(configPath string) (bool, error) {
 	sets, err := readAgentPaths(configPath)
 	if err != nil || len(sets) == 0 {
@@ -233,6 +242,11 @@ func MigrateAgentPaths(configPath string) (bool, error) {
 		keys := slices.Sorted(maps.Keys(sets))
 		err = patchConfigYAMLWith(lk, configPath, func(root *yaml.Node) error {
 			for _, key := range keys {
+				if parts := strings.Split(key, "."); yamlPathShared(root, parts[:len(parts)-1]) {
+					return fmt.Errorf("config %s: %w", configPath, ErrAgentPathsShared)
+				}
+			}
+			for _, key := range keys {
 				if !setYAMLScalar(root, strings.Split(key, "."), "!!str", sets[key]) {
 					return fmt.Errorf("config %s: %s is not a mapping; nothing was written", configPath, key)
 				}
@@ -243,4 +257,35 @@ func MigrateAgentPaths(configPath string) (bool, error) {
 		return err
 	})
 	return wrote, err
+}
+
+// yamlPathShared reports whether a node from root down the mapping keys of
+// path is an alias, carries an anchor, or is a mapping with a merge key
+// (`<<`): one MigrateAgentPaths cannot write into without changing what
+// another part of the file reads (ErrAgentPathsShared). Merges are never
+// resolved here.
+func yamlPathShared(root *yaml.Node, path []string) bool {
+	node := root
+	for i := 0; ; i++ {
+		if node.Kind == yaml.AliasNode || node.Anchor != "" {
+			return true
+		}
+		if node.Kind != yaml.MappingNode {
+			return false
+		}
+		var next *yaml.Node
+		for j := 0; j+1 < len(node.Content); j += 2 {
+			key := node.Content[j]
+			if key.Tag == "!!merge" || key.Value == "<<" {
+				return true
+			}
+			if i < len(path) && next == nil && strings.EqualFold(key.Value, path[i]) {
+				next = node.Content[j+1]
+			}
+		}
+		if next == nil {
+			return false
+		}
+		node = next
+	}
 }
