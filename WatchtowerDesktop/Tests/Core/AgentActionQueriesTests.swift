@@ -296,9 +296,11 @@ final class AgentActionQueriesTests: XCTestCase {
 
     /// A failed session-applied connector call is settled by the names the
     /// cards read (`ConnectorCallProposal`'s set and its stored floor, harness
-    /// modules Task 10), not by a literal: an ordinary failure of one waits on
-    /// nobody, an unknown outcome waits until dismissed, and a failed row of
-    /// another tool still waits.
+    /// modules Task 10): an ordinary failure of one waits on nobody, an
+    /// unknown outcome waits until dismissed, and a failed row of another
+    /// tool still waits. A name other than the stored floor, kept after a
+    /// registry replace, is covered by
+    /// `testSettledClauseAndCardAgreeAfterAReplaceDropsAName`.
     func testSettledConnectorCallKeysOnTheCardsNames() throws {
         let names = (ConnectorCallProposal.connectorCallToolNames() ?? []).union([ConnectorCallProposal.tool])
         let tool = try XCTUnwrap(names.min())
