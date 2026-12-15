@@ -95,14 +95,17 @@ final class InboxTuneSession: Identifiable {
             // A recovered edit (a relaunch, or a refusal after the sheet closed, gave it back) is still an edit: its
             // text takes the field and the next Send replaces that message. What was typed meanwhile is never merged
             // into it: it joins the text the edit set aside, which Cancel Edit brings back.
-            let aside = keptDraft.beforeEdit ?? ChatDraftAside()
+            var aside = keptDraft.beforeEdit ?? ChatDraftAside()
             let held = composer.quotes
+            if !typed.isEmpty || !held.isEmpty {
+                aside = ChatDraftAside(
+                    text: [aside.text, typed].filter { !$0.isEmpty }.joined(separator: "\n\n"),
+                    quotes: aside.quotes + held.filter { quote in !aside.quotes.contains { $0.id == quote.id } }
+                )
+            }
             composer.draft = kept
             composer.quotes = keptDraft.quotes
-            takeEdit(keptDraft, aside: ChatDraftAside(
-                text: [aside.text, typed].filter { !$0.isEmpty }.joined(separator: "\n\n"),
-                quotes: aside.quotes + held.filter { quote in !aside.quotes.contains { $0.id == quote.id } }
-            ))
+            takeEdit(keptDraft, aside: aside)
         } else if typed.isEmpty {
             // Into an empty field the kept draft comes whole, with the key of a queued message that came back
             // unanswered: a Send of it repeats that key.
@@ -129,8 +132,10 @@ final class InboxTuneSession: Identifiable {
     /// composer on screen) is the same removal, so following it too would cut the field twice.
     /// - A kept edit this session has not let go (`ChatDraft.editOwner`) takes the field on screen when it is out of
     ///   Edit mode (a closed sheet's session takes none: it catches up when shown again).
-    /// - The recovered edit this field took ended elsewhere (applied by the session that sent it): the field leaves
-    ///   Edit mode and keeps what the owner added to it, ahead of the follow-up.
+    /// - The recovered edit this field took ended elsewhere by its target (applied by the session that sent it,
+    ///   `ChatDraft.settledEdits`): the field leaves Edit mode and keeps what the owner added to it, ahead of the
+    ///   follow-up. One only replaced by another message's kept edit is not ended: the field stays on it, and the
+    ///   store keeps its stored words ahead of the follow-up (`ChatDraft.makeRoomForEdit`).
     /// - Otherwise a field out of Edit mode follows the kept follow-up while it still shows what it last took, so a
     ///   restore merges in and an applied send leaves, and what the owner typed since stays.
     func draftChanged(_ id: Int64) {
@@ -142,7 +147,8 @@ final class InboxTuneSession: Identifiable {
                 let aside = keptDraft.beforeEdit ?? field
                 setField(ChatDraftAside(text: keptDraft.text, quotes: keptDraft.quotes))
                 takeEdit(keptDraft, aside: aside)
-            } else if let taken = takenEdit, composer.editing == taken.message, keptDraft.editing != taken.message {
+            } else if let taken = takenEdit, composer.editing == taken.message, keptDraft.editing != taken.message,
+                      keptDraft.settledEdits.contains(taken.message) {
                 leaveTakenEdit(taken)
             } else if composer.editing == nil {
                 let kept = keptDraft.followUp
@@ -212,9 +218,12 @@ final class InboxTuneSession: Identifiable {
         if composer.hold != hold { composer.hold = hold }
     }
 
-    /// Why the last send came back after a relaunch; cleared by the next edit.
+    /// Why the last send came back after a relaunch; cleared by the next edit. A kept edit's refusal is not shown by
+    /// the session that let that edit go while its field is off it (the edit is no longer on screen here).
     var notice: String? {
-        conversation.conversationID.flatMap { center?.drafts.draft($0).notice }
+        guard let id = conversation.conversationID, let draft = center?.drafts.draft(id) else { return nil }
+        if let kept = draft.editing, draft.editOwner == self.id, composer.editing != kept { return nil }
+        return draft.notice
     }
 
     /// The composer's text and quotes, kept with the chat with the key of an unanswered send it is exactly (the next
@@ -225,9 +234,9 @@ final class InboxTuneSession: Identifiable {
         guard composer.editing == nil, let id = conversation.conversationID, let center else { return }
         if center.drafts.draft(id).editing != nil {
             // A kept edit this field let go (or one given back while this field's send is on its way): the field is
-            // its follow-up, and the edit's words stay.
-            let field = field
-            center.drafts.update(id) { $0.followUp = field }
+            // its follow-up, with the key of an unanswered message it is exactly, and the edit's words stay.
+            let aside = ChatDraftAside(text: composer.draft, quotes: composer.quotes, clientKey: composer.keptDraft.clientKey)
+            center.drafts.update(id) { $0.followUp = aside }
         } else {
             center.keepDraft(id, text: composer.draft, quotes: composer.quotes, clientKey: composer.keptDraft.clientKey)
         }
@@ -433,6 +442,9 @@ final class InboxTuneSession: Identifiable {
             draft.settleEdit(message)
             draft.putAhead(added)
         }
+        // The write may have given this field another message's kept edit (`draftChanged` takes one given back while
+        // the chat is open): its words and its target stay together, and the follow-up is set aside with it.
+        guard composer.editing == nil else { return }
         setField(drafts.draft(id).followUp)
         followed = field
     }
@@ -440,8 +452,15 @@ final class InboxTuneSession: Identifiable {
     private var field: ChatDraftAside { ChatDraftAside(text: composer.draft, quotes: composer.quotes) }
 
     private func setField(_ aside: ChatDraftAside) {
-        composer.draft = aside.text
-        composer.quotes = aside.quotes
+        guard let key = aside.clientKey else {
+            composer.draft = aside.text
+            composer.quotes = aside.quotes
+            return
+        }
+        // A follow-up that is exactly a message the engine may have taken: the next Send repeats its key.
+        composer.draft = ""
+        composer.quotes = []
+        composer.absorb(ChatComposerDraft(text: aside.text, quotes: aside.quotes, clientKey: key))
     }
 
     /// A recovered edit takes the composer (its text is already in the field): its target, whether it keeps its
@@ -474,6 +493,7 @@ final class InboxTuneSession: Identifiable {
         let text = composer.draft
         let quotes = composer.quotes
         center?.drafts.update(id) { draft in
+            draft.makeRoomForEdit(editing)
             if let taken {
                 draft.beforeEdit = taken.isEmpty ? nil : taken
             } else {

@@ -590,6 +590,148 @@ final class WatchmanBranchReviewTests: WatchmanBranchHarness {
         XCTAssertEqual(kept.quotes.map(\.quote), ["Two criteria left"])
     }
 
+    // MARK: - One kept edit replaced by another (#3014 fix round 5)
+
+    /// Sheet A took a relaunch's kept edit of 1, began an edit of 5, sent it and closed; sheet B opened and took the
+    /// edit of 1, and the owner added to it; then A's edit of 5 was refused and kept. B stays on the edit it took with
+    /// its words, and the replaced edit's stored words go ahead of the follow-up, so Cancel Edit still finds them.
+    func testAReplacedKeptEditStaysInTheFieldThatTookIt() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let made = try await openedOnAKeptEdit(center)
+        made.beginEdit(try XCTUnwrap(made.conversation.messages.first { $0.id == 5 }))
+        made.composer.draft = "And then, really?"
+        made.send()
+        try await pollBounded({ self.recorder.sent.contains { $0.kind == .tuneTurn } }, "tune_turn sent")
+        let turn = try sentIndex(.tuneTurn)
+        made.setVisible(false)
+
+        let reopened = try await reopenedWatchman(center, count: 4)
+        try await pollBounded({ reopened.composer.editing == 1 }, "B took the edit of 1")
+        reopened.composer.draft = "How far now? Plus the budget"
+        refuse(center, turn, .conflict, Self.staleLine)
+        try await pollBounded({ center.drafts.draft(Self.chat).editing == 5 }, "A's edit of 5 is kept")
+        XCTAssertEqual(reopened.composer.editing, 1, "B stays on the edit it took")
+        XCTAssertEqual(reopened.composer.draft, "How far now? Plus the budget")
+        let kept = center.drafts.draft(Self.chat)
+        XCTAssertEqual(kept.text, "And then, really?")
+        XCTAssertEqual(kept.beforeEdit?.text, "How far now?\nAnd the deadline?", "the replaced edit's words are kept")
+
+        reopened.cancelEdit()
+        XCTAssertNil(reopened.composer.editing)
+        XCTAssertEqual(reopened.composer.draft, "How far now?\nAnd the deadline?")
+        XCTAssertEqual(center.drafts.draft(Self.chat).text, "And then, really?", "A's edit of 5 stays kept")
+    }
+
+    /// A relaunch keeps two records of one chat: an edit of 1, then an edit of 5, then a plain send. The edit of 5
+    /// takes the slot with the edit of 1's words ahead of the follow-up, and the plain send joins the follow-up,
+    /// never the edit's words.
+    func testARelaunchKeepsAReplacedEditsWordsAndAPlainSendApart() {
+        let drafts = ChatDraftStore()
+        drafts.update(Self.chat) { $0.text = "And the deadline?" }
+        drafts.restore(ChatDraft(text: "How far now?", editing: 1, notice: Self.staleLine), conversation: Self.chat, editApart: true)
+        drafts.restore(ChatDraft(text: "And then, really?", editing: 5, notice: Self.staleLine), conversation: Self.chat,
+                       editApart: true)
+        var kept = drafts.draft(Self.chat)
+        XCTAssertEqual(kept.editing, 5)
+        XCTAssertEqual(kept.text, "And then, really?")
+        XCTAssertEqual(kept.beforeEdit?.text, "How far now?\nAnd the deadline?")
+
+        drafts.restore(ChatDraft(text: "Also the budget?", notice: Self.staleLine), conversation: Self.chat, editApart: true)
+        kept = drafts.draft(Self.chat)
+        XCTAssertEqual(kept.editing, 5, "the kept edit stays")
+        XCTAssertEqual(kept.text, "And then, really?", "its words stay")
+        XCTAssertEqual(kept.beforeEdit?.text, "Also the budget?\n\nHow far now?\nAnd the deadline?")
+    }
+
+    /// The field's applied edit settles it while a relaunch's kept edit of another message came back meanwhile: the
+    /// settle's write gives the field that edit, and the edit's words and target stay together (the follow-up, with
+    /// what was typed after Send, is set aside), so the next Send never replaces 5 with unrelated text.
+    func testAnEditTakenWhileTheFieldSettlesKeepsItsTarget() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let made = try await openedWatchman(center, Self.record(messages: Self.messages() + [
+            ChatFixture.message(5, "user", "And then?"), ChatFixture.message(6, "assistant", "Ship it")
+        ]))
+        made.composer.draft = "And the deadline?"
+        made.keepDraft()
+        made.beginEdit(try XCTUnwrap(made.conversation.messages.first))
+        made.composer.draft = "How far now?"
+        made.send()
+        try await pollBounded({ self.recorder.sent.contains { $0.kind == .tuneTurn } }, "tune_turn sent")
+        made.composer.draft = "How far now? Also the budget?"
+        center.drafts.restore(ChatDraft(text: "And then, really?", editing: 5, notice: Self.staleLine), conversation: Self.chat,
+                              editApart: true)
+        center.receiveApplied(applied(try sentIndex(.tuneTurn), .tuneTurn, ["owner_message_id": .integer(7)]))
+        try await pollBounded({ !made.composer.isSending && made.composer.editing == 5 }, "the edit of 5 took the field")
+        XCTAssertEqual(made.composer.draft, "And then, really?", "the edit's words with its target")
+        let kept = center.drafts.draft(Self.chat)
+        XCTAssertEqual(kept.editing, 5)
+        XCTAssertEqual(kept.text, "And then, really?")
+        XCTAssertEqual(kept.beforeEdit?.text, "Also the budget?\nAnd the deadline?")
+
+        made.cancelEdit()
+        XCTAssertEqual(made.composer.draft, "Also the budget?\nAnd the deadline?")
+    }
+
+    /// A plain send of the follow-up, made while the chat keeps an edit this field let go, applied after the sheet
+    /// closed: it leaves the follow-up, so it never comes back to be sent again, and the kept edit's words stay.
+    func testAPlainSendAppliedAfterTheSheetClosedLeavesTheKeptEditAlone() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let made = try await openedOnAKeptEdit(center)
+        made.beginEdit(try XCTUnwrap(made.conversation.messages.first { $0.id == 5 }))
+        made.cancelEdit()
+        made.composer.draft = "And the budget?"
+        made.keepDraft()
+        made.send()
+        try await pollBounded({ self.recorder.sent.contains { $0.kind == .tuneTurn } }, "tune_turn sent")
+        made.setVisible(false)
+        XCTAssertEqual(center.drafts.draft(Self.chat).beforeEdit?.text, "And the budget?")
+        center.receiveApplied(applied(try sentIndex(.tuneTurn), .tuneTurn, ["owner_message_id": .integer(7)]))
+        try await pollBounded({ !made.composer.isSending }, "the send went")
+        let kept = center.drafts.draft(Self.chat)
+        XCTAssertEqual(kept.editing, 1)
+        XCTAssertEqual(kept.text, "How far now?", "the kept edit's words stay")
+        XCTAssertNil(kept.beforeEdit, "the sent follow-up left")
+    }
+
+    /// A queued message back unanswered in a field out of Edit mode, while the chat keeps an edit the field let go: its
+    /// key is kept with the follow-up, and a sheet that takes the edit and cancels it sends that message under its key.
+    func testAnUnansweredMessageKeepsItsKeyBesideAKeptEdit() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let made = try await openedOnAKeptEdit(center)
+        made.beginEdit(try XCTUnwrap(made.conversation.messages.first { $0.id == 5 }))
+        made.cancelEdit()
+        made.composer.draft = ""
+        made.composer.absorb(ChatComposerDraft(text: "Ping?", clientKey: "k-1"))
+        made.keepDraft()
+        var kept = center.drafts.draft(Self.chat)
+        XCTAssertEqual(kept.text, "How far now?")
+        XCTAssertEqual(kept.beforeEdit?.text, "Ping?")
+        XCTAssertEqual(kept.beforeEdit?.clientKey, "k-1")
+        made.setVisible(false)
+
+        let reopened = try await reopenedWatchman(center, count: 4)
+        try await pollBounded({ reopened.composer.editing == 1 }, "the reopened sheet took the edit")
+        reopened.cancelEdit()
+        XCTAssertEqual(reopened.composer.draft, "Ping?")
+        XCTAssertEqual(reopened.composer.keptDraft.clientKey, "k-1", "Send repeats the key")
+        kept = center.drafts.draft(Self.chat)
+        XCTAssertEqual(kept.text, "Ping?")
+        XCTAssertEqual(kept.clientKey, "k-1")
+    }
+
+    /// A kept edit's refusal is shown while the field is on that edit, and not once this session let the edit go.
+    func testALetGoEditsRefusalIsNotShownOutOfEditMode() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let made = try await openedOnAKeptEdit(center)
+        center.drafts.setNotice(Self.staleLine, conversation: Self.chat)
+        XCTAssertEqual(made.notice, Self.staleLine)
+        made.beginEdit(try XCTUnwrap(made.conversation.messages.first { $0.id == 5 }))
+        made.cancelEdit()
+        XCTAssertNil(made.composer.editing)
+        XCTAssertNil(made.notice)
+        XCTAssertEqual(center.drafts.draft(Self.chat).notice, Self.staleLine, "kept with its edit")
+    }
+
     /// One session on two owner messages (1 and 5) with a follow-up, that took a kept edit of 1 (a relaunch's refusal).
     private func openedOnAKeptEdit(_ center: ChatsCenter) async throws -> InboxTuneSession {
         let record = Self.record(messages: Self.messages() + [

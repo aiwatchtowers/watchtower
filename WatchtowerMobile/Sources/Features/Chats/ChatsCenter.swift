@@ -451,6 +451,8 @@ final class ChatsCenter {
         }
         drafts.update(conversation) { draft in
             if let key = sent.clientKey, draft.clientKey == key { draft.clientKey = nil }
+            // A Watchman follow-up set aside by a kept edit keeps its key there (#3014).
+            if let key = sent.clientKey, draft.beforeEdit?.clientKey == key { draft.beforeEdit?.clientKey = nil }
         }
     }
 
