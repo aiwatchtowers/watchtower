@@ -1,0 +1,1 @@
+{"encrypted":false,"error":"A restore of the unencrypted copy did not finish. Run watchtower db encrypt --restore-plaintext to finish it, or open the Watchtower app.","duration_ms":1}

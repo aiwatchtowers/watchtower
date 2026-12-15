@@ -35,6 +35,7 @@ import (
 	"watchtower/internal/daemon"
 	"watchtower/internal/dayplan"
 	"watchtower/internal/db"
+	"watchtower/internal/dbencrypt"
 	"watchtower/internal/dbkey"
 	"watchtower/internal/digest"
 	"watchtower/internal/extsync"
@@ -1135,6 +1136,9 @@ func runSyncDaemon(ctx context.Context, cfg *config.Config, database *db.DB, log
 	}
 	// A CLI-only install has no Desktop launch to run db migrate (BACKUP-01).
 	applyBackupExclusion()
+	// O13 (a): the step never runs under the daemon (it holds the file); a
+	// CLI-only install learns here that it is due.
+	logEncryptionDue(logger, filepath.Dir(cfg.DBPath()), keyStore())
 	// The daemon's one connection holds the page cache every cycle reads
 	// through; other long-lived processes let theirs close when idle.
 	database.KeepConnectionWarm()
@@ -2745,5 +2749,29 @@ func newMediaPipeline(cfg *config.Config, database *db.DB, gen digest.Generator,
 func orchestratorLive(port *sessionstart.Port) orchestrator.Live {
 	return func(ctx context.Context) (map[int64]bool, error) {
 		return sessioncleanup.LiveRows(port.Runs(ctx))
+	}
+}
+
+// encryptionDueLogLine is the daemon's start line while the database is
+// due for encryption on a Mac (O13 (a)).
+const encryptionDueLogLine = "The database is not encrypted yet. Stop the background sync and run `watchtower db encrypt` to encrypt it."
+
+// logEncryptionDue logs encryptionDueLogLine once when dbencrypt.CheckDir
+// says the step is due and store makes mac keys; nothing for a dev or
+// unsupported store (Linux, a dev build) or when not due. The check reads
+// only: it takes no lock and writes nothing beside the daemon's open file.
+func logEncryptionDue(logger *log.Logger, dir string, store *dbkey.Store) {
+	if store == nil {
+		return
+	}
+	if kind, err := store.Capability(); err != nil || kind != dbkey.KindMac {
+		return
+	}
+	c, err := dbencrypt.CheckDir(dir, dbencrypt.Options{Store: store, Version: Version})
+	switch {
+	case err != nil:
+		logger.Printf("database encryption: could not check whether it is due: %v", err)
+	case c.Due:
+		logger.Println(encryptionDueLogLine)
 	}
 }
