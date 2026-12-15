@@ -38,7 +38,6 @@ final class ProjectSetupSource {
 struct ProjectSetupPage: View {
     let setup: OrchestratorSetup?
     let settings: WatchmanSettingsModel
-    let policyOff: Bool
     var host: TowerHost = .mac
 
     var body: some View {
@@ -82,7 +81,7 @@ struct ProjectSetupPage: View {
     }
 
     private var readOnlyLine: some View {
-        Text(WatchmanTowerText.readOnly(host, policyOff: policyOff)).font(TypeScale.meta).foregroundStyle(.secondary)
+        Text(WatchmanTowerText.readOnly(host)).font(TypeScale.meta).foregroundStyle(.secondary)
     }
 
     private func section(_ title: String, @ViewBuilder content: () -> some View) -> some View {
@@ -122,7 +121,6 @@ struct ProjectSetupScreen: View {
     var body: some View {
         ProjectSetupPage(
             setup: source?.setup, settings: env.watchmanSettings.model(workbenchID: workbenchID),
-            policyOff: ProjectSetupPolicy.policyOff(replica.snapshot.heartbeat),
             host: TowerHost(replica.snapshot.heartbeat, device: replica.snapshot.grant(for: env.linkedDevice?.deviceID)?.deviceID))
         .task(id: workbenchID) {
             if let reading = env.watchmanSettings.reading {

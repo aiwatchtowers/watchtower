@@ -3,35 +3,20 @@ import UIKit
 import XCTest
 @testable import WatchtowerMobile
 
-/// The workbench title switcher (#3058): the workbench list, then Project Setup…, which opens the current
-/// workbench's Project setup — the gear went with the Watchman segment. A hosted SwiftUI `Menu` draws its items only
-/// on a real touch, so the items are hosted inline here, and the screen is checked for the switcher and no gear.
+/// The workbench title switcher (#3058): the workbench list, then Project Setup…, which opens Project setup for the
+/// selected workbench — the gear went with the Watchman segment. A hosted SwiftUI `Menu` never shows its items (its
+/// UIKit menu is filled only on a real presentation), so the real `WorkbenchView` draws the same items inline
+/// (`inlineSwitcher`), wired to its own selection, open flag and destination, and the test taps them there.
 @MainActor
 final class WorkbenchViewSwitcherTests: XCTestCase {
-    /// The switcher's items with the open-setup flag behind them, pushing the current workbench's Project setup.
-    private struct Harness: View {
-        let replica: WorkbenchReplicaModel
-        @State var selection: Int64
-        @State var openSetup = false
-
-        var body: some View {
-            List {
-                WorkbenchSwitcherItems(
-                    workbenches: replica.snapshot.orderedWorkbenches, selection: $selection, openSetup: $openSetup,
-                    hasWorkbench: replica.snapshot.workbench(selection) != nil)
-            }
-            .navigationDestination(isPresented: $openSetup) {
-                ProjectSetupScreen(replica: replica, workbenchID: selection)
-            }
-        }
-    }
-
     func testProjectSetupItemOpensSetup() async throws {
         let root = try await WorkbenchHostedDemo.root(self)
+        let workbenches = root.env.workbenchReplica.snapshot.orderedWorkbenches.map(\.id)
+        XCTAssertTrue(workbenches.contains(DemoSeed.acmeID) && workbenches.contains(DemoSeed.notesID), "two workbenches")
         HostedStack.setAccessibilityAutomation(true)
         defer { HostedStack.setAccessibilityAutomation(false) }
 
-        // The screen: the switcher in the bar, no gear, no Watchman segment.
+        // The screen as the app draws it: the switcher in the title, no gear, no Watchman segment.
         let screen = HostedStack(NavigationStack {
             WorkbenchView(replica: root.env.workbenchReplica, writer: root.env.boardWriter, workbenchID: DemoSeed.acmeID)
         }, env: root.env, linking: root.linking)
@@ -42,19 +27,28 @@ final class WorkbenchViewSwitcherTests: XCTestCase {
         })
         XCTAssertFalse(labels.contains(ProjectSetupText.title), "no gear in the bar: \(labels)")
         XCTAssertFalse(labels.contains("Watchman"), "no Watchman segment: \(labels)")
+        XCTAssertFalse(labels.contains(WorkbenchSwitcherItems.projectSetupItem), "the item sits in the menu only")
         screen.close()
 
-        // The menu's items: the workbench list, then Project Setup…, which opens the page.
+        // The second workbench selected: Project Setup… opens its setup, not the first one's.
         let host = HostedStack(NavigationStack {
-            Harness(replica: root.env.workbenchReplica, selection: DemoSeed.acmeID)
+            WorkbenchView(
+                replica: root.env.workbenchReplica, writer: root.env.boardWriter, workbenchID: DemoSeed.notesID,
+                inlineSwitcher: true)
         }, env: root.env, linking: root.linking)
         defer { host.close() }
         XCTAssertTrue(host.pump {
             labels = HostedStack.accessibilityLabels(in: host.window)
             return labels.contains(WorkbenchSwitcherItems.projectSetupItem)
-        }, "the menu lists Project Setup…: \(labels)")
+        }, "the switcher lists Project Setup…: \(labels)")
+        XCTAssertNil(root.env.watchmanSettings.models[DemoSeed.notesID], "no setup open yet")
+        XCTAssertNil(root.env.watchmanSettings.models[DemoSeed.acmeID])
         XCTAssertTrue(WorkbenchHostedDemo.activate(WorkbenchSwitcherItems.projectSetupItem))
-        XCTAssertTrue(host.pump { HostedStack.accessibilityLabels(in: host.window).contains(ProjectSetupText.workflow) },
+        // The pushed page by its title: its accessibility labels did not surface within the pump turns.
+        XCTAssertTrue(host.pump { host.navigationController?.topViewController?.navigationItem.title == ProjectSetupText.title },
                       "Project setup opened: \(host.navigationState)")
+        XCTAssertNotNil(root.env.watchmanSettings.models[DemoSeed.notesID], "the page is the selected workbench's")
+        XCTAssertNil(root.env.watchmanSettings.models[DemoSeed.acmeID], "not the first workbench's")
+        XCTAssertEqual(host.navigationController?.viewControllers.count, 2)
     }
 }

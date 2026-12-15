@@ -188,6 +188,22 @@ final class NotDeliveredModelTests: XCTestCase {
         XCTAssertEqual(NotDeliveredModel.retryTitle, "Retry")
     }
 
+    /// The Watchman chat retired with #3058: its queued message or tap reads generic and is dismiss-only — Retry would
+    /// send an older tower an action the owner cannot tell apart. A merge tap and a settings save keep Retry.
+    func testRetiredConsoleRowsHaveNoRetry() throws {
+        let model = try model([
+            item("turn", .tuneTurn, entity: nil, params: ["context_type": .string("orchestrator"), "context_id": .string("7")], seq: 1),
+            item("undo", .watchmanAct, entity: nil, params: ["command": .string("orchestrator.undo")], seq: 2),
+            item("refresh", .watchmanAct, entity: nil, params: ["command": .string("orchestrator.now_refresh")], seq: 3),
+            item("merged", .watchmanAct, entity: nil, params: ["command": .string("watchman.merged")], seq: 4),
+            item("save", .watchmanAct, entity: nil, params: ["command": .string("watchman.settings_set")], seq: 5),
+            item("tune", .tuneTurn, entity: nil, params: ["context_type": .string("session")], seq: 6)
+        ])
+        XCTAssertEqual(model.rows.map(\.canRetry), [false, false, false, true, true, true])
+        XCTAssertEqual(model.rows.first?.detail, "Today 12:00 · The Watchman chat is gone — dismiss it")
+        XCTAssertEqual(model.rows[3].detail, "Today 12:00", "a merge tap keeps the plain line")
+    }
+
     func testTheRetryErrors() {
         XCTAssertEqual(NotDeliveredModel.retryErrorText(KeyStoreError.locked), "Unlock your iPhone to retry.")
         XCTAssertEqual(NotDeliveredModel.retryErrorText(ActionOutboxError.notRetryable), "Couldn't retry. Try again.")

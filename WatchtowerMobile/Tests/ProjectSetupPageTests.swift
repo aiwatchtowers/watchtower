@@ -12,9 +12,8 @@ final class ProjectSetupPageTests: XCTestCase {
     func testHoldsWatchmanSettings() throws {
         let model = WatchmanSetupFixture(value: "off", source: "project", goal: "Small PRs").model()
         XCTAssertTrue(model.canEdit, "who merges and the goal are editable here")
-        XCTAssertEqual(WatchmanTowerText.readOnly(.mac, policyOff: false), "Change it on the Mac or ask the Watchman in the chat")
-        XCTAssertEqual(WatchmanTowerText.readOnly(.mac, policyOff: true), "Change it on the Mac")
-        XCTAssertEqual(WatchmanTowerText.readOnly(.server(device: "d1"), policyOff: true), "Change it on your tower")
+        XCTAssertEqual(WatchmanTowerText.readOnly(.mac), "Change it on the Mac")
+        XCTAssertEqual(WatchmanTowerText.readOnly(.server(device: "d1")), "Change it on your tower")
         XCTAssertFalse(WatchmanTowerText.truncated(.server(device: "d1")).contains("Mac"))
         let long = (1...12).map { "Step \($0): run the checks for part \($0) of the build." }.joined(separator: "\n")
 
@@ -31,7 +30,7 @@ final class ProjectSetupPageTests: XCTestCase {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
         window.rootViewController = UIHostingController(
-            rootView: NavigationStack { ProjectSetupPage(setup: setup, settings: model, policyOff: false) }
+            rootView: NavigationStack { ProjectSetupPage(setup: setup, settings: model) }
                 .environment(AppEnvironment(backend: .inMemoryDemo, defaults: try makeDefaults())))
         window.makeKeyAndVisible()
         defer { window.isHidden = true }
@@ -43,7 +42,7 @@ final class ProjectSetupPageTests: XCTestCase {
         }
         XCTAssertTrue(labels.contains("Run the tests first."), "the page drew: \(labels)")
         XCTAssertTrue(labels.contains(long), "the whole procedure, no line limit")
-        XCTAssertTrue(labels.contains(WatchmanTowerText.readOnly(.mac, policyOff: false)))
+        XCTAssertTrue(labels.contains(WatchmanTowerText.readOnly(.mac)))
         XCTAssertTrue(labels.contains(WatchmanTowerText.truncated(.mac)))
         XCTAssertTrue(labels.contains(ProjectSetupText.footer))
     }

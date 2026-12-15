@@ -296,10 +296,9 @@ enum WatchmanTowerText {
         host == .mac ? "Waiting for your Mac — sent when it wakes" : "Waiting for your tower — sent when it is back"
     }
 
-    /// Project setup's read-only parts: where they change. Under the policy the chat is not offered.
-    static func readOnly(_ host: TowerHost, policyOff: Bool) -> String {
-        let place = host == .mac ? "Change it on the Mac" : "Change it on your tower"
-        return policyOff ? place : place + " or ask the Watchman in the chat"
+    /// Project setup's read-only parts: where they change (the Watchman chat that could change them went with #3058).
+    static func readOnly(_ host: TowerHost) -> String {
+        host == .mac ? "Change it on the Mac" : "Change it on your tower"
     }
 
     /// The setup record was cut to fit the phone.

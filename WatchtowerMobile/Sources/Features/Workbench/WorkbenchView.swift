@@ -41,6 +41,9 @@ struct WorkbenchView: View {
 
     /// A feed record in hand instead of the replica's (the shots and the tests).
     private let givenFeed: WatchmanFeedSource?
+    /// The switcher's items drawn on the screen as well as in the title menu (tests only: a hosted `Menu` never shows
+    /// its items, so a test taps them here, wired to this view's own selection and Project setup).
+    private let inlineSwitcher: Bool
 
     /// `segment` and `feed` are for the screenshot tour and the tests; the app always opens Sessions over the replica.
     init(
@@ -48,13 +51,15 @@ struct WorkbenchView: View {
         writer: BoardWriter,
         workbenchID: Int64,
         segment: Segment = .sessions,
-        feed: WatchmanFeedSource? = nil
+        feed: WatchmanFeedSource? = nil,
+        inlineSwitcher: Bool = false
     ) {
         self.replica = replica
         self.writer = writer
         _workbenchID = State(initialValue: workbenchID)
         _segment = State(initialValue: segment)
         givenFeed = feed
+        self.inlineSwitcher = inlineSwitcher
         _feed = State(initialValue: feed)
     }
 
@@ -69,6 +74,9 @@ struct WorkbenchView: View {
                     description: Text("It was removed on your tower.")
                 )
             }
+        }
+        .safeAreaInset(edge: .top) {
+            if inlineSwitcher { VStack(alignment: .leading) { switcherItems } }
         }
         .navigationBarTitleDisplayMode(.inline)
         // Another workbench, or the last automation removed, leaves no Automations segment.
@@ -201,11 +209,15 @@ struct WorkbenchView: View {
         )
     }
 
+    private var switcherItems: WorkbenchSwitcherItems {
+        WorkbenchSwitcherItems(
+            workbenches: replica.snapshot.orderedWorkbenches, selection: $workbenchID, openSetup: $openSetup,
+            hasWorkbench: replica.snapshot.workbench(workbenchID) != nil)
+    }
+
     private var switcher: some View {
         Menu {
-            WorkbenchSwitcherItems(
-                workbenches: replica.snapshot.orderedWorkbenches, selection: $workbenchID, openSetup: $openSetup,
-                hasWorkbench: replica.snapshot.workbench(workbenchID) != nil)
+            switcherItems
         } label: {
             HStack(spacing: Spacing.small) {
                 Text(replica.snapshot.workbench(workbenchID)?.name ?? "Workbench")

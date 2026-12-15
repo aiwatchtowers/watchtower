@@ -52,7 +52,7 @@ extension ScreenshotTourTests {
             procedure: "Plan, build, review, merge into the umbrella.",
             columns: [.init(id: 1, title: "To Do", status: "todo"), .init(id: 2, title: "In review", status: "in_review")])
         try await host.captureThree(
-            "watchman-project-setup", NavigationStack { ProjectSetupPage(setup: setup, settings: section, policyOff: false) })
+            "watchman-project-setup", NavigationStack { ProjectSetupPage(setup: setup, settings: section) })
     }
 
     private static func card(_ model: WatchmanSettingsModel) -> some View {

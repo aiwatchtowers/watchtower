@@ -210,12 +210,14 @@ struct NotDeliveredModel {
             NotDeliveredRow(
                 id: item.id, summary: ActionSummary.text(for: item, snapshot: snapshot),
                 detail: Self.detail(item, mac: mac, sentenceMac: TowerText.sentenceName(macName), format: format),
-                isRetrying: retrying.contains(item.id), error: errors[item.id], canRetry: Self.retries(item.kind))
+                isRetrying: retrying.contains(item.id), error: errors[item.id], canRetry: Self.retries(item))
         }
     }
 
     /// The line under a close, which has no Retry.
     static let closeAgain = "Close it again from the session"
+    /// The line under a retired Watchman chat action, which has no Retry.
+    static let consoleGone = "The Watchman chat is gone — dismiss it"
 
     /// Whether Retry may send the action again as it was. Not a close: sent again unseen it could stop an agent
     /// that started working since, so the owner closes again through the confirmation (phone session close).
@@ -223,10 +225,27 @@ struct NotDeliveredModel {
         kind != .sessionClose
     }
 
+    /// Whether Retry may send this row again: not a close, and not an action of the Watchman chat retired with #3058
+    /// (a message to it, an undo/confirm/clear/refresh tap) — an older tower would still run it, unseen here.
+    static func retries(_ item: OutboxItem) -> Bool {
+        retries(item.kind) && !retiredConsole(item)
+    }
+
+    /// A row of the retired Watchman chat: a `tune_turn` in its `orchestrator` context, or a `watchman_act` whose
+    /// command is one of the chat's `orchestrator.*` taps. A merge tap and a settings save are not.
+    static func retiredConsole(_ item: OutboxItem) -> Bool {
+        switch item.kind {
+        case .tuneTurn: item.params["context_type"] == .string("orchestrator")
+        case .watchmanAct: if case let .string(command)? = item.params["command"] { command.hasPrefix("orchestrator.") } else { false }
+        default: false
+        }
+    }
+
     /// A row's sub line: its time, plus why for a withdrawn one; for one the hub's move to Relay left behind (R32),
     /// only that. A close says to close it again.
     private static func detail(_ item: OutboxItem, mac: String, sentenceMac: String, format: RecordingsFormat) -> String {
         let line = reasonLine(item, mac: mac, sentenceMac: sentenceMac, format: format)
+        if retiredConsole(item) { return "\(line) · \(consoleGone)" }
         return retries(item.kind) ? line : "\(line) · \(closeAgain)"
     }
 
