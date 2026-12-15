@@ -18,6 +18,10 @@ struct ChatDraft: Equatable {
     /// The Watchman chat's unsent follow-up an edit set aside (`text` then holds the edit): Cancel Edit brings it back,
     /// and so does the edit's start. Kept apart, never merged into the edit (#3014).
     var beforeEdit: ChatDraftAside?
+    /// The open Watchman session whose field took this kept edit (`InboxTuneSession.id`). That session never takes it
+    /// again once it let it go (an edit of another message, then Cancel Edit or its start); a new kept edit (a refusal,
+    /// a relaunch's restore) has none, so an open field takes it.
+    var editOwner: UUID?
     /// Why the last send came back (shown over the composer until the next send).
     var notice: String?
     /// A new chat's model; nil is Auto.
@@ -28,16 +32,49 @@ struct ChatDraft: Equatable {
     /// queued send that came back unanswered after the screen went): the next composer sends it under that key.
     var clientKey: String?
 
+    /// The Watchman chat's follow-up: the plain draft, or, while the draft keeps an edit, the text that edit set aside.
+    /// Every writer of the follow-up goes through here, so a kept edit's words are never written over by it.
+    var followUp: ChatDraftAside {
+        get { editing == nil ? ChatDraftAside(text: text, quotes: quotes) : beforeEdit ?? ChatDraftAside() }
+        set {
+            if editing == nil {
+                text = newValue.text
+                quotes = newValue.quotes
+            } else {
+                beforeEdit = newValue.isEmpty ? nil : newValue
+            }
+        }
+    }
+
     /// Sets aside the follow-up a kept edit leaves (`beforeEdit`) just before `text` takes the edit. Two writers keep an
     /// edit here, `ChatDraftStore.restore(_:conversation:editApart:)` (a relaunch's refusal) and
-    /// `InboxTuneSession.keepEdit` (a refusal after the sheet closed, or an edit closed with the sheet); both call this,
-    /// so the same rule wins a race: the follow-up the store holds now (the plain draft, or an aside already kept)
-    /// wins, as a sheet opened meanwhile may have typed it. `snapshot` (what the edit set aside when it began) is used
-    /// only when the store holds no text or quotes.
-    mutating func setEditAside(snapshot: ChatDraftAside = ChatDraftAside()) {
-        let current = editing == nil ? ChatDraftAside(text: text, quotes: quotes) : beforeEdit ?? ChatDraftAside()
-        let aside = current.isEmpty ? snapshot : current
-        beforeEdit = aside.isEmpty ? nil : aside
+    /// `InboxTuneSession.keepEdit` (a refusal after the sheet closed, or an edit closed with the sheet); both call this.
+    /// The follow-up is the one the store holds now: an open field keeps it here while it edits, and a sheet opened
+    /// meanwhile may have typed a newer one.
+    mutating func setEditAside() {
+        let current = followUp
+        beforeEdit = current.isEmpty ? nil : current
+    }
+
+    /// The kept edit of `message` ends (applied, or cancelled): the draft holds its follow-up again. A kept edit of
+    /// another message, or none, is left alone: an edit is settled by its target, never by its text.
+    mutating func settleEdit(_ message: Int64) {
+        guard editing == message else { return }
+        let aside = followUp
+        editing = nil
+        beforeEdit = nil
+        editOwner = nil
+        notice = nil
+        text = aside.text
+        quotes = aside.quotes
+    }
+
+    /// Puts `added` (text and quotes typed in a field that is gone from Edit mode) ahead of the follow-up, as the Mac's
+    /// `endEdit` puts what was typed meanwhile ahead of the text set aside.
+    mutating func putAhead(_ added: ChatDraftAside) {
+        guard !added.isEmpty else { return }
+        followUp = followUp.after(added)
+        if editing == nil { clientKey = nil }
     }
 }
 
@@ -47,6 +84,14 @@ struct ChatDraftAside: Equatable {
     var quotes: [ChatQuoteDraft] = []
 
     var isEmpty: Bool { text.isEmpty && quotes.isEmpty }
+
+    /// `added` ahead of this: its text on the line before, its quotes first (a quote of both only once).
+    func after(_ added: Self) -> Self {
+        Self(
+            text: [added.text, text].filter { !$0.isEmpty }.joined(separator: "\n"),
+            quotes: added.quotes + quotes.filter { quote in !added.quotes.contains { $0.id == quote.id } }
+        )
+    }
 }
 
 /// The drafts of one hub's chats, kept in memory per conversation (0 is a new chat), so leaving a chat and coming
@@ -113,6 +158,7 @@ final class ChatDraftStore {
                 draft.text = sent.text
                 draft.quotes = sent.quotes
                 draft.clientKey = nil
+                draft.editOwner = nil
             } else {
                 let typed = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
                 draft.text = typed.isEmpty ? sent.text : sent.text + "\n\n" + draft.text
@@ -534,7 +580,13 @@ final class ChatSendCoordinator {
             // A composer that keeps its own draft settles its field itself; once its screen closed, the kept copy of
             // what it sent (never a fixed answer's, which carries no draft) is settled here.
             if !request.restoresDraft, !request.queued, let sent = request.draft, !ownsDraft(conversation, clientKey) {
-                drafts.settle(sent: sent.text, quoteIDs: sent.quotes.map(\.id), conversation: conversation)
+                if request.tune, request.mode == .edit, let message = request.messageID {
+                    // A Watchman edit is settled by its target: only a kept edit of that message gives way, and a
+                    // follow-up that happens to start with the edit's words stays whole (#3014).
+                    drafts.update(conversation) { $0.settleEdit(message) }
+                } else {
+                    drafts.settle(sent: sent.text, quoteIDs: sent.quotes.map(\.id), conversation: conversation)
+                }
             }
             return .applied(conversationID: conversation, result: result)
         case let .failed(failure):
