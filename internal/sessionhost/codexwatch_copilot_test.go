@@ -188,9 +188,10 @@ func TestCopilotWatch_ApprovalGiveUpEndsOnANewTranscriptPath(t *testing.T) {
 }
 
 // A read-path permission give-up (the stat works, the open fails after
-// chmod 000) re-arms once the mode is restored: chmod moves only the inode
-// change time, which the approval give-up compares. Until then it holds:
-// no second give-up per tick.
+// chmod 000) re-arms once the mode is restored: chmod moves only the
+// permission bits and the inode change time, which the approval give-up
+// compares (the bits alone suffice where ctime is coarse, as on Linux
+// before 6.13). Until then it holds: no second give-up per tick.
 func TestCopilotWatch_ApprovalGiveUpEndsOnAChmodBack(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root reads a mode-000 file")

@@ -119,6 +119,7 @@ type codexArm struct {
 	// triedCtime is the same stat's inode change time; only an approval
 	// give-up compares it (a chmod back after a permission give-up).
 	triedCtime time.Time
+	triedPerm  os.FileMode // the same stat's permission bits
 }
 
 // approvalGiveUp is a give-up over an approval row: its agent_state_at,
@@ -133,13 +134,15 @@ type approvalGiveUp struct {
 	statOK     bool
 	file       fileStamp
 	ctime      time.Time
+	perm       os.FileMode
 }
 
 // holds reports whether the give-up still covers a row in state, stamped
 // stateAt, following transcriptPath, at this tick: the same approval and
 // stored path, and a transcript that cannot be stat'ed or is unchanged
-// since the failed attempt (its inode change time included, so a chmod
-// back after a permission give-up counts). A transcript that appeared or
+// since the failed attempt (its permission bits and inode change time
+// included, so a chmod back after a permission give-up counts on every
+// OS, coarse Linux ctime too). A transcript that appeared or
 // changed (a recovered file that gained the abort line) ends it, as does
 // any change of state, agent_state_at or stored path.
 func (g approvalGiveUp) holds(state string, stateAt time.Time, transcriptPath string) bool {
@@ -150,7 +153,7 @@ func (g approvalGiveUp) holds(state string, stateAt time.Time, transcriptPath st
 	if err != nil {
 		return true
 	}
-	return g.statOK && stampOf(st) == g.file && ctimeOf(st).Equal(g.ctime)
+	return g.statOK && stampOf(st) == g.file && ctimeOf(st).Equal(g.ctime) && st.Mode().Perm() == g.perm
 }
 
 // fileStamp is what tells a rollout changed between two ticks.
@@ -265,10 +268,10 @@ func (w *CodexWatch) step(now time.Time) (done bool) {
 		w.disarm()
 		w.arm.armed, w.arm.storedPath, w.arm.path = true, r.TranscriptPath, r.TranscriptPath
 	}
-	w.arm.tried, w.arm.triedOK, w.arm.triedCtime = fileStamp{}, false, time.Time{}
+	w.arm.tried, w.arm.triedOK, w.arm.triedCtime, w.arm.triedPerm = fileStamp{}, false, time.Time{}, 0
 	st, err := os.Stat(w.arm.path)
 	if err == nil {
-		w.arm.tried, w.arm.triedOK, w.arm.triedCtime = stampOf(st), true, ctimeOf(st)
+		w.arm.tried, w.arm.triedOK, w.arm.triedCtime, w.arm.triedPerm = stampOf(st), true, ctimeOf(st), st.Mode().Perm()
 	}
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
@@ -391,7 +394,7 @@ func (w *CodexWatch) giveUp(issue string, now time.Time) {
 	// The transcript as the failed attempt saw it, taken before the write:
 	// a line appended while SetIssue runs must still read as a change.
 	tried := approvalGiveUp{set: true, stateAt: w.seen.StateAt, storedPath: w.seen.TranscriptPath,
-		path: w.arm.path, statOK: w.arm.triedOK, file: w.arm.tried, ctime: w.arm.triedCtime}
+		path: w.arm.path, statOK: w.arm.triedOK, file: w.arm.tried, ctime: w.arm.triedCtime, perm: w.arm.triedPerm}
 	ok, err := w.store.SetIssue(w.seen, issue, now)
 	if err != nil {
 		w.storeError("marking the row not watched", err)
