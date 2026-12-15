@@ -3819,3 +3819,14 @@ Entry format:
 - weak-dimension: 8. A "who else starts this process, with what env" sweep (the app, a terminal, a LaunchAgent, a hosted session) was argued from memory instead of grepping for `LaunchAgents`.
 - rule-gap (candidate, dim 8): *a fix keyed on an environment variable lists every launcher of the affected processes (Desktop spawn, terminal, `service install` LaunchAgent/systemd unit, hosted-session env) and says what each one passes. A disposition that says "no launcher X exists" cites the grep.*
 - outcome: TBD
+
+## 2026-12-15 — wt/3059-chatengine-chat-sock-os-tempdir-tmp (16028b775: the NSTemporaryDirectory-shaped temp helper moves to `platform.SocketTempDir`; chat.sock fallback, chat session sockets, `chat shutdown` and the tower socket fallback use it; the engine also lists the legacy /tmp session-socket folder; 17 files +344/−89; panel: prosecutor (4) + codex (4); pr-review-toolkit unavailable; judge verified by reading plus `go test` of platform, sessionhost, tower and targeted chatengine/cmd runs) — verdict: approve
+
+- contested: F2/C1 (the legacy /tmp/wtchat-<hash>/sessions folder is read and its dial-failed entries removed with no owner/mode/symlink check). Held as minor, not blocker: the primitive is "the owner deletes files named `<digits>.sock` in a folder another local user points at", it needs a second account on the Mac, and engines without TMPDIR read the same /tmp folder before this change. An Lstat (real dir, owned by uid, 0700) on the legacy folder is the cheap fix. [9]
+- contested: C3 (first-wins dedup drops a live legacy socket behind a stale current one). Real but needs a mixed TMPDIR/no-TMPDIR history before the upgrade; the cost is one turn ended session_lost (the group scan still reaps it), not an orphan. Minor; the test encodes "current wins" as intent, so a fix rewrites that assertion to "try each". [6]
+- false-positive: F4 (sessionhost's darwin test weakened). It still fails if SocketTempDir falls back to /tmp; the getconf oracle moved with the code to `internal/platform`. [7]
+- false-positive: C4 (the platform darwin test fails under CGO_ENABLED=0). The repo no longer builds without cgo; kept as an optional nit only. [7]
+- miss: none of the lanes asked whether the legacy-folder listing needs a removal date; a compatibility read of a world-writable folder with no sunset stays forever. [2]
+- weak-dimension: 8 — the upgrade path was covered for listing but not for adoptWhenBound (F3/C2), which dials only the current path; `ps` args already carry `--listen <path>` and could name the real socket.
+- rule-gap (candidate, dim 9): *a read of a folder under the shared /tmp that leads to a delete checks Lstat: a real directory, owned by the uid, not group/world writable — the same check the writer side applies.*
+- outcome: TBD

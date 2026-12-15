@@ -1,6 +1,6 @@
 //go:build darwin && cgo
 
-package sessionhost
+package platform
 
 /*
 #include <stdlib.h>
