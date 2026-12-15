@@ -280,6 +280,48 @@ final class WatchmanJournalViewModelMergeTests: XCTestCase {
         XCTAssertNil(vm.actionError, "a read during the press already showed the merge settled")
     }
 
+    /// The owner switches to another session's journal while a press is
+    /// out: that session's read misses the merge only because it is out of
+    /// scope, so when the request and its reread fail the line shows.
+    func testReadUnderAnotherSessionIsNotFresh() async {
+        final class State: @unchecked Sendable { var released = false }
+        let state = State()
+        let (started, startedOut) = AsyncStream.makeStream(of: Void.self)
+        let (release, releaseIn) = AsyncStream.makeStream(of: Void.self)
+        let (otherRead, otherReadOut) = AsyncStream.makeStream(of: Void.self)
+        let waits = snapshot(merges: [merge(50)])
+        let otherSession = snapshot(merges: [])
+        var actions = WatchmanJournalViewModel.Actions.none
+        actions.merged = { _, _ in
+            startedOut.yield()
+            for await _ in release { break }
+            throw Self.changed
+        }
+        let vm = WatchmanJournalViewModel(readSession: { session in
+            guard session == 99 else { return waits }
+            if state.released { throw ReadError.broken }
+            defer { otherReadOut.yield() }
+            return otherSession
+        }, now: { .distantPast }, calendar: calendar, actions: actions)
+        await vm.load()
+        let press = Task { await vm.merged(itemID: 50, anyway: false) }
+        for await _ in started { break }
+        vm.filter(session: .init(id: 99, title: "Session 99"))
+        await vm.load()
+        // filter's own read and ours have both answered; one more read makes
+        // the newest applied read a session-99 one, whatever their order.
+        var answered = 0
+        for await _ in otherRead {
+            answered += 1
+            if answered == 2 { break }
+        }
+        await vm.load()
+        state.released = true
+        releaseIn.yield()
+        await press.value
+        XCTAssertEqual(vm.actionError, Self.changed.sentence, "a read for another session proves nothing")
+    }
+
     /// Settled on the phone or by Go before the tap: Go refuses the late tap
     /// `changed`, the reread drops the card, and no error line shows.
     func testSettledElsewhereLeavesAndLateTapIsQuiet() async {

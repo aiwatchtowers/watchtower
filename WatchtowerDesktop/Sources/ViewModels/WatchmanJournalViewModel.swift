@@ -285,9 +285,13 @@ final class WatchmanJournalViewModel {
     /// The token of the last read that applied (`readToken`'s numbering): a
     /// merge press trusts the snapshot only once a read started after it did.
     @ObservationIgnored private var appliedToken = 0
-    /// The merge whose failed press `actionError` shows: a read that no
-    /// longer lists it clears the line (it was settled elsewhere).
-    @ObservationIgnored private var mergeErrorItem: Int64?
+    /// The session filter that read was under (nil = every session): a read
+    /// for another session lacks a merge only because it is out of scope.
+    @ObservationIgnored private var appliedSession: Int64?
+    /// The merge whose failed press `actionError` shows, and the session
+    /// filter it was pressed under: a read under that filter that no longer
+    /// lists it clears the line (it was settled elsewhere).
+    @ObservationIgnored private var mergeErrorItem: (id: Int64, session: Int64?)?
     /// Corrections stored this run, by item id (Retry's text before the
     /// reread has it).
     @ObservationIgnored private var storedCorrections: [Int64: String] = [:]
@@ -367,15 +371,19 @@ final class WatchmanJournalViewModel {
     func load() async {
         readToken += 1
         let token = readToken
+        let readSession = session?.id
         let result: Result<Snapshot, Error>
         do {
-            result = .success(try await read(session?.id))
+            result = .success(try await read(readSession))
         } catch {
             result = .failure(error)
         }
         guard token == readToken else { return }
         if case .failure(let error) = result, error is CancellationError { return }
-        if case .success = result { appliedToken = token }
+        if case .success = result {
+            appliedToken = token
+            appliedSession = readSession
+        }
         apply(result)
         if case .success = result, !undoReads.isEmpty {
             undoReads = undoReads.filter { token < $0.value }
@@ -389,7 +397,8 @@ final class WatchmanJournalViewModel {
         switch result {
         case .success(let next):
             snapshot = next
-            if let id = mergeErrorItem, !next.merges.contains(where: { $0.itemID == id }) {
+            if let error = mergeErrorItem, error.session == appliedSession,
+               !next.merges.contains(where: { $0.itemID == error.id }) {
                 actionError = nil
                 mergeErrorItem = nil
             }
@@ -618,6 +627,7 @@ final class WatchmanJournalViewModel {
         // A read that starts once the press is under way is fresh: one that
         // applies while the request is in flight and shows the card gone counts.
         let pressRead = readToken + 1
+        let pressSession = session?.id
         var line: String?
         do {
             try await actions.merged(itemID, anyway)
@@ -627,10 +637,12 @@ final class WatchmanJournalViewModel {
         }
         await load()
         guard let line else { return }
-        let fresh = appliedToken >= pressRead
+        // Fresh only under the press's session filter: another session's read
+        // misses the merge because it is out of scope, not settled.
+        let fresh = appliedToken >= pressRead && appliedSession == pressSession
         if fresh && !snapshot.merges.contains(where: { $0.itemID == itemID }) { return }
         actionError = line
-        mergeErrorItem = itemID
+        mergeErrorItem = (itemID, pressSession)
     }
 
     /// Undo: reopens a task Watchman closed, through Go. A close that no
