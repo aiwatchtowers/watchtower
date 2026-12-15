@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"os"
 )
 
 // State is what a database file's first bytes say about it.
@@ -43,22 +42,20 @@ var sqliteHeader = []byte("SQLite format 3\x00")
 
 // Classify reads at most the first 16 bytes of path. An unreadable file is an
 // error, never a guess.
+//
+// On unix the header is read through a descriptor kept open for the life of
+// the process (readHeader): closing any descriptor on a file drops every
+// POSIX lock the process holds on it, the locks of its SQLite connections
+// included, and Classify runs while those connections are open.
 func Classify(path string) (State, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return Absent, nil
-		}
-		return Absent, fmt.Errorf("dbfile: classify %s: %w", path, err)
-	}
-	defer f.Close()
-
 	buf := make([]byte, len(sqliteHeader))
-	n, err := io.ReadFull(f, buf)
+	n, err := readHeader(path, buf)
 	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return Absent, nil
 	case n == 0 && errors.Is(err, io.EOF):
 		return Absent, nil
-	case err != nil && !errors.Is(err, io.ErrUnexpectedEOF):
+	case err != nil && !errors.Is(err, io.EOF):
 		return Absent, fmt.Errorf("dbfile: classify %s: %w", path, err)
 	case n == len(sqliteHeader) && bytes.Equal(buf, sqliteHeader):
 		return Plaintext, nil
