@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"watchtower/internal/harness"
+	"watchtower/internal/harness/conformance"
 	"watchtower/internal/planusage"
 )
 
@@ -13,7 +14,9 @@ import (
 // suite runs no planusage cell for it; Caps.Quota and the LLM row's Quota
 // stay false (the fallback and the quota status read them); the plan-usage
 // panel row is off; and planusage knows no copilot subscription source, so
-// neither the daemon's pollers nor `usage plans --provider` can reach it.
+// `usage plans --provider` cannot reach it; the daemon's poller list is a
+// separate literal in cmd, held to the sources by
+// TestPlanProviders_OnlySubscriptionSources.
 // When a later CLI gains a read-out, plan branch A replaces this test.
 func TestCopilotQuotaCapsOff(t *testing.T) {
 	h, err := harness.Lookup(ID)
@@ -23,10 +26,7 @@ func TestCopilotQuotaCapsOff(t *testing.T) {
 	if _, ok := harness.As[harness.PlanUsage](h); ok {
 		t.Error("copilot implements PlanUsage; branch B has no read-out")
 	}
-	type replayer interface {
-		ReplayPlanUsage([]byte) ([]harness.UsageBucket, error)
-	}
-	if _, ok := harness.As[replayer](h); ok {
+	if _, ok := harness.As[conformance.PlanUsageReplayer](h); ok {
 		t.Error("copilot implements ReplayPlanUsage without a PlanUsage facet")
 	}
 	c := h.Caps()
