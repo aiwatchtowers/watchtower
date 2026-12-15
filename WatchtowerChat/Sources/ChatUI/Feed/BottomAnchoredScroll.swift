@@ -53,8 +53,6 @@ enum FitShift {
     /// feed's own scroll to its bottom, on the third update in a plain feed and the seventh in a following one).
     static let window: TimeInterval = 1
 
-    /// Whether a move of `move` points, the first with the content unchanged since the feed overflowed, is the
-    /// system's: the view sat at the bottom and moved up by the whole offset it had while the content fitted.
     /// The offset the view had while the content last fitted (negative: a short chat drawn at the bottom), and until
     /// when, once the content overflowed, a move may still be the system's (nil while it still fits).
     struct Watch: Equatable {
@@ -62,6 +60,8 @@ enum FitShift {
         var until: Date?
     }
 
+    /// Whether a move of `move` points, the first with the content unchanged since the feed overflowed, is the
+    /// system's: the view sat at the bottom and moved up by the whole offset it had while the content fitted.
     static func isSystemMove(fitOffset: CGFloat, wasAtBottom: Bool, by move: CGFloat) -> Bool {
         wasAtBottom && fitOffset <= -minimum && abs(move - fitOffset) <= 1
     }
@@ -78,6 +78,15 @@ extension FitShift {
     /// would seed it again and a phase over fitting content may bring none.
     static func watch(_ watch: Watch?, enteringPhase phase: ScrollPhase) -> Watch? {
         watches(in: phase) || watch?.until == nil ? watch : nil
+    }
+
+    /// The watch on a layout with the content overflowing in `phase`: a waiting watch starts its window only at rest.
+    /// Overflowing under a gesture or a caller's jump drops it, so no window runs on into the rest after it, where a
+    /// row jump by the fit offset would be taken for the system's move. A running watch keeps its window.
+    static func watch(_ watch: Watch?, overflowingIn phase: ScrollPhase, now: Date) -> Watch? {
+        guard let watch else { return nil }
+        if watch.until != nil { return watch }
+        return watches(in: phase) ? Watch(offset: watch.offset, until: now.addingTimeInterval(window)) : nil
     }
 }
 
@@ -297,9 +306,11 @@ private struct SplitRoles: ViewModifier {
             fitWatch = FitShift.Watch(offset: new.offset)
             return false
         }
-        guard let watch = fitWatch else { return false }
         let now = Date()
-        let until = watch.until ?? now.addingTimeInterval(FitShift.window)
+        guard let watch = FitShift.watch(fitWatch, overflowingIn: phase, now: now), let until = watch.until else {
+            fitWatch = nil
+            return false
+        }
         let settled = old.overflows && new.content == old.content && new.offset != old.offset
         fitWatch = settled || now > until ? nil : FitShift.Watch(offset: watch.offset, until: until)
         return settled && now <= until && FitShift.watches(in: phase)
