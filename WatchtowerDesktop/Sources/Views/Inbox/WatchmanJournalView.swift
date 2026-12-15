@@ -329,7 +329,7 @@ private struct WatchmanJournalSection<Content: View>: View {
 }
 
 /// Waiting for you: the merges that wait for the owner first (any night's),
-/// then the shown night's cards; "Nothing is waiting for you." when both
+/// then the shown night's cards; "Nothing waits for you." when both
 /// are empty (a read said so: the journal phase only).
 private struct WatchmanWaitingSection: View {
     let model: WatchmanJournalViewModel

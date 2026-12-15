@@ -78,6 +78,7 @@ final class ActionStripTests: XCTestCase {
             now: { Self.date("2026-12-10T09:00:00Z") })
         await model.load()
         let view = WatchmanJournalContent(model: model, scrolls: false)
+        XCTAssertEqual(WatchmanJournalCopy.nothingWaiting, "Nothing waits for you.", "the pre-#3058 line, kept")
         XCTAssertNoThrow(try view.inspect().find(text: WatchmanJournalCopy.nothingWaiting))
 
         let waits = WatchmanJournalViewModel(

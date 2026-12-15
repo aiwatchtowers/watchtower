@@ -9,8 +9,8 @@ package enum WatchmanJournalCopy {
     package static let title = "Watchman"
     package static let scopeAll = "All workbenches"
     package static let waitingTitle = "WAITING FOR YOU"
-    /// Waiting for you with no merge and no card (the mockup's caption, #3058).
-    package static let nothingWaiting = "Nothing is waiting for you."
+    /// Waiting for you with no merge and no card: the pre-#3058 line, kept.
+    package static let nothingWaiting = "Nothing waits for you."
     package static let decidedTitle = "Decided"
     package static let checksTitle = "Checks nobody ran"
     package static let tonight = "Tonight"
