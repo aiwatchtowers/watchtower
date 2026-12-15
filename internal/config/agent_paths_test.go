@@ -418,4 +418,18 @@ func TestConfigAgentPathMigrationSkipsMergeKeys(t *testing.T) {
 			}
 		})
 	}
+	// An anchor or alias off the agents path does not stop the migration.
+	for name, body := range map[string]string{
+		"migrates: anchor and alias elsewhere": "base: &b {x: 1}\nother: *b\ncodex_path: /opt/old-codex\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := writeAgentConfig(t, body)
+			if wrote, err := MigrateAgentPaths(path); err != nil || !wrote {
+				t.Fatalf("migration = %v, %v; want a write", wrote, err)
+			}
+			if got := fileKeys(t, path).GetString(AgentPathKey("codex")); got != "/opt/old-codex" {
+				t.Fatalf("agents.codex.path = %q\n%s", got, readFileString(t, path))
+			}
+		})
+	}
 }
