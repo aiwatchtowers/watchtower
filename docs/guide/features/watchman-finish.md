@@ -66,15 +66,15 @@ A conflict, red checks or (unless you merge everything yourself) a branch missin
 <!-- learn
 id: watchman-undo-closed-task
 title: Undo a task Watchman closed
-text: Watchman closes a task main already covers; if it was wrong, reopen the task on the board.
+text: Watchman closes a task main already covers; **Undo** in the **Inbox → Watchman** journal reopens it.
 area: development
 level: power
 kind: tip
 since: 0.31.0
 replaces: [watchman-closes-done-tasks]
-changed: There is no **undo** button; reopen the task on the board.
+changed: **Undo** moved from the workbench's **Watchman** tab back to the Inbox's journal.
 -->
-Watchman checks a task against what landed on main when it moves to in progress under a handed-over target, when Watchman starts a session, around a merge and once at startup. A session handed over alone checks no other tasks. This needs background AI and costs tokens: at most 10 checks per pass. It closes a task only when it can name a commit that did the work; its journal line shows the reason. To put the task back, reopen it on the board. A task you reopened after Watchman closed it is never checked again.
+Watchman checks a task against what landed on main when it moves to in progress under a handed-over target, when Watchman starts a session, around a merge and once at startup. A session handed over alone checks no other tasks. This needs background AI and costs tokens: at most 10 checks per pass. It closes a task only when it can name a commit that did the work; its line in **Inbox → Watchman** shows the reason and **Undo**, which restores the task's earlier status. If the task changed after Watchman closed it, there is nothing to undo and the button is not offered. A task you reopened after Watchman closed it, or brought back with **Undo**, is never checked again.
 
 If a task looks obsolete, or you put it back to todo or dismissed it after the review, its merge waits for you instead.
 

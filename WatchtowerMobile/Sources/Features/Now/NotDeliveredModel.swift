@@ -216,10 +216,9 @@ struct NotDeliveredModel {
         }
     }
 
-    /// One row's Dismiss (a row without Retry): nil once the row is gone — removed now, gone already (a Dismiss
-    /// All, the row's last write elsewhere: `remove` finds nothing and returns false) or already settled by the
-    /// tower (`remove` returns false) — else `dismissErrorText`, and the row stays as it
-    /// was (the delete is one write; a failed one leaves the replica untouched).
+    /// One row's Dismiss (a row without Retry): nil once the row is gone — removed now, or gone already (a Dismiss All, the
+    /// tower's settling, any other delete: `remove` finds nothing and returns false) — else `dismissErrorText`, and
+    /// the row stays as it was (the delete is one write; a failed one leaves the replica untouched).
     static func dismissError(_ id: String, remove: (String) throws -> Bool) -> String? {
         do {
             _ = try remove(id)

@@ -123,7 +123,7 @@ replaces: [watchman-tab-feedback]
 changed: The buttons are back in the Inbox's **Watchman** entry.
 -->
 
-**OK** keeps a decision and teaches it to Watchman. **Correct…** asks what you would have decided and types it into the session, or, if it ended, starts a new one on its target (not handed to Watchman). If it can't send, you see "Not sent — …" with **Retry**. On the iPhone, use them on the decision lines in a session's Watchman chat.
+**OK** keeps a decision and teaches it to Watchman. **Correct…** asks what you would have decided and types it into the session, or, if it ended, starts a new one on its target (not handed to Watchman). If it can't send, you see "Not sent — …" with **Retry**. A correction from the iPhone goes on its own only into the original live session, and only while that phone may type; otherwise **Retry** is in the Mac's journal. On the iPhone, use them on the decision lines in a session's Watchman chat.
 
 ## When it's empty or wrong
 

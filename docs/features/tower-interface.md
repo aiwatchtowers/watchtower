@@ -95,7 +95,7 @@ Since the unified chat (#1822, [unified-chat.md](unified-chat.md)) the main chat
 
 ## Orchestrator commands (#2731, removed by #3058)
 
-The six `orchestrator.*` commands (`feed`, `setup`, `undo`, `clear`, `now_refresh`, `confirm`), `orchestrator.RegisterCommands` and `internal/tower/api/orchestrator.go` are gone, with the generated Swift and goldens ([watchman-orchestrator.md](watchman-orchestrator.md)). The hub's `orchestrator_feed` and `orchestrator_setup` slices stay, and the `orchestrator_chat` slice was removed: a phone ignores a leftover `orchestrator_chat` record. `watchman.merged` stays (reached only through `watchman_act`); `watchman_act` answers `unsupported` to the removed `orchestrator.*` verbs.
+The six `orchestrator.*` commands (`feed`, `setup`, `undo`, `clear`, `now_refresh`, `confirm`), `orchestrator.RegisterCommands` and `internal/tower/api/orchestrator.go` are gone, with the generated Swift and goldens ([watchman-orchestrator.md](watchman-orchestrator.md)). The hub's `orchestrator_feed` and `orchestrator_setup` slices stay, and the `orchestrator_chat` slice was removed: a phone ignores a leftover `orchestrator_chat` record. `watchman.merged` stays: the Mac calls it directly through `screenTower` (`AppState.watchmanMerged`), the phone through the hub's `watchman_act`; `watchman_act` answers `unsupported` to the removed `orchestrator.*` verbs.
 
 ## Commands with no caller
 
