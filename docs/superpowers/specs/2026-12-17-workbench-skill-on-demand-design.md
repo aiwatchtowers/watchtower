@@ -130,8 +130,10 @@ section and every moved section have a pointer.
   pointer names every kind the hook prints — the blocking ones: `merged_but_open`,
   `branch_missing`, `pr_closed_unmerged` (finding bs:6c1d43ead359) — and the brief-only
   ones (`done_but_unmerged`, `stale`) as the brief's.
-  `TestWorkbenchSkill_BoardPointerNamesTheDriftKinds` walks every `workbenchcheck.Kind*`
-  constant and, for each where `workbenchcheck.Finding{Kind: k}.Blocking()` is true,
+  `TestWorkbenchSkill_BoardPointerNamesTheDriftKinds` collects every `Kind*` string
+  constant of package `workbenchcheck` by parsing its sources with `go/parser` (the files
+  of `../workbenchcheck`, found from the test's working directory, tests excluded) — no
+  hand-kept list, so a new kind is seen the day it is added (finding bs:fa54c2c0adb1) — and, for each where `workbenchcheck.Finding{Kind: k}.Blocking()` is true,
   requires the pointer bullet to name it; the blocking set comes from `Blocking()`, not
   a copied list, so a kind that starts blocking fails the test until the pointer names it.
 - **Writers:** none; the guide is embedded and read-only, no race.
