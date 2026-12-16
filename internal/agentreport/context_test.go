@@ -98,10 +98,10 @@ func TestContext_GrowthAttribution(t *testing.T) {
 	s.add("s1", 4*sec, call("", 11400, 50, 0)) // +1400: 200 model, 1200 over the two results
 	s.add("s1", 5*sec, ownerTurn())
 	s.add("s1", 6*sec, call("", 11900, 0, 0)) // +500: 50 model, 450 the owner's turn
-	s.add("s1", 7*sec, call("", 12200, 0, 0)) // +300 with nothing measured: reminders
+	s.add("s1", 7*sec, call("", 12200, 0, 0)) // +300 with nothing measured: unmeasured
 	r := Context(factsOf(s), s, nil, "")
 
-	assert.Equal(t, map[string]int64{"Bash": 1000, "Read": 200, "model": 250, "owner": 450, "reminders": 300}, growthOf(r))
+	assert.Equal(t, map[string]int64{"Bash": 1000, "Read": 200, "model": 250, "owner": 450, "unmeasured": 300}, growthOf(r))
 	assert.Equal(t, "Bash", r.Growth[0].Source)
 	assert.InDelta(t, 1000.0/2200, r.Growth[0].Share, 1e-9)
 	require.Len(t, r.TopSources, 2)
@@ -119,7 +119,7 @@ func TestContext_NegativeDeltaIsClear(t *testing.T) {
 	s.add("s2", 0, agentlogdb.AgentReportEvent{Kind: "compaction"}) // sizes not measured: counted, no median
 	r := Context(factsOf(s), s, nil, "")
 
-	assert.Equal(t, map[string]int64{"reminders": 500}, growthOf(r))
+	assert.Equal(t, map[string]int64{"unmeasured": 500}, growthOf(r))
 	assert.Equal(t, CompactionStats{Count: 2, MedianPreTokens: 5000, MedianPostTokens: 2000, Sessions: 2}, r.Compactions)
 }
 
@@ -135,7 +135,7 @@ func TestContext_SubagentFallbackRatio(t *testing.T) {
 	s.add("s1", 5*sec, call("a1", 4000, 0, 0)) // 1000 measured of +3000
 	r := Context(factsOf(s), s, []agentlogdb.AgentContextPart{part("s1", "", "instructions", 1000)}, "")
 
-	assert.Equal(t, map[string]int64{"Bash": 1200, "reminders": 2800}, growthOf(r))
+	assert.Equal(t, map[string]int64{"Bash": 1200, "unmeasured": 2800}, growthOf(r))
 	require.Len(t, r.TopSources, 2)
 	assert.Equal(t, "ls", r.TopSources[0].Target)
 	assert.Equal(t, int64(1000), r.TopSources[0].Tokens)
@@ -385,4 +385,76 @@ func TestContext_MeasuredFollowsCaps(t *testing.T) {
 	}
 	assert.False(t, contextMeasured(agentlogdb.AgentReportSession{SessionUUID: "s", Agent: "future", Facts: true}))
 	assert.False(t, contextMeasured(agentlogdb.AgentReportSession{SessionUUID: "s", Agent: "claude"}), "no v2 facts")
+}
+
+// withInserts marks a call with what entered its lane since the previous call.
+func withInserts(e agentlogdb.AgentReportEvent, m map[string]int64) agentlogdb.AgentReportEvent {
+	e.Inserts = m
+	return e
+}
+
+// #3171: when a call's request keeps every thinking block, the previous
+// call's thinking is growth of its own (after the model's text and before the
+// tool results); without that mark it is never counted.
+func TestContext_ThinkingKeptIsGrowth(t *testing.T) {
+	s := evset{}
+	s.add("s1", 0, call("", 10000, 300, 100))
+	kept := call("", 10400, 300, 100) // +400: 200 model, 100 thinking, 100 unmeasured
+	kept.ThinkingKept = true
+	s.add("s1", sec, kept)
+	s.add("s1", 2*sec, call("", 10800, 0, 0)) // +400 without the mark: 200 model, 200 unmeasured
+	r := Context(factsOf(s), s, nil, "")
+	assert.Equal(t, map[string]int64{"model": 400, "thinking": 100, "unmeasured": 300}, growthOf(r))
+
+	s = evset{}
+	s.add("s1", 0, call("", 10000, 1200, 1000))
+	kept = call("", 10500, 0, 0) // +500: 200 model, then only 300 of the 1000 thinking fit
+	kept.ThinkingKept = true
+	s.add("s1", sec, kept)
+	r = Context(factsOf(s), s, nil, "")
+	assert.Equal(t, map[string]int64{"model": 200, "thinking": 300}, growthOf(r))
+}
+
+// #3171: the listings a lane gets on its second call (agents, MCP
+// instructions, deferred tools, skills: a sub-agent receives them after its
+// first request) are its baseline, not growth; on any later call they are
+// growth under tool_lists. A lane with no stored parts has no baseline to
+// join, so its second call's listings stay growth.
+func TestContext_LateBaselineOnSecondCall(t *testing.T) {
+	s := evset{}
+	s.add("s1", 0, call("", 1000, 0, 0))
+	s.add("s1", 0, call("a1", 2000, 0, 0)) // 1000 bytes of parts: 2 tokens a byte
+	s.add("s1", sec, withInserts(call("a1", 3000, 0, 0), map[string]int64{"agents": 300, "mcp": 100}))
+	s.add("s1", 2*sec, withInserts(call("a1", 3200, 0, 0), map[string]int64{"agents": 50}))
+	s.add("s1", 3*sec, withInserts(call("", 1500, 0, 0), map[string]int64{"deferred_tools": 100}))
+	parts := []agentlogdb.AgentContextPart{part("s1", "a1", "instructions", 600), part("s1", "a1", "tools", 400)}
+	r := Context(factsOf(s), s, parts, "")
+
+	assert.Equal(t, int64(2800), r.SubagentBaseline.Tokens, "the first call plus the late listings")
+	shares := map[string]int64{}
+	for _, p := range r.SubagentBaseline.Parts {
+		shares[p.Part] = p.Tokens
+	}
+	assert.Equal(t, map[string]int64{"instructions": 1200, "tools": 800, "agents": 600, "mcp": 200}, shares)
+	// a1: +1000 = 800 baseline + 200 unmeasured; +200 = 100 tool_lists + 100 unmeasured.
+	// The main lane has no parts: +500 = 38 tool_lists (100 bytes at 2.6) + 462 unmeasured.
+	assert.Equal(t, map[string]int64{"tool_lists": 138, "unmeasured": 762}, growthOf(r))
+}
+
+// #3171: inserts are measured sources next to the tool results (split with
+// them in proportion when together they explain the whole delta), named by
+// class; they never enter the top sources.
+func TestContext_InsertClasses(t *testing.T) {
+	s := evset{}
+	s.add("s1", 0, call("", 1000, 0, 0))
+	s.add("s1", sec, call("", 1000, 0, 0)) // the second call: no listings here
+	s.add("s1", 2*sec, result("", "Bash", "go test", 260))
+	s.add("s1", 3*sec, withInserts(call("", 2000, 0, 0), map[string]int64{ // +1000, all measured at 2.6 bytes a token
+		"notifications": 520, "instructions": 260, "hooks": 130, "other": 130, "owner": 260, "skills": 260, "agents": 0}))
+	s.add("s1", 4*sec, withInserts(call("", 2100, 0, 0), map[string]int64{"notifications": 2600})) // 1000 tokens of inserts for +100
+	r := Context(factsOf(s), s, nil, "")
+	assert.Equal(t, map[string]int64{"Bash": 100, "notifications": 200 + 100, "instructions": 100, "hooks": 50,
+		"reminders": 50, "owner": 100, "tool_lists": 100, "unmeasured": 300}, growthOf(r))
+	require.Len(t, r.TopSources, 1)
+	assert.Equal(t, "Bash", r.TopSources[0].Tool)
 }

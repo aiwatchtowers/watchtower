@@ -72,7 +72,7 @@ Find a workbench's number with `watchtower workbench list`, or use the id in its
 - **History not moved yet — restart the daemon or run watchtower agents scan.** Analytics from an older version still sit in the main database and moving them failed. Nothing loads until the move succeeds; the daemon retries it every cycle, and the daemon log says why it failed.
 - **A block says "Not measured yet for older sessions".** The session was stored before the sizes were recorded. Wait for the daemon's next cycles, or run `watchtower agents scan`; if the transcript is gone, those sessions stay unmeasured.
 - **Repeated reads look wrong.** A file read in pages counts as read many times, because the page range is not stored.
-- **Image results add nothing to context growth.** Their size is not measured.
+- **Context growth shows "Not measured".** No stored size explains it.
 - **`unknown_records` is not 0.** Claude Code writes record types Watchtower does not read. They are skipped and counted, and the totals are unaffected.
 
 ## What the Analytics view shows
@@ -100,7 +100,7 @@ action: nav:projects
 
 The header has **All**, **Claude Code** and **Codex** (when both agents have sessions; the pick also applies to **How it's going**), the period (**1 day**, **7 days** or **30 days**) and **Tune**. Above the statistics sit the coach's sections: **How it's going**, **Proposed edits** and **Accepted edits** (see [Agent coach](agent-coach.md)). Under **Statistics** the view starts with the totals, then **The main thing**: the hint that would save the most, in your assistant's language, with a button. The buttons are **Copy Allow Rules** (for `.claude/settings.json`), **Open Session**, **Open Waiting for You** and **Open `<path>`**, named after the file it opens.
 
-- **Context** starts with a sentence saying what matters, then shows what a session carries before your first message (instructions, skills, tools, hooks) and what grew it afterwards: which tools and files, files read three or more times without an edit, compactions, and the size of your `CLAUDE.md` and rules.
+- **Context** starts with a sentence saying what matters, then shows what a session carries before your first message (instructions, skills, tools, hooks) and what grew it afterwards: which tools and files, thinking, files read three or more times without an edit, compactions, and the size of your `CLAUDE.md` and rules.
 - **Skills** (with its own sentence) shows which skills ran and how, and which listed skills never did. Once five sessions over a week were measured, never-used skills are suggested for removal because each one's listing costs tokens in every session.
 - **Trouble** (also with a sentence) shows failed calls by class, commands that were denied, how often you interrupted or rejected the agent, subagents that never finished and rate limits.
 - **What else would save** lists the remaining hints. The **Time** section, collapsed, keeps the time bar, tasks, sessions and commands.

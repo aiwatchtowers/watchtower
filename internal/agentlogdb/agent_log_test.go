@@ -528,3 +528,36 @@ func TestApplyAgentLogBatch_LaneTimesOnlyItsRows(t *testing.T) {
 	assert.Equal(t, "ok", outcome, "a pending row is still filled")
 	assert.False(t, dur.Valid && dur.Int64 > 0, "never timed by another lane's copy")
 }
+
+// #3171: an api_call's thinking_kept and inserts round-trip; a later
+// streaming copy without inserts keeps the stored ones, and thinking_kept
+// never falls back to 0.
+func TestApplyAgentLogBatch_InsertsAndThinkingKept(t *testing.T) {
+	d := openTestDB(t)
+	pid := testWorkbenchID
+	first := apiCall("s1", "m1:r1", 5)
+	first.ThinkingKept, first.Inserts = true, EncodeInserts(map[string]int64{"notifications": 1400, "agents": 7600, "hooks": 0})
+	later := apiCall("s1", "m1:r1", 40) // a streaming copy: no inserts, no request record seen
+	b := AgentLogBatch{File: AgentLogFile{Path: "/x/a.jsonl", Agent: "claude", ReadOffset: 100}, ExpectOffset: -1,
+		Sessions: []AgentLogSession{agentSession("s1", "2026-10-01T10:00:00Z", pid)},
+		Events:   []AgentLogEvent{first, later}}
+	ok, err := d.ApplyAgentLogBatch(b)
+	require.NoError(t, err)
+	require.True(t, ok)
+	evs, err := d.AgentReportEvents([]string{"s1"})
+	require.NoError(t, err)
+	require.Len(t, evs, 1)
+	assert.True(t, evs[0].ThinkingKept)
+	assert.Equal(t, map[string]int64{"notifications": 1400, "agents": 7600}, evs[0].Inserts)
+	assert.Equal(t, int64(40), evs[0].OutputTokens)
+}
+
+func TestEncodeDecodeInserts(t *testing.T) {
+	assert.Empty(t, EncodeInserts(nil))
+	assert.Empty(t, EncodeInserts(map[string]int64{"a": 0, "b": -1}))
+	assert.JSONEq(t, `{"a":1,"b":2}`, EncodeInserts(map[string]int64{"b": 2, "a": 1}))
+	assert.Nil(t, DecodeInserts(""))
+	assert.Nil(t, DecodeInserts("not json"))
+	assert.Nil(t, DecodeInserts(`{"a":0}`))
+	assert.Equal(t, map[string]int64{"a": 3}, DecodeInserts(`{"a":3,"b":-2}`))
+}

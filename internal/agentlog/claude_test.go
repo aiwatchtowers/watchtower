@@ -8,6 +8,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/agentlogdb"
 )
 
 func line(t *testing.T, m map[string]any) string {
@@ -135,8 +137,16 @@ func TestParseClaude_StoresNoText(t *testing.T) {
 		line(t, map[string]any{"type": "assistant", "isApiErrorMessage": true, "apiErrorStatus": 529, "sessionId": "s1", "uuid": "e1",
 			"message": map[string]any{"model": "<synthetic>", "content": []map[string]any{{"type": "text", "text": "SENTINEL-API-ERROR"}}}}) +
 		line(t, map[string]any{"type": "user", "sessionId": "s1", "uuid": "i1", "message": map[string]any{"role": "user",
-			"content": "[Request interrupted by user] SENTINEL-INTERRUPT"}})
+			"content": "[Request interrupted by user] SENTINEL-INTERRUPT"}}) +
+		// #3171: inserts and the request's thinking policy keep only class names and counts.
+		attachLine(t, "s1", "SENTINEL-INSERT-TYPE", map[string]any{"commandMode": "SENTINEL-MODE"}, "SENTINEL-INSERT") +
+		attachLine(t, "s1", "queued_command", map[string]any{"commandMode": "SENTINEL-MODE"}, "SENTINEL-QUEUED") +
+		metaLine(t, "s1", "mt1", "SENTINEL-META-REMINDER") +
+		metaLine(t, "s1", "mt2", []map[string]any{{"type": "text", "text": "Another Claude session SENTINEL-TEAMMATE"}}) +
+		requestLine(t, "s1", []map[string]any{{"type": "SENTINEL-EDIT", "keep": "SENTINEL-KEEP"}}) +
+		line(t, assistant("s1", "u2", "m2", "r2", 5))
 	r := parse(t, s, ParseOptions{})
+	require.NotEmpty(t, callsOf(r)[1].Inserts, "the inserts were measured")
 	require.Equal(t, int64(len("SENTINEL-CLAUDE-MD")), partsOf(r)["s1//instructions"], "the rendered text was measured")
 	require.NotEmpty(t, r.SkillListing)
 	b, err := json.Marshal(r)
@@ -366,4 +376,120 @@ func TestParseClaude_APIErrorStatus(t *testing.T) {
 	assert.Equal(t, "api_error", r.Events[0].Kind)
 	assert.Equal(t, "429", r.Events[0].ErrorClass)
 	assert.Empty(t, r.Events[1].ErrorClass)
+}
+
+// requestLine is an api-request record with the given context_management
+// edits (nil = the request has no context_management).
+func requestLine(t *testing.T, sid string, edits []map[string]any) string {
+	t.Helper()
+	params := map[string]any{"model": "claude-opus-5-5", "thinking": map[string]any{"type": "adaptive"}}
+	if edits != nil {
+		params["context_management"] = map[string]any{"edits": edits}
+	}
+	return line(t, map[string]any{"type": "api-request", "sessionId": sid, "querySource": "repl_main_thread", "params": params})
+}
+
+func metaLine(t *testing.T, sid, uuid string, content any) string {
+	t.Helper()
+	return line(t, map[string]any{"type": "user", "sessionId": sid, "uuid": uuid, "isMeta": true,
+		"message": map[string]any{"role": "user", "content": content}})
+}
+
+func callsOf(r *ParseResult) []agentlogdb.AgentLogEvent {
+	var out []agentlogdb.AgentLogEvent
+	for _, e := range r.Events {
+		if e.Kind == "api_call" {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// #3171: a call is marked ThinkingKept when the api-request before it keeps
+// every thinking block (clear_thinking, keep "all"); a request keeping only
+// some turns, one without context_management, and a call with no request
+// record are not. A streaming copy of a call keeps the mark.
+func TestParseClaude_ThinkingKeptFromRequest(t *testing.T) {
+	keepAll := []map[string]any{{"type": "clear_thinking_20251015", "keep": "all"}}
+	keepTwo := []map[string]any{{"type": "clear_thinking_20251015", "keep": map[string]any{"type": "thinking_turns", "value": 2}}}
+	s := requestLine(t, "s1", keepAll) + line(t, assistant("s1", "u1", "m1", "r1", 5)) +
+		line(t, assistant("s1", "u1b", "m1", "r1", 9)) + // a streaming copy, no request of its own
+		requestLine(t, "s1", keepTwo) + line(t, assistant("s1", "u2", "m2", "r2", 5)) +
+		requestLine(t, "s1", nil) + line(t, assistant("s1", "u3", "m3", "r3", 5)) +
+		line(t, assistant("s1", "u4", "m4", "r4", 5)) + // no request record at all
+		requestLine(t, "s1", keepAll) + line(t, assistant("s1", "u5", "m5", "r5", 5))
+	calls := callsOf(parse(t, s, ParseOptions{}))
+	require.Len(t, calls, 5)
+	assert.Equal(t, []bool{true, false, false, false, true},
+		[]bool{calls[0].ThinkingKept, calls[1].ThinkingKept, calls[2].ThinkingKept, calls[3].ThinkingKept, calls[4].ThinkingKept})
+	assert.Equal(t, int64(9), calls[0].OutputTokens, "the larger streaming copy wins and keeps the mark")
+}
+
+// #3171: what enters a lane's context after its first call, besides tool
+// results, is counted per class on the next call (bytes of the rendered
+// text); before the first call it is the baseline (context parts), never an
+// insert. A compact summary and the owner's own turn are not inserts; a
+// streaming copy keeps the inserts of its call.
+func TestParseClaude_InsertsBetweenCalls(t *testing.T) {
+	s := attachLine(t, "s1", "instructions", nil, "0123456789") + // baseline
+		line(t, assistant("s1", "u1", "m1", "r1", 5)) +
+		attachLine(t, "s1", "agent_listing_delta", nil, "aaaa") +
+		attachLine(t, "s1", "mcp_instructions_delta", nil, "mmm") +
+		attachLine(t, "s1", "deferred_tools_record", nil) + // no rendered text: nothing entered
+		attachLine(t, "s1", "nested_memory", nil, "nnnnn") +
+		attachLine(t, "s1", "hook_success", nil, "hh") +
+		attachLine(t, "s1", "queued_command", map[string]any{"commandMode": "task-notification"}, "qqqqqq") +
+		attachLine(t, "s1", "queued_command", map[string]any{"commandMode": "prompt"}, "pp") +
+		attachLine(t, "s1", "edited_text_file", nil, "eeeeeee") +
+		metaLine(t, "s1", "x1", "Another Claude session sent a message: hi") +
+		metaLine(t, "s1", "x2", []map[string]any{{"type": "text", "text": "Base directory for this skill: /k"}}) +
+		metaLine(t, "s1", "x3", "<system-reminder>r</system-reminder>") +
+		line(t, map[string]any{"type": "user", "sessionId": "s1", "uuid": "x4", "message": map[string]any{"role": "user",
+			"content": "<task-notification>done</task-notification>"}}) +
+		line(t, map[string]any{"type": "user", "sessionId": "s1", "uuid": "x5", "message": map[string]any{"role": "user",
+			"content": "Stop hook feedback: go on"}}) +
+		line(t, map[string]any{"type": "user", "sessionId": "s1", "uuid": "x6", "message": map[string]any{"role": "user",
+			"content": "owner text"}}) +
+		line(t, map[string]any{"type": "user", "sessionId": "s1", "uuid": "x7", "isCompactSummary": true,
+			"message": map[string]any{"role": "user", "content": "summary"}}) +
+		line(t, assistant("s1", "u2", "m2", "r2", 5)) +
+		line(t, assistant("s1", "u2b", "m2", "r2", 7)) + // streaming copy
+		line(t, assistant("s1", "u3", "m3", "r3", 5))
+	r := parse(t, s, ParseOptions{})
+	calls := callsOf(r)
+	require.Len(t, calls, 3)
+	assert.Empty(t, calls[0].Inserts, "before the first call: baseline only")
+	assert.Equal(t, int64(10), partsOf(r)["s1//instructions"])
+	want := map[string]int64{
+		"agents":        4,
+		"mcp":           3,
+		"instructions":  int64(5 + len("Base directory for this skill: /k")),
+		"hooks":         int64(2 + len("Stop hook feedback: go on")),
+		"notifications": int64(6 + len("Another Claude session sent a message: hi") + len("<task-notification>done</task-notification>")),
+		"owner":         2,
+		"other":         int64(7 + len("<system-reminder>r</system-reminder>")),
+	}
+	assert.Equal(t, want, agentlogdb.DecodeInserts(calls[1].Inserts))
+	assert.Equal(t, int64(7), calls[1].OutputTokens, "the streaming copy replaced the call and kept its inserts")
+	assert.Empty(t, calls[2].Inserts, "inserts are taken once")
+	assert.Equal(t, int64(10), partsOf(r)["s1//instructions"], "nothing after the first call reaches the baseline")
+}
+
+// #3171: in a read that does not start at offset 0, a lane whose first call
+// is already stored (or that has no LaneBaseline) counts what enters it as
+// inserts of its next call, never as baseline.
+func TestParseClaude_InsertsInIncrementalRead(t *testing.T) {
+	s := attachLine(t, "s1", "agent_listing_delta", nil, "aaaa") + line(t, assistant("s1", "u2", "m2", "r2", 5))
+	for name, o := range map[string]ParseOptions{
+		"stored":          {LaneBaseline: func(string) (bool, map[string]int64, error) { return true, nil, nil }},
+		"no LaneBaseline": {},
+	} {
+		o.Path, o.Folder = "/h/.claude/projects/-w/s1.jsonl", "/w"
+		r, err := ParseClaude(strings.NewReader(s), 100, o)
+		require.NoError(t, err, name)
+		calls := callsOf(r)
+		require.Len(t, calls, 1, name)
+		assert.Equal(t, map[string]int64{"agents": 4}, agentlogdb.DecodeInserts(calls[0].Inserts), name)
+		assert.Empty(t, r.ContextParts, name)
+	}
 }
