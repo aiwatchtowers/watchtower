@@ -102,8 +102,9 @@ func TestRollupDaily_CatchesUpMissedDays(t *testing.T) {
 		assert.InDelta(t, want, r.CostUSD, 1e-9, day)
 		assert.InDelta(t, r.CostUSD, rowCategories(r), 1e-9, "%s: the categories sum to the day's cost", day)
 		assert.Positive(t, r.CostTooling, day)
-		assert.Equal(t, 3, r.SigCalls, day)
-		assert.InDelta(t, want, r.SigCost, 1e-9, day)
+		assert.Equal(t, 3, r.Sig.Calls, day)
+		assert.InDelta(t, want, r.Sig.Cost, 1e-9, day)
+		assert.Equal(t, int64(150), r.Sig.OutputTokens, day)
 		assert.Equal(t, now.UTC().Format(time.RFC3339), r.WrittenAt)
 	}
 	snaps, err := al.DiskSnapshots(wb)
@@ -125,14 +126,15 @@ func TestRollupDaily_FailureMidwayResumes(t *testing.T) {
 	now := local("2026-10-06", 12, 0)
 	written := map[string]int{}
 	n := 0
-	r := roller{al: al, clock: time.Now, upsert: func(rows []agentlogdb.DailyRow) error {
+	r := testRoller(al)
+	r.upsert = func(rows []agentlogdb.DailyRow) error {
 		n++
 		if n == 3 {
 			return errors.New("killed")
 		}
 		written[rows[0].Day]++
 		return al.UpsertDaily(rows)
-	}}
+	}
 
 	res, err := r.run(context.Background(), wb, "", now, rollupZone, 0)
 	require.ErrorContains(t, err, "killed")
@@ -205,10 +207,15 @@ func TestRollupDaily_BackfillIsBounded(t *testing.T) {
 		res, err := RollupDaily(context.Background(), al, wb, "", now, rollupZone, 0)
 		require.NoError(t, err)
 		assert.Equal(t, want, res, "pass %d", pass+1)
+		if pass == 0 {
+			rows := dailyRows(t, al)
+			for i := range 14 {
+				assert.Contains(t, rows, first.AddDate(0, 0, i).Format(time.DateOnly), "pass 1 writes the oldest 14 days")
+			}
+			assert.Len(t, rows, 14)
+		}
 	}
-	rows := dailyRows(t, al)
-	assert.Len(t, rows, 40)
-	assert.Contains(t, rows, "2026-08-01", "oldest first")
+	assert.Len(t, dailyRows(t, al), 40)
 }
 
 func TestRollupDaily_StopsOnBudget(t *testing.T) {
@@ -218,10 +225,11 @@ func TestRollupDaily_StopsOnBudget(t *testing.T) {
 		putRollupSession(t, al, wb, "s"+day, 0.2, local(day, 12, 0))
 	}
 	clock := local("2026-10-04", 12, 0)
-	r := roller{al: al, upsert: al.UpsertDaily, clock: func() time.Time {
+	r := testRoller(al)
+	r.clock = func() time.Time {
 		clock = clock.Add(time.Second) // every reading is one second later
 		return clock
-	}}
+	}
 	res, err := r.run(context.Background(), wb, "", local("2026-10-04", 12, 0), rollupZone, time.Second)
 	require.NoError(t, err)
 	assert.Equal(t, RollupResult{DaysWritten: 1, Pending: true}, res)
@@ -255,4 +263,143 @@ func TestRollupDaily_SessionAcrossMidnight(t *testing.T) {
 		assert.InDelta(t, r.CostUSD, rowCategories(r), 1e-9, r.Day)
 	}
 	assert.Zero(t, d2.CostNotMeasured, "the day-2 call keeps the session's measured composition")
+}
+
+// testRoller is RollupDaily's roller, for tests to replace a seam.
+func testRoller(al *agentlogdb.DB) roller {
+	return roller{al: al, upsert: al.UpsertDaily, clock: time.Now, sessions: al.AgentDaySessions, spend: Spend}
+}
+
+// Codex review #3: a session that starts before midnight and makes its
+// first call after it counts on the day of that call, once.
+func TestRollupDaily_SessionCountsOnItsFirstCallDay(t *testing.T) {
+	al := rollupDB(t)
+	const wb = 1
+	putRollupSession(t, al, wb, "late", 0.3, local("2026-10-02", 0, 10))
+	_, err := al.Exec(`UPDATE agent_log_sessions SET started_at = ? WHERE session_uuid = 'late'`,
+		local("2026-10-01", 23, 50).UTC().Format(tsLayout))
+	require.NoError(t, err)
+
+	_, err = RollupDaily(context.Background(), al, wb, "", local("2026-10-03", 9, 0), rollupZone, 0)
+	require.NoError(t, err)
+	rows := dailyRows(t, al)
+	require.Contains(t, rows, "2026-10-02")
+	assert.Equal(t, 1, rows["2026-10-02"].Sessions)
+	total := 0
+	for _, r := range rows {
+		total += r.Sessions
+	}
+	assert.Equal(t, 1, total)
+}
+
+// Codex review #4: a reparse that changes a day's tokens but not its calls
+// or cost re-rolls that day.
+func TestRollupDaily_TokenChangeRewritesDay(t *testing.T) {
+	al := rollupDB(t)
+	const wb = 1
+	putRollupSession(t, al, wb, "a", 0.2, local("2026-10-01", 12, 0))
+	first := local("2026-10-02", 12, 0)
+	_, err := RollupDaily(context.Background(), al, wb, "", first, rollupZone, 0)
+	require.NoError(t, err)
+
+	_, err = al.Exec(`UPDATE agent_log_events SET output_tokens = 99 WHERE key = 'a:c0'`)
+	require.NoError(t, err)
+	res, err := RollupDaily(context.Background(), al, wb, "", first.Add(time.Hour), rollupZone, 0)
+	require.NoError(t, err)
+	assert.Equal(t, RollupResult{DaysWritten: 1}, res)
+	assert.Equal(t, int64(99), dailyRows(t, al)["2026-10-01"].OutputTokens)
+}
+
+// Codex review #5: a call stored as "+00:00" at the day's first instant is
+// rolled up on that day and settles it.
+func TestRollupDaily_OffsetSpelledTsAtDayEdge(t *testing.T) {
+	al := rollupDB(t)
+	const wb = 1
+	putRollupSession(t, al, wb, "edge", 0.2, time.Date(2026, 10, 2, 0, 0, 0, 0, time.UTC))
+	_, err := al.Exec(`UPDATE agent_log_events SET ts = '2026-10-02T00:00:00+00:00' WHERE session_uuid = 'edge'`)
+	require.NoError(t, err)
+
+	now := time.Date(2026, 10, 3, 9, 0, 0, 0, time.UTC)
+	res, err := RollupDaily(context.Background(), al, wb, "", now, time.UTC, 0)
+	require.NoError(t, err)
+	assert.Equal(t, RollupResult{DaysWritten: 1}, res)
+	assert.Equal(t, 1, dailyRows(t, al)["2026-10-02"].Calls)
+	res, err = RollupDaily(context.Background(), al, wb, "", now.Add(time.Hour), time.UTC, 0)
+	require.NoError(t, err)
+	assert.Equal(t, RollupResult{}, res, "the day is settled")
+}
+
+// Codex review #6: the reads of the days after the first stop at the
+// budget's deadline; the first day is always computed.
+func TestRollupDaily_LaterReadsStopAtDeadline(t *testing.T) {
+	al := rollupDB(t)
+	const wb = 1
+	for _, day := range []string{"2026-10-01", "2026-10-02", "2026-10-03"} {
+		putRollupSession(t, al, wb, "s"+day, 0.2, local(day, 12, 0))
+	}
+	r := testRoller(al)
+	fixed := local("2026-10-04", 12, 0)
+	r.clock = func() time.Time { return fixed } // a past instant: the deadline has passed at the start
+	var reads int
+	r.sessions = func(ctx context.Context, pid int64, from, to time.Time) ([]agentlogdb.AgentReportSession, error) {
+		reads++
+		return al.AgentDaySessions(ctx, pid, from, to)
+	}
+	res, err := r.run(context.Background(), wb, "", fixed, rollupZone, time.Hour)
+	require.NoError(t, err)
+	assert.Equal(t, RollupResult{DaysWritten: 1, Pending: true}, res)
+	assert.Equal(t, 1, reads)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	reads = 0
+	res, err = r.run(ctx, wb, "", fixed, rollupZone, 0)
+	require.NoError(t, err, "a ctx that ended before the signature scan is no error")
+	assert.Equal(t, RollupResult{Pending: true}, res)
+	assert.Zero(t, reads)
+	assert.Len(t, dailyRows(t, al), 1)
+}
+
+// Review Minor 1: a day whose walk finds no call is stored as a settled
+// marker, not counted as written and not recomputed every pass.
+func TestRollupDaily_EmptyDaysSettle(t *testing.T) {
+	al := rollupDB(t)
+	const wb = 1
+	first := local("2026-08-01", 12, 0)
+	for i := range 20 {
+		putRollupSession(t, al, wb, fmt.Sprintf("s%02d", i), 0.1, first.AddDate(0, 0, i))
+	}
+	r := testRoller(al)
+	r.sessions = func(context.Context, int64, time.Time, time.Time) ([]agentlogdb.AgentReportSession, error) {
+		return nil, nil // the walk sees no call on any day
+	}
+	now := first.AddDate(0, 0, 20)
+	for pass, want := range []RollupResult{{0, true}, {0, false}, {}} {
+		res, err := r.run(context.Background(), wb, "", now, rollupZone, 0)
+		require.NoError(t, err)
+		assert.Equal(t, want, res, "pass %d", pass+1)
+	}
+	rows := dailyRows(t, al)
+	assert.Len(t, rows, 20)
+	for _, row := range rows {
+		assert.Zero(t, row.Calls)
+		assert.Zero(t, row.CostUSD)
+	}
+}
+
+// Review Minor 5: calls without a spend bucket fail the day instead of
+// storing a cost the categories do not add up to.
+func TestRollupDaily_CostInvariantEnforced(t *testing.T) {
+	al := rollupDB(t)
+	const wb = 1
+	putRollupSession(t, al, wb, "a", 0.2, local("2026-10-01", 12, 0))
+	r := testRoller(al)
+	r.spend = func([]agentlogdb.AgentReportSession, map[string][]agentlogdb.AgentReportEvent,
+		[]agentlogdb.AgentContextPart, []agentlogdb.AgentSkillListed, func(string) string) map[string]*DaySpend {
+		return map[string]*DaySpend{}
+	}
+	res, err := r.run(context.Background(), wb, "", local("2026-10-02", 12, 0), rollupZone, 0)
+	require.ErrorContains(t, err, "no spend bucket")
+	assert.True(t, res.Pending)
+	assert.Empty(t, dailyRows(t, al))
 }

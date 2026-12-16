@@ -177,7 +177,10 @@ CREATE TABLE agent_log_daily (
   input_tokens INTEGER NOT NULL, cache_read_tokens INTEGER NOT NULL, cache_write_tokens INTEGER NOT NULL, output_tokens INTEGER NOT NULL,
   cost_usd REAL NOT NULL, cost_work REAL NOT NULL, cost_instructions REAL NOT NULL, cost_tooling REAL NOT NULL,
   cost_output REAL NOT NULL, cost_not_measured REAL NOT NULL, cost_wt_tools REAL NOT NULL, cost_wt_brief REAL NOT NULL,
-  sig_calls INTEGER NOT NULL, sig_cost REAL NOT NULL, written_at TEXT NOT NULL,
+  sig_calls INTEGER NOT NULL, sig_cost REAL NOT NULL,
+  sig_input_tokens INTEGER NOT NULL, sig_cache_read_tokens INTEGER NOT NULL,
+  sig_cache_write_tokens INTEGER NOT NULL, sig_output_tokens INTEGER NOT NULL,
+  written_at TEXT NOT NULL,
   PRIMARY KEY (project_id, day, agent));
 CREATE TABLE agent_log_disk_snapshots (
   project_id INTEGER NOT NULL, day TEXT NOT NULL,
@@ -215,7 +218,7 @@ CREATE TABLE llm_daily (
 - It recomputes every finished day in `[now − 89 d, yesterday]` from `llm_calls`, one write transaction for all of them (at most 89 days × a few dozen rows).
 - If the rollup fails, the prune is skipped for that cycle. So a row is never pruned before its day is rolled up.
 
-**Retention.** None. No code deletes from the new tables. Analytics turned off, a workbench deleted, or a source vanished leaves the rows. This is the new inventory entry AGENTLOG-08.
+**Retention.** None. No code drops a row of the new tables. Analytics turned off, a workbench deleted, or a source vanished leaves the rows. When a workbench on the same folder adopts a deleted workbench's sessions, the deleted one's daily rows move with them (summed into the adopter's row of the same day, in the adoption's transaction), so All never counts a call twice. This is the new inventory entry AGENTLOG-08.
 
 ### 5. `watchtower agents history` (read-only CLI)
 
@@ -297,7 +300,7 @@ The repo is public. Every fixture, golden file, `-update` output and design shot
 
 | Data | Writers | Race and who wins |
 |------|---------|-------------------|
-| `agent_log_daily` | Only the daemon's `phaseAgentAnalytics` daily pass. `agents scan` and every CLI read never write it. | There is a single daemon (daemon lock). Two writers of one day cannot happen. A concurrent `agents scan` adds events after the rollup's read tx: the signature catches them next pass. The last write of a day wins, and it is computed from the committed events. |
+| `agent_log_daily` | The daemon's `phaseAgentAnalytics` daily pass (`RollupDaily`), and `AdoptAgentLogSessions` inside `agentlog.Scan` (daemon and `agents scan`), which moves a deleted workbench's rows to the adopting one. CLI reads never write it. | There is a single daemon (daemon lock), so two rollups of one day cannot happen. A concurrent `agents scan` adds events after the rollup's read tx: the signature catches them next pass. An adoption that commits between a rollup's read and its write has its summed row overwritten by the rollup's: that row's stored signature then differs from the events', so the next pass recomputes the day from the adopted sessions. The last write of a day wins, and the next pass converges to the committed events. |
 | `agent_log_disk_snapshots` | Only the daemon | `ON CONFLICT DO NOTHING`: the first snapshot of a day wins. A later CLAUDE.md edit that day shows the next day. |
 | `llm_daily` | Only the daemon's `phaseLLMLedger` | Spool imports run in the same phase, before the rollup. Lines that land later are counted on the next pass while the day is still inside 89 days. |
 | `agent_log_events`, `llm_calls` | Unchanged writers | The rollups only read them |
@@ -322,7 +325,7 @@ The repo is public. Every fixture, golden file, `-update` output and design shot
 
 The new inventory entry is **AGENTLOG-08 — Daily history is kept for good**:
 
-- No code path deletes from `agent_log_daily`, `agent_log_disk_snapshots` or `llm_daily`.
+- No code path drops a row of `agent_log_daily`, `agent_log_disk_snapshots` or `llm_daily`; the only move is the adoption move above (totals kept, snapshots never move).
 - The ledger prune never runs ahead of the ledger rollup.
 - Its guards are `TestAgentlog08_DailyRowsSurvive` and `TestAgentlog08_PruneWaitsForRollup`.
 

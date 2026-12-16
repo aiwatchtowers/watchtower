@@ -17,8 +17,11 @@ import (
 
 // DailyRow is one agent_log_daily row: the api calls of one local day
 // (YYYY-MM-DD) and agent of a workbench, the sessions that started that day,
-// and the day's cost split by category (they sum to CostUSD). SigCalls and
-// SigCost are the signature the row was computed for (DaySignatures).
+// and the day's cost split by category (they sum to CostUSD). Sig is the
+// signature the row was computed for (DaySignatures). A row with no calls
+// is a marker: the day's events had a signature but no call fell inside the
+// day when it was computed, and the marker settles the day until its
+// signature changes.
 type DailyRow struct {
 	ProjectID                                                    int64
 	Day, Agent                                                   string
@@ -26,8 +29,7 @@ type DailyRow struct {
 	InputTokens, CacheReadTokens, CacheWriteTokens, OutputTokens int64
 	CostUSD, CostWork, CostInstructions, CostTooling, CostOutput float64
 	CostNotMeasured, CostWTTools, CostWTBrief                    float64
-	SigCalls                                                     int
-	SigCost                                                      float64
+	Sig                                                          Signature
 	WrittenAt                                                    string // RFC 3339 UTC
 }
 
@@ -42,29 +44,35 @@ type DiskSnapshot struct {
 // DayAgent keys a day's signature.
 type DayAgent struct{ Day, Agent string }
 
-// Signature is what a day's api calls add up to: a stored row whose
-// signature differs from the events' is recomputed.
+// Signature is what a day's api calls add up to: their count, cost and
+// token sums (cache write = 5m + 1h). A stored row whose signature differs
+// from the events' (a late scan, a reprice, a reparse) is recomputed.
 type Signature struct {
-	Calls int
-	Cost  float64
+	Calls                                                        int
+	Cost                                                         float64
+	InputTokens, CacheReadTokens, CacheWriteTokens, OutputTokens int64
 }
 
 // Same reports whether two signatures match (costs within 1e-9).
 func (s Signature) Same(o Signature) bool {
-	return s.Calls == o.Calls && math.Abs(s.Cost-o.Cost) < 1e-9
+	return s.Calls == o.Calls && math.Abs(s.Cost-o.Cost) < 1e-9 &&
+		s.InputTokens == o.InputTokens && s.CacheReadTokens == o.CacheReadTokens &&
+		s.CacheWriteTokens == o.CacheWriteTokens && s.OutputTokens == o.OutputTokens
 }
 
 // DaySignatures groups the workbench's api_call events by local day in loc
 // and agent, for the days before before (YYYY-MM-DD, exclusive: today). The
 // day comes from ts parsed in Go, so it is the caller's zone; an event whose
-// ts does not parse is skipped. Read in one read-only transaction.
-func (d *DB) DaySignatures(projectID int64, loc *time.Location, before string) (map[DayAgent]Signature, error) {
-	tx, err := d.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
+// ts does not parse is skipped. Read in one read-only transaction that stops
+// when ctx is done.
+func (d *DB) DaySignatures(ctx context.Context, projectID int64, loc *time.Location, before string) (map[DayAgent]Signature, error) {
+	tx, err := d.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, fmt.Errorf("day signatures: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	rows, err := tx.Query(`SELECT e.ts, s.agent, e.cost_usd
+	rows, err := tx.QueryContext(ctx, `SELECT e.ts, s.agent, e.cost_usd, e.input_tokens, e.cache_read_tokens,
+			e.cache_write_5m_tokens + e.cache_write_1h_tokens, e.output_tokens
 		FROM agent_log_events e JOIN agent_log_sessions s ON s.session_uuid = e.session_uuid
 		WHERE s.project_id = ? AND e.kind = 'api_call'
 		ORDER BY e.id`, projectID)
@@ -75,8 +83,8 @@ func (d *DB) DaySignatures(projectID int64, loc *time.Location, before string) (
 	out := map[DayAgent]Signature{}
 	for rows.Next() {
 		var ts, agent string
-		var cost float64
-		if err := rows.Scan(&ts, &agent, &cost); err != nil {
+		var e Signature
+		if err := rows.Scan(&ts, &agent, &e.Cost, &e.InputTokens, &e.CacheReadTokens, &e.CacheWriteTokens, &e.OutputTokens); err != nil {
 			return nil, fmt.Errorf("day signatures: %w", err)
 		}
 		day, ok := LocalDay(ts, loc)
@@ -86,7 +94,11 @@ func (d *DB) DaySignatures(projectID int64, loc *time.Location, before string) (
 		k := DayAgent{day, agent}
 		s := out[k]
 		s.Calls++
-		s.Cost += cost
+		s.Cost += e.Cost
+		s.InputTokens += e.InputTokens
+		s.CacheReadTokens += e.CacheReadTokens
+		s.CacheWriteTokens += e.CacheWriteTokens
+		s.OutputTokens += e.OutputTokens
 		out[k] = s
 	}
 	if err := rows.Err(); err != nil {
@@ -96,7 +108,9 @@ func (d *DB) DaySignatures(projectID int64, loc *time.Location, before string) (
 }
 
 // LocalDay is ts's local calendar day (YYYY-MM-DD) in loc; false when ts
-// is not RFC 3339.
+// is not RFC 3339. Every day of the daily history is bucketed by this rule
+// (the stored ts keeps the transcript's own spelling: "Z" or "+00:00",
+// with or without a fraction).
 func LocalDay(ts string, loc *time.Location) (string, bool) {
 	t, err := time.Parse(time.RFC3339Nano, ts)
 	if err != nil {
@@ -109,11 +123,13 @@ func LocalDay(ts string, loc *time.Location) (string, bool) {
 // was computed for.
 func (d *DB) StoredSignatures(projectID int64) (map[DayAgent]Signature, error) {
 	out := map[DayAgent]Signature{}
-	err := d.agentLogRows(`SELECT day, agent, sig_calls, sig_cost FROM agent_log_daily WHERE project_id = ?`,
+	err := d.agentLogRows(`SELECT day, agent, sig_calls, sig_cost, sig_input_tokens, sig_cache_read_tokens,
+		sig_cache_write_tokens, sig_output_tokens FROM agent_log_daily WHERE project_id = ?`,
 		[]any{projectID}, func(r *sql.Rows) error {
 			var k DayAgent
 			var s Signature
-			if err := r.Scan(&k.Day, &k.Agent, &s.Calls, &s.Cost); err != nil {
+			if err := r.Scan(&k.Day, &k.Agent, &s.Calls, &s.Cost, &s.InputTokens, &s.CacheReadTokens,
+				&s.CacheWriteTokens, &s.OutputTokens); err != nil {
 				return err
 			}
 			out[k] = s
@@ -135,8 +151,8 @@ func (d *DB) UpsertDaily(rows []DailyRow) error {
 		stmt, err := tx.Prepare(`INSERT INTO agent_log_daily (project_id, day, agent, sessions, calls,
 			input_tokens, cache_read_tokens, cache_write_tokens, output_tokens,
 			cost_usd, cost_work, cost_instructions, cost_tooling, cost_output, cost_not_measured, cost_wt_tools, cost_wt_brief,
-			sig_calls, sig_cost, written_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			sig_calls, sig_cost, sig_input_tokens, sig_cache_read_tokens, sig_cache_write_tokens, sig_output_tokens, written_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(project_id, day, agent) DO UPDATE SET
 			sessions = excluded.sessions, calls = excluded.calls,
 			input_tokens = excluded.input_tokens, cache_read_tokens = excluded.cache_read_tokens,
@@ -145,6 +161,8 @@ func (d *DB) UpsertDaily(rows []DailyRow) error {
 			cost_tooling = excluded.cost_tooling, cost_output = excluded.cost_output,
 			cost_not_measured = excluded.cost_not_measured, cost_wt_tools = excluded.cost_wt_tools,
 			cost_wt_brief = excluded.cost_wt_brief, sig_calls = excluded.sig_calls, sig_cost = excluded.sig_cost,
+			sig_input_tokens = excluded.sig_input_tokens, sig_cache_read_tokens = excluded.sig_cache_read_tokens,
+			sig_cache_write_tokens = excluded.sig_cache_write_tokens, sig_output_tokens = excluded.sig_output_tokens,
 			written_at = excluded.written_at`)
 		if err != nil {
 			return err
@@ -154,7 +172,8 @@ func (d *DB) UpsertDaily(rows []DailyRow) error {
 			if _, err := stmt.Exec(r.ProjectID, r.Day, r.Agent, r.Sessions, r.Calls,
 				r.InputTokens, r.CacheReadTokens, r.CacheWriteTokens, r.OutputTokens,
 				r.CostUSD, r.CostWork, r.CostInstructions, r.CostTooling, r.CostOutput, r.CostNotMeasured, r.CostWTTools, r.CostWTBrief,
-				r.SigCalls, r.SigCost, r.WrittenAt); err != nil {
+				r.Sig.Calls, r.Sig.Cost, r.Sig.InputTokens, r.Sig.CacheReadTokens, r.Sig.CacheWriteTokens, r.Sig.OutputTokens,
+				r.WrittenAt); err != nil {
 				return err
 			}
 		}
@@ -178,13 +197,22 @@ func (d *DB) SnapshotDisk(projectID int64, day string, s DiskSnapshot) error {
 	return nil
 }
 
-// AgentDaySessions lists the workbench's sessions with at least one event
-// whose ts is in [from, to) (stored ts strings, UTC), oldest first: unlike
-// AgentReportSessions both bounds hold, and a session that started days
-// earlier is listed when one of its events falls inside.
-func (d *DB) AgentDaySessions(projectID int64, from, to string) ([]AgentReportSession, error) {
-	out, err := d.reportSessions(projectID, `EXISTS (SELECT 1 FROM agent_log_events e
-		WHERE e.session_uuid = s.session_uuid AND e.ts >= ? AND e.ts < ?)`, from, to)
+// daySessionsSlack widens AgentDaySessions' text window past any UTC
+// offset (at most 14 h) and any spelling of the stored ts.
+const daySessionsSlack = 26 * time.Hour
+
+// AgentDaySessions lists, oldest first, the workbench's sessions that may
+// have an event in [from, to): every session with one is listed, a session
+// that started days earlier included, and a few near the bounds may be
+// listed with none. The stored ts keeps the transcript's spelling ("Z",
+// "+00:00", any fraction), which text does not order, so the query compares
+// against bounds widened by daySessionsSlack; callers bucket the events
+// themselves (LocalDay). Stops when ctx is done.
+func (d *DB) AgentDaySessions(ctx context.Context, projectID int64, from, to time.Time) ([]AgentReportSession, error) {
+	const layout = "2006-01-02T15:04:05"
+	out, err := d.reportSessions(ctx, projectID, `EXISTS (SELECT 1 FROM agent_log_events e
+		WHERE e.session_uuid = s.session_uuid AND e.ts >= ? AND e.ts < ?)`,
+		from.Add(-daySessionsSlack).UTC().Format(layout), to.Add(daySessionsSlack).UTC().Format(layout))
 	if err != nil {
 		return nil, fmt.Errorf("agent day sessions: %w", err)
 	}
@@ -197,7 +225,8 @@ func (d *DB) AgentDaySessions(projectID int64, from, to string) ([]AgentReportSe
 func (d *DB) DailyRows(projectIDs []int64, from, to string) ([]DailyRow, error) {
 	q := `SELECT project_id, day, agent, sessions, calls, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens,
 		cost_usd, cost_work, cost_instructions, cost_tooling, cost_output, cost_not_measured, cost_wt_tools, cost_wt_brief,
-		sig_calls, sig_cost, written_at FROM agent_log_daily WHERE day >= ? AND day <= ?`
+		sig_calls, sig_cost, sig_input_tokens, sig_cache_read_tokens, sig_cache_write_tokens, sig_output_tokens,
+		written_at FROM agent_log_daily WHERE day >= ? AND day <= ?`
 	args := []any{from, to}
 	if len(projectIDs) > 0 {
 		q += ` AND project_id IN (?` + strings.Repeat(",?", len(projectIDs)-1) + `)`
@@ -211,7 +240,8 @@ func (d *DB) DailyRows(projectIDs []int64, from, to string) ([]DailyRow, error) 
 		if err := r.Scan(&x.ProjectID, &x.Day, &x.Agent, &x.Sessions, &x.Calls,
 			&x.InputTokens, &x.CacheReadTokens, &x.CacheWriteTokens, &x.OutputTokens,
 			&x.CostUSD, &x.CostWork, &x.CostInstructions, &x.CostTooling, &x.CostOutput, &x.CostNotMeasured, &x.CostWTTools, &x.CostWTBrief,
-			&x.SigCalls, &x.SigCost, &x.WrittenAt); err != nil {
+			&x.Sig.Calls, &x.Sig.Cost, &x.Sig.InputTokens, &x.Sig.CacheReadTokens, &x.Sig.CacheWriteTokens, &x.Sig.OutputTokens,
+			&x.WrittenAt); err != nil {
 			return err
 		}
 		out = append(out, x)

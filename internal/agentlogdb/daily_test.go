@@ -1,6 +1,7 @@
 package agentlogdb
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -34,11 +35,40 @@ func TestAgentDaySessions_Window(t *testing.T) {
 	putCalls(t, d, pid, "after", "2026-10-06T00:00:00.000Z", 0.1, "2026-10-06T00:00:00.000Z")
 	putCalls(t, d, pid+1, "other", "2026-10-05T09:00:00.000Z", 0.1, "2026-10-05T09:00:00.000Z")
 
-	got, err := d.AgentDaySessions(pid, "2026-10-05T00:00:00.000Z", "2026-10-06T00:00:00.000Z")
+	got, err := d.AgentDaySessions(context.Background(), pid,
+		time.Date(2026, 10, 5, 0, 0, 0, 0, time.UTC), time.Date(2026, 10, 6, 0, 0, 0, 0, time.UTC))
+	require.NoError(t, err)
+	ids := make([]string, len(got))
+	for i, s := range got {
+		ids[i] = s.SessionUUID
+	}
+	// "before" and "after" sit within the slack of the bounds, so they may be
+	// listed (callers bucket the events); "other" is another workbench's.
+	assert.Contains(t, ids, "long", "started 3 days before, one call inside")
+	assert.NotContains(t, ids, "other")
+
+	putCalls(t, d, pid, "far", "2026-10-02T12:00:00.000Z", 0.1, "2026-10-02T12:00:00.000Z")
+	got, err = d.AgentDaySessions(context.Background(), pid,
+		time.Date(2026, 10, 5, 0, 0, 0, 0, time.UTC), time.Date(2026, 10, 6, 0, 0, 0, 0, time.UTC))
+	require.NoError(t, err)
+	for _, s := range got {
+		assert.NotEqual(t, "far", s.SessionUUID, "a session with no call near the day is not listed")
+	}
+}
+
+// A ts spelled "+00:00" at the day's first instant sorts before the ".000Z"
+// bound as text; AgentDaySessions still lists its session and DaySignatures
+// puts it on that day.
+func TestAgentDaySessions_OffsetSpelledTsAtDayEdge(t *testing.T) {
+	d := openTestDB(t)
+	putCalls(t, d, testWorkbenchID, "edge", "2026-10-02T00:00:00+00:00", 0.1, "2026-10-02T00:00:00+00:00")
+	got, err := d.AgentDaySessions(context.Background(), testWorkbenchID,
+		time.Date(2026, 10, 2, 0, 0, 0, 0, time.UTC), time.Date(2026, 10, 3, 0, 0, 0, 0, time.UTC))
 	require.NoError(t, err)
 	require.Len(t, got, 1)
-	assert.Equal(t, "long", got[0].SessionUUID, "started 3 days before, one call inside")
-	assert.True(t, got[0].Facts)
+	sigs, err := d.DaySignatures(context.Background(), testWorkbenchID, time.UTC, "2026-10-03")
+	require.NoError(t, err)
+	assert.Contains(t, sigs, DayAgent{"2026-10-02", "claude"})
 }
 
 func TestDaySignatures_LocalDayBeforeToday(t *testing.T) {
@@ -48,26 +78,48 @@ func TestDaySignatures_LocalDayBeforeToday(t *testing.T) {
 	putCalls(t, d, pid, "a", "2026-10-01T10:00:00Z", 0.25, "2026-10-01T10:00:00Z", "2026-10-01T22:30:00Z", "2026-10-03T08:00:00Z")
 	loc := time.FixedZone("x", 3*3600)
 
-	got, err := d.DaySignatures(pid, loc, "2026-10-03")
+	got, err := d.DaySignatures(context.Background(), pid, loc, "2026-10-03")
 	require.NoError(t, err)
+	one := Signature{Calls: 1, Cost: 0.25, InputTokens: 10, OutputTokens: 5}
 	assert.Equal(t, map[DayAgent]Signature{
-		{"2026-10-01", "claude"}: {1, 0.25},
-		{"2026-10-02", "claude"}: {1, 0.25},
+		{"2026-10-01", "claude"}: one,
+		{"2026-10-02", "claude"}: one,
 	}, got, "today (2026-10-03) is left out")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err = d.DaySignatures(ctx, pid, loc, "2026-10-03")
+	require.ErrorIs(t, err, context.Canceled)
+}
+
+// Codex review #4: a reparse that changes the tokens but not the calls or
+// cost changes the signature.
+func TestSignature_SameComparesTokens(t *testing.T) {
+	a := Signature{Calls: 2, Cost: 1, InputTokens: 10, CacheReadTokens: 20, CacheWriteTokens: 30, OutputTokens: 40}
+	assert.True(t, a.Same(a))
+	for _, b := range []Signature{
+		{Calls: 2, Cost: 1, InputTokens: 11, CacheReadTokens: 20, CacheWriteTokens: 30, OutputTokens: 40},
+		{Calls: 2, Cost: 1, InputTokens: 10, CacheReadTokens: 21, CacheWriteTokens: 30, OutputTokens: 40},
+		{Calls: 2, Cost: 1, InputTokens: 10, CacheReadTokens: 20, CacheWriteTokens: 31, OutputTokens: 40},
+		{Calls: 2, Cost: 1, InputTokens: 10, CacheReadTokens: 20, CacheWriteTokens: 30, OutputTokens: 41},
+	} {
+		assert.False(t, a.Same(b), "%+v", b)
+	}
 }
 
 func TestUpsertDaily_ReplacesAndSnapshotFirstWins(t *testing.T) {
 	d := openTestDB(t)
-	row := DailyRow{ProjectID: 7, Day: "2026-10-01", Agent: "claude", Calls: 2, CostUSD: 1, CostWork: 1, SigCalls: 2, SigCost: 1, WrittenAt: "a"}
+	row := DailyRow{ProjectID: 7, Day: "2026-10-01", Agent: "claude", Calls: 2, CostUSD: 1, CostWork: 1,
+		Sig: Signature{Calls: 2, Cost: 1, InputTokens: 1, CacheReadTokens: 2, CacheWriteTokens: 3, OutputTokens: 4}, WrittenAt: "a"}
 	require.NoError(t, d.UpsertDaily([]DailyRow{row}))
-	row.Calls, row.SigCalls, row.WrittenAt = 3, 3, "b"
+	row.Calls, row.Sig.Calls, row.WrittenAt = 3, 3, "b"
 	require.NoError(t, d.UpsertDaily([]DailyRow{row}))
 	rows, err := d.DailyRows(nil, "2026-10-01", "2026-10-01")
 	require.NoError(t, err)
 	assert.Equal(t, []DailyRow{row}, rows)
 	sigs, err := d.StoredSignatures(7)
 	require.NoError(t, err)
-	assert.Equal(t, map[DayAgent]Signature{{"2026-10-01", "claude"}: {3, 1}}, sigs)
+	assert.Equal(t, map[DayAgent]Signature{{"2026-10-01", "claude"}: row.Sig}, sigs)
 	ids, err := d.DailyProjects()
 	require.NoError(t, err)
 	assert.Equal(t, []int64{7}, ids)
@@ -80,4 +132,39 @@ func TestUpsertDaily_ReplacesAndSnapshotFirstWins(t *testing.T) {
 	snaps, err := d.DiskSnapshots(7)
 	require.NoError(t, err)
 	assert.Equal(t, []DiskSnapshot{{Day: "2026-10-01", ClaudeMDBytes: 10, ClaudeMDLines: 2, RulesBytes: 3}}, snaps)
+}
+
+// Codex review #1: adopting a deleted workbench's sessions moves its daily
+// rows along (summed into a row of the same day), so every call is counted
+// once across workbenches; a former owner that keeps sessions keeps its rows.
+func TestAdoptAgentLogSessions_MovesDailyRows(t *testing.T) {
+	d := openTestDB(t)
+	const gone, keeps, next = int64(1), int64(2), int64(3)
+	putCalls(t, d, gone, "g1", "2026-10-01T10:00:00Z", 0.5, "2026-10-01T10:00:00Z")
+	putCalls(t, d, keeps, "k1", "2026-10-01T10:00:00Z", 0.5, "2026-10-01T10:00:00Z")
+	_, err := d.Exec(`UPDATE agent_log_sessions SET folder_path = '/elsewhere' WHERE session_uuid = 'k1'`)
+	require.NoError(t, err)
+	putCalls(t, d, keeps, "k2", "2026-10-01T11:00:00Z", 0.5, "2026-10-01T11:00:00Z")
+	sig := Signature{Calls: 1, Cost: 0.5, InputTokens: 10, OutputTokens: 5}
+	row := func(pid int64, day string) DailyRow {
+		return DailyRow{ProjectID: pid, Day: day, Agent: "claude", Sessions: 1, Calls: 1, InputTokens: 10, OutputTokens: 5,
+			CostUSD: 0.5, CostWork: 0.5, Sig: sig, WrittenAt: "w"}
+	}
+	require.NoError(t, d.UpsertDaily([]DailyRow{row(gone, "2026-10-01"), row(gone, "2026-10-02")}))
+	require.NoError(t, d.UpsertDaily([]DailyRow{row(keeps, "2026-10-01")}))
+	require.NoError(t, d.UpsertDaily([]DailyRow{row(next, "2026-10-02")}))
+	folder := agentSession("x", "", 0).FolderPath
+
+	n, err := d.AdoptAgentLogSessions(next, folder, []int64{next})
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), n, "g1 and k2")
+
+	rows, err := d.DailyRows(nil, "2026-01-01", "2026-12-31")
+	require.NoError(t, err)
+	merged := row(next, "2026-10-02")
+	merged.Sessions, merged.Calls, merged.InputTokens, merged.OutputTokens = 2, 2, 20, 10
+	merged.CostUSD, merged.CostWork = 1, 1
+	merged.Sig = Signature{Calls: 2, Cost: 1, InputTokens: 20, OutputTokens: 10}
+	assert.Equal(t, []DailyRow{row(keeps, "2026-10-01"), row(next, "2026-10-01"), merged}, rows,
+		"gone's rows moved (one summed); keeps still has k1, so its row stays")
 }

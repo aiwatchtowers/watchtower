@@ -3,8 +3,10 @@ package agentlog_test
 import (
 	"context"
 	"database/sql"
+	"maps"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -126,19 +128,39 @@ func TestAgentlog08_DailyRowsSurvive(t *testing.T) {
 
 	require.NoError(t, f.d.SetWorkbenchAgentAnalytics(f.wb, false))
 	require.NoError(t, f.d.DeleteWorkbench(f.wb))
-	next, err := f.d.CreateWorkbench("app again", f.folder)
-	require.NoError(t, err)
-	require.NoError(t, f.d.SetWorkbenchAgentAnalytics(next, true))
-	f.pass(t, next, time.Date(2026, 10, 4, 12, 0, 0, 0, time.UTC))
 
-	for _, r := range tableRows(t, f.al, "agent_log_daily") {
-		if r["project_id"] == daily[0]["project_id"] {
-			assert.Equal(t, daily[0], r, "the deleted workbench's day is kept as written")
-		}
-	}
-	got := tableRows(t, f.al, "agent_log_disk_snapshots")
-	assert.Contains(t, got, snaps[0], "the deleted workbench's snapshot is kept")
+	// Another workbench's pass (another folder, nothing to adopt) keeps the
+	// deleted workbench's rows as written.
+	otherFolder := t.TempDir()
+	other, err := f.d.CreateWorkbench("other", otherFolder)
+	require.NoError(t, err)
+	require.NoError(t, f.d.SetWorkbenchAgentAnalytics(other, true))
+	_, err = agentlog.Scan(context.Background(), f.d, f.al, other, agentlog.Options{ClaudeDir: f.claude, CodexHome: t.TempDir()})
+	require.NoError(t, err)
+	_, err = agentreport.RollupDaily(context.Background(), f.al, other, otherFolder, time.Date(2026, 10, 4, 12, 0, 0, 0, time.UTC), time.UTC, 0)
+	require.NoError(t, err)
+	assert.Contains(t, tableRows(t, f.al, "agent_log_daily"), daily[0], "the deleted workbench's day is kept as written")
 	ids, err := f.al.DailyProjects()
 	require.NoError(t, err)
 	assert.Contains(t, ids, f.wb)
+
+	// A new workbench on the same folder adopts the sessions; their day moves
+	// with them, so the call is counted once across workbenches (codex review #1).
+	next, err := f.d.CreateWorkbench("app again", f.folder)
+	require.NoError(t, err)
+	require.NoError(t, f.d.SetWorkbenchAgentAnalytics(next, true))
+	f.pass(t, next, time.Date(2026, 10, 5, 12, 0, 0, 0, time.UTC))
+
+	moved := maps.Clone(daily[0])
+	moved["project_id"] = strconv.FormatInt(next, 10)
+	got := tableRows(t, f.al, "agent_log_daily")
+	assert.Contains(t, got, moved, "the adopted day keeps its numbers under the new workbench")
+	calls := 0
+	for _, r := range got {
+		n, err := strconv.Atoi(r["calls"])
+		require.NoError(t, err)
+		calls += n
+	}
+	assert.Equal(t, 1, calls, "the one call is counted once in All")
+	assert.Contains(t, tableRows(t, f.al, "agent_log_disk_snapshots"), snaps[0], "the deleted workbench's snapshot is kept")
 }

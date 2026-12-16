@@ -10,7 +10,10 @@ CREATE TABLE agent_log_daily (
   input_tokens INTEGER NOT NULL, cache_read_tokens INTEGER NOT NULL, cache_write_tokens INTEGER NOT NULL, output_tokens INTEGER NOT NULL,
   cost_usd REAL NOT NULL, cost_work REAL NOT NULL, cost_instructions REAL NOT NULL, cost_tooling REAL NOT NULL,
   cost_output REAL NOT NULL, cost_not_measured REAL NOT NULL, cost_wt_tools REAL NOT NULL, cost_wt_brief REAL NOT NULL,
-  sig_calls INTEGER NOT NULL, sig_cost REAL NOT NULL, written_at TEXT NOT NULL,
+  sig_calls INTEGER NOT NULL, sig_cost REAL NOT NULL,
+  sig_input_tokens INTEGER NOT NULL, sig_cache_read_tokens INTEGER NOT NULL,
+  sig_cache_write_tokens INTEGER NOT NULL, sig_output_tokens INTEGER NOT NULL,
+  written_at TEXT NOT NULL,
   PRIMARY KEY (project_id, day, agent));
 CREATE TABLE agent_log_disk_snapshots (
   project_id INTEGER NOT NULL, day TEXT NOT NULL,

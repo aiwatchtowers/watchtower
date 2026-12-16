@@ -1,6 +1,7 @@
 package agentlogdb
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"slices"
@@ -45,7 +46,7 @@ type AgentReportSession struct {
 // AgentReportSessions lists a workbench's sessions of agent ("" = every agent)
 // that started or ended at or after since, oldest first.
 func (d *DB) AgentReportSessions(projectID int64, since, agent string) ([]AgentReportSession, error) {
-	out, err := d.reportSessions(projectID, `(s.started_at >= ? OR s.ended_at >= ?) AND (? = '' OR s.agent = ?)`,
+	out, err := d.reportSessions(context.Background(), projectID, `(s.started_at >= ? OR s.ended_at >= ?) AND (? = '' OR s.agent = ?)`,
 		since, since, agent, agent)
 	if err != nil {
 		return nil, fmt.Errorf("agent report sessions: %w", err)
@@ -55,10 +56,10 @@ func (d *DB) AgentReportSessions(projectID int64, since, agent string) ([]AgentR
 
 // reportSessions lists a workbench's sessions matching where (over
 // agent_log_sessions s), oldest first, with their format flags.
-func (d *DB) reportSessions(projectID int64, where string, whereArgs ...any) ([]AgentReportSession, error) {
+func (d *DB) reportSessions(ctx context.Context, projectID int64, where string, whereArgs ...any) ([]AgentReportSession, error) {
 	out := []AgentReportSession{}
 	args := append([]any{projectID, projectID, agentReportMinParserVersion, agentReportFactsParserVersion, projectID}, whereArgs...)
-	err := d.agentLogRows(`WITH files AS (
+	err := d.agentLogRowsContext(ctx, `WITH files AS (
 			SELECT s.session_uuid, f.parser_version
 			FROM agent_log_sessions s JOIN agent_log_files f ON f.path = s.source_path
 			WHERE s.project_id = ?
