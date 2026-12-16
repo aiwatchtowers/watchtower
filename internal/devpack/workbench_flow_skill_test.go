@@ -281,8 +281,11 @@ func TestWorkbenchSkill_CoreKeepsHardRules(t *testing.T) {
 		assert.Contains(t, agents, want)
 	}
 	finishing := skillSection(t, core, "Finishing a session")
-	assert.Contains(t, finishing, "Clean up only through the brief's `Cleanup:` command (list, then `--apply`); never remove a worktree or branch by hand.")
+	assert.Contains(t, finishing, "Clean up only through the brief's `Cleanup:` command (`--apply` only if the list shows something); never remove a worktree or branch by hand.")
 	assert.Contains(t, ask, "Add a related decision to an open ask as its revision")
+	work := skillSection(t, core, "Working a target")
+	assert.Contains(t, work, "the methodology orders the leaves")
+	assert.Contains(t, work, "After **Work on It** the app has usually set it: then only set its `branch`.")
 }
 
 // Spec 2026-12-15 §1: the core that rides in every session stays within its
