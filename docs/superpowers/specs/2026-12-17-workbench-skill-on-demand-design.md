@@ -6,95 +6,146 @@
 
 Every client folder gets `watchtower-workbench/SKILL.md` (34 290 bytes, pack v29) and
 `watchtower-flow/SKILL.md` (6 966 bytes). After every compaction Claude Code puts the
-body of each invoked skill back into the context, so a long session pays ~10k tokens
-per compaction for the workbench skill alone, most of it for sections a session rarely
-needs (setup, the annotated tool list, the spec review loop, review rounds, the git
-drift rules, images).
+body of each invoked skill back into the context, so a long session pays ~9k tokens per
+compaction for the workbench skill alone, part of it for sections a session rarely
+needs: setup, the full tool reference, the design/spec/plan review rules, the git drift
+rules, images.
 
 ## Design
 
-1. **The body keeps what almost every session needs:** the intro, the folder rules,
-   working a target, asking the owner (levels, when/what not to ask, collecting
-   decisions, after filing, the answer, withdraw, board status), decisions, finishing a
-   session (cleanup included), blocked, board language, your replies, rules. Text that
-   stays is not reworded.
-2. **Rare sections move out verbatim** into embedded Markdown parts
-   (`internal/devpack/workbenchguide/<topic>.md`, each starting with the section's
-   original `## ` heading):
+1. **The body keeps what most sessions use, word for word:** the intro, the folder
+   rules, working a target, asking the owner (levels; when and what not to ask;
+   collecting decisions; after filing; the answer; withdraw; board status), decisions,
+   **review rounds** (whole), finishing a session (cleanup and the overview included),
+   blocked, board language, your replies, rules.
+2. **Rare sections move out verbatim** into one embedded file,
+   `internal/devpack/workbenchguide/watchtower-workbench.md` (not installed into
+   folders), each under its own `## ` heading:
 
-   | topic | what moves | bytes |
+   | section | what moves | body before → after |
    |---|---|---|
-   | `tools` | the annotated Tools list (every entry, as today) | ~7 100 |
-   | `setup` | Setup | ~2 000 |
-   | `review-loops` | from Asking the owner: design → spec → plan order, the spec/plan author loop, a question from the owner's review thread, a review re-round, withdrawn means withdrawn, raised from chat | ~4 000 |
-   | `review-rounds` | Review rounds | ~1 900 |
-   | `git` | Keeping the board in step with git | ~2 500 |
-   | `images` | Images | ~780 |
+   | `Tool reference` | today's annotated Tools list, every entry as is | 7 140 → ~2 600 |
+   | `Setup` | Setup | 2 005 → ~300 |
+   | `Design, spec and plan reviews` | from Asking the owner: the design → spec → plan order, the spec/plan author loop, a question from the owner's review thread, a review re-round, withdrawn means withdrawn, raised from chat | ~4 000 → ~350 |
+   | `Keeping the board in step with git` | the whole section | 2 485 → ~600 |
+   | `Images` | Images | 776 → ~150 |
 
-3. **The body points at each part where its trigger is:** a `## Tools` section with the
-   MCP prefix, "every tool's description carries its arguments" and the bare names of all
-   workbench tools; one line per moved section saying when to read it (the first-run
-   prompt or an empty description → `setup`; a `Spec review of ask #N` /
-   `Owner's thread on spec review` line, a design/spec/plan order or a refused re-round →
-   `review-loops`; a `Review round #N sent/approved` line → `review-rounds`; a Stop-hook
-   drift list → `git`; an image from the owner → `images`). A short `## Board and git`
-   section keeps the two rules every session uses: start → `in_progress` + `branch`,
-   after a merge → `done`.
-4. **Delivery: a new read-only MCP tool `workbench_guide(topic)`** on the workbench
-   server (Claude Code and Codex alike): returns `{topic, text}` from the binary's
-   embedded part; an unknown topic is a validation error that lists the topics. No
-   install change: the folder still gets one `SKILL.md`, the parts live in the binary
-   that serves the MCP server, so the part always matches the installed skill's version
-   (the same binary writes both).
-5. **Pack v30** for the core skill. DEV-04 upgrade as always: an unedited v1..v29 copy is
-   replaced, an edited one is kept (it keeps its full old text and still works).
-6. **Stop hook text** (`cmd/workbench_check.go` `stopHookReason`) names
-   `workbench_guide` topic `git` instead of the skill's section.
-7. **`watchtower-flow` stays as is.** 7 KB, its sections are guarded verbatim against v8
-   and every one is used when a feature or plan runs; cutting it saves <2 KB.
+3. **The body's `## Tools` keeps a "when" hint for every tool** (finding da:ac38b6843c80):
+   one line per tool, its name and a few words on when to call it (e.g.
+   "`get_spec_review` — read the reviewer's findings when the findings line arrives");
+   the arguments come from each tool's own MCP description, which already carries them,
+   and the full annotated text is the `Tool reference` section.
+4. **Each moved section has a pointer in the body at the moment it is needed, on a step
+   the agent takes itself** (finding da:f4013ee44dd3): "before you file a review with
+   `doc_type` design, spec or plan, load `Design, spec and plan reviews`"; "on the
+   first-run prompt or an empty description, load `Setup`"; "when the Stop hook lists
+   drift, load `Keeping the board in step with git`"; "when the owner shared an image for
+   a target, load `Images`". A short `## Board and git` section keeps the two rules every
+   session uses: start → `in_progress` + `branch`; after a merge → `done`. The review
+   rounds stay whole in the body: they are frequent (the same finding).
+5. **Delivery through the existing `load_skill`, with a new optional `section`**
+   (finding ag:d07be64bde7e). `load_skill` is already mounted on every `watchtower mcp`
+   server — the workbench session's, Claude Code's and Codex's alike (`internal/mcp`
+   registers it through `tools.DependentReadTools` whatever the mode, "the tool set must
+   not vary between sessions"). The change:
+   - `section` given → the text of that `## ` heading, from the heading to the next `## `.
+   - `name: watchtower-workbench` with a `section` → the section from the embedded
+     guide file first, then from the embedded body; it is served even when the server
+     has no skills directory. Without `section` the name behaves as today.
+   - Any other skill with a `section` → that section of its body (persona skills).
+   - An unknown section → a validation error listing the skill's sections.
+   `get_skill` is not used: it is the tuning coach's read (an edit budget, the coach
+   environment, the owner's skill files) and is not about delivering instructions.
+6. **No new tool, no new permission** (findings bs:26a8db0cf606, bs:375922f8dfda): the
+   DEV-06 tool list does not change; `load_skill` stays a pure read
+   (`AccessRead`, no row written); the folder's Claude Code settings do not change (the
+   agent already calls `load_skill` and the other workbench reads); Codex runs the server
+   with `default_tools_approval_mode="approve"`.
+7. **Pack v30** for the core skill. DEV-04 upgrade as always: an unedited v1..v29 copy is
+   replaced, an edited one is kept and keeps working with its full old text.
+8. **Stop hook text** (`cmd/workbench_check.go` `stopHookReason`) says
+   `(update_target; load_skill watchtower-workbench, section "Keeping the board in step with git")`.
+9. **`watchtower-flow` stays as is.** 7 KB; its sections are guarded verbatim against v8
+   and each one is used whenever a feature or a plan runs; cutting it saves < 2 KB.
 
-**Expected size:** body ~17 000 bytes (from 34 290, about −50 %).
+**Expected size:** body ~21 500 bytes (from 34 290, about −37 %). Keeping the review
+rounds and the tool hints in the body (the review's findings) costs the other ~13 %; a
+later cut is possible if the owner wants it.
+
+## Contracts in `docs/inventory` (findings ag:095cfc566cbc, ck:124eec368bfa)
+
+- **DEV-04** (`dev-surface.md`, `workbench.md` "follows DEV-04"): unchanged rule; the
+  skill goes v29 → v30, a changelog line in `dev-surface.md`.
+- **DEV-06** (`dev-surface.md`, the workbench surface's tool list): no tool added or
+  removed; `load_skill`'s entry (slice 2b, `internal/tools/skills.go`, AccessRead) gains
+  "an optional `section`; `watchtower-workbench` sections come from the binary" in a
+  changelog line.
+- **workbench.md install section** ("the install writes two skills into `.claude/skills`
+  and `.agents/skills`"): unchanged — still one `SKILL.md` per skill; the guide file is
+  never written into a folder; the version note says v30.
+- **Codex copy** (`TestInstallCodex_SkillBytesEqualClaudeCopy`, `workbench.md` "the same
+  bytes"): unchanged, the same file.
+
+## What changes for an agent (finding ck:fba4c15c38c5)
+
+An agent used to have the full tool notes and the spec review rules in context from the
+start; now it has the tool hints and a pointer, and loads the rules on the step that
+needs them. The risk: it skips the pointer. Mitigations: the pointers sit on steps the
+agent takes itself (filing the review, the first prompt, the Stop hook's list); the
+ask_owner tool's own description and its `spec_review: "author_loop"` result and the
+typed findings line already name the next tool; a test makes every pointer name a real
+section and every moved section have a pointer.
 
 ## Failure modes
 
-- **MCP server not connected / old server:** the tools are already unusable then (the
-  whole skill is MCP); `workbench_guide` adds no new dependency. A server older than the
-  skill cannot happen — the same binary installs the skill and serves the MCP.
-- **The agent never reads a part it needs:** the body names the trigger lines verbatim
-  (the lines Watchtower types in), and the typed lines themselves already carry the next
-  tool (`get_spec_review`, `get_review`). Test: every pointer in the body names an
-  existing topic, every topic is named by a pointer.
-- **Edited old copy in a folder:** keeps its full text (DEV-04), unaffected.
-- **Writers:** only the binary (embedded, read-only); no data written, no race.
+- **MCP server down:** every workbench tool is down too; nothing new.
+- **Server without a skills directory:** the `watchtower-workbench` sections are still
+  served (embedded), test below.
+- **Old server, new skill:** impossible — the same binary installs the skill and serves
+  `load_skill`. **New server, old (edited) skill:** the old skill never asks for a section.
+- **Section renamed later:** the pointer test fails the build.
+- **Writers:** none; the guide is embedded and read-only, no race.
 
 ## Guard tests
 
-Every phrase a guard checks stays in the skill as delivered (body ∪ parts), word for
-word. The guards that read a moved section change **only their source**: they read the
-body for what stays, and the named part for what moved, with the same assertions. This
-is the owner decision asked for in the review (CLAUDE.md: a phrase leaving the body).
+Every phrase a guard checks stays in the skill as delivered (body ∪ guide), word for
+word. A guard that reads a moved section changes **only its source**: the guide's section
+instead of the body's, with the same assertions. This is the owner decision asked for.
 
 | guard | falls? | change |
 |---|---|---|
-| `TestWorkbenchSkill_NamesOnlyCurrentToolsAndServer` | yes (entries leave the body's Tools) | parses the `tools` part; plus: the body's Tools names every workbench tool |
-| `TestProjectSkillTeachesEveryProjectTool`, `…TeachesSetSessionTarget`, `…TeachesAnswerReviewQuestion`, `…TeachesTheMultiFolderBench`, `…AsksReplaceDocuments` (tool-entry phrases) | yes | the tool-entry phrases read from `tools` |
-| `TestWorkbenchSkill_CoreSectionsUnchangedFromV8` (Setup, Images, git) | yes | the same verbatim equality against the part; Blocked, Board language stay in the body |
-| `TestProjectSkillTeachesEveryFlow` (setup phrases) | yes for "Only after the owner agrees" | reads `setup` |
-| `TestWorkbenchSkill_TeachesTheSpecReviewAuthorLoop`, `…V29_DesignSpecPlanOrder`, `…AskingTheOwnerTeachesLevelsAndDiscipline` (withdrawn, raised from chat) | yes | the moved bullets read from `review-loops`; the rest from the body |
-| `TestWorkbenchSkill_ApprovedReviewRoundMeansFinish`, `…WatchmanMergeRule` | yes | read `review-rounds` |
-| `TestFlowSkill_SpecReviewRules`, `TestWorkbenchSkill_FolderRulesAndConditionalChecks` | only the `in_review` Tools entry | that one phrase from `tools` |
-| `TestSkillText_NamesBothToolSpellings` (pasted image phrase) | yes | reads `images` |
+| `TestWorkbenchSkill_NamesOnlyCurrentToolsAndServer` | yes | the entry parse reads `Tool reference`; also the body's `## Tools` names every workbench tool |
+| `TestProjectSkillTeachesEveryProjectTool`, `…TeachesSetSessionTarget`, `…TeachesAnswerReviewQuestion`, `…TeachesTheMultiFolderBench`, `…AsksReplaceDocuments` (their tool-entry phrases) | yes | those phrases from `Tool reference`; the rest unchanged |
+| `TestWorkbenchSkill_CoreSectionsUnchangedFromV8` (Setup, Images, git) | yes | the same verbatim equality against the guide's sections; Blocked and Board language stay in the body |
+| `TestProjectSkillTeachesEveryFlow` | yes for "Only after the owner agrees" | that phrase from `Setup` |
+| `TestWorkbenchSkill_TeachesTheSpecReviewAuthorLoop`, `…TeachesAnswerReviewQuestion`, `…V29_DesignSpecPlanOrder`, `…AskingTheOwnerTeachesLevelsAndDiscipline` (withdrawn, raised from chat) | yes | the moved bullets from `Design, spec and plan reviews`; the rest from the body |
+| `TestFlowSkill_SpecReviewRules`, `TestWorkbenchSkill_FolderRulesAndConditionalChecks` | only the `in_review` tool entry | that phrase from `Tool reference` |
+| `TestSkillText_NamesBothToolSpellings` (the pasted-image phrase) | yes | from `Images` |
 | `TestProjectSkillShipsWithMarkerAndName` | yes (v29 → v30) | marker v30, `testdata/watchtower-workbench-v29.md` added |
 | `TestWorkbenchSkill_UpgradesAnUneditedPreviousVersionAndKeepsAnEditedOne` (DEV-04) | no | runs over v1..v29 |
-| `cmd/workbench_check_test.go` stop-hook reason | yes | expects the `workbench_guide` topic `git` |
-| `TestInstallCodex_SkillBytesEqualClaudeCopy`, group prompt, finishing, cleanup, replies, folder rules, board columns, decisions | no | — |
+| `cmd/workbench_check_test.go` (the stop-hook reason) | yes | expects the `load_skill` wording |
+| review rounds, Watchman merge, group prompt, finishing, cleanup, overview, replies, folder rules, board columns, decisions, the Codex copy | no | — |
 
-New tests: every topic serves its embedded text; an unknown topic is refused with the
-list; body ∪ parts holds each v29 section's text (nothing lost); every body pointer names
-a topic and every topic is pointed at; the body is at most 18 000 bytes.
+## New tests
+
+| promise | test |
+|---|---|
+| `load_skill` serves a section of `watchtower-workbench` from the guide, also with no skills directory | `internal/tools/skills_test.go` |
+| a section of a persona skill; an unknown section lists the sections | `internal/tools/skills_test.go` |
+| body ∪ guide holds every v29 section's text (nothing lost) | `internal/devpack` |
+| every pointer in the body names a guide section, every guide section has a pointer | `internal/devpack` |
+| the body is at most 22 000 bytes | `internal/devpack` |
+
+## User guide
+
+`docs/guide/features/workbench/methodology.md` gets one paragraph: the core skill stays
+short and the agent reads its rare sections (setup, the tool reference, the design/spec/
+plan review rules, git drift, images) on demand through `load_skill`; an edited skill
+keeps its old full text. The Stop hook line names `load_skill` (no guide page quotes it).
 
 ## Decisions
 
-- Delivery through an MCP tool, not supporting files in the skill folder — ask #2706 / the parent session's brief ("отдаются по запросу через MCP").
-- Guards keep their assertions, only their source moves to the part — this review.
+- Delivery through the existing `load_skill` with `section`, not a new tool — ask #2708 (reviewer finding).
+- Review rounds and per-tool "when" hints stay in the body — ask #2708.
+- Guards keep their assertions, only their source moves to the guide — this review.
 - `watchtower-flow` is not cut — this review.
