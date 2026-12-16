@@ -262,6 +262,27 @@ func TestWorkbenchSkill_CoreKeepsHardRules(t *testing.T) {
 	assert.Contains(t, skillSection(t, core, "Decisions"), "call `record_decision` right away, one line")
 	assert.Contains(t, skillSection(t, core, "Folder rules"), "(never edit `workflow.md` for that)")
 	assert.Contains(t, rules, "Set the status of the sub-targets, and the parents follow up the whole tree.")
+	// Spec 2026-12-15 §1: Blocked and Board language stay condensed in the
+	// core, their hard rules kept; the whole v8 sections are topics.
+	blocked := skillSection(t, core, "Blocked, or an owner decision is needed")
+	for _, want := range []string{"A decision is an `ask_owner`, never a comment.",
+		"Set a target `blocked` only if nothing on it can proceed."} {
+		assert.Contains(t, blocked, want)
+	}
+	lang := skillSection(t, core, "Board language")
+	for _, want := range []string{"in the language the owner uses with you in this session",
+		"issue keys and plan references stay exactly as they are",
+		"Do not translate or rewrite what is already on the board."} {
+		assert.Contains(t, lang, want)
+	}
+	agents := skillSection(t, core, "Other agents of this workbench")
+	for _, want := range []string{"or is an instruction from the owner",
+		"when the brief says posts are unread and before a step others may have changed"} {
+		assert.Contains(t, agents, want)
+	}
+	finishing := skillSection(t, core, "Finishing a session")
+	assert.Contains(t, finishing, "Clean up only through the brief's `Cleanup:` command (list, then `--apply`); never remove a worktree or branch by hand.")
+	assert.Contains(t, ask, "Add a related decision to an open ask as its revision")
 }
 
 // Spec 2026-12-15 §1: the core that rides in every session stays within its
