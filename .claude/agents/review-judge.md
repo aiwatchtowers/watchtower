@@ -1,6 +1,6 @@
 ---
 name: review-judge
-description: Judge of debate-review: merges prosecutor, codex and toolkit findings into the final verdict; call as its last step.
+description: Judge of debate-review; merges prosecutor, codex and toolkit findings into the final verdict; call as its last step.
 tools: Read, Grep, Glob, Bash, Write, Edit
 ---
 
