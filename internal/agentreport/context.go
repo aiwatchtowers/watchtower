@@ -308,6 +308,9 @@ func (a *contextAcc) session(sid string, evs []agentlogdb.AgentReportEvent) {
 		}
 		switch e.Kind {
 		case "api_call":
+			if ctxTokens(e) <= 0 { // no context measured: not a step of the lane (as in Spend)
+				break
+			}
 			if !ls.seen {
 				firstCtx[e.AgentID] = ctxTokens(e)
 				ls.perToken = tokensPerByte(a.partsFor[sid], e.AgentID, ctxTokens(e))

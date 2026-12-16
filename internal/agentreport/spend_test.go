@@ -381,3 +381,70 @@ func TestContext_PartAndGrowthCost(t *testing.T) {
 	assert.LessOrEqual(t, sum, costOf(s)+1e-12)
 	assert.Len(t, c.SubagentBaseline.Parts, 1)
 }
+
+// TestSpend_LinearInLaneLength grows one lane whose growth alternates the
+// model's output and a Read, so no two neighbouring segments merge: the work
+// charged per call must stay flat, so twice the calls cost twice the visits.
+func TestSpend_LinearInLaneLength(t *testing.T) {
+	visits := func(n int) int {
+		s := evset{}
+		s.add("s1", 0, pcall("", 0, 0, 1000, 0, 10))
+		ctx := int64(1000)
+		for i := 1; i <= n; i++ {
+			at := time.Duration(i) * sec
+			s.add("s1", at-sec/2, result("", "Read", "a.go", 360))
+			s.add("s1", at, pcall("", 0, ctx, 100, 0, 10))
+			ctx += 100
+		}
+		w := &spendWalk{wtShare: map[string]float64{}, key: func(_, _ string) string { return "" }, out: map[string]*DaySpend{}}
+		w.session("s1", s["s1"])
+		assert.InDelta(t, costOf(s), catSum(w.out[""].Categories), costOf(s)*1e-6)
+		return w.visits
+	}
+	one, two := visits(5000), visits(10000)
+	require.Positive(t, one)
+	assert.LessOrEqual(t, float64(two), 2.1*float64(one), "visits 5k=%d 10k=%d", one, two)
+}
+
+// TestSpend_MixedTTLWriteReasons prices each reason's tokens where they sit:
+// the rewritten prefix comes first and falls in the 5-minute band, the new
+// suffix in the 1-hour band.
+func TestSpend_MixedTTLWriteReasons(t *testing.T) {
+	r := spendRates(t)
+	s := evset{}
+	s.add("s1", 0, pcall("", 0, 0, 10000, 0, 0))
+	s.add("s1", sec, pcall("", 0, 9000, 1000, 1500, 0)) // Δ 1500, write 2500: 1500 new_content, 1000 prefix_changed
+
+	d := spendOf(s, factsOf(s), nil, nil)
+	pc, nc := cacheRow(d, "prefix_changed"), cacheRow(d, "new_content")
+	assert.Equal(t, int64(1000), pc.Tokens)
+	assert.Equal(t, int64(1500), nc.Tokens)
+	assert.InDelta(t, 1000*r.CacheWrite5m, pc.CostUSD, 1e-12)
+	assert.InDelta(t, 1500*r.CacheWrite1h, nc.CostUSD, 1e-12)
+	assert.InDelta(t, 1000*r.CacheWrite5m+1500*r.CacheWrite1h, pc.CostUSD+nc.CostUSD, 1e-12)
+}
+
+// TestSpend_ZeroContextAgreesWithContext: a call with no context measured is
+// not a step of the lane in either walk, so contexts 1000, 0, 1500 grow by 500
+// in both, and Spend's Bash tokens are Context's Bash row.
+func TestSpend_ZeroContextAgreesWithContext(t *testing.T) {
+	s := evset{}
+	s.add("s1", 0, pcall("", 0, 0, 1000, 0, 10))
+	s.add("s1", sec, result("", "Bash", "grep foo", 2000))
+	s.add("s1", 2*sec, pcall("", 0, 0, 0, 0, 5)) // no context measured
+	s.add("s1", 3*sec, pcall("", 0, 1000, 500, 0, 0))
+
+	c := Context(factsOf(s), s, nil, "")
+	var total, bash int64
+	for _, g := range c.Growth {
+		total += g.Tokens
+		if g.Source == "Bash" {
+			bash = g.Tokens
+		}
+	}
+	assert.Equal(t, int64(500), total)
+	d := spendOf(s, factsOf(s), nil, nil)
+	assert.Positive(t, bash)
+	assert.Equal(t, bash, d.bashTokens[0]+d.bashTokens[1])
+	assert.InDelta(t, costOf(s), catSum(d.Categories), 1e-12)
+}

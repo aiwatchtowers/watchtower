@@ -104,6 +104,11 @@ const (
 	tagBashOther
 )
 
+// writeOrder is the reasons in their place in a call's written stretch: only
+// a split call has two, its rewritten prefix before its new content.
+var writeOrder = [...]int{reasonPrefixChanged, reasonSessionStart, reasonSubagentStart, reasonAfterCompaction,
+	reasonPause1h, reasonPause5m, reasonNewContent}
+
 // seg is one stretch of a lane's context, in send order.
 type seg struct {
 	cat    spendCat
@@ -123,10 +128,94 @@ var partOrder = []struct {
 	{"instructions", catInstructions}, {"skills", catInstructions}, {"hooks", catInstructions}, {"other", catInstructions},
 }
 
+// segKind is a segment without its size; neighbouring segments of one kind
+// merge.
+type segKind struct {
+	cat          spendCat
+	tag          spendTag
+	part, source string
+}
+
+// composition is a lane's context as ordered segments, kept per kind so a
+// call is priced in O(kinds · log segments) rather than O(segments): each
+// kind holds its segments' start positions, its own tokens before each and
+// their lengths. Positions and lengths are stored units, actual tokens are
+// stored × scale, so scaling the whole context down is O(1).
+type composition struct {
+	kinds []*kindRun
+	index map[segKind]int
+	total float64 // stored units
+	scale float64
+	last  int // the kind of the last segment, -1 = none
+}
+
+type kindRun struct {
+	kind           segKind
+	pos, cum, lens []float64
+}
+
+func (c *composition) reset() {
+	if c.index == nil {
+		c.index = map[segKind]int{}
+	}
+	for _, r := range c.kinds {
+		r.pos, r.cum, r.lens = r.pos[:0], r.cum[:0], r.lens[:0]
+	}
+	c.total, c.scale, c.last = 0, 1, -1
+}
+
+// add appends s, merged into the last segment when it is the same kind.
+func (c *composition) add(s seg) {
+	if s.tokens <= 0 {
+		return
+	}
+	k := segKind{cat: s.cat, tag: s.tag, part: s.part, source: s.source}
+	i, ok := c.index[k]
+	if !ok {
+		i = len(c.kinds)
+		c.index[k] = i
+		c.kinds = append(c.kinds, &kindRun{kind: k})
+	}
+	r, st := c.kinds[i], s.tokens/c.scale
+	if i == c.last {
+		r.lens[len(r.lens)-1] += st
+	} else {
+		var before float64
+		if n := len(r.pos); n > 0 {
+			before = r.cum[n-1] + r.lens[n-1]
+		}
+		r.pos, r.cum, r.lens = append(r.pos, c.total), append(r.cum, before), append(r.lens, st)
+		c.last = i
+	}
+	c.total += st
+}
+
+// fit makes the composition sum to ctx (> 0): a shortfall of half a token or
+// more is added as rest, anything else is scaled.
+func (c *composition) fit(ctx float64, rest spendCat) {
+	switch sum := c.total * c.scale; {
+	case ctx-sum >= 0.5:
+		c.add(seg{cat: rest, tokens: ctx - sum})
+	case sum > 0:
+		c.scale *= ctx / sum
+	}
+}
+
+// below is r's actual tokens in the first x actual tokens of the context.
+func (c *composition) below(r *kindRun, x float64) float64 {
+	x /= c.scale
+	n, _ := slices.BinarySearch(r.pos, x) // the segments starting before x
+	if n == 0 {
+		return 0
+	}
+	j := n - 1
+	return (r.cum[j] + min(x-r.pos[j], r.lens[j])) * c.scale
+}
+
 type spendLane struct {
 	ls        laneState
 	base      []seg // the baseline parts' segments, kept for a compaction
-	segs      []seg
+	comp      composition
 	measured  bool  // the lane has baseline parts
 	compacted bool  // a compaction since the previous call
 	post      int64 // its post_tokens (0 = not measured)
@@ -137,7 +226,8 @@ type spendWalk struct {
 	wtShare  map[string]float64 // per session: the watchtower-* share of the skill listing's bytes
 	key      func(sid, ts string) string
 	out      map[string]*DaySpend
-	amounts  []float64 // charge's scratch: one amount per segment
+	amounts  []float64 // charge's scratch: one amount per segment kind
+	visits   int       // segment kinds priced, for the scaling test
 }
 
 // Spend splits the sessions' stored cost by category and cache-write reason,
@@ -256,7 +346,10 @@ func (w *spendWalk) call(sid string, ln *spendLane, e agentlogdb.AgentReportEven
 		ln.ls.perToken = tokensPerByte(w.partsFor[sid], e.AgentID, ctx)
 		ln.base = w.baseline(sid, e.AgentID, ln.ls.perToken)
 		ln.measured = len(ln.base) > 0
-		ln.segs = append(ln.segs[:0], ln.base...)
+		ln.comp.reset()
+		for _, s := range ln.base {
+			ln.comp.add(s)
+		}
 		if e.AgentID == "" {
 			reasons[reasonSessionStart] = write
 		} else {
@@ -271,12 +364,16 @@ func (w *spendWalk) call(sid string, ln *spendLane, e agentlogdb.AgentReportEven
 			}
 		}
 		if ln.compacted {
-			ln.segs = append(append(ln.segs[:0], ln.base...), seg{cat: catWork, tokens: float64(ln.post)})
+			ln.comp.reset()
+			for _, s := range ln.base {
+				ln.comp.add(s)
+			}
+			ln.comp.add(seg{cat: catWork, tokens: float64(ln.post)})
 			reasons[reasonAfterCompaction] = write
 		} else {
 			for _, p := range growth { // a drop (delta < 0) is scaled by fit below
 				if p.tokens > 0 {
-					ln.segs = appendSeg(ln.segs, growthSeg(p))
+					ln.comp.add(growthSeg(p))
 				}
 			}
 			switch gap := tsGap(ln.ls.prev.TS, e.TS); {
@@ -296,8 +393,8 @@ func (w *spendWalk) call(sid string, ln *spendLane, e agentlogdb.AgentReportEven
 	if !ln.measured {
 		rest = catNotMeasured
 	}
-	ln.segs = fit(ln.segs, float64(ctx), rest)
-	w.charge(d, e, ln.segs, reasons)
+	ln.comp.fit(float64(ctx), rest)
+	w.charge(d, e, &ln.comp, reasons)
 	ln.ls.prev, ln.ls.seen, ln.ls.owner, ln.ls.gap = e, true, false, ln.ls.gap[:0]
 	ln.compacted, ln.post = false, 0
 }
@@ -367,40 +464,9 @@ func growthSeg(p growthPart) seg {
 	return s
 }
 
-// appendSeg appends s, merged into the last segment when it is the same kind.
-func appendSeg(segs []seg, s seg) []seg {
-	if n := len(segs); n > 0 {
-		if l := &segs[n-1]; l.cat == s.cat && l.tag == s.tag && l.part == s.part && l.source == s.source {
-			l.tokens += s.tokens
-			return segs
-		}
-	}
-	return append(segs, s)
-}
-
-// fit makes the segments sum to ctx: a shortfall of half a token or more is
-// appended as rest, anything else is scaled.
-func fit(segs []seg, ctx float64, rest spendCat) []seg {
-	var sum float64
-	for _, s := range segs {
-		sum += s.tokens
-	}
-	switch {
-	case ctx-sum >= 0.5:
-		return appendSeg(segs, seg{cat: rest, tokens: ctx - sum})
-	case sum > 0:
-		f := ctx / sum
-		for i := range segs {
-			segs[i].tokens *= f
-		}
-	}
-	return segs
-}
-
 // charge adds one call's cost to d (see Spend) and its cache writes to the
 // reasons' rows.
-func (w *spendWalk) charge(d *DaySpend, e agentlogdb.AgentReportEvent, segs []seg, reasons [numReasons]int64) {
-	write := e.CacheWrite5mTokens + e.CacheWrite1hTokens
+func (w *spendWalk) charge(d *DaySpend, e agentlogdb.AgentReportEvent, c *composition, reasons [numReasons]int64) {
 	for i, t := range reasons {
 		if t > 0 {
 			d.writes[i].Writes++
@@ -419,20 +485,27 @@ func (w *spendWalk) charge(d *DaySpend, e agentlogdb.AgentReportEvent, segs []se
 	cr := float64(e.CacheReadTokens)
 	w5 := cr + float64(e.CacheWrite5mTokens)
 	w1 := w5 + float64(e.CacheWrite1hTokens)
-	bands := [...]struct{ end, rate float64 }{{cr, r.CacheRead}, {w5, r.CacheWrite5m}, {w1, r.CacheWrite1h}, {math.Inf(1), r.Input}}
-	amounts := slices.Grow(w.amounts[:0], len(segs))[:len(segs)]
+	edges := [...]float64{cr, w5, w1, math.Inf(1)}
+	rates := [...]float64{r.CacheRead, r.CacheWrite5m, r.CacheWrite1h, r.Input}
+	var kinds []*kindRun
+	if c != nil {
+		kinds = c.kinds
+	}
+	amounts := slices.Grow(w.amounts[:0], len(kinds))[:len(kinds)]
 	clear(amounts)
 	w.amounts = amounts
-	var pos, raw float64
-	for i, s := range segs {
-		lo := 0.0
-		for _, b := range bands {
-			if over := min(pos+s.tokens, b.end) - max(pos, lo); over > 0 {
-				amounts[i] += over * b.rate
-			}
-			lo = b.end
+	var raw float64
+	for i, k := range kinds {
+		if len(k.pos) == 0 {
+			continue
 		}
-		pos += s.tokens
+		w.visits++
+		var lo float64
+		for b, end := range edges {
+			hi := c.below(k, end)
+			amounts[i] += (hi - lo) * rates[b]
+			lo = hi
+		}
 		raw += amounts[i]
 	}
 	out := float64(e.OutputTokens) * r.Output
@@ -442,8 +515,8 @@ func (w *spendWalk) charge(d *DaySpend, e agentlogdb.AgentReportEvent, segs []se
 		return
 	}
 	f := cost / raw
-	for i, s := range segs {
-		v := amounts[i] * f
+	for i, k := range kinds {
+		s, v := k.kind, amounts[i]*f
 		switch s.cat {
 		case catWork:
 			d.Categories.Work += v
@@ -473,13 +546,19 @@ func (w *spendWalk) charge(d *DaySpend, e agentlogdb.AgentReportEvent, segs []se
 		}
 	}
 	d.Categories.Output += out * f
-	if write > 0 {
-		writeUSD := (float64(e.CacheWrite5mTokens)*r.CacheWrite5m + float64(e.CacheWrite1hTokens)*r.CacheWrite1h) * f
-		for i, t := range reasons {
-			if t > 0 {
-				d.writes[i].CostUSD += writeUSD * float64(t) / float64(write)
-			}
+	// Each reason's writes are priced where they sit in the written stretch
+	// [cr, w1) — a rewritten prefix before the new suffix — against the same
+	// 5-minute then 1-hour bands as the categories.
+	pos := cr
+	for _, i := range writeOrder {
+		t := float64(reasons[i])
+		if t <= 0 {
+			continue
 		}
+		o5 := max(min(pos+t, w5)-max(pos, cr), 0)
+		o1 := max(min(pos+t, w1)-max(pos, w5), 0)
+		d.writes[i].CostUSD += (o5*r.CacheWrite5m + o1*r.CacheWrite1h) * f
+		pos += t
 	}
 }
 
