@@ -1,6 +1,6 @@
 #!/bin/bash
 # Sets up the owner's Mac as Watchtower's self-hosted CI (see README.md next
-# to this file): a standard macOS user `ci` and nine GitHub Actions runners
+# to this file): a standard macOS user `ci` and six GitHub Actions runners
 # under it, each a LaunchAgent that ci's login loads into its Aqua session —
 #
 #   ~ci/actions-runner-swift      label wt-swift    (Swift Test)
@@ -9,8 +9,9 @@
 # .github/workflows/ci.yml sends jobs here only while these runners are online
 # (scripts/ci-pick-runner.sh); otherwise CI runs on GitHub-hosted runners.
 #
-# Run it as yourself (not root) with `gh` signed in as a repository admin; it
-# asks for your sudo password. Safe to run again: it creates what is missing,
+# Run it as yourself (not root) with `gh` signed in as a repository admin (an
+# organization admin with the admin:org scope for --org); it asks for your
+# sudo password. Safe to run again: it creates what is missing,
 # rewrites each runner's PATH, environment and LaunchAgent, and removes every
 # other actions-runner-* folder in ci's home (ci serves these runners only).
 # It also installs a LaunchDaemon (as ci) that trims ci's Go and
@@ -19,12 +20,24 @@
 # anything, log ci out (while no job runs) and in again.
 #
 # Usage: scripts/ci-runner/setup-mac-runner.sh [--uninstall] [--repo OWNER/NAME]
+#            [--org ORG [--runnergroup GROUP]]
 #            [--xcode /Applications/Xcode.app] [--allow-open-home]
 #
 #   --uninstall        stop, unregister and delete the runners and the
 #                      cache trim daemon and script (the ci user and its caches stay; the script prints how to
 #                      remove the user)
-#   --repo             repository the runners serve (default aiwatchtowers/watchtower)
+#   --repo             repository the runners serve (default aiwatchtowers/watchtower);
+#                      with --org, only the public repository whose fork PR
+#                      approval policy the script sets
+#   --org              register the runners at organization level instead, so
+#                      every repository the organization's runner group allows
+#                      can use them (README.md "Organization runners"). Runners
+#                      an earlier run registered elsewhere (to a repository, or
+#                      another organization) are unregistered there and
+#                      registered again in the same folders, keeping their _work
+#   --runnergroup      with --org: the runner group to join (default: the
+#                      organization's Default group); applies when a runner is
+#                      registered, an already registered one stays in its group
 #   --xcode            the Xcode the jobs use, through DEVELOPER_DIR (default
 #                      /Applications/Xcode.app); your own xcode-select stays
 #   --allow-open-home  go ahead although your home folder is readable by
@@ -35,6 +48,8 @@
 set -euo pipefail
 
 REPO="aiwatchtowers/watchtower"
+ORG=""
+RUNNER_GROUP=""
 CI_USER="ci"
 XCODE_APP="/Applications/Xcode.app"
 ALLOW_OPEN_HOME=0
@@ -70,6 +85,16 @@ while [ $# -gt 0 ]; do
         REPO=$2
         shift
         ;;
+    --org)
+        [ $# -ge 2 ] || die "--org needs a value"
+        ORG=$2
+        shift
+        ;;
+    --runnergroup)
+        [ $# -ge 2 ] || die "--runnergroup needs a value"
+        RUNNER_GROUP=$2
+        shift
+        ;;
     --xcode)
         [ $# -ge 2 ] || die "--xcode needs a value"
         XCODE_APP=$2
@@ -84,6 +109,24 @@ while [ $# -gt 0 ]; do
     esac
     shift
 done
+
+case "$REPO" in
+*/*/* | /* | */ | *[!A-Za-z0-9._/-]*) die "--repo must be OWNER/NAME, not $REPO" ;;
+*/*) ;;
+*) die "--repo must be OWNER/NAME, not $REPO" ;;
+esac
+case "$ORG" in
+*[!A-Za-z0-9-]*) die "--org must be an organization name, not $ORG" ;;
+esac
+[ -z "$RUNNER_GROUP" ] || [ -n "$ORG" ] || die "--runnergroup needs --org (runner groups are organization-level)"
+
+# Where the runners register: an organization (--org) or one repository.
+# TARGET is the part of https://github.com/<TARGET> that config.sh takes.
+if [ -n "$ORG" ]; then
+    TARGET=$ORG
+else
+    TARGET=$REPO
+fi
 
 [ "$(uname -s)" = Darwin ] || die "macOS only"
 [ "$(uname -m)" = arm64 ] || die "Apple silicon only (the runner download is osx-arm64)"
@@ -107,9 +150,32 @@ ci_home() {
     dscl . -read "/Users/$CI_USER" NFSHomeDirectory 2>/dev/null | awk '{print $2}'
 }
 
-# A one-time token from GitHub (registration-token or remove-token).
+# runner_token <registration-token|remove-token> [target]: a one-time token
+# from GitHub for an organization (no slash) or a repository (OWNER/NAME);
+# target defaults to TARGET.
 runner_token() {
-    gh api -X POST "repos/$REPO/actions/runners/$1" --jq .token
+    local target=${2:-$TARGET}
+    case "$target" in
+    */*) gh api -X POST "repos/$target/actions/runners/$1" --jq .token ;;
+    *) gh api -X POST "orgs/$target/actions/runners/$1" --jq .token ;;
+    esac
+}
+
+# GitHub owner and repository names are case-insensitive (bash 3.2 has no ${x,,}).
+lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
+
+# registered_target <dir>: the organization or OWNER/NAME a runner folder is
+# registered to, from the gitHubUrl its .runner file records (empty when the
+# folder is not registered or the URL is not a github.com one).
+registered_target() {
+    local dir=$1 url
+    sudo test -f "$dir/.runner" || return 0
+    url=$(sudo cat "$dir/.runner" | tr -d '\r' |
+        sed -n 's/.*"gitHubUrl"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)
+    url=${url%/}
+    case "$url" in
+    https://github.com/?*) echo "${url#https://github.com/}" ;;
+    esac
 }
 
 # runner_config <dir> <token> <config.sh args...>: the token travels in the
@@ -149,20 +215,34 @@ aqua_agent() {
 
 gui_session() { sudo launchctl print "gui/$1" >/dev/null 2>&1; }
 
-# remove_runner <uid> <dir>: stops, unregisters and deletes one runner folder.
-remove_runner() {
-    local uid=$1 dir=$2 name plist
+# unregister_runner <uid> <dir>: stops one runner and unregisters it from
+# wherever its .runner says it is registered, keeping the folder (and its
+# _work checkouts). When GitHub cannot be told, the local registration is
+# dropped anyway and the runner is named for removal by hand.
+unregister_runner() {
+    local uid=$1 dir=$2 name plist target token
     name=${dir##*/actions-runner-}
-    step "removing $dir"
     plist=$(service_plist "$dir")
     if [ -n "$plist" ]; then
         sudo launchctl bootout "gui/$uid" "$plist" 2>/dev/null || true
         sudo rm -f "$plist" "$dir/.service"
     fi
-    if sudo test -f "$dir/.runner"; then
-        runner_config "$dir" "$(runner_token remove-token)" remove ||
-            echo "   could not unregister wt-mac-$name; remove it under Settings → Actions → Runners"
+    sudo test -f "$dir/.runner" || return 0
+    target=$(registered_target "$dir")
+    if [ -n "$target" ] && token=$(runner_token remove-token "$target") &&
+        runner_config "$dir" "$token" remove; then
+        return 0
     fi
+    echo "   could not unregister wt-mac-$name from ${target:-its repository or organization};"
+    echo "   remove it there under Settings → Actions → Runners"
+    sudo rm -f "$dir/.runner" "$dir/.credentials" "$dir/.credentials_rsaparams"
+}
+
+# remove_runner <uid> <dir>: stops, unregisters and deletes one runner folder.
+remove_runner() {
+    local uid=$1 dir=$2
+    step "removing $dir"
+    unregister_runner "$uid" "$dir"
     sudo rm -rf "$dir"
 }
 
@@ -294,8 +374,19 @@ ensure_tools() {
     echo "   the runners use $(DEVELOPER_DIR="$XCODE_APP/Contents/Developer" xcodebuild -version | head -1) (the cloud: Xcode 26.4.1)"
 }
 
+# gh can mint the organization's runner tokens (the admin:org scope), checked
+# before anything changes on this Mac.
+check_org_access() {
+    [ -n "$ORG" ] || return 0
+    if ! gh api "orgs/$ORG/actions/runners?per_page=1" >/dev/null 2>&1; then
+        die "gh cannot manage $ORG's runners: sign in as an organization admin and add the scope:
+  gh auth refresh -h github.com -s admin:org"
+    fi
+}
+
 # Fork PRs could ask for the self-hosted runners in their own ci.yml: make
-# every outside contributor's workflow wait for an approval.
+# every outside contributor's workflow wait for an approval. With --org the
+# setting stays per repository: it is set on --repo (the public one).
 require_fork_approval() {
     step "requiring approval for every outside contributor's fork PR workflow"
     if ! gh api -X PUT "repos/$REPO/actions/permissions/fork-pr-contributor-approval" \
@@ -329,11 +420,14 @@ download_runner() {
 
 install() {
     check_owner_home
+    check_org_access
     require_fork_approval
     ensure_user
     ensure_tools
 
-    local home uid brew_prefix runner_path tarball entry name label dir plist token=""
+    local home uid brew_prefix runner_path tarball entry name label dir plist token="" current
+    local -a group=()
+    [ -z "$RUNNER_GROUP" ] || group=(--runnergroup "$RUNNER_GROUP")
     home=$(ci_home)
     uid=$(id -u "$CI_USER")
     brew_prefix=$(brew --prefix)
@@ -349,18 +443,35 @@ install() {
         esac
     done <<< "$(runner_dirs "$home")"
 
+    # A runner registered somewhere else (a repository before --org, or the
+    # other way round): unregister it there; the loop below registers it
+    # again in the same folder.
+    for entry in $INSTANCES; do
+        dir="$home/actions-runner-${entry%%:*}"
+        as_ci test -f "$dir/.runner" || continue
+        current=$(registered_target "$dir")
+        if [ -z "$current" ]; then
+            echo "   wt-mac-${entry%%:*}: no github.com URL in its .runner; left as it is"
+        elif [ "$(lower "$current")" != "$(lower "$TARGET")" ]; then
+            step "moving wt-mac-${entry%%:*} from $current to $TARGET"
+            unregister_runner "$uid" "$dir"
+        fi
+    done
+
     for entry in $INSTANCES; do
         name=${entry%%:*}
         label=${entry#*:}
         dir="$home/actions-runner-$name"
         if ! as_ci test -f "$dir/.runner"; then
-            step "registering wt-mac-$name ($label)"
+            step "registering wt-mac-$name ($label) to $TARGET"
             as_ci mkdir -p "$dir"
-            as_ci tar xzf "$tarball" -C "$dir"
+            # A folder kept from an earlier registration has the runner
+            # already (possibly self-updated past RUNNER_VERSION).
+            as_ci test -f "$dir/config.sh" || as_ci tar xzf "$tarball" -C "$dir"
             [ -n "$token" ] || token=$(runner_token registration-token)
             runner_config "$dir" "$token" --unattended --replace \
-                --url "https://github.com/$REPO" --name "wt-mac-$name" \
-                --labels "$label" --work _work
+                --url "https://github.com/$TARGET" --name "wt-mac-$name" \
+                --labels "$label" --work _work ${group[@]+"${group[@]}"}
         fi
         write_runner_env "$dir" "$runner_path"
         if ! as_ci test -f "$dir/.service"; then

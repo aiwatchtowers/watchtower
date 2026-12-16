@@ -8,7 +8,8 @@ exactly as before. Nothing else changes for contributors.
 
 - The `gate` job in `.github/workflows/ci.yml` runs `scripts/ci-pick-runner.sh`
   (tests: `scripts/tests/test-ci-pick-runner.sh`). It lists the repository's
-  runners with the `RUNNER_STATUS_TOKEN` secret and outputs each job class's
+  runners and its organization's (*Organization runners* below) with the
+  `RUNNER_STATUS_TOKEN` secret and outputs each job class's
   `runs-on`: `linux` and `macos` → `[self-hosted, wt-general]` while a
   `wt-general` runner is online, else `ubuntu-24.04` / `macos-26`;
   `swifttest` (Swift Test) → `[self-hosted, wt-swift]` while `wt-swift` is
@@ -108,7 +109,7 @@ covers them; Mobile App stays in the cloud.
    It creates the standard user `ci`, installs swiftlint with Homebrew if it
    is missing, accepts the Xcode license (`/Applications/Xcode.app`; another
    one with `--xcode <path>`), downloads actions/runner (pinned version,
-   checksum checked), registers the nine runners and installs their
+   checksum checked), registers the six runners and installs their
    LaunchAgents (in `~ci/Library/LaunchAgents`, loaded only by `ci`'s login,
    into its Aqua session). Your own `xcode-select` choice is not touched: the
    runners use `DEVELOPER_DIR`. Running it again is safe; it removes every
@@ -138,7 +139,9 @@ covers them; Mobile App stays in the cloud.
 5. **Create the token the picker reads.** A fine-grained personal access
    token: resource owner `aiwatchtowers`, repository access *Only select
    repositories* → `watchtower`, repository permission **Administration:
-   Read-only** (GITHUB_TOKEN cannot list runners). If the organization
+   Read-only** (GITHUB_TOKEN cannot list runners). For organization runners
+   the token needs the organization permission instead (*Organization
+   runners*, step 4). If the organization
    requires approval for fine-grained tokens, approve it under the
    organization's Settings → Personal access tokens. Then:
 
@@ -167,6 +170,77 @@ covers them; Mobile App stays in the cloud.
 
 7. **Check:** Settings → Actions → Runners lists `wt-mac-general-1..5` and `wt-mac-swift` as
    Idle. Push a branch: the gate's *pick* step logs
+   `runs-on: linux=["self-hosted","wt-general"] …`.
+
+## Organization runners
+
+Registered with `--org`, the same six runners serve every repository of the
+organization that their runner group allows, so a private repository uses
+them too (self-hosted minutes are free; the Free plan's hosted minutes for
+private repositories run out). The picker lists both the repository's and the
+organization's runners: GitHub's repository runner list holds only the runners
+registered to that repository, not the organization's.
+
+One-time steps for the owner, in order:
+
+1. **Give `gh` the organization scope** (the runner tokens of an organization
+   need `admin:org` and an organization admin):
+
+   ```sh
+   gh auth refresh -h github.com -s admin:org
+   ```
+
+2. **Re-register the runners at organization level**, while no job runs:
+
+   ```sh
+   scripts/ci-runner/setup-mac-runner.sh --org aiwatchtowers
+   ```
+
+   Each runner folder's `.runner` records where it is registered; a runner
+   registered to a repository is unregistered there (with that repository's
+   remove token) and registered again to the organization in the same folder,
+   so `actions-runner-swift`'s warm `_work` stays. A runner GitHub could not be
+   told about is named in the output: delete it under that repository's
+   Settings → Actions → Runners. `--runnergroup <group>` puts newly registered
+   runners in another group than Default. The fork PR approval policy is
+   still set per repository, on `--repo` (default `aiwatchtowers/watchtower`,
+   the public one; *One-time setup*, step 6). Running the script again
+   without `--org` moves the runners back to the repository the same way.
+
+3. **Let the public repository use them.** Organization Settings → Actions →
+   Runner groups → Default → allow public repositories (by default a group
+   serves only private ones; `watchtower` is public), with repository access
+   all repositories or the ones that should use the Mac. Why this is safe
+   enough: the picker sends a job to the Mac only for a push, a
+   `workflow_dispatch` or a pull request from a branch of the repository
+   itself, never a fork PR; and every outside contributor's fork PR workflow
+   waits for approval (step 2 keeps that on), so a fork's edited `ci.yml`
+   asking for `self-hosted` runs only after someone has read it. GitHub's
+   general advice stands: forks of a public repository can run code on a
+   self-hosted runner, so read every fork PR's workflow changes before
+   approving it.
+
+4. **Set `RUNNER_STATUS_TOKEN` in every repository that uses the runners**
+   (`watchtower`, and each private repository whose `ci.yml` runs the
+   picker). The token needs the organization permission **Self-hosted
+   runners: Read-only** (fine-grained token, resource owner `aiwatchtowers`)
+   or the classic `admin:org` scope; the repository permission
+   **Administration: Read-only** (or classic `repo`) only lists runners
+   registered to the repository. One token may serve every repository:
+
+   ```sh
+   gh secret set RUNNER_STATUS_TOKEN --repo aiwatchtowers/watchtower
+   ```
+
+   (and the same for each other repository). A token that can read neither
+   list keeps CI in the cloud.
+
+5. **Log `ci` out and in** (*One-time setup*, step 3): the script re-installs
+   the LaunchAgents under new names, and only `ci`'s login starts them.
+
+6. **Check:** organization Settings → Actions → Runners lists
+   `wt-mac-general-1..5` and `wt-mac-swift` as Idle, the repository's own
+   runner list is empty, and a push's *pick* step logs
    `runs-on: linux=["self-hosted","wt-general"] …`.
 
 ## Day to day
@@ -200,6 +274,7 @@ covers them; Mobile App stays in the cloud.
   last trim: delete `~ci/Library/Logs/ci-cache-trim.stamp` to force one).
 - **Logs:** each runner logs to
   `~ci/Library/Logs/actions.runner.aiwatchtowers-watchtower.wt-mac-<name>/`
+  (`actions.runner.aiwatchtowers.wt-mac-<name>/` for organization runners)
   and to `_diag/` inside its folder.
 - **Xcode:** the Mac runs whatever Xcode `--xcode` points at (the setup
   script prints its version); the cloud runs Xcode 26.4.1. Keep them on the

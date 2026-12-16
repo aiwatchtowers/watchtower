@@ -16,11 +16,25 @@
 #   - the event is a push or workflow_dispatch, or a pull_request whose head
 #     branch lives in this repository (never a fork);
 #   - RUNNER_STATUS_TOKEN is set (GITHUB_TOKEN cannot list runners);
-#   - the repository's runner list shows a runner with the class's label
-#     (wt-swift for swifttest, wt-general for linux and macos) online.
-# Anything else — a fork, no token, an API error or timeout, output that is
-# not the runner list — keeps the class in the cloud (fail-safe). The script
-# always exits 0, so the gate job never fails because of it.
+#   - a runner with the class's label (wt-swift for swifttest, wt-general for
+#     linux and macos) is online in the repository's runner list OR in the
+#     organization's (the owner part of GITHUB_REPOSITORY). Both are read:
+#     GET /repos/{owner}/{repo}/actions/runners lists only the runners
+#     registered to the repository itself ("configured in a repository"), not
+#     the organization runners the repository may use, so runners set up with
+#     `setup-mac-runner.sh --org` show only in GET /orgs/{org}/actions/runners.
+#     Each list is checked on its own and only a well-formed one contributes
+#     labels; a failed or malformed list contributes nothing.
+# Anything else — a fork, no token, both lists failing (API error, timeout,
+# output that is not a runner list), no matching runner online — keeps the
+# class in the cloud (fail-safe). The script always exits 0, so the gate job
+# never fails because of it.
+#
+# RUNNER_STATUS_TOKEN needs, for the organization list, the organization
+# permission "Self-hosted runners: Read-only" (fine-grained token) or the
+# admin:org scope (classic token); for the repository list, the repository
+# permission "Administration: Read-only" (fine-grained) or the repo scope
+# (classic). Either one is enough for the runners registered at that level.
 #
 # Env: EVENT (github.event_name), HEAD_REPO (the pull request's
 # head.repo.full_name, empty otherwise), GITHUB_REPOSITORY, GITHUB_OUTPUT,
@@ -60,28 +74,50 @@ eligible() {
     return 1
 }
 
-# Lists the labels of the online runners, one per line.
-online_labels() {
-    local body
+# list_online <api path> <what>: prints the labels of the online runners in
+# one runner list, one per line (nothing when none is online). Fails, with a
+# note on stderr, when the call fails or times out or the body is not a
+# runner list.
+list_online() {
+    local path=$1 what=$2 body
     local -a limit=()
     if command -v timeout >/dev/null; then
         limit=(timeout "${PICK_TIMEOUT:-20}")
     fi
     if ! body=$(GH_TOKEN=$RUNNER_STATUS_TOKEN ${limit[@]+"${limit[@]}"} gh api \
-        "repos/$GITHUB_REPOSITORY/actions/runners?per_page=100" 2>/dev/null); then
-        echo "listing the runners failed — cloud" >&2
+        "$path?per_page=100" 2>/dev/null); then
+        echo "listing the $what runners failed" >&2
         return 1
     fi
-    if ! jq -er '.runners | if type == "array" then . else error("no runner list") end
+    if ! jq -r '.runners | if type == "array" then . else error("no runner list") end
         | .[] | select(.status == "online") | .labels[].name' <<< "$body" 2>/dev/null; then
-        # jq -e also fails on an empty result: no runner online at all.
-        if jq -e '.runners | type == "array"' <<< "$body" >/dev/null 2>&1; then
-            echo "no runner online — cloud" >&2
-        else
-            echo "the runner list did not parse — cloud" >&2
-        fi
+        echo "the $what runner list did not parse" >&2
         return 1
     fi
+}
+
+# Lists the labels of the online runners of the repository and of its
+# organization, one per line. Fails when neither list could be read or no
+# runner is online in either.
+online_labels() {
+    local repo org labels="" ok=0
+    if repo=$(list_online "repos/$GITHUB_REPOSITORY/actions/runners" repository); then
+        ok=1
+        labels=$repo
+    fi
+    if org=$(list_online "orgs/${GITHUB_REPOSITORY%%/*}/actions/runners" organization); then
+        ok=1
+        labels="$labels${labels:+$'\n'}$org"
+    fi
+    if [ "$ok" -eq 0 ]; then
+        echo "no runner list could be read — cloud" >&2
+        return 1
+    fi
+    if [ -z "$labels" ]; then
+        echo "no runner online — cloud" >&2
+        return 1
+    fi
+    printf '%s\n' "$labels"
 }
 
 main() {
