@@ -213,9 +213,10 @@ func TestPhaseLLMLedger_RollsUpAfterMidnight(t *testing.T) {
 	assert.Equal(t, "2026-12-16", d.llmRolledDay)
 }
 
-// AGENTLOG-08: the prune never runs ahead of the rollup. A 30-day-old call's
-// day is rolled before the call could ever be pruned; the prune deletes only
-// the 95-day-old call.
+// AGENTLOG-08: the prune never runs ahead of the rollup. Both days are rolled
+// in the cycle — the 95-day-old one too, though it is past the 89-day cutoff
+// (a ledger older than the window, as on the first run after the upgrade) —
+// and only then does the prune delete the 95-day-old call.
 func TestAgentlog08_PruneWaitsForRollup(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	d, database := llmLedgerDaemon(t, "ws")
@@ -229,6 +230,77 @@ func TestAgentlog08_PruneWaitsForRollup(t *testing.T) {
 
 	d.phaseLLMLedger(context.Background())
 
-	assert.Equal(t, []string{mid.Format("2006-01-02")}, dailyDays(t, database))
+	assert.Equal(t, []string{now.AddDate(0, 0, -95).Format("2006-01-02"), mid.Format("2006-01-02")},
+		dailyDays(t, database))
 	assert.Equal(t, []string{"mid"}, ledgerIDs(t, database))
+}
+
+func dailyCalls(t *testing.T, database *db.DB, day string) int {
+	t.Helper()
+	rows, err := database.LLMDaily(day, day, nil)
+	require.NoError(t, err)
+	n := 0
+	for _, r := range rows {
+		n += r.Calls
+	}
+	return n
+}
+
+// The prune always cuts at a local midnight, so the oldest day left in the
+// ledger is whole and a later rollup never shrinks its stored row. In
+// America/Santiago the clocks go back on 2026-04-05, so on 2026-06-01 at
+// 23:30, 90 × 24 h back is 2026-03-04 00:30, half an hour into the oldest
+// kept day; a restart (rollup again) and the next day's cycle must still
+// find its calls whole.
+func TestPhaseLLMLedger_OldestDayNotShrunk(t *testing.T) {
+	loc, err := time.LoadLocation("America/Santiago")
+	require.NoError(t, err)
+	t.Setenv("HOME", t.TempDir())
+	d, database := llmLedgerDaemon(t, "ws")
+	now := time.Date(2026, 6, 1, 23, 30, 0, 0, loc)
+	llmLedgerClock(d, loc, &now)
+	require.NoError(t, database.InsertLLMCalls([]llmusage.Call{
+		ledgerCall("mar3", time.Date(2026, 3, 3, 12, 0, 0, 0, loc)),
+		ledgerCall("mar4-early", time.Date(2026, 3, 4, 0, 10, 0, 0, loc)),
+		ledgerCall("mar4-noon", time.Date(2026, 3, 4, 12, 0, 0, 0, loc)),
+	}))
+
+	d.phaseLLMLedger(context.Background())
+	assert.Equal(t, 1, dailyCalls(t, database, "2026-03-03"))
+	assert.Equal(t, 2, dailyCalls(t, database, "2026-03-04"))
+	assert.Equal(t, []string{"mar4-early", "mar4-noon"}, ledgerIDs(t, database), "cut at Mar 4 00:00")
+
+	// A restart the same evening rolls again and prunes again.
+	d.llmRolledDay, d.lastLLMPrune = "", time.Time{}
+	now = time.Date(2026, 6, 1, 23, 45, 0, 0, loc)
+	d.phaseLLMLedger(context.Background())
+	assert.Equal(t, 2, dailyCalls(t, database, "2026-03-04"))
+
+	// The next day's first cycle rolls the oldest day again: same totals.
+	now = time.Date(2026, 6, 2, 0, 5, 0, 0, loc)
+	d.phaseLLMLedger(context.Background())
+	assert.Equal(t, "2026-06-02", d.llmRolledDay)
+	assert.Equal(t, 2, dailyCalls(t, database, "2026-03-04"))
+	assert.Equal(t, 1, dailyCalls(t, database, "2026-03-03"))
+}
+
+// One call whose time does not parse does not stop the rollup, so the prune
+// still runs.
+func TestPhaseLLMLedger_UnreadableTimeDoesNotBlockPrune(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	d, database := llmLedgerDaemon(t, "ws")
+	now := time.Date(2026, 12, 16, 10, 0, 0, 0, ledgerLoc)
+	llmLedgerClock(d, ledgerLoc, &now)
+	require.NoError(t, database.InsertLLMCalls([]llmusage.Call{
+		ledgerCall("old", now.AddDate(0, 0, -95)),
+		ledgerCall("mid", now.AddDate(0, 0, -30)),
+		{CallID: "bad", At: "2026-12-15 09:00", Surface: "watchtower", OK: true},
+	}))
+
+	d.phaseLLMLedger(context.Background())
+
+	assert.Equal(t, "2026-12-16", d.llmRolledDay)
+	assert.Equal(t, now, d.lastLLMPrune)
+	assert.Equal(t, []string{"bad", "mid"}, ledgerIDs(t, database))
+	assert.Len(t, dailyDays(t, database), 2)
 }

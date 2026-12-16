@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"log"
 	"sort"
 	"strings"
 	"time"
@@ -15,9 +16,9 @@ import (
 // day of llm_calls into it before the 90-day prune deletes the raw rows.
 // Nothing deletes from it (AGENTLOG-08).
 
-// llmDailyDays is how many finished days a rollup recomputes: every day from
-// local midnight 89 days back up to yesterday, all inside the 90-day ledger.
-const llmDailyDays = 89
+// llmLedgerDays is how many finished local days the ledger prune keeps: it
+// deletes every call before local midnight of today − 89 days.
+const llmLedgerDays = 89
 
 // LLMDailyRow is one llm_daily row: the calls of one local day, surface and
 // purpose ("process:<name>" for untagged calls).
@@ -31,26 +32,41 @@ type LLMDailyRow struct {
 	CostUSD               float64 // reported when non-zero, else the estimate (LLMCallCost)
 }
 
-// LLMDailyFrom is the start of the window RollupLLMDaily recomputes: local
-// midnight of the day 89 days before now's day in loc. The ledger prune must
-// never delete a call at or after it, or a rerun would shrink a stored day.
-func LLMDailyFrom(now time.Time, loc *time.Location) time.Time {
+// LLMPruneCutoff is where the ledger prune cuts: the first instant of the
+// local day 89 days before now's day in loc. It always cuts at the start of a
+// day, so the oldest day left in llm_calls is complete and every later
+// rollup writes it with the same totals.
+func LLMPruneCutoff(now time.Time, loc *time.Location) time.Time {
 	y, m, d := now.In(loc).Date()
-	return time.Date(y, m, d-llmDailyDays, 0, 0, 0, 0, loc)
+	return localDayStart(y, m, d-llmLedgerDays, loc)
+}
+
+// localDayStart is the first instant of the local date y-m-d (normalised, so
+// d may be out of range). Where a DST change skips local midnight (e.g.
+// America/Santiago), time.Date lands on the day before; the day then starts
+// at the end of that zone period, the transition.
+func localDayStart(y int, m time.Month, d int, loc *time.Location) time.Time {
+	y, m, d = time.Date(y, m, d, 12, 0, 0, 0, loc).Date()
+	t := time.Date(y, m, d, 0, 0, 0, 0, loc)
+	if ty, tm, td := t.Date(); ty != y || tm != m || td != d {
+		_, t = t.ZoneBounds()
+	}
+	return t
 }
 
 type llmDailyKey struct{ day, surface, purpose string }
 
-// RollupLLMDaily recomputes every finished local day in [now − 89 d,
-// yesterday] from llm_calls and upserts one row per day, surface and
-// purpose. The calls are read in a read-only transaction and grouped in Go;
-// the rows are then written in one short write transaction. Today is never
-// written, and no row is deleted: a group cannot vanish, since calls leave
-// llm_calls only by the prune, after their day was rolled.
+// RollupLLMDaily recomputes every finished local day still in llm_calls,
+// from the oldest call's day to yesterday, and upserts one row per day,
+// surface and purpose. The calls are read in a read-only transaction and
+// grouped in Go; the rows are then written in one short write transaction.
+// Today is never written, and no row is deleted: a group cannot vanish,
+// since calls leave llm_calls only by the prune (at a day start, after the
+// rollup). A call whose at does not parse is skipped and counted in one log
+// line, so one bad row does not stop the rollup and with it the prune.
 func (db *DB) RollupLLMDaily(ctx context.Context, now time.Time, loc *time.Location) error {
 	y, m, d := now.In(loc).Date()
-	to := time.Date(y, m, d, 0, 0, 0, 0, loc)
-	groups, err := db.readLLMDailyGroups(ctx, LLMDailyFrom(now, loc), to, loc)
+	groups, err := db.readLLMDailyGroups(ctx, localDayStart(y, m, d, loc), loc)
 	if err != nil {
 		return err
 	}
@@ -102,9 +118,9 @@ func (db *DB) RollupLLMDaily(ctx context.Context, now time.Time, loc *time.Locat
 	return nil
 }
 
-// readLLMDailyGroups sums the calls with from <= at < to by local day,
-// surface and purpose, in one read-only transaction.
-func (db *DB) readLLMDailyGroups(ctx context.Context, from, to time.Time, loc *time.Location) (map[llmDailyKey]*LLMDailyRow, error) {
+// readLLMDailyGroups sums the calls with at < to by local day, surface and
+// purpose, in one read-only transaction (the ledger holds at most ~90 days).
+func (db *DB) readLLMDailyGroups(ctx context.Context, to time.Time, loc *time.Location) (map[llmDailyKey]*LLMDailyRow, error) {
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, fmt.Errorf("begin llm_daily read: %w", err)
@@ -114,13 +130,13 @@ func (db *DB) readLLMDailyGroups(ctx context.Context, from, to time.Time, loc *t
 		SELECT at, surface, CASE WHEN purpose = '' THEN 'process:' || process ELSE purpose END,
 		       input_tokens, cache_read_tokens, cache_write_5m_tokens + cache_write_1h_tokens,
 		       output_tokens, reported_cost_usd, est_cost_usd
-		FROM llm_calls WHERE at >= ? AND at < ?`,
-		from.UTC().Format(time.RFC3339), to.UTC().Format(time.RFC3339))
+		FROM llm_calls WHERE at < ?`, to.UTC().Format(time.RFC3339))
 	if err != nil {
 		return nil, fmt.Errorf("query llm_calls for llm_daily: %w", err)
 	}
 	defer rows.Close()
 	groups := map[llmDailyKey]*LLMDailyRow{}
+	badAt := 0
 	for rows.Next() {
 		var (
 			at, surface, purpose              string
@@ -132,7 +148,8 @@ func (db *DB) readLLMDailyGroups(ctx context.Context, from, to time.Time, loc *t
 		}
 		t, err := time.Parse(time.RFC3339, at)
 		if err != nil {
-			return nil, fmt.Errorf("parse llm_calls.at %q: %w", at, err)
+			badAt++
+			continue
 		}
 		k := llmDailyKey{t.In(loc).Format("2006-01-02"), surface, purpose}
 		g := groups[k]
@@ -150,6 +167,9 @@ func (db *DB) readLLMDailyGroups(ctx context.Context, from, to time.Time, loc *t
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read llm_calls for llm_daily: %w", err)
+	}
+	if badAt > 0 {
+		log.Printf("llm_daily: rollup skipped %d calls with an unreadable time", badAt)
 	}
 	return groups, nil
 }

@@ -9,22 +9,19 @@ import (
 	"watchtower/internal/llmusage"
 )
 
-const (
-	// llmLedgerRetention is how long llm_calls rows are kept.
-	llmLedgerRetention = 90 * 24 * time.Hour
-	// llmLedgerPruneEvery is how often the ledger is pruned.
-	llmLedgerPruneEvery = 24 * time.Hour
-)
+// llmLedgerPruneEvery is how often the ledger is pruned.
+const llmLedgerPruneEvery = 24 * time.Hour
 
 // phaseLLMLedger moves the LLM calls other processes spooled into llm_calls
 // — the workspace spool, then the setup spool of the calls made before any
 // config existed (claimed by the first workspace's daemon to import it; the
 // rename under the spool lock gives each line to exactly one workspace) —
-// then, once per local day, rolls the finished days into llm_daily, and once
-// a day deletes the rows past the retention. The prune runs only after
-// today's rollup succeeded, so no call leaves the ledger before its day is
-// kept (AGENTLOG-08); a failed rollup skips the prune and is retried next
-// cycle. Errors are logged; the cycle goes on.
+// then, once per local day, rolls every finished day still in the ledger
+// into llm_daily, and once a day deletes the calls before local midnight of
+// today − 89 days (db.LLMPruneCutoff). The prune runs only after today's
+// rollup succeeded, so no call leaves the ledger before its day is kept
+// (AGENTLOG-08); a failed rollup skips the prune and is retried next cycle.
+// Errors are logged; the cycle goes on.
 func (d *Daemon) phaseLLMLedger(ctx context.Context) {
 	if d.db == nil || ctx.Err() != nil {
 		return
@@ -56,19 +53,14 @@ func (d *Daemon) phaseLLMLedger(ctx context.Context) {
 		return
 	}
 	d.lastLLMPrune = now
-	// Never cut into the rollup's window: across a DST change, 90 × 24 h can
-	// reach past local midnight of its first day.
-	before := now.Add(-llmLedgerRetention)
-	if from := db.LLMDailyFrom(now, loc); before.After(from) {
-		before = from
-	}
+	before := db.LLMPruneCutoff(now, loc)
 	n, err := d.db.PruneLLMCalls(before)
 	if err != nil {
 		d.logger.Printf("llm ledger: prune: %v", err)
 		return
 	}
 	if n > 0 {
-		d.logger.Printf("llm ledger: pruned %d calls older than 90 days", n)
+		d.logger.Printf("llm ledger: pruned %d calls before %s", n, before.In(loc).Format("2006-01-02"))
 	}
 }
 

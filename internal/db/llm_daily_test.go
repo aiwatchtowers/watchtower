@@ -52,17 +52,15 @@ func TestRollupLLMDaily_Idempotent(t *testing.T) {
 	require.Len(t, first, len(want))
 	for i := range want {
 		assert.InDelta(t, want[i].CostUSD, first[i].CostUSD, 1e-9)
-		first[i].CostUSD = want[i].CostUSD
+		got := first[i]
+		got.CostUSD = want[i].CostUSD
+		assert.Equal(t, want[i], got)
 	}
-	assert.Equal(t, want, first)
 
 	require.NoError(t, database.RollupLLMDaily(ctx, now, llmDailyLoc))
 	second, err := database.LLMDaily("2026-01-01", "2026-12-31", nil)
 	require.NoError(t, err)
-	for i := range second {
-		second[i].CostUSD = want[i].CostUSD
-	}
-	assert.Equal(t, first, second, "a second run writes the same rows")
+	assert.Equal(t, first, second, "a second run writes the same rows, cost included")
 
 	// A late call of a finished day is counted on the next run.
 	require.NoError(t, database.InsertLLMCalls([]llmusage.Call{
@@ -87,17 +85,55 @@ func TestRollupLLMDaily_NeverWritesToday(t *testing.T) {
 		// Today, local midnight on (21:00 UTC the day before).
 		costCall("t1", time.Date(2026, 12, 16, 0, 0, 0, 0, llmDailyLoc), "watchtower", "digest", "daemon", usd(1), nil),
 		costCall("t2", time.Date(2026, 12, 16, 9, 59, 0, 0, llmDailyLoc), "watchtower", "digest", "daemon", usd(1), nil),
-		// Before the 89-day window: left to the prune, not rolled.
-		costCall("o1", time.Date(2026, 9, 17, 23, 0, 0, 0, llmDailyLoc), "watchtower", "digest", "daemon", usd(1), nil),
-		// The window's first day.
-		costCall("w1", time.Date(2026, 9, 18, 0, 0, 0, 0, llmDailyLoc), "watchtower", "digest", "daemon", usd(1), nil),
+		// Yesterday's last second.
+		costCall("y1", time.Date(2026, 12, 15, 23, 59, 59, 0, llmDailyLoc), "watchtower", "digest", "daemon", usd(1), nil),
 	}))
 
 	require.NoError(t, database.RollupLLMDaily(context.Background(), now, llmDailyLoc))
 	rows, err := database.LLMDaily("2000-01-01", "2099-12-31", nil)
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
-	assert.Equal(t, "2026-09-18", rows[0].Day)
+	assert.Equal(t, "2026-12-15", rows[0].Day)
+	assert.Equal(t, 1, rows[0].Calls)
+}
+
+// The rollup covers every finished day still in the ledger, also days older
+// than the prune's 89-day cutoff (the first run after the upgrade, or after
+// the daemon was off), so the prune never deletes a call whose day was not
+// rolled.
+func TestRollupLLMDaily_CoversEveryDayInTheLedger(t *testing.T) {
+	database := OpenTestDB(t)
+	now := time.Date(2026, 12, 16, 10, 0, 0, 0, llmDailyLoc)
+	require.NoError(t, database.InsertLLMCalls([]llmusage.Call{
+		costCall("o1", time.Date(2026, 9, 11, 9, 0, 0, 0, llmDailyLoc), "watchtower", "digest", "daemon", usd(1), nil),
+		costCall("o2", time.Date(2026, 9, 17, 23, 0, 0, 0, llmDailyLoc), "watchtower", "digest", "daemon", usd(1), nil),
+		costCall("w1", time.Date(2026, 9, 18, 0, 0, 0, 0, llmDailyLoc), "watchtower", "digest", "daemon", usd(1), nil),
+	}))
+
+	require.NoError(t, database.RollupLLMDaily(context.Background(), now, llmDailyLoc))
+	rows, err := database.LLMDaily("2000-01-01", "2099-12-31", nil)
+	require.NoError(t, err)
+	var days []string
+	for _, r := range rows {
+		days = append(days, r.Day)
+	}
+	assert.Equal(t, []string{"2026-09-11", "2026-09-17", "2026-09-18"}, days)
+}
+
+// One call whose time does not parse is skipped; the rest is rolled.
+func TestRollupLLMDaily_SkipsUnreadableTime(t *testing.T) {
+	database := OpenTestDB(t)
+	now := time.Date(2026, 12, 16, 10, 0, 0, 0, llmDailyLoc)
+	require.NoError(t, database.InsertLLMCalls([]llmusage.Call{
+		costCall("ok", time.Date(2026, 12, 15, 9, 0, 0, 0, llmDailyLoc), "watchtower", "digest", "daemon", usd(1), nil),
+		{CallID: "bad", At: "2026-12-15 09:00", Surface: "watchtower", OK: true},
+	}))
+
+	require.NoError(t, database.RollupLLMDaily(context.Background(), now, llmDailyLoc))
+	rows, err := database.LLMDaily("2000-01-01", "2099-12-31", nil)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.Equal(t, 1, rows[0].Calls)
 }
 
 func TestLLMDaily_FiltersDaysAndSurfaces(t *testing.T) {
@@ -121,7 +157,39 @@ func TestLLMDaily_FiltersDaysAndSurfaces(t *testing.T) {
 	assert.Len(t, rows, 2, "nil surfaces = every surface")
 }
 
-func TestLLMDailyFrom_IsLocalMidnight89DaysBack(t *testing.T) {
+func TestLLMPruneCutoff_IsLocalMidnight89DaysBack(t *testing.T) {
 	now := time.Date(2026, 12, 16, 10, 0, 0, 0, llmDailyLoc)
-	assert.Equal(t, time.Date(2026, 9, 18, 0, 0, 0, 0, llmDailyLoc), LLMDailyFrom(now, llmDailyLoc))
+	assert.Equal(t, time.Date(2026, 9, 18, 0, 0, 0, 0, llmDailyLoc), LLMPruneCutoff(now, llmDailyLoc))
+}
+
+// In America/Santiago DST starts at local midnight: 2026-09-06 00:00 does
+// not exist, the day starts at 01:00 -03. Both the rollup's day bounds and
+// the prune cutoff use that first real instant, never 23:00 the day before.
+func TestLLMDaily_SkippedLocalMidnight(t *testing.T) {
+	loc, err := time.LoadLocation("America/Santiago")
+	require.NoError(t, err)
+	dstDay := time.Date(2026, 9, 6, 1, 0, 0, 0, loc)
+	require.Equal(t, "-03", dstDay.Format("-07"), "tzdata: DST starts at 00:00 on 2026-09-06")
+
+	assert.Equal(t, dstDay, localDayStart(2026, 9, 6, loc))
+	assert.Equal(t, dstDay, LLMPruneCutoff(time.Date(2026, 12, 4, 10, 0, 0, 0, loc), loc))
+
+	// Today = the DST day: the day before is rolled whole, today never.
+	database := OpenTestDB(t)
+	require.NoError(t, database.InsertLLMCalls([]llmusage.Call{
+		costCall("prev", time.Date(2026, 9, 5, 23, 30, 0, 0, loc), "watchtower", "digest", "daemon", usd(1), nil),
+		costCall("today", dstDay.Add(30*time.Minute), "watchtower", "digest", "daemon", usd(1), nil),
+	}))
+	require.NoError(t, database.RollupLLMDaily(context.Background(), dstDay.Add(9*time.Hour), loc))
+	rows, err := database.LLMDaily("2000-01-01", "2099-12-31", nil)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.Equal(t, "2026-09-05", rows[0].Day)
+
+	// The next day: the DST day is rolled whole.
+	require.NoError(t, database.RollupLLMDaily(context.Background(), time.Date(2026, 9, 7, 9, 0, 0, 0, loc), loc))
+	rows, err = database.LLMDaily("2026-09-06", "2026-09-06", nil)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.Equal(t, 1, rows[0].Calls)
 }
