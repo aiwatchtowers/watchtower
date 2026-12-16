@@ -10,7 +10,7 @@ Watchtower's own share of that text is in root sessions only (subagents get neit
 
 | Piece | Size today (chars) | When it is paid |
 | --- | ---: | --- |
-| `watchtower-workbench` SKILL.md (pack v29) | 34,290 | on invoke, then re-injected after every compaction |
+| `watchtower-workbench` SKILL.md (pack v29) | 34,290 bytes (34,054 characters) | on invoke, then re-injected after every compaction |
 | `watchtower-flow` SKILL.md | 6,966 | the same |
 | workbench MCP tools (73 tools, `tools/list` of `watchtower mcp --workbench`) | 68,938 JSON, of which 21,404 tool descriptions and 20,921 property descriptions | each ToolSearch load of a tool |
 | SessionStart brief (also on compact) | varies | each start and compaction (out of scope, ask #2673) |
@@ -32,15 +32,15 @@ Per section:
 | intro | ~1,100 | all, lightly trimmed | — |
 | Tools | 7,140 | one line per tool family, every tool named in the `- \`a\` / \`b\` — …` form (the tool's own description carries the parameters) | — (schemas already carry it) |
 | Setup | 2,005 | one line: on the setup prompt or an empty description, read topic `setup` | `setup` (verbatim) |
-| Folder rules | 1,283 | all | — |
-| Working a target | 1,550 | all | — |
+| Folder rules | 1,283 | condensed | — |
+| Working a target | 1,550 | condensed | — |
 | Asking the owner | 8,164 | levels (Chat/Quick/Full), the ask-guard modes, when to ask, what not to ask, collect decisions, after filing, the answer, `ask #<id>` naming, **and the review rules agents need often, in short form:** the design → spec → plan order, the spec review author loop (wait for the findings line, `get_spec_review`, fix or disagree, re-round with `previous_ask_id` + `review_replies`), a re-round after every revision | `asks`: the long wording of the loop (refusals, the 3-round and 30-minute ends, `spec_loop` state), the owner's review-thread question, withdraw rules, raised-from-chat |
-| Decisions | 380 | all | — |
-| Review rounds | 1,898 | one line: before you hand work back, and when a `Review round #N` line arrives, read topic `review-rounds` | `review-rounds` (verbatim) |
+| Decisions | 380 | condensed | — |
+| Review rounds | 1,898 | one line: before you hand work back, and when a `Review round #N` line arrives, read topic `review-rounds` | `review-rounds` (verbatim, with the Watchman merge rule, decision #219) |
 | Finishing a session | 3,700 | when to finish, "the work is the whole ticket", the finish check, and "read topic `finishing` before you call `finish_session`" | `finishing`: the overview check, cleanup steps, the summary format |
 | Images | 776 | one line: when the owner shared an image, read topic `images` | `images` (verbatim) |
 | Keeping the board in step with git | 2,485 | the heading (cited by `workbench check`), the start/merge rules and "when the hook reports drift, read topic `git`" | `git`: partial merges, `done_but_unmerged`, `stale` |
-| Blocked, Board language, Your replies, Rules | 3,190 | all | — |
+| Blocked, Board language, Your replies, Rules | 3,190 | condensed (Rules kept as hard rules) | — |
 
 The text that moves is moved word for word, so the guards that pin it keep pinning the same sentences (see "Guard tests").
 
@@ -70,6 +70,8 @@ These edit only `Description` strings and `jsonschema` property descriptions. Na
 - `workbench_id` (on 19 tools, 197 chars each) becomes about 90 chars: "The workbench id (list_workbenches); omit it in a workbench session or a chat bound to a workbench."
 - The ten longest tool descriptions and the longest property descriptions (`ask_owner`, `update_target`, `search_knowledge`, `create_targets`, `propose_tuning_edit`, `annotate_changes`, `start_session`, `suggest_workbench_folder`, `list_coach_proposals`, `finish_session`) lose the guidance the skill already teaches. A description keeps what the tool does, its limits and its refusals.
 - Goal: from 42.3k to about 30k description chars (−25%).
+- Outcome: the goal was not met. The descriptions went from 43,401 to 34,326 chars over 75 tools, counting the two tools added meanwhile (decision #226): the rest is facts found nowhere else (limits, refusals, the meaning of fields and enum values).
+- Chat-surface rule: a tool mounted in a chat bound to a workbench keeps its hard facts in its own text, because that chat never loads the core or the guide. Only methodology may lean on them.
 
 ### 4. Pack version and upgrade
 
@@ -109,7 +111,7 @@ A rise in 2–4 by more than half against the week before marks a regression. Th
 
 Before the PR, one real workbench session runs on the new core through a manual `/compact`, files a spec review and finishes. The transcript must show `workbench_guide` reads before `finish_session` and on the findings line.
 
-Before (measured on 2026-12-15): core 34,290 chars, flow 6,966, workbench `tools/list` 68,938 JSON (42,325 description chars).
+Before (first measurement on 2026-12-15): core 34,290 bytes (34,054 characters), flow 6,966, workbench `tools/list` 68,938 JSON (42,325 description chars over 73 tools; 43,401 over the 75 tools once `workbench_guide` and `set_cache_folder` count, the like-for-like baseline for the 34,326 after).
 
 After: the same three numbers from the built binary and the shipped files, put in the PR body. The weekly effect is estimated as Δchars × 1413 compactions (the #508 week) plus Δ description chars × ToolSearch loads. Agent analytics on the week after the release confirm it (skills bytes per session, ToolSearch result bytes). `tokcat.py`, if it still exists, is only a cross-check.
 
@@ -124,7 +126,7 @@ Each grep hit that reads the touched text, whether it fails, and how it is fixed
 | `TestWorkbenchSkill_AsksReplaceDocuments`, `…AskingTheOwnerTeachesLevelsAndDiscipline`, `…TeachesTheSpecReviewAuthorLoop`, `…TeachesAnswerReviewQuestion`, `…V27_DecisionWithLongContext`, `…V29_DesignSpecPlanOrder` | partly (loop, thread, order and re-round phrases move to `asks`) | each moved phrase is checked in core+guide; the level, guard-mode and naming phrases stay core-only |
 | `…TeachesFinishingASession`, `…FinishingSectionNamesTheCleanupStep`, `…TeachesTheBigBranchOverview` | yes | checked in core "Finishing" + topic `finishing` |
 | `…ApprovedReviewRoundMeansFinish` | yes | checked in topic `review-rounds` |
-| `…TeachesBoardColumns`, `…TeachesSetSessionTarget`, `…TeachesTheMultiFolderBench`, `…WatchmanMergeRule`, `…V26_GistOfAReplyInBold`, `…InProgressFromTheFirstPrompt` | no (Rules, Working a target and Replies stay) | re-run; any phrase that came from the Tools section moves to its one-line tool family |
+| `…TeachesBoardColumns`, `…TeachesSetSessionTarget`, `…TeachesTheMultiFolderBench`, `…WatchmanMergeRule`, `…V26_GistOfAReplyInBold`, `…InProgressFromTheFirstPrompt` | no (Rules, Working a target and Replies stay, condensed); `…WatchmanMergeRule` reads `core + guide` since the rule moved to `review-rounds` (decision #219) | re-run; any phrase that came from the Tools section moves to its one-line tool family |
 | `…UpgradesAnUneditedPreviousVersionAndKeepsAnEditedOne` | no | add the v29 fixture |
 | `workbench_flow_skill_test.go` `TestWorkbenchSkill_CoreSectionsUnchangedFromV8` | yes (Setup, Images, git move) | compare v8's section with the same heading in the core **or** the guide topic it moved to, still byte for byte; the "methodology lives in the preset" negatives stay on the core |
 | `TestWorkbenchSkill_FolderRulesAndConditionalChecks` | the `Tools` "`in_review` (the work is being reviewed)" phrase is at risk | the tool-family line keeps that phrase |
