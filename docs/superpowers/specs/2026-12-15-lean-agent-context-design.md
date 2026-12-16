@@ -110,7 +110,7 @@ The owner reads them through `get_agent_report`.
 
 A rise in 2–4 by more than half against the week before marks a regression. The fix is to move the topic's trigger text back into the core. The comparison is written to the target as its done summary.
 
-After the release (the installed app serves the old binary until then, and a repo-built CLI must not touch the live database), one real workbench session runs on the new core through a manual `/compact`, files a spec review and finishes. Its JSONL transcript, or its `agent_log_events` rows in time order (`target` = `topic:<name>`), must show `workbench_guide` reads before `finish_session` and after the findings line; `get_agent_session` gives totals only, not the order. A follow-up target on the board tracks the run.
+After the release (the installed app serves the old binary until then, and a repo-built CLI must not touch the live database), one real workbench session runs on the new core through a manual `/compact`, files a spec review and finishes. Its JSONL transcript must show `workbench_guide` reads before `finish_session` and after the findings line. `agent_log_events` can order the tool calls but stores the findings line as a bare `owner_turn` (AGENTLOG-01), and `get_agent_session` gives totals only, so neither proves the second part. A follow-up target on the board tracks the run.
 
 Before (first measurement on 2026-12-15): core 34,290 bytes (34,054 characters), flow 6,966, workbench `tools/list` 68,938 JSON (42,325 description chars over 73 tools; 43,401 over the 75 tools once `workbench_guide` and `set_cache_folder` count, the like-for-like baseline for the 34,326 after).
 
