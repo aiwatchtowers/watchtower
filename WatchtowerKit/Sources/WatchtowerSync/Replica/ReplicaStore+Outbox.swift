@@ -367,6 +367,18 @@ extension ReplicaStore {
         }
     }
 
+    /// One Not delivered row's own Dismiss: removes the row only while it is still `undelivered`. A row the hub's
+    /// late echo settled meanwhile keeps its answer (a close refusal the session screen shows), and a row gone
+    /// already is a no-op: both return false.
+    @discardableResult
+    public func dismissUndelivered(id: String) throws -> Bool {
+        try writer.write { db in
+            try db.execute(
+                sql: "DELETE FROM pending_actions WHERE action_id = ? AND delivery = 'undelivered'", arguments: [id])
+            return db.changesCount > 0
+        }
+    }
+
     /// Dismiss All: removes every Not delivered row; returns how many went.
     @discardableResult
     public func dismissAllUndelivered() throws -> Int {

@@ -4,13 +4,13 @@ import WatchtowerSync
 
 // MARK: - Watchman (watchman-mode spec)
 
-/// One hub's Watchman: the workbench setups, each session's Watchman mode and the project console's chat (orchestrator
+/// One hub's Watchman: the workbench setups, each session's Watchman mode and the merge cards' taps (orchestrator
 /// spec §5), made, observed and told of applied echoes together.
 @MainActor
 final class HubWatchman {
     let settings: WatchmanSettingsCenter
     let sessions: WatchmanSessionCenter
-    let chat: WatchmanChatClient // the Watchman segment's sends and taps
+    let chat: WatchmanChatClient // the merge cards' taps on Sessions
     private let store: ReplicaStore
 
     init(
