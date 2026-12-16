@@ -139,21 +139,26 @@ private struct NotDeliveredRowView: View {
             .accessibilityElement(children: .combine)
             Spacer(minLength: Spacing.medium)
             if row.canRetry {
-                Button(NotDeliveredModel.retryTitle, action: onRetry)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(row.isRetrying ? PhoneTone.secondary.color : PhoneTone.accent.color)
-                    .buttonStyle(.plain)
-                    .frame(minHeight: PhoneMetrics.minTouch)
+                action(NotDeliveredModel.retryTitle, tone: row.isRetrying ? .secondary : .accent, onRetry)
                     .disabled(row.isRetrying)
             } else {
-                Button(NotDeliveredModel.dismissTitle, action: onDismiss)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(PhoneTone.accent.color)
-                    .buttonStyle(.plain)
-                    .frame(minHeight: PhoneMetrics.minTouch)
+                action(NotDeliveredModel.dismissTitle, tone: .accent, onDismiss)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .card()
+    }
+
+    /// A row's Retry or Dismiss: the touch target is the label's own frame and shape, so a plain button hits on all
+    /// of it, not only on the glyphs.
+    private func action(_ title: String, tone: PhoneTone, _ perform: @escaping () -> Void) -> some View {
+        Button(action: perform) {
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(tone.color)
+                .frame(minWidth: PhoneMetrics.minTouch, minHeight: PhoneMetrics.minTouch)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }

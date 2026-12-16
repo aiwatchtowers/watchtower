@@ -273,6 +273,18 @@ final class NotDeliveredDismissTests: XCTestCase {
         XCTAssertTrue(try undelivered(session).isEmpty)
     }
 
+    func testADismissAfterTheHubSettledTheRowKeepsItsAnswer() async throws {
+        let bed = try await Bed.make(self, on: .cloudKit)
+        let (session, ids) = try await listed(bed)
+        // The hub's late refusal settles the row between the list's render and the tap.
+        try session.store.settleFailedAction(id: ids[0], errorMessage: "refused", reason: .conflict, result: nil)
+        XCTAssertFalse(try session.dismissUndelivered(actionID: ids[0]))
+        XCTAssertNil(NotDeliveredModel.dismissError(ids[0]) { try session.dismissUndelivered(actionID: $0) }, "no error")
+        let row = try XCTUnwrap(try session.store.pendingActions().first { $0.id == ids[0] }, "the answer stays")
+        XCTAssertEqual(row.delivery, .settled)
+        XCTAssertEqual(row.errorMessage, "refused")
+    }
+
     func testAFailedDismissKeepsTheRowWithTheError() async throws {
         let bed = try await Bed.make(self, on: .cloudKit)
         let (session, ids) = try await listed(bed)
