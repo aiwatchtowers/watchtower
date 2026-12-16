@@ -41,9 +41,9 @@ done_when: workbench.bound
 
 ### Find your way around the workbench
 
-The window's title row carries the workbench: its name (with the sessions panel hidden, click it to switch workbench), then the **Session**, **Board** and **Watchman** tabs (and an open file's). At the right are the ⚡ automations menu, the **Analytics** icon, the split button and **…**. **…** starts with **Show in Finder**. Hovering the name shows the path.
+The window's title row carries the workbench: its name (with the sessions panel hidden, click it to switch workbench), then the **Session** and **Board** tabs (and an open file's). At the right are the ⚡ automations menu, the **Analytics** icon, the split button and **…**. **…** starts with **Show in Finder**. Hovering the name shows the path.
 
-**Session** shows a session; with none open it opens the most recent one, or starts one. **Watchman** is the [project console](../watchman-tab.md); a file's tab shows the editor, ✕ closes it. With the split on, a tab shows its view beside the other pane, and turning it off closes that pane.
+**Session** shows a session; with none open it opens the most recent one, or starts one. a file's tab shows the editor, ✕ closes it. With the split on, a tab shows its view beside the other pane, and turning it off closes that pane.
 
 Each session pane has a strip on top with the session's state dot and name and a ▾ to pick another session or start a new one, a [status chip](sessions.md#session-states), a folder chip, one button for the other mode (**Terminal** or **Workchat**), **Report** and **Review**. **Review** shows when there is something to review; see [Branch review](diff-review.md). The ▾ lists sessions in the panel's order, finished last. The [branch menu](branches.md) opens from the folder chip of the session the page follows, or the title row. In a split, a Board, Files or Analytics pane gets a like strip with a picker, expand and close.
 

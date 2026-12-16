@@ -10,7 +10,7 @@ A session stops whenever it needs you: an ask, a permission prompt, a review. Be
 <!-- learn
 id: watchman-setup-learning
 title: See how well a stand-in would decide
-text: Press **Start learning** in **Project setup**, the gear in a workbench's **Watchman** tab, to test it on your choices.
+text: Press **Start learning** in **Project setup…**, in a workbench's **…** menu, to test it on your choices.
 area: development
 level: power
 kind: feature
@@ -37,7 +37,7 @@ The verdict is **go** when at least three categories are strong and one is permi
 
 ## Using it
 
-1. Open the workbench's **Watchman** tab. The first time, a card asks who approves, [who merges](watchman-finish.md#who-merges) and the goal. Then open **Project setup** (the gear): **Learning** estimates the decisions and labelling's token cost.
+1. Open the workbench's **…** menu and choose **Project Setup…**. Hand-over asks who approves and [who merges](watchman-finish.md#who-merges); the goal is in this screen too. **Learning** estimates the decisions and labelling's token cost.
 2. Press **Start learning**. It runs in one go; the line reads "Learning… N of M".
 3. When learning is done, press **Run backtest** (the daemon also reruns it weekly). It shows one line; `watchman backtest` in a terminal prints each category, the verdict and the cost.
 4. A run that fails shows its error with **Retry**.
@@ -93,22 +93,46 @@ kind: feature
 since: 0.31.0
 -->
 
-Per project, a design, spec or plan sent for review goes to you (it waits in your asks) or to Watchman. Set it in **Project setup → Who approves**, on the setup card or on the first hand-over's sheet. A change counts from the next review; one waiting for you stays yours.
+Per project, a design, spec or plan sent for review goes to you (it waits in your asks) or to Watchman. Set it in **Project setup → Who approves**, or on the first hand-over's sheet. A change counts from the next review; one waiting for you stays yours.
 
 ### Read the night's journal
-<!-- learn: none -->
+<!-- learn
+id: watchman-night-journal
+title: Read what Watchman decided overnight
+text: Open **Inbox → Watchman** to see each night's decisions and what waits for you, merges first.
+area: development
+level: power
+kind: feature
+since: next
+replaces: [watchman-tab-journal]
+changed: The journal is back in the Inbox's **Watchman** entry.
+-->
 
-What Watchman decided, what waits for you and **OK**/**Correct…** live in each workbench's **Watchman** tab, with the project's chat: see [Watchman tab](watchman-tab.md). Home's **Journal ›** opens it; what needs your hands also stays in the Inbox as a **WAITING FOR YOU** card.
+**Inbox → Watchman** lists each night. **WAITING FOR YOU** comes first, merge cards on top, one per open merge on any workbench; below sit parked items, with **Open session**, and failures. **Decided** lists what Watchman chose, why and how sure it was (**Unsure** in this version). The scope menu narrows it to one workbench. Home's **Journal ›** opens it, and a session's **Journal** opens it filtered to that session. Home's Watchman row also says "N merges wait for you".
+
+### OK and Correct…
+<!-- learn
+id: watchman-night-feedback
+title: Teach Watchman from its night
+text: In **Inbox → Watchman**, press **OK** on a decision you agree with, or **Correct…** to say what you'd pick.
+area: development
+level: power
+kind: feature
+since: next
+replaces: [watchman-tab-feedback]
+changed: The buttons are back in the Inbox's **Watchman** entry.
+-->
+
+**OK** keeps a decision and teaches it to Watchman. **Correct…** asks what you would have decided and types it into the session, or, if it ended, starts a new one on its target (not handed to Watchman). If it can't send, you see "Not sent — …" with **Retry**. On the iPhone, use them on the decision lines in a session's Watchman chat.
 
 ## When it's empty or wrong
 
-- **No sessions handed** in the Watchman tab: no session was handed over yet.
+- **Nothing in Inbox → Watchman**: no session was handed over yet.
 - **Not measured** on a category: too few decisions yet.
 - Finish looks thin: handover asks count as questions. An agent's commit without `Co-Authored-By` can count as yours.
 
 ## Related
 
-- [Watchman tab](watchman-tab.md)
 - [Agent analytics](agent-analytics.md)
 - [Agent coach](agent-coach.md)
 
