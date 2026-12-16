@@ -44,12 +44,23 @@ func LLMPruneCutoff(now time.Time, loc *time.Location) time.Time {
 // localDayStart is the first instant of the local date y-m-d (normalised, so
 // d may be out of range). Where a DST change skips local midnight (e.g.
 // America/Santiago), time.Date lands on the day before; the day then starts
-// at the end of that zone period, the transition.
+// at the end of that zone period, the transition. Where a clock rollback
+// repeats local midnight (e.g. Antarctica/Vostok on 2023-12-18), time.Date
+// may pick the second occurrence; the day starts at the first, under the
+// previous zone's offset.
 func localDayStart(y int, m time.Month, d int, loc *time.Location) time.Time {
 	y, m, d = time.Date(y, m, d, 12, 0, 0, 0, loc).Date()
 	t := time.Date(y, m, d, 0, 0, 0, 0, loc)
 	if ty, tm, td := t.Date(); ty != y || tm != m || td != d {
 		_, t = t.ZoneBounds()
+		return t
+	}
+	if start, _ := t.ZoneBounds(); !start.IsZero() {
+		_, prevOff := start.Add(-time.Nanosecond).Zone()
+		first := time.Date(y, m, d, 0, 0, 0, 0, time.FixedZone("", prevOff))
+		if l := first.In(loc); first.Before(start) && l.Hour() == 0 && l.Minute() == 0 && l.Day() == d {
+			t = first.In(loc)
+		}
 	}
 	return t
 }
@@ -62,7 +73,10 @@ type llmDailyKey struct{ day, surface, purpose string }
 // grouped in Go; the rows are then written in one short write transaction.
 // Today is never written, and no row is deleted: a group cannot vanish,
 // since calls leave llm_calls only by the prune (at a day start, after the
-// rollup). A call whose at does not parse is skipped and counted in one log
+// rollup). A stored row is never shrunk: a past day's calls only grow (a
+// late spool import) or leave by a prune, so a recomputed group with fewer
+// calls than its row (a day an older binary's 90 × 24 h prune cut into)
+// keeps the row. A call whose at does not parse is skipped and counted in one log
 // line, so one bad row does not stop the rollup and with it the prune.
 func (db *DB) RollupLLMDaily(ctx context.Context, now time.Time, loc *time.Location) error {
 	y, m, d := now.In(loc).Date()
@@ -100,7 +114,8 @@ func (db *DB) RollupLLMDaily(ctx context.Context, now time.Time, loc *time.Locat
 		ON CONFLICT(day, surface, purpose) DO UPDATE SET
 		calls = excluded.calls, input_tokens = excluded.input_tokens,
 		cache_read_tokens = excluded.cache_read_tokens, cache_write_tokens = excluded.cache_write_tokens,
-		output_tokens = excluded.output_tokens, cost_usd = excluded.cost_usd, written_at = excluded.written_at`)
+		output_tokens = excluded.output_tokens, cost_usd = excluded.cost_usd, written_at = excluded.written_at
+		WHERE excluded.calls >= llm_daily.calls`)
 	if err != nil {
 		return fmt.Errorf("prepare llm_daily upsert: %w", err)
 	}

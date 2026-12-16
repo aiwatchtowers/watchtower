@@ -193,3 +193,68 @@ func TestLLMDaily_SkippedLocalMidnight(t *testing.T) {
 	require.Len(t, rows, 1)
 	assert.Equal(t, 1, rows[0].Calls)
 }
+
+// A day whose morning calls an older binary's 90 × 24 h prune deleted after
+// it was rolled keeps its whole row; a late-imported call still raises it.
+func TestRollupLLMDaily_NeverShrinksADay(t *testing.T) {
+	database := OpenTestDB(t)
+	ctx := context.Background()
+	now := time.Date(2026, 12, 16, 10, 0, 0, 0, llmDailyLoc)
+	day := time.Date(2026, 9, 17, 0, 0, 0, 0, llmDailyLoc)
+	require.NoError(t, database.InsertLLMCalls([]llmusage.Call{
+		costCall("m1", day.Add(1*time.Hour), "watchtower", "digest", "daemon", usd(1), nil),
+		costCall("m2", day.Add(5*time.Hour), "watchtower", "digest", "daemon", usd(1), nil),
+		costCall("e1", day.Add(20*time.Hour), "watchtower", "digest", "daemon", usd(1), nil),
+	}))
+	require.NoError(t, database.RollupLLMDaily(ctx, now, llmDailyLoc))
+	before, err := database.LLMDaily("2026-09-17", "2026-09-17", nil)
+	require.NoError(t, err)
+	require.Len(t, before, 1)
+	require.Equal(t, 3, before[0].Calls)
+
+	// The legacy prune, now − 90 × 24 h, cuts at 10:00 that day.
+	n, err := database.PruneLLMCalls(now.Add(-90 * 24 * time.Hour))
+	require.NoError(t, err)
+	require.EqualValues(t, 2, n, "the morning calls are gone")
+	require.NoError(t, database.RollupLLMDaily(ctx, now.Add(time.Hour), llmDailyLoc))
+	after, err := database.LLMDaily("2026-09-17", "2026-09-17", nil)
+	require.NoError(t, err)
+	assert.Equal(t, before, after, "the remainder does not overwrite the whole day")
+
+	// A late call of a past day (all of it still in the ledger) is counted.
+	require.NoError(t, database.InsertLLMCalls([]llmusage.Call{
+		costCall("late", time.Date(2026, 12, 14, 9, 0, 0, 0, llmDailyLoc), "watchtower", "digest", "daemon", usd(1), nil),
+	}))
+	require.NoError(t, database.RollupLLMDaily(ctx, now, llmDailyLoc))
+	rows, err := database.LLMDaily("2026-12-14", "2026-12-14", nil)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.Equal(t, 1, rows[0].Calls)
+	require.NoError(t, database.InsertLLMCalls([]llmusage.Call{
+		costCall("late2", time.Date(2026, 12, 14, 21, 0, 0, 0, llmDailyLoc), "watchtower", "digest", "daemon", usd(2), nil),
+	}))
+	require.NoError(t, database.RollupLLMDaily(ctx, now, llmDailyLoc))
+	rows, err = database.LLMDaily("2026-12-14", "2026-12-14", nil)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.Equal(t, 2, rows[0].Calls)
+	assert.InDelta(t, 3.0, rows[0].CostUSD, 1e-9)
+}
+
+// In Antarctica/Vostok the clock went back from +07 to +05 at 02:00 on
+// 2023-12-18, so local midnight that day happened twice (17:00 and 19:00
+// UTC). The day starts at the first.
+func TestLLMDaily_RepeatedLocalMidnight(t *testing.T) {
+	loc, err := time.LoadLocation("Antarctica/Vostok")
+	require.NoError(t, err)
+	first := time.Date(2023, 12, 17, 17, 0, 0, 0, time.UTC)
+	second := time.Date(2023, 12, 17, 19, 0, 0, 0, time.UTC)
+	require.Equal(t, "2023-12-18 00:00", first.In(loc).Format("2006-01-02 15:04"), "tzdata: midnight repeats")
+	require.Equal(t, "2023-12-18 00:00", second.In(loc).Format("2006-01-02 15:04"), "tzdata: midnight repeats")
+
+	got := localDayStart(2023, 12, 18, loc)
+	assert.True(t, got.Equal(first), "got %s", got.UTC())
+	// The days around it are unaffected.
+	assert.True(t, localDayStart(2023, 12, 17, loc).Equal(time.Date(2023, 12, 16, 17, 0, 0, 0, time.UTC)))
+	assert.True(t, localDayStart(2023, 12, 19, loc).Equal(time.Date(2023, 12, 18, 19, 0, 0, 0, time.UTC)))
+}
