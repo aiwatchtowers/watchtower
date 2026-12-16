@@ -403,3 +403,30 @@ func TestRollupDaily_CostInvariantEnforced(t *testing.T) {
 	assert.True(t, res.Pending)
 	assert.Empty(t, dailyRows(t, al))
 }
+
+// Codex review round 2 #5: an earlier call imported late moves a session's
+// first-call day; both days are re-rolled, so the session moves with it.
+func TestRollupDaily_FirstCallDayMoveRerollsBothDays(t *testing.T) {
+	al := rollupDB(t)
+	const wb = 1
+	putRollupSession(t, al, wb, "s", 0.2, local("2026-10-02", 12, 0))
+	now := local("2026-10-04", 9, 0)
+	_, err := RollupDaily(context.Background(), al, wb, "", now, rollupZone, 0)
+	require.NoError(t, err)
+	require.Equal(t, 1, dailyRows(t, al)["2026-10-02"].Sessions)
+
+	// The late import: the same session made a call the day before.
+	_, err = al.ApplyAgentLogBatch(agentlogdb.AgentLogBatch{
+		File:         agentlogdb.AgentLogFile{Path: "/x/s-part.jsonl", Agent: "claude", ReadOffset: 10, ParserVersion: 3},
+		ExpectOffset: -1,
+		Events: []agentlogdb.AgentLogEvent{{SessionUUID: "s", Key: "s:early", Kind: "api_call",
+			TS: local("2026-10-01", 12, 0).UTC().Format(tsLayout), Name: "claude-opus-5-5", InputTokens: 10, OutputTokens: 5,
+			CostUSD: 0.1, SrcPath: "/x/s-part.jsonl"}},
+	})
+	require.NoError(t, err)
+	_, err = RollupDaily(context.Background(), al, wb, "", now.Add(time.Hour), rollupZone, 0)
+	require.NoError(t, err)
+	rows := dailyRows(t, al)
+	assert.Equal(t, 1, rows["2026-10-01"].Sessions)
+	assert.Equal(t, 0, rows["2026-10-02"].Sessions, "the old first-call day drops the session")
+}

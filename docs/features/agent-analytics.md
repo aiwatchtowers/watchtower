@@ -246,6 +246,10 @@ Tests: `TestScan_CodexReReadOnceUnderNewParserVersion`, `TestRepriceAgentLogEven
 - Only a non-zero exit code marks a failed codex tool call; apply_patch verification failures, sandbox or approval denials and MCP errors are stored as `ok`, and the trouble block's denials cover Claude only.
 - Every scan globs the date folders once per codex row without a usable stored path, and reopens a rollout that is not the workbench's to read its cwd.
 
+## v1 limits (daily history, #3124)
+
+- Multi-folder adoption (decision #241): a deleted workbench's daily rows (`agent_log_daily`) move whole, to the workbench that adopts its last sessions. If its sessions spanned several folders and were adopted by different workbenches, the last adopter also gets the days of the sessions an earlier adopter took, and the earlier adopter re-rolls those days from their raw events, so such days can be counted twice in All.
+
 ## Contracts
 
 AGENTLOG-01..07 in `docs/inventory/agent-analytics.md`: no transcript text; each API call counts once; metrics outlive their source; only the workbench's transcripts are read; read-only on the agent's files; a session's time categories add up to its wall time; every hint cites evidence.

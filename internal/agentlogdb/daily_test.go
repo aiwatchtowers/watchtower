@@ -81,8 +81,10 @@ func TestDaySignatures_LocalDayBeforeToday(t *testing.T) {
 	got, err := d.DaySignatures(context.Background(), pid, loc, "2026-10-03")
 	require.NoError(t, err)
 	one := Signature{Calls: 1, Cost: 0.25, InputTokens: 10, OutputTokens: 5}
+	first := one
+	first.Sessions = 1 // the session's first call is on 2026-10-01
 	assert.Equal(t, map[DayAgent]Signature{
-		{"2026-10-01", "claude"}: one,
+		{"2026-10-01", "claude"}: first,
 		{"2026-10-02", "claude"}: one,
 	}, got, "today (2026-10-03) is left out")
 
@@ -102,6 +104,7 @@ func TestSignature_SameComparesTokens(t *testing.T) {
 		{Calls: 2, Cost: 1, InputTokens: 10, CacheReadTokens: 21, CacheWriteTokens: 30, OutputTokens: 40},
 		{Calls: 2, Cost: 1, InputTokens: 10, CacheReadTokens: 20, CacheWriteTokens: 31, OutputTokens: 40},
 		{Calls: 2, Cost: 1, InputTokens: 10, CacheReadTokens: 20, CacheWriteTokens: 30, OutputTokens: 41},
+		{Calls: 2, Cost: 1, InputTokens: 10, CacheReadTokens: 20, CacheWriteTokens: 30, OutputTokens: 40, Sessions: 1},
 	} {
 		assert.False(t, a.Same(b), "%+v", b)
 	}
@@ -109,6 +112,7 @@ func TestSignature_SameComparesTokens(t *testing.T) {
 
 func TestUpsertDaily_ReplacesAndSnapshotFirstWins(t *testing.T) {
 	d := openTestDB(t)
+	putCalls(t, d, 7, "p7", "2026-10-01T10:00:00Z", 0.5, "2026-10-01T10:00:00Z") // 7 owns a session
 	row := DailyRow{ProjectID: 7, Day: "2026-10-01", Agent: "claude", Calls: 2, CostUSD: 1, CostWork: 1,
 		Sig: Signature{Calls: 2, Cost: 1, InputTokens: 1, CacheReadTokens: 2, CacheWriteTokens: 3, OutputTokens: 4}, WrittenAt: "a"}
 	require.NoError(t, d.UpsertDaily([]DailyRow{row}))
@@ -145,7 +149,10 @@ func TestAdoptAgentLogSessions_MovesDailyRows(t *testing.T) {
 	_, err := d.Exec(`UPDATE agent_log_sessions SET folder_path = '/elsewhere' WHERE session_uuid = 'k1'`)
 	require.NoError(t, err)
 	putCalls(t, d, keeps, "k2", "2026-10-01T11:00:00Z", 0.5, "2026-10-01T11:00:00Z")
-	sig := Signature{Calls: 1, Cost: 0.5, InputTokens: 10, OutputTokens: 5}
+	putCalls(t, d, next, "n1", "2026-10-02T10:00:00Z", 0.5, "2026-10-02T10:00:00Z")
+	_, err = d.Exec(`UPDATE agent_log_sessions SET folder_path = '/other' WHERE session_uuid = 'n1'`)
+	require.NoError(t, err)
+	sig := Signature{Calls: 1, Cost: 0.5, InputTokens: 10, OutputTokens: 5, Sessions: 1}
 	row := func(pid int64, day string) DailyRow {
 		return DailyRow{ProjectID: pid, Day: day, Agent: "claude", Sessions: 1, Calls: 1, InputTokens: 10, OutputTokens: 5,
 			CostUSD: 0.5, CostWork: 0.5, Sig: sig, WrittenAt: "w"}
@@ -164,7 +171,39 @@ func TestAdoptAgentLogSessions_MovesDailyRows(t *testing.T) {
 	merged := row(next, "2026-10-02")
 	merged.Sessions, merged.Calls, merged.InputTokens, merged.OutputTokens = 2, 2, 20, 10
 	merged.CostUSD, merged.CostWork = 1, 1
-	merged.Sig = Signature{Calls: 2, Cost: 1, InputTokens: 20, OutputTokens: 10}
+	merged.Sig = Signature{Calls: 2, Cost: 1, InputTokens: 20, OutputTokens: 10, Sessions: 2}
 	assert.Equal(t, []DailyRow{row(keeps, "2026-10-01"), row(next, "2026-10-01"), merged}, rows,
 		"gone's rows moved (one summed); keeps still has k1, so its row stays")
+}
+
+// Codex review round 2 #3: a rollup that read a day before an adoption moved
+// the project's sessions and rows away does not write the row back.
+func TestUpsertDaily_SkipsProjectWithoutSessions(t *testing.T) {
+	d := openTestDB(t)
+	const gone, next = int64(1), int64(2)
+	putCalls(t, d, gone, "g1", "2026-10-01T10:00:00Z", 0.5, "2026-10-01T10:00:00Z")
+	row := DailyRow{ProjectID: gone, Day: "2026-10-01", Agent: "claude", Sessions: 1, Calls: 1, CostUSD: 0.5, CostWork: 0.5,
+		Sig: Signature{Calls: 1, Cost: 0.5, Sessions: 1}, WrittenAt: "w"}
+	// The rollup computed row, then the adoption committed.
+	_, err := d.AdoptAgentLogSessions(next, agentSession("x", "", 0).FolderPath, []int64{next})
+	require.NoError(t, err)
+
+	require.NoError(t, d.UpsertDaily([]DailyRow{row}))
+	rows, err := d.DailyRows(nil, "2026-01-01", "2026-12-31")
+	require.NoError(t, err)
+	assert.Empty(t, rows, "the deleted workbench's day is not recreated")
+}
+
+// Codex review round 2 #6: the per-day report reads stop when ctx is done.
+func TestAgentReportReads_StopOnCtx(t *testing.T) {
+	d := openTestDB(t)
+	putCalls(t, d, testWorkbenchID, "a", "2026-10-01T10:00:00Z", 0.5, "2026-10-01T10:00:00Z")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := d.AgentReportEventsContext(ctx, []string{"a"})
+	require.ErrorIs(t, err, context.Canceled)
+	_, err = d.AgentReportContextPartsContext(ctx, []string{"a"})
+	require.ErrorIs(t, err, context.Canceled)
+	_, err = d.AgentReportSkillListingContext(ctx, []string{"a"})
+	require.ErrorIs(t, err, context.Canceled)
 }

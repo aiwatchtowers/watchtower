@@ -161,17 +161,17 @@ func (r roller) dayRows(ctx context.Context, projectID int64, day string, sigs m
 			facts = append(facts, s.SessionUUID)
 		}
 	}
-	events, err := r.al.AgentReportEvents(uuids)
+	events, err := r.al.AgentReportEventsContext(ctx, uuids)
 	if err != nil {
 		return nil, err
 	}
 	var parts []agentlogdb.AgentContextPart
 	var listing []agentlogdb.AgentSkillListed
 	if len(facts) > 0 {
-		if parts, err = r.al.AgentReportContextParts(facts); err != nil {
+		if parts, err = r.al.AgentReportContextPartsContext(ctx, facts); err != nil {
 			return nil, err
 		}
-		if listing, err = r.al.AgentReportSkillListing(facts); err != nil {
+		if listing, err = r.al.AgentReportSkillListingContext(ctx, facts); err != nil {
 			return nil, err
 		}
 	}

@@ -179,7 +179,7 @@ CREATE TABLE agent_log_daily (
   cost_output REAL NOT NULL, cost_not_measured REAL NOT NULL, cost_wt_tools REAL NOT NULL, cost_wt_brief REAL NOT NULL,
   sig_calls INTEGER NOT NULL, sig_cost REAL NOT NULL,
   sig_input_tokens INTEGER NOT NULL, sig_cache_read_tokens INTEGER NOT NULL,
-  sig_cache_write_tokens INTEGER NOT NULL, sig_output_tokens INTEGER NOT NULL,
+  sig_cache_write_tokens INTEGER NOT NULL, sig_output_tokens INTEGER NOT NULL, sig_sessions INTEGER NOT NULL,
   written_at TEXT NOT NULL,
   PRIMARY KEY (project_id, day, agent));
 CREATE TABLE agent_log_disk_snapshots (

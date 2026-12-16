@@ -45,33 +45,37 @@ type DiskSnapshot struct {
 type DayAgent struct{ Day, Agent string }
 
 // Signature is what a day's api calls add up to: their count, cost and
-// token sums (cache write = 5m + 1h). A stored row whose signature differs
-// from the events' (a late scan, a reprice, a reparse) is recomputed.
+// token sums (cache write = 5m + 1h), and the sessions whose first api call
+// falls on the day. A stored row whose signature differs from the events'
+// (a late scan, a reprice, a reparse, an earlier call imported late that
+// moves a session's first-call day) is recomputed.
 type Signature struct {
 	Calls                                                        int
 	Cost                                                         float64
 	InputTokens, CacheReadTokens, CacheWriteTokens, OutputTokens int64
+	Sessions                                                     int
 }
 
 // Same reports whether two signatures match (costs within 1e-9).
 func (s Signature) Same(o Signature) bool {
 	return s.Calls == o.Calls && math.Abs(s.Cost-o.Cost) < 1e-9 &&
 		s.InputTokens == o.InputTokens && s.CacheReadTokens == o.CacheReadTokens &&
-		s.CacheWriteTokens == o.CacheWriteTokens && s.OutputTokens == o.OutputTokens
+		s.CacheWriteTokens == o.CacheWriteTokens && s.OutputTokens == o.OutputTokens && s.Sessions == o.Sessions
 }
 
 // DaySignatures groups the workbench's api_call events by local day in loc
 // and agent, for the days before before (YYYY-MM-DD, exclusive: today). The
 // day comes from ts parsed in Go, so it is the caller's zone; an event whose
-// ts does not parse is skipped. Read in one read-only transaction that stops
-// when ctx is done.
+// ts does not parse is skipped. A session counts on the day of its earliest
+// api call (the rollup's rule), when that day is before before. Read in one
+// read-only transaction that stops when ctx is done.
 func (d *DB) DaySignatures(ctx context.Context, projectID int64, loc *time.Location, before string) (map[DayAgent]Signature, error) {
 	tx, err := d.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, fmt.Errorf("day signatures: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	rows, err := tx.QueryContext(ctx, `SELECT e.ts, s.agent, e.cost_usd, e.input_tokens, e.cache_read_tokens,
+	rows, err := tx.QueryContext(ctx, `SELECT e.session_uuid, e.ts, s.agent, e.cost_usd, e.input_tokens, e.cache_read_tokens,
 			e.cache_write_5m_tokens + e.cache_write_1h_tokens, e.output_tokens
 		FROM agent_log_events e JOIN agent_log_sessions s ON s.session_uuid = e.session_uuid
 		WHERE s.project_id = ? AND e.kind = 'api_call'
@@ -81,14 +85,26 @@ func (d *DB) DaySignatures(ctx context.Context, projectID int64, loc *time.Locat
 	}
 	defer rows.Close()
 	out := map[DayAgent]Signature{}
+	type first struct {
+		at    time.Time
+		agent string
+	}
+	firsts := map[string]first{} // session → its earliest api call
 	for rows.Next() {
-		var ts, agent string
+		var session, ts, agent string
 		var e Signature
-		if err := rows.Scan(&ts, &agent, &e.Cost, &e.InputTokens, &e.CacheReadTokens, &e.CacheWriteTokens, &e.OutputTokens); err != nil {
+		if err := rows.Scan(&session, &ts, &agent, &e.Cost, &e.InputTokens, &e.CacheReadTokens, &e.CacheWriteTokens, &e.OutputTokens); err != nil {
 			return nil, fmt.Errorf("day signatures: %w", err)
 		}
-		day, ok := LocalDay(ts, loc)
-		if !ok || day >= before {
+		at, err := time.Parse(time.RFC3339Nano, ts)
+		if err != nil {
+			continue
+		}
+		if f, ok := firsts[session]; !ok || at.Before(f.at) {
+			firsts[session] = first{at, agent}
+		}
+		day := at.In(loc).Format(time.DateOnly)
+		if day >= before {
 			continue
 		}
 		k := DayAgent{day, agent}
@@ -103,6 +119,14 @@ func (d *DB) DaySignatures(ctx context.Context, projectID int64, loc *time.Locat
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("day signatures: %w", err)
+	}
+	for _, f := range firsts {
+		if day := f.at.In(loc).Format(time.DateOnly); day < before {
+			k := DayAgent{day, f.agent}
+			s := out[k]
+			s.Sessions++
+			out[k] = s
+		}
 	}
 	return out, nil
 }
@@ -124,12 +148,12 @@ func LocalDay(ts string, loc *time.Location) (string, bool) {
 func (d *DB) StoredSignatures(projectID int64) (map[DayAgent]Signature, error) {
 	out := map[DayAgent]Signature{}
 	err := d.agentLogRows(`SELECT day, agent, sig_calls, sig_cost, sig_input_tokens, sig_cache_read_tokens,
-		sig_cache_write_tokens, sig_output_tokens FROM agent_log_daily WHERE project_id = ?`,
+		sig_cache_write_tokens, sig_output_tokens, sig_sessions FROM agent_log_daily WHERE project_id = ?`,
 		[]any{projectID}, func(r *sql.Rows) error {
 			var k DayAgent
 			var s Signature
 			if err := r.Scan(&k.Day, &k.Agent, &s.Calls, &s.Cost, &s.InputTokens, &s.CacheReadTokens,
-				&s.CacheWriteTokens, &s.OutputTokens); err != nil {
+				&s.CacheWriteTokens, &s.OutputTokens, &s.Sessions); err != nil {
 				return err
 			}
 			out[k] = s
@@ -143,16 +167,34 @@ func (d *DB) StoredSignatures(projectID int64) (map[DayAgent]Signature, error) {
 
 // UpsertDaily writes rows (one day's, computed beforehand) in one write
 // transaction, replacing the stored rows of the same project, day and agent.
+// A row of a project that owns no session any more is skipped: an adoption
+// that committed after the rollup read the day has moved that project's
+// rows and sessions to the adopter, and writing the row back would count
+// the day twice (the adopter's next pass recomputes it). The check runs in
+// the write transaction, so it is serialised with the adoption's.
 func (d *DB) UpsertDaily(rows []DailyRow) error {
 	if len(rows) == 0 {
 		return nil
 	}
 	err := d.withTx(func(tx *sql.Tx) error {
+		owns := map[int64]bool{}
+		for _, r := range rows {
+			if _, ok := owns[r.ProjectID]; ok {
+				continue
+			}
+			var has bool
+			if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM agent_log_sessions WHERE project_id = ?)`,
+				r.ProjectID).Scan(&has); err != nil {
+				return err
+			}
+			owns[r.ProjectID] = has
+		}
 		stmt, err := tx.Prepare(`INSERT INTO agent_log_daily (project_id, day, agent, sessions, calls,
 			input_tokens, cache_read_tokens, cache_write_tokens, output_tokens,
 			cost_usd, cost_work, cost_instructions, cost_tooling, cost_output, cost_not_measured, cost_wt_tools, cost_wt_brief,
-			sig_calls, sig_cost, sig_input_tokens, sig_cache_read_tokens, sig_cache_write_tokens, sig_output_tokens, written_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			sig_calls, sig_cost, sig_input_tokens, sig_cache_read_tokens, sig_cache_write_tokens, sig_output_tokens, sig_sessions,
+			written_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(project_id, day, agent) DO UPDATE SET
 			sessions = excluded.sessions, calls = excluded.calls,
 			input_tokens = excluded.input_tokens, cache_read_tokens = excluded.cache_read_tokens,
@@ -163,17 +205,20 @@ func (d *DB) UpsertDaily(rows []DailyRow) error {
 			cost_wt_brief = excluded.cost_wt_brief, sig_calls = excluded.sig_calls, sig_cost = excluded.sig_cost,
 			sig_input_tokens = excluded.sig_input_tokens, sig_cache_read_tokens = excluded.sig_cache_read_tokens,
 			sig_cache_write_tokens = excluded.sig_cache_write_tokens, sig_output_tokens = excluded.sig_output_tokens,
-			written_at = excluded.written_at`)
+			sig_sessions = excluded.sig_sessions, written_at = excluded.written_at`)
 		if err != nil {
 			return err
 		}
 		defer stmt.Close()
 		for _, r := range rows {
+			if !owns[r.ProjectID] {
+				continue
+			}
 			if _, err := stmt.Exec(r.ProjectID, r.Day, r.Agent, r.Sessions, r.Calls,
 				r.InputTokens, r.CacheReadTokens, r.CacheWriteTokens, r.OutputTokens,
 				r.CostUSD, r.CostWork, r.CostInstructions, r.CostTooling, r.CostOutput, r.CostNotMeasured, r.CostWTTools, r.CostWTBrief,
 				r.Sig.Calls, r.Sig.Cost, r.Sig.InputTokens, r.Sig.CacheReadTokens, r.Sig.CacheWriteTokens, r.Sig.OutputTokens,
-				r.WrittenAt); err != nil {
+				r.Sig.Sessions, r.WrittenAt); err != nil {
 				return err
 			}
 		}
@@ -226,7 +271,7 @@ func (d *DB) DailyRows(projectIDs []int64, from, to string) ([]DailyRow, error) 
 	q := `SELECT project_id, day, agent, sessions, calls, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens,
 		cost_usd, cost_work, cost_instructions, cost_tooling, cost_output, cost_not_measured, cost_wt_tools, cost_wt_brief,
 		sig_calls, sig_cost, sig_input_tokens, sig_cache_read_tokens, sig_cache_write_tokens, sig_output_tokens,
-		written_at FROM agent_log_daily WHERE day >= ? AND day <= ?`
+		sig_sessions, written_at FROM agent_log_daily WHERE day >= ? AND day <= ?`
 	args := []any{from, to}
 	if len(projectIDs) > 0 {
 		q += ` AND project_id IN (?` + strings.Repeat(",?", len(projectIDs)-1) + `)`
@@ -241,7 +286,7 @@ func (d *DB) DailyRows(projectIDs []int64, from, to string) ([]DailyRow, error) 
 			&x.InputTokens, &x.CacheReadTokens, &x.CacheWriteTokens, &x.OutputTokens,
 			&x.CostUSD, &x.CostWork, &x.CostInstructions, &x.CostTooling, &x.CostOutput, &x.CostNotMeasured, &x.CostWTTools, &x.CostWTBrief,
 			&x.Sig.Calls, &x.Sig.Cost, &x.Sig.InputTokens, &x.Sig.CacheReadTokens, &x.Sig.CacheWriteTokens, &x.Sig.OutputTokens,
-			&x.WrittenAt); err != nil {
+			&x.Sig.Sessions, &x.WrittenAt); err != nil {
 			return err
 		}
 		out = append(out, x)

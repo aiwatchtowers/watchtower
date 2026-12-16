@@ -94,6 +94,12 @@ const agentReportChunk = 500
 // AgentReportEvents returns the events of the given sessions, ordered by
 // session, ts, src_path, src_offset, key.
 func (d *DB) AgentReportEvents(sessionUUIDs []string) ([]AgentReportEvent, error) {
+	return d.AgentReportEventsContext(context.Background(), sessionUUIDs)
+}
+
+// AgentReportEventsContext is AgentReportEvents with reads that stop when
+// ctx is done.
+func (d *DB) AgentReportEventsContext(ctx context.Context, sessionUUIDs []string) ([]AgentReportEvent, error) {
 	out := []AgentReportEvent{}
 	ids := slices.Clone(sessionUUIDs)
 	slices.Sort(ids) // chunks keep the overall order only when the ids are sorted
@@ -105,7 +111,7 @@ func (d *DB) AgentReportEvents(sessionUUIDs []string) ([]AgentReportEvent, error
 		for i, id := range chunk {
 			args[i] = id
 		}
-		err := d.agentLogRows(`SELECT session_uuid, kind, ts, agent_id, name, target, trigger, outcome,
+		err := d.agentLogRowsContext(ctx, `SELECT session_uuid, kind, ts, agent_id, name, target, trigger, outcome,
 			spawned_agent_id, background, duration_ms, cost_usd, cost_estimated,
 			input_tokens, output_tokens, cache_read_tokens, cache_write_5m_tokens, cache_write_1h_tokens,
 			src_path, src_offset, error_class, result_bytes, thinking_tokens, pre_tokens, post_tokens, skill
@@ -148,7 +154,7 @@ func (d *DB) AgentReportEvents(sessionUUIDs []string) ([]AgentReportEvent, error
 // agentReportByUUIDs runs query (which must end with "session_uuid IN (%s)" and
 // carry its own ORDER BY) per chunk of the sorted ids, so the overall order
 // holds.
-func (d *DB) agentReportByUUIDs(uuids []string, query string, scan func(*sql.Rows) error) error {
+func (d *DB) agentReportByUUIDs(ctx context.Context, uuids []string, query string, scan func(*sql.Rows) error) error {
 	ids := slices.Clone(uuids)
 	slices.Sort(ids)
 	for len(ids) > 0 {
@@ -158,7 +164,7 @@ func (d *DB) agentReportByUUIDs(uuids []string, query string, scan func(*sql.Row
 			args[i] = id
 		}
 		ids = ids[n:]
-		if err := d.agentLogRows(fmt.Sprintf(query, "?"+strings.Repeat(",?", n-1)), args, scan); err != nil {
+		if err := d.agentLogRowsContext(ctx, fmt.Sprintf(query, "?"+strings.Repeat(",?", n-1)), args, scan); err != nil {
 			return err
 		}
 	}
@@ -168,8 +174,14 @@ func (d *DB) agentReportByUUIDs(uuids []string, query string, scan func(*sql.Row
 // AgentReportContextParts returns the baseline parts of the given sessions,
 // ordered by session, agent id, part.
 func (d *DB) AgentReportContextParts(uuids []string) ([]AgentContextPart, error) {
+	return d.AgentReportContextPartsContext(context.Background(), uuids)
+}
+
+// AgentReportContextPartsContext is AgentReportContextParts with reads that
+// stop when ctx is done.
+func (d *DB) AgentReportContextPartsContext(ctx context.Context, uuids []string) ([]AgentContextPart, error) {
 	out := []AgentContextPart{}
-	err := d.agentReportByUUIDs(uuids, `SELECT session_uuid, agent_id, part, bytes FROM agent_log_context_parts
+	err := d.agentReportByUUIDs(ctx, uuids, `SELECT session_uuid, agent_id, part, bytes FROM agent_log_context_parts
 		WHERE session_uuid IN (%s) ORDER BY session_uuid, agent_id, part`, func(r *sql.Rows) error {
 		var p AgentContextPart
 		if err := r.Scan(&p.SessionUUID, &p.AgentID, &p.Part, &p.Bytes); err != nil {
@@ -187,8 +199,14 @@ func (d *DB) AgentReportContextParts(uuids []string) ([]AgentContextPart, error)
 // AgentReportSkillListing returns the skills listed in the given sessions'
 // context, ordered by session, skill.
 func (d *DB) AgentReportSkillListing(uuids []string) ([]AgentSkillListed, error) {
+	return d.AgentReportSkillListingContext(context.Background(), uuids)
+}
+
+// AgentReportSkillListingContext is AgentReportSkillListing with reads that
+// stop when ctx is done.
+func (d *DB) AgentReportSkillListingContext(ctx context.Context, uuids []string) ([]AgentSkillListed, error) {
 	out := []AgentSkillListed{}
-	err := d.agentReportByUUIDs(uuids, `SELECT session_uuid, skill, bytes FROM agent_log_skill_listing
+	err := d.agentReportByUUIDs(ctx, uuids, `SELECT session_uuid, skill, bytes FROM agent_log_skill_listing
 		WHERE session_uuid IN (%s) ORDER BY session_uuid, skill`, func(r *sql.Rows) error {
 		var k AgentSkillListed
 		if err := r.Scan(&k.SessionUUID, &k.Skill, &k.Bytes); err != nil {
@@ -207,7 +225,7 @@ func (d *DB) AgentReportSkillListing(uuids []string) ([]AgentSkillListed, error)
 // ordered by session, agent id.
 func (d *DB) AgentReportSubagents(uuids []string) ([]AgentSubagent, error) {
 	out := []AgentSubagent{}
-	err := d.agentReportByUUIDs(uuids, `SELECT session_uuid, agent_id, agent_type, depth, finished FROM agent_log_subagents
+	err := d.agentReportByUUIDs(context.Background(), uuids, `SELECT session_uuid, agent_id, agent_type, depth, finished FROM agent_log_subagents
 		WHERE session_uuid IN (%s) ORDER BY session_uuid, agent_id`, func(r *sql.Rows) error {
 		var a AgentSubagent
 		var fin sql.NullBool
