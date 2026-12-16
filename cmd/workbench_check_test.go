@@ -20,6 +20,7 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
+	"watchtower/internal/skills"
 	"watchtower/internal/workbenchcheck"
 )
 
@@ -101,7 +102,7 @@ func TestProj07_StopHookBlocksOnceWithTheDrift(t *testing.T) {
 	assert.Equal(t, "block", got.Decision)
 	assert.Contains(t, got.Reason, "#"+strconv.FormatInt(tid, 10))
 	assert.Contains(t, got.Reason, "branch merged is merged into main")
-	assert.Contains(t, got.Reason, `the watchtower-workbench skill's "Keeping the board in step with git"`)
+	assert.Contains(t, got.Reason, `load_skill watchtower-workbench, section "Keeping the board in step with git"`)
 	assert.NotContains(t, got.Reason, "watchtower-project")
 
 	// Claude Code is already continuing because of this hook: never block again.
@@ -114,7 +115,7 @@ func TestProj07_StopHookBlocksOnceWithTheDrift(t *testing.T) {
 	var viaCobra stopHookOutput
 	require.NoError(t, json.Unmarshal([]byte(stdout), &viaCobra), "one decision JSON object: %q", stdout)
 	assert.Equal(t, "block", viaCobra.Decision)
-	assert.Contains(t, viaCobra.Reason, "the watchtower-workbench skill's")
+	assert.Contains(t, viaCobra.Reason, "load_skill watchtower-workbench, section")
 
 	// Fixed board: silent.
 	require.NoError(t, database.UpdateTargetStatus(int(tid), "done"))
@@ -731,4 +732,12 @@ func TestWithoutCacheNotes(t *testing.T) {
 	in := []string{"keep", "/other: drift cache not saved: disk full; every check runs in full", "drift cache not saved: x; every check runs in full", "also keep"}
 	assert.Equal(t, []string{"keep", "also keep"}, withoutCacheNotes(in))
 	assert.Equal(t, []string{}, withoutCacheNotes(nil))
+}
+
+// Spec 2026-12-17: the section the Stop hook names is one load_skill serves.
+func TestStopHookReason_NamesTheBoardSection(t *testing.T) {
+	reason := stopHookReason(1, nil)
+	assert.Contains(t, reason, `load_skill watchtower-workbench, section "`+stopHookBoardSection+`"`)
+	_, ok := skills.Section(string(devpack.WorkbenchGuide()), stopHookBoardSection)
+	assert.True(t, ok, "the guide has no section %q", stopHookBoardSection)
 }

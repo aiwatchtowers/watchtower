@@ -52,7 +52,7 @@ Each tool's own description carries its arguments. Their full notes are the sect
 These sections are not in this text. Read one with `load_skill` (`name: watchtower-workbench`, `section` = the name below) at the step that needs it, and follow it as part of this skill:
 
 - `Setup` — the first prompt reads "Set up this Watchtower workbench using the watchtower-workbench skill.", or `workbench_info` shows an empty description.
-- `Design, spec and plan reviews` — before you file a review with `doc_type` `design`, `spec` or `plan`, and whenever a `Spec review of ask #N` or `Owner's thread on spec review` line arrives, `ask_owner` refuses a document for its order or a round without `changes`, or an ask carries `origin: chat`.
+- `Design, spec and plan reviews` — before you file a review with `doc_type` `design`, `spec` or `plan`, and whenever a `Spec review of ask #N` or `Owner's thread on spec review ask #N` line arrives, `ask_owner` refuses a document for its order or a round without `changes`, or an ask carries `origin: chat`.
 - `Keeping the board in step with git` — the Stop hook lists drift (`merged_but_open`, `branch_missing`, `pr_closed_unmerged`), the brief lists it (those, `done_but_unmerged`, `stale`), or a target is only partly done when its branch merges.
 - `Images` — the owner shared an image (a screenshot, a mockup) for a target.
 - `Tool reference` — a tool's full notes, when its own description leaves you unsure.

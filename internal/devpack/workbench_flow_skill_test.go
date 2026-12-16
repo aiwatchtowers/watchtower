@@ -76,7 +76,9 @@ func TestFlowSkill_SectionsMovedVerbatimFromV8(t *testing.T) {
 func TestWorkbenchSkill_CoreSectionsUnchangedFromV8(t *testing.T) {
 	v8, core := v8Skill(t), string(mustCore())
 	for _, heading := range []string{"Setup", "Images", "Keeping the board in step with git", "Blocked, or an owner decision is needed", "Board language"} {
-		assert.Equal(t, skillSection(t, v8, heading), skillSection(t, core, heading), heading)
+		// Spec 2026-12-17: Setup, Images and the git section are served on
+		// demand; the agent gets them word for word, from the guide.
+		assert.Equal(t, skillSection(t, v8, heading), skillSection(t, DeliveredWorkbenchSkill(), heading), heading)
 	}
 	for _, gone := range []string{"## Features, specs and plans", "## Working a group", "## Running a plan", "## Comment discipline",
 		"`in_review` means agents are reviewing"} {
@@ -101,6 +103,7 @@ func TestWorkbenchSkill_FolderRulesAndConditionalChecks(t *testing.T) {
 	}
 	assert.Contains(t, skillSection(t, core, "Finishing a session"), "With the finish check on (the default)")
 	assert.Contains(t, skillSection(t, core, "Tools"), "`in_review` (the work is being reviewed)")
+	assert.Contains(t, ToolReference(t), "`in_review` (the work is being reviewed)")
 }
 
 func mustCore() []byte { _, b := WorkbenchSkill(); return b }

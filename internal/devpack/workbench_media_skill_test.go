@@ -15,11 +15,11 @@ import (
 // include devpack). Watchtower never opens links (ask #1168), so the skill
 // names no link summary.
 func TestWorkbenchSkill_MediaSectionsAreData(t *testing.T) {
-	_, body := devpack.WorkbenchSkill()
-	if !strings.Contains(string(body), kb.MediaReaderLine) {
+	body := devpack.DeliveredWorkbenchSkill() // the line is in the Tool reference (spec 2026-12-17)
+	if !strings.Contains(body, kb.MediaReaderLine) {
 		t.Fatalf("the workbench skill never says %q", kb.MediaReaderLine)
 	}
-	if strings.Contains(string(body), "AI summary of a fetched public page") {
+	if strings.Contains(body, "AI summary of a fetched public page") {
 		t.Fatal("the workbench skill still names link summaries")
 	}
 }

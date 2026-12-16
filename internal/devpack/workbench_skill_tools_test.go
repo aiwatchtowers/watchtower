@@ -35,16 +35,22 @@ func TestWorkbenchSkill_NamesOnlyCurrentToolsAndServer(t *testing.T) {
 		}
 	}
 
+	// Spec 2026-12-17: the body's Tools section keeps one line per tool and
+	// the guide's Tool reference keeps the full entries; both must list
+	// exactly the tools a session has.
 	session, workbench := workbenchSessionTools()
-	named := skillToolsSectionNames(content)
-	for tool := range named {
-		if !session[tool] {
-			t.Errorf("the skill's Tools section names %s, which a workbench session does not list", tool)
+	toolsSection := content[strings.Index(content, "## Tools"):strings.Index(content, "## Sections on demand")]
+	for where, section := range map[string]string{"Tools": toolsSection, "Tool reference": devpack.ToolReference(t)} {
+		named := skillToolsSectionNames(section)
+		for tool := range named {
+			if !session[tool] {
+				t.Errorf("the skill's %s section names %s, which a workbench session does not list", where, tool)
+			}
 		}
-	}
-	for tool := range workbench {
-		if !named[tool] {
-			t.Errorf("the skill's Tools section never lists the workbench tool %s", tool)
+		for tool := range workbench {
+			if !named[tool] {
+				t.Errorf("the skill's %s section never lists the workbench tool %s", where, tool)
+			}
 		}
 	}
 }
@@ -59,13 +65,18 @@ func workbenchSessionTools() (session, workbench map[string]bool) {
 	for _, tool := range tools.ReadTools() {
 		session[tool.Name] = true
 	}
+	// The read tools every `watchtower mcp` server mounts on top
+	// (internal/mcp/server.go); load_skill is how the skill's sections on
+	// demand are read (spec 2026-12-17).
+	for _, tool := range tools.DependentReadTools(tools.ReadDeps{}) {
+		session[tool.Name] = true
+	}
 	return session, workbench
 }
 
-// skillToolsSectionNames returns every tool the skill's Tools section lists
-// (an entry may name several, separated by " / ").
-func skillToolsSectionNames(content string) map[string]bool {
-	section := content[strings.Index(content, "## Tools"):strings.Index(content, "## Setup")]
+// skillToolsSectionNames returns every tool a tool-list section lists (an
+// entry may name several, separated by " / ").
+func skillToolsSectionNames(section string) map[string]bool {
 	entry := regexp.MustCompile("(?m)^- (`[a-z_]+`(?: / `[a-z_]+`)*) —")
 	named := map[string]bool{}
 	for _, m := range entry.FindAllStringSubmatch(section, -1) {
@@ -109,8 +120,7 @@ func TestWorkbenchSkill_ExplainsBothWorkOnPrompts(t *testing.T) {
 // and no agent-specific pasted-image path. The text change shipped as pack v7
 // (the pack marker is checked by TestWorkbenchSkill_TeachesFinishingASession).
 func TestSkillText_NamesBothToolSpellings(t *testing.T) {
-	_, body := devpack.WorkbenchSkill()
-	content := string(body)
+	content := devpack.DeliveredWorkbenchSkill() // the pasted-image line is in Images (spec 2026-12-17)
 	for _, want := range []string{
 		"Claude Code shows them as `mcp__watchtower-workbench__<tool>`, Codex as `mcp__watchtower_workbench__<tool>`",
 		"`AskUserQuestion` tool is blocked here, and so is Codex's `request_user_input`",
