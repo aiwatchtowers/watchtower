@@ -212,7 +212,7 @@ Use the `add-migration` skill for the migration step (agentlog.db has its own mi
 Use the `add-migration` skill.
 
 **Files:**
-- Create: `internal/db/migrations/00234_llm_daily.sql` (spec §4 DDL + Down)
+- Create: `internal/db/migrations/00244_llm_daily.sql` (spec §4 DDL + Down)
 - Modify: `internal/db/schema.sql`, `TestAllTablesExist`, regenerate goldens: `go test ./internal/db/ -run 'TestSchemaGolden|TestDesktopTestSchema' -update`
 - Create: `internal/db/llm_daily.go`, `llm_daily_test.go`
 - Modify: `internal/daemon/llm_ledger.go`, `internal/daemon/llm_ledger_test.go`

@@ -185,7 +185,7 @@ CREATE TABLE agent_log_disk_snapshots (
   PRIMARY KEY (project_id, day));
 ```
 
-**watchtower.db migration `00234_llm_daily.sql`** (mirrored into `schema.sql`, `TestAllTablesExist` and the golden schemas):
+**watchtower.db migration `00244_llm_daily.sql`** (mirrored into `schema.sql`, `TestAllTablesExist` and the golden schemas):
 
 ```sql
 CREATE TABLE llm_daily (
@@ -334,7 +334,7 @@ The new inventory entry is **AGENTLOG-08 — Daily history is kept for good**:
 | T2 | §2 hints C4, C5, money-first ranking (D17) | `TestHintsC4_BashReads`, `TestHintsC5_Rewrites`, `TestHints_RankMoneyFirst`, the extended `TestHintsC_CiteEvidence` | T1 |
 | T3 | §3 report keys, own-AI part, weekly share | `TestAgentsReportJSON_PinnedKeys` (extended), `TestSpend_OwnAIScope`, `TestDesktopReportFixtures` (regen) | T1 |
 | T4 | §4 agentlog migration 00004, `RollupDaily`, bounded backfill, disk snapshot, AGENTLOG-08 | F1, F2, F3, F5, F6 and F12 tests, `TestAgentlog01_DailyRowsHoldNoText`, `TestOpen_SchemaAndPerms` | T1 |
-| T5 | §4 watchtower.db migration 00234, `RollupLLMDaily` before the prune | F4 test, `TestAgentlog08_PruneWaitsForRollup`, `TestRollupLLMDaily_Idempotent`, schema goldens | none |
+| T5 | §4 watchtower.db migration 00244, `RollupLLMDaily` before the prune | F4 test, `TestAgentlog08_PruneWaitsForRollup`, `TestRollupLLMDaily_Idempotent`, schema goldens | none |
 | T6 | §5 `agents history`, the All scope, markers (global coach included), before/after | `TestAgentsHistoryJSON_PinnedKeys`, `TestAgentsHistory_OneWorkbenchHasNoOwnAI`, `TestAgentsHistory_AllKeepsDisabledAndDeleted`, `TestHistoryMarkers_GlobalCoach`, `TestAgentsHistory_TodayLive`, `TestAgentsHistory_WeekMonthBuckets`, `TestHistoryMarkers_*`, `TestHistoryMarkers_TooEarly`, F11 test | T4, T5 |
 | T7 | §6 pane: decoders, switch, Bash split, donut, cache columns, Watchtower card, History button | `AgentReportDecodingTests`, `AgentAnalyticsSpendViewTests`, `AgentAnalyticsPaneViewTests` (extended), the pane's new cards registered in `DesignShotsTests` with synthetic data and looked at through `make desktop-shots` | T3 |
 | T8 | §6 History screen and center | `AgentAnalyticsHistoryCenterTests` (verb refused, picker reloads), `AgentAnalyticsHistoryViewTests` (toggles rescale, own AI greyed for one workbench), the History screen registered in `DesignShotsTests` with synthetic data and looked at through `make desktop-shots` | T6 |
