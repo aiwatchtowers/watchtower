@@ -171,7 +171,7 @@ func TestLLMDaily_SkippedLocalMidnight(t *testing.T) {
 	dstDay := time.Date(2026, 9, 6, 1, 0, 0, 0, loc)
 	require.Equal(t, "-03", dstDay.Format("-07"), "tzdata: DST starts at 00:00 on 2026-09-06")
 
-	assert.Equal(t, dstDay, localDayStart(2026, 9, 6, loc))
+	assert.Equal(t, dstDay, LocalDayStart(2026, 9, 6, loc))
 	assert.Equal(t, dstDay, LLMPruneCutoff(time.Date(2026, 12, 4, 10, 0, 0, 0, loc), loc))
 
 	// Today = the DST day: the day before is rolled whole, today never.
@@ -252,9 +252,9 @@ func TestLLMDaily_RepeatedLocalMidnight(t *testing.T) {
 	require.Equal(t, "2023-12-18 00:00", first.In(loc).Format("2006-01-02 15:04"), "tzdata: midnight repeats")
 	require.Equal(t, "2023-12-18 00:00", second.In(loc).Format("2006-01-02 15:04"), "tzdata: midnight repeats")
 
-	got := localDayStart(2023, 12, 18, loc)
+	got := LocalDayStart(2023, 12, 18, loc)
 	assert.True(t, got.Equal(first), "got %s", got.UTC())
 	// The days around it are unaffected.
-	assert.True(t, localDayStart(2023, 12, 17, loc).Equal(time.Date(2023, 12, 16, 17, 0, 0, 0, time.UTC)))
-	assert.True(t, localDayStart(2023, 12, 19, loc).Equal(time.Date(2023, 12, 18, 19, 0, 0, 0, time.UTC)))
+	assert.True(t, LocalDayStart(2023, 12, 17, loc).Equal(time.Date(2023, 12, 16, 17, 0, 0, 0, time.UTC)))
+	assert.True(t, LocalDayStart(2023, 12, 19, loc).Equal(time.Date(2023, 12, 18, 19, 0, 0, 0, time.UTC)))
 }

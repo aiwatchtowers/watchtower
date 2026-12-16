@@ -116,8 +116,12 @@ func TestParseClaude_OwnerTurnCompactionAPIErrorPRLinkCost(t *testing.T) {
 	assert.InDelta(t, 1.5, *r.Sessions["s1"].ReportedCostUSD, 1e-9)
 }
 
-func TestParseClaude_StoresNoText(t *testing.T) {
-	s := attachLine(t, "s1", "instructions", nil, "SENTINEL-CLAUDE-MD") +
+// storesNoTextFixture is a transcript of session s1 whose every text field
+// carries a SENTINEL marker (AGENTLOG-01); the daily-history guard
+// (TestAgentlog01_DailyRowsHoldNoText) reuses it through export_test.go.
+func storesNoTextFixture(t *testing.T) string {
+	t.Helper()
+	return attachLine(t, "s1", "instructions", nil, "SENTINEL-CLAUDE-MD") +
 		attachLine(t, "s1", "skill_listing", map[string]any{"names": []string{"review"}}, "SENTINEL-SKILL-DESCRIPTION") +
 		attachLine(t, "s1", "hook_blocking_error", nil, "SENTINEL-HOOK") +
 		attachLine(t, "s1", "SENTINEL-TYPE", nil, "x") +
@@ -136,6 +140,10 @@ func TestParseClaude_StoresNoText(t *testing.T) {
 			"message": map[string]any{"model": "<synthetic>", "content": []map[string]any{{"type": "text", "text": "SENTINEL-API-ERROR"}}}}) +
 		line(t, map[string]any{"type": "user", "sessionId": "s1", "uuid": "i1", "message": map[string]any{"role": "user",
 			"content": "[Request interrupted by user] SENTINEL-INTERRUPT"}})
+}
+
+func TestParseClaude_StoresNoText(t *testing.T) {
+	s := storesNoTextFixture(t)
 	r := parse(t, s, ParseOptions{})
 	require.Equal(t, int64(len("SENTINEL-CLAUDE-MD")), partsOf(r)["s1//instructions"], "the rendered text was measured")
 	require.NotEmpty(t, r.SkillListing)

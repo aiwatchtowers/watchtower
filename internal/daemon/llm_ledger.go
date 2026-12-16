@@ -33,13 +33,7 @@ func (d *Daemon) phaseLLMLedger(ctx context.Context) {
 		d.importLLMSpool("setup", llmusage.SpoolPath(root))
 	}
 
-	now, loc := time.Now(), d.loc
-	if d.llmNow != nil {
-		now = d.llmNow()
-	}
-	if loc == nil {
-		loc = time.Local
-	}
+	now, loc := d.localNow()
 	today := now.In(loc).Format("2006-01-02")
 	if d.llmRolledDay != today {
 		if err := d.db.RollupLLMDaily(ctx, now, loc); err != nil {

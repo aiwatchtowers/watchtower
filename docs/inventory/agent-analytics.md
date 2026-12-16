@@ -161,6 +161,21 @@ A Codex sub-agent's rollout is also read when, and only when, a rollout Watchtow
 
 **Locked since:** 2026-10-16
 
+## AGENTLOG-08 — Daily history is kept for good
+
+**Status:** Enforced
+
+**Observable:** No code path deletes from `agent_log_daily`, `agent_log_disk_snapshots` or `llm_daily`. The ledger prune never runs ahead of the ledger rollup. Turning analytics off or deleting a workbench leaves its daily rows and disk snapshots; a later pass (another workbench adopting the folder's sessions) neither deletes nor rewrites them. The daily rows hold counts, tokens and costs only (AGENTLOG-01 applies to them).
+
+**Why locked:** The History tab and the long-range report read only these rows once the raw events are gone; a row lost is a day of spend lost for good.
+
+**Test guards:**
+- `internal/agentlog/daily_history_test.go::TestAgentlog08_DailyRowsSurvive`
+- `internal/daemon/llm_ledger_test.go::TestAgentlog08_PruneWaitsForRollup`
+- `internal/agentlog/daily_history_test.go::TestAgentlog01_DailyRowsHoldNoText` (AGENTLOG-01 over the daily tables)
+
+**Locked since:** 2026-12-16
+
 ## Changelog
 
 - 2026-10-15 (board #297): file created, AGENTLOG-01..05.
@@ -178,3 +193,4 @@ A Codex sub-agent's rollout is also read when, and only when, a rollout Watchtow
 - 2026-11-06 (ask #507 decision D, ask #514; plan 2026-11-05-llm-transport-independence Task G8): codex rollouts are imported. AGENTLOG-04 amended to also read `$CODEX_HOME/sessions` for the workbench's codex rows only (stored path or the dated glob, own `session_meta` cwd in the workbench, longest folder wins, no symlinks), with the guards `TestAgentlog04_CodexOnlyWorkbenchRolloutsRead`, `TestAgentlog04_CodexRowWithForeignCwdNotRead`, `TestAgentlog04_CodexSymlinkSkipped`, `TestAgentlog04_CodexLongestFolderWins`, `TestAgentlog04_CodexStoredPathInSymlinkedFolderSkipped`; AGENTLOG-05's Observable covers `$CODEX_HOME` and gains its first guard `TestAgentlog05_CodexReadOnly`; AGENTLOG-01/02/06 gain `TestAgentlog01_CodexNoTranscriptText`, `TestAgentlog02_CodexForkedRolloutCountsOnce` + `TestAgentlog02_CodexRestampedForkCountsOnceAndKeepsTiming` + `TestAgentlog02_CodexResultOnlyInForkFillsPendingRow` + `TestParseCodex_TokenCountPerResponse` and `TestAgentlog06_CodexTimeAddsUp`. `agentlog.db` migration 00003 widens the `agent` CHECK to `('claude','codex')`; `TestOpen_SchemaAndPerms` now counts three migrations. Nothing relaxed.
 - 2026-11-07 (codex-parity final review, item 10): the codex api_call key gains the rollout's lineage (`api_call:codex:<lineage>/…`), so unrelated sessions with identical usage figures no longer share a row while a fork's replay still does; new guards `TestAgentlog02_CodexIdenticalFiguresAcrossSessions` and `TestAgentlog02_CodexForkReplayAfterResumedRead`. Every existing guard runs unchanged. Nothing relaxed.
 - 2026-11-10 (board #1517, ask #1132): Codex sub-agents are read through the parent's spawn link — AGENTLOG-04 sentence and guard added, AGENTLOG-02 note and guard, AGENTLOG-05 guard extended to sub-agent rollouts. Main's row-driven AGENTLOG-04 text and every existing guard unchanged. Nothing relaxed.
+- 2026-12-16 (board #3124, Task 4): agentlog.db migration 00004 adds `agent_log_daily` and `agent_log_disk_snapshots`, written only by the daemon's `phaseAgentAnalytics` (`agentreport.RollupDaily`); `TestOpen_SchemaAndPerms` now counts four migrations. AGENTLOG-08 (daily history kept for good) added with guards `TestAgentlog08_DailyRowsSurvive` and `TestAgentlog08_PruneWaitsForRollup`; AGENTLOG-01 gains `TestAgentlog01_DailyRowsHoldNoText`, which reuses the `TestParseClaude_StoresNoText` sentinel transcript: the fixture moved verbatim into the helper `storesNoTextFixture`, the guard's assertions are untouched. Nothing relaxed.

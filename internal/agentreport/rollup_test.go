@@ -1,0 +1,258 @@
+package agentreport
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/agentlogdb"
+)
+
+// rollupZone is the daemon's zone in these tests: UTC+3, so a day's bounds
+// are not UTC's.
+var rollupZone = time.FixedZone("acme", 3*3600)
+
+func rollupDB(t *testing.T) *agentlogdb.DB {
+	t.Helper()
+	al, err := agentlogdb.Open(filepath.Join(t.TempDir(), "agentlog.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = al.Close() })
+	return al
+}
+
+// local is a local time in rollupZone.
+func local(day string, h, m int) time.Time {
+	d, _ := time.Parse(time.DateOnly, day)
+	return time.Date(d.Year(), d.Month(), d.Day(), h, m, 0, 0, rollupZone)
+}
+
+// putRollupSession stores a measured claude session of workbench wb that
+// starts at its first call: per call ts, an owner turn then an api call of
+// cost cost with a cache write, a read and the baseline parts.
+func putRollupSession(t *testing.T, al *agentlogdb.DB, wb int64, id string, cost float64, calls ...time.Time) {
+	t.Helper()
+	path := "/x/" + id + ".jsonl"
+	var evs []agentlogdb.AgentLogEvent
+	for i, c := range calls {
+		ts := c.UTC().Format(tsLayout)
+		evs = append(evs,
+			agentlogdb.AgentLogEvent{SessionUUID: id, Key: fmt.Sprintf("%s:o%d", id, i), Kind: "owner_turn", Trigger: "owner",
+				TS: ts, SrcPath: path, SrcOffset: int64(2 * i)},
+			agentlogdb.AgentLogEvent{SessionUUID: id, Key: fmt.Sprintf("%s:c%d", id, i), Kind: "api_call", Name: "claude-opus-5-5",
+				TS: ts, InputTokens: 100, CacheReadTokens: 1000 * int64(i), CacheWrite5mTokens: 2000, OutputTokens: 50,
+				CostUSD: cost, SrcPath: path, SrcOffset: int64(2*i + 1)})
+	}
+	start := calls[0].UTC().Format(tsLayout)
+	_, err := al.ApplyAgentLogBatch(agentlogdb.AgentLogBatch{
+		File: agentlogdb.AgentLogFile{Path: path, Agent: "claude", ReadOffset: 10, ParserVersion: 3}, ExpectOffset: -1,
+		Sessions: []agentlogdb.AgentLogSession{{SessionUUID: id, Agent: "claude", ProjectID: &wb, FolderPath: "/w", HomeCWD: "/w",
+			SourcePath: path, StartedAt: start, EndedAt: calls[len(calls)-1].UTC().Format(tsLayout), Model: "claude-opus-5-5"}},
+		Events: evs,
+		ContextParts: []agentlogdb.AgentContextPart{{SessionUUID: id, Part: "system", Bytes: 4000},
+			{SessionUUID: id, Part: "instructions", Bytes: 2000}},
+	})
+	require.NoError(t, err)
+}
+
+func dailyRows(t *testing.T, al *agentlogdb.DB) map[string]agentlogdb.DailyRow {
+	t.Helper()
+	rows, err := al.DailyRows(nil, "0000-00-00", "9999-99-99")
+	require.NoError(t, err)
+	out := map[string]agentlogdb.DailyRow{}
+	for _, r := range rows {
+		out[r.Day] = r
+	}
+	return out
+}
+
+func rowCategories(r agentlogdb.DailyRow) float64 {
+	return r.CostWork + r.CostInstructions + r.CostTooling + r.CostOutput + r.CostNotMeasured
+}
+
+func TestRollupDaily_CatchesUpMissedDays(t *testing.T) {
+	al := rollupDB(t)
+	const wb = 3
+	for i, day := range []string{"2026-10-05", "2026-10-06", "2026-10-07", "2026-10-08", "2026-10-09"} {
+		putRollupSession(t, al, wb, "s"+day, 0.1*float64(i+1), local(day, 10, 0), local(day, 10, 2), local(day, 10, 4))
+	}
+	folder := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(folder, "CLAUDE.md"), []byte("one\ntwo\n"), 0o600))
+	now := local("2026-10-10", 9, 0)
+
+	res, err := RollupDaily(context.Background(), al, wb, folder, now, rollupZone, 0)
+	require.NoError(t, err)
+	assert.Equal(t, RollupResult{DaysWritten: 5}, res)
+
+	rows := dailyRows(t, al)
+	require.Len(t, rows, 5)
+	for i, day := range []string{"2026-10-05", "2026-10-06", "2026-10-07", "2026-10-08", "2026-10-09"} {
+		r := rows[day]
+		want := 3 * 0.1 * float64(i+1)
+		assert.Equal(t, 1, r.Sessions, day)
+		assert.Equal(t, 3, r.Calls, day)
+		assert.Equal(t, int64(150), r.OutputTokens, day)
+		assert.Equal(t, int64(6000), r.CacheWriteTokens, day)
+		assert.InDelta(t, want, r.CostUSD, 1e-9, day)
+		assert.InDelta(t, r.CostUSD, rowCategories(r), 1e-9, "%s: the categories sum to the day's cost", day)
+		assert.Positive(t, r.CostTooling, day)
+		assert.Equal(t, 3, r.SigCalls, day)
+		assert.InDelta(t, want, r.SigCost, 1e-9, day)
+		assert.Equal(t, now.UTC().Format(time.RFC3339), r.WrittenAt)
+	}
+	snaps, err := al.DiskSnapshots(wb)
+	require.NoError(t, err)
+	assert.Equal(t, []agentlogdb.DiskSnapshot{{Day: "2026-10-10", ClaudeMDBytes: 8, ClaudeMDLines: 2}}, snaps)
+
+	res, err = RollupDaily(context.Background(), al, wb, folder, now.Add(time.Hour), rollupZone, 0)
+	require.NoError(t, err)
+	assert.Equal(t, RollupResult{}, res, "nothing differs")
+}
+
+func TestRollupDaily_FailureMidwayResumes(t *testing.T) {
+	al := rollupDB(t)
+	const wb = 1
+	days := []string{"2026-10-01", "2026-10-02", "2026-10-03", "2026-10-04", "2026-10-05"}
+	for _, day := range days {
+		putRollupSession(t, al, wb, "s"+day, 0.2, local(day, 12, 0))
+	}
+	now := local("2026-10-06", 12, 0)
+	written := map[string]int{}
+	n := 0
+	r := roller{al: al, clock: time.Now, upsert: func(rows []agentlogdb.DailyRow) error {
+		n++
+		if n == 3 {
+			return errors.New("killed")
+		}
+		written[rows[0].Day]++
+		return al.UpsertDaily(rows)
+	}}
+
+	res, err := r.run(context.Background(), wb, "", now, rollupZone, 0)
+	require.ErrorContains(t, err, "killed")
+	assert.Equal(t, RollupResult{DaysWritten: 2, Pending: true}, res)
+	assert.Len(t, dailyRows(t, al), 2, "the days before the failure are complete")
+
+	res, err = r.run(context.Background(), wb, "", now, rollupZone, 0)
+	require.NoError(t, err)
+	assert.Equal(t, RollupResult{DaysWritten: 3}, res)
+	assert.Len(t, dailyRows(t, al), 5)
+	for _, day := range days {
+		assert.Equal(t, 1, written[day], "%s written once", day)
+	}
+}
+
+func TestRollupDaily_RepriceRewritesDay(t *testing.T) {
+	al := rollupDB(t)
+	const wb = 1
+	for _, day := range []string{"2026-10-01", "2026-10-02", "2026-10-03"} {
+		putRollupSession(t, al, wb, "s"+day, 0.2, local(day, 12, 0), local(day, 12, 1))
+	}
+	first := local("2026-10-04", 12, 0)
+	_, err := RollupDaily(context.Background(), al, wb, "", first, rollupZone, 0)
+	require.NoError(t, err)
+
+	_, err = al.Exec(`UPDATE agent_log_events SET cost_usd = 0.7 WHERE key = 's2026-10-02:c1'`)
+	require.NoError(t, err)
+	later := first.Add(2 * time.Hour)
+	res, err := RollupDaily(context.Background(), al, wb, "", later, rollupZone, 0)
+	require.NoError(t, err)
+	assert.Equal(t, RollupResult{DaysWritten: 1}, res)
+
+	rows := dailyRows(t, al)
+	assert.InDelta(t, 0.9, rows["2026-10-02"].CostUSD, 1e-9)
+	assert.InDelta(t, 0.9, rowCategories(rows["2026-10-02"]), 1e-9)
+	assert.Equal(t, later.UTC().Format(time.RFC3339), rows["2026-10-02"].WrittenAt)
+	for _, day := range []string{"2026-10-01", "2026-10-03"} {
+		assert.Equal(t, first.UTC().Format(time.RFC3339), rows[day].WrittenAt, "%s untouched", day)
+	}
+}
+
+func TestRollupDaily_NeverWritesToday(t *testing.T) {
+	al := rollupDB(t)
+	const wb = 1
+	now := local("2026-10-02", 1, 0)
+	putRollupSession(t, al, wb, "y", 0.2, local("2026-10-01", 23, 0))
+	putRollupSession(t, al, wb, "t", 0.2, local("2026-10-02", 0, 30))
+
+	res, err := RollupDaily(context.Background(), al, wb, "", now, rollupZone, 0)
+	require.NoError(t, err)
+	assert.Equal(t, RollupResult{DaysWritten: 1}, res)
+	rows := dailyRows(t, al)
+	require.Len(t, rows, 1)
+	assert.Contains(t, rows, "2026-10-01")
+
+	res, err = RollupDaily(context.Background(), al, wb, "", now.Add(time.Hour), rollupZone, 0)
+	require.NoError(t, err)
+	assert.Equal(t, RollupResult{}, res, "a restart later today writes nothing")
+}
+
+func TestRollupDaily_BackfillIsBounded(t *testing.T) {
+	al := rollupDB(t)
+	const wb = 1
+	first := local("2026-08-01", 12, 0)
+	for i := range 40 {
+		putRollupSession(t, al, wb, fmt.Sprintf("s%02d", i), 0.1, first.AddDate(0, 0, i))
+	}
+	now := first.AddDate(0, 0, 40)
+	for pass, want := range []RollupResult{{14, true}, {14, true}, {12, false}} {
+		res, err := RollupDaily(context.Background(), al, wb, "", now, rollupZone, 0)
+		require.NoError(t, err)
+		assert.Equal(t, want, res, "pass %d", pass+1)
+	}
+	rows := dailyRows(t, al)
+	assert.Len(t, rows, 40)
+	assert.Contains(t, rows, "2026-08-01", "oldest first")
+}
+
+func TestRollupDaily_StopsOnBudget(t *testing.T) {
+	al := rollupDB(t)
+	const wb = 1
+	for _, day := range []string{"2026-10-01", "2026-10-02", "2026-10-03"} {
+		putRollupSession(t, al, wb, "s"+day, 0.2, local(day, 12, 0))
+	}
+	clock := local("2026-10-04", 12, 0)
+	r := roller{al: al, upsert: al.UpsertDaily, clock: func() time.Time {
+		clock = clock.Add(time.Second) // every reading is one second later
+		return clock
+	}}
+	res, err := r.run(context.Background(), wb, "", local("2026-10-04", 12, 0), rollupZone, time.Second)
+	require.NoError(t, err)
+	assert.Equal(t, RollupResult{DaysWritten: 1, Pending: true}, res)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	res, err = RollupDaily(ctx, al, wb, "", local("2026-10-04", 12, 0), rollupZone, 0)
+	require.NoError(t, err)
+	assert.Equal(t, RollupResult{Pending: true}, res, "a cancelled ctx writes nothing")
+}
+
+// Review Focus 1: a session that crosses midnight splits its calls by ts and
+// counts on the day it started.
+func TestRollupDaily_SessionAcrossMidnight(t *testing.T) {
+	al := rollupDB(t)
+	const wb = 1
+	putRollupSession(t, al, wb, "late", 0.3, local("2026-10-01", 23, 30), local("2026-10-01", 23, 50), local("2026-10-02", 0, 20))
+
+	res, err := RollupDaily(context.Background(), al, wb, "", local("2026-10-03", 9, 0), rollupZone, 0)
+	require.NoError(t, err)
+	assert.Equal(t, 2, res.DaysWritten)
+	rows := dailyRows(t, al)
+	d1, d2 := rows["2026-10-01"], rows["2026-10-02"]
+	assert.Equal(t, 1, d1.Sessions)
+	assert.Equal(t, 2, d1.Calls)
+	assert.InDelta(t, 0.6, d1.CostUSD, 1e-9)
+	assert.Equal(t, 0, d2.Sessions, "the session counts on its start day")
+	assert.Equal(t, 1, d2.Calls)
+	assert.InDelta(t, 0.3, d2.CostUSD, 1e-9)
+	for _, r := range []agentlogdb.DailyRow{d1, d2} {
+		assert.InDelta(t, r.CostUSD, rowCategories(r), 1e-9, r.Day)
+	}
+	assert.Zero(t, d2.CostNotMeasured, "the day-2 call keeps the session's measured composition")
+}

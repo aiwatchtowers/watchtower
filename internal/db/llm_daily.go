@@ -38,17 +38,17 @@ type LLMDailyRow struct {
 // rollup writes it with the same totals.
 func LLMPruneCutoff(now time.Time, loc *time.Location) time.Time {
 	y, m, d := now.In(loc).Date()
-	return localDayStart(y, m, d-llmLedgerDays, loc)
+	return LocalDayStart(y, m, d-llmLedgerDays, loc)
 }
 
-// localDayStart is the first instant of the local date y-m-d (normalised, so
+// LocalDayStart is the first instant of the local date y-m-d (normalised, so
 // d may be out of range). Where a DST change skips local midnight (e.g.
 // America/Santiago), time.Date lands on the day before; the day then starts
 // at the end of that zone period, the transition. Where a clock rollback
 // repeats local midnight (e.g. Antarctica/Vostok on 2023-12-18), time.Date
 // may pick the second occurrence; the day starts at the first, under the
 // previous zone's offset.
-func localDayStart(y int, m time.Month, d int, loc *time.Location) time.Time {
+func LocalDayStart(y int, m time.Month, d int, loc *time.Location) time.Time {
 	y, m, d = time.Date(y, m, d, 12, 0, 0, 0, loc).Date()
 	t := time.Date(y, m, d, 0, 0, 0, 0, loc)
 	if ty, tm, td := t.Date(); ty != y || tm != m || td != d {
@@ -80,7 +80,7 @@ type llmDailyKey struct{ day, surface, purpose string }
 // line, so one bad row does not stop the rollup and with it the prune.
 func (db *DB) RollupLLMDaily(ctx context.Context, now time.Time, loc *time.Location) error {
 	y, m, d := now.In(loc).Date()
-	groups, err := db.readLLMDailyGroups(ctx, localDayStart(y, m, d, loc), loc)
+	groups, err := db.readLLMDailyGroups(ctx, LocalDayStart(y, m, d, loc), loc)
 	if err != nil {
 		return err
 	}

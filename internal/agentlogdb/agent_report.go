@@ -45,7 +45,19 @@ type AgentReportSession struct {
 // AgentReportSessions lists a workbench's sessions of agent ("" = every agent)
 // that started or ended at or after since, oldest first.
 func (d *DB) AgentReportSessions(projectID int64, since, agent string) ([]AgentReportSession, error) {
+	out, err := d.reportSessions(projectID, `(s.started_at >= ? OR s.ended_at >= ?) AND (? = '' OR s.agent = ?)`,
+		since, since, agent, agent)
+	if err != nil {
+		return nil, fmt.Errorf("agent report sessions: %w", err)
+	}
+	return out, nil
+}
+
+// reportSessions lists a workbench's sessions matching where (over
+// agent_log_sessions s), oldest first, with their format flags.
+func (d *DB) reportSessions(projectID int64, where string, whereArgs ...any) ([]AgentReportSession, error) {
 	out := []AgentReportSession{}
+	args := append([]any{projectID, projectID, agentReportMinParserVersion, agentReportFactsParserVersion, projectID}, whereArgs...)
 	err := d.agentLogRows(`WITH files AS (
 			SELECT s.session_uuid, f.parser_version
 			FROM agent_log_sessions s JOIN agent_log_files f ON f.path = s.source_path
@@ -62,9 +74,8 @@ func (d *DB) AgentReportSessions(projectID int64, since, agent string) ([]AgentR
 				AND NOT EXISTS (SELECT 1 FROM files WHERE files.session_uuid = s.session_uuid
 				AND files.parser_version < ?)
 		FROM agent_log_sessions s
-		WHERE s.project_id = ? AND (s.started_at >= ? OR s.ended_at >= ?) AND (? = '' OR s.agent = ?)
-		ORDER BY s.started_at, s.session_uuid`,
-		[]any{projectID, projectID, agentReportMinParserVersion, agentReportFactsParserVersion, projectID, since, since, agent, agent},
+		WHERE s.project_id = ? AND `+where+`
+		ORDER BY s.started_at, s.session_uuid`, args,
 		func(r *sql.Rows) error {
 			var s AgentReportSession
 			if err := r.Scan(&s.SessionUUID, &s.StartedAt, &s.EndedAt, &s.Model, &s.GitBranch, &s.Agent, &s.OldFormat, &s.Facts); err != nil {
@@ -73,10 +84,7 @@ func (d *DB) AgentReportSessions(projectID int64, since, agent string) ([]AgentR
 			out = append(out, s)
 			return nil
 		})
-	if err != nil {
-		return nil, fmt.Errorf("agent report sessions: %w", err)
-	}
-	return out, nil
+	return out, err
 }
 
 // agentReportChunk bounds the IN list of one events query.
