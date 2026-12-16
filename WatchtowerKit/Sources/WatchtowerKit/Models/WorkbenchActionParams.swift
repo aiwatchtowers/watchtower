@@ -329,27 +329,103 @@ public struct SessionChatOpenTiming: Codable, Hashable, Sendable {
     }
 
     /// Screen open to the first record (`chat` non-nil).
-    public let tapToRecordMs: Int?
+    public var tapToRecordMs: Int?
     /// Decoding that record.
-    public let decodeMs: Int?
+    public var decodeMs: Int?
     /// Screen open to the first appearance of the newest bubble.
-    public let firstFrameMs: Int?
+    public var firstFrameMs: Int?
     /// Screen open to its close, when it closed before the first frame.
-    public let abandonedMs: Int?
-    public let source: Source
+    public var abandonedMs: Int?
+    public var source: Source
+    // The fields below say where the open's time went (board #3119); each is additive and optional, an older hub
+    // ignores them, an older phone never sends them.
+    /// The app process's age at the tap: a small one is an open right after a launch (a relaunch, or the open
+    /// launched the app). iOS may start ("prewarm") the process long before the user opens the app, so read it beside
+    /// `launchAgeMs`.
+    public var processAgeMs: Int?
+    /// Time from this process's first return to the foreground (the launch the user saw) to the tap.
+    public var launchAgeMs: Int?
+    /// The numbers were measured by an earlier app process than the one that sends them: that process died before
+    /// its next request (they waited in the replica). Absent from an older phone and from a same-process send.
+    public var carriedOver: Bool? // swiftlint:disable:this discouraged_optional_boolean
+    /// Requests for this chat the phone did not queue between the screen's open and its first frame (or close),
+    /// because one it queued earlier still waited in the outbox (nil: none).
+    public var requestsSkipped: Int?
+    /// The app's return to the foreground in effect at the tap, when it came at most a minute before: the time from
+    /// it to the tap.
+    public var sinceActiveMs: Int?
+    /// That return's read of every zone ("wake: all zones read"), when it ended before the open was recorded; how
+    /// the read stood is `wakeRead`.
+    public var wakeMs: Int?
+    /// How that return's read of every zone stood when the open was recorded.
+    public var wakeRead: WakeRead?
+    /// What that return's socket check found (hosted relay only; nil while it ran or with no socket).
+    public var wakeSocket: WakeSocket?
+
+    /// The read of every zone on the app's return.
+    public enum WakeRead: String, Codable, Hashable, Sendable {
+        /// It ended: `wakeMs` says how long it took.
+        case done
+        /// Still running when the open's first frame came (or the open closed).
+        case running
+        /// It failed: the reads went no further.
+        case failed
+        /// None ran: the last sync was recent, only the socket was checked.
+        case skippedRecent = "skipped_recent"
+        /// It ended without reading every zone: the transport held a read (a CloudKit throttle or no engine, a relay
+        /// resync on hold). No `wakeMs`.
+        case held
+        /// The app left before it ended.
+        case left
+    }
+
+    /// The socket check of the app's return (live link R6).
+    public enum WakeSocket: String, Codable, Hashable, Sendable {
+        /// The socket answered the ping and was kept.
+        case pong
+        /// No pong in time: the socket was retired and a second one dialled.
+        case retired
+        /// No pong in time, the socket already being replaced: the reconnect loop was told to dial now.
+        case replaced
+        /// No live socket: the reconnect loop was told to dial now.
+        case noSocket = "no_socket"
+    }
 
     public init(
         tapToRecordMs: Int? = nil,
         decodeMs: Int? = nil,
         firstFrameMs: Int? = nil,
         abandonedMs: Int? = nil,
-        source: Source
+        source: Source,
+        processAgeMs: Int? = nil,
+        launchAgeMs: Int? = nil,
+        carriedOver: Bool? = nil, // swiftlint:disable:this discouraged_optional_boolean
+        requestsSkipped: Int? = nil,
+        sinceActiveMs: Int? = nil,
+        wakeMs: Int? = nil,
+        wakeRead: WakeRead? = nil,
+        wakeSocket: WakeSocket? = nil
     ) {
         self.tapToRecordMs = tapToRecordMs
         self.decodeMs = decodeMs
         self.firstFrameMs = firstFrameMs
         self.abandonedMs = abandonedMs
         self.source = source
+        self.processAgeMs = processAgeMs
+        self.launchAgeMs = launchAgeMs
+        self.carriedOver = carriedOver
+        self.requestsSkipped = requestsSkipped
+        self.sinceActiveMs = sinceActiveMs
+        self.wakeMs = wakeMs
+        self.wakeRead = wakeRead
+        self.wakeSocket = wakeSocket
+    }
+
+    /// The same numbers, marked as carried over by a later process.
+    public func carriedOverByLaterProcess() -> Self {
+        var carried = self
+        carried.carriedOver = true
+        return carried
     }
 }
 
