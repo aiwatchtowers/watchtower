@@ -8,7 +8,7 @@ description: Quality gate for Watchtower changes before any PR. Runs the local C
 You run the quality gate for Watchtower changes before any PR is opened. This skill covers four things: running the local CI mirror, running review, critically triaging every finding, and **looping until the reviewers converge on zero accepted findings**. Nothing opens to review until the loop has converged (or escalation is recorded).
 
 **Who applies fixes.** Accepted code fixes are applied inline (or by dispatching a
-`general-purpose` subagent with the triaged change list for a large batch). Triage decisions,
+`implementer` subagent with the triaged change list for a large batch). Triage decisions,
 the state of the loop, and this report are the orchestrator's own.
 
 ## When to run
