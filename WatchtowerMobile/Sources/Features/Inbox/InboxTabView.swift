@@ -45,7 +45,7 @@ struct InboxInputs {
             // No heartbeat yet is the first fetch, not an older hub.
             capability: source == nil ? InboxCapability.on : source?.capabilities?.inbox,
             hubName: env.activeSession.hubName ?? heartbeat?.macName ?? "",
-            macAway: MacReachability.of(heartbeat: source?.updatedAt, linked: env.linkedDevice != nil, now: now).asOf,
+            macAway: MacReachability.of(heartbeat: source, linked: env.linkedDevice != nil, now: now).asOf,
             grants: Grants(permissions: grant?.permissionsAllowed == true, typing: grant?.typingAllowed == true),
             now: now,
             host: TowerHost(heartbeat, device: grant?.deviceID),
