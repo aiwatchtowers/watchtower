@@ -64,14 +64,14 @@ A conflict, red checks or (unless you merge everything yourself) a branch missin
 
 ### Tasks main already covers
 <!-- learn
-id: watchman-undo-closed-task
+id: watchman-undo-in-journal
 title: Undo a task Watchman closed
 text: Watchman closes a task main already covers; **Undo** in the **Inbox → Watchman** journal reopens it.
 area: development
 level: power
 kind: tip
-since: 0.31.0
-replaces: [watchman-closes-done-tasks]
+since: next
+replaces: [watchman-undo-closed-task]
 changed: **Undo** moved from the workbench's **Watchman** tab back to the Inbox's journal.
 -->
 Watchman checks a task against what landed on main when it moves to in progress under a handed-over target, when Watchman starts a session, around a merge and once at startup. A session handed over alone checks no other tasks. This needs background AI and costs tokens: at most 10 checks per pass. It closes a task only when it can name a commit that did the work; its line in **Inbox → Watchman** shows the reason and **Undo**, which restores the earlier status unless the task changed since. A task you reopened or undid is never checked again.
