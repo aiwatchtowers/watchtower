@@ -158,9 +158,8 @@ func (c *composition) reset() {
 	if c.index == nil {
 		c.index = map[segKind]int{}
 	}
-	for _, r := range c.kinds {
-		r.pos, r.cum, r.lens = r.pos[:0], r.cum[:0], r.lens[:0]
-	}
+	c.kinds = c.kinds[:0] // a compaction drops every kind, so later calls never price them
+	clear(c.index)
 	c.total, c.scale, c.last = 0, 1, -1
 }
 
@@ -198,7 +197,28 @@ func (c *composition) fit(ctx float64, rest spendCat) {
 		c.add(seg{cat: rest, tokens: ctx - sum})
 	case sum > 0:
 		c.scale *= ctx / sum
+		if c.scale < minScale {
+			c.rebase()
+		}
 	}
+}
+
+// minScale is how far scale may shrink before rebase: growth is stored as
+// tokens / scale, so repeated drops without a compaction would overflow.
+const minScale = 1e-100
+
+// rebase folds scale into the stored values, so scale is 1 again. Rare: it
+// takes ~100 decades of drops.
+func (c *composition) rebase() {
+	for _, r := range c.kinds {
+		for i := range r.pos {
+			r.pos[i] *= c.scale
+			r.cum[i] *= c.scale
+			r.lens[i] *= c.scale
+		}
+	}
+	c.total *= c.scale
+	c.scale = 1
 }
 
 // below is r's actual tokens in the first x actual tokens of the context.
@@ -483,10 +503,13 @@ func (w *spendWalk) charge(d *DaySpend, e agentlogdb.AgentReportEvent, c *compos
 		return
 	}
 	cr := float64(e.CacheReadTokens)
-	w5 := cr + float64(e.CacheWrite5mTokens)
-	w1 := w5 + float64(e.CacheWrite1hTokens)
-	edges := [...]float64{cr, w5, w1, math.Inf(1)}
-	rates := [...]float64{r.CacheRead, r.CacheWrite5m, r.CacheWrite1h, r.Input}
+	// With mixed TTLs, Anthropic requires the 1-hour cache entries before the
+	// 5-minute ones in the prompt (prompt caching, "Mixing different TTLs"),
+	// so the written stretch is 1h first, then 5m.
+	h1 := cr + float64(e.CacheWrite1hTokens)
+	m5 := h1 + float64(e.CacheWrite5mTokens)
+	edges := [...]float64{cr, h1, m5, math.Inf(1)}
+	rates := [...]float64{r.CacheRead, r.CacheWrite1h, r.CacheWrite5m, r.Input}
 	var kinds []*kindRun
 	if c != nil {
 		kinds = c.kinds
@@ -496,10 +519,10 @@ func (w *spendWalk) charge(d *DaySpend, e agentlogdb.AgentReportEvent, c *compos
 	w.amounts = amounts
 	var raw float64
 	for i, k := range kinds {
+		w.visits++
 		if len(k.pos) == 0 {
 			continue
 		}
-		w.visits++
 		var lo float64
 		for b, end := range edges {
 			hi := c.below(k, end)
@@ -547,17 +570,17 @@ func (w *spendWalk) charge(d *DaySpend, e agentlogdb.AgentReportEvent, c *compos
 	}
 	d.Categories.Output += out * f
 	// Each reason's writes are priced where they sit in the written stretch
-	// [cr, w1) — a rewritten prefix before the new suffix — against the same
-	// 5-minute then 1-hour bands as the categories.
+	// [cr, m5) — a rewritten prefix before the new suffix — against the same
+	// 1-hour then 5-minute bands as the categories.
 	pos := cr
 	for _, i := range writeOrder {
 		t := float64(reasons[i])
 		if t <= 0 {
 			continue
 		}
-		o5 := max(min(pos+t, w5)-max(pos, cr), 0)
-		o1 := max(min(pos+t, w1)-max(pos, w5), 0)
-		d.writes[i].CostUSD += (o5*r.CacheWrite5m + o1*r.CacheWrite1h) * f
+		o1 := max(min(pos+t, h1)-max(pos, cr), 0)
+		o5 := max(min(pos+t, m5)-max(pos, h1), 0)
+		d.writes[i].CostUSD += (o1*r.CacheWrite1h + o5*r.CacheWrite5m) * f
 		pos += t
 	}
 }

@@ -1,6 +1,7 @@
 package agentreport
 
 import (
+	"fmt"
 	"math"
 	"testing"
 	"time"
@@ -406,9 +407,10 @@ func TestSpend_LinearInLaneLength(t *testing.T) {
 	assert.LessOrEqual(t, float64(two), 2.1*float64(one), "visits 5k=%d 10k=%d", one, two)
 }
 
-// TestSpend_MixedTTLWriteReasons prices each reason's tokens where they sit:
-// the rewritten prefix comes first and falls in the 5-minute band, the new
-// suffix in the 1-hour band.
+// TestSpend_MixedTTLWriteReasons prices each reason's tokens where they sit.
+// With mixed TTLs the 1-hour entries come before the 5-minute ones, so the
+// written stretch is 1h first: the rewritten prefix falls in the 1-hour band,
+// the new suffix in the rest of it and then the 5-minute band.
 func TestSpend_MixedTTLWriteReasons(t *testing.T) {
 	r := spendRates(t)
 	s := evset{}
@@ -419,9 +421,71 @@ func TestSpend_MixedTTLWriteReasons(t *testing.T) {
 	pc, nc := cacheRow(d, "prefix_changed"), cacheRow(d, "new_content")
 	assert.Equal(t, int64(1000), pc.Tokens)
 	assert.Equal(t, int64(1500), nc.Tokens)
-	assert.InDelta(t, 1000*r.CacheWrite5m, pc.CostUSD, 1e-12)
-	assert.InDelta(t, 1500*r.CacheWrite1h, nc.CostUSD, 1e-12)
+	assert.InDelta(t, 1000*r.CacheWrite1h, pc.CostUSD, 1e-12)
+	assert.InDelta(t, 500*r.CacheWrite1h+1000*r.CacheWrite5m, nc.CostUSD, 1e-12)
 	assert.InDelta(t, 1000*r.CacheWrite5m+1500*r.CacheWrite1h, pc.CostUSD+nc.CostUSD, 1e-12)
+}
+
+// TestSpend_MixedTTLCategories: the 1-hour band comes first, so a baseline
+// part sitting at the start of a written stretch is charged the 1-hour rate.
+func TestSpend_MixedTTLCategories(t *testing.T) {
+	r := spendRates(t)
+	s := evset{}
+	s.add("s1", 0, pcall("", 0, 0, 1000, 1000, 0)) // tools 1000 then instructions 1000
+	parts := []agentlogdb.AgentContextPart{part("s1", "", "tools", 1000), part("s1", "", "instructions", 1000)}
+
+	d := spendOf(s, factsOf(s), parts, nil)
+	assert.InDelta(t, 1000*r.CacheWrite1h, d.Categories.Tooling, 1e-12)
+	assert.InDelta(t, 1000*r.CacheWrite5m, d.Categories.Instructions, 1e-12)
+}
+
+// TestSpend_RepeatedDropsStayFinite: many context drops without a
+// compaction (100k, 1k, 100k, ...) keep every cost finite and summing.
+func TestSpend_RepeatedDropsStayFinite(t *testing.T) {
+	s := evset{}
+	s.add("s1", 0, pcall("", 0, 0, 1000, 0, 10))
+	for i := 1; i <= 800; i++ {
+		at := time.Duration(i) * sec
+		s.add("s1", at-sec/2, result("", "Read", "a.go", 4000))
+		if i%2 == 1 {
+			s.add("s1", at, pcall("", 0, 1000, 99000, 0, 10))
+		} else {
+			s.add("s1", at, pcall("", 0, 1000, 0, 0, 10))
+		}
+	}
+	d := spendOf(s, factsOf(s), nil, nil)
+	for _, v := range []float64{d.Categories.Work, d.Categories.Instructions, d.Categories.Tooling,
+		d.Categories.Output, d.Categories.NotMeasured, d.Tags.BashRead, d.Tags.BashOther} {
+		require.False(t, math.IsNaN(v) || math.IsInf(v, 0))
+	}
+	for _, row := range d.CacheWrites {
+		require.False(t, math.IsNaN(row.CostUSD) || math.IsInf(row.CostUSD, 0), row.Reason)
+	}
+	assert.InDelta(t, costOf(s), catSum(d.Categories), costOf(s)*1e-9)
+}
+
+// TestSpend_LinearAcrossCompactions: tool names change every compaction
+// cycle, so a lane sees ever new kinds; the kinds of earlier cycles must not
+// be priced again.
+func TestSpend_LinearAcrossCompactions(t *testing.T) {
+	visits := func(n int) int {
+		s := evset{}
+		s.add("s1", 0, pcall("", 0, 0, 1000, 0, 10))
+		for i := 1; i <= n; i++ {
+			at := time.Duration(4*i) * sec
+			s.add("s1", at, compaction(500))
+			s.add("s1", at+sec, pcall("", 0, 0, 500, 0, 10))
+			s.add("s1", at+2*sec, result("", fmt.Sprintf("tool_%d", i), "x", 400))
+			s.add("s1", at+3*sec, pcall("", 0, 500, 100, 0, 10))
+		}
+		w := &spendWalk{wtShare: map[string]float64{}, key: func(_, _ string) string { return "" }, out: map[string]*DaySpend{}}
+		w.session("s1", s["s1"])
+		assert.InDelta(t, costOf(s), catSum(w.out[""].Categories), costOf(s)*1e-9)
+		return w.visits
+	}
+	one, two := visits(2000), visits(4000)
+	require.Positive(t, one)
+	assert.LessOrEqual(t, float64(two), 2.1*float64(one), "visits 2k=%d 4k=%d", one, two)
 }
 
 // TestSpend_ZeroContextAgreesWithContext: a call with no context measured is
