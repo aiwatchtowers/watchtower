@@ -51,7 +51,7 @@ func NewAnnotateChanges(sessionEnv func() string) *Tool {
 		Name: "annotate_changes",
 		Description: "Leave the owner notes in the diff reviewer: line notes and, for a big change, chapters in " +
 			"reading order. Lines refer to the files the reviewer reads: your folder as it is now or, while it " +
-			"sits on the default branch, your task branch's last commit. Applied immediately.",
+			"sits on the default branch, your task branch's last commit. Each call replaces your earlier notes for this session. Applied immediately.",
 		InputSchema: mustSchema[annotateChangesArgs]("annotate_changes"),
 		Access:      AccessWrite,
 		Surfaces:    sessionToolSurfaces,

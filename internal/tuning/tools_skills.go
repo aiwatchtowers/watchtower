@@ -97,7 +97,7 @@ func skillTools(deps Deps) []*tools.Tool {
 				"not_measured = cannot be counted, or empty while measuring; verdict_value, decided_at; measure_from: a repo_* "+
 				"edit counts from the owner's commit, empty = not committed; reverts_id: a cut of that proposal), the signal it "+
 				"is judged on (signal, signal_arg, signal_label; empty before coach v2) and context_baseline/context_value. "+
-				"Analytics → Accepted edits dot: grey for rolled_back or no_effect, green for works, hollow ring for "+
+				"Analytics → Accepted edits dot: grey for rolled_back whatever its verdict, or no_effect; green for works, hollow ring for "+
 				"not_measured, else yellow.",
 			func(_ context.Context, d *db.DB, _ tools.Binding, a listProposalsArgs) (any, error) {
 				return listCoachProposals(d, a)

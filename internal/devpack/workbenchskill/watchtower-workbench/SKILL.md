@@ -10,7 +10,7 @@ This folder is bound to a Watchtower workbench. The owner follows the work in th
 
 The tools come from the `watchtower-workbench` MCP server: Claude Code shows them as `mcp__watchtower-workbench__<tool>`, Codex as `mcp__watchtower_workbench__<tool>`. They act only on this workbench and apply at once: write only what you would say out loud to the owner. Every write takes a one-sentence `reason`.
 
-At session start a hook prints the brief (board, new comments, answered asks, folder rules): act on answered asks and new owner comments first. How the work is organised is the methodology's: the `watchtower-flow` skill if used, and the folder rules.
+At session start a hook prints the brief: act on answered asks and new owner comments first. The methodology is the `watchtower-flow` skill if used, and the folder rules.
 
 **The guide.** Where a line says "read topic `x` with `workbench_guide`", call it with that topic right before that step (again after a compaction). If it fails, say so and follow this file.
 
@@ -36,7 +36,7 @@ At session start a hook prints the brief (board, new comments, answered asks, fo
 
 ## Setup
 
-When asked to "Set up this Watchtower workbench…" or `workbench_info` shows an empty description, read topic `setup` with `workbench_guide`.
+When asked to "Set up this Watchtower workbench…" or `workbench_info` shows an empty description, read topic `setup` with `workbench_guide`. Create no targets before the owner agrees to your proposed board.
 
 ## Folder rules
 

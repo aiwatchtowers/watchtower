@@ -313,7 +313,7 @@ func targetInputs(items []newTargetItem, folders []sql.NullInt64) []db.Workbench
 
 type updateTargetArgs struct {
 	TargetID int64  `json:"target_id" jsonschema:"the workbench target to change"`
-	Status   string `json:"status,omitempty" jsonschema:"todo | in_progress | in_review | blocked | done | dismissed"`
+	Status   string `json:"status,omitempty" jsonschema:"todo | in_progress | in_review (being reviewed) | blocked | done | dismissed"`
 	// Column moves the card to a board column (PROJ-19): nil leaves it.
 	Column   *string  `json:"column,omitempty" jsonschema:"a board column (title from the brief or workbench_info, or id); sets the status to its category; \"\" = first column of its status"`
 	Progress *float64 `json:"progress,omitempty" jsonschema:"0.0 to 1.0; set after status (a status change resets a leaf's progress)"`
