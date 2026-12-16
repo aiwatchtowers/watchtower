@@ -115,6 +115,21 @@ section and every moved section have a pointer.
 - **Old server, new skill:** impossible — the same binary installs the skill and serves
   `load_skill`. **New server, old (edited) skill:** the old skill never asks for a section.
 - **Section renamed later:** the pointer test fails the build.
+- **Section lost to a compaction, then a findings or thread line arrives:** the body (put
+  back after every compaction) names that line as a trigger, so the agent loads the
+  section again before it acts. Test: `TestWorkbenchSkill_ReviewPointerFiresOnTheTypedLines`
+  builds the real lines with `asks.SpecReviewLine(7, 1, 2)` and
+  `asks.SpecReviewQuestionLine(7, 3, "q")`, takes each line's text up to the first `#`
+  (`Spec review of ask #`, `Owner's thread on spec review ask #`), and requires the body's
+  pointer bullet for `Design, spec and plan reviews` — the same bullet, not anywhere in
+  the body — to contain each prefix. A reworded line or a pointer that drops a trigger
+  fails it. What the test cannot prove is that a model obeys the text; that is the same
+  for every rule in the skill.
+- **Board drift after a compaction:** the Stop hook's own text names the section
+  (`TestStopHookReason_NamesTheBoardSection` in `cmd`), and the body's `Board and git`
+  pointer names `branch_missing` and `done_but_unmerged` as the kinds the hook prints
+  (`TestWorkbenchSkill_BoardPointerNamesTheDriftKinds`, reading `workbenchcheck.KindBranchMissing` and
+  `KindDoneUnmerged`, not a copied string).
 - **Writers:** none; the guide is embedded and read-only, no race.
 
 ## Guard tests
@@ -145,6 +160,8 @@ instead of the body's, with the same assertions. This is the owner decision aske
 | a section of a persona skill; an unknown section lists the sections | `internal/tools/skills_test.go` |
 | body ∪ guide holds every v29 section's text (nothing lost) | `internal/devpack` |
 | every pointer in the body names a guide section, every guide section has a pointer | `internal/devpack` |
+| the review pointer fires on the typed lines (see Failure modes: `TestWorkbenchSkill_ReviewPointerFiresOnTheTypedLines`), and also names `origin: chat` and the filing step (`doc_type` `design`, `spec` or `plan`) (finding ck:8627446cbf87) | `internal/devpack` |
+| the Stop hook text names `Keeping the board in step with git`; the board pointer names the drift kinds from their constants | `cmd`, `internal/devpack` |
 | the body is at most 24 000 bytes | `internal/devpack` |
 
 ## User guide
@@ -158,6 +175,7 @@ keeps its old full text. The Stop hook line names `load_skill` (no guide page qu
 
 - Delivery through the existing `load_skill` with `section`, not a new tool — ask #2708 (reviewer finding).
 - Review rounds and per-tool "when" hints stay in the body — ask #2708.
+- The typed lines (`asks.SpecReviewLine`, `SpecReviewQuestionLine`) are not changed to name the section themselves: they have a Swift twin pinned by golden testdata and a dozen Go/Swift tests; the pointer in the body plus the test on the real lines covers the case without that churn.
 - The cut is −32 %, not −50 %: the price of the line above — ask #2708 (finding ag:74ac933692dd).
 - The spec/plan author loop moves to the guide, with a pointer on filing and on every arriving findings / owner-thread line (finding da:081ffc8fab5a) — owner to confirm in this review; the alternative is keeping its bullet (~1 600 bytes) in the body.
 - Guards keep their assertions, only their source moves to the guide — this review.
