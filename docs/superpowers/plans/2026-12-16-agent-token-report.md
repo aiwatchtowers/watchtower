@@ -23,7 +23,7 @@
 - JSON keys are added, never renamed or removed.
 - Hint ranking: `estimate_usd`, then `estimate_ms`, then `estimate_tokens` (D17).
 - Watchtower's own AI = `llm_calls` with surface `watchtower` or `workbench`; it is global and never added to one workbench's numbers (D11, D12).
-- Desktop views use the DesignKit and `docs/design/desktop-style-guide.md`; palette from `AgentAnalyticsPalette` (work `#338ced`, instructions `#e76624`, tooling `#00a888`, output `#d28e05`, watchtower `#e24d8b`; not measured = the kit's neutral grey).
+- Desktop views use the DesignKit and `docs/design/desktop-style-guide.md` (no hex/RGB colours, `kit_no_rgb_color`): `AgentAnalyticsPalette` gains `color(forCategory:)` with system colours that stand for the mockup's hues — work `.blue`, instructions `.orange`, tooling `.teal`, output `.yellow`, watchtower `.pink`, not measured `.gray`. Pickers are `KitSegmentedPicker`; empty, loading-failed and needs-update states are `FeatureEmptyState`.
 - Inner loop per task: `go test ./internal/<pkg>` / `make test-swift FILTER=…` / `make lint-diff`, and for Swift `make lint-swift`. Full gate once per phase by the controller.
 - Tests never wait on wall-clock; time comes from an injected `now`/`time.Location`.
 
@@ -53,6 +53,7 @@
   - `type CacheWriteRow struct{ Reason string; Writes int; Tokens int64; CostUSD float64 }` json `reason, writes, tokens, cost_usd`. Reasons in this order: `session_start, subagent_start, after_compaction, pause_1h, pause_5m, new_content, prefix_changed`.
   - `type SpendTags struct{ WTTools, WTBrief, BashRead, BashOther float64 }` (USD; not serialised directly).
   - `type DaySpend struct{ Categories SpendCategories; Tags SpendTags; CacheWrites []CacheWriteRow }`.
+  - `func SpendBySession(sessions []agentlogdb.AgentReportSession, events map[string][]agentlogdb.AgentReportEvent, parts []agentlogdb.AgentContextPart, skills []agentlogdb.AgentSkillListed) map[string]*DaySpend` — the same walk keyed by session uuid (Tasks 2 and 3 use it).
   - `func Spend(sessions []agentlogdb.AgentReportSession, events map[string][]agentlogdb.AgentReportEvent, parts []agentlogdb.AgentContextPart, skills []agentlogdb.AgentSkillListed, bucket func(ts string) string) map[string]*DaySpend` — keyed by `bucket(call.ts)`; the pane passes `func(string) string { return "" }`, the rollup passes a local-day key.
   - Constants: `codeReadPrograms = []string{"cat","sed","head","tail","grep","rg","find","ls","wc","awk"}`, `newContentSlack = 0.05`, `pause5m = 5*time.Minute`, `pause1h = time.Hour`.
   - `PartShare.CostUSD float64 json:"cost_usd"`, `GrowthRow.CostUSD float64 json:"cost_usd"`, `GrowthRow.Split []GrowthSplit json:"split,omitempty"` with `GrowthSplit{Kind string json:"kind"; Tokens int64; CostUSD float64}` (`code_read`, `other`), set only on the `Bash` row.
@@ -79,7 +80,7 @@ next api_call: Δ = ctx − ctx(prev)
   reason if write>0: gap(ts−prev.ts) > 1h → pause_1h; > 5m → pause_5m;
          write ≤ Δ·(1+newContentSlack) → new_content; else new_content for Δ, prefix_changed for the excess
 charge: walk segs from start: first cache_read tokens × CacheRead, next cw5m × CacheWrite5m, next cw1h × CacheWrite1h,
-        rest × Input; output × Output → Output.  Unknown model → RateSet{1,5,0.1,1.25,2} (relative weights).
+        rest × Input; output × Output → Output.  Unknown model (no RateSet) → the whole call's cost_usd goes to NotMeasured (no invented weights); its tokens still move the composition.
 scale: every per-call category/tag amount × (call.cost_usd / sum of raw amounts); raw sum 0 → nothing added.
 cache row: writes++, tokens += write tokens, cost_usd += scaled write cost of that reason.
 ```
@@ -94,11 +95,11 @@ The growth split must come from the same code `Context` uses: extract `attribute
   - `TestSpend_BashSplit`: `Bash` targets `grep foo`, `go test ./x` → `BashRead` and `BashOther` both > 0, and `Context(...)`'s `Bash` growth row has `split` with `code_read` and `other`.
   - `TestSpend_WatchtowerTags`: a `mcp__watchtower-workbench__get_target` result → `WTTools > 0`; a `hooks` part and a listed skill `watchtower-flow` → `WTBrief > 0`.
   - `TestSpend_NoBaselineIsNotMeasured`, `TestSpend_Codex` (agent codex, no parts → first ctx in NotMeasured).
-  - `TestSpend_ZeroCostCall`, `TestSpend_InterleavedLanes` (Review Focus 2, 4).
+  - `TestSpend_ZeroCostCall`, `TestSpend_InterleavedLanes` (Review Focus 2, 4), `TestSpend_UnknownModelIsNotMeasured` (cost 1.0 on model `acme-x` → NotMeasured 1.0, composition still grows).
   - `TestPricing_RatesBothTables` in `pricing_test.go`: `claude-opus-5-5` and `gpt-6-sol` known; `Rates` agrees with `Cost` on a sample call.
   - `TestContext_PartAndGrowthCost`: `Context` rows carry `cost_usd` > 0 that sum (parts + growth) ≤ total cost.
 - [ ] **Step 2:** `go test ./internal/agentreport ./internal/pricing -run 'Spend|Rates|PartAndGrowthCost'` → FAIL (undefined).
-- [ ] **Step 3:** Implement `pricing.Rates`, `splitGrowth` (refactor), `Spend`, the context costs and the Bash split. `Context` gets the costs by calling `Spend` with a constant bucket and reading per-part/per-source amounts — add `PartUSD map[string]float64` and `SourceUSD map[string]float64` (unexported fields on `DaySpend`) for that.
+- [ ] **Step 3:** Implement `pricing.Rates`, `splitGrowth` (refactor), `Spend`, `SpendBySession`, the context costs and the Bash split. `Context`'s own walk changes only by the `splitGrowth` extraction; the costs are attached after it by `func attachContextCosts(c *ContextReport, d *DaySpend)`, which reads the walk's per-part and per-source amounts (unexported `partUSD`, `sourceUSD map[string]float64` on `DaySpend`). `BuildOverview` and `BuildSession` call it. The cost fields are what spec §3 adds; no existing field changes.
 - [ ] **Step 4:** `go test ./internal/agentreport ./internal/pricing` → PASS (incl. every existing `TestContext_*`, `TestTimeModel_*`, AGENTLOG-06 guards). `make lint-diff` clean.
 - [ ] **Step 5:** Commit `feat(agentreport): spend walk — cost by category and cache-write reason (#3124)`.
 
@@ -109,7 +110,7 @@ The growth split must come from the same code `Context` uses: extract `attribute
 **Files:** Modify `internal/agentreport/hints.go`, `internal/agentreport/i18n.go` (en + ru strings), `internal/agentreport/hints_test.go`; `internal/agentreport/build.go` (pass the spend to `Hints`).
 
 **Interfaces:**
-- Consumes: `DaySpend` from Task 1 (`Tags.BashRead`, `CacheWrites`), and per-session spend for evidence: `Spend(... bucket = func(_ string) string { return sid })` is not enough (bucket is by ts) — add `func SpendBySession(...) map[string]*DaySpend` (same walk, keyed by session uuid) in `spend.go`.
+- Consumes: `DaySpend` and `SpendBySession` from Task 1 (`Tags.BashRead`, `CacheWrites`; per-session amounts for evidence).
 - Produces: hint ids `C4`, `C5`; constants `BashReadUSDMin = 5.0`, `BashReadSaveShare = 0.5`, `RewriteUSDMin = 5.0` (USD per week).
 
 - [ ] **Step 1: Failing tests:**
@@ -120,12 +121,12 @@ The growth split must come from the same code `Context` uses: extract `attribute
   - Estimates scale to a week: period days from `since..now`, `usd × 7 / days`.
 - [ ] **Step 2:** `go test ./internal/agentreport -run 'HintsC4|HintsC5|RankMoneyFirst|HintsC_CiteEvidence'` → FAIL.
 - [ ] **Step 3:** Implement; change the sort in `Hints` to `cmp.Or(cmp.Compare(b.EstimateUSD, a.EstimateUSD), cmp.Compare(b.EstimateMS, a.EstimateMS), cmp.Compare(b.EstimateTokens, a.EstimateTokens))`. Add i18n strings `c4.finding/c4.action/c5.finding/c5.action` in both languages (`TestI18n_*` checks parity).
-- [ ] **Step 4:** `go test ./internal/agentreport` → PASS. `make lint-diff`.
+- [ ] **Step 4:** `go test ./internal/agentreport -run TestDesktopReportFixtures -update` (the hint order and C4/C5 can change the synthetic fixtures), then `go test ./internal/agentreport` → PASS; `make test-swift FILTER=AgentReportDecodingTests` → PASS. `make lint-diff`.
 - [ ] **Step 5:** Commit `feat(agentreport): hints for code read through Bash and cache re-writes, money-first ranking (#3124)`.
 
 ### Task 3: Report JSON `spend`, Watchtower card data, fixtures, Swift decoders
 
-**Depends on:** Task 1
+**Depends on:** Task 1, Task 2 (both touch `build.go` and the Desktop fixtures; run after Task 2 is merged into the umbrella)
 
 **Files:**
 - Modify: `internal/agentreport/build.go` (`Overview.Spend`), create `internal/agentreport/watchtower_cost.go` (+ `_test.go`)
@@ -177,13 +178,14 @@ Use the `add-migration` skill for the migration step (agentlog.db has its own mi
   - `func (d *DB) StoredSignatures(projectID int64) (map[DayAgent]Signature, error)`
   - `func (d *DB) UpsertDaily(rows []DailyRow) error` — one `BEGIN IMMEDIATE` tx for one day's rows, `ON CONFLICT(project_id, day, agent) DO UPDATE`.
   - `func (d *DB) SnapshotDisk(projectID int64, day string, s DiskSnapshot) error` — `ON CONFLICT DO NOTHING`.
+  - `func (d *DB) AgentDaySessions(projectID int64, from, to string) ([]AgentReportSession, error)` — sessions with at least one event in `[from, to)` (both bounds, unlike `AgentReportSessions`); the rollup loads only their events and keeps the calls of that day by `ts`.
   - `func (d *DB) DailyRows(projectIDs []int64, from, to string) ([]DailyRow, error)`, `func (d *DB) DailyProjects() ([]int64, error)`, `func (d *DB) DiskSnapshots(projectID int64) ([]DiskSnapshot, error)` (for Task 6).
   - `type DayAgent struct{ Day, Agent string }`, `type Signature struct{ Calls int; Cost float64 }` (cost compared with `math.Abs(a−b) < 1e-9`).
 - `agentreport`:
   - `const RollupDaysPerPass = 14`
   - `func RollupDaily(ctx context.Context, al *agentlogdb.DB, projectID int64, folder string, now time.Time, loc *time.Location, budget time.Duration) (RollupResult, error)`; `RollupResult{DaysWritten int; Pending bool}`.
-  - Steps: signatures → differing days sorted oldest first → for each (≤14, stop on budget or ctx): load the sessions touching the day (`AgentReportSessions` by window `[day, day+1)` with the existing `since` semantics, plus events), run `Spend` with a local-day bucket, keep only that day, build rows per agent, `UpsertDaily`. Then `SnapshotDisk(today, diskSizes(folder))`.
-- `daemon`: in `phaseAgentAnalytics`, after each workbench's scan, call `RollupDaily` when `d.lastRollup[id]` is not today **or** the last result was `Pending`; store both in a `map[int64]rollupState` guarded like the other daemon fields. Budget = what is left of `per`.
+  - Steps: signatures → differing days sorted oldest first → for each (≤14, stop on budget or ctx): load the sessions touching the day (`AgentDaySessions(day start, next day start)` in the zone, plus their events), run `Spend` with a local-day bucket, keep only that day, build rows per agent, `UpsertDaily`. Then `SnapshotDisk(today, diskSizes(folder))`.
+- `daemon`: in `phaseAgentAnalytics`, after each workbench's scan, call `RollupDaily` when `d.lastRollup[id]` is not today **or** the last result was `Pending`; store both in a `map[int64]rollupState` guarded like the other daemon fields. The rollup has its own budget, not the scan's leftover: `agentAnalyticsBudget` (30 s) splits into `scanBudget = 20 s` and `rollupBudget = 10 s`, each divided by the number of workbenches; a long scan never starves the rollup.
 
 - [ ] **Step 1: Failing tests** (synthetic events written with the package's test helpers, injected `now` and `time.FixedZone`):
   - `TestOpen_SchemaAndPerms` expects 4 migrations.
@@ -196,6 +198,8 @@ Use the `add-migration` skill for the migration step (agentlog.db has its own mi
   - `TestAgentlog08_DailyRowsSurvive` (F6): disable analytics and delete the workbench row in watchtower.db, run a scan + rollup pass → daily and snapshot rows still there.
   - `TestAgentlog01_DailyRowsHoldNoText`: run the sentinel fixture of `TestParseClaude_StoresNoText` through scan + rollup; no sentinel in any column of the two new tables.
   - `TestPhaseAgentAnalytics_RollsUpOncePerDay`: two cycles on the same day → one rollup; a `Pending` result → rollup again next cycle.
+  - `TestPhaseAgentAnalytics_RollupHasOwnBudget`: a fake scan that uses its whole budget → the rollup still runs with `rollupBudget / n`.
+  - `TestAgentDaySessions_Window`: a session that started 3 days before `from` with one call inside the window is returned; one with no call inside is not.
 - [ ] **Step 2:** `go test ./internal/agentlogdb ./internal/agentreport ./internal/daemon -run 'Rollup|Agentlog08|DailyRowsHoldNoText|SchemaAndPerms|RollsUpOncePerDay'` → FAIL.
 - [ ] **Step 3:** Migration (add-migration skill), then `daily.go`, `rollup.go`, the daemon hook, AGENTLOG-08 in `docs/inventory/` (contract text = spec "Guard tests" section; guards `TestAgentlog08_DailyRowsSurvive`, `TestAgentlog08_PruneWaitsForRollup`).
 - [ ] **Step 4:** `go test ./internal/agentlogdb ./internal/agentreport ./internal/daemon` → PASS, AGENTLOG-01..07 guards unchanged and green. `make lint-diff`.
@@ -216,12 +220,13 @@ Use the `add-migration` skill.
 **Interfaces:**
 - `func (db *DB) RollupLLMDaily(ctx context.Context, now time.Time, loc *time.Location) error` — reads `llm_calls` with `at ≥ local midnight of now−89d` and `< local midnight of today` (read-only tx), groups in Go by local day, surface, purpose-or-`process:<name>`; then one write tx of `INSERT … ON CONFLICT(day, surface, purpose) DO UPDATE` for every group. No DELETE (AGENTLOG-08); a group cannot vanish, since calls leave only by the prune, after their day is rolled.
 - `type LLMDailyRow struct{ Day, Surface, Purpose string; Calls int; InputTokens, CacheReadTokens, CacheWriteTokens, OutputTokens int64; CostUSD float64 }`; `func (db *DB) LLMDaily(from, to string, surfaces []string) ([]LLMDailyRow, error)` (for Task 6).
-- `phaseLLMLedger`: after the 24 h check and **before** `d.lastLLMPrune = now`, call `RollupLLMDaily`; on error log and `return` without setting `lastLLMPrune` (the next cycle retries both). Daemon time zone = `time.Local`, injected via a `d.loc` field defaulting to `time.Local` for tests.
+- `phaseLLMLedger`: the rollup runs on its own day clock, not the prune's 24 h timer: after the spool import, when `d.llmRolledDay` (local `YYYY-MM-DD`) differs from today, call `RollupLLMDaily`; on success set `d.llmRolledDay = today`. The prune keeps its 24 h timer but runs only when `d.llmRolledDay == today` (the rollup succeeded today); otherwise it is skipped and `lastLLMPrune` is left as is. So yesterday lands in `llm_daily` on the first cycle after midnight. Daemon time zone = `time.Local`, injected via a `d.loc` field for tests.
 
 - [ ] **Step 1: Failing tests:**
   - `TestRollupLLMDaily_Idempotent`: two runs → same rows; cost = reported when non-zero else estimate.
   - `TestRollupLLMDaily_NeverWritesToday`.
   - `TestPhaseLLMLedger_RollupFailureSkipsPrune` (F4): a closed/locked table makes the rollup fail → no row pruned, `lastLLMPrune` still zero.
+  - `TestPhaseLLMLedger_RollsUpAfterMidnight`: the prune ran at 23:00; a cycle at 00:05 with an injected clock writes yesterday's row although the prune timer has not expired.
   - `TestAgentlog08_PruneWaitsForRollup`: a 95-day-old call and a 30-day-old call → after the phase the 30-day day row exists before its call could ever be pruned, and the prune deletes only the 95-day call.
   - `TestAllTablesExist` lists `llm_daily`.
 - [ ] **Step 2:** `go test ./internal/db ./internal/daemon -run 'LLMDaily|RollupFailureSkipsPrune|PruneWaitsForRollup|AllTablesExist'` → FAIL.
@@ -246,7 +251,7 @@ Use the `add-migration` skill.
 - All scope: projects = `DailyProjects()` ∪ projects with events today (deleted and disabled included, D19).
 - Markers (`markers.go`): `claude_md` / `rules` from consecutive `DiskSnapshots` differences (label `CLAUDE.md +N / −N lines`, `rules changed`); `skills` from consecutive main-lane listing sets of sessions (`AgentReportSkillListing`) (`skill X added` / `skill X removed`, one marker per changed session start, labels joined by ", ", cut to 80 chars); `coach` from `CoachDecisions` (title cut to 80, `global:` prefix when `workbench_id` NULL). All view: only global coach markers.
 - Before/after: same agent filter; sessions started in `[at−7d, at)` and `[at, at+7d)` (after includes today live); median `cost_usd` per session; either side < 5 → `effect_pct: null`. Session cost per session: from `agent_log_events` (kept forever), not from daily rows.
-- CLI: `agents history [--workbench N] --by day|week|month [--agent all|claude|codex] [--json]`; opens agentlog.db through `openAgentsDBs` read paths (no write; migrations are applied by `Open` as today). Text output: one line per bucket.
+- CLI: `agents history [--workbench N] --by day|week|month [--agent all|claude|codex] [--json]`; opens both DBs through `openAgentsDBs` like `agents report` (the Desktop's poll today): `Open` applies a pending migration, which is the same binary and the same migrations as the daemon that ships with it; the verb itself issues no write, and calls no `moveAgentLogRows`. Text output: one line per bucket.
 
 - [ ] **Step 1: Failing tests:**
   - `TestAgentsHistoryJSON_PinnedKeys` (cmd): exact key lists of the top level, bucket, totals, marker.
@@ -273,7 +278,7 @@ Use the `add-migration` skill.
 - Watchtower card: this workbench's part (tools + brief, share, 8-week sparkline `LineMark`), separate line "All of Watchtower: $X · Y % of all agents' spend" (D12).
 - Context switch: `@State var unit: Unit = .tokens` (`.tokens`, `.cost`), every number of the block flips; Bash row disclosure shows "code read (cat, sed, grep, …)" and "tests, builds, git".
 
-- [ ] **Step 1: Failing tests:** `AgentAnalyticsSpendViewTests`: hides Not measured at 0, shows it above 0; prefix_changed column hidden at 0; categories legend order Work, Output, Instructions, Tooling. `AgentAnalyticsPaneViewTests`: no spend → none of the new cards; the switch flips a Bash row from tokens to $.
+- [ ] **Step 1: Failing tests:** `AgentAnalyticsSpendViewTests`: hides Not measured at 0, shows it above 0; prefix_changed column hidden at 0; categories legend order Work, Output, Instructions, Tooling; `testZeroSpendShowsEmptyState` (all categories 0, `cache_writes: []`) → a `FeatureEmptyState`, no chart, and the Watchtower card's shares read "0 %" (no NaN). `AgentAnalyticsPaneViewTests`: no spend → none of the new cards; the switch flips a Bash row from tokens to $.
 - [ ] **Step 2:** `make test-swift FILTER='AgentAnalyticsSpendViewTests|AgentAnalyticsPaneViewTests'` → FAIL.
 - [ ] **Step 3:** Implement from the DesignKit; register shots `analytics-spend`, `analytics-watchtower-cost`, `analytics-context-cost`.
 - [ ] **Step 4:** tests PASS; `make test-swift FILTER=DesignShotsTests`; `make desktop-shots DESKTOP_SHOTS=<scratch dir>` and compare each shot with the mockup's screen 1; `make lint-swift`.
@@ -292,7 +297,7 @@ Use the `add-migration` skill.
 - `AgentAnalyticsHistoryCenter(runner: CLIRunnerProtocol)`: `show(scope: Scope /* .all | .workbench(Int64) */, by: By, agent: AgentAnalyticsCenter.Agent)`, `hide()`; reload on open, on a picker change and every 60 s while shown (reuse `AgentAnalyticsCenter`'s timer pattern); state `.loading | .loaded(AgentHistory) | .needsUpdate | .failed(String)`; `.needsUpdate` when the CLI refuses the `history` verb (same check style as `refusesAgentFlag`, matching "unknown command \"history\"").
 - View: pickers (Day/Week/Month, agent, workbench — opens on All, D19), tiles, stacked `BarMark` by type with legend toggles (`@State var shown: Set<Kind>`; hidden types zeroed, scale and tiles follow), own-AI toggle disabled + "only for all workbenches" with one workbench, "Cost per session" `LineMark`, numbered marker `RuleMark`s on both charts, "Did the tuning help?" table (before / after / effect, "too early to tell"), "Kept for good" note.
 
-- [ ] **Step 1: Failing tests:** decoding (with and without markers); center: verb refused → `.needsUpdate`, picker change triggers a reload with the right args (`agents history --by week --json` without `--workbench` for All); view: toggling Work off rescales the y-domain max to the sum of the shown types; own-AI toggle disabled with one workbench.
+- [ ] **Step 1: Failing tests:** decoding (with and without markers); view: `testEmptyHistoryShowsEmptyState` (every bucket zero, no markers) → `FeatureEmptyState`, tiles "$0", no NaN in the work share; center: verb refused → `.needsUpdate`, picker change triggers a reload with the right args (`agents history --by week --json` without `--workbench` for All); view: toggling Work off rescales the y-domain max to the sum of the shown types; own-AI toggle disabled with one workbench.
 - [ ] **Step 2:** `make test-swift FILTER='AgentHistoryDecodingTests|AgentAnalyticsHistoryCenterTests|AgentAnalyticsHistoryViewTests'` → FAIL.
 - [ ] **Step 3:** Implement; register shots `analytics-history-all`, `analytics-history-workbench`.
 - [ ] **Step 4:** tests PASS; `make test-swift FILTER=DesignShotsTests`; `make desktop-shots` and compare with the mockup's screen 2; `make lint-swift`; `go test ./internal/agentreport -run TestDesktopHistoryFixture`.
@@ -311,7 +316,7 @@ Use the `add-migration` skill.
 ## Execution order and lanes
 
 - Phase A: Task 1 ∥ Task 5.
-- Phase B (after Task 1): Task 2 ∥ Task 3 ∥ Task 4.
+- Phase B (after Task 1): Task 2 ∥ Task 4, then Task 3 (after Task 2).
 - Phase C: Task 6 (after 4, 5) ∥ Task 7 (after 3).
 - Phase D: Task 8, then Task 9.
 - Controller gate after each phase: `make test`, `make lint-all`, and from Phase C `make test-swift`; final gate on the umbrella before its PR to main, plus `scripts/leak-check.sh`.
