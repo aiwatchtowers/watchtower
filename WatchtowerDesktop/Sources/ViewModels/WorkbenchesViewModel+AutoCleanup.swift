@@ -83,7 +83,12 @@ extension WorkbenchesViewModel {
     /// row is queued once. Each row's mark is read by id and remembered
     /// (`requeuedMarks`): a row the hub has deleted or kept meanwhile is
     /// not queued, and a queued one is re-checked before its cleanup starts.
-    func requeueDeletingRows() async {
+    /// `checkingHost` (the reconnect's pass, agent bus #2965): a row the
+    /// session host still runs, unseen by this Desktop — a commit whose stop
+    /// could not reach the host — is asked about and left marked, not
+    /// queued; a host that cannot be asked leaves it too. The launch's pass
+    /// does not ask: its reattach already adopted or stopped every run.
+    func requeueDeletingRows(checkingHost: Bool = false) async {
         await hostReattach?.value
         let rows: [TerminalSession]
         do {
@@ -107,6 +112,16 @@ extension WorkbenchesViewModel {
             }
             // Gone, or unmarked again: the hub decided it. Known meanwhile: another pass queued it.
             guard state.exists, let mark = state.mark, !knowsDeletingRow(row.id) else { continue }
+            if checkingHost, terminalCenter?.liveIDs.contains(row.id) != true,
+               await terminalCenter?.hasLiveHostRuns(of: row.id) == true {
+                // Not queued beside a live run: the next launch or reconnect decides it.
+                NSLog("WorkbenchesViewModel: session %lld is marked deleted but still runs in the session host; "
+                      + "its cleanup waits", row.id)
+                continue
+            }
+            // From here to the queueing nothing suspends: an overlapping pass
+            // that queued the row during the host check owns it (and its mark).
+            guard !knowsDeletingRow(row.id) else { continue }
             requeuedMarks[row.id] = mark
             // Read after the awaits: a terminal that ended meanwhile is cleaned up now.
             if terminalCenter?.liveIDs.contains(row.id) == true {

@@ -72,10 +72,19 @@ struct SessionHostHello: Codable, Equatable {
 
 struct SessionHostErrorMessage: Codable, Equatable {
     let message: String
+    /// A refusal's machine-readable kind (Go `ErrorMsg.Code`); nil for the
+    /// rest, and from a host that predates it.
+    var code: String?
+    /// With `rowRunning`: the live run that holds the row.
+    var run: String?
 
     /// The host's message to a connection whose run a newer attach took
     /// over (Go `sessionhost.TakenOver`); matched by value.
     static let takenOver = "taken over"
+    /// A launch refused because the row already has a live run (Go
+    /// `sessionhost.ErrorRowRunning`): another client — the daemon's wake,
+    /// the phone's open — launched it first.
+    static let rowRunning = "row_running"
 }
 
 extension SessionHostFrame {
@@ -464,6 +473,8 @@ final class SessionHostClient {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: cli)
         process.arguments = ["session-host", "--socket", socket]
+        // Its terminals are the owner's: no marker of the shell that launched the app.
+        process.environment = Constants.appEnvironment()
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = log
         process.standardError = log

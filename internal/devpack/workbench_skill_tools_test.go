@@ -43,6 +43,12 @@ func TestWorkbenchSkill_NamesOnlyCurrentToolsAndServer(t *testing.T) {
 		}
 	}
 	for tool := range workbench {
+		// Spec 2026-12-13-worktree-cleanup-settings §4.4: the skill is not
+		// edited for set_cache_folder; its description teaches it. The one
+		// named exception: every other workbench tool must be listed.
+		if tool == tools.SetCacheFolderTool {
+			continue
+		}
 		if !named[tool] {
 			t.Errorf("the skill's Tools section never lists the workbench tool %s", tool)
 		}

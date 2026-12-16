@@ -235,6 +235,39 @@ func TestEmbeddedTurn_EditOnAMigratedChatIsASiblingOfTheOriginal(t *testing.T) {
 	})
 }
 
+// TestEmbeddedTurn_RegenerateOfAQuotaStoppedReplyIsRefused: a reply the
+// provider's quota stopped (quota_exhausted, error or partial) is never
+// replayed: its regenerate is ErrQuotaStopped at the compose read and at the
+// start, nothing is written; an edit of its owner message still goes.
+func TestEmbeddedTurn_RegenerateOfAQuotaStoppedReplyIsRefused(t *testing.T) {
+	ctx := context.Background()
+	for name, c := range formChats(ctx) {
+		t.Run(name, func(t *testing.T) {
+			for _, status := range []string{"error", "partial"} {
+				d, s, _ := newStore(t)
+				conv, _ := c.chat(t, d)
+				text := "how far?"
+				one, err := c.begin(s, conv, &text, "t1", nil)
+				require.NoError(t, err)
+				require.NoError(t, one.Finalize("complete", nil))
+				_, err = d.Exec(`UPDATE chat_messages SET status = ?, error_code = 'quota_exhausted' WHERE id = ?`, status, one.MessageID)
+				require.NoError(t, err)
+
+				f := TurnForm{RegenerateOf: one.MessageID}
+				_, _, err = FormStart(ctx, d, conv, f, nil, 0)
+				require.ErrorIs(t, err, ErrQuotaStopped, status)
+				before := convRows(t, d, conv)
+				_, err = c.begin(New(d, db.ChatLeaseHub, "hub-1", WithTurnForm(f, 0)), conv, nil, "t2", nil)
+				require.ErrorIs(t, err, ErrQuotaStopped, status)
+				assert.Equal(t, before, convRows(t, d, conv), "%s: nothing was written", status)
+
+				_, _, err = FormStart(ctx, d, conv, TurnForm{EditOf: one.OwnerID}, ptrTo("how far now?"), 0)
+				require.NoError(t, err, "%s: the owner message is still edited", status)
+			}
+		})
+	}
+}
+
 // TestEmbeddedTurn_FormOffThePathWritesNothing: an edit or a regenerate of a
 // message off the active path, of the wrong role, or of a Watchman note is
 // ErrNotOnBranch at the compose read and at the start, and writes nothing;
@@ -372,7 +405,7 @@ func TestEmbeddedTurn_FileOnlyEditKeepsItsFiles(t *testing.T) {
 }
 
 // TestEmbeddedTurn_RegenerateOfALegacyRetryIsItsSibling: in a chat an older
-// binary wrote, a Retry's reply was chained under the first reply (00236
+// binary wrote, a Retry's reply was chained under the first reply (00241
 // chains by id). Its regenerate hangs under the same parent as the reply it
 // replaces, so the two are siblings (#3014 D4b, codex round 1).
 func TestEmbeddedTurn_RegenerateOfALegacyRetryIsItsSibling(t *testing.T) {

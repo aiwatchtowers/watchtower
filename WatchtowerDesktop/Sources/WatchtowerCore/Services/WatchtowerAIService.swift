@@ -225,6 +225,7 @@ package final class WatchtowerAIService: AIServiceProtocol, Sendable {
         process.executableURL = URL(fileURLWithPath: binary)
         process.currentDirectoryURL = Constants.processWorkingDirectory()
         process.arguments = ["ai", "which", "--provider", provider, "--json"]
+        process.environment = Self.ownerEnvironment
         return decodeWhich(await ProcessPipes.run(process))
     }
 
@@ -326,6 +327,8 @@ package final class WatchtowerAIService: AIServiceProtocol, Sendable {
         if let compose = persist.compose, !compose.isEmpty {
             args += ["--compose", compose]
             if let expectReply = persist.expectReply { args += ["--expect-reply", String(expectReply)] }
+            if let edit = persist.edit { args += ["--edit", String(edit)] }
+            if let regenerate = persist.regenerate { args += ["--regenerate", String(regenerate)] }
             args += persist.composeArgs
         }
         for id in persist.attachmentIDs { args += ["--attachment", String(id)] }
@@ -503,7 +506,7 @@ extension WatchtowerAIService {
     /// of the shell the app was started from (the CLI refuses an owner's
     /// chat turn under one, AGENT-07).
     static var ownerEnvironment: [String: String] {
-        ownerEnvironment(from: ProcessInfo.processInfo.environment)
+        ownerEnvironment(from: Constants.appEnvironment())
     }
 
     static func ownerEnvironment(from base: [String: String]) -> [String: String] {
@@ -514,7 +517,7 @@ extension WatchtowerAIService {
     /// (a connect run's socket and token).
     static func environment(
         merging extra: [String: String],
-        base: [String: String] = ProcessInfo.processInfo.environment
+        base: [String: String] = Constants.appEnvironment()
     ) -> [String: String] {
         ownerEnvironment(from: base).merging(extra) { _, run in run }
     }

@@ -371,7 +371,7 @@ func (s *Store) rerunOwnerTx(ctx context.Context, tx *sql.Tx, et *EmbeddedTurn, 
 	if form.RegenerateOf != 0 {
 		// The replaced reply's own parent: its owner, or in a chat an
 		// older binary wrote, the reply a Retry's reply was chained
-		// under (00236), so the two replies stay siblings.
+		// under (00241), so the two replies stay siblings.
 		replyParent = &target.parent
 	}
 	if et.Attachments, err = ownerAttachmentsTx(tx, owner); err != nil {
@@ -724,16 +724,24 @@ func insertCheckinTriggerTx(tx *sql.Tx, conv int64, key, turnID string, now floa
 // with no reply falls back to its newest owner message. A newest reply with
 // no owner row above it on its path (none after a normal send; a migrated
 // chat that starts with a reply) answers 0: the Retry's reply then hangs
-// under the leaf and resends no files.
+// under the leaf and resends no files. A newest reply the provider's quota
+// stopped (quota_exhausted) is never replayed: ErrQuotaStopped, before the
+// start writes a row (a regenerate's rule, formTargetTx; the main chat's,
+// prepareRegenerateTx).
 func goalRetryOwnerTx(ctx context.Context, tx *sql.Tx, conv int64) (int64, error) {
 	var reply int64
-	err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(m.id), 0) FROM chat_messages m
-		WHERE m.conversation_id = ? AND m.role = 'assistant' AND `+db.NotWatchmanNoteSQL, conv).Scan(&reply)
-	if err != nil {
+	var code string
+	err := tx.QueryRowContext(ctx, `SELECT m.id, COALESCE(m.error_code, '') FROM chat_messages m
+		WHERE m.conversation_id = ? AND m.role = 'assistant' AND `+db.NotWatchmanNoteSQL+`
+		ORDER BY m.id DESC LIMIT 1`, conv).Scan(&reply, &code)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return 0, fmt.Errorf("reading the newest reply: %w", err)
 	}
 	if reply == 0 {
 		return newestOwnerTx(tx, conv)
+	}
+	if code == codeQuotaExhausted {
+		return 0, ErrQuotaStopped
 	}
 	rows, err := pathRowsTx(ctx, tx, conv, reply, reply)
 	if err != nil {
@@ -770,14 +778,15 @@ func (f TurnForm) check(contextType string, ownerText *string) error {
 }
 
 // pathRow is a row of a Watchman chat's path: its id, role, status, whether
-// it is a Watchman note (db.NotWatchmanNoteSQL) and whether that note is a
-// check-in's trigger (db.CheckinTriggerKeyPrefix). No text.
+// it is a Watchman note (db.NotWatchmanNoteSQL), whether that note is a
+// check-in's trigger (db.CheckinTriggerKeyPrefix) and its error code. No text.
 type pathRow struct {
-	id      int64
-	role    string
-	status  string
-	note    bool
-	checkin bool
+	id        int64
+	role      string
+	status    string
+	note      bool
+	checkin   bool
+	errorCode string
 }
 
 // pathRowsTx is conversation conv's path to from (0 = its effective leaf;
@@ -789,8 +798,9 @@ func pathRowsTx(ctx context.Context, tx db.Querier, conv, from, upTo int64) ([]p
 		return nil, err
 	}
 	on, args := path.OnPathSQL()
+	//nolint:gosec // G202: NotWatchmanNoteSQL and OnPathSQL's condition are constant fragments; every value is a bound arg.
 	rows, err := tx.QueryContext(ctx, `SELECT m.id, m.role, COALESCE(m.status, ''), NOT `+db.NotWatchmanNoteSQL+`,
-		COALESCE(substr(m.client_key, 1, ?), '') = ? FROM chat_messages m
+		COALESCE(substr(m.client_key, 1, ?), '') = ?, COALESCE(m.error_code, '') FROM chat_messages m
 		WHERE m.conversation_id = ? AND `+on+` AND m.id <= ? ORDER BY m.id DESC`,
 		append(append([]any{len(db.CheckinTriggerKeyPrefix), db.CheckinTriggerKeyPrefix, conv}, args...), upTo)...)
 	if err != nil {
@@ -800,7 +810,7 @@ func pathRowsTx(ctx context.Context, tx db.Querier, conv, from, upTo int64) ([]p
 	var out []pathRow
 	for rows.Next() {
 		var r pathRow
-		if err := rows.Scan(&r.id, &r.role, &r.status, &r.note, &r.checkin); err != nil {
+		if err := rows.Scan(&r.id, &r.role, &r.status, &r.note, &r.checkin, &r.errorCode); err != nil {
 			return nil, fmt.Errorf("reading the path of chat %d: %w", conv, err)
 		}
 		out = append(out, r)
@@ -868,7 +878,8 @@ type formTarget struct{ parent, owner, from int64 }
 // path and answers where the turn's new row goes (formTarget). A message off
 // the active path, of the wrong role, a Watchman note, or (a regenerate) a
 // reply with no owner above it — in the console, also one whose turn key does
-// not name that owner — is ErrNotOnBranch. The compose (FormStart) and the
+// not name that owner — is ErrNotOnBranch; a regenerate of a reply the
+// provider's quota stopped is ErrQuotaStopped. The compose (FormStart) and the
 // start, under the write lock, both run it.
 func formTargetTx(ctx context.Context, tx *sql.Tx, conv int64, form TurnForm, console bool) (formTarget, error) {
 	var none formTarget
@@ -882,6 +893,9 @@ func formTargetTx(ctx context.Context, tx *sql.Tx, conv int64, form TurnForm, co
 	}
 	if len(rows) == 0 || rows[0].id != target || rows[0].role != role || rows[0].note {
 		return none, ErrNotOnBranch
+	}
+	if form.RegenerateOf != 0 && rows[0].errorCode == codeQuotaExhausted {
+		return none, ErrQuotaStopped
 	}
 	var t formTarget
 	if len(rows) > 1 {

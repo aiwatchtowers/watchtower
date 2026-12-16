@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"watchtower/internal/db"
+	"watchtower/internal/providers"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -204,4 +205,43 @@ func TestReadTuneFeed_DropsCheckinTrigger(t *testing.T) {
 	assert.Equal(t, reply, ids(f)[0])
 	assert.Len(t, f.Feed.Messages, PageSize)
 	assert.True(t, f.Feed.HasMore)
+}
+
+// TestTuneFeed_CarriesRoutingAndModels: a Watchman goal chat's feed carries
+// its pick (auto, pinned, a dropped provider read as auto) and the models it
+// may pick, only from providers that run a child (#3014 D-M5); an Inbox
+// Tune chat's feed carries neither.
+func TestTuneFeed_CarriesRoutingAndModels(t *testing.T) {
+	ctx := context.Background()
+	d := openDB(t)
+	_, err := d.Exec(`INSERT INTO chat_conversations (id, title, context_type, context_id, provider, model, created_at, updated_at) VALUES
+		(1, '', 'watchman_goal', '7', NULL, '', 1, 1),
+		(2, '', 'watchman_goal', '8', 'codex', 'gpt-x', 1, 1),
+		(3, '', 'watchman_goal', '9', 'ollama', 'llama', 1, 1),
+		(4, '', 'inbox_tuning', '3', NULL, '', 1, 1)`)
+	require.NoError(t, err)
+	read := func(conv int64) TuneFeed {
+		t.Helper()
+		f, err := ReadTuneFeed(ctx, d, conv, 5, time.Unix(100, 0))
+		require.NoError(t, err)
+		return f
+	}
+	codex, gpt := "codex", "gpt-x"
+	assert.Equal(t, &FeedRouting{Mode: "auto"}, read(1).Routing)
+	assert.Equal(t, &FeedRouting{Mode: "pinned", Provider: &codex, Model: &gpt}, read(2).Routing)
+	assert.Equal(t, &FeedRouting{Mode: "auto"}, read(3).Routing, "a provider that runs no child reads as auto")
+
+	models := read(1).Models
+	require.NotEmpty(t, models)
+	seen := map[string]bool{}
+	for _, m := range models {
+		seen[m.Provider] = true
+		assert.True(t, providers.RunsChild(m.Provider), "%s runs a child", m.Provider)
+	}
+	assert.True(t, seen["claude"] && seen["codex"], "%v", seen)
+	assert.False(t, seen["ollama"])
+
+	inbox := read(4)
+	assert.Nil(t, inbox.Routing)
+	assert.Nil(t, inbox.Models)
 }

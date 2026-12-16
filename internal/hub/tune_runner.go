@@ -265,7 +265,11 @@ func TuneArgv(workspace, config, dbPath string, t handlers.TuneTurn, withTools b
 // stdin and its stderr reduced to one content-free log line (tuneStderr). The
 // child records its model call's usage itself (`ai query`).
 func (r *tuneRunner) command(t handlers.TuneTurn) (*exec.Cmd, []byte, error) {
-	withTools := r.c.Provider != nil && providers.RunsChild(r.c.Provider())
+	// A Watchman chat's turn always mounts its tools: the child reads the
+	// chat's model pick once, at its start, and drops them there when the
+	// provider it runs on has no CLI child (#3014 D-M4), so the provider
+	// and the tools come from one read. The hub never reads the pick.
+	withTools := r.c.Provider != nil && (chatstore.PicksModel(t.ContextType) || providers.RunsChild(r.c.Provider()))
 	var err error
 	if ownerTurnChat(t.ContextType) {
 		if t.Grants, err = turnGrants(r.c.Devices, t.Device); err != nil {

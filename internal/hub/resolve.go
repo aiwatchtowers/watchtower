@@ -76,7 +76,7 @@ func Resolve(cfg *config.Config, d *db.DB, p hostkind.Probe) (Options, error) {
 	// phone holding it pays.
 	return Options{
 		Dir: dir, RelayOrigin: origin, RecordingsDir: filepath.Join(dir, "recordings"), DB: d,
-		SessionStart: sessionstart.Deps{Socket: sock}, Mode: ModeLive, Host: kind,
+		SessionStart: sessionstart.Deps{Socket: sock, LegacySockets: sessionhost.LegacySockets(sock)}, Mode: ModeLive, Host: kind,
 		RelayOnlyRules: true,
 	}, nil
 }
@@ -103,7 +103,7 @@ func resolveDesktop(cfg *config.Config, d *db.DB, p hostkind.Probe) (Options, er
 	if err != nil {
 		return Options{}, fmt.Errorf("%w: %w", sessionhost.ErrRunDirUnusable, err)
 	}
-	o := Options{Dir: dir, DB: d, SessionStart: sessionstart.Deps{Socket: sock}, Mode: ModeLive, Host: hostkind.Desktop}
+	o := Options{Dir: dir, DB: d, SessionStart: sessionstart.Deps{Socket: sock, LegacySockets: sessionhost.LegacySockets(sock)}, Mode: ModeLive, Host: hostkind.Desktop}
 	return desktopOptions(o, cfg, p, support), nil
 }
 

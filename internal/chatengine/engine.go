@@ -79,7 +79,8 @@ type Config struct {
 	// detached on its session socket (`ai session --listen`,
 	// SessionSocketPath) and outlives the engine, and Start reattaches to
 	// the sessions an earlier engine left ("" = sessions on stdio, ended with
-	// the engine). TempDir is the socket fallback's root ("" = os.TempDir()).
+	// the engine). TempDir is the socket fallback's root ("" =
+	// platform.SocketTempDir(), the Desktop's NSTemporaryDirectory()).
 	Workspace, TempDir string
 	// procArgs reads a process's command line (nil = ps); a test seam.
 	procArgs func(pid int) (string, error)

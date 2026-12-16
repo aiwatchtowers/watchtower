@@ -55,6 +55,11 @@ var (
 	// child still answers stale_retry, and the hub refuses it with its own
 	// sentence (#3014 M5).
 	ErrNoOwner = fmt.Errorf("chatstore: the reply answers no owner message: %w", ErrNotOnBranch)
+	// ErrQuotaStopped: a Watchman chat's regenerate (or retry) names a reply
+	// the provider's quota stopped (error_code quota_exhausted): that turn
+	// is never replayed, as the main chat's prepareRegenerateTx refuses it
+	// (docs/features/provider-fallback.md); nothing is written.
+	ErrQuotaStopped = errors.New("chatstore: the reply stopped at the provider's quota")
 	// ErrEditEmpty: an edit with no text of a message with no files, and no
 	// new files: nothing to send (#3014 D4b); nothing is written.
 	ErrEditEmpty = errors.New("chatstore: an edit needs text or files")

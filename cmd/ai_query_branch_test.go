@@ -351,6 +351,48 @@ func TestQueryCompose_EditWithNothingToSendWritesNothing(t *testing.T) {
 	assert.Equal(t, int64(55), leaf)
 }
 
+// TestQueryCompose_RegenerateOfAQuotaStoppedReplyIsRefused: a regenerate of
+// a reply the provider's quota stopped (error or partial) is refused at the
+// compose with quotaStoppedMessage, not retryable; the provider never runs
+// and nothing is written (provider-fallback.md; #3014 re-review R3).
+func TestQueryCompose_RegenerateOfAQuotaStoppedReplyIsRefused(t *testing.T) {
+	for _, status := range []string{"error", "partial"} {
+		t.Run(status, func(t *testing.T) {
+			e, _ := newGoalComposeEnv(t)
+			branchedGoalChat(t, e)
+			_, err := e.d.Exec(`UPDATE chat_messages SET status = ?, error_code = 'quota_exhausted' WHERE id = 55`, status)
+			require.NoError(t, err)
+			evs := runQuery(t, query(t, "new question", nil, ""), e.goalArgs("t1", "--regenerate", "55")...)
+			assert.NotContains(t, eventTypes(evs), chat.EventStarted)
+			ev, ok := firstOf(evs, chat.EventError)
+			require.True(t, ok, "%+v", evs)
+			assert.Contains(t, ev.Message, "cannot be regenerated")
+			assert.False(t, ev.Retryable, "a quota-stopped turn is never replayed")
+			assert.NoFileExists(t, filepath.Join(e.capture, "prompt.txt"), "refused at the compose: the provider never ran")
+			assert.Equal(t, 6, rowCount(t, e.d, e.conv), "nothing is written")
+		})
+	}
+}
+
+// TestQueryCompose_GoalRetryOfAQuotaStoppedReplyIsRefused: a goal chat
+// Retry whose newest reply the provider's quota stopped is refused at the
+// compose like the regenerate above, worded for a Retry: not retryable, the
+// provider never runs, nothing is written.
+func TestQueryCompose_GoalRetryOfAQuotaStoppedReplyIsRefused(t *testing.T) {
+	e, _ := newGoalComposeEnv(t)
+	branchedGoalChat(t, e)
+	_, err := e.d.Exec(`UPDATE chat_messages SET status = 'error', error_code = 'quota_exhausted' WHERE id = 55`)
+	require.NoError(t, err)
+	evs := runQuery(t, query(t, "new question", nil, ""), e.goalArgs("t1", "--expect-reply", "55")...)
+	assert.NotContains(t, eventTypes(evs), chat.EventStarted)
+	ev, ok := firstOf(evs, chat.EventError)
+	require.True(t, ok, "%+v", evs)
+	assert.Contains(t, ev.Message, "cannot be retried")
+	assert.False(t, ev.Retryable, "a quota-stopped turn is never replayed")
+	assert.NoFileExists(t, filepath.Join(e.capture, "prompt.txt"), "refused at the compose: the provider never ran")
+	assert.Equal(t, 6, rowCount(t, e.d, e.conv), "nothing is written")
+}
+
 // TestPrecheckQueryFiles_EditOfADeletedChatIsNotFound: the chat is deleted
 // (its files go with it) between the precheck's read of an edit's resent
 // files and their check, with no new --attachment: the refusal is
@@ -408,4 +450,28 @@ func TestPrecheckQueryFiles_FailedChatLookupIsAnError(t *testing.T) {
 	var refusal *composeRefusal
 	assert.False(t, errors.As(err, &refusal), "a failed lookup is no refusal: %v", err)
 	assert.Contains(t, err.Error(), "rechecking the chat")
+}
+
+// TestQueryCompose_BlankEditOfAMessageWithFiles: an edit that blanks the
+// text of a message with files is accepted (the Mac's composer sends it, #3014
+// D7b fix round 1): it runs, its owner row is a sibling of the edited one
+// with no text and the edited message's file goes with it.
+func TestQueryCompose_BlankEditOfAMessageWithFiles(t *testing.T) {
+	e, _ := newGoalComposeEnv(t)
+	e.useProvider(t, "codex", filesCodexStub(t, e.capture))
+	branchedGoalChat(t, e)
+	img, _ := e.pendingFile(t, "shot.png", chatstore.AttachmentKind{Class: "image", Mime: "image/png"}, onePixelPNG)
+	_, err := e.d.Exec(`UPDATE chat_attachments SET message_id = 54 WHERE id = ?`, img)
+	require.NoError(t, err)
+	evs := runQuery(t, query(t, "", ptr(""), ""), e.goalArgs("t1", "--edit", "54")...)
+	started, ok := firstOf(evs, chat.EventStarted)
+	require.True(t, ok, "%+v", evs)
+	assert.Equal(t, int64(51), parentOf(t, e.d, started.OwnerMessageID), "a sibling of the edited message")
+	var text string
+	require.NoError(t, e.d.QueryRow(`SELECT text FROM chat_messages WHERE id = ?`, started.OwnerMessageID).Scan(&text))
+	assert.Empty(t, text, "the new owner row keeps no words")
+	var linked int
+	require.NoError(t, e.d.QueryRow(`SELECT COUNT(*) FROM chat_attachments WHERE message_id = ?`, started.OwnerMessageID).Scan(&linked))
+	assert.Equal(t, 1, linked, "the edited message's file is sent again")
+	assert.FileExists(t, filepath.Join(e.capture, "image-1"))
 }

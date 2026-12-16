@@ -71,7 +71,9 @@ type ChatDeleteRequest struct {
 }
 
 // ChatSetModelRequest is chat.set_model: an embedded chat's provider and
-// model (the code question's pick), leaving its routing mode alone.
+// model (the code question's pick), leaving its routing mode alone. A
+// Watchman goal chat takes provider "" as Auto (provider and model cleared)
+// and only a provider that runs tools; any other chat refuses "".
 type ChatSetModelRequest struct {
 	WriteParams
 	ConversationID int64  `json:"conversation_id"`

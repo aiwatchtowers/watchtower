@@ -60,7 +60,7 @@ var newRunSources = map[string]bool{"startup": true, "resume": true}
 // a row that is gone or already current; an error means the row may still
 // name the previous conversation or keep the previous run's state. Never
 // panics: the hook must exit 0.
-func recordTerminalSessionID(stdin io.Reader, workbenchID int64) (err error) {
+func recordTerminalSessionID(stdin io.Reader, workbenchID int64) (source string, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			err = fmt.Errorf("panic: %v", r)
@@ -68,30 +68,31 @@ func recordTerminalSessionID(stdin io.Reader, workbenchID int64) (err error) {
 	}()
 	rowID, ok, err := terminalSessionRowID()
 	if !ok || err != nil {
-		return err
+		return "", err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), sessionStartInputWait)
 	hook, err := readHookEvent(ctx, stdin, hookStdinLimit, agentkind.Claude)
 	cancel()
 	if errors.Is(err, io.EOF) {
-		return nil // a manual run with stdin closed
+		return "", nil // a manual run with stdin closed
 	}
 	if err != nil {
-		return fmt.Errorf("reading the hook input: %w", err)
+		return "", fmt.Errorf("reading the hook input: %w", err)
 	}
+	source = hook.Source
 	switches, newRun := sessionSwitchSources[hook.Source], newRunSources[hook.Source]
 	if !switches && !newRun {
-		return nil
+		return source, nil
 	}
 	if !terminal.IsSessionID(hook.SessionID) {
-		return fmt.Errorf("the %s hook input carries no session id (%q)", hook.Source, briefClip(hook.SessionID, 40))
+		return source, fmt.Errorf("the %s hook input carries no session id (%q)", hook.Source, briefClip(hook.SessionID, 40))
 	}
 	_, database, err := openJiraCmdDB()
 	if err != nil {
-		return err
+		return source, err
 	}
 	defer database.Close()
-	return applySessionStart(database, rowID, workbenchID, hook.SessionID, hookCwd("SessionStart", "", hook.Cwd),
+	return source, applySessionStart(database, rowID, workbenchID, hook.SessionID, hookCwd("SessionStart", "", hook.Cwd),
 		switches, newRun)
 }
 
@@ -258,25 +259,26 @@ func planCodexSessionStart(stored sql.NullString, ev hookEvent) sessionStartPlan
 // record: no input, a missing or non-UUID session id, a stale start (one
 // stderr line names a start dropped for another stored id). Never
 // panics: the brief is printed after it whatever it returns.
-func recordCodexSessionStart(stdin io.Reader, stderr io.Writer, database *db.DB, row db.TerminalSession) (err error) {
+func recordCodexSessionStart(stdin io.Reader, stderr io.Writer, database *db.DB, row db.TerminalSession) (source string, err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			err = fmt.Errorf("panic: %v", r)
+			source, err = "", fmt.Errorf("panic: %v", r)
 		}
 	}()
 	ctx, cancel := context.WithTimeout(context.Background(), sessionStartInputWait)
 	ev, err := readHookEvent(ctx, stdin, hookStdinLimit, agentkind.Codex)
 	cancel()
 	if errors.Is(err, io.EOF) {
-		return nil // a manual run with stdin closed
+		return "", nil // a manual run with stdin closed
 	}
 	if err != nil {
-		return fmt.Errorf("reading the hook input: %w", err)
+		return "", fmt.Errorf("reading the hook input: %w", err)
 	}
+	source = ev.Source // raw: the hint needs an explicit startup, resume or compact
 	if planCodexSessionStart(row.ClaudeSessionID, ev) == sessionStartNone {
 		noteForeignCodexSession(stderr, row, ev.SessionID, "SessionStart ("+codexSessionSource(ev)+")")
 	}
-	return applyCodexSessionStart(database, row, ev)
+	return source, applyCodexSessionStart(database, row, ev)
 }
 
 // applyCodexSessionStart makes planCodexSessionStart's writes on row: the id

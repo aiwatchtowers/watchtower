@@ -730,3 +730,75 @@ func TestOriginEnvFollowsTheRun(t *testing.T) {
 	assert.Equal(t, []string{aiconsent.EnvOrigin + "=background", aiconsent.EnvAdmitted + "=phase:x"},
 		originEnv(aiconsent.WithAdmitted(ctx, "phase:x"), d, 999999))
 }
+
+// rollbackHost is a host whose Stop ends the named run at once, recording
+// each Stop.
+type rollbackHost struct {
+	list    []sessionhost.SessionInfo
+	stopped []sessionhost.StopReq
+	forgot  []string
+}
+
+func (h *rollbackHost) List(context.Context) ([]sessionhost.SessionInfo, error) { return h.list, nil }
+
+func (h *rollbackHost) Stop(_ context.Context, r sessionhost.StopReq) (bool, error) {
+	h.stopped = append(h.stopped, r)
+	for i := range h.list {
+		if h.list[i].Row == r.Row && h.list[i].Run == r.Run {
+			h.list[i].Exited = true
+		}
+	}
+	return false, nil
+}
+
+func (h *rollbackHost) Forget(_ context.Context, _ int64, run string) error {
+	h.forgot = append(h.forgot, run)
+	return nil
+}
+
+// A wake's post-launch rollback (agent bus #2965) stops only the run that
+// wake launched: a relaunch since (a click) is left running, and the wake's
+// own run, when it is the live one, is stopped and forgotten.
+func TestStopWakeRunStopsOnlyTheWakesOwnRun(t *testing.T) {
+	h := &rollbackHost{list: []sessionhost.SessionInfo{
+		{Row: 7, Run: "wake", Scope: "s", Launch: 2, Exited: true},
+		{Row: 7, Run: "click", Scope: "s", Launch: 3},
+	}}
+	require.NoError(t, stopWakeRun(context.Background(), h, "s", 7, "wake"))
+	assert.Empty(t, h.stopped, "another launch's run is not the wake's to stop")
+	assert.False(t, h.list[1].Exited)
+
+	h = &rollbackHost{list: []sessionhost.SessionInfo{{Row: 7, Run: "wake", Scope: "s", Launch: 2}}}
+	require.NoError(t, stopWakeRun(context.Background(), h, "s", 7, "wake"))
+	assert.Equal(t, []sessionhost.StopReq{{Row: 7, Run: "wake", Launch: 2}}, h.stopped)
+	assert.Equal(t, []string{"wake"}, h.forgot)
+}
+
+// silentHost never answers: each call waits for its context.
+type silentHost struct{}
+
+func (silentHost) List(ctx context.Context) ([]sessionhost.SessionInfo, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func (silentHost) Stop(ctx context.Context, _ sessionhost.StopReq) (bool, error) {
+	<-ctx.Done()
+	return false, ctx.Err()
+}
+
+func (silentHost) Forget(ctx context.Context, _ int64, _ string) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+// The rollback is bounded by wakeRollbackWait even past a caller context
+// that never ends, and a host that never answers is an unconfirmed stop
+// (an error), never a stopped run.
+func TestStopWakeRunIsBoundedOnAHostThatNeverAnswers(t *testing.T) {
+	old := wakeRollbackWait
+	wakeRollbackWait = 0
+	t.Cleanup(func() { wakeRollbackWait = old })
+	err := stopWakeRun(context.Background(), silentHost{}, "s", 7, "wake")
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+}

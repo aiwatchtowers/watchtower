@@ -198,19 +198,24 @@ package struct ChatThreadItem: Identifiable, Equatable, Sendable {
     /// Files sent with this message (owner rows only in practice). Fetched
     /// batched alongside `steps` — see `ChatTreeQueries.thread`.
     package let attachments: [ChatAttachment]
+    /// The siblings' ids in order when there are two or more, for ‹ and › (a Watchman goal chat's
+    /// `ChatTreeQueries.branchThread`); empty otherwise.
+    package let siblingIDs: [Int64]
 
     package init(
         message: ChatMessageRecord,
         steps: [ChatTurnStep],
         siblingIndex: Int,
         siblingCount: Int,
-        attachments: [ChatAttachment] = []
+        attachments: [ChatAttachment] = [],
+        siblingIDs: [Int64] = []
     ) {
         self.message = message
         self.steps = steps
         self.siblingIndex = siblingIndex
         self.siblingCount = siblingCount
         self.attachments = attachments
+        self.siblingIDs = siblingIDs
     }
 
     package var id: Int64 { message.id }

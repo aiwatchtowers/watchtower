@@ -11,6 +11,12 @@ import WatchtowerChatText
 package protocol EmbeddedChatStore: AnyObject {
     /// The chat's rows; a deleted context throws `ChatContextGoneError`.
     func loadMessages() throws -> [ChatMessageRecord]
+    /// A branching chat's active path with each row's siblings, steps and files, plus every reply of the chat
+    /// (`spec.branches`, #3014 D6b); nil for a flat chat, whose rows `loadMessages` reads. A deleted context throws
+    /// `ChatContextGoneError`.
+    func loadBranchThread() throws -> ChatBranchRead?
+    /// Moves a branching chat to the variant `messageID` and its newest leaf (`chat.select_branch`, #3014 D5b).
+    func selectBranch(messageID: Int64) async throws
     /// The owner row (nil for a follow-up or hidden prompt) plus the reply's
     /// empty `partial` placeholder, atomically.
     /// `provider` is stamped on the reply row (the error card's sign-in hint).
@@ -55,6 +61,10 @@ extension EmbeddedChatStore {
     package func saveUsage(messageID: Int64, usage: ChatUsage) async throws {}
     package func steps(messageIDs: [Int64]) throws -> [Int64: [ChatTurnStep]] { [:] }
     package func hasFiles(messageID: Int64) throws -> Bool { false }
+    package func loadBranchThread() throws -> ChatBranchRead? { nil }
+    package func selectBranch(messageID: Int64) async throws {
+        throw ChatWriteError(sentence: "This chat has no other versions.")
+    }
 }
 
 /// A database chat: its turns are saved by their own `ai query --persist`
@@ -65,11 +75,14 @@ package final class DatabaseEmbeddedChatStore: EmbeddedChatStore {
     private let dbPool: DatabasePool
     private let conversationID: Int64
     private let writes: ChatWrites
+    /// The chat is a tree read along its active path (`ChatSurfaceSpec.branches`).
+    private let branches: Bool
 
-    package init(dbPool: DatabasePool, writes: ChatWrites, conversationID: Int64) {
+    package init(dbPool: DatabasePool, writes: ChatWrites, conversationID: Int64, branches: Bool = false) {
         self.dbPool = dbPool
         self.writes = writes
         self.conversationID = conversationID
+        self.branches = branches
     }
 
     package var dbPath: String? { dbPool.path }
@@ -137,6 +150,26 @@ package final class DatabaseEmbeddedChatStore: EmbeddedChatStore {
         return try dbPool.read { db in
             guard try ChatConversationQueries.fetchByID(db, id: id) != nil else { throw ChatContextGoneError() }
             return try ChatMessageQueries.fetchByConversation(db, conversationID: id)
+        }
+    }
+
+    package func loadBranchThread() throws -> ChatBranchRead? {
+        guard branches else { return nil }
+        let id = conversationID
+        return try dbPool.read { db in
+            guard try ChatConversationQueries.fetchByID(db, id: id) != nil else { throw ChatContextGoneError() }
+            return try ChatTreeQueries.branchRead(db, conversationID: id)
+        }
+    }
+
+    /// The daemon chains an older binary's unlinked tail first, then moves the leaf in one transaction; the select
+    /// that commits last wins (the phone's and the Mac's alike), and a turn composed before it is refused at its
+    /// start (`branch_moved`). A refusal keeps its sentence: a version deleted meanwhile and a chat deleted
+    /// meanwhile both answer not_found, told apart only by it.
+    package func selectBranch(messageID: Int64) async throws {
+        let id = conversationID
+        let _: ChatDone = try await writes.perform(.chatSelectBranch) {
+            ChatSelectBranchRequest(requestID: $0, conversationID: id, messageID: messageID)
         }
     }
 

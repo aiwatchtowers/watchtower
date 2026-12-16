@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"watchtower/internal/chat"
+	"watchtower/internal/chatstore"
 	"watchtower/internal/db"
 	"watchtower/internal/hub/actions"
 	"watchtower/internal/hub/secure"
@@ -566,6 +567,13 @@ func TestTuneKinds_MatchTheKitFixture(t *testing.T) {
 		return TuneStart{Started: true, OwnerMessageID: c.commitTurn(tt.ConversationID, tt.TurnID, tt.Text)}, nil
 	}
 	c.tune.running["1/hub-8F1C2B3A-0000-4000-8000-000000000002"] = c.device.String()
+	// The Watchman goal chat the edit and branch cases name: chat 2, its
+	// owner message 1 with a reply on the shown branch.
+	goal := c.goalChat()
+	if owner := c.row(goal, "user", "How far?", 0, "t0"); goal != 2 || owner != 1 {
+		t.Fatalf("seed goal chat %d, owner %d", goal, owner)
+	}
+	c.row(goal, "assistant", "Two criteria left", 1, "t0")
 	seen := map[string]bool{}
 	for _, tc := range f.Actions {
 		seen[tc.Kind] = true
@@ -583,11 +591,7 @@ func TestTuneKinds_MatchTheKitFixture(t *testing.T) {
 		}
 	}
 	for kind := range c.h.tuneKinds() {
-		// tune_branch_select acts on a Watchman goal chat only, and the
-		// fixture's chat 1 is an Inbox Tune chat; its case joins the fixture
-		// with the phone's params type (#3014 Task 13, TuneWireTests lists
-		// the fixture's kinds). TestTuneBranchSelect_Applies pins it here.
-		if !seen[kind] && kind != "tune_branch_select" {
+		if !seen[kind] {
 			t.Errorf("no fixture case of %s", kind)
 		}
 	}
@@ -1072,6 +1076,16 @@ func TestTuneTurn_ModesRefused(t *testing.T) {
 	if out := run(map[string]any{"conversation_id": bare, "mode": "regenerate", "message_id": lone}); out.Reason != reasonInvalidParams || out.Message != tuneNoOwnerMessage {
 		t.Errorf("a reply with no owner: %+v", out)
 	}
+	// A reply the provider's quota stopped is never replayed (provider-fallback.md).
+	stopped := c.goalChat()
+	asked := c.row(stopped, "user", "How far?", 0, "t8")
+	quota := c.row(stopped, "assistant", "Two crit", asked, "t8")
+	if _, err := c.db.Exec(`UPDATE chat_messages SET status = 'partial', error_code = 'quota_exhausted' WHERE id = ?`, quota); err != nil {
+		t.Fatal(err)
+	}
+	if out := run(map[string]any{"conversation_id": stopped, "mode": "regenerate", "message_id": quota}); out.Reason != reasonInvalidParams || out.Message != tuneQuotaStoppedMessage {
+		t.Errorf("a quota-stopped reply: %+v", out)
+	}
 	if got := c.leaf(conv); got != reply {
 		t.Fatalf("leaf %d", got)
 	}
@@ -1116,5 +1130,65 @@ func TestTuneTurn_RegenerateResendWithItsOwnerGone(t *testing.T) {
 	}
 	if c.tune.startCount() != 0 {
 		t.Fatal("a found turn ran again")
+	}
+}
+
+// TestTuneTurn_RoutingStoredBeforeSpawn: tune_turn's routing is the
+// Watchman goal chat's model pick, stored before the spawn (#3014 D-M5): the
+// runner reads it at the start, a spawn that fails leaves it stored, Auto
+// clears it; a provider that runs no child, or routing on another chat, is
+// refused with nothing stored.
+func TestTuneTurn_RoutingStoredBeforeSpawn(t *testing.T) {
+	c := newChatEnv(t, false)
+	conv := c.goalChat()
+	pick := func(id int64) [2]sql.NullString {
+		t.Helper()
+		var p [2]sql.NullString
+		if err := c.db.QueryRow(`SELECT provider, model FROM chat_conversations WHERE id = ?`, id).Scan(&p[0], &p[1]); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	var atSpawn [2]sql.NullString
+	c.tune.start = func(tt TuneTurn) (TuneStart, error) {
+		atSpawn = pick(tt.ConversationID)
+		return TuneStart{}, ErrTuneFull // the spawn fails
+	}
+	pinned := map[string]any{"mode": "pinned", "provider": "codex", "model": "gpt-x"}
+	out := c.runTune("tune_turn", map[string]any{"conversation_id": conv, "text": "Hi", "client_key": "R1", "routing": pinned})
+	if out.Reason != reasonConversationBusy {
+		t.Fatalf("%+v", out)
+	}
+	want := [2]sql.NullString{{String: "codex", Valid: true}, {String: "gpt-x", Valid: true}}
+	if atSpawn != want {
+		t.Fatalf("the runner saw %v, want %v", atSpawn, want)
+	}
+	if got := pick(conv); got != want {
+		t.Fatalf("after a failed spawn the pick is %v, want %v", got, want)
+	}
+
+	c.tune.start = func(tt TuneTurn) (TuneStart, error) {
+		atSpawn = pick(tt.ConversationID)
+		return TuneStart{Started: true, OwnerMessageID: c.commitTurn(tt.ConversationID, tt.TurnID, tt.Text)}, nil
+	}
+	out = c.runTune("tune_turn", map[string]any{"conversation_id": conv, "text": "Hi", "client_key": "R2", "routing": map[string]any{"mode": "auto"}})
+	if out.Status != wire.StatusApplied || atSpawn != ([2]sql.NullString{}) {
+		t.Fatalf("auto: %+v, the runner saw %v", out, atSpawn)
+	}
+
+	for name, params := range map[string]map[string]any{
+		"no child": {"conversation_id": conv, "text": "Hi", "client_key": "R3", "routing": map[string]any{"mode": "pinned", "provider": "ollama"}},
+		"unknown":  {"conversation_id": conv, "text": "Hi", "client_key": "R4", "routing": map[string]any{"mode": "pinned", "provider": "gone-ai"}},
+		"bad mode": {"conversation_id": conv, "text": "Hi", "client_key": "R5", "routing": map[string]any{"mode": "fast"}},
+		"long model": {"conversation_id": conv, "text": "Hi", "client_key": "R7",
+			"routing": map[string]any{"mode": "pinned", "provider": "codex", "model": strings.Repeat("m", chatstore.MaxModelIDBytes+1)}},
+		"tune": {"conversation_id": c.tuneChat("9"), "text": "Hi", "client_key": "R6", "routing": pinned},
+	} {
+		if out := c.runTune("tune_turn", params); out.Reason != reasonInvalidParams {
+			t.Errorf("%s: %+v", name, out)
+		}
+	}
+	if got := pick(conv); got != ([2]sql.NullString{}) {
+		t.Fatalf("a refused routing stored %v", got)
 	}
 }

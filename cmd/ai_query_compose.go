@@ -23,6 +23,7 @@ import (
 	"watchtower/internal/fsutil"
 	"watchtower/internal/inboxtune"
 	"watchtower/internal/orchestrator"
+	"watchtower/internal/providers"
 	"watchtower/internal/tools"
 	"watchtower/internal/watchmangoal"
 
@@ -508,6 +509,12 @@ func beginCompose(ctx context.Context, cfg *config.Config, dbPath, text string) 
 			stderrLogf("compose: conversation %d: settling interrupted actions: %s", aiFlagConversation, diagnostics.ErrorClass(err.Error()))
 		}
 	}
+	// The pick is read before the prompt is built: it decides the turn's
+	// provider and so its tools, which the prompt names (D-M4).
+	if err := applyModelPick(ctx, cfg, database); err != nil {
+		unlock()
+		return nil, err
+	}
 	turn, err := composeLocked(ctx, database, kind, text)
 	if err != nil {
 		unlock()
@@ -632,6 +639,12 @@ func composeNotFound(err error) error {
 		return &composeRefusal{chat.Event{Type: chat.EventError, TurnID: v2TurnID(), Code: chat.CodeInternal,
 			Reason: chat.ReasonCheckinStale, Message: "The chat went on past this check-in."}}
 	}
+	if errors.Is(err, chatstore.ErrQuotaStopped) {
+		// Not retryable: the provider's quota stopped the reply; that turn
+		// is never replayed (provider-fallback.md).
+		return &composeRefusal{chat.Event{Type: chat.EventError, TurnID: v2TurnID(), Code: chat.CodeInternal,
+			Message: quotaStoppedMessage()}}
+	}
 	if errors.Is(err, chatstore.ErrBranchMoved) {
 		// A select or a clear moved the chat off the branch this turn's
 		// prompt was built from: its rows would hang off the old branch.
@@ -666,6 +679,15 @@ const nothingToResendMessage = "This message has no text and no files left to se
 // editEmptyMessage answers an edit with no text of a message with no files
 // and no new files.
 const editEmptyMessage = "An edit needs text or a file to send."
+
+// quotaStoppedMessage answers a regenerate, or a Watchman goal chat's Retry,
+// of a reply the provider's quota stopped (chatstore.ErrQuotaStopped).
+func quotaStoppedMessage() string {
+	if aiFlagRegenerate == 0 {
+		return "This reply stopped at the provider's usage limit, so it cannot be retried. Send a new message instead."
+	}
+	return "This reply stopped at the provider's usage limit, so it cannot be regenerated. Send a new message instead."
+}
 
 // branchMovedMessage is branch_moved's sentence.
 const branchMovedMessage = "This chat moved to another branch while the message was being prepared. Send it again."
@@ -722,4 +744,53 @@ func rememberComposed(store *chatstore.Store, d *db.DB, conv, ownerID int64, tex
 
 func watchmanChatTarget(ctx context.Context, d *db.DB, conv int64) (string, error) {
 	return watchmangoal.ContextID(ctx, d, conv)
+}
+
+// readModelPick is chatstore.ReadModelPick; a seam for the failed-read test.
+var readModelPick = chatstore.ReadModelPick
+
+// applyModelPick pins a Watchman goal chat's turn to the chat's model pick
+// (#3014 D-M2), read once, here at the turn's start under its lock: with no
+// --provider and no --model, a stored provider (and model; none = its strong
+// tier) applies as those flags would, so the turn is pinned and never falls
+// back. A stored provider no longer offered (chatstore.OffersPick: not a
+// CLI child, unknown, or forbidden by policy) is ignored for this turn,
+// which runs Auto; its class is logged. A failed read fails the turn before
+// anything is written: a pinned chat never runs Auto unseen.
+//
+// The same read decides the turn's tools (D-M4): a Watchman chat's caller
+// (the hub, the Mac) always mounts `--tools chat`, and the turn drops them
+// here when the provider it runs on has no CLI child, as a draft-only turn.
+// One read, so the provider and the tools never disagree. The pick reaches
+// the child through the database only (CHAT-04: argv carries ids).
+func applyModelPick(ctx context.Context, cfg *config.Config, database *db.DB) error {
+	if !chatstore.PicksModel(aiFlagCompose) {
+		return nil
+	}
+	if flagProvider == "" && aiFlagModel == "" {
+		pick, err := readModelPick(ctx, database, aiFlagConversation)
+		switch {
+		case err != nil:
+			return fmt.Errorf("--compose: reading the chat's model pick failed (%s)", diagnostics.ErrorClass(err.Error()))
+		case pick.Dropped != "":
+			stderrLogf("compose: conversation %d: the picked provider is no longer offered (%s); the turn runs Auto",
+				aiFlagConversation, providerClass(pick.Dropped))
+		case pick.Provider != "":
+			flagProvider, aiFlagModel = pick.Provider, pick.Model
+			applyProviderOverride(cfg)
+		}
+	}
+	if aiFlagTools == "chat" && !providers.RunsChild(providers.ByID(cfg.AI.Provider).ID) {
+		aiFlagTools = ""
+	}
+	return nil
+}
+
+// providerClass names a stored provider id for a log line: a registered id
+// as is, anything else as "unknown" (a stored value is not echoed).
+func providerClass(p string) string {
+	if slices.Contains(providers.IDs(), p) {
+		return p
+	}
+	return "unknown"
 }

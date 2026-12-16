@@ -731,6 +731,9 @@ func (db *DB) MemoryWatermark() (float64, error) {
 
 // SetMemoryWatermark updates the consolidation watermark.
 func (db *DB) SetMemoryWatermark(ts float64) error {
+	if err := ensureWorkspaceRow(db); err != nil {
+		return fmt.Errorf("setting memory watermark: %w", err)
+	}
 	_, err := db.Exec(`UPDATE workspace SET memory_last_extracted_ts = ?`, ts)
 	if err != nil {
 		return fmt.Errorf("setting memory watermark: %w", err)
@@ -829,6 +832,9 @@ func (db *DB) MemoryChatTurnFloor() (int64, error) {
 // SetMemoryChatTurnFloor advances the owner-chat ingest floor (see
 // MemoryChatTurnFloor).
 func (db *DB) SetMemoryChatTurnFloor(id int64) error {
+	if err := ensureWorkspaceRow(db); err != nil {
+		return fmt.Errorf("setting memory chat turn floor: %w", err)
+	}
 	if _, err := db.Exec(`UPDATE workspace SET memory_chat_turn_floor = ?`, id); err != nil {
 		return fmt.Errorf("setting memory chat turn floor: %w", err)
 	}
@@ -1301,6 +1307,9 @@ func (db *DB) MemoryCalendarWatermark() (float64, error) {
 // behind fully-committed event episodes (MEM-04, adapted), never past an
 // un-built event.
 func (db *DB) SetMemoryCalendarWatermark(ts float64) error {
+	if err := ensureWorkspaceRow(db); err != nil {
+		return fmt.Errorf("setting memory calendar watermark: %w", err)
+	}
 	if _, err := db.Exec(`UPDATE workspace SET memory_calendar_last_extracted_ts = ?`, ts); err != nil {
 		return fmt.Errorf("setting memory calendar watermark: %w", err)
 	}
@@ -2231,6 +2240,9 @@ func (db *DB) FocusFingerprint() (string, error) {
 // SetFocusFingerprint stores the applied-focus hash. Callers set it only AFTER
 // the matches rewrite and the importance sweep succeeded (freeze-on-error).
 func (db *DB) SetFocusFingerprint(fp string) error {
+	if err := ensureWorkspaceRow(db); err != nil {
+		return fmt.Errorf("setting focus fingerprint: %w", err)
+	}
 	if _, err := db.Exec(`UPDATE workspace SET memory_focus_fingerprint = ?`, fp); err != nil {
 		return fmt.Errorf("setting focus fingerprint: %w", err)
 	}

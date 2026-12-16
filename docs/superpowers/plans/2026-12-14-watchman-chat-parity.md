@@ -22,7 +22,7 @@ ChatUI, WatchtowerKit, WatchtowerMobile), GRDB.
 **Scope change (ask #2622, target #3058):** the owner removes the Watchman project console (tab, phone segment,
 project chat, Now, the `orchestrator` compose and commands). Tasks 6, 7 and 10–14 drop their `orchestrator`
 (console) parts and keep the `watchman_goal` parts. Console code that Tasks 1, 4, 5, 8 and 9 already landed stays
-until #3058 deletes it; the shared tree (`db.LinkChatRowTx`, `ChatPathTx`, migrations 00236–00238) stays.
+until #3058 deletes it; the shared tree (`db.LinkChatRowTx`, `ChatPathTx`, migrations 00241–00243) stays.
 
 ## Global Constraints
 
@@ -31,7 +31,7 @@ until #3058 deletes it; the shared tree (`db.LinkChatRowTx`, `ChatPathTx`, migra
 - D9: no change to the Watchman tool/approval rules (#438 owns them); D-M4 only changes the gates' input.
 - Only `watchman_goal` and `orchestrator` change; meeting, idea, track, Discuss and inbox tune chats keep every
   refusal. One list each: `takesFiles(contextType)` and `branches(contextType)` in `internal/chatstore`.
-- Migrations: `00235_watchman_console_images_not_media.sql` (trigger), `00236_watchman_chat_tree.sql` (data), as the
+- Migrations: `00240_watchman_console_images_not_media.sql` (trigger), `00241_watchman_chat_tree.sql` (data), as the
   spec names them. If main takes either number before the task lands, the task stops and the controller reports it
   (renumbering touches test names and docs, so it is decided then, not here).
 - Every write in one `BEGIN IMMEDIATE` transaction; no network or LLM call inside one.
@@ -46,8 +46,8 @@ until #3058 deletes it; the shared tree (`db.LinkChatRowTx`, `ChatPathTx`, migra
 
 ## Review Focus
 
-1. A Watchman chat created before migration 00236 (flat rows, NULL leaf) — it must read and replay exactly as before,
-   and its first edit must hang under the right parent. Test: `TestMigration00236_ChainsWatchmanChats` asserts the
+1. A Watchman chat created before migration 00241 (flat rows, NULL leaf) — it must read and replay exactly as before,
+   and its first edit must hang under the right parent. Test: `TestMigration00241_ChainsWatchmanChats` asserts the
    flat chat's `ActiveChatPath` equals its id-ordered rows, and Task 5 adds
    `TestEmbeddedTurn_EditOnAMigratedChatIsASiblingOfTheOriginal`.
 2. The Mac and the phone open the same chat; one edits while the other's feed still shows the old branch — the
@@ -71,7 +71,7 @@ until #3058 deletes it; the shared tree (`db.LinkChatRowTx`, `ChatPathTx`, migra
 | 1 Console files (Go) | Go | none |
 | 2 File-only send (Go) | Go | 1 |
 | 3 Files of deleted chats (Go + Targets tab) | Go | 1 |
-| 4 Tree: link rule, path walk, migration 00236, replays | Go | 2 |
+| 4 Tree: link rule, path walk, migration 00241, replays | Go | 2 |
 | 5 `--edit` / `--regenerate` | Go | 4 |
 | 6 Branch select, feeds with siblings, hub modes | Go | 5 |
 | 7 Model pick (Go) | Go | 6 |
@@ -97,7 +97,7 @@ spec orders it. Before Task 12 the controller checks that session #461's change 
 **Files:**
 - Modify: `internal/chatstore/embedded.go` (`beginEmbedded`, `newestOwnerAttachmentsTx` → keyed by owner row),
   `internal/chatstore/attachments.go` (`attachableConversation`, `ConversationAttachable`)
-- Create: `internal/db/migrations/00235_watchman_console_images_not_media.sql`; modify `internal/db/schema.sql`, the
+- Create: `internal/db/migrations/00240_watchman_console_images_not_media.sql`; modify `internal/db/schema.sql`, the
   golden snapshot, `WatchtowerDesktop/Tests/Support/TestDatabase+Schema.swift` (via `-update`)
 - Modify: `cmd/ai_query_persist.go:45` (drop the console refusal; wire `aiFlagAttachments` into the console branch if
   absent), `internal/hub/actions/handlers/tune.go:399` (second refusal uses `takesFiles`)
@@ -118,7 +118,7 @@ spec orders it. Before Task 12 the controller checks that session #461's change 
   owner row, `et.Attachments` has them), `TestEmbeddedTurn_ConsoleForeignFileWritesNothing` (id of another chat →
   `ErrAttachmentMissing`, zero new rows), `TestEmbeddedTurn_ConsoleRetryResendsTheFiles` (Retry of the reply →
   `et.Attachments` equals the retried owner's files), `TestEmbeddedTurn_ConsoleFailedStartLeavesFilesPending`,
-  `TestSweep_ConsolePendingOlderThanAWeek`, `TestMigration00235_ConsoleImagesNotMedia` (up: a console image makes no
+  `TestSweep_ConsolePendingOlderThanAWeek`, `TestMigration00240_ConsoleImagesNotMedia` (up: a console image makes no
   `media_items` row; down: 00233's trigger back), `TestAIQuery_ConsoleAttachmentBlocksAndArgv`, a console case in
   `TestChat04_AIQueryAttachmentArgvCarriesIdsOnly` and `TestChat04_TuneArgvCarriesAttachmentIdsOnly`,
   `TestTuneTurn_ConsoleByConversationTakesFiles`, `TestFeed_MessageCarriesItsFiles`,
@@ -126,7 +126,7 @@ spec orders it. Before Task 12 the controller checks that session #461's change 
   moves to the takes-files side), `TestEmbeddedTurn_AttachmentMissingWritesNothing` (console case → missing id,
   `ErrInvalid`), `TestAIQuery_AttachmentFlagNeedsAPersistedTurn` (drop the console case).
 - [ ] **Step 2: Run** `go test ./internal/chatstore ./internal/db ./internal/orchestrator ./internal/hub/... && go test ./cmd -run 'AIQuery|Chat04'` — new tests FAIL.
-- [ ] **Step 3: Implement** per spec A1–A4, A6. Migration 00235 recreates the trigger with
+- [ ] **Step 3: Implement** per spec A1–A4, A6. Migration 00240 recreates the trigger with
   `c.context_type IN ('watchman_goal','orchestrator')`; regenerate with
   `go test ./internal/db/ -run 'TestSchemaGolden|TestDesktopTestSchema' -update`.
 - [ ] **Step 4: Run** the Step 2 command — PASS; `TestOrchestratorTurn_FilesRefusedBeforeTheChat` still passes.
@@ -185,12 +185,12 @@ spec orders it. Before Task 12 the controller checks that session #461's change 
 - [ ] **Step 4: Run** Step 2 — PASS; `make lint-swift`.
 - [ ] **Step 5: Commit** `fix(watchman): files of a deleted Watchman chat go at once (#3014)`.
 
-### Task 4: The tree — link rule, path walk, migration 00236, replays (D1b–D3b)
+### Task 4: The tree — link rule, path walk, migration 00241, replays (D1b–D3b)
 
 **Files:**
 - Create: `internal/db/chat_tree.go` (`LinkChatRowTx`, `ChatPathFrom`); modify `internal/db/chat.go:179`
   (`ActiveChatPath` calls `ChatPathFrom`)
-- Create: `internal/db/migrations/00236_watchman_chat_tree.sql`
+- Create: `internal/db/migrations/00241_watchman_chat_tree.sql`
 - Modify every Watchman row writer: `internal/chatstore/embedded.go` (`beginEmbedded`), `internal/chatstore/commands.go:644`
   (`chat.message_append`), `internal/watchmanact/goal_reached.go:340` (`insertChatNote`), `internal/orchestrator`
   (`clear` resets the leaf), `internal/watchmangoal` (`chatHistory`), `internal/orchestrator` (`history`)
@@ -208,12 +208,12 @@ spec orders it. Before Task 12 the controller checks that session #461's change 
 - [ ] **Step 1: Failing tests** — `TestLinkChatRowTx_LinksUnderTheLeafAndMovesIt`, `TestLinkChatRowTx_NoOpOnOtherChats`,
   `TestChatPathFrom_RootToTheRow`, `TestChatMessageInserts_AllLink` (scans `*.go` outside `_test.go` for
   `INSERT INTO chat_messages`; each file must call `LinkChatRowTx`, allow-list `insertMessageTx`),
-  `TestMigration00236_ChainsWatchmanChats` (up: parents chained by id, leaf = max id, a flat chat's `ActiveChatPath`
+  `TestMigration00241_ChainsWatchmanChats` (up: parents chained by id, leaf = max id, a flat chat's `ActiveChatPath`
   equals its id order — Review Focus 1; other chats untouched; down: NULLs back), `TestChatHistory_WalksTheActiveBranch`
   and `TestCompose_RetryWalksFromTheRerunOwner` (goal and console), `TestQueryCompose_WatchmanLeafMovedBeforeStart`
   (move the leaf between compose and start: `branch_moved`, nothing written), `TestOrchestratorClear_ResetsTheLeaf`.
 - [ ] **Step 2: Run** `go test ./internal/db ./internal/chatstore ./internal/watchmangoal ./internal/watchmanact ./internal/orchestrator` — FAIL.
-- [ ] **Step 3: Implement** per spec D1b–D3b. 00236 is data only (00076's `MAX(p.id) … p.id < id` limited to the two
+- [ ] **Step 3: Implement** per spec D1b–D3b. 00241 is data only (00076's `MAX(p.id) … p.id < id` limited to the two
   context types and NULL parents); no schema diff.
 - [ ] **Step 4: Run** Step 2 plus `go test ./cmd -run Compose` (compose cases read the same) — PASS.
 - [ ] **Step 5: Commit** `feat(chat): Watchman chats are trees like the work chat (#3014)`.
@@ -476,7 +476,7 @@ spec orders it. Before Task 12 the controller checks that session #461's change 
 forms), `docs/guide` Watchman and phone pages (per `docs/guide/WRITING.md`).
 
 - [ ] **Step 1:** Update each note: what changed, the v1 limits (D10b first console message text-only on the phone;
-  edited message's files stay linked to the original), migrations 00235/00236, CLI flags `--edit`/`--regenerate`,
+  edited message's files stay linked to the original), migrations 00240/00241, CLI flags `--edit`/`--regenerate`,
   tower `chat.select_branch`, hub `tune_branch_select`, `tune_turn.mode/message_id/routing`.
 - [ ] **Step 2: Run** `go test ./docs/guide` — PASS (8 KB cap per page).
 - [ ] **Step 3: Commit** `docs: Watchman chats like the work chat (#3014)`.

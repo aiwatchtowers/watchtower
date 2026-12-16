@@ -680,10 +680,12 @@ func TestTuneTurn_DraftOnlyOnARuntimeBProvider(t *testing.T) {
 }
 
 // A Watchman chat's turn mounts its own surface, bound to the chat's target,
-// and has no Tune purpose; a provider that runs no CLI child gets no tools.
+// and has no Tune purpose. It mounts its tools under every configured
+// provider: the child decides from the chat's model pick, read once at its
+// start, and drops them on a provider with no CLI child (#3014 D-M4).
 func TestTuneRunner_WatchmanTurnArgv(t *testing.T) {
 	g := newTuneRunnerRig(t)
-	for provider, tools := range map[string]bool{"claude": true, "codex": true, "ollama": false} {
+	for provider, tools := range map[string]bool{"claude": true, "codex": true, "ollama": true} {
 		g.r.c.Provider = func() string { return provider }
 		cmd, _, err := g.r.command(handlers.TuneTurn{ConversationID: 5, ContextType: "watchman_goal", ContextID: "31", TurnID: "hub-K", Text: "x"})
 		if err != nil {

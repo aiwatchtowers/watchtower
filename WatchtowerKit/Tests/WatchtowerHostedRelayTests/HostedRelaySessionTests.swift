@@ -564,18 +564,20 @@ final class HostedRelaySessionTests: HostedRelayScenarioCase {
 
         let woke = OSAllocatedUnfairLock(initialState: false)
         let wake = Task {
-            await session.wake()
+            let verdict = await session.wake()
             woke.withLock { $0 = true }
+            return verdict
         }
         _ = await until { woke.withLock { $0 } }
         XCTAssertNil(connection.liveGeneration, "the silent socket is dropped: reads go over HTTPS")
         _ = await until { gate.waiting == 1 }
         relay.setPongs(true)
         gate.release()
-        await wake.value
+        let verdict = await wake.value
         _ = await until { owner.events.filter { $0 == .connected }.count == 2 }
 
         XCTAssertEqual(connection.liveGeneration, 2)
+        XCTAssertEqual(verdict, .retired, "#3119: the wake returns what it found")
         XCTAssertFalse(owner.events.contains(.disconnected), "a handover, not a disconnect")
         XCTAssertEqual(tally.dials, 2, "no third dial")
         XCTAssertTrue(connection.isLive)
@@ -596,8 +598,9 @@ final class HostedRelaySessionTests: HostedRelayScenarioCase {
 
         let returned = OSAllocatedUnfairLock(initialState: 0)
         let first = Task {
-            await session.wake()
+            let verdict = await session.wake()
             returned.withLock { $0 += 1 }
+            return verdict
         }
         for _ in 0..<1_000 { await Task.yield() }
         first.cancel()
@@ -611,13 +614,49 @@ final class HostedRelaySessionTests: HostedRelayScenarioCase {
         XCTAssertEqual(connection.liveGeneration, 1, "the wake itself was not cancelled: still waiting for its pong")
 
         let second = Task {
-            await session.wake()
+            let verdict = await session.wake()
             returned.withLock { $0 += 1 }
+            return verdict
         }
         _ = await until { returned.withLock { $0 } == 2 }
-        await first.value
-        await second.value
+        let abandoned = await first.value
+        let joined = await second.value
         XCTAssertNil(connection.liveGeneration, "the shared wake ran to its end: the silent socket is dropped")
+        XCTAssertNil(abandoned, "#3119: a caller that left has no verdict, so none lands on a later return")
+        XCTAssertEqual(joined, .retired, "#3119: a caller that joined the wake gets that wake's verdict")
+    }
+
+    /// #3119: a wake still running on a socket the session has closed (its last owner left) answers only its own
+    /// callers. Once a new owner opened a new socket, the next wake probes that one and gets its own answer.
+    func testAWakeAfterACloseAndANewAttachProbesTheNewSocket() async throws {
+        let (phone, _, _) = try await paired(macs: [1])
+        let probes = HeldProbes()
+        let session = HostedRelaySession(client: phone, mirror: nil) { await probes.probe($0) }
+        let first = await probe(session, zones: [])
+        await waitUntilLive(session)
+        let opened = await session.connection
+        let old = try XCTUnwrap(opened)
+        let stale = Task { await session.wake() }
+        _ = await until { probes.count == 1 }
+
+        await session.detach(owner: ObjectIdentifier(first))
+        _ = await probe(session, zones: [])
+        await waitUntilLive(session)
+        let reopened = await session.connection
+        let new = try XCTUnwrap(reopened)
+        XCTAssertFalse(new === old, "a new socket for the new owner")
+        let fresh = Task { await session.wake() }
+        let probedAgain = await within { probes.count == 2 }
+        // Answered before the asserts: with the old join the fresh wake waits on the stale probe.
+        probes.answer(0, .retired)
+        probes.answer(1, .pong)
+        let staleVerdict = await stale.value
+        let freshVerdict = await fresh.value
+
+        XCTAssertTrue(probedAgain, "the next wake probes the open socket, not joins the closed one's wake")
+        XCTAssertTrue(probes.connection(1) === new, "the open socket is the one probed")
+        XCTAssertEqual(staleVerdict, .retired, "the stale wake answers its own caller")
+        XCTAssertEqual(freshVerdict, .pong, "the new wake's own answer, not the closed socket's")
     }
 
     /// A pull that joins one its caller cancelled is not lost with it: it waits for the cancelled pull to end and
@@ -932,5 +971,48 @@ final class HostedRelaySessionTests: HostedRelayScenarioCase {
             guard case .subscribe(let subscribe) = op else { return [] }
             return subscribe.zones
         })
+    }
+}
+
+/// Wake probes held until the test answers them, in arrival order; an answer before its probe arrives is kept.
+private final class HeldProbes: Sendable {
+    private struct State {
+        var connections: [HostedRelayConnection] = []
+        var waiters: [Int: CheckedContinuation<RelayWakeVerdict, Never>] = [:]
+        var answers: [Int: RelayWakeVerdict] = [:]
+    }
+
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    var count: Int {
+        state.withLock { $0.connections.count }
+    }
+
+    func connection(_ index: Int) -> HostedRelayConnection? {
+        state.withLock { index < $0.connections.count ? $0.connections[index] : nil }
+    }
+
+    func probe(_ connection: HostedRelayConnection) async -> RelayWakeVerdict {
+        await withCheckedContinuation { continuation in
+            let ready: RelayWakeVerdict? = state.withLock { state in
+                let index = state.connections.count
+                state.connections.append(connection)
+                if let answer = state.answers.removeValue(forKey: index) { return answer }
+                state.waiters[index] = continuation
+                return nil
+            }
+            if let ready { continuation.resume(returning: ready) }
+        }
+    }
+
+    func answer(_ index: Int, _ verdict: RelayWakeVerdict) {
+        let waiter = state.withLock { state in
+            guard let waiter = state.waiters.removeValue(forKey: index) else {
+                state.answers[index] = verdict
+                return CheckedContinuation<RelayWakeVerdict, Never>?.none
+            }
+            return waiter
+        }
+        waiter?.resume(returning: verdict)
     }
 }

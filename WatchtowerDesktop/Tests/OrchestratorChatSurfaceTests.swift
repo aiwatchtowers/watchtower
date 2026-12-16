@@ -32,7 +32,7 @@ final class OrchestratorChatSurfaceTests: XCTestCase {
         let spec = OrchestratorChatSurface.spec(workbenchID: 7, conversationID: 5)
         XCTAssertTrue(spec.attachments)
         XCTAssertFalse(spec.filesNeedText)
-        let goal = WatchmanChatSurface.spec(target: 1, conversationID: 5, tools: false) {}
+        let goal = WatchmanChatSurface.spec(target: 1, conversationID: 5)
         XCTAssertFalse(goal.filesNeedText)
     }
 

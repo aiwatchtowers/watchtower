@@ -50,6 +50,19 @@ type TuneFeed struct {
 	// Watchman goal chat sets it. An older tower already sent siblings
 	// {1,1} on every row, so siblings alone cannot tell the phone.
 	Branches bool
+	// Routing and Models are a Watchman goal chat's model pick and what it
+	// may pick (#3014 D-M5): Routing is "auto" or "pinned" with the stored
+	// provider and model (a stored provider no longer offered reads as auto,
+	// as the turn runs it); Models are the registry's chat models whose
+	// provider runs a child (providers.RunsChild). nil for any other chat.
+	Routing *FeedRouting
+	Models  []ChatModel
+	// Notes are the ids of the shown rows that are Watchman notes — a
+	// decision line or a goal report (db.NotWatchmanNoteSQL), no turn's
+	// answer: the phone offers them no Regenerate or Retry, and a trailing
+	// one does not hide Retry on the newest failed reply. Only a Watchman
+	// goal chat sets it; nil when none is shown.
+	Notes []int64
 }
 
 // ReadTuneFeed reads composed conversation conv (an Inbox Tune or a Watchman
@@ -76,6 +89,7 @@ func ReadTuneFeed(ctx context.Context, d *db.DB, conv int64, maxProposals int, n
 		window := tuneWindowTx
 		if contextType == db.WatchmanGoalContextType {
 			window, out.Branches = goalWindowTx, true
+			out.Routing, out.Models = pickRouting(meta.Routing), PickableModels()
 		}
 		path, more, err := window(ctx, tx, conv)
 		if err != nil {
@@ -95,12 +109,73 @@ func ReadTuneFeed(ctx context.Context, d *db.DB, conv int64, maxProposals int, n
 			}
 		}
 		fillParts(msgs, meta, nil)
+		if out.Branches {
+			if out.Notes, err = goalNotesTx(ctx, tx, conv, msgs); err != nil {
+				return err
+			}
+		}
 		out.Feed = Feed{Conversation: meta, Messages: msgs, HasMore: more,
 			Artifacts: []FeedArtifact{}, Actions: []FeedAction{}}
 		out.Proposals, err = tuneProposalsTx(ctx, tx, conv, maxProposals)
 		return err
 	})
 	return out, err
+}
+
+// goalNotesTx are the ids among msgs of goal chat conv's Watchman notes
+// (db.NotWatchmanNoteSQL), in msgs' order; nil when none. It reads only the
+// shown window's rows (one page, PageSize at most).
+func goalNotesTx(ctx context.Context, tx *sql.Tx, conv int64, msgs []FeedMessage) ([]int64, error) {
+	if len(msgs) == 0 {
+		return nil, nil
+	}
+	args := make([]any, 0, len(msgs)+1)
+	args = append(args, conv)
+	for _, m := range msgs {
+		args = append(args, m.ID)
+	}
+	marks := strings.TrimSuffix(strings.Repeat("?,", len(msgs)), ",")
+	//nolint:gosec // G202: NotWatchmanNoteSQL is a constant clause and marks only placeholders; every value is bound.
+	rows, err := tx.QueryContext(ctx, `SELECT m.id FROM chat_messages m
+		WHERE m.conversation_id = ? AND m.id IN (`+marks+`) AND NOT `+db.NotWatchmanNoteSQL, args...)
+	if err != nil {
+		return nil, fmt.Errorf("goal chat notes: %w", err)
+	}
+	defer rows.Close()
+	notes := map[int64]bool{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("goal chat notes: %w", err)
+		}
+		notes[id] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("goal chat notes: %w", err)
+	}
+	var out []int64
+	for _, m := range msgs {
+		if notes[m.ID] {
+			out = append(out, m.ID)
+		}
+	}
+	return out, nil
+}
+
+// pickRouting is a Watchman goal chat's pick as the next turn runs it
+// (chatstore.ReadModelPick): pinned on an offered provider, else auto.
+func pickRouting(stored FeedRouting) *FeedRouting {
+	if stored.Provider == nil || !chatstore.OffersPick(*stored.Provider) {
+		return &FeedRouting{Mode: "auto"}
+	}
+	return &FeedRouting{Mode: "pinned", Provider: stored.Provider, Model: stored.Model}
+}
+
+// PickableModels are the chat models a Watchman goal chat may pick: the
+// registry's (RegistryChatModels, policy applied) whose provider runs a
+// child, filtered on the capability, never a name (LLMTRANSPORT-01).
+func PickableModels() []ChatModel {
+	return slices.DeleteFunc(RegistryChatModels(), func(m ChatModel) bool { return !chatstore.OffersPick(m.Provider) })
 }
 
 // RunningReply is the id of the reply turn turnID of composed chat conv

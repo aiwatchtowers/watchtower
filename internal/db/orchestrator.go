@@ -239,7 +239,7 @@ func (db *DB) DeleteOrchestratorHistoryBefore(ctx context.Context, cutoff time.T
 			}
 		}
 		// Every old row is detached too, not only the children that stay:
-		// since 00236 the old rows chain to each other, and a cascade down a
+		// since 00241 the old rows chain to each other, and a cascade down a
 		// chain deeper than SQLite's trigger depth (1000) fails the DELETE.
 		if _, err := tx.ExecContext(ctx, `UPDATE chat_messages SET parent_id = NULL
 			WHERE parent_id IS NOT NULL AND (id IN (`+old+`) OR parent_id IN (`+old+`))`,
@@ -255,7 +255,7 @@ func (db *DB) DeleteOrchestratorHistoryBefore(ctx context.Context, cutoff time.T
 		}
 		// The sweep's survivors that lost their parent are roots on purpose:
 		// a sibling reply re-rooted newer than every linked row must not read
-		// as an older binary's unlinked tail (#3014 D3b, 00238). A leaf that
+		// as an older binary's unlinked tail (#3014 D3b, 00243). A leaf that
 		// no longer names a row of the chat (the sweep deleted it) moves to
 		// the newest row that stays, so the path, the replay and the next
 		// link all go on from it instead of from nothing; a leaf that stays

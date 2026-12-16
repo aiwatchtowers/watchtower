@@ -106,6 +106,17 @@ type TuneFeedPayload struct {
 	// streams (#3014 F-485-1). Omitted otherwise; an older tower never
 	// sends it.
 	RunningMessageID int64 `json:"running_message_id,omitempty"`
+	// Routing and Models are chatengine.TuneFeed's: a Watchman goal chat's
+	// model pick (auto | pinned with provider and model) and the models it
+	// may pick, from providers that run a child (#3014 D-M5). The phone's
+	// picker sends its choice as tune_turn's routing. Omitted for any other
+	// chat; an older tower never sends them.
+	Routing *chatengine.FeedRouting `json:"routing,omitempty"`
+	Models  []chatengine.ChatModel  `json:"models,omitempty"`
+	// Notes are chatengine.TuneFeed.Notes: the shown rows that are Watchman
+	// notes or goal reports, which get no Regenerate or Retry on the phone.
+	// Omitted when none; an older tower never sends it.
+	Notes []int64 `json:"notes,omitempty"`
 }
 
 // TuneProposal is one of the conversation's proposals; a pending one among
@@ -161,7 +172,8 @@ func (s *TuneFeedSource) record(ctx context.Context, conv int64) ([]byte, bool, 
 	if err != nil {
 		return nil, false, err
 	}
-	p := TuneFeedPayload{Feed: f.Feed, Proposals: proposals, More: f.Feed.HasMore, Branches: f.Branches}
+	p := TuneFeedPayload{Feed: f.Feed, Proposals: proposals, More: f.Feed.HasMore, Branches: f.Branches,
+		Routing: f.Routing, Models: f.Models, Notes: f.Notes}
 	if p.Running, err = s.held(conv); err != nil {
 		return nil, false, err
 	}

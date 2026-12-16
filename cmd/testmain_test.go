@@ -215,6 +215,9 @@ func TestMain(m *testing.M) {
 	// No cmd test may spawn a real spare worktree prep (the test binary is
 	// the executable); the spare tests run the command in process.
 	workbenchSpareSpawn = func(int64, string) error { return nil }
+	// No cmd test asks the machine's earlier darwin session hosts (#3134);
+	// the tests of that union stub it themselves.
+	cleanupLegacyLive = func(context.Context) ([]int64, error) { return nil, nil }
 	spareStartDelay = 0
 	spareBackground = func(bool) {}
 	// No git a cmd test starts may leave maintenance writing into a
