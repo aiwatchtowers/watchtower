@@ -1,7 +1,7 @@
 import WatchtowerKit
-import WatchtowerSync
 import XCTest
 @testable import WatchtowerMobile
+@testable import WatchtowerSync
 
 /// The Not delivered list (relay client Phase 1, mockup 5a): one row per action that never reached the Mac, oldest
 /// first, its one-line summary, its time and why; Retry per row and Dismiss All behind a confirmation.
@@ -215,5 +215,81 @@ final class NotDeliveredModelTests: XCTestCase {
         XCTAssertFalse(model.toneUses.isEmpty)
         XCTAssertTrue(model.toneUses.allSatisfy { $0.tone != .orange })
         XCTAssertTrue(model.toneUses.contains { $0.element == "dismiss all" && $0.tone == .red && $0.role == .status })
+    }
+}
+
+/// Dismiss on one Not delivered row without Retry (#3058): it removes that row from the replica through the session,
+/// leaves the others, is a no-op on a row gone already, and on a failed write keeps the row with `dismissErrorText`.
+/// Writers of the row: this Dismiss, Dismiss All and a Retry (it deletes the old row) on this phone — whichever runs
+/// first removes it and the later ones find nothing; the hub never writes the phone's overlay.
+@MainActor
+final class NotDeliveredDismissTests: XCTestCase {
+    /// A console message, a console tap and a merge tap, listed under Not delivered on an ordered session.
+    private func listed(_ bed: Bed) async throws -> (session: HubSession, ids: [String]) {
+        let session = try await bed.orderedSession()
+        var ids: [String] = []
+        for (kind, params) in [
+            (ActionKind.tuneTurn, ["context_type": JSONValue.string("orchestrator"), "context_id": .string("7")]),
+            (.watchmanAct, ["command": .string("orchestrator.undo")]),
+            (.watchmanAct, ["command": .string("watchman.merged")])
+        ] {
+            ids.append(try await session.outbox.enqueue(kind: kind, entityRecordName: nil, params: params))
+        }
+        _ = try? await session.outbox.flush()
+        try session.store.markUndelivered(actionIDs: ids, reason: .noAnswer, message: "No answer")
+        XCTAssertEqual(try undelivered(session).map(\.id), ids)
+        return (session, ids)
+    }
+
+    private func undelivered(_ session: HubSession) throws -> [OutboxItem] {
+        OutboxItem.rows(try session.store.pendingActions(), .undelivered)
+    }
+
+    func testDismissingARetiredRowLeavesTheOthersAcrossARelaunch() async throws {
+        let bed = try await Bed.make(self, on: .cloudKit)
+        let (session, ids) = try await listed(bed)
+        XCTAssertEqual(try undelivered(session).map(NotDeliveredModel.retries), [false, false, true])
+
+        XCTAssertNil(NotDeliveredModel.dismissError(ids[0]) { try session.dismissUndelivered(actionID: $0) })
+        XCTAssertEqual(try undelivered(session).map(\.id), [ids[1], ids[2]], "only the dismissed row went")
+
+        try await bed.relaunch(self)
+        let reopened = try bed.session()
+        await reopened.waitForBoot()
+        XCTAssertEqual(try undelivered(reopened).map(\.id), [ids[1], ids[2]], "the dismiss outlives a relaunch")
+        XCTAssertEqual(try undelivered(reopened).map(NotDeliveredModel.retries), [false, true], "the merge keeps Retry")
+    }
+
+    func testDismissingARowGoneAlreadyIsANoOp() async throws {
+        let bed = try await Bed.make(self, on: .cloudKit)
+        let (session, ids) = try await listed(bed)
+        XCTAssertTrue(try session.dismissUndelivered(actionID: ids[1]))
+        XCTAssertFalse(try session.dismissUndelivered(actionID: ids[1]), "the second dismiss finds nothing")
+        XCTAssertNil(NotDeliveredModel.dismissError(ids[1]) { try session.dismissUndelivered(actionID: $0) },
+                     "no error shown for a row gone already")
+        try session.dismissAllUndelivered()
+        XCTAssertNil(NotDeliveredModel.dismissError(ids[0]) { try session.dismissUndelivered(actionID: $0) },
+                     "nor after Dismiss All took it")
+        XCTAssertTrue(try undelivered(session).isEmpty)
+    }
+
+    func testAFailedDismissKeepsTheRowWithTheError() async throws {
+        let bed = try await Bed.make(self, on: .cloudKit)
+        let (session, ids) = try await listed(bed)
+        // The replica closed under the write: the delete never runs.
+        session.closeDatabases()
+        let error = NotDeliveredModel.dismissError(ids[0]) { try session.dismissUndelivered(actionID: $0) }
+        XCTAssertEqual(error, NotDeliveredModel.dismissErrorText)
+
+        try await bed.relaunch(self)
+        let reopened = try bed.session()
+        await reopened.waitForBoot()
+        let items = try undelivered(reopened)
+        XCTAssertEqual(items.map(\.id), ids, "the row stays")
+        let model = NotDeliveredModel(
+            items: items, snapshot: reopened.workbenchReplica.snapshot, macName: "", now: Date(), calendar: .current,
+            retrying: [], errors: [ids[0]: try XCTUnwrap(error)])
+        XCTAssertEqual(model.rows.first?.error, "Couldn't dismiss. Try again.", "the message under that row")
+        XCTAssertEqual(model.rows.map(\.canRetry), [false, false, true])
     }
 }

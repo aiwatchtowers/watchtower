@@ -1575,6 +1575,12 @@ final class HubSession {
         _ = try await outbox.retry(id: actionID)
     }
 
+    /// Dismiss on one Not delivered row (one without Retry); a row already gone is a no-op (false).
+    @discardableResult
+    func dismissUndelivered(actionID: String) throws -> Bool {
+        try store.dismissAction(id: actionID)
+    }
+
     /// Dismiss All on the Not delivered list.
     func dismissAllUndelivered() throws {
         try store.dismissAllUndelivered()

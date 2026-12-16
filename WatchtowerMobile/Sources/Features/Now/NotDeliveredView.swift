@@ -2,7 +2,8 @@ import SwiftUI
 import WatchtowerSync
 
 /// The Not delivered list (relay client mockup 5a), pushed from Now: the footer naming the Mac, one card per action
-/// that never reached it (summary, time and why, a failed retry's message, Retry), then a destructive Dismiss All
+/// that never reached it (summary, time and why, a failed retry's message, Retry — or Dismiss on a row without
+/// Retry), then a destructive Dismiss All
 /// behind a confirmation. Rows follow the replica; the list pops back to Now when it empties.
 struct NotDeliveredView: View {
     @Environment(AppEnvironment.self) private var env
@@ -52,7 +53,7 @@ struct NotDeliveredView: View {
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, Spacing.small)
                 ForEach(model.rows) { row in
-                    NotDeliveredRowView(row: row) { retry(row.id) }
+                    NotDeliveredRowView(row: row, onRetry: { retry(row.id) }, onDismiss: { dismissRow(row.id) })
                 }
                 dismissAll(model)
             }
@@ -103,6 +104,12 @@ struct NotDeliveredView: View {
         }
     }
 
+    /// One row's Dismiss: the row leaves with the replica's next snapshot; a failure's message stays under it.
+    private func dismissRow(_ id: String) {
+        let session = env.activeSession
+        errors[id] = NotDeliveredModel.dismissError(id) { try session.dismissUndelivered(actionID: $0) }
+    }
+
     private func dismissAllNow() {
         do {
             try env.activeSession.dismissAllUndelivered()
@@ -113,11 +120,12 @@ struct NotDeliveredView: View {
     }
 }
 
-/// One Not delivered card: the summary, "Today 09:58 · No answer from …", a failed retry's message, and Retry
-/// (none on a close).
+/// One Not delivered card: the summary, "Today 09:58 · No answer from …", a failed retry's or dismiss's message,
+/// and Retry — Dismiss instead on a row Retry may not send again (a close, a retired Watchman chat action).
 private struct NotDeliveredRowView: View {
     let row: NotDeliveredRow
     let onRetry: () -> Void
+    let onDismiss: () -> Void
 
     var body: some View {
         HStack(alignment: .center, spacing: Spacing.medium) {
@@ -137,6 +145,12 @@ private struct NotDeliveredRowView: View {
                     .buttonStyle(.plain)
                     .frame(minHeight: PhoneMetrics.minTouch)
                     .disabled(row.isRetrying)
+            } else {
+                Button(NotDeliveredModel.dismissTitle, action: onDismiss)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(PhoneTone.accent.color)
+                    .buttonStyle(.plain)
+                    .frame(minHeight: PhoneMetrics.minTouch)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

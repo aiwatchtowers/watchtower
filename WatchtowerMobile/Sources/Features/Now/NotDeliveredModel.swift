@@ -180,12 +180,14 @@ enum ActionSummary {
 }
 
 /// The Not delivered list (relay client Phase 1, mockup 5a): the actions that never reached the Mac, oldest first,
-/// each with its summary, time and why, and a Retry; Dismiss All behind a confirmation. Retry is disabled on a row
-/// while its retry runs, and a failed retry's message shows under that row only.
+/// each with its summary, time and why, and a Retry — or, on a row Retry may not send again (a close, a retired
+/// Watchman chat action), its own Dismiss; Dismiss All behind a confirmation. Retry is disabled on a row while its
+/// retry runs, and a failed retry's or dismiss's message shows under that row only.
 struct NotDeliveredModel {
     static let title = "Not delivered"
     static let retryTitle = "Retry"
     static let dismissAllTitle = "Dismiss All"
+    static let dismissTitle = "Dismiss"
     static let lockedRetryError = "Unlock your iPhone to retry."
     static let otherRetryError = "Couldn't retry. Try again."
     static let dismissErrorText = "Couldn't dismiss. Try again."
@@ -211,6 +213,18 @@ struct NotDeliveredModel {
                 id: item.id, summary: ActionSummary.text(for: item, snapshot: snapshot),
                 detail: Self.detail(item, mac: mac, sentenceMac: TowerText.sentenceName(macName), format: format),
                 isRetrying: retrying.contains(item.id), error: errors[item.id], canRetry: Self.retries(item))
+        }
+    }
+
+    /// One row's Dismiss (a row without Retry): nil once the row is gone — removed now, or gone already (a Dismiss
+    /// All, the row's last write elsewhere: `remove` finds nothing and returns false) — else `dismissErrorText`, and
+    /// the row stays as it was (the delete is one write; a failed one leaves the replica untouched).
+    static func dismissError(_ id: String, remove: (String) throws -> Bool) -> String? {
+        do {
+            _ = try remove(id)
+            return nil
+        } catch {
+            return dismissErrorText
         }
     }
 
@@ -289,6 +303,7 @@ struct NotDeliveredRow: Equatable, Identifiable {
     let detail: String
     let isRetrying: Bool
     let error: String?
-    /// false for a close (`NotDeliveredModel.retries`): no Retry on the row.
+    /// false for a close or a retired Watchman chat action (`NotDeliveredModel.retries`): no Retry on the row, its
+    /// own Dismiss instead.
     let canRetry: Bool
 }
