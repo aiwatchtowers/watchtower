@@ -127,9 +127,13 @@ section and every moved section have a pointer.
   for every rule in the skill.
 - **Board drift after a compaction:** the Stop hook's own text names the section
   (`TestStopHookReason_NamesTheBoardSection` in `cmd`), and the body's `Board and git`
-  pointer names `branch_missing` and `done_but_unmerged` as the kinds the hook prints
-  (`TestWorkbenchSkill_BoardPointerNamesTheDriftKinds`, reading `workbenchcheck.KindBranchMissing` and
-  `KindDoneUnmerged`, not a copied string).
+  pointer names every kind the hook prints — the blocking ones: `merged_but_open`,
+  `branch_missing`, `pr_closed_unmerged` (finding bs:6c1d43ead359) — and the brief-only
+  ones (`done_but_unmerged`, `stale`) as the brief's.
+  `TestWorkbenchSkill_BoardPointerNamesTheDriftKinds` walks every `workbenchcheck.Kind*`
+  constant and, for each where `workbenchcheck.Finding{Kind: k}.Blocking()` is true,
+  requires the pointer bullet to name it; the blocking set comes from `Blocking()`, not
+  a copied list, so a kind that starts blocking fails the test until the pointer names it.
 - **Writers:** none; the guide is embedded and read-only, no race.
 
 ## Guard tests
@@ -161,7 +165,7 @@ instead of the body's, with the same assertions. This is the owner decision aske
 | body ∪ guide holds every v29 section's text (nothing lost) | `internal/devpack` |
 | every pointer in the body names a guide section, every guide section has a pointer | `internal/devpack` |
 | the review pointer fires on the typed lines (see Failure modes: `TestWorkbenchSkill_ReviewPointerFiresOnTheTypedLines`), and also names `origin: chat` and the filing step (`doc_type` `design`, `spec` or `plan`) (finding ck:8627446cbf87) | `internal/devpack` |
-| the Stop hook text names `Keeping the board in step with git`; the board pointer names the drift kinds from their constants | `cmd`, `internal/devpack` |
+| the Stop hook text names `Keeping the board in step with git`; the board pointer names every kind `Finding.Blocking()` lets through (`TestWorkbenchSkill_BoardPointerNamesTheDriftKinds`) | `cmd`, `internal/devpack` |
 | the body is at most 24 000 bytes | `internal/devpack` |
 
 ## User guide
@@ -175,7 +179,7 @@ keeps its old full text. The Stop hook line names `load_skill` (no guide page qu
 
 - Delivery through the existing `load_skill` with `section`, not a new tool — ask #2708 (reviewer finding).
 - Review rounds and per-tool "when" hints stay in the body — ask #2708.
-- The typed lines (`asks.SpecReviewLine`, `SpecReviewQuestionLine`) are not changed to name the section themselves: they have a Swift twin pinned by golden testdata and a dozen Go/Swift tests; the pointer in the body plus the test on the real lines covers the case without that churn.
+- The typed lines (`asks.SpecReviewLine`, `SpecReviewQuestionLine`) are not changed to name the section themselves (finding da:a5eab5d58d6b — owner to confirm in this review; the alternative is a line ending "… using the watchtower-workbench skill, section Design, spec and plan reviews", a Go+Swift change with its golden files): they have a Swift twin pinned by golden testdata and a dozen Go/Swift tests; the pointer in the body plus the test on the real lines covers the case without that churn.
 - The cut is −32 %, not −50 %: the price of the line above — ask #2708 (finding ag:74ac933692dd).
 - The spec/plan author loop moves to the guide, with a pointer on filing and on every arriving findings / owner-thread line (finding da:081ffc8fab5a) — owner to confirm in this review; the alternative is keeping its bullet (~1 600 bytes) in the body.
 - Guards keep their assertions, only their source moves to the guide — this review.
