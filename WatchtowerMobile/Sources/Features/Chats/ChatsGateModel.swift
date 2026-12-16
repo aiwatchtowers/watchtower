@@ -18,6 +18,9 @@ struct ChatsGateInputs: Equatable {
     /// `WorkbenchReplicaSnapshot.grantProblem`: a refusal with no readable grant then says the permissions could
     /// not be read, not that chat is off (#2574).
     var grantProblem: GrantProblem?
+    /// The workspace's always-on host holds the lease (AOH Task 31, P7 (a)): chat runs only on the tower, so no
+    /// New chat, and the away line says the host keeps the Inbox and the briefing going.
+    var aohHolds = false
 
     var host: TowerHost { TowerHost(heartbeat, device: grant?.deviceID) }
 }
@@ -76,6 +79,8 @@ struct ChatsGateModel: Equatable {
     let canCreate: Bool
     /// The hub answers now: the Mac is online and, on Relay, the relay answers. Search asks the hub only then.
     let online: Bool
+    /// The always-on host holds the lease: New chat is hidden (P7 (a)).
+    let aohHolds: Bool
 
     var actionTitle: String? {
         switch action {
@@ -88,10 +93,21 @@ struct ChatsGateModel: Equatable {
 
     /// ✎ is on the bar (mockups 1a–1d): with the list, its loading bars or the empty state; a state that keeps chat
     /// off has none.
-    var showsNewChat: Bool { showsList || state == .loading || state == .away || state == .empty }
+    var showsNewChat: Bool { !aohHolds && (showsList || state == .loading || state == .away || state == .empty) }
 
     /// The list (or its loading bars) shows; every other state is a centred message.
     var showsList: Bool { state == .ready || state == .offline }
+
+    /// P7 (a): the host holds, so New chat is gone; the screen says why after whatever else it says (the away line,
+    /// a read error). An empty list online says it in place of the invitation to start a chat.
+    private static func sayTheHostHolds(state: State, online: Bool, line: inout String?, banner: inout String?) {
+        let say = TowerText.aohChatsSentence
+        if state == .empty || state == .away {
+            line = online ? say : line.map { "\($0) \(say)" } ?? say
+        } else {
+            banner = banner.map { "\($0) \(say)" } ?? say
+        }
+    }
 
     init(_ inputs: ChatsGateInputs) {
         let host = inputs.host
@@ -144,13 +160,15 @@ struct ChatsGateModel: Equatable {
             state = .loading
             banner = ChatText.loading(host)
         }
+        if inputs.aohHolds { Self.sayTheHostHolds(state: state, online: online, line: &line, banner: &banner) }
         self.state = state
         self.title = title
         self.line = line
-        self.action = action
+        self.action = inputs.aohHolds && action == .newChat ? nil : action
         self.banner = Self.showsBanner(state) ? banner : nil
         self.online = online
-        canCreate = online && (state == .ready || state == .empty)
+        aohHolds = inputs.aohHolds
+        canCreate = !inputs.aohHolds && online && (state == .ready || state == .empty)
     }
 
     /// The grant record decides once the hub wrote one (a newer hub writes `chat` on every linked row, so its

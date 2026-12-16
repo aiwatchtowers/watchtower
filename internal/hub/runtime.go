@@ -101,6 +101,7 @@ type hubRuntime struct {
 	// afterStatusRead is a test seam: run by notificationsOffChanged between
 	// reading the status and notifying.
 	afterStatusRead func()
+	aohLink         aohLinkState      // the workspace link read at start (aoh_link.go)
 	stuck           stuckRotationNote // the daily stuck-rotation log line
 	// readersFailLog keeps a readers sync that fails on every link upkeep
 	// to one line per logreason.RepeatEvery and reason (#1873).
@@ -601,7 +602,16 @@ func (h *hubRuntime) heartbeat(st *state.Store, name string) slices.HeartbeatFac
 		Chat:         h.chatAvailable,
 		Inbox:        h.inboxAvailable(),
 		InboxTune:    func() bool { return h.wiring != nil && h.wiring.tune != nil },
-		BackgroundAI: func() string { return backgroundAIValue(aiconsent.Current()) },
+		BackgroundAI: func() string { return BackgroundAIValue(aiconsent.Current()) },
+		AOHReason: func() string {
+			now := time.Now
+			if h.sup.o.Clock != nil {
+				now = h.sup.o.Clock
+			}
+			return aohHeartbeatReason(h.sup.o.Dir, now())
+		},
+		AOHLink: func() *wire.HeartbeatAOHLink { return aohHeartbeatLink(h.sup.o.Dir) },
+		AOHHost: func() bool { return isLinkedAOH(h.sup.o.Dir) },
 		Recordings: func() bool {
 			on, _, err := st.Recordings()
 			if err != nil {
@@ -622,10 +632,10 @@ func (h *hubRuntime) heartbeat(st *state.Store, name string) slices.HeartbeatFac
 	return f
 }
 
-// backgroundAIValue is the heartbeat's background_ai for a consent state:
+// BackgroundAIValue is the heartbeat's background_ai for a consent state:
 // allowed; paused by the organization; otherwise paused (the owner's answer
 // or none yet).
-func backgroundAIValue(s aiconsent.State) string {
+func BackgroundAIValue(s aiconsent.State) string {
 	switch {
 	case s.Allowed():
 		return wire.BackgroundAIAllowed
@@ -1562,7 +1572,8 @@ func wipe(ctx context.Context, st *state.Store, tr transport.Transport, zone str
 // devicesChanged tells Desktop's watch that the linked phones changed (a
 // link, an unlink from either side, a grant): kinds is what a link-center
 // change touched, and only device_grant counts. Desktop reads `hub status`
-// again (its phones count, Learn's "iPhone paired").
+// again (its phones count, Learn's "iPhone paired"); the always-on hub's
+// runner ticks at once.
 func (h *hubRuntime) devicesChanged(kinds []string) {
 	if h.sup == nil {
 		return
@@ -1570,6 +1581,7 @@ func (h *hubRuntime) devicesChanged(kinds []string) {
 	for _, k := range kinds {
 		if k == link.KindDeviceGrant {
 			h.sup.notifyDesktop(ControlAnswer{Event: EventDevicesChanged, OK: true})
+			h.sup.o.AOHRelay.phonesChanged() // the key keeper's reader add or remove (AOH Task 34)
 			return
 		}
 	}

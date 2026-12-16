@@ -240,6 +240,51 @@ final class ChatsGateModelTests: XCTestCase {
         let loading = gate(Fixture.inputs(heartbeat: Fixture.heartbeat(kind: .server), list: nil))
         XCTAssertEqual(loading.banner, "Getting your chats from your tower…")
     }
+
+    // MARK: - The always-on host holds the lease (AOH Task 31, P7 (a))
+
+    func testWhileTheHostHoldsTheLeaseThereIsNoNewChatAndTheAwayLineSaysWhy() {
+        let held = gate(Fixture.inputs(mac: .asleep(lastSeen: Fixture.now), aohHolds: true))
+        XCTAssertEqual(held.state, .offline, "the list stays readable")
+        XCTAssertFalse(held.showsNewChat)
+        XCTAssertFalse(held.canCreate)
+        XCTAssertEqual(
+            held.banner,
+            "Your Mac is asleep. You can read chats; sending works when it wakes. The always-on host keeps the Inbox and the briefing going."
+        )
+
+        let empty = gate(Fixture.inputs(list: ChatList(conversations: []), mac: .asleep(lastSeen: Fixture.now), aohHolds: true))
+        XCTAssertEqual(empty.state, .empty)
+        XCTAssertNil(empty.action, "no New chat button")
+        XCTAssertFalse(empty.showsNewChat)
+    }
+
+    func testAHostHoldingWhileTheTowerAnswersStillHidesNewChat() {
+        let online = gate(Fixture.inputs(list: ChatList(conversations: []), aohHolds: true))
+        XCTAssertEqual(online.state, .empty)
+        XCTAssertNil(online.action)
+        XCTAssertFalse(online.canCreate, "chat runs only on the tower; the lease says it is not keeping the workspace")
+        XCTAssertFalse(online.showsNewChat)
+        XCTAssertNil(online.banner)
+        XCTAssertEqual(online.line, TowerText.aohChatsSentence, "no invitation to start a chat")
+    }
+
+    func testAHostHoldingOverATowerThatAnswersSaysWhyWithoutAnAwayLine() {
+        let ready = gate(Fixture.inputs(aohHolds: true))
+        XCTAssertEqual(ready.banner, TowerText.aohChatsSentence)
+        XCTAssertFalse(ready.showsNewChat)
+        let failed = ChatList(conversations: [Fixture.conversation(1)], error: "read_failed")
+        let withError = gate(Fixture.inputs(list: failed, aohHolds: true))
+        XCTAssertTrue(withError.banner?.hasSuffix(TowerText.aohChatsSentence) == true)
+        XCTAssertNotEqual(withError.banner, TowerText.aohChatsSentence, "the read error stays")
+    }
+
+    func testWithTheTowerHoldingNewChatIsAsToday() {
+        let tower = gate(Fixture.inputs(list: ChatList(conversations: []), aohHolds: false))
+        XCTAssertEqual(tower.action, .newChat)
+        XCTAssertTrue(tower.showsNewChat)
+        XCTAssertTrue(tower.canCreate)
+    }
 }
 
 /// The Chats tab runs on one clock: the screen's `TimelineView` passes `now` to everything under it. In 0.29.0 the

@@ -13,10 +13,13 @@ import (
 // Zone is the AAD zone byte; these values never change.
 type Zone uint8
 
-// The two zones: the hub's DataZone and the mailbox ("relay") lane.
+// The zones: the hub's DataZone, the mailbox ("relay") lane, and a peer
+// zone's records sealed with the envelope construction (a peer keybox,
+// peer_keybox.go).
 const (
 	ZoneData  Zone = 1
 	ZoneRelay Zone = 2
+	ZonePeer  Zone = 3
 )
 
 // Direction picks a relay key (RelayDirection).

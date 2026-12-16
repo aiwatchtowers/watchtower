@@ -632,7 +632,9 @@ func (db *DB) schemaCurrentErr() (bool, error) {
 			return false, nil
 		}
 	}
-	return true, nil
+	// The always-on hub's own run (aoh_migrations.go) must be current too, so
+	// a file current for main but behind on it takes the lock.
+	return db.aohCurrent()
 }
 
 // gooseMu serializes goose's global-registry calls (Up, CollectMigrations)
@@ -650,6 +652,10 @@ func (db *DB) migrate() error {
 	gooseMu.Lock()
 	defer gooseMu.Unlock()
 	if err := goose.Up(db.DB, "migrations"); err != nil {
+		return err
+	}
+	// The always-on hub's own run, after main's and under the same lock.
+	if err := db.migrateAOH(context.Background()); err != nil {
 		return err
 	}
 	// After goose: the conditional half of 00147 (see

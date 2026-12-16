@@ -44,12 +44,13 @@ struct PendingOverlay: Equatable, Identifiable {
 
     /// After an `applied` echo whose effect never shows, the overlay goes. The tower made the change, so the overlay
     /// shows the truth while the slice is late (a phone offline right after the echo); a newer record of the entity
-    /// clears it at once (overtaken), so this bounds only a slice that never comes (#2576).
-    static let appliedWait: TimeInterval = 600
+    /// clears it at once (overtaken), so this bounds only a slice that never comes (#2576). The Kit's
+    /// `AOHOverlayMatcher` owns the value, so a workspace's overlay and this one never drift apart.
+    static let appliedWait: TimeInterval = AOHOverlayMatcher.appliedWait
     /// With no echo for this long and no outbox row still queued (a withdrawn row, a save that never landed) the
     /// overlay goes. While its row waits in the outbox (the tower asleep) it stays: the row's own end (an echo, a
     /// refusal, the 24 h silent-pending sweep) settles it (#2576).
-    static let expiry: TimeInterval = 600
+    static let expiry: TimeInterval = AOHOverlayMatcher.expiry
     /// After its queued row goes with no echo yet (the outbox drops an applied row before its echo reaches the
     /// book), the overlay waits this long for the echo before `expiry` can drop it.
     static let echoGrace: TimeInterval = 30

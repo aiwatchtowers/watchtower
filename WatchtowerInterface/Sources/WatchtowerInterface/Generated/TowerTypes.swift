@@ -1221,18 +1221,22 @@ public struct ChatSetTitleRequest: Codable, Hashable, Sendable {
 public struct CreatedResult: Codable, Hashable, Sendable {
     public var id: Int64
     public var updatedAt: String?
+    public var pendingAction: Int64?
 
     public init(
         id: Int64,
-        updatedAt: String? = nil
+        updatedAt: String? = nil,
+        pendingAction: Int64? = nil
     ) {
         self.id = id
         self.updatedAt = updatedAt
+        self.pendingAction = pendingAction
     }
 
     enum CodingKeys: String, CodingKey {
         case id
         case updatedAt = "updated_at"
+        case pendingAction = "pending_action"
     }
 }
 
@@ -3257,6 +3261,7 @@ public enum RefusalCode: Codable, Hashable, Sendable {
     case replyWaiting
     case notPermitted
     case unsupported
+    case notHolder
     /// A value this build does not know (sent by a newer Watchtower).
     case unknown(String)
 
@@ -3268,6 +3273,7 @@ public enum RefusalCode: Codable, Hashable, Sendable {
         case "reply_waiting": self = .replyWaiting
         case "not_permitted": self = .notPermitted
         case "unsupported": self = .unsupported
+        case "not_holder": self = .notHolder
         default: self = .unknown(rawValue)
         }
     }
@@ -3280,6 +3286,7 @@ public enum RefusalCode: Codable, Hashable, Sendable {
         case .replyWaiting: "reply_waiting"
         case .notPermitted: "not_permitted"
         case .unsupported: "unsupported"
+        case .notHolder: "not_holder"
         case .unknown(let value): value
         }
     }

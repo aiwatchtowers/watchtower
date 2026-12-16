@@ -184,8 +184,91 @@ func (db *DB) ListAgentActions(f AgentActionFilter) ([]AgentAction, error) {
 // moves again (a NoRetry failure, a settled session call, a row
 // SettleAgentActionsTx closed): it matches no transition.
 func (db *DB) TransitionAgentAction(id int64, from []string, to, resultJSON, errMsg string) (bool, error) {
+	tail, args, err := transitionAgentActionArgs(id, from, to, resultJSON, errMsg)
+	if err != nil {
+		return false, err
+	}
+	res, err := db.Exec(transitionAgentActionSQL+tail, args...)
+	if err != nil {
+		// A retry's claim of an Inbox button's older row while a newer
+		// proposal of the button is open: typed, the UPDATE changed nothing.
+		if open := db.openProposalAfterViolation(id, err); open != 0 {
+			return false, &ErrButtonNewerProposalOpen{ID: open}
+		}
+		return false, fmt.Errorf("transitioning agent action %d to %s: %w", id, to, err)
+	}
+	return db.actionChangedIf(id, res, transitionNotifies(from, to))
+}
+
+// ClaimAgentAction is Apply's claim: it moves the row from one of `from` to
+// `executing` only while its error is still seenError, the one the caller
+// read and decided from (and keeps that error). A retry decides from the
+// row's error whether an earlier attempt can have made its effect (AOH Task
+// 20, tools.EffectNeverMadePrefix); the writers of a failed row's error —
+// another Apply's claim and end, `actions apply --force`'s reclaim and the
+// settle pass — all run between that read and this claim only by changing
+// the error or the status, so a claim decided from a stale read loses.
+func (db *DB) ClaimAgentAction(id int64, from []string, seenError string) (bool, error) {
+	tail, args, err := transitionAgentActionArgs(id, from, "executing", "", seenError)
+	if err != nil {
+		return false, err
+	}
+	res, err := db.Exec(transitionAgentActionSQL+tail+" AND error = ?", append(args, seenError)...)
+	if err != nil {
+		if open := db.openProposalAfterViolation(id, err); open != 0 {
+			return false, &ErrButtonNewerProposalOpen{ID: open}
+		}
+		return false, fmt.Errorf("claiming agent action %d: %w", id, err)
+	}
+	return db.actionChangedIf(id, res, transitionNotifies(from, "executing"))
+}
+
+// TransitionAgentActionFenced is TransitionAgentAction with a fence asked
+// inside the write's transaction, with the write lock held and before the
+// UPDATE: an error ends it with nothing written, returned wrapped (the
+// always-on hub's writer-lease fence on an automation run's result write,
+// AOH Task 20: agent_actions ships whoever holds the lease, so a fenced
+// run must not write it at all). fence must not touch the database. nil
+// fence = TransitionAgentAction.
+func (db *DB) TransitionAgentActionFenced(id int64, from []string, to, resultJSON, errMsg string, fence func() error) (bool, error) {
+	if fence == nil {
+		return db.TransitionAgentAction(id, from, to, resultJSON, errMsg)
+	}
+	tail, args, err := transitionAgentActionArgs(id, from, to, resultJSON, errMsg)
+	if err != nil {
+		return false, err
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return false, fmt.Errorf("transitioning agent action %d to %s: %w", id, to, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := fence(); err != nil {
+		return false, fmt.Errorf("transitioning agent action %d to %s: %w", id, to, err)
+	}
+	res, err := tx.Exec(transitionAgentActionSQL+tail, args...)
+	if err != nil {
+		return false, fmt.Errorf("transitioning agent action %d to %s: %w", id, to, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("transitioning agent action %d to %s: %w", id, to, err)
+	}
+	return db.actionChangedIf(id, res, transitionNotifies(from, to))
+}
+
+// transitionAgentActionSQL is the head of a transition's UPDATE; the
+// status list of transitionAgentActionArgs closes it.
+const transitionAgentActionSQL = `UPDATE agent_actions SET status = ?, result_json = ?, error = ?,
+		decided_at = CASE WHEN ? != '' THEN ? ELSE decided_at END,
+		applied_at = CASE WHEN ? != '' THEN ? ELSE applied_at END
+		WHERE id = ? AND status IN (`
+
+// transitionAgentActionArgs is the tail of transitionAgentActionSQL for
+// from (its placeholders, then the settled-row guard: a dismissed failed
+// row matches no transition) and the UPDATE's arguments.
+func transitionAgentActionArgs(id int64, from []string, to, resultJSON, errMsg string) (string, []any, error) {
 	if len(from) == 0 {
-		return false, fmt.Errorf("transition to %s: no source statuses", to)
+		return "", nil, fmt.Errorf("transition to %s: no source statuses", to)
 	}
 	now := time.Now().UTC().Format("2006-01-02T15:04:05Z")
 	decided, applied := "", ""
@@ -195,31 +278,23 @@ func (db *DB) TransitionAgentAction(id int64, from []string, to, resultJSON, err
 	case "applied", "failed":
 		applied = now
 	}
-	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(from)), ",")
 	args := []any{to, resultJSON, errMsg, decided, decided, applied, applied, id}
 	for _, s := range from {
 		args = append(args, s)
 	}
-	res, err := db.Exec(`UPDATE agent_actions SET status = ?, result_json = ?, error = ?,
-		decided_at = CASE WHEN ? != '' THEN ? ELSE decided_at END,
-		applied_at = CASE WHEN ? != '' THEN ? ELSE applied_at END
-		WHERE id = ? AND status IN (`+placeholders+`) AND NOT (status = 'failed' AND dismissed_at != '')`, args...)
-	if err != nil {
-		// A retry's claim of an Inbox button's older row while a newer
-		// proposal of the button is open: typed, the UPDATE changed nothing.
-		if open := db.openProposalAfterViolation(id, err); open != 0 {
-			return false, &ErrButtonNewerProposalOpen{ID: open}
-		}
-		return false, fmt.Errorf("transitioning agent action %d to %s: %w", id, to, err)
-	}
-	// Only a transition that can touch an open approval notifies: one whose
-	// source or target is pending/failed. approved→executing (Apply's
-	// claim) and executing→applied never do.
+	return strings.TrimSuffix(strings.Repeat("?,", len(from)), ",") +
+		") AND NOT (status = 'failed' AND dismissed_at != '')", args, nil
+}
+
+// transitionNotifies: only a transition that can touch an open approval
+// notifies — one whose source or target is pending/failed.
+// approved→executing (Apply's claim) and executing→applied never do.
+func transitionNotifies(from []string, to string) bool {
 	notify := approvalStatus(to)
 	for _, f := range from {
 		notify = notify || approvalStatus(f)
 	}
-	return db.actionChangedIf(id, res, notify)
+	return notify
 }
 
 // SettleAgentActionsTx closes, inside tx, each row of ids still in one of

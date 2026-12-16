@@ -138,6 +138,7 @@ var (
 	_ transport.Transport     = (*Transport)(nil)
 	_ transport.SharedMailbox = (*Transport)(nil)
 	_ transport.Alerts        = (*Transport)(nil)
+	_ transport.PeerZones     = (*Transport)(nil)
 )
 
 // New returns a transport over c; Connect starts its live events.
@@ -690,16 +691,17 @@ func (t *Transport) Delete(ctx context.Context, zone string, items []transport.D
 		t.rereadZones([]string{zone})
 		return nil, fmt.Errorf("relay: delete: %w", err)
 	}
+	now := relayTime(resp.GetRelayNowMs())
 	out := make([]transport.Outcome, len(items))
 	for i := range out {
-		out[i] = transport.Outcome{Saved: true}
+		out[i] = transport.Outcome{Saved: true, RelayNow: now}
 	}
 	for _, c := range resp.GetDelete().GetConflicts() {
 		i := int(c.GetIndex())
 		if i >= len(out) {
 			return nil, fmt.Errorf("relay: delete: conflict index %d out of range", i)
 		}
-		out[i] = transport.Outcome{Conflict: stored(c.Current)}
+		out[i] = transport.Outcome{Conflict: stored(c.Current), RelayNow: now}
 	}
 	return out, nil
 }
@@ -729,16 +731,27 @@ func (t *Transport) SendAlert(ctx context.Context, phoneRelayID string, p secure
 }
 
 // stored maps a relay record (nil stays nil). ServerAt is the writer's
-// client_modified_at_ms: the relay keeps no server time per record, so a
-// writer's skewed clock skews it.
+// client_modified_at_ms, so a writer's skewed clock skews it; SavedAt is the
+// relay's own server_saved_at_ms (zero for a record saved before the relay
+// kept it).
 func stored(r *relayv1.Record) *transport.Stored {
 	if r == nil {
 		return nil
 	}
 	return &transport.Stored{
 		Zone: r.GetZone(), Name: r.GetName(), Envelope: r.GetEnvelope(), RecordSeq: r.GetRecordSeq(),
-		ServerAt: time.UnixMilli(r.GetClientModifiedAtMs()), AttachmentID: r.GetAttachmentId(),
+		ServerAt: time.UnixMilli(r.GetClientModifiedAtMs()), SavedAt: relayTime(r.GetServerSavedAtMs()),
+		AttachmentID: r.GetAttachmentId(),
 	}
+}
+
+// relayTime is a relay clock reading in Unix ms; 0 (not set) is the zero
+// time.
+func relayTime(ms int64) time.Time {
+	if ms == 0 {
+		return time.Time{}
+	}
+	return time.UnixMilli(ms)
 }
 
 // Changes implements transport.Transport: one page after since (Reset when
@@ -756,7 +769,8 @@ func (t *Transport) Changes(ctx context.Context, zone string, since uint64) (tra
 		return transport.Batch{}, fmt.Errorf("relay: changes: %w", err)
 	}
 	page := resp.GetChanges()
-	b := transport.Batch{NewSeq: page.GetNewSeq(), More: page.GetMore(), Deleted: page.GetDeleted(), Reset: since == 0}
+	b := transport.Batch{NewSeq: page.GetNewSeq(), More: page.GetMore(), Deleted: page.GetDeleted(), Reset: since == 0,
+		RelayNow: relayTime(resp.GetRelayNowMs())}
 	for _, r := range page.GetChanged() {
 		if r.GetDeleted() {
 			b.Deleted = append(b.Deleted, r.GetName())
@@ -989,6 +1003,8 @@ func (t *Transport) Download(ctx context.Context, zone, attachmentID, dst string
 }
 
 func isPairZone(zone string) bool { return strings.HasPrefix(zone, transport.PairZone("")) }
+
+func isPeerZone(zone string) bool { return strings.HasPrefix(zone, transport.PeerZone("")) }
 
 // openAsset opens a record's sealed asset file for upload only when it is a
 // regular file under Options.AssetDir, reached without a symlink: the Sealer

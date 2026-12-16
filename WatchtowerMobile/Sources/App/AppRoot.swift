@@ -486,6 +486,7 @@ final class AppRoot {
         session.onLinkSignal = { [weak self] signal in self?.handle(signal, hubID: hubID) }
         session.onFetched = { [weak self, weak session] in
             self?.checkLink(hubID: hubID)
+            self?.env.workspaceFetched(hubID: hubID)
             // A pending upgrade goes on at the feed's cadence while the app is active (at most every 30 s).
             if session?.isActive == true {
                 session?.relayUpgrader?.resumeAfterFetch()

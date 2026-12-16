@@ -266,7 +266,10 @@ func (c *Client) SetMaxTurns(n int) { c.maxTurns = n }
 // so a leading `cd` and the programs after it run as the Bash gate read them,
 // and GIT_OPTIONAL_LOCKS=0 (git never refreshes .git/index).
 func (c *Client) childEnviron() []string {
-	base := os.Environ()
+	// The stored API key (`aoh llm set-key`) rides only the inherited
+	// environment; a replaced one (a probe, agent()'s allowlist) stays
+	// exactly as its caller built it.
+	base := append(os.Environ(), providers.ChildAPIKeyEnv("claude")...)
 	if c.childEnvSet {
 		base = make([]string, 0, len(c.childEnv)+2)
 		for _, e := range c.childEnv {

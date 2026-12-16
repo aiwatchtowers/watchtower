@@ -1,0 +1,247 @@
+import Foundation
+import os
+import WatchtowerInterface
+import WatchtowerKit
+import WatchtowerSync
+
+/// The phone's one workspace (AOH Task 31, UI spec §5): a tower and its always-on host, paired by their heartbeats'
+/// `aoh_link`, shown as one hub that follows the lease. The Kit decides (`AOHWorkspace`, `AOHRefreshRoute`,
+/// `AOHSliceSource`, `AOHResendPolicy`); this is the glue that reads the zone and points the screens.
+///
+/// Writers: `aohZone` / `aohZoneLink`: `refreshWorkspace` (main actor; two reads of the same zone share one relay
+/// read, `AOHPeerZoneFetch`; a read whose pair changed or was forgotten while it ran writes nothing) and
+/// `forgetWorkspace`. `aohRemembered` / `aohMemory`: `refreshWorkspace` (a pair, a removal, a removal undone by a
+/// zone found again) and `forgetWorkspace` (a Forget). The hosts write the zone; the phone never does.
+///
+/// Failure paths: the zone unreadable (relay off, refused, unreachable) keeps the last removals and serves from the
+/// tower (`.unavailable`); the zone deleted mid-session removes the host: the tower shows alone, the Inbox and
+/// refresh go to it, and the host's entry offers Forget; a relaunch reads the removal back from `aohMemory`.
+extension AppEnvironment {
+    private static let workspaceLogger = Logger(subsystem: "WatchtowerMobile", category: "AOHWorkspace")
+
+    /// The pair the hubs' heartbeats name now, else the one remembered (after a removal the tower's heartbeat drops
+    /// its link, and only the memory knows the host). nil while either hub has no session.
+    var aohPair: AOHWorkspacePair? {
+        let heartbeats = sessions.compactMapValues(\.heartbeat)
+        let pair = AOHWorkspacePair.find(heartbeats) ?? aohRemembered?.pair
+        guard let pair, sessions[pair.primaryHubID] != nil, sessions[pair.aohHubID] != nil else { return nil }
+        return pair
+    }
+
+    /// The workspace model over the pair and the last zone read of its link; nil with no pair. A remembered removal
+    /// reads as a gone zone whatever the last read said; another link's read is no read of this one.
+    var aohWorkspace: AOHWorkspace? {
+        guard let pair = aohPair else { return nil }
+        let removed = aohRemembered.map { $0.removed && $0.pair == pair } ?? false
+        let read = aohZoneLink == pair.workspaceLinkID ? aohZone : nil
+        let zone: AOHPeerZoneView = removed ? .gone : read ?? .unavailable(removed: [])
+        return AOHWorkspace(primaryHubID: pair.primaryHubID, aohHubID: pair.aohHubID, zone: zone)
+    }
+
+    /// The hub list's view of the workspace (`HubListModel.workspace`).
+    var workspaceListing: AOHWorkspaceListing? {
+        guard let workspace = aohWorkspace, let pair = aohPair else { return nil }
+        return AOHWorkspaceListing(
+            pair: pair, removed: workspace.isRemovedFromWorkspace(pair.aohHubID),
+            aohHolds: workspace.holderHubID == pair.aohHubID
+        )
+    }
+
+    /// The host holds the lease now: Chats hides New chat and says so (P7 (a)).
+    var aohHolds: Bool {
+        guard let workspace = aohWorkspace else { return false }
+        return workspace.holderHubID == workspace.aohHubID
+    }
+
+    /// The line under the switcher chip (§5.1); nil with no workspace, after a removal, or nothing to say.
+    func aohSwitcherLine(now: Date) -> AOHSwitcherLine? {
+        guard let listing = workspaceListing, !listing.removed, listing.pair.contains(activeHubID ?? "") else {
+            return nil
+        }
+        return AOHSwitcherLine.line(
+            heartbeat: sessions[listing.pair.aohHubID]?.heartbeat, holds: listing.aohHolds, now: now
+        )
+    }
+
+    /// The Inbox's status line (§5.2): the host copying the workspace again, else the lease of an epoch whose key
+    /// has not reached the phone.
+    var aohInboxStatusLine: String? {
+        guard let listing = workspaceListing, !listing.removed, let workspace = aohWorkspace else { return nil }
+        if sessions[listing.pair.aohHubID]?.heartbeat?.aohReason == "reseeding" { return TowerText.aohReseeding }
+        return workspace.isWaitingForKey ? TowerText.aohWaitingForKey : nil
+    }
+
+    /// The session whose Inbox the tab shows: the holder side of the workspace on screen (`AOHSliceSource`), else
+    /// the hub on screen.
+    var inboxSession: HubSession {
+        let active = activeSession
+        guard let workspace = aohWorkspace, aohPair?.contains(active.hubID) == true,
+              let hub = AOHSliceSource.hubID(for: .inboxItem, in: workspace), let session = sessions[hub]
+        else { return active }
+        return session
+    }
+
+    // MARK: - Reading the zone
+
+    /// Reads the zone once and folds it into `aohZone`; a removal is remembered, and a host on screen gives way to
+    /// its tower. Called on pull to refresh and by `refreshWorkspaceHubs`.
+    func refreshWorkspace() async {
+        aohLastRead = aohNow()
+        let heartbeats = sessions.compactMapValues(\.heartbeat)
+        if let named = AOHWorkspacePair.find(heartbeats) {
+            aohMemory.remember(named)
+            aohRemembered = aohMemory.entry
+        }
+        guard let pair = aohPair else { return }
+        // The host is never a hub of its own on screen (D4): its tower shows the workspace.
+        if activeHubID == pair.aohHubID { activate(pair.primaryHubID) }
+        let read = await aohZoneFetch.read(zone: pair.zone)
+        // A Forget, or another link paired, while the read ran: this read is of a workspace no longer here.
+        guard aohPair == pair else { return }
+        // Read after the await: a read that finished meanwhile is the previous one; another link's view never is.
+        // A zone read whole again says itself whether the host is removed: a removal carried only from an earlier
+        // view (a NOT_FOUND, kept through a failed read) is not carried into a read with no `removed/` record of it.
+        var previous = aohZoneLink == pair.workspaceLinkID ? aohZone : nil
+        let readWhole: [AOHPeerZoneRecord]? = if case let .records(records) = read { records } else { nil }
+        let removal = readWhole.map { removalRecord(in: $0, pair: pair) }
+        if removal == AOHRemovalRecord.none,
+           AOHPeerZoneReader.removals(of: previous, aohHubID: pair.aohHubID).contains(pair.aohHubID) {
+            previous = nil
+        }
+        let view = AOHPeerZoneReader.view(
+            read, ring: aohKeyRing(), previous: previous, hubIDs: pair.hubIDs, aohHubID: pair.aohHubID, now: aohNow()
+        )
+        aohZone = view
+        aohZoneLink = pair.workspaceLinkID
+        let workspace = AOHWorkspace(primaryHubID: pair.primaryHubID, aohHubID: pair.aohHubID, zone: view)
+        if workspace.isRemovedFromWorkspace(pair.aohHubID) {
+            aohMemory.markRemoved(pair, confirmed: removal == .opened)
+            aohRemembered = aohMemory.entry
+            Self.workspaceLogger.info("the always-on host left the workspace")
+        } else if removal == AOHRemovalRecord.none, aohRemembered?.removed == true, aohRemembered?.confirmed == false {
+            // The zone is there again with no `removed/` record of the host the ring could open later: the NOT_FOUND
+            // that removed it was not a deletion. A removal an opened record confirmed stays (`unmarkRemoved`).
+            aohMemory.unmarkRemoved(pair)
+            aohRemembered = aohMemory.entry
+            Self.workspaceLogger.info("the always-on host's zone is back")
+        }
+        applyRoles()
+    }
+
+    /// The host's `removed/` record in a whole read: opened (the removal is confirmed), sealed under an epoch the
+    /// ring lacks yet (it may open once the keybox arrives: the removal stays pending), or none. A record that does
+    /// not open for any other reason (tampered, malformed: forged or foreign) is ignored, logged without content.
+    func removalRecord(in records: [AOHPeerZoneRecord], pair: AOHWorkspacePair) -> AOHRemovalRecord {
+        let name = AOHPeerZoneReader.removedPrefix + pair.aohHostID
+        guard let record = records.first(where: { $0.name == name }) else { return .none }
+        do {
+            _ = try AOHPeerRecord.open(name: record.name, sealed: record.sealed, ring: aohKeyRing())
+            return .opened
+        } catch AOHPeerRecordError.unknownEpoch {
+            return .pending
+        } catch {
+            Self.workspaceLogger.error("the host's removed/ record does not open; ignored")
+            return .none
+        }
+    }
+
+    /// The zone's pace: a hub of the workspace fetched (`HubSession.onFetched`, wired by `AppRoot`) re-reads the
+    /// zone when the last read is `workspaceReadEvery` old, so the lease follows the feed's cadence, not only pull.
+    static let workspaceReadEvery: TimeInterval = 60
+
+    func workspaceFetched(hubID: String) {
+        guard aohPair?.contains(hubID) == true || AOHWorkspacePair.find(sessions.compactMapValues(\.heartbeat)) != nil
+        else { return }
+        if let last = aohLastRead, aohNow().timeIntervalSince(last) < Self.workspaceReadEvery { return }
+        aohLastRead = aohNow()
+        Task { await refreshWorkspace() }
+    }
+
+    /// Pull to refresh in a workspace: the zone first, then the hub the route names and the hub on screen.
+    func refreshWorkspaceHubs(_ trigger: FetchTrigger, active: HubSession) async -> Bool {
+        await refreshWorkspace()
+        // At once, as `refreshAll`: an asleep tower never holds up the holder's fetch.
+        let targets = workspaceRefreshHubs(active: active.hubID).compactMap { sessions[$0] }
+        return await withTaskGroup(of: Bool.self) { group in
+            for session in targets {
+                group.addTask { await session.refresh(trigger) }
+            }
+            var fetched = false
+            for await ok in group where ok { fetched = true }
+            return fetched
+        }
+    }
+
+    /// The hubs a pull fetches: the one on screen and the one the route names (`AOHRefreshRoute`), as the last
+    /// zone read left the workspace.
+    func workspaceRefreshHubs(active: String) -> [String] {
+        var hubs = [active]
+        if let workspace = aohWorkspace {
+            switch AOHRefreshRoute(workspace) {
+            case let .tower(hub), let .wake(hub), let .mailbox(hub), let .asToday(hub):
+                // Phase 1 has no wake signal: a host released idle is fetched as it is (its replica).
+                if !hubs.contains(hub) { hubs.append(hub) }
+            }
+        }
+        return hubs
+    }
+
+    /// A Forget (or any removal) of a hub of the remembered workspace ends it on this phone: the memory and the
+    /// last read go. A host linked again later pairs afresh from its heartbeats.
+    func forgetWorkspace(hubID: String) {
+        guard let entry = aohRemembered, entry.pair.contains(hubID) else { return }
+        aohMemory.clear()
+        aohRemembered = nil
+        aohZone = nil
+        aohZoneLink = nil
+    }
+
+    // MARK: - not_holder
+
+    /// Wires a session's Inbox to resend its `not_holder` refusals (`InboxCenter.resendNotHolder`).
+    func wireWorkspace(_ session: HubSession) {
+        let hubID = session.hubID
+        session.inbox.pressClock = { [weak self] in self?.aohNow() ?? Date() }
+        session.inbox.resendNotHolder = { [weak self] request, pressedAt in
+            await self?.resendNotHolder(from: hubID, request, createdAt: pressedAt) ?? false
+        }
+    }
+
+    /// A press `hubID` refused `not_holder`: sent once to the hub holding the lease now (`AOHResendPolicy`). A lease
+    /// read with no holder yet, or naming `hubID` still, is read again after `aohRecheckPause` until the policy says
+    /// resend or settle (its bound is the overlay's expiry after `createdAt`, the tap). The refusal wrote nothing on
+    /// `hubID`, so the resend is the only write; an app killed before it leaves the press refused here, with Retry.
+    /// The holder gets it only when its feed shows the same card as drawn (`InboxCenter.carries`) and its row is
+    /// free (`press` sends); otherwise the refusal settles here, so a press is never dropped or sent to another card.
+    func resendNotHolder(
+        from hubID: String, _ request: @escaping @Sendable (String) -> ActRequest, createdAt: Date
+    ) async -> Bool {
+        while true {
+            guard let workspace = aohWorkspace, aohPair?.contains(hubID) == true else { return false }
+            switch AOHResendPolicy.decide(
+                refusalCode: AOHResendPolicy.notHolderCode, triedHubIDs: [hubID], workspace: workspace,
+                createdAt: createdAt, now: aohNow()
+            ) {
+            case .settle:
+                return false
+            case let .resend(toHubID: holder):
+                guard let session = sessions[holder], session.inbox.carries(request("")) else { return false }
+                return await session.inbox.press(request, isResend: true)
+            case .recheckLease:
+                do {
+                    try await aohRecheckPause()
+                } catch {
+                    return false
+                }
+                await refreshWorkspace()
+            }
+        }
+    }
+}
+
+/// The always-on host's `removed/` record in a whole zone read (`AppEnvironment.removalRecord`).
+enum AOHRemovalRecord: Equatable {
+    case none
+    case pending
+    case opened
+}

@@ -49,10 +49,39 @@ func (t *Tower) callWrite(ctx context.Context, resp api.Response, c *Ctx,
 			return unknown(resp)
 		}
 	}
+	if err := c.holderCheck(); err != nil {
+		// Before any ledger row: a resend here once this host holds the
+		// lease runs it afresh.
+		return refused(resp, err.Code, err.Sentence)
+	}
 	if guarded {
 		return t.runGuarded(ctx, resp, c, run)
 	}
 	return t.runOnce(ctx, resp, c, run)
+}
+
+// notHolderSentence is the not_holder refusal's sentence (AOH spec P1).
+const notHolderSentence = "This host doesn't hold the always-on hub's writer lease now; nothing was written. Send it to the other host."
+
+// Holds reports whether this host holds the always-on hub's writer lease
+// (Options.Holder; nil: always). It has no side effect and reads no
+// database, so a handler may ask it inside its write transaction, right
+// before an insert whose id only the holder may pick (AOH spec P4 (a)).
+func (c *Ctx) Holds() bool {
+	h := c.tower.opts.Holder
+	return h == nil || h()
+}
+
+// holderCheck refuses a Spec.Replicated write from the hub while
+// Options.Holder says this host does not hold the writer lease.
+func (c *Ctx) holderCheck() *RefusalError {
+	if !c.spec.Replicated || c.Origin.Transport != "hub" {
+		return nil
+	}
+	if c.Holds() {
+		return nil
+	}
+	return &RefusalError{Code: api.CodeNotHolder, Sentence: notHolderSentence}
 }
 
 func (t *Tower) runGuarded(ctx context.Context, resp api.Response, c *Ctx,
@@ -96,6 +125,17 @@ func (t *Tower) runOnce(ctx context.Context, resp api.Response, c *Ctx,
 	}
 	out, err := run(ctx, c)
 	var r *RefusalError
+	if errors.As(err, &r) && r.Code == api.CodeNotHolder && !c.wrote {
+		// The lease went between the pre-check and the write, and nothing
+		// was written: drop the begun row, so a resend once this host holds
+		// the lease again runs afresh instead of replaying not_holder.
+		if derr := t.ledgerTx(ctx, func(tx *sql.Tx) error {
+			return db.DropBegunTowerRequestTx(tx, c.requestID)
+		}); derr != nil {
+			log.Printf("tower: %s refused not_holder, but its begun row was not dropped: %v", c.command, derr)
+		}
+		return refused(resp, r.Code, r.Sentence)
+	}
 	if errors.As(err, &r) {
 		// A refusal is a definite no-act: record it done, so a resend of
 		// this id answers the same refusal instead of unknown.
@@ -187,6 +227,11 @@ func (c *Ctx) Write(ctx context.Context, fn func(tx *sql.Tx) (any, error)) (any,
 		return nil, fmt.Errorf("tower: begin %s: %w", c.command, err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	// Again under the write lock, right before the write: a lease lost
+	// since the call began writes nothing (AOH spec P1).
+	if rerr := c.holderCheck(); rerr != nil {
+		return nil, rerr
+	}
 	res, err := fn(tx)
 	if err != nil {
 		return nil, err
@@ -216,6 +261,7 @@ func (c *Ctx) Write(ctx context.Context, fn func(tx *sql.Tx) (any, error)) (any,
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("tower: commit %s: %w", c.command, err)
 	}
+	c.wrote = true
 	if c.guarded {
 		c.stored = stored
 	}

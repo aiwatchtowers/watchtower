@@ -56,7 +56,8 @@ struct ProfileSettings: View {
         }
         .formStyle(.grouped)
         .onChange(of: appState.settingsAnchor, initial: true) {
-            guard let anchor = appState.settingsAnchor else { return }
+            // Only this tab's anchor: another tab's waits for that tab.
+            guard let anchor = appState.settingsAnchor, anchor == .instructions else { return }
             Task {
                 // The sections appear after the profile loads.
                 try? await Task.sleep(for: .milliseconds(250))

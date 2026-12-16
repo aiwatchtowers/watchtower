@@ -11,6 +11,9 @@ Every page of the guide is listed below, once, grouped by what it helps with.
 - [Set up Watchtower](start/setup.md) — pick your goals, connect sources and get through the two setup screens, and run setup again later
 - [Set up Watchtower for your company](start/company-setup.md) — set your company's apps up once, connect colleagues with one link or code, and what to do when a company changes an app
 - [Join your company's Watchtower and invite colleagues](start/join-a-company.md) — where a colleague finds the company code, and how to send the invitation
+- [Set up an always-on host on a Raspberry Pi](start/always-on-host.md) — keep the briefing, the Inbox and your automations going on a Pi while the Mac is away, and update it
+- [Give the always-on host an AI key](start/always-on-host-ai.md) — an API key or a plan sign-in for the host's own AI runs, and why automations' agent() calls need the sign-in
+- [Sign an account in on the always-on host](start/always-on-host-sign-in.md) — give the host its own Google, Quick Connection and calendar feed sign-ins from your Mac
 
 ## How Watchtower works
 

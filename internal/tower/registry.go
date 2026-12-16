@@ -35,6 +35,13 @@ type Spec struct {
 	// Check, when set, refuses a request its decoded type cannot tell apart
 	// from a valid one (a JSON null in a map of strings), before any work.
 	Check func(params json.RawMessage) error
+	// Replicated marks a write of journalled data the phone may send to
+	// either host of an always-on hub link: from the hub it runs only while
+	// Options.Holder says this host holds the writer lease, else it is
+	// refused not_holder (AOH spec P1) and the phone resends it to the
+	// holder. The Mac's own calls over the socket are not checked: its
+	// edits of owner state are local and merged by relay order (P17).
+	Replicated bool
 }
 
 // HandlerFunc runs one command.
@@ -131,6 +138,8 @@ type Ctx struct {
 	spec      Spec
 	requestID string // "" for a read
 	guarded   bool
+	// wrote: a Write of this call committed.
+	wrote bool
 	// stored is a guarded call's done result: the one its Write committed,
 	// or the one a concurrent duplicate committed first.
 	stored json.RawMessage

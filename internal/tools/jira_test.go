@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"regexp"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -30,6 +31,44 @@ type fakeJira struct {
 	found     []jira.Issue
 	searchErr error
 	morePages bool // the search reports a next page
+	// props holds each issue's watchtower.effect key by issue key, as the
+	// keyed search (SearchIssueEffectKeys) returns it; keyedTokens records
+	// each keyed search's page token; pageSize splits found into pages of
+	// that many (0: one page).
+	props       map[string]string
+	keyedTokens []string
+	keyedMax    int
+	pageSize    int
+}
+
+func (f *fakeJira) SearchIssueEffectKeys(_ context.Context, jql string, maxResults int, token string) (jira.EffectSearchPage, error) {
+	f.searched = append(f.searched, jql)
+	f.keyedTokens = append(f.keyedTokens, token)
+	f.keyedMax = maxResults
+	if f.searchErr != nil {
+		return jira.EffectSearchPage{}, f.searchErr
+	}
+	all := []jira.EffectIssue{}
+	for _, issue := range f.found {
+		all = append(all, jira.EffectIssue{Key: issue.Key, EffectKey: f.props[issue.Key]})
+	}
+	size := f.pageSize
+	if size <= 0 {
+		size = len(all)
+	}
+	page := 0
+	if token != "" {
+		page, _ = strconv.Atoi(strings.TrimPrefix(token, "p"))
+	}
+	lo := min(page*size, len(all))
+	hi := min(lo+size, len(all))
+	out := jira.EffectSearchPage{Issues: all[lo:hi]}
+	if hi < len(all) || f.morePages {
+		out.NextPageToken = fmt.Sprintf("p%d", page+1)
+	} else {
+		out.IsLast = true
+	}
+	return out, nil
 }
 
 func (f *fakeJira) SearchIssues(_ context.Context, jql string, _ int, _ string) (*jira.SearchResult, error) {
@@ -256,7 +295,10 @@ func TestCreateJiraIssue_ProposePinsTheAccount(t *testing.T) {
 	first, second := propose(), propose()
 	row, err := d.GetAgentAction(first)
 	require.NoError(t, err)
-	assert.JSONEq(t, fmt.Sprintf(`{"account_id":%d,"project_key":"ABC","issue_type":"Task","summary":"s","reason":"r"}`, a1), row.ArgsJSON)
+	// The stored args are the model's plus the pinned account and the
+	// proposal's own effect key (ask #2639).
+	effectKey := effectKeyOf(t, d, first)
+	assert.JSONEq(t, fmt.Sprintf(`{"account_id":%d,"project_key":"ABC","issue_type":"Task","summary":"s","reason":"r","effect_key":%q}`, a1, effectKey), row.ArgsJSON)
 
 	// A second site with the same project key is connected before approval.
 	a2 := seedJiraAccountWithProject(t, d, "c2", "ABC")
@@ -337,6 +379,7 @@ func TestCreateJiraIssue_RetryFindsTheIssueTheFailedAttemptCreated(t *testing.T)
 	fake := &fakeJira{key: "ABC-9"}
 	reg, id := proposeFailedCreate(t, d, fake)
 	fake.found = []jira.Issue{landedIssue("ABC-5", "Other work", "Task"), landedIssue("ABC-7", "Fix login", "task")}
+	fake.props = map[string]string{"ABC-7": effectKeyOf(t, d, id)}
 
 	row, err := reg.Apply(context.Background(), id)
 	require.NoError(t, err)
@@ -345,7 +388,10 @@ func TestCreateJiraIssue_RetryFindsTheIssueTheFailedAttemptCreated(t *testing.T)
 	assert.Contains(t, row.ResultJSON, `"key":"ABC-7"`)
 	assert.Contains(t, row.ResultJSON, `"reused":true`, "the result says the issue is the earlier attempt's")
 	require.Len(t, fake.searched, 1)
-	assert.Contains(t, fake.searched[0], `project = "ABC" AND reporter = currentUser() AND created >= -`)
+	// A keyed row: the property decides, so no reporter filter (a Jira
+	// automation may change the reporter).
+	assert.Contains(t, fake.searched[0], `project = "ABC" AND created >= -`)
+	assert.NotContains(t, fake.searched[0], "reporter")
 }
 
 // The lookup window reaches back to the proposal, however long ago the
@@ -370,29 +416,45 @@ func TestCreateJiraIssue_RetryWindowStartsAtTheProposal(t *testing.T) {
 	assert.LessOrEqual(t, minutes, 185)
 }
 
-// A full page without a match cannot prove the first attempt did not land,
-// so the retry fails instead of risking a duplicate.
-func TestCreateJiraIssue_RetryFullSearchPageDoesNotResend(t *testing.T) {
-	d := openDB(t)
-	seedJira(t, d)
-	fake := &fakeJira{key: "ABC-9"}
-	reg, id := proposeFailedCreate(t, d, fake)
-	for i := range landedIssueSearchLimit {
-		fake.found = append(fake.found, landedIssue(fmt.Sprintf("ABC-%d", 100+i), "Other work", "Task"))
-	}
+// A keyed retry pages the search (100 a page, the effect property carried by
+// the search itself): a key on page 2 is found; a window past the page cap
+// cannot prove the first attempt did not land, so the retry fails instead of
+// risking a duplicate.
+func TestCreateJiraIssue_RetryPagesTheKeyedSearch(t *testing.T) {
+	t.Run("key on page 2", func(t *testing.T) {
+		d := openDB(t)
+		seedJira(t, d)
+		fake := &fakeJira{key: "ABC-9", pageSize: landedIssueSearchLimit}
+		reg, id := proposeFailedCreate(t, d, fake)
+		for i := range landedIssueSearchLimit + 5 {
+			fake.found = append(fake.found, landedIssue(fmt.Sprintf("ABC-%d", 300-i), "Other work", "Task"))
+		}
+		landed := fake.found[landedIssueSearchLimit+2].Key
+		fake.props = map[string]string{landed: effectKeyOf(t, d, id)}
 
-	row, err := reg.Apply(context.Background(), id)
-	require.NoError(t, err)
-	assert.Equal(t, "failed", row.Status)
-	assert.Contains(t, row.Error, "cannot tell whether the failed attempt created the issue")
-	assert.Len(t, fake.created, 1)
+		row, err := reg.Apply(context.Background(), id)
+		require.NoError(t, err)
+		require.Equal(t, "applied", row.Status, row.Error)
+		assert.Contains(t, row.ResultJSON, `"key":"`+landed+`"`)
+		assert.Len(t, fake.created, 1, "the request is not sent a second time")
+		assert.Equal(t, []string{"", "p1"}, fake.keyedTokens)
+		assert.Equal(t, landedIssueSearchLimit, fake.keyedMax)
+	})
+	t.Run("past the page cap", func(t *testing.T) {
+		d := openDB(t)
+		seedJira(t, d)
+		fake := &fakeJira{key: "ABC-9", pageSize: 3}
+		reg, id := proposeFailedCreate(t, d, fake)
+		fake.found = []jira.Issue{landedIssue("ABC-5", "Other work", "Task")}
+		fake.morePages = true
 
-	// A short page that still has a next one proves nothing either.
-	fake.found, fake.morePages = fake.found[:3], true
-	row, err = reg.Apply(context.Background(), id)
-	require.NoError(t, err)
-	assert.Equal(t, "failed", row.Status)
-	assert.Len(t, fake.created, 1)
+		row, err := reg.Apply(context.Background(), id)
+		require.NoError(t, err)
+		assert.Equal(t, "failed", row.Status)
+		assert.Contains(t, row.Error, "cannot tell whether the failed attempt created the issue")
+		assert.Len(t, fake.created, 1)
+		assert.Len(t, fake.keyedTokens, landedIssueMaxPages)
+	})
 }
 
 // With nothing landed, the retry creates the issue as usual.

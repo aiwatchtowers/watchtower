@@ -59,6 +59,22 @@ final class QuickCaptureViewModelTests: MeetingRecorderTestCase {
         XCTAssertTrue(ideas.isEmpty, "Go writes the idea; the Mac writes nothing")
     }
 
+    /// Queued for the always-on hub (`pending_action`): saved, with no id
+    /// to open (0), not the idea 0.
+    func testSaveQueuedForTheHubHasNoIdeaToOpen() async throws {
+        let vm = QuickCaptureViewModel()
+        vm.result = DictationCleanResult(title: "Ship a weekly digest", text: "we should ship a weekly digest email")
+        let tower = FakeScreenTower()
+        // An id with pending_action is never answered; it proves the VM
+        // goes by pending_action, not by the id.
+        tower.next(.ideasCreate, .ok(#"{"id":7,"pending_action":2}"#))
+
+        await vm.save(tower: tower)
+
+        XCTAssertEqual(vm.savedIdeaID, 0)
+        XCTAssertNil(vm.error)
+    }
+
     func testSaveWithEmptyResultSendsNothingAndSetsError() async throws {
         let vm = QuickCaptureViewModel()
         vm.result = DictationCleanResult(title: nil, text: "")

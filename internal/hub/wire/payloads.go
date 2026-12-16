@@ -181,6 +181,29 @@ type Heartbeat struct {
 	// (BackgroundAI* values, #1886); absent from an older hub and when the
 	// hub reports none.
 	BackgroundAI string `json:"background_ai,omitempty"`
+	// AOHReason is why the always-on hub needs the owner (the first reason
+	// of its status block, AOH Task 26: format_mismatch, relay_unavailable,
+	// clock_unsynced, llm_route_refused, llm_login_expired, needs_relay,
+	// account_unmapped, reseeding, removed_suspected); absent when none and
+	// from a hub with no always-on link.
+	AOHReason string `json:"aoh_reason,omitempty"`
+	// AOHLink is the hub's finished always-on link (AOH Task 31): what the
+	// phone pairs its two hubs into one workspace by; absent with no
+	// finished link and from an older hub.
+	AOHLink *HeartbeatAOHLink `json:"aoh_link,omitempty"`
+}
+
+// HeartbeatAOHLink is the heartbeat's aoh_link. HostID and PeerHostID are
+// the link's host ids (aoh.json's hub_id: the ids the peer zone's lease
+// names its holder and last writer by), not the heartbeat's hub_id. The
+// phone forms a workspace only from two of its hubs that name each other
+// under one WorkspaceLinkID, one primary and one aoh.
+type HeartbeatAOHLink struct {
+	WorkspaceLinkID string `json:"workspace_link_id"`
+	// Role is this hub's role in the link: primary | aoh.
+	Role       string `json:"role"`
+	HostID     string `json:"host_id"`
+	PeerHostID string `json:"peer_host_id"`
 }
 
 // The heartbeat's background_ai values: allowed runs; paused is the owner's

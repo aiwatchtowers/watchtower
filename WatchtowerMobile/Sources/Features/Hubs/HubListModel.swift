@@ -8,7 +8,7 @@ struct HubListItem: Identifiable, Equatable {
     let name: String
     /// The Mac's flavor; nil for `default` or before a heartbeat.
     let flavor: String?
-    let online: Bool
+    var online: Bool
     /// Whole days since the last heartbeat (or the link, when none came)
     /// while offline; nil online.
     let offlineDays: Int?
@@ -21,7 +21,7 @@ struct HubListItem: Identifiable, Equatable {
     let unopened: Bool
     /// Removed by the Mac, unopened, or offline
     /// `HubListModel.forgetAfterDays` or more.
-    let canForget: Bool
+    var canForget: Bool
     /// Why the hub cannot be opened, or why its last fetch failed (§6.3);
     /// nil after a good one.
     let problem: String?
@@ -34,11 +34,28 @@ struct HubListItem: Identifiable, Equatable {
     /// The newer of the session's and the row's last heartbeat; nil before
     /// the first one (the switcher's "asleep · 40 min ago").
     var lastHeartbeat: Date?
+    /// The hub's place in the phone's one workspace (AOH Task 31, `HubListModel.workspace`).
+    var workspaceRole: WorkspaceRole = .none
+    /// The workspace's tower's line naming its always-on host: "Always-on host: Pi · keeping things going".
+    var workspaceLine: String?
+
+    enum WorkspaceRole: Equatable {
+        /// No workspace, or the workspace's tower.
+        case none
+        /// The always-on host of a workspace this phone reads: never a hub of its own in the switcher (D4), only
+        /// the tower's `workspaceLine`; Settings → Towers keeps its row, with its Unlink.
+        case host
+        /// The host left the workspace (a `removed/` record, its zone gone): no dot, never online, Forget only.
+        case removedFromWorkspace
+    }
+
+    /// The online dot is drawn: not for a hub that removed this phone or left the workspace.
+    var showsDot: Bool { !removedByMac && workspaceRole != .removedFromWorkspace }
 
     /// Its asks can still be answered from here: the Mac has not removed this
     /// phone and its data opened. The chip's count and the list's line agree
     /// on it (#1782).
-    var asksCount: Bool { !removedByMac && !unopened }
+    var asksCount: Bool { !removedByMac && !unopened && workspaceRole != .removedFromWorkspace }
 
     /// The online dot: green only while online (`MacStatusRow`'s rule).
     var dotTone: PhoneTone { online ? .green : .secondary }
@@ -46,6 +63,7 @@ struct HubListItem: Identifiable, Equatable {
     /// The row's state beside (or, removed, in place of) the online dot.
     var statusText: String {
         if removedByMac { return "Removed this phone" }
+        if workspaceRole == .removedFromWorkspace { return TowerText.aohRemoved }
         if online { return "Online" }
         switch offlineDays ?? 0 {
         case 0: return "Offline"

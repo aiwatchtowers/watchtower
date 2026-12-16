@@ -117,7 +117,7 @@ func (r *Registry) FinishSessionCall(id int64, token, resultJSON, callErr string
 	if callErr != "" {
 		to = "failed"
 	}
-	if _, err := r.finishTransition(id, []string{"executing"}, to, resultJSON, callErr); err != nil {
+	if _, err := r.finishTransition(id, []string{"executing"}, to, resultJSON, callErr, nil); err != nil {
 		return fmt.Errorf("recording the %s outcome (result %s, call error %q): %w", to, resultJSON, callErr, err)
 	}
 	return nil

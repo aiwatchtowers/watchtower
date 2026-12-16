@@ -3,6 +3,7 @@ import Observation
 import os
 import UIKit
 import UserNotifications
+import WatchtowerKit
 @_spi(DemoTransport) import WatchtowerSync
 
 /// Why the environment could not boot (shown by `BootFailureView`).
@@ -78,6 +79,23 @@ final class AppEnvironment {
     /// takes it too. nil before the first.
     @ObservationIgnored private var sceneActive: Bool? // swiftlint:disable:this discouraged_optional_boolean
 
+    /// The workspace's peer zone as the last read left it (AOH Task 31, `refreshWorkspace`); nil before one.
+    var aohZone: AOHPeerZoneView?
+    /// The workspace link `aohZone` was read for: a view of another link is never folded into a new read.
+    var aohZoneLink: String?
+    /// The remembered workspace (`AOHWorkspaceMemory`), mirrored so the views follow it.
+    var aohRemembered: AOHWorkspaceMemory.Entry?
+    @ObservationIgnored let aohMemory: AOHWorkspaceMemory
+    @ObservationIgnored var aohZoneFetch: AOHPeerZoneFetch
+    /// The workspace keys this phone holds (Task 34's keyboxes); empty until they arrive, which reads every lease
+    /// as waiting for its key.
+    @ObservationIgnored var aohKeyRing: @MainActor () -> AOHWorkspaceKeyRing = { AOHWorkspaceKeyRing([]) }
+    @ObservationIgnored var aohNow: @MainActor () -> Date = { Date() }
+    /// When `refreshWorkspace` last began, for `workspaceFetched`'s pace.
+    @ObservationIgnored var aohLastRead: Date?
+    /// Between two lease reads of a `not_holder` resend that must recheck (`resendNotHolder`).
+    @ObservationIgnored var aohRecheckPause: @Sendable () async throws -> Void = { try await Task.sleep(for: .seconds(5)) }
+
     nonisolated private static let logger = Logger(subsystem: "WatchtowerMobile", category: "AppEnvironment")
 
     /// `setBadge` sets the app icon's badge to the open asks across every
@@ -93,6 +111,9 @@ final class AppEnvironment {
         self.relay = relay
         self.registry = registry
         self.setBadge = setBadge
+        aohMemory = AOHWorkspaceMemory(defaults: defaults)
+        aohRemembered = aohMemory.entry
+        aohZoneFetch = AOHPeerZoneFetch.live(relay)
         recordingsSeen = RecordingsSeenStore(defaults: defaults)
         boardFolds = BoardFoldStore(defaults: defaults)
         endedSeen = NowEndedSeenStore(defaults: defaults)
@@ -119,11 +140,12 @@ final class AppEnvironment {
     /// and the hub ids of its `unreadable` ones (`HubListModel.items`), over
     /// these sessions.
     func hubListItems(_ rows: [HubRow], unreadable: [String] = [], now: Date) -> [HubListItem] {
-        HubListModel.items(
+        let items = HubListModel.items(
             rows: rows, unreadable: unreadable, sessions: sessions, unopened: unopenedHubIDs,
             showsTransport: relayAccount != nil, subscriptionEnded: relayAccount?.phase.subscriptionEnded ?? false,
             termHold: relayAccount?.termHold ?? .none, activeHubID: activeHubID, now: now
         )
+        return HubListModel.workspace(items, workspaceListing)
     }
 
     /// Adds (or replaces) `session` at the end of the order, with the
@@ -144,6 +166,7 @@ final class AppEnvironment {
         if let sceneActive {
             session.setActive(sceneActive)
         }
+        wireWorkspace(session)
         applyRoles()
     }
 
@@ -158,6 +181,7 @@ final class AppEnvironment {
         if let registrar = sessions[hubID]?.alertRegistrar {
             Task { await registrar.apply(enabled: false) }
         }
+        forgetWorkspace(hubID: hubID)
         dropSession(hubID)
     }
 
@@ -232,11 +256,15 @@ final class AppEnvironment {
 
     /// The session on screen polls every minute, the others less often
     /// (`SessionCadence`). Before a hub is activated every session keeps
-    /// its role, so `single` never flips a running session.
-    private func applyRoles() {
+    /// its role, so `single` never flips a running session. In a workspace
+    /// the hub whose Inbox the tab reads (`inboxSession`) keeps the active
+    /// pace too (AOH Task 31): `refreshWorkspace` applies the roles again
+    /// after each zone read.
+    func applyRoles() {
         guard activeHubID != nil else { return }
+        let inboxHubID = inboxSession.hubID
         for (hubID, session) in sessions {
-            session.setRole(hubID == activeHubID ? .active : .inactive)
+            session.setRole(hubID == activeHubID || hubID == inboxHubID ? .active : .inactive)
         }
     }
 
@@ -430,7 +458,7 @@ final class AppEnvironment {
     var calendarReplica: CalendarReplicaModel { activeSession.calendarReplica }
     var usageReplica: UsageReplicaModel { activeSession.usageReplica }
     var chats: ChatsCenter { activeSession.chats }
-    var inbox: InboxCenter { activeSession.inbox }
+    var inbox: InboxCenter { inboxSession.inbox }
     var watchmanSettings: WatchmanSettingsCenter { activeSession.watchmanSettings }
     var watchmanChat: WatchmanChatClient { activeSession.watchmanChat }
     var watchmanSessions: WatchmanSessionCenter { activeSession.watchmanSessions }
@@ -528,7 +556,8 @@ final class AppEnvironment {
     @discardableResult
     func refresh(_ trigger: FetchTrigger) async -> Bool {
         guard let active else { return false }
-        return await active.refresh(trigger)
+        guard aohPair?.contains(active.hubID) == true else { return await active.refresh(trigger) }
+        return await refreshWorkspaceHubs(trigger, active: active)
     }
 
     /// The recorder's "See recordings": closes the finished recorder and

@@ -48,7 +48,10 @@ const (
 	reasonReplyWaiting = "a reply already waits in Needs approval."
 	reasonNotPermitted = "edit this proposal on the Mac."
 	reasonUnsupported  = "this card doesn't offer that here."
-	reasonNoService    = "this Watchtower can't do that here — update the app."
+	// reasonNotHolder: the always-on hub's other host writes now (the phone
+	// sends it there itself, AOH spec P1).
+	reasonNotHolder = "the other host is writing now — send it there."
+	reasonNoService = "this Watchtower can't do that here — update the app."
 	// reasonOwnerDesktop refuses an AGENT-07 gesture over the socket from
 	// any peer but the signed Watchtower Desktop.
 	reasonOwnerDesktop = "the owner decides in Watchtower Desktop."
@@ -72,6 +75,7 @@ var codeReason = map[api.RefusalCode]string{
 	api.CodeReplyWaiting: reasonReplyWaiting,
 	api.CodeNotPermitted: reasonNotPermitted,
 	api.CodeUnsupported:  reasonUnsupported,
+	api.CodeNotHolder:    reasonNotHolder,
 }
 
 // verbKey is a request's key into verbPhrases.

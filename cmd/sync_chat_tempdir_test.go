@@ -67,7 +67,7 @@ func TestSyncDaemon_ChatSockFallbackWithoutTMPDIRIsTheDesktops(t *testing.T) {
 	t.Cleanup(func() { _ = os.RemoveAll(filepath.Dir(want)) })
 
 	var buf bytes.Buffer
-	err = withChatAndHub(context.Background(), cfg, database, nil, log.New(&buf, "", 0), func() error {
+	err = withChatAndHub(context.Background(), cfg, database, nil, nil, log.New(&buf, "", 0), func() error {
 		conn, _, err := chatengine.Dial(context.Background(), want)
 		if err != nil {
 			return err

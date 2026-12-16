@@ -155,3 +155,21 @@ func TestZoneChanged_OldRelayWithoutCapability(t *testing.T) {
 		t.Fatalf("three-record save: %v", zc)
 	}
 }
+
+// The framed budget counts each record as envelope + name + zone +
+// attachment id + 40 bytes (relay fanout.ts RECORD_OVERHEAD_BYTES): a record
+// of exactly 256 KiB framed goes with its event, one byte more without its
+// body.
+func TestZoneChanged_FrameBudgetBoundary(t *testing.T) {
+	srv := relaytest.Start(t)
+	save, next, _ := zoneChangedReader(t, srv)
+	// "r1" (2) + zone "z" (1) + 40 overhead.
+	save(256<<10 - 2 - 1 - 40)
+	if zc := next(); !slices.Equal(recordSeqs(zc), []uint64{1}) {
+		t.Fatalf("a record framed at the budget: %v records", len(zc.GetRecords()))
+	}
+	save(256<<10 - 2 - 1 - 40 + 1) // "r2"
+	if zc := next(); zc.GetSeq() != 2 || len(zc.GetRecords()) != 0 {
+		t.Fatalf("a record one byte over the budget: %v records", len(zc.GetRecords()))
+	}
+}

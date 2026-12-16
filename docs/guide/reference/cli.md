@@ -105,7 +105,7 @@ Commands for a [headless host](../features/headless-host.md): a Linux box or a M
 | Command | What it does |
 |---|---|
 | `watchtower workspace init --headless` | Create the workspace with every non-core feature off, so only the workbenches run. An existing config keeps its features (**Kept your feature settings.**) |
-| `watchtower service install` | Create the workspace (as `--headless`), turn the hub on and install and start the daemon as a systemd user unit (`watchtower.service`) or a LaunchAgent; prints the linger hint when needed. Safe to run again |
+| `watchtower service install` | Create the workspace (as `--headless`), turn the hub on and install and start the daemon as a systemd user unit (`watchtower.service`) or a LaunchAgent; prints the linger hint when needed. Safe to run again: on Linux it restarts a running service, so a replaced binary runs |
 | `watchtower service uninstall` | Stop and remove the service; your data and running sessions stay |
 | `watchtower service status` | Whether the service is installed and running, and on Linux whether linger is on |
 | `watchtower hub status` | The hub's state and reason, its host kind and mode, and the number of phones |

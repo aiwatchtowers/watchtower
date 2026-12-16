@@ -407,7 +407,8 @@ func claudeArgs(o ClaudeOptions, promptFile, mcpFile string) []string {
 // so a leading cd and the programs after it run as the Bash gate read them,
 // and with GIT_OPTIONAL_LOCKS=0 last (git never refreshes .git/index).
 func claudeEnv(o ClaudeOptions) []string {
-	env := append(os.Environ(), "PATH="+claude.AbsolutePATH(claude.RichPATH()), claude.KeepStartFolderEnv)
+	env := append(os.Environ(), providers.ChildAPIKeyEnv("claude")...)
+	env = append(env, "PATH="+claude.AbsolutePATH(claude.RichPATH()), claude.KeepStartFolderEnv)
 	env = append(env, claudeAIEnv(o.ClaudeAI)...)
 	env = claude.WithoutEnv(append(env, o.Env...), slices.Concat(claude.GatedChildEnvDrop, []string{"GIT_OPTIONAL_LOCKS"}))
 	return append(env, claude.GitNoOptionalLocksEnv)

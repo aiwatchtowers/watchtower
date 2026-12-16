@@ -170,6 +170,7 @@ enum OneInboxShotFixtures {
             )
             .environment(appState)
             .environment(\.markdownNavScreens, ["home"])
+            .environment(\.inboxCardNavScreens, ["home"])
             .detailBackground())
         } catch {
             return failure(error)

@@ -438,6 +438,8 @@ CREATE TABLE IF NOT EXISTS targets (
     pr                  TEXT NOT NULL DEFAULT '',  -- project targets: the pull request, a number or URL (00089)
     board_column_id     INTEGER NULL REFERENCES workbench_board_columns(id) ON DELETE SET NULL, -- workbench targets: the board column, of the same workbench and status; NULL = the status's first column (00125)
     workbench_folder_id INTEGER REFERENCES workbench_folders(id) ON DELETE SET NULL, -- workbench targets: the folder the work is in; NULL = the home folder; a removed folder is told apart by its row's removed_at (00209)
+    host                TEXT NOT NULL DEFAULT '',  -- AOH: writer host id, '' = this host's own row (aoh 00004)
+    origin_id           INTEGER,                   -- AOH: the row's id on its writer host; NULL = local (aoh 00004)
     CHECK(status != 'in_review' OR project_id IS NOT NULL)  -- in_review exists only on a project board (00086)
 );
 CREATE INDEX IF NOT EXISTS idx_targets_level       ON targets(level);
@@ -451,6 +453,7 @@ CREATE INDEX IF NOT EXISTS idx_targets_updated     ON targets(updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_targets_due_unfired ON targets(due_date)
     WHERE notified_at = '' AND due_date != '';
 CREATE INDEX IF NOT EXISTS idx_targets_project     ON targets(project_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_targets_host_origin ON targets(host, origin_id);
 -- One task per create_target action id (00181, AGENT-05); 'action:0' is a
 -- registry-less Execute and stays out. A rebuild of targets recreates it.
 CREATE UNIQUE INDEX IF NOT EXISTS idx_targets_action_source ON targets(source_id)
@@ -821,9 +824,12 @@ CREATE TABLE IF NOT EXISTS pipeline_runs (
     finished_at      TEXT,
     duration_seconds REAL NOT NULL DEFAULT 0,
     cache_read_tokens     INTEGER NOT NULL DEFAULT 0,  -- prompt-cache read tokens (billed cheaper, recorded separately)
-    cache_creation_tokens INTEGER NOT NULL DEFAULT 0   -- prompt-cache creation tokens
+    cache_creation_tokens INTEGER NOT NULL DEFAULT 0,  -- prompt-cache creation tokens
+    host             TEXT NOT NULL DEFAULT '',     -- AOH: writer host id, '' = this host's own row (aoh 00001)
+    origin_id        INTEGER                       -- AOH: the row's id on its writer host; NULL = local (aoh 00001)
 );
 CREATE INDEX IF NOT EXISTS idx_pipeline_runs_pipeline ON pipeline_runs(pipeline);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_pipeline_runs_host_origin ON pipeline_runs(host, origin_id);
 CREATE INDEX IF NOT EXISTS idx_pipeline_runs_started ON pipeline_runs(started_at DESC);
 
 -- Pipeline steps — per-step detail within a run
@@ -843,9 +849,12 @@ CREATE TABLE IF NOT EXISTS pipeline_steps (
     period_from      REAL,
     period_to        REAL,
     duration_seconds REAL NOT NULL DEFAULT 0,
-    created_at       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+    created_at       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    host             TEXT NOT NULL DEFAULT '',     -- AOH: writer host id, '' = this host's own row (aoh 00004)
+    origin_id        INTEGER                       -- AOH: the row's id on its writer host; NULL = local (aoh 00004)
 );
 CREATE INDEX IF NOT EXISTS idx_pipeline_steps_run ON pipeline_steps(run_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_pipeline_steps_host_origin ON pipeline_steps(host, origin_id);
 
 -- Google Calendar calendars
 CREATE TABLE IF NOT EXISTS calendar_calendars (
@@ -3250,8 +3259,11 @@ CREATE TABLE IF NOT EXISTS automation_runs (
     resume_pending    INTEGER NOT NULL DEFAULT 0 CHECK (resume_pending IN (0, 1)), -- 1 = a waiting run kept by the daemon start for a resume (00146)
     not_resumable     INTEGER NOT NULL DEFAULT 0 CHECK (not_resumable IN (0, 1)),  -- 1 = its replay log is incomplete; a restart ends it (00146)
     random_seed       INTEGER NOT NULL DEFAULT 0,                                    -- the run's Math.random seed, set at claim (00146)
-    live_slack        INTEGER NOT NULL DEFAULT 0                                     -- 1 = the run used Live Slack (00188)
+    live_slack        INTEGER NOT NULL DEFAULT 0,                                    -- 1 = the run used Live Slack (00188)
+    host              TEXT NOT NULL DEFAULT '',  -- AOH: writer host id, '' = this host's own row (aoh 00001)
+    origin_id         INTEGER                    -- AOH: the row's id on its writer host; NULL = local (aoh 00001)
 );
+CREATE UNIQUE INDEX IF NOT EXISTS idx_automation_runs_host_origin ON automation_runs(host, origin_id);
 CREATE INDEX IF NOT EXISTS idx_automation_runs_automation_status ON automation_runs(automation_id, status);
 CREATE INDEX IF NOT EXISTS idx_automation_runs_status_queued ON automation_runs(status, queued_at);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_automation_runs_event_cycle ON automation_runs(automation_id, event_cycle)
@@ -3355,8 +3367,11 @@ CREATE TABLE IF NOT EXISTS automation_outputs (
     content_hash  TEXT NOT NULL DEFAULT '',                  -- SHA-256 over {title, body, blocks, priority, link, actions}; '' on rows from before 00182
     written_at    TEXT,                                      -- the last run that wrote this row (backfilled to created_at)
     changed_at    TEXT,                                      -- the last write that changed content_hash (backfilled to created_at); the Inbox order
-    folder_id     INTEGER REFERENCES inbox_folders(id) ON DELETE SET NULL -- CLI/daemon-written: the recipe's explicit Inbox folder; NULL = follow the route (00183)
+    folder_id     INTEGER REFERENCES inbox_folders(id) ON DELETE SET NULL, -- CLI/daemon-written: the recipe's explicit Inbox folder; NULL = follow the route (00183)
+    host          TEXT NOT NULL DEFAULT '',                  -- AOH: writer host id, '' = this host's own row (aoh 00004)
+    origin_id     INTEGER                                    -- AOH: the row's id on its writer host; NULL = local (aoh 00004)
 );
+CREATE UNIQUE INDEX IF NOT EXISTS idx_automation_outputs_host_origin ON automation_outputs(host, origin_id);
 CREATE INDEX IF NOT EXISTS idx_automation_outputs_kind ON automation_outputs(kind, created_at);
 CREATE INDEX IF NOT EXISTS idx_automation_outputs_automation ON automation_outputs(automation_id);
 CREATE INDEX IF NOT EXISTS idx_automation_outputs_run ON automation_outputs(run_id);
@@ -3958,7 +3973,8 @@ CREATE TABLE IF NOT EXISTS llm_calls (
     automation_run_id     INTEGER,                             -- automation_runs.id, no FK
     operation_id          TEXT NOT NULL DEFAULT '',
     attempt               INTEGER NOT NULL DEFAULT 0,
-    config_revision       TEXT NOT NULL DEFAULT ''
+    config_revision       TEXT NOT NULL DEFAULT '',
+    host                  TEXT NOT NULL DEFAULT ''             -- AOH: writer host id, '' = this host's own call (aoh 00001)
 );
 CREATE INDEX IF NOT EXISTS idx_llm_calls_at ON llm_calls(at);
 CREATE INDEX IF NOT EXISTS idx_llm_calls_surface_at ON llm_calls(surface, at);
@@ -4540,4 +4556,257 @@ CREATE TABLE IF NOT EXISTS workbench_bus_settings (
     workbench_id INTEGER PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
     agent_wakes  TEXT NOT NULL CHECK (agent_wakes IN ('on','off')),
     updated_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+);
+
+-- Always-on hub (AOH) hand-back journal (aoh_migrations/00001, its own goose
+-- run recorded in aoh_goose_db_version). handback_log: one row per change of
+-- a journalled table (written by the journal triggers); account_id and
+-- account_source name the local account the row belongs to ('?' = the row
+-- has one that could not be resolved: it waits); shipped_seq is the batch seq
+-- the change was packed into (the batch's own shipped flag says whether it was
+-- saved); payload is NULL until set aside.
+CREATE TABLE IF NOT EXISTS handback_log (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    tbl            TEXT NOT NULL,
+    op             TEXT NOT NULL CHECK (op IN ('upsert','delete')),
+    nkey           TEXT NOT NULL,             -- the row's natural key
+    account_id     INTEGER,
+    account_source TEXT NOT NULL DEFAULT '',  -- slack | google | jira | linear; '' = no account
+    baseline_id    TEXT NOT NULL DEFAULT '',
+    shipped_seq    INTEGER,                   -- NULL = not packed yet
+    payload        TEXT,
+    created_at     TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+CREATE INDEX IF NOT EXISTS idx_handback_log_shipped_seq ON handback_log(shipped_seq);
+CREATE INDEX IF NOT EXISTS idx_handback_log_account ON handback_log(account_source, account_id);
+-- A key's latest unpacked log row (Pack) and its late rows (Ship's void check).
+CREATE INDEX IF NOT EXISTS idx_handback_log_key ON handback_log(tbl, nkey, id);
+
+-- The no-echo marker: a row exists only inside an apply transaction.
+CREATE TABLE IF NOT EXISTS handback_applying (
+    id INTEGER PRIMARY KEY CHECK (id = 1)
+);
+
+-- The last batch seq applied per writer host and baseline.
+CREATE TABLE IF NOT EXISTS handback_applied (
+    writer_host TEXT NOT NULL,
+    baseline_id TEXT NOT NULL,
+    applied_seq INTEGER NOT NULL,
+    PRIMARY KEY (writer_host, baseline_id)
+);
+
+-- The peer's account key mapped to this host's account row.
+CREATE TABLE IF NOT EXISTS handback_account_map (
+    account_key    TEXT PRIMARY KEY,
+    account_source TEXT NOT NULL,
+    account_id     INTEGER NOT NULL,
+    generation     INTEGER NOT NULL DEFAULT 1,
+    verified_at    TEXT NOT NULL
+);
+
+-- The relay order (zone_seq, pos) of the change each owner-state row last took.
+CREATE TABLE IF NOT EXISTS handback_row_order (
+    tbl      TEXT NOT NULL,
+    nkey     TEXT NOT NULL,
+    zone_seq INTEGER NOT NULL,
+    pos      INTEGER NOT NULL,
+    PRIMARY KEY (tbl, nkey)
+);
+
+-- AOH journal shipping (aoh_migrations/00003). handback_ship_state: per
+-- baseline the highest seq ever packed (never reused) and the highest saved.
+CREATE TABLE IF NOT EXISTS handback_ship_state (
+    baseline_id  TEXT PRIMARY KEY,
+    reserved_seq INTEGER NOT NULL DEFAULT 0,
+    shipped_seq  INTEGER NOT NULL DEFAULT 0
+);
+
+-- handback_batches: a packed seq, immutable; tags (JSON) fixed at pack time.
+CREATE TABLE IF NOT EXISTS handback_batches (
+    baseline_id TEXT NOT NULL,
+    seq         INTEGER NOT NULL,
+    epoch       INTEGER NOT NULL,
+    host        TEXT NOT NULL,
+    tags        TEXT NOT NULL,
+    shipped     INTEGER NOT NULL DEFAULT 0 CHECK (shipped IN (0, 1)),
+    created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+    PRIMARY KEY (baseline_id, seq)
+);
+
+-- handback_batch_rows: a packed seq's rows as they ship (row JSON), with the
+-- journal rows behind each (log_ids) and what the re-check before a save
+-- reads; rows are only ever deleted from a seq.
+CREATE TABLE IF NOT EXISTS handback_batch_rows (
+    baseline_id    TEXT NOT NULL,
+    seq            INTEGER NOT NULL,
+    ord            INTEGER NOT NULL,
+    tbl            TEXT NOT NULL,
+    nkey           TEXT NOT NULL,
+    acct_tag       TEXT NOT NULL,
+    account_id     INTEGER,
+    account_source TEXT NOT NULL DEFAULT '',
+    fenced         INTEGER NOT NULL DEFAULT 0 CHECK (fenced IN (0, 1)), -- 1 = withheld while the lease is lost
+    written_at     TEXT NOT NULL,
+    log_ids        TEXT NOT NULL,
+    row            TEXT NOT NULL,
+    PRIMARY KEY (baseline_id, seq, ord)
+);
+CREATE INDEX IF NOT EXISTS idx_handback_batch_rows_account ON handback_batch_rows(account_source, account_id);
+
+-- handback_skipped: a journalled change that never ships ('oversize', 'fenced_void', 'unresolved_account', 'unresolved_delete_dropped').
+CREATE TABLE IF NOT EXISTS handback_skipped (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    tbl            TEXT NOT NULL,
+    nkey           TEXT NOT NULL,
+    reason         TEXT NOT NULL CHECK (reason IN ('oversize', 'fenced_void', 'unresolved_account', 'unresolved_delete_dropped')),
+    bytes          INTEGER NOT NULL DEFAULT 0,
+    account_id     INTEGER,
+    account_source TEXT NOT NULL DEFAULT '',
+    log_id         INTEGER NOT NULL DEFAULT 0,
+    occurrence     TEXT NOT NULL DEFAULT '',
+    checked_at     TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+    created_at     TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+CREATE INDEX IF NOT EXISTS idx_handback_skipped_account ON handback_skipped(account_source, account_id);
+CREATE INDEX IF NOT EXISTS idx_handback_skipped_key ON handback_skipped(tbl, nkey, reason);
+
+-- handback_apply_skipped: a peer's row Apply did not write ('row_error', 'orphan', 'task21').
+CREATE TABLE IF NOT EXISTS handback_apply_skipped (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    writer_host    TEXT NOT NULL,
+    baseline_id    TEXT NOT NULL,
+    seq            INTEGER NOT NULL,
+    tbl            TEXT NOT NULL,
+    nkey           TEXT NOT NULL,
+    reason         TEXT NOT NULL CHECK (reason IN ('row_error', 'orphan', 'task21')),
+    detail         TEXT NOT NULL DEFAULT '',
+    account_id     INTEGER,
+    account_source TEXT NOT NULL DEFAULT '',
+    created_at     TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+CREATE INDEX IF NOT EXISTS idx_handback_apply_skipped_account ON handback_apply_skipped(account_source, account_id);
+-- Apply looks a parent up by (tbl, nkey, reason) for each child of a skipped row.
+CREATE INDEX IF NOT EXISTS idx_handback_apply_skipped_key ON handback_apply_skipped(tbl, nkey, reason);
+
+-- handback_ship_saving: a seq of this host's own Ship started saving and has not marked shipped (Apply waits on it).
+CREATE TABLE IF NOT EXISTS handback_ship_saving (
+    baseline_id TEXT NOT NULL,
+    seq         INTEGER NOT NULL,
+    PRIMARY KEY (baseline_id, seq)
+);
+
+-- handback_ship_replace: a record (seq, tag) possibly on the relay that lost rows to a fence void; the next Ship overwrites it.
+CREATE TABLE IF NOT EXISTS handback_ship_replace (
+    baseline_id TEXT NOT NULL,
+    seq         INTEGER NOT NULL,
+    tag         TEXT NOT NULL,
+    PRIMARY KEY (baseline_id, seq, tag)
+);
+
+-- handback_account_stall: an account key a peer's waiting batch names that has no local account here (or "unkeyed:<source>:<id>"); shown until verified.
+CREATE TABLE IF NOT EXISTS handback_account_stall (
+    account_key    TEXT PRIMARY KEY,
+    account_source TEXT NOT NULL,
+    writer_host    TEXT NOT NULL,
+    first_seen_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+    last_seen_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+
+-- handback_batch_directory: a packed seq's account directory (journal.BatchAccount JSON) as Pack read it; Ship sends it and never reads a key again. Written by Pack with the seq, deleted by Prune with it.
+CREATE TABLE IF NOT EXISTS handback_batch_directory (
+    baseline_id TEXT NOT NULL,
+    seq         INTEGER NOT NULL,
+    accounts    TEXT NOT NULL,
+    PRIMARY KEY (baseline_id, seq)
+);
+
+-- handback_account_seen: every account key this host ever mapped, as (source, HMAC-SHA256 of the key under handback_host_secret) only — no account id, no plaintext key; a key with no map row but a hash here is gone (a peer's rows naming it are dropped). Written only by accounts.Verify.
+CREATE TABLE IF NOT EXISTS handback_account_seen (
+    account_source TEXT NOT NULL,
+    key_hash       TEXT NOT NULL,
+    PRIMARY KEY (account_source, key_hash)
+) WITHOUT ROWID;
+
+-- handback_host_secret: this host's random secret keying handback_account_seen's hashes; one row, never journalled or rotated. Written only by accounts.Verify (created on its first map).
+CREATE TABLE IF NOT EXISTS handback_host_secret (
+    id     INTEGER PRIMARY KEY CHECK (id = 1),
+    secret BLOB NOT NULL
+);
+
+-- owner_actions: the writer-lease holder's ledger of the owner actions it applied (inserts a host without the lease sent as act/<sender>/<n> peer records); journalled, so it ships with the inserted row. result_id is the inserted row's id (0 when refused), refusal why it was not applied ('' when applied).
+CREATE TABLE IF NOT EXISTS owner_actions (
+    sender     TEXT NOT NULL,
+    n          INTEGER NOT NULL,
+    kind       TEXT NOT NULL,
+    result_id  INTEGER NOT NULL DEFAULT 0,
+    refusal    TEXT NOT NULL DEFAULT '',
+    applied_by TEXT NOT NULL,
+    applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+    PRIMARY KEY (sender, n)
+);
+
+-- handback_action_outbox: this host's owner actions (n = act/<self>/<n>, never reused); local is what only this host keeps (a chat idea's conversation and message); saved/saved_at = the act record is in the peer zone, put again a week after (before the relay's retention drops an unanswered one); done/done_at/result_id/refusal = the holder's answer, copied once its owner_actions row is here. Never journalled.
+CREATE TABLE IF NOT EXISTS handback_action_outbox (
+    n          INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind       TEXT NOT NULL,
+    payload    TEXT NOT NULL,
+    local      TEXT NOT NULL DEFAULT '',
+    saved      INTEGER NOT NULL DEFAULT 0,
+    saved_at   TEXT NOT NULL DEFAULT '',
+    done       INTEGER NOT NULL DEFAULT 0,
+    done_at    TEXT NOT NULL DEFAULT '',
+    result_id  INTEGER NOT NULL DEFAULT 0,
+    refusal    TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+
+-- AOH purge across hosts (aoh_migrations/00007, Task 19). handback_purge_generation: the purge generation a key's next map row starts from (accounts.Verify's floor), keyed like handback_account_seen; written only by the purge runner (internal/aoh/purge), never lowered.
+CREATE TABLE IF NOT EXISTS handback_purge_generation (
+    account_source TEXT NOT NULL,
+    key_hash       TEXT NOT NULL,
+    generation     INTEGER NOT NULL,
+    PRIMARY KEY (account_source, key_hash)
+) WITHOUT ROWID;
+
+-- handback_purge_pending: an account whose map row a purge step deleted (the aoh_purge_capture trigger the journal installs, journal.InstallTriggers), key and generation, until the purge runner's next tick turns it into tags and deletes it.
+CREATE TABLE IF NOT EXISTS handback_purge_pending (
+    account_key    TEXT NOT NULL,
+    account_source TEXT NOT NULL,
+    generation     INTEGER NOT NULL,
+    created_at     TEXT NOT NULL,
+    PRIMARY KEY (account_key, generation)
+) WITHOUT ROWID;
+
+-- handback_map_rekey: guard row accounts.Verify holds around its re-key delete (no purge: the trigger captures nothing).
+CREATE TABLE IF NOT EXISTS handback_map_rekey (
+    one INTEGER PRIMARY KEY CHECK (one = 1)
+);
+
+-- handback_purge_relay: the relay-delete queue of opaque tags ('self': a purge here, the current epoch's row also saves purge/<tag>/<self>; 'peer': own tags of an account the peer's purge record named). Only writer: the purge runner.
+CREATE TABLE IF NOT EXISTS handback_purge_relay (
+    tag          TEXT PRIMARY KEY,
+    origin       TEXT NOT NULL CHECK (origin IN ('self', 'peer')),
+    id_tag       TEXT NOT NULL DEFAULT '',
+    id_epoch     INTEGER NOT NULL DEFAULT 0,
+    generation   INTEGER NOT NULL DEFAULT 0,
+    record_saved INTEGER NOT NULL DEFAULT 0 CHECK (record_saved IN (0, 1)),
+    deleted      INTEGER NOT NULL DEFAULT 0 CHECK (deleted IN (0, 1)),
+    created_at   TEXT NOT NULL
+) WITHOUT ROWID;
+
+-- handback_purge_peer: the peer's purge records this host handled, by name; pruned after 31 days. Only writer: the purge runner.
+CREATE TABLE IF NOT EXISTS handback_purge_peer (
+    name       TEXT PRIMARY KEY,
+    handled_at TEXT NOT NULL
+) WITHOUT ROWID;
+
+-- handback_watermarks: per projection or sync-cursor key ('[id]' of a projected account row, '[]' for workspace), safe = JSON column -> the furthest value a peer has (shipped from here or applied here; for a sync-cursor key of journal.cursorColumns, #3135, the peer's copy of its cursor columns, the latest shipped or applied; no row, or '{}' under a mark, when the peer holds none), voided_at = cut-off of a fence void not rewound yet ('' none; Pack ships nothing of the key while set). Writers: Pack/Ship void (voided_at), Ship's mark and ProjectCursors (safe), the host runner's rewind (clears voided_at), the account purge.
+CREATE TABLE IF NOT EXISTS handback_watermarks (
+    tbl            TEXT NOT NULL,
+    nkey           TEXT NOT NULL,
+    account_id     INTEGER,
+    account_source TEXT NOT NULL DEFAULT '',
+    safe           TEXT NOT NULL DEFAULT '{}',
+    voided_at      TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (tbl, nkey)
 );

@@ -190,6 +190,9 @@ Start here
 - Set up Watchtower (start/setup.md)
 - Set up Watchtower for your company (start/company-setup.md)
 - Join your company's Watchtower and invite colleagues (start/join-a-company.md)
+- Set up an always-on host on a Raspberry Pi (start/always-on-host.md)
+- Give the always-on host an AI key (start/always-on-host-ai.md)
+- Sign an account in on the always-on host (start/always-on-host-sign-in.md)
 
 How Watchtower works
 - How Watchtower works (concepts/how-watchtower-works.md)

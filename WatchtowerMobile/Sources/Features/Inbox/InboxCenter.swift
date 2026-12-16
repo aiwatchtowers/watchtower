@@ -129,6 +129,15 @@ final class InboxCenter {
     @ObservationIgnored let client: TowerClient
     /// The hub's name for the not-delivered sentence.
     @ObservationIgnored var hubName: @MainActor () -> String = { "" }
+    /// A press this hub refused `not_holder` (it lost the always-on workspace's lease, AOH Task 31): sent again,
+    /// once, to the hub holding the lease now, whose own row then shows it (`AppEnvironment.resendNotHolder`).
+    /// True when it was sent there; false settles the refusal here as today. nil outside a workspace. `pressedAt` is
+    /// the tap (`pressClock` when the press began), the start of the resend's expiry bound.
+    @ObservationIgnored var resendNotHolder: (@MainActor (
+        _ request: @escaping @Sendable (String) -> ActRequest, _ pressedAt: Date
+    ) async -> Bool)?
+    /// The press's clock for `resendNotHolder`'s `pressedAt` (the workspace's clock once wired).
+    @ObservationIgnored var pressClock: @MainActor () -> Date = { Date() }
     @ObservationIgnored private var tasks: [Task<Void, Never>] = []
     @ObservationIgnored private var observation: ResilientObservation?
     @ObservationIgnored private var replica = InboxReplicaSnapshot()
@@ -183,6 +192,22 @@ final class InboxCenter {
     /// The hub's first Inbox publish has arrived (the root folder is always in it).
     var fetched: Bool {
         feed?.folders.isEmpty == false
+    }
+
+    /// The feed shows the card `request` names, as drawn when it was pressed (`content_hash`). A `not_holder` resend
+    /// goes only to a hub that does: card ids are each host's own (an automation output's is its local row id, AOH
+    /// journal key `(host, origin_id)`), so the same id elsewhere may be another card.
+    /// A press with no `content_hash` names what it acts on otherwise: a row press its ref (kind, id; `inbox_items`
+    /// ids are the same on both hosts), an approval its arguments' hash. A press naming none of these is never sent.
+    func carries(_ request: ActRequest) -> Bool {
+        guard let card = feed?.cards.first(where: { $0.id == request.target }) else { return false }
+        let params = request.params
+        if let hash = params.contentHash { return hash == card.contentHash }
+        if let kind = params.refKind, let id = params.refID {
+            return card.refFacts.contains { $0.kind == kind && $0.id == id }
+        }
+        if let args = params.argsSHA256 { return card.approval?.argsSHA256 == args }
+        return false
     }
 
     /// The state of the press made last on a row or card (`InboxPress.row`).
@@ -380,17 +405,23 @@ final class InboxCenter {
     /// Sends one press, built by `request` from its request_id. Its key, row and whether an `ok` hides the row come
     /// from the request (`InboxPress`). Nothing is sent while the row has a press on its way (queued included) or
     /// one that answered unknown.
-    func press(_ request: @escaping @Sendable (String) -> ActRequest) async {
+    /// `isResend`: this is another hub's `not_holder` press sent here (`resendNotHolder`): a second refusal settles
+    /// here, never sent on again (one resend per press).
+    /// Returns false when nothing was sent (the row busy, unknown or not delivered), so a resend that found the
+    /// holder's row so settles the refusal on the hub that refused instead of dropping the press.
+    @discardableResult
+    func press(_ request: @escaping @Sendable (String) -> ActRequest, isResend: Bool = false) async -> Bool {
         let probe = request("")
         let key = InboxPress.key(of: probe)
         let row = InboxPress.row(of: probe)
+        let pressedAt = pressClock()
         switch rowState(row) {
         case .busy?, .unknown?:
-            return
+            return false
         case .refused(_, .outbox)?:
             // Not delivered: the row's only action is its named Retry (`retry`), the same request_id; any other
             // press sends nothing, never a second action the Not delivered list could also retry.
-            return
+            return false
         case let .refused(_, .resend(_, dismiss))?:
             // The new press supersedes the older failure: its outcome is the one the row shows.
             if let dismiss { forget(dismiss) }
@@ -407,6 +438,13 @@ final class InboxCenter {
             succeeded(probe, already: InboxPress.already(result.data))
             if let note = InboxPress.note(result.data) { notice = note }
         case let .refused(refusal):
+            if refusal.code == .notHolder, !isResend, let resend = resendNotHolder {
+                // A `not_holder` refusal wrote nothing here: the row stays busy while the lease is read again.
+                inflight[key] = probe
+                let resent = await resend(request, pressedAt)
+                inflight[key] = nil
+                if resent { return true }
+            }
             answer(key, probe, .refused(refusal.sentence))
         case .unknown:
             answer(key, probe, .unknown)
@@ -417,6 +455,7 @@ final class InboxCenter {
         case let .failed(failure):
             answer(key, probe, .refused(failure.sentence))
         }
+        return true
     }
 
     /// A refused or not delivered press's Retry (`InboxRowState.refused`).
