@@ -304,6 +304,105 @@ func TestHintH7_TopModelOnSubagents(t *testing.T) {
 	assert.Empty(t, hintsOf(Hints(eventsInput(low)), "H7"))
 }
 
+// weekInput is a period of days ending at Now with spend per session.
+func weekInput(days int, spend map[string]*DaySpend) HintInput {
+	return HintInput{Since: t0, Now: t0.Add(time.Duration(days) * 24 * time.Hour), Spend: spend}
+}
+
+func TestHintsC4_BashReads(t *testing.T) {
+	spend := map[string]*DaySpend{}
+	for i, usd := range []float64{1, 6, 2, 4, 1.5, 3, 2.5} { // $20 in all
+		spend[string(rune('a'+i))] = &DaySpend{Tags: SpendTags{BashRead: usd, BashOther: 50}}
+	}
+	spend["z"] = &DaySpend{Tags: SpendTags{BashOther: 50}} // no code read: not cited
+	hs := hintsOf(Hints(weekInput(7, spend)), "C4")
+	require.Len(t, hs, 1)
+	h := hs[0]
+	assert.InDelta(t, 10.0, h.EstimateUSD, 1e-9)
+	assert.Equal(t, []string{"b", "d", "f", "g", "c"}, evidence(h, "session"), "the most bash_read first")
+	assert.Equal(t, 2, h.MoreEvidence)
+	for _, e := range h.Evidence {
+		assert.Equal(t, "session", e.Kind)
+	}
+	assert.Equal(t, "$6.00", h.Evidence[0].Label)
+	assert.Equal(t, "Code read through Bash (cat, grep, sed and the like) cost $20.00 in the period, $20.00 a week; "+
+		"Read, Grep and Glob would save about $10.00 a week", h.Finding)
+	assert.NotEmpty(t, h.Action)
+
+	// Estimates are a week's: $20 over 14 days is $10 a week, $5 saved.
+	hs = hintsOf(Hints(weekInput(14, spend)), "C4")
+	require.Len(t, hs, 1)
+	assert.InDelta(t, 5.0, hs[0].EstimateUSD, 1e-9)
+
+	assert.Empty(t, hintsOf(Hints(weekInput(7, map[string]*DaySpend{"a": {Tags: SpendTags{BashRead: 4}}})), "C4"), "$4 a week")
+	assert.Empty(t, hintsOf(Hints(weekInput(7, nil)), "C4"))
+}
+
+// rewriteSession is a session whose cache is written again after a 10-minute
+// pause (w5), a 2-hour pause (w1, 1-hour TTL) and a compaction (wc).
+func rewriteSession(s evset, sid string, w5, w1, wc int64) {
+	s.add(sid, 0, pcall("", 0, 0, 1000, 0, 0)) // session_start
+	s.add(sid, 10*mn, pcall("", 0, 0, w5, 0, 0))
+	if w1 > 0 {
+		s.add(sid, 10*mn+2*time.Hour, pcall("", 0, 0, 0, w1, 0))
+	}
+	if wc > 0 {
+		s.add(sid, 11*mn+2*time.Hour, compaction(1000))
+		s.add(sid, 12*mn+2*time.Hour, pcall("", 0, 0, wc, 0, 0))
+	}
+}
+
+func TestHintsC5_Rewrites(t *testing.T) {
+	r := spendRates(t)
+	s := evset{}
+	rewriteSession(s, "a", 600_000, 200_000, 200_000)
+	rewriteSession(s, "b", 100_000, 0, 0)
+	spend := SpendBySession(factsOf(s), s, nil, nil)
+	in := weekInput(7, spend)
+	in.Events = s
+	hs := hintsOf(Hints(in), "C5")
+	require.Len(t, hs, 1)
+	h := hs[0]
+	want := 900_000*(r.CacheWrite5m-r.CacheRead) + 200_000*(r.CacheWrite1h-r.CacheRead)
+	assert.InDelta(t, want, h.EstimateUSD, 1e-9)
+	assert.Equal(t, []string{"a", "b"}, evidence(h, "session"), "the most re-writes first")
+	cost := 900_000*r.CacheWrite5m + 200_000*r.CacheWrite1h
+	assert.Equal(t, "The cache was written again after pauses and compactions for "+fmtUSD(cost)+" in the period, "+fmtUSD(cost)+
+		" a week; reading it from the cache would have cost about "+fmtUSD(want)+" a week less", h.Finding)
+
+	// Over two weeks the same writes are under $5 a week.
+	require.Less(t, cost/2, RewriteUSDMin)
+	in = weekInput(14, spend)
+	in.Events = s
+	assert.Empty(t, hintsOf(Hints(in), "C5"))
+
+	// Session starts and new content are not re-writes.
+	fresh := evset{}
+	fresh.add("a", 0, pcall("", 0, 0, 2_000_000, 0, 0))
+	fresh.add("a", sec, pcall("", 0, 2_000_000, 2_000_000, 0, 0))
+	assert.Empty(t, hintsOf(Hints(weekInput(7, SpendBySession(factsOf(fresh), fresh, nil, nil))), "C5"))
+}
+
+// Money ranks first (D17): a $5 hint goes above a 2-hour time hint, and
+// time-only hints keep their time order.
+func TestHints_RankMoneyFirst(t *testing.T) {
+	in := weekInput(7, map[string]*DaySpend{"m": {Tags: SpendTags{BashRead: 10}}}) // C4: $5 a week
+	in.Sessions = map[string]SessionView{
+		"long":  {UUID: "long", Time: TimeSplit{OwnerMS: ms(2 * time.Hour), ActiveMS: ms(3 * time.Hour)}},
+		"short": {UUID: "short", Time: TimeSplit{OwnerMS: ms(40 * mn), ActiveMS: ms(60 * mn)}},
+	}
+	s := evset{}
+	for i := range 3 {
+		s.add("fail", time.Duration(i)*mn, tl("Bash", "make build", 30*mn, "error")) // H5: 1h 30m
+	}
+	in.Events = s
+	var ids []string
+	for _, h := range Hints(in) {
+		ids = append(ids, h.ID)
+	}
+	assert.Equal(t, []string{"C4", "H4", "H5", "H1"}, ids, "money first, then by time: H4 2h 40m, H5 1h 30m, H1 1h")
+}
+
 // AGENTLOG-07 guard: every hint cites at least one evidence item that resolves
 // to a session, target or command of the input; the list is ranked.
 func TestHints_CiteEvidence(t *testing.T) {
@@ -349,7 +448,7 @@ func TestHints_CiteEvidence(t *testing.T) {
 	}
 	for i := 1; i < len(hs); i++ {
 		a, b := hs[i-1], hs[i]
-		assert.True(t, a.EstimateMS > b.EstimateMS || a.EstimateMS == b.EstimateMS && a.EstimateUSD >= b.EstimateUSD,
+		assert.True(t, a.EstimateUSD > b.EstimateUSD || a.EstimateUSD == b.EstimateUSD && a.EstimateMS >= b.EstimateMS,
 			"not ranked: %s before %s", a.ID, b.ID)
 	}
 }

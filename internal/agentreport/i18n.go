@@ -100,6 +100,15 @@ var msgs = map[string][2]string{
 	"c3.action": {"Read the file once and keep notes, or read only the range you need.",
 		"Прочитай файл один раз и запиши заметки или читай только нужный диапазон."},
 
+	"c4.finding": {"Code read through Bash (cat, grep, sed and the like) cost %s in the period, %s a week; Read, Grep and Glob would save about %s a week",
+		"Чтение кода через Bash (cat, grep, sed и подобные) стоило %s за период, %s в неделю; Read, Grep и Glob сэкономили бы около %s в неделю"},
+	"c4.action": {"Tell the agent in CLAUDE.md to read and search code with Read, Grep and Glob, not cat, grep or sed in Bash.",
+		"Напиши агенту в CLAUDE.md читать и искать код через Read, Grep и Glob, а не cat, grep или sed в Bash."},
+	"c5.finding": {"The cache was written again after pauses and compactions for %s in the period, %s a week; reading it from the cache would have cost about %s a week less",
+		"Кэш записывался заново после пауз и сжатий на %s за период, %s в неделю; чтение из кэша обошлось бы примерно на %s в неделю дешевле"},
+	"c5.action": {"After a break of more than 5 minutes, start a new session or /clear instead of going on; a long session's whole context is written to the cache again.",
+		"После перерыва дольше 5 минут начинай новую сессию или делай /clear, а не продолжай: весь контекст длинной сессии заново пишется в кэш."},
+
 	"s1.label": {"%s a session", "%s за сессию"},
 	"s1.finding": {"%d of %s %s; listing them took %s in %s",
 		"%d из %s %s; их описания заняли %s в %s"},

@@ -299,7 +299,8 @@ func BuildOverview(main *db.DB, al *agentlogdb.DB, workbenchID int64, since, now
 	if err != nil {
 		return nil, err
 	}
-	ov.Context, ov.Skills, err = loadBlocks(al, sessions, allEvents, wb.FolderPath)
+	var spend map[string]*DaySpend
+	ov.Context, ov.Skills, spend, err = loadBlocks(al, sessions, allEvents, wb.FolderPath)
 	if err != nil {
 		return nil, err
 	}
@@ -336,7 +337,7 @@ func BuildOverview(main *db.DB, al *agentlogdb.DB, workbenchID int64, since, now
 	}
 	hin := HintInput{Lang: lang, Context: ov.Context, Skills: ov.Skills, Trouble: ov.Trouble, Sessions: b.views,
 		Tasks:   tasks,
-		Targets: targets, Events: b.events, Since: since, Now: now}
+		Targets: targets, Events: b.events, Since: since, Now: now, Spend: spend}
 	ov.Signals = CountSignals(hin, hintSessions(hin))
 	hin.Signals = &ov.Signals
 	ov.Hints = nonNil(Hints(hin))
@@ -346,10 +347,11 @@ func BuildOverview(main *db.DB, al *agentlogdb.DB, workbenchID int64, since, now
 
 // loadBlocks reads the baseline parts and the skill listing of the sessions
 // with the v2 facts and measures the context and skills blocks, the context
-// rows priced by the spend walk of the same sessions (attachContextCosts);
-// folder is the workbench folder for the disk sizes ("" = none).
+// rows priced by the spend walk of the same sessions (attachContextCosts),
+// and that walk per session (the hints C4–C5); folder is the workbench folder
+// for the disk sizes ("" = none).
 func loadBlocks(al *agentlogdb.DB, sessions []agentlogdb.AgentReportSession, events map[string][]agentlogdb.AgentReportEvent,
-	folder string) (ContextReport, SkillsReport, error) {
+	folder string) (ContextReport, SkillsReport, map[string]*DaySpend, error) {
 	var facts []string
 	for _, s := range sessions {
 		if s.Facts {
@@ -361,16 +363,16 @@ func loadBlocks(al *agentlogdb.DB, sessions []agentlogdb.AgentReportSession, eve
 	if len(facts) > 0 {
 		var err error
 		if parts, err = al.AgentReportContextParts(facts); err != nil {
-			return ContextReport{}, SkillsReport{}, err
+			return ContextReport{}, SkillsReport{}, nil, err
 		}
 		if listing, err = al.AgentReportSkillListing(facts); err != nil {
-			return ContextReport{}, SkillsReport{}, err
+			return ContextReport{}, SkillsReport{}, nil, err
 		}
 	}
 	ctx := Context(sessions, events, parts, folder)
 	measured := slices.DeleteFunc(slices.Clone(sessions), func(s agentlogdb.AgentReportSession) bool { return !contextMeasured(s) })
 	attachContextCosts(&ctx, Spend(measured, events, parts, listing, func(string) string { return "" })[""])
-	return ctx, Skills(sessions, events, parts, listing), nil
+	return ctx, Skills(sessions, events, parts, listing), SpendBySession(measured, events, parts, listing), nil
 }
 
 // loadTrouble reads the subagents of the sessions with the v2 facts and
@@ -447,7 +449,7 @@ func BuildSession(main *db.DB, al *agentlogdb.DB, workbenchID int64, sessionUUID
 	if err != nil {
 		return nil, err
 	}
-	ctx, skills, err := loadBlocks(al, all[i:i+1], by, folder) // the folder: C1's open_file fix
+	ctx, skills, spend, err := loadBlocks(al, all[i:i+1], by, folder) // the folder: C1's open_file fix
 	if err != nil {
 		return nil, err
 	}
@@ -458,7 +460,7 @@ func BuildSession(main *db.DB, al *agentlogdb.DB, workbenchID int64, sessionUUID
 	ctx.Lead, skills.Lead, trouble.Lead = leads(lang, ctx, skills, trouble)
 	tasks := Tasks(targets, b.segments, b.events, now)
 	det.Hints = nonNil(Hints(HintInput{Lang: lang, Context: ctx, Skills: skills, Trouble: trouble, Sessions: b.views, Tasks: tasks,
-		Targets: targets, Events: b.events, Now: now}))
+		Targets: targets, Events: b.events, Now: now, Spend: spend}))
 	return det, nil
 }
 

@@ -33,6 +33,9 @@ const (
 	SourceShareMin       = 0.10            // C2: a source above this share of the growth ...
 	SourceTokensMin      = 50_000          // C2: ... and above this many tokens
 	RepeatTokensMin      = 20_000          // C3: the repeated reads added more than this many tokens
+	BashReadUSDMin       = 5.0             // C4: code read through Bash cost at least this ($ a week) ...
+	BashReadSaveShare    = 0.5             // C4: ... and Read, Grep and Glob would save this share of it
+	RewriteUSDMin        = 5.0             // C5: cache re-writes after pauses and compactions cost at least this ($ a week)
 	UnusedMinSessions    = 5               // S1: measured sessions in the period ...
 	UnusedMinDays        = 7               // S1: ... covering at least this many days
 	ClassMin             = 5               // T1: failed calls of one error class (estimate: each call to its lane's next event)
@@ -100,7 +103,8 @@ type SessionView struct {
 // a zero bound is open), and Signals, when set, are its counts already
 // measured, which give the hints their Value (else Hints counts them).
 // Targets (with their status history) and Now give H1 the targets' windows,
-// as in Tasks. Context feeds C1–C3, Skills S1, Trouble T1–T3. Lang is the
+// as in Tasks. Context feeds C1–C3, Skills S1, Trouble T1–T3, Spend (the
+// spend walk keyed by session uuid, SpendBySession) C4–C5. Lang is the
 // language of the sentences.
 type HintInput struct {
 	Lang     Lang
@@ -114,11 +118,12 @@ type HintInput struct {
 	Since    time.Time
 	Now      time.Time
 	Signals  *SignalCounts
+	Spend    map[string]*DaySpend
 }
 
-// Hints runs the rules H1–H7, C1–C3, S1 and T1–T3 over the period and ranks what fired
-// by the estimate: time, then money, then tokens; a hint with no estimate is
-// dropped.
+// Hints runs the rules H1–H7, C1–C5, S1 and T1–T3 over the period and ranks what fired
+// by the estimate: money, then time, then tokens (a stable sort); a hint with
+// no estimate is dropped.
 func Hints(in HintInput) []Hint {
 	sessions := hintSessions(in)
 	var all []Hint
@@ -132,6 +137,8 @@ func Hints(in HintInput) []Hint {
 	all = append(all, instructionsHeavy(in)...)
 	all = append(all, bigSources(in)...)
 	all = append(all, repeatedReads(in)...)
+	all = append(all, bashReads(in)...)
+	all = append(all, cacheRewrites(in)...)
 	all = append(all, unusedSkills(in)...)
 	all = append(all, failedClasses(in)...)
 	all = append(all, deniedCalls(in)...)
@@ -145,7 +152,7 @@ func Hints(in HintInput) []Hint {
 		}
 	}
 	slices.SortStableFunc(out, func(a, b Hint) int {
-		return cmp.Or(cmp.Compare(b.EstimateMS, a.EstimateMS), cmp.Compare(b.EstimateUSD, a.EstimateUSD),
+		return cmp.Or(cmp.Compare(b.EstimateUSD, a.EstimateUSD), cmp.Compare(b.EstimateMS, a.EstimateMS),
 			cmp.Compare(b.EstimateTokens, a.EstimateTokens))
 	})
 	if out == nil {
@@ -811,6 +818,70 @@ func repeatedReads(in HintInput) []Hint {
 		h.Evidence = append(h.Evidence, sessionEv(sid, l.f("c3.label", l.tok(bySession[sid]))))
 	}
 	return []Hint{h}
+}
+
+// weekScale turns the period's dollars into dollars a week: 7 / its days,
+// from Since (else its first event) to Now, at least one day.
+func weekScale(in HintInput) float64 {
+	start := in.Since
+	if start.IsZero() {
+		for _, evs := range in.Events {
+			for _, e := range evs {
+				if at := tsOf(e); !at.IsZero() && (start.IsZero() || at.Before(start)) {
+					start = at
+				}
+			}
+		}
+	}
+	days := 1.0
+	if !start.IsZero() && !in.Now.IsZero() {
+		days = max(in.Now.Sub(start).Hours()/24, 1)
+	}
+	return 7 / days
+}
+
+// moneyHint is a hint over a per-session amount and its saving (of): it
+// fires when the sessions' amounts, scaled to a week, add up to minWeek or
+// more; the estimate is their savings scaled to a week, the evidence the
+// sessions by their amount, the largest first. The finding gets the total in
+// the period, the total a week and the estimate.
+func moneyHint(in HintInput, id string, of func(*DaySpend) (amount, save float64), minWeek float64) []Hint {
+	by := map[string]float64{}
+	var total, save float64
+	for _, sid := range slices.Sorted(maps.Keys(in.Spend)) { // sorted: the float sums do not depend on map order
+		if v, sv := of(in.Spend[sid]); v > 0 {
+			by[sid] = v
+			total, save = total+v, save+sv
+		}
+	}
+	scale := weekScale(in)
+	if total <= 0 || total*scale < minWeek {
+		return nil
+	}
+	l, key := in.Lang, strings.ToLower(id)
+	h := Hint{ID: id, EstimateUSD: save * scale, Action: l.f(key + ".action")}
+	h.Finding = l.f(key+".finding", fmtUSD(total), fmtUSD(total*scale), fmtUSD(h.EstimateUSD))
+	for _, sid := range slices.SortedFunc(maps.Keys(by), func(a, b string) int {
+		return cmp.Or(cmp.Compare(by[b], by[a]), cmp.Compare(a, b))
+	}) {
+		h.Evidence = append(h.Evidence, sessionEv(sid, fmtUSD(by[sid])))
+	}
+	return []Hint{h}
+}
+
+// C4: code read through Bash (bash_read: cat, grep, sed and the like) cost
+// BashReadUSDMin+ a week; Read, Grep and Glob would save BashReadSaveShare of it.
+func bashReads(in HintInput) []Hint {
+	return moneyHint(in, "C4", func(d *DaySpend) (float64, float64) {
+		return d.Tags.BashRead, d.Tags.BashRead * BashReadSaveShare
+	}, BashReadUSDMin)
+}
+
+// C5: the cache written again after a pause (pause_5m, pause_1h) or a
+// compaction (after_compaction) cost RewriteUSDMin+ a week; the estimate is
+// what reading those tokens from the cache would have saved.
+func cacheRewrites(in HintInput) []Hint {
+	return moneyHint(in, "C5", (*DaySpend).rewrites, RewriteUSDMin)
 }
 
 // S1: skills listed in the period's measured sessions and never used, once

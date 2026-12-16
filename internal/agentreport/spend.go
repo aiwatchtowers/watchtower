@@ -78,6 +78,7 @@ type DaySpend struct {
 	sourceUSD  map[string]float64  // per growth source (a tool name, model, owner, reminders)
 	bashTokens [2]int64            // the Bash growth tokens: code_read, other
 	writes     [numReasons]CacheWriteRow
+	atRead     [numReasons]float64 // each reason's written tokens priced at the cache-read rate (C5)
 }
 
 type partKey struct {
@@ -581,8 +582,20 @@ func (w *spendWalk) charge(d *DaySpend, e agentlogdb.AgentReportEvent, c *compos
 		o1 := max(min(pos+t, h1)-max(pos, cr), 0)
 		o5 := max(min(pos+t, m5)-max(pos, h1), 0)
 		d.writes[i].CostUSD += (o1*r.CacheWrite1h + o5*r.CacheWrite5m) * f
+		d.atRead[i] += (o1 + o5) * r.CacheRead * f
 		pos += t
 	}
+}
+
+// rewrites is what the cache writes after a pause or a compaction cost
+// (reasons pause_5m, pause_1h, after_compaction) and how much less they would
+// have cost read from the cache instead.
+func (d *DaySpend) rewrites() (cost, save float64) {
+	for _, i := range [...]int{reasonPause5m, reasonPause1h, reasonAfterCompaction} {
+		cost += d.writes[i].CostUSD
+		save += d.writes[i].CostUSD - d.atRead[i]
+	}
+	return cost, save
 }
 
 // bashKind is 0 (code_read) for a Bash target whose program is in

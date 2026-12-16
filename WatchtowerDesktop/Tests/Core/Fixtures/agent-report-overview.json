@@ -94,6 +94,26 @@
   ],
   "hints": [
     {
+      "id": "H6",
+      "finding": "Session 11111111 cost $15.00 with a 5% cache read share; its context was expensive",
+      "action": "Start a new session per task, or /clear between tasks; long sessions re-read their whole context.",
+      "fix": {
+        "kind": "open_session",
+        "ref": "11111111-aaaa-bbbb-cccc-000000000001"
+      },
+      "estimate_ms": 0,
+      "estimate_usd": 15,
+      "estimate_tokens": 0,
+      "evidence": [
+        {
+          "kind": "session",
+          "ref": "11111111-aaaa-bbbb-cccc-000000000001",
+          "label": "$15.00"
+        }
+      ],
+      "more_evidence": 0
+    },
+    {
       "id": "H4",
       "finding": "Waiting for you took over 30% of active time in 1 session and 2 tasks, 30m 0s in all",
       "action": "Answer asks sooner: turn on ask notifications on the Mac or the phone, or let agents use Quick asks.",
@@ -146,26 +166,6 @@
       "more_evidence": 0,
       "signal": "repeat_runs",
       "value": 2
-    },
-    {
-      "id": "H6",
-      "finding": "Session 11111111 cost $15.00 with a 5% cache read share; its context was expensive",
-      "action": "Start a new session per task, or /clear between tasks; long sessions re-read their whole context.",
-      "fix": {
-        "kind": "open_session",
-        "ref": "11111111-aaaa-bbbb-cccc-000000000001"
-      },
-      "estimate_ms": 0,
-      "estimate_usd": 15,
-      "estimate_tokens": 0,
-      "evidence": [
-        {
-          "kind": "session",
-          "ref": "11111111-aaaa-bbbb-cccc-000000000001",
-          "label": "$15.00"
-        }
-      ],
-      "more_evidence": 0
     }
   ],
   "context": {
