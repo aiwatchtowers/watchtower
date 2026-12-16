@@ -37,6 +37,10 @@ type cmdFx struct {
 	tw       *tower.Tower
 	refreshs []int64
 	seq      int
+	// filesGone records FilesGone's calls; goneRows, how many attachment
+	// rows still named each path when the call came (none: after commit).
+	filesGone [][]string
+	goneRows  []int
 }
 
 func newCmdFx(t *testing.T) *cmdFx {
@@ -46,6 +50,11 @@ func newCmdFx(t *testing.T) *cmdFx {
 	RegisterCommands(r, CommandDeps{Registry: fx.reg, Refresh: func(wb int64) bool {
 		fx.refreshs = append(fx.refreshs, wb)
 		return true
+	}, FilesGone: func(paths []string) {
+		fx.filesGone = append(fx.filesGone, paths)
+		for _, p := range paths {
+			fx.goneRows = append(fx.goneRows, fx.count(`SELECT COUNT(*) FROM chat_attachments WHERE path = ?`, p))
+		}
 	}})
 	fx.tw = tower.New(fx.d, tower.Options{Registry: r})
 	return fx
@@ -116,15 +125,95 @@ func TestOrchestratorClear(t *testing.T) {
 	otherConv := newChat(t, fx.d, other)
 	newMessage(t, fx.d, otherConv, "user", "keep me", "o1", time.Now())
 	require.Equal(t, 2, fx.messages())
+	exec(t, fx.d, `UPDATE chat_conversations SET active_leaf_message_id = (SELECT MAX(id) FROM chat_messages WHERE conversation_id = ?) WHERE id = ?`, fx.conv, fx.conv)
 
 	requireOK(t, fx.do(cmdDesktop, "orchestrator.clear", map[string]any{"workbench_id": fx.wb}))
 	assert.Equal(t, 0, fx.messages())
+	assert.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM chat_conversations WHERE id = ? AND active_leaf_message_id IS NULL`, fx.conv),
+		"a cleared chat has no leaf (#3014 D1b)")
 	assert.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM chat_messages WHERE conversation_id = ?`, otherConv))
 	assert.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM chat_conversations WHERE id = ?`, fx.conv), "the chat stays")
 
 	// Twice is fine, and a workbench with no chat yet clears nothing.
 	requireOK(t, fx.do(cmdDesktop, "orchestrator.clear", map[string]any{"workbench_id": fx.wb}))
 	requireOK(t, fx.do(cmdPhone("chat"), "orchestrator.clear", map[string]any{"workbench_id": newWorkbench(t, fx.d)}))
+}
+
+// TestOrchestratorClear_ChainLongerThanTheTriggerDepth: a console chat
+// whose rows chain deeper than SQLite's trigger depth (1000) clears: its
+// rows are detached before the delete, so no cascade walks the chain.
+func TestOrchestratorClear_ChainLongerThanTheTriggerDepth(t *testing.T) {
+	fx := newCmdFx(t)
+	exec(t, fx.d, `INSERT INTO chat_messages (conversation_id, role, text, created_at, turn_id)
+		WITH RECURSIVE k(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM k WHERE i < 1100)
+		SELECT ?, 'assistant', 'x', 1, '' FROM k`, fx.conv)
+	exec(t, fx.d, `UPDATE chat_messages SET parent_id = (SELECT MAX(p.id) FROM chat_messages p
+		WHERE p.conversation_id = chat_messages.conversation_id AND p.id < chat_messages.id) WHERE conversation_id = ?`, fx.conv)
+	requireOK(t, fx.do(cmdDesktop, "orchestrator.clear", map[string]any{"workbench_id": fx.wb}))
+	assert.Equal(t, 0, fx.messages())
+}
+
+// attach plants a chat_attachments row of conv at path, bound to message
+// (0 = pending).
+func (fx *cmdFx) attach(conv, message int64, path string) {
+	fx.t.Helper()
+	exec(fx.t, fx.d, `INSERT INTO chat_attachments (conversation_id, message_id, name, mime, size, path, sha256, created_at)
+		VALUES (?, NULLIF(?, 0), 'a.png', 'image/png', 1, ?, ?, 1)`, conv, message, path, filepath.Base(path))
+}
+
+// TestOrchestratorClear_RemovesSentFilesKeepsPending: Clear deletes the
+// cleared messages' attachment rows in its transaction and names their
+// files to FilesGone after the commit (#3014 F4); a pending file (the
+// composer's, not sent) keeps its row and its file, and a sent row sharing
+// a pending row's file (sha256 dedup) leaves that file alone. A refused
+// clear names nothing. Without FilesGone (a crash between commit and
+// removal) the rows are gone and the files stay until the chat goes.
+func TestOrchestratorClear_RemovesSentFilesKeepsPending(t *testing.T) {
+	fx := newCmdFx(t)
+	owner := newOwnerTurn(t, fx.d, fx.conv, "look", "t2", time.Now())
+	dir := t.TempDir()
+	sent, pending := filepath.Join(dir, "sent.png"), filepath.Join(dir, "pending.png")
+	fx.attach(fx.conv, owner, sent)
+	fx.attach(fx.conv, 0, pending)
+	fx.attach(fx.conv, owner, pending)
+	release := holdLock(t, filepath.Dir(fx.file), turnLocksDirName, fx.conv)
+	requireRefusedWith(t, fx.do(cmdDesktop, "orchestrator.clear", map[string]any{"workbench_id": fx.wb}), api.CodeReplyWaiting)
+	assert.Empty(t, fx.filesGone, "a refused clear names no file")
+	release()
+
+	requireOK(t, fx.do(cmdDesktop, "orchestrator.clear", map[string]any{"workbench_id": fx.wb}))
+	assert.Equal(t, [][]string{{sent}}, fx.filesGone)
+	assert.Equal(t, []int{0}, fx.goneRows, "named after the commit")
+	assert.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM chat_attachments WHERE conversation_id = ?`, fx.conv))
+	assert.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM chat_attachments WHERE path = ? AND message_id IS NULL`, pending),
+		"the pending file stays the composer's")
+
+	// A replayed request (same request_id) rolls its transaction back: the
+	// rows written since stay, and no file is named.
+	replay := func() api.Response {
+		raw, err := json.Marshal(map[string]any{"workbench_id": fx.wb, "request_id": "same"})
+		require.NoError(t, err)
+		return fx.tw.Call(context.Background(), api.Request{V: api.EnvelopeVersion, ID: "c", Command: "orchestrator.clear", Params: raw}, cmdDesktop)
+	}
+	requireOK(t, replay())
+	later := filepath.Join(dir, "later.png")
+	fx.attach(fx.conv, newOwnerTurn(t, fx.d, fx.conv, "again", "t3", time.Now()), later)
+	requireOK(t, replay())
+	assert.Len(t, fx.filesGone, 1, "a replay names no file")
+	assert.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM chat_attachments WHERE path = ?`, later))
+
+	// No FilesGone wired: the delete stands on its own.
+	bare := newToolFx(t)
+	r := &tower.Registry{}
+	RegisterCommands(r, CommandDeps{Registry: bare.reg})
+	tw := tower.New(bare.d, tower.Options{Registry: r})
+	ownerMsg := newOwnerTurn(t, bare.d, bare.conv, "look", "t2", time.Now())
+	exec(t, bare.d, `INSERT INTO chat_attachments (conversation_id, message_id, name, mime, size, path, sha256, created_at)
+		VALUES (?, ?, 'a.png', 'image/png', 1, ?, 'x', 1)`, bare.conv, ownerMsg, sent)
+	raw, err := json.Marshal(map[string]any{"workbench_id": bare.wb, "request_id": "r1"})
+	require.NoError(t, err)
+	requireOK(t, tw.Call(context.Background(), api.Request{V: api.EnvelopeVersion, ID: "c", Command: "orchestrator.clear", Params: raw}, cmdDesktop))
+	assert.Zero(t, bare.count(`SELECT COUNT(*) FROM chat_attachments WHERE conversation_id = ?`, bare.conv))
 }
 
 // TestOrchestratorClear_KeepsActions: the action, undo and turn rows stay;

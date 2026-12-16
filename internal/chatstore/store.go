@@ -35,6 +35,34 @@ var (
 	ErrNotFound          = errors.New("chatstore: message not found")
 	ErrInvalid           = errors.New("chatstore: invalid request")
 	ErrAttachmentMissing = errors.New("chatstore: attachment missing")
+	// ErrNothingToResend: a Retry with no text reruns an owner message that
+	// has no files either (WithRetryWithoutText).
+	ErrNothingToResend = fmt.Errorf("%w: the message has no text and no files to send again", ErrInvalid)
+	// ErrRetryTextMissing: a Retry with no text reruns an owner message that
+	// has text, so its words did not arrive (WithRetryWithoutText).
+	ErrRetryTextMissing = fmt.Errorf("%w: the Retry carries no text for a message with text", ErrInvalid)
+	// ErrBranchMoved: a Watchman chat's leaf left the branch the turn's
+	// compose walked (another branch picked, the chat cleared) between the
+	// compose and the start (WithTreeAnchor); nothing was written.
+	ErrBranchMoved = errors.New("chatstore: the chat moved to another branch since the turn was composed")
+	// ErrNotOnBranch: a Watchman chat's edit or regenerate names a message
+	// that is not on the chat's active path, is not of the role the form
+	// replaces (an owner message for an edit, a reply for a regenerate) or
+	// is a Watchman note; nothing was written (stale_retry, #3014 D4b).
+	ErrNotOnBranch = errors.New("chatstore: the message is not on the chat's branch")
+	// ErrNoOwner: a regenerate's reply has no owner message above it (a
+	// reply at the root, its owner gone); it wraps ErrNotOnBranch, so the
+	// child still answers stale_retry, and the hub refuses it with its own
+	// sentence (#3014 M5).
+	ErrNoOwner = fmt.Errorf("chatstore: the reply answers no owner message: %w", ErrNotOnBranch)
+	// ErrQuotaStopped: a Watchman chat's regenerate (or retry) names a reply
+	// the provider's quota stopped (error_code quota_exhausted): that turn
+	// is never replayed, as the main chat's prepareRegenerateTx refuses it
+	// (docs/features/provider-fallback.md); nothing is written.
+	ErrQuotaStopped = errors.New("chatstore: the reply stopped at the provider's quota")
+	// ErrEditEmpty: an edit with no text of a message with no files, and no
+	// new files: nothing to send (#3014 D4b); nothing is written.
+	ErrEditEmpty = errors.New("chatstore: an edit needs text or files")
 	// ErrDuplicateClientKey: the request's client key is already on a row of
 	// the conversation (the unique index refused the insert); nothing was
 	// written, and the caller answers with the existing turn.
@@ -72,6 +100,13 @@ type Store struct {
 	turnAt    time.Time
 	title     func(conv int64)
 	preferred string
+	// retryWithoutText: a Retry carries no text, so it must resend files.
+	retryWithoutText bool
+	// anchor: what a Watchman turn's compose read (WithTreeAnchor).
+	anchor db.ChatAnchor
+	// form: a Watchman turn's edit or regenerate (WithTurnForm).
+	form     TurnForm
+	formFrom int64
 
 	mu     sync.Mutex
 	titled map[int64]bool
@@ -105,6 +140,30 @@ func WithTitleHook(fn func(conv int64)) Option { return func(s *Store) { s.title
 // config names (the Mac's preferred provider): only the empty reply added
 // under a legacy unanswered owner question records it.
 func WithPreferredProvider(p string) Option { return func(s *Store) { s.preferred = p } }
+
+// WithRetryWithoutText marks a Retry that sends no text (`ai query` with an
+// empty prompt): it reruns a Watchman message of files only, so the owner
+// message it reruns must have no text and some files. One with text is
+// refused with ErrRetryTextMissing, one with neither with ErrNothingToResend,
+// and nothing is written (#3014 A1, B2).
+func WithRetryWithoutText() Option { return func(s *Store) { s.retryWithoutText = true } }
+
+// WithTreeAnchor is what a Watchman chat turn's compose read: the row it
+// walked its replay from (the leaf, or a Retry's rerun owner; #3014 D3b),
+// with the base of the unlinked tail that row may sit in. The start refuses
+// with ErrBranchMoved, writing nothing, when the chat no longer reads that
+// way (db.ChatLeafUnderTx). A zero Row checks nothing.
+func WithTreeAnchor(anchor db.ChatAnchor) Option { return func(s *Store) { s.anchor = anchor } }
+
+// WithTurnForm makes a Watchman chat turn an edit or a regenerate (#3014
+// D4b): beginEmbedded links its new row as a sibling of the message it
+// replaces. The zero form is a send or a Retry. from is the row the
+// compose's replay walked from (FormStart): the start refuses
+// (ErrBranchMoved) when it changed meanwhile; 0 checks nothing (no compose
+// read).
+func WithTurnForm(form TurnForm, from int64) Option {
+	return func(s *Store) { s.form, s.formFrom = form, from }
+}
 
 // New returns the store of one lease owner (the hub and its id).
 func New(d *db.DB, owner db.ChatLeaseOwner, ownerID string, opts ...Option) *Store {

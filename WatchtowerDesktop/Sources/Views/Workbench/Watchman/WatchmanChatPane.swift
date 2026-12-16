@@ -19,17 +19,12 @@ struct WatchmanChatPane: View {
         VStack(spacing: 0) {
             ChatUI.ChatFeedView(messages: WatchmanFeed.messages(feed.messages, marks: chat.marks, reached: reached),
                                 context: context(feed))
-            if !chat.toolsAvailable {
-                Text(WatchmanChatSurface.noTools)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, Spacing.page)
-            }
             if let live = model.liveLine {
                 liveLine(live)
             }
             EmbeddedChatComposer(engine: chat.engine, placeholder: WatchmanChatSurface.placeholder,
                                  dictationTargetID: "watchman-\(chat.targetID)")
+            WatchmanModelPillRow(pill: chat.modelPick)
         }
         .embeddedArtifactSheet($artifact)
         .macChatStyle(hooks: .app, look: .embedded)
@@ -93,6 +88,29 @@ struct WatchmanChatPane: View {
         }
         .padding(.horizontal, Spacing.page)
         .padding(.vertical, Spacing.small)
+    }
+}
+
+/// The goal chat's model pill under its composer, as the main chat's sits under its field (#3014 D-M3), with the
+/// line of a pick that could not be stored. It stays open while a turn runs: that pick applies to the next turn.
+struct WatchmanModelPillRow: View {
+    let pill: WatchmanModelPill
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.tight) {
+            if let error = pill.error {
+                Text(error).font(.caption).foregroundStyle(Tone.warning)
+            }
+            if let line = pill.toolsLine {
+                Text(line).font(.caption).foregroundStyle(.secondary)
+            }
+            ChatRoutingPill(label: pill.label, menu: pill.menu, enabled: !pill.storing) { item in
+                Task { await pill.pick(item) }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, Spacing.page)
+        .padding(.bottom, Spacing.small)
     }
 }
 

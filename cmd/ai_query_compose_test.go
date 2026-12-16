@@ -39,6 +39,16 @@ const composeLockWaitEnv = "WATCHTOWER_TEST_COMPOSE_LOCK_WAIT"
 // compose, before the start commit (TestMain).
 const composeDeleteBeforeStartEnv = "WATCHTOWER_TEST_COMPOSE_DELETE_BEFORE_START"
 
+// composeLeafBeforeStartEnv makes a CLI subprocess move its chat's leaf to
+// the row it names after compose, before the start commit (TestMain), as a
+// select landing in between.
+const composeLeafBeforeStartEnv = "WATCHTOWER_TEST_COMPOSE_LEAF_BEFORE_START"
+
+// composeNoteBeforeStartEnv makes a CLI subprocess write a Watchman note
+// (linked under the leaf, as every note writer links it) into its chat after
+// compose, before the start commit (TestMain).
+const composeNoteBeforeStartEnv = "WATCHTOWER_TEST_COMPOSE_NOTE_BEFORE_START"
+
 // composeEnv is a workspace with one Inbox Tune chat (folder 3) and a
 // claude stub that saves the system prompt and the prompt it got
 // (capture/system.txt, capture/prompt.txt). With a release FIFO the stub
@@ -839,11 +849,17 @@ func TestQueryCompose_LockFreedWhenTheProcessDies(t *testing.T) {
 	held, err := fsutil.ProbeLockFile(lock)
 	require.NoError(t, err)
 	assert.True(t, held, "running while the child lives")
+	holder, err := chatstore.TurnLockHolder(lock)
+	require.NoError(t, err)
+	assert.Equal(t, "t1", holder, "the lock names its holder's turn")
 	require.NoError(t, syscall.Kill(-p.cmd.Process.Pid, syscall.SIGKILL))
 	_ = p.wait()
 	held, err = fsutil.ProbeLockFile(lock)
 	require.NoError(t, err)
 	assert.False(t, held, "freed by the child's death")
+	holder, err = chatstore.TurnLockHolder(lock)
+	require.NoError(t, err)
+	assert.Empty(t, holder, "a killed holder's name is ignored")
 }
 
 // TestQueryCompose_ClosedStdoutStillFinalizes: the reader gone under a live
@@ -861,6 +877,9 @@ func TestQueryCompose_ClosedStdoutStillFinalizes(t *testing.T) {
 	held, err := fsutil.ProbeLockFile(e.lockPath(t, e.conv))
 	require.NoError(t, err)
 	assert.False(t, held)
+	b, err := os.ReadFile(e.lockPath(t, e.conv))
+	require.NoError(t, err)
+	assert.Empty(t, b, "the holder clears its name before it unlocks")
 }
 
 // TestQueryPersist_NonComposeTakesNoLock: another embedded surface's

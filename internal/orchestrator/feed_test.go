@@ -328,3 +328,36 @@ func TestOrchestratorFeed_SharedCases(t *testing.T) {
 		})
 	}
 }
+
+// TestFeed_MessageCarriesItsFiles: an owner message of the console chat
+// lists its bound files (id, name, mime, size) in id order; a message with
+// none, and a still-pending file, add nothing; the JSON leaves the key out
+// when there are none (#3014 A6).
+func TestFeed_MessageCarriesItsFiles(t *testing.T) {
+	d := db.OpenTestDB(t)
+	wb := newWorkbench(t, d)
+	conv := newChat(t, d, wb)
+	ask := newMessage(t, d, conv, "user", "Look", "turn-1", at(0, 9, 0, 0))
+	reply := newMessage(t, d, conv, "assistant", "Seen", "turn-1", at(0, 9, 0, 1))
+	file := func(msg any, name, mime string, size int64) int64 {
+		return exec(t, d, `INSERT INTO chat_attachments (conversation_id, message_id, name, mime, size, path, sha256, created_at)
+			VALUES (?, ?, ?, ?, ?, '/tmp/x/'||?, 'ab', 0)`, conv, msg, name, mime, size, name)
+	}
+	shot := file(ask, "shot.png", "image/png", 10)
+	notes := file(ask, "notes.md", "text/markdown", 20)
+	file(nil, "pending.png", "image/png", 30)
+
+	entries, err := Feed(context.Background(), d, wb, time.Time{})
+	require.NoError(t, err)
+	require.Len(t, entries, 2)
+	assert.Equal(t, []MessageFile{{ID: shot, Name: "shot.png", Mime: "image/png", Size: 10},
+		{ID: notes, Name: "notes.md", Mime: "text/markdown", Size: 20}}, entries[0].Message.Attachments)
+	assert.Equal(t, reply, entries[1].Message.MessageID)
+	assert.Empty(t, entries[1].Message.Attachments)
+	b, err := json.Marshal(entries[1].Message)
+	require.NoError(t, err)
+	assert.NotContains(t, string(b), "attachments")
+	b, err = json.Marshal(entries[0].Message)
+	require.NoError(t, err)
+	assert.Contains(t, string(b), `"attachments":[{"id":`)
+}

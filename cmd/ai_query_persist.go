@@ -42,8 +42,6 @@ func checkQueryPersist() error {
 		return errors.New("--persist needs --conversation")
 	case aiFlagTurn == "":
 		return errors.New("--persist needs --turn")
-	case len(aiFlagAttachments) > 0 && aiFlagCompose == db.OrchestratorContextType:
-		return errors.New("--attachment: the Watchman console takes no files")
 	}
 	return nil
 }
@@ -86,7 +84,17 @@ func beginQueryPersist(ctx context.Context, cfg *config.Config, dbPath string, w
 	if err != nil {
 		return nil, fmt.Errorf("--persist: opening the database: %w", err)
 	}
-	store := chatstore.New(database, db.ChatLeaseDesktop, "", orchestratorStoreOptions()...)
+	opts := orchestratorStoreOptions()
+	if composedAnchor.Row != 0 {
+		opts = append(opts, chatstore.WithTreeAnchor(composedAnchor))
+	}
+	if aiQueryRetryWithoutText {
+		opts = append(opts, chatstore.WithRetryWithoutText())
+	}
+	if form := composeTurnForm(); form != (chatstore.TurnForm{}) {
+		opts = append(opts, chatstore.WithTurnForm(form, composedFormFrom))
+	}
+	store := chatstore.New(database, db.ChatLeaseDesktop, "", opts...)
 	var et *chatstore.EmbeddedTurn
 	if ownerTurnCompose(aiFlagCompose) {
 		et, err = store.BeginOrchestratorTurnWithFiles(ctx, aiFlagConversation, aiQueryOwnerText, aiFlagTurn, cfg.AI.Provider,

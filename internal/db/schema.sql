@@ -2497,7 +2497,8 @@ CREATE TABLE IF NOT EXISTS chat_conversations (
     actual_provider        TEXT NOT NULL DEFAULT '',
     actual_model           TEXT NOT NULL DEFAULT '',
     routing_reason         TEXT NOT NULL DEFAULT '',
-    live_slack_since       INTEGER                              -- chat_messages.id of the first Live Slack turn; NULL = never (00188)
+    live_slack_since       INTEGER,                             -- chat_messages.id of the first Live Slack turn; NULL = never (00188)
+    tail_floor             INTEGER                              -- newest chat_messages.id when the retention sweep last ran: a row at or below it with no parent is a root on purpose, not an older binary's unlinked tail; NULL = none (00238)
 );
 CREATE INDEX IF NOT EXISTS idx_chat_conversations_project ON chat_conversations(project_id);
 
@@ -2521,6 +2522,12 @@ CREATE TABLE IF NOT EXISTS chat_messages (
 CREATE INDEX IF NOT EXISTS idx_chat_messages_conversation ON chat_messages(conversation_id);
 CREATE INDEX IF NOT EXISTS idx_chat_messages_parent ON chat_messages(parent_id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_chat_messages_client_key ON chat_messages(conversation_id, client_key) WHERE client_key IS NOT NULL;
+-- A chat's rows are detached before the chat goes: a parent_id chain deeper
+-- than SQLite's trigger depth would otherwise fail its cascade (00242).
+CREATE TRIGGER IF NOT EXISTS chat_conversations_detach_bd BEFORE DELETE ON chat_conversations
+BEGIN
+    UPDATE chat_messages SET parent_id = NULL WHERE conversation_id = OLD.id AND parent_id IS NOT NULL;
+END;
 
 CREATE TABLE IF NOT EXISTS chat_turn_steps (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -3859,12 +3866,13 @@ BEGIN
     INSERT INTO kb_dirty (source, key) VALUES (OLD.kb_source, OLD.kb_ref)
         ON CONFLICT (source, key) DO UPDATE SET gen = gen + 1;
 END;
--- A Watchman goal chat's files are that turn's input, not knowledge (00233, #3001).
+-- A Watchman chat's files (a goal chat's, the project console's) are that
+-- turn's input, not knowledge (00233 #3001, 00240 #3014).
 CREATE TRIGGER IF NOT EXISTS chat_attachments_media AFTER INSERT ON chat_attachments
 WHEN NEW.conversation_id IS NOT NULL
  AND NEW.mime IN ('image/png','image/jpeg','image/gif','image/webp')
  AND NOT EXISTS (SELECT 1 FROM chat_conversations c
-                 WHERE c.id = NEW.conversation_id AND c.context_type = 'watchman_goal')
+                 WHERE c.id = NEW.conversation_id AND c.context_type IN ('watchman_goal', 'orchestrator'))
 BEGIN
     INSERT INTO media_items (kind, parent_kind, parent_key, chat_attachment_id, locator, name,
                              media_type, size_bytes, scope, from_owner, content_at)

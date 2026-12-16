@@ -22,6 +22,7 @@ import (
 	"watchtower/internal/fsutil"
 	"watchtower/internal/inboxtune"
 	"watchtower/internal/orchestrator"
+	"watchtower/internal/providers"
 	"watchtower/internal/tools"
 	"watchtower/internal/watchmangoal"
 
@@ -117,13 +118,25 @@ var orchestratorTurnNow = time.Now
 // to say it again.
 func composeOrchestrator(ctx context.Context, d *db.DB, conv int64, turnID, text string, ownerRow, withTools bool,
 	_ func(string, ...any)) (system, prompt string, err error) {
-	system, prompt, err = orchestrator.Compose(ctx, d, conv, turnID, text, withTools, composeLive)
+	from, formAnchor, err := composeFrom(ctx, d, conv, ownerRow)
+	if err != nil {
+		return "", "", err
+	}
+	system, prompt, composedAnchor, err = orchestrator.Compose(ctx, d, conv, turnID, text, from, !ownerRow, withTools, composeLive)
 	if err != nil {
 		return system, prompt, err
 	}
+	if formAnchor.Row != 0 {
+		composedAnchor = formAnchor
+	}
 	access := orchestratorTurnAccess()
 	if !ownerRow {
-		if access, err = chatstore.RetriedTurnAccess(ctx, d, conv, aiFlagExpectReply); err != nil {
+		// A Retry's or a regenerate's key copies the rerun turn's access.
+		reply := aiFlagExpectReply
+		if aiFlagRegenerate != 0 {
+			reply = aiFlagRegenerate
+		}
+		if access, err = chatstore.RetriedTurnAccess(ctx, d, conv, reply); err != nil {
 			return "", "", err
 		}
 	}
@@ -141,11 +154,20 @@ func composeOrchestrator(ctx context.Context, d *db.DB, conv int64, turnID, text
 // read). With tools, the MCP child is pinned to the workbench the target is
 // on now (--chat-workbench): a target moved before a tool runs leaves that
 // turn with no workbench (tools.ResolveChatWorkbench).
-func composeWatchmanGoal(ctx context.Context, d *db.DB, conv int64, turnID, text string, _, withTools bool,
+func composeWatchmanGoal(ctx context.Context, d *db.DB, conv int64, turnID, text string, ownerRow, withTools bool,
 	logf func(string, ...any)) (system, prompt string, err error) {
-	system, prompt, workbench, err := watchmangoal.Compose(ctx, d, conv, turnID, text, withTools, sessionActivity(d, os.Stderr), composeLive, logf)
+	from, formAnchor, err := composeFrom(ctx, d, conv, ownerRow)
+	if err != nil {
+		return "", "", err
+	}
+	system, prompt, workbench, anchor, err := watchmangoal.Compose(ctx, d, conv, turnID, text, from, !ownerRow, withTools,
+		sessionActivity(d, os.Stderr), composeLive, logf)
 	if err != nil {
 		return system, prompt, err
+	}
+	composedAnchor = anchor
+	if formAnchor.Row != 0 {
+		composedAnchor = formAnchor
 	}
 	if withTools {
 		// The pin comes from the snapshot the prompt was built from, so the
@@ -155,6 +177,45 @@ func composeWatchmanGoal(ctx context.Context, d *db.DB, conv int64, turnID, text
 	}
 	orchestratorTurnClock = orchestratorTurnNow()
 	return system, prompt, nil
+}
+
+// composedAnchor is what a composed turn's replay read: the tree row it
+// walked from (the leaf, or a Retry's rerun owner) and the base of the
+// unlinked tail that row may sit in; the start refuses the turn when the
+// chat no longer reads that way (chatstore.WithTreeAnchor, #3014 D3b). Zero
+// until a Watchman chat's turn is composed.
+var composedAnchor db.ChatAnchor
+
+// composeFrom is the row a Watchman chat's replay walks from: a Retry's
+// rerun owner (chatstore.RetryOwner), so the answer it reruns stays out of
+// the prompt; 0 (the leaf) for a new turn. An edit walks from the edited
+// message's parent and a regenerate from the replaced reply's owner
+// (chatstore.FormStart, #3014 D4b); their anchor is the edited or replaced
+// message's own, so the start refuses when it left the branch meanwhile,
+// and the start gets the row they walked from back (composedFormFrom), so
+// it refuses when retention moved it.
+func composeFrom(ctx context.Context, d *db.DB, conv int64, ownerRow bool) (int64, db.ChatAnchor, error) {
+	if form := composeTurnForm(); form != (chatstore.TurnForm{}) {
+		from, anchor, err := chatstore.FormStart(ctx, d, conv, form, aiQueryOwnerText, len(aiFlagAttachments))
+		composedFormFrom = from
+		return from, anchor, err
+	}
+	if ownerRow {
+		return 0, db.ChatAnchor{}, nil
+	}
+	owner, err := chatstore.RetryOwner(ctx, d, conv, aiFlagExpectReply)
+	return owner, db.ChatAnchor{}, err
+}
+
+// composedFormFrom is the row an edit's or a regenerate's compose replayed
+// from (chatstore.FormStart); the start refuses when it changed
+// (chatstore.WithTurnForm). Zero until such a turn is composed.
+var composedFormFrom int64
+
+// composeTurnForm is --edit's or --regenerate's form; zero for a send or a
+// Retry.
+func composeTurnForm() chatstore.TurnForm {
+	return chatstore.TurnForm{EditOf: aiFlagEdit, RegenerateOf: aiFlagRegenerate}
 }
 
 func composeKindNames() string {
@@ -195,9 +256,21 @@ const composeBusyMessage = "A reply is already running in this chat. Wait for it
 // prompt carries no owner_text and would run as a Retry), its tools only on
 // its own surface, and no folder to read.
 func checkQueryCompose(cmd *cobra.Command) error {
+	forms := 0
+	for _, name := range []string{"edit", "regenerate", "expect-reply"} {
+		if cmd.Flags().Changed(name) {
+			forms++
+		}
+	}
+	if forms > 1 {
+		return errors.New("--edit, --regenerate and --expect-reply are mutually exclusive")
+	}
 	if aiFlagCompose == "" {
 		if cmd.Flags().Changed("expect-reply") {
 			return errors.New("--expect-reply needs --compose")
+		}
+		if cmd.Flags().Changed("edit") || cmd.Flags().Changed("regenerate") {
+			return fmt.Errorf("--edit and --regenerate need --compose %s or %s", db.WatchmanGoalContextType, db.OrchestratorContextType)
 		}
 		if turnFlagsChanged(cmd) {
 			return turnFlagsRefused()
@@ -220,6 +293,11 @@ func checkQueryCompose(cmd *cobra.Command) error {
 		return turnFlagsRefused()
 	case cmd.Flags().Changed("read-folder") || cmd.Flags().Changed("read-folder-ask") || cmd.Flags().Changed("read-folder-round"):
 		return fmt.Errorf("--compose %s reads no folder: --read-folder, --read-folder-ask and --read-folder-round are refused", aiFlagCompose)
+	case (cmd.Flags().Changed("edit") || cmd.Flags().Changed("regenerate")) && !db.ChatBranches(aiFlagCompose):
+		return fmt.Errorf("--edit and --regenerate need --compose %s or %s", db.WatchmanGoalContextType, db.OrchestratorContextType)
+	case aiFlagEdit < 0 || aiFlagRegenerate < 0 || (cmd.Flags().Changed("edit") && aiFlagEdit == 0) ||
+		(cmd.Flags().Changed("regenerate") && aiFlagRegenerate == 0):
+		return errors.New("--edit and --regenerate take a message id")
 	}
 	return nil
 }
@@ -290,6 +368,11 @@ func beginCompose(ctx context.Context, cfg *config.Config, dbPath, text string) 
 	if err != nil {
 		return nil, fmt.Errorf("--compose: taking the turn lock: %w", err)
 	}
+	// A killed holder never cleared its name: it is cleared before
+	// anything else, so a reused pid cannot make it look live.
+	if err := chatstore.ClearTurnLockHolder(lockPath); err != nil {
+		stderrLogf("compose: conversation %d: %s", aiFlagConversation, diagnostics.ErrorClass(err.Error()))
+	}
 	if ownerTurnCompose(aiFlagCompose) {
 		// The previous turn's process is gone (this one holds its lock):
 		// its writes left executing are settled before the new turn reads
@@ -298,19 +381,36 @@ func beginCompose(ctx context.Context, cfg *config.Config, dbPath, text string) 
 			stderrLogf("compose: conversation %d: settling interrupted actions: %s", aiFlagConversation, diagnostics.ErrorClass(err.Error()))
 		}
 	}
+	// The pick is read before the prompt is built: it decides the turn's
+	// provider and so its tools, which the prompt names (D-M4).
+	if err := applyModelPick(ctx, cfg, database); err != nil {
+		unlock()
+		return nil, err
+	}
 	turn, err := composeLocked(ctx, database, kind, text)
 	if err != nil {
 		unlock()
 		// The chat can be deleted while this child waited for the lock.
 		return nil, composeNotFound(err)
 	}
-	turn.unlock = unlock
+	// The lock names its holder only now, past the turn-id dedupe: a
+	// refused resend never names a stopped reply of its key as running.
+	if err := chatstore.WriteTurnLockHolder(lockPath, aiFlagTurn); err != nil {
+		stderrLogf("compose: conversation %d: %s", aiFlagConversation, diagnostics.ErrorClass(err.Error()))
+	}
+	turn.unlock = func() {
+		if err := chatstore.ClearTurnLockHolder(lockPath); err != nil {
+			stderrLogf("compose: conversation %d: %s", aiFlagConversation, diagnostics.ErrorClass(err.Error()))
+		}
+		unlock()
+	}
 	return turn, nil
 }
 
 // composeLocked is beginCompose's work under the lock: the turn-id dedupe
 // (a second child for one key waits on the first) and the prompts.
 func composeLocked(ctx context.Context, database *db.DB, kind composeKind, text string) (*composedTurn, error) {
+	composedAnchor, composedFormFrom = db.ChatAnchor{}, 0
 	exists, err := chatstore.EmbeddedTurnExists(ctx, database, aiFlagConversation, aiFlagTurn)
 	if err != nil {
 		return nil, fmt.Errorf("--compose: %w", err)
@@ -346,7 +446,7 @@ func composeLocked(ctx context.Context, database *db.DB, kind composeKind, text 
 	system, prompt, err := kind.Compose(ctx, database, aiFlagConversation, aiFlagTurn, text,
 		aiQueryOwnerText != nil, aiFlagTools == "chat", stderrLogf)
 	if err != nil {
-		return nil, fmt.Errorf("--compose: %w", err)
+		return nil, composeNotFound(fmt.Errorf("--compose: %w", err))
 	}
 	return &composedTurn{system: system, prompt: prompt}, nil
 }
@@ -377,6 +477,39 @@ func composeNotFound(err error) error {
 		return &composeRefusal{chat.Event{Type: chat.EventError, TurnID: v2TurnID(), Code: chat.CodeInternal,
 			Reason: chat.ReasonAttachmentMissing, Message: attachmentGoneMessage}}
 	}
+	if errors.Is(err, chatstore.ErrNothingToResend) {
+		// Not retryable: the message has nothing to send again.
+		return &composeRefusal{chat.Event{Type: chat.EventError, TurnID: v2TurnID(), Code: chat.CodeInternal,
+			Message: nothingToResendMessage}}
+	}
+	if errors.Is(err, chatstore.ErrEditEmpty) {
+		// Not retryable: the edit has nothing to send.
+		return &composeRefusal{chat.Event{Type: chat.EventError, TurnID: v2TurnID(), Code: chat.CodeInternal,
+			Message: editEmptyMessage}}
+	}
+	if errors.Is(err, chatstore.ErrQuotaStopped) {
+		// Not retryable: the provider's quota stopped the reply; that turn
+		// is never replayed (provider-fallback.md).
+		return &composeRefusal{chat.Event{Type: chat.EventError, TurnID: v2TurnID(), Code: chat.CodeInternal,
+			Message: quotaStoppedMessage()}}
+	}
+	if errors.Is(err, chatstore.ErrBranchMoved) {
+		// A select or a clear moved the chat off the branch this turn's
+		// prompt was built from: its rows would hang off the old branch.
+		return &composeRefusal{chat.Event{Type: chat.EventError, TurnID: v2TurnID(), Code: chat.CodeInternal,
+			Reason: chat.ReasonBranchMoved, Message: branchMovedMessage}}
+	}
+	if errors.Is(err, chatstore.ErrNotOnBranch) {
+		// The edited or replaced message left the chat's branch (another
+		// device's turn, a select, a clear): Retry's stale rule.
+		return &composeRefusal{chat.Event{Type: chat.EventError, TurnID: v2TurnID(), Code: chat.CodeInternal,
+			Reason: chat.ReasonStaleRetry, Message: staleFormMessage()}}
+	}
+	if errors.Is(err, chatstore.ErrRetryTextMissing) {
+		// Not retried as is: the same delivery would lose the words again.
+		return &composeRefusal{chat.Event{Type: chat.EventError, TurnID: v2TurnID(), Code: chat.CodeInternal,
+			Message: retryTextMissingMessage}}
+	}
 	if errors.Is(err, composeKinds[aiFlagCompose].NotThisKind) || errors.Is(err, chatstore.ErrConversationGone) {
 		return &composeRefusal{chat.Event{Type: chat.EventError, TurnID: v2TurnID(), Code: chat.CodeInternal,
 			Reason: chat.ReasonNotFound, Message: err.Error()}}
@@ -386,6 +519,39 @@ func composeNotFound(err error) error {
 
 // attachmentGoneMessage is attachment_missing's sentence.
 const attachmentGoneMessage = "A file of this message is no longer attached. Attach it again."
+
+// nothingToResendMessage answers a Retry of a message with no text whose
+// files are gone too.
+const nothingToResendMessage = "This message has no text and no files left to send again."
+
+// editEmptyMessage answers an edit with no text of a message with no files
+// and no new files.
+const editEmptyMessage = "An edit needs text or a file to send."
+
+// quotaStoppedMessage answers a regenerate, or a Watchman goal chat's Retry,
+// of a reply the provider's quota stopped (chatstore.ErrQuotaStopped).
+func quotaStoppedMessage() string {
+	if aiFlagRegenerate == 0 {
+		return "This reply stopped at the provider's usage limit, so it cannot be retried. Send a new message instead."
+	}
+	return "This reply stopped at the provider's usage limit, so it cannot be regenerated. Send a new message instead."
+}
+
+// branchMovedMessage is branch_moved's sentence.
+const branchMovedMessage = "This chat moved to another branch while the message was being prepared. Send it again."
+
+// staleFormMessage is stale_retry's sentence for an edit or a regenerate,
+// in Retry's pattern.
+func staleFormMessage() string {
+	if aiFlagEdit != 0 {
+		return "This message is no longer on this chat's branch, so this edit no longer applies."
+	}
+	return "This reply is no longer on this chat's branch, so this regenerate no longer applies."
+}
+
+// retryTextMissingMessage answers a Retry with no text of a message that
+// has text: its words did not reach Watchtower.
+const retryTextMissingMessage = "This message's text didn't arrive with the Retry. Try again."
 
 // release lets go of the turn lock; the process is about to exit.
 func (c *composedTurn) release() {
@@ -426,4 +592,53 @@ func rememberComposed(store *chatstore.Store, d *db.DB, conv, ownerID int64, tex
 
 func watchmanChatTarget(ctx context.Context, d *db.DB, conv int64) (string, error) {
 	return watchmangoal.ContextID(ctx, d, conv)
+}
+
+// readModelPick is chatstore.ReadModelPick; a seam for the failed-read test.
+var readModelPick = chatstore.ReadModelPick
+
+// applyModelPick pins a Watchman goal chat's turn to the chat's model pick
+// (#3014 D-M2), read once, here at the turn's start under its lock: with no
+// --provider and no --model, a stored provider (and model; none = its strong
+// tier) applies as those flags would, so the turn is pinned and never falls
+// back. A stored provider no longer offered (chatstore.OffersPick: not a
+// CLI child, unknown, or forbidden by policy) is ignored for this turn,
+// which runs Auto; its class is logged. A failed read fails the turn before
+// anything is written: a pinned chat never runs Auto unseen.
+//
+// The same read decides the turn's tools (D-M4): a Watchman chat's caller
+// (the hub, the Mac) always mounts `--tools chat`, and the turn drops them
+// here when the provider it runs on has no CLI child, as a draft-only turn.
+// One read, so the provider and the tools never disagree. The pick reaches
+// the child through the database only (CHAT-04: argv carries ids).
+func applyModelPick(ctx context.Context, cfg *config.Config, database *db.DB) error {
+	if !chatstore.PicksModel(aiFlagCompose) {
+		return nil
+	}
+	if flagProvider == "" && aiFlagModel == "" {
+		pick, err := readModelPick(ctx, database, aiFlagConversation)
+		switch {
+		case err != nil:
+			return fmt.Errorf("--compose: reading the chat's model pick failed (%s)", diagnostics.ErrorClass(err.Error()))
+		case pick.Dropped != "":
+			stderrLogf("compose: conversation %d: the picked provider is no longer offered (%s); the turn runs Auto",
+				aiFlagConversation, providerClass(pick.Dropped))
+		case pick.Provider != "":
+			flagProvider, aiFlagModel = pick.Provider, pick.Model
+			applyProviderOverride(cfg)
+		}
+	}
+	if aiFlagTools == "chat" && !providers.RunsChild(providers.ByID(cfg.AI.Provider).ID) {
+		aiFlagTools = ""
+	}
+	return nil
+}
+
+// providerClass names a stored provider id for a log line: a registered id
+// as is, anything else as "unknown" (a stored value is not echoed).
+func providerClass(p string) string {
+	if slices.Contains(providers.IDs(), p) {
+		return p
+	}
+	return "unknown"
 }

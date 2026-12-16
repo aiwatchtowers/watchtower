@@ -131,9 +131,65 @@ public struct ChatMessageRow: View {
         return style.ownerBubble(AnyView(content))
     }
 
+    /// What a row's actions line shows.
+    enum ActionsShown: Equatable { case none, all, switcherOnly, rerun }
+
+    /// A row's actions show once it is no longer pending. A look that keeps the full line for complete replies
+    /// (`actionsOnCompleteRepliesOnly`, the Mac's embedded chats) gives a failed or stopped reply its rerun line: the
+    /// version switcher when it has siblings and Regenerate while no turn runs (a regenerate that failed is a version
+    /// too, and a failed reply on an older version has no Retry: only the chat's newest does, #3014 D7b); a look
+    /// without Regenerate, or a turn running, leaves it the switcher alone. A pending reply there shows only the
+    /// switcher. A look that shows actions on every reply is unchanged.
+    static func actionsShown(
+        status: String,
+        isOwner: Bool,
+        completeOnly: Bool,
+        hasSiblings: Bool,
+        canRegenerate: Bool = false
+    ) -> ActionsShown {
+        if status != ChatMessageStatus.pending, isOwner || !completeOnly || status == ChatMessageStatus.complete {
+            return .all
+        }
+        if canRegenerate, status == ChatMessageStatus.error || status == ChatMessageStatus.partial { return .rerun }
+        return completeOnly && hasSiblings ? .switcherOnly : .none
+    }
+
+    /// A turn stopped by the provider's quota is never rerun (Retry, Continue or Regenerate): a resend could run its
+    /// actions again on the reserve provider (provider-fallback's no-replay contract). Its switcher stays.
+    static func isQuotaStopped(_ errorCode: String?) -> Bool { errorCode == "quota_exhausted" }
+
+    /// What the row of `message` shows on its actions line: Regenerate only while no turn runs, the look allows it and
+    /// the reply was not stopped by the quota (`isQuotaStopped`).
+    static func actionsShown(
+        for message: ChatFeed.Message,
+        completeOnly: Bool,
+        isTurnRunning: Bool,
+        allowsRegenerate: Bool
+    ) -> ActionsShown {
+        actionsShown(status: message.status, isOwner: message.role == "user", completeOnly: completeOnly,
+                     hasSiblings: message.siblings.count > 1,
+                     canRegenerate: !isTurnRunning && allowsRegenerate && !isQuotaStopped(message.errorCode))
+    }
+
     @ViewBuilder private var actionsRow: some View {
-        if message.status != ChatMessageStatus.pending,
-           isOwner || !style.actionsOnCompleteRepliesOnly || message.status == ChatMessageStatus.complete {
+        switch Self.actionsShown(for: message, completeOnly: style.actionsOnCompleteRepliesOnly,
+                                 isTurnRunning: isTurnRunning, allowsRegenerate: rowActions.allowsRegenerate) {
+        case .none:
+            EmptyView()
+        case .switcherOnly:
+            branchSwitcher
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        case .rerun:
+            HStack(spacing: style.actionsSpacing) {
+                if message.siblings.count > 1 {
+                    branchSwitcher
+                }
+                style.secondaryButton(Self.regenerateLabel) { rowActions.regenerate(message.id) }
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        case .all:
             HStack(spacing: style.actionsSpacing) {
                 if message.siblings.count > 1 {
                     branchSwitcher
@@ -145,9 +201,9 @@ public struct ChatMessageRow: View {
                     ChatQuoteRowAction(text: message.text, onQuote: quote)
                 }
                 if !isTurnRunning {
-                    if isOwner, rowActions.allowsEdit {
+                    if isOwner, rowActions.allowsEdit, rowActions.canEdit?(message) ?? true {
                         style.secondaryButton(Self.editLabel) { rowActions.edit(message) }
-                    } else if !isOwner, rowActions.allowsRegenerate {
+                    } else if !isOwner, rowActions.allowsRegenerate, rowActions.canRegenerate?(message) ?? true {
                         style.secondaryButton(Self.regenerateLabel) { rowActions.regenerate(message.id) }
                     }
                 }
@@ -162,21 +218,13 @@ public struct ChatMessageRow: View {
         }
     }
 
+    /// The siblings' ids map the switcher's index to the message to select; without them (an older Mac's page)
+    /// both arrows are off, as before.
     private var branchSwitcher: some View {
-        HStack(spacing: Spacing.small) {
-            Button { message.siblings.neighbour(-1).map(rowActions.selectBranch) } label: {
-                Image(systemName: "chevron.left")
-            }
-            .buttonStyle(.borderless)
-            .disabled(isTurnRunning || message.siblings.neighbour(-1) == nil)
-            .accessibilityLabel("Previous version")
-            Text("\(message.siblings.index)/\(message.siblings.count)").monospacedDigit()
-            Button { message.siblings.neighbour(1).map(rowActions.selectBranch) } label: {
-                Image(systemName: "chevron.right")
-            }
-            .buttonStyle(.borderless)
-            .disabled(isTurnRunning || message.siblings.neighbour(1) == nil)
-            .accessibilityLabel("Next version")
+        let siblings = message.siblings
+        let hasIDs = siblings.ids.count == siblings.count
+        return ChatBranchSwitcher(index: siblings.index, count: siblings.count, isDisabled: isTurnRunning || !hasIDs) {
+            rowActions.selectBranch(siblings.ids[$0 - 1])
         }
     }
 }

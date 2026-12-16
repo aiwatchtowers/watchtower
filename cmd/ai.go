@@ -17,6 +17,7 @@ import (
 	"watchtower/internal/ai"
 	"watchtower/internal/aiconsent"
 	"watchtower/internal/chat"
+	"watchtower/internal/chatstore"
 	"watchtower/internal/config"
 	"watchtower/internal/connectplay"
 	"watchtower/internal/db"
@@ -77,10 +78,20 @@ var (
 	aiFlagPersist bool
 	// aiQueryOwnerText is --prompt-stdin's owner_text (--persist only).
 	aiQueryOwnerText *string
+	// aiQueryRetryWithoutText: --prompt-stdin's query is a Retry with an
+	// empty prompt, the rerun of a Watchman message of files only; the
+	// rerun owner message must have files (chatstore.WithRetryWithoutText).
+	aiQueryRetryWithoutText bool
 	// aiFlagAttachments are the chat_attachments rows (pending, of
 	// --conversation) the owner's new message binds (--persist only). Ids
 	// only: a file's path and bytes never ride argv (CHAT-04).
 	aiFlagAttachments []int64
+	// aiFlagEdit and aiFlagRegenerate make a Watchman chat's composed turn
+	// an edit of that owner message (its new text is stdin's owner_text) or
+	// a regenerate of that reply (no owner_text), as chatstore.TurnForm
+	// (#3014 D4b). Ids only (CHAT-04).
+	aiFlagEdit       int64
+	aiFlagRegenerate int64
 	// aiFlagConnectService and aiFlagConnectMode are --tools connect's
 	// service (a connectplay service id) and mode (browser|words).
 	aiFlagConnectService string
@@ -213,6 +224,10 @@ func init() {
 		"build the turn's prompts from the database ("+composeKindNames()+"; with --persist): stdin's prompt is the owner's text, and no system_prompt")
 	aiQueryCmd.Flags().Int64Var(&aiFlagExpectReply, "expect-reply", 0,
 		"with --compose: the reply this Retry reruns; refused (stale_retry, nothing written) when a newer reply is in the chat")
+	aiQueryCmd.Flags().Int64Var(&aiFlagEdit, "edit", 0,
+		"with --compose watchman_goal|orchestrator: the owner message this turn edits (stdin's owner_text is the new text); refused (stale_retry, nothing written) when it is off the chat's branch")
+	aiQueryCmd.Flags().Int64Var(&aiFlagRegenerate, "regenerate", 0,
+		"with --compose watchman_goal|orchestrator: the reply this turn regenerates (no owner_text); refused (stale_retry, nothing written) when it is off the chat's branch")
 	aiQueryCmd.Flags().StringVar(&aiFlagPurpose, "purpose", "",
 		"record this query's LLM calls under this usage purpose (spec_review.discuss, review.reviewer, ask.explain, decision.discuss, inbox_tune.chat, orchestrator.chat); exit 2 on any other value")
 	aiQueryCmd.Flags().StringVar(&aiFlagTurnOrigin, "turn-origin", "",
@@ -294,6 +309,7 @@ func queryInput(args []string, stdin io.Reader) (prompt, systemPrompt string, er
 		if len(args) != 1 {
 			return "", "", errors.New("a prompt is required: pass it as the argument or use --prompt-stdin")
 		}
+		aiQueryOwnerText, aiQueryRetryWithoutText = nil, false
 		systemPrompt, err = querySystemPrompt(stdin)
 		return args[0], systemPrompt, err
 	}
@@ -317,15 +333,41 @@ func queryInput(args []string, stdin io.Reader) (prompt, systemPrompt string, er
 		// A second object or stray bytes: the writer is not the one we expect.
 		return "", "", errors.New("--prompt-stdin: unexpected data after the query object")
 	}
-	if q.Prompt == "" {
+	if q.Prompt == "" && !filesOnlyQuery(q.OwnerText) {
 		// An empty prompt means the delivery failed: never run without it.
+		// Only a Watchman message of files only, or its Retry, has none.
 		return "", "", errors.New("--prompt-stdin: the query has no prompt")
 	}
 	if q.OwnerText != nil && !aiFlagPersist {
 		return "", "", errors.New("--prompt-stdin: owner_text is read with --persist only")
 	}
+	if aiFlagEdit != 0 && q.OwnerText == nil {
+		return "", "", errors.New("--prompt-stdin: --edit needs the message's new text in owner_text")
+	}
+	if aiFlagRegenerate != 0 && q.OwnerText != nil {
+		return "", "", errors.New("--prompt-stdin: --regenerate takes no owner_text")
+	}
 	aiQueryOwnerText = q.OwnerText
+	aiQueryRetryWithoutText = q.Prompt == "" && q.OwnerText == nil
 	return q.Prompt, q.SystemPrompt, nil
+}
+
+// filesOnlyQuery reports whether a --prompt-stdin query may have an empty
+// prompt (#3014 B2): a persisted owner message of files only — it sends
+// files (--attachment) and its text is blank, since a prompt lost on the way
+// would otherwise save the owner's text the model never saw — or a
+// persisted Retry of a chat that takes files, which must find files and no
+// text on the message it reruns.
+func filesOnlyQuery(ownerText *string) bool {
+	if !aiFlagPersist {
+		return false
+	}
+	if ownerText != nil {
+		// An edit of a message with files may drop its text: the store
+		// resends those files, or refuses an edit with nothing to send.
+		return (len(aiFlagAttachments) > 0 || aiFlagEdit != 0) && strings.TrimSpace(*ownerText) == ""
+	}
+	return len(aiFlagAttachments) == 0 && chatstore.TakesFiles(aiFlagCompose)
 }
 
 // childDBPath is dbPath as a CLI child's MCP server is handed it: the

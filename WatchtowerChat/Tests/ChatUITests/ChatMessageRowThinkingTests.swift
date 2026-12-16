@@ -28,6 +28,21 @@ final class ChatMessageRowThinkingTests: XCTestCase {
                                                     role: "user"))
     }
 
+    /// A surface holding its turns (the Mac's Watchman chat while a pick is stored) runs nothing: its stopped empty
+    /// reply shows no "Thinking…", yet its question card and row controls are off as while a turn runs.
+    func testAHoldLocksTheControlsWithoutThinking() {
+        let rows = [message(1, "user"), message(2, "assistant", ChatMessageStatus.partial)]
+        var context = ChatFeedContext()
+        context.holdsTurns = true
+        XCTAssertTrue(context.locksControls)
+        let part = ChatFeedRows(messages: rows, context: context).partContext(rows[1])
+        XCTAssertFalse(part.isTurnRunning, "no Thinking… on the stopped reply")
+        XCTAssertFalse(part.isAnswerable, "no question card answer the engine would refuse")
+        context.holdsTurns = false
+        XCTAssertFalse(context.locksControls)
+        XCTAssertTrue(ChatFeedRows(messages: rows, context: context).partContext(rows[1]).isAnswerable)
+    }
+
     private func message(_ id: Int64, _ role: String, _ status: String = ChatMessageStatus.complete) -> ChatFeed.Message {
         ChatFeed.Message(id: id, role: role, text: "x", status: status, createdAt: Date(timeIntervalSince1970: Double(id)))
     }

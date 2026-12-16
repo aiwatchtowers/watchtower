@@ -79,6 +79,11 @@ type ToolDeps struct {
 	// = the next tick.
 	WakeLearner, WakeMessages, WakeAutomations func()
 	Now                                        func() time.Time
+	// ChatsGone removes the file folders of chats a write deleted (the undo
+	// of a first goal takes the goal's chat), after its commit; nil = left
+	// to the next Watchman turn's orphan sweep. Filled in cmd, since this
+	// package cannot import chatstore (#3014 F1).
+	ChatsGone func(ids []int64)
 }
 
 // liveFunc is Run as sessionmsg reads it: running = listed and not exited.

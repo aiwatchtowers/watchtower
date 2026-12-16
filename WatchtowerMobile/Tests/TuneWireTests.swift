@@ -26,6 +26,14 @@ final class TuneWireTests: XCTestCase {
         return try JSONDecoder().decode([String: JSONValue].self, from: data)
     }
 
+    /// One fixture case's `params` by its name (a kind with two cases).
+    private func params(name: String) throws -> [String: JSONValue] {
+        let actions = try XCTUnwrap(try fixture()["actions"] as? [[String: Any]])
+        let action = try XCTUnwrap(actions.first { $0["name"] as? String == name }, name)
+        let data = try JSONSerialization.data(withJSONObject: try XCTUnwrap(action["params"]))
+        return try JSONDecoder().decode([String: JSONValue].self, from: data)
+    }
+
     /// Each kind's params encode to the fixture's keys and values, and read back.
     func testParamsMatchTheGoFixture() throws {
         let start = TuneStartParams(folderID: 7, new: false, clientKey: "8F1C2B3A-0000-4000-8000-000000000001")
@@ -34,26 +42,37 @@ final class TuneWireTests: XCTestCase {
         )
         let cancel = TuneCancelParams(conversationID: 1, turnID: "hub-8F1C2B3A-0000-4000-8000-000000000002")
         let feed = TuneFeedRequestParams(conversationID: 1, purpose: .open)
+        let edit = TuneTurnParams(
+            conversationID: 2, text: "How far now?", clientKey: "8F1C2B3A-0000-4000-8000-000000000003", mode: .edit, messageID: 1
+        )
+        let select = TuneBranchSelectParams(conversationID: 2, messageID: 1)
 
         XCTAssertEqual(try start.wireParams(), try params(kind: "tune_start"))
         XCTAssertEqual(try turn.wireParams(), try params(kind: "tune_turn"))
         XCTAssertEqual(try cancel.wireParams(), try params(kind: "tune_cancel"))
         XCTAssertEqual(try feed.wireParams(), try params(kind: "tune_feed_request"))
+        XCTAssertEqual(try edit.wireParams(), try params(name: "edit an owner message of a Watchman goal chat"))
+        XCTAssertEqual(try select.wireParams(), try params(kind: "tune_branch_select"))
 
         XCTAssertEqual(try TuneStartParams(wireParams: try params(kind: "tune_start")), start)
         XCTAssertEqual(try TuneTurnParams(wireParams: try params(kind: "tune_turn")), turn)
         XCTAssertEqual(try TuneCancelParams(wireParams: try params(kind: "tune_cancel")), cancel)
         XCTAssertEqual(try TuneFeedRequestParams(wireParams: try params(kind: "tune_feed_request")), feed)
+        let readEdit = try TuneTurnParams(wireParams: try params(name: "edit an owner message of a Watchman goal chat"))
+        XCTAssertEqual(readEdit, edit)
+        XCTAssertEqual(readEdit.turnMode, .edit)
+        XCTAssertEqual(try TuneBranchSelectParams(wireParams: try params(kind: "tune_branch_select")), select)
 
         XCTAssertEqual(TuneStartParams.actionKind, .tuneStart)
         XCTAssertEqual(TuneTurnParams.actionKind, .tuneTurn)
         XCTAssertEqual(TuneCancelParams.actionKind, .tuneCancel)
         XCTAssertEqual(TuneFeedRequestParams.actionKind, .tuneFeedRequest)
+        XCTAssertEqual(TuneBranchSelectParams.actionKind, .tuneBranchSelect)
 
         let actions = try XCTUnwrap(try fixture()["actions"] as? [[String: Any]])
         XCTAssertEqual(
             Set(actions.compactMap { $0["kind"] as? String }),
-            ["tune_start", "tune_turn", "tune_cancel", "tune_feed_request"],
+            ["tune_start", "tune_turn", "tune_cancel", "tune_feed_request", "tune_branch_select"],
             "a new fixture kind needs its params type here"
         )
     }
@@ -167,5 +186,49 @@ final class TuneWireTests: XCTestCase {
         let bare = TuneTurnParams(conversationID: 9, text: "Hi", clientKey: "k", attachmentIDs: [])
         XCTAssertNil(try bare.wireParams()["attachment_ids"], "no files, no key")
         XCTAssertNil(try TuneTurnParams(wireParams: try bare.wireParams()).attachmentIDs)
+    }
+
+    /// A send carries no `mode` or `message_id` (a tower without modes reads it unchanged); a regenerate carries its
+    /// mode and the reply, and reads back as one.
+    func testTurnModeKeysOnlyForEditAndRegenerate() throws {
+        let send = try TuneTurnParams(conversationID: 9, text: "Hi", clientKey: "k", mode: .send, messageID: 4).wireParams()
+        XCTAssertNil(send["mode"])
+        XCTAssertNil(send["message_id"])
+        XCTAssertEqual(try TuneTurnParams(wireParams: send).turnMode, .send)
+
+        let regenerate = TuneTurnParams(conversationID: 9, text: "", clientKey: "k", mode: .regenerate, messageID: 7)
+        let wire = try regenerate.wireParams()
+        XCTAssertEqual(wire["mode"], .string("regenerate"))
+        XCTAssertEqual(wire["message_id"], .integer(7))
+        XCTAssertEqual(try TuneTurnParams(wireParams: wire), regenerate)
+    }
+
+    /// The Watchman goal chat's record: `branches`, the reply's siblings with their ids, the running reply; the model
+    /// pick (`routing`, `models`) decodes without breaking the record.
+    func testWatchmanTuneFeedDecodesTheGoFixture() throws {
+        let data = try JSONSerialization.data(withJSONObject: try XCTUnwrap(try fixture()["watchman_tune_feed"]))
+        let tune = try TuneFeed.decode(payload: data)
+        XCTAssertTrue(tune.branches)
+        XCTAssertEqual(tune.runningMessageID, 3)
+        XCTAssertTrue(tune.running)
+        XCTAssertEqual(tune.proposals, [])
+        let reply = try XCTUnwrap(tune.feed.messages.first { $0.id == 2 })
+        XCTAssertEqual(reply.siblings.count, 2)
+        XCTAssertEqual(reply.siblings.ids, [2, 3])
+        XCTAssertEqual(reply.siblings.neighbour(1), 3)
+        // Watchman's goal report after it is a note, no reply (`notes`).
+        XCTAssertEqual(tune.notes, [4])
+        XCTAssertEqual(tune.feed.messages.last?.id, 4)
+        // The model pick: the hub's `routing` and `models` (`display_name`, `pdf`) read through the relay decoder.
+        XCTAssertEqual(tune.routing, ChatRouting(mode: "pinned", provider: "codex", model: "gpt-x"))
+        XCTAssertEqual(tune.models?.map(\.displayName), ["Claude", "Codex"])
+        XCTAssertEqual(tune.models?.map(\.pdf), [true, false])
+        XCTAssertEqual(tune.models?.map(\.model), ["sonnet", "gpt-x"])
+
+        // The Inbox Tune record has neither key: no branches, no running reply.
+        let inbox = try TuneFeed.decode(payload: JSONSerialization.data(withJSONObject: try XCTUnwrap(try fixture()["tune_feed"])))
+        XCTAssertFalse(inbox.branches)
+        XCTAssertNil(inbox.runningMessageID)
+        XCTAssertEqual(inbox.notes, [])
     }
 }

@@ -46,6 +46,7 @@ public enum ActionEffectKinds {
         "tune_turn": ["tune_feed", "orchestrator_feed", "orchestrator_setup", "orchestrator_chat"],
         "tune_cancel": ["tune_feed"],
         "tune_feed_request": ["tune_feed"],
+        "tune_branch_select": ["tune_feed"],
         "watchman_hand_over": ["watchman_session", "terminal_session", "workbench", "workbench_target"],
         "watchman_take_back": ["watchman_session"],
         "watchman_undo_take_back": ["watchman_session"],
