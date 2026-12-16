@@ -127,14 +127,30 @@ private enum AOHPhase1Shots {
 
     // MARK: - §5.2 The Inbox's status lines
 
-    static func rows(_ ids: [String]) -> some View {
-        let cards = DemoSeed.Inbox.feed(now: now).cards.filter { ids.contains($0.id) }
+    /// The card rows of `feed`'s Inbox list (`InboxPhoneList`, drawn as `InboxTabView.swipeRow` draws them), with the
+    /// header of the section each stands under.
+    static func listRows(_ feed: Feed, _ ids: [String]) -> some View {
+        let list = InboxPhoneList(
+            feed: feed, filter: .all, hidden: InboxHiddenRows(), now: now, expanding: [], earlierFolded: false, olderOpen: false
+        )
         return VStack(alignment: .leading, spacing: 0) {
-            SectionHeader(InboxPhoneText.rootHeader)
-            ForEach(cards, id: \.id) { card in
-                InboxCardRow(row: InboxCardRowModel(model(card), now: now, showsPreview: false))
+            ForEach(list.sections) { section in
+                let rows = section.items.compactMap { item -> InboxPhoneRow? in
+                    if case let .row(row) = item, row.entry.refKey == nil, ids.contains(row.entry.cardID) { return row }
+                    return nil
+                }
+                if !rows.isEmpty {
+                    SectionHeader(section.title, count: section.count, tone: section.tone)
+                    ForEach(rows) { row in
+                        PhoneStateRow(icon: row.icon, title: row.title, metaItems: row.metaItems, time: row.time, detail: row.detail)
+                    }
+                }
             }
         }
+    }
+
+    static func rows(_ ids: [String]) -> some View {
+        listRows(DemoSeed.Inbox.feed(now: now), ids)
     }
 
     /// The Inbox root's top (`InboxRootScreen`): the chip with its line, the status line where the "as of" line
@@ -171,13 +187,20 @@ private enum AOHPhase1Shots {
         )
     }
 
+    /// The demo feed with `card` added, for the list's row of it.
+    static func feed(with card: InboxCard) -> Feed {
+        var feed = DemoSeed.Inbox.feed(now: now)
+        feed.cards.append(card)
+        return feed
+    }
+
     /// The card as the list shows it, then opened: the header line, its blocks, the phone's own line, and the
     /// card's Done and Dismiss bar (`InboxCardDetailView.decisionBar`).
     static func inboxCard(_ card: InboxCard, line: String? = nil, macOnly: String? = nil) -> AnyView {
         let model = model(card)
         let document: ArtifactDocument? = if case let .document(document) = InboxCardDocument.decode(card) { document } else { nil }
         return AnyView(VStack(alignment: .leading, spacing: Spacing.small) {
-            InboxCardRow(row: InboxCardRowModel(model, now: now, showsPreview: true))
+            listRows(feed(with: model.card), [model.card.id])
             VStack(alignment: .leading, spacing: Spacing.small) {
                 Text(InboxCardHeader(model, now: now).line)
                     .font(TypeScale.meta)
@@ -231,6 +254,7 @@ private enum AOHPhase1Shots {
         return AnyView(NavigationStack {
             List {
                 chip([(keeping, .secondary)]).macsListRow()
+                SearchField(prompt: ChatsTabView.searchPrompt, query: .constant("")).macsListRow()
                 Text("\(ChatText.asleep(.mac)) \(chatsLine)")
                     .font(TypeScale.meta)
                     .foregroundStyle(.secondary)
@@ -251,8 +275,6 @@ private enum AOHPhase1Shots {
             .macsList()
             .listSectionSpacing(0)
             .environment(\.defaultMinListRowHeight, 0)
-            .searchable(text: .constant(""), placement: .navigationBarDrawer(displayMode: .always), prompt: ChatsTabView.searchPrompt)
-            .navigationTitle(ChatsTabView.navigationTitle)
         })
     }
 
