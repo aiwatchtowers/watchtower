@@ -36,8 +36,13 @@ rules, images.
    the arguments come from each tool's own MCP description, which already carries them,
    and the full annotated text is the `Tool reference` section.
 4. **Each moved section has a pointer in the body at the moment it is needed, on a step
-   the agent takes itself** (finding da:f4013ee44dd3): "before you file a review with
-   `doc_type` design, spec or plan, load `Design, spec and plan reviews`"; "on the
+   the agent takes itself or on the line Watchtower types in** (findings da:f4013ee44dd3,
+   bs:20feb7dabfee): "before you file a review with `doc_type` design, spec or plan,
+   **and whenever a `Spec review of ask #N` or `Owner's thread on spec review` line
+   arrives**, `ask_owner` refuses a document for its order or a round without `changes`,
+   or an ask carries `origin: chat`, load `Design, spec and plan reviews`" — a section
+   loaded before a compaction may be gone after it (it was a tool result), so the pointer
+   fires again on each arriving line, not only before filing; "on the
    first-run prompt or an empty description, load `Setup`"; "when the Stop hook lists
    drift, load `Keeping the board in step with git`"; "when the owner shared an image for
    a target, load `Images`". A short `## Board and git` section keeps the two rules every
@@ -54,6 +59,10 @@ rules, images.
      has no skills directory. Without `section` the name behaves as today.
    - Any other skill with a `section` → that section of its body (persona skills).
    - An unknown section → a validation error listing the skill's sections.
+   - The tool's description and argument schema say so (finding bs:d9eab7f4c211):
+     "Load one skill by name … pass `section` for only the part under that `## `
+     heading; the `watchtower-workbench` skill names the sections to load this way",
+     and `section` is in the schema with its own description.
    `get_skill` is not used: it is the tuning coach's read (an edit budget, the coach
    environment, the owner's skill files) and is not about delivering instructions.
 6. **No new tool, no new permission** (findings bs:26a8db0cf606, bs:375922f8dfda): the
@@ -68,9 +77,9 @@ rules, images.
 9. **`watchtower-flow` stays as is.** 7 KB; its sections are guarded verbatim against v8
    and each one is used whenever a feature or a plan runs; cutting it saves < 2 KB.
 
-**Expected size:** body ~21 500 bytes (from 34 290, about −37 %). Keeping the review
-rounds and the tool hints in the body (the review's findings) costs the other ~13 %; a
-later cut is possible if the owner wants it.
+**Size (measured on the branch):** body 23 267 bytes (from 34 290, −32 %); the guide
+file 15 845 bytes. Keeping the review rounds and the tool hints in the body (ask #2708)
+costs the rest of the −50 % goal; a later cut is possible if the owner wants it.
 
 ## Contracts in `docs/inventory` (findings ag:095cfc566cbc, ck:124eec368bfa)
 
@@ -91,7 +100,9 @@ later cut is possible if the owner wants it.
 An agent used to have the full tool notes and the spec review rules in context from the
 start; now it has the tool hints and a pointer, and loads the rules on the step that
 needs them. The risk: it skips the pointer. Mitigations: the pointers sit on steps the
-agent takes itself (filing the review, the first prompt, the Stop hook's list); the
+agent takes itself (filing the review, the first prompt, the Stop hook's list) and on
+  every line Watchtower types in for a review (findings, owner's thread), so a section
+  lost to a compaction is loaded again when it is next needed (finding ck:8da19377246a); the
 ask_owner tool's own description and its `spec_review: "author_loop"` result and the
 typed findings line already name the next tool; a test makes every pointer name a real
 section and every moved section have a pointer.
@@ -134,7 +145,7 @@ instead of the body's, with the same assertions. This is the owner decision aske
 | a section of a persona skill; an unknown section lists the sections | `internal/tools/skills_test.go` |
 | body ∪ guide holds every v29 section's text (nothing lost) | `internal/devpack` |
 | every pointer in the body names a guide section, every guide section has a pointer | `internal/devpack` |
-| the body is at most 22 000 bytes | `internal/devpack` |
+| the body is at most 24 000 bytes | `internal/devpack` |
 
 ## User guide
 
@@ -147,5 +158,7 @@ keeps its old full text. The Stop hook line names `load_skill` (no guide page qu
 
 - Delivery through the existing `load_skill` with `section`, not a new tool — ask #2708 (reviewer finding).
 - Review rounds and per-tool "when" hints stay in the body — ask #2708.
+- The cut is −32 %, not −50 %: the price of the line above — ask #2708 (finding ag:74ac933692dd).
+- The spec/plan author loop moves to the guide, with a pointer on filing and on every arriving findings / owner-thread line (finding da:081ffc8fab5a) — owner to confirm in this review; the alternative is keeping its bullet (~1 600 bytes) in the body.
 - Guards keep their assertions, only their source moves to the guide — this review.
 - `watchtower-flow` is not cut — this review.
