@@ -345,8 +345,9 @@ func BuildOverview(main *db.DB, al *agentlogdb.DB, workbenchID int64, since, now
 }
 
 // loadBlocks reads the baseline parts and the skill listing of the sessions
-// with the v2 facts and measures the context and skills blocks; folder is the
-// workbench folder for the disk sizes ("" = none).
+// with the v2 facts and measures the context and skills blocks, the context
+// rows priced by the spend walk of the same sessions (attachContextCosts);
+// folder is the workbench folder for the disk sizes ("" = none).
 func loadBlocks(al *agentlogdb.DB, sessions []agentlogdb.AgentReportSession, events map[string][]agentlogdb.AgentReportEvent,
 	folder string) (ContextReport, SkillsReport, error) {
 	var facts []string
@@ -366,7 +367,10 @@ func loadBlocks(al *agentlogdb.DB, sessions []agentlogdb.AgentReportSession, eve
 			return ContextReport{}, SkillsReport{}, err
 		}
 	}
-	return Context(sessions, events, parts, folder), Skills(sessions, events, parts, listing), nil
+	ctx := Context(sessions, events, parts, folder)
+	measured := slices.DeleteFunc(slices.Clone(sessions), func(s agentlogdb.AgentReportSession) bool { return !contextMeasured(s) })
+	attachContextCosts(&ctx, Spend(measured, events, parts, listing, func(string) string { return "" })[""])
+	return ctx, Skills(sessions, events, parts, listing), nil
 }
 
 // loadTrouble reads the subagents of the sessions with the v2 facts and

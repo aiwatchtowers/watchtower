@@ -67,17 +67,28 @@ type BaselineSplit struct {
 // PartShare is one baseline part: instructions, skills, agents, mcp,
 // deferred_tools, hooks, other, system or tools.
 type PartShare struct {
-	Part   string  `json:"part"`
-	Tokens int64   `json:"tokens"`
-	Share  float64 `json:"share"`
+	Part    string  `json:"part"`
+	Tokens  int64   `json:"tokens"`
+	Share   float64 `json:"share"`
+	CostUSD float64 `json:"cost_usd"` // what the part cost over the period (attachContextCosts)
 }
 
 // GrowthRow is the context growth one source caused: a tool name, or
 // GrowthModel, GrowthOwner, GrowthReminders.
 type GrowthRow struct {
-	Source string  `json:"source"`
-	Tokens int64   `json:"tokens"`
-	Share  float64 `json:"share"`
+	Source  string        `json:"source"`
+	Tokens  int64         `json:"tokens"`
+	Share   float64       `json:"share"`
+	CostUSD float64       `json:"cost_usd"`        // what the growth cost over the period (attachContextCosts)
+	Split   []GrowthSplit `json:"split,omitempty"` // the Bash row only: code_read, then other
+}
+
+// GrowthSplit is one kind of a Bash growth row: code_read (a program of
+// codeReadPrograms) or other.
+type GrowthSplit struct {
+	Kind    string  `json:"kind"`
+	Tokens  int64   `json:"tokens"`
+	CostUSD float64 `json:"cost_usd"`
 }
 
 // SourceRow is the growth of one tool and target (a shell verb, a path).
@@ -139,6 +150,7 @@ type laneParts struct {
 // gapItem is a tool result that entered the context between two calls.
 type gapItem struct {
 	name   string
+	target string
 	bytes  int64 // -1 = not measured
 	tokens int64 // its share of the growth, set by attribute
 	src    int   // index into contextAcc.srcs
@@ -387,7 +399,7 @@ func (a *contextAcc) tool(sid string, e agentlogdb.AgentReportEvent) gapItem {
 		s.Sessions++
 		s.sessions = append(s.sessions, sid)
 	}
-	it := gapItem{name: e.Name, bytes: -1, src: i, read: -1}
+	it := gapItem{name: e.Name, target: e.Target, bytes: -1, src: i, read: -1}
 	if e.ResultBytes != nil {
 		it.bytes = max(*e.ResultBytes, 0)
 	}
@@ -405,16 +417,40 @@ func isFileEdit(tool string) bool {
 	return false
 }
 
-// attribute splits one growth delta of a lane (see Context).
+// attribute counts one growth delta of a lane (see Context) in its sources.
 func (a *contextAcc) attribute(ls *laneState, delta, prevOut int64) {
+	for _, p := range splitGrowth(ls, delta, prevOut) {
+		a.growth[p.source] += p.tokens
+		if p.tool == nil {
+			continue
+		}
+		a.srcs[p.tool.src].Tokens += p.tokens
+		if p.tool.read >= 0 {
+			a.reads.runs[p.tool.read].tokens += p.tokens
+		}
+	}
+}
+
+// growthPart is one source's share of a growth delta: a tool result (tool
+// set, source its name) or GrowthModel, GrowthOwner, GrowthReminders.
+type growthPart struct {
+	source string
+	tool   *gapItem
+	tokens int64
+}
+
+// splitGrowth splits one growth delta of a lane (see Context): the model's
+// share first, then the tool results in ls.gap order, then the owner's turn or
+// reminders. A delta ≤ 0 gives nothing; the parts sum to delta.
+func splitGrowth(ls *laneState, delta, prevOut int64) []growthPart {
 	if delta <= 0 {
-		return
+		return nil
 	}
 	model := min(delta, prevOut)
-	a.growth[GrowthModel] += model
+	out := []growthPart{{source: GrowthModel, tokens: model}}
 	rest := delta - model
 	if rest == 0 {
-		return
+		return out
 	}
 	var size, measured int64
 	largest := -1
@@ -442,23 +478,19 @@ func (a *contextAcc) attribute(ls *laneState, delta, prevOut int64) {
 		ls.gap[largest].tokens += rest - given // the rounding remainder
 		given = rest
 	}
-	for _, it := range ls.gap {
-		if it.bytes <= 0 || it.tokens <= 0 {
-			continue
-		}
-		a.growth[it.name] += it.tokens
-		a.srcs[it.src].Tokens += it.tokens
-		if it.read >= 0 {
-			a.reads.runs[it.read].tokens += it.tokens
+	for k := range ls.gap {
+		if it := &ls.gap[k]; it.bytes > 0 && it.tokens > 0 {
+			out = append(out, growthPart{source: it.name, tool: it, tokens: it.tokens})
 		}
 	}
 	if left := rest - given; left > 0 {
+		src := GrowthReminders
 		if ls.owner {
-			a.growth[GrowthOwner] += left
-		} else {
-			a.growth[GrowthReminders] += left
+			src = GrowthOwner
 		}
+		out = append(out, growthPart{source: src, tokens: left})
 	}
+	return out
 }
 
 // add counts one lane's baseline: its parts scaled to total tokens.

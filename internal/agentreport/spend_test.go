@@ -1,0 +1,383 @@
+package agentreport
+
+import (
+	"math"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/agentlog"
+	"watchtower/internal/agentlogdb"
+	"watchtower/internal/pricing"
+)
+
+const spendModel = "claude-opus-5-5"
+
+// pcall is an api_call of spendModel priced at the table's rates: in fresh
+// input, read cache reads, w5/w1 cache writes, out output.
+func pcall(agent string, in, read, w5, w1, out int64) agentlogdb.AgentReportEvent {
+	e := agentlogdb.AgentReportEvent{Kind: "api_call", AgentID: agent, Name: spendModel, Model: spendModel,
+		InputTokens: in, CacheReadTokens: read, CacheWrite5mTokens: w5, CacheWrite1hTokens: w1, OutputTokens: out}
+	e.CostUSD, _ = pricing.Cost(spendModel, "", in, out, read, w5, w1)
+	return e
+}
+
+// free is pcall with no cost: it moves the composition and prices nothing.
+func free(agent string, in, read, w5, w1 int64) agentlogdb.AgentReportEvent {
+	e := pcall(agent, in, read, w5, w1, 0)
+	e.CostUSD = 0
+	return e
+}
+
+func spendRates(t *testing.T) pricing.RateSet {
+	t.Helper()
+	r, ok := pricing.Rates(spendModel)
+	require.True(t, ok)
+	return r
+}
+
+func noBucket(string) string { return "" }
+
+func spendOf(s evset, sessions []agentlogdb.AgentReportSession, parts []agentlogdb.AgentContextPart,
+	skills []agentlogdb.AgentSkillListed) *DaySpend {
+	d := Spend(sessions, s, parts, skills, noBucket)[""]
+	if d == nil {
+		return &DaySpend{}
+	}
+	return d
+}
+
+func catSum(c SpendCategories) float64 {
+	return c.Work + c.Instructions + c.Tooling + c.Output + c.NotMeasured
+}
+
+func costOf(s evset) float64 {
+	var sum float64
+	for _, evs := range s {
+		for _, e := range evs {
+			sum += e.CostUSD
+		}
+	}
+	return sum
+}
+
+func cacheRow(d *DaySpend, reason string) CacheWriteRow {
+	for _, r := range d.CacheWrites {
+		if r.Reason == reason {
+			return r
+		}
+	}
+	return CacheWriteRow{Reason: reason}
+}
+
+func compaction(post int64) agentlogdb.AgentReportEvent {
+	pre := post * 10
+	return agentlogdb.AgentReportEvent{Kind: "compaction", PreTokens: &pre, PostTokens: &post}
+}
+
+func TestSpend_CategoriesSumToCost(t *testing.T) {
+	s := evset{}
+	s.add("s1", 0, ownerTurn())
+	s.add("s1", sec, pcall("", 0, 0, 3000, 0, 200))
+	s.add("s1", 2*sec, result("", "Bash", "go test", 2000))
+	s.add("s1", 3*sec, pcall("", 100, 3000, 800, 0, 50))
+	s.add("s1", 4*sec, pcall("a1", 500, 0, 1000, 0, 30)) // a subagent lane, interleaved
+	s.add("s1", 5*sec, result("a1", "Read", "a.go", 400))
+	s.add("s1", 6*sec, compaction(700))
+	s.add("s1", 7*sec, pcall("", 0, 1000, 1200, 0, 10))
+	s.add("s1", 8*sec, pcall("a1", 0, 1500, 100, 300, 10))
+	s.add("s1", 9*time.Hour, pcall("", 50, 1000, 0, 2400, 10)) // the next local hour, a 1h pause
+	s.add("s2", 0, pcall("", 900, 0, 0, 0, 100))
+	s.add("s2", sec, pcall("", 0, 800, 500, 0, 0))
+	sessions := []agentlogdb.AgentReportSession{
+		{SessionUUID: "s1", Agent: agentlog.AgentClaude, Facts: true},
+		{SessionUUID: "s2", Agent: agentlog.AgentClaude, Facts: true},
+	}
+	parts := []agentlogdb.AgentContextPart{
+		part("s1", "", "system", 1000), part("s1", "", "tools", 2000), part("s1", "", "instructions", 1500),
+		part("s1", "", "hooks", 500), part("s1", "a1", "system", 800),
+	}
+	skills := []agentlogdb.AgentSkillListed{{SessionUUID: "s1", Skill: "watchtower-flow", Bytes: 100}}
+
+	d := spendOf(s, sessions, parts, skills)
+	assert.InDelta(t, costOf(s), catSum(d.Categories), 1e-9)
+	assert.Positive(t, d.Categories.Work)
+	assert.Positive(t, d.Categories.Instructions)
+	assert.Positive(t, d.Categories.Tooling)
+	assert.Positive(t, d.Categories.Output)
+
+	// per session and per hour bucket, the same totals
+	var bySession float64
+	for sid, sd := range SpendBySession(sessions, s, parts, skills) {
+		var want float64
+		for _, e := range s[sid] {
+			want += e.CostUSD
+		}
+		assert.InDelta(t, want, catSum(sd.Categories), 1e-9, sid)
+		bySession += catSum(sd.Categories)
+	}
+	assert.InDelta(t, costOf(s), bySession, 1e-9)
+	hours := Spend(sessions, s, parts, skills, func(ts string) string { return ts[:13] })
+	assert.Len(t, hours, 2)
+	var byHour float64
+	for _, hd := range hours {
+		byHour += catSum(hd.Categories)
+	}
+	assert.InDelta(t, costOf(s), byHour, 1e-9)
+}
+
+func TestSpend_PrefixCharging(t *testing.T) {
+	r := spendRates(t)
+	s := evset{}
+	s.add("s1", 0, free("", 0, 0, 2000, 0))
+	s.add("s1", sec, result("", "Read", "a.go", 500))
+	s.add("s1", 2*sec, pcall("", 500, 2000, 0, 0, 0))
+	parts := []agentlogdb.AgentContextPart{part("s1", "", "tools", 1000), part("s1", "", "instructions", 1000)}
+
+	d := spendOf(s, factsOf(s), parts, nil)
+	assert.InDelta(t, 1000*r.CacheRead, d.Categories.Tooling, 1e-12)
+	assert.InDelta(t, 1000*r.CacheRead, d.Categories.Instructions, 1e-12)
+	assert.InDelta(t, 500*r.Input, d.Categories.Work, 1e-12)
+	assert.Zero(t, d.Categories.NotMeasured)
+	assert.Zero(t, d.Categories.Output)
+}
+
+func TestSpend_CompactionResets(t *testing.T) {
+	r := spendRates(t)
+	s := evset{}
+	s.add("s1", 0, free("", 0, 0, 1000, 0))
+	s.add("s1", sec, free("", 0, 1000, 4000, 0)) // +4000 of reminders
+	s.add("s1", 2*sec, compaction(300))
+	s.add("s1", 3*sec, pcall("", 0, 0, 1300, 0, 0))
+	parts := []agentlogdb.AgentContextPart{part("s1", "", "tools", 1000)}
+
+	d := spendOf(s, factsOf(s), parts, nil)
+	assert.InDelta(t, 300*r.CacheWrite5m, d.Categories.Work, 1e-12)
+	assert.InDelta(t, 1000*r.CacheWrite5m, d.Categories.Tooling, 1e-12)
+	assert.Zero(t, d.Categories.Instructions) // the reminders went with the compaction
+	row := cacheRow(d, "after_compaction")
+	assert.Equal(t, 1, row.Writes)
+	assert.Equal(t, int64(1300), row.Tokens)
+	assert.InDelta(t, 1300*r.CacheWrite5m, row.CostUSD, 1e-12)
+}
+
+func TestSpend_CacheWriteReasons(t *testing.T) {
+	r := spendRates(t)
+	s := evset{}
+	s.add("s1", 0, pcall("", 0, 0, 1000, 0, 0))                     // session_start 1000
+	s.add("s1", sec, pcall("a1", 0, 0, 500, 0, 0))                  // subagent_start 500
+	s.add("s1", 10*sec, pcall("", 0, 1000, 200, 0, 0))              // Δ 200: new_content 200
+	s.add("s1", 20*sec, pcall("", 0, 1200, 1040, 0, 0))             // Δ 1040 ≤ Δ·1.05: new_content 1040
+	s.add("s1", 20*sec+10*mn, pcall("", 0, 2240, 100, 0, 0))        // a 10 min pause: pause_5m 100
+	s.add("s1", 20*sec+3*time.Hour, pcall("", 0, 2340, 0, 50, 0))   // pause_1h 50
+	s.add("s1", 30*sec+3*time.Hour, pcall("", 0, 1890, 1500, 0, 0)) // Δ 1000, write 1500: 1000 new_content, 500 prefix_changed
+	s.add("s1", 40*sec+3*time.Hour, compaction(400))
+	s.add("s1", 50*sec+3*time.Hour, pcall("", 0, 0, 400, 0, 0)) // after_compaction 400
+
+	d := spendOf(s, factsOf(s), nil, nil)
+	want := []CacheWriteRow{
+		{Reason: "session_start", Writes: 1, Tokens: 1000, CostUSD: 1000 * r.CacheWrite5m},
+		{Reason: "subagent_start", Writes: 1, Tokens: 500, CostUSD: 500 * r.CacheWrite5m},
+		{Reason: "after_compaction", Writes: 1, Tokens: 400, CostUSD: 400 * r.CacheWrite5m},
+		{Reason: "pause_1h", Writes: 1, Tokens: 50, CostUSD: 50 * r.CacheWrite1h},
+		{Reason: "pause_5m", Writes: 1, Tokens: 100, CostUSD: 100 * r.CacheWrite5m},
+		{Reason: "new_content", Writes: 3, Tokens: 2240, CostUSD: 2240 * r.CacheWrite5m},
+		{Reason: "prefix_changed", Writes: 1, Tokens: 500, CostUSD: 500 * r.CacheWrite5m},
+	}
+	require.Len(t, d.CacheWrites, len(want))
+	for i, w := range want {
+		got := d.CacheWrites[i]
+		assert.Equal(t, w.Reason, got.Reason)
+		assert.Equal(t, w.Writes, got.Writes, w.Reason)
+		assert.Equal(t, w.Tokens, got.Tokens, w.Reason)
+		assert.InDelta(t, w.CostUSD, got.CostUSD, 1e-12, w.Reason)
+	}
+}
+
+func TestSpend_BashSplit(t *testing.T) {
+	s := evset{}
+	s.add("s1", 0, free("", 0, 0, 1000, 0))
+	s.add("s1", sec, result("", "Bash", "grep foo", 300))
+	s.add("s1", 2*sec, result("", "Bash", "go test ./x", 300))
+	s.add("s1", 3*sec, pcall("", 600, 1000, 0, 0, 0))
+
+	d := spendOf(s, factsOf(s), nil, nil)
+	assert.Positive(t, d.Tags.BashRead)
+	assert.Positive(t, d.Tags.BashOther)
+	assert.InDelta(t, d.Tags.BashRead, d.Tags.BashOther, 1e-12) // the same size, the same prefix place
+
+	c := Context(factsOf(s), s, nil, "")
+	attachContextCosts(&c, d)
+	var bash *GrowthRow
+	for i := range c.Growth {
+		if c.Growth[i].Source == "Bash" {
+			bash = &c.Growth[i]
+		} else {
+			assert.Nil(t, c.Growth[i].Split, c.Growth[i].Source)
+		}
+	}
+	require.NotNil(t, bash)
+	require.Len(t, bash.Split, 2)
+	assert.Equal(t, "code_read", bash.Split[0].Kind)
+	assert.Equal(t, "other", bash.Split[1].Kind)
+	assert.Equal(t, bash.Tokens, bash.Split[0].Tokens+bash.Split[1].Tokens)
+	assert.Positive(t, bash.Split[0].Tokens)
+	assert.Positive(t, bash.Split[1].Tokens)
+	assert.InDelta(t, d.Tags.BashRead, bash.Split[0].CostUSD, 1e-12)
+	assert.InDelta(t, d.Tags.BashOther, bash.Split[1].CostUSD, 1e-12)
+	assert.InDelta(t, bash.CostUSD, bash.Split[0].CostUSD+bash.Split[1].CostUSD, 1e-12)
+}
+
+func TestSpend_WatchtowerTags(t *testing.T) {
+	r := spendRates(t)
+	s := evset{}
+	s.add("s1", 0, pcall("", 0, 0, 2000, 0, 0))
+	s.add("s1", sec, result("", "mcp__watchtower-workbench__get_target", "", 130))
+	s.add("s1", 2*sec, result("", "mcp__watchtower_workbench__list_asks", "", 130))
+	s.add("s1", 3*sec, result("", "mcp__acme__search", "", -1)) // not measured: no share of the growth
+	s.add("s1", 4*sec, pcall("", 100, 2000, 0, 0, 0))
+	parts := []agentlogdb.AgentContextPart{
+		part("s1", "", "tools", 500), part("s1", "", "skills", 1000), part("s1", "", "hooks", 500),
+	}
+	skills := []agentlogdb.AgentSkillListed{
+		{SessionUUID: "s1", Skill: "watchtower-flow", Bytes: 300},
+		{SessionUUID: "s1", Skill: "acme-skill", Bytes: 700},
+	}
+
+	d := spendOf(s, factsOf(s), parts, skills)
+	// the hooks part (500) and the watchtower share of the skills part (300 of 1000)
+	assert.InDelta(t, 800*(r.CacheWrite5m+r.CacheRead), d.Tags.WTBrief, 1e-12)
+	assert.InDelta(t, 100*r.Input, d.Tags.WTTools, 1e-12)
+	assert.InDelta(t, 100*r.Input, d.Categories.Work, 1e-12)
+	assert.Zero(t, d.Tags.BashRead+d.Tags.BashOther)
+}
+
+func TestSpend_NoBaselineIsNotMeasured(t *testing.T) {
+	r := spendRates(t)
+	s := evset{}
+	first := pcall("", 0, 0, 1000, 0, 0)
+	s.add("s1", 0, first)
+	s.add("s1", sec, pcall("", 200, 1000, 0, 0, 0)) // +200 of reminders
+	d := spendOf(s, factsOf(s), nil, nil)
+
+	assert.InDelta(t, first.CostUSD+1000*r.CacheRead, d.Categories.NotMeasured, 1e-12)
+	assert.InDelta(t, 200*r.Input, d.Categories.Instructions, 1e-12)
+	assert.Zero(t, d.Categories.Tooling)
+	assert.Equal(t, int64(1000), cacheRow(d, "session_start").Tokens)
+}
+
+func TestSpend_Codex(t *testing.T) {
+	s := evset{}
+	e := agentlogdb.AgentReportEvent{Kind: "api_call", Name: "gpt-6-sol", Model: "gpt-6-sol", InputTokens: 1000, OutputTokens: 100}
+	e.CostUSD, _ = pricing.CodexCost("gpt-6-sol", 1000, 100, 0, 0)
+	s.add("c1", 0, e)
+	sessions := []agentlogdb.AgentReportSession{{SessionUUID: "c1", Agent: agentlog.AgentCodex, Facts: true}}
+
+	d := spendOf(s, sessions, nil, nil)
+	r, ok := pricing.Rates("gpt-6-sol")
+	require.True(t, ok)
+	assert.InDelta(t, 1000*r.Input, d.Categories.NotMeasured, 1e-12)
+	assert.InDelta(t, 100*r.Output, d.Categories.Output, 1e-12)
+	assert.InDelta(t, e.CostUSD, catSum(d.Categories), 1e-12)
+}
+
+func TestSpend_ZeroCostCall(t *testing.T) {
+	r := spendRates(t)
+	s := evset{}
+	s.add("s1", 0, free("", 0, 0, 1000, 0))
+	s.add("s1", sec, result("", "Read", "a.go", 500))
+	s.add("s1", 2*sec, free("", 0, 1000, 500, 0))   // no price: tokens move, $0
+	s.add("s1", 3*sec, free("", 0, 0, 0, 0))        // no tokens at all
+	s.add("s1", 4*sec, pcall("", 0, 1500, 0, 0, 0)) // the composition still holds the Read
+	parts := []agentlogdb.AgentContextPart{part("s1", "", "tools", 1000)}
+
+	d := spendOf(s, factsOf(s), parts, nil)
+	for _, v := range []float64{d.Categories.Work, d.Categories.Tooling, d.Categories.Instructions, d.Categories.Output, d.Categories.NotMeasured} {
+		assert.False(t, math.IsNaN(v) || math.IsInf(v, 0))
+	}
+	assert.InDelta(t, 1500*r.CacheRead, catSum(d.Categories), 1e-12)
+	assert.Positive(t, d.Categories.Work)
+	assert.Positive(t, d.Categories.Tooling)
+	row := cacheRow(d, "session_start")
+	assert.Equal(t, 1, row.Writes)
+	assert.Zero(t, row.CostUSD)
+
+	// a period of nothing but unpriced calls: zeros, no NaN
+	z := evset{}
+	z.add("z1", 0, free("", 0, 0, 0, 0))
+	zd := spendOf(z, factsOf(z), nil, nil)
+	assert.Zero(t, catSum(zd.Categories))
+	assert.Empty(t, zd.CacheWrites)
+}
+
+func TestSpend_InterleavedLanes(t *testing.T) {
+	r := spendRates(t)
+	s := evset{}
+	s.add("s1", 0, pcall("", 0, 0, 1000, 0, 0))
+	s.add("s1", sec, pcall("a1", 0, 0, 400, 0, 0))
+	s.add("s1", 2*sec, result("", "Read", "a.go", 100))
+	s.add("s1", 3*sec, result("a1", "Bash", "go test", 200))
+	s.add("s1", 4*sec, pcall("", 100, 1000, 0, 0, 0))
+	s.add("s1", 5*sec, pcall("a1", 200, 400, 0, 0, 0))
+	parts := []agentlogdb.AgentContextPart{part("s1", "", "tools", 1000), part("s1", "a1", "system", 400)}
+
+	d := spendOf(s, factsOf(s), parts, nil)
+	assert.InDelta(t, 1400*(r.CacheWrite5m+r.CacheRead), d.Categories.Tooling, 1e-12)
+	assert.InDelta(t, 300*r.Input, d.Categories.Work, 1e-12)
+	assert.Zero(t, d.Categories.Instructions)
+	assert.Equal(t, int64(1000), cacheRow(d, "session_start").Tokens)
+	assert.Equal(t, int64(400), cacheRow(d, "subagent_start").Tokens)
+	assert.InDelta(t, 200*r.Input, d.Tags.BashOther, 1e-12)
+}
+
+func TestSpend_UnknownModelIsNotMeasured(t *testing.T) {
+	r := spendRates(t)
+	unknown := func(in, read, w5 int64) agentlogdb.AgentReportEvent {
+		return agentlogdb.AgentReportEvent{Kind: "api_call", Name: "acme-x", Model: "acme-x", InputTokens: in,
+			CacheReadTokens: read, CacheWrite5mTokens: w5, CostUSD: 1.0, CostEstimated: true}
+	}
+	s := evset{}
+	s.add("s1", 0, unknown(0, 0, 1000))
+	s.add("s1", sec, result("", "Read", "a.go", 500))
+	s.add("s1", 2*sec, unknown(0, 1000, 500))
+	s.add("s1", 3*sec, pcall("", 0, 1500, 0, 0, 0))
+	parts := []agentlogdb.AgentContextPart{part("s1", "", "tools", 1000)}
+
+	d := spendOf(s, factsOf(s), parts, nil)
+	assert.InDelta(t, 2.0, d.Categories.NotMeasured, 1e-12)
+	assert.InDelta(t, 1000*r.CacheRead, d.Categories.Tooling, 1e-12)
+	assert.InDelta(t, 500*r.CacheRead, d.Categories.Work, 1e-12)
+	assert.Equal(t, int64(1000), cacheRow(d, "session_start").Tokens)
+	assert.Zero(t, cacheRow(d, "session_start").CostUSD)
+}
+
+func TestContext_PartAndGrowthCost(t *testing.T) {
+	s := evset{}
+	s.add("s1", 0, pcall("", 0, 0, 2000, 0, 100))
+	s.add("s1", sec, result("", "Bash", "grep", 260))
+	s.add("s1", 2*sec, result("", "Read", "a.go", 260))
+	s.add("s1", 3*sec, pcall("", 300, 2000, 0, 0, 50))
+	s.add("s1", 4*sec, pcall("a1", 0, 0, 800, 0, 10))
+	parts := []agentlogdb.AgentContextPart{
+		part("s1", "", "tools", 1000), part("s1", "", "instructions", 1000), part("s1", "a1", "system", 800),
+	}
+	c := Context(factsOf(s), s, parts, "")
+	attachContextCosts(&c, Spend(factsOf(s), s, parts, nil, noBucket)[""])
+
+	var sum float64
+	for _, ps := range [][]PartShare{c.Baseline.Parts, c.SubagentBaseline.Parts} {
+		for _, p := range ps {
+			assert.Positive(t, p.CostUSD, p.Part)
+			sum += p.CostUSD
+		}
+	}
+	require.NotEmpty(t, c.Growth)
+	for _, g := range c.Growth {
+		assert.Positive(t, g.CostUSD, g.Source)
+		sum += g.CostUSD
+	}
+	assert.LessOrEqual(t, sum, costOf(s)+1e-12)
+	assert.Len(t, c.SubagentBaseline.Parts, 1)
+}
