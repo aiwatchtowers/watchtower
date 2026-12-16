@@ -542,6 +542,35 @@ func TestOrchestratorUndo_FirstGoalCleared(t *testing.T) {
 	assert.Zero(t, fx.count(`SELECT COUNT(*) FROM watchman_criteria WHERE target_id = ?`, target))
 }
 
+// TestOrchestratorUndo_FirstGoalClearRemovesItsFiles: the undo of a first
+// goal deletes the goal's chat and names it to ChatsGone after its commit,
+// so cmd removes the chat's file folder at once (#3014 F1). An undo that
+// writes nothing (the goal changed since) names none.
+func TestOrchestratorUndo_FirstGoalClearRemovesItsFiles(t *testing.T) {
+	fx := newToolFx(t)
+	target := newTarget(t, fx.d, fx.wb, "feature/billing", "todo")
+	id := fx.applied("set_goal", map[string]any{"target_id": target, "goal": "Ship billing", "criteria": []string{"tests pass"}})
+	var conv int64
+	require.NoError(t, fx.d.WithTx(func(tx *sql.Tx) (err error) {
+		conv, err = watchmangoal.ConversationFor(tx, target)
+		return err
+	}))
+
+	res, err := fx.undo(id)
+	require.NoError(t, err)
+	require.True(t, res.Applied, res.Text)
+	assert.Equal(t, [][]int64{{conv}}, fx.fake.chatsGone)
+	assert.Equal(t, []bool{false}, fx.fake.goneLive, "named after the commit")
+
+	other := newTarget(t, fx.d, fx.wb, "feature/refunds", "todo")
+	changed := fx.applied("set_goal", map[string]any{"target_id": other, "goal": "Ship refunds", "criteria": []string{"tests pass"}})
+	fx.ownerGoal(other, "Ship refunds v2", "tests pass")
+	res, err = fx.undo(changed)
+	require.NoError(t, err)
+	require.False(t, res.Applied)
+	assert.Len(t, fx.fake.chatsGone, 1, "a refused undo names no chat")
+}
+
 // TestOrchestratorUndo_FirstGoalChangedKept: an owner edit after the
 // action's first goal keeps that goal; the undo answers changed since.
 func TestOrchestratorUndo_FirstGoalChangedKept(t *testing.T) {

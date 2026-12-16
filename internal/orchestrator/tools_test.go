@@ -70,6 +70,10 @@ type fakeSessions struct {
 	git          watchman.GitRunner // nil = a repository with 7 commits
 	workspace    string             // ToolDeps.Workspace: the limits sidecar's home
 	now          func() time.Time   // nil = the wall clock
+	// chatsGone records ChatsGone's calls; goneLive, whether each named
+	// chat still had its row when the call came (it must not: after commit).
+	chatsGone [][]int64
+	goneLive  []bool
 
 	// close_session's effects: closeFn is Close's answer (nil = a clean
 	// cleanup); closes its calls; notifyErr NotifyClosed's answer,
@@ -245,6 +249,16 @@ func (f *fakeSessions) deps() ToolDeps {
 			Now: f.clock(),
 		},
 		WakeLearner: func() { f.learnerWakes++ },
+		ChatsGone: func(ids []int64) {
+			f.chatsGone = append(f.chatsGone, ids)
+			for _, id := range ids {
+				var live bool
+				if err := f.d.QueryRow(`SELECT EXISTS (SELECT 1 FROM chat_conversations WHERE id = ?)`, id).Scan(&live); err != nil {
+					panic(err)
+				}
+				f.goneLive = append(f.goneLive, live)
+			}
+		},
 	}
 }
 

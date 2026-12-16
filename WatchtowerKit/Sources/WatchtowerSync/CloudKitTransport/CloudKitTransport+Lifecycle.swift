@@ -97,6 +97,14 @@ extension CloudKitTransport {
     /// transport can act on (unlinked, an expired token, throttling) are
     /// handled, not thrown. A successful fetch ends a throttling stretch.
     public func pull() async throws {
+        _ = try await pullReporting()
+    }
+
+    /// `pull`, `.read` only when its zone poll read every zone to its end (board #3119): `.held` when it read nothing
+    /// (no engine, unlinked, throttled before it began) or a zone's poll did not finish (an expired token, a page
+    /// that failed to buffer, a throttle, the engine replaced or the transport stopped meanwhile). A pull that joins a
+    /// running one gets that pull's verdict.
+    public func pullReporting() async throws -> PullReach {
         // One manual fetch at a time: a push fetch running its own fetch
         // ends first (its outcome is the push's), then this pull polls as
         // usual. One still waiting on the engine's run stops waiting and
@@ -111,34 +119,37 @@ extension CloudKitTransport {
             pullJoins += 1
             return try await pullTask.value
         }
-        guard let engine, !isUnlinked else { return }
-        if let throttledUntil, now() < throttledUntil { return }
+        guard let engine, !isUnlinked else { return .held }
+        if let throttledUntil, now() < throttledUntil { return .held }
         // Actor-isolated: the body runs after this job suspends below, so
         // `pullTask` is set before it can clear it.
         let task = Task {
             defer { self.pullTask = nil }
-            try await self.performPull(engine: engine, poll: true)
+            return try await self.performPull(engine: engine, poll: true)
         }
         pullTask = task
-        try await task.value
+        return try await task.value
     }
 
     /// `poll`: the forced zone poll after the engine fetch (`pull()`);
-    /// false for a push's light fetch.
-    func performPull(engine: any SyncEngineDriving, poll: Bool) async throws {
+    /// false for a push's light fetch. `.read` when the poll read every zone (always for no poll, which reads none of
+    /// its own); a link that ended meanwhile is `.held`.
+    @discardableResult
+    func performPull(engine: any SyncEngineDriving, poll: Bool) async throws -> PullReach {
         manualFetchInFlight = true
         parkedEventErrors = []
         do {
-            try await fetchAndHandle(engine: engine, poll: poll)
+            let reach = try await fetchAndHandle(engine: engine, poll: poll)
+            return isUnlinked ? .held : reach
         } catch where isUnlinked {
             // The link ended while this pull ran (the event path or the
             // handling unlinked): `.unlinked` already told the owner, so a
             // leftover zone error is not a new outage.
-            return
+            return .held
         }
     }
 
-    private func fetchAndHandle(engine: any SyncEngineDriving, poll: Bool) async throws {
+    private func fetchAndHandle(engine: any SyncEngineDriving, poll: Bool) async throws -> PullReach {
         let throttleAtStart = throttledUntil
         var thrown: CKError?
         energy?.record(.engineFetch)
@@ -168,9 +179,8 @@ extension CloudKitTransport {
             // A throttle a direct call (#2189) installed while this fetch ran stays.
             clearThrottle(ifStill: throttleAtStart)
         }
-        if poll {
-            try await pollZones(engine: engine)
-        }
+        guard poll else { return .read }
+        return try await pollZones(engine: engine)
     }
 
     /// The poll half of `pull()`: each zone's changes straight from the
@@ -184,15 +194,17 @@ extension CloudKitTransport {
     ///
     /// A pass that buffers every zone up to date also covers an engine
     /// batch that failed to buffer before it started, so it lets the
-    /// engine state be saved again (`saveEngineState`).
-    private func pollZones(engine: any SyncEngineDriving) async throws {
+    /// engine state be saved again (`saveEngineState`). `.read` only for such a pass (board #3119); any zone left
+    /// short — an early stop, a poll error handled (an expired token resets and stops), a page that did not
+    /// buffer, an engine batch that failed to buffer meanwhile — is `.held`.
+    private func pollZones(engine: any SyncEngineDriving) async throws -> PullReach {
         let failuresBefore = engineBufferFailures
         var allZonesUpToDate = true
         for zone in CloudZoneID.allCases {
             var moreComing = true
             while moreComing {
-                guard self.engine === engine, !isUnlinked, !isStopped else { return }
-                if let throttledUntil, now() < throttledUntil { return }
+                guard self.engine === engine, !isUnlinked, !isStopped else { return .held }
+                if let throttledUntil, now() < throttledUntil { return .held }
                 let zoneID = zones.zoneID(for: zone)
                 let page: PolledZoneChanges
                 energy?.record(zone == .data ? .dataZonePoll : .relayZonePoll)
@@ -203,7 +215,7 @@ extension CloudKitTransport {
                     try await handlePollError(error, zone: zone, zoneID: zoneID, engine: engine)
                     break
                 }
-                guard self.engine === engine, !isStopped else { return }
+                guard self.engine === engine, !isStopped else { return .held }
                 // A page that did not reach the buffer keeps the zone's
                 // token (the next pull reads it again); the other zones
                 // are still polled.
@@ -221,9 +233,9 @@ extension CloudKitTransport {
                 }
             }
         }
-        if allZonesUpToDate, engineBufferFailures == failuresBefore {
-            engineBatchUnbuffered = false
-        }
+        guard allZonesUpToDate, engineBufferFailures == failuresBefore else { return .held }
+        engineBatchUnbuffered = false
+        return .read
     }
 
     /// A poll error. An expired token restarts that zone's poll from the

@@ -76,6 +76,7 @@ These edit only `Description` strings and `jsonschema` property descriptions. Na
 ### 4. Pack version and upgrade
 
 - The core becomes pack v30. `testdata/watchtower-workbench-v29.md` and `v29CoreSHA256` are added, so an unedited v29 copy is upgraded and an edited one is kept (DEV-04, the same path as v10…v28).
+- Outcome: the agent bus took v30 on main first, so the lean core shipped as pack **v31**, and main's v30 text joined the adopt list too (`testdata/watchtower-workbench-v30.md`, `v30CoreSHA256`). To stay within the budget with v30's "Other agents of this workbench" section, the bus explanation moved to an `agents` topic (its hard rules stay in the core) and the Blocked and Board language sections moved whole to the `blocked` and `board-language` topics. The core measured 13,948 characters (runes) after the merge.
 - The flow preset does not change.
 - Overlays are rendered after the frontmatter as before, so nothing changes for them.
 

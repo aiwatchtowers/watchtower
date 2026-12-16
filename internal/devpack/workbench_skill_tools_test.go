@@ -114,7 +114,7 @@ func TestWorkbenchSkill_ExplainsBothWorkOnPrompts(t *testing.T) {
 // the tool prefix each agent shows, both ask-the-user tools the guard blocks,
 // and no agent-specific pasted-image path. The text change shipped as pack v7
 // (the pack marker is checked by TestWorkbenchSkill_TeachesFinishingASession).
-// Pack v30 (spec 2026-12-15): the pasted-image line moved to topic images, so
+// Pack v31 (spec 2026-12-15): the pasted-image line moved to topic images, so
 // it is checked in the core plus the guide; the tool spellings stay core.
 func TestSkillText_NamesBothToolSpellings(t *testing.T) {
 	_, body := devpack.WorkbenchSkill()

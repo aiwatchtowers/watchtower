@@ -237,11 +237,18 @@ func PathExtension(name string) string {
 	return ext
 }
 
+// TakesFiles says whether an embedded chat of contextType takes files: the
+// two Watchman chats, which behave as a main chat — a goal chat (#3001) and
+// the project console (#3014). Every other embedded chat (a meeting, a
+// Discuss chat, an Inbox Tune chat) stays refused.
+func TakesFiles(contextType string) bool {
+	return contextType == db.WatchmanGoalContextType || contextType == db.OrchestratorContextType
+}
+
 // attachableConversation is the chat_conversations condition of a chat that
-// takes files: a main chat, or the Watchman goal chat, which behaves as one
-// (#3001). Every other embedded chat (a meeting, a Discuss chat, a project
-// console) stays refused.
-const attachableConversation = `(context_type IS NULL OR context_type = '` + db.WatchmanGoalContextType + `')`
+// takes files: a main chat or one TakesFiles names.
+const attachableConversation = `(context_type IS NULL OR context_type IN ('` +
+	db.WatchmanGoalContextType + `', '` + db.OrchestratorContextType + `'))`
 
 // ConversationDir is ChatAttachmentOwner.conversation(id).directoryName.
 func ConversationDir(conv int64) string {
@@ -279,8 +286,8 @@ func RemoveProjectFiles(root string, project int64) error {
 // pending chat_attachments row (message_id NULL) is inserted. A new file is
 // written to a temporary name and renamed into place; it is removed when the
 // row cannot be written. ErrConversationGone when the conversation does not
-// exist or takes no files: a main chat or a Watchman goal chat only
-// (attachableConversation; spec §1, #3001).
+// exist or takes no files: a main chat or a Watchman chat only
+// (attachableConversation; spec §1, #3001, #3014).
 func SaveAttachment(ctx context.Context, d *db.DB, root string, conv int64, name string, kind AttachmentKind, data []byte, now float64) (int64, error) {
 	return saveAttachment(ctx, d, root, attachmentOwner{dir: ConversationDir(conv), column: "conversation_id", id: conv,
 		insert: `INSERT INTO chat_attachments (conversation_id, project_id, name, mime, size, path, sha256, created_at)
@@ -361,6 +368,12 @@ func saveAttachment(ctx context.Context, d *db.DB, root string, o attachmentOwne
 				_ = os.Remove(path)
 			}
 			if errors.Is(err, o.gone) {
+				// The owner's delete may have removed its folder before this
+				// write made it again: the empty folder goes too (one with
+				// another file in it is refused and stays).
+				if fresh {
+					_ = os.Remove(filepath.Dir(path))
+				}
 				return 0, err
 			}
 			return 0, fmt.Errorf("saving a chat attachment: %w", err)

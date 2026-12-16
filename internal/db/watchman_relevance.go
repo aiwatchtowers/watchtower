@@ -21,6 +21,11 @@ func (db *DB) WatchmanArmedAncestor(targetID int64) (int64, error) {
 	return watchmanArmedAncestorOn(context.Background(), db, targetID)
 }
 
+// WatchmanArmedAncestorIn is WatchmanArmedAncestor read through q.
+func WatchmanArmedAncestorIn(ctx context.Context, q Querier, targetID int64) (int64, error) {
+	return watchmanArmedAncestorOn(ctx, q, targetID)
+}
+
 // watchmanArmedAncestorOn is WatchmanArmedAncestor read through q (a write
 // transaction re-reads it in its own snapshot). The walk has no fixed depth:
 // it carries the ids it visited (",id,id,") and stops, flagged, on the first

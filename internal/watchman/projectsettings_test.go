@@ -29,7 +29,7 @@ func TestIsLoosening_AllPairs(t *testing.T) {
 
 func TestValidProjectSetting(t *testing.T) {
 	assert.Equal(t, map[string][]string{"auto_merge": {"off", "umbrella", "all"}, "review_design": {"me", "watchman"},
-		"review_spec": {"me", "watchman"}, "review_plan": {"me", "watchman"}}, ProjectSettingKeys)
+		"review_spec": {"me", "watchman"}, "review_plan": {"me", "watchman"}, "checkin_every": {"off", "6h", "4h", "3h", "2h", "1h"}}, ProjectSettingKeys)
 	for _, v := range []string{"off", "umbrella", "all"} {
 		assert.NoError(t, ValidProjectSetting("auto_merge", v))
 	}

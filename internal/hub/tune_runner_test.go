@@ -680,10 +680,12 @@ func TestTuneTurn_DraftOnlyOnARuntimeBProvider(t *testing.T) {
 }
 
 // A Watchman chat's turn mounts its own surface, bound to the chat's target,
-// and has no Tune purpose; a provider that runs no CLI child gets no tools.
+// and has no Tune purpose. It mounts its tools under every configured
+// provider: the child decides from the chat's model pick, read once at its
+// start, and drops them on a provider with no CLI child (#3014 D-M4).
 func TestTuneRunner_WatchmanTurnArgv(t *testing.T) {
 	g := newTuneRunnerRig(t)
-	for provider, tools := range map[string]bool{"claude": true, "codex": true, "ollama": false} {
+	for provider, tools := range map[string]bool{"claude": true, "codex": true, "ollama": true} {
 		g.r.c.Provider = func() string { return provider }
 		cmd, _, err := g.r.command(handlers.TuneTurn{ConversationID: 5, ContextType: "watchman_goal", ContextID: "31", TurnID: "hub-K", Text: "x"})
 		if err != nil {
@@ -698,6 +700,76 @@ func TestTuneRunner_WatchmanTurnArgv(t *testing.T) {
 	}
 	if got := slices.Sorted(maps.Keys(composedChats)); !slices.Equal(got, slices.Sorted(slices.Values(chatstore.ComposedContextTypes))) {
 		t.Fatalf("the hub runs %v, the chat store lists %v", got, chatstore.ComposedContextTypes)
+	}
+}
+
+// TestTuneArgv_NeverWatchmanOrigin: the hub runs the owner's turns (phone),
+// never a check-in: no TuneTurn shape gets --turn-origin watchman or
+// --checkin, which only the daemon's check-in spawn passes (#3048 §6).
+func TestTuneArgv_NeverWatchmanOrigin(t *testing.T) {
+	sent := time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)
+	var turns []handlers.TuneTurn
+	for _, ct := range slices.Sorted(maps.Keys(composedChats)) {
+		for _, grants := range []string{"", "none", "typing,start_sessions,permissions"} {
+			turns = append(turns,
+				handlers.TuneTurn{ConversationID: 5, ContextType: ct, ContextID: "31", TurnID: "hub-K", Text: "x", Grants: grants, SentAt: sent},
+				handlers.TuneTurn{ConversationID: 5, ContextType: ct, ContextID: "31", TurnID: "hub-K", Text: "x", Grants: grants,
+					SentAt: sent, Device: "d1", AttachmentIDs: []int64{4, 5}})
+		}
+	}
+	for _, turn := range turns {
+		for _, withTools := range []bool{true, false} {
+			argv := TuneArgv("ws", "/hub/config.yaml", "/hub/watchtower.db", turn, withTools)
+			for i, a := range argv {
+				if a == "--turn-origin" && i+1 < len(argv) && argv[i+1] == "watchman" {
+					t.Errorf("%s tools=%v: argv %q passes the check-in origin", turn.ContextType, withTools, argv)
+				}
+				if a == "--checkin" || strings.HasPrefix(a, "--checkin=") || strings.HasPrefix(a, "--turn-origin=") {
+					t.Errorf("%s tools=%v: argv %q", turn.ContextType, withTools, argv)
+				}
+			}
+		}
+	}
+}
+
+// TestTuneTurn_ModesMapToFlags: an edit and a regenerate of a Watchman goal
+// chat name their message on argv by id only (#3014 D8b, CHAT-04); an edit's
+// new text rides stdin as owner_text, a regenerate's prompt rides stdin with
+// no owner_text (it writes no owner row); a send adds neither flag.
+func TestTuneTurn_ModesMapToFlags(t *testing.T) {
+	g := newTuneRunnerRig(t)
+	for _, c := range []struct {
+		mode, flag string
+		owner      bool
+	}{
+		{"", "", true},
+		{handlers.TuneModeSend, "", true},
+		{handlers.TuneModeEdit, "--edit 41", true},
+		{handlers.TuneModeRegenerate, "--regenerate 41", false},
+	} {
+		text := "the owner's private words"
+		cmd, stdin, err := g.r.command(handlers.TuneTurn{ConversationID: 5, ContextType: "watchman_goal", ContextID: "31", TurnID: "hub-K",
+			Text: text, Mode: c.mode, MessageID: 41})
+		if err != nil {
+			t.Fatal(err)
+		}
+		argv := strings.Join(cmd.Args, " ")
+		if strings.Contains(argv, "private") {
+			t.Fatalf("%s: argv carries the text: %q", c.mode, argv)
+		}
+		if c.flag != "" && !strings.HasSuffix(argv, " "+c.flag) {
+			t.Errorf("%s: argv %q lacks %q", c.mode, argv, c.flag)
+		}
+		if c.flag == "" && (strings.Contains(argv, "--edit") || strings.Contains(argv, "--regenerate")) {
+			t.Errorf("a send: argv %q", argv)
+		}
+		var q struct {
+			Prompt    string  `json:"prompt"`
+			OwnerText *string `json:"owner_text"`
+		}
+		if err := json.Unmarshal(stdin, &q); err != nil || q.Prompt != text || (q.OwnerText != nil) != c.owner {
+			t.Errorf("%s: stdin %s (%v)", c.mode, stdin, err)
+		}
 	}
 }
 

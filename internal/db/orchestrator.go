@@ -214,10 +214,10 @@ func NewestOrchestratorTurn(q Querier, conv int64) (string, error) {
 // the messages of orchestrator conversations older than cutoff, then their
 // turn keys older than cutoff (a goal chat's keys stay with their
 // conversation). chat_messages.parent_id cascades, and real messages form a
-// chain (each reply's parent is the message before it), so the children that
-// stay are re-rooted (parent_id NULL) before their old parent goes.
-// agent_actions rows (the audit) and every other chat stay. It returns the
-// number of messages deleted.
+// chain (each reply's parent is the message before it), so the old rows are
+// detached and the children that stay are re-rooted (parent_id NULL) before
+// the old rows go. agent_actions rows (the audit) and every other chat stay.
+// It returns the number of messages deleted.
 func (db *DB) DeleteOrchestratorHistoryBefore(ctx context.Context, cutoff time.Time) (int64, error) {
 	const old = `SELECT id FROM chat_messages WHERE created_at < ?
 		AND conversation_id IN (SELECT id FROM chat_conversations WHERE context_type = ?)`
@@ -226,8 +226,23 @@ func (db *DB) DeleteOrchestratorHistoryBefore(ctx context.Context, cutoff time.T
 	// BeginTx on ctx, not WithTx: the daemon's retention phase runs under
 	// the cycle's ctx, so a shutdown stops the wait for the write lock too.
 	err := db.withTxContext(ctx, func(tx *sql.Tx) error {
+		convs, err := sweptConsolesTx(ctx, tx, at)
+		if err != nil {
+			return err
+		}
+		// An older binary's unlinked tail is chained first, as the next link
+		// would chain it: tail_floor below then freezes every row with no
+		// parent as a root on purpose.
+		for _, conv := range convs {
+			if err := ChainChatTailTx(ctx, tx, conv); err != nil {
+				return err
+			}
+		}
+		// Every old row is detached too, not only the children that stay:
+		// since 00241 the old rows chain to each other, and a cascade down a
+		// chain deeper than SQLite's trigger depth (1000) fails the DELETE.
 		if _, err := tx.ExecContext(ctx, `UPDATE chat_messages SET parent_id = NULL
-			WHERE parent_id IN (`+old+`) AND id NOT IN (`+old+`)`,
+			WHERE parent_id IS NOT NULL AND (id IN (`+old+`) OR parent_id IN (`+old+`))`,
 			at, OrchestratorContextType, at, OrchestratorContextType); err != nil {
 			return fmt.Errorf("re-rooting the orchestrator messages that stay: %w", err)
 		}
@@ -237,6 +252,23 @@ func (db *DB) DeleteOrchestratorHistoryBefore(ctx context.Context, cutoff time.T
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM chat_messages WHERE id IN (`+old+`)`, at, OrchestratorContextType); err != nil {
 			return fmt.Errorf("deleting old orchestrator messages: %w", err)
+		}
+		// The sweep's survivors that lost their parent are roots on purpose:
+		// a sibling reply re-rooted newer than every linked row must not read
+		// as an older binary's unlinked tail (#3014 D3b, 00243). A leaf that
+		// no longer names a row of the chat (the sweep deleted it) moves to
+		// the newest row that stays, so the path, the replay and the next
+		// link all go on from it instead of from nothing; a leaf that stays
+		// is left alone.
+		for _, conv := range convs {
+			if _, err := tx.ExecContext(ctx, `UPDATE chat_conversations SET
+				tail_floor = (SELECT MAX(id) FROM chat_messages WHERE conversation_id = ?),
+				active_leaf_message_id = CASE WHEN EXISTS (SELECT 1 FROM chat_messages
+					WHERE id = active_leaf_message_id AND conversation_id = ?) THEN active_leaf_message_id
+					ELSE (SELECT MAX(id) FROM chat_messages WHERE conversation_id = ?) END
+				WHERE id = ?`, conv, conv, conv, conv); err != nil {
+				return fmt.Errorf("marking the roots of orchestrator chat %d: %w", conv, err)
+			}
 		}
 		// Console keys only: a Watchman goal chat's keys (its turns record
 		// here too) live as long as its conversation, whose delete cascades.
@@ -251,6 +283,25 @@ func (db *DB) DeleteOrchestratorHistoryBefore(ctx context.Context, cutoff time.T
 		return 0, err
 	}
 	return n, nil
+}
+
+// sweptConsolesTx answers the orchestrator chats with messages older than at.
+func sweptConsolesTx(ctx context.Context, tx *sql.Tx, at float64) ([]int64, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT conversation_id FROM chat_messages WHERE created_at < ?
+		AND conversation_id IN (SELECT id FROM chat_conversations WHERE context_type = ?)`, at, OrchestratorContextType)
+	if err != nil {
+		return nil, fmt.Errorf("reading the orchestrator chats to sweep: %w", err)
+	}
+	defer rows.Close()
+	var convs []int64
+	for rows.Next() {
+		var c int64
+		if err := rows.Scan(&c); err != nil {
+			return nil, fmt.Errorf("reading the orchestrator chats to sweep: %w", err)
+		}
+		convs = append(convs, c)
+	}
+	return convs, rows.Err()
 }
 
 // withTxContext is WithTx with the transaction begun on ctx.

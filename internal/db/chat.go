@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -86,7 +87,9 @@ type ChatOwnerTurn struct {
 
 // ListOwnerChatTurnsSince returns the owner's turns (role='user') on the
 // active branch of every conversation with created_at (REAL unix seconds) at
-// or after since, oldest first. The Swift-owned chat tables may be absent on a
+// or after since, oldest first. A row Watchman wrote (NotWatchmanNoteSQL: a
+// check-in's trigger stands for the schedule, #3048) is no owner's words and
+// is left out. The Swift-owned chat tables may be absent on a
 // CLI-only install: that reads (nil, nil).
 func (db *DB) ListOwnerChatTurnsSince(since time.Time) ([]ChatOwnerTurn, error) {
 	present, err := db.ChatTablesPresent()
@@ -99,7 +102,7 @@ func (db *DB) ListOwnerChatTurnsSince(since time.Time) ([]ChatOwnerTurn, error) 
 	rows, err := db.Query(activeBranchCTE+`SELECT m.conversation_id, m.text, m.created_at
 		FROM chat_messages m
 		JOIN chat_conversations c ON c.id = m.conversation_id
-		WHERE m.role = 'user' AND m.created_at >= ? AND `+ChatNotLiveSlack+` AND `+onActiveBranch+`
+		WHERE m.role = 'user' AND m.created_at >= ? AND `+ChatNotLiveSlack+` AND `+NotWatchmanNoteSQL+` AND `+onActiveBranch+`
 		ORDER BY m.created_at, m.id`, float64(since.Unix()))
 	if err != nil {
 		return nil, fmt.Errorf("listing owner chat turns since: %w", err)
@@ -124,6 +127,16 @@ func (db *DB) ListOwnerChatTurnsSince(since time.Time) ([]ChatOwnerTurn, error) 
 // chat_messages.id, NULL = never; LIVE-01). Every reader that feeds a store that
 // makes chat text lasting applies it.
 const ChatNotLiveSlack = `(c.live_slack_since IS NULL OR m.id < c.live_slack_since)`
+
+// ChatMessageFileNamesSQL is the names of message m's files, joined by ", "
+// in the order they were attached ("" for none): an embedded chat's replay
+// shows an owner message of files only by them (#3014 B5). Only an owner row
+// with blank text reads them (every other row is "" without the subquery);
+// the lookup goes through idx_chat_attachments_conversation, the files of
+// m's own conversation.
+const ChatMessageFileNamesSQL = `CASE WHEN m.role = 'user' AND TRIM(m.text, ' '||char(9, 10, 13)) = ''
+		THEN COALESCE((SELECT group_concat(a.name, ', ' ORDER BY a.id) FROM chat_attachments a
+		WHERE a.conversation_id = m.conversation_id AND a.message_id = m.id), '') ELSE '' END`
 
 // activeBranchCTE yields active_path(id, parent_id): every message on its
 // conversation's active branch (root → active_leaf_message_id). Paired with
@@ -172,32 +185,52 @@ func scanChatMessages(rows *sql.Rows) ([]ChatMessage, error) {
 	return out, rows.Err()
 }
 
+// watchmanChatPath is a Watchman chat's effective path (ChatPathTx), its
+// bounds and its rows read in one read-only transaction, so a link that
+// chains the unlinked tail between the two reads cannot drop the tail.
+func (db *DB) watchmanChatPath(conv int64) ([]ChatMessage, error) {
+	ctx := context.Background()
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, fmt.Errorf("reading the path of conversation %d: %w", conv, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	p, err := ChatPathTx(ctx, tx, conv, 0)
+	if err != nil {
+		return nil, err
+	}
+	on, args := p.OnPathSQL()
+	// #nosec G202 -- chatMessageColumns and on are constant SQL; every value is an argument.
+	rows, err := tx.QueryContext(ctx, `SELECT `+chatMessageColumns+` FROM chat_messages m
+		WHERE m.conversation_id = ? AND `+on+` ORDER BY m.id`, append([]any{conv}, args...)...)
+	if err != nil {
+		return nil, fmt.Errorf("reading the path of conversation %d: %w", conv, err)
+	}
+	return scanChatMessages(rows)
+}
+
 // ActiveChatPath returns the conversation's visible thread, root first: the
 // parent chain of active_leaf_message_id. When the leaf is NULL (a legacy or
 // Discuss conversation) or points at a deleted row, it falls back to every
-// message in id order. An unknown conversation is (nil, nil).
+// message in id order. A Watchman chat (ChatBranches) reads its effective
+// path (ChatPathTx), the rows its replays read. An unknown conversation is
+// (nil, nil).
 func (db *DB) ActiveChatPath(conversationID int64) ([]ChatMessage, error) {
 	var leaf sql.NullInt64
-	err := db.QueryRow(`SELECT active_leaf_message_id FROM chat_conversations WHERE id = ?`, conversationID).Scan(&leaf)
+	var contextType sql.NullString
+	err := db.QueryRow(`SELECT active_leaf_message_id, context_type FROM chat_conversations WHERE id = ?`,
+		conversationID).Scan(&leaf, &contextType)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("reading active leaf of conversation %d: %w", conversationID, err)
 	}
+	if ChatBranches(contextType.String) {
+		return db.watchmanChatPath(conversationID)
+	}
 	if leaf.Valid {
-		rows, err := db.Query(`WITH RECURSIVE path(id, parent_id, depth) AS (
-				SELECT id, parent_id, 0 FROM chat_messages WHERE id = ? AND conversation_id = ?
-				UNION ALL
-				SELECT p.id, p.parent_id, path.depth + 1 FROM chat_messages p
-				JOIN path ON p.id = path.parent_id AND p.id < path.id
-			)
-			SELECT `+chatMessageColumns+` FROM chat_messages m JOIN path ON path.id = m.id
-			ORDER BY path.depth DESC`, leaf.Int64, conversationID)
-		if err != nil {
-			return nil, fmt.Errorf("reading active path of conversation %d: %w", conversationID, err)
-		}
-		out, err := scanChatMessages(rows)
+		out, err := db.ChatPathFrom(conversationID, leaf.Int64)
 		if err != nil || len(out) > 0 {
 			return out, err
 		}

@@ -246,6 +246,7 @@ Workbench
 - Sessions (features/workbench/sessions.md)
 - Terminals in a workbench (features/workbench/terminal.md)
 - Folders and sub-sessions (features/workbench/folders.md)
+- Agents working together (features/workbench/agents-together.md)
 - Workchat (features/workbench/workchat.md)
 - Session report and analytics (features/workbench/session-report.md)
 - Updates and quitting (features/workbench/updates-and-quitting.md)

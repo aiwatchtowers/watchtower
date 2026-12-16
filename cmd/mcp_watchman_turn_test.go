@@ -330,3 +330,62 @@ func newGoalSession(t *testing.T, fx *orchestratorFx, target int64) int64 {
 	require.NoError(t, err)
 	return id
 }
+
+// TestWatchmanTurn_CheckinOnlyFilesCards: a check-in turn (origin watchman,
+// #3048 D4) may only file the goal chat's three proposals, each as a card
+// the owner approves, though their seeded trust is execute (00234); every
+// other write is refused and writes nothing. An owner turn in the same chat
+// keeps its execute trust (#3014).
+func TestWatchmanTurn_CheckinOnlyFilesCards(t *testing.T) {
+	fx, target := newWatchmanTurnFx(t)
+	gate := fx.watchmanGate(t, target, "c1", db.OrchestratorTurnAccess{Origin: orchestrator.OriginWatchman})
+	for _, c := range watchmanSessionCalls {
+		require.ErrorIs(t, gate(c.tool, json.RawMessage(c.args)), orchestrator.ErrCheckinNotAllowed, c.tool)
+	}
+	for _, c := range watchmanOwnCalls {
+		require.NoError(t, gate(c.tool, json.RawMessage(c.args)), c.tool)
+	}
+
+	reg := buildToolRegistry(&config.Config{ActiveWorkspace: "test-ws"}, fx.d)
+	trust, err := reg.Trust("watchman_instruction_set", tools.SurfaceWatchman)
+	require.NoError(t, err)
+	require.Equal(t, tools.TrustExecute, trust, "the seeded trust a check-in must not use")
+
+	fx.turnWith(t, "c2", "user", db.OrchestratorTurnAccess{Origin: orchestrator.OriginWatchman})
+	unlock := fx.holdLock(t, fx.conv)
+	t.Setenv(orchestrator.TurnEnv, "c2")
+	b := fx.watchmanBinding(t, target, "c2")
+	unlock()
+	for _, c := range []struct{ tool, args string }{
+		{"answer_ask", `{"ask":1,"answer":"yes","reason":"unblocks"}`},
+		{"close_session", `{"session":1,"reason":"done"}`},
+	} {
+		_, err := reg.Propose(context.Background(), c.tool, json.RawMessage(c.args), b)
+		require.ErrorContains(t, err, orchestrator.ErrCheckinNotAllowed.Error(), c.tool)
+	}
+	var rows int
+	require.NoError(t, fx.d.QueryRow(`SELECT COUNT(*) FROM agent_actions`).Scan(&rows))
+	require.Zero(t, rows, "a refused write files nothing")
+
+	instruction := func(text string) json.RawMessage {
+		return json.RawMessage(`{"scope":"target","ref_id":` + strconv.FormatInt(target, 10) + `,"text":"` + text + `","reason":"unblocks"}`)
+	}
+	rc, err := reg.Propose(context.Background(), "watchman_instruction_set", instruction("be careful"), b)
+	require.NoError(t, err)
+	assert.Equal(t, "pending", rc.Status, "a check-in's proposal is a card, whatever the trust")
+	var stored int
+	require.NoError(t, fx.d.QueryRow(`SELECT COUNT(*) FROM watchman_instructions`).Scan(&stored))
+	assert.Zero(t, stored, "nothing changes before the owner approves")
+
+	fx.turnWith(t, "t3", "user", db.OrchestratorTurnAccess{Origin: orchestrator.OriginMac})
+	unlock = fx.holdLock(t, fx.conv)
+	t.Setenv(orchestrator.TurnEnv, "t3")
+	owner := fx.watchmanBinding(t, target, "t3")
+	unlock()
+	rc, err = reg.Propose(context.Background(), "watchman_instruction_set", instruction("ship it"), owner)
+	require.NoError(t, err)
+	assert.Equal(t, "applied", rc.Status, "the owner's turn keeps its execute trust: %s", rc.Error)
+	var text string
+	require.NoError(t, fx.d.QueryRow(`SELECT text FROM watchman_instructions WHERE scope = 'target' AND ref_id = ?`, target).Scan(&text))
+	assert.Equal(t, "ship it", text)
+}

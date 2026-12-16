@@ -235,6 +235,18 @@ func withInboxTables(m map[string][]slices.Kind) map[string][]slices.Kind {
 //     purpose, so a mistyped policy never widens what the phone sees.
 //
 // The hub's own device_grant and heartbeat are not in the set.
+// goalChatText says whether a phone may read the Watchman goal chat's text:
+// the gates of the tune_feed record (MobileSync allowed, a Tune wiring whose
+// chat capability is on) and every linked phone holding the chat grant.
+func (c Config) goalChatText() (bool, error) {
+	if c.Mode != policy.MobileAllowed || c.Tune == nil || c.Tune.Available == nil || !c.Tune.Available() {
+		return false, nil
+	}
+	// The alert is one record every phone reads: the text goes only where
+	// every linked phone may read the chat.
+	return c.Store.AllChatPhones()
+}
+
 func All(c Config) (*Set, error) {
 	switch {
 	case c.DB == nil:
@@ -291,7 +303,7 @@ func All(c Config) (*Set, error) {
 		timeline,
 		OwnerAsk(c.DB, now),
 		PermissionRequest(c.DB, c.Live, now),
-		WorkAlert(WorkAlertConfig{DB: c.DB, Store: c.Store, Away: c.Away, Live: c.Live, View: c.View, Now: now}),
+		WorkAlert(WorkAlertConfig{DB: c.DB, Store: c.Store, Away: c.Away, Live: c.Live, View: c.View, Now: now, ChatText: c.goalChatText}),
 		chat,
 		report.Source(),
 	}

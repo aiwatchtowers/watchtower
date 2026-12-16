@@ -88,9 +88,9 @@ const runDirName = ".run"
 var maxSocketPath = len(unix.RawSockaddrUnix{}.Path) - 1
 
 // DefaultSocket is the host socket: SocketEnv when set, else the shared
-// socket in socketDirFor's folder — the user's temp folder on darwin
-// (platform.SocketTempDir: the Desktop's, also without TMPDIR), the
-// uid's /run/user folder or <data root>/.run elsewhere. Off darwin it may
+// socket in socketDirFor's folder — on darwin the per-user temp folder
+// (darwinHostDir: confstr, never TMPDIR, #3134 / ask #2687), the uid's
+// /run/user folder or <data root>/.run elsewhere. Off darwin it may
 // create <data root>/.run (0700), so the host and every client agree on one
 // path; a data root that cannot be determined fails there before /run/user
 // is tried (an ErrRunDirUnusable error).
@@ -106,15 +106,32 @@ func DefaultSocket() (string, error) {
 		}
 		root = r
 	}
-	dir, err := socketDirFor(runtime.GOOS, platform.SocketTempDir(), root, os.Getuid(), os.Lstat)
+	tempDir := ""
+	if runtime.GOOS == "darwin" {
+		tempDir = darwinHostDir(platform.UserTempDir)
+	}
+	dir, err := socketDirFor(runtime.GOOS, tempDir, root, os.Getuid(), os.Lstat)
 	if err != nil {
 		return "", err
 	}
 	return SocketPath(BundleID, dir), nil
 }
 
-// socketDirFor is the folder of the host socket. darwin: tempDir, as the
-// Desktop's Swift twin (testdata/paths.json). Elsewhere it is computed from
+// darwinHostDir is the darwin host socket folder (#3134, ask #2687): the
+// per-user temp folder user reads (confstr _CS_DARWIN_USER_TEMP_DIR), the
+// Desktop's own, whatever TMPDIR says — a client inside an agent session
+// (no TMPDIR) or with another TMPDIR reaches the same host; "/tmp" only
+// when there is no per-user folder (platform logs that once). Swift twin:
+// SessionHostPaths.hostSocketDir (testdata/paths.json "host_dir").
+func darwinHostDir(user func() (string, error)) string {
+	if d, err := user(); err == nil && d != "" {
+		return d
+	}
+	return "/tmp"
+}
+
+// socketDirFor is the folder of the host socket. darwin: tempDir
+// (darwinHostDir's), as the Desktop's Swift twin (testdata/paths.json). Elsewhere it is computed from
 // the uid alone, the same in the host and in every client, and reads no
 // environment variable (a caller's XDG_RUNTIME_DIR may be unset or differ):
 // /run/user/<uid> when stat (an lstat) passes usableRunUser, else

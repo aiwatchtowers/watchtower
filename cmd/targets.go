@@ -735,9 +735,14 @@ func runTargetsDelete(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("listing target #%d's images: %w", id, err)
 	}
 
-	if err := database.DeleteTarget(id); err != nil {
+	chats, err := database.DeleteTargetChats(id)
+	if err != nil {
 		return fmt.Errorf("deleting target #%d: %w", id, err)
 	}
+	// Its Watchman chats went with it (trigger targets_watchman_chat_ad):
+	// their file folders go now (#3014 F2). A turn still writing into one
+	// is refused at its next write and removes what it made (chatstore).
+	removeChatFolders(cfg, chats, cmd.ErrOrStderr())
 	// The image rows went with the target (ON DELETE CASCADE); their stored
 	// copies go unless another target of the project names them (PROJ-02).
 	// A failure leaves only unreferenced files — reported, never undoing

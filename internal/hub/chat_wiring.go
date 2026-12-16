@@ -30,6 +30,12 @@ var chatKinds = []hubslices.Kind{hubslices.KindChatList, hubslices.KindChatFeed,
 	hubslices.KindTuneFeed,
 	hubslices.KindOrchestratorChat}
 
+// grantKinds are the kinds a chat-grant change republishes: the chat kinds
+// and the work alert, whose check-in alert carries the report's text only
+// while every phone holds the grant. A watch-driven chat event leaves the
+// alert alone (no visible change, and a pass writes the alert ledger).
+var grantKinds = append(slices.Clone(chatKinds), hubslices.KindAskAlert)
+
 // chatTickEvery is how often the chat timer looks at what time alone
 // changes (a watch or request ending, a lease going stale, a grant or the
 // capability changing in the sidecar): every slice it changes is
@@ -150,7 +156,7 @@ type chatTimer struct {
 	tune      *sources.ChatWatches
 	held      func(conv int64) (bool, error)
 	fresh     func(nowMS int64) ([]int64, error)
-	grant     func() (bool, error)
+	grant     func() (string, error) // state.Store.ChatGrantState
 	available func() (bool, string)
 	// orch (nil = no orchestrator slices) is an OrchestratorTurnWatch's
 	// Read; a failed read keeps the last state seen.
@@ -186,7 +192,7 @@ func (c *chatTimer) check() {
 	}
 	grant := c.lastGrant
 	if g, err := c.grant(); err == nil {
-		grant = fmt.Sprint(g)
+		grant = g
 	}
 	chat := fmt.Sprintf("%v\x00%v\x00%q\x00%s\x00%s\x00%s", c.watches.ActiveFeeds(now), pages, searches, c.lastLeases, grant,
 		c.tuneLocks(now))
@@ -208,7 +214,7 @@ func (c *chatTimer) check() {
 		}
 		switch {
 		case grant != c.lastGrant && c.grantMoved != nil:
-			c.grantMoved(chatKinds...)
+			c.grantMoved(grantKinds...)
 		case chat != c.lastChat:
 			c.publish(chatKinds...)
 		}

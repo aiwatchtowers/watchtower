@@ -39,6 +39,16 @@ const composeLockWaitEnv = "WATCHTOWER_TEST_COMPOSE_LOCK_WAIT"
 // compose, before the start commit (TestMain).
 const composeDeleteBeforeStartEnv = "WATCHTOWER_TEST_COMPOSE_DELETE_BEFORE_START"
 
+// composeLeafBeforeStartEnv makes a CLI subprocess move its chat's leaf to
+// the row it names after compose, before the start commit (TestMain), as a
+// select landing in between.
+const composeLeafBeforeStartEnv = "WATCHTOWER_TEST_COMPOSE_LEAF_BEFORE_START"
+
+// composeNoteBeforeStartEnv makes a CLI subprocess write a Watchman note
+// (linked under the leaf, as every note writer links it) into its chat after
+// compose, before the start commit (TestMain).
+const composeNoteBeforeStartEnv = "WATCHTOWER_TEST_COMPOSE_NOTE_BEFORE_START"
+
 // composeEnv is a workspace with one Inbox Tune chat (folder 3) and a
 // claude stub that saves the system prompt and the prompt it got
 // (capture/system.txt, capture/prompt.txt). With a release FIFO the stub
@@ -839,11 +849,17 @@ func TestQueryCompose_LockFreedWhenTheProcessDies(t *testing.T) {
 	held, err := fsutil.ProbeLockFile(lock)
 	require.NoError(t, err)
 	assert.True(t, held, "running while the child lives")
+	holder, err := chatstore.TurnLockHolder(lock)
+	require.NoError(t, err)
+	assert.Equal(t, "t1", holder, "the lock names its holder's turn")
 	require.NoError(t, syscall.Kill(-p.cmd.Process.Pid, syscall.SIGKILL))
 	_ = p.wait()
 	held, err = fsutil.ProbeLockFile(lock)
 	require.NoError(t, err)
 	assert.False(t, held, "freed by the child's death")
+	holder, err = chatstore.TurnLockHolder(lock)
+	require.NoError(t, err)
+	assert.Empty(t, holder, "a killed holder's name is ignored")
 }
 
 // TestQueryCompose_ClosedStdoutStillFinalizes: the reader gone under a live
@@ -861,6 +877,9 @@ func TestQueryCompose_ClosedStdoutStillFinalizes(t *testing.T) {
 	held, err := fsutil.ProbeLockFile(e.lockPath(t, e.conv))
 	require.NoError(t, err)
 	assert.False(t, held)
+	b, err := os.ReadFile(e.lockPath(t, e.conv))
+	require.NoError(t, err)
+	assert.Empty(t, b, "the holder clears its name before it unlocks")
 }
 
 // TestQueryPersist_NonComposeTakesNoLock: another embedded surface's
@@ -1106,4 +1125,59 @@ func TestCheckQueryCompose_WatchmanTurnFlags(t *testing.T) {
 	ev := refusedBeforeStart(t, tune, runQuery(t, query(t, "Hi", ptr("Hi"), ""),
 		tune.args(tune.conv, "t1", "--turn-origin", orchestrator.OriginMac)...))
 	assert.Contains(t, ev.Message, "--turn-origin, --turn-grants and --turn-sent-at need --compose orchestrator or watchman_goal")
+}
+
+// TestCheckQueryCompose_CheckinFlags: --turn-origin and its two companions
+// belong to the console and the goal chat, except --turn-origin watchman,
+// which is a Watchman check-in's (#3048 §3, §6) and comes only with
+// --checkin, which comes only with --compose watchman_goal and takes neither
+// companion; a check-in is a new turn of its own, never an edit, a
+// regenerate, a Retry or a send of files.
+func TestCheckQueryCompose_CheckinFlags(t *testing.T) {
+	base := []string{"--persist", "--prompt-stdin", "--events", "v2", "--conversation", "3", "--turn", "t1"}
+	const slot = "2026-12-14T10:00:00Z"
+	cases := []struct {
+		argv []string
+		want string
+	}{
+		{[]string{"--compose", "orchestrator", "--turn-origin", "phone", "--turn-grants", "none", "--turn-sent-at", slot}, ""},
+		{[]string{"--compose", "orchestrator", "--turn-origin", "mac"}, ""},
+		{[]string{"--turn-origin", "mac"}, "need --compose orchestrator or watchman_goal"},
+		{[]string{"--compose", "watchman_goal", "--turn-origin", "mac"}, ""},
+		{[]string{"--compose", "watchman_goal", "--turn-grants", "none"}, ""},
+		{[]string{"--compose", "inbox_tuning", "--turn-sent-at", slot}, "need --compose orchestrator or watchman_goal"},
+		// A check-in.
+		{[]string{"--compose", "watchman_goal", "--turn-origin", "watchman", "--checkin", slot}, ""},
+		{[]string{"--compose", "watchman_goal", "--turn-origin", "watchman", "--checkin", "2026-12-14T12:00:00+02:00"}, ""},
+		{[]string{"--checkin", slot}, "--checkin needs --compose watchman_goal"},
+		{[]string{"--checkin", slot, "--turn-origin", "watchman"}, "--checkin needs --compose watchman_goal"},
+		{[]string{"--compose", "orchestrator", "--turn-origin", "watchman", "--checkin", slot}, "--checkin needs --compose watchman_goal"},
+		{[]string{"--compose", "inbox_tuning", "--turn-origin", "watchman", "--checkin", slot}, "--checkin needs --compose watchman_goal"},
+		{[]string{"--compose", "watchman_goal", "--checkin", slot}, "--checkin needs --turn-origin watchman"},
+		{[]string{"--compose", "watchman_goal", "--turn-origin", "mac", "--checkin", slot}, "--checkin needs --turn-origin watchman"},
+		{[]string{"--compose", "watchman_goal", "--turn-origin", "watchman"}, "--turn-origin watchman needs --checkin"},
+		{[]string{"--compose", "orchestrator", "--turn-origin", "watchman"}, "--turn-origin watchman needs --checkin"},
+		{[]string{"--turn-origin", "watchman"}, "--turn-origin watchman needs --checkin"},
+		{[]string{"--compose", "watchman_goal", "--turn-origin", "watchman", "--checkin", slot, "--turn-grants", "none"}, "--checkin takes no --turn-grants or --turn-sent-at"},
+		{[]string{"--compose", "watchman_goal", "--turn-origin", "watchman", "--checkin", slot, "--turn-sent-at", slot}, "--checkin takes no --turn-grants or --turn-sent-at"},
+		{[]string{"--compose", "watchman_goal", "--turn-origin", "watchman", "--checkin", "today"}, "RFC 3339"},
+		{[]string{"--compose", "watchman_goal", "--turn-origin", "watchman", "--checkin", ""}, "RFC 3339"},
+		{[]string{"--compose", "watchman_goal", "--turn-origin", "watchman", "--checkin", slot, "--edit", "5"}, "--checkin is a turn of its own"},
+		{[]string{"--compose", "watchman_goal", "--turn-origin", "watchman", "--checkin", slot, "--regenerate", "5"}, "--checkin is a turn of its own"},
+		{[]string{"--compose", "watchman_goal", "--turn-origin", "watchman", "--checkin", slot, "--expect-reply", "5"}, "--checkin is a turn of its own"},
+		{[]string{"--compose", "watchman_goal", "--turn-origin", "watchman", "--checkin", slot, "--attachment", "4"}, "--checkin is a turn of its own"},
+	}
+	for _, c := range cases {
+		t.Run(strings.Join(c.argv, " "), func(t *testing.T) {
+			resetAIQueryFlags(t)
+			require.NoError(t, aiQueryCmd.ParseFlags(append(append([]string{}, base...), c.argv...)))
+			require.NoError(t, checkQueryPersist())
+			err := checkQueryCompose(aiQueryCmd)
+			if c.want == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, c.want)
+		})
+	}
 }

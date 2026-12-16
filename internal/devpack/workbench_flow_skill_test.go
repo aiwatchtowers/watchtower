@@ -107,14 +107,15 @@ func TestFlowSkill_SectionsMovedVerbatimFromV8(t *testing.T) {
 }
 
 // Spec §4.1: the core keeps what is true for any process, word for word.
-// Pack v30 (spec 2026-12-15 §1): Setup, Images and the git section moved
-// whole to the guide topic of the same heading; the core keeps each heading
+// Pack v31 (spec 2026-12-15 §1): Setup, Images, the git section, Blocked
+// and Board language moved whole to the guide topic of the same heading (the
+// last two when the agent bus's v30 text joined the core); the core keeps each heading
 // with its trigger line, and the moved text still equals v8's byte for byte.
 func TestWorkbenchSkill_CoreSectionsUnchangedFromV8(t *testing.T) {
 	v8, core := v8Skill(t), string(mustCore())
 	for _, s := range []struct{ heading, topic string }{
 		{"Setup", "setup"}, {"Images", "images"}, {"Keeping the board in step with git", "git"},
-		{"Blocked, or an owner decision is needed", ""}, {"Board language", ""},
+		{"Blocked, or an owner decision is needed", "blocked"}, {"Board language", "board-language"},
 	} {
 		if s.topic == "" {
 			assert.Equal(t, skillSection(t, v8, s.heading), skillSection(t, core, s.heading), s.heading)

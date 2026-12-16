@@ -95,7 +95,8 @@ func countActions(t *testing.T, d *db.DB) int {
 // taking workbench_id; the session tools stay on the project surface only.
 func TestProjectTools_AllOnProjectSurfaceNeverExternal(t *testing.T) {
 	sessionTools := []string{"finish_session", "record_decision", "set_session_target", "annotate_changes", "send_to_session",
-		"start_session", "answer_review_question", "set_cache_folder", "workbench_guide"}
+		"start_session", "answer_review_question", "set_cache_folder", "claim", "post_to_channel", "read_channel",
+		"workbench_guide"}
 	for _, tool := range WorkbenchTools(WorkbenchDeps{}) {
 		if slices.Contains(sessionTools, tool.Name) {
 			assert.Equal(t, []string{"project"}, tool.Surfaces, tool.Name)

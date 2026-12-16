@@ -31,6 +31,10 @@ type CommandDeps struct {
 	// Refresh starts a rebuild of a workbench's Now paragraph
 	// ((*NowRefresher).Refresh): false when one already runs.
 	Refresh func(wb int64) bool
+	// FilesGone removes the files of the attachment rows a Clear deleted,
+	// after its commit; nil = they stay until the chat goes. Filled in cmd,
+	// since this package cannot import chatstore (#3014 F4).
+	FilesGone func(paths []string)
 }
 
 // The hub grants the writes need (link.GrantChat, link.GrantPermissions).
@@ -246,7 +250,10 @@ func undoAnswer(row *db.AgentAction) api.OrchestratorUndoResult {
 // clear deletes every message of the workbench's chat while no turn runs:
 // it holds the compose turn lock (taken without waiting) across the delete,
 // so a turn starting meanwhile waits for it. Action, undo and turn rows
-// stay; the feed shows such actions as cleared.
+// stay; the feed shows such actions as cleared. The sent messages' files go
+// with them: their rows in the transaction (else message_id ON DELETE SET
+// NULL would turn them pending), their files after the commit
+// (FilesGone). Pending files are the composer's and stay.
 func (d CommandDeps) clear(ctx context.Context, c *tower.Ctx, q api.OrchestratorClearRequest) (api.OrchestratorDone, error) {
 	if err := ownerAllowed(ctx, c.Origin, commandGrantChat); err != nil {
 		return api.OrchestratorDone{}, err
@@ -276,6 +283,7 @@ func (d CommandDeps) clear(ctx context.Context, c *tower.Ctx, q api.Orchestrator
 	if clearLocked != nil {
 		clearLocked()
 	}
+	var gone []string
 	_, err = c.Write(ctx, func(tx *sql.Tx) (any, error) {
 		if conv == 0 {
 			return api.OrchestratorDone{}, nil
@@ -290,12 +298,89 @@ func (d CommandDeps) clear(ctx context.Context, c *tower.Ctx, q api.Orchestrator
 		if err != nil {
 			return nil, fmt.Errorf("reading chat %d: %w", conv, err)
 		}
+		if gone, err = deleteSentFilesTx(ctx, tx, conv); err != nil {
+			return nil, err
+		}
+		// Detached first: a parent_id chain deeper than SQLite's trigger
+		// depth would fail the delete's cascade (#3014).
+		if _, err := tx.ExecContext(ctx, `UPDATE chat_messages SET parent_id = NULL
+			WHERE conversation_id = ? AND parent_id IS NOT NULL`, conv); err != nil {
+			return nil, fmt.Errorf("clearing chat %d: %w", conv, err)
+		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM chat_messages WHERE conversation_id = ?`, conv); err != nil {
+			return nil, fmt.Errorf("clearing chat %d: %w", conv, err)
+		}
+		// No row left to be the leaf (#3014 D1b): the next row is a root.
+		if _, err := tx.ExecContext(ctx, `UPDATE chat_conversations SET active_leaf_message_id = NULL WHERE id = ?`, conv); err != nil {
 			return nil, fmt.Errorf("clearing chat %d: %w", conv, err)
 		}
 		return api.OrchestratorDone{}, nil
 	})
+	// Only a committed clear (a replayed request answers errAlreadyDone,
+	// its transaction rolled back) names its files.
+	if err == nil && len(gone) > 0 && d.FilesGone != nil {
+		d.FilesGone(gone)
+	}
 	return api.OrchestratorDone{}, err
+}
+
+// deleteSentFilesTx deletes conv's sent attachment rows and answers the
+// paths no row names any more (a pending row may share a sent one's file,
+// sha256 dedup). A save that meant to share one of them re-checks for a row
+// in its own transaction and writes a fresh file when none is left
+// (chatstore.saveAttachment), so removing these after the commit is safe.
+func deleteSentFilesTx(ctx context.Context, tx *sql.Tx, conv int64) ([]string, error) {
+	rows, err := tx.QueryContext(ctx, `DELETE FROM chat_attachments WHERE conversation_id = ? AND message_id IS NOT NULL
+		RETURNING path`, conv)
+	if err != nil {
+		return nil, fmt.Errorf("clearing chat %d's files: %w", conv, err)
+	}
+	defer func() { _ = rows.Close() }()
+	var paths []string
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			return nil, fmt.Errorf("clearing chat %d's files: %w", conv, err)
+		}
+		if !slices.Contains(paths, p) {
+			paths = append(paths, p)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("clearing chat %d's files: %w", conv, err)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, fmt.Errorf("clearing chat %d's files: %w", conv, err)
+	}
+	if len(paths) == 0 {
+		return nil, nil
+	}
+	// A file is shared only within its own chat (its folder is the chat's,
+	// chatstore.SaveAttachment), so the rows still naming one are this
+	// chat's pending ones: one read over the conversation index.
+	kept, err := tx.QueryContext(ctx, `SELECT DISTINCT path FROM chat_attachments WHERE conversation_id = ?`, conv)
+	if err != nil {
+		return nil, fmt.Errorf("clearing chat %d's files: %w", conv, err)
+	}
+	defer func() { _ = kept.Close() }()
+	named := map[string]bool{}
+	for kept.Next() {
+		var p string
+		if err := kept.Scan(&p); err != nil {
+			return nil, fmt.Errorf("clearing chat %d's files: %w", conv, err)
+		}
+		named[p] = true
+	}
+	if err := kept.Err(); err != nil {
+		return nil, fmt.Errorf("clearing chat %d's files: %w", conv, err)
+	}
+	var gone []string
+	for _, p := range paths {
+		if !named[p] {
+			gone = append(gone, p)
+		}
+	}
+	return gone, nil
 }
 
 // confirm is the phone's answer to a Confirm card of an orchestrator chat:

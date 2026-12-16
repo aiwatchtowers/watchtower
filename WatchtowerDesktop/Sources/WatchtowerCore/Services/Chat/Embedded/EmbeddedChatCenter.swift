@@ -94,7 +94,8 @@ package final class EmbeddedChatCenter {
     /// Releases idle engines no view has shown for `idleTTL`.
     package func sweep(now: Date? = nil) {
         let now = now ?? clock()
-        for (key, engine) in engines where shownCount[key] == nil && !engine.hasPendingWork && !engine.holdsFiles {
+        for (key, engine) in engines where shownCount[key] == nil && !engine.hasPendingWork && !engine.holdsFiles
+                && engine.quotes.isEmpty {
             guard let since = hiddenSince[key], now.timeIntervalSince(since) >= idleTTL else { continue }
             remove(key, quietly: false)
         }

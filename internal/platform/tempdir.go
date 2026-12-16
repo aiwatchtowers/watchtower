@@ -23,6 +23,12 @@ func SocketTempDir() string {
 	return socketTempDir(os.Getenv, userTempDirOnce, os.TempDir)
 }
 
+// UserTempDir is the per-user temp folder (confstr _CS_DARWIN_USER_TEMP_DIR
+// on darwin), read once per process and never from TMPDIR; an error off
+// darwin and on a darwin build without cgo. The session host's socket
+// folder on darwin (#3134, ask #2687).
+func UserTempDir() (string, error) { return userTempDirOnce() }
+
 // userTempDirOnce reads the per-user folder once per process (it never
 // changes). A darwin failure is logged once: the sockets then fall back to
 // os.TempDir() and may disagree with the Desktop, which would bring #3056

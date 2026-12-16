@@ -63,8 +63,8 @@ func TestProj12_BriefIgnoresInheritedRowOfAnotherAgent(t *testing.T) {
 
 	other, err := database.CreateWorkbench("other", t.TempDir())
 	require.NoError(t, err)
-	require.Equal(t, 1, strings.Count(loadWorkbenchBrief(pid, io.Discard, "codex"), watchmanBriefLine), "the same row in a codex brief of its workbench")
-	require.NotContains(t, loadWorkbenchBrief(other, io.Discard, "codex"), watchmanBriefLine, "another workbench")
+	require.Equal(t, 1, strings.Count(loadWorkbenchBrief(pid, io.Discard, "codex", ""), watchmanBriefLine), "the same row in a codex brief of its workbench")
+	require.NotContains(t, loadWorkbenchBrief(other, io.Discard, "codex", ""), watchmanBriefLine, "another workbench")
 }
 
 // Final review E-1: a failed arming read is logged to the hook's stderr
@@ -75,7 +75,7 @@ func TestProj12_BriefWatchmanReadErrorGoesToStderr(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _, _ = database.Exec(`ALTER TABLE watchman_arming_gone RENAME TO watchman_arming`) })
 	var stderr strings.Builder
-	out := loadWorkbenchBrief(pid, &stderr, "claude")
+	out := loadWorkbenchBrief(pid, &stderr, "claude", "")
 	require.NotContains(t, out, watchmanBriefLine)
 	require.Contains(t, stderr.String(), "brief: watchman arming:")
 }

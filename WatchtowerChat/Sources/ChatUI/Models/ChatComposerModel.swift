@@ -42,7 +42,8 @@ public struct ChatQueuedMessage: Identifiable, Equatable {
     var draft: ChatComposerDraft {
         ChatComposerDraft(text: content.draft, quotes: content.quotes, attachments: attachments,
                           mentions: content.mentions, skill: content.skill, hasShellFiles: shellFiles != nil,
-                          frozenFileCount: shellFiles?.names.count ?? 0, clientKey: clientKey)
+                          frozenFileCount: shellFiles?.names.count ?? 0, frozenFileKeys: shellFiles.map { [$0.key] } ?? [],
+                          clientKey: clientKey)
     }
 }
 
@@ -111,6 +112,9 @@ public final class ChatComposerModel {
     public var projectID: Int64?
     /// Editing this owner message instead of sending a new one.
     public var editing: Int64?
+    /// The message being edited has files of its own, which the edit keeps: a blank edit is a message (the Mac's
+    /// `editKeepsFiles`). Set by the shell that starts the edit; an applied send or a cancel clears it.
+    public var editKeepsFiles = false
     public private(set) var isSending = false
     /// The projects a new chat may be started in; set by a shell that shows the project menu (the phone).
     public var newChatChoices: ChatNewChatChoices?
@@ -245,6 +249,7 @@ public final class ChatComposerModel {
         if conversation.isTurnRunning, !queuesSend { return false }
         let files = !attachments.isEmpty || !importing.isEmpty || hasShellAttachments
         return sendText != nil || (files && !filesNeedText && conversation.conversationID != nil)
+            || (editing != nil && editKeepsFiles)
     }
 
     /// The caption over the queued messages: they wait for the answer's end, or for the chat to be reachable.
@@ -352,10 +357,13 @@ public final class ChatComposerModel {
             unanswered = nil
             notice = importRefusal
             draft = Self.remainder(of: draft, after: sentDraft)
-            quotes = []
+            // Only the quotes that went with it: one added while the send was on its way stays (as the text typed
+            // after it does, and as the phone's kept draft settles by quote id).
+            quotes.removeAll { quote in sentQuotes.contains { $0.id == quote.id } }
             attachments = []
             picker.reset()
             editing = nil
+            editKeepsFiles = false
             return true
         case let .refused(code, message)?:
             // Unreachable past the patience: the engine may still have taken it, so the key is kept for a resend.
@@ -870,6 +878,7 @@ public final class ChatComposerModel {
 
     public func cancelEditing() {
         editing = nil
+        editKeepsFiles = false
         draft = ""
     }
 

@@ -67,8 +67,9 @@ var NudgeTable = map[string][]slices.Kind{
 	"tune_start": {slices.KindTuneFeed},
 	"tune_turn": {slices.KindTuneFeed,
 		slices.KindOrchestratorFeed, slices.KindOrchestratorSetup, slices.KindOrchestratorChat},
-	"tune_cancel":       {slices.KindTuneFeed},
-	"tune_feed_request": {slices.KindTuneFeed},
+	"tune_cancel":        {slices.KindTuneFeed},
+	"tune_feed_request":  {slices.KindTuneFeed},
+	"tune_branch_select": {slices.KindTuneFeed},
 	// Watchman mode: a hand-over, or a goal edit of a session armed on no
 	// target, may also make a target and bind the session to it.
 	"watchman_hand_over":        {slices.KindWatchmanSession, "terminal_session", "workbench", "workbench_target"},

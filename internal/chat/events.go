@@ -97,6 +97,10 @@ const (
 	// conversation (another device's turn landed meanwhile), or the lookup
 	// failed; nothing was written.
 	ReasonStaleRetry = "stale_retry"
+	// ReasonBranchMoved: a Watchman chat's leaf moved off the branch the
+	// turn's prompt was built from (a select or a clear landed between the
+	// compose and the start, #3014 D3b); nothing was written.
+	ReasonBranchMoved = "branch_moved"
 	// ReasonAttachmentMissing: a file the owner's message names
 	// (--attachment) is no pending file of the chat (removed, already sent,
 	// another chat's); nothing was written.
@@ -107,6 +111,11 @@ const (
 	// cap); refused before anything was written, with code
 	// CodeAttachmentUnsupported.
 	ReasonAttachmentUnsupported = "attachment_unsupported"
+	// ReasonCheckinStale: a rerun of a Watchman check-in's slot
+	// (--checkin) found the chat gone on past its trigger (an owner turn
+	// after the failed reply); nothing was written and the daemon skips the
+	// slot (#3048 §3).
+	ReasonCheckinStale = "checkin_stale"
 )
 
 // Commands read from stdin.
