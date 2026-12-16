@@ -300,7 +300,7 @@ func BuildOverview(main *db.DB, al *agentlogdb.DB, workbenchID int64, since, now
 		return nil, err
 	}
 	var spend map[string]*DaySpend
-	ov.Context, ov.Skills, spend, err = loadBlocks(al, sessions, allEvents, wb.FolderPath)
+	ov.Context, ov.Skills, spend, err = loadBlocks(al, sessions, allEvents, wb.FolderPath, since, now)
 	if err != nil {
 		return nil, err
 	}
@@ -348,10 +348,10 @@ func BuildOverview(main *db.DB, al *agentlogdb.DB, workbenchID int64, since, now
 // loadBlocks reads the baseline parts and the skill listing of the sessions
 // with the v2 facts and measures the context and skills blocks, the context
 // rows priced by the spend walk of the same sessions (attachContextCosts),
-// and that walk per session (the hints C4–C5); folder is the workbench folder
-// for the disk sizes ("" = none).
+// and that walk per session, its calls in [from, to] (the hints C4–C5; zero =
+// open); folder is the workbench folder for the disk sizes ("" = none).
 func loadBlocks(al *agentlogdb.DB, sessions []agentlogdb.AgentReportSession, events map[string][]agentlogdb.AgentReportEvent,
-	folder string) (ContextReport, SkillsReport, map[string]*DaySpend, error) {
+	folder string, from, to time.Time) (ContextReport, SkillsReport, map[string]*DaySpend, error) {
 	var facts []string
 	for _, s := range sessions {
 		if s.Facts {
@@ -370,9 +370,9 @@ func loadBlocks(al *agentlogdb.DB, sessions []agentlogdb.AgentReportSession, eve
 		}
 	}
 	ctx := Context(sessions, events, parts, folder)
-	measured := slices.DeleteFunc(slices.Clone(sessions), func(s agentlogdb.AgentReportSession) bool { return !contextMeasured(s) })
-	attachContextCosts(&ctx, Spend(measured, events, parts, listing, func(string) string { return "" })[""])
-	return ctx, Skills(sessions, events, parts, listing), SpendBySession(measured, events, parts, listing), nil
+	total, by := walkSpend(sessions, events, parts, listing, from, to)
+	attachContextCosts(&ctx, total)
+	return ctx, Skills(sessions, events, parts, listing), by, nil
 }
 
 // loadTrouble reads the subagents of the sessions with the v2 facts and
@@ -449,7 +449,8 @@ func BuildSession(main *db.DB, al *agentlogdb.DB, workbenchID int64, sessionUUID
 	if err != nil {
 		return nil, err
 	}
-	ctx, skills, spend, err := loadBlocks(al, all[i:i+1], by, folder) // the folder: C1's open_file fix
+	// The whole session (no window): its C4–C5 scale over its own span.
+	ctx, skills, spend, err := loadBlocks(al, all[i:i+1], by, folder, time.Time{}, time.Time{}) // the folder: C1's open_file fix
 	if err != nil {
 		return nil, err
 	}

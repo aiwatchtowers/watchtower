@@ -123,7 +123,8 @@ type HintInput struct {
 
 // Hints runs the rules H1–H7, C1–C5, S1 and T1–T3 over the period and ranks what fired
 // by the estimate: money, then time, then tokens (a stable sort); a hint with
-// no estimate is dropped.
+// no estimate is dropped. Money ranks in one unit, the period's: C4–C5 show
+// theirs a week, so they rank by it scaled back to the period (periodUSD).
 func Hints(in HintInput) []Hint {
 	sessions := hintSessions(in)
 	var all []Hint
@@ -151,10 +152,7 @@ func Hints(in HintInput) []Hint {
 			out[i].Evidence, out[i].MoreEvidence = out[i].Evidence[:evidenceMax], n-evidenceMax
 		}
 	}
-	slices.SortStableFunc(out, func(a, b Hint) int {
-		return cmp.Or(cmp.Compare(b.EstimateUSD, a.EstimateUSD), cmp.Compare(b.EstimateMS, a.EstimateMS),
-			cmp.Compare(b.EstimateTokens, a.EstimateTokens))
-	})
+	rankHints(out, weekScale(in))
 	if out == nil {
 		out = []Hint{}
 	}
@@ -821,26 +819,54 @@ func repeatedReads(in HintInput) []Hint {
 }
 
 // weekScale turns the period's dollars into dollars a week: 7 / its days,
-// from Since (else its first event) to Now, at least one day.
+// at least one day. The period runs from Since to Now; with no Since (a
+// session drill-down, the whole history) it is the events' own span, first
+// to last, so the same sessions scale the same whenever they are opened.
 func weekScale(in HintInput) float64 {
-	start := in.Since
+	start, end := in.Since, in.Now
 	if start.IsZero() {
+		end = time.Time{}
 		for _, evs := range in.Events {
 			for _, e := range evs {
-				if at := tsOf(e); !at.IsZero() && (start.IsZero() || at.Before(start)) {
+				at := tsOf(e)
+				if at.IsZero() {
+					continue
+				}
+				if start.IsZero() || at.Before(start) {
 					start = at
+				}
+				if at.After(end) {
+					end = at
 				}
 			}
 		}
 	}
 	days := 1.0
-	if !start.IsZero() && !in.Now.IsZero() {
-		days = max(in.Now.Sub(start).Hours()/24, 1)
+	if !start.IsZero() && !end.IsZero() {
+		days = max(end.Sub(start).Hours()/24, 1)
 	}
 	return 7 / days
 }
 
-// moneyHint is a hint over a per-session amount and its saving (of): it
+// rankHints sorts hs by money over the period (periodUSD; scale is
+// weekScale's), then time, then tokens, the largest first (a stable sort).
+func rankHints(hs []Hint, scale float64) {
+	slices.SortStableFunc(hs, func(a, b Hint) int {
+		return cmp.Or(cmp.Compare(periodUSD(b, scale), periodUSD(a, scale)), cmp.Compare(b.EstimateMS, a.EstimateMS),
+			cmp.Compare(b.EstimateTokens, a.EstimateTokens))
+	})
+}
+
+// periodUSD is a hint's money estimate over the period: C4–C5 carry theirs
+// a week (weekScale), every other hint over the period.
+func periodUSD(h Hint, scale float64) float64 {
+	if h.ID == "C4" || h.ID == "C5" {
+		return h.EstimateUSD / scale
+	}
+	return h.EstimateUSD
+}
+
+// moneyHint is a hint over a per-session amount in the period and its saving (of): it
 // fires when the sessions' amounts, scaled to a week, add up to minWeek or
 // more; the estimate is their savings scaled to a week, the evidence the
 // sessions by their amount, the largest first. The finding gets the total in
@@ -873,15 +899,31 @@ func moneyHint(in HintInput, id string, of func(*DaySpend) (amount, save float64
 // BashReadUSDMin+ a week; Read, Grep and Glob would save BashReadSaveShare of it.
 func bashReads(in HintInput) []Hint {
 	return moneyHint(in, "C4", func(d *DaySpend) (float64, float64) {
-		return d.Tags.BashRead, d.Tags.BashRead * BashReadSaveShare
+		return d.period.bashRead, d.period.bashRead * BashReadSaveShare
 	}, BashReadUSDMin)
 }
 
 // C5: the cache written again after a pause (pause_5m, pause_1h) or a
 // compaction (after_compaction) cost RewriteUSDMin+ a week; the estimate is
-// what reading those tokens from the cache would have saved.
+// what reading those tokens from the cache would have saved. The advice is
+// for the reasons that wrote: pauses, compactions, or both.
 func cacheRewrites(in HintInput) []Hint {
-	return moneyHint(in, "C5", (*DaySpend).rewrites, RewriteUSDMin)
+	hs := moneyHint(in, "C5", (*DaySpend).rewrites, RewriteUSDMin)
+	if len(hs) == 0 {
+		return nil
+	}
+	var pause, compaction bool
+	for _, d := range in.Spend {
+		pause = pause || d.pauseRewrites() > 0
+		compaction = compaction || d.period.writes[reasonAfterCompaction] > 0
+	}
+	switch {
+	case !pause:
+		hs[0].Action = in.Lang.f("c5.action.compaction")
+	case !compaction:
+		hs[0].Action = in.Lang.f("c5.action.pause")
+	}
+	return hs
 }
 
 // S1: skills listed in the period's measured sessions and never used, once

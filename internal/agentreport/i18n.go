@@ -106,8 +106,12 @@ var msgs = map[string][2]string{
 		"Напиши агенту в CLAUDE.md читать и искать код через Read, Grep и Glob, а не cat, grep или sed в Bash."},
 	"c5.finding": {"The cache was written again after pauses and compactions for %s in the period, %s a week; reading it from the cache would have cost about %s a week less",
 		"Кэш записывался заново после пауз и сжатий на %s за период, %s в неделю; чтение из кэша обошлось бы примерно на %s в неделю дешевле"},
-	"c5.action": {"After a break of more than 5 minutes, start a new session or /clear instead of going on; a long session's whole context is written to the cache again.",
+	"c5.action": {"After a break of more than 5 minutes, start a new session or /clear instead of going on, and split long tasks so they finish before a compaction; either way the whole context is written to the cache again.",
+		"После перерыва дольше 5 минут начинай новую сессию или делай /clear, а не продолжай, и дели длинные задачи, чтобы они кончались до сжатия: в обоих случаях весь контекст заново пишется в кэш."},
+	"c5.action.pause": {"After a break of more than 5 minutes, start a new session or /clear instead of going on; a long session's whole context is written to the cache again.",
 		"После перерыва дольше 5 минут начинай новую сессию или делай /clear, а не продолжай: весь контекст длинной сессии заново пишется в кэш."},
+	"c5.action.compaction": {"Split long tasks into sessions that finish before a compaction, or /clear between tasks; after each compaction the whole context is written to the cache again.",
+		"Дели длинные задачи на сессии, которые кончаются до сжатия, или делай /clear между задачами: после каждого сжатия весь контекст заново пишется в кэш."},
 
 	"s1.label": {"%s a session", "%s за сессию"},
 	"s1.finding": {"%d of %s %s; listing them took %s in %s",
