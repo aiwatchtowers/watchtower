@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"watchtower/internal/config"
+	"watchtower/internal/db"
 	"watchtower/internal/llmusage"
 )
 
@@ -19,8 +20,11 @@ const (
 // — the workspace spool, then the setup spool of the calls made before any
 // config existed (claimed by the first workspace's daemon to import it; the
 // rename under the spool lock gives each line to exactly one workspace) —
-// and once a day deletes the rows past the retention. Errors are logged;
-// the cycle goes on.
+// then, once per local day, rolls the finished days into llm_daily, and once
+// a day deletes the rows past the retention. The prune runs only after
+// today's rollup succeeded, so no call leaves the ledger before its day is
+// kept (AGENTLOG-08); a failed rollup skips the prune and is retried next
+// cycle. Errors are logged; the cycle goes on.
 func (d *Daemon) phaseLLMLedger(ctx context.Context) {
 	if d.db == nil || ctx.Err() != nil {
 		return
@@ -32,12 +36,33 @@ func (d *Daemon) phaseLLMLedger(ctx context.Context) {
 		d.importLLMSpool("setup", llmusage.SpoolPath(root))
 	}
 
-	now := time.Now()
+	now, loc := time.Now(), d.loc
+	if d.llmNow != nil {
+		now = d.llmNow()
+	}
+	if loc == nil {
+		loc = time.Local
+	}
+	today := now.In(loc).Format("2006-01-02")
+	if d.llmRolledDay != today {
+		if err := d.db.RollupLLMDaily(ctx, now, loc); err != nil {
+			d.logger.Printf("llm ledger: daily rollup (prune skipped): %v", err)
+			return
+		}
+		d.llmRolledDay = today
+	}
+
 	if !d.lastLLMPrune.IsZero() && now.Sub(d.lastLLMPrune) < llmLedgerPruneEvery {
 		return
 	}
 	d.lastLLMPrune = now
-	n, err := d.db.PruneLLMCalls(now.Add(-llmLedgerRetention))
+	// Never cut into the rollup's window: across a DST change, 90 × 24 h can
+	// reach past local midnight of its first day.
+	before := now.Add(-llmLedgerRetention)
+	if from := db.LLMDailyFrom(now, loc); before.After(from) {
+		before = from
+	}
+	n, err := d.db.PruneLLMCalls(before)
 	if err != nil {
 		d.logger.Printf("llm ledger: prune: %v", err)
 		return

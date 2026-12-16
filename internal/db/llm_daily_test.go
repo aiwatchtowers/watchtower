@@ -1,0 +1,127 @@
+package db
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/llmusage"
+)
+
+// llmDailyLoc is a non-UTC zone, so a call's local day differs from its UTC one.
+var llmDailyLoc = time.FixedZone("UTC+3", 3*3600)
+
+func usd(v float64) *float64 { return &v }
+
+func costCall(id string, at time.Time, surface, purpose, process string, reported, est *float64) llmusage.Call {
+	c := llmCall(id, at.UTC().Format(time.RFC3339), surface, purpose, process, "m")
+	c.Tokens = llmusage.Tokens{Input: 10, CacheRead: 100, CacheWrite5m: 3, CacheWrite1h: 4, Output: 5, ReportedCostUSD: reported}
+	c.EstCostUSD = est
+	return c
+}
+
+func TestRollupLLMDaily_Idempotent(t *testing.T) {
+	database := OpenTestDB(t)
+	ctx := context.Background()
+	now := time.Date(2026, 12, 16, 10, 0, 0, 0, llmDailyLoc)
+	require.NoError(t, database.InsertLLMCalls([]llmusage.Call{
+		// Reported cost wins when non-zero.
+		costCall("a1", time.Date(2026, 12, 15, 9, 0, 0, 0, llmDailyLoc), "watchtower", "digest", "daemon", usd(0.5), usd(0.4)),
+		// A reported zero falls back to the estimate.
+		costCall("a2", time.Date(2026, 12, 15, 1, 30, 0, 0, llmDailyLoc), "watchtower", "digest", "daemon", usd(0), usd(0.2)),
+		// Untagged: keyed by process; no price = $0.
+		costCall("b1", time.Date(2026, 12, 15, 12, 0, 0, 0, llmDailyLoc), "chat", "", "cli:ai query", nil, nil),
+		// 23:30 local the day before: 20:30 UTC on Dec 14.
+		costCall("c1", time.Date(2026, 12, 14, 23, 30, 0, 0, llmDailyLoc), "workbench", "review.reviewer", "mcp:workbench", nil, usd(1.25)),
+	}))
+
+	require.NoError(t, database.RollupLLMDaily(ctx, now, llmDailyLoc))
+	first, err := database.LLMDaily("2026-01-01", "2026-12-31", nil)
+	require.NoError(t, err)
+	want := []LLMDailyRow{
+		{Day: "2026-12-14", Surface: "workbench", Purpose: "review.reviewer", Calls: 1,
+			InputTokens: 10, CacheReadTokens: 100, CacheWriteTokens: 7, OutputTokens: 5, CostUSD: 1.25},
+		{Day: "2026-12-15", Surface: "chat", Purpose: "process:cli:ai query", Calls: 1,
+			InputTokens: 10, CacheReadTokens: 100, CacheWriteTokens: 7, OutputTokens: 5, CostUSD: 0},
+		{Day: "2026-12-15", Surface: "watchtower", Purpose: "digest", Calls: 2,
+			InputTokens: 20, CacheReadTokens: 200, CacheWriteTokens: 14, OutputTokens: 10, CostUSD: 0.7},
+	}
+	require.Len(t, first, len(want))
+	for i := range want {
+		assert.InDelta(t, want[i].CostUSD, first[i].CostUSD, 1e-9)
+		first[i].CostUSD = want[i].CostUSD
+	}
+	assert.Equal(t, want, first)
+
+	require.NoError(t, database.RollupLLMDaily(ctx, now, llmDailyLoc))
+	second, err := database.LLMDaily("2026-01-01", "2026-12-31", nil)
+	require.NoError(t, err)
+	for i := range second {
+		second[i].CostUSD = want[i].CostUSD
+	}
+	assert.Equal(t, first, second, "a second run writes the same rows")
+
+	// A late call of a finished day is counted on the next run.
+	require.NoError(t, database.InsertLLMCalls([]llmusage.Call{
+		costCall("a3", time.Date(2026, 12, 15, 20, 0, 0, 0, llmDailyLoc), "watchtower", "digest", "daemon", usd(0.3), nil),
+	}))
+	require.NoError(t, database.RollupLLMDaily(ctx, now, llmDailyLoc))
+	rows, err := database.LLMDaily("2026-12-15", "2026-12-15", []string{"watchtower"})
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.Equal(t, 3, rows[0].Calls)
+	assert.InDelta(t, 1.0, rows[0].CostUSD, 1e-9)
+
+	var writtenAt string
+	require.NoError(t, database.QueryRow(`SELECT written_at FROM llm_daily WHERE surface = 'watchtower'`).Scan(&writtenAt))
+	assert.Equal(t, now.UTC().Format(time.RFC3339), writtenAt)
+}
+
+func TestRollupLLMDaily_NeverWritesToday(t *testing.T) {
+	database := OpenTestDB(t)
+	now := time.Date(2026, 12, 16, 10, 0, 0, 0, llmDailyLoc)
+	require.NoError(t, database.InsertLLMCalls([]llmusage.Call{
+		// Today, local midnight on (21:00 UTC the day before).
+		costCall("t1", time.Date(2026, 12, 16, 0, 0, 0, 0, llmDailyLoc), "watchtower", "digest", "daemon", usd(1), nil),
+		costCall("t2", time.Date(2026, 12, 16, 9, 59, 0, 0, llmDailyLoc), "watchtower", "digest", "daemon", usd(1), nil),
+		// Before the 89-day window: left to the prune, not rolled.
+		costCall("o1", time.Date(2026, 9, 17, 23, 0, 0, 0, llmDailyLoc), "watchtower", "digest", "daemon", usd(1), nil),
+		// The window's first day.
+		costCall("w1", time.Date(2026, 9, 18, 0, 0, 0, 0, llmDailyLoc), "watchtower", "digest", "daemon", usd(1), nil),
+	}))
+
+	require.NoError(t, database.RollupLLMDaily(context.Background(), now, llmDailyLoc))
+	rows, err := database.LLMDaily("2000-01-01", "2099-12-31", nil)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.Equal(t, "2026-09-18", rows[0].Day)
+}
+
+func TestLLMDaily_FiltersDaysAndSurfaces(t *testing.T) {
+	database := OpenTestDB(t)
+	now := time.Date(2026, 12, 16, 10, 0, 0, 0, llmDailyLoc)
+	require.NoError(t, database.InsertLLMCalls([]llmusage.Call{
+		costCall("a", time.Date(2026, 12, 13, 9, 0, 0, 0, llmDailyLoc), "watchtower", "x", "daemon", usd(1), nil),
+		costCall("b", time.Date(2026, 12, 14, 9, 0, 0, 0, llmDailyLoc), "workbench", "y", "mcp:workbench", usd(1), nil),
+		costCall("c", time.Date(2026, 12, 15, 9, 0, 0, 0, llmDailyLoc), "chat", "", "cli:ai session", usd(1), nil),
+	}))
+	require.NoError(t, database.RollupLLMDaily(context.Background(), now, llmDailyLoc))
+
+	rows, err := database.LLMDaily("2026-12-14", "2026-12-15", []string{"watchtower", "workbench"})
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.Equal(t, "2026-12-14", rows[0].Day)
+	assert.Equal(t, "workbench", rows[0].Surface)
+
+	rows, err = database.LLMDaily("2026-12-14", "2026-12-15", nil)
+	require.NoError(t, err)
+	assert.Len(t, rows, 2, "nil surfaces = every surface")
+}
+
+func TestLLMDailyFrom_IsLocalMidnight89DaysBack(t *testing.T) {
+	now := time.Date(2026, 12, 16, 10, 0, 0, 0, llmDailyLoc)
+	assert.Equal(t, time.Date(2026, 9, 18, 0, 0, 0, 0, llmDailyLoc), LLMDailyFrom(now, llmDailyLoc))
+}
