@@ -4324,7 +4324,14 @@ CREATE TABLE IF NOT EXISTS watchman_goals (
     judge_runs_day TEXT,                       -- local date of the counter below
     judge_runs     INTEGER NOT NULL DEFAULT 0, -- runs on judge_runs_day; cap 12 a day per goal
     judged_at      TEXT,
-    reached_at     TEXT                        -- set by goal reached (spec §5), cleared by any owner write of the goal
+    reached_at     TEXT,                       -- set by goal reached (spec §5), cleared by any owner write of the goal
+    checkin_due_at TEXT,                       -- when the next check-in is due (00239); NULL = not scheduled yet (the claim schedules an armed goal now + interval)
+    checkin_slot   TEXT,                       -- the due time the claim in flight is for (the slot id); NULL when none
+    checkin_failures INTEGER NOT NULL DEFAULT 0, -- failed runs of the current slot; the third skips the slot
+    checkin_at     TEXT,                       -- the last check-in's digest time: at most when its turn read the digest (where the next digest starts, the push's stamp); the next due counts from the reply instead
+    checkin_ask_id INTEGER,                    -- owner_asks id the last check-in filed, no FK; NULL when none
+    checkin_reply_id INTEGER,                  -- chat_messages id of the last check-in's reply, no FK (the push reads it)
+    checkin_armed_at TEXT                      -- the handover the due time belongs to: the arming target row's armed_at, 'sessions' when only rows below arm it; NULL = not armed
 );
 
 CREATE TABLE IF NOT EXISTS watchman_criteria (

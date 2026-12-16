@@ -33,6 +33,7 @@ import (
 	"watchtower/internal/sessionagent"
 	"watchtower/internal/specreview"
 	"watchtower/internal/tools"
+	"watchtower/internal/watchmangoal"
 
 	"github.com/spf13/cobra"
 )
@@ -101,7 +102,7 @@ var (
 // queryPurposes are the --purpose values ai query accepts: embedded chats
 // whose turns the usage ledger shows apart from the plain chat.
 var queryPurposes = map[string]bool{"spec_review.discuss": true, "review.reviewer": true, "ask.explain": true,
-	"decision.discuss": true, inboxtune.ChatPurpose: true, orchestrator.ChatPurpose: true}
+	"decision.discuss": true, inboxtune.ChatPurpose: true, orchestrator.ChatPurpose: true, watchmangoal.CheckinPurpose: true}
 
 var aiCmd = &cobra.Command{
 	Use:   "ai",
@@ -229,13 +230,17 @@ func init() {
 	aiQueryCmd.Flags().Int64Var(&aiFlagRegenerate, "regenerate", 0,
 		"with --compose watchman_goal|orchestrator: the reply this turn regenerates (no owner_text); refused (stale_retry, nothing written) when it is off the chat's branch")
 	aiQueryCmd.Flags().StringVar(&aiFlagPurpose, "purpose", "",
-		"record this query's LLM calls under this usage purpose (spec_review.discuss, review.reviewer, ask.explain, decision.discuss, inbox_tune.chat, orchestrator.chat); exit 2 on any other value")
+		"record this query's LLM calls under this usage purpose (spec_review.discuss, review.reviewer, ask.explain, decision.discuss, inbox_tune.chat, orchestrator.chat, watchman.checkin); exit 2 on any other value")
 	aiQueryCmd.Flags().StringVar(&aiFlagTurnOrigin, "turn-origin", "",
-		"with --compose orchestrator: where the owner typed the turn (mac | phone); any other value reads only")
+		"with --compose orchestrator: where the owner typed the turn (mac | phone); any other value reads only. "+
+			"watchman: a Watchman check-in, only with --checkin")
 	aiQueryCmd.Flags().StringVar(&aiFlagTurnGrants, "turn-grants", "",
 		"with --turn-origin phone: what this phone may do (a comma list of typing, start_sessions, permissions, or none)")
 	aiQueryCmd.Flags().StringVar(&aiFlagTurnSentAt, "turn-sent-at", "",
 		"with --turn-origin phone: when the phone sent the turn (RFC 3339); a turn older than 10 minutes reads only")
+	aiQueryCmd.Flags().StringVar(&aiFlagCheckin, "checkin", "",
+		"with --compose watchman_goal --turn-origin watchman: the turn is the Watchman check-in of this slot (RFC 3339); "+
+			"stdin carries no owner_text, the turn writes the slot's trigger row or reruns it")
 }
 
 // queryContext tags ctx with the --purpose value for the LLM usage ledger.
@@ -332,6 +337,15 @@ func queryInput(args []string, stdin io.Reader) (prompt, systemPrompt string, er
 	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
 		// A second object or stray bytes: the writer is not the one we expect.
 		return "", "", errors.New("--prompt-stdin: unexpected data after the query object")
+	}
+	if aiFlagCheckin != "" {
+		// A check-in's text is its trigger row's (db.CheckinTriggerText):
+		// stdin carries no owner text, and its prompt, if any, is not read.
+		if q.OwnerText != nil {
+			return "", "", errors.New("--prompt-stdin: --checkin takes no owner_text")
+		}
+		aiQueryOwnerText, aiQueryRetryWithoutText = nil, false
+		return q.Prompt, q.SystemPrompt, nil
 	}
 	if q.Prompt == "" && !filesOnlyQuery(q.OwnerText) {
 		// An empty prompt means the delivery failed: never run without it.

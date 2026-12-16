@@ -58,6 +58,7 @@ enum WatchmanChatSurface {
             proposedProvider: { pick?.effectiveProvider },
             pinnedProvider: { pick?.pickedProvider },
             isNote: isNote,
+            retryNeedsLeaf: WatchmanChatMark.isCheckinTrigger,
             attachments: true,
             filesNeedText: false,
             quotes: true,
@@ -138,6 +139,11 @@ final class WatchmanChat {
         guard let id = marks.first(where: { $0.value == .decision(item: item) })?.key,
               engine.messages.contains(where: { $0.id == id }) else { return nil }
         return id
+    }
+
+    /// The check-in trigger rows, known from each row's own key: hidden from the first render, before any notes read.
+    var checkinTriggers: Set<Int64> {
+        Set(engine.messages.filter { WatchmanChatMark.isCheckinTrigger($0.message) }.map(\.id))
     }
 
     /// The newest goal-reached report: only that one draws as the report card.

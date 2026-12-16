@@ -87,6 +87,8 @@ struct WatchmanProjectSettingsContent: View {
                 Divider()
                 mergeRow
                 Divider()
+                checkinRow
+                Divider()
                 goalRow
                 Divider()
                 limitsRow
@@ -138,6 +140,18 @@ struct WatchmanProjectSettingsContent: View {
         } control: {
             if model.isSaving { ProgressView().controlSize(.small) }
             WatchmanMergeMenu(choice: model.mergeChoice) { choice in Task { await model.setMerge(choice) } }
+                .disabled(model.isSaving || model.rows == nil)
+        }
+    }
+
+    // MARK: - Progress report
+
+    private var checkinRow: some View {
+        WatchmanSetupRow(title: Copy.progressReport) {
+            small(Copy.progressReportCaption)
+            if let error = model.checkinError { WatchmanErrorLine(text: error) }
+        } control: {
+            WatchmanCheckinMenu(value: model.checkinEvery) { value in Task { await model.setCheckinEvery(value) } }
                 .disabled(model.isSaving || model.rows == nil)
         }
     }
@@ -276,6 +290,32 @@ struct WatchmanProjectSettingsContent: View {
 
     private func warning(_ text: String) -> some View {
         Text(text).font(.caption).foregroundStyle(Tone.warning).fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// How often Watchman reports on a handed-over goal, as a menu pill. Picking
+/// the checked one is a pick too: it gives a project on the default its own
+/// value.
+struct WatchmanCheckinMenu: View {
+    let value: WatchmanCheckinEvery?
+    let onPick: (WatchmanCheckinEvery) -> Void
+
+    private typealias Copy = WatchmanSetupCopy
+
+    var body: some View {
+        Menu {
+            ForEach(WatchmanCheckinEvery.allCases, id: \.self) { item in
+                Toggle(Copy.checkin(item), isOn: Binding(get: { value == item }, set: { _ in onPick(item) }))
+            }
+        } label: {
+            MenuLabel(text: value.map(Copy.checkinPill) ?? "—", systemImage: "clock", color: Tone.status("gray"))
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .accessibilityLabel(Copy.progressReport)
+        .accessibilityValue(value.map(Copy.checkin) ?? "")
     }
 }
 

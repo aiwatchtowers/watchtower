@@ -671,10 +671,11 @@ func (h *Handlers) tuneStartOutcome(ctx context.Context, conv int64, ctxType, tu
 		return failed(reasonConversationBusy, chatBusyMessage)
 	case st.Errored && st.Reason == chat.ReasonNotFound:
 		return failed(reasonNotFound, chatGoneMessage)
-	case st.Errored && (st.Reason == chat.ReasonStaleRetry || st.Reason == chat.ReasonBranchMoved):
-		// An edit or a regenerate whose message left the branch, or a
-		// select that moved the chat while the child composed: nothing
-		// was written, the phone reloads the feed.
+	case st.Errored && (st.Reason == chat.ReasonStaleRetry || st.Reason == chat.ReasonBranchMoved || st.Reason == chat.ReasonCheckinStale):
+		// An edit or a regenerate whose message left the branch, a
+		// select that moved the chat while the child composed, or a
+		// rerun of a check-in's reply the chat went on past (#3048 §3):
+		// nothing was written, the phone reloads the feed.
 		msg := st.Message
 		if msg == "" {
 			msg = tuneFormStaleMessage

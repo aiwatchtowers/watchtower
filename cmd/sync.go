@@ -1395,6 +1395,7 @@ func wireWatchmanTwin(d *daemon.Daemon, cfg *config.Config, database *db.DB) (cl
 	start, stop, startIn := watchmanStarts(port)
 	d.SetWatchmanTwin(answerer, port.Live, start, stop, startIn, watchmanSessionFeed(database))
 	d.SetWatchmanJudge(watchmanJudgeDeps(cfg, database))
+	d.SetWatchmanCheckin(watchmanCheckinDeps(cfg, database))
 	return func() { _ = port.Close() }
 }
 

@@ -1014,7 +1014,7 @@ func (h *hubRuntime) handle(r ControlRequest, pl *pairListener) ControlAnswer {
 			// The chat slices publish only while a phone holds the grant; a
 			// sidecar write changes no watchtower.db row. A revoked grant's
 			// records go at once, past a kind's failure backoff.
-			h.publishPastRetry(chatKinds...)
+			h.publishPastRetry(grantKinds...)
 		}
 		on := r.On
 		return ControlAnswer{OK: true, DeviceID: strings.ToUpper(r.Device), Grant: r.Grant, Allowed: &on}

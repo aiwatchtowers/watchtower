@@ -87,7 +87,9 @@ type ChatOwnerTurn struct {
 
 // ListOwnerChatTurnsSince returns the owner's turns (role='user') on the
 // active branch of every conversation with created_at (REAL unix seconds) at
-// or after since, oldest first. The Swift-owned chat tables may be absent on a
+// or after since, oldest first. A row Watchman wrote (NotWatchmanNoteSQL: a
+// check-in's trigger stands for the schedule, #3048) is no owner's words and
+// is left out. The Swift-owned chat tables may be absent on a
 // CLI-only install: that reads (nil, nil).
 func (db *DB) ListOwnerChatTurnsSince(since time.Time) ([]ChatOwnerTurn, error) {
 	present, err := db.ChatTablesPresent()
@@ -100,7 +102,7 @@ func (db *DB) ListOwnerChatTurnsSince(since time.Time) ([]ChatOwnerTurn, error) 
 	rows, err := db.Query(activeBranchCTE+`SELECT m.conversation_id, m.text, m.created_at
 		FROM chat_messages m
 		JOIN chat_conversations c ON c.id = m.conversation_id
-		WHERE m.role = 'user' AND m.created_at >= ? AND `+ChatNotLiveSlack+` AND `+onActiveBranch+`
+		WHERE m.role = 'user' AND m.created_at >= ? AND `+ChatNotLiveSlack+` AND `+NotWatchmanNoteSQL+` AND `+onActiveBranch+`
 		ORDER BY m.created_at, m.id`, float64(since.Unix()))
 	if err != nil {
 		return nil, fmt.Errorf("listing owner chat turns since: %w", err)

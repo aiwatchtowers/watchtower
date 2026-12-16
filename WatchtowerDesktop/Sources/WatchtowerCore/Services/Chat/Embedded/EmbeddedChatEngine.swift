@@ -641,14 +641,18 @@ package final class EmbeddedChatEngine {
         // A newer reply, or one written later with an earlier created_at
         // (the Retry's reply is no longer the last written), drops it.
         let retriedIsLastWritten = retryReplyID.map(isLastWrittenReply) ?? true
-        if newest.id != retryReplyID || !retriedIsLastWritten, lastRequest != nil || canRetry {
+        let owner = messages.last { $0.message.isUser && $0.id < newest.id }?.message
+        // A reply the CLI reruns only from the chat's last row (a check-in's) loses its Retry to any row after it,
+        // a note too.
+        let offLeaf = owner.map(spec.retryNeedsLeaf) == true && messages.last?.id != newest.id
+        if newest.id != retryReplyID || !retriedIsLastWritten || offLeaf, lastRequest != nil || canRetry {
             lastRequest = nil
             canRetry = false
             appliedBeforeFailure = []
         }
-        guard !turnHeldElsewhere, !canRetry, lastRequest == nil, newest.status == "error",
+        guard !turnHeldElsewhere, !canRetry, lastRequest == nil, !offLeaf, newest.status == "error",
               ChatErrorPresentation.isRetryable(newest.errorCode), isLastWrittenReply(newest.id),
-              let owner = messages.last(where: { $0.message.isUser && $0.id < newest.id })?.message else { return }
+              let owner else { return }
         lastRequest = TurnRequest(ownerText: nil, basePrompt: owner.text, carriedFollowUps: [],
                                   previousOwnerMessageAt: nil)
         lastRequest?.retriesFiles = holdsFiles(owner)

@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -70,6 +71,20 @@ func orchestratorContextID(ctx context.Context, d *db.DB, conv int64) (string, e
 // --turn-grants, --turn-sent-at): what its tools may write
 // (orchestrator.ParseAccess).
 var aiFlagTurnOrigin, aiFlagTurnGrants, aiFlagTurnSentAt string
+
+// aiFlagCheckin is --checkin: the slot (RFC 3339) of the Watchman check-in
+// this turn is (#3048 §3); checkQueryCompose parses it into checkinSlot.
+var aiFlagCheckin string
+
+// checkinSlot is --checkin's slot; zero for any other turn.
+var checkinSlot time.Time
+
+// checkinGoal is a check-in's goal: its chat's target (beginCompose).
+var checkinGoal int64
+
+// checkinTrigger is the slot's trigger row a check-in's compose found under
+// the turn lock (chatstore.CheckinTrigger); 0 = the turn writes it.
+var checkinTrigger int64
 
 // ownerTurnCompose reports whether a --compose kind's turns are keyed with
 // the owner's access (orchestrator_turns): the console's, whose every write
@@ -156,9 +171,36 @@ func composeOrchestrator(ctx context.Context, d *db.DB, conv int64, turnID, text
 // turn with no workbench (tools.ResolveChatWorkbench).
 func composeWatchmanGoal(ctx context.Context, d *db.DB, conv int64, turnID, text string, ownerRow, withTools bool,
 	logf func(string, ...any)) (system, prompt string, err error) {
+	if aiFlagCheckin != "" {
+		return composeCheckin(ctx, d, conv, turnID, checkinTrigger, checkinGoal, checkinSlot, withTools, false, logf)
+	}
 	from, formAnchor, err := composeFrom(ctx, d, conv, ownerRow)
 	if err != nil {
 		return "", "", err
+	}
+	if from > 0 {
+		// An owner's Retry or Regenerate of a check-in's reply reruns that
+		// check-in (#3048 §3): its owner is the trigger.
+		key, err := chatstore.CheckinKeyOf(ctx, d, conv, from)
+		if err != nil {
+			return "", "", err
+		}
+		if goal, slot, ok := db.ParseCheckinTriggerKey(key); ok {
+			// It never hides a newer row (any, a note included); the start
+			// checks again in its transaction.
+			reply := aiFlagRegenerate
+			if reply == 0 {
+				reply = aiFlagExpectReply
+			}
+			if err := chatstore.CheckinRerunStale(ctx, d, conv, from, reply); err != nil {
+				return "", "", err
+			}
+			system, prompt, err = composeCheckin(ctx, d, conv, turnID, from, goal, slot, withTools, true, logf)
+			if err == nil && formAnchor.Row != 0 {
+				composedAnchor = formAnchor
+			}
+			return system, prompt, err
+		}
 	}
 	system, prompt, workbench, anchor, err := watchmangoal.Compose(ctx, d, conv, turnID, text, from, !ownerRow, withTools,
 		sessionActivity(d, os.Stderr), composeLive, logf)
@@ -169,14 +211,55 @@ func composeWatchmanGoal(ctx context.Context, d *db.DB, conv int64, turnID, text
 	if formAnchor.Row != 0 {
 		composedAnchor = formAnchor
 	}
+	pinGoalTurn(withTools, workbench)
+	return system, prompt, nil
+}
+
+// pinGoalTurn is what a composed goal chat turn fixes for its MCP child and
+// its key: with tools, the workbench its target is on now (--chat-workbench;
+// the pin comes from the snapshot the prompt was built from, so the prompt
+// and the MCP child's workbench never disagree, and a target moved after it
+// resolves to no workbench there, ResolveChatWorkbench), and the clock its
+// key records (orchestratorTurnClock).
+func pinGoalTurn(withTools bool, workbench int64) {
 	if withTools {
-		// The pin comes from the snapshot the prompt was built from, so the
-		// prompt and the MCP child's workbench never disagree; a target moved
-		// after it resolves to no workbench there (ResolveChatWorkbench).
 		aiFlagChatWorkbench = workbench
 	}
 	orchestratorTurnClock = orchestratorTurnNow()
-	return system, prompt, nil
+}
+
+// composeCheckin composes goal's check-in for slot (#3048 §3): the trigger
+// row is the turn's owner message (db.CheckinTriggerText; a Watchman note,
+// so no replay reads it), the replay walks from trigger (a rerun of the slot,
+// the daemon's or an owner's Retry or Regenerate of its reply: the earlier
+// replies stay out) or from the leaf (0, the slot's first run), and the
+// system prompt gets the check-in section with the digest since the slot's
+// last report. ownerRerun: an owner's Retry or Regenerate, whose prompt asks
+// in plain text (nothing files the owner-ask fence on that path).
+func composeCheckin(ctx context.Context, d *db.DB, conv int64, turnID string, trigger, goal int64, slot time.Time, withTools, ownerRerun bool,
+	logf func(string, ...any)) (system, prompt string, err error) {
+	section, err := watchmangoal.CheckinSection(ctx, d, goal, slot, withTools, ownerRerun)
+	if err != nil {
+		return "", "", fmt.Errorf("check-in: %w", err)
+	}
+	// The daemon's run composes with the check-in's tool rules (only
+	// cards, D4); an owner's rerun is the owner's turn and keeps theirs.
+	var workbench int64
+	var anchor db.ChatAnchor
+	activity := sessionActivity(d, os.Stderr)
+	if ownerRerun {
+		system, prompt, workbench, anchor, err = watchmangoal.ComposeCheckinRerun(ctx, d, conv, turnID, trigger,
+			withTools, activity, composeLive, logf)
+	} else {
+		system, prompt, workbench, anchor, err = watchmangoal.ComposeCheckin(ctx, d, conv, turnID, trigger, withTools,
+			activity, composeLive, logf)
+	}
+	if err != nil {
+		return "", "", err
+	}
+	composedAnchor = anchor
+	pinGoalTurn(withTools, workbench)
+	return system + "\n\n" + section, prompt, nil
 }
 
 // composedAnchor is what a composed turn's replay read: the tree row it
@@ -272,10 +355,16 @@ func checkQueryCompose(cmd *cobra.Command) error {
 		if cmd.Flags().Changed("edit") || cmd.Flags().Changed("regenerate") {
 			return fmt.Errorf("--edit and --regenerate need --compose %s or %s", db.WatchmanGoalContextType, db.OrchestratorContextType)
 		}
+		if err := checkQueryCheckin(cmd); err != nil {
+			return err
+		}
 		if turnFlagsChanged(cmd) {
 			return turnFlagsRefused()
 		}
 		return nil
+	}
+	if err := checkQueryCheckin(cmd); err != nil {
+		return err
 	}
 	kind, known := composeKinds[aiFlagCompose]
 	switch {
@@ -301,6 +390,40 @@ func checkQueryCompose(cmd *cobra.Command) error {
 	}
 	return nil
 }
+
+// checkQueryCheckin checks --checkin and --turn-origin watchman, which come
+// together and only in a Watchman goal chat (#3048 §3, §6): only the
+// daemon's check-in passes them. A check-in is a new turn of its own, never
+// an edit, a regenerate, a Retry or a send of files. It parses the slot into
+// checkinSlot.
+func checkQueryCheckin(cmd *cobra.Command) error {
+	checkinSlot = time.Time{}
+	checkin := cmd.Flags().Changed("checkin")
+	switch {
+	case !checkin && aiFlagTurnOrigin == orchestrator.OriginWatchman:
+		return errors.New("--turn-origin watchman needs --checkin")
+	case !checkin:
+		return nil
+	case aiFlagCompose != db.WatchmanGoalContextType:
+		return fmt.Errorf("--checkin needs --compose %s", db.WatchmanGoalContextType)
+	case aiFlagTurnOrigin != orchestrator.OriginWatchman:
+		return errors.New("--checkin needs --turn-origin watchman")
+	case cmd.Flags().Changed("turn-grants") || cmd.Flags().Changed("turn-sent-at"):
+		return errors.New("--checkin takes no --turn-grants or --turn-sent-at: the check-in turn is limited to the three proposal tools, always filed as cards")
+	case cmd.Flags().Changed("edit") || cmd.Flags().Changed("regenerate") || cmd.Flags().Changed("expect-reply") ||
+		len(aiFlagAttachments) > 0:
+		return errors.New("--checkin is a turn of its own: --edit, --regenerate, --expect-reply and --attachment are refused")
+	}
+	slot, err := time.Parse(time.RFC3339, aiFlagCheckin)
+	if err != nil {
+		return fmt.Errorf("--checkin takes the slot as an RFC 3339 time, got %q", aiFlagCheckin)
+	}
+	checkinSlot = slot.UTC()
+	return nil
+}
+
+// checkinKey is the check-in's trigger key.
+func checkinKey() string { return db.CheckinTriggerKey(checkinGoal, checkinSlot) }
 
 func turnFlagsChanged(cmd *cobra.Command) bool {
 	return cmd.Flags().Changed("turn-origin") || cmd.Flags().Changed("turn-grants") || cmd.Flags().Changed("turn-sent-at")
@@ -337,6 +460,11 @@ func beginCompose(ctx context.Context, cfg *config.Config, dbPath, text string) 
 	contextID, err := kind.ContextID(ctx, database, aiFlagConversation)
 	if err != nil {
 		return nil, composeNotFound(fmt.Errorf("--compose: %w", err))
+	}
+	if aiFlagCheckin != "" {
+		if checkinGoal, err = strconv.ParseInt(contextID, 10, 64); err != nil {
+			return nil, fmt.Errorf("--compose: the check-in's goal %q: %w", contextID, err)
+		}
 	}
 	// The tools act on the context they are bound to: it is the
 	// conversation's.
@@ -410,14 +538,28 @@ func beginCompose(ctx context.Context, cfg *config.Config, dbPath, text string) 
 // composeLocked is beginCompose's work under the lock: the turn-id dedupe
 // (a second child for one key waits on the first) and the prompts.
 func composeLocked(ctx context.Context, database *db.DB, kind composeKind, text string) (*composedTurn, error) {
-	composedAnchor, composedFormFrom = db.ChatAnchor{}, 0
-	exists, err := chatstore.EmbeddedTurnExists(ctx, database, aiFlagConversation, aiFlagTurn)
-	if err != nil {
-		return nil, fmt.Errorf("--compose: %w", err)
+	composedAnchor, composedFormFrom, checkinTrigger = db.ChatAnchor{}, 0, 0
+	if aiFlagCheckin != "" {
+		// The slot's trigger row carries the turn id a rerun reuses: a
+		// rerun is found by it, a slot with its reply takes no turn.
+		var err error
+		checkinTrigger, err = chatstore.CheckinTrigger(ctx, database, aiFlagConversation, checkinKey(), aiFlagTurn)
+		if err != nil {
+			return nil, composeNotFound(fmt.Errorf("--compose: %w", err))
+		}
 	}
-	if !exists && ownerTurnCompose(aiFlagCompose) {
+	exists := false
+	if checkinTrigger == 0 {
+		var err error
+		if exists, err = chatstore.EmbeddedTurnExists(ctx, database, aiFlagConversation, aiFlagTurn); err != nil {
+			return nil, fmt.Errorf("--compose: %w", err)
+		}
+	}
+	if !exists && checkinTrigger == 0 && ownerTurnCompose(aiFlagCompose) {
 		// A keyed turn's key outlives Clear (orchestrator_turns), so a
-		// resend after Clear is found too.
+		// resend after Clear is found too. A check-in's rerun reuses its
+		// trigger's turn id, whose key its first run recorded.
+		var err error
 		_, exists, err = db.OrchestratorTurn(database, aiFlagConversation, aiFlagTurn)
 		if err != nil {
 			return nil, fmt.Errorf("--compose: %w", err)
@@ -486,6 +628,16 @@ func composeNotFound(err error) error {
 		// Not retryable: the edit has nothing to send.
 		return &composeRefusal{chat.Event{Type: chat.EventError, TurnID: v2TurnID(), Code: chat.CodeInternal,
 			Message: editEmptyMessage}}
+	}
+	if errors.Is(err, chatstore.ErrCheckinDone) {
+		return &composeRefusal{chat.Event{Type: chat.EventError, TurnID: v2TurnID(), Code: chat.CodeInternal,
+			Reason: chat.ReasonTurnExists, Message: "This check-in already has its reply."}}
+	}
+	if errors.Is(err, chatstore.ErrCheckinStale) {
+		// The owner chatted past the failed check-in: a rerun would hide
+		// their turns; the daemon skips the slot.
+		return &composeRefusal{chat.Event{Type: chat.EventError, TurnID: v2TurnID(), Code: chat.CodeInternal,
+			Reason: chat.ReasonCheckinStale, Message: "The chat went on past this check-in."}}
 	}
 	if errors.Is(err, chatstore.ErrQuotaStopped) {
 		// Not retryable: the provider's quota stopped the reply; that turn

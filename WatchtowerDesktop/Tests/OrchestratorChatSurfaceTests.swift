@@ -22,6 +22,9 @@ final class OrchestratorChatSurfaceTests: XCTestCase {
         XCTAssertEqual(spec.runOptions().purpose, "orchestrator.chat")
         XCTAssertTrue(LLMPurposeNames.knownPurposes.contains("orchestrator.chat"))
         XCTAssertTrue(LLMPurposeNames.knownPurposes.contains("orchestrator.now"))
+        XCTAssertTrue(LLMPurposeNames.knownPurposes.contains("watchman.checkin"), "the goal chat's check-in (#3048)")
+        XCTAssertEqual(LLMPurposeNames.display(purpose: "watchman.checkin").name, "Watchman — check-ins")
+        XCTAssertEqual(LLMPurposeNames.display(purpose: "watchman.checkin").group, "Watchman")
     }
 
     /// The console takes files like the goal chat (#3014 A5) and sends a message of files only (B1).

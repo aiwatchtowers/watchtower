@@ -401,6 +401,30 @@ func TestWatchmanSessionSlice_Merging(t *testing.T) {
 	}
 }
 
+// The record carries the effective check-in interval: the default 2h until
+// the project saves its own.
+func TestWatchmanSessionSlice_CheckinEvery(t *testing.T) {
+	r := newWatchmanRig(t)
+	if got := r.record().CheckinEvery; got != "2h" {
+		t.Errorf("default check-in %q", got)
+	}
+	r.changed("watchman_project_settings", func() {
+		if _, err := db.SetWatchmanProjectSetting(r.d, r.bench, "checkin_every", "1h", time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if got := r.record().CheckinEvery; got != "1h" {
+		t.Errorf("saved check-in %q", got)
+	}
+	items, err := r.src.Items(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(items[0].Payload), `"checkin_every":"1h"`) {
+		t.Errorf("%s lacks checkin_every", items[0].Payload)
+	}
+}
+
 // The hand-over sheet's rows: each document's choice, where it is from and
 // what an unset one is shown with.
 func TestWatchmanSessionSlice_Reviews(t *testing.T) {

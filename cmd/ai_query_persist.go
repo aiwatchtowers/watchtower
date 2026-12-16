@@ -91,8 +91,14 @@ func beginQueryPersist(ctx context.Context, cfg *config.Config, dbPath string, w
 	if aiQueryRetryWithoutText {
 		opts = append(opts, chatstore.WithRetryWithoutText())
 	}
+	if aiFlagExpectReply != 0 && aiFlagCompose == db.WatchmanGoalContextType {
+		opts = append(opts, chatstore.WithExpectReply(aiFlagExpectReply))
+	}
 	if form := composeTurnForm(); form != (chatstore.TurnForm{}) {
 		opts = append(opts, chatstore.WithTurnForm(form, composedFormFrom))
+	}
+	if aiFlagCheckin != "" {
+		opts = append(opts, chatstore.WithCheckin(checkinKey()))
 	}
 	store := chatstore.New(database, db.ChatLeaseDesktop, "", opts...)
 	var et *chatstore.EmbeddedTurn

@@ -111,6 +111,11 @@ const (
 	// cap); refused before anything was written, with code
 	// CodeAttachmentUnsupported.
 	ReasonAttachmentUnsupported = "attachment_unsupported"
+	// ReasonCheckinStale: a rerun of a Watchman check-in's slot
+	// (--checkin) found the chat gone on past its trigger (an owner turn
+	// after the failed reply); nothing was written and the daemon skips the
+	// slot (#3048 §3).
+	ReasonCheckinStale = "checkin_stale"
 )
 
 // Commands read from stdin.

@@ -107,6 +107,10 @@ type Store struct {
 	// form: a Watchman turn's edit or regenerate (WithTurnForm).
 	form     TurnForm
 	formFrom int64
+	// checkinKey: a Watchman check-in's trigger key (WithCheckin).
+	checkinKey string
+	// expectReply: a Watchman Retry's reply (WithExpectReply).
+	expectReply int64
 
 	mu     sync.Mutex
 	titled map[int64]bool
@@ -148,6 +152,12 @@ func WithPreferredProvider(p string) Option { return func(s *Store) { s.preferre
 // and nothing is written (#3014 A1, B2).
 func WithRetryWithoutText() Option { return func(s *Store) { s.retryWithoutText = true } }
 
+// WithExpectReply names the reply a Watchman goal chat's Retry reruns
+// (--expect-reply). When that Retry reruns a check-in (its owner is a
+// trigger), the start refuses it with ErrCheckinStale unless that reply is
+// still the leaf, in its transaction (#3048 §3). 0 checks nothing more.
+func WithExpectReply(reply int64) Option { return func(s *Store) { s.expectReply = reply } }
+
 // WithTreeAnchor is what a Watchman chat turn's compose read: the row it
 // walked its replay from (the leaf, or a Retry's rerun owner; #3014 D3b),
 // with the base of the unlinked tail that row may sit in. The start refuses
@@ -164,6 +174,14 @@ func WithTreeAnchor(anchor db.ChatAnchor) Option { return func(s *Store) { s.anc
 func WithTurnForm(form TurnForm, from int64) Option {
 	return func(s *Store) { s.form, s.formFrom = form, from }
 }
+
+// WithCheckin makes a Watchman goal chat turn the check-in of the slot whose
+// trigger key (db.CheckinTriggerKey) is key (#3048 §3): it sends no owner text,
+// no files and no form. The slot's first turn writes the trigger row
+// (db.CheckinTriggerText, keyed, under the leaf) and its reply under it; a
+// rerun of the slot reuses the trigger's turn id and adds a new reply under
+// that row, never a second trigger (CheckinTrigger's refusals).
+func WithCheckin(key string) Option { return func(s *Store) { s.checkinKey = key } }
 
 // New returns the store of one lease owner (the hub and its id).
 func New(d *db.DB, owner db.ChatLeaseOwner, ownerID string, opts ...Option) *Store {

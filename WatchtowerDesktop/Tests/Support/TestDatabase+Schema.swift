@@ -2790,7 +2790,7 @@ CREATE TABLE IF NOT EXISTS watchman_goals (
     judge_runs     INTEGER NOT NULL DEFAULT 0, -- runs on judge_runs_day; cap 12 a day per goal
     judged_at      TEXT,
     reached_at     TEXT                        -- set by goal reached (spec §5), cleared by any owner write of the goal
-);
+, checkin_due_at TEXT, checkin_slot TEXT, checkin_failures INTEGER NOT NULL DEFAULT 0, checkin_at TEXT, checkin_ask_id INTEGER, checkin_reply_id INTEGER, checkin_armed_at TEXT);
 CREATE TABLE IF NOT EXISTS watchman_criteria (
     id        INTEGER PRIMARY KEY,
     target_id INTEGER NOT NULL REFERENCES watchman_goals(target_id) ON DELETE CASCADE,

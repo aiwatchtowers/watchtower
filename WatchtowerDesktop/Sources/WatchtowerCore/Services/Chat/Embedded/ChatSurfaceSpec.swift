@@ -402,6 +402,9 @@ package struct ChatSurfaceSpec {
     /// A row another process wrote into the chat that is no reply (Watchman's notes, Go's `NotWatchmanNoteSQL`):
     /// the newest reply — its Retry, `--expect-reply`, the feed's latest-reply actions — skips it.
     package let isNote: @Sendable (ChatMessageRecord) -> Bool
+    /// An owner row whose failed reply may be retried only while that reply is the chat's last row, notes included:
+    /// a Watchman check-in trigger, whose rerun the CLI refuses once anything follows it (`checkin_stale`, #3048).
+    package let retryNeedsLeaf: @Sendable (ChatMessageRecord) -> Bool
     /// The composer takes files (paperclip, drop, paste) and the owner turn
     /// carries them as `--attachment` ids (#3001): only the two Watchman
     /// chats (goal and project console, #3014), database chats whose `ai
@@ -445,6 +448,7 @@ package struct ChatSurfaceSpec {
         pinnedProvider: @escaping @MainActor () -> String? = { nil },
         extraEnvironment: @escaping @MainActor () -> [String: String] = { [:] },
         isNote: @escaping @Sendable (ChatMessageRecord) -> Bool = { _ in false },
+        retryNeedsLeaf: @escaping @Sendable (ChatMessageRecord) -> Bool = { _ in false },
         attachments: Bool = false,
         filesNeedText: Bool = true,
         quotes: Bool = false,
@@ -474,6 +478,7 @@ package struct ChatSurfaceSpec {
         self.pinnedProvider = pinnedProvider
         self.extraEnvironment = extraEnvironment
         self.isNote = isNote
+        self.retryNeedsLeaf = retryNeedsLeaf
         self.attachments = attachments
         self.filesNeedText = filesNeedText
         self.quotes = quotes

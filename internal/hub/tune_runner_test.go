@@ -703,6 +703,35 @@ func TestTuneRunner_WatchmanTurnArgv(t *testing.T) {
 	}
 }
 
+// TestTuneArgv_NeverWatchmanOrigin: the hub runs the owner's turns (phone),
+// never a check-in: no TuneTurn shape gets --turn-origin watchman or
+// --checkin, which only the daemon's check-in spawn passes (#3048 §6).
+func TestTuneArgv_NeverWatchmanOrigin(t *testing.T) {
+	sent := time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)
+	var turns []handlers.TuneTurn
+	for _, ct := range slices.Sorted(maps.Keys(composedChats)) {
+		for _, grants := range []string{"", "none", "typing,start_sessions,permissions"} {
+			turns = append(turns,
+				handlers.TuneTurn{ConversationID: 5, ContextType: ct, ContextID: "31", TurnID: "hub-K", Text: "x", Grants: grants, SentAt: sent},
+				handlers.TuneTurn{ConversationID: 5, ContextType: ct, ContextID: "31", TurnID: "hub-K", Text: "x", Grants: grants,
+					SentAt: sent, Device: "d1", AttachmentIDs: []int64{4, 5}})
+		}
+	}
+	for _, turn := range turns {
+		for _, withTools := range []bool{true, false} {
+			argv := TuneArgv("ws", "/hub/config.yaml", "/hub/watchtower.db", turn, withTools)
+			for i, a := range argv {
+				if a == "--turn-origin" && i+1 < len(argv) && argv[i+1] == "watchman" {
+					t.Errorf("%s tools=%v: argv %q passes the check-in origin", turn.ContextType, withTools, argv)
+				}
+				if a == "--checkin" || strings.HasPrefix(a, "--checkin=") || strings.HasPrefix(a, "--turn-origin=") {
+					t.Errorf("%s tools=%v: argv %q", turn.ContextType, withTools, argv)
+				}
+			}
+		}
+	}
+}
+
 // TestTuneTurn_ModesMapToFlags: an edit and a regenerate of a Watchman goal
 // chat name their message on argv by id only (#3014 D8b, CHAT-04); an edit's
 // new text rides stdin as owner_text, a regenerate's prompt rides stdin with

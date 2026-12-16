@@ -101,15 +101,21 @@ enum WatchmanSegmentText {
 enum WatchmanSettingChange {
     static let titles = [
         "auto_merge": "Who merges", "review_design": "Who approves the design", "review_spec": "Who approves the spec",
-        "review_plan": "Who approves the plan"
+        "review_plan": "Who approves the plan", "checkin_every": "Progress report"
     ]
     /// The tower's defaults (`watchmanProjectSettingDefault`): an empty `from` is the default in force.
-    static let defaults = ["auto_merge": "all", "review_design": "watchman", "review_spec": "watchman", "review_plan": "watchman"]
+    static let defaults = [
+        "auto_merge": "all", "review_design": "watchman", "review_spec": "watchman", "review_plan": "watchman",
+        "checkin_every": "2h"
+    ]
 
     static func label(_ key: String, _ value: String) -> String? {
         let value = value.isEmpty ? defaults[key] ?? "" : value
         if key == "auto_merge" {
             return ["off": "you", "umbrella": "Watchman, into the umbrella", "all": "Watchman, main included"][value]
+        }
+        if key == "checkin_every" {
+            return WatchmanCheckinEvery(rawValue: value).map { WatchmanSettingsText.checkin($0).lowercased() }
         }
         return titles[key] == nil ? nil : ["me": "you", "watchman": "Watchman"][value]
     }
