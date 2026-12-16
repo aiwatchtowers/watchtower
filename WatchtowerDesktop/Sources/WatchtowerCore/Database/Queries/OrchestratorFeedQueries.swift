@@ -1,3 +1,4 @@
+import ChatWire
 import Foundation
 import GRDB
 import WatchtowerInterface
@@ -27,6 +28,9 @@ package struct OrchestratorFeedEntry: Identifiable, Equatable, Sendable {
     /// item's target's; NULL = the home folder). Nil: the pinned folder's
     /// row is gone — Go's `itemFolder` errors then, so no Open PR.
     package var mergeFolder: String?
+    /// A message's files (`chat_attachments` bound to it, #3014 A5), in
+    /// attach order; empty for every other entry.
+    package var attachments: [ChatFeed.Attachment] = []
 
     package init(
         id: String,
@@ -195,13 +199,22 @@ package enum OrchestratorFeedQueries {
             SELECT id, role, text, status, turn_id, created_at FROM chat_messages
             WHERE conversation_id = ? AND role IN ('user', 'assistant') AND created_at >= ?
             """, arguments: [conversation, Double(cutoff.wholeSeconds)])
+        // The owner messages' files (only an owner message holds any), one query.
+        let owners: [Int64] = rows.compactMap { ($0["role"] as String) == "user" ? $0["id"] : nil }
+        let files = try ChatAttachmentQueries.fetchByMessages(db, messageIDs: owners)
         return rows.compactMap { row in
             let at = FeedStamp(unix: row["created_at"])
             guard at.nanos >= cutoff.nanos else { return nil }
             let id: Int64 = row["id"]
             let message = OrchestratorMessageEntry(messageID: id, role: row["role"], text: row["text"],
                                                    status: row["status"], turnID: row["turn_id"])
-            return Keyed(id: "message-\(id)", kind: .message, at: at, row: id) { $0.message = message }
+            let attachments = (files[id] ?? []).map {
+                ChatFeed.Attachment(id: $0.id, name: $0.name, mime: $0.mime, size: $0.size)
+            }
+            return Keyed(id: "message-\(id)", kind: .message, at: at, row: id) {
+                $0.message = message
+                $0.attachments = attachments
+            }
         }
     }
 

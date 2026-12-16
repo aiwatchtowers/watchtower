@@ -16,20 +16,16 @@ struct WatchmanChatPane: View {
     var body: some View {
         let feed = feed
         let reached = model.isReached ? chat.reachedMessage : nil
+        let shown = WatchmanFeed.messages(feed.messages, marks: chat.marks, reached: reached,
+                                          checkinTriggers: chat.checkinTriggers)
         VStack(spacing: 0) {
-            ChatUI.ChatFeedView(messages: WatchmanFeed.messages(feed.messages, marks: chat.marks, reached: reached),
-                                context: context(feed))
-            if !chat.toolsAvailable {
-                Text(WatchmanChatSurface.noTools)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, Spacing.page)
-            }
+            ChatUI.ChatFeedView(messages: shown, context: context(feed))
             if let live = model.liveLine {
                 liveLine(live)
             }
             EmbeddedChatComposer(engine: chat.engine, placeholder: WatchmanChatSurface.placeholder,
                                  dictationTargetID: "watchman-\(chat.targetID)")
+            WatchmanModelPillRow(pill: chat.modelPick)
         }
         .embeddedArtifactSheet($artifact)
         .macChatStyle(hooks: .app, look: .embedded)
@@ -96,18 +92,46 @@ struct WatchmanChatPane: View {
     }
 }
 
+/// The goal chat's model pill under its composer, as the main chat's sits under its field (#3014 D-M3), with the
+/// line of a pick that could not be stored. It stays open while a turn runs: that pick applies to the next turn.
+struct WatchmanModelPillRow: View {
+    let pill: WatchmanModelPill
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.tight) {
+            if let error = pill.error {
+                Text(error).font(.caption).foregroundStyle(Tone.warning)
+            }
+            if let line = pill.toolsLine {
+                Text(line).font(.caption).foregroundStyle(.secondary)
+            }
+            ChatRoutingPill(label: pill.label, menu: pill.menu, enabled: !pill.storing) { item in
+                Task { await pill.pick(item) }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, Spacing.page)
+        .padding(.bottom, Spacing.small)
+    }
+}
+
 /// How Watchman's own notes enter the feed: a decision line and the newest goal-reached report draw as rows of their
-/// own (`ChatFeedContext.systemRow`); every other note and reply stays a message.
+/// own (`ChatFeedContext.systemRow`); the owner-role row that starts a progress report is not drawn, its reply is; every
+/// other note and reply stays a message. A trigger is known from its own key (`checkinTriggers`), so it never shows
+/// while the notes are read or when that read fails.
 enum WatchmanFeed {
     static func messages(
         _ messages: [ChatFeed.Message],
         marks: [Int64: WatchmanChatMark],
-        reached: Int64?
+        reached: Int64?,
+        checkinTriggers: Set<Int64> = []
     ) -> [ChatFeed.Message] {
-        messages.map { message in
-            switch marks[message.id] {
+        messages.compactMap { message in
+            if checkinTriggers.contains(message.id) { return nil }
+            return switch marks[message.id] {
             case .decision: row(message)
             case .goalReached where message.id == reached: row(message)
+            case .checkin where message.role == "user": nil
             default: message
             }
         }

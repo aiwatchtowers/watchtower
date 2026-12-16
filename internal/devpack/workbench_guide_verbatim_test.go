@@ -12,22 +12,30 @@ import (
 	"watchtower/internal/workbenchguide"
 )
 
-// partialTopics are the topics holding only part of a v29 section (spec
-// 2026-12-15-lean-agent-context-design §1): the v29 section each comes from,
-// and the topic's own heading. Every other topic is a whole v29 section.
-var partialTopics = map[string]struct{ section, heading string }{
-	"asks":      {"Asking the owner", "## Asking the owner — details"},
-	"finishing": {"Finishing a session", "## Finishing a session"},
+// partialTopics are the topics holding only part of a shipped section (spec
+// 2026-12-15-lean-agent-context-design §1): the section each comes from, the
+// topic's own heading, and the shipped core it was cut from. Every
+// other topic is a whole v29 section. Topic agents came out of the v30 core
+// (the agent bus) when the lean core shipped as v31.
+var partialTopics = map[string]struct{ section, heading, from string }{
+	"asks":      {"Asking the owner", "## Asking the owner — details", "v29"},
+	"finishing": {"Finishing a session", "## Finishing a session", "v29"},
+	"agents":    {"Other agents of this workbench", "## Other agents of this workbench — details", "v30"},
 }
 
-// Spec 2026-12-15 §1: the guide's text moved out of the v29 core word for
+func shippedCore(t *testing.T, version string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("testdata", "watchtower-workbench-"+version+".md"))
+	require.NoError(t, err)
+	return string(b)
+}
+
+// Spec 2026-12-15 §1: the guide's text moved out of the shipped core word for
 // word. A whole-section topic equals its v29 section; a partial topic's
 // every line (a paragraph or a list item, one line each in the skill) is a
-// whole line of the v29 section it came from.
+// whole line of the shipped section it came from.
 func TestWorkbenchGuide_TopicsAreVerbatimFromV29(t *testing.T) {
-	b, err := os.ReadFile(filepath.Join("testdata", "watchtower-workbench-v29.md"))
-	require.NoError(t, err)
-	v29 := string(b)
+	v29 := shippedCore(t, "v29")
 	for _, tp := range workbenchguide.Topics() {
 		text := strings.TrimRight(tp.Text, "\n")
 		heading, _, _ := strings.Cut(text, "\n")
@@ -39,12 +47,13 @@ func TestWorkbenchGuide_TopicsAreVerbatimFromV29(t *testing.T) {
 			continue
 		}
 		require.Equal(t, part.heading, heading, tp.Name)
-		section := "\n" + skillSection(t, v29, part.section) + "\n"
+		from := part.from
+		section := "\n" + skillSection(t, shippedCore(t, from), part.section) + "\n"
 		for _, line := range strings.Split(text, "\n")[1:] {
 			if line == "" {
 				continue
 			}
-			assert.Contains(t, section, "\n"+line+"\n", "%s: a line that is not in v29's %q", tp.Name, part.section)
+			assert.Contains(t, section, "\n"+line+"\n", "%s: a line that is not in %s's %q", tp.Name, from, part.section)
 		}
 	}
 }

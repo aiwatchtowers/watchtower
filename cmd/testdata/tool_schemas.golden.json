@@ -545,6 +545,28 @@
     ],
     "type": "object"
   },
+  "claim": {
+    "additionalProperties": false,
+    "properties": {
+      "key": {
+        "type": "string"
+      },
+      "note": {
+        "type": "string"
+      },
+      "reason": {
+        "type": "string"
+      },
+      "release": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "key",
+      "reason"
+    ],
+    "type": "object"
+  },
   "claude_ai_connector_call": {
     "additionalProperties": false,
     "properties": {
@@ -2066,6 +2088,15 @@
   "list_sessions": {
     "additionalProperties": false,
     "properties": {
+      "include_stopped": {
+        "type": "boolean"
+      },
+      "limit": {
+        "type": "integer"
+      },
+      "query": {
+        "type": "string"
+      },
       "workbench_id": {
         "minimum": 1,
         "type": "integer"
@@ -2258,6 +2289,26 @@
     ],
     "type": "object"
   },
+  "post_to_channel": {
+    "additionalProperties": false,
+    "properties": {
+      "channel": {
+        "type": "string"
+      },
+      "reason": {
+        "type": "string"
+      },
+      "text": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "channel",
+      "text",
+      "reason"
+    ],
+    "type": "object"
+  },
   "propose_inbox_route": {
     "additionalProperties": false,
     "properties": {
@@ -2355,6 +2406,27 @@
       "metric",
       "signal"
     ],
+    "type": "object"
+  },
+  "read_channel": {
+    "additionalProperties": false,
+    "properties": {
+      "channel": {
+        "type": "string"
+      },
+      "limit": {
+        "type": [
+          "null",
+          "integer"
+        ]
+      },
+      "since_id": {
+        "type": [
+          "null",
+          "integer"
+        ]
+      }
+    },
     "type": "object"
   },
   "record_decision": {

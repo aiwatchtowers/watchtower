@@ -21,9 +21,22 @@ var ErrHostV1 = errors.New("sessionhost: a v1 host is running")
 var ErrFeatureMissing = errors.New("sessionhost: the host does not serve this request")
 
 // HostError is an Error frame the host answered a request with.
-type HostError struct{ Message string }
+type HostError struct {
+	Message string
+	// Code and Run are the frame's ErrorMsg.Code and ErrorMsg.Run.
+	Code, Run string
+}
 
 func (e *HostError) Error() string { return "sessionhost: " + e.Message }
+
+// Is makes errors.Is(err, ErrRowRunning) match a row_running refusal.
+func (e *HostError) Is(target error) bool {
+	return target == ErrRowRunning && e.Code == ErrorRowRunning
+}
+
+// ErrRowRunning matches a Launch the host refused because the row already
+// has a live run (ErrorRowRunning); the *HostError's Run names it.
+var ErrRowRunning = errors.New("sessionhost: the session row already has a live run")
 
 // v1Refusal is how a v1 host refuses a v2 hello (its fixed message).
 const v1Refusal = "(host speaks 1)"
@@ -285,7 +298,7 @@ func (c *Client) readUntilAny(want ...FrameType) (FrameType, []byte, error) {
 		if ft == Error {
 			var m ErrorMsg
 			_ = json.Unmarshal(rp, &m) // a malformed Error still fails the call
-			return ft, nil, &HostError{Message: m.Message}
+			return ft, nil, &HostError{Message: m.Message, Code: m.Code, Run: m.Run}
 		}
 	}
 }

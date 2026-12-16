@@ -248,6 +248,7 @@ final class AppEnvironment {
 
     func setActive(_ active: Bool) {
         sceneActive = active
+        if active { AppProcess.noteActivated() }
         for hubID in order {
             sessions[hubID]?.setActive(active)
         }

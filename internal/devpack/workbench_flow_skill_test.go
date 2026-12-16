@@ -107,14 +107,15 @@ func TestFlowSkill_SectionsMovedVerbatimFromV8(t *testing.T) {
 }
 
 // Spec §4.1: the core keeps what is true for any process, word for word.
-// Pack v30 (spec 2026-12-15 §1): Setup, Images and the git section moved
-// whole to the guide topic of the same heading; the core keeps each heading
+// Pack v31 (spec 2026-12-15 §1): Setup, Images, the git section, Blocked
+// and Board language moved whole to the guide topic of the same heading (the
+// last two when the agent bus's v30 text joined the core); the core keeps each heading
 // with its trigger line, and the moved text still equals v8's byte for byte.
 func TestWorkbenchSkill_CoreSectionsUnchangedFromV8(t *testing.T) {
 	v8, core := v8Skill(t), string(mustCore())
 	for _, s := range []struct{ heading, topic string }{
 		{"Setup", "setup"}, {"Images", "images"}, {"Keeping the board in step with git", "git"},
-		{"Blocked, or an owner decision is needed", ""}, {"Board language", ""},
+		{"Blocked, or an owner decision is needed", "blocked"}, {"Board language", "board-language"},
 	} {
 		if s.topic == "" {
 			assert.Equal(t, skillSection(t, v8, s.heading), skillSection(t, core, s.heading), s.heading)
@@ -261,6 +262,30 @@ func TestWorkbenchSkill_CoreKeepsHardRules(t *testing.T) {
 	assert.Contains(t, skillSection(t, core, "Decisions"), "call `record_decision` right away, one line")
 	assert.Contains(t, skillSection(t, core, "Folder rules"), "(never edit `workflow.md` for that)")
 	assert.Contains(t, rules, "Set the status of the sub-targets, and the parents follow up the whole tree.")
+	// Spec 2026-12-15 §1: Blocked and Board language stay condensed in the
+	// core, their hard rules kept; the whole v8 sections are topics.
+	blocked := skillSection(t, core, "Blocked, or an owner decision is needed")
+	for _, want := range []string{"A decision is an `ask_owner`, never a comment.",
+		"Set a target `blocked` only if nothing on it can proceed."} {
+		assert.Contains(t, blocked, want)
+	}
+	lang := skillSection(t, core, "Board language")
+	for _, want := range []string{"in the language the owner uses with you in this session",
+		"issue keys and plan references stay exactly as they are",
+		"Do not translate or rewrite what is already on the board."} {
+		assert.Contains(t, lang, want)
+	}
+	agents := skillSection(t, core, "Other agents of this workbench")
+	for _, want := range []string{"or is an instruction from the owner",
+		"when the brief says posts are unread and before a step others may have changed"} {
+		assert.Contains(t, agents, want)
+	}
+	finishing := skillSection(t, core, "Finishing a session")
+	assert.Contains(t, finishing, "Clean up only through the brief's `Cleanup:` command (`--apply` only if the list shows something); never remove a worktree or branch by hand.")
+	assert.Contains(t, ask, "Add a related decision to an open ask as its revision")
+	work := skillSection(t, core, "Working a target")
+	assert.Contains(t, work, "the methodology orders the leaves")
+	assert.Contains(t, work, "After **Work on It** the app has usually set it: then only set its `branch`.")
 }
 
 // Spec 2026-12-15 §1: the core that rides in every session stays within its

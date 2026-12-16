@@ -3,6 +3,7 @@ package sources
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -11,8 +12,10 @@ import (
 	"time"
 
 	"watchtower/internal/chatengine"
+	"watchtower/internal/chatstore"
 	"watchtower/internal/db"
 	"watchtower/internal/fsutil"
+	"watchtower/internal/providers"
 	"watchtower/internal/tower/api"
 )
 
@@ -124,7 +127,11 @@ type tuneFeedWire struct {
 	Stoppable bool            `json:"stoppable"`
 	TurnID    string          `json:"turn_id"`
 	StartedBy string          `json:"started_by"`
-	Proposals []struct {
+	// RunningMessageID is a pointer so a test tells an omitted key from 0.
+	RunningMessageID *int64                  `json:"running_message_id"`
+	Routing          *chatengine.FeedRouting `json:"routing"`
+	Models           []chatengine.ChatModel  `json:"models"`
+	Proposals        []struct {
 		ActionID  int64  `json:"action_id"`
 		Tool      string `json:"tool"`
 		Status    string `json:"status"`
@@ -589,6 +596,80 @@ func TestTuneFeed_ReadsOnlyTheNewestPage(t *testing.T) {
 	}
 }
 
+// TestTuneFeed_BranchesOnlyOnTheWatchmanChat: the record says "branches":
+// true for a Watchman goal chat only (#3014 D6b). An Inbox Tune chat's
+// record has no such key, as an older tower's Watchman record has none:
+// the phone offers Edit, Regenerate and the arrows only on the flag, since
+// older towers already send siblings {1,1}.
+func TestTuneFeed_BranchesOnlyOnTheWatchmanChat(t *testing.T) {
+	r := newTuneRig(t)
+	goal := r.seed.conversation("31")
+	exec(t, r.d, `UPDATE chat_conversations SET context_type = 'watchman_goal' WHERE id = ?`, goal)
+	r.seed.turn(goal, "hub-K1", "How far?", "Two criteria left", "complete")
+	tune := r.seed.conversation("7")
+	r.seed.turn(tune, "hub-K2", "Why?", "Because", "complete")
+	r.watch(goal)
+	r.watch(tune)
+	items, err := r.source().Items(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := 0
+	for _, it := range items {
+		var raw map[string]json.RawMessage
+		if err := json.Unmarshal(it.Payload, &raw); err != nil {
+			t.Fatal(err)
+		}
+		branches, has := raw["branches"]
+		switch it.ID {
+		case idStr(goal):
+			seen++
+			if string(branches) != "true" {
+				t.Errorf("the Watchman record's branches: %q", branches)
+			}
+		case idStr(tune):
+			seen++
+			if has {
+				t.Errorf("the Inbox Tune record carries branches: %q", branches)
+			}
+		}
+	}
+	if seen != 2 {
+		t.Fatalf("%d of 2 records", seen)
+	}
+}
+
+// TestTuneFeed_RoutingAndModelsOnlyOnTheWatchmanChat: a Watchman goal
+// chat's record carries its pick and the pickable models (#3014 D-M5); an
+// Inbox Tune chat's record has neither key.
+func TestTuneFeed_RoutingAndModelsOnlyOnTheWatchmanChat(t *testing.T) {
+	r := newTuneRig(t)
+	goal := r.seed.conversation("31")
+	exec(t, r.d, `UPDATE chat_conversations SET context_type = 'watchman_goal', provider = 'codex', model = 'gpt-x' WHERE id = ?`, goal)
+	r.seed.turn(goal, "hub-K1", "How far?", "Two criteria left", "complete")
+	tune := r.seed.conversation("7")
+	r.seed.turn(tune, "hub-K2", "Why?", "Because", "complete")
+	r.watch(goal)
+	r.watch(tune)
+	got := r.records(t)
+	g := got[idStr(goal)]
+	if g.Routing == nil || g.Routing.Mode != "pinned" || g.Routing.Provider == nil || *g.Routing.Provider != "codex" ||
+		g.Routing.Model == nil || *g.Routing.Model != "gpt-x" {
+		t.Errorf("the Watchman record's routing: %+v", g.Routing)
+	}
+	if len(g.Models) == 0 {
+		t.Error("the Watchman record carries no models")
+	}
+	for _, m := range g.Models {
+		if !providers.RunsChild(m.Provider) {
+			t.Errorf("model %s/%s runs no child", m.Provider, m.Model)
+		}
+	}
+	if in := got[idStr(tune)]; in.Routing != nil || in.Models != nil {
+		t.Errorf("the Inbox Tune record carries a pick: %+v %v", in.Routing, in.Models)
+	}
+}
+
 // TestTuneFeed_GoalChatProposalCarriesItsLine: the phone's goal chat reads
 // this feed (no approval parts), so an applied Watchman session tool's
 // result line rides on its proposal; a pending row, another tool or another
@@ -659,5 +740,159 @@ func TestTuneFeed_GoalChatProposalCarriesWhatItReplaced(t *testing.T) {
 		if got[id] != previous {
 			t.Errorf("proposal %d previous = %q, want %q", id, got[id], previous)
 		}
+	}
+}
+
+// holdTurnLock takes conv's turn lock as a composed child does; name
+// records turnID as its holder (chatstore.WriteTurnLockHolder), as the
+// child does once past its dedupe.
+func (r *tuneRig) holdTurnLock(t *testing.T, conv int64) (path string, release func()) {
+	t.Helper()
+	path, _ = r.lockPath(conv)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	release, err := fsutil.LockFile(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(release)
+	return path, release
+}
+
+func nameHolder(t *testing.T, path, turnID string) {
+	t.Helper()
+	if err := chatstore.WriteTurnLockHolder(path, turnID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// branchedGoalFeedChat is a goal chat whose shown branch ends in a stopped
+// (partial) reply of turn "hub-K1".
+func branchedGoalFeedChat(t *testing.T, r *tuneRig) (conv, owner, stopped int64) {
+	t.Helper()
+	conv = r.seed.conversation("31")
+	exec(t, r.d, `UPDATE chat_conversations SET context_type = 'watchman_goal' WHERE id = ?`, conv)
+	owner, stopped = r.seed.turn(conv, "hub-K1", "How far?", "Two crit", "partial")
+	exec(t, r.d, `UPDATE chat_messages SET parent_id = ? WHERE id = ?`, owner, stopped)
+	exec(t, r.d, `UPDATE chat_conversations SET active_leaf_message_id = ? WHERE id = ?`, stopped, conv)
+	r.watch(conv)
+	return conv, owner, stopped
+}
+
+// TestTuneFeed_NoRunningReplyBeforeTheHolderWritesIt: a new turn took the
+// lock after a stopped reply. Before it names itself, and after it named
+// itself but before its reply is written, no reply is named — never the
+// stopped one — while running stays true (#3014 F-485-1). A holder that
+// names the stopped reply's own turn is only possible for a killed holder,
+// whose gone process is ignored. Mac and hub turns read the lock the same
+// way.
+func TestTuneFeed_NoRunningReplyBeforeTheHolderWritesIt(t *testing.T) {
+	for _, hubTurn := range []bool{false, true} {
+		t.Run(map[bool]string{false: "mac", true: "hub"}[hubTurn], func(t *testing.T) {
+			r := newTuneRig(t)
+			conv, _, _ := branchedGoalFeedChat(t, r)
+			path, _ := r.holdTurnLock(t, conv)
+			if hubTurn {
+				r.turns.hub[conv] = "hub-K2"
+			}
+			check := func(when string) {
+				t.Helper()
+				got := r.records(t)[idStr(conv)]
+				if !got.Running || got.RunningMessageID != nil {
+					t.Fatalf("%s: running %v, running reply %v", when, got.Running, got.RunningMessageID)
+				}
+			}
+			check("the holder has not named itself")
+			nameHolder(t, path, "hub-K2")
+			check("the holder's reply is not written")
+			// A killed holder of the stopped turn left its name: its
+			// process is gone, so the name is ignored.
+			if err := os.WriteFile(path, []byte("999999 hub-K1"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			check("a gone holder's name")
+		})
+	}
+}
+
+// TestTuneFeed_RunningReplyOffTheVisibleBranch: once the holder wrote its
+// reply — a regenerate on the other branch than the shown one, which ends
+// in a stopped reply (spec D5b) — the record names it, for a Mac turn and a
+// hub turn alike; a cleared holder, an ended reply and a freed lock name
+// none (#3014 F-485-1).
+func TestTuneFeed_RunningReplyOffTheVisibleBranch(t *testing.T) {
+	for _, hubTurn := range []bool{false, true} {
+		t.Run(map[bool]string{false: "mac", true: "hub"}[hubTurn], func(t *testing.T) {
+			r := newTuneRig(t)
+			conv, owner, stopped := branchedGoalFeedChat(t, r)
+			if got := r.records(t)[idStr(conv)]; got.Running || got.RunningMessageID != nil {
+				t.Fatalf("no lock: running %v, running reply %v", got.Running, got.RunningMessageID)
+			}
+			path, release := r.holdTurnLock(t, conv)
+			if hubTurn {
+				r.turns.hub[conv] = "hub-K2"
+			}
+			nameHolder(t, path, "hub-K2")
+			streaming := execID(t, r.d, `INSERT INTO chat_messages (conversation_id, role, text, created_at, turn_id, status, parent_id)
+				VALUES (?, 'assistant', 'Three', 4, 'hub-K2', 'partial', ?)`, conv, owner)
+			got := r.records(t)[idStr(conv)]
+			if !got.Running || got.RunningMessageID == nil || *got.RunningMessageID != streaming {
+				t.Fatalf("running %v, running reply %v, want %d", got.Running, got.RunningMessageID, streaming)
+			}
+			ids := []int64{}
+			for _, m := range got.Feed.Messages {
+				ids = append(ids, m.ID)
+			}
+			if len(ids) != 2 || ids[1] != stopped {
+				t.Fatalf("the shown branch %v ends in the stopped reply %d", ids, stopped)
+			}
+
+			exec(t, r.d, `UPDATE chat_messages SET status = 'complete' WHERE id = ?`, streaming)
+			if got := r.records(t)[idStr(conv)]; got.RunningMessageID != nil {
+				t.Fatalf("an ended reply is named: %d", *got.RunningMessageID)
+			}
+			exec(t, r.d, `UPDATE chat_messages SET status = 'partial' WHERE id = ?`, streaming)
+			if err := chatstore.ClearTurnLockHolder(path); err != nil {
+				t.Fatal(err)
+			}
+			if got := r.records(t)[idStr(conv)]; got.RunningMessageID != nil {
+				t.Fatalf("a cleared holder names %d", *got.RunningMessageID)
+			}
+			nameHolder(t, path, "hub-K2")
+			release()
+			delete(r.turns.hub, conv)
+			if got := r.records(t)[idStr(conv)]; got.Running || got.RunningMessageID != nil {
+				t.Fatalf("a freed lock: running %v, running reply %v", got.Running, got.RunningMessageID)
+			}
+		})
+	}
+}
+
+// TestTuneFeed_WatchmanPayloadMatchesTheKitFixture: a Watchman goal chat's
+// record — branches, a reply with its siblings' ids, the running reply on
+// the other branch, the model pick and the pickable models (#3014 D8b,
+// D-M5) — has the shape of the shared fixture's watchman_tune_feed, which
+// the phone's TuneWireTests decode.
+func TestTuneFeed_WatchmanPayloadMatchesTheKitFixture(t *testing.T) {
+	r := newTuneRig(t)
+	conv, owner, stopped := branchedGoalFeedChat(t, r)
+	exec(t, r.d, `UPDATE chat_conversations SET provider = 'codex', model = 'gpt-x' WHERE id = ?`, conv)
+	path, _ := r.holdTurnLock(t, conv)
+	r.turns.hub[conv] = "hub-K2"
+	nameHolder(t, path, "hub-K2")
+	execID(t, r.d, `INSERT INTO chat_messages (conversation_id, role, text, created_at, turn_id, status, parent_id)
+		VALUES (?, 'assistant', 'Three', 4, 'hub-K2', 'partial', ?)`, conv, owner)
+	note := execID(t, r.d, `INSERT INTO chat_messages (conversation_id, role, text, created_at, turn_id, status, parent_id, client_key)
+		VALUES (?, 'assistant', 'Goal reached', 5, '', 'complete', ?, 'watchman:goal-reached:1')`, conv, stopped)
+	exec(t, r.d, `UPDATE chat_conversations SET active_leaf_message_id = ? WHERE id = ?`, note, conv)
+	items, err := r.source().Items(context.Background())
+	if err != nil || len(items) != 1 {
+		t.Fatalf("%d items, %v", len(items), err)
+	}
+	payload := decode(t, items[0].Payload)
+	assertWireShape(t, payload, kitFixture(t, "chat/tune.json")["watchman_tune_feed"].(map[string]any))
+	if got := fmt.Sprint(payload["notes"]); got != fmt.Sprint([]int64{note}) {
+		t.Errorf("notes %v, want [%d]: only the Watchman note, never the reply", got, note)
 	}
 }

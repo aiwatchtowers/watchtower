@@ -8,7 +8,20 @@ A handed session used to show a terminal you were not meant to type in. The view
 ## How it works
 <!-- learn: none -->
 ### The chat
-Talk to Watchman about the goal: ask how far it is, or ask it to change the goal, the criteria or its instruction. By default it acts right away, with no card to approve, and the chat shows what it did and what it replaced ("Was: …"). A tool you unchecked under **Watchman** in **Run without approval in:** (Settings → Profile → Assistant tools), or that was already set that way, still waits for **Approve**. Attach a screenshot, a PDF or a text file as in any chat: the paperclip, drag and drop, or paste on the Mac; the photo button or paste on the phone. A file goes with a message, so type a line too: Send stays off for files alone.
+<!-- learn
+id: watchman-view-chat-edit
+title: Edit and regenerate in the goal chat
+text: Press **Edit** on your message or **Regenerate** on an answer in the goal chat, then flip between versions.
+area: assistant
+level: next
+kind: feature
+since: next
+-->
+Talk to Watchman about the goal: ask how far it is, or ask it to change the goal, the criteria or its instruction. By default it acts right away, with no card to approve, and the chat shows what it did and what it replaced ("Was: …"). A tool you unchecked under **Watchman** in **Run without approval in:** (Settings → Profile → Assistant tools), or that was already set that way, still waits for **Approve**. Attach a screenshot, a PDF or a text file as in any chat: the paperclip, drag and drop, or paste on the Mac; the photo button or paste on the phone. A message can be files alone.
+
+The chat works like any chat: quote part of an answer into your next message, **Edit** a message of yours, **Regenerate** an answer, and flip between versions with the arrows. On the phone the same controls show once your Mac is updated; the phone shows the last 60 messages and says "Earlier messages are on your tower" above them, so an older message can be edited only on the Mac.
+
+The pill under the message field picks who answers: **Auto** (the provider in Settings) or **Claude** or **Codex**. The pick is saved for this chat at once and applies from the next message, also one sent from the phone. If it can't be saved, the pill keeps the old pick and a line says why.
 
 ### What the chat does to the goal's sessions
 <!-- learn

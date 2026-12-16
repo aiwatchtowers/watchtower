@@ -22,6 +22,7 @@ import (
 // codex for a model answer never belongs here: it records.
 var knownNonLLMExec = map[string]string{
 	"hub.(*tuneRunner).command":          "spawns the daemon's own `watchtower ai query --persist --compose inbox_tuning` child for a phone Tune turn; the child records its model call itself (ai query's usage), so the hub records nothing (no double count)",
+	"cmd.execCheckinSpawner":             "spawns the daemon's own `watchtower ai query --checkin` child for a Watchman check-in; the child records its model call itself (purpose watchman.checkin), so the spawner records nothing (no double count)",
 	"agentfiles.WorktreeRoots":           "git worktree list",
 	"agentbrowser.systemRequirements":    "node --version probe for the agent browser's requirements, no model call",
 	"agentbrowser.runCommand":            "runs macOS `security find-generic-password` to read a browser's Safe Storage key for the cookie import, no model call",

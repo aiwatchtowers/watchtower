@@ -1225,3 +1225,31 @@ func TestSPARE06_FailedRowDeleteKeepsPROJ02Order(t *testing.T) {
 	_, err = f.database.GetWorkbench(f.wb)
 	assert.NoError(t, err, "the workbench stays")
 }
+
+// #3134: a row still live in an earlier darwin session host is live for the
+// Desktop's cleanup exactly as a --live-session one is (the Desktop's list
+// knows only its own host); an earlier host that cannot be asked stops the
+// cleanup instead of reading the row as ended.
+func TestCleanupCmd_ALegacyHostLiveRunCountsAsLive(t *testing.T) {
+	prev := cleanupLegacyLive
+	t.Cleanup(func() { cleanupLegacyLive = prev })
+
+	cleanupLegacyLive = func(context.Context) ([]int64, error) { return []int64{9}, nil }
+	req := sessioncleanup.Request{LiveSessions: []int64{4}}
+	require.NoError(t, addLegacyLive(context.Background(), &req))
+	assert.Equal(t, []int64{4, 9}, req.LiveSessions)
+
+	cleanupLegacyLive = func(context.Context) ([]int64, error) { return nil, nil }
+	req = sessioncleanup.Request{LiveSessions: []int64{4}}
+	require.NoError(t, addLegacyLive(context.Background(), &req))
+	assert.Equal(t, []int64{4}, req.LiveSessions, "no earlier host: the list is the Desktop's")
+
+	f := newCleanupFixture(t)
+	root := f.pushedWorktree("wt", "feat/x")
+	cleanupLegacyLive = func(context.Context) ([]int64, error) { return nil, errors.New("earlier host hung") }
+	out, err := runCleanupCmd(t, "--session", f.sessionArg(), "--json", "--apply")
+	require.Error(t, err, out)
+	assert.Contains(t, err.Error(), "earlier host hung")
+	assert.DirExists(t, root, "a cleanup that could not ask the earlier host removed a worktree")
+	assert.False(t, f.storedResult().Valid, "a cleanup that could not ask the earlier host wrote a result")
+}

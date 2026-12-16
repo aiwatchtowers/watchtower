@@ -96,6 +96,27 @@ type TuneFeedPayload struct {
 	Proposals []TuneProposal  `json:"proposals"`
 	Notice    string          `json:"notice,omitempty"`
 	More      bool            `json:"more"`
+	// Branches is chatengine.TuneFeed.Branches: the phone offers Edit,
+	// Regenerate and the branch arrows only when it is set (#3014 D6b).
+	Branches bool `json:"branches,omitempty"`
+	// RunningMessageID is the reply the turn lock's holder writes
+	// (chatengine.RunningReply on chatstore.TurnLockHolder), set only while
+	// Running, once the holder named itself and wrote its reply: the phone marks only it live, so a stopped reply at the
+	// end of the shown branch keeps its Stopped mark while another branch
+	// streams (#3014 F-485-1). Omitted otherwise; an older tower never
+	// sends it.
+	RunningMessageID int64 `json:"running_message_id,omitempty"`
+	// Routing and Models are chatengine.TuneFeed's: a Watchman goal chat's
+	// model pick (auto | pinned with provider and model) and the models it
+	// may pick, from providers that run a child (#3014 D-M5). The phone's
+	// picker sends its choice as tune_turn's routing. Omitted for any other
+	// chat; an older tower never sends them.
+	Routing *chatengine.FeedRouting `json:"routing,omitempty"`
+	Models  []chatengine.ChatModel  `json:"models,omitempty"`
+	// Notes are chatengine.TuneFeed.Notes: the shown rows that are Watchman
+	// notes or goal reports, which get no Regenerate or Retry on the phone.
+	// Omitted when none; an older tower never sends it.
+	Notes []int64 `json:"notes,omitempty"`
 }
 
 // TuneProposal is one of the conversation's proposals; a pending one among
@@ -151,7 +172,8 @@ func (s *TuneFeedSource) record(ctx context.Context, conv int64) ([]byte, bool, 
 	if err != nil {
 		return nil, false, err
 	}
-	p := TuneFeedPayload{Feed: f.Feed, Proposals: proposals, More: f.Feed.HasMore}
+	p := TuneFeedPayload{Feed: f.Feed, Proposals: proposals, More: f.Feed.HasMore, Branches: f.Branches,
+		Routing: f.Routing, Models: f.Models, Notes: f.Notes}
 	if p.Running, err = s.held(conv); err != nil {
 		return nil, false, err
 	}
@@ -160,6 +182,11 @@ func (s *TuneFeedSource) record(ctx context.Context, conv int64) ([]byte, bool, 
 			p.Stoppable, p.TurnID, p.StartedBy = true, turn, device
 		}
 		p.Notice = chatengine.ClipBytes(s.o.Turns.Notice(conv), MaxTuneNotice)
+	}
+	if p.Running {
+		if p.RunningMessageID, err = s.runningReply(ctx, conv); err != nil {
+			return nil, false, err
+		}
 	}
 	b, err := encodeTuneFeed(p)
 	return b, err == nil, err
@@ -195,6 +222,21 @@ func (s *TuneFeedSource) proposals(ctx context.Context, ps []chatengine.TuneProp
 }
 
 // held reads conv's turn lock: running while any process holds it.
+// runningReply is the reply the turn lock's holder writes
+// (chatengine.RunningReply on chatstore.TurnLockHolder): 0 while the holder
+// has not named itself or written its reply.
+func (s *TuneFeedSource) runningReply(ctx context.Context, conv int64) (int64, error) {
+	path, err := s.o.LockPath(conv)
+	if err != nil {
+		return 0, fmt.Errorf("the turn lock of Tune chat %d: %w", conv, err)
+	}
+	holder, err := chatstore.TurnLockHolder(path)
+	if err != nil {
+		return 0, err
+	}
+	return chatengine.RunningReply(ctx, s.d, conv, holder)
+}
+
 func (s *TuneFeedSource) held(conv int64) (bool, error) {
 	path, err := s.o.LockPath(conv)
 	if err != nil {

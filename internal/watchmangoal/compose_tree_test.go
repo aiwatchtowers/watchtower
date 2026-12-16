@@ -69,7 +69,7 @@ func TestCompose_SessionTreeLivenessOverlay(t *testing.T) {
 	exec(t, d, `UPDATE terminal_sessions SET agent_state = 'working' WHERE id = ?`, s)
 	conv := goalChat(t, d, target)
 	compose := func(live func(context.Context) (map[int64]bool, error)) goalData {
-		_, prompt, _, err := composeWorkbenchAt(context.Background(), d, conv, "t", "Hi", true, testNow, nil, live, t.Logf)
+		_, prompt, _, _, err := composeWorkbenchAt(context.Background(), d, conv, "t", "Hi", 0, false, chatToolRules, testNow, nil, live, t.Logf)
 		require.NoError(t, err)
 		return dataOf(t, prompt)
 	}
@@ -117,7 +117,7 @@ func TestCompose_SessionTreeLiveSurvivesTheCut(t *testing.T) {
 		newSession(t, d, wb, "claude", target)
 	}
 	live := func(context.Context) (map[int64]bool, error) { return map[int64]bool{old: true}, nil }
-	_, prompt, _, err := composeWorkbenchAt(context.Background(), d, goalChat(t, d, target), "t", "Hi", true, testNow, nil, live, t.Logf)
+	_, prompt, _, _, err := composeWorkbenchAt(context.Background(), d, goalChat(t, d, target), "t", "Hi", 0, false, chatToolRules, testNow, nil, live, t.Logf)
 	require.NoError(t, err)
 	got := dataOf(t, prompt).SessionTree
 	require.Len(t, got, maxTreeLines+1)
@@ -147,7 +147,7 @@ func TestCompose_SessionTreeFinishedOpenTerminalNotPromoted(t *testing.T) {
 		newSession(t, d, wb, "claude", target)
 	}
 	live := func(context.Context) (map[int64]bool, error) { return map[int64]bool{fin: true, liveRow: true}, nil }
-	_, prompt, _, err := composeWorkbenchAt(context.Background(), d, goalChat(t, d, target), "t", "Hi", true, testNow, nil, live, t.Logf)
+	_, prompt, _, _, err := composeWorkbenchAt(context.Background(), d, goalChat(t, d, target), "t", "Hi", 0, false, chatToolRules, testNow, nil, live, t.Logf)
 	require.NoError(t, err)
 	got := dataOf(t, prompt).SessionTree
 	require.Len(t, got, maxTreeLines+1)

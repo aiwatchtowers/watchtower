@@ -36,7 +36,7 @@ func TestTopics_FixedOrderAndLookup(t *testing.T) {
 		require.True(t, ok, tp.Name)
 		assert.Equal(t, tp, got)
 	}
-	assert.Equal(t, []string{"setup", "asks", "review-rounds", "finishing", "images", "git"}, names)
+	assert.Equal(t, []string{"setup", "asks", "review-rounds", "finishing", "images", "git", "blocked", "board-language", "agents"}, names)
 	for _, tp := range Topics() {
 		assert.True(t, Known(tp.Name), tp.Name)
 	}

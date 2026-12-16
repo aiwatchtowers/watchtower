@@ -408,6 +408,7 @@ func undoGoal(ctx context.Context, d *db.DB, deps ToolDeps, wb int64, u db.Orche
 			return 0, "", err
 		}
 	}
+	var gone []int64
 	err = withTxContext(ctx, d, func(tx *sql.Tx) error {
 		if err := targetIn(ctx, tx, wb, a.TargetID); err != nil {
 			return err
@@ -418,7 +419,9 @@ func undoGoal(ctx context.Context, d *db.DB, deps ToolDeps, wb int64, u db.Orche
 			}
 		}
 		if b.Goal == "" {
-			return clearGoalTx(ctx, tx, a.TargetID, a.Revision)
+			var err error
+			gone, err = clearGoalTx(ctx, tx, a.TargetID, a.Revision)
+			return err
 		}
 		_, err := watchmangoal.SetTx(tx, watchmangoal.SetRequest{TargetID: a.TargetID, Goal: b.Goal, Criteria: b.Criteria,
 			By: "orchestrator", Revision: a.Revision}, deps.now())
@@ -437,6 +440,11 @@ func undoGoal(ctx context.Context, d *db.DB, deps ToolDeps, wb int64, u db.Orche
 	if err != nil {
 		return 0, "", err
 	}
+	// Committed: the cleared goal's chat files go now. A removal that fails
+	// leaves them to the next Watchman turn's orphan sweep, never the undo.
+	if len(gone) > 0 && deps.ChatsGone != nil {
+		deps.ChatsGone(gone)
+	}
 	return undoApplied, "", nil
 }
 
@@ -452,27 +460,27 @@ func (e goalArmedError) Error() string { return "handed to the Watchman" }
 // arming upkeep keeps (goalArmingQuery: the rule PruneWatchmanArming deletes
 // by, read after the stale held hand-overs upkeep closes first — a live
 // session, or a finished one whose hand-over or merge is still the twin's):
-// arming does not bump the revision.
-func clearGoalTx(ctx context.Context, tx *sql.Tx, target int64, revision int) error {
+// arming does not bump the revision. It answers the chats ClearTx deleted.
+func clearGoalTx(ctx context.Context, tx *sql.Tx, target int64, revision int) ([]int64, error) {
 	var stored int
 	err := tx.QueryRowContext(ctx, `SELECT revision FROM watchman_goals WHERE target_id = ?`, target).Scan(&stored)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && stored != revision) {
-		return watchmangoal.ErrStale
+		return nil, watchmangoal.ErrStale
 	}
 	if err != nil {
-		return fmt.Errorf("reading the goal of #%d: %w", target, err)
+		return nil, fmt.Errorf("reading the goal of #%d: %w", target, err)
 	}
 	var armedTarget bool
 	var session int64
 	if err := tx.QueryRowContext(ctx, goalArmingQuery,
 		target, target, db.WatchmanStartPending, db.WatchmanStartClaimed).Scan(&armedTarget, &session); err != nil {
-		return fmt.Errorf("reading whether #%d is with the Watchman: %w", target, err)
+		return nil, fmt.Errorf("reading whether #%d is with the Watchman: %w", target, err)
 	}
 	if armedTarget {
-		return goalArmedError{}
+		return nil, goalArmedError{}
 	}
 	if session != 0 {
-		return goalArmedError{session: session}
+		return nil, goalArmedError{session: session}
 	}
 	return watchmangoal.ClearTx(ctx, tx, target, revision) //nolint:wrapcheck // names the target
 }

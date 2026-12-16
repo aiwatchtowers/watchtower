@@ -6,8 +6,6 @@ A workbench is a folder on your Mac, usually a code repository, that a coding ag
 
 Coding agents are good at a task and bad at remembering the plan. A workbench gives the agent a shared place for the plan, and gives you one screen that answers "where are we, and is anything waiting on me?"
 
-Picture a feature that takes a week and a dozen agent sessions. The board holds the feature and its tasks, and each session picks up a task.
-
 The agent files an ask when it needs your review or a decision. You come back to the Workbench tab and see the state without reading any terminal history.
 
 ## How it works
@@ -84,6 +82,7 @@ Session or ask stuck? See [A Workbench session or ask is stuck](../../troublesho
 - [Board and targets](board-and-targets.md): the board, Kanban, grouping, archive, drift check.
 - [Sessions](sessions.md): states, the sessions panel, reports, starting and resuming.
 - [Folders and sub-sessions](folders.md): several repositories on one bench, sub-sessions and agent messages.
+- [Agents working together](agents-together.md): channels, claims and waking a stopped session.
 - [Workchat](workchat.md): a session's dialog as a chat you can drive it from.
 - [Asks](asks.md): reviews, checks and questions, how answers reach the agent, and **Not clear?**.
 - [The ask guard](ask-guard.md): a question typed in the terminal still reaches you as an ask.

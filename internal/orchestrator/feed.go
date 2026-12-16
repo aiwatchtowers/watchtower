@@ -65,6 +65,18 @@ type MessageEntry struct {
 	Text      string `json:"text"`
 	Status    string `json:"status"`
 	TurnID    string `json:"turn_id"`
+	// Attachments are the files bound to an owner message (#3014), in id
+	// order; none leaves the key out.
+	Attachments []MessageFile `json:"attachments,omitempty"`
+}
+
+// MessageFile is a file an owner message of the console chat carries: the
+// phone shows it on the bubble and fetches its bytes by id.
+type MessageFile struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+	Mime string `json:"mime"`
+	Size int64  `json:"size"`
 }
 
 // ActionEntry is an action the orchestrator chat proposed or took.
@@ -221,7 +233,18 @@ func feedMessages(ctx context.Context, d *db.DB, conv int64, since time.Time) ([
 	if !since.IsZero() {
 		sinceUnix = float64(since.Truncate(time.Second).Unix())
 	}
-	rows, err := d.QueryContext(ctx, `SELECT id, role, text, status, turn_id, created_at FROM chat_messages
+	// One read transaction: the messages and their files are one snapshot,
+	// so a turn that binds files between the two reads is never half seen.
+	tx, err := d.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, fmt.Errorf("listing orchestrator messages: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	files, err := feedMessageFiles(ctx, tx, conv, sinceUnix)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT id, role, text, status, turn_id, created_at FROM chat_messages
 		WHERE conversation_id = ? AND role IN ('user', 'assistant') AND created_at >= ?`, conv, sinceUnix)
 	if err != nil {
 		return nil, fmt.Errorf("listing orchestrator messages: %w", err)
@@ -238,8 +261,32 @@ func feedMessages(ctx context.Context, d *db.DB, conv int64, since time.Time) ([
 		if at.Before(since) {
 			continue
 		}
+		m.Attachments = files[m.MessageID]
 		out = append(out, Entry{ID: fmt.Sprintf("%s-%d", EntryMessage, m.MessageID), Kind: EntryMessage,
 			At: at, Message: &m, row: m.MessageID})
+	}
+	return out, rows.Err()
+}
+
+// feedMessageFiles is the bound files of conv's messages from sinceUnix on,
+// by message id, each list in id order. A pending file (no message yet) is
+// not one.
+func feedMessageFiles(ctx context.Context, tx *sql.Tx, conv int64, sinceUnix float64) (map[int64][]MessageFile, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT a.message_id, a.id, a.name, a.mime, a.size FROM chat_attachments a
+		JOIN chat_messages m ON m.id = a.message_id
+		WHERE m.conversation_id = ? AND m.created_at >= ? ORDER BY a.id`, conv, sinceUnix)
+	if err != nil {
+		return nil, fmt.Errorf("listing orchestrator message files: %w", err)
+	}
+	defer rows.Close()
+	out := map[int64][]MessageFile{}
+	for rows.Next() {
+		var msg int64
+		var f MessageFile
+		if err := rows.Scan(&msg, &f.ID, &f.Name, &f.Mime, &f.Size); err != nil {
+			return nil, fmt.Errorf("reading an orchestrator message file: %w", err)
+		}
+		out[msg] = append(out[msg], f)
 	}
 	return out, rows.Err()
 }

@@ -76,6 +76,7 @@ These edit only `Description` strings and `jsonschema` property descriptions. Na
 ### 4. Pack version and upgrade
 
 - The core becomes pack v30. `testdata/watchtower-workbench-v29.md` and `v29CoreSHA256` are added, so an unedited v29 copy is upgraded and an edited one is kept (DEV-04, the same path as v10…v28).
+- Outcome: the agent bus took v30 on main first, so the lean core shipped as pack **v31**, and main's v30 text joined the adopt list too (`testdata/watchtower-workbench-v30.md`, `v30CoreSHA256`). To stay within the budget with v30's "Other agents of this workbench" section, the bus explanation moved to an `agents` topic, its hard rules staying in the core. The long Blocked and Board language text moved to the `blocked` and `board-language` topics; after review their hard rules stay condensed in the core, as §1 approved (a decision is an `ask_owner`, never a comment; `blocked` only when nothing on the target can proceed; the board in the session's language, keys and plan references exactly as they are, nothing translated or rewritten). Other core wording was trimmed to make room, no hard rule dropped. The core measured 13,992 characters (runes) after the merge and its review round.
 - The flow preset does not change.
 - Overlays are rendered after the frontmatter as before, so nothing changes for them.
 
@@ -99,10 +100,10 @@ Durable numbers come from Watchtower's own agent analytics, which do not depend 
 - compaction rows with `pre_tokens`/`post_tokens`.
 - tool events by name with `result_bytes` and `error_class`.
 
-The owner reads them through `get_agent_report`.
+The owner reads the context and compaction figures through `get_agent_report`. It does not give `workbench_guide` counts per topic: its `top_sources` are the 10 largest sources by tokens, and its context analysis is not measured for Codex sessions. Per-topic and per-session guide counts come from a query over `agent_log_events` (`kind = 'tool'`, the `workbench_guide` tool, `target` = `topic:<name>`, logged for Claude Code and Codex alike), grouped by `target` and `session_uuid`.
 
 **Behaviour check (does it still work).** Compare two weeks of root workbench sessions, the one before the release and the one after:
-1. `workbench_guide` calls per topic and per session, which shows that the topics are read.
+1. `workbench_guide` calls per topic and per session (the `agent_log_events` query above), which shows that the topics are read.
 2. `finish_session` refusals per finished session.
 3. ask-guard Stop bounces per session.
 4. `ask_owner` refusals for review order or loop timing.

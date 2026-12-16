@@ -12,6 +12,8 @@ Every workbench has a **Watchman** tab on the Mac (the header capsule is **Sessi
 
 The orchestrator acts only on the owner's message, by itself, without cards, except where it would give the Watchman more freedom (a Confirm card). It has no background initiative.
 
+**Being retired (ask #2622, session #488, target #3058).** The console (the Watchman tab's chat, the phone segment, Now, the `orchestrator.*` commands) is removed in a separate change; #3014's console additions (files, branches, a model pill) are not documented as features and go with it. The goal chat ([watchman.md](watchman.md)) and `internal/orchestrator` stay. Until then the console chat is a tree like the goal chat, and its retention sweep re-roots the replies whose question it deletes, with `tail_floor` marking them roots.
+
 ## Architecture
 
 - **Go package `internal/orchestrator`**: the brief (`Brief`, 12 KiB, untrusted text fenced), the prompt (`SystemPrompt`), the feed and setup read models (`Feed`, `Setup`), the Now paragraph (`NowDue`, `BuildNow`, `NowRefresher`), the tool bodies (`tools*.go`), the grants of a phone turn (`access.go`), undo (`undo.go`), the sweep of interrupted calls (`settle.go`) and the tower commands (`commands.go`). It never imports the acting code of `internal/watchman` (`TestWATCHMAN06_NoActingImports`).
@@ -53,7 +55,7 @@ The orchestrator acts only on the owner's message, by itself, without cards, exc
 - **Now build fails**: the old body is kept, with `error`/`error_at`. "Dirty" is computed from events newer than `built_at`, so a restart loses nothing. The phone gets that test as the chat record's `now.stale` (`orchestrator.NowStale`), with `now.trigger` for its header. Background AI paused → no rebuild; Refresh still works.
 - **Phone tap older than 10 minutes** (`watchmanActMaxAge`): `expired`, nothing written. A stored `orchestrator.*` outcome carries no project data.
 - **Workbench deleted**: its rows go. **Workbenches merged**: the target keeps its chat, and the other chat moves only when the target has none.
-- **Retention**: messages and `orchestrator_turns` older than 14 days are deleted (compared with `julianday`, so a fractional-second key is never pruned before its message); Clear keeps the action rows (shown as "Earlier actions (chat cleared)").
+- **Retention**: messages and `orchestrator_turns` older than 14 days are deleted (compared with `julianday`, so a fractional-second key is never pruned before its message; survivors of a deleted parent become roots, and `chat_conversations.tail_floor` (00243) marks them roots on purpose rather than an older binary's unlinked tail); Clear keeps the action rows (shown as "Earlier actions (chat cleared)").
 
 ## Contracts
 

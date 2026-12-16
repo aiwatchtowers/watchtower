@@ -377,3 +377,24 @@ func TestOrchestratorPolicy_PrecheckInsideTheDeadline(t *testing.T) {
 		t.Fatalf("%d starts", c.tune.startCount())
 	}
 }
+
+// TestTuneTurn_ConsoleByConversationTakesFiles: once the console chat
+// exists, a turn by its conversation id hands its attachment ids to the
+// runner like a goal chat's turn (#3014 A1); the by-context form still
+// refuses files (TestOrchestratorTurn_FilesRefusedBeforeTheChat).
+func TestTuneTurn_ConsoleByConversationTakesFiles(t *testing.T) {
+	c := newChatEnv(t, true)
+	wb := c.orchestratorWorkbench()
+	c.startWrites()
+	first := c.runTune("tune_turn", orchestratorTurnParams(wb, "k1"))
+	wantOutcome(t, first, wire.StatusApplied, "")
+	conv := resultInt(t, first, "conversation_id")
+	out := c.runTune("tune_turn", map[string]any{"conversation_id": conv, "text": "Look", "client_key": "k2", "attachment_ids": []int64{4, 5}})
+	wantOutcome(t, out, wire.StatusApplied, "")
+	c.tune.mu.Lock()
+	got := c.tune.starts[len(c.tune.starts)-1].AttachmentIDs
+	c.tune.mu.Unlock()
+	if len(got) != 2 || got[0] != 4 || got[1] != 5 {
+		t.Fatalf("the runner got %v", got)
+	}
+}

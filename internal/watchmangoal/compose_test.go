@@ -37,7 +37,7 @@ func item(t *testing.T, d *db.DB, wb, session int64, n int, question string) {
 // composed runs Compose and returns the prompts and the decoded data block.
 func composed(t *testing.T, d *db.DB, conv int64, turn, text string, withTools bool) (system, prompt string, data goalData) {
 	t.Helper()
-	system, prompt, _, err := Compose(context.Background(), d, conv, turn, text, withTools, nil, nil, t.Logf)
+	system, prompt, _, _, err := Compose(context.Background(), d, conv, turn, text, 0, false, withTools, nil, nil, t.Logf)
 	require.NoError(t, err)
 	return system, prompt, dataOf(t, prompt)
 }
@@ -182,7 +182,7 @@ func TestWatchmanCompose_FailedReadFailsTheTurn(t *testing.T) {
 			conv := goalChat(t, d, target)
 			composed(t, d, conv, "t1", "Hi", true)
 			exec(t, d, `DROP TABLE `+table)
-			system, prompt, _, err := Compose(context.Background(), d, conv, "t1", "Hi", true, nil, nil, t.Logf)
+			system, prompt, _, _, err := Compose(context.Background(), d, conv, "t1", "Hi", 0, false, true, nil, nil, t.Logf)
 			require.ErrorContains(t, err, "no such table")
 			require.NotErrorIs(t, err, ErrNotAGoalChat, "a failed read is not a missing chat")
 			assert.Empty(t, system+prompt)
@@ -216,11 +216,102 @@ func TestWatchmanCompose_RefusesAnotherChat(t *testing.T) {
 	exec(t, d, `INSERT INTO chat_conversations (id, title, created_at, updated_at) VALUES (91, '', 1, 1)`)
 	require.NoError(t, d.DeleteTarget(int(target))) // its chat goes too
 	for _, c := range []int64{conv, 90, 91, 999} {
-		_, _, _, err := Compose(context.Background(), d, c, "t1", "Hi", true, nil, nil, nil)
+		_, _, _, _, err := Compose(context.Background(), d, c, "t1", "Hi", 0, false, true, nil, nil, nil)
 		require.ErrorIs(t, err, ErrNotAGoalChat, "conversation %d", c)
 		_, err = ContextID(context.Background(), d, c)
 		require.ErrorIs(t, err, ErrNotAGoalChat, "conversation %d", c)
 	}
+}
+
+// TestChatHistory_FileOnlyRowNamesItsFiles: an earlier owner message of
+// files only is replayed by its files' names in the order they were
+// attached, inside the replay's fence (#3014 B5); a message with text
+// replays its text.
+func TestChatHistory_FileOnlyRowNamesItsFiles(t *testing.T) {
+	d, wb := board(t)
+	conv := goalChat(t, d, newTarget(t, d, wb, 0))
+	attach := func(turn, name string) {
+		exec(t, d, `INSERT INTO chat_attachments (conversation_id, message_id, name, mime, size, path, sha256, created_at)
+			VALUES (?, (SELECT id FROM chat_messages WHERE conversation_id = ? AND turn_id = ? AND role = 'user'), ?, 'image/png', 1, ?, 'x', 1)`,
+			conv, conv, turn, name, "/files/"+name)
+	}
+	say(t, d, conv, "t1", "user", "", 1)
+	attach("t1", "a.png")
+	attach("t1", "notes.pdf")
+	say(t, d, conv, "t1", "assistant", "Seen both.", 2)
+	say(t, d, conv, "t2", "user", "and this one", 3)
+	attach("t2", "b.png")
+	say(t, d, conv, "t2", "assistant", "Noted.", 4)
+	_, prompt, _ := composed(t, d, conv, "t3", "go on", false)
+	assert.Contains(t, prompt, "Owner: [files: a.png, notes.pdf]\nAssistant: Seen both.\nOwner: and this one\n")
+	assert.NotContains(t, prompt, "b.png", "a message with text replays its text")
+	head, _, _ := strings.Cut(prompt, "[files: ")
+	assert.Contains(t, head, "=== CONVERSATION SO FAR", "the names are inside the replay's fence")
+}
+
+// branchedGoalChat writes q1 → a1, then two branches under a1: "old branch"
+// (turn t2) and "new branch" (turn t3), the leaf on the new one. It
+// answers the rows' ids in insert order.
+func branchedGoalChat(t *testing.T, d *db.DB, conv int64) []int64 {
+	t.Helper()
+	for i, r := range []struct{ turn, role, text string }{
+		{"t1", "user", "q1"}, {"t1", "assistant", "a1"},
+		{"t2", "user", "old branch"}, {"t2", "assistant", "old reply"},
+		{"t3", "user", "new branch"}, {"t3", "assistant", "new reply"},
+	} {
+		say(t, d, conv, r.turn, r.role, r.text, float64(i+1))
+	}
+	ids := []int64{}
+	rows, err := d.Query(`SELECT id FROM chat_messages WHERE conversation_id = ? ORDER BY id`, conv)
+	require.NoError(t, err)
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		require.NoError(t, rows.Scan(&id))
+		ids = append(ids, id)
+	}
+	require.NoError(t, rows.Err())
+	for child, parent := range map[int]int{1: 0, 2: 1, 3: 2, 4: 1, 5: 4} {
+		exec(t, d, `UPDATE chat_messages SET parent_id = ? WHERE id = ?`, ids[parent], ids[child])
+	}
+	exec(t, d, `UPDATE chat_conversations SET active_leaf_message_id = ? WHERE id = ?`, ids[5], conv)
+	return ids
+}
+
+// TestChatHistory_WalksTheActiveBranch: the goal chat's replay is the path
+// from the root to the leaf (#3014 D3b); a branch off it is not replayed,
+// and the leaf is the anchor the start checks.
+func TestChatHistory_WalksTheActiveBranch(t *testing.T) {
+	d, wb := board(t)
+	conv := goalChat(t, d, newTarget(t, d, wb, 0))
+	ids := branchedGoalChat(t, d, conv)
+	_, prompt, _, anchor, err := Compose(context.Background(), d, conv, "t4", "go on", 0, false, true, nil, nil, t.Logf)
+	require.NoError(t, err)
+	assert.Contains(t, prompt, "Owner: q1\nAssistant: a1\nOwner: new branch\nAssistant: new reply\n")
+	assert.NotContains(t, prompt, "old branch")
+	assert.NotContains(t, prompt, "old reply")
+	assert.Equal(t, db.ChatAnchor{Row: ids[5]}, anchor, "a new turn walks from the leaf")
+}
+
+// TestCompose_RetryWalksFromTheRerunOwner: a Retry's replay walks from the
+// owner message it reruns (#3014 D3b), so the partial answer it reruns is
+// not in the prompt, and that owner is the anchor; walked from the leaf,
+// the same chat would replay the partial answer.
+func TestCompose_RetryWalksFromTheRerunOwner(t *testing.T) {
+	d, wb := board(t)
+	conv := goalChat(t, d, newTarget(t, d, wb, 0))
+	ids := branchedGoalChat(t, d, conv)
+	exec(t, d, `UPDATE chat_messages SET status = 'partial' WHERE id = ?`, ids[5])
+	_, fromLeaf, _, _, err := Compose(context.Background(), d, conv, "r1", "new branch", 0, true, true, nil, nil, t.Logf)
+	require.NoError(t, err)
+	require.Contains(t, fromLeaf, "new reply", "walked from the leaf, the partial answer is replayed")
+
+	_, prompt, _, anchor, err := Compose(context.Background(), d, conv, "r1", "new branch", ids[4], true, true, nil, nil, t.Logf)
+	require.NoError(t, err)
+	assert.Equal(t, db.ChatAnchor{Row: ids[4]}, anchor)
+	assert.NotContains(t, prompt, "new reply", "the answer the Retry reruns")
+	assert.NotContains(t, prompt, "old branch")
+	assert.Contains(t, prompt, "Owner: q1\nAssistant: a1\n")
 }
 
 // TestCompose_ReturnsTheSnapshotsWorkbench: Compose answers the target's
@@ -229,14 +320,14 @@ func TestWatchmanCompose_RefusesAnotherChat(t *testing.T) {
 func TestCompose_ReturnsTheSnapshotsWorkbench(t *testing.T) {
 	d, wb := board(t)
 	target := newTarget(t, d, wb, 0)
-	_, prompt, workbench, err := Compose(context.Background(), d, goalChat(t, d, target), "t1", "Hi", true, nil, nil, nil)
+	_, prompt, workbench, _, err := Compose(context.Background(), d, goalChat(t, d, target), "t1", "Hi", 0, false, true, nil, nil, nil)
 	require.NoError(t, err)
 	assert.Equal(t, wb, workbench)
 	assert.Contains(t, prompt, "board item")
 
 	_, err = d.Exec(`UPDATE targets SET project_id = NULL WHERE id = ?`, target)
 	require.NoError(t, err)
-	_, _, workbench, err = Compose(context.Background(), d, goalChat(t, d, target), "t2", "Hi", true, nil, nil, nil)
+	_, _, workbench, _, err = Compose(context.Background(), d, goalChat(t, d, target), "t2", "Hi", 0, false, true, nil, nil, nil)
 	require.NoError(t, err)
 	assert.Zero(t, workbench)
 }

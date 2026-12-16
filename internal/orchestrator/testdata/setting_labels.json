@@ -1,12 +1,14 @@
 {
   "titles": {
     "auto_merge": "Who merges",
+    "checkin_every": "Progress report",
     "review_design": "Who approves the design",
     "review_plan": "Who approves the plan",
     "review_spec": "Who approves the spec"
   },
   "defaults": {
     "auto_merge": "all",
+    "checkin_every": "2h",
     "review_design": "watchman",
     "review_plan": "watchman",
     "review_spec": "watchman"
@@ -16,6 +18,14 @@
       "all": "Watchman, main included",
       "off": "you",
       "umbrella": "Watchman, into the umbrella"
+    },
+    "checkin_every": {
+      "1h": "every hour",
+      "2h": "every 2 h",
+      "3h": "every 3 h",
+      "4h": "every 4 h",
+      "6h": "every 6 h",
+      "off": "off"
     },
     "review_design": {
       "me": "you",

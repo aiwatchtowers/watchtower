@@ -313,7 +313,10 @@ func checkedChatBinding(database *db.DB, turn string, turnFunc func() string) (t
 		} else {
 			origin, grants = ownerTurnOrigin(database, binding.ConversationID, turn, access), access.Grants
 		}
-		binding.TurnGate = orchestrator.WatchmanTurnGate(orchestrator.ParseAccess(origin, grants))
+		access := orchestrator.ParseAccess(origin, grants)
+		// A check-in (#3048 D4) files only the proposals the gate lets
+		// through, each as a card, whatever the owner's trust.
+		binding.TurnGate, binding.AskOnly = orchestrator.WatchmanTurnGate(access), access.AsksOnly()
 	}
 	binding.WorkbenchIDFunc = chatWorkbenchFunc(database, binding.ContextType, binding.ContextID, mcpFlagChatWorkbench)
 	return binding, nil

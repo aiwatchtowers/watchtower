@@ -30,6 +30,9 @@ var table = []struct{ name, when string }{
 	{"finishing", "before you call finish_session"},
 	{"images", "the owner shared an image for a target"},
 	{"git", "the Stop hook reports board drift, a branch merged only in part, or a done_but_unmerged or stale finding"},
+	{"blocked", "before you file an ask because you are blocked or need an owner decision"},
+	{"board-language", "when unsure which language to write on the board in"},
+	{"agents", "before you first post to or read a channel, claim a resource or message a stopped session"},
 }
 
 // Topics returns every topic, in a fixed order.

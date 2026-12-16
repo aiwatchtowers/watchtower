@@ -47,6 +47,9 @@ struct WatchmanSetupCardView: View {
 enum WatchmanSettingsText {
     static let sectionTitle = "Project setup"
     static let whoMerges = "Who merges?"
+    static let progressReport = "Progress report"
+    static let progressReportCaption =
+        "While a goal is handed over, Watchman checks the plan and writes a short report in the goal chat."
     static let goal = "Goal"
     static let optional = "Optional"
     static let goalPlaceholder = "e.g. Never touch billing…"
@@ -63,6 +66,15 @@ enum WatchmanSettingsText {
         case .off: "Me"
         case .umbrella: "Tasks: Watchman"
         case .all: "All: Watchman"
+        }
+    }
+
+    /// The Progress report menu's items, as the Mac's.
+    static func checkin(_ value: WatchmanCheckinEvery) -> String {
+        switch value {
+        case .off: "Off"
+        case .every1h: "Every hour"
+        default: "Every \(value.rawValue.dropLast()) h"
         }
     }
 }
@@ -99,6 +111,23 @@ struct WatchmanMergePicker: View {
             select(value)
         }
         .disabled(!isEnabled)
+    }
+}
+
+/// How often Watchman reports on a handed-over goal, as a menu picker over its caption.
+struct WatchmanCheckinPicker: View {
+    let selection: WatchmanCheckinEvery
+    let isEnabled: Bool
+    let select: (WatchmanCheckinEvery) -> Void
+
+    var body: some View {
+        WatchmanSectionLabel(text: WatchmanSettingsText.progressReport)
+        Picker(WatchmanSettingsText.progressReport, selection: Binding(get: { selection }, set: select)) {
+            ForEach(WatchmanCheckinEvery.allCases, id: \.self) { Text(WatchmanSettingsText.checkin($0)).tag($0) }
+        }
+        .pickerStyle(.menu)
+        .disabled(!isEnabled)
+        WatchmanCaption(text: WatchmanSettingsText.progressReportCaption)
     }
 }
 

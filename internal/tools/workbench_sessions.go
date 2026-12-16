@@ -6,11 +6,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
+	"watchtower/internal/agentbus"
 	"watchtower/internal/agentkind"
+	"watchtower/internal/aiconsent"
 	"watchtower/internal/db"
 	"watchtower/internal/sessionmsg"
 	"watchtower/internal/workbenchfolders"
@@ -353,28 +358,61 @@ func liveUnder(ctx context.Context, d *db.DB, live sessionmsg.LiveFunc, root int
 
 // sessionView is one list_sessions row: state is the agent's reported state
 // (working, waiting, approval) or starting before its first report; live
-// is false for a session still starting (not in the host yet).
+// is false for a session not in the host (stopped, or still starting).
+// LastActiveAt is the hook-written time of the agent's last activity
+// (agent_state_at, else created_at), never the resume-bumped last_active_at.
 type sessionView struct {
-	SessionID       int64  `json:"session_id"`
-	Title           string `json:"title"`
-	Folder          string `json:"folder"`
-	State           string `json:"state"`
-	ParentSessionID *int64 `json:"parent_session_id"`
-	Live            bool   `json:"live"`
+	SessionID       int64    `json:"session_id"`
+	Title           string   `json:"title"`
+	Folder          string   `json:"folder"`
+	State           string   `json:"state"`
+	ParentSessionID *int64   `json:"parent_session_id"`
+	Live            bool     `json:"live"`
+	TargetID        *int64   `json:"target_id"`
+	TargetText      string   `json:"target_text"`
+	Branch          string   `json:"branch"`
+	LastSummary     string   `json:"last_summary"`
+	LastActiveAt    string   `json:"last_active_at"`
+	Claims          []string `json:"claims"`
+	Wakeable        bool     `json:"wakeable"`
+	active          bool     // live or starting: kept ahead of stopped rows by the limit
 }
 
-// NewListSessions lists the bound workbench's live agent sessions (spec
-// 2026-11-18 §5): the peers send_to_session can reach.
-func NewListSessions(deps SessionDeps) *Tool {
+const (
+	listSessionsDefaultLimit = 50
+	listSessionsMaxLimit     = 200
+	listSessionsWindowDays   = 30
+	lastSummaryRunes         = 500
+)
+
+type listSessionsArgs struct {
+	IncludeStopped bool   `json:"include_stopped,omitempty" jsonschema:"also list stopped sessions of the last 30 days, newest first"`
+	Query          string `json:"query,omitempty" jsonschema:"keep sessions whose title, target text, branch, summary or claim keys contain this text (case-insensitive)"`
+	Limit          int    `json:"limit,omitempty" jsonschema:"with include_stopped, the most rows to return; default 50, at most 200"`
+}
+
+// NewListSessions is the workbench's session directory (spec 2026-12-13 §4.1):
+// the live agent sessions send_to_session can reach, and with include_stopped
+// the recent stopped ones with their target, branch, summary and claims.
+func NewListSessions(sessionEnv func() string, deps SessionDeps) *Tool {
 	return &Tool{
 		Name: "list_sessions",
-		Description: "List this workbench's live agent sessions (running or starting): id, title, bench folder, " +
-			"state (working, waiting, approval or starting) and parent session (null at the top). The ids go to " +
-			"send_to_session.",
-		InputSchema: mustSchema[emptyArgs]("list_sessions"),
+		Description: "List the agent sessions of this workbench: by default the live ones (running, or starting), with " +
+			"include_stopped also the stopped ones of the last 30 days, newest first. Each row has id, title, bench " +
+			"folder, state (working, waiting, approval or starting), parent session (null for a top-level session), " +
+			"live, the session's target (id and text), its branch, the last finish summary, last activity time, the " +
+			"claim keys it holds and whether it can be woken. query filters by text in title, target, branch, summary " +
+			"or claim keys; limit defaults to 50 (at most 200). Use the ids with send_to_session.",
+		InputSchema: mustSchema[listSessionsArgs]("list_sessions"),
 		Access:      AccessRead,
 		Surfaces:    workbenchSurfaces,
 		Execute: func(ctx context.Context, d *db.DB, call Call) (any, error) {
+			var a listSessionsArgs
+			if len(call.Args) > 0 {
+				if err := json.Unmarshal(call.Args, &a); err != nil {
+					return nil, fmt.Errorf("decoding list_sessions args: %w", err)
+				}
+			}
 			p, err := workbenchOf(ctx, d, call.Binding)
 			if err != nil {
 				return nil, err
@@ -383,38 +421,98 @@ func NewListSessions(deps SessionDeps) *Tool {
 			if err != nil {
 				return nil, err
 			}
-			return liveSessions(ctx, d, p.ID, runs)
+			// The caller is the sender wakeable is read for; outside a
+			// session of this bench (a chat, even one whose process
+			// inherited a terminal's WATCHTOWER_TERMINAL_SESSION_ID), or
+			// when the lookup fails, it is 0: no parent, so a finished row
+			// reads as not wakeable. A failed lookup is logged: the field is
+			// a hint, so the listing still answers.
+			caller, err := terminalSessionOf(d, p.ID, callSessionEnv(call.Binding, sessionEnv))
+			if err != nil {
+				log.Printf("list_sessions: reading the calling session: %v; wakeable is read with no sender", err)
+				caller = sql.NullInt64{}
+			}
+			return listSessions(ctx, d, p.ID, caller.Int64, runs, a)
 		},
 	}
 }
 
-// liveSessions is workbench wb's agent sessions running in the host (runs)
-// or still starting, by id; never nil.
-func liveSessions(ctx context.Context, d *db.DB, wb int64, runs map[int64]bool) ([]sessionView, error) {
+// listSessions is workbench wb's agent sessions for list_sessions: the live
+// or starting ones (runs is the host's running set), or with a.IncludeStopped
+// every non-deleted one active within the window, filtered by a.Query and cut
+// to the limit. The live-only default is in id order; the stopped view is
+// newest first by the hook-written activity time, so a resume that only bumps
+// last_active_at lifts nothing. Never nil. sender is the calling session
+// (0 = none), whose message wakeable is read for.
+func listSessions(ctx context.Context, d *db.DB, wb, sender int64, runs map[int64]bool, a listSessionsArgs) ([]sessionView, error) {
 	names, home, err := folderNames(ctx, d, wb)
 	if err != nil {
 		return nil, err
 	}
+	claims, err := agentbus.HeldBy(ctx, d, wb)
+	if err != nil {
+		return nil, err //nolint:wrapcheck // HeldBy names the workbench
+	}
+	limit := a.Limit
+	switch {
+	case limit <= 0:
+		limit = listSessionsDefaultLimit
+	case limit > listSessionsMaxLimit:
+		limit = listSessionsMaxLimit
+	}
+	// The live-only default keeps its id order, window and limit never apply;
+	// the stopped view is newest activity first. Times compare as julian days:
+	// created_at has whole seconds, agent_state_at milliseconds. A target is
+	// shown only when it is on this workbench's board.
+	// A stopped row older than the window is cut in SQL (an unparseable stamp
+	// reads as oldest); live and starting rows are exempt.
+	order, window := "id", ""
+	args := []any{wb, wb, fmt.Sprintf("-%d days", listSessionsWindowDays), wb}
+	if a.IncludeStopped {
+		order = "julianday(COALESCE(agent_state_at, created_at)) DESC, id DESC"
+		window = " AND (" + startingSQL + " OR julianday(COALESCE(agent_state_at, created_at)) >= julianday('now', ?)"
+		args = append(args, fmt.Sprintf("-%d days", listSessionsWindowDays))
+		if len(runs) > 0 {
+			window += " OR id IN (" + strings.TrimSuffix(strings.Repeat("?,", len(runs)), ",") + ")"
+			for id, up := range runs {
+				if up {
+					args = append(args, id)
+				} else {
+					args = append(args, int64(0))
+				}
+			}
+		}
+		window += ")"
+	}
 	rows, err := d.QueryContext(ctx, `SELECT id, title, workbench_folder_id, COALESCE(agent_state, ''), parent_session_id, `+
-		startingSQL+` FROM terminal_sessions
-		WHERE project_id = ? AND kind IN ('claude', 'codex') AND `+db.NotDeletingSQL+` ORDER BY id`, wb)
+		startingSQL+`, (SELECT t.id FROM targets t WHERE t.id = target_id AND t.project_id = ?),
+		COALESCE((SELECT t.text FROM targets t WHERE t.id = target_id AND t.project_id = ?), ''),
+		COALESCE(worktree_branch, ''), finish_summary, COALESCE(agent_state_at, created_at),
+		julianday(COALESCE(agent_state_at, created_at)), julianday('now', ?)
+		FROM terminal_sessions
+		WHERE project_id = ? AND kind IN ('claude', 'codex') AND `+db.NotDeletingSQL+window+`
+		ORDER BY `+order, args...)
 	if err != nil {
 		return nil, fmt.Errorf("listing the sessions of workbench %d: %w", wb, err)
 	}
 	defer rows.Close()
+	needle := strings.ToLower(strings.TrimSpace(a.Query))
 	out := []sessionView{}
 	for rows.Next() {
 		var v sessionView
-		var folder, parent sql.NullInt64
+		var folder, parent, target sql.NullInt64
 		var starting bool
-		if err := rows.Scan(&v.SessionID, &v.Title, &folder, &v.State, &parent, &starting); err != nil {
+		var summary string
+		var activity, cutoff sql.NullFloat64
+		if err := rows.Scan(&v.SessionID, &v.Title, &folder, &v.State, &parent, &starting, &target, &v.TargetText,
+			&v.Branch, &summary, &v.LastActiveAt, &activity, &cutoff); err != nil {
 			return nil, fmt.Errorf("listing the sessions of workbench %d: %w", wb, err)
 		}
 		v.Live = runs[v.SessionID]
-		if !v.Live && !starting {
+		if !v.Live && !starting && (!a.IncludeStopped || !activity.Valid || activity.Float64 < cutoff.Float64) {
 			continue
 		}
-		if v.State == "" {
+		if v.State == "" && (v.Live || starting) {
 			v.State = "starting"
 		}
 		v.Folder = home
@@ -424,12 +522,75 @@ func liveSessions(ctx context.Context, d *db.DB, wb int64, runs map[int64]bool) 
 		if parent.Valid {
 			v.ParentSessionID = &parent.Int64
 		}
+		if target.Valid {
+			v.TargetID = &target.Int64
+		}
+		v.Claims = claims[v.SessionID]
+		if v.Claims == nil {
+			v.Claims = []string{}
+		}
+		if needle != "" && !sessionMatches(needle, v, summary) {
+			continue
+		}
+		v.LastSummary = clipRunes(summary, lastSummaryRunes)
+		v.active = v.Live || starting
 		out = append(out, v)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("listing the sessions of workbench %d: %w", wb, err)
 	}
+	if a.IncludeStopped {
+		// Live and starting rows first, recency inside each group, so a small
+		// limit never drops a live session for a stopped one.
+		slices.SortStableFunc(out, func(x, y sessionView) int {
+			switch {
+			case x.active && !y.active:
+				return -1
+			case !x.active && y.active:
+				return 1
+			}
+			return 0
+		})
+	}
+	if a.IncludeStopped && len(out) > limit {
+		out = out[:limit]
+	}
+	now := time.Now()
+	for i := range out {
+		out[i].Wakeable = wakeable(ctx, d, out[i], sender, runs, now)
+	}
 	return out, nil
+}
+
+// wakeable is a row's wakeable: a message from sender to it would wake it
+// now (agentbus.Wakeable answers OK), read with the same running set
+// send_to_session hands Send (SessionDeps.Runs, the host's live runs). A
+// row with a live run is never woken (it gets its message as is), the rule
+// Send and the deliverer apply; every other row, a starting one included,
+// is agentbus.Wakeable's to decide, so the directory and delivery agree. A
+// pending first launch reads false there: its run mark and transcript path
+// are written only at its SessionStart (MarkTerminalAgentRun, the Codex
+// hook), so Wakeable refuses it as never run (ReasonNotStarted, ranSQL). A
+// failed read is false and never fails list_sessions: the field is a hint,
+// the deliverer decides on its own tick. Background AI paused reads false
+// (agentbus.HeldByConsent), as the deliverer then holds the wake.
+func wakeable(ctx context.Context, d *db.DB, v sessionView, sender int64, runs map[int64]bool, now time.Time) bool {
+	if v.Live {
+		return false
+	}
+	dec, err := agentbus.Wakeable(ctx, d, v.SessionID, sender, runs, now)
+	return err == nil && agentbus.HeldByConsent(dec, aiconsent.Current()).OK
+}
+
+// sessionMatches reports whether the lower-cased needle is a substring of the
+// row's title, target text, branch, full summary or any claim key.
+func sessionMatches(needle string, v sessionView, summary string) bool {
+	for _, f := range append([]string{v.Title, v.TargetText, v.Branch, summary}, v.Claims...) {
+		if strings.Contains(strings.ToLower(f), needle) {
+			return true
+		}
+	}
+	return false
 }
 
 // folderNames is every folder of workbench wb (removed ones included) by id
