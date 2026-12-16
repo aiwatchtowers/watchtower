@@ -39,7 +39,7 @@ Each workbench has its own choice. Hand-over asks for it the first time; later, 
 - **Watchman merges tasks, I merge into main**: tasks go into their umbrella branch without you; the pull request into main is yours.
 - **Watchman merges everything**: the default for a workbench where you never chose.
 
-When a merge is yours, Watchman still reviews and asks for fixes, then shows a card when ready, at the top of **Waiting for you** in **Inbox → Watchman** (on the iPhone, atop **Sessions**). Merge it (and push, for a task's branch) and Watchman notices, or press **I merged it** to have it look now. If it cannot find a task's work in the umbrella (say, a squash with resolved conflicts), **Settle anyway** closes the task on your word. A pull request has no **Settle anyway**: GitHub says whether it is merged.
+When a merge is yours, Watchman still reviews and asks for fixes, then shows a card when ready, atop **Waiting for you** in **Inbox → Watchman** (iPhone: atop **Sessions**). Merge it (and push, for a task's branch) and Watchman notices, or press **I merged it** to have it look now. If it cannot find a task's work in the umbrella (say, a squash with resolved conflicts), **Settle anyway** closes the task on your word. A pull request has no **Settle anyway**: GitHub says whether it is merged.
 
 On the iPhone, **Project Setup…** in the title's workbench menu reads **Me**, **Tasks: Watchman** or **All: Watchman**; saving needs your Mac on, and with no answer in 10 minutes the old value returns.
 
@@ -74,7 +74,7 @@ since: 0.31.0
 replaces: [watchman-closes-done-tasks]
 changed: **Undo** moved from the workbench's **Watchman** tab back to the Inbox's journal.
 -->
-Watchman checks a task against what landed on main when it moves to in progress under a handed-over target, when Watchman starts a session, around a merge and once at startup. A session handed over alone checks no other tasks. This needs background AI and costs tokens: at most 10 checks per pass. It closes a task only when it can name a commit that did the work; its line in **Inbox → Watchman** shows the reason and **Undo**, which restores the task's earlier status. If the task changed after Watchman closed it, there is nothing to undo and the button is not offered. A task you reopened after Watchman closed it, or brought back with **Undo**, is never checked again.
+Watchman checks a task against what landed on main when it moves to in progress under a handed-over target, when Watchman starts a session, around a merge and once at startup. A session handed over alone checks no other tasks. This needs background AI and costs tokens: at most 10 checks per pass. It closes a task only when it can name a commit that did the work; its line in **Inbox → Watchman** shows the reason and **Undo**, which restores the earlier status unless the task changed since. A task you reopened or undid is never checked again.
 
 If a task looks obsolete, or you put it back to todo or dismissed it after the review, its merge waits for you instead.
 
