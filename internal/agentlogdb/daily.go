@@ -255,10 +255,9 @@ const daySessionsSlack = 26 * time.Hour
 // against bounds widened by daySessionsSlack; callers bucket the events
 // themselves (LocalDay). Stops when ctx is done.
 func (d *DB) AgentDaySessions(ctx context.Context, projectID int64, from, to time.Time) ([]AgentReportSession, error) {
-	const layout = "2006-01-02T15:04:05"
 	out, err := d.reportSessions(ctx, projectID, `EXISTS (SELECT 1 FROM agent_log_events e
 		WHERE e.session_uuid = s.session_uuid AND e.ts >= ? AND e.ts < ?)`,
-		from.Add(-daySessionsSlack).UTC().Format(layout), to.Add(daySessionsSlack).UTC().Format(layout))
+		from.Add(-daySessionsSlack).UTC().Format(slackBoundLayout), to.Add(daySessionsSlack).UTC().Format(slackBoundLayout))
 	if err != nil {
 		return nil, fmt.Errorf("agent day sessions: %w", err)
 	}
@@ -355,8 +354,7 @@ func (d *DB) SessionStarts(ctx context.Context, projectIDs []int64, agent string
 	if len(projectIDs) == 0 {
 		return out, nil
 	}
-	const layout = "2006-01-02T15:04:05"
-	args := []any{from.Add(-daySessionsSlack).UTC().Format(layout), to.Add(daySessionsSlack).UTC().Format(layout)}
+	args := []any{from.Add(-daySessionsSlack).UTC().Format(slackBoundLayout), to.Add(daySessionsSlack).UTC().Format(slackBoundLayout)}
 	for _, id := range projectIDs {
 		args = append(args, id)
 	}
@@ -396,19 +394,49 @@ func (d *DB) SessionStarts(ctx context.Context, projectIDs []int64, agent string
 	return out, nil
 }
 
+// slackBoundLayout spells the slack-widened text bounds of the ts queries.
+const slackBoundLayout = "2006-01-02T15:04:05"
+
+// LastListedSessionBefore is the session of projectID and agent ("" =
+// every agent) with a skill listing whose first api call is the latest one
+// before `before`, looking back to from (a bounded read: calls in [from,
+// before), widened by daySessionsSlack, then compared as instants); "" when
+// there is none. agents history takes its listing as the skill markers'
+// baseline, so a change after a gap in sessions is still marked.
+func (d *DB) LastListedSessionBefore(ctx context.Context, projectID int64, agent string, from, before time.Time) (string, error) {
+	var uuid string
+	err := d.agentLogRowsContext(ctx, `SELECT s.session_uuid, MIN(julianday(e.ts)) AS jd
+		FROM agent_log_events e JOIN agent_log_sessions s ON s.session_uuid = e.session_uuid
+		WHERE e.kind = 'api_call' AND e.ts >= ? AND e.ts < ?
+		AND s.project_id = ? AND (? = '' OR s.agent = ?)
+		AND EXISTS (SELECT 1 FROM agent_log_skill_listing l WHERE l.session_uuid = s.session_uuid)
+		GROUP BY s.session_uuid
+		HAVING jd IS NOT NULL AND jd < julianday(?)
+		ORDER BY jd DESC, s.session_uuid DESC LIMIT 1`,
+		[]any{from.Add(-daySessionsSlack).UTC().Format(slackBoundLayout), before.Add(daySessionsSlack).UTC().Format(slackBoundLayout),
+			projectID, agent, agent, before.UTC().Format(time.RFC3339Nano)},
+		func(r *sql.Rows) error {
+			var jd float64
+			return r.Scan(&uuid, &jd)
+		})
+	if err != nil {
+		return "", fmt.Errorf("last listed session: %w", err)
+	}
+	return uuid, nil
+}
+
 // ProjectsWithCalls lists, ascending, the workbenches with an api call in
 // [from, to] (compared as instants), whether their analytics is on, off or
 // the workbench is deleted: agents history's All view adds them to the
 // workbenches with daily rows for today's live part.
 func (d *DB) ProjectsWithCalls(ctx context.Context, from, to time.Time) ([]int64, error) {
-	const layout = "2006-01-02T15:04:05"
 	out := []int64{}
 	err := d.agentLogRowsContext(ctx, `SELECT DISTINCT s.project_id
 		FROM agent_log_events e JOIN agent_log_sessions s ON s.session_uuid = e.session_uuid
 		WHERE e.kind = 'api_call' AND e.ts >= ? AND e.ts < ?
 		AND julianday(e.ts) >= julianday(?) AND julianday(e.ts) <= julianday(?)
 		AND s.project_id IS NOT NULL ORDER BY s.project_id`,
-		[]any{from.Add(-daySessionsSlack).UTC().Format(layout), to.Add(daySessionsSlack).UTC().Format(layout),
+		[]any{from.Add(-daySessionsSlack).UTC().Format(slackBoundLayout), to.Add(daySessionsSlack).UTC().Format(slackBoundLayout),
 			from.UTC().Format(time.RFC3339Nano), to.UTC().Format(time.RFC3339Nano)},
 		func(r *sql.Rows) error {
 			var id int64

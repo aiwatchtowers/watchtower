@@ -30,6 +30,8 @@ var (
 	agentsClaudeDir = agentlog.DefaultClaudeDir
 	// agentsHistoryNow is `agents history`'s clock, a test seam.
 	agentsHistoryNow = time.Now
+	// agentsHistoryZone is the zone of its days, weeks and months, a test seam.
+	agentsHistoryZone = func() *time.Location { return time.Local }
 )
 
 func init() {
@@ -335,7 +337,7 @@ func runAgentsHistory(cmd *cobra.Command, _ []string) error {
 	}
 	defer database.Close()
 	defer al.Close()
-	h, err := agentreport.BuildHistory(database, al, flagAgentsWorkbench, flagAgentsBy, flagAgentsAgent, agentsHistoryNow(), time.Local)
+	h, err := agentreport.BuildHistory(database, al, flagAgentsWorkbench, flagAgentsBy, flagAgentsAgent, agentsHistoryNow(), agentsHistoryZone())
 	if err != nil {
 		return err
 	}
@@ -350,9 +352,6 @@ func runAgentsHistory(cmd *cobra.Command, _ []string) error {
 			fmt.Fprintf(out, "  own AI $%.2f", *b.OwnAIUSD)
 		}
 		fmt.Fprintln(out)
-	}
-	for _, m := range h.Markers {
-		fmt.Fprintf(out, "marker %s  %s: %s\n", m.At, m.Kind, m.Label)
 	}
 	return nil
 }

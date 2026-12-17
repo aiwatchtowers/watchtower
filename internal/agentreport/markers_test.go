@@ -154,3 +154,18 @@ func TestHistoryMarkers_AfterIncludesToday(t *testing.T) {
 	require.NotNil(t, m.EffectPct)
 	assert.InDelta(t, -75, *m.EffectPct, 1e-9)
 }
+
+// Review round 1: after a gap in sessions longer than the before window,
+// the baseline is the last listed session before it, so the change is
+// still marked.
+func TestHistoryMarkers_SkillsAfterGap(t *testing.T) {
+	d, wb := buildDB(t)
+	putHistorySession(t, d.al, wb, "claude", "old", 1, []string{"alpha"}, local("2026-11-05", 9, 0)) // before from−7d
+	putHistorySession(t, d.al, wb, "claude", "older", 1, []string{"zeta"}, local("2026-10-20", 9, 0))
+	putHistorySession(t, d.al, wb, "claude", "latest-old", 1, []string{"omega"}, local("2026-11-06", 9, 0))  // the latest before: the baseline
+	putHistorySession(t, d.al, wb, "claude", "new", 1, []string{"alpha", "beta"}, local("2026-11-25", 9, 0)) // 20 days later
+	sk := markersOf(history(t, d, wb, "day", AgentAll, historyNow), "skills")
+	require.Len(t, sk, 1)
+	assert.Equal(t, local("2026-11-25", 9, 0).Format(time.RFC3339), sk[0].At)
+	assert.Equal(t, "skill alpha added, skill beta added, skill omega removed", sk[0].Label, "the latest listed session before is the baseline")
+}

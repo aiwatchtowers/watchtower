@@ -571,9 +571,15 @@ func TestAgentsHistoryJSON_PinnedKeys(t *testing.T) {
 	wb := strconv.FormatInt(agentsFixture(t), 10)
 	runAgentsCmd(t, "enable", "--workbench", wb)
 	runAgentsCmd(t, "scan", "--workbench", wb)
-	prev := agentsHistoryNow
-	agentsHistoryNow = func() time.Time { return time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC) }
-	t.Cleanup(func() { agentsHistoryNow = prev })
+	// A far zone (UTC+13 in October): the fixture's call at 10:00Z is 23:00
+	// on Oct 1 there, and now (10:30Z) is the same local day, so the test
+	// holds whatever the host's zone is.
+	auckland, err := time.LoadLocation("Pacific/Auckland")
+	require.NoError(t, err)
+	prevNow, prevZone := agentsHistoryNow, agentsHistoryZone
+	agentsHistoryNow = func() time.Time { return time.Date(2026, 10, 1, 10, 30, 0, 0, time.UTC) }
+	agentsHistoryZone = func() *time.Location { return auckland }
+	t.Cleanup(func() { agentsHistoryNow, agentsHistoryZone = prevNow, prevZone })
 	cfg, err := workspaceConfigFromFlags()
 	require.NoError(t, err)
 	database, err := db.Open(cfg.DBPath())
@@ -612,6 +618,6 @@ func TestAgentsHistoryJSON_PinnedKeys(t *testing.T) {
 
 	flagAgentsJSON = false
 	one := runAgentsCmd(t, "history", "--workbench", wb, "--by", "day", "--agent", "claude")
-	assert.Equal(t, 30, strings.Count(one, "\n")-strings.Count(one, "marker "), "one line per bucket")
+	assert.Equal(t, 30, strings.Count(one, "\n"), "one line per bucket")
 	assert.NotContains(t, one, "own AI", "one workbench has no own AI")
 }

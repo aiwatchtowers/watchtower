@@ -85,10 +85,6 @@ func weekKeys(ws []WeekShare) []string {
 	return keys
 }
 
-func sumCategories(c SpendCategories) float64 {
-	return c.Work + c.Instructions + c.Tooling + c.Output + c.NotMeasured
-}
-
 // Spec D11, D12: own AI is llm_calls on watchtower and workbench (never
 // chat), set against every workbench's agent cost; this workbench's share is
 // its own tools and brief over its own cost.

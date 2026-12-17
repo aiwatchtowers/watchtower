@@ -120,11 +120,8 @@ func BuildHistory(main *db.DB, al *agentlogdb.DB, workbenchID int64, by, agent s
 			continue
 		}
 		b.Sessions += r.Sessions
-		b.Cost.Work += r.CostWork
-		b.Cost.Instructions += r.CostInstructions
-		b.Cost.Tooling += r.CostTooling
-		b.Cost.Output += r.CostOutput
-		b.Cost.NotMeasured += r.CostNotMeasured
+		addCategories(&b.Cost, SpendCategories{Work: r.CostWork, Instructions: r.CostInstructions, Tooling: r.CostTooling,
+			Output: r.CostOutput, NotMeasured: r.CostNotMeasured})
 	}
 
 	// Today, live.
@@ -134,12 +131,7 @@ func BuildHistory(main *db.DB, al *agentlogdb.DB, workbenchID int64, by, agent s
 	}
 	if b := at(today); b != nil {
 		b.Sessions += sessions
-		c := spend.Categories
-		b.Cost.Work += c.Work
-		b.Cost.Instructions += c.Instructions
-		b.Cost.Tooling += c.Tooling
-		b.Cost.Output += c.Output
-		b.Cost.NotMeasured += c.NotMeasured
+		addCategories(&b.Cost, spend.Categories)
 	}
 
 	if workbenchID == 0 {
@@ -151,7 +143,7 @@ func BuildHistory(main *db.DB, al *agentlogdb.DB, workbenchID int64, by, agent s
 	var work float64
 	for i := range h.Buckets {
 		b := &h.Buckets[i]
-		usd := sumSpend(b.Cost)
+		usd := sumCategories(b.Cost)
 		if b.Sessions > 0 {
 			b.CostPerSession = usd / float64(b.Sessions)
 		}
@@ -213,8 +205,17 @@ func bucketStart(by, day string) string {
 
 func mondayOf(t time.Time) time.Time { return t.AddDate(0, 0, -((int(t.Weekday()) + 6) % 7)) }
 
-func sumSpend(c SpendCategories) float64 {
+// sumCategories is what the categories add up to: the calls' cost.
+func sumCategories(c SpendCategories) float64 {
 	return c.Work + c.Instructions + c.Tooling + c.Output + c.NotMeasured
+}
+
+func addCategories(to *SpendCategories, c SpendCategories) {
+	to.Work += c.Work
+	to.Instructions += c.Instructions
+	to.Tooling += c.Tooling
+	to.Output += c.Output
+	to.NotMeasured += c.NotMeasured
 }
 
 // allProjects is the All view's scope: every workbench with daily rows, and
@@ -307,7 +308,7 @@ func firstCall(events []agentlogdb.AgentReportEvent) (time.Time, bool) {
 		if e.Kind != "api_call" {
 			continue
 		}
-		if t, err := time.Parse(time.RFC3339Nano, e.TS); err == nil && (first.IsZero() || t.Before(first)) {
+		if t, ok := parseAt(e.TS); ok && (first.IsZero() || t.Before(first)) {
 			first = t
 		}
 	}
