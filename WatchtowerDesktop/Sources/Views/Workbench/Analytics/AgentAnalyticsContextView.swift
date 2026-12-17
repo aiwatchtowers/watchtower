@@ -15,7 +15,12 @@ struct AgentAnalyticsContextView: View {
     let context: AgentContextReport?
     var codex: AgentAnalyticsCodexShare = .none
     let actions: AgentAnalyticsActions
-    @State private var unit: Unit
+    @State private var ownUnit: Unit
+    /// A caller's unit in place of the block's own (tests drive the switch
+    /// through it).
+    private let unitBinding: Binding<Unit>?
+    /// The Bash row starts open (design shots).
+    private let expandSplit: Bool
 
     static let shownGrowth = 6
 
@@ -23,18 +28,25 @@ struct AgentAnalyticsContextView: View {
         context: AgentContextReport?,
         codex: AgentAnalyticsCodexShare = .none,
         actions: AgentAnalyticsActions,
-        unit: Unit = .tokens
+        unit: Unit = .tokens,
+        unitBinding: Binding<Unit>? = nil,
+        expandSplit: Bool = false
     ) {
         self.context = context
         self.codex = codex
         self.actions = actions
-        _unit = State(initialValue: unit)
+        _ownUnit = State(initialValue: unit)
+        self.unitBinding = unitBinding
+        self.expandSplit = expandSplit
     }
+
+    private var selection: Binding<Unit> { unitBinding ?? $ownUnit }
+    private var unit: Unit { selection.wrappedValue }
 
     var body: some View {
         AgentAnalyticsBlock(title: "Context", lead: context?.lead, state: state, codex: codex) {
             if state == .measured, codex != .all, Self.hasCosts(context) {
-                KitSegmentedPicker(title: "Context unit", selection: $unit, segments: [
+                KitSegmentedPicker(title: "Context unit", selection: selection, segments: [
                     KitSegment(value: Unit.tokens, title: "Tokens"), KitSegment(value: Unit.cost, title: "Cost")
                 ])
                 .controlSize(.small)
@@ -122,6 +134,8 @@ struct AgentAnalyticsContextView: View {
 
     /// One growth row as drawn: the Bash row carries its split.
     struct GrowthLine: Equatable {
+        /// The source (or, in a split, its kind): the row's identity.
+        let id: String
         let name: String
         let amount: Double
         let value: String
@@ -129,26 +143,33 @@ struct AgentAnalyticsContextView: View {
         var split: [Self] = []
     }
 
-    /// The growth rows in `unit`, largest first by tokens; shares are of the
-    /// whole growth (tokens or cost), the Bash split's too.
+    /// The growth rows in `unit`, largest first in that unit (money-first in
+    /// Cost, ties by tokens); shares are of the whole growth (tokens or
+    /// cost), the Bash split's too.
     static func growthLines(_ growth: [AgentGrowthRow], unit: Unit) -> [GrowthLine] {
         let totalCost = growth.reduce(0) { $0 + ($1.costUSD ?? 0) }
         let totalTokens = growth.reduce(Int64(0)) { $0 + $1.tokens }
-        func line(_ name: String, tokens: Int64, cost: Double, tokenShare: Double) -> GrowthLine {
+        func line(_ id: String, _ name: String, tokens: Int64, cost: Double, tokenShare: Double) -> GrowthLine {
             switch unit {
             case .tokens:
-                GrowthLine(name: name, amount: Double(tokens), value: AgentAnalyticsFormat.tokens(tokens),
+                GrowthLine(id: id, name: name, amount: Double(tokens), value: AgentAnalyticsFormat.tokens(tokens),
                            share: AgentAnalyticsFormat.share(tokenShare))
             case .cost:
-                GrowthLine(name: name, amount: cost, value: AgentAnalyticsFormat.cost(cost),
+                GrowthLine(id: id, name: name, amount: cost, value: AgentAnalyticsFormat.cost(cost),
                            share: AgentAnalyticsFormat.share(totalCost > 0 ? cost / totalCost : 0))
             }
         }
-        return growth.sorted { $0.tokens > $1.tokens }.map { row in
-            var out = line(AgentAnalyticsFormat.label(growthSource: row.source), tokens: row.tokens,
+        let ordered = growth.sorted { lhs, rhs in
+            let (left, right) = (lhs.costUSD ?? 0, rhs.costUSD ?? 0)
+            if unit == .cost, left != right { return left > right }
+            return lhs.tokens > rhs.tokens
+        }
+        return ordered.map { row in
+            var out = line(row.source, AgentAnalyticsFormat.label(growthSource: row.source), tokens: row.tokens,
                            cost: row.costUSD ?? 0, tokenShare: row.share)
             out.split = (row.split ?? []).map { part in
-                line(AgentAnalyticsFormat.label(bashSplit: part.kind), tokens: part.tokens, cost: part.costUSD,
+                line(part.kind, AgentAnalyticsFormat.label(bashSplit: part.kind), tokens: part.tokens,
+                     cost: part.costUSD,
                      tokenShare: totalTokens > 0 ? Double(part.tokens) / Double(totalTokens) : 0)
             }
             return out
@@ -172,13 +193,15 @@ struct AgentAnalyticsContextView: View {
             Text("Growth during sessions · \(amountText(total))")
                 .font(.caption).foregroundStyle(.secondary)
             LazyVStack(alignment: .leading, spacing: Spacing.compact) {
-                ForEach(Array(shown.enumerated()), id: \.offset) { _, line in AgentGrowthLineView(line: line, largest: largest) }
+                ForEach(shown, id: \.id) { line in
+                    AgentGrowthLineView(line: line, largest: largest, initiallyOpen: expandSplit)
+                }
             }
             if !rest.isEmpty {
                 DisclosureGroup("\(rest.count) more \(rest.count == 1 ? "source" : "sources") · \(restAmount)") {
                     LazyVStack(alignment: .leading, spacing: Spacing.compact) {
-                        ForEach(Array(rest.enumerated()), id: \.offset) { _, line in
-                            AgentGrowthLineView(line: line, largest: largest)
+                        ForEach(rest, id: \.id) { line in
+                            AgentGrowthLineView(line: line, largest: largest, initiallyOpen: expandSplit)
                         }
                     }
                     .padding(.top, Spacing.small)
@@ -207,20 +230,26 @@ struct AgentAnalyticsContextView: View {
     }
 }
 
-/// A growth row; one with a split (Bash) opens into its parts, each bar
-/// scaled to the row.
+/// A growth row; one with a split (Bash) opens into its parts, their bars
+/// on the same scale as every other row's.
 struct AgentGrowthLineView: View {
     let line: AgentAnalyticsContextView.GrowthLine
     let largest: Double
-    @State private var open = false
+    @State private var open: Bool
+
+    init(line: AgentAnalyticsContextView.GrowthLine, largest: Double, initiallyOpen: Bool = false) {
+        self.line = line
+        self.largest = largest
+        _open = State(initialValue: initiallyOpen)
+    }
 
     var body: some View {
         if line.split.isEmpty {
             row(line, largest: largest)
         } else {
             DisclosureGroup(isExpanded: $open) {
-                ForEach(Array(line.split.enumerated()), id: \.offset) { _, part in
-                    row(part, largest: line.amount, nested: true).foregroundStyle(.secondary)
+                ForEach(line.split, id: \.id) { part in
+                    row(part, largest: largest, nested: true).foregroundStyle(.secondary)
                 }
             } label: {
                 row(line, largest: largest, chevron: open ? .open : .closed)

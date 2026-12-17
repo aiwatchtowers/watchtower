@@ -65,13 +65,19 @@ struct AgentAnalyticsWatchtowerCostView: View {
 
     /// "Oct 1" from the report's local `YYYY-MM-DD`; nil when unreadable.
     static func sinceLabel(_ raw: String) -> String? {
-        let parser = DateFormatter()
-        parser.locale = Locale(identifier: "en_US_POSIX")
-        parser.timeZone = TimeZone(identifier: "UTC")
-        parser.dateFormat = "yyyy-MM-dd"
-        guard let date = parser.date(from: raw) else { return nil }
-        parser.dateFormat = "MMM d"
-        return parser.string(from: date)
+        sinceParser.date(from: raw).map { sincePrinter.string(from: $0) }
+    }
+
+    private static let sinceParser = utcFormatter("yyyy-MM-dd")
+    private static let sincePrinter = utcFormatter("MMM d")
+
+    /// Both ends in UTC, so the date reads back as the day the report named.
+    private static func utcFormatter(_ format: String) -> DateFormatter {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "UTC")
+        formatter.dateFormat = format
+        return formatter
     }
 }
 

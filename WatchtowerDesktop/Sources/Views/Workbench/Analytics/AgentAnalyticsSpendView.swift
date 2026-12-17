@@ -93,9 +93,17 @@ struct AgentAnalyticsSpendView: View {
                 .frame(maxWidth: .infinity)
                 .card()
         } else {
-            HStack(alignment: .top, spacing: Spacing.cozy) {
-                moneyCard
-                cacheCard
+            // Side by side when the pane is wide enough, stacked otherwise,
+            // so the 180 pt donut never clips.
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .top, spacing: Spacing.cozy) {
+                    moneyCard
+                    cacheCard
+                }
+                VStack(alignment: .leading, spacing: Spacing.cozy) {
+                    moneyCard
+                    cacheCard
+                }
             }
         }
     }
@@ -225,17 +233,24 @@ struct AgentCacheWriteColumns: View {
             }
         }
         .chartOverlay { proxy in
-            Rectangle()
-                .fill(.clear)
-                .contentShape(Rectangle())
-                .onContinuousHover { phase in
-                    switch phase {
-                    case let .active(point): hovered = proxy.value(atX: point.x, as: String.self)
-                    case .ended: hovered = nil
+            GeometryReader { geometry in
+                Rectangle()
+                    .fill(.clear)
+                    .contentShape(Rectangle())
+                    .onContinuousHover { phase in
+                        switch phase {
+                        case let .active(point):
+                            // The pointer is in the overlay's space; the chart
+                            // reads x in its plot area's.
+                            let origin = proxy.plotFrame.map { geometry[$0].origin.x } ?? 0
+                            hovered = proxy.value(atX: point.x - origin, as: String.self)
+                        case .ended:
+                            hovered = nil
+                        }
                     }
-                }
+            }
         }
-        .frame(height: 150)
+        .frame(minWidth: 320, minHeight: 150, maxHeight: 150)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilitySummary)
     }

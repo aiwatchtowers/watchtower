@@ -163,9 +163,6 @@ struct AgentAnalyticsPaneView: View {
             tune: toggleTuning,
             tuneOn: vm.tuningOpen.contains(id),
             retry: { center?.retry(workbench: id) },
-            // The History screen lands with Task 8 of #3124; until then the
-            // button does nothing.
-            openHistory: {},
             asksWaiting: !vm.asks.stack(projectID: id).asks.isEmpty
         )
     }
@@ -190,8 +187,9 @@ struct AgentAnalyticsActions {
     /// Retry on the report's error line: the overview runs once more.
     var retry: () -> Void = {}
     /// **History…** on the tiles row: the workbench's spend over weeks and
-    /// months.
-    var openHistory: () -> Void = {}
+    /// months; nil hides the button. (The pane passes none until the History
+    /// screen lands, #3124 Task 8.)
+    var openHistory: (() -> Void)?
     /// Whether an ask of the workbench waits now (Open Waiting for You is
     /// off without one).
     let asksWaiting: Bool

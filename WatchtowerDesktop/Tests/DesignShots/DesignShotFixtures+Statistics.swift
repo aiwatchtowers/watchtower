@@ -16,7 +16,7 @@ enum StatisticsShotFixtures {
                 state: .overview(overview, staleError: nil), period: .constant(.week),
                 actions: AgentAnalyticsActions(turnOn: {}, openSession: { _ in }, openTarget: { _ in },
                                                openFile: { _ in }, openAsks: {}, tune: {},
-                                               asksWaiting: true)
+                                               openHistory: {}, asksWaiting: true)
             ).detailBackground())
         } catch {
             return DesignShotFixtures.failure(error)
@@ -90,7 +90,8 @@ enum StatisticsShotFixtures {
                 context: overview.context, codex: .none,
                 actions: AgentAnalyticsActions(turnOn: {}, openSession: { _ in }, openTarget: { _ in },
                                                openFile: { _ in }, openAsks: {}, tune: {}, asksWaiting: false),
-                unit: .cost
+                unit: .cost,
+                expandSplit: true
             )
             .padding(Spacing.page)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)

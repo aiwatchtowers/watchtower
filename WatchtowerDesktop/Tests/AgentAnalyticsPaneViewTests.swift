@@ -1067,20 +1067,71 @@ final class AgentAnalyticsPaneViewTests: XCTestCase {
         return try JSONDecoder().decode(AgentContextReport.self, from: Data(json.utf8))
     }
 
+    /// The picker's choice, kept where the test can read it back.
+    private final class UnitBox {
+        var unit = AgentAnalyticsContextView.Unit.tokens
+    }
+
+    /// One hosted block: tapping Cost on its own picker flips the Bash row
+    /// (and the totals) from tokens to dollars.
     func testContextSwitchFlipsTheBashRowFromTokensToCost() throws {
-        let actions = AnalyticsActionLog().actions
-        let tokens = try texts(AgentAnalyticsContextView(context: try Self.bashContext(), actions: actions, unit: .tokens))
+        let box = UnitBox()
+        let view = AgentAnalyticsContextView(
+            context: try Self.bashContext(), actions: AnalyticsActionLog().actions,
+            unitBinding: Binding(get: { box.unit }, set: { box.unit = $0 })
+        )
+        let tokens = try texts(view)
         for line in ["Bash", "45.6M", "code read (cat, sed, grep, …)", "31.4M", "tests, builds, git", "14.2M",
                      "At session start · 9.0k", "Growth during sessions · 57.0M"] {
             XCTAssertTrue(tokens.contains(line), "\(line): \(tokens)")
         }
         XCTAssertFalse(tokens.contains("$3.25"), "\(tokens)")
-        let cost = try texts(AgentAnalyticsContextView(context: try Self.bashContext(), actions: actions, unit: .cost))
+        let picker = try view.inspect().find(KitSegmentedPicker<AgentAnalyticsContextView.Unit>.self)
+        try picker.find(ViewType.Toggle.self) { (try? $0.find(text: "Cost")) != nil }.tap()
+        XCTAssertEqual(box.unit, .cost)
+        let cost = try texts(view)
         for line in ["Bash", "$3.25", "81%", "$2.25", "56%", "$1.00", "25%",
                      "At session start · $2.00", "Growth during sessions · $4.00"] {
             XCTAssertTrue(cost.contains(line), "\(line): \(cost)")
         }
         XCTAssertFalse(cost.contains("45.6M"), "\(cost)")
+    }
+
+    /// Cost ranks the growth money-first; Tokens keeps the token order.
+    func testCostModeRanksGrowthByCost() throws {
+        let growth = try JSONDecoder().decode([AgentGrowthRow].self, from: Data(#"""
+        [{"source":"Read","tokens":100,"share":0.67,"cost_usd":1.0},
+         {"source":"Grep","tokens":50,"share":0.33,"cost_usd":5.0}]
+        """#.utf8))
+        XCTAssertEqual(AgentAnalyticsContextView.growthLines(growth, unit: .tokens).map(\.id), ["Read", "Grep"])
+        XCTAssertEqual(AgentAnalyticsContextView.growthLines(growth, unit: .cost).map(\.id), ["Grep", "Read"])
+    }
+
+    /// The Bash split's bars share the scale of every other growth row.
+    func testBashSplitBarsUseTheBlockScale() throws {
+        let lines = AgentAnalyticsContextView.growthLines(try XCTUnwrap(Self.bashContext().growth), unit: .tokens)
+        let bash = try XCTUnwrap(lines.first { $0.id == "Bash" })
+        let view = AgentGrowthLineView(line: bash, largest: 99, initiallyOpen: true)
+        let rows = try view.inspect().findAll(AgentGrowthRowView.self).map { try $0.actualView() }
+        XCTAssertEqual(Set(rows.map(\.name)), ["Bash", "code read (cat, sed, grep, …)", "tests, builds, git"])
+        XCTAssertEqual(Set(rows.map(\.largest)), [99])
+    }
+
+    /// In Cost the baseline bar's segments are as wide as the legend's
+    /// dollar shares.
+    func testBaselineBarWidthsFollowTheUnit() {
+        let parts = [AgentBaselinePart(key: "tools", label: "Tool schemas", tokens: 900, share: 0.9, costUSD: 1),
+                     AgentBaselinePart(key: "system", label: "System prompt", tokens: 100, share: 0.1, costUSD: 3)]
+        XCTAssertEqual(AgentBaselineBar(parts: parts, unit: .tokens).share(parts[1]), 0.1, accuracy: 1e-9)
+        XCTAssertEqual(AgentBaselineBar(parts: parts, unit: .cost).share(parts[1]), 0.75, accuracy: 1e-9)
+    }
+
+    func testHistoryButtonHiddenWithoutAnAction() throws {
+        var actions = AnalyticsActionLog().actions
+        actions.openHistory = nil
+        let view = AgentAnalyticsOverviewView(state: .overview(try Self.overview(), staleError: nil),
+                                              period: .constant(.week), actions: actions)
+        XCTAssertThrowsError(try view.inspect().find(button: "History…"))
     }
 
     /// An older CLI sends no costs: no switch.

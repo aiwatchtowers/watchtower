@@ -204,10 +204,12 @@ struct AgentAnalyticsOverviewView: View {
                     .help("Input tokens read from the cache, of all input tokens")
                 subagentsTile(overview.subagents)
                 Spacer(minLength: 0)
-                Button("History…", action: actions.openHistory)
-                    .buttonStyle(.kitSecondary)
-                    .controlSize(.small)
-                    .help("Weeks and months of this workbench's agent spend")
+                if let openHistory = actions.openHistory {
+                    Button("History…", action: openHistory)
+                        .buttonStyle(.kitSecondary)
+                        .controlSize(.small)
+                        .help("Weeks and months of this workbench's agent spend")
+                }
             }
             if totals.costEstimatedCalls > 0 {
                 Text("\(totals.costEstimatedCalls) \(totals.costEstimatedCalls == 1 ? "call" : "calls") with no price")

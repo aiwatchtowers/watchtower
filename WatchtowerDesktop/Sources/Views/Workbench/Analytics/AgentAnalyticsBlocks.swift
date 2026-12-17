@@ -187,7 +187,7 @@ struct AgentBaselineBar: View {
                     ForEach(Array(parts.enumerated()), id: \.offset) { _, part in
                         Rectangle()
                             .fill(AgentAnalyticsPalette.color(forPart: part.key))
-                            .frame(width: max(proxy.size.width * min(max(part.share, 0), 1) - Stroke.hairline, 0))
+                            .frame(width: max(proxy.size.width * min(max(share(part), 0), 1) - Stroke.hairline, 0))
                     }
                     Spacer(minLength: 0)
                 }
@@ -222,11 +222,21 @@ struct AgentBaselineBar: View {
     private func legendValue(_ part: AgentBaselinePart) -> String {
         switch unit {
         case .tokens:
-            return "\(AgentAnalyticsFormat.tokens(part.tokens)) · \(AgentAnalyticsFormat.share(part.share))"
+            "\(AgentAnalyticsFormat.tokens(part.tokens)) · \(AgentAnalyticsFormat.share(share(part)))"
+        case .cost:
+            "\(AgentAnalyticsFormat.cost(part.costUSD)) · \(AgentAnalyticsFormat.share(share(part)))"
+        }
+    }
+
+    /// A part's share in `unit`: the segment's width and the legend's
+    /// percent alike (tokens: the report's share; cost: of the baseline's cost).
+    func share(_ part: AgentBaselinePart) -> Double {
+        switch unit {
+        case .tokens:
+            return part.share
         case .cost:
             let total = parts.reduce(0) { $0 + $1.costUSD }
-            return "\(AgentAnalyticsFormat.cost(part.costUSD)) · "
-                + AgentAnalyticsFormat.share(total > 0 ? part.costUSD / total : 0)
+            return total > 0 ? part.costUSD / total : 0
         }
     }
 }

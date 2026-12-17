@@ -653,10 +653,13 @@ enum DesignShotCatalog {
             DesignShot(name: "analytics-spend", size: NSSize(width: 900, height: 340)) {
                 StatisticsShotFixtures.spend()
             },
+            DesignShot(name: "analytics-spend-narrow", size: NSSize(width: 560, height: 600)) {
+                StatisticsShotFixtures.spend()
+            },
             DesignShot(name: "analytics-watchtower-cost", size: NSSize(width: 900, height: 200)) {
                 StatisticsShotFixtures.watchtowerCost()
             },
-            DesignShot(name: "analytics-context-cost", size: NSSize(width: 900, height: 620)) {
+            DesignShot(name: "analytics-context-cost", size: NSSize(width: 900, height: 480)) {
                 StatisticsShotFixtures.contextCost()
             },
             // Codex sessions on the Analytics pane (U4, board #975).
