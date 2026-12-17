@@ -17,7 +17,7 @@ package final class ArtifactPanelModel {
     /// draft stops growing until the answer ends.
     package private(set) var liveTextCut = false
     /// What the panel says about the turn that last wrote this key once it ended ("Updated to v4", stopped, failed);
-    /// a self-clearing note goes with `clearUpdateNote()`, every note with the next streamed draft.
+    /// a self-clearing note goes with `clearUpdateNote()`, every note with the next streamed draft or once a newer version is stored (`reload()`).
     package private(set) var turnNote: ArtifactTurnNote?
     /// The version a finished turn stored over the one the panel showed while writing.
     package var justUpdatedTo: Int? {

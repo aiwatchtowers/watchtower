@@ -71,7 +71,7 @@ package enum ArtifactTurnNote: Equatable {
         }
     }
 
-    /// Only the "Updated" note goes by itself after a moment; the others stay until the next turn writes the key.
+    /// Only the "Updated" note goes by itself after a moment; the others stay until the next turn writes the key or a newer version is stored.
     package var clearsItself: Bool {
         if case .updated = self { return true }
         return false
