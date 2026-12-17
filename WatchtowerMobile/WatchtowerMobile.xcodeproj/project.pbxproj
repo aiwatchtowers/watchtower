@@ -82,6 +82,7 @@
 		219691DA6620BDE7E20E62EF /* HubSwitcherModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E05909E01C8169BA175B6CA7 /* HubSwitcherModelTests.swift */; };
 		221A9036CE8F47D9F5E6B0D6 /* NotDeliveredModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D43E39A6F539075FD5B91647 /* NotDeliveredModelTests.swift */; };
 		22E005323043FC1739040C9E /* SessionRowTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 213E158A5D0210D86957A491 /* SessionRowTests.swift */; };
+		230E8F282DFB2F69E6E09183 /* AOHProposalsStayOnTheirHubTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 247858054B9825339295552C /* AOHProposalsStayOnTheirHubTests.swift */; };
 		23465832B1685AD88083B094 /* SubscriptionFakes.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9C13A9C2FF59FED5376EB90C /* SubscriptionFakes.swift */; };
 		234FBC395874F391F10FDAB2 /* WatchmanSettingsCenterTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2E15F9BAC062436BCD922455 /* WatchmanSettingsCenterTests.swift */; };
 		2356080241E92BE3213EDD38 /* SessionStarter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 632B2CCD45974D7A72711DA9 /* SessionStarter.swift */; };
@@ -605,6 +606,7 @@
 		232CD623FB978407C3F5E7DE /* ResilientObservationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ResilientObservationTests.swift; sourceTree = "<group>"; };
 		235E649016A78F0B50BAC758 /* PermissionCardModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PermissionCardModel.swift; sourceTree = "<group>"; };
 		23FAC5D7A97B8E470DD52F4A /* HubListSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HubListSheet.swift; sourceTree = "<group>"; };
+		247858054B9825339295552C /* AOHProposalsStayOnTheirHubTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AOHProposalsStayOnTheirHubTests.swift; sourceTree = "<group>"; };
 		251A5D4D6991B8CA24069FFC /* StoreKitTest.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = StoreKitTest.framework; path = System/Library/Frameworks/StoreKitTest.framework; sourceTree = SDKROOT; };
 		2533BE2F447E031FCE8C61DF /* WatchmanSegmentModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchmanSegmentModel.swift; sourceTree = "<group>"; };
 		2579FDC9CD7750401D759A28 /* ScreenshotTourTests+ThreeTabs.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ScreenshotTourTests+ThreeTabs.swift"; sourceTree = "<group>"; };
@@ -1177,6 +1179,7 @@
 				52252374D38147253EAEAC60 /* AOHNotHolderResendGlueTests.swift */,
 				869C0C89560B55603FFE2C02 /* AOHPeerZoneFetchTests.swift */,
 				D36940082598A679DE0B54A2 /* AOHPhase1MockShots.swift */,
+				247858054B9825339295552C /* AOHProposalsStayOnTheirHubTests.swift */,
 				46E4CF5F47623270ACC082E1 /* AOHWorkspaceKeysTests.swift */,
 				ECE358FA7405D5A0CA970B69 /* AOHWorkspaceSwitcherTests.swift */,
 				687C244EE24D55C52A63A061 /* AOHZoneGoneFallsBackToSingleHubTests.swift */,
@@ -2282,6 +2285,7 @@
 				1D2E660C57C38DE5B394DBAF /* AOHNotHolderResendGlueTests.swift in Sources */,
 				21896FFA587DEA64307853C9 /* AOHPeerZoneFetchTests.swift in Sources */,
 				DB4FBF7AEBD8419613DD091E /* AOHPhase1MockShots.swift in Sources */,
+				230E8F282DFB2F69E6E09183 /* AOHProposalsStayOnTheirHubTests.swift in Sources */,
 				E30B7A67230B5C15F4817D54 /* AOHWorkspaceFixture.swift in Sources */,
 				FCBBB2F771E28600E1D775BA /* AOHWorkspaceKeysTests.swift in Sources */,
 				9FD32A02AA50DA8720800E5C /* AOHWorkspaceSwitcherTests.swift in Sources */,
