@@ -76,7 +76,7 @@ func TestEmbeddedTurn_CheckinKeyedOnce(t *testing.T) {
 	conv, _ := goalChatWithFile(t, d)
 	s := New(d, db.ChatLeaseDesktop, "", WithCheckin(db.CheckinTriggerKey(7, checkinSlot)))
 	access := db.OrchestratorTurnAccess{Origin: "watchman"}
-	run, err := s.BeginOrchestratorTurn(ctx, conv, nil, "c1", "claude", access, 0)
+	run, err := s.BeginOrchestratorTurn(ctx, conv, nil, "c1", "claude", access)
 	require.NoError(t, err)
 	rec, found, err := db.OrchestratorTurn(d, conv, "c1")
 	require.NoError(t, err)
@@ -85,7 +85,7 @@ func TestEmbeddedTurn_CheckinKeyedOnce(t *testing.T) {
 	assert.Equal(t, "watchman", rec.Access.Origin)
 	require.NoError(t, run.Finalize("error", &Failure{Code: "internal", Message: "boom"}))
 
-	again, err := s.BeginOrchestratorTurn(ctx, conv, nil, "c1", "claude", access, 0)
+	again, err := s.BeginOrchestratorTurn(ctx, conv, nil, "c1", "claude", access)
 	require.NoError(t, err, "the rerun keeps the first run's key")
 	require.NoError(t, again.Finalize("complete", nil))
 	var keys int

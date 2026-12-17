@@ -555,10 +555,14 @@ func (h *Handlers) consoleTurnRefused(ctx context.Context, r actions.Request) *a
 	if !ok || h.d.DB == nil {
 		return nil
 	}
-	if c, _, err := tuneChatFolder(ctx, h.d.DB, conv); err == nil && c.Type == db.OrchestratorContextType {
-		return &refused
+	// tuneChatFolder's ok is false for an old console chat as well (it is no
+	// composed type), so it cannot be the test here. A missing chat reads as
+	// type "" (no error) and goes on to the turn's own not_found.
+	c, _, err := tuneChatFolder(ctx, h.d.DB, conv)
+	if err != nil || c.Type != db.OrchestratorContextType {
+		return nil
 	}
-	return nil
+	return &refused
 }
 
 // tuneStartOutcome judges a child's start by its events: `started` is the

@@ -77,8 +77,8 @@ func TestEmbeddedTurn_AttachmentMissingWritesNothing(t *testing.T) {
 // TestOrchestratorTurnWithFiles_KeysAndLinks: a keyed Watchman goal chat
 // turn with files records its turn key and links its pending files to the
 // owner row in one transaction; a Retry refuses new files (ErrInvalid) as
-// BeginEmbeddedWithFiles does, and a project console turn (which takes
-// files too since #3014) naming a file pending in another chat gets
+// BeginEmbeddedWithFiles does, and a keyed turn naming a file pending in
+// another chat gets
 // ErrAttachmentMissing, nothing written either way.
 func TestOrchestratorTurnWithFiles_KeysAndLinks(t *testing.T) {
 	d, s, _ := newStore(t)
@@ -86,7 +86,7 @@ func TestOrchestratorTurnWithFiles_KeysAndLinks(t *testing.T) {
 	conv, file := goalChatWithFile(t, d)
 	access := db.OrchestratorTurnAccess{Origin: "mac", Grants: `{"typing":true}`, SentAt: "2026-12-10T11:58:00Z"}
 	text := "look at this"
-	et, err := s.BeginOrchestratorTurnWithFiles(ctx, conv, &text, "k1", "claude", access, 0, []int64{file})
+	et, err := s.BeginOrchestratorTurnWithFiles(ctx, conv, &text, "k1", "claude", access, []int64{file})
 	require.NoError(t, err)
 	require.Len(t, et.Attachments, 1)
 	rec, found, err := db.OrchestratorTurn(d, conv, "k1")
@@ -99,14 +99,14 @@ func TestOrchestratorTurnWithFiles_KeysAndLinks(t *testing.T) {
 	require.NoError(t, et.Finalize("complete", nil))
 
 	_, more := goalChatWithFile(t, d)
-	_, err = s.BeginOrchestratorTurnWithFiles(ctx, conv, nil, "k2", "claude", access, et.MessageID, []int64{more})
+	_, err = s.BeginOrchestratorTurnWithFiles(ctx, conv, nil, "k2", "claude", access, []int64{more})
 	require.ErrorIs(t, err, ErrInvalid)
 	_, found, err = db.OrchestratorTurn(d, conv, "k2")
 	require.NoError(t, err)
 	assert.False(t, found, "a refused Retry records no key")
 
 	other := newEmbeddedConversation(t, d)
-	_, err = s.BeginOrchestratorTurnWithFiles(ctx, other, &text, "k3", "", access, 0, []int64{more})
+	_, err = s.BeginOrchestratorTurnWithFiles(ctx, other, &text, "k3", "", access, []int64{more})
 	require.ErrorIs(t, err, ErrNotAttachable)
 	assert.Equal(t, [][]any{{0.0, 0.0}}, rowsOf(t, d, fmt.Sprintf(
 		`SELECT (SELECT COUNT(*) FROM chat_messages WHERE conversation_id = %d), (SELECT COUNT(*) FROM orchestrator_turns WHERE conversation_id = %d)`,
@@ -216,11 +216,11 @@ func TestEmbeddedTurn_RemovesGoneChatsFolders(t *testing.T) {
 	assert.FileExists(t, filepath.Join(outside, "keep"), "a link is never followed")
 }
 
-// consoleChatWithFiles is a project console chat and n pending files of it
+// keyedGoalChatWithFiles is a Watchman goal chat and n pending files of it
 // (distinct bytes, attached at `at`), saved under the store's files root.
-func consoleChatWithFiles(t *testing.T, d *db.DB, n int, at float64) (conv int64, files []int64) {
+func keyedGoalChatWithFiles(t *testing.T, d *db.DB, n int, at float64) (conv int64, files []int64) {
 	t.Helper()
-	conv = newConsole(t, d)
+	conv = newKeyedGoalChat(t, d)
 	root := filesRoot(context.Background(), d)
 	require.NotEmpty(t, root)
 	for i := range n {
@@ -240,22 +240,19 @@ func countOf(t *testing.T, d *db.DB, query string, args ...any) int64 {
 	return n
 }
 
-// consoleAccess is a Mac keyed goal chat turn's access.
-var consoleAccess = db.OrchestratorTurnAccess{Origin: "mac"}
-
 // keyedGoal names the table cases that start a goal chat turn through
-// BeginOrchestratorTurnWithFiles (keyed with consoleAccess); they were the
+// BeginOrchestratorTurnWithFiles (keyed with goalMacAccess); they were the
 // console's cases before it went (#3058).
 const keyedGoal = "watchman_goal keyed"
 
-// TestEmbeddedTurn_ConsoleFilesBoundToTheOwnerRow: a project console turn
+// TestEmbeddedTurn_KeyedGoalFilesBoundToTheOwnerRow: a keyed goal chat turn
 // binds its pending files to the owner row in the start transaction, the
-// way a goal turn does (#3014 A1), and hands them to the run.
-func TestEmbeddedTurn_ConsoleFilesBoundToTheOwnerRow(t *testing.T) {
+// way an unkeyed goal turn does (#3014 A1), and hands them to the run.
+func TestEmbeddedTurn_KeyedGoalFilesBoundToTheOwnerRow(t *testing.T) {
 	d, s, clock := newStore(t)
-	conv, files := consoleChatWithFiles(t, d, 2, float64(clock.now().Unix()))
+	conv, files := keyedGoalChatWithFiles(t, d, 2, float64(clock.now().Unix()))
 	text := "look at these"
-	et, err := s.BeginOrchestratorTurnWithFiles(context.Background(), conv, &text, "mac-1", "claude", consoleAccess, 0, files)
+	et, err := s.BeginOrchestratorTurnWithFiles(context.Background(), conv, &text, "mac-1", "claude", goalMacAccess, files)
 	require.NoError(t, err)
 	require.Len(t, et.Attachments, 2)
 	assert.Equal(t, "shot-0.png", et.Attachments[0].Name)
@@ -268,20 +265,20 @@ func TestEmbeddedTurn_ConsoleFilesBoundToTheOwnerRow(t *testing.T) {
 	assert.True(t, found, "the turn key is recorded with the files")
 
 	// Files need a new owner message: a Retry carries none of its own.
-	_, err = s.BeginOrchestratorTurnWithFiles(context.Background(), conv, nil, "retry-1", "", consoleAccess, et.MessageID, files)
+	_, err = s.BeginOrchestratorTurnWithFiles(context.Background(), conv, nil, "retry-1", "", goalMacAccess, files)
 	require.ErrorIs(t, err, ErrInvalid)
 }
 
-// TestEmbeddedTurn_ConsoleForeignFileWritesNothing: an id that is a file of
-// another chat (or no file at all) fails the console turn's start with
+// TestEmbeddedTurn_KeyedGoalForeignFileWritesNothing: an id that is a file of
+// another chat (or no file at all) fails the keyed turn's start with
 // ErrAttachmentMissing: no row, no key, the files stay where they were.
-func TestEmbeddedTurn_ConsoleForeignFileWritesNothing(t *testing.T) {
+func TestEmbeddedTurn_KeyedGoalForeignFileWritesNothing(t *testing.T) {
 	d, s, clock := newStore(t)
-	conv, files := consoleChatWithFiles(t, d, 1, float64(clock.now().Unix()))
+	conv, files := keyedGoalChatWithFiles(t, d, 1, float64(clock.now().Unix()))
 	_, foreign := goalChatWithFile(t, d)
 	text := "look"
 	for name, ids := range map[string][]int64{"another chat's file": {files[0], foreign}, "a missing id": {999}} {
-		_, err := s.BeginOrchestratorTurnWithFiles(context.Background(), conv, &text, "mac-"+name, "", consoleAccess, 0, ids)
+		_, err := s.BeginOrchestratorTurnWithFiles(context.Background(), conv, &text, "mac-"+name, "", goalMacAccess, ids)
 		require.ErrorIs(t, err, ErrAttachmentMissing, name)
 	}
 	assert.Zero(t, countOf(t, d, `SELECT COUNT(*) FROM chat_messages WHERE conversation_id = ?`, conv))
@@ -289,29 +286,29 @@ func TestEmbeddedTurn_ConsoleForeignFileWritesNothing(t *testing.T) {
 	assert.Equal(t, int64(2), countOf(t, d, `SELECT COUNT(*) FROM chat_attachments WHERE message_id IS NULL`))
 }
 
-// TestEmbeddedTurn_ConsoleFailedStartLeavesFilesPending: a console start
+// TestEmbeddedTurn_KeyedGoalFailedStartLeavesFilesPending: a keyed start
 // that fails after binding (before its commit) rolls the bind back: no
 // owner row, the files still pending for the next send.
-func TestEmbeddedTurn_ConsoleFailedStartLeavesFilesPending(t *testing.T) {
+func TestEmbeddedTurn_KeyedGoalFailedStartLeavesFilesPending(t *testing.T) {
 	d, s, clock := newStore(t)
-	conv, files := consoleChatWithFiles(t, d, 2, float64(clock.now().Unix()))
+	conv, files := keyedGoalChatWithFiles(t, d, 2, float64(clock.now().Unix()))
 	_, err := d.Exec(`CREATE TRIGGER fail_reply BEFORE INSERT ON chat_messages WHEN NEW.role = 'assistant'
 		BEGIN SELECT RAISE(ABORT, 'boom'); END`)
 	require.NoError(t, err)
 	text := "look"
-	_, err = s.BeginOrchestratorTurnWithFiles(context.Background(), conv, &text, "mac-1", "", consoleAccess, 0, files)
+	_, err = s.BeginOrchestratorTurnWithFiles(context.Background(), conv, &text, "mac-1", "", goalMacAccess, files)
 	require.Error(t, err)
 	assert.Zero(t, countOf(t, d, `SELECT COUNT(*) FROM chat_messages WHERE conversation_id = ?`, conv))
 	assert.Equal(t, int64(2), countOf(t, d, `SELECT COUNT(*) FROM chat_attachments WHERE conversation_id = ? AND message_id IS NULL`, conv))
 }
 
-// TestSweep_ConsolePendingOlderThanAWeek: a console turn sweeps the chat's
+// TestSweep_KeyedGoalPendingOlderThanAWeek: a keyed goal turn sweeps the chat's
 // pending files attached more than seven days ago (a phone upload never
 // sent), and their files; a fresh pending file stays.
-func TestSweep_ConsolePendingOlderThanAWeek(t *testing.T) {
+func TestSweep_KeyedGoalPendingOlderThanAWeek(t *testing.T) {
 	d, s, clock := newStore(t)
 	now := float64(clock.now().Unix())
-	conv, stale := consoleChatWithFiles(t, d, 1, now-stalePendingAge.Seconds()-1)
+	conv, stale := keyedGoalChatWithFiles(t, d, 1, now-stalePendingAge.Seconds()-1)
 	var stalePath string
 	require.NoError(t, d.QueryRow(`SELECT path FROM chat_attachments WHERE id = ?`, stale[0]).Scan(&stalePath))
 	fresh, err := SaveAttachment(context.Background(), d, filesRoot(context.Background(), d), conv, "new.png",
@@ -319,7 +316,7 @@ func TestSweep_ConsolePendingOlderThanAWeek(t *testing.T) {
 	require.NoError(t, err)
 
 	text := "hi"
-	_, err = s.BeginOrchestratorTurnWithFiles(context.Background(), conv, &text, "mac-1", "", consoleAccess, 0, nil)
+	_, err = s.BeginOrchestratorTurnWithFiles(context.Background(), conv, &text, "mac-1", "", goalMacAccess, nil)
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), countOf(t, d, `SELECT COUNT(*) FROM chat_attachments WHERE conversation_id = ?`, conv))
 	assert.Equal(t, fresh, countOf(t, d, `SELECT id FROM chat_attachments WHERE conversation_id = ?`, conv))

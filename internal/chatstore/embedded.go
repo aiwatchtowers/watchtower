@@ -76,13 +76,13 @@ func (s *Store) BeginEmbeddedWithFiles(ctx context.Context, conv int64, ownerTex
 // query --compose watchman_goal`): the owner row's turn key is recorded with
 // the turn's access in the same transaction (spec 2026-12-09 §6.6); its
 // tools' write gate reads the key. A Retry and a regenerate record their own
-// access too (keyGoalRerunTx), rerunning the chat's newest owner message;
-// retryReply (`--expect-reply`) is checked by the compose under the turn
-// lock and not read here since the console went (#3058). BeginEmbedded still starts one with no key, whose session tools
+// access too (keyGoalRerunTx), rerunning the chat's newest owner message; the
+// reply a Retry names (`--expect-reply`) is checked by the compose under the
+// turn lock. BeginEmbedded still starts one with no key, whose session tools
 // then only read.
 func (s *Store) BeginOrchestratorTurn(ctx context.Context, conv int64, ownerText *string, turnID, provider string,
-	access db.OrchestratorTurnAccess, retryReply int64) (*EmbeddedTurn, error) {
-	return s.BeginOrchestratorTurnWithFiles(ctx, conv, ownerText, turnID, provider, access, retryReply, nil)
+	access db.OrchestratorTurnAccess) (*EmbeddedTurn, error) {
+	return s.BeginOrchestratorTurnWithFiles(ctx, conv, ownerText, turnID, provider, access, nil)
 }
 
 // BeginOrchestratorTurnWithFiles is BeginOrchestratorTurn for a keyed turn
@@ -91,7 +91,7 @@ func (s *Store) BeginOrchestratorTurn(ctx context.Context, conv int64, ownerText
 // (ErrInvalid) and resends the files of the owner message whose turn it
 // reruns; only a Watchman chat takes them (ErrNotAttachable).
 func (s *Store) BeginOrchestratorTurnWithFiles(ctx context.Context, conv int64, ownerText *string, turnID, provider string,
-	access db.OrchestratorTurnAccess, _ int64, attachmentIDs []int64) (*EmbeddedTurn, error) {
+	access db.OrchestratorTurnAccess, attachmentIDs []int64) (*EmbeddedTurn, error) {
 	return s.beginEmbedded(ctx, conv, ownerText, turnID, provider, &consoleTurn{access: access}, attachmentIDs)
 }
 

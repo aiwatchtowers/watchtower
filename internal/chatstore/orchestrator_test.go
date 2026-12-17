@@ -10,9 +10,9 @@ import (
 	"watchtower/internal/db"
 )
 
-// newConsole is a Watchman goal chat: since the project console went
-// (#3058) the only chat whose turns are keyed.
-func newConsole(t *testing.T, d *db.DB) int64 {
+// newKeyedGoalChat is a Watchman goal chat, the only chat whose turns are
+// keyed (BeginOrchestratorTurn) since the project console went (#3058).
+func newKeyedGoalChat(t *testing.T, d *db.DB) int64 {
 	t.Helper()
 	res, err := d.Exec(`INSERT INTO chat_conversations (title, context_type, context_id, created_at, updated_at)
 		VALUES ('', ?, '7', 1, 1)`, db.WatchmanGoalContextType)
@@ -27,11 +27,11 @@ func newConsole(t *testing.T, d *db.DB) int64 {
 // stays when the messages go (Clear), so a resend is still found.
 func TestOrchestratorTurn_KeyOutlivesClear(t *testing.T) {
 	d, s, _ := newStore(t)
-	conv := newConsole(t, d)
+	conv := newKeyedGoalChat(t, d)
 	access := db.OrchestratorTurnAccess{Origin: "phone", Grants: `{"typing":true}`, SentAt: "2026-12-10T11:58:00Z"}
 
 	text := "stop the billing session"
-	et, err := s.BeginOrchestratorTurnWithFiles(context.Background(), conv, &text, "hub-k1", "", access, 0, nil)
+	et, err := s.BeginOrchestratorTurnWithFiles(context.Background(), conv, &text, "hub-k1", "", access, nil)
 	require.NoError(t, err)
 	rec, found, err := db.OrchestratorTurn(d, conv, "hub-k1")
 	require.NoError(t, err)
@@ -45,7 +45,7 @@ func TestOrchestratorTurn_KeyOutlivesClear(t *testing.T) {
 	assert.True(t, found, "Clear keeps the key")
 
 	other := newEmbeddedConversation(t, d)
-	_, err = s.BeginOrchestratorTurnWithFiles(context.Background(), other, &text, "hub-k2", "", access, 0, nil)
+	_, err = s.BeginOrchestratorTurnWithFiles(context.Background(), other, &text, "hub-k2", "", access, nil)
 	require.ErrorIs(t, err, ErrNotConsole)
 	assert.Equal(t, [][]any{{1.0}}, rowsOf(t, d, `SELECT COUNT(*) FROM orchestrator_turns`), "only goal chats record keys")
 }
@@ -69,7 +69,7 @@ func TestEmbedded_RetiredConsoleStartsNoTurn(t *testing.T) {
 	require.ErrorIs(t, err, ErrConsoleRetired, "a Retry too")
 	_, err = s.BeginEmbeddedWithFiles(ctx, conv, &text, "t3", "", nil)
 	require.ErrorIs(t, err, ErrConsoleRetired)
-	_, err = s.BeginOrchestratorTurn(ctx, conv, &text, "t4", "", db.OrchestratorTurnAccess{Origin: "mac"}, 0)
+	_, err = s.BeginOrchestratorTurn(ctx, conv, &text, "t4", "", db.OrchestratorTurnAccess{Origin: "mac"})
 	require.ErrorIs(t, err, ErrConsoleRetired)
 	assert.Equal(t, [][]any{{0.0}}, rowsOf(t, d, `SELECT COUNT(*) FROM chat_messages`))
 	assert.Equal(t, [][]any{{0.0}}, rowsOf(t, d, `SELECT COUNT(*) FROM orchestrator_turns`))

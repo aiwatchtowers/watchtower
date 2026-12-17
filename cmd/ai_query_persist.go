@@ -104,7 +104,7 @@ func beginQueryPersist(ctx context.Context, cfg *config.Config, dbPath string, w
 	var et *chatstore.EmbeddedTurn
 	if ownerTurnCompose(aiFlagCompose) {
 		et, err = store.BeginOrchestratorTurnWithFiles(ctx, aiFlagConversation, aiQueryOwnerText, aiFlagTurn, cfg.AI.Provider,
-			orchestratorTurnAccess(), aiFlagExpectReply, aiFlagAttachments)
+			orchestratorTurnAccess(), aiFlagAttachments)
 	} else {
 		et, err = store.BeginEmbeddedWithFiles(ctx, aiFlagConversation, aiQueryOwnerText, aiFlagTurn, cfg.AI.Provider, aiFlagAttachments)
 	}

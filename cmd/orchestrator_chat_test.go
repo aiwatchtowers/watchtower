@@ -414,7 +414,7 @@ func TestOrchestratorTurn_StoreKeepsTheRealClock(t *testing.T) {
 		append([]chatstore.Option{chatstore.WithClock(func() time.Time { return clock })}, orchestratorStoreOptions()...)...)
 	text := "status?"
 	et, err := store.BeginOrchestratorTurnWithFiles(context.Background(), fx.conv, &text, "t2", "",
-		db.OrchestratorTurnAccess{Origin: orchestrator.OriginMac}, 0, nil)
+		db.OrchestratorTurnAccess{Origin: orchestrator.OriginMac}, nil)
 	require.NoError(t, err)
 	require.NoError(t, et.Apply(chat.Event{Type: chat.EventTextDelta, TurnID: "t2", Text: "one "}))
 	clock = clock.Add(chatstore.FlushInterval)
