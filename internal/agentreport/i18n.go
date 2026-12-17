@@ -104,6 +104,7 @@ var msgs = map[string][2]string{
 		"Чтение кода через Bash (cat, grep, sed и подобные) стоило %s за период, %s в неделю; Read, Grep и Glob сэкономили бы около %s в неделю"},
 	"c4.finding.codex": {"Code read through the shell (cat, grep, sed and the like) cost %s in the period, %s a week; rg and capped output would save about %s a week",
 		"Чтение кода через shell (cat, grep, sed и подобные) стоило %s за период, %s в неделю; rg и ограниченный вывод сэкономили бы около %s в неделю"},
+	"c4.split": {": %s %s, %s %s", ": %s %s, %s %s"},
 	"c4.action": {"Tell the agent in CLAUDE.md to read and search code with Read, Grep and Glob, not cat, grep or sed in Bash.",
 		"Напиши агенту в CLAUDE.md читать и искать код через Read, Grep и Glob, а не cat, grep или sed в Bash."},
 	"c4.action.codex": {"Tell the agent in AGENTS.md to search with rg and cap what a command prints (rg -m, head -n, sed -n on a line range) instead of printing whole files.",

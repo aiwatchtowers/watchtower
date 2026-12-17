@@ -532,6 +532,26 @@ func TestHintsC4_ActionByProvider(t *testing.T) {
 	}()), "C4")
 	require.Len(t, ru, 1)
 	assert.Contains(t, ru[0].Finding, "rg и ограниченный вывод")
+	assert.NotContains(t, ru[0].Finding, "Claude", "one provider: no split")
+
+	// Both harnesses read through the shell: the saving (the total) names each
+	// one's part, so the figure is not credited to one harness alone.
+	both := mixed(20, 18) // a week: total $19.00 saved, Codex $10.00, Claude $9.00
+	assert.InDelta(t, 19.0, both.EstimateUSD, 1e-9, "the estimate stays the total")
+	assert.Contains(t, both.Finding, "about $19.00 a week: Codex $10.00, Claude $9.00")
+	bothRu := hintsOf(Hints(func() HintInput {
+		in := weekInput(7, map[string]*DaySpend{"x": {period: periodSpend{codex: true, bashRead: 20}}, "y": {period: periodSpend{bashRead: 18}}})
+		in.Lang = Russian
+		return in
+	}()), "C4")
+	require.Len(t, bothRu, 1)
+	assert.Contains(t, bothRu[0].Finding, "около $19.00 в неделю: Codex $10.00, Claude $9.00")
+	// The Claude-larger split names Claude first, as its advice is shown.
+	assert.Contains(t, mixed(18, 20).Finding, "about $19.00 a week: Claude $10.00, Codex $9.00")
+	// One provider only: today's wording, no split.
+	solo := hintsOf(Hints(weekInput(7, map[string]*DaySpend{"y": {period: periodSpend{bashRead: 20}}})), "C4")
+	require.Len(t, solo, 1)
+	assert.Equal(t, English.f("c4.finding", "$20.00", "$20.00", "$10.00"), solo[0].Finding)
 }
 
 // An old-format session (parser v1) is left out of the hints' spend.
