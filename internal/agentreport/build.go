@@ -92,7 +92,9 @@ type Overview struct {
 	Trouble     TroubleReport `json:"trouble"`
 	Tasks       []TaskRow     `json:"tasks"`
 	TasksMore   int           `json:"tasks_more"`
-	Spend       SpendReport   `json:"spend"`
+	// Spend is filled by AddSpend on the report path only; BuildOverview
+	// leaves it empty (the coach never reads it).
+	Spend SpendReport `json:"spend"`
 	// TasksAgentMS and TasksCostUSD total every touched task, the ones past
 	// TasksMax included (the coach divides them by len(Tasks)+TasksMore).
 	TasksAgentMS      int64        `json:"-"`
@@ -102,6 +104,8 @@ type Overview struct {
 	// Signals are the period's coach signal counts (CountSignals).
 	Signals SignalCounts `json:"-"`
 	Import  ImportState  `json:"import"`
+	// period is the period's spend walk, kept for AddSpend.
+	period *DaySpend
 }
 
 // ImportState is how far the workbench's history import got (spec D6):
@@ -328,9 +332,7 @@ func BuildOverview(main *db.DB, al *agentlogdb.DB, workbenchID int64, since, now
 	ov.Time.seal()
 	ov.Totals = b.totals
 	ov.Totals.ActiveMS, ov.Totals.AwayMS = ov.Time.ActiveMS, ov.Time.AwayMS
-	if ov.Spend, err = spendReport(main, al, workbenchID, agent, periodSpend, ov.Totals.CostUSD, since, now); err != nil {
-		return nil, err
-	}
+	ov.period, ov.Spend = periodSpend, emptySpend()
 
 	ov.Models = nonNil(Models(flatten(allEvents)))
 	ov.Commands = nonNil(Commands(flatten(b.events)))

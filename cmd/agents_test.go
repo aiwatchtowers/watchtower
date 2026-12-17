@@ -53,7 +53,7 @@ func agentsFixture(t *testing.T) (wb int64) {
 	dir := filepath.Join(claude, "projects", agentlog.Slug(folder))
 	require.NoError(t, os.MkdirAll(dir, 0o755))
 	rec := `{"type":"assistant","sessionId":"s1","uuid":"u1","timestamp":"2026-10-01T10:00:00Z","cwd":"` + folder +
-		`","requestId":"r1","message":{"id":"m1","model":"claude-opus-5-5","role":"assistant","content":[],"usage":{"input_tokens":10,"output_tokens":5}}}` + "\n"
+		`","requestId":"r1","message":{"id":"m1","model":"claude-opus-5-5","role":"assistant","content":[],"usage":{"input_tokens":10,"output_tokens":5,"cache_creation_input_tokens":100}}}` + "\n"
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "s1.jsonl"), []byte(rec), 0o600))
 	return wb
 }
@@ -240,6 +240,7 @@ func TestAgentsReportJSON_PinnedKeys(t *testing.T) {
 	assert.Equal(t, []string{"agents_all_usd", "share", "usd"}, mapKeys(ownAI))
 	require.Len(t, weeks, 8)
 	assert.Equal(t, []string{"share", "week"}, mapKeys(weeks[0]))
+	require.NotEmpty(t, writes, "the fixture's session writes the cache, so the row keys are pinned")
 	for _, row := range writes {
 		assert.Equal(t, []string{"cost_usd", "reason", "tokens", "writes"}, mapKeys(row))
 	}

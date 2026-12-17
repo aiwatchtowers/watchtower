@@ -1,8 +1,10 @@
 package agentlogdb
 
 import (
+	"context"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -236,37 +238,68 @@ func TestAgentReportSessions_AgentFilter(t *testing.T) {
 func TestAgentCostAll(t *testing.T) {
 	d := openTestDB(t)
 	other := testWorkbenchID + 1
-	for i, f := range []struct {
-		session string
-		pid     int64
-		ts      string
-		cost    float64
-	}{
-		{"a", testWorkbenchID, "2026-10-01T10:00:00.000Z", 1},
-		{"b", other, "2026-10-02T10:00:00.000Z", 2},
-		{"c", other, "2026-09-01T10:00:00.000Z", 40},
-	} {
-		path := fmt.Sprintf("/x/%s.jsonl", f.session)
+	put := func(i int, session string, pid int64, ts string, cost float64) {
+		t.Helper()
+		path := fmt.Sprintf("/x/%s.jsonl", session)
 		_, err := d.ApplyAgentLogBatch(AgentLogBatch{
 			File:         AgentLogFile{Path: path, Agent: "claude", ReadOffset: 10, ParserVersion: 3},
 			ExpectOffset: -1,
-			Sessions:     []AgentLogSession{agentSession(f.session, f.ts, f.pid)},
+			Sessions:     []AgentLogSession{agentSession(session, ts, pid)},
 			Events: []AgentLogEvent{
-				{SessionUUID: f.session, Key: f.session + ":m", Kind: "api_call", TS: f.ts, Name: "claude-opus-5-5", CostUSD: f.cost,
+				{SessionUUID: session, Key: session + ":m", Kind: "api_call", TS: ts, Name: "claude-opus-5-5", CostUSD: cost,
 					SrcPath: path, SrcOffset: int64(i)},
-				{SessionUUID: f.session, Key: f.session + ":t", Kind: "tool", TS: f.ts, Name: "Bash", CostUSD: 100, SrcPath: path,
+				{SessionUUID: session, Key: session + ":t", Kind: "tool", TS: ts, Name: "Bash", CostUSD: 100, SrcPath: path,
 					SrcOffset: int64(10 + i)},
 			},
 		})
 		require.NoError(t, err)
 	}
-	got, err := d.AgentCostAll("2026-09-15T00:00:00.000Z", "2026-10-31T00:00:00.000Z")
+	put(0, "a", testWorkbenchID, "2026-10-01T10:00:00.000Z", 1)
+	put(1, "b", other, "2026-10-02T10:00:00.000Z", 2)
+	put(2, "c", other, "2026-09-01T10:00:00.000Z", 40)
+	ctx := context.Background()
+	day := func(m time.Month, d int) time.Time { return time.Date(2026, m, d, 0, 0, 0, 0, time.UTC) }
+	got, err := d.AgentCostAll(ctx, day(9, 15), day(10, 31))
 	require.NoError(t, err)
 	assert.InDelta(t, 3, got, 1e-9)
-	got, err = d.AgentCostAll("", "")
+	got, err = d.AgentCostAll(ctx, time.Time{}, time.Time{})
 	require.NoError(t, err)
 	assert.InDelta(t, 43, got, 1e-9)
-	got, err = d.AgentCostAll("2026-11-01T00:00:00.000Z", "")
+	got, err = d.AgentCostAll(ctx, day(11, 1), time.Time{})
 	require.NoError(t, err)
 	assert.Zero(t, got)
+}
+
+// The stored ts keeps the transcript's spelling: the bounds compare
+// instants, not text, at both ends.
+func TestAgentCostAll_MixedTSFormats(t *testing.T) {
+	d := openTestDB(t)
+	for i, f := range []struct {
+		ts   string
+		cost float64
+	}{
+		{"2026-10-01T00:00:00.000001Z", 1},      // the lower bound's millisecond: in (text puts it before ".000Z")
+		{"2026-10-01T05:00:00+05:00", 2},        // the lower bound itself: in
+		{"2026-09-30T23:59:59.999Z", 400},       // just before: out
+		{"2026-10-01T04:59:59.9+05:00", 800},    // just before, offset spelling: out (text puts it after)
+		{"2026-10-02T04:59:59.5+05:00", 4},      // inside, offset spelling: in (text puts it after the upper bound)
+		{"2026-10-02T00:00:00Z", 8},             // the upper bound itself: in
+		{"2026-10-02T00:00:00.001+00:00", 1600}, // just after: out
+		{"2026-10-01T19:00:00-05:00", 3200},     // the upper bound in a negative offset: in
+	} {
+		id := fmt.Sprintf("s%d", i)
+		path := "/x/" + id + ".jsonl"
+		_, err := d.ApplyAgentLogBatch(AgentLogBatch{
+			File:         AgentLogFile{Path: path, Agent: "claude", ReadOffset: 10, ParserVersion: 3},
+			ExpectOffset: -1,
+			Sessions:     []AgentLogSession{agentSession(id, f.ts, testWorkbenchID)},
+			Events: []AgentLogEvent{{SessionUUID: id, Key: id + ":m", Kind: "api_call", TS: f.ts, Name: "claude-opus-5-5",
+				CostUSD: f.cost, SrcPath: path, SrcOffset: int64(i)}},
+		})
+		require.NoError(t, err)
+	}
+	got, err := d.AgentCostAll(context.Background(), time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC),
+		time.Date(2026, 10, 1, 19, 0, 0, 0, time.FixedZone("UTC-5", -5*3600)))
+	require.NoError(t, err)
+	assert.InDelta(t, 1+2+4+8+3200, got, 1e-9)
 }

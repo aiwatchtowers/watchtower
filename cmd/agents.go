@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -344,7 +345,15 @@ func agentsReportFrom(cfg *config.Config, database *db.DB, al *agentlogdb.DB, wb
 		return nil, det, err
 	}
 	ov, err := agentreport.BuildOverview(database, al, wb, since, now, lang, agent)
-	return ov, nil, err
+	if err != nil {
+		return nil, nil, err
+	}
+	// The spend block is the report's own (the coach's overviews skip it);
+	// its weeks and the own-AI cutoff follow the owner's local midnight.
+	if err := ov.AddSpend(context.Background(), database, al, since, now, time.Local); err != nil {
+		return nil, nil, err
+	}
+	return ov, nil, nil
 }
 
 func reportDur(ms int64) string {

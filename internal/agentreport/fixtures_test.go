@@ -1,6 +1,7 @@
 package agentreport
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -164,6 +165,7 @@ func TestDesktopReportFixtures(t *testing.T) {
 	now := time.Date(2026, 10, 8, 0, 0, 0, 0, time.UTC)
 	ov, err := BuildOverview(d.DB, d.al, wb, time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC), now, English, AgentAll)
 	require.NoError(t, err)
+	require.NoError(t, ov.AddSpend(context.Background(), d.DB, d.al, time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC), now, time.UTC))
 	det, err := BuildSession(d.DB, d.al, wb, fixtureSession, now, English)
 	require.NoError(t, err)
 

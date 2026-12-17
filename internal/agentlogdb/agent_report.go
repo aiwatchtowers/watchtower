@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 )
 
 // agentReportMinParserVersion is the first agentlog parser version that stores
@@ -172,13 +173,23 @@ func (d *DB) agentReportByUUIDs(ctx context.Context, uuids []string, query strin
 }
 
 // AgentCostAll sums the cost_usd of the API calls made in [since, until]
-// (bounds formatted as agent_log_events.ts; "" = open) over every stored
-// session: every workbench, analytics on or off, deleted ones included.
-func (d *DB) AgentCostAll(since, until string) (float64, error) {
+// (a zero bound is open) over every stored session: every workbench,
+// analytics on or off, deleted ones included. The stored ts keeps the
+// transcript's spelling ("Z", "+05:00", any fraction), which text does not
+// order, so it compares instants through julianday (as OwnerTurnTimes does);
+// a ts that does not parse is left out of a bounded sum.
+func (d *DB) AgentCostAll(ctx context.Context, since, until time.Time) (float64, error) {
+	bound := func(t time.Time) string {
+		if t.IsZero() {
+			return ""
+		}
+		return t.UTC().Format(time.RFC3339Nano)
+	}
+	lo, hi := bound(since), bound(until)
 	var usd float64
-	err := d.QueryRow(`SELECT COALESCE(SUM(cost_usd), 0) FROM agent_log_events
-		WHERE kind = 'api_call' AND (? = '' OR ts >= ?) AND (? = '' OR ts <= ?)`,
-		since, since, until, until).Scan(&usd)
+	err := d.QueryRowContext(ctx, `SELECT COALESCE(SUM(cost_usd), 0) FROM agent_log_events
+		WHERE kind = 'api_call' AND (? = '' OR julianday(ts) >= julianday(?)) AND (? = '' OR julianday(ts) <= julianday(?))`,
+		lo, lo, hi, hi).Scan(&usd)
 	if err != nil {
 		return 0, fmt.Errorf("agent cost all: %w", err)
 	}

@@ -2,6 +2,7 @@ package agentreport
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"time"
 
@@ -55,33 +56,52 @@ func share(part, whole float64) float64 {
 	return part / whole
 }
 
-// spendReport builds the spend block from the period's walk (period, its
-// sessions' cost cost), the last shareWeeks weeks of the workbench's agent
-// sessions and the own-AI cost in [since, now]. The own-AI window starts no
-// earlier than the ledger's prune cutoff, so both sides of its share cover
-// the same days.
-func spendReport(main *db.DB, al *agentlogdb.DB, workbenchID int64, agent string, period *DaySpend, cost float64,
-	since, now time.Time) (SpendReport, error) {
+// emptySpend is the block BuildOverview leaves until AddSpend: zeros and
+// empty lists, never null.
+func emptySpend() SpendReport {
+	return SpendReport{CacheWrites: []CacheWriteRow{}, Watchtower: WatchtowerCost{WeeklyShare: []WeekShare{}}}
+}
+
+// AddSpend fills ov.Spend (spec §3). It is the report path's step after
+// BuildOverview (the agents report command, which the Desktop pane and the
+// tuning session read); the coach's overviews skip it, since it reads 8 weeks
+// of events and every workbench's agent cost.
+//
+// The categories, cache writes and Watchtower's share come from the
+// period's walk; weekly_share covers the last shareWeeks weeks; own AI is
+// the llm_calls cost in [since, now]. Weeks start on Monday 00:00 in loc,
+// the owner's local time.
+func (ov *Overview) AddSpend(ctx context.Context, main *db.DB, al *agentlogdb.DB, since, now time.Time, loc *time.Location) error {
+	period := ov.period
+	if period == nil {
+		period = newDaySpend()
+		period.finish()
+	}
 	out := SpendReport{Categories: period.Categories, CacheWrites: nonNil(period.CacheWrites)}
 	wt := &out.Watchtower
 	wt.ToolsUSD, wt.BriefUSD = period.Tags.WTTools, period.Tags.WTBrief
-	wt.Share = share(wt.ToolsUSD+wt.BriefUSD, cost)
+	wt.Share = share(wt.ToolsUSD+wt.BriefUSD, ov.Totals.CostUSD)
 	var err error
-	if wt.WeeklyShare, err = weeklyShare(al, workbenchID, agent, now); err != nil {
-		return SpendReport{}, err
+	if wt.WeeklyShare, err = weeklyShare(ctx, al, ov.WorkbenchID, ov.Agent, now.In(loc)); err != nil {
+		return fmt.Errorf("weekly share: %w", err)
 	}
-	from := db.LLMPruneCutoff(now, now.Location())
+	// llm_calls keeps only the days since db.LLMPruneCutoff (the daemon
+	// prunes at local midnight of today − 89 days, in the same loc), so the
+	// own-AI window starts there at the earliest and both sides of its share
+	// cover the same days, even when the period is longer (--days 0).
+	from := db.LLMPruneCutoff(now, loc)
 	if since.After(from) {
 		from = since
 	}
-	if wt.OwnAI.USD, err = main.LLMOwnCost(context.Background(), from, now); err != nil {
-		return SpendReport{}, err
+	if wt.OwnAI.USD, err = main.LLMOwnCost(ctx, from, now); err != nil {
+		return err
 	}
-	if wt.OwnAI.AgentsAllUSD, err = al.AgentCostAll(from.UTC().Format(tsLayout), now.UTC().Format(tsLayout)); err != nil {
-		return SpendReport{}, err
+	if wt.OwnAI.AgentsAllUSD, err = al.AgentCostAll(ctx, from, now); err != nil {
+		return err
 	}
 	wt.OwnAI.Share = share(wt.OwnAI.USD, wt.OwnAI.USD+wt.OwnAI.AgentsAllUSD)
-	return out, nil
+	ov.Spend = out
+	return nil
 }
 
 // weekStart is the first instant of the Monday of t's week, in t's location.
@@ -92,9 +112,10 @@ func weekStart(t time.Time) time.Time {
 
 // weeklyShare is Share per week over the last shareWeeks weeks up to now,
 // oldest first, weeks in now's location: one spend walk of the workbench's
-// sessions of agent (AgentAll = every agent) in that span, its calls bucketed
-// by the Monday of their week.
-func weeklyShare(al *agentlogdb.DB, workbenchID int64, agent string, now time.Time) ([]WeekShare, error) {
+// sessions of agent (AgentAll = every agent) with an event in that span (a
+// Codex root whose child rollouts write past its ended_at included), its
+// calls bucketed by the Monday of their week.
+func weeklyShare(ctx context.Context, al *agentlogdb.DB, workbenchID int64, agent string, now time.Time) ([]WeekShare, error) {
 	loc := now.Location()
 	y, m, d := weekStart(now).Date()
 	weeks := make([]WeekShare, shareWeeks)
@@ -102,16 +123,13 @@ func weeklyShare(al *agentlogdb.DB, workbenchID int64, agent string, now time.Ti
 		weeks[i].Week = db.LocalDayStart(y, m, d-7*(shareWeeks-1-i), loc).Format(time.DateOnly)
 	}
 	first := db.LocalDayStart(y, m, d-7*(shareWeeks-1), loc)
-	filter := agent
-	if filter == AgentAll {
-		filter = ""
-	}
-	nowStr := now.UTC().Format(tsLayout)
-	sessions, err := al.AgentReportSessions(workbenchID, first.UTC().Format(tsLayout), filter)
+	sessions, err := al.AgentDaySessions(ctx, workbenchID, first, now)
 	if err != nil {
 		return nil, err
 	}
-	sessions = slices.DeleteFunc(sessions, func(s agentlogdb.AgentReportSession) bool { return s.StartedAt > nowStr })
+	if agent != AgentAll {
+		sessions = slices.DeleteFunc(sessions, func(s agentlogdb.AgentReportSession) bool { return s.Agent != agent })
+	}
 	if len(sessions) == 0 {
 		return weeks, nil
 	}
@@ -122,20 +140,21 @@ func weeklyShare(al *agentlogdb.DB, workbenchID int64, agent string, now time.Ti
 			facts = append(facts, s.SessionUUID)
 		}
 	}
-	events, err := al.AgentReportEvents(uuids)
+	events, err := al.AgentReportEventsContext(ctx, uuids)
 	if err != nil {
 		return nil, err
 	}
 	var parts []agentlogdb.AgentContextPart
 	var listing []agentlogdb.AgentSkillListed
 	if len(facts) > 0 {
-		if parts, err = al.AgentReportContextParts(facts); err != nil {
+		if parts, err = al.AgentReportContextPartsContext(ctx, facts); err != nil {
 			return nil, err
 		}
-		if listing, err = al.AgentReportSkillListing(facts); err != nil {
+		if listing, err = al.AgentReportSkillListingContext(ctx, facts); err != nil {
 			return nil, err
 		}
 	}
+	// Calls before the first week or after now fall in no listed week.
 	by := Spend(sessions, eventsByUUID(events), parts, listing, func(ts string) string {
 		at, ok := parseAt(ts)
 		if !ok || at.After(now) {
