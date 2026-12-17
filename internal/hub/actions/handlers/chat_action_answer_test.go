@@ -496,3 +496,34 @@ func TestChatActionAnswer_UnlinkedHostIsUnfenced(t *testing.T) {
 	pending, _ := c.chatAction("fake_send", "pending")
 	wantOutcome(t, c.run("chat_action_answer", c.answer(pending, "reject")), wire.StatusApplied, "")
 }
+
+// A personal recipe's proposal whose output is gone (replaced by a later
+// run) was journalled and a peer may hold it: chatActionFence keeps it
+// fenced, it never reads as the Mac's own.
+func TestChatActionFence_OrphanedRecipeActionStaysFenced(t *testing.T) {
+	c := newChatEnvHolder(t, false, func() bool { return false })
+	for _, q := range []string{
+		`INSERT INTO automations (id, slug, scope, path, origin, name) VALUES (1, 'p', 'personal', 'p.md', 'owner', 'P')`,
+		`INSERT INTO automation_runs (id, automation_id, trigger) VALUES (11, 1, 'manual')`,
+		`INSERT INTO automation_outputs (id, automation_id, run_id, kind, title, body) VALUES (21, 1, 11, 'inbox', 't', 'b')`,
+	} {
+		if _, err := c.db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	id, err := c.db.InsertAgentAction(db.AgentAction{Tool: "fake_send", ArgsJSON: `{"text":"hi"}`, Surface: "inbox", Status: "pending",
+		ContextType: "automation_output", ContextID: "21:0:h"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.db.Exec(`DELETE FROM automation_outputs WHERE id = 21`); err != nil {
+		t.Fatal(err)
+	}
+	fence, err := c.h.chatActionFence(context.Background(), id)
+	if err != nil || fence == nil {
+		t.Fatalf("fence %v, err %v: an orphaned recipe row must stay fenced", fence != nil, err)
+	}
+	if _, held := notHolderOutcome(fence()); !held {
+		t.Fatal("the fence did not refuse not_holder")
+	}
+}

@@ -229,3 +229,62 @@ func TestInboxAct_KeptLocalActionsRunWithoutTheLease(t *testing.T) {
 		})
 	}
 }
+
+// TestInboxAct_OrphanedRecipeActionStaysFenced: a personal recipe's
+// proposal ships while its run or output exists; once the parent is gone
+// (a later run replaced the output, the run or the recipe was deleted) the
+// row is still the one a peer may hold, so the phone's verbs on it are
+// refused not_holder while another host holds the lease — nothing written,
+// no tool run.
+func TestInboxAct_OrphanedRecipeActionStaysFenced(t *testing.T) {
+	cases := []struct {
+		name    string
+		ctxType string
+		ctxID   string
+		status  string
+		drop    []string
+		params  api.ActParams
+	}{
+		{"approve, output replaced", "automation_output", "21:0:h", "pending",
+			[]string{`DELETE FROM automation_outputs WHERE id = 21`},
+			api.ActParams{ApprovalVerb: api.ApprovalApprove, ArgsSHA256: tools.ArgsSHA256(pendingArgs)}},
+		{"reject, run deleted", "automation_run", "11", "pending",
+			[]string{`DELETE FROM automation_outputs WHERE run_id = 11`, `DELETE FROM automation_runs WHERE id = 11`},
+			api.ActParams{ApprovalVerb: api.ApprovalReject}},
+		{"retry, recipe deleted", "automation_output", "21:0:h", "failed",
+			[]string{`DELETE FROM automation_outputs WHERE automation_id = 1`, `DELETE FROM automation_runs WHERE automation_id = 1`, `DELETE FROM automations WHERE id = 1`},
+			api.ActParams{ApprovalVerb: api.ApprovalRetry}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			d, reg, ran := fenceRig(t)
+			for _, q := range append([]string{
+				`INSERT INTO automations (id, slug, scope, path, origin, name) VALUES (1, 'p', 'personal', 'p.md', 'owner', 'P')`,
+				`INSERT INTO automation_runs (id, automation_id, trigger) VALUES (11, 1, 'manual')`,
+				`INSERT INTO automation_outputs (id, automation_id, run_id, kind, title, body) VALUES (21, 1, 11, 'inbox', 't', 'b')`,
+				`INSERT INTO agent_actions (id, tool, args_json, reason, status, error, surface, context_type, context_id, created_at)
+				VALUES (31, 'fake', '` + pendingArgs + `', 'r', '` + tc.status + `', '', 'inbox', '` + tc.ctxType + `', '` + tc.ctxID + `', '2026-11-16T09:00:00Z')`,
+			}, tc.drop...) {
+				if _, err := d.Exec(q); err != nil {
+					t.Fatal(err)
+				}
+			}
+			tw := fenceTower(d, ActDeps{Registry: reg, Wake: func() {}, Background: func(fn func()) { fn() }},
+				func() bool { return false })
+			before := row(t, d, "agent_actions", 31)
+			resp := callAct(t, tw, actParams(t, ActionCardID(31), api.ActApproval, tc.params), hubOrigin)
+			if resp.Status != api.StatusRefused || resp.Refusal.Code != api.CodeNotHolder {
+				t.Fatalf("got %s %+v, want refused not_holder", resp.Status, resp.Refusal)
+			}
+			after := row(t, d, "agent_actions", 31)
+			for col, v := range before {
+				if after[col] != v {
+					t.Errorf("a31.%s = %q, want %q unchanged", col, after[col], v)
+				}
+			}
+			if n := ran.Load(); n != 0 {
+				t.Errorf("%d tool runs, want none", n)
+			}
+		})
+	}
+}

@@ -193,6 +193,37 @@ func Spec(table string) (TableSpec, bool) {
 	return s, ok
 }
 
+// agent_actions' Where and its kept-local complement are built from one set
+// of pieces so the two never drift (TestAOHAgentActionKeptLocalAgreesWithTheJournal).
+// A recipe proposal names its parent in context_id: an automation_runs id
+// for "automation_run", "<automation_outputs id>:<index>:<hash>" for
+// "automation_output".
+const (
+	actionRunID    = "CAST(context_id AS INTEGER)"
+	actionOutputID = "CAST(substr(context_id, 1, instr(context_id, ':') - 1) AS INTEGER)"
+	runsOfScope    = "SELECT r.id FROM automation_runs r JOIN automations a ON a.id = r.automation_id WHERE a.scope "
+	outputsOfScope = "SELECT o.id FROM automation_outputs o JOIN automations a ON a.id = o.automation_id WHERE a.scope "
+
+	// agentActionsWhere ships a proposal unless it is a chat, workbench or
+	// project one, or a workbench recipe's.
+	agentActionsWhere = "conversation_id = 0 AND surface != 'project' AND context_type != 'project'" +
+		" AND (context_type != 'automation_run' OR " + actionRunID + " IN (" + runsOfScope + "= 'personal'))" +
+		" AND (context_type != 'automation_output' OR " + actionOutputID + " IN (" + outputsOfScope + "= 'personal'))"
+
+	// agentActionKeptLocalWhere is the positive form of NOT agentActionsWhere,
+	// read off the row's own columns and a parent that still exists: a row
+	// this host wrote (host '') that is a chat, workbench or project
+	// proposal, or a recipe proposal whose run or output exists under a
+	// non-personal (workbench) recipe. For every row whose parent exists it
+	// is exactly the complement of the Where; a row whose parent is gone (an
+	// output a later run replaced, a run or recipe deleted) matches neither
+	// branch, so it reads as journalled — a peer may hold its copy, the
+	// writer-lease fence stays on. AgentActionKeptLocal reads it.
+	agentActionKeptLocalWhere = "host = '' AND (conversation_id != 0 OR surface = 'project' OR context_type = 'project'" +
+		" OR (context_type = 'automation_run' AND " + actionRunID + " IN (" + runsOfScope + "!= 'personal'))" +
+		" OR (context_type = 'automation_output' AND " + actionOutputID + " IN (" + outputsOfScope + "!= 'personal')))"
+)
+
 // Tables fixes, for every table the schema has, its class and shipped
 // columns (spec §6.3; plan Task 8). A table under a Deny prefix has no row
 // here; Spec reports it as Never.
@@ -740,7 +771,7 @@ var Tables = map[string]TableSpec{
 	"agent_actions": {
 		Class:      JournalOwner,
 		NaturalKey: []string{"host", "origin_id"},
-		Where:      "conversation_id = 0 AND surface != 'project' AND context_type != 'project' AND (context_type != 'automation_run' OR CAST(context_id AS INTEGER) IN (SELECT r.id FROM automation_runs r JOIN automations a ON a.id = r.automation_id WHERE a.scope = 'personal')) AND (context_type != 'automation_output' OR CAST(substr(context_id, 1, instr(context_id, ':') - 1) AS INTEGER) IN (SELECT o.id FROM automation_outputs o JOIN automations a ON a.id = o.automation_id WHERE a.scope = 'personal'))",
+		Where:      agentActionsWhere, // its kept-local complement: agentActionKeptLocalWhere
 		Account:    &AccountRef{Rules: map[string]string{"context_id": "@agent_action_context", "args_json": "@agent_action_args"}},
 		Columns:    []string{"id", "tool", "external", "args_json", "reason", "surface", "conversation_id", "context_type", "context_id", "turn_id", "status", "trust_at_create", "result_json", "error", "created_at", "decided_at", "applied_at", "dismissed_at", "host", "origin_id"},
 		Denied: []string{

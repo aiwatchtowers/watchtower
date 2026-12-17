@@ -52,3 +52,50 @@ func TestAOHAgentActionKeptLocalAgreesWithTheJournal(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, missing, "a missing row is not kept local")
 }
+
+// A journalled action whose personal-recipe parent is gone (the run's
+// output replaced by a later run, the run pruned, the recipe deleted) stays
+// journalled: a peer may hold its copy, so it never reads as kept local and
+// the lease fence stays on.
+func TestAOHAgentActionKeptLocalDanglingParentStaysFenced(t *testing.T) {
+	cases := []struct {
+		name    string
+		ctxType string
+		ctxID   string
+		drop    []string
+	}{
+		{"output replaced", "automation_output", "21:0:h", []string{`DELETE FROM automation_outputs WHERE id = 21`}},
+		{"run removed", "automation_run", "11", []string{`DELETE FROM automation_runs WHERE id = 11`}},
+		{"recipe deleted, output", "automation_output", "21:0:h", []string{`DELETE FROM automation_outputs WHERE automation_id = 1`, `DELETE FROM automation_runs WHERE automation_id = 1`, `DELETE FROM automations WHERE id = 1`}},
+		{"recipe deleted, run", "automation_run", "11", []string{`DELETE FROM automation_outputs WHERE automation_id = 1`, `DELETE FROM automation_runs WHERE automation_id = 1`, `DELETE FROM automations WHERE id = 1`}},
+		{"recipe row only", "automation_run", "11", []string{`DELETE FROM automations WHERE id = 1`}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			d := journalDB(t)
+			unlogged(t, d, `INSERT INTO automations (id, slug, scope, path, origin, name) VALUES (1, 'p', 'personal', 'p.md', 'user', 'P')`)
+			unlogged(t, d, `INSERT INTO automation_runs (id, automation_id, trigger) VALUES (11, 1, 'manual')`)
+			unlogged(t, d, `INSERT INTO automation_outputs (id, automation_id, run_id, kind, title, body) VALUES (21, 1, 11, 'inbox', 't', 'b')`)
+			mustExec(t, d, `INSERT INTO agent_actions (id, tool, args_json, surface, context_type, context_id) VALUES (100, 'fake', '{}', 'inbox', ?, ?)`, tc.ctxType, tc.ctxID)
+			require.Equal(t, 1, count(t, d, `SELECT COUNT(*) FROM handback_log WHERE tbl = 'agent_actions'`), "journalled while its parent exists")
+			for _, q := range tc.drop {
+				unlogged(t, d, q)
+			}
+			local, err := AgentActionKeptLocal(ctx, d, 100)
+			require.NoError(t, err)
+			assert.False(t, local, "a dangling parent must keep the fence on")
+		})
+	}
+}
+
+// A row a peer wrote (host set) is journalled by definition: never kept
+// local, whatever its columns say.
+func TestAOHAgentActionKeptLocalPeerRowStaysFenced(t *testing.T) {
+	ctx := context.Background()
+	d := journalDB(t)
+	unlogged(t, d, `INSERT INTO agent_actions (id, tool, args_json, surface, conversation_id, host, origin_id) VALUES (100, 'fake', '{}', 'chat', 7, 'peer', 5)`)
+	local, err := AgentActionKeptLocal(ctx, d, 100)
+	require.NoError(t, err)
+	assert.False(t, local)
+}
