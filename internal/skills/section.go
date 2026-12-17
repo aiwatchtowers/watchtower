@@ -36,13 +36,16 @@ func SectionHeadings(body string) []string {
 // headingLines yields the index and the trimmed text of each "## " heading
 // line, skipping lines inside ``` or ~~~ fences. A fence closes on a run of
 // its own character at least as long as the opening one, with nothing after
-// it but spaces, as in CommonMark.
+// it but spaces; a run indented four spaces or more is text, as in CommonMark.
 func headingLines(lines []string) func(yield func(int, string) bool) {
 	return func(yield func(int, string) bool) {
 		fence := ""
 		for i, l := range lines {
 			l = strings.TrimRight(l, "\r\n")
 			t := strings.TrimSpace(l)
+			if indent := len(l) - len(strings.TrimLeft(l, " ")); indent > 3 {
+				t = "" // four spaces in: indented text, never a fence
+			}
 			if fence != "" {
 				if run := fenceRun(t); len(run) >= len(fence) && run[0] == fence[0] && strings.TrimSpace(t[len(run):]) == "" {
 					fence = ""
