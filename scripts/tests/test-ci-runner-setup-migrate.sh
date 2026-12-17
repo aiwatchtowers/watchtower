@@ -15,7 +15,9 @@
 #              does: N busy when in STUB_BUSY, no such runner (a complete
 #              empty list) when in STUB_UNKNOWN, a failed call when in
 #              STUB_BUSY_FAIL, HTML when in STUB_JUNK, a full page of other
-#              runners when in STUB_FULLPAGE;
+#              runners when in STUB_FULLPAGE, a total_count that does not match
+#              the list when in STUB_BADCOUNT, a row without a name when in
+#              STUB_BADROW, two concatenated objects when in STUB_TWOOBJ;
 #              `…/actions/runners?per_page=1` (the org access check) succeeds
 #   launchctl  logs only
 #   config.sh  (in each runner folder and the runner tarball) logs its
@@ -42,13 +44,16 @@
 #     registration token, a missing runner group) → exit 1, nothing touched;
 #     the same for --uninstall
 #   - unregistering fails → the local registration is dropped, the runner is
-#     named for removal by hand, and it is registered at the new target
+#     named for removal by hand (and in the final or EXIT summary as still
+#     registered at its old target), and it is registered at the new target
 #   - a .runner with no github.com URL → left as it is, even with --move
 #   - --move skips a runner that is busy at its old target, or whose state
 #     cannot be read (failed call, junk, a full page without it): it stays
 #     registered there and the final summary names it; a runner GitHub lists
-#     nowhere (a complete list without it) is a stale registration: registered
-#     again in place
+#     nowhere (a complete list without it) is a stale registration: only its
+#     local registration is dropped (no remove call) and the folder is
+#     registered to the new target; an answer that is not a complete list
+#     (total_count off, a row without a name, two objects) is unreadable: skipped
 #   - the EXIT trap names a runner as unregistered only once its unregistering
 #     returned; one interrupted before that is named separately, and runners
 #     removed earlier are listed (so "no runner was unregistered" stays true)
@@ -135,6 +140,24 @@ case "$1 $2" in
             exit 0
         fi
     done
+    for f in ${STUB_BADCOUNT:-}; do
+        if [ "$n" = "$f" ]; then
+            echo '{"total_count":1,"runners":[]}'
+            exit 0
+        fi
+    done
+    for f in ${STUB_BADROW:-}; do
+        if [ "$n" = "$f" ]; then
+            echo '{"total_count":1,"runners":[{"id":1,"busy":false}]}'
+            exit 0
+        fi
+    done
+    for f in ${STUB_TWOOBJ:-}; do
+        if [ "$n" = "$f" ]; then
+            echo '{"total_count":0,"runners":[]}{"total_count":0,"runners":[]}'
+            exit 0
+        fi
+    done
     for f in ${STUB_UNKNOWN:-}; do
         if [ "$n" = "$f" ]; then
             echo '{"total_count":0,"runners":[]}'
@@ -214,12 +237,19 @@ lib() {
 }
 
 # run_case <label> <want rc> <function>: runs the function after lib in a
-# subshell; OUT is its output, LOG the stubs' log.
+# child bash process under `set -e`; OUT is its output, LOG the stubs' log.
 OUT="" LOG=""
 run_case() {
     local label=$1 want=$2 fn=$3 rc=0
     : > "$STUB_LOG"
-    OUT=$( (lib && "$fn") 2>&1) || rc=$?
+    # A child bash PROCESS, not a subshell: a subshell inside `$(...) || rc=$?`
+    # inherits "errexit is ignored here" (POSIX; bash 3.2 and 5 alike), so a
+    # failing step would not stop the function and the expected exit code would
+    # not come. The child runs it as the script itself does, with -e in force
+    # (sourcing the script sets it; test-build-app-guard.sh does the same).
+    export -f $(declare -F | awk '{print $NF}')
+    export TMP H SETUP
+    OUT=$("$BASH" -c 'lib; "$1"' _ "$fn" 2>&1) || rc=$?
     LOG=$(cat "$STUB_LOG")
     if [[ "$LOG" == *BLOCKED* ]]; then
         note_fail "$label: touched a path outside the test ($LOG)"
@@ -410,6 +440,22 @@ if run_case "unregister fails" 0 case_move; then
     expect "unregister fails" "registered at the organization anyway" \
         [ "$(url_of "$HOME_DIR/actions-runner-swift")" = "https://github.com/acme" ]
 fi
+# ... and a failure after it: the EXIT note says the same, and the stray
+# whose folder was deleted is not called unregistered.
+reset_move_home
+export STUB_REG_FAIL=1
+if run_case "unregister falls back, then registration fails" 1 case_move; then
+    expect "fallback, then failure" "folder deleted, still listed" has "$OUT" "Folder deleted, still listed on GitHub: wt-mac-general-9."
+    expect "fallback, then failure" "not called unregistered" lacks "$OUT" "Removed (unregistered, folder deleted)"
+    expect "fallback, then failure" "still registered at the old target" \
+        has "$OUT" "Still registered at their old target: wt-mac-general-9(acme/old) wt-mac-swift(acme/repo);"
+fi
+unset STUB_REG_FAIL
+reset_move_home
+if run_case "--uninstall, unregister fails" 0 uninstall; then
+    expect "--uninstall, unregister fails" "names the runners still registered" \
+        has "$OUT" "Still registered at their old target (GitHub could not be told):"
+fi
 unset STUB_REMOVE_FAIL
 
 # --- no github.com URL: left as it is ----------------------------------
@@ -461,16 +507,31 @@ if run_case "--move, full page without the runner" 0 case_move; then
 fi
 unset STUB_FULLPAGE
 # A runner GitHub lists nowhere at its old place: its registration is stale,
-# so it is registered again in place instead of being skipped for good.
+# so only its local registration is dropped (no remove call against the old
+# target) and the folder is registered to the new target.
 reset_move_home
 export STUB_UNKNOWN="wt-mac-swift"
 if run_case "--move, runner absent on GitHub" 0 case_move; then
-    expect "--move, runner absent" "says it is a stale registration" has "$OUT" "wt-mac-swift: GitHub lists no such runner at acme/repo"
+    expect "--move, runner absent" "says it registers the folder to the new target" \
+        has "$OUT" "wt-mac-swift: GitHub lists no such runner at acme/repo; registering this folder to acme"
+    expect "--move, runner absent" "no remove call for it" lacks "$LOG" "config swift remove"
+    expect "--move, runner absent" "no advice to remove it by hand" eval '[[ "$OUT" != *"remove it there"* && "$OUT" != *"could not unregister"* ]]'
+    expect "--move, runner absent" "the other runner still unregistered remotely" has "$LOG" "config general-1 remove"
     expect "--move, runner absent" "registered to the organization with --replace" \
         eval '[ "$(url_of "$HOME_DIR/actions-runner-swift")" = https://github.com/acme ] && [[ "$LOG" == *"config swift "*"--replace"* ]]'
     expect "--move, runner absent" "not skipped" lacks "$OUT" "wt-mac-swift: running a job"
 fi
 unset STUB_UNKNOWN
+# An answer that is not a complete list is unreadable, not "absent": skipped.
+for bad in STUB_BADCOUNT STUB_BADROW STUB_TWOOBJ; do
+    reset_move_home
+    export "$bad=wt-mac-swift"
+    if run_case "--move, $bad answer" 0 case_move; then
+        expect "--move, $bad" "left registered, not taken for absent" \
+            eval '[[ "$LOG" != *"config swift "* && "$OUT" == *"wt-mac-swift: running a job"* ]]'
+    fi
+    unset "$bad"
+done
 
 # --- a new folder elsewhere than runners left in place → refused -------
 fresh_home; HOME_DIR=$NEW_HOME
@@ -532,6 +593,21 @@ if run_case "removed, then a failure" 1 case_removed_then_fail; then
     expect "removed, then a failure" "no false claim" lacks "$OUT" "No runner was unregistered or registered."
 fi
 reset_move_home
+# The folder's deletion fails right after a real unregistering: nothing is
+# "interrupted while unregistering" any more.
+reset_move_home
+case_rm_fails() {
+    sudo() { if [ "$1 $2" = "rm -rf" ]; then return 1; fi; command sudo "$@"; }
+    ORG=acme MOVE=1
+    validate_args
+    infer_target "$HOME_DIR"
+    plan_runners "$HOME_DIR"
+    preflight
+    apply_runners 501 "$TMP/runner.tar.gz" /usr/bin
+}
+if run_case "folder deletion fails after unregistering" 1 case_rm_fails; then
+    expect "folder deletion fails" "not named as interrupted unregistering" lacks "$OUT" "Stopped while unregistering"
+fi
 case_nothing_changed() {
     configure_runner() { return 1; }
     rm -rf "$HOME_DIR/actions-runner-general-9"
@@ -639,9 +715,32 @@ export STUB_BUSY="wt-mac-swift"
 if run_case "install --move, a busy runner" 0 inst_move; then
     expect "install --move, a busy runner" "summary names the runner and its old target" \
         has "$OUT" "Left on their old target, busy or unreadable there: wt-mac-swift(acme/repo)."
-    expect "install --move, a busy runner" "says the next plain run refuses a split" has "$OUT" "refuses to continue while the"
+    expect "install --move, a busy runner" "says the runners are split, what a plain run and a named run do" \
+        eval '[[ "$OUT" == *"registered to two targets"* && "$OUT" == *"with no --org/--repo refuses"* && "$OUT" == *"a run naming the target needs --move"* ]]'
+fi
+# Every runner busy: none moved, so no split warning.
+reset_move_home
+export STUB_BUSY="wt-mac-swift wt-mac-general-1"
+if run_case "install --move, every runner busy" 0 inst_move; then
+    expect "install --move, every runner busy" "names them, no split warning" \
+        eval '[[ "$OUT" == *"Left on their old target"* && "$OUT" != *"two targets"* && "$OUT" == *"Run again with the same --move arguments"* ]]'
 fi
 unset STUB_BUSY
+# The same failure through install(): GitHub was not told, so the final
+# summary names the runner as still registered at its old target.
+reset_move_home
+export STUB_REMOVE_FAIL=1
+if run_case "install --move, unregister fails" 0 inst_move; then
+    expect "install --move, unregister fails" "summary names it with its old target" \
+        has "$OUT" "Still registered at their old target (GitHub could not be told): wt-mac-general-9(acme/old) wt-mac-swift(acme/repo) wt-mac-general-1(acme/repo)."
+fi
+unset STUB_REMOVE_FAIL
+# A real unregistration is never called "still registered".
+reset_move_home
+if run_case "install --move, unregister works" 0 inst_move; then
+    expect "install --move, unregister works" "no still-registered note" lacks "$OUT" "Still registered"
+fi
+
 reset_move_home
 if run_case "install --move, nothing left" 0 inst_move; then
     expect "install --move, nothing left" "no summary" lacks "$OUT" "Left on their old target"

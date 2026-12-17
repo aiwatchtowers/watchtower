@@ -128,8 +128,8 @@ covers them; Mobile App stays in the cloud.
    the fork PR policy is set or anything is installed. The rest (the plan and
    a remove token for each place a runner leaves) is checked after the tools
    are installed, right before the runners change; a refusal there leaves the
-   `ci` user and the tools in place, and no runner changed. It never starts or restarts a runner: after running it
-   again, log `ci` out and in (step 3).
+   `ci` user and the tools in place, and no runner changed. It never starts or
+   restarts a runner: after running it again, log `ci` out and in (step 3).
 
 3. **Log in as `ci` once and leave it logged in.** Turn on Fast User
    Switching (System Settings → Control Center → Fast User Switching), pick
@@ -261,23 +261,27 @@ One-time steps for the owner, in order:
    folder. So `actions-runner-swift`'s warm `_work` stays. A runner that is
    running a job (GitHub's runner list says `busy`), or whose state GitHub
    does not give (a failed or truncated answer), is not moved: it stays at the
-   repository, and the summary names it and says that the next plain run
-   refuses to continue while the runners are split, until you run the same
-   `--move` command again when it is idle. A runner GitHub lists nowhere at
-   its old place (a stale registration) is registered again in place. The
-   idle check and the unregistering are a few seconds apart: a job GitHub
-   assigns in between is killed, so run a move when CI is quiet. A failure part way leaves
-   at most one runner unregistered; the runners moved before it are
-   registered to the organization but, like every moved runner, stopped
-   until `ci` logs in again. The script then names both and says how to
-   restore: fix the cause, run the same command again (it registers the
+   repository, and the summary names it. If that leaves the runners on two
+   targets, the summary says so: a run with no `--org`/`--repo` refuses to
+   continue while they are split, and a run naming the target needs `--move`
+   to finish the move, so run the same `--move` command again when it is
+   idle. A runner GitHub lists nowhere at its old place (a stale
+   registration) is not unregistered there (there is nothing to remove): its
+   local registration is dropped and the folder is registered to the new
+   target. The idle check and the unregistering are a few seconds apart: a job
+   GitHub assigns in between is killed, so run a move when CI is quiet. A
+   failure part way leaves at most one runner unregistered; the runners moved
+   before it are registered to the organization but, like every moved runner,
+   stopped until `ci` logs in again. The script then names both and says how
+   to restore: fix the cause, run the same command again (it registers the
    unregistered one), and log `ci` out and in. A runner GitHub could not be
-   told about is named in the output: delete it under that repository's
-   Settings → Actions → Runners. `--runnergroup <group>` puts the moved runners in
-   another group than Default. Later runs need no `--org`: with no arguments
-   the runners stay where they are registered, and a run that names another
-   target without `--move` leaves them where they are and says so. To move
-   them back: `--repo aiwatchtowers/watchtower --move`.
+   told about stays listed at its old place: the final summary (and the
+   failure note) names it as still registered there; delete it under that
+   repository's Settings → Actions → Runners. `--runnergroup <group>` puts the
+   moved runners in another group than Default. Later runs need no `--org`:
+   with no arguments the runners stay where they are registered, and a run
+   that names another target without `--move` leaves them where they are and
+   says so. To move them back: `--repo aiwatchtowers/watchtower --move`.
 
 5. **Set `RUNNER_STATUS_TOKEN` in both repositories.** A fine-grained
    personal access token (or a GitHub App's installation token), resource

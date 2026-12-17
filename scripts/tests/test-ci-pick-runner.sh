@@ -341,7 +341,7 @@ for bad in FAIL "<html>oops</html>" NOBODY "   " '[]' '{"runners":"x"}' '{"runne
 done
 RUNNERS_P2=""
 ORG_RUNNERS=$BOTH
-for bad in FAIL "<html>oops</html>" NOBODY "   " '[]' '{"runner_groups":"x"}'; do
+for bad in FAIL "<html>oops</html>" NOBODY "   " '[]' '{"runner_groups":"x"}' '{"runner_groups":[]} {"runner_groups":[]}'; do
     ORG_GROUPS="{\"total_count\":101,\"runner_groups\":[$(group 1 all true false)$(for i in $(seq 2 100); do echo ,"$(group "$i" all false false)"; done | tr -d '\n')]}"
     GROUPS_P2=$bad
     pick "group list page 2 is '$bad'" push "" tok "$EMPTY" "$LINUX_CLOUD" "$MACOS_CLOUD" "$MACOS_CLOUD" 3
