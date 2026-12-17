@@ -794,7 +794,7 @@ func TestScan_SubagentSessionIDMismatch(t *testing.T) {
 // agentlog.db.
 func TestScan_CarryAcrossReadsAndSlices(t *testing.T) {
 	keepAll := []map[string]any{{"type": "clear_thinking_20251015", "keep": "all"}}
-	check := func(t *testing.T, f *fixture) {
+	check := func(t *testing.T, f *fixture, wantCarry string) {
 		t.Helper()
 		var kept int
 		var inserts string
@@ -803,7 +803,7 @@ func TestScan_CarryAcrossReadsAndSlices(t *testing.T) {
 		assert.Equal(t, map[string]int64{"agents": 4, "notifications": 45}, agentlogdb.DecodeInserts(inserts))
 		var carry string
 		require.NoError(t, f.al.QueryRow(`SELECT carry FROM agent_log_files`).Scan(&carry))
-		assert.Empty(t, carry, "nothing waits once the call is read")
+		assert.JSONEq(t, wantCarry, carry, "the last call's key and the next gap wait")
 	}
 	notification := line(t, map[string]any{"type": "user", "sessionId": "s1", "uuid": "n1", "cwd": "",
 		"message": map[string]any{"role": "user", "content": "<task-notification>done..</task-notification>"}})
@@ -818,7 +818,23 @@ func TestScan_CarryAcrossReadsAndSlices(t *testing.T) {
 		assert.NotEmpty(t, carry, "the first read leaves the waiting state with its offset")
 		f.write(f.folder, "s1.jsonl", call(t, "s1", f.folder, "u2", "m2", "r2", 7))
 		f.scan() // a fresh Scan: what it carries comes from agentlog.db, as after a restart
-		check(t, f)
+		check(t, f, `{"s1":{"last":"m2:r2"}}`)
+	})
+	t.Run("a streaming copy in the next read", func(t *testing.T) {
+		f := newFixture(t)
+		f.write(f.folder, "s1.jsonl", call(t, "s1", f.folder, "u1", "m1", "r1", 5)+
+			requestLine(t, "s1", keepAll)+attachLine(t, "s1", "agent_listing_delta", nil, "aaaa")+notification+
+			call(t, "s1", f.folder, "u2", "m2", "r2", 3))
+		f.scan()
+		f.write(f.folder, "s1.jsonl", attachLine(t, "s1", "agent_listing_delta", nil, "bbbbbbbb")+ // the next gap's insert
+			call(t, "s1", f.folder, "u3", "m2", "r2", 7)) // the same call's last streaming copy
+		f.scan()
+		check(t, f, `{"s1":{"last":"m2:r2","pending":{"agents":8}}}`)
+		f.write(f.folder, "s1.jsonl", call(t, "s1", f.folder, "u4", "m3", "r3", 9))
+		f.scan()
+		var inserts string
+		require.NoError(t, f.al.QueryRow(`SELECT inserts FROM agent_log_events WHERE kind = 'api_call' AND output_tokens = 9`).Scan(&inserts))
+		assert.Equal(t, map[string]int64{"agents": 8}, agentlogdb.DecodeInserts(inserts), "the copy left the next gap's insert waiting")
 	})
 	t.Run("two slices", func(t *testing.T) {
 		old := batchRows
@@ -829,6 +845,6 @@ func TestScan_CarryAcrossReadsAndSlices(t *testing.T) {
 			requestLine(t, "s1", keepAll)+attachLine(t, "s1", "agent_listing_delta", nil, "aaaa")+notification+ // the slice ends here
 			call(t, "s1", f.folder, "u2", "m2", "r2", 7))
 		f.scan()
-		check(t, f)
+		check(t, f, `{"s1":{"last":"m2:r2"}}`)
 	})
 }

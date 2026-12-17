@@ -215,11 +215,11 @@ func ParseClaude(r io.Reader, startOffset int64, o ParseOptions) (*ParseResult, 
 	p := &claudeParser{o: o, res: &ParseResult{Sessions: map[string]*agentlogdb.AgentLogSession{}, Unknown: map[string]int{}},
 		callIdx: map[string]int{}, toolIdx: map[string]int{}, skills: map[string]bool{},
 		lanes: map[string]*laneParts{}, fromStart: startOffset == 0,
-		keep: map[string]bool{}, pending: map[string]map[string]int64{}}
+		keep: map[string]bool{}, pending: map[string]map[string]int64{}, last: map[string]string{}}
 	for _, n := range o.KnownSkills {
 		p.skills[n] = true
 	}
-	if startOffset > 0 && !decodeCarry(o.Carry, p.keep, p.pending) {
+	if startOffset > 0 && !decodeCarry(o.Carry, p.last, p.keep, p.pending) {
 		p.res.Unknown["carry"]++ // our own column gone bad: counted, and the read goes on without it
 	}
 	br := bufio.NewReaderSize(r, 64<<10)
@@ -256,7 +256,7 @@ func ParseClaude(r io.Reader, startOffset int64, o ParseOptions) (*ParseResult, 
 	}
 	p.emitContextParts()
 	sort.Strings(p.res.Skills)
-	p.res.Carry = encodeCarry(p.keep, p.pending)
+	p.res.Carry = encodeCarry(p.last, p.keep, p.pending)
 	return p.res, nil
 }
 
@@ -278,6 +278,7 @@ type claudeParser struct {
 
 	keep    map[string]bool             // session uuid → its next call's request keeps every thinking block
 	pending map[string]map[string]int64 // session uuid → insert class → bytes since its last call
+	last    map[string]string           // session uuid → its last call's key
 
 	priorErr error // PriorSkills or LaneBaseline failed: the parse fails, the file is retried next scan
 }
@@ -434,6 +435,11 @@ func (p *claudeParser) apiCall(rec claudeRecord, off int64) {
 		}
 		return
 	}
+	if p.last[rec.SessionID] == key { // a copy of the previous read's last call: its gap is stored, this one waits
+		p.callIdx[key] = p.add(rec, off, e)
+		return
+	}
+	p.last[rec.SessionID] = key
 	if !p.baselineCall(rec.SessionID) { // what came before a lane's first call is its baseline
 		e.Inserts = agentlogdb.EncodeInserts(p.pending[rec.SessionID])
 	}

@@ -414,9 +414,9 @@ func upsertAgentLogEvent(tx *sql.Tx, e AgentLogEvent) error {
 		  thinking_tokens = CASE WHEN excluded.output_tokens >= agent_log_events.output_tokens THEN excluded.thinking_tokens ELSE agent_log_events.thinking_tokens END,
 		  output_tokens = MAX(agent_log_events.output_tokens, excluded.output_tokens),
 		  thinking_kept = MAX(agent_log_events.thinking_kept, excluded.thinking_kept),
-		  inserts = CASE WHEN excluded.inserts <> '' AND (agent_log_events.inserts = ''
-		                      OR excluded.session_uuid = agent_log_events.session_uuid OR `+excludedOwns+`)
-		                 THEN excluded.inserts ELSE agent_log_events.inserts END,
+		  inserts = CASE WHEN `+excludedOwns+` THEN excluded.inserts
+		                 WHEN excluded.session_uuid = agent_log_events.session_uuid AND excluded.inserts <> '' THEN excluded.inserts
+		                 ELSE agent_log_events.inserts END,
 		  pre_tokens = COALESCE(excluded.pre_tokens, agent_log_events.pre_tokens),
 		  post_tokens = COALESCE(excluded.post_tokens, agent_log_events.post_tokens),
 		  error_class = CASE WHEN excluded.error_class <> '' THEN excluded.error_class ELSE agent_log_events.error_class END,

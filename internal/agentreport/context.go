@@ -451,7 +451,7 @@ func (a *contextAcc) attribute(sid string, ls *laneState, e agentlogdb.AgentRepo
 		return
 	}
 	inserts := e.Inserts
-	if ls.calls == 1 && hasParts(a.partsFor[sid], e.AgentID) {
+	if e.AgentID != "" && ls.calls == 1 && hasParts(a.partsFor[sid], e.AgentID) { // a subagent's startup listings only
 		inserts = maps.Clone(inserts)
 		for _, part := range lateBaseline {
 			if n := inserts[part]; n > 0 {

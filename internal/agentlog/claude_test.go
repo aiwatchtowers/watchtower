@@ -514,7 +514,7 @@ func TestParseClaude_Carry(t *testing.T) {
 	require.Len(t, calls, 1)
 	assert.True(t, calls[0].ThinkingKept)
 	assert.Equal(t, map[string]int64{"agents": 4}, agentlogdb.DecodeInserts(calls[0].Inserts))
-	assert.Empty(t, r2.Carry)
+	assert.JSONEq(t, `{"s1":{"last":"m2:r2"}}`, r2.Carry, "only the last call's key waits")
 
 	r0, err := ParseClaude(strings.NewReader(line(t, assistant("s1", "u1", "m1", "r1", 5))), 0, o) // a reread from the start
 	require.NoError(t, err)

@@ -593,6 +593,33 @@ func TestApplyAgentLogBatch_ForkReplayKeepsInserts(t *testing.T) {
 	assert.Equal(t, map[string]int64{"notifications": 1500}, evs[0].Inserts)
 }
 
+func TestApplyAgentLogBatch_InsertsFollowTheOwner(t *testing.T) {
+	d := openTestDB(t)
+	apply := func(key, sid, started string, inserts map[string]int64) {
+		t.Helper()
+		e := apiCall(sid, key, 5)
+		e.Inserts = EncodeInserts(inserts)
+		ok, err := d.ApplyAgentLogBatch(AgentLogBatch{File: AgentLogFile{Path: "/x/" + sid + key + ".jsonl", Agent: "claude", ReadOffset: 100}, ExpectOffset: -1,
+			Sessions: []AgentLogSession{agentSession(sid, started, testWorkbenchID)}, Events: []AgentLogEvent{e}})
+		require.NoError(t, err)
+		require.True(t, ok)
+	}
+	stored := func(sid string) map[string]int64 {
+		t.Helper()
+		evs, err := d.AgentReportEvents([]string{sid})
+		require.NoError(t, err)
+		require.Len(t, evs, 1)
+		return evs[0].Inserts
+	}
+	apply("m1:r1", "s1", "2026-10-01T10:00:00Z", nil) // the owner's call had no inserts
+	apply("m1:r1", "s2", "2026-10-02T10:00:00Z", map[string]int64{"hooks": 90})
+	assert.Empty(t, stored("s1"), "a later fork never fills the owner's empty gap")
+
+	apply("m2:r2", "s4", "2026-10-04T10:00:00Z", map[string]int64{"hooks": 70}) // the fork is read first
+	apply("m2:r2", "s3", "2026-10-03T10:00:00Z", nil)                           // then the earlier session takes the row
+	assert.Empty(t, stored("s3"), "the new owner's value replaces the fork's, empty included")
+}
+
 func TestApplyAgentLogBatch_CarryCommitsWithOffset(t *testing.T) {
 	d := openTestDB(t)
 	f := AgentLogFile{Path: "/x/a.jsonl", Agent: "claude", ReadOffset: 100, Carry: `{"s1":{"keep":true}}`}

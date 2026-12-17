@@ -460,6 +460,17 @@ func TestContext_LateBaselineCappedByGrowth(t *testing.T) {
 	assert.Empty(t, growthOf(r))
 }
 
+// A listing the main agent gets after its start is growth, never its baseline.
+func TestContext_MainLaneHasNoLateBaseline(t *testing.T) {
+	s := evset{}
+	s.add("s1", 0, call("", 2000, 0, 0))
+	s.add("s1", sec, withInserts(call("", 2300, 0, 0), map[string]int64{"agents": 100}))
+	parts := []agentlogdb.AgentContextPart{part("s1", "", "instructions", 600), part("s1", "", "tools", 400)}
+	r := Context(factsOf(s), s, parts, "")
+	assert.Equal(t, int64(2000), r.Baseline.Tokens)
+	assert.Equal(t, int64(200), growthOf(r)["tool_lists"])
+}
+
 // #3171: inserts are measured sources next to the tool results (split with
 // them in proportion when together they explain the whole delta), named by
 // class; they never enter the top sources.
