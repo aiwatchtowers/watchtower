@@ -493,3 +493,68 @@ func TestParseClaude_InsertsInIncrementalRead(t *testing.T) {
 		assert.Empty(t, r.ContextParts, name)
 	}
 }
+
+// #3171: the carry seeds a read that resumes a file; a read from offset 0
+// ignores it, and a carry that does not parse is counted, never fatal.
+func TestParseClaude_Carry(t *testing.T) {
+	stored := func(string) (bool, map[string]int64, error) { return true, nil, nil }
+	o := ParseOptions{Path: "/h/.claude/projects/-w/s1.jsonl", Folder: "/w", LaneBaseline: stored}
+	head := requestLine(t, "s1", []map[string]any{{"type": "clear_thinking_20251015", "keep": "all"}}) +
+		attachLine(t, "s1", "agent_listing_delta", nil, "aaaa")
+	r1, err := ParseClaude(strings.NewReader(head), 100, o)
+	require.NoError(t, err)
+	require.Empty(t, callsOf(r1))
+	require.NotEmpty(t, r1.Carry)
+
+	tail := line(t, assistant("s1", "u2", "m2", "r2", 5))
+	o.Carry = r1.Carry
+	r2, err := ParseClaude(strings.NewReader(tail), 100+int64(len(head)), o)
+	require.NoError(t, err)
+	calls := callsOf(r2)
+	require.Len(t, calls, 1)
+	assert.True(t, calls[0].ThinkingKept)
+	assert.Equal(t, map[string]int64{"agents": 4}, agentlogdb.DecodeInserts(calls[0].Inserts))
+	assert.Empty(t, r2.Carry)
+
+	r0, err := ParseClaude(strings.NewReader(line(t, assistant("s1", "u1", "m1", "r1", 5))), 0, o) // a reread from the start
+	require.NoError(t, err)
+	assert.False(t, callsOf(r0)[0].ThinkingKept)
+	assert.Empty(t, callsOf(r0)[0].Inserts)
+
+	o.Carry = "{bad"
+	rb, err := ParseClaude(strings.NewReader(tail), 100, o)
+	require.NoError(t, err)
+	assert.Equal(t, 1, rb.Unknown["carry"])
+	assert.Empty(t, callsOf(rb)[0].Inserts)
+}
+
+// #3171: an incremental read of a lane whose first call is not stored yet
+// continues its baseline: what comes before that call (attachments and meta
+// text alike) is baseline, never the call's inserts.
+func TestParseClaude_IncrementalBaselineLaneStoresNoInserts(t *testing.T) {
+	s := attachLine(t, "s1", "agent_listing_delta", nil, "aaaa") +
+		metaLine(t, "s1", "x1", "Base directory for this skill: /k") +
+		line(t, assistant("s1", "u1", "m1", "r1", 5))
+	o := ParseOptions{Path: "/h/.claude/projects/-w/s1.jsonl", Folder: "/w",
+		LaneBaseline: func(string) (bool, map[string]int64, error) { return false, map[string]int64{"instructions": 10}, nil }}
+	r, err := ParseClaude(strings.NewReader(s), 100, o)
+	require.NoError(t, err)
+	calls := callsOf(r)
+	require.Len(t, calls, 1)
+	assert.Empty(t, calls[0].Inserts)
+	assert.NotEmpty(t, r.ContextParts)
+}
+
+// #3171: a notification text that is not a meta record and that turnTrigger
+// files as the owner's turn still counts as a notifications insert.
+func TestParseClaude_OwnerTriggerNotificationIsInsert(t *testing.T) {
+	text := "Another Claude session sent a message: hi"
+	s := line(t, assistant("s1", "u1", "m1", "r1", 5)) +
+		line(t, map[string]any{"type": "user", "sessionId": "s1", "uuid": "x1", "message": map[string]any{"role": "user", "content": text}}) +
+		line(t, map[string]any{"type": "user", "sessionId": "s1", "uuid": "x2", "message": map[string]any{"role": "user", "content": "owner text"}}) +
+		line(t, assistant("s1", "u2", "m2", "r2", 5))
+	r := parse(t, s, ParseOptions{})
+	calls := callsOf(r)
+	require.Len(t, calls, 2)
+	assert.Equal(t, map[string]int64{"notifications": int64(len(text))}, agentlogdb.DecodeInserts(calls[1].Inserts))
+}

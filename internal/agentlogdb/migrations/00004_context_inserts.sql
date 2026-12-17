@@ -9,7 +9,13 @@
 --     ({"notifications":1400,"agents":7600}); '' = none measured.
 ALTER TABLE agent_log_events ADD COLUMN thinking_kept INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE agent_log_events ADD COLUMN inserts TEXT NOT NULL DEFAULT '';
+--   carry: what a transcript read leaves for the next one, committed with
+--     read_offset: per session uuid, whether its next call's request keeps
+--     every thinking block, and the insert bytes (class -> bytes) since its
+--     last call ('' = nothing carried).
+ALTER TABLE agent_log_files ADD COLUMN carry TEXT NOT NULL DEFAULT '';
 
 -- +goose Down
+ALTER TABLE agent_log_files DROP COLUMN carry;
 ALTER TABLE agent_log_events DROP COLUMN inserts;
 ALTER TABLE agent_log_events DROP COLUMN thinking_kept;

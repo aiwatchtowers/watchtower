@@ -441,6 +441,25 @@ func TestContext_LateBaselineOnSecondCall(t *testing.T) {
 	assert.Equal(t, map[string]int64{"tool_lists": 138, "unmeasured": 762}, growthOf(r))
 }
 
+// #3171: late listings larger than the growth they arrived with join the
+// baseline at the growth's size, and the first call's parts keep their
+// tokens.
+func TestContext_LateBaselineCappedByGrowth(t *testing.T) {
+	s := evset{}
+	s.add("s1", 0, call("a1", 2000, 0, 0))                                                 // 1000 bytes of parts: 2 tokens a byte
+	s.add("s1", sec, withInserts(call("a1", 2300, 0, 0), map[string]int64{"agents": 400})) // 800 tokens listed, +300 grew
+	parts := []agentlogdb.AgentContextPart{part("s1", "a1", "instructions", 600), part("s1", "a1", "tools", 400)}
+	r := Context(factsOf(s), s, parts, "")
+
+	assert.Equal(t, int64(2300), r.SubagentBaseline.Tokens)
+	shares := map[string]int64{}
+	for _, p := range r.SubagentBaseline.Parts {
+		shares[p.Part] = p.Tokens
+	}
+	assert.Equal(t, map[string]int64{"instructions": 1200, "tools": 800, "agents": 300}, shares)
+	assert.Empty(t, growthOf(r))
+}
+
 // #3171: inserts are measured sources next to the tool results (split with
 // them in proportion when together they explain the whole delta), named by
 // class; they never enter the top sources.

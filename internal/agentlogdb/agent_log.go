@@ -18,6 +18,10 @@ type AgentLogFile struct {
 	ReadOffset    int64
 	ParserVersion int
 	MissingAt     string // "" = present
+	// Carry is the parser's state at ReadOffset that the next read needs
+	// (opaque here; the agentlog parser encodes it). It is written with the
+	// offset in one transaction, so the two never disagree.
+	Carry string
 }
 
 // AgentLogSession is one agent_log_sessions row (upserted per batch).
@@ -159,11 +163,11 @@ type AgentLogSessionStat struct {
 	ToolErrors      int      `json:"tool_errors"`
 }
 
-const agentLogFileCols = `path, agent, size, mtime, read_offset, parser_version, COALESCE(missing_at, '')`
+const agentLogFileCols = `path, agent, size, mtime, read_offset, parser_version, COALESCE(missing_at, ''), carry`
 
 func scanAgentLogFile(row interface{ Scan(...any) error }) (*AgentLogFile, error) {
 	var f AgentLogFile
-	if err := row.Scan(&f.Path, &f.Agent, &f.Size, &f.MTime, &f.ReadOffset, &f.ParserVersion, &f.MissingAt); err != nil {
+	if err := row.Scan(&f.Path, &f.Agent, &f.Size, &f.MTime, &f.ReadOffset, &f.ParserVersion, &f.MissingAt, &f.Carry); err != nil {
 		return nil, err
 	}
 	return &f, nil
@@ -219,13 +223,13 @@ func (d *DB) ApplyAgentLogBatch(b AgentLogBatch) (bool, error) {
 		var res sql.Result
 		var err error
 		if b.ExpectOffset < 0 {
-			res, err = tx.Exec(`INSERT INTO agent_log_files (path, agent, size, mtime, read_offset, parser_version, scanned_at)
-				VALUES (?, ?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ','now')) ON CONFLICT(path) DO NOTHING`,
-				b.File.Path, b.File.Agent, b.File.Size, b.File.MTime, b.File.ReadOffset, b.File.ParserVersion)
+			res, err = tx.Exec(`INSERT INTO agent_log_files (path, agent, size, mtime, read_offset, parser_version, carry, scanned_at)
+				VALUES (?, ?, ?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ','now')) ON CONFLICT(path) DO NOTHING`,
+				b.File.Path, b.File.Agent, b.File.Size, b.File.MTime, b.File.ReadOffset, b.File.ParserVersion, b.File.Carry)
 		} else {
-			res, err = tx.Exec(`UPDATE agent_log_files SET size = ?, mtime = ?, read_offset = ?, parser_version = ?,
+			res, err = tx.Exec(`UPDATE agent_log_files SET size = ?, mtime = ?, read_offset = ?, parser_version = ?, carry = ?,
 				missing_at = NULL, scanned_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE path = ? AND read_offset = ?`,
-				b.File.Size, b.File.MTime, b.File.ReadOffset, b.File.ParserVersion, b.File.Path, b.ExpectOffset)
+				b.File.Size, b.File.MTime, b.File.ReadOffset, b.File.ParserVersion, b.File.Carry, b.File.Path, b.ExpectOffset)
 		}
 		if err != nil {
 			return fmt.Errorf("advancing agent log file: %w", err)
@@ -410,7 +414,9 @@ func upsertAgentLogEvent(tx *sql.Tx, e AgentLogEvent) error {
 		  thinking_tokens = CASE WHEN excluded.output_tokens >= agent_log_events.output_tokens THEN excluded.thinking_tokens ELSE agent_log_events.thinking_tokens END,
 		  output_tokens = MAX(agent_log_events.output_tokens, excluded.output_tokens),
 		  thinking_kept = MAX(agent_log_events.thinking_kept, excluded.thinking_kept),
-		  inserts = CASE WHEN excluded.inserts <> '' THEN excluded.inserts ELSE agent_log_events.inserts END,
+		  inserts = CASE WHEN excluded.inserts <> '' AND (agent_log_events.inserts = ''
+		                      OR excluded.session_uuid = agent_log_events.session_uuid OR `+excludedOwns+`)
+		                 THEN excluded.inserts ELSE agent_log_events.inserts END,
 		  pre_tokens = COALESCE(excluded.pre_tokens, agent_log_events.pre_tokens),
 		  post_tokens = COALESCE(excluded.post_tokens, agent_log_events.post_tokens),
 		  error_class = CASE WHEN excluded.error_class <> '' THEN excluded.error_class ELSE agent_log_events.error_class END,

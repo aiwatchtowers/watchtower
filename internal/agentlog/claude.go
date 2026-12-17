@@ -128,6 +128,11 @@ type ParseOptions struct {
 	// is complete); otherwise parts are the bytes stored so far, which this
 	// read continues until the lane's first call.
 	LaneBaseline func(sid string) (called bool, parts map[string]int64, err error)
+	// Carry is the state the previous read of this file left at the read's
+	// start offset (ParseResult.Carry, stored as agent_log_files.carry): the
+	// thinking mark and the inserts of a call whose request or inserts came
+	// before the offset and whose response after it. Ignored at offset 0.
+	Carry string
 	// MaxRows stops the parse after the line that brings the produced events
 	// plus tool results to MaxRows (0 = read to the end); More then says the
 	// input may hold further complete lines.
@@ -171,6 +176,10 @@ type ParseResult struct {
 	Skills       []string // every skill name known at the end of the parse (seed for the next slice)
 	PriorLoaded  bool     // PriorSkills was called: Skills includes the listings before the start
 	CodexLineage string   // the rollout's lineage at the end of the parse (seed for the next slice; ParseCodex only)
+	// Carry is what waits for a call at the end of the parse (seed for the
+	// next slice, and stored with the offset for the next read; ParseClaude
+	// only). '' = nothing.
+	Carry string
 	// CodexUsageMismatch counts the token lines of this parse whose fresh
 	// input came out negative (input − cached − cache write < 0): stored as
 	// 0 and counted, never floored silently (ParseCodex only).
@@ -210,6 +219,9 @@ func ParseClaude(r io.Reader, startOffset int64, o ParseOptions) (*ParseResult, 
 	for _, n := range o.KnownSkills {
 		p.skills[n] = true
 	}
+	if startOffset > 0 && !decodeCarry(o.Carry, p.keep, p.pending) {
+		p.res.Unknown["carry"]++ // our own column gone bad: counted, and the read goes on without it
+	}
 	br := bufio.NewReaderSize(r, 64<<10)
 	off := startOffset
 	for {
@@ -244,6 +256,7 @@ func ParseClaude(r io.Reader, startOffset int64, o ParseOptions) (*ParseResult, 
 	}
 	p.emitContextParts()
 	sort.Strings(p.res.Skills)
+	p.res.Carry = encodeCarry(p.keep, p.pending)
 	return p.res, nil
 }
 
@@ -482,8 +495,11 @@ func (p *claudeParser) user(rec claudeRecord, off int64) {
 func (p *claudeParser) turn(rec claudeRecord, off int64, first string, size int64) {
 	trigger := turnTrigger(first)
 	p.add(rec, off, agentlogdb.AgentLogEvent{Key: p.recKey("owner_turn", rec, off), Kind: "owner_turn", Trigger: trigger})
-	if trigger == "notification" || trigger == "hook" {
-		p.insert(rec.SessionID, textClass(first), size)
+	// A notification text the trigger does not know ("[SYSTEM NOTIFICATION",
+	// "Another Claude session sent …" outside a meta record) stays the
+	// owner's turn (AGENTLOG-06) but its bytes are still a notification.
+	if class := textClass(first); trigger == "notification" || trigger == "hook" || class == InsertNotifications {
+		p.insert(rec.SessionID, class, size)
 	}
 }
 

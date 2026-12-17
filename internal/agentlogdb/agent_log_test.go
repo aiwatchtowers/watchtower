@@ -561,3 +561,62 @@ func TestEncodeDecodeInserts(t *testing.T) {
 	assert.Nil(t, DecodeInserts(`{"a":0}`))
 	assert.Equal(t, map[string]int64{"a": 3}, DecodeInserts(`{"a":3,"b":-2}`))
 }
+
+func TestApplyAgentLogBatch_ForkReplayKeepsInserts(t *testing.T) {
+	d := openTestDB(t)
+	pid := testWorkbenchID
+	orig := apiCall("s1", "m1:r1", 5)
+	orig.Inserts = EncodeInserts(map[string]int64{"notifications": 1400})
+	ok, err := d.ApplyAgentLogBatch(AgentLogBatch{File: AgentLogFile{Path: "/x/a.jsonl", Agent: "claude", ReadOffset: 100}, ExpectOffset: -1,
+		Sessions: []AgentLogSession{agentSession("s1", "2026-10-01T10:00:00Z", pid)}, Events: []AgentLogEvent{orig}})
+	require.NoError(t, err)
+	require.True(t, ok)
+	fork := apiCall("s2", "m1:r1", 5) // a fork replays the call under a later session
+	fork.Inserts = EncodeInserts(map[string]int64{"hooks": 90})
+	ok, err = d.ApplyAgentLogBatch(AgentLogBatch{File: AgentLogFile{Path: "/x/b.jsonl", Agent: "claude", ReadOffset: 100}, ExpectOffset: -1,
+		Sessions: []AgentLogSession{agentSession("s2", "2026-10-02T10:00:00Z", pid)}, Events: []AgentLogEvent{fork}})
+	require.NoError(t, err)
+	require.True(t, ok)
+	evs, err := d.AgentReportEvents([]string{"s1"})
+	require.NoError(t, err)
+	require.Len(t, evs, 1)
+	assert.Equal(t, map[string]int64{"notifications": 1400}, evs[0].Inserts, "the owning session's inserts stay")
+
+	again := apiCall("s1", "m1:r1", 5) // the owner's own reread (a later parser) still updates them
+	again.Inserts = EncodeInserts(map[string]int64{"notifications": 1500})
+	ok, err = d.ApplyAgentLogBatch(AgentLogBatch{File: AgentLogFile{Path: "/x/a.jsonl", Agent: "claude", ReadOffset: 200}, ExpectOffset: 100,
+		Sessions: []AgentLogSession{agentSession("s1", "2026-10-01T10:00:00Z", pid)}, Events: []AgentLogEvent{again}})
+	require.NoError(t, err)
+	require.True(t, ok)
+	evs, err = d.AgentReportEvents([]string{"s1"})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]int64{"notifications": 1500}, evs[0].Inserts)
+}
+
+func TestApplyAgentLogBatch_CarryCommitsWithOffset(t *testing.T) {
+	d := openTestDB(t)
+	f := AgentLogFile{Path: "/x/a.jsonl", Agent: "claude", ReadOffset: 100, Carry: `{"s1":{"keep":true}}`}
+	ok, err := d.ApplyAgentLogBatch(AgentLogBatch{File: f, ExpectOffset: -1})
+	require.NoError(t, err)
+	require.True(t, ok)
+	got, err := d.GetAgentLogFile(f.Path)
+	require.NoError(t, err)
+	assert.Equal(t, f.Carry, got.Carry)
+
+	f.ReadOffset, f.Carry = 200, ""
+	ok, err = d.ApplyAgentLogBatch(AgentLogBatch{File: f, ExpectOffset: 100})
+	require.NoError(t, err)
+	require.True(t, ok)
+	got, err = d.GetAgentLogFile(f.Path)
+	require.NoError(t, err)
+	assert.Empty(t, got.Carry, "a read that ends with nothing pending clears the carry")
+
+	f.ReadOffset, f.Carry = 300, `{"s1":{"keep":true}}`
+	ok, err = d.ApplyAgentLogBatch(AgentLogBatch{File: f, ExpectOffset: 100}) // lost the compare-and-set
+	require.NoError(t, err)
+	require.False(t, ok)
+	got, err = d.GetAgentLogFile(f.Path)
+	require.NoError(t, err)
+	assert.Equal(t, int64(200), got.ReadOffset)
+	assert.Empty(t, got.Carry, "a lost compare-and-set writes no carry")
+}

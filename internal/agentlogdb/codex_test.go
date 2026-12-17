@@ -150,6 +150,8 @@ func TestMigration00004_OldRowsReadAsUnmeasured(t *testing.T) {
 			VALUES ('s1', 'claude', '/w', '/w', '/t/s1.jsonl', '2026-11-01T10:00:00Z', '2026-11-01T10:01:00Z')`,
 		`INSERT INTO agent_log_events (session_uuid, key, kind, ts, output_tokens, thinking_tokens, src_path, src_offset)
 			VALUES ('s1', 'm1:r1', 'api_call', '2026-11-01T10:00:30Z', 5, 2, '/t/s1.jsonl', 0)`,
+		`INSERT INTO agent_log_files (path, agent, size, mtime, read_offset, parser_version, scanned_at)
+			VALUES ('/t/s1.jsonl', 'claude', 10, 'm', 10, 4, '2026-11-01T10:02:00Z')`,
 	} {
 		_, err = raw.Exec(q)
 		require.NoError(t, err, q)
@@ -166,4 +168,8 @@ func TestMigration00004_OldRowsReadAsUnmeasured(t *testing.T) {
 	assert.Equal(t, int64(2), evs[0].ThinkingTokens)
 	assert.False(t, evs[0].ThinkingKept)
 	assert.Nil(t, evs[0].Inserts)
+	f, err := d.GetAgentLogFile("/t/s1.jsonl")
+	require.NoError(t, err)
+	assert.Equal(t, int64(10), f.ReadOffset)
+	assert.Empty(t, f.Carry, "an old file row carries nothing")
 }

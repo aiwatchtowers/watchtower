@@ -5,8 +5,11 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"image"
+	"image/gif"
+	"image/jpeg"
 	"image/png"
 	"maps"
+	"math/rand/v2"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -333,6 +336,35 @@ func TestResultSize_Images(t *testing.T) {
 	mixed := size(map[string]any{"type": "text", "text": "abc"}, img(pngBase64(t, 300, 250)))
 	require.NotNil(t, mixed)
 	assert.Equal(t, int64(3+100*imageBytesPerToken), *mixed)
+
+	// A real screenshot is megabytes: only the header prefix is decoded.
+	noisy := image.NewGray(image.Rect(0, 0, 300, 250))
+	rnd := rand.New(rand.NewPCG(1, 2)) // fixed seed: the same bytes every run
+	for i := range noisy.Pix {
+		noisy.Pix[i] = uint8(rnd.UintN(256))
+	}
+	var buf bytes.Buffer
+	require.NoError(t, png.Encode(&buf, noisy))
+	data := base64.StdEncoding.EncodeToString(buf.Bytes())
+	require.Greater(t, len(data), imageHeaderBytes, "the fixture must pass the decoded prefix")
+	long := size(img(data))
+	require.NotNil(t, long)
+	assert.Equal(t, int64(100*imageBytesPerToken), *long)
+
+	encoded := func(enc func(*bytes.Buffer) error) string {
+		var b bytes.Buffer
+		require.NoError(t, enc(&b))
+		return base64.StdEncoding.EncodeToString(b.Bytes())
+	}
+	gray := image.NewGray(image.Rect(0, 0, 300, 250))
+	for name, data := range map[string]string{
+		"jpeg": encoded(func(b *bytes.Buffer) error { return jpeg.Encode(b, gray, nil) }),
+		"gif":  encoded(func(b *bytes.Buffer) error { return gif.Encode(b, gray, nil) }),
+	} {
+		got := size(img(data))
+		require.NotNil(t, got, name)
+		assert.Equal(t, int64(100*imageBytesPerToken), *got, name)
+	}
 
 	assert.Nil(t, size(img("AAAA")), "a header that does not decode: not measured")
 	assert.Nil(t, size(map[string]any{"type": "tool_reference", "tool_name": "Read"}), "a tool reference: not measured")

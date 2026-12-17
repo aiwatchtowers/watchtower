@@ -460,7 +460,12 @@ func (a *contextAcc) attribute(sid string, ls *laneState, e agentlogdb.AgentRepo
 				delete(inserts, part)
 			}
 		}
-		ls.lateTok = min(ls.lateTok, delta)
+		if ls.lateTok > delta { // more listed than grew: the listings join at the growth's size
+			for i := range ls.late {
+				ls.late[i].Bytes = int64(math.Round(float64(ls.late[i].Bytes) * float64(delta) / float64(ls.lateTok)))
+			}
+			ls.lateTok = delta
+		}
 		delta -= ls.lateTok
 	}
 	rest := delta
