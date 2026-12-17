@@ -39,11 +39,12 @@ final class AOHKeyRingStoreTests: XCTestCase {
     /// opened drops nothing.
     func testRetireFollowsTheOldestOpenedBox() {
         var ring = AOHWorkspaceKeyRing([key(1), key(2), key(3)])
-        XCTAssertEqual(AOHKeyboxReader.retire(opened: [], ring: &ring), [])
+        XCTAssertEqual(AOHKeyboxReader.retire(opened: [], named: [], ring: &ring), [])
         XCTAssertEqual(ring.keys.map(\.epoch), [1, 2, 3], "no box of this phone opened: nothing dropped")
-        XCTAssertEqual(AOHKeyboxReader.retire(opened: [3, 2], ring: &ring), [1])
+        XCTAssertEqual(AOHKeyboxReader.retire(opened: [3, 2], named: [1, 2, 3], ring: &ring), [], "epoch 1's box is still named")
+        XCTAssertEqual(AOHKeyboxReader.retire(opened: [3, 2], named: [2, 3], ring: &ring), [1])
         XCTAssertEqual(ring.keys.map(\.epoch), [2, 3])
-        XCTAssertEqual(AOHKeyboxReader.retire(opened: [2, 3], ring: &ring), [], "idempotent")
+        XCTAssertEqual(AOHKeyboxReader.retire(opened: [2, 3], named: [2, 3], ring: &ring), [], "idempotent")
     }
 
     /// A removal record Go's `link.SealRemoval` wrote (a fixed key and time, produced by Go's `encoding/json` and

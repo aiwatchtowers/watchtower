@@ -129,7 +129,8 @@ final class AOHKeyboxReaderTests: XCTestCase {
         XCTAssertEqual(try AOHLeaseRecord.open(sealed, ring: ring), lease)
         XCTAssertEqual(
             AOHKeyboxReader.read(all, member: v.phone, recipients: [v.recipient], writers: [v.writer], into: &ring),
-            AOHKeyboxReader.ReadResult(added: [], opened: [1, 2]), "a second read adds nothing; both boxes still open"
+            AOHKeyboxReader.ReadResult(added: [], opened: [1, 2], named: [1, 2, 3, 4]),
+            "a second read adds nothing; both boxes still open"
         )
     }
 
@@ -166,14 +167,40 @@ final class AOHKeyboxReaderTests: XCTestCase {
                 forgedOnly, member: v.phone, recipients: [v.recipient], writers: [v.writer], into: &ring
             )
             XCTAssertEqual(read.opened, [])
-            XCTAssertEqual(AOHKeyboxReader.retire(opened: read.opened, ring: &ring), [])
+            XCTAssertEqual(AOHKeyboxReader.retire(opened: read.opened, named: read.named, ring: &ring), [])
             XCTAssertEqual(ring.keys.map(\.epoch), [1, 2], "the forged epochs 3 and 4 drop nothing")
         }
 
         let withEpoch2 = all.filter { !$0.name.hasSuffix("/1") }
         let read = AOHKeyboxReader.read(withEpoch2, member: v.phone, recipients: [v.recipient], writers: [v.writer], into: &ring)
         XCTAssertEqual(read.opened, [2])
-        XCTAssertEqual(AOHKeyboxReader.retire(opened: read.opened, ring: &ring), [1], "the oldest opened box moves it")
+        XCTAssertEqual(
+            AOHKeyboxReader.retire(opened: read.opened, named: read.named, ring: &ring), [1], "the oldest opened box moves it"
+        )
+        XCTAssertEqual(ring.keys.map(\.epoch), [2])
+    }
+
+    /// A held epoch whose box is still in the zone but did not open this read (a writer's key unreadable for now,
+    /// a damaged copy) stays, though a newer box opened: the host deletes the boxes of an epoch it dropped, so a
+    /// box still there means the epoch is still live. Once the box is gone, the epoch retires.
+    func testAHeldEpochWhoseBoxIsPresentButUnopenedStays() throws {
+        let v = try vectors()
+        let genuine = try records(v).filter { $0.name.hasSuffix("/1") || $0.name.hasSuffix("/2") }
+        var ring = AOHWorkspaceKeyRing()
+        AOHKeyboxReader.read(genuine, member: v.phone, recipients: [v.recipient], writers: [v.writer], into: &ring)
+        XCTAssertEqual(ring.keys.map(\.epoch), [1, 2])
+
+        let epoch1 = AOHKeyboxReader.name(member: v.phone, epoch: 1)
+        let damaged = genuine.map { $0.name == epoch1 ? (name: $0.name, sealed: Data($0.sealed.reversed())) : $0 }
+        let read = AOHKeyboxReader.read(damaged, member: v.phone, recipients: [v.recipient], writers: [v.writer], into: &ring)
+        XCTAssertEqual(read.opened, [2])
+        XCTAssertEqual(read.named, [1, 2])
+        XCTAssertEqual(AOHKeyboxReader.retire(opened: read.opened, named: read.named, ring: &ring), [])
+        XCTAssertEqual(ring.keys.map(\.epoch), [1, 2], "epoch 1's box is still in the zone: it stays")
+
+        let gone = damaged.filter { $0.name != epoch1 }
+        let after = AOHKeyboxReader.read(gone, member: v.phone, recipients: [v.recipient], writers: [v.writer], into: &ring)
+        XCTAssertEqual(AOHKeyboxReader.retire(opened: after.opened, named: after.named, ring: &ring), [1])
         XCTAssertEqual(ring.keys.map(\.epoch), [2])
     }
 }
