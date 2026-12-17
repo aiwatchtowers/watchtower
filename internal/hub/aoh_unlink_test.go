@@ -159,3 +159,42 @@ func TestAOHUnlinkFinishesWithNoHubAttached(t *testing.T) {
 		})
 	}
 }
+
+// With no hub attached, LeaveHub writes the sidecar only under hub.lock,
+// taken without waiting: while another writer holds it (a CLI `hub enable`
+// writing directly) it is not done and leaves the sidecar untouched, and
+// the next tick, the lock free, finishes.
+func TestAOHLeaveStoppedHubWaitsForTheHubLock(t *testing.T) {
+	dir := offPhoneDir(t, "1")
+	held, err := state.AcquireLock(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rel := &AOHRelay{}
+	done, err := rel.LeaveHub(dir)
+	if err != nil || done {
+		t.Fatalf("lock held: done %v, %v; want not done", done, err)
+	}
+	if v, _ := readMeta(t, dir, state.MetaEnabled); v != "1" {
+		t.Fatalf("switch %q while the lock was held, want 1 (untouched)", v)
+	}
+	hs, err := state.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	linked, waiting := offPhonesLeft(t, hs)
+	_ = hs.Close()
+	if linked == 0 && waiting == 0 {
+		t.Fatal("phones unlinked while the lock was held")
+	}
+
+	if err := held.Release(); err != nil {
+		t.Fatal(err)
+	}
+	if done, err := rel.LeaveHub(dir); err != nil || !done {
+		t.Fatalf("lock free: done %v, %v; want done", done, err)
+	}
+	if v, _ := readMeta(t, dir, state.MetaEnabled); v != "0" {
+		t.Fatalf("switch %q after the removal, want 0", v)
+	}
+}

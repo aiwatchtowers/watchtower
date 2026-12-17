@@ -680,8 +680,8 @@ type parentRef struct {
 }
 
 // parentRefs lists table's parent columns (cached): its Remap columns to a
-// journal table and its single-column foreign keys to one, nullable ones
-// marked soft.
+// journal table (a RemapIf one only on the rows its condition holds) and
+// its single-column foreign keys to one, nullable ones marked soft.
 func (p *packer) parentRefs(ctx context.Context, table string) ([]parentRef, error) {
 	if refs, ok := p.refs[table]; ok {
 		return refs, nil
@@ -714,9 +714,20 @@ func (p *packer) parentRefs(ctx context.Context, table string) ([]parentRef, err
 		return nil, fmt.Errorf("aoh journal: %w", err)
 	}
 	for _, c := range spec.Columns {
-		if parent, ok := remapParent(spec, c); ok && !seen[c] && spec.RemapIf[c] == [2]string{} {
-			refs = append(refs, parentRef{col: c, parent: parent, to: "id", soft: !m[c]})
+		parent, ok := remapParent(spec, c)
+		if !ok || seen[c] {
+			continue
 		}
+		r := parentRef{col: c, parent: parent, to: "id", soft: !m[c]}
+		if cond, ok := spec.RemapIf[c]; ok {
+			// A conditional reference (RemapIf) names its parent only on
+			// the rows whose condition column holds the value, as readRow
+			// and the receiver's refApplies read it: a dispatched reaction
+			// command's action, a task day-plan item's target.
+			t := quoteIdent(table)
+			r.idExpr = fmt.Sprintf("(CASE WHEN %[1]s.%[2]s = %[3]s THEN %[1]s.%[4]s END)", t, quoteIdent(cond[0]), sqlString(cond[1]), quoteIdent(c))
+		}
+		refs = append(refs, r)
 	}
 	refs = append(refs, embeddedParentRefs(spec, table)...)
 	if p.refs == nil {

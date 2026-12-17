@@ -491,8 +491,8 @@ type Registry struct {
 	// row and its claim: the seam a test lands another Apply in.
 	beforeClaim func(id int64)
 	// fence, set on a copy by Fenced, is asked inside the transaction of
-	// every decision write (propose's insert, approve, reject, dismiss,
-	// Apply's claim and its External end); nil on New's registry.
+	// every decision write (propose's insert, approve, reject, dismiss and
+	// Apply's claim), never Apply's end; nil on New's registry.
 	fence func() error
 }
 
@@ -500,10 +500,13 @@ type Registry struct {
 // inside their transaction, under the write lock, and write nothing when it
 // errs (db.WithWriteFence): the always-on hub's writer-lease re-check of an
 // Inbox decision made outside the tower call's Ctx.Write. Propose's insert,
-// Approve*, Reject*, Dismiss and Apply's claim are fenced; Apply's end is
-// fenced as Binding.Fence is (an External tool's only), so a lease lost
-// between the claim and the end leaves the row executing for the holder's
-// settle. The tool's own Execute is not. A nil fence returns r itself.
+// Approve*, Reject*, Dismiss and Apply's claim are fenced. Apply's end is
+// not: a row this host claimed under the lease records what its Execute did
+// even when the lease moved meanwhile — nothing but an automation run's
+// stranded auto row is ever settled by the holder, so a refused end would
+// leave an owner-approved row executing for good. Only Binding.Fence (an
+// automation run's) fences the end. The tool's own Execute is not fenced. A
+// nil fence returns r itself.
 func (r *Registry) Fenced(fence func() error) *Registry {
 	if fence == nil {
 		return r
@@ -1577,12 +1580,13 @@ func (r *Registry) apply(ctx context.Context, id int64, live Binding) (*db.Agent
 	// Before Execute a failure is written as it is (the effect certainly
 	// was not made: true whoever reads it); after it, the end of an effect
 	// that may have been made is fenced (Binding.Fence).
-	// Only an External effect's end is fenced: it is the one a stranded-row
-	// settle may write on the new holder; another tool's row is never settled.
+	// Only an automation run's External effect's end is fenced: it is the
+	// one a stranded-row settle may write on the new holder; another row is
+	// never settled. A Fenced registry's fence (an owner-approved row) is
+	// not asked here: its claim was fenced, and the end of a claimed row
+	// records what happened, so it must land — refused, the row would stay
+	// executing with nothing to settle it.
 	fence := live.Fence
-	if fence == nil {
-		fence = r.fence // a Fenced registry's (Fenced)
-	}
 	if !t.External {
 		fence = nil
 	}

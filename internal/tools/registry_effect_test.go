@@ -100,8 +100,10 @@ func TestAOHEffectFencedSettleLostRace(t *testing.T) {
 	_, err = f.d.Exec(`UPDATE agent_actions SET status = 'approved' WHERE id = ?`, rc.ActionID)
 	require.NoError(t, err)
 
+	// The run's own fence (Binding.Fence) is the one the end write asks; a
+	// Fenced registry's fences the claim only.
 	fenceAsked := 0
-	_, err = f.reg.Fenced(func() error { fenceAsked++; return nil }).Apply(context.Background(), rc.ActionID)
+	_, err = f.reg.ApplyWithBindingForTest(context.Background(), rc.ActionID, tools.Binding{Fence: func() error { fenceAsked++; return nil }})
 	require.ErrorIs(t, err, tools.ErrBadTransition)
 	require.NotNil(t, moved, "Execute ran")
 	row, err := f.d.GetAgentAction(rc.ActionID)
@@ -111,4 +113,72 @@ func TestAOHEffectFencedSettleLostRace(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	assert.Empty(t, notified, "a settle that closed nothing notifies nothing")
+}
+
+// TestAOHEffectOwnerApprovedEndLandsAfterTheLeaseMoved: an owner-approved
+// External row applied through a Fenced registry (the phone's Inbox approve)
+// has its claim fenced, but its end write is not: the lease moving while
+// Execute runs still records applied (or failed) — nothing would ever settle
+// an owner-approved row left executing.
+func TestAOHEffectOwnerApprovedEndLandsAfterTheLeaseMoved(t *testing.T) {
+	for _, tc := range []struct {
+		name, tool, want string
+		fail             bool
+	}{
+		{name: "applied", tool: "ext_reply_ok", want: "applied"},
+		{name: "failed", tool: "ext_reply_fail", want: "failed", fail: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newAutoFixture(t)
+			var mu sync.Mutex
+			leaseMoved := false
+			fence := func() error {
+				mu.Lock()
+				defer mu.Unlock()
+				if leaseMoved {
+					return errors.New("not the lease holder")
+				}
+				return nil
+			}
+			require.NoError(t, f.reg.Register(f.tool(t, tc.tool, func(tl *tools.Tool) {
+				tl.External = true
+				tl.Execute = func(context.Context, *db.DB, tools.Call) (any, error) {
+					mu.Lock()
+					leaseMoved = true // the lease moves mid-Execute
+					mu.Unlock()
+					if tc.fail {
+						return nil, errors.New("the remote side refused")
+					}
+					return map[string]any{"ok": true}, nil
+				}
+			})))
+			reg := f.reg.Fenced(fence)
+			rc, err := reg.Propose(context.Background(), tc.tool, json.RawMessage(autoCallArgs), tools.Binding{Surface: "main"})
+			require.NoError(t, err)
+			require.Equal(t, "pending", rc.Status)
+			ok, err := reg.Approve(context.Background(), rc.ActionID, nil)
+			require.NoError(t, err)
+			require.True(t, ok)
+
+			row, _ := reg.Apply(context.Background(), rc.ActionID)
+			got, err := f.d.GetAgentAction(rc.ActionID)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got.Status, "the end of a claimed owner-approved row lands")
+			if row != nil {
+				assert.Equal(t, tc.want, row.Status)
+			}
+
+			// The claim stays fenced: a lease lost before it runs nothing.
+			rc2, err := f.reg.Propose(context.Background(), tc.tool, json.RawMessage(autoCallArgs), tools.Binding{Surface: "main"})
+			require.NoError(t, err)
+			ok, err = f.reg.Approve(context.Background(), rc2.ActionID, nil)
+			require.NoError(t, err)
+			require.True(t, ok)
+			_, err = reg.Apply(context.Background(), rc2.ActionID)
+			require.Error(t, err)
+			got, err = f.d.GetAgentAction(rc2.ActionID)
+			require.NoError(t, err)
+			assert.Equal(t, "approved", got.Status, "a fenced claim writes nothing")
+		})
+	}
 }

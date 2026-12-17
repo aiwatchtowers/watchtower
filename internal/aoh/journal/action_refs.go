@@ -29,7 +29,14 @@ import (
 //     (outside idx_targets_action_source, no action) on such an insert.
 //     Keyed by id, a peer's "action:7" would name the receiver's own
 //     action 7 and collide with its own task of that action in the unique
-//     index, failing the batch.
+//     index, failing the batch. A duplicate task migration 00181 renamed
+//     ("action:7:dup12", 12 the task's own id on the host that ran the
+//     migration) ships its ":dup<n>" after the key and gets it back after
+//     the receiver's id, so the original and the duplicate stay two values
+//     of the unique index there too. n is kept as shipped: it is a tag,
+//     never read as an id, and every duplicate of one action was renamed
+//     by that one host (nothing writes a new one since 00181), whose row
+//     ids differ, so no two tasks of one action share it on any host.
 
 // actionContextRule and actionSourceRule are the Remap rules above.
 const (
@@ -72,12 +79,28 @@ func contextShipExpr(outer, host string) string {
 		refSelect("automation_outputs", host, contextIDExpr(t, "automation_output")))
 }
 
-// actionSourceShipExpr is the SQL value targets.source_id ships as.
+// actionSourceShipExpr is the SQL value targets.source_id ships as: the
+// action's shipped key, then the rest after the id (a 00181 duplicate's
+// ":dup<n>"; kept with a kept-local action too, whose receiver writes
+// "action:0" either way).
 func actionSourceShipExpr(outer, host string) string {
 	t := quoteIdent(outer)
-	id := fmt.Sprintf("CAST(substr(%s.source_id, %d) AS INTEGER)", t, len(actionSourcePrefix)+1)
-	return fmt.Sprintf("(CASE WHEN %[1]s.source_type = 'chat' AND %[1]s.source_id LIKE 'action:%%' THEN %[2]s || COALESCE((%[3]s), %[4]s) ELSE %[1]s.source_id END)",
-		t, sqlString(actionSourcePrefix), refSelect("agent_actions", host, id), sqlString(keptLocalRef))
+	tail := fmt.Sprintf("substr(%s.source_id, %d)", t, len(actionSourcePrefix)+1)
+	id := fmt.Sprintf("CAST(%s AS INTEGER)", tail)
+	rest := fmt.Sprintf("(CASE WHEN instr(%[1]s, ':') > 0 THEN substr(%[1]s, instr(%[1]s, ':')) ELSE '' END)", tail)
+	return fmt.Sprintf("(CASE WHEN %[1]s.source_type = 'chat' AND %[1]s.source_id LIKE 'action:%%' THEN %[2]s || COALESCE((%[3]s), %[4]s) || %[5]s ELSE %[1]s.source_id END)",
+		t, sqlString(actionSourcePrefix), refSelect("agent_actions", host, id), sqlString(keptLocalRef), rest)
+}
+
+// actionSourceDup reports whether rest, the text after an action source's
+// id, is a 00181 duplicate's ":dup<n>".
+func actionSourceDup(rest string) bool {
+	n, ok := strings.CutPrefix(rest, ":dup")
+	if !ok || n == "" {
+		return false
+	}
+	_, err := strconv.ParseUint(n, 10, 63)
+	return err == nil
 }
 
 // shipExpr is the SQL value a text column carrying an embedded
@@ -124,10 +147,10 @@ func embeddedRefOf(spec TableSpec, r Row, c string) (embeddedRef, bool, error) {
 			return embeddedRef{}, false, nil
 		}
 		key, rest, err := leadingJSON(tail)
-		if err != nil || rest != "" {
+		if err != nil || (rest != "" && !actionSourceDup(rest)) {
 			return embeddedRef{}, false, fmt.Errorf("column %s: malformed action source", c)
 		}
-		return embeddedRef{parent: "agent_actions", key: key, prefix: actionSourcePrefix}, true, nil
+		return embeddedRef{parent: "agent_actions", key: key, prefix: actionSourcePrefix, rest: rest}, true, nil
 	}
 	return embeddedRef{}, false, nil
 }

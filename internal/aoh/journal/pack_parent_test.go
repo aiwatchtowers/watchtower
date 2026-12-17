@@ -191,3 +191,45 @@ func TestAOHPackDeferDropsPayload(t *testing.T) {
 		assert.Len(t, p.deferred, limit, "limit %d", limit)
 	}
 }
+
+// A dispatched reaction command names its agent_actions row in action_id, a
+// conditional reference (RemapIf: status 'dispatched'). Pack orders it after
+// the action like any NOT NULL parent: while the action waits (its reaction
+// context's account has no key yet), the command waits too, though its own
+// account would ship; once the action ships, the command ships with or
+// after it and the receiver keeps the redispatch ledger (action_id as its own
+// id of the action). Shipped first, the receiver would wait on the missing
+// action and, past the orphan bound, skip the command.
+func TestAOHPackDispatchedReactionCommandFollowsItsAction(t *testing.T) {
+	a, p := aohDB(t), journalDB(t)
+	w := aohWriter(a)
+	w.Keys = fakeKeys{missing: map[int64]bool{4: true}}
+	mustExec(t, a, `INSERT INTO agent_actions (id, tool, args_json, surface, context_type, context_id, status)
+		VALUES (2, 'create_target', '{}', 'inbox', 'reaction', '4:C1:1700000000.000100', 'pending')`)
+	mustExec(t, a, `INSERT INTO reaction_commands (account_id, channel_id, message_ts, emoji, status, action_id) VALUES (3, '3:C1', '1700000000.000100', 'memo', 'dispatched', 2)`)
+	mustExec(t, a, `INSERT INTO reaction_commands (account_id, channel_id, message_ts, emoji, status, action_id) VALUES (3, '3:C1', '1700000000.000100', 'eyes', 'skipped', 2)`)
+
+	s := &fakeSaver{}
+	first := send(t, w, s)
+	for _, b := range first {
+		for _, r := range b.Rows {
+			if r.Table == "reaction_commands" {
+				assert.Equal(t, "skipped", asText(r.Cols["status"]), "only the undispatched command ships: its action_id is no reference")
+			}
+			assert.NotEqual(t, "agent_actions", r.Table, "the action waits on its account")
+		}
+	}
+	assert.Equal(t, 1, count(t, a, `SELECT COUNT(*) FROM handback_log WHERE tbl = 'reaction_commands' AND shipped_seq IS NULL`), "the dispatched command waits with its action")
+	applyAll(t, p, atPrimary, first)
+
+	w.Keys = fakeKeys{}
+	more := send(t, w, s)
+	got := tablesIn(more)
+	require.Contains(t, got, "agent_actions")
+	require.Contains(t, got, "reaction_commands")
+	assert.LessOrEqual(t, got["agent_actions"], got["reaction_commands"], "the action ships no later than its command")
+	applyAll(t, p, atPrimary, more)
+	act := peerID(t, p, "agent_actions", aohHost, 2)
+	assert.Equal(t, act, count(t, p, `SELECT action_id FROM reaction_commands WHERE emoji = 'memo'`), "the ledger names the receiver's own id of the action")
+	assert.Equal(t, "dispatched", str(t, p, `SELECT status FROM reaction_commands WHERE emoji = 'memo'`))
+}
