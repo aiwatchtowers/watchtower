@@ -1,76 +1,67 @@
 package skills
 
-import "strings"
+import (
+	"bytes"
+	"strings"
+
+	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/ast"
+	"github.com/yuin/goldmark/text"
+)
 
 // Section returns the text of the "## <heading>" section of a skill body,
 // from its heading line to the next "## " heading, trimmed. The heading is
-// matched case-insensitively, ignoring surrounding spaces. A "## " line
-// inside a fenced code block is not a heading.
+// matched case-insensitively, ignoring surrounding spaces. Headings are read
+// with a Markdown parser, so a "## " line inside a code block or a list item
+// is text.
 func Section(body, heading string) (string, bool) {
 	want := strings.TrimSpace(heading)
-	lines := strings.SplitAfter(body, "\n")
-	start := -1
-	for i, h := range headingLines(lines) {
-		if start >= 0 {
-			return strings.TrimSpace(strings.Join(lines[start:i], "")), true
+	hs := headings(body)
+	for i, h := range hs {
+		if !strings.EqualFold(h.title, want) {
+			continue
 		}
-		if strings.EqualFold(h, want) {
-			start = i
+		end := len(body)
+		if i+1 < len(hs) {
+			end = hs[i+1].start
 		}
+		return strings.TrimSpace(body[h.start:end]), true
 	}
-	if start < 0 {
-		return "", false
-	}
-	return strings.TrimSpace(strings.Join(lines[start:], "")), true
+	return "", false
 }
 
 // SectionHeadings lists the "## " headings of a skill body, in order.
 func SectionHeadings(body string) []string {
 	var out []string
-	for _, h := range headingLines(strings.SplitAfter(body, "\n")) {
-		out = append(out, h)
+	for _, h := range headings(body) {
+		out = append(out, h.title)
 	}
 	return out
 }
 
-// headingLines yields the index and the trimmed text of each "## " heading
-// line, skipping lines inside ``` or ~~~ fences. A fence closes on a run of
-// its own character at least as long as the opening one, with nothing after
-// it but spaces; a run indented four spaces or more is text, as in CommonMark.
-func headingLines(lines []string) func(yield func(int, string) bool) {
-	return func(yield func(int, string) bool) {
-		fence := ""
-		for i, l := range lines {
-			l = strings.TrimRight(l, "\r\n")
-			t := strings.TrimSpace(l)
-			if indent := len(l) - len(strings.TrimLeft(l, " ")); indent > 3 || strings.HasPrefix(l[indent:], "\t") {
-				t = "" // four columns in (a tab reaches them): indented text, never a fence
-			}
-			if fence != "" {
-				if run := fenceRun(t); len(run) >= len(fence) && run[0] == fence[0] && strings.TrimSpace(t[len(run):]) == "" {
-					fence = ""
-				}
-				continue
-			}
-			if run := fenceRun(t); run != "" {
-				fence = run
-				continue
-			}
-			if h, ok := strings.CutPrefix(l, "## "); ok && !yield(i, strings.TrimSpace(h)) {
-				return
-			}
-		}
-	}
+type sectionHeading struct {
+	title string
+	start int // byte offset of the heading line
 }
 
-// fenceRun is the leading run of ` or ~ of a line when it is 3 or longer.
-func fenceRun(t string) string {
-	if t == "" || (t[0] != '`' && t[0] != '~') {
-		return ""
+// headings are the top-level "## " (ATX, level 2) headings of body.
+func headings(body string) []sectionHeading {
+	src := []byte(body)
+	doc := goldmark.New().Parser().Parse(text.NewReader(src))
+	var out []sectionHeading
+	for n := doc.FirstChild(); n != nil; n = n.NextSibling() {
+		h, ok := n.(*ast.Heading)
+		if !ok || h.Level != 2 || h.Lines().Len() == 0 {
+			continue
+		}
+		seg := h.Lines().At(0)
+		start := bytes.LastIndexByte(src[:seg.Start], '\n') + 1
+		line := string(src[start:seg.Stop])
+		title, ok := strings.CutPrefix(line, "## ")
+		if !ok {
+			continue // a setext heading or an indented ATX one
+		}
+		out = append(out, sectionHeading{title: strings.TrimSpace(title), start: start})
 	}
-	n := len(t) - len(strings.TrimLeft(t, t[:1]))
-	if n < 3 {
-		return ""
-	}
-	return t[:n]
+	return out
 }

@@ -52,3 +52,8 @@ func TestSection_TabInIsNotAFence(t *testing.T) {
 	body := "## Doc\n\n```\n\t```\n## Inner\n```\n\n## Next\n"
 	assert.Equal(t, []string{"Doc", "Next"}, SectionHeadings(body))
 }
+
+func TestSection_FenceInAListItem(t *testing.T) {
+	body := "## Doc\n\n- ```\n  ## Inner\n  ```\n\n## Next\n"
+	assert.Equal(t, []string{"Doc", "Next"}, SectionHeadings(body))
+}
