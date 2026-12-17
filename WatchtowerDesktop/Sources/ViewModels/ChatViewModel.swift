@@ -610,6 +610,21 @@ final class ChatViewModel {
         preferredInspectorMode = .artifacts
         guard artifactPanel?.key != key else { return }
         artifactPanel = ArtifactPanelModel(db: dbPool, writer: artifactWriter, conversationID: conversationID, key: key)
+        // Opened mid-write (the card, or the auto-open): the panel shows the draft at once, not at the next update.
+        if let reply = pendingReply() { streamToPanel(reply) }
+    }
+
+    /// The reply being written in the chat on screen, with its artifact drafts so far.
+    private func pendingReply() -> (message: ChatFeed.Message, drafts: [ArtifactDraft])? {
+        guard let live = conversation.messages.last(where: {
+            $0.role == "assistant" && $0.status == ChatMessageStatus.pending
+        }) else { return nil }
+        return (live, ArtifactParser.parse(live.text, final: false).artifacts)
+    }
+
+    /// Feeds the open panel the reply's drafts and whether its live text stopped at the feed's cap.
+    private func streamToPanel(_ reply: (message: ChatFeed.Message, drafts: [ArtifactDraft])) {
+        artifactPanel?.applyStreaming(reply.drafts, liveTextCut: reply.message.textCut)
     }
 
     /// The owner closed the panel: a still-streaming turn does not reopen it.
@@ -671,13 +686,12 @@ final class ChatViewModel {
     /// shows the stored version; a cut reply's whole text is read; the sources panel follows the active branch.
     func feedChanged() {
         let messages = conversation.messages
-        if let live = messages.last(where: { $0.role == "assistant" && $0.status == ChatMessageStatus.pending }) {
-            let drafts = ArtifactParser.parse(live.text, final: false).artifacts
-            if let key = ArtifactPanelModel.keyToAutoOpen(drafts: drafts, currentKey: artifactPanel?.key,
+        if let reply = pendingReply() {
+            if let key = ArtifactPanelModel.keyToAutoOpen(drafts: reply.drafts, currentKey: artifactPanel?.key,
                                                           dismissedKeys: dismissedArtifactKeys) {
                 openArtifact(key: key)
             }
-            artifactPanel?.applyStreaming(drafts, liveTextCut: live.textCut)
+            streamToPanel(reply)
         } else if artifactPanel?.liveDraft != nil {
             let finished = messages.last { $0.role == "assistant" }
             artifactPanel?.turnFinished(Self.artifactOutcome(status: finished?.status))

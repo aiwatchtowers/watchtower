@@ -371,6 +371,10 @@ final class ChatViewModelShellTests: XCTestCase {
         vm.conversation.store.apply(.snapshot(feed(4, messages: [writing("<html><body><p>more", cut: true)])))
         vm.feedChanged()
         XCTAssertNil(vm.artifactPanel, "closed during the turn: the next update does not reopen it")
+        vm.openArtifact(key: "page")
+        XCTAssertEqual(vm.artifactPanel?.writing?.placeholderTitle, "Writing Page…",
+                       "opened from the card mid-write: the draft shows at once")
+        XCTAssertEqual(vm.artifactPanel?.liveTextCut, true)
     }
 
     func testArtifactOutcomeFollowsTheReplyStatus() {
