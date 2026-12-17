@@ -246,8 +246,7 @@ func applyOwnerAction(tx *sql.Tx, kind string, payload json.RawMessage, now time
 		if json.Unmarshal(payload, &p) != nil || !ideaKinds[p.Kind] {
 			return 0, refuse("bad payload")
 		}
-		// CreateManualIdeaTx writes through tx only.
-		return (&DB{}).CreateManualIdeaTx(tx, p.Kind, p.Title, p.Essence, now)
+		return createManualIdeaTx(tx, p.Kind, p.Title, p.Essence, now)
 	case OwnerActionChatIdea:
 		var p ChatIdeaPayload
 		if json.Unmarshal(payload, &p) != nil || !ideaKinds[p.Kind] {
