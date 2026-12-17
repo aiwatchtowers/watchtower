@@ -4,7 +4,7 @@ Agent analytics reads the history of the Claude Code and Codex sessions that ran
 
 ## Why use it
 
-Agent bills and habits are invisible until you add them up. Analytics turns the transcripts Claude Code already writes into numbers: what a week of sessions cost, what loads into every session before you type, which tools failed, and which skills ran. Then it names the one change worth making first.
+Agent bills and habits are invisible until you add them up. Analytics turns the transcripts Claude Code already writes into numbers: what a week of sessions cost, what loads into every session before you type, which tools failed, and which skills ran. It also names the one change worth making first.
 
 ## How it works
 <!-- learn
@@ -33,13 +33,13 @@ You turn analytics on per workbench. Watchtower then reads the transcript files 
 
 Each API call counts once, even when a resumed or forked session replays it.
 
-Cost is computed when a call is stored, from a built-in price table. A model the table does not know costs 0; the totals show how many calls had **no price**.
+Cost is computed when a call is stored, from a built-in price table. An unknown model costs 0; the totals count calls with **no price**.
 
 When the table changes, older rows are re-priced from their stored tokens.
 
 Once on, the background daemon keeps the numbers current: each cycle it reads only new lines, for up to 30 seconds, in small portions.
 
-Turning the feature on returns at once. The daemon then loads the history already on disk in the background, a little each cycle, and the **Analytics** view shows **Loading history — N files so far** until it is done. Turning it off or deleting the workbench keeps what was stored; a new workbench on the same folder picks it up.
+Turning it on returns at once. The daemon then loads the history already on disk in the background, a little each cycle, and the **Analytics** view shows **Loading history — N files so far** until it is done. Turning it off or deleting the workbench keeps what was stored; a new workbench on the same folder picks it up.
 
 Codex sessions count too, but only the ones started from a Watchtower workbench terminal; a plain shell or a `codex exec` run is never read. Watchtower reads their rollout files under `$CODEX_HOME/sessions` or `$CODEX_HOME/archived_sessions` (`~/.codex` by default), only when the session ran in the workbench folder or one of its worktrees.
 
@@ -58,7 +58,7 @@ watchtower agents disable --workbench 3
 - `enable` turns it on and nudges the daemon to start loading the folder's history. With no daemon running it says so; the history loads once the daemon starts.
 - `scan` reads new lines on demand.
 - `stats` prints totals and a per-session breakdown: tokens, `cost_usd`, `tools` and `outcomes` (separate keys), skills and owner turns.
-- `report` prints what the **Analytics** view shows (`--json`; `--session <uuid>`; `--agent claude` or `codex`).
+- `report` prints what the **Analytics** view shows (`--json`; `--session <uuid>`; `--agent claude` or `codex`). The **Where the money goes** split is only in `--json`.
 - `disable` stops reading.
 
 `watchtower agents history --by week` prints the spend history (see below). Find a workbench's number with `watchtower workbench list`.
@@ -66,12 +66,12 @@ watchtower agents disable --workbench 3
 ## When it's empty or wrong
 
 - **`stats` shows `"enabled": false`.** Run `enable` first.
-- **No sessions.** Nothing in `~/.claude/projects/` matched the folder. Sessions run before the folder moved are not found.
-- **Cost is 0 for a model.** The price table does not know it yet. The totals say how many calls had **no price**.
+- **No sessions.** Nothing in `~/.claude/projects/` matched the folder; sessions from before it moved are not found.
+- **Cost is 0 for a model.** The price table does not know it yet.
 - **A Codex session is missing.** Only sessions started from a workbench terminal are read, and only once Codex has reported the session (its first prompt). `scan --json` counts `codex_rollouts_missing`, `codex_outside_workbench` and `codex_usage_mismatch`.
 - **History not moved yet — restart the daemon or run watchtower agents scan.** Moving analytics from an older version's database failed. Nothing loads until it succeeds; the daemon retries every cycle and logs why.
 - **A block says "Not measured yet for older sessions".** The session was stored before the sizes were recorded. Wait for the daemon's next cycles, or run `watchtower agents scan`; if the transcript is gone, those sessions stay unmeasured.
-- **`unknown_records` is not 0.** Claude Code writes record types Watchtower skips; totals are unaffected.
+- **`unknown_records` is not 0.** `scan` counts skipped records (unread types, unusable Codex records); totals may be incomplete.
 - **Repeated reads look wrong.** A file read in pages counts as read many times, because the page range is not stored.
 
 ## What the Analytics view shows
@@ -113,7 +113,7 @@ Older sessions show **Not measured yet for older sessions** until the next scan 
 ## History
 <!-- learn: none -->
 
-**History…** next to the totals opens spend by day, week or month, per workbench or for all of them, stacked by type, with the cost per session. Markers show when you changed `CLAUDE.md`, rules, skills or accepted a coach edit, and say if the cost per session moved in the 7 days after ("too early to tell" under 5 sessions). Markers show only for **This workbench**; **All workbenches** shows only coach decisions that apply to every workbench. The daemon stores one row per day once it ends, so the history outlives the transcripts. Today is counted live and stored at the next rollup; turning analytics off before then can lose that day's spend.
+**History…** next to the totals opens spend by day, week or month, per workbench or for all of them, stacked by type, with the cost per session. Markers show when you changed `CLAUDE.md`, rules, skills or accepted a coach edit, and say if the cost per session moved in the 7 days after ("too early to tell" under 5 sessions). **This workbench** shows every marker; **All workbenches** shows only coach decisions that apply to every workbench. The daemon stores one row per day once it ends, so the history outlives the transcripts. Today is counted live and stored at the next rollup; turning analytics off before then can lose that day's spend.
 
 ## Tuning
 <!-- learn: none -->
