@@ -1792,11 +1792,20 @@ const kbCycleBudget = 60 * time.Second
 // existing index stays readable (FEAT-01/02). The built-in user guide is not
 // owner data: it is indexed every cycle even when the switch is off, with no
 // pipeline_runs row (FEAT-01), and nothing tied to the switch deletes it.
+// On the always-on host the phase runs as with the switch off
+// (knowledgeOffOnAOH).
 func (d *Daemon) phaseKnowledgeIndex(ctx context.Context) {
 	if d.db == nil {
 		return
 	}
-	if !d.config.Knowledge.Enabled {
+	off := !d.config.Knowledge.Enabled
+	if !off {
+		if why := d.knowledgeOffOnAOH(); why != "" {
+			d.logger.Printf("knowledge index: owner data skipped: %s", why)
+			off = true
+		}
+	}
+	if off {
 		if ctx.Err() != nil {
 			return
 		}
@@ -1847,6 +1856,10 @@ func (d *Daemon) phaseKnowledgeIndex(ctx context.Context) {
 // every cycle.
 func (d *Daemon) phaseExternalSync(ctx context.Context) {
 	if !d.config.Knowledge.Connectors.Enabled || d.externalSync == nil || d.db == nil {
+		return
+	}
+	if why := d.knowledgeOffOnAOH(); why != "" {
+		d.logger.Printf("external sync: skipping: %s", why)
 		return
 	}
 	if !d.sourceAllowed("jira") { // Confluence comes with the jira source

@@ -300,6 +300,55 @@ func TestAOH01_NoLeaseNoPhaseWrites(t *testing.T) {
 	})
 }
 
+// TestAOHKnowledgeOffOnAOH: the always-on host runs no Knowledge work of
+// its own even when the config it shares with the primary turns Knowledge
+// and its connectors on (AOH spec §3 non-goals): no image description (no
+// model call, no media-describe run), no index of owner data (no
+// knowledge-index run, only the built-in guide indexed) and no Confluence
+// sync. The primary of the same link runs all three; a link that cannot be
+// read runs none (fail closed).
+func TestAOHKnowledgeOffOnAOH(t *testing.T) {
+	type ran struct{ described, indexed, external bool }
+	run := func(t *testing.T, hubDir string) ran {
+		t.Helper()
+		d, database := newKnowledgeTestDaemon(t)
+		d.UseWorkspaceLink(hubDir)
+		d.config.Knowledge.Enabled = true
+		d.config.Knowledge.Connectors.Enabled = true
+		seedOneJiraIssue(t, database) // also the Confluence source's account
+		seedPendingMedia(t, database)
+		gen := &mediaTestGen{}
+		newMediaTestPipeline(d, database, gen, &mediaTestOpener{})
+		_, err := database.CreateExtSource("confluence", 1, "ENG", "100", "Engineering")
+		require.NoError(t, err)
+		ext := &fakeExternalSync{}
+		d.SetExternalSync(ext)
+
+		d.phaseExternalSync(t.Context())
+		d.phaseMediaDescribe(t.Context())
+		d.phaseKnowledgeIndex(t.Context())
+
+		var owner, guideDocs int
+		require.NoError(t, database.QueryRow(`SELECT count(*) FROM kb_documents WHERE source <> 'guide'`).Scan(&owner))
+		require.NoError(t, database.QueryRow(`SELECT count(*) FROM kb_documents WHERE source = 'guide'`).Scan(&guideDocs))
+		assert.Positive(t, guideDocs, "the built-in guide is indexed on every host")
+		described := gen.calls.Load() > 0 || countPipelineRuns(t, database, "media-describe") > 0
+		indexed := owner > 0 || countPipelineRuns(t, database, "knowledge-index") > 0
+		external := ext.calls > 0 || countPipelineRuns(t, database, "external-sync") > 0
+		return ran{described, indexed, external}
+	}
+
+	aoh := writeLinkFile(t, "", true)
+	setRole(t, aoh, link.RoleAOH)
+	assert.Equal(t, ran{}, run(t, aoh), "the always-on host runs no Knowledge work")
+
+	assert.Equal(t, ran{true, true, true}, run(t, writeLinkFile(t, "", true)), "the primary runs it")
+
+	bad := writeLinkFile(t, "", true)
+	require.NoError(t, os.WriteFile(filepath.Join(bad, link.StateFileName), []byte("{"), 0o600))
+	assert.Equal(t, ran{}, run(t, bad), "an unreadable link fails closed")
+}
+
 // TestAOHUnlinkedDaemonUnchanged: without a workspace link (no aoh.json, a
 // link still being made, an unset hub dir) the gate is off: the cycle runs
 // as on main, a lease set by mistake is never asked, nothing is logged.

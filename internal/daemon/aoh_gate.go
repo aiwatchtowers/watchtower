@@ -24,8 +24,10 @@ import (
 // On a host with a workspace link only the holder of the workspace's
 // writer lease runs the source syncs, the derive phases and the
 // automations; every other phase (the LLM ledger, Watchman, the account
-// purge, Knowledge, memory, the coach, the spec review sweep) runs as on
-// main. Without a link (no aoh.json, or a link still being made) the gate
+// purge, the coach, the spec review sweep) runs as on main, except that
+// the always-on host itself runs no memory consolidation and no Knowledge
+// work (the index of owner data, image descriptions, the Confluence sync;
+// aoh_memory.go), which stay on the primary. Without a link (no aoh.json, or a link still being made) the gate
 // is off and the daemon is main's.
 //
 // Writers of the gated data: this daemon only while HeldNow says it holds

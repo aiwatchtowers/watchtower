@@ -120,6 +120,8 @@ The primary takes the lease and opens its gate only once it has applied up to `f
 
 **kb_dirty on a host with Knowledge off.** `kb.PruneUnindexedDirty` drops the marks of sources that have neither a `kb_sources` nor a `kb_documents` row. It skips the guide and workbench sources. The daemon's knowledge-index phase calls it when indexing is off, so the marks that Apply writes stay bounded.
 
+**No Knowledge work on the AOH.** The config record carries `knowledge`, but the AOH does no Knowledge work of its own (spec §3 non-goals): `Daemon.knowledgeOffOnAOH` (`internal/daemon/aoh_memory.go`, the role read from `aoh.json` on each phase; an unreadable link counts as the AOH) keeps `phaseMediaDescribe` (billable image descriptions) and `phaseExternalSync` (Confluence) from starting, and runs `phaseKnowledgeIndex` as with the switch off: the built-in guide and the `kb_dirty` prune only (`TestAOHKnowledgeOffOnAOH`). The primary runs all three as configured.
+
 **Failure paths.**
 - Relay down or hub off: the tick writes nothing.
 - Killed between a write and its ship: the next run ships the rows (`simtest.TestAOHKillBetweenWriteAndShipEqualsUninterrupted`).
