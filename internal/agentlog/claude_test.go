@@ -440,6 +440,9 @@ func TestParseClaude_InsertsBetweenCalls(t *testing.T) {
 		attachLine(t, "s1", "hook_success", nil, "hh") +
 		attachLine(t, "s1", "queued_command", map[string]any{"commandMode": "task-notification"}, "qqqqqq") +
 		attachLine(t, "s1", "queued_command", map[string]any{"commandMode": "prompt"}, "pp") +
+		attachLine(t, "s1", "queued_command", map[string]any{"commandMode": "prompt", "origin": map[string]any{"kind": "peer"}}, "ppp") + // a peer message, not the owner
+		attachLine(t, "s1", "queued_command", map[string]any{"commandMode": "prompt", "isMeta": true}, "pppp") +
+		attachLine(t, "s1", "queued_command", map[string]any{"commandMode": "prompt", "origin": map[string]any{"kind": "human"}}, "o") +
 		attachLine(t, "s1", "edited_text_file", nil, "eeeeeee") +
 		metaLine(t, "s1", "x1", "Another Claude session sent a message: hi") +
 		metaLine(t, "s1", "x2", []map[string]any{{"type": "text", "text": "Base directory for this skill: /k"}}) +
@@ -465,8 +468,8 @@ func TestParseClaude_InsertsBetweenCalls(t *testing.T) {
 		"mcp":           3,
 		"instructions":  int64(5 + len("Base directory for this skill: /k")),
 		"hooks":         int64(2 + len("Stop hook feedback: go on")),
-		"notifications": int64(6 + len("Another Claude session sent a message: hi") + len("<task-notification>done</task-notification>")),
-		"owner":         2,
+		"notifications": int64(6 + 3 + 4 + len("Another Claude session sent a message: hi") + len("<task-notification>done</task-notification>")),
+		"owner":         2 + 1,
 		"other":         int64(7 + len("<system-reminder>r</system-reminder>")),
 	}
 	assert.Equal(t, want, agentlogdb.DecodeInserts(calls[1].Inserts))

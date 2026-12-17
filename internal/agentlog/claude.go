@@ -623,6 +623,10 @@ func (p *claudeParser) attachment(rec claudeRecord) {
 		Type        string   `json:"type"`
 		Names       []string `json:"names"`
 		CommandMode string   `json:"commandMode"`
+		IsMeta      bool     `json:"isMeta"`
+		Origin      *struct {
+			Kind string `json:"kind"`
+		} `json:"origin"`
 	}
 	if json.Unmarshal(rec.Attachment, &a) != nil {
 		return
@@ -632,7 +636,11 @@ func (p *claudeParser) attachment(rec claudeRecord) {
 		size += int64(len(r.Content))
 	}
 	if !p.addPart(rec.SessionID, attachmentPart(a.Type), size) {
-		p.insert(rec.SessionID, insertClass(a.Type, a.CommandMode), size)
+		mode := a.CommandMode
+		if mode == "prompt" && (a.IsMeta || (a.Origin != nil && a.Origin.Kind != "human")) {
+			mode = "task-notification" // a peer or channel message queued as a prompt: not an owner line (sessionfeed.queuedOwnerEntry)
+		}
+		p.insert(rec.SessionID, insertClass(a.Type, mode), size)
 	}
 	if a.Type != "skill_listing" {
 		return
