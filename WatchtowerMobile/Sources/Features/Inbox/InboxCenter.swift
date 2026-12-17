@@ -153,6 +153,9 @@ final class InboxCenter {
     /// Card publishes the hide has not counted yet.
     @ObservationIgnored private var unseenPublishes = 0
     @ObservationIgnored private var settled: Set<String> = []
+    /// Request ids of live presses this hub refused `not_holder` that `press` sent on to the holder: their failed
+    /// rows here are dismissed (`resentOn`), whenever they land.
+    @ObservationIgnored private var resentRequestIDs: Set<String> = []
     /// Feeds applied so far (tests wait on it).
     @ObservationIgnored private(set) var reads = 0
     /// Brief-day reads applied so far (tests wait on it), and the newest one started.
@@ -456,7 +459,10 @@ final class InboxCenter {
                 inflight[key] = probe
                 let resent = await resend(InboxPress.resent(probe, requestID: original), pressedAt)
                 inflight[key] = nil
-                if resent { return true }
+                if resent {
+                    resentOn(original)
+                    return true
+                }
             }
             answer(key, probe, .refused(refusal.sentence))
         case .unknown:
@@ -490,6 +496,16 @@ final class InboxCenter {
             await press { requestID in
                 ActRequest(requestID: requestID, target: request.target, verb: request.verb, params: request.params)
             }
+        }
+    }
+
+    /// A live press sent on to the holder: this hub's failed `not_holder` row for it is dismissed, as `reroute`
+    /// dismisses a queued one, so a relaunch finds nothing to send on again. The row may already be here (it landed
+    /// while the resend ran, when `reroute` skips it) or land later (`receive`).
+    private func resentOn(_ requestID: String) {
+        resentRequestIDs.insert(requestID)
+        for row in actions where row.state == .failed && InboxPress.request(of: row)?.requestID == requestID {
+            forget(row.id)
         }
     }
 
@@ -578,7 +594,12 @@ final class InboxCenter {
             guard let settlement = InboxActSettlement.of(row, hubName: hubName()) else { continue }
             settled.insert(row.id)
             transport.settle(actionID: row.id, settlement)
-            if case .refused(code: .notHolder, _) = settlement { reroute(row) }
+            guard case .refused(code: .notHolder, _) = settlement else { continue }
+            if let request = InboxPress.request(of: row), resentRequestIDs.contains(request.requestID) {
+                forget(row.id)
+            } else {
+                reroute(row)
+            }
         }
     }
 

@@ -3,6 +3,7 @@ import WatchtowerInterface
 import WatchtowerKit
 import XCTest
 @testable import WatchtowerMobile
+@testable import WatchtowerSync
 
 /// AOH Task 31: a press the hub refused `not_holder` (it wrote nothing) is sent once to the hub that holds the
 /// lease now; a lease still naming the refusing hub is read again until it moves or the press's time is up, then
@@ -168,6 +169,64 @@ final class AOHNotHolderResendGlueTests: XCTestCase {
         XCTAssertEqual(resent?.requestID, "\(original):resend")
         XCTAssertEqual(resent?.params, request.params)
         XCTAssertEqual(InboxPress.resent(request, requestID: original)("x").requestID, resent?.requestID, "the reroute's id is the same")
+    }
+
+    /// A live press sent on to the holder dismisses this hub's failed `not_holder` row for it, whether the row
+    /// landed while the resend ran or after it: a relaunch then finds no row and sends nothing on again.
+    func testALiveResendDismissesTheRefusedRowSoARelaunchSendsNothing() async throws {
+        let hub = FakeInboxHub(feed: DemoSeed.Inbox.feed(now: Date()))
+        let center = try await startedInboxCenter(hub)
+        var dismissed: [String] = []
+        center.use(dismiss: { dismissed.append($0) }, retryUndelivered: { _ in })
+        let request = request
+        var hooked = 0
+        var duringResend: PendingAction?
+        center.resendNotHolder = { _, _ in
+            hooked += 1
+            // The refused row lands while the resend runs: `reroute` skips it, the press's row being in flight.
+            if let row = duringResend { center.receive(InboxReplicaSnapshot(actions: [row])) }
+            return true
+        }
+        let press = Task { await center.press { ActRequest(requestID: $0, target: request.target, verb: request.verb, params: request.params) } }
+        try await poll({ hub.requests.count == 1 }, "pressed")
+        let original = try XCTUnwrap(hub.requests.first?.requestID)
+        duringResend = try refusedRow(id: "act-1", requestID: original)
+        hub.transport.settle(actionID: "act-1", .refused(code: .notHolder, sentence: "Another host holds the workspace."))
+        _ = await press.value
+        XCTAssertEqual(hooked, 1)
+        XCTAssertEqual(dismissed, ["act-1"], "the row that landed during the resend goes")
+        XCTAssertTrue(center.actions.isEmpty)
+
+        // The same row read again (an observation that ran before the dismiss): dismissed, never sent on.
+        let late = try refusedRow(id: "act-late", requestID: original)
+        center.receive(InboxReplicaSnapshot(actions: [late]))
+        XCTAssertEqual(dismissed, ["act-1", "act-late"])
+        XCTAssertEqual(hooked, 1, "a row of a press already sent on is not sent again")
+
+        // A relaunch: a fresh center over the replica with the dismissed rows gone sends nothing.
+        let relaunched = try await startedInboxCenter(FakeInboxHub(feed: DemoSeed.Inbox.feed(now: Date())))
+        var relaunchHooked = 0
+        relaunched.resendNotHolder = { _, _ in
+            relaunchHooked += 1
+            return true
+        }
+        relaunched.receive(InboxReplicaSnapshot(actions: [duringResend, late].compactMap { $0 }.filter { !dismissed.contains($0.id) }))
+        XCTAssertEqual(relaunchHooked, 0)
+    }
+
+    private func refusedRow(id: String, requestID: String) throws -> PendingAction {
+        let pressed = ActRequest(requestID: requestID, target: request.target, verb: request.verb, params: request.params)
+        let at = Date()
+        return PendingAction(
+            id: id,
+            action: ActionRequestPayload(
+                id: id, kind: .inboxAct, entityID: nil, params: try HubTransport.wireParams(pressed),
+                createdAt: at, deviceID: "phone"
+            ),
+            entityRecordName: nil, createdAt: at, state: .failed, errorMessage: "Another host holds the workspace.",
+            reason: .notSupported, result: ["code": .string("not_holder")], echoStatus: nil, actionSeq: nil, epoch: nil,
+            delivery: nil, undeliveredReason: nil
+        )
     }
 
     /// The tap's time bounds the lease recheck: the center passes the time the owner pressed, not the refusal's.
