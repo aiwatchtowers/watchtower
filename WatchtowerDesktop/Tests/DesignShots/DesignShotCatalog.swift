@@ -662,6 +662,13 @@ enum DesignShotCatalog {
             DesignShot(name: "analytics-context-cost", size: NSSize(width: 900, height: 480)) {
                 StatisticsShotFixtures.contextCost()
             },
+            // The History screen (#3124 Task 8): every workbench, then one.
+            DesignShot(name: "analytics-history-all", size: NSSize(width: 900, height: 1200)) {
+                StatisticsShotFixtures.historyAll()
+            },
+            DesignShot(name: "analytics-history-workbench", size: NSSize(width: 900, height: 1200)) {
+                StatisticsShotFixtures.historyWorkbench()
+            },
             // Codex sessions on the Analytics pane (U4, board #975).
             DesignShot(name: "analytics-codex-blocks", size: NSSize(width: 900, height: 1340)) {
                 CodexAnalyticsShotFixtures.blocks()

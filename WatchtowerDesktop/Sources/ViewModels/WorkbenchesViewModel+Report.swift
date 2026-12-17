@@ -169,6 +169,7 @@ extension WorkbenchesViewModel {
     /// on screen on that session's detail.
     func showSessionAnalytics(_ uuid: String, projectID: Int64) {
         analyticsSession[projectID] = uuid
+        analyticsHistory.remove(projectID)
         beginSwitch(projectID: projectID)
         var updated = layout(projectID: projectID)
         updated.showWorkbenchView(.analytics)

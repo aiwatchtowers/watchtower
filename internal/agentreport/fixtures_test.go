@@ -185,3 +185,39 @@ func TestDesktopReportFixtures(t *testing.T) {
 		assert.JSONEq(t, string(want), string(got), "%s is stale — run with -update", name)
 	}
 }
+
+// TestDesktopHistoryFixture pins the Desktop History fixture to what
+// BuildHistory produces over synthetic events: the All view by day, with
+// Watchtower's own AI, a global coach marker with an effect and one too
+// early to tell. Run with -update to rewrite it.
+func TestDesktopHistoryFixture(t *testing.T) {
+	d, wb := buildDB(t)
+	acceptCoach(t, d, 0, "Keep answers short", local("2026-12-06", 10, 0))
+	acceptCoach(t, d, 0, "Read files with a line range", local("2026-12-15", 10, 0))
+	putSessionsOn(t, d.al, wb, "claude", "before", 5, 2, local("2026-12-01", 9, 0))
+	putSessionsOn(t, d.al, wb, "claude", "after", 5, 1.5, local("2026-12-08", 9, 0))
+	putSessionsOn(t, d.al, wb, "codex", "today", 1, 1, local("2026-12-16", 9, 0))
+	rollUp(t, d.al, wb, historyNow)
+	require.NoError(t, d.InsertLLMCalls([]llmusage.Call{
+		ownAICall("00000000000000b1", local("2026-12-02", 12, 0), "watchtower", 0.25),
+		ownAICall("00000000000000b2", local("2026-12-16", 10, 0), "workbench", 0.5),
+	}))
+	require.NoError(t, d.RollupLLMDaily(context.Background(), historyNow, rollupZone))
+
+	h := history(t, d, 0, "day", AgentAll, historyNow)
+	require.Len(t, h.Markers, 2)
+	require.NotNil(t, h.Markers[0].EffectPct)
+	require.Nil(t, h.Markers[1].EffectPct)
+	got, err := json.MarshalIndent(h, "", "  ")
+	require.NoError(t, err)
+	got = append(got, '\n')
+	file := filepath.Join("..", "..", "WatchtowerDesktop", "Tests", "Core", "Fixtures", "agent-history.json")
+	if *updateFixtures {
+		require.NoError(t, os.WriteFile(file, got, 0o644))
+		t.Logf("wrote %s (%d bytes)", file, len(got))
+		return
+	}
+	want, err := os.ReadFile(file)
+	require.NoError(t, err, "missing fixture — run with -update to create it")
+	assert.JSONEq(t, string(want), string(got), "agent-history.json is stale — run with -update")
+}

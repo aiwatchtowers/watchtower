@@ -64,6 +64,49 @@ enum StatisticsShotFixtures {
         }
     }
 
+    /// The History screen (#3124 Task 8) on the synthetic history fixture:
+    /// every workbench by day with two tuning markers.
+    static func historyAll() -> AnyView {
+        history { json in json }
+    }
+
+    /// The same history for one workbench: no own-AI figure (D12), its
+    /// legend toggle off with "only for all workbenches".
+    static func historyWorkbench() -> AnyView {
+        history(oneWorkbench: true) { json in
+            var json = json
+            json["workbench"] = 7
+            json["buckets"] = (json["buckets"] as? [[String: Any]])?.map { bucket in
+                var bucket = bucket
+                bucket["own_ai_usd"] = NSNull()
+                return bucket
+            }
+            if var totals = json["totals"] as? [String: Any] {
+                totals["own_ai_usd"] = NSNull()
+                json["totals"] = totals
+            }
+            return json
+        }
+    }
+
+    private static func history(oneWorkbench: Bool = false, patch: ([String: Any]) -> [String: Any]) -> AnyView {
+        do {
+            let url = URL(fileURLWithPath: #filePath)
+                .deletingLastPathComponent()
+                .deletingLastPathComponent()
+                .appendingPathComponent("Core/Fixtures/agent-history.json")
+            let json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+            let history = try JSONDecoder().decode(AgentHistory.self,
+                                                   from: JSONSerialization.data(withJSONObject: patch(json)))
+            return AnyView(AgentAnalyticsHistoryView(
+                state: .loaded(history), center: nil, workbench: 7, agent: .constant(.all), onBack: {},
+                oneWorkbench: oneWorkbench
+            ).detailBackground())
+        } catch {
+            return DesignShotFixtures.failure(error)
+        }
+    }
+
     /// What Watchtower itself costs (#3124): this workbench's part, its
     /// 8-week share and the own-AI line.
     static func watchtowerCost() -> AnyView {
