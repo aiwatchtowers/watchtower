@@ -398,7 +398,7 @@ func TestSpend_LinearInLaneLength(t *testing.T) {
 			ctx += 100
 		}
 		w := &spendWalk{wtShare: map[string]float64{}, key: func(_, _ string) string { return "" }, out: map[string]*DaySpend{}}
-		w.session("s1", s["s1"])
+		w.session("s1", true, s["s1"])
 		assert.InDelta(t, costOf(s), catSum(w.out[""].Categories), costOf(s)*1e-6)
 		return w.visits
 	}
@@ -479,7 +479,7 @@ func TestSpend_LinearAcrossCompactions(t *testing.T) {
 			s.add("s1", at+3*sec, pcall("", 0, 500, 100, 0, 10))
 		}
 		w := &spendWalk{wtShare: map[string]float64{}, key: func(_, _ string) string { return "" }, out: map[string]*DaySpend{}}
-		w.session("s1", s["s1"])
+		w.session("s1", true, s["s1"])
 		assert.InDelta(t, costOf(s), catSum(w.out[""].Categories), costOf(s)*1e-9)
 		return w.visits
 	}
@@ -511,4 +511,49 @@ func TestSpend_ZeroContextAgreesWithContext(t *testing.T) {
 	assert.Positive(t, bash)
 	assert.Equal(t, bash, d.bashTokens[0]+d.bashTokens[1])
 	assert.InDelta(t, costOf(s), catSum(d.Categories), 1e-12)
+}
+
+// One walk serves both readers: the context block's total is the sum of the
+// per-session walk over the measured sessions, the same as Spend over them;
+// a Codex session is walked for the hints but left out of the total.
+func TestWalkSpend_TotalIsSpendOfMeasured(t *testing.T) {
+	s := evset{}
+	s.add("s1", 0, ownerTurn())
+	s.add("s1", sec, pcall("", 0, 0, 3000, 0, 200))
+	s.add("s1", 2*sec, result("", "Bash", "cat a.go", 2000))
+	s.add("s1", 3*sec, pcall("", 100, 3000, 800, 0, 50))
+	s.add("s1", 6*sec, compaction(700))
+	s.add("s1", 7*sec, pcall("", 0, 1000, 1200, 0, 10))
+	s.add("s2", 0, pcall("", 900, 0, 0, 0, 100))
+	s.add("s2", 10*time.Minute, pcall("", 0, 0, 1500, 0, 0))
+	s.add("cx", 0, pcall("", 900, 0, 0, 0, 100))
+	measured := []agentlogdb.AgentReportSession{
+		{SessionUUID: "s1", Agent: agentlog.AgentClaude, Facts: true},
+		{SessionUUID: "s2", Agent: agentlog.AgentClaude, Facts: true},
+	}
+	all := []agentlogdb.AgentReportSession{measured[0], measured[1], {SessionUUID: "cx", Agent: agentlog.AgentCodex, Facts: true}}
+	parts := []agentlogdb.AgentContextPart{part("s1", "", "system", 1000), part("s1", "", "instructions", 1500)}
+
+	total, by := walkSpend(all, s, parts, nil, time.Time{}, time.Time{})
+	want := Spend(measured, s, parts, nil, noBucket)[""]
+	require.NotNil(t, total)
+	assert.Contains(t, by, "cx", "the hints read the Codex session")
+	assert.InDelta(t, catSum(want.Categories), catSum(total.Categories), 1e-9)
+	assert.InDelta(t, want.Categories.Work, total.Categories.Work, 1e-9)
+	assert.InDelta(t, want.Categories.NotMeasured, total.Categories.NotMeasured, 1e-9)
+	assert.InDelta(t, want.Tags.BashRead, total.Tags.BashRead, 1e-9)
+	assert.Equal(t, want.bashTokens, total.bashTokens)
+	assert.Equal(t, len(want.partUSD), len(total.partUSD))
+	for k, v := range want.partUSD {
+		assert.InDelta(t, v, total.partUSD[k], 1e-9, k.part)
+	}
+	for k, v := range want.sourceUSD {
+		assert.InDelta(t, v, total.sourceUSD[k], 1e-9, k)
+	}
+	require.Len(t, total.CacheWrites, len(want.CacheWrites))
+	for i, r := range want.CacheWrites {
+		assert.Equal(t, r.Reason, total.CacheWrites[i].Reason)
+		assert.Equal(t, r.Writes, total.CacheWrites[i].Writes)
+		assert.InDelta(t, r.CostUSD, total.CacheWrites[i].CostUSD, 1e-9)
+	}
 }

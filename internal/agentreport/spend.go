@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"watchtower/internal/agentlog"
 	"watchtower/internal/agentlogdb"
 	"watchtower/internal/pricing"
 )
@@ -78,6 +79,17 @@ type DaySpend struct {
 	sourceUSD  map[string]float64  // per growth source (a tool name, model, owner, reminders)
 	bashTokens [2]int64            // the Bash growth tokens: code_read, other
 	writes     [numReasons]CacheWriteRow
+	period     periodSpend // the calls inside the walk's window only (the hints C4–C5)
+}
+
+// periodSpend is what the hints C4–C5 read of a bucket: its calls inside the
+// walk's window, so a session that started before the period counts only
+// what it spent in it.
+type periodSpend struct {
+	codex    bool                // a Codex session's bucket (C4's advice)
+	bashRead float64             // as Tags.BashRead
+	writes   [numReasons]float64 // as writes[i].CostUSD
+	atRead   [numReasons]float64 // each reason's written tokens priced at the cache-read rate
 }
 
 type partKey struct {
@@ -239,6 +251,7 @@ type spendLane struct {
 	measured  bool  // the lane has baseline parts
 	compacted bool  // a compaction since the previous call
 	post      int64 // its post_tokens (0 = not measured)
+	pauses    bool  // a pause lets its cache expire (pauseExpires)
 }
 
 type spendWalk struct {
@@ -248,6 +261,7 @@ type spendWalk struct {
 	out      map[string]*DaySpend
 	amounts  []float64 // charge's scratch: one amount per segment kind
 	visits   int       // segment kinds priced, for the scaling test
+	from, to time.Time // the window DaySpend.period counts (zero = open)
 }
 
 // Spend splits the sessions' stored cost by category and cache-write reason,
@@ -261,30 +275,108 @@ type spendWalk struct {
 // rates puts the call's whole cost in Not measured.
 func Spend(sessions []agentlogdb.AgentReportSession, events map[string][]agentlogdb.AgentReportEvent,
 	parts []agentlogdb.AgentContextPart, skills []agentlogdb.AgentSkillListed, bucket func(ts string) string) map[string]*DaySpend {
-	return spendWalkOf(sessions, events, parts, skills, func(_, ts string) string { return bucket(ts) })
+	return spendWalkOf(sessions, events, parts, skills, func(_, ts string) string { return bucket(ts) }, time.Time{}, time.Time{})
 }
 
 // SpendBySession is Spend keyed by session uuid.
 func SpendBySession(sessions []agentlogdb.AgentReportSession, events map[string][]agentlogdb.AgentReportEvent,
 	parts []agentlogdb.AgentContextPart, skills []agentlogdb.AgentSkillListed) map[string]*DaySpend {
-	return spendWalkOf(sessions, events, parts, skills, func(sid, _ string) string { return sid })
+	return spendWalkOf(sessions, events, parts, skills, func(sid, _ string) string { return sid }, time.Time{}, time.Time{})
+}
+
+// walkSpend is the one spend walk of a report: every session keyed by uuid,
+// its period part counting the calls in [from, to] (zero = open; earlier
+// calls only rebuild the context), for the hints C4–C5, which read any agent's
+// session (a Codex rollout too: its Bash results and cache writes are in its
+// events) but an old-format one (parser v1: its events miss what they need).
+// The context block's costs (total) are the sum over the sessions it measures
+// (contextMeasured), so a Codex session's context stays Not measured.
+func walkSpend(sessions []agentlogdb.AgentReportSession, events map[string][]agentlogdb.AgentReportEvent,
+	parts []agentlogdb.AgentContextPart, skills []agentlogdb.AgentSkillListed, from, to time.Time) (total *DaySpend, by map[string]*DaySpend) {
+	by = spendWalkOf(sessions, events, parts, skills, func(sid, _ string) string { return sid }, from, to)
+	for _, s := range sessions {
+		if d := by[s.SessionUUID]; d != nil && contextMeasured(s) {
+			if total == nil {
+				total = newDaySpend()
+			}
+			total.add(d)
+		}
+	}
+	if total != nil {
+		total.finish()
+	}
+	for _, s := range sessions {
+		if s.OldFormat {
+			delete(by, s.SessionUUID)
+		} else if d := by[s.SessionUUID]; d != nil {
+			d.period.codex = s.Agent == agentlog.AgentCodex
+		}
+	}
+	return total, by
 }
 
 func spendWalkOf(sessions []agentlogdb.AgentReportSession, events map[string][]agentlogdb.AgentReportEvent,
-	parts []agentlogdb.AgentContextPart, skills []agentlogdb.AgentSkillListed, key func(sid, ts string) string) map[string]*DaySpend {
-	w := &spendWalk{partsFor: groupParts(parts), wtShare: wtShares(skills), key: key, out: map[string]*DaySpend{}}
+	parts []agentlogdb.AgentContextPart, skills []agentlogdb.AgentSkillListed, key func(sid, ts string) string,
+	from, to time.Time) map[string]*DaySpend {
+	w := &spendWalk{partsFor: groupParts(parts), wtShare: wtShares(skills), key: key, out: map[string]*DaySpend{}, from: from, to: to}
 	for _, s := range sessions {
-		w.session(s.SessionUUID, events[s.SessionUUID])
+		w.session(s.SessionUUID, pauseExpires(s.Agent), events[s.SessionUUID])
 	}
 	for _, d := range w.out {
-		d.CacheWrites = []CacheWriteRow{}
-		for _, r := range d.writes {
-			if r.Writes > 0 {
-				d.CacheWrites = append(d.CacheWrites, r)
-			}
-		}
+		d.finish()
 	}
 	return w.out
+}
+
+func newDaySpend() *DaySpend {
+	d := &DaySpend{partUSD: map[partKey]float64{}, sourceUSD: map[string]float64{}}
+	for i := range d.writes {
+		d.writes[i].Reason = cacheWriteReasons[i]
+	}
+	return d
+}
+
+// finish lists the reasons with a write in CacheWrites.
+func (d *DaySpend) finish() {
+	d.CacheWrites = []CacheWriteRow{}
+	for _, r := range d.writes {
+		if r.Writes > 0 {
+			d.CacheWrites = append(d.CacheWrites, r)
+		}
+	}
+}
+
+// add sums o into d (CacheWrites is rebuilt by finish).
+func (d *DaySpend) add(o *DaySpend) {
+	c, oc := &d.Categories, o.Categories
+	c.Work, c.Instructions, c.Tooling = c.Work+oc.Work, c.Instructions+oc.Instructions, c.Tooling+oc.Tooling
+	c.Output, c.NotMeasured = c.Output+oc.Output, c.NotMeasured+oc.NotMeasured
+	t, ot := &d.Tags, o.Tags
+	t.WTTools, t.WTBrief, t.BashRead, t.BashOther = t.WTTools+ot.WTTools, t.WTBrief+ot.WTBrief, t.BashRead+ot.BashRead, t.BashOther+ot.BashOther
+	for k, v := range o.partUSD {
+		d.partUSD[k] += v
+	}
+	for k, v := range o.sourceUSD {
+		d.sourceUSD[k] += v
+	}
+	for i := range d.bashTokens {
+		d.bashTokens[i] += o.bashTokens[i]
+	}
+	for i := range d.writes {
+		d.writes[i].Writes += o.writes[i].Writes
+		d.writes[i].Tokens += o.writes[i].Tokens
+		d.writes[i].CostUSD += o.writes[i].CostUSD
+		d.period.writes[i] += o.period.writes[i]
+		d.period.atRead[i] += o.period.atRead[i]
+	}
+	d.period.bashRead += o.period.bashRead
+}
+
+// inWindow says whether a call at ts counts in the period part (a ts that
+// does not parse does).
+func (w *spendWalk) inWindow(ts string) bool {
+	at, ok := parseAt(ts)
+	return !ok || (w.from.IsZero() || !at.Before(w.from)) && (w.to.IsZero() || !at.After(w.to))
 }
 
 // wtShares is, per session, the share of the skill listing's bytes that
@@ -311,21 +403,24 @@ func (w *spendWalk) day(sid, ts string) *DaySpend {
 	k := w.key(sid, ts)
 	d := w.out[k]
 	if d == nil {
-		d = &DaySpend{partUSD: map[partKey]float64{}, sourceUSD: map[string]float64{}}
-		for i := range d.writes {
-			d.writes[i].Reason = cacheWriteReasons[i]
-		}
+		d = newDaySpend()
 		w.out[k] = d
 	}
 	return d
 }
 
-func (w *spendWalk) session(sid string, evs []agentlogdb.AgentReportEvent) {
+// pauseExpires says whether a pause lets the agent's cache expire on the
+// Anthropic TTLs (pause_5m, pause_1h): not for Codex, whose provider keeps
+// its cache on rules of its own, so its writes after a pause are not
+// re-writes.
+func pauseExpires(agent string) bool { return agent != agentlog.AgentCodex }
+
+func (w *spendWalk) session(sid string, pauses bool, evs []agentlogdb.AgentReportEvent) {
 	lanes := map[string]*spendLane{}
 	for _, e := range evs {
 		ln := lanes[e.AgentID]
 		if ln == nil {
-			ln = &spendLane{}
+			ln = &spendLane{pauses: pauses}
 			lanes[e.AgentID] = ln
 		}
 		switch e.Kind {
@@ -397,9 +492,9 @@ func (w *spendWalk) call(sid string, ln *spendLane, e agentlogdb.AgentReportEven
 				}
 			}
 			switch gap := tsGap(ln.ls.prev.TS, e.TS); {
-			case gap > pause1h:
+			case ln.pauses && gap > pause1h:
 				reasons[reasonPause1h] = write
-			case gap > pause5m:
+			case ln.pauses && gap > pause5m:
 				reasons[reasonPause5m] = write
 			case float64(write) <= float64(delta)*(1+newContentSlack):
 				reasons[reasonNewContent] = write
@@ -497,6 +592,7 @@ func (w *spendWalk) charge(d *DaySpend, e agentlogdb.AgentReportEvent, c *compos
 	if cost == 0 {
 		return
 	}
+	in := w.inWindow(e.TS)
 	r, known := pricing.Rates(cmp.Or(e.Model, e.Name))
 	if !known {
 		d.Categories.NotMeasured += cost
@@ -558,6 +654,9 @@ func (w *spendWalk) charge(d *DaySpend, e agentlogdb.AgentReportEvent, c *compos
 			d.Tags.WTBrief += v
 		case tagBashRead:
 			d.Tags.BashRead += v
+			if in {
+				d.period.bashRead += v
+			}
 		case tagBashOther:
 			d.Tags.BashOther += v
 		}
@@ -580,9 +679,30 @@ func (w *spendWalk) charge(d *DaySpend, e agentlogdb.AgentReportEvent, c *compos
 		}
 		o1 := max(min(pos+t, h1)-max(pos, cr), 0)
 		o5 := max(min(pos+t, m5)-max(pos, h1), 0)
-		d.writes[i].CostUSD += (o1*r.CacheWrite1h + o5*r.CacheWrite5m) * f
+		v := (o1*r.CacheWrite1h + o5*r.CacheWrite5m) * f
+		d.writes[i].CostUSD += v
+		if in {
+			d.period.writes[i] += v
+			d.period.atRead[i] += (o1 + o5) * r.CacheRead * f
+		}
 		pos += t
 	}
+}
+
+// rewrites is what the period's cache writes after a pause or a compaction
+// cost (reasons pause_5m, pause_1h, after_compaction) and how much less they
+// would have cost read from the cache instead.
+func (d *DaySpend) rewrites() (cost, save float64) {
+	for _, i := range [...]int{reasonPause5m, reasonPause1h, reasonAfterCompaction} {
+		cost += d.period.writes[i]
+		save += d.period.writes[i] - d.period.atRead[i]
+	}
+	return cost, save
+}
+
+// pauseRewrites is the period's pause_5m and pause_1h write cost.
+func (d *DaySpend) pauseRewrites() float64 {
+	return d.period.writes[reasonPause5m] + d.period.writes[reasonPause1h]
 }
 
 // bashKind is 0 (code_read) for a Bash target whose program is in

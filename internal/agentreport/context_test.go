@@ -354,10 +354,12 @@ func TestHintsC_CiteEvidence(t *testing.T) {
 			}
 		}
 	}
-	assert.Equal(t, map[string]bool{"C1": true, "C2": true, "C3": true}, ids)
+	assert.Equal(t, map[string]bool{"C1": true, "C2": true, "C3": true, "C4": true, "C5": true}, ids)
 }
 
-// contextRulesInput fires C1–C3 once each, from stored-shaped rows.
+// contextRulesInput fires C1–C5 once each, from stored-shaped rows: C1–C3
+// from session s1's context, C4–C5 from the spend walk of priced session s2
+// (code read through Bash, then a re-write after a pause).
 func contextRulesInput() HintInput {
 	s := evset{}
 	s.add("s1", 0, call("", 10000, 0, 0))
@@ -372,6 +374,11 @@ func contextRulesInput() HintInput {
 	parts := []agentlogdb.AgentContextPart{part("s1", "", "instructions", 4000), part("s1", "", "tools", 6000)}
 	in := eventsInput(s)
 	in.Context = Context(factsOf(s), s, parts, "")
+	s.add("s2", 0, pcall("", 0, 0, 10000, 0, 0))
+	s.add("s2", sec, result("", "Bash", "cat a.go", 800000))
+	s.add("s2", 2*sec, pcall("", 0, 10000, 200000, 0, 0))
+	s.add("s2", 2*sec+10*mn, pcall("", 0, 0, 210000, 0, 0))
+	in.Spend = SpendBySession(factsOf(s), s, parts, nil)
 	return in
 }
 

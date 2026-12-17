@@ -26,9 +26,9 @@ final class AgentReportDecodingTests: XCTestCase {
         XCTAssertEqual(ov.commands.first?.class, "build_test")
         XCTAssertEqual(ov.commands.first?.avgMS, 120_000)
         XCTAssertEqual(ov.models.first?.cacheReadShare ?? 0, 0.0540, accuracy: 0.0001)
-        XCTAssertEqual(ov.hints.map(\.id), ["H4", "H1", "H6"])
-        XCTAssertEqual(ov.hints[1].evidence.map(\.kind), ["command", "target"])
-        XCTAssertEqual(ov.hints[2].estimateUSD, 15)
+        XCTAssertEqual(ov.hints.map(\.id), ["H6", "H4", "H1"]) // money first, then time
+        XCTAssertEqual(ov.hints[2].evidence.map(\.kind), ["command", "target"])
+        XCTAssertEqual(ov.hints[0].estimateUSD, 15)
         XCTAssertEqual(ov.tasks.first?.targetID, 1)
         XCTAssertEqual(ov.tasks.first?.phases["in_review"], 567_000_000)
         XCTAssertEqual(ov.tasks.first?.shared, true)
@@ -87,9 +87,9 @@ final class AgentReportDecodingTests: XCTestCase {
     func testOverviewDecodesV2Blocks() throws {
         let ov = try JSONDecoder().decode(AgentReportOverview.self, from: fixture("agent-report-overview"))
         XCTAssertEqual(ov.hints[0].action?.isEmpty, false)
-        XCTAssertEqual(ov.hints[0].fix, AgentHintFix(kind: "open_asks", ref: nil, rules: nil))
-        XCTAssertEqual(ov.hints[0].moreEvidence, 0)
-        XCTAssertEqual(ov.hints[0].estimateTokens, 0)
+        XCTAssertEqual(ov.hints[1].fix, AgentHintFix(kind: "open_asks", ref: nil, rules: nil))
+        XCTAssertEqual(ov.hints[1].moreEvidence, 0)
+        XCTAssertEqual(ov.hints[1].estimateTokens, 0)
         // The Go fixture has one session with the v3 facts: the row-level keys
         // decode from what the Go builders write.
         let ctx = try XCTUnwrap(ov.context)
@@ -263,7 +263,7 @@ final class AgentReportDecodingTests: XCTestCase {
         XCTAssertEqual(d.lanes[1].agentID, "agent-1")
         XCTAssertEqual(d.lanes[1].subagentType, "general-purpose")
         XCTAssertEqual(d.lanes[1].segments.map(\.timeCategory), [.model, .tool, .model])
-        XCTAssertEqual(d.hints.map(\.id), ["H4", "H1", "H6"])
+        XCTAssertEqual(d.hints.map(\.id), ["H6", "H4", "H1"])
     }
 
     func testUnknownCategoryDoesNotFailTheDecode() throws {
