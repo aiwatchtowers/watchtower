@@ -533,3 +533,97 @@ func TestRollupDaily_FirstCallDayMoveRerollsBothDays(t *testing.T) {
 	assert.Equal(t, 1, rows["2026-10-01"].Sessions)
 	assert.Equal(t, 0, rows["2026-10-02"].Sessions, "the old first-call day drops the session")
 }
+
+// Final review round 2 (codex #2): the zero row of a day whose calls moved
+// is written only after every other day of the pass was: while the calls'
+// new day is not stored (a write failed, or the pass stopped early), the
+// old row keeps counting them.
+func TestRollupDaily_MovedDayZeroedOnlyAfterItsNewDay(t *testing.T) {
+	al := rollupDB(t)
+	const wb = 1
+	putRollupSession(t, al, wb, "a", 0.2, local("2026-10-01", 12, 0))
+	putRollupSession(t, al, wb, "b", 0.3, local("2026-10-02", 12, 0))
+	now := local("2026-10-06", 9, 0)
+	_, err := RollupDaily(context.Background(), al, wb, "", now, rollupZone, 0)
+	require.NoError(t, err)
+	// b's call moves to 10-04; a new session lands on 10-03, before it.
+	_, err = al.Exec(`UPDATE agent_log_events SET ts = ? WHERE session_uuid = 'b'`, local("2026-10-04", 12, 0).UTC().Format(tsLayout))
+	require.NoError(t, err)
+	putRollupSession(t, al, wb, "c", 0.1, local("2026-10-03", 12, 0))
+
+	// The destination's write fails.
+	r := testRoller(al)
+	r.upsert = func(rows []agentlogdb.DailyRow) error {
+		if rows[0].Day == "2026-10-04" {
+			return errors.New("destination down")
+		}
+		return al.UpsertDaily(rows)
+	}
+	res, err := r.run(context.Background(), wb, "", now.Add(time.Hour), rollupZone, 0)
+	require.ErrorContains(t, err, "destination down")
+	assert.Equal(t, RollupResult{DaysWritten: 1, DaysFailed: 1, Pending: true}, res)
+	assert.Equal(t, 1, dailyRows(t, al)["2026-10-02"].Calls, "the old row still counts the call")
+
+	// The budget runs out after 10-03, before the destination.
+	r = testRoller(al)
+	start := time.Now()
+	ticks := 0
+	r.clock = func() time.Time { ticks++; return start.Add(time.Duration(ticks-1) * time.Hour) }
+	_, err = al.Exec(`DELETE FROM agent_log_daily WHERE day = '2026-10-03'`) // so the pass has two days again
+	require.NoError(t, err)
+	res, err = r.run(context.Background(), wb, "", now.Add(2*time.Hour), rollupZone, time.Minute)
+	require.NoError(t, err)
+	assert.Equal(t, RollupResult{DaysWritten: 1, Pending: true}, res)
+	rows := dailyRows(t, al)
+	assert.Equal(t, 1, rows["2026-10-02"].Calls, "the old row still counts the call")
+	assert.NotContains(t, rows, "2026-10-04")
+
+	res, err = RollupDaily(context.Background(), al, wb, "", now.Add(3*time.Hour), rollupZone, 0)
+	require.NoError(t, err)
+	assert.Equal(t, RollupResult{DaysWritten: 1}, res)
+	rows = dailyRows(t, al)
+	assert.Zero(t, rows["2026-10-02"].Calls, "zeroed once the new day is stored")
+	assert.Equal(t, 1, rows["2026-10-04"].Calls)
+}
+
+// Final review round 2 (codex #3): a tool result paired by a later scan (no
+// parser bump) changes the growth split of the call after it; the day's
+// signature carries the result sizes, so the next pass rewrites the day.
+func TestRollupDaily_LateToolResultRewritesDay(t *testing.T) {
+	al := rollupDB(t)
+	const wb = 1
+	putRollupSession(t, al, wb, "a", 0.2, local("2026-10-01", 12, 0), local("2026-10-01", 12, 1))
+	wbID := int64(wb)
+	_, err := al.ApplyAgentLogBatch(agentlogdb.AgentLogBatch{
+		File: agentlogdb.AgentLogFile{Path: "/x/a.jsonl", Agent: "claude", ReadOffset: 10, ParserVersion: 3}, ExpectOffset: 10,
+		Sessions: []agentlogdb.AgentLogSession{{SessionUUID: "a", Agent: "claude", ProjectID: &wbID, FolderPath: "/w", HomeCWD: "/w",
+			SourcePath: "/x/a.jsonl"}},
+		Events: []agentlogdb.AgentLogEvent{{SessionUUID: "a", Key: "tool:t1", Kind: "tool", Name: "Bash", Outcome: "pending",
+			TS: local("2026-10-01", 12, 0).Add(30 * time.Second).UTC().Format(tsLayout), SrcPath: "/x/a.jsonl", SrcOffset: 1}},
+	})
+	require.NoError(t, err)
+	now := local("2026-10-03", 9, 0)
+	_, err = RollupDaily(context.Background(), al, wb, "", now, rollupZone, 0)
+	require.NoError(t, err)
+	before := dailyRows(t, al)["2026-10-01"]
+	assert.Zero(t, before.Sig.Results, "a pending result is not measured")
+
+	size := int64(4000)
+	_, err = al.ApplyAgentLogBatch(agentlogdb.AgentLogBatch{
+		File: agentlogdb.AgentLogFile{Path: "/x/a.jsonl", Agent: "claude", ReadOffset: 12, ParserVersion: 3}, ExpectOffset: 10,
+		ToolResults: []agentlogdb.AgentToolResult{{ToolUseID: "t1", Outcome: "ok", ResultBytes: &size,
+			TS: local("2026-10-01", 12, 0).Add(40 * time.Second).UTC().Format(tsLayout)}},
+	})
+	require.NoError(t, err)
+	_, err = RollupDaily(context.Background(), al, wb, "", now.Add(time.Hour), rollupZone, 0)
+	require.NoError(t, err)
+	after := dailyRows(t, al)["2026-10-01"]
+	assert.Equal(t, size+1, after.Sig.Results)
+	assert.NotEqual(t, before.WrittenAt, after.WrittenAt, "the day is rewritten")
+	assert.InDelta(t, before.CostUSD, after.CostUSD, 1e-9)
+	assert.InDelta(t, after.CostUSD, rowCategories(after), 1e-9)
+
+	res, err := RollupDaily(context.Background(), al, wb, "", now.Add(2*time.Hour), rollupZone, 0)
+	require.NoError(t, err)
+	assert.Equal(t, RollupResult{}, res)
+}

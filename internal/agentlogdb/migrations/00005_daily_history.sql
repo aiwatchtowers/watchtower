@@ -14,6 +14,7 @@ CREATE TABLE agent_log_daily (
   sig_input_tokens INTEGER NOT NULL, sig_cache_read_tokens INTEGER NOT NULL,
   sig_cache_write_tokens INTEGER NOT NULL, sig_output_tokens INTEGER NOT NULL, sig_sessions INTEGER NOT NULL,
   sig_parser INTEGER NOT NULL DEFAULT 0,
+  sig_results INTEGER NOT NULL DEFAULT 0,
   written_at TEXT NOT NULL,
   PRIMARY KEY (project_id, day, agent));
 CREATE TABLE agent_log_disk_snapshots (

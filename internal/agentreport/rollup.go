@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strings"
 	"time"
 
 	"watchtower/internal/agentlogdb"
@@ -106,12 +107,17 @@ func (r roller) run(ctx context.Context, projectID int64, folder string, now tim
 	// the row is kept, as every daily row is (AGENTLOG-08), and its zero
 	// signature settles it. Only from the oldest day with a call on: a day
 	// before it may be one whose events are gone, and its row is the only
-	// record left.
+	// record left. The zero rows are written last, and only when every
+	// other day of the pass was written: until the calls' new day is
+	// stored, the old row is the only place they count.
+	var zeros []agentlogdb.DailyRow
+	writtenAt := now.UTC().Format(time.RFC3339)
 	for k, old := range stored {
 		if _, ok := sigs[k]; !ok && oldest != "" && k.Day >= oldest && k.Day < today && !old.Same(agentlogdb.Signature{}) {
-			put(k, agentlogdb.Signature{})
+			zeros = append(zeros, agentlogdb.DailyRow{ProjectID: projectID, Day: k.Day, Agent: k.Agent, WrittenAt: writtenAt})
 		}
 	}
+	slices.SortFunc(zeros, func(a, b agentlogdb.DailyRow) int { return strings.Compare(a.Day+a.Agent, b.Day+b.Agent) })
 	for day, agents := range byDay {
 		for agent, s := range agents {
 			if old, ok := stored[agentlogdb.DayAgent{Day: day, Agent: agent}]; !ok || !old.Same(s) {
@@ -122,7 +128,6 @@ func (r roller) run(ctx context.Context, projectID int64, folder string, now tim
 	}
 	slices.Sort(days)
 
-	writtenAt := now.UTC().Format(time.RFC3339)
 	var errs []error
 	for i, day := range days {
 		dctx := ctx
@@ -149,6 +154,13 @@ func (r roller) run(ctx context.Context, projectID int64, folder string, now tim
 		}
 		if slices.ContainsFunc(rows, func(x agentlogdb.DailyRow) bool { return x.Calls > 0 }) {
 			res.DaysWritten++
+		}
+	}
+
+	if len(zeros) > 0 && !res.Pending {
+		if err := r.upsert(zeros); err != nil {
+			res.Pending = true
+			errs = append(errs, fmt.Errorf("daily rollup of workbench %d, days whose calls moved: %w", projectID, err))
 		}
 	}
 

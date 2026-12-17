@@ -106,6 +106,7 @@ func TestSignature_SameComparesTokens(t *testing.T) {
 		{Calls: 2, Cost: 1, InputTokens: 10, CacheReadTokens: 20, CacheWriteTokens: 30, OutputTokens: 41},
 		{Calls: 2, Cost: 1, InputTokens: 10, CacheReadTokens: 20, CacheWriteTokens: 30, OutputTokens: 40, Sessions: 1},
 		{Calls: 2, Cost: 1, InputTokens: 10, CacheReadTokens: 20, CacheWriteTokens: 30, OutputTokens: 40, Parser: 1},
+		{Calls: 2, Cost: 1, InputTokens: 10, CacheReadTokens: 20, CacheWriteTokens: 30, OutputTokens: 40, Results: 1},
 	} {
 		assert.False(t, a.Same(b), "%+v", b)
 	}
@@ -291,4 +292,35 @@ func TestDaySignatures_ParserFollowsTheReparse(t *testing.T) {
 	_, err = d.Exec(`UPDATE agent_log_files SET read_offset = 10 WHERE path = '/x/a.jsonl'`)
 	require.NoError(t, err)
 	assert.Equal(t, int64(8), parser())
+}
+
+// Final review round 2 (codex #3): Results sums result_bytes + 1 of each
+// tool call onto the lane's first api call after it (the call that issued
+// it shares its instant and is not it; 0 while the result is pending), and
+// a tool whose next call is today, or that has none, adds nothing.
+func TestDaySignatures_ResultsFollowTheNextCall(t *testing.T) {
+	d := openTestDB(t)
+	putCalls(t, d, testWorkbenchID, "a", "2026-10-01T10:00:00Z", 0.1,
+		"2026-10-01T10:00:00Z", "2026-10-01T23:59:00Z", "2026-10-02T10:00:00Z", "2026-10-03T10:00:00Z")
+	size := func(n int64) *int64 { return &n }
+	tool := func(key, ts string, bytes *int64, agentID string) AgentLogEvent {
+		return AgentLogEvent{SessionUUID: "a", Key: key, Kind: "tool", Name: "Bash", TS: ts, AgentID: agentID,
+			ResultBytes: bytes, SrcPath: "/x/a.jsonl", SrcOffset: 1}
+	}
+	_, err := d.ApplyAgentLogBatch(AgentLogBatch{
+		File: AgentLogFile{Path: "/x/a.jsonl", Agent: "claude", ReadOffset: 10, ParserVersion: 3}, ExpectOffset: 10,
+		Sessions: []AgentLogSession{agentSession("a", "2026-10-01T10:00:00Z", testWorkbenchID)},
+		Events: []AgentLogEvent{
+			tool("t1", "2026-10-01T10:00:00Z", size(100), ""),   // issued by the 10:00 call: feeds 23:59 (day 1)
+			tool("t2", "2026-10-01T23:59:30Z", size(200), ""),   // feeds the next day's call (day 2)
+			tool("t3", "2026-10-01T23:59:40Z", nil, ""),         // pending: 0
+			tool("t4", "2026-10-02T11:00:00Z", size(300), ""),   // next call is today (10-03): not counted
+			tool("t5", "2026-10-01T10:00:01Z", size(400), "a1"), // a subagent lane with no call: not counted
+		},
+	})
+	require.NoError(t, err)
+	sigs, err := d.DaySignatures(context.Background(), testWorkbenchID, time.UTC, "2026-10-03")
+	require.NoError(t, err)
+	assert.Equal(t, int64(101), sigs[DayAgent{"2026-10-01", "claude"}].Results)
+	assert.Equal(t, int64(201), sigs[DayAgent{"2026-10-02", "claude"}].Results)
 }

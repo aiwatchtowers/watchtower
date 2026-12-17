@@ -112,7 +112,7 @@ The **Tokens / Cost** switch in **Context** shows the baseline and growth in dol
 ## History
 <!-- learn: none -->
 
-**History…** next to the totals opens spend by day, week or month, per workbench or all of them, stacked by type, with the cost per session. Markers show when you changed `CLAUDE.md`, rules, skills or accepted a coach edit, and say if the cost per session moved in the 7 days after ("too early to tell" under 5 sessions). **All workbenches** shows only coach decisions that apply to every workbench. Each day is stored once it ends, so the history outlives the transcripts; a day not yet stored shows $0 until a retry, and late events of a stored day are added a day later. Today is counted live; turning analytics off before it is stored can lose it.
+**History…** next to the totals opens spend by day, week or month, per workbench or all of them, stacked by type, with the cost per session. Markers show changes to `CLAUDE.md`, rules or skills and accepted coach edits, and if the cost per session moved in the next 7 days ("too early to tell" under 5 sessions). **This workbench** shows every marker; **All workbenches** only coach decisions for every workbench. Each day is stored once it ends and outlives the transcripts; a day not yet stored shows $0 until a retry; late events of a stored day come a day later. Today is counted live; turning analytics off before it is stored can lose it.
 
 ## Tuning
 <!-- learn: none -->
