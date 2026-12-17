@@ -33,37 +33,37 @@ func leafIDOf(t *testing.T, d *db.DB, conv int64) sql.NullInt64 {
 // that reply's owner (#3014 D1b). A meeting chat stays flat.
 func TestEmbeddedTurn_LinksTheTurnIntoTheTree(t *testing.T) {
 	ctx := context.Background()
-	for name, begin := range map[string]func(s *Store, conv int64, text *string, turn string, retryOf int64) (*EmbeddedTurn, error){
-		db.WatchmanGoalContextType: func(s *Store, conv int64, text *string, turn string, _ int64) (*EmbeddedTurn, error) {
+	for name, begin := range map[string]func(s *Store, conv int64, text *string, turn string) (*EmbeddedTurn, error){
+		db.WatchmanGoalContextType: func(s *Store, conv int64, text *string, turn string) (*EmbeddedTurn, error) {
 			return s.BeginEmbedded(ctx, conv, text, turn, "claude")
 		},
-		db.OrchestratorContextType: func(s *Store, conv int64, text *string, turn string, retryOf int64) (*EmbeddedTurn, error) {
-			return s.BeginOrchestratorTurnWithFiles(ctx, conv, text, turn, "claude", consoleAccess, retryOf, nil)
+		keyedGoal: func(s *Store, conv int64, text *string, turn string) (*EmbeddedTurn, error) {
+			return s.BeginOrchestratorTurnWithFiles(ctx, conv, text, turn, "claude", goalMacAccess, nil)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			d, s, _ := newStore(t)
 			var conv int64
-			if name == db.OrchestratorContextType {
-				conv = newConsole(t, d)
+			if name == keyedGoal {
+				conv = newKeyedGoalChat(t, d)
 			} else {
 				conv, _ = goalChatWithFile(t, d)
 			}
 			first, second := "first", "second"
-			one, err := begin(s, conv, &first, "t1", 0)
+			one, err := begin(s, conv, &first, "t1")
 			require.NoError(t, err)
 			assert.False(t, parentIDOf(t, d, one.OwnerID).Valid, "the first owner row is a root")
 			assert.Equal(t, one.OwnerID, parentIDOf(t, d, one.MessageID).Int64)
 			assert.Equal(t, one.MessageID, leafIDOf(t, d, conv).Int64)
 			require.NoError(t, one.Finalize("complete", nil))
 
-			two, err := begin(s, conv, &second, "t2", 0)
+			two, err := begin(s, conv, &second, "t2")
 			require.NoError(t, err)
 			assert.Equal(t, one.MessageID, parentIDOf(t, d, two.OwnerID).Int64, "a send hangs under the leaf")
 			assert.Equal(t, two.OwnerID, parentIDOf(t, d, two.MessageID).Int64)
 			require.NoError(t, two.Finalize("error", nil))
 
-			retry, err := begin(s, conv, nil, "t3", two.MessageID)
+			retry, err := begin(s, conv, nil, "t3")
 			require.NoError(t, err)
 			assert.Equal(t, two.OwnerID, parentIDOf(t, d, retry.MessageID).Int64, "a Retry's reply is a sibling under the same owner")
 			assert.Equal(t, retry.MessageID, leafIDOf(t, d, conv).Int64)
@@ -164,35 +164,4 @@ func TestEmbeddedTurn_RefusesALeafOffTheComposedBranch(t *testing.T) {
 	require.ErrorIs(t, err, ErrBranchMoved)
 	assert.Equal(t, before, convRows(t, d, conv), "nothing was written")
 	assert.Equal(t, one.MessageID, leafIDOf(t, d, conv).Int64, "the leaf stays where it was picked")
-}
-
-// TestConsoleRetry_OwnerGoneIsNothingToResend: a console Retry whose turn's
-// owner message the retention sweep took (the reply stayed, re-rooted) is
-// refused with ErrNothingToResend and writes nothing, at the start and in
-// RetryOwner alike.
-func TestConsoleRetry_OwnerGoneIsNothingToResend(t *testing.T) {
-	ctx := context.Background()
-	d, s, _ := newStore(t)
-	conv := newConsole(t, d)
-	text := "first"
-	one, err := s.BeginOrchestratorTurnWithFiles(ctx, conv, &text, "t1", "claude", consoleAccess, 0, nil)
-	require.NoError(t, err)
-	require.NoError(t, one.Finalize("error", nil))
-	owner, err := RetryOwner(ctx, d, conv, one.MessageID)
-	require.NoError(t, err)
-	assert.Equal(t, one.OwnerID, owner)
-
-	_, err = d.Exec(`UPDATE chat_messages SET parent_id = NULL WHERE id = ?`, one.MessageID)
-	require.NoError(t, err)
-	_, err = d.Exec(`DELETE FROM chat_messages WHERE id = ?`, one.OwnerID)
-	require.NoError(t, err)
-	before := convRows(t, d, conv)
-	_, err = RetryOwner(ctx, d, conv, one.MessageID)
-	require.ErrorIs(t, err, ErrNothingToResend)
-	_, err = s.BeginOrchestratorTurnWithFiles(ctx, conv, nil, "t2", "claude", consoleAccess, one.MessageID, nil)
-	require.ErrorIs(t, err, ErrNothingToResend)
-	assert.Equal(t, before, convRows(t, d, conv), "nothing was written")
-	var keys int
-	require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM orchestrator_turns WHERE turn_id = 't2'`).Scan(&keys))
-	assert.Zero(t, keys, "the turn key rolled back")
 }

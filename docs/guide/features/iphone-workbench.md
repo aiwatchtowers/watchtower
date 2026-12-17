@@ -43,9 +43,9 @@ The top of **Inbox** is the old Now. The top row is the status chip and its acti
 - **Ended**: sessions that stopped, finished or failed in the last 24 hours. One with an open ask shows as that ask. **Clear** hides them all on this phone; **Seen** (hold) hides one.
 - **Next meeting**, with **Record** from 10 minutes before it starts to 10 minutes after. **Apps** shows it too if today. The Mac's Inbox follows **Ended**.
 
-The **Inbox** tab's badge counts the waiting rows plus asks, prompts and failed runs on the tower on screen; the app icon counts only the latter, over all towers.
+The **Inbox** tab's badge counts the waiting rows plus the tower's asks, prompts and failed runs on screen; the app icon counts only the latter, over all towers.
 
-A workbench opens on its sessions, split as on **Inbox** (checks count as waiting), **N older** folded. **N closed** at the end holds answered asks. A group on **Board** counts its sub-targets as **0/2 · 1 archived**: done of those on the board, then archived, and **N more on the tower** for any the phone lacks. **Watchman**: [the console](watchman-tab.md).
+A workbench opens on its sessions, split as on **Inbox** (checks count as waiting), **N older** folded. **N closed** at the end holds answered asks. A group on **Board** counts its sub-targets as **0/2 · 1 archived**: done of those on the board, then archived, and **N more on the tower** for any the phone lacks. Merge cards sit on top; **Project Setup…** ends the title menu.
 
 ### Follow a session
 <!-- learn

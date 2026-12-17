@@ -238,17 +238,16 @@ func PathExtension(name string) string {
 }
 
 // TakesFiles says whether an embedded chat of contextType takes files: the
-// two Watchman chats, which behave as a main chat — a goal chat (#3001) and
-// the project console (#3014). Every other embedded chat (a meeting, a
-// Discuss chat, an Inbox Tune chat) stays refused.
+// Watchman goal chat, which behaves as a main chat (#3001). Every other
+// embedded chat (a meeting, a Discuss chat, an Inbox Tune chat, an old
+// project console chat, #3058) stays refused.
 func TakesFiles(contextType string) bool {
-	return contextType == db.WatchmanGoalContextType || contextType == db.OrchestratorContextType
+	return contextType == db.WatchmanGoalContextType
 }
 
 // attachableConversation is the chat_conversations condition of a chat that
 // takes files: a main chat or one TakesFiles names.
-const attachableConversation = `(context_type IS NULL OR context_type IN ('` +
-	db.WatchmanGoalContextType + `', '` + db.OrchestratorContextType + `'))`
+const attachableConversation = `(context_type IS NULL OR context_type = '` + db.WatchmanGoalContextType + `')`
 
 // ConversationDir is ChatAttachmentOwner.conversation(id).directoryName.
 func ConversationDir(conv int64) string {

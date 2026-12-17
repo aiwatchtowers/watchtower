@@ -48,10 +48,10 @@ level: power
 kind: feature
 since: 0.26.0
 replaces: [methodology-agent-settings]
-changed: Agent Settings became the Workflow section of **Project Setup…**, behind the gear of the **Watchman** tab.
+changed: Agent Settings became the Workflow section of **Project Setup…**, in the workbench's **…** menu.
 action: nav:projects
 -->
-1. Open the **…** menu in the workbench's title row and choose **Project Setup…** (or the gear in the **Watchman** tab). **Project setup** opens in place of the workspace; these settings are its **Workflow** section.
+1. Open the **…** menu in the workbench's title row and choose **Project Setup…**. **Project setup** opens in place of the workspace; these settings are its **Workflow** section.
 2. Pick a value for **Methodology**, **Ask guard** and **Finish check**. **From folder file** (for **Methodology**) and **Default** (for the checks) mean "do not override", and show the current value and where it comes from.
 3. **Create workflow.md** writes a template with every key commented out. Edit it, and commit it. The button reads **Open workflow.md** once the file exists.
 4. Each change is saved at once. Press **✕** (**Back to the feed**) or Esc to go back to the **Watchman** tab.

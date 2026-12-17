@@ -1044,7 +1044,8 @@ func TestTuneTurn_ModesRefused(t *testing.T) {
 		"an edit to nothing":        {map[string]any{"conversation_id": conv, "text": " ", "mode": "edit", "message_id": owner}, reasonInvalidParams},
 		"an Inbox Tune chat's edit": {map[string]any{"conversation_id": tune, "text": "x", "mode": "edit", "message_id": tuneOwner}, reasonInvalidParams},
 		"a gone chat's regenerate":  {map[string]any{"conversation_id": 999, "mode": "regenerate", "message_id": reply}, reasonNotFound},
-		"a by-context regenerate":   {map[string]any{"context_type": db.OrchestratorContextType, "context_id": "3", "mode": "regenerate", "message_id": reply}, reasonInvalidParams},
+		// The by-context form was the console's alone; since #3058 it is refused as removed.
+		"a by-context regenerate": {map[string]any{"context_type": db.OrchestratorContextType, "context_id": "3", "mode": "regenerate", "message_id": reply}, reasonNotSupported},
 	} {
 		if out := run(tc.params); out.Reason != tc.reason {
 			t.Errorf("%s: %+v", name, out)

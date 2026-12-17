@@ -1122,39 +1122,50 @@ final class WorkbenchesViewModel {
     /// A deep link puts its pane on screen the way a panel click does. An
     /// ask's notice (`route.askID`) opens that ask the way a stack row does
     /// (`showAsk`): its session on screen and the drawer on it; an ask gone
-    /// meanwhile falls back to the notice's pane and session.
-    func reveal(_ route: WorkbenchRoute) {
+    /// meanwhile falls back to the notice's pane and session — unless a
+    /// later click in that workbench (a Project link, another row) took over
+    /// while the ask was read. Every route takes its switch ticket here, on
+    /// arrival, so of two notices the later one wins whichever finishes its
+    /// reads first. Returns the route's task when it has one, for tests.
+    @discardableResult
+    func reveal(_ route: WorkbenchRoute) -> Task<Void, Never>? {
         selectedWorkbenchID = route.projectID
+        let ticket = beginSwitch(projectID: route.projectID)
         if let askID = route.askID {
-            Task {
-                guard await !showAsk(askID, projectID: route.projectID) else { return }
-                showPane(of: route)
+            return Task {
+                guard await !showAsk(askID, projectID: route.projectID, ticket: ticket),
+                      isLatestSwitch(ticket, projectID: route.projectID) else { return }
+                await showPane(of: route, ticket: ticket)?.value
             }
-            return
         }
-        showPane(of: route)
+        return showPane(of: route, ticket: ticket)
     }
 
-    private func showPane(of route: WorkbenchRoute) {
+    /// The board, Watchman and Changes branches switch at once (each takes
+    /// its own, later ticket); a terminal one reads first and uses `ticket`.
+    private func showPane(of route: WorkbenchRoute, ticket: Int) -> Task<Void, Never>? {
         switch route.pane {
-        case .board: layout.show(.board)
-        case .watchman:
-            // A page screen (Project setup, Clean Up, Decisions) would
-            // cover the console it opens.
+        case .board:
+            // The Board itself on screen, as the header's Board tab: no sheet over it.
             closePageScreen(projectID: route.projectID)
-            layout.show(.console)
+            layout.show(.board)
+        case .watchman:
+            // The project console is gone (#3058): a stored Watchman route
+            // lands on the Board with Project setup over it, at Watchman.
+            layout.show(.board)
+            openProjectSetup(projectID: route.projectID, section: .watchman)
         case .terminal:
             let projectID = route.projectID
             let sessionID = route.subjectID
-            Task { await revealTerminal(projectID: projectID, sessionID: sessionID) }
+            return Task { await revealTerminal(projectID: projectID, sessionID: sessionID, ticket: ticket) }
         case .review:
             let projectID = route.projectID
             guard let sessionID = route.subjectID else {
-                Task { await revealTerminal(projectID: projectID) }
-                return
+                return Task { await revealTerminal(projectID: projectID, ticket: ticket) }
             }
             showChanges(sessionID: sessionID, projectID: projectID)
         }
+        return nil
     }
 
     /// An answer's line was typed or copied into `sessionID` (spec 2026-10-03

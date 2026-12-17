@@ -50,7 +50,7 @@ Per-feature notes — architecture, contracts, dual paths, v1 limits — live in
 - Spec review — `spec-review.md`
 - "Not clear?" on each question or step of an ask — a chat that explains that item — `ask-explain-chat.md`
 - Watchman — the owner's twin (phase 1 learns and backtests; phase 2 decides for sessions handed to it) — `watchman.md`
-- Watchman orchestrator — the project console (Watchman tab, its chat, Project setup) — `watchman-orchestrator.md`
+- Watchman orchestrator — removed by #3058 (the project console is gone; where each part went, plus history) — `watchman-orchestrator.md`
 - Session chat feed — `session-chat-feed.md`
 - Diff reviewer / Branch review — `diff-reviewer.md`
 - Mobile companion — `mobile-companion.md`

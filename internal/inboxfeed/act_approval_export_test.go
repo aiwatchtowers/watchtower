@@ -100,17 +100,38 @@ func TestRetryAction_NoRetryToolFailedIsUnsupported(t *testing.T) {
 	}
 }
 
+// A failed row of a retired tool (tools.RetiredTools, the project console's,
+// #3058) is refused like a NoRetry one, before anything claims it, and the
+// reason says the tool was removed and the card is dismissed (no chat
+// proposes it again): the row stays failed with its own error.
+func TestRetryAction_RetiredToolFailedIsUnsupported(t *testing.T) {
+	d, _, reg := approvalRig(t, nil)
+	if _, err := d.Exec(`UPDATE agent_actions SET tool = 'set_project_goal', surface = 'orchestrator', status = 'failed', error = 'the host closed' WHERE id = 1`); err != nil {
+		t.Fatal(err)
+	}
+	_, _, run, err := RetryAction(d, reg, 1, actNow)
+	var r *ActionRefusal
+	if !errors.As(err, &r) || r.Code != api.CodeUnsupported || r.Reason != "this tool was removed; dismiss the card." || run {
+		t.Fatalf("a failed retired row was retried: run %v err %v", run, err)
+	}
+	row, err := d.GetAgentAction(1)
+	if err != nil || row.Status != "failed" || row.Error != "the host closed" {
+		t.Fatalf("the refusal changed the row: %+v %v", row, err)
+	}
+}
+
 // The refusal names the chat by the row's surface, not the tool's: the same
-// tool (message_session) fails in the goal chat and in the project console.
+// tool fails in the goal chat and on an old project console row (#3058
+// removed the console; its rows stay).
 func TestRetryAction_NoRetryNamesTheToolsChat(t *testing.T) {
 	for _, c := range []struct{ surface, want string }{
 		{tools.SurfaceWatchman, "ask Watchman to do it again."},
-		{tools.SurfaceOrchestrator, reasonNoRetry},
+		{"orchestrator", reasonNoRetry},
 	} {
 		t.Run(c.surface, func(t *testing.T) {
 			d, _, reg := approvalRig(t, nil)
 			tl := &tools.Tool{Name: "both_chats", Access: tools.AccessWrite, NoRetry: true,
-				Surfaces:    []string{tools.SurfaceWatchman, tools.SurfaceOrchestrator},
+				Surfaces:    []string{tools.SurfaceWatchman, tools.SurfaceInboxTuning},
 				InputSchema: &jsonschema.Schema{Type: "object"},
 				Validate:    func(context.Context, *db.DB, json.RawMessage) error { return nil },
 				Execute:     func(context.Context, *db.DB, tools.Call) (any, error) { return nil, nil }}
@@ -134,10 +155,10 @@ func TestRetryAction_NoRetryNamesTheToolsChat(t *testing.T) {
 // the row's surface; today's note stays for every other one.
 func TestRetryNote_BySurface(t *testing.T) {
 	for surface, want := range map[string]string{
-		tools.SurfaceWatchman:     "ask Watchman to do it again.",
-		tools.SurfaceOrchestrator: "ask Tune to propose it again.",
-		"inbox_tuning":            "ask Tune to propose it again.",
-		"":                        "ask Tune to propose it again.",
+		tools.SurfaceWatchman: "ask Watchman to do it again.",
+		"orchestrator":        "ask Tune to propose it again.",
+		"inbox_tuning":        "ask Tune to propose it again.",
+		"":                    "ask Tune to propose it again.",
 	} {
 		if got := noRetryReason(surface); got != want {
 			t.Errorf("surface %q: %q, want %q", surface, got, want)

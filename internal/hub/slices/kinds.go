@@ -36,13 +36,10 @@ const (
 	// the goal with its criteria, the merging setting (#2732).
 	KindWatchmanSession Kind = "watchman_session"
 
-	// KindOrchestratorFeed, KindOrchestratorSetup and KindOrchestratorChat
-	// are a workbench's orchestrator (#2731): the Watchman's log and the
-	// merge cards, the setup card, and the owner's chat with the Now card
-	// (published only under "allowed", while a phone holds the chat grant).
+	// KindOrchestratorFeed and KindOrchestratorSetup are a workbench's
+	// Watchman (#2731): its log with the merge cards, and the setup card.
 	KindOrchestratorFeed  Kind = "orchestrator_feed"
 	KindOrchestratorSetup Kind = "orchestrator_setup"
-	KindOrchestratorChat  Kind = "orchestrator_chat"
 
 	// KindUsage is the tower's plan limits and AI spend (#2819): one
 	// record, usage-tower, published only under "allowed".
@@ -59,9 +56,16 @@ var AllKinds = []Kind{
 	"session_timeline", KindAskAlert, "permission_request", KindSessionChat, KindChatList, KindChatFeed,
 	KindChatPage, KindChatSearch, KindInboxFolder, KindInboxCard, KindInboxBriefDay, KindTuneFeed,
 	KindWatchmanSession,
-	KindOrchestratorFeed, KindOrchestratorSetup, KindOrchestratorChat,
+	KindOrchestratorFeed, KindOrchestratorSetup,
 	KindUsage,
 }
+
+// RetiredKinds are kinds no source publishes any more whose records an
+// earlier build may have left on the relay: every wipe walks them besides
+// AllKinds, and the hub's housekeeping deletes them under any policy, so an
+// old phone falls back to waiting for the Mac instead of showing them.
+// orchestrator_chat is the project console's chat, removed in #3058.
+var RetiredKinds = []Kind{"orchestrator_chat"}
 
 // UrgentKinds is what the owner waits for at once (the Swift hub's
 // urgentKinds): a cycle diffs them before every other kind.

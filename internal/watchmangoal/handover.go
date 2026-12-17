@@ -86,7 +86,7 @@ type HandOverRequest struct {
 	// has no choice for. One still missing is ErrReviewsUnset, one that
 	// differs from the stored choice ErrReviewsChanged.
 	Reviews  map[string]string
-	Origin   string // owner_ui | owner_phone | orchestrator | cli
+	Origin   string // owner_ui | owner_phone | cli
 	Revision int    // of the goal the caller read; 0 = none
 	// OnlyArmed: a goal for a session Watchman already has. Without an arming
 	// row of its own by the write it is ErrTakenBack, so an edit never arms.
@@ -130,10 +130,9 @@ type TakeBackResult struct {
 // origins maps who asked to watchman_arming.armed_by and
 // watchman_goals.updated_by (which has no value for the terminal).
 var origins = map[string]struct{ armedBy, updatedBy string }{
-	"owner_ui":     {"desktop", "owner_ui"},
-	"owner_phone":  {"phone", "owner_phone"},
-	"orchestrator": {"orchestrator", "orchestrator"},
-	"cli":          {"cli", "owner_ui"},
+	"owner_ui":    {"desktop", "owner_ui"},
+	"owner_phone": {"phone", "owner_phone"},
+	"cli":         {"cli", "owner_ui"},
 }
 
 // write runs fn in one transaction between the read of the armed worktrees
@@ -447,11 +446,7 @@ func handOverTarget(d *db.DB, tx *sql.Tx, s session, r HandOverRequest) (id int6
 	if s.target.Valid {
 		return s.target.Int64, false, nil
 	}
-	actor := db.ActorOwner
-	if r.Origin == "orchestrator" {
-		actor = db.ActorAgent
-	}
-	ids, err := d.CreateWorkbenchTargetsTx(tx, s.workbench, actor, []db.WorkbenchTargetInput{{Title: strings.TrimSpace(r.Goal), FolderID: s.folderID}})
+	ids, err := d.CreateWorkbenchTargetsTx(tx, s.workbench, db.ActorOwner, []db.WorkbenchTargetInput{{Title: strings.TrimSpace(r.Goal), FolderID: s.folderID}})
 	if err != nil {
 		return 0, false, fmt.Errorf("making a target from the goal: %w", err)
 	}
@@ -585,35 +580,11 @@ func mergeChosen(tx *sql.Tx, workbench int64) error {
 // in the same transaction, then runs the arming effects. The goal, the
 // criteria and the instruction stay.
 func TakeBack(ctx context.Context, deps Deps, sessionID int64, origin string) (TakeBackResult, error) {
-	return takeBack(ctx, deps, sessionID, nil, origin)
-}
-
-// TakeBackIf is TakeBack only while the session's own arming row is the one
-// armed at armedAt, read in the same transaction: another armed_at (the
-// owner handed it over again since) is ErrStale, no own row ErrNotArmed;
-// either writes nothing. An undo of a hand-over takes back only its own.
-func TakeBackIf(ctx context.Context, deps Deps, sessionID int64, armedAt time.Time, origin string) (TakeBackResult, error) {
-	return takeBack(ctx, deps, sessionID, &armedAt, origin)
-}
-
-func takeBack(ctx context.Context, deps Deps, sessionID int64, armedAt *time.Time, origin string) (TakeBackResult, error) {
 	if _, ok := origins[origin]; !ok {
 		return TakeBackResult{}, fmt.Errorf("unknown take back origin %q", origin)
 	}
 	var res TakeBackResult
 	sync, err := deps.write(ctx, func(tx *sql.Tx) error {
-		if armedAt != nil {
-			at, err := ownArmedAt(tx, sessionID)
-			if errors.Is(err, sql.ErrNoRows) {
-				return fmt.Errorf("session %d %w", sessionID, ErrNotArmed)
-			}
-			if err != nil {
-				return err
-			}
-			if !at.Equal(*armedAt) {
-				return ErrStale
-			}
-		}
 		a, err := db.DeleteWatchmanArmingTx(tx, "session", sessionID)
 		if err != nil {
 			return err
