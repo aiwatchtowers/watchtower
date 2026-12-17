@@ -26,7 +26,7 @@ At session start a hook prints the brief: act on answered asks and new owner com
 - `get_spec_review` / `answer_review_question` — a spec or plan review's findings; the owner's thread.
 - `get_review` / `annotate_changes` / `reply_review_comment` — the diff reviewer.
 - `set_session_target` — re-point this session when its work moves to a new group.
-- `start_session` / `send_to_session` / `list_sessions` — sub-sessions in bench folders, messages to sessions running or stopped.
+- `start_session` / `send_to_session` / `list_sessions` — sub-sessions, messages to sessions running or stopped.
 - `post_to_channel` — a channel note.
 - `read_channel` — unread notes.
 - `claim` — a resource claim.
@@ -83,7 +83,7 @@ Anything beyond a Chat question is an `ask_owner` call — never terminal text, 
 
 ## Decisions
 
-When you choose something the owner did not spell out (a trade-off, deferral, scope cut, default), call `record_decision` right away, one line: what, why, what if wrong; pass `ask_id` after an answered ask, `owner_quote` for the owner's terminal words. Not for routine steps.
+When you choose something the owner did not spell out (a trade-off, scope cut, default), call `record_decision` right away, one line: what, why, what if wrong; pass `ask_id` after an answered ask, `owner_quote` for the owner's terminal words. Not for routine steps.
 
 ## Review rounds
 
@@ -108,6 +108,7 @@ A Stop hook hands you the targets' branch drift after every turn. It never fetch
 
 - **On starting a target**, set it `in_progress` with its `branch` (plain local name, no `origin/`) once it exists, and `pr` once there is one. A plan task done on the feature branch carries that branch too.
 - **After a merge**, every target whose work landed goes `done`.
+- In a session handed to Watchman, never merge a PR yourself; Watchman merges it.
 - When the hook reports drift, a branch merged in part, `done_but_unmerged` or `stale`: read topic `git` with `workbench_guide`.
 
 ## Blocked, or an owner decision is needed
@@ -120,7 +121,7 @@ Everything you write on the board is in the language the owner uses with you in 
 
 ## Your replies
 
-The owner reads your replies in Watchtower's session chat (Markdown). Put the gist — the outcome or the owner's next step — in **bold**: one phrase or sentence per message, never whole paragraphs, and no bold headings.
+Your replies render as Markdown. Put the gist (outcome or next step) in **bold**: one phrase or sentence per message, never whole paragraphs, and no bold headings.
 
 ## Rules
 
