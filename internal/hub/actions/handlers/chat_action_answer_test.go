@@ -6,6 +6,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/jsonschema-go/jsonschema"
 
@@ -404,4 +405,85 @@ func TestChatActionAnswer_RejectClosesAFailedRow(t *testing.T) {
 	if got := c.scalar(`SELECT status FROM agent_actions WHERE id = ?`, noRetry); got != "failed" {
 		t.Fatalf("NoRetry row %q", got)
 	}
+}
+
+// The always-on host's writer lease (AOH): the chat's action answers ask it
+// inside their own write, as inbox.act does.
+
+func (c *chatEnv) wantNotHolder(out actions.Outcome) {
+	c.t.Helper()
+	wantOutcome(c.t, out, wire.StatusFailed, reasonNotSupported)
+	if out.Result["code"] != "not_holder" {
+		c.t.Fatalf("result %+v", out.Result)
+	}
+}
+
+func TestChatActionAnswer_LostLeaseWritesNothing(t *testing.T) {
+	var lost atomic.Bool
+	c := newChatEnvHolder(t, false, func() bool { return !lost.Load() })
+	pending, sum := c.chatAction("fake_send", "pending")
+	rejectMe, _ := c.chatAction("fake_send", "pending")
+	unknown := c.failedChatAction("claude_ai_connector_call", "session ended while the call ran; outcome unknown")
+	lost.Store(true)
+
+	c.wantNotHolder(c.run("chat_action_answer", map[string]any{"action_id": pending, "decision": "approve", "args_sha256": sum}))
+	c.wantNotHolder(c.run("chat_action_answer", c.answer(rejectMe, "reject")))
+	c.wantNotHolder(c.run("chat_action_answer", c.answer(unknown, "dismiss")))
+	c.h.WaitChat()
+	if c.scalar(`SELECT status FROM agent_actions WHERE id = ?`, pending) != "pending" ||
+		c.scalar(`SELECT status FROM agent_actions WHERE id = ?`, rejectMe) != "pending" ||
+		c.scalar(`SELECT dismissed_at FROM agent_actions WHERE id = ?`, unknown) != "" {
+		t.Fatal("a write landed on a host without the lease")
+	}
+
+	// The lease back: the same answers go through.
+	lost.Store(false)
+	wantOutcome(t, c.run("chat_action_answer", c.answer(rejectMe, "reject")), wire.StatusApplied, "")
+}
+
+// A retry is answered before its background claim; a claim the lease fence
+// refuses leaves the row as it was (the only trace is the log: the phone
+// reads the row's state from its feed, there is no later outcome channel).
+func TestChatActionAnswer_RetryClaimRefusedByTheLeaseLeavesTheRow(t *testing.T) {
+	var lost atomic.Bool
+	c := newChatEnvHolder(t, false, func() bool { return !lost.Load() })
+	id := c.failedChatAction("fake_send", "jira: 503")
+	lost.Store(true)
+	out := c.run("chat_action_answer", c.answer(id, "retry"))
+	wantOutcome(t, out, wire.StatusApplied, "")
+	c.h.WaitChat()
+	if got := c.scalar(`SELECT status FROM agent_actions WHERE id = ?`, id); got != "failed" {
+		t.Fatalf("status %q: the refused claim changed the row", got)
+	}
+	if got := c.scalar(`SELECT error FROM agent_actions WHERE id = ?`, id); got != "jira: 503" {
+		t.Fatalf("error %q", got)
+	}
+}
+
+// A stuck row's retry writes before the claim (executing → failed): the
+// fence refuses that write, answered not_holder, the row still executing.
+func TestChatActionAnswer_RetryOfAStuckRowRefusedByTheLease(t *testing.T) {
+	var lost atomic.Bool
+	c := newChatEnvHolder(t, false, func() bool { return !lost.Load() })
+	id, _ := c.chatAction("fake_send", "executing")
+	if _, err := c.db.Exec(`UPDATE agent_actions SET context_type = ?, decided_at = ? WHERE id = ?`,
+		db.InboxButtonContextType, c.now.Add(-time.Hour).UTC().Format(time.RFC3339Nano), id); err != nil {
+		t.Fatal(err)
+	}
+	lost.Store(true)
+	out := c.run("chat_action_answer", c.answer(id, "retry"))
+	c.h.WaitChat()
+	c.wantNotHolder(out)
+	if c.scalar(`SELECT status FROM agent_actions WHERE id = ?`, id) != "executing" {
+		t.Fatal("row moved")
+	}
+}
+
+// An unlinked install (no lease probe) is unchanged: the same answers run.
+func TestChatActionAnswer_UnlinkedHostIsUnfenced(t *testing.T) {
+	c := newChatEnvHolder(t, false, nil)
+	id := c.failedChatAction("claude_ai_connector_call", "session ended while the call ran; outcome unknown")
+	wantOutcome(t, c.run("chat_action_answer", c.answer(id, "dismiss")), wire.StatusApplied, "")
+	pending, _ := c.chatAction("fake_send", "pending")
+	wantOutcome(t, c.run("chat_action_answer", c.answer(pending, "reject")), wire.StatusApplied, "")
 }

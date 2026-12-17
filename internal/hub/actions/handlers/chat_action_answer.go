@@ -11,6 +11,7 @@ import (
 	"watchtower/internal/hub/actions"
 	"watchtower/internal/inboxfeed"
 	"watchtower/internal/tools"
+	"watchtower/internal/tower"
 	"watchtower/internal/tower/api"
 )
 
@@ -75,14 +76,22 @@ func (h *Handlers) chatActionAnswer(ctx context.Context, r actions.Request) acti
 		if reg == nil {
 			reg = tools.New(h.d.DB)
 		}
+		// Every decision write below, and Apply's claim, asks the writer
+		// lease inside its own transaction (always-on host: the phone's
+		// answer may reach a host that lost the lease since it was routed).
+		fence := h.leaseFence()
+		reg = reg.Fenced(fence)
 		switch decision {
 		case "retry":
-			return h.chatActionRetry(reg, id, h.d.Clock())
+			return h.chatActionRetry(reg, h.d.DB.WithWriteFence(fence), id, h.d.Clock())
 		case "dismiss":
-			return chatActionDismiss(h.d.DB, reg, id)
+			return chatActionDismiss(h.d.DB.WithWriteFence(fence), reg, id)
 		}
 		if decision == "reject" {
 			ok, err := reg.Reject(id)
+			if o, held := notHolderOutcome(err); held {
+				return o
+			}
 			if err != nil {
 				log.Printf("hub chat: rejecting action %d failed (%s)", id, errClass(err))
 				return failed(reasonWriteFailed, chatWriteFailedMessage)
@@ -107,6 +116,9 @@ func (h *Handlers) chatActionAnswer(ctx context.Context, r actions.Request) acti
 		case errors.Is(err, tools.ErrNotFound):
 			return failed(reasonNotFound, chatActionGoneMessage)
 		case err != nil:
+			if o, held := notHolderOutcome(err); held {
+				return o
+			}
 			var v *tools.ValidationError
 			if errors.As(err, &v) {
 				return failed(reasonConflict, v.Msg)
@@ -147,6 +159,14 @@ func validChatDecision(d string) bool {
 func (h *Handlers) chatApply(reg *tools.Registry, id int64) bool {
 	return h.chatAsync("chat_action_apply", func(ctx context.Context) {
 		if _, err := reg.Apply(ctx, id); err != nil {
+			if _, held := notHolderOutcome(err); held {
+				// The answer was "approved"/"applying" before this claim: the
+				// lease was lost in between. The row is untouched (still
+				// approved or failed) for the holder's Retry; the phone sees
+				// it unchanged in its feed. There is no other channel.
+				log.Printf("hub chat: action %d not run: this host lost the writer lease before its claim", id)
+				return
+			}
 			log.Printf("hub chat: action %d approved, its run failed (%s)", id, errClass(err))
 		}
 	})
@@ -155,8 +175,8 @@ func (h *Handlers) chatApply(reg *tools.Registry, id int64) bool {
 // chatActionRetry is the retry decision: inbox.act's retry rule
 // (inboxfeed.RetryAction), then the run after the answer, as approve does.
 // Already running or applied answers not_pending with the row's state.
-func (h *Handlers) chatActionRetry(reg *tools.Registry, id int64, now time.Time) actions.Outcome {
-	row, res, run, err := inboxfeed.RetryAction(h.d.DB, reg, id, now)
+func (h *Handlers) chatActionRetry(reg *tools.Registry, d *db.DB, id int64, now time.Time) actions.Outcome {
+	row, res, run, err := inboxfeed.RetryAction(d, reg, id, now)
 	if err != nil {
 		return chatActionRefusal("retrying", id, err)
 	}
@@ -187,6 +207,9 @@ func chatActionDismiss(d *db.DB, reg *tools.Registry, id int64) actions.Outcome 
 // chatActionRefusal maps an inboxfeed refusal onto the chat's reasons and
 // sentences; any other error is a write failure (its class logged).
 func chatActionRefusal(verb string, id int64, err error) actions.Outcome {
+	if o, ok := notHolderOutcome(err); ok {
+		return o
+	}
 	var r *inboxfeed.ActionRefusal
 	if !errors.As(err, &r) {
 		log.Printf("hub chat: %s action %d failed (%s)", verb, id, errClass(err))
@@ -200,6 +223,28 @@ func chatActionRefusal(verb string, id int64, err error) actions.Outcome {
 	default:
 		return failed(reasonChanged, chatChangedMessage)
 	}
+}
+
+// leaseFence is the writer-lease fence of this hub's chat action writes
+// (tower.HubFence); nil without a tower, or one that never checks the lease.
+func (h *Handlers) leaseFence() func() error {
+	if h.d.Tower == nil {
+		return nil
+	}
+	return h.d.Tower.HubFence()
+}
+
+// notHolderOutcome is the answer for a write the lease fence refused: the
+// tower's sentence with result.code not_holder, as inbox_act answers it;
+// nothing was written.
+func notHolderOutcome(err error) (actions.Outcome, bool) {
+	var r *tower.RefusalError
+	if !errors.As(err, &r) || r.Code != api.CodeNotHolder {
+		return actions.Outcome{}, false
+	}
+	o := failed(reasonNotSupported, r.Sentence)
+	o.Result = map[string]any{"code": string(r.Code)}
+	return o, true
 }
 
 // chatActionSettled is the answer for a row that is no longer pending: its

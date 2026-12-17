@@ -85,6 +85,24 @@ func (c *Ctx) HolderFence() error {
 	return nil
 }
 
+// HubFence is the writer-lease fence of a write a hub action handler makes
+// outside any tower call (the chat's action answers): the same refusal as
+// Ctx.HolderFence, asked inside that write's transaction. nil when the tower
+// has no Options.Holder (a host that never checks the lease), so such a
+// write stays the single autocommit statement it is.
+func (t *Tower) HubFence() func() error {
+	h := t.opts.Holder
+	if h == nil {
+		return nil
+	}
+	return func() error {
+		if h() {
+			return nil
+		}
+		return &RefusalError{Code: api.CodeNotHolder, Sentence: notHolderSentence}
+	}
+}
+
 // holderCheck refuses a Spec.Replicated write from the hub while
 // Options.Holder says this host does not hold the writer lease.
 func (c *Ctx) holderCheck() *RefusalError {
