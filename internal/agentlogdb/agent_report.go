@@ -179,21 +179,30 @@ func (d *DB) agentReportByUUIDs(ctx context.Context, uuids []string, query strin
 // order, so it compares instants through julianday (as OwnerTurnTimes does);
 // a ts that does not parse is left out of a bounded sum.
 func (d *DB) AgentCostAll(ctx context.Context, since, until time.Time) (float64, error) {
-	bound := func(t time.Time) string {
-		if t.IsZero() {
-			return ""
-		}
-		return t.UTC().Format(time.RFC3339Nano)
-	}
-	lo, hi := bound(since), bound(until)
+	q, args := agentCostAllQuery(since, until)
 	var usd float64
-	err := d.QueryRowContext(ctx, `SELECT COALESCE(SUM(cost_usd), 0) FROM agent_log_events
-		WHERE kind = 'api_call' AND (? = '' OR julianday(ts) >= julianday(?)) AND (? = '' OR julianday(ts) <= julianday(?))`,
-		lo, lo, hi, hi).Scan(&usd)
-	if err != nil {
+	if err := d.QueryRowContext(ctx, q, args...).Scan(&usd); err != nil {
 		return 0, fmt.Errorf("agent cost all: %w", err)
 	}
 	return usd, nil
+}
+
+// agentCostAllQuery is AgentCostAll's query. ts keeps the transcript's
+// spelling (any offset, any fraction), so the exact test is julianday; the
+// coarse text range a day wider on each side (no offset moves an instant by
+// a day) lets idx_agent_log_events_kind_ts narrow the scan first.
+func agentCostAllQuery(since, until time.Time) (string, []any) {
+	q := `SELECT COALESCE(SUM(cost_usd), 0) FROM agent_log_events WHERE kind = 'api_call'`
+	var args []any
+	if !since.IsZero() {
+		q += ` AND ts >= ? AND julianday(ts) >= julianday(?)`
+		args = append(args, since.UTC().AddDate(0, 0, -1).Format(time.RFC3339), since.UTC().Format(time.RFC3339Nano))
+	}
+	if !until.IsZero() {
+		q += ` AND ts <= ? AND julianday(ts) <= julianday(?)`
+		args = append(args, until.UTC().AddDate(0, 0, 1).Format(time.RFC3339), until.UTC().Format(time.RFC3339Nano))
+	}
+	return q, args
 }
 
 // AgentReportContextParts returns the baseline parts of the given sessions,

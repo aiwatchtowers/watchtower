@@ -237,7 +237,7 @@ func TestAgentsReportJSON_PinnedKeys(t *testing.T) {
 	require.NoError(t, json.Unmarshal(wt["weekly_share"], &weeks))
 	assert.Equal(t, []string{"instructions", "not_measured", "output", "tooling", "work"}, mapKeys(categories))
 	assert.Equal(t, []string{"brief_usd", "own_ai", "share", "tools_usd", "weekly_share"}, mapKeys(wt))
-	assert.Equal(t, []string{"agents_all_usd", "share", "usd"}, mapKeys(ownAI))
+	assert.Equal(t, []string{"agents_all_usd", "share", "since", "usd"}, mapKeys(ownAI))
 	require.Len(t, weeks, 8)
 	assert.Equal(t, []string{"share", "week"}, mapKeys(weeks[0]))
 	require.NotEmpty(t, writes, "the fixture's session writes the cache, so the row keys are pinned")

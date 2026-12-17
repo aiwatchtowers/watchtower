@@ -46,6 +46,10 @@ type OwnAICost struct {
 	USD          float64 `json:"usd"`
 	AgentsAllUSD float64 `json:"agents_all_usd"`
 	Share        float64 `json:"share"` // USD / (USD + AgentsAllUSD)
+	// Since is the local YYYY-MM-DD the sums start from: the period's
+	// start, or db.LLMPruneCutoff (local midnight of today − 89 days, the
+	// oldest day llm_calls keeps) when the period starts earlier.
+	Since string `json:"since"`
 }
 
 // share is part / whole, 0 when whole is not above zero (never NaN or Inf).
@@ -93,6 +97,7 @@ func (ov *Overview) AddSpend(ctx context.Context, main *db.DB, al *agentlogdb.DB
 	if since.After(from) {
 		from = since
 	}
+	wt.OwnAI.Since = from.In(loc).Format(time.DateOnly)
 	if wt.OwnAI.USD, err = main.LLMOwnCost(ctx, from, now); err != nil {
 		return err
 	}

@@ -263,6 +263,7 @@ final class AgentReportDecodingTests: XCTestCase {
         XCTAssertEqual(spend.watchtower.ownAI.usd, 1.25)
         XCTAssertEqual(spend.watchtower.ownAI.agentsAllUSD, 15.5)
         XCTAssertEqual(spend.watchtower.ownAI.share, 1.25 / 16.75, accuracy: 1e-9)
+        XCTAssertEqual(spend.watchtower.ownAI.since, "2026-10-01")
         let ctx = try XCTUnwrap(ov.context)
         XCTAssertNotNil(ctx.baseline?.parts?.first?.costUSD)
         XCTAssertNotNil(ctx.growth?.first?.costUSD)
@@ -281,7 +282,8 @@ final class AgentReportDecodingTests: XCTestCase {
         XCTAssertEqual(spend.cacheWrites, [AgentCacheWriteRow(reason: "pause_5m", writes: 2, tokens: 9000, costUSD: 0.5)])
         XCTAssertEqual(spend.watchtower.briefUSD, 0.75)
         XCTAssertEqual(spend.watchtower.weeklyShare, [AgentWeekShare(week: "2026-11-09", share: 0.2)])
-        XCTAssertEqual(spend.watchtower.ownAI, AgentOwnAICost(usd: 1, agentsAllUSD: 9, share: 0.1))
+        XCTAssertEqual(spend.watchtower.ownAI, AgentOwnAICost(usd: 1, agentsAllUSD: 9, share: 0.1, since: nil),
+                       "an older CLI's own_ai has no since")
         let row = try JSONDecoder().decode(AgentGrowthRow.self, from: Data(#"""
         {"source":"Bash","tokens":100,"share":0.5,"cost_usd":2,
          "split":[{"kind":"code_read","tokens":60,"cost_usd":1.5},{"kind":"other","tokens":40,"cost_usd":0.5}]}

@@ -148,7 +148,7 @@ Session start and subagent start stay separate columns, as in the mockup. `prefi
   "cache_writes": [{"reason":"new_content","writes":0,"tokens":0,"cost_usd":0}],
   "watchtower": {"tools_usd":0,"brief_usd":0,"share":0,
                  "weekly_share":[{"week":"2026-11-09","share":0}],
-                 "own_ai": {"usd":0,"agents_all_usd":0,"share":0}}
+                 "own_ai": {"usd":0,"agents_all_usd":0,"share":0,"since":"2026-11-09"}}
 }
 ```
 
@@ -162,7 +162,8 @@ Session start and subagent start stay separate columns, as in the mockup. `prefi
 
 - `share` = (`tools_usd` + `brief_usd`) / this workbench's agent cost for the period.
 - `weekly_share` covers the last 8 weeks of the same share, from `agent_log_events`, which is kept forever.
-- `own_ai.usd` reads `llm_calls` in watchtower.db for the period (at most 30 days, inside the 90-day retention). `own_ai.agents_all_usd` is the agent cost of every workbench with events in `agent_log_events` for the same period (analytics on or off, deleted included), and `own_ai.share` = usd / (usd + agents_all_usd).
+- `own_ai.usd` reads `llm_calls` in watchtower.db for the period (at most 30 days, inside the ledger's retention: `llm_calls` keeps the days from local midnight of today − 89 days, `db.LLMPruneCutoff`). `own_ai.agents_all_usd` is the agent cost of every workbench with events in `agent_log_events` for the same period (analytics on or off, deleted included), and `own_ai.share` = usd / (usd + agents_all_usd).
+- `own_ai.since`: the first local day the own-AI sums cover: the period's start, or today − 89 days (`db.LLMPruneCutoff`) when the period starts earlier.
 
 Every key is added; none is renamed or removed.
 

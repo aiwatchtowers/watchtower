@@ -303,3 +303,18 @@ func TestAgentCostAll_MixedTSFormats(t *testing.T) {
 	require.NoError(t, err)
 	assert.InDelta(t, 1+2+4+8+3200, got, 1e-9)
 }
+
+// AgentCostAll's bounded sum range-scans idx_agent_log_events_kind_ts (the
+// coarse text range on ts), never walks every api_call row.
+func TestAgentCostAll_UsesKindTSIndex(t *testing.T) {
+	d := openTestDB(t)
+	since := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	for _, c := range []struct {
+		name         string
+		since, until time.Time
+	}{{"both bounds", since, since.AddDate(0, 0, 30)}, {"since only", since, time.Time{}}, {"until only", time.Time{}, since}} {
+		q, args := agentCostAllQuery(c.since, c.until)
+		plan := explainDetails(t, d, q, args...)
+		assert.Contains(t, plan, "USING INDEX idx_agent_log_events_kind_ts (kind=? AND ts", c.name)
+	}
+}

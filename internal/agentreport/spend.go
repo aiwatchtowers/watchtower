@@ -285,8 +285,8 @@ func SpendBySession(sessions []agentlogdb.AgentReportSession, events map[string]
 }
 
 // walkSpend is the one spend walk of a report: every session keyed by uuid,
-// its period part counting the calls in [from, to] (zero = open; earlier
-// calls only rebuild the context), for the hints C4–C5, which read any agent's
+// counting the calls in [from, to] only (zero = open; earlier calls only
+// rebuild the context), for the hints C4–C5, which read any agent's
 // session (a Codex rollout too: its Bash results and cache writes are in its
 // events) but an old-format one (parser v1: its events miss what they need).
 // The context block's costs (total) are the sum over the sessions it measures
@@ -483,7 +483,7 @@ func (w *spendWalk) call(sid string, ln *spendLane, e agentlogdb.AgentReportEven
 		delta := ctx - ctxTokens(ln.ls.prev)
 		growth := splitGrowth(&ln.ls, delta, max(ln.ls.prev.OutputTokens-ln.ls.prev.ThinkingTokens, 0))
 		for _, p := range growth {
-			if p.tool != nil && p.tool.name == "Bash" {
+			if p.tool != nil && p.tool.name == "Bash" && w.inWindow(e.TS) {
 				d.bashTokens[bashKind(p.tool.target)] += p.tokens
 			}
 		}
@@ -590,7 +590,15 @@ func growthSeg(p growthPart) seg {
 
 // charge adds one call's cost to d (see Spend) and its cache writes to the
 // reasons' rows.
+//
+// A call outside the walk's window [from, to] is not charged: the calls
+// before it only rebuild the context (call keeps the composition), so the
+// categories, the tags and the cache writes count the window's calls, the
+// same calls as the report's totals (assemble).
 func (w *spendWalk) charge(d *DaySpend, e agentlogdb.AgentReportEvent, c *composition, reasons [numReasons]int64) {
+	if !w.inWindow(e.TS) {
+		return
+	}
 	for i, t := range reasons {
 		if t > 0 {
 			d.writes[i].Writes++
@@ -601,7 +609,6 @@ func (w *spendWalk) charge(d *DaySpend, e agentlogdb.AgentReportEvent, c *compos
 	if cost == 0 {
 		return
 	}
-	in := w.inWindow(e.TS)
 	r, known := pricing.Rates(cmp.Or(e.Model, e.Name))
 	if !known {
 		d.Categories.NotMeasured += cost
@@ -663,9 +670,7 @@ func (w *spendWalk) charge(d *DaySpend, e agentlogdb.AgentReportEvent, c *compos
 			d.Tags.WTBrief += v
 		case tagBashRead:
 			d.Tags.BashRead += v
-			if in {
-				d.period.bashRead += v
-			}
+			d.period.bashRead += v
 		case tagBashOther:
 			d.Tags.BashOther += v
 		}
@@ -690,10 +695,8 @@ func (w *spendWalk) charge(d *DaySpend, e agentlogdb.AgentReportEvent, c *compos
 		o5 := max(min(pos+t, m5)-max(pos, h1), 0)
 		v := (o1*r.CacheWrite1h + o5*r.CacheWrite5m) * f
 		d.writes[i].CostUSD += v
-		if in {
-			d.period.writes[i] += v
-			d.period.atRead[i] += (o1 + o5) * r.CacheRead * f
-		}
+		d.period.writes[i] += v
+		d.period.atRead[i] += (o1 + o5) * r.CacheRead * f
 		pos += t
 	}
 }

@@ -585,9 +585,12 @@ package struct AgentOwnAICost: Decodable, Equatable, Sendable {
     package let usd: Double
     package let agentsAllUSD: Double
     package let share: Double
+    /// The local YYYY-MM-DD the sums start from (the llm_calls retention
+    /// clamps it); nil from a CLI older than the field.
+    package let since: String?
 
     enum CodingKeys: String, CodingKey {
-        case usd, share
+        case usd, share, since
         case agentsAllUSD = "agents_all_usd"
     }
 }

@@ -19,7 +19,12 @@ CREATE TABLE agent_log_disk_snapshots (
   project_id INTEGER NOT NULL, day TEXT NOT NULL,
   claude_md_bytes INTEGER NOT NULL, claude_md_lines INTEGER NOT NULL, rules_bytes INTEGER NOT NULL,
   PRIMARY KEY (project_id, day));
+-- The own-AI share's denominator (AgentCostAll) sums every workbench's
+-- api_call cost over a time range: a range scan on (kind, ts) instead of
+-- every api_call row.
+CREATE INDEX IF NOT EXISTS idx_agent_log_events_kind_ts ON agent_log_events(kind, ts);
 
 -- +goose Down
+DROP INDEX IF EXISTS idx_agent_log_events_kind_ts;
 DROP TABLE agent_log_disk_snapshots;
 DROP TABLE agent_log_daily;

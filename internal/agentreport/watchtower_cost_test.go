@@ -133,7 +133,7 @@ func TestSpend_EmptyPeriod(t *testing.T) {
 	assert.Zero(t, s.Watchtower.ToolsUSD)
 	assert.Zero(t, s.Watchtower.BriefUSD)
 	assert.Zero(t, s.Watchtower.Share)
-	assert.Equal(t, OwnAICost{}, s.Watchtower.OwnAI)
+	assert.Equal(t, OwnAICost{Since: "2026-09-30"}, s.Watchtower.OwnAI, "zero sums, never NaN; the window still has its first day")
 	require.Len(t, s.Watchtower.WeeklyShare, shareWeeks)
 	for _, w := range s.Watchtower.WeeklyShare {
 		assert.Zero(t, w.Share)
@@ -192,6 +192,9 @@ func TestWatchtowerCost_OwnAICutoffIsLocal(t *testing.T) {
 	}))
 	ov := reportOverview(t, d, wb, time.Time{}, now, AgentAll, loc)
 	assert.InDelta(t, 1, ov.Spend.Watchtower.OwnAI.USD, 1e-9, "only the call after local midnight of the cutoff day")
+	assert.Equal(t, "2026-07-31", ov.Spend.Watchtower.OwnAI.Since, "the retention clamps the window to the local cutoff day")
+	ov = reportOverview(t, d, wb, now.Add(-24*time.Hour), now, AgentAll, loc)
+	assert.Equal(t, "2026-10-27", ov.Spend.Watchtower.OwnAI.Since, "a period inside the retention starts the window")
 }
 
 // A Codex root's child rollouts write calls past the root's ended_at: the
@@ -240,4 +243,69 @@ func TestBuildOverview_NoSpendWithoutAddSpend(t *testing.T) {
 	require.NoError(t, ov.AddSpend(context.Background(), d.DB, d.al, t0.Add(-time.Hour), t0.Add(time.Hour), time.UTC))
 	assert.InDelta(t, ov.Totals.CostUSD, sumCategories(ov.Spend.Categories), 1e-9)
 	assert.InDelta(t, 1, ov.Spend.Watchtower.OwnAI.USD, 1e-9)
+}
+
+// Review round 2: a session that started 3 days before --since (--days 1)
+// counts only its calls inside the period, in the totals and in the spend
+// block alike; its earlier call only rebuilds the context, so the Watchtower
+// tool's result still lands in the in-period call's Tooling, and the earlier
+// call's session_start write is not in cache_writes.
+func TestSpend_SessionStartedBeforeSince(t *testing.T) {
+	d, wb := buildDB(t)
+	since := t0.AddDate(0, 0, 5) // a Tuesday; the session starts the Saturday before, a week earlier
+	now := since.Add(24 * time.Hour)
+	start := since.Add(-72 * time.Hour)
+	id, path := "straddle", "/tmp/x/straddle.jsonl"
+	ts := func(at time.Time) string { return at.UTC().Format(tsLayout) }
+	evs := []agentlogdb.AgentLogEvent{
+		{Key: "o:" + id, Kind: "owner_turn", Trigger: "owner", TS: ts(start)},
+		{Key: "a1:" + id, Kind: "api_call", Name: "claude-opus-5-5", InputTokens: 1000, CacheWrite5mTokens: 1000, OutputTokens: 10,
+			CostUSD: 1, TS: ts(start.Add(time.Second))},
+		{Key: "tool:" + id + "-t1", Kind: "tool", Name: "mcp__watchtower-workbench__get_target", Target: "#1", Outcome: "pending",
+			TS: ts(start.Add(2 * time.Second))},
+		{Key: "a2:" + id, Kind: "api_call", Name: "claude-opus-5-5", InputTokens: 3000, CacheWrite5mTokens: 2000, OutputTokens: 10,
+			CostUSD: 2, TS: ts(since.Add(2 * time.Hour))},
+	}
+	for i := range evs {
+		evs[i].SessionUUID, evs[i].SrcPath, evs[i].SrcOffset = id, path, int64(i)
+	}
+	size := int64(8000)
+	_, err := d.al.ApplyAgentLogBatch(agentlogdb.AgentLogBatch{
+		File: agentlogdb.AgentLogFile{Path: path, Agent: "claude", ReadOffset: 10, ParserVersion: 4}, ExpectOffset: -1,
+		Sessions: []agentlogdb.AgentLogSession{{SessionUUID: id, Agent: "claude", ProjectID: &wb, FolderPath: "/w", HomeCWD: "/w",
+			SourcePath: path, StartedAt: ts(start), EndedAt: ts(since.Add(2 * time.Hour)), Model: "claude-opus-5-5"}},
+		Events:      evs,
+		ToolResults: []agentlogdb.AgentToolResult{{ToolUseID: id + "-t1", TS: ts(start.Add(2 * time.Second)), Outcome: "ok", ResultBytes: &size}},
+	})
+	require.NoError(t, err)
+
+	ov := reportOverview(t, d, wb, since, now, AgentAll, time.UTC)
+	require.Len(t, ov.Sessions, 1)
+	assert.InDelta(t, 3, ov.Sessions[0].CostUSD, 1e-9, "the session row keeps its every call")
+	assert.InDelta(t, 2, ov.Totals.CostUSD, 1e-9, "the totals count the period's call only")
+	assert.Equal(t, int64(3000), ov.Totals.Tokens.Input)
+	assert.Equal(t, int64(2000), ov.Totals.Tokens.CacheWrite5m)
+	assert.InDelta(t, ov.Totals.CostUSD, sumCategories(ov.Spend.Categories), 1e-9, "the categories add up to the period's cost")
+	wt := ov.Spend.Watchtower
+	assert.Positive(t, wt.ToolsUSD, "the earlier call rebuilt the context the tool's result grew")
+	assert.InDelta(t, (wt.ToolsUSD+wt.BriefUSD)/2, wt.Share, 1e-9)
+	var reasons []string
+	var writes int64
+	for _, r := range ov.Spend.CacheWrites {
+		reasons = append(reasons, r.Reason)
+		writes += r.Tokens
+	}
+	assert.Equal(t, []string{"pause_1h"}, reasons, "the earlier call's session_start write is outside the period")
+	assert.Equal(t, int64(2000), writes)
+	assert.InDelta(t, 0, wt.OwnAI.AgentsAllUSD-2, 1e-9, "every workbench's cost in the period counts the same call")
+
+	// The weekly share buckets the same calls by week: the period's week
+	// holds the in-period call only, its share the period's share.
+	weeks := map[string]float64{}
+	for _, w := range wt.WeeklyShare {
+		weeks[w.Week] = w.Share
+	}
+	assert.InDelta(t, wt.Share, weeks[weekStart(since.Add(2*time.Hour)).Format(time.DateOnly)], 1e-9)
+	assert.Contains(t, weeks, weekStart(start).Format(time.DateOnly), "the earlier call is in its own week")
+	assert.NotEqual(t, weekStart(start), weekStart(since))
 }

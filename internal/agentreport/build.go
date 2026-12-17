@@ -153,7 +153,11 @@ type built struct {
 }
 
 // assemble models every session of sessions; allEvents are keyed by uuid.
-func assemble(sessions []agentlogdb.AgentReportSession, allEvents map[string][]agentlogdb.AgentReportEvent) built {
+// A row counts its session's every call; the totals count the calls in
+// [from, to] only (zero = open; a ts that does not parse is inside), the
+// window the spend walk charges, so the spend categories add up to them.
+func assemble(sessions []agentlogdb.AgentReportSession, allEvents map[string][]agentlogdb.AgentReportEvent, from, to time.Time) built {
+	w := spendWalk{from: from, to: to}
 	b := built{
 		rows: []SessionRow{}, views: map[string]SessionView{}, events: map[string][]agentlogdb.AgentReportEvent{},
 		segments: map[string][]Segment{}, time: map[string]TimeSplit{}, subs: map[string]Subagents{}, lanes: map[string][]Lane{},
@@ -169,7 +173,6 @@ func assemble(sessions []agentlogdb.AgentReportSession, allEvents map[string][]a
 			case "api_call":
 				row.CostUSD += e.CostUSD
 				if e.CostEstimated {
-					b.totals.CostEstimatedCalls++
 					row.CostEstimatedCalls++
 				}
 				in += e.InputTokens
@@ -177,6 +180,17 @@ func assemble(sessions []agentlogdb.AgentReportSession, allEvents map[string][]a
 				read += e.CacheReadTokens
 				w5m += e.CacheWrite5mTokens
 				w1h += e.CacheWrite1hTokens
+				if w.inWindow(e.TS) {
+					if e.CostEstimated {
+						b.totals.CostEstimatedCalls++
+					}
+					b.totals.CostUSD += e.CostUSD
+					b.totals.Tokens.Input += e.InputTokens
+					b.totals.Tokens.Output += e.OutputTokens
+					b.totals.Tokens.CacheRead += e.CacheReadTokens
+					b.totals.Tokens.CacheWrite5m += e.CacheWrite5mTokens
+					b.totals.Tokens.CacheWrite1h += e.CacheWrite1hTokens
+				}
 			case "compaction":
 				compactions++
 			case "pr_link":
@@ -186,12 +200,6 @@ func assemble(sessions []agentlogdb.AgentReportSession, allEvents map[string][]a
 			}
 		}
 		b.totals.Sessions++
-		b.totals.CostUSD += row.CostUSD
-		b.totals.Tokens.Input += in
-		b.totals.Tokens.Output += out
-		b.totals.Tokens.CacheRead += read
-		b.totals.Tokens.CacheWrite5m += w5m
-		b.totals.Tokens.CacheWrite1h += w1h
 		if !s.OldFormat {
 			ts, segs := SessionTime(evs)
 			sa, lanes := SessionSubagents(evs)
@@ -299,7 +307,7 @@ func BuildOverview(main *db.DB, al *agentlogdb.DB, workbenchID int64, since, now
 		return nil, err
 	}
 	allEvents := eventsByUUID(events)
-	b := assemble(sessions, allEvents)
+	b := assemble(sessions, allEvents, since, now)
 	wb, err := main.GetWorkbench(workbenchID)
 	if err != nil {
 		return nil, err
@@ -446,7 +454,7 @@ func BuildSession(main *db.DB, al *agentlogdb.DB, workbenchID int64, sessionUUID
 		return nil, err
 	}
 	by := eventsByUUID(events)
-	b := assemble(all[i:i+1], by)
+	b := assemble(all[i:i+1], by, time.Time{}, time.Time{})
 	det := &SessionDetail{Session: b.rows[0], Time: b.time[sessionUUID], Subagents: b.subs[sessionUUID],
 		Lanes: []Lane{}, Commands: nonNil(Commands(b.events[sessionUUID]))}
 	if segs, ok := b.segments[sessionUUID]; ok {
