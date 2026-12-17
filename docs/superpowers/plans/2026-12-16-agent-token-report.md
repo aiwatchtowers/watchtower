@@ -275,7 +275,7 @@ Use the `add-migration` skill.
 - `AgentAnalyticsActions` gains `openHistory: () -> Void`.
 - `AgentAnalyticsSpendView(spend: AgentReport.Spend, totalCost: Double)` hides itself when `spend == nil` in the overview (older CLI, F9).
 - Donut: Swift Charts `SectorMark`, 180 pt, inner radius ratio 0.62, centre label total cost; "Not measured" sector only when > 0 (D15). Cache columns: `BarMark` per reason in the spec's order, `prefix_changed` only when > 0 (D18), tooltip "N writes · X tokens".
-- Watchtower card: this workbench's part (tools + brief, share, 8-week sparkline `LineMark`), separate line "All of Watchtower: $X · Y % of all agents' spend" (D12).
+- Watchtower card: this workbench's part (tools + brief, share, 8-week sparkline `LineMark`), separate line "All of Watchtower: $X · Y % of all AI spend" (D12).
 - Context switch: `@State var unit: Unit = .tokens` (`.tokens`, `.cost`), every number of the block flips; Bash row disclosure shows "code read (cat, sed, grep, …)" and "tests, builds, git".
 
 - [ ] **Step 1: Failing tests:** `AgentAnalyticsSpendViewTests`: hides Not measured at 0, shows it above 0; prefix_changed column hidden at 0; categories legend order Work, Output, Instructions, Tooling; `testZeroSpendShowsEmptyState` (all categories 0, `cache_writes: []`) → a `FeatureEmptyState`, no chart, and the Watchtower card's shares read "0 %" (no NaN). `AgentAnalyticsPaneViewTests`: no spend → none of the new cards; the switch flips a Bash row from tokens to $.

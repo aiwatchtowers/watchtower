@@ -49,6 +49,10 @@ Sections, each call in exactly one: **Watchtower** (surface `watchtower`, built-
 - The old **Usage** run-history tab and **Progress** drop their token and cost numbers and carry the one-line pointer "Tokens and cost: see the Watchtower tab".
 - Home → Numbers **AI spend**: `page_total` of `usage llm --since today --json`, or `--since week` while Numbers shows Week (only the shown period is read) (no second implementation in Swift), "—" while loading and on failure (never $0), refreshed when Home appears and every 5 min while visible, opens Usage → Watchtower.
 
+## Daily history (`llm_daily`, #3124)
+
+`llm_calls` keeps 90 days (the prune cuts at the local midnight of today minus 89 days, `db.LLMPruneCutoff`), so the History screen of agent analytics reads `llm_daily` for anything older. Migration 00244 adds it: one row per local day, `surface` and `purpose` (`process:<name>` when the purpose is empty, like `llmUsageRows`) with calls, the token split, `cost_usd` and `written_at`. `phaseLLMLedger` runs `db.RollupLLMDaily` at the first cycle of each local day, before the prune: it recomputes every finished day still in `llm_calls` (today is never written) in one short write transaction and upserts the rows. If the rollup fails the cycle skips the prune, so a call is never pruned before its day is rolled up (`TestAgentlog08_PruneWaitsForRollup`); nothing deletes from `llm_daily` (AGENTLOG-08). `db.LLMDaily` reads it; `watchtower agents history` sums the surfaces `watchtower` and `workbench` as "own AI". Prune order per cycle: import spools, roll up finished days, then prune. See `agent-analytics.md`.
+
 ## v1 limits
 
 - A call lost on both the spool and the fallback leaves only the `watchtower.log` line and stderr; when the log append fails too (the disk is the usual cause of all three) only stderr. The screen cannot count these.
