@@ -103,10 +103,10 @@ text: While a session is handed over, Watchman reports in its chat every two hou
 area: development
 level: power
 kind: feature
-since: next
+since: 0.33.0
 -->
 
-A handed-over session gets a progress report in its Watchman view (Mac) and session screen (iPhone): what moved, what is stuck, what Watchman did about it. It comes every two hours; change or turn it off under **Progress report** in the project's Watchman settings (Mac or iPhone), or with `watchtower watchman settings set --workbench N --key checkin_every --value 4h`. A report never acts on a session: a change to the goal, instructions or an agent's line is a card you approve. If it needs you, it asks; your answer brings the next report sooner. When away, your phone gets one notification per report ([iPhone alerts](iphone-alerts.md)). Reports stop when the goal is reached or taken back.
+A handed-over session gets a progress report in its Watchman view (Mac) and session screen (iPhone): what moved, what is stuck, what Watchman did about it. It comes every two hours; change or turn it off under **Progress report** in **Project Setup…** (Mac or iPhone), or with `watchtower watchman settings set --workbench N --key checkin_every --value 4h`. A report never acts on a session: a change to the goal, instructions or an agent's line is a card you approve. If it needs you, it asks; your answer brings the next report sooner. When away, your phone gets one notification per report ([iPhone alerts](iphone-alerts.md)). Reports stop when the goal is reached or taken back.
 
 ### Read the night's journal
 <!-- learn
@@ -116,7 +116,7 @@ text: Open **Inbox → Watchman** to see each night's decisions and what waits f
 area: development
 level: power
 kind: feature
-since: next
+since: 0.33.0
 replaces: [watchman-tab-journal]
 changed: The journal is back in the Inbox's **Watchman** entry.
 -->
@@ -131,7 +131,7 @@ text: In **Inbox → Watchman**, press **OK** on a decision you agree with, or *
 area: development
 level: power
 kind: feature
-since: next
+since: 0.33.0
 replaces: [watchman-tab-feedback]
 changed: The buttons are back in the Inbox's **Watchman** entry.
 -->

@@ -110,7 +110,16 @@ The header has **All**, **Claude Code** and **Codex** (when both agents have ses
 The **Tokens / Cost** switch in **Context** shows the baseline and growth in dollars.
 
 ## History
-<!-- learn: none -->
+<!-- learn
+id: agent-analytics-history
+title: See agent spend over time
+text: In a workbench's **Analytics**, click **History…** to see spend by day, week or month, with changes marked.
+area: development
+level: power
+kind: feature
+since: 0.33.0
+action: nav:projects
+-->
 
 **History…** next to the totals opens spend by day, week or month, per workbench or all of them, stacked by type, with the cost per session. Markers show changes to `CLAUDE.md`, rules or skills and accepted coach edits, and if the cost per session moved in the next 7 days ("too early to tell" under 5 sessions). **This workbench** shows every marker; **All workbenches** only coach decisions for every workbench. Each day is stored once it ends and outlives the transcripts; a day not yet stored shows $0 until a retry; late events of a stored day come a day later. Today is counted live; turning analytics off before it is stored can lose it.
 

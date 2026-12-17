@@ -3,10 +3,12 @@
 Each workbench decides what happens to a session's worktree after it ends, and which folders in it count as caches. This page is for anyone whose project builds into folders Watchtower does not know, or who wants cleanup switched down for one project.
 
 ## Why use it
+<!-- learn: none -->
 
 A Rust, Python or Gradle project leaves caches that cleanup used to keep forever. An agent's own output folder, such as `.derived-mobile`, kept a whole worktree on disk because git ignores it but Watchtower could not tell it from work. The **Worktrees** section of **Project setup** fixes both, per workbench.
 
 ## How it works
+<!-- learn: none -->
 
 Open **Project setup** and scroll to **Worktrees**, between **Board** and **Watchman**. It has three parts.
 
@@ -34,15 +36,26 @@ Any other git-ignored folder still keeps its worktree whole: that is how `.env` 
 The **On disk** line reads like "14 worktrees · 9 idle · caches 31 GB of 47 GB". It counts the linked worktrees of every repository this workbench's folders are in, hand-made ones too, so a repository two workbenches share is counted in each. It shows the worktrees, the idle ones, and how much of their size the caches take. A "≥" in front means the count stopped early. APFS clones are counted in full, so a cleanup may free less than the line suggests. **Clean Up…** opens [Clean Up](worktrees-and-cleanup.md#using-it).
 
 ## Using it
+<!-- learn
+id: worktree-cleanup-settings-choose
+title: Choose how a workbench cleans up
+text: Open **Project Setup…** in a workbench's **…** menu; under **Worktrees**, pick what cleanup removes.
+area: development
+level: power
+kind: feature
+since: 0.33.0
+action: nav:projects
+-->
 
 1. Open **Project setup** and find **Worktrees**.
 2. Pick a choice under **Clean up**. The line under it says what it does.
 3. To add a cache folder, type its path from the worktree root, like `.cache`, and press **Add** or Return.
 4. To stop treating a detected kind as a cache, switch its toggle off. To remove an added folder, click **−**.
 
-An agent can add and remove folders too, through the workbench tool, and each change shows who made it. An agent never changes the choice, never switches a detected row, and removes only folders an agent added.
+From a terminal: `watchtower workbench worktree-cleanup N` shows it; `--mode remove-merged|caches-only|leave`, `--add P`, `--remove P`, `--off K`, `--on K` change it, `--disk` counts the disk. An agent can add and remove folders too, through the workbench tool, and each change shows who made it. An agent never changes the choice, never switches a detected row, and removes only folders an agent added.
 
 ## When it's empty or wrong
+<!-- learn: none -->
 
 - **No cache folders found in this project's files.** Nothing tracked marks a known kind. Add the folder by hand if your build leaves one.
 - **A folder is refused.** The message under the field says why:
@@ -56,6 +69,7 @@ An agent can add and remove folders too, through the workbench tool, and each ch
 - **A worktree with a very large cache folder stays.** Checking a huge `node_modules`, `target` or `.venv` can run past the time limit; the worktree is then kept whole, and the next pass tries again.
 
 ## Related
+<!-- learn: none -->
 
 - [Worktrees and cleanup](worktrees-and-cleanup.md): what cleanup removes and what it keeps.
 

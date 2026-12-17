@@ -3,10 +3,12 @@
 The sessions of one workbench can find each other, post to shared channels, mark what they work on and message a session that has stopped. This page is for when several agents share a bench, such as a controller and its sub-sessions, and you want to know what they may do without you.
 
 ## Why use it
+<!-- learn: none -->
 
 Two agents on one bench used to see only each other's live sessions, and a message to a stopped one was refused. Now an agent finds who worked on what, posts a note the others read when they want, claims a migration number or a file so no one else takes it, and sends a follow-up to a session that finished. You read their messages to each other in [Workchat](workchat.md#read-messages-between-agents), channel posts with `watchtower workbench channel read --workbench N` and claims with `watchtower workbench claim list --workbench N`, and switch the waking off with one command.
 
 ## How it works
+<!-- learn: none -->
 
 **Directory.** An agent lists the bench's sessions, running ones first, and with stopped ones of the last 30 days on request. Each row shows the target, branch, last finish summary, claims and whether a message would wake it.
 
@@ -40,7 +42,7 @@ text: Run `watchtower workbench wakes off` for a bench, and agent messages wait 
 area: development
 level: power
 kind: tip
-since: next
+since: 0.33.0
 -->
 
 With waking off, a message from another agent no longer resumes a stopped session of the bench. It does not stop an agent from starting new sessions. Run, with the bench's number from the workbench switcher:
@@ -59,6 +61,7 @@ Run `watchtower workbench wakes list --workbench N`. Each line shows the time, t
 Close or dismiss its target, or delete the session. Watchtower can't tell your stop from any other stop, so a session you only stopped may be woken by another agent's message.
 
 ## When it's empty or wrong
+<!-- learn: none -->
 
 - **[Message to #N not delivered: wake failed: …]** The resume failed, for example because the conversation is gone. The message stays queued; Watchtower tries again after an hour at the earliest, or you open the session.
 - **[Message to #N not delivered: its folder is gone (…)]** The session's worktree was removed, so it can never run there again. Start a new session.
@@ -68,6 +71,7 @@ Close or dismiss its target, or delete the session. Watchtower can't tell your s
 - Nothing is woken at all. Waking may be off for the bench, or background sync is not running: messages need it.
 
 ## Related
+<!-- learn: none -->
 
 - [Folders and sub-sessions](folders.md), [Workchat](workchat.md), [Sessions](sessions.md), [Watchman](../watchman-view.md)
 

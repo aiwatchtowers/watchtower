@@ -70,7 +70,7 @@ text: Watchman closes a task main already covers; **Undo** in the **Inbox → Wa
 area: development
 level: power
 kind: tip
-since: next
+since: 0.33.0
 replaces: [watchman-undo-closed-task]
 changed: **Undo** moved from the workbench's **Watchman** tab back to the Inbox's journal.
 -->
