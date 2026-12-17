@@ -35,7 +35,7 @@ func local(day string, h, m int) time.Time {
 
 // putRollupSession stores a measured claude session of workbench wb that
 // starts at its first call: per call ts, an owner turn then an api call of
-// cost cost with a cache write, a read and the baseline parts.
+// `cost` USD with a cache write, a read and the baseline parts.
 func putRollupSession(t *testing.T, al *agentlogdb.DB, wb int64, id string, cost float64, calls ...time.Time) {
 	t.Helper()
 	path := "/x/" + id + ".jsonl"
