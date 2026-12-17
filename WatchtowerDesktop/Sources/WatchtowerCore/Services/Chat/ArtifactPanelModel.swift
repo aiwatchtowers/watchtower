@@ -27,6 +27,8 @@ package final class ArtifactPanelModel {
     /// The latest stored version while this turn wrote the next one: recorded when an unfinished draft first arrives
     /// over a stored version, kept once the draft is whole, cleared when the turn ends.
     package private(set) var writingOverVersion: Int?
+    /// The reply whose draft `liveDraft` is: a draft belongs to one turn's message.
+    package private(set) var liveMessageID: Int64?
     package private(set) var isEditing = false
     package var editText = ""
     /// An edit is being written (board #670): Save waits for it.
@@ -116,9 +118,10 @@ package final class ArtifactPanelModel {
 
     /// Feed with the streaming message's drafts (`parse(…, final: false).artifacts`); `liveTextCut` is the message's
     /// `textCut` (it concerns only the draft still open at the cut).
-    package func applyStreaming(_ drafts: [ArtifactDraft], liveTextCut: Bool = false) {
+    package func applyStreaming(_ drafts: [ArtifactDraft], liveTextCut: Bool = false, messageID: Int64? = nil) {
         guard let draft = drafts.last(where: { $0.key == key }) else { return }
         liveDraft = draft
+        liveMessageID = messageID
         self.liveTextCut = liveTextCut && !draft.isComplete
         turnNote = nil
         if writingOverVersion == nil, !draft.isComplete, let latest = versions.last?.version {
@@ -136,6 +139,7 @@ package final class ArtifactPanelModel {
         liveDraft = nil
         liveTextCut = false
         writingOverVersion = nil
+        liveMessageID = nil
         reload()
         guard selectedVersion == nil, let wrote else { return }
         let after = versions.last?.version
@@ -156,6 +160,15 @@ package final class ArtifactPanelModel {
     /// Drops a note that goes by itself ("Updated to v4"); a stopped or failed note stays.
     package func clearUpdateNote() {
         if turnNote?.clearsItself == true { turnNote = nil }
+    }
+
+    /// The draft on screen belongs to a turn that is over: no reply is pending now, another reply is (a new turn
+    /// started before this panel saw the old one end), or the pending reply no longer writes this key. The caller
+    /// ends the old turn (`turnFinished`) before streaming the new one.
+    package func draftOutlivedItsTurn(pendingMessageID: Int64?, drafts: [ArtifactDraft]) -> Bool {
+        guard liveDraft != nil else { return false }
+        guard let pendingMessageID, pendingMessageID == liveMessageID else { return true }
+        return !drafts.contains { $0.key == key }
     }
 
     package func beginEdit() {

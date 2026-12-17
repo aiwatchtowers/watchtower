@@ -231,6 +231,20 @@ final class ArtifactPanelModelTests: XCTestCase {
         XCTAssertNil(model.justUpdatedTo, "a turn that stored nothing new names nothing")
     }
 
+    func testADraftOutlivesItsTurnWhenTheReplyChangesOrNoLongerWritesTheKey() {
+        let model = ArtifactPanelModel(db: dbQueue, writer: DatabaseArtifactWriter(db: dbQueue), conversationID: conversationID, key: "q3")
+        let writing = [doc("part", complete: false)]
+        XCTAssertFalse(model.draftOutlivedItsTurn(pendingMessageID: nil, drafts: []), "no draft, nothing to end")
+        model.applyStreaming(writing, messageID: 7)
+        XCTAssertEqual(model.liveMessageID, 7)
+        XCTAssertFalse(model.draftOutlivedItsTurn(pendingMessageID: 7, drafts: writing))
+        XCTAssertTrue(model.draftOutlivedItsTurn(pendingMessageID: nil, drafts: []), "the reply finished")
+        XCTAssertTrue(model.draftOutlivedItsTurn(pendingMessageID: 8, drafts: writing), "a new turn's reply")
+        XCTAssertTrue(model.draftOutlivedItsTurn(pendingMessageID: 7, drafts: []), "the key is gone from the reply")
+        model.turnFinished()
+        XCTAssertNil(model.liveMessageID)
+    }
+
     func testKeyToAutoOpen() {
         let writing = doc("x", complete: false)
         XCTAssertEqual(ArtifactPanelModel.keyToAutoOpen(drafts: [writing], currentKey: nil, dismissedKeys: []), "q3")

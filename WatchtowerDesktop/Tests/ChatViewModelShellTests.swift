@@ -377,6 +377,22 @@ final class ChatViewModelShellTests: XCTestCase {
         XCTAssertEqual(vm.artifactPanel?.liveTextCut, true)
     }
 
+    /// A new turn's reply arriving before the panel saw the old one end: the old turn ends first, with its status.
+    func testANewTurnEndsThePanelsOldTurnFirst() throws {
+        vm.select(conversationID: 4)
+        let open = ":::artifact key=\"page\" kind=\"html\" title=\"Page\"\n<html>"
+        let first = ChatFeed.Message(id: 7, role: "assistant", text: open, status: ChatMessageStatus.pending, createdAt: Date())
+        vm.conversation.store.apply(.snapshot(feed(4, messages: [first])))
+        vm.feedChanged()
+        XCTAssertEqual(vm.artifactPanel?.liveMessageID, 7)
+        let failed = ChatFeed.Message(id: 7, role: "assistant", text: open, status: ChatMessageStatus.error, createdAt: Date())
+        let next = ChatFeed.Message(id: 9, role: "assistant", text: "Thinking", status: ChatMessageStatus.pending, createdAt: Date())
+        vm.conversation.store.apply(.snapshot(feed(4, messages: [failed, next])))
+        vm.feedChanged()
+        XCTAssertNil(vm.artifactPanel?.liveDraft, "the old turn's draft is gone")
+        XCTAssertEqual(vm.artifactPanel?.turnNote, .failedFirst(title: "Page"), "ended with the old reply's status")
+    }
+
     func testArtifactOutcomeFollowsTheReplyStatus() {
         XCTAssertEqual(ChatViewModel.artifactOutcome(status: ChatMessageStatus.complete), .complete)
         XCTAssertEqual(ChatViewModel.artifactOutcome(status: ChatMessageStatus.partial), .stopped)
