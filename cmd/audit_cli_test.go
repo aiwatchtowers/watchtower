@@ -153,6 +153,7 @@ var cliNoContentCommands = map[string]bool{
 	"actions trust":                   true,
 	"agents disable":                  true,
 	"agents enable":                   true,
+	"agents history":                  true,
 	"agents report":                   true,
 	"agents scan":                     true,
 	"agents stats":                    true,
