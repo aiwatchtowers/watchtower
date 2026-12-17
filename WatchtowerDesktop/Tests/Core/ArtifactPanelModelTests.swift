@@ -214,6 +214,21 @@ final class ArtifactPanelModelTests: XCTestCase {
         XCTAssertEqual(model.displayed?.content, "v1")
     }
 
+    func testASavedEditClearsAFailedOrStoppedNote() async throws {
+        try store("v1", message: m1)
+        let model = ArtifactPanelModel(db: dbQueue, writer: DatabaseArtifactWriter(db: dbQueue), conversationID: conversationID, key: "q3")
+        model.applyStreaming([doc("v2 part", complete: false)])
+        model.turnFinished(.failed)
+        XCTAssertEqual(model.turnNote, .failedOver(kept: 1))
+        model.reload()
+        XCTAssertEqual(model.turnNote, .failedOver(kept: 1), "nothing newer: the note stays")
+        model.beginEdit()
+        model.editText = "v1 edited"
+        await model.saveEdit()
+        XCTAssertEqual(model.versions.last?.version, 2)
+        XCTAssertNil(model.turnNote, "v2 now exists: the note would be stale")
+    }
+
     func testAFailedFirstVersionNamesWhatWasNotSaved() {
         let model = ArtifactPanelModel(db: dbQueue, writer: DatabaseArtifactWriter(db: dbQueue), conversationID: conversationID, key: "q3")
         model.applyStreaming([doc("part", complete: false)])

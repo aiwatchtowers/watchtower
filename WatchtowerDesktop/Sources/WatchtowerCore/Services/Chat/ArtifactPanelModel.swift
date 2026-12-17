@@ -67,6 +67,8 @@ package final class ArtifactPanelModel {
             let live = try db.read { try LiveSlackMark.isMarked($0, conversationID: conversationID) }
             keepDisabledReason = live ? Self.liveSlackReason : nil
             comments.sync(latest: versions.last)
+            // A newer version than the note speaks of (an edit saved, another turn) makes it stale.
+            if let note = turnNote, let latest = versions.last?.version, latest > note.latestVersion { turnNote = nil }
             errorMessage = nil
         } catch {
             errorMessage = "Could not load the artifact: \(error.localizedDescription)"

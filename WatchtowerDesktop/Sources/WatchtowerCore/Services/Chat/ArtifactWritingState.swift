@@ -61,6 +61,15 @@ package enum ArtifactTurnNote: Equatable {
         }
     }
 
+    /// The latest stored version the note speaks of (0 before a first version): a newer one makes it stale.
+    package var latestVersion: Int {
+        switch self {
+        case .updated(let version), .stopped(let version): version
+        case .failedOver(let kept): kept
+        case .failedFirst: 0
+        }
+    }
+
     /// Only the "Updated" note goes by itself after a moment; the others stay until the next turn writes the key.
     package var clearsItself: Bool {
         if case .updated = self { return true }
