@@ -3896,3 +3896,14 @@ Entry format:
 - rule-gap (candidate, dim 8): *a replicated table keyed by a host-local autoincrement id lists every writer on each host, shipped or not. A non-shipping writer on one host (a Where-filtered private row) is enough to collide.*
 - rule-gap (candidate, dim 6): *a gate that splits phases by host role re-reads its "runs as on main" list for each role it applies to, against the spec's non-goals.*
 - outcome: TBD
+
+## 2026-12-17 — fix/chat-artifact-streaming (artifact progress in the main Mac chat while an artifact is written: card size/"writing vN", panel banner over the stored version, first-version placeholder, "Updated to vN" note, Esc closes the panel; Swift + docs, 17 files +489/−38; panel: prosecutor (7) + pr-review-toolkit code-reviewer, pr-test-analyzer, silent-failure-hunter; codex unavailable; judge verified by reading) — verdict: changes-needed
+
+- contested: F2 ("Updated to vN" never fires). Upheld, but it is narrower than raised. `turnFinished` reads `writing`, which is nil once the fence closes. So the note fires only when the live text hit the 40k cap and the draft stayed open until the turn ended. Small artifacts silently swap to the finished draft at fence close, with the header still saying "v4 · writing". The only test feeds an incomplete draft into `turnFinished`, so it models the rare path as the normal one. [6/7]
+- contested: silent-failure H2/H3 (cancelled and failed turns). The truncated stored page and the vanished banner predate this branch. What the branch adds is a green "Updated to v4" checkmark over a cancelled turn's truncated page. Kept as minor, not high. [6]
+- false-positive: none dismissed outright. F6 (the rendersPage test covers a helper rather than the switch) and F7 (no desktop-shots) were kept as nits. [7]
+- miss: codex unavailable. Only the judge's grep of `openArtifact:` hosts confirmed that four non-Mac hosts store a frozen `ChatArtifactContent`. [8]
+- weak-dimension: 8. A shared ChatUI part (`ArtifactPartView`) changed its gate (`.disabled(isWriting)` removed) with only the Mac main chat in mind. The iPhone, Watchman, workbench rows and the inbox tuning panel all snapshot the value into a sheet.
+- rule-gap (candidate, dim 8): *a change to a shared ChatUI part's action or enablement lists every `ChatPartActions` host (grep `openArtifact:`/`onOpenArtifact`) and says what each does with the payload: a live model, or a frozen snapshot.*
+- rule-gap (useful, existing): Swift/Lifecycle 5 (an automatic path inherits its manual twin's `.disabled` gate) caught Esc → `cancelEdit` running while Cancel is disabled during `isSavingEdit`.
+- outcome: TBD

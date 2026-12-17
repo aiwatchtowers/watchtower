@@ -352,6 +352,54 @@ final class ChatViewModelShellTests: XCTestCase {
         XCTAssertEqual(vm.messages.first?.textCut, false)
     }
 
+    /// A reply writing an artifact opens the panel and feeds it the draft and the cut flag; a panel the owner closed
+    /// stays closed for the rest of that turn.
+    func testAStreamingArtifactOpensThePanelAndAClosedOneStaysClosed() {
+        vm.select(conversationID: 4)
+        func writing(_ body: String, cut: Bool = false) -> ChatFeed.Message {
+            ChatFeed.Message(id: 7, role: "assistant", text: ":::artifact key=\"page\" kind=\"html\" title=\"Page\"\n\(body)",
+                             textCut: cut, status: ChatMessageStatus.pending, createdAt: Date())
+        }
+        vm.conversation.store.apply(.snapshot(feed(4, messages: [writing("<html>")])))
+        vm.feedChanged()
+        XCTAssertEqual(vm.artifactPanel?.key, "page")
+        XCTAssertEqual(vm.artifactPanel?.writing?.placeholderTitle, "Writing Page…")
+        vm.conversation.store.apply(.snapshot(feed(4, messages: [writing("<html><body>", cut: true)])))
+        vm.feedChanged()
+        XCTAssertEqual(vm.artifactPanel?.liveTextCut, true, "the message's textCut reaches the panel")
+        vm.closeArtifactPanel()
+        vm.conversation.store.apply(.snapshot(feed(4, messages: [writing("<html><body><p>more", cut: true)])))
+        vm.feedChanged()
+        XCTAssertNil(vm.artifactPanel, "closed during the turn: the next update does not reopen it")
+        vm.openArtifact(key: "page")
+        XCTAssertEqual(vm.artifactPanel?.writing?.placeholderTitle, "Writing Page…",
+                       "opened from the card mid-write: the draft shows at once")
+        XCTAssertEqual(vm.artifactPanel?.liveTextCut, true)
+    }
+
+    /// A new turn's reply arriving before the panel saw the old one end: the old turn ends first, with its status.
+    func testANewTurnEndsThePanelsOldTurnFirst() throws {
+        vm.select(conversationID: 4)
+        let open = ":::artifact key=\"page\" kind=\"html\" title=\"Page\"\n<html>"
+        let first = ChatFeed.Message(id: 7, role: "assistant", text: open, status: ChatMessageStatus.pending, createdAt: Date())
+        vm.conversation.store.apply(.snapshot(feed(4, messages: [first])))
+        vm.feedChanged()
+        XCTAssertEqual(vm.artifactPanel?.liveMessageID, 7)
+        let failed = ChatFeed.Message(id: 7, role: "assistant", text: open, status: ChatMessageStatus.error, createdAt: Date())
+        let next = ChatFeed.Message(id: 9, role: "assistant", text: "Thinking", status: ChatMessageStatus.pending, createdAt: Date())
+        vm.conversation.store.apply(.snapshot(feed(4, messages: [failed, next])))
+        vm.feedChanged()
+        XCTAssertNil(vm.artifactPanel?.liveDraft, "the old turn's draft is gone")
+        XCTAssertEqual(vm.artifactPanel?.turnNote, .failedFirst(title: "Page"), "ended with the old reply's status")
+    }
+
+    func testArtifactOutcomeFollowsTheReplyStatus() {
+        XCTAssertEqual(ChatViewModel.artifactOutcome(status: ChatMessageStatus.complete), .complete)
+        XCTAssertEqual(ChatViewModel.artifactOutcome(status: ChatMessageStatus.partial), .stopped)
+        XCTAssertEqual(ChatViewModel.artifactOutcome(status: ChatMessageStatus.error), .failed)
+        XCTAssertEqual(ChatViewModel.artifactOutcome(status: nil), .complete)
+    }
+
     /// Entering the tab resumes a chat the list shows as answering, whatever the time; else the landing.
     func testEnterTabResumesAnAnsweringChat() {
         let old = Date().addingTimeInterval(-10 * 3600)
