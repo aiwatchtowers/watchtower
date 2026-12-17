@@ -19,6 +19,9 @@ package final class ArtifactPanelModel {
     /// The version a finished turn stored over the one the panel showed while writing; the panel names it briefly
     /// ("Updated to v4") and clears it with `clearUpdateNote()`.
     package private(set) var justUpdatedTo: Int?
+    /// The latest stored version while this turn wrote the next one: recorded when an unfinished draft first arrives
+    /// over a stored version, kept once the draft is whole, cleared when the turn ends.
+    package private(set) var writingOverVersion: Int?
     package private(set) var isEditing = false
     package var editText = ""
     /// An edit is being written (board #670): Save waits for it.
@@ -89,9 +92,13 @@ package final class ArtifactPanelModel {
         )
     }
 
-    /// The header's version label: "v3", or "v4 · writing" while the turn writes the next one.
+    /// The header's version label: "v3", "v4 · writing" while the turn writes the next one, "v4" once its draft is
+    /// whole (shown, not yet stored).
     package var versionLabel: String? {
-        if selectedVersion == nil, liveDraft != nil { return "v\((versions.last?.version ?? 0) + 1) · writing" }
+        if selectedVersion == nil, let liveDraft {
+            let next = (versions.last?.version ?? 0) + 1
+            return liveDraft.isComplete ? "v\(next)" : "v\(next) · writing"
+        }
         return selectedArtifact.map { "v\($0.version)" }
     }
 
@@ -109,16 +116,21 @@ package final class ArtifactPanelModel {
         liveDraft = draft
         self.liveTextCut = liveTextCut && !draft.isComplete
         justUpdatedTo = nil
+        if writingOverVersion == nil, !draft.isComplete, let latest = versions.last?.version {
+            writingOverVersion = latest
+        }
     }
 
-    /// The turn ended and its artifacts are persisted: drop the draft, show the stored version. When the panel
-    /// showed an older stored version while the new one was written, `justUpdatedTo` names the new one.
+    /// The turn ended and its artifacts are persisted: drop the draft, show the stored version. When the turn wrote
+    /// over a stored version and the panel follows the latest, `justUpdatedTo` names the new one; a panel pinned to a
+    /// chosen version keeps it and names nothing.
     package func turnFinished() {
-        let shownWhileWriting = writing?.previousVersion
+        let before = writingOverVersion
         liveDraft = nil
         liveTextCut = false
+        writingOverVersion = nil
         reload()
-        if let before = shownWhileWriting, let after = versions.last?.version, after > before {
+        if selectedVersion == nil, let before, let after = versions.last?.version, after > before {
             justUpdatedTo = after
         }
     }

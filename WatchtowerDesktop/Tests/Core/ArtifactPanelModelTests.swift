@@ -151,6 +151,45 @@ final class ArtifactPanelModelTests: XCTestCase {
         XCTAssertNil(model.justUpdatedTo)
     }
 
+    func testAWholeDraftBeforeTheTurnEndsStillNamesTheNewVersion() throws {
+        try store("v1", message: m1)
+        let model = ArtifactPanelModel(db: dbQueue, writer: DatabaseArtifactWriter(db: dbQueue), conversationID: conversationID, key: "q3")
+        model.applyStreaming([doc("v2 part", complete: false)])
+        XCTAssertEqual(model.writingOverVersion, 1)
+        model.applyStreaming([doc("v2 whole")])
+        XCTAssertEqual(model.displayed?.content, "v2 whole", "the whole draft shows before it is stored")
+        XCTAssertEqual(model.versionLabel, "v2", "no longer writing")
+        XCTAssertEqual(model.writingOverVersion, 1, "kept once the draft is whole")
+        try store("v2", message: m2)
+        model.turnFinished()
+        XCTAssertEqual(model.justUpdatedTo, 2)
+        XCTAssertNil(model.writingOverVersion)
+    }
+
+    func testStreamingAgainClearsTheUpdateNote() throws {
+        try store("v1", message: m1)
+        let model = ArtifactPanelModel(db: dbQueue, writer: DatabaseArtifactWriter(db: dbQueue), conversationID: conversationID, key: "q3")
+        model.applyStreaming([doc("v2 part", complete: false)])
+        try store("v2", message: m2)
+        model.turnFinished()
+        XCTAssertEqual(model.justUpdatedTo, 2)
+        model.applyStreaming([doc("v3 part", complete: false)])
+        XCTAssertNil(model.justUpdatedTo)
+        XCTAssertEqual(model.writingOverVersion, 2)
+    }
+
+    func testFinishingWhileAVersionIsChosenKeepsItAndNamesNothing() throws {
+        try store("v1", message: m1)
+        let model = ArtifactPanelModel(db: dbQueue, writer: DatabaseArtifactWriter(db: dbQueue), conversationID: conversationID, key: "q3")
+        model.applyStreaming([doc("v2 part", complete: false)])
+        model.selectedVersion = 1
+        try store("v2", message: m2)
+        model.turnFinished()
+        XCTAssertEqual(model.selectedVersion, 1)
+        XCTAssertEqual(model.displayed?.content, "v1")
+        XCTAssertNil(model.justUpdatedTo)
+    }
+
     func testFinishingAFirstVersionOrWithoutANewVersionNamesNothing() throws {
         let model = ArtifactPanelModel(db: dbQueue, writer: DatabaseArtifactWriter(db: dbQueue), conversationID: conversationID, key: "q3")
         model.applyStreaming([doc("partial", complete: false)])
