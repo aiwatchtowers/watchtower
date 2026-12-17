@@ -637,7 +637,7 @@ func (p *claudeParser) attachment(rec claudeRecord) {
 	}
 	if !p.addPart(rec.SessionID, attachmentPart(a.Type), size) {
 		mode := a.CommandMode
-		if mode == "prompt" && (a.IsMeta || (a.Origin != nil && a.Origin.Kind != "human")) {
+		if mode == "prompt" && (rec.IsMeta || a.IsMeta || (a.Origin != nil && a.Origin.Kind != "human")) {
 			mode = "task-notification" // a peer or channel message queued as a prompt: not an owner line (sessionfeed.queuedOwnerEntry)
 		}
 		p.insert(rec.SessionID, insertClass(a.Type, mode), size)
