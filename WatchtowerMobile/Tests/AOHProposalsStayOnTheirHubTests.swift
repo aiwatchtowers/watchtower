@@ -2,6 +2,7 @@ import ChatWire
 import Foundation
 import WatchtowerInterface
 import WatchtowerKit
+@testable import WatchtowerSync
 import XCTest
 @testable import WatchtowerMobile
 
@@ -9,7 +10,7 @@ import XCTest
 /// Watchman proposals are the tower's chat actions, which never ship to the host. A proposal's card is looked up and
 /// decided on the hub whose chats made it (`AppEnvironment.proposalChat`), never on the Inbox the tab follows: the
 /// host numbers its own actions, so the same id there is another action. Writers of the press: the tower only; a
-/// `not_holder` refusal reaches the holder only when its feed shows the same card (`InboxCenter.carries`).
+/// `not_holder` refusal of an approval never reaches the holder (`InboxCenter.carries` carries no approval).
 @MainActor
 final class AOHProposalsStayOnTheirHubTests: XCTestCase {
     private static let proposal = TuneFeed.Proposal(actionID: 101, tool: "propose_inbox_route", status: "pending", messageID: 2)
@@ -90,18 +91,48 @@ final class AOHProposalsStayOnTheirHubTests: XCTestCase {
         XCTAssertTrue(tuneChat(fixture.env).inbox === fixture.tower.inbox)
     }
 
-    /// The tower refused the Approve `not_holder` (the lease moved after the tap): the host's feed shows another
-    /// action under 101, so nothing is sent there and the refusal stands on the tower's card with its Retry.
-    func testARefusedApproveIsNotSentToAnotherActionOnTheHolder() async throws {
+    /// The tower refused the Approve `not_holder` (the lease moved after the tap). The holder's feed shows a card
+    /// under the same id `a<id>` with the very same arguments' hash: still another action (the hash covers the
+    /// arguments, not the tool, and each host numbers its own actions), so nothing is sent there, live or queued,
+    /// and the refusal stands on the tower's card with its Retry.
+    func testARefusedApproveIsNeverSentToTheHolderEvenWithIdenticalArgs() async throws {
         let fixture = try await workspace(holder: AOHWorkspaceFixture.piHost)
+        fixture.host.inbox.apply(feed(tool: "send_slack_message", args: Self.towerArgs))
         let request = ActRequest(
             requestID: "req-tune", target: DemoSeed.Inbox.slackProposal, verb: .approval,
             params: ActParams(approvalVerb: .approve, argsSHA256: Self.towerArgs)
         )
+        XCTAssertFalse(fixture.host.inbox.carries(request), "an approval is never carried to another hub")
         let resent = await fixture.env.resendNotHolder(
             from: AOHWorkspaceFixture.tower, { _ in request }, createdAt: fixture.now
         )
         XCTAssertFalse(resent)
         XCTAssertEqual(queuedInboxActs(fixture.host), 0)
+
+        // The same press queued on the tower and refused there with nobody waiting (the outbox path, a relaunch).
+        let row = try refusedRow(request, at: fixture.now)
+        var dismissed: [String] = []
+        fixture.tower.inbox.use(dismiss: { dismissed.append($0) }, retryUndelivered: { _ in })
+        fixture.tower.inbox.receive(InboxReplicaSnapshot(actions: [row]))
+        for _ in 0..<10 { await Task.yield() }
+        XCTAssertEqual(queuedInboxActs(fixture.host), 0, "the outbox path never reroutes an approval")
+        XCTAssertNil(fixture.host.inbox.notice, "nothing said dropped: the refusal stays where it was pressed")
+        XCTAssertTrue(dismissed.isEmpty, "the tower's refused row stays")
+        guard case .refused? = fixture.tower.inbox.rowState(InboxPress.row(of: request)) else {
+            return XCTFail("the refusal shows on the tower's card, with Retry")
+        }
+    }
+
+    private func refusedRow(_ request: ActRequest, at: Date) throws -> PendingAction {
+        PendingAction(
+            id: "act-tune",
+            action: ActionRequestPayload(
+                id: "act-tune", kind: .inboxAct, entityID: nil, params: try HubTransport.wireParams(request),
+                createdAt: at, deviceID: "phone"
+            ),
+            entityRecordName: nil, createdAt: at, state: .failed, errorMessage: "Another host holds the workspace.",
+            reason: .notSupported, result: ["code": .string("not_holder")], echoStatus: nil, actionSeq: nil, epoch: nil,
+            delivery: nil, undeliveredReason: nil
+        )
     }
 }

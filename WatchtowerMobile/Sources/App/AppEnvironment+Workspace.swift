@@ -255,6 +255,7 @@ extension AppEnvironment {
     /// `hubID`, so the resend is the only write; an app killed before it leaves the press refused here, with Retry.
     /// The holder gets it only when its feed shows the same card as drawn (`InboxCenter.carries`) and its row is
     /// free (`press` sends); otherwise the refusal settles here, so a press is never dropped or sent to another card.
+    /// An approval never goes (`carries`): the holder's `a<id>` is always another action, so its refusal stays here.
     func resendNotHolder(
         from hubID: String, _ request: @escaping @Sendable (String) -> ActRequest, createdAt: Date
     ) async -> Bool {

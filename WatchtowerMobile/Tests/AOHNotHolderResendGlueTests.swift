@@ -116,15 +116,58 @@ final class AOHNotHolderResendGlueTests: XCTestCase {
         )
         XCTAssertFalse(center.carries(approval), "a card with no such approval")
 
+        // Agent actions are each host's own (`(host, origin_id)`): the holder's `a<id>` with the same arguments' hash
+        // is still another action, so an approval is never carried.
         let sameArgs = ActRequest(
             requestID: "req-appr-2", target: DemoSeed.Inbox.slackProposal, verb: .approval,
             params: ActParams(approvalVerb: .approve, argsSHA256: "args-101")
         )
         XCTAssertNotNil(center.feed?.cards.first { $0.id == DemoSeed.Inbox.slackProposal }, "the demo feed holds the approval card")
-        XCTAssertTrue(center.carries(sameArgs), "the same approval as drawn")
-        var otherArgs = sameArgs
-        otherArgs.params.argsSHA256 = "args-other"
-        XCTAssertFalse(center.carries(otherArgs))
+        XCTAssertFalse(center.carries(sameArgs), "an approval is never sent to another hub")
+    }
+
+    /// A live approval press refused `not_holder` is never handed to the resend: its refusal shows here, with Retry.
+    func testTheCenterNeverHandsAnApprovalToTheHook() async throws {
+        let hub = FakeInboxHub(feed: DemoSeed.Inbox.feed(now: Date()))
+        let center = try await startedInboxCenter(hub)
+        var hooked = 0
+        center.resendNotHolder = { _, _ in
+            hooked += 1
+            return true
+        }
+        let approval = ActRequest(
+            requestID: "", target: DemoSeed.Inbox.slackProposal, verb: .approval,
+            params: ActParams(approvalVerb: .approve, argsSHA256: "args-101")
+        )
+        let press = Task { await center.press { ActRequest(requestID: $0, target: approval.target, verb: approval.verb, params: approval.params) } }
+        try await poll({ hub.requests.count == 1 }, "pressed")
+        hub.transport.settle(actionID: "act-1", .refused(code: .notHolder, sentence: "Another host holds the workspace."))
+        _ = await press.value
+        XCTAssertEqual(hooked, 0)
+        guard case .refused? = center.rowState(InboxPress.row(of: approval)) else {
+            return XCTFail("the refusal stands on the card")
+        }
+    }
+
+    /// The resend carries a request_id derived from the refused press's, never a fresh one: a second send of it (a
+    /// relaunch's reroute of the same refused row) is the same request in the holder's tower ledger.
+    func testTheResendKeepsTheRefusedPressRequestID() async throws {
+        let hub = FakeInboxHub(feed: DemoSeed.Inbox.feed(now: Date()))
+        let center = try await startedInboxCenter(hub)
+        var resent: ActRequest?
+        center.resendNotHolder = { build, _ in
+            resent = build("fresh-id-from-the-holder-client")
+            return true
+        }
+        let request = request
+        let press = Task { await center.press { ActRequest(requestID: $0, target: request.target, verb: request.verb, params: request.params) } }
+        try await poll({ hub.requests.count == 1 }, "pressed")
+        let original = try XCTUnwrap(hub.requests.first?.requestID)
+        hub.transport.settle(actionID: "act-1", .refused(code: .notHolder, sentence: "Another host holds the workspace."))
+        _ = await press.value
+        XCTAssertEqual(resent?.requestID, "\(original):resend")
+        XCTAssertEqual(resent?.params, request.params)
+        XCTAssertEqual(InboxPress.resent(request, requestID: original)("x").requestID, resent?.requestID, "the reroute's id is the same")
     }
 
     /// The tap's time bounds the lease recheck: the center passes the time the owner pressed, not the refusal's.

@@ -208,11 +208,11 @@ final class AOHWorkspaceKeysTests: XCTestCase {
     )
 
     /// The tower's replica row of a queued press it refused `not_holder`, nobody waiting on it.
-    private func refusedRow(at: Date) throws -> PendingAction {
+    private func refusedRow(at: Date, id: String = "act-queued") throws -> PendingAction {
         PendingAction(
-            id: "act-queued",
+            id: id,
             action: ActionRequestPayload(
-                id: "act-queued", kind: .inboxAct, entityID: nil, params: try HubTransport.wireParams(request),
+                id: id, kind: .inboxAct, entityID: nil, params: try HubTransport.wireParams(request),
                 createdAt: at, deviceID: "phone"
             ),
             entityRecordName: nil, createdAt: at, state: .failed, errorMessage: "Another host holds the workspace.",
@@ -239,6 +239,33 @@ final class AOHWorkspaceKeysTests: XCTestCase {
         let sent = try XCTUnwrap(fixture.host.store.pendingActions().first { $0.action.kind == .inboxAct })
         fixture.host.inbox.transport.settle(actionID: sent.id, .applied(result: nil))
         try await poll({ fixture.tower.inbox.actions.isEmpty }, "the refusal left the tower's row")
+    }
+
+    /// Killed after the holder applied the resend but before the tower's refused row was dismissed: on relaunch the
+    /// row settles again (the settled set is per process; a fresh row id stands for it here) and is rerouted again,
+    /// under the same request_id, so the holder's tower ledger answers it from its stored result (never Run Now twice).
+    func testARelaunchRerouteResendsUnderTheSameRequestID() async throws {
+        let fixture = try await workspace()
+        fixture.lease(holder: AOHWorkspaceFixture.piHost, lastWriter: AOHWorkspaceFixture.piHost)
+        await fixture.env.refreshWorkspace()
+        fixture.host.inbox.apply(DemoSeed.Inbox.feed(now: Date()))
+        fixture.tower.inbox.receive(InboxReplicaSnapshot(actions: [try refusedRow(at: fixture.now)]))
+        try await pollBounded({ self.queuedInboxActs(fixture.host) == 1 }, "sent to the holder")
+        let first = try XCTUnwrap(fixture.host.store.pendingActions().first { $0.action.kind == .inboxAct })
+        XCTAssertEqual(InboxPress.request(of: first)?.requestID, "req-queued:resend")
+        // The holder applied it: its echo answers the press and takes the row out of the holder's outbox.
+        fixture.host.inbox.transport.settle(actionID: first.id, .applied(result: nil))
+        _ = try fixture.host.store.dismissAction(id: first.id)
+        try await pollBounded({ fixture.tower.inbox.actions.isEmpty }, "the first run dismissed it")
+        try await pollBounded({ fixture.host.inbox.rowState(InboxPress.row(of: self.request)) == nil }, "the holder's row is free")
+
+        let relaunched = try refusedRow(at: fixture.now, id: "act-queued-relaunch")
+        fixture.tower.inbox.receive(InboxReplicaSnapshot(actions: [relaunched]))
+        try await pollBounded({
+            ((try? fixture.host.store.pendingActions()) ?? []).contains { $0.action.kind == .inboxAct && $0.id != first.id }
+        }, "sent again after the relaunch")
+        let again = try XCTUnwrap(fixture.host.store.pendingActions().first { $0.action.kind == .inboxAct })
+        XCTAssertEqual(InboxPress.request(of: again)?.requestID, "req-queued:resend", "one request in the holder's ledger")
     }
 
     /// The holder cannot take it (no such card): dropped visibly, a line on the Inbox on screen, once.
