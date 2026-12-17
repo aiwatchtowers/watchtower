@@ -59,7 +59,7 @@ action: nav:chat
 
 A document, table, email or Slack draft, event, code or HTML page opens in the artifact panel instead of the chat. Each change is a new version; you can edit it, copy it, or export it to a file (the extension follows the kind, for example .md, .csv or a language's extension for code).
 
-While the assistant writes an artifact, its card in the chat shows a spinner and the size written so far; in the main chat on the Mac, click it to open the panel. A new version is written behind the one you see: a banner reads **Writing v4… · 34 KB**, and **Updated to v4** shows for a moment when it lands. A first version shows a placeholder, with **Show source** for the text so far. **Esc** or **✕** closes the panel, and it stays closed for the rest of that answer.
+While the assistant writes an artifact, its card in the chat shows a spinner and the size written so far; in the main chat on the Mac, click it to open the panel. A new version is written behind the one you see: a banner reads **Writing v4… · 34 KB**, and **Updated to v4** shows for a moment when it lands. If you stop the answer, the panel says the new version holds what was written so far; if the answer fails, it says the version you see is unchanged. A first version shows a placeholder, with **Show source** for the text so far. **Esc** or **✕** closes the panel, and it stays closed for the rest of that answer.
 
 Select a passage and choose **Comment** to leave a note. Notes stay drafts until you click **Send N comments**, which sends them together; the assistant answers with a new version.
 
