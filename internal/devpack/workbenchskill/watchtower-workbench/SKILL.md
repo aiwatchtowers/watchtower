@@ -108,7 +108,7 @@ A Stop hook hands you the targets' branch drift after every turn. It never fetch
 
 - **On starting a target**, set it `in_progress` with its `branch` (plain local name, no `origin/`) once it exists, and `pr` once there is one. A plan task done on the feature branch carries that branch too.
 - **After a merge**, every target whose work landed goes `done`.
-- In a session handed to Watchman, never merge a PR yourself; your instructions say who does.
+- In a session handed to Watchman, never merge a PR yourself; Watchman or the owner does.
 - When the hook reports drift, a branch merged in part, `done_but_unmerged` or `stale`: read topic `git` with `workbench_guide`.
 
 ## Blocked, or an owner decision is needed

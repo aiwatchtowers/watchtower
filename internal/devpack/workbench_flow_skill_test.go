@@ -286,7 +286,7 @@ func TestWorkbenchSkill_CoreKeepsHardRules(t *testing.T) {
 	work := skillSection(t, core, "Working a target")
 	assert.Contains(t, work, "the methodology orders the leaves")
 	gitSec := skillSection(t, core, "Keeping the board in step with git")
-	assert.Contains(t, gitSec, "In a session handed to Watchman, never merge a PR yourself; your instructions say who does.")
+	assert.Contains(t, gitSec, "In a session handed to Watchman, never merge a PR yourself; Watchman or the owner does.")
 	assert.Contains(t, work, "After **Work on It** the app has usually set it: then only set its `branch`.")
 }
 
