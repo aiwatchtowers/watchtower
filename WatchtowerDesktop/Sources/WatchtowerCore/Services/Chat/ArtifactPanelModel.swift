@@ -99,6 +99,12 @@ package final class ArtifactPanelModel {
         )
     }
 
+    /// While the owner looks at a chosen version, the turn writing the next one: "v4 is being written".
+    package var writingElsewhereHint: String? {
+        guard selectedVersion != nil, let liveDraft, !liveDraft.isComplete else { return nil }
+        return "v\((versions.last?.version ?? 0) + 1) is being written"
+    }
+
     /// The header's version label: "v3", "v4 · writing" while the turn writes the next one, "v4" once its draft is
     /// whole (shown, not yet stored).
     package var versionLabel: String? {

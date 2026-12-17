@@ -143,6 +143,13 @@ struct ArtifactPanelView: View {
             }
             .modifier(PanelBannerStyle())
             .accessibilityIdentifier("chat.artifactPanel.writing")
+        } else if let hint = model.writingElsewhereHint {
+            HStack(spacing: Spacing.compact) {
+                ProgressView().controlSize(.mini)
+                Text(hint)
+            }
+            .modifier(PanelBannerStyle())
+            .accessibilityIdentifier("chat.artifactPanel.writingElsewhere")
         } else if let note = model.turnNote, !model.versions.isEmpty {
             Label(note.text, systemImage: note.systemImage)
                 .modifier(PanelBannerStyle())

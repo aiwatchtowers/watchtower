@@ -111,9 +111,11 @@ final class ArtifactPanelModelTests: XCTestCase {
         XCTAssertNil(model.writing?.cutNotice)
         XCTAssertEqual(model.versionLabel, "v2 · writing")
         XCTAssertFalse(model.canComment, "no comments while writing")
+        XCTAssertNil(model.writingElsewhereHint)
         model.selectedVersion = 1
         XCTAssertNil(model.writing, "an explicitly chosen version is not the one being written")
         XCTAssertEqual(model.versionLabel, "v1")
+        XCTAssertEqual(model.writingElsewhereHint, "v2 is being written")
     }
 
     func testAFirstVersionBeingWrittenIsAPlaceholderWithItsSource() {
