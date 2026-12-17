@@ -10,7 +10,7 @@ This folder is bound to a Watchtower workbench: the owner follows its **board** 
 
 The tools come from the `watchtower-workbench` MCP server: Claude Code shows them as `mcp__watchtower-workbench__<tool>`, Codex as `mcp__watchtower_workbench__<tool>`. They act only on this workbench and apply at once: write only what you would say out loud to the owner. Every write takes a one-sentence `reason`.
 
-At session start a hook prints the brief: act on answered asks and new owner comments first. The methodology is the `watchtower-flow` skill if used, and the folder rules.
+At session start a hook prints the brief: act on answered asks and new owner comments first. Methodology: the `watchtower-flow` skill if used, and the folder rules.
 
 **The guide.** Where a line says "read topic `x` with `workbench_guide`", call it with that topic right before that step (again after a compaction). If it fails, say so and follow this file.
 
@@ -25,7 +25,7 @@ At session start a hook prints the brief: act on answered asks and new owner com
 - `get_ask` / `list_asks` / `withdraw_ask` — your asks.
 - `get_spec_review` / `answer_review_question` — a spec or plan review's findings; the owner's thread.
 - `get_review` / `annotate_changes` / `reply_review_comment` — the diff reviewer.
-- `set_session_target` — re-point this session at a new group.
+- `set_session_target` — re-point this session when its work moves to a new group.
 - `start_session` / `send_to_session` / `list_sessions` — sub-sessions, messages to sessions running or stopped.
 - `post_to_channel` — a channel note.
 - `read_channel` — unread notes.
@@ -78,7 +78,7 @@ Anything beyond a Chat question is an `ask_owner` call — never terminal text, 
 - **What not to ask:** what has a sensible default (a branch name, whether to run the tests, whether to commit) — state it and go on; what you can find out — run the command, read the file; what the conversation answered; progress reports and "shall I continue?".
 - **Collect decisions:** up to 4 questions in one ask. Add a related decision to an open ask as its revision (an unrelated one: its own ask): `previous_ask_id` = the open ask, `questions` = its questions plus the new one (up to 4), `changes` — the open ask is withdrawn as superseded; a `hint` in the result warns of a series.
 - **Review loop:** `ask_owner` may return `spec_review: "author_loop"`: wait for the line `Spec review of ask #N, round R: K findings…`, read topic `asks` with `workbench_guide`, call `get_spec_review N`, fix or disagree (never disagree to save work), file a re-round with `previous_ask_id`, `changes` and `review_replies`. Outside a loop, after every revision of a document under review, file a new round (`previous_ask_id`, `changes`): the owner sees it as it was when you asked. Read topic `asks` too when the owner's review thread asks you something, before you withdraw or re-file an ask, and for an `origin: chat` ask.
-- **After filing**, keep working on what does not depend on the answer. If nothing can proceed, end the turn — do not wait or poll. Waiting for the owner is an open ask, not a status: never `in_review` for it, `blocked` only when nothing on the target can proceed.
+- **After filing**, keep working on what does not need the answer. If nothing can proceed, end the turn — do not wait or poll. Waiting for the owner is an open ask, not a status: never `in_review` for it, `blocked` only when nothing on the target can proceed.
 - **The answer** comes as `Ask #N answered (…)` or in the brief: call `get_ask N` first. Approved: build on the document (with comments: apply them and carry on, without another review round); a review with questions answered without a verdict is a decision: act on it; changes requested come as comments on passages: revise and ask again.
 
 ## Decisions
