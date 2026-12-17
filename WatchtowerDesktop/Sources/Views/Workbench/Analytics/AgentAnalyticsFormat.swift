@@ -14,6 +14,11 @@ enum AgentAnalyticsFormat {
 
     static func cost(_ usd: Double) -> String { String(format: "$%.2f", usd) }
 
+    /// A money figure is shown only when it is priced: rows whose cost sums
+    /// to $0 while their tokens do not came from a model with no price, so
+    /// they read in tokens, never "$0.00".
+    static func isUnpriced(cost: Double, tokens: Int64) -> Bool { cost <= 0 && tokens > 0 }
+
     /// A session's cost cell when its model has no price (U4).
     static let noPrice = "no price"
 

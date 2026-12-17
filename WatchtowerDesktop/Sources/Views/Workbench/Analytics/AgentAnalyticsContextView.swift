@@ -121,11 +121,13 @@ struct AgentAnalyticsContextView: View {
         }
     }
 
-    /// Whether the report priced the baseline and growth (an older CLI
-    /// sends no `cost_usd`): the switch shows only then.
+    /// Whether the baseline and growth are priced: some row costs more
+    /// than $0. An older CLI sends no `cost_usd` and a model with no price
+    /// sends 0; either way Cost would read "$0.00", so the switch is not
+    /// offered and the block stays in Tokens.
     static func hasCosts(_ context: AgentContextReport?) -> Bool {
-        (context?.growth ?? []).contains { $0.costUSD != nil }
-            || (context?.baseline?.parts ?? []).contains { $0.costUSD != nil }
+        (context?.growth ?? []).contains { ($0.costUSD ?? 0) > 0 }
+            || (context?.baseline?.parts ?? []).contains { ($0.costUSD ?? 0) > 0 }
     }
 
     private func baselineTotal(_ tokens: Int64, parts: [AgentPartShare]) -> String {

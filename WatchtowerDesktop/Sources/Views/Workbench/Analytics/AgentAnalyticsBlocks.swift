@@ -155,8 +155,6 @@ struct AgentBaselinePart: Equatable {
     let share: Double
     var costUSD: Double = 0
 
-    /// The five largest parts and, when there are more, one grey "N more"
-    /// that adds up the rest.
     /// Keeps the `keep` largest parts in the block's unit (cost first,
     /// ties by tokens, in Cost mode, like the growth rows) and folds the
     /// rest into one "N more" row.

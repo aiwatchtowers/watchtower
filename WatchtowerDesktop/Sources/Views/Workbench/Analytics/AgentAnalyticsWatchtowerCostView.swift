@@ -55,11 +55,12 @@ struct AgentAnalyticsWatchtowerCostView: View {
         }
     }
 
-    /// "All of Watchtower: $1.25 · 7% of all agents' spend · since Oct 1";
+    /// "All of Watchtower: $1.25 · 7% of all AI spend · since Oct 1": the
+    /// share is of Watchtower's own plus every agent's (own / (own + agents));
     /// without `since` (an older CLI) the ledger's window instead.
     static func ownAILine(_ ownAI: AgentOwnAICost) -> String {
         "All of Watchtower: \(AgentAnalyticsFormat.cost(ownAI.usd)) · "
-            + "\(AgentAnalyticsFormat.share(ownAI.share)) of all agents' spend · "
+            + "\(AgentAnalyticsFormat.share(ownAI.share)) of all AI spend · "
             + (ownAI.since.flatMap(sinceLabel).map { "since \($0)" } ?? "over the last 89 days")
     }
 

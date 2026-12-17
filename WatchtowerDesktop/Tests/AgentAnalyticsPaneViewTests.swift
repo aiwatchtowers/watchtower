@@ -1097,6 +1097,24 @@ final class AgentAnalyticsPaneViewTests: XCTestCase {
         XCTAssertFalse(cost.contains("45.6M"), "\(cost)")
     }
 
+    /// Rows that all cost $0 (a model with no price) offer no Cost switch:
+    /// the block stays in Tokens instead of reading "$0.00".
+    func testZeroCostContextOffersNoCostSwitch() throws {
+        let context = try JSONDecoder().decode(AgentContextReport.self, from: Data(#"""
+        {"facts_sessions":2,"sessions":2,
+         "baseline":{"tokens":9000,"parts":[{"part":"instructions","tokens":9000,"share":1,"cost_usd":0}]},
+         "growth":[{"source":"Read","tokens":500,"share":1,"cost_usd":0}]}
+        """#.utf8))
+        XCTAssertFalse(AgentAnalyticsContextView.hasCosts(context))
+        let view = AgentAnalyticsContextView(context: context, actions: AnalyticsActionLog().actions)
+        XCTAssertThrowsError(try view.inspect().find(KitSegmentedPicker<AgentAnalyticsContextView.Unit>.self))
+        let all = try texts(view)
+        XCTAssertFalse(all.contains { $0.contains("$0.00") }, "\(all)")
+        let priced = AgentAnalyticsContextView(context: try Self.bashContext(), actions: AnalyticsActionLog().actions)
+        XCTAssertNoThrow(try priced.inspect().find(KitSegmentedPicker<AgentAnalyticsContextView.Unit>.self),
+                         "a priced report keeps the switch")
+    }
+
     /// Cost ranks the growth money-first; Tokens keeps the token order.
     func testCostModeRanksGrowthByCost() throws {
         let growth = try JSONDecoder().decode([AgentGrowthRow].self, from: Data(#"""

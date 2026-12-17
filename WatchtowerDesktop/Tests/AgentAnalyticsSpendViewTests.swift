@@ -103,7 +103,7 @@ final class AgentAnalyticsSpendViewTests: XCTestCase {
 
         let card = try texts(AgentAnalyticsWatchtowerCostView(watchtower: spend.watchtower))
         XCTAssertTrue(card.contains("0% of this workbench's spend"), "\(card)")
-        XCTAssertTrue(card.contains { $0.contains("0% of all agents' spend") }, "\(card)")
+        XCTAssertTrue(card.contains { $0.contains("0% of all AI spend") }, "\(card)")
         XCTAssertFalse(card.contains { $0.lowercased().contains("nan") }, "\(card)")
     }
 
@@ -155,13 +155,30 @@ final class AgentAnalyticsSpendViewTests: XCTestCase {
         XCTAssertEqual(AgentCacheWriteColumns(columns: columns).label(columns[0]), "$0.00")
     }
 
+    /// A priced period whose every cache write came from a model with no
+    /// price: the cache columns read in tokens, never "$0.00".
+    func testUnpricedCacheWritesInAPricedPeriodReadInTokens() throws {
+        let spend = try Self.spend(cacheWrites: """
+        [{"reason":"new_content","writes":4,"tokens":9000,"cost_usd":0},
+         {"reason":"pause_5m","writes":1,"tokens":3000,"cost_usd":0}]
+        """)
+        let view = AgentAnalyticsSpendView(spend: spend, totalCost: 10)
+        let columns = try view.inspect().find(AgentCacheWriteColumns.self).actualView()
+        XCTAssertTrue(columns.byTokens)
+        XCTAssertEqual(columns.columns.map(columns.label), ["3.0k", "9.0k"])
+        let all = try texts(view)
+        XCTAssertTrue(all.contains("Cache written again"), "\(all)")
+        XCTAssertFalse(all.contains { $0.contains("$0.00") }, "\(all)")
+        XCTAssertTrue(all.contains("$10.00"), "the priced donut stays in dollars: \(all)")
+    }
+
     // MARK: - What Watchtower itself costs
 
     func testWatchtowerCardShowsTheWorkbenchPartAndOwnAIApart() throws {
         let all = try texts(AgentAnalyticsWatchtowerCostView(watchtower: try Self.spend().watchtower))
         for line in ["$1.00", "10% of this workbench's spend", "Workbench tools in sessions", "$0.60",
                      "Brief, hooks, skills", "$0.40", "Share over the last 8 weeks",
-                     "All of Watchtower: $1.25 · 7% of all agents' spend · since Oct 1"] {
+                     "All of Watchtower: $1.25 · 7% of all AI spend · since Oct 1"] {
             XCTAssertTrue(all.contains(line), "\(line): \(all)")
         }
     }
@@ -170,6 +187,6 @@ final class AgentAnalyticsSpendViewTests: XCTestCase {
     func testOwnAILineWithoutSinceSaysTheLedgerWindow() throws {
         let spend = try Self.spend(ownAI: #"{"usd":2,"agents_all_usd":18,"share":0.1}"#)
         let all = try texts(AgentAnalyticsWatchtowerCostView(watchtower: spend.watchtower))
-        XCTAssertTrue(all.contains("All of Watchtower: $2.00 · 10% of all agents' spend · over the last 89 days"), "\(all)")
+        XCTAssertTrue(all.contains("All of Watchtower: $2.00 · 10% of all AI spend · over the last 89 days"), "\(all)")
     }
 }

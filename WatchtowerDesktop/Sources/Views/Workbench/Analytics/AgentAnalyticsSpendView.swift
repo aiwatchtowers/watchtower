@@ -23,8 +23,16 @@ struct AgentAnalyticsSpendView: View {
     static func unpricedTokens(_ totals: AgentReportTotals) -> Int64? {
         let tokens = totals.tokens
         let sum = tokens.input + tokens.output + tokens.cacheRead + tokens.cacheWrite5m + tokens.cacheWrite1h
-        guard totals.costUSD <= 0, totals.costEstimatedCalls > 0, sum > 0 else { return nil }
+        guard AgentAnalyticsFormat.isUnpriced(cost: totals.costUSD, tokens: sum), totals.costEstimatedCalls > 0
+        else { return nil }
         return sum
+    }
+
+    /// Whether the cache columns read in tokens: their writes cost $0 but
+    /// carry tokens (`AgentAnalyticsFormat.isUnpriced`).
+    static func cacheByTokens(_ columns: [Column]) -> Bool {
+        AgentAnalyticsFormat.isUnpriced(cost: columns.reduce(0) { $0 + $1.usd },
+                                        tokens: columns.reduce(0) { $0 + $1.tokens })
     }
 
     /// One sector of the donut.
@@ -170,14 +178,16 @@ struct AgentAnalyticsSpendView: View {
 
     private var cacheCard: some View {
         let columns = Self.columns(spend.cacheWrites)
-        let total = columns.reduce(0) { $0 + $1.usd }
+        // The cache rows themselves decide: a priced period can still have
+        // its every cache write from a model with no price.
+        let byTokens = Self.cacheByTokens(columns)
         return VStack(alignment: .leading, spacing: Spacing.regular) {
-            title(unpricedTokens == nil ? "Cache written again · \(AgentAnalyticsFormat.cost(total))"
-                : "Cache written again")
+            title(byTokens || unpricedTokens != nil ? "Cache written again"
+                : "Cache written again · \(AgentAnalyticsFormat.cost(columns.reduce(0) { $0 + $1.usd }))")
             if columns.isEmpty {
                 Text("No cache writes in this period.").font(.callout).foregroundStyle(.secondary)
             } else {
-                AgentCacheWriteColumns(columns: columns, byTokens: unpricedTokens != nil)
+                AgentCacheWriteColumns(columns: columns, byTokens: byTokens)
             }
         }
         .padding(Spacing.medium)
@@ -223,7 +233,7 @@ struct AgentSpendDonut: View {
 /// writes and tokens.
 struct AgentCacheWriteColumns: View {
     let columns: [AgentAnalyticsSpendView.Column]
-    /// Plot and label tokens instead of dollars: the period's model has no price.
+    /// Plot and label tokens instead of dollars: the writes have no price.
     var byTokens = false
     @State private var hovered: String?
 
