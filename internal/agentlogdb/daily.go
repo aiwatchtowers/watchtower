@@ -64,7 +64,7 @@ func (s Signature) Same(o Signature) bool {
 }
 
 // DaySignatures groups the workbench's api_call events by local day in loc
-// and agent, for the days before before (YYYY-MM-DD, exclusive: today). The
+// and agent, for the days earlier than `before` (YYYY-MM-DD, exclusive: today). The
 // day comes from ts parsed in Go, so it is the caller's zone; an event whose
 // ts does not parse is skipped. A session counts on the day of its earliest
 // api call (the rollup's rule), when that day is before before. Read in one

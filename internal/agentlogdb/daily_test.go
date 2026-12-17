@@ -10,7 +10,7 @@ import (
 )
 
 // putCalls stores session sid of agent claude, started at started, with one
-// api_call per ts of cost cost each.
+// api_call per ts at `cost` USD each.
 func putCalls(t *testing.T, d *DB, pid int64, sid, started string, cost float64, ts ...string) {
 	t.Helper()
 	evs := make([]AgentLogEvent, len(ts))

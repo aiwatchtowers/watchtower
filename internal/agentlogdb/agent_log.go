@@ -451,25 +451,9 @@ func (d *DB) AdoptAgentLogSessions(projectID int64, folder string, liveIDs []int
 	err = d.withTx(func(tx *sql.Tx) error {
 		const orphaned = `folder_path = ? COLLATE NOCASE
 		  AND (project_id IS NULL OR project_id NOT IN (SELECT value FROM json_each(?)))`
-		var former []int64
-		rows, err := tx.Query(`SELECT DISTINCT project_id FROM agent_log_sessions
+		former, err := formerOwners(tx, `SELECT DISTINCT project_id FROM agent_log_sessions
 			WHERE project_id IS NOT NULL AND project_id != ? AND `+orphaned, projectID, folder, string(live))
 		if err != nil {
-			return err
-		}
-		for rows.Next() {
-			var id int64
-			if err := rows.Scan(&id); err != nil {
-				_ = rows.Close()
-				return err
-			}
-			former = append(former, id)
-		}
-		if err := rows.Err(); err != nil {
-			_ = rows.Close()
-			return err
-		}
-		if err := rows.Close(); err != nil {
 			return err
 		}
 		res, err := tx.Exec(`UPDATE agent_log_sessions SET project_id = ? WHERE `+orphaned, projectID, folder, string(live))
@@ -492,8 +476,27 @@ func (d *DB) AdoptAgentLogSessions(projectID int64, folder string, liveIDs []int
 	return n, nil
 }
 
-// moveDailyRows moves workbench from's agent_log_daily rows to to (summed
-// into a row to has for the same day and agent) once from has no session
+// formerOwners runs query, which selects one project_id column, and returns
+// the ids; its rows are closed before the caller's next statement.
+func formerOwners(tx *sql.Tx, query string, args ...any) ([]int64, error) {
+	rows, err := tx.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// moveDailyRows moves the agent_log_daily rows of workbench `from` to workbench
+// `to` (summed into a row `to` has for the same day and agent) once `from` has no session
 // left. Runs inside AdoptAgentLogSessions' transaction.
 func moveDailyRows(tx *sql.Tx, from, to int64) error {
 	var left bool
