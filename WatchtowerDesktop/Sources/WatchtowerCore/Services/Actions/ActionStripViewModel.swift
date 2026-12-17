@@ -360,6 +360,7 @@ package final class ActionStripViewModel {
         rebuildSections()
         keepSelectionListed(was: before)
         keepEntryListed(was: entriesBefore)
+        settleWatchmanRoute()
         keepListFilterShown(feed)
         dropLeftThreadFolds(feed)
         autoSelect()
@@ -551,6 +552,7 @@ package final class ActionStripViewModel {
     /// Opens an entry: an artifact or a day writes its read mark on opening
     /// (`select`); a legacy list opens today's list for it.
     package func selectEntry(_ id: String?) async {
+        watchmanPending = false
         if let openDay, id != "day:\(openDay)" { self.openDay = nil }
         guard let opening = showEntry(id) else { return }
         await select(opening)
@@ -559,7 +561,7 @@ package final class ActionStripViewModel {
     /// `selectEntry` without its read mark: selects the entry, opens a
     /// legacy entry's list, and returns the card whose opening `select`
     /// still has to write (an artifact or a day), else nil.
-    private func showEntry(_ id: String?) -> InboxSelection? {
+    func showEntry(_ id: String?) -> InboxSelection? {
         entrySelection = id
         guard let entry = selectedEntry else { return nil }
         return show(entry)
@@ -639,6 +641,10 @@ package final class ActionStripViewModel {
     /// A route (`open(folder:select:)`) is under way: the reads it makes
     /// select nothing by themselves.
     @ObservationIgnored private var routing = false
+    /// A Watchman route landed before the tower's feed listed the entry: the
+    /// first feed that lists it selects it (`settleWatchmanRoute`). Any other
+    /// navigation drops it.
+    @ObservationIgnored var watchmanPending = false
     /// Earlier's fold ("Earlier ▸ N"), remembered; folded by default.
     package var earlierFolded: Bool {
         didSet { defaults.set(earlierFolded, forKey: Self.earlierFoldedKey) }
@@ -1260,6 +1266,7 @@ package final class ActionStripViewModel {
     package func open(folder: Int64?, select entry: InboxRoute.Entry?) async {
         routing = true
         defer { routing = false }
+        watchmanPending = false
         await refresh()
         closeLegacy()
         entrySelection = nil
@@ -1272,7 +1279,10 @@ package final class ActionStripViewModel {
         case .watchman:
             folderMenu.select(folderMenu.tree.root.id)
             let id = InboxFolderEntry.watchman.id
-            entrySelection = folderEntries.contains { $0.id == id } ? id : nil
+            let listed = folderEntries.contains { $0.id == id }
+            entrySelection = listed ? id : nil
+            // The tower's first feed has not listed it yet: the feed that does selects it.
+            watchmanPending = !listed
         case let .card(item):
             await openCard(item, keepFolder: folder != nil)
         }
@@ -1397,7 +1407,10 @@ package final class ActionStripViewModel {
     /// screen after a skipped tick, one refresh at once. On screen starts the
     /// 30 s poll the first time.
     package func setOnScreen(_ onScreen: Bool) {
-        if !onScreen { refoldEarlier() }
+        if !onScreen {
+            refoldEarlier()
+            watchmanPending = false
+        }
         if !onScreen, inboxShown { cancelHomeOpen() }
         if refreshGate.setOnScreen(onScreen) { onScreenRefresh = Task { await refresh() } }
         if onScreen { startPolling() }
