@@ -122,17 +122,14 @@ struct AgentAnalyticsOverviewView: View {
             }
             let codex = AgentAnalyticsCodexShare.of(overview.sessions)
             AgentAnalyticsContextView(context: overview.context, codex: codex, actions: actions)
+            let unpricedTokens = AgentAnalyticsSpendView.unpricedTokens(overview.totals)
             if let spend = overview.spend {
-                AgentAnalyticsSpendView(
-                    spend: spend,
-                    totalCost: overview.totals.costUSD,
-                    unpricedTokens: AgentAnalyticsSpendView.unpricedTokens(overview.totals)
-                )
+                AgentAnalyticsSpendView(spend: spend, totalCost: overview.totals.costUSD, unpricedTokens: unpricedTokens)
             }
             AgentAnalyticsSkillsView(skills: overview.skills, codex: codex)
             AgentAnalyticsTroubleView(trouble: overview.trouble, actions: actions)
             if let watchtower = overview.spend?.watchtower {
-                AgentAnalyticsWatchtowerCostView(watchtower: watchtower)
+                AgentAnalyticsWatchtowerCostView(watchtower: watchtower, unpriced: unpricedTokens != nil)
             }
             if overview.hints.count > 1 {
                 section("What else would save") {

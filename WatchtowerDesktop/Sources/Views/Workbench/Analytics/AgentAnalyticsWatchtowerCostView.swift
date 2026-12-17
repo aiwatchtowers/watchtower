@@ -10,18 +10,26 @@ import WatchtowerCore
 /// its line says from when.
 struct AgentAnalyticsWatchtowerCostView: View {
     let watchtower: AgentWatchtowerCost
+    /// The workbench's period has tokens but no price
+    /// (`AgentAnalyticsSpendView.unpricedTokens(_:)`): its part reads
+    /// "Price unknown for this model", never "$0.00" and "0%".
+    var unpriced = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.regular) {
             Text("What Watchtower itself costs").font(.subheadline.weight(.semibold)).accessibilityAddTraits(.isHeader)
             HStack(alignment: .center, spacing: Spacing.wide) {
-                VStack(alignment: .leading, spacing: Spacing.tight) {
-                    Text(AgentAnalyticsFormat.cost(watchtower.toolsUSD + watchtower.briefUSD))
-                        .font(.title2.weight(.semibold).monospacedDigit())
-                    Text("\(AgentAnalyticsFormat.share(watchtower.share)) of this workbench's spend")
-                        .font(.caption).foregroundStyle(.secondary)
+                if unpriced {
+                    Text(AgentAnalyticsSpendView.priceUnknown).font(.callout).foregroundStyle(.secondary)
+                } else {
+                    VStack(alignment: .leading, spacing: Spacing.tight) {
+                        Text(AgentAnalyticsFormat.cost(watchtower.toolsUSD + watchtower.briefUSD))
+                            .font(.title2.weight(.semibold).monospacedDigit())
+                        Text("\(AgentAnalyticsFormat.share(watchtower.share)) of this workbench's spend")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    .accessibilityElement(children: .combine)
                 }
-                .accessibilityElement(children: .combine)
                 if !watchtower.weeklyShare.isEmpty {
                     VStack(alignment: .leading, spacing: Spacing.tight) {
                         AgentWatchtowerShareLine(weeks: watchtower.weeklyShare)
@@ -31,11 +39,13 @@ struct AgentAnalyticsWatchtowerCostView: View {
                 } else {
                     Spacer(minLength: 0)
                 }
-                Grid(alignment: .leading, horizontalSpacing: Spacing.regular, verticalSpacing: Spacing.small) {
-                    part("Workbench tools in sessions", watchtower.toolsUSD)
-                    part("Brief, hooks, skills", watchtower.briefUSD)
+                if !unpriced {
+                    Grid(alignment: .leading, horizontalSpacing: Spacing.regular, verticalSpacing: Spacing.small) {
+                        part("Workbench tools in sessions", watchtower.toolsUSD)
+                        part("Brief, hooks, skills", watchtower.briefUSD)
+                    }
+                    .font(.caption)
                 }
-                .font(.caption)
             }
             Text(Self.ownAILine(watchtower.ownAI))
                 .font(.caption)

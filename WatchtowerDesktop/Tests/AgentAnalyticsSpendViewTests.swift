@@ -152,7 +152,8 @@ final class AgentAnalyticsSpendViewTests: XCTestCase {
         XCTAssertFalse(all.contains { $0.contains("$") }, "\(all)")
         XCTAssertEqual(unpriced.label(columns[0]), "9.0k")
         XCTAssertEqual(unpriced.accessibilitySummary, "New content, 4 writes · 9.0k tokens")
-        XCTAssertEqual(AgentCacheWriteColumns(columns: columns).label(columns[0]), "$0.00")
+        XCTAssertEqual(AgentCacheWriteColumns(columns: columns).label(columns[0]), "9.0k tokens",
+                       "a dollar chart labels an unpriced column by its tokens")
     }
 
     /// A priced period whose every cache write came from a model with no
@@ -172,6 +173,27 @@ final class AgentAnalyticsSpendViewTests: XCTestCase {
         XCTAssertTrue(all.contains("$10.00"), "the priced donut stays in dollars: \(all)")
     }
 
+    /// A dollar chart with one column of no price of its own: that column
+    /// says its tokens, never "$0.00"; the priced one keeps its dollars.
+    func testUnpricedColumnInADollarChartSaysItsTokens() throws {
+        let columns = AgentAnalyticsSpendView.columns(try JSONDecoder().decode(
+            [AgentCacheWriteRow].self,
+            from: Data(#"""
+            [{"reason":"new_content","writes":40,"tokens":120000,"cost_usd":1.5},
+             {"reason":"prefix_changed","writes":2,"tokens":9000,"cost_usd":0}]
+            """#.utf8)
+        ))
+        XCTAssertFalse(AgentAnalyticsSpendView.cacheByTokens(columns), "the set is priced")
+        let chart = AgentCacheWriteColumns(columns: columns)
+        let byReason = Dictionary(uniqueKeysWithValues: columns.map { ($0.reason, $0) })
+        XCTAssertEqual(chart.label(try XCTUnwrap(byReason["prefix_changed"])), "9.0k tokens")
+        XCTAssertEqual(chart.label(try XCTUnwrap(byReason["new_content"])), "$1.50")
+        XCTAssertTrue(chart.accessibilitySummary.contains("Prefix changed, 2 writes · 9.0k tokens"),
+                      chart.accessibilitySummary)
+        XCTAssertTrue(chart.accessibilitySummary.contains("New content $1.50, 40 writes"), chart.accessibilitySummary)
+        XCTAssertFalse(chart.accessibilitySummary.contains("$0.00"), chart.accessibilitySummary)
+    }
+
     // MARK: - What Watchtower itself costs
 
     func testWatchtowerCardShowsTheWorkbenchPartAndOwnAIApart() throws {
@@ -181,6 +203,17 @@ final class AgentAnalyticsSpendViewTests: XCTestCase {
                      "All of Watchtower: $1.25 · 7% of all AI spend · since Oct 1"] {
             XCTAssertTrue(all.contains(line), "\(line): \(all)")
         }
+    }
+
+    /// A workbench period with no price: the card says so instead of
+    /// "$0.00" and "0% of this workbench's spend"; the global own-AI line stays.
+    func testWatchtowerCardInAnUnpricedPeriodSaysPriceUnknown() throws {
+        let spend = try Self.spend(toolsUSD: 0, briefUSD: 0, share: 0)
+        let all = try texts(AgentAnalyticsWatchtowerCostView(watchtower: spend.watchtower, unpriced: true))
+        XCTAssertTrue(all.contains(AgentAnalyticsSpendView.priceUnknown), "\(all)")
+        XCTAssertFalse(all.contains { $0.contains("$0.00") }, "\(all)")
+        XCTAssertFalse(all.contains { $0.contains("of this workbench's spend") }, "\(all)")
+        XCTAssertTrue(all.contains { $0.hasPrefix("All of Watchtower: $1.25") }, "\(all)")
     }
 
     /// An older CLI sends no `since`: the own-AI line names the ledger's window.

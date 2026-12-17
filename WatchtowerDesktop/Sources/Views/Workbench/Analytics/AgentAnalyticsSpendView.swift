@@ -257,9 +257,17 @@ struct AgentCacheWriteColumns: View {
         byTokens ? Double(column.tokens) : column.usd
     }
 
-    /// The figure over a column: its tokens or its cost.
+    /// The column's own writes have no price (`AgentAnalyticsFormat.isUnpriced`).
+    private static func isUnpriced(_ column: AgentAnalyticsSpendView.Column) -> Bool {
+        AgentAnalyticsFormat.isUnpriced(cost: column.usd, tokens: column.tokens)
+    }
+
+    /// The figure over a column: its tokens or its cost; in a dollar chart a
+    /// column with no price of its own says its tokens, never "$0.00".
     func label(_ column: AgentAnalyticsSpendView.Column) -> String {
-        byTokens ? AgentAnalyticsFormat.tokens(column.tokens) : AgentAnalyticsFormat.cost(column.usd)
+        if byTokens { return AgentAnalyticsFormat.tokens(column.tokens) }
+        if Self.isUnpriced(column) { return "\(AgentAnalyticsFormat.tokens(column.tokens)) tokens" }
+        return AgentAnalyticsFormat.cost(column.usd)
     }
 
     private var caption: String {
@@ -312,11 +320,13 @@ struct AgentCacheWriteColumns: View {
         .accessibilityLabel(accessibilitySummary)
     }
 
-    /// "New content $1.50, 40 writes · 120.0k tokens"; no dollars by tokens.
+    /// "New content $1.50, 40 writes · 120.0k tokens"; no dollars by tokens
+    /// or for a column with no price of its own.
     var accessibilitySummary: String {
         columns
             .map { column in
-                let head = byTokens ? column.label : "\(column.label) \(AgentAnalyticsFormat.cost(column.usd))"
+                let head = byTokens || Self.isUnpriced(column) ? column.label
+                    : "\(column.label) \(AgentAnalyticsFormat.cost(column.usd))"
                 return "\(head), " + AgentAnalyticsSpendView.tooltip(column)
             }
             .joined(separator: "; ")

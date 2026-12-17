@@ -41,7 +41,10 @@ struct AgentAnalyticsContextView: View {
     }
 
     private var selection: Binding<Unit> { unitBinding ?? $ownUnit }
-    private var unit: Unit { selection.wrappedValue }
+    /// Tokens whenever the report has no price, even when Cost was picked
+    /// on an earlier, priced period: the picker is hidden then and Cost
+    /// would read "$0.00".
+    private var unit: Unit { Self.hasCosts(context) ? selection.wrappedValue : .tokens }
 
     var body: some View {
         AgentAnalyticsBlock(title: "Context", lead: context?.lead, state: state, codex: codex) {

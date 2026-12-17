@@ -1115,6 +1115,29 @@ final class AgentAnalyticsPaneViewTests: XCTestCase {
                          "a priced report keeps the switch")
     }
 
+    /// Cost picked on a priced period, then a refresh brings an all-$0
+    /// report: the hidden picker's Cost no longer applies, rows read tokens.
+    func testCostPickedEarlierFallsBackToTokensOnAnUnpricedReport() throws {
+        let box = UnitBox()
+        box.unit = .cost
+        let binding = Binding(get: { box.unit }, set: { box.unit = $0 })
+        let priced = try texts(AgentAnalyticsContextView(
+            context: try Self.bashContext(), actions: AnalyticsActionLog().actions, unitBinding: binding
+        ))
+        XCTAssertTrue(priced.contains("$3.25"), "\(priced)")
+        let zero = try JSONDecoder().decode(AgentContextReport.self, from: Data(#"""
+        {"facts_sessions":2,"sessions":2,
+         "baseline":{"tokens":9000,"parts":[{"part":"instructions","tokens":9000,"share":1,"cost_usd":0}]},
+         "growth":[{"source":"Read","tokens":500,"share":1,"cost_usd":0}]}
+        """#.utf8))
+        let refreshed = try texts(AgentAnalyticsContextView(
+            context: zero, actions: AnalyticsActionLog().actions, unitBinding: binding
+        ))
+        XCTAssertFalse(refreshed.contains { $0.contains("$0.00") }, "\(refreshed)")
+        XCTAssertTrue(refreshed.contains("At session start · 9.0k"), "\(refreshed)")
+        XCTAssertTrue(refreshed.contains("Growth during sessions · 500"), "\(refreshed)")
+    }
+
     /// Cost ranks the growth money-first; Tokens keeps the token order.
     func testCostModeRanksGrowthByCost() throws {
         let growth = try JSONDecoder().decode([AgentGrowthRow].self, from: Data(#"""
