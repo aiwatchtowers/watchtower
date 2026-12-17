@@ -102,6 +102,9 @@ func buildMarkers(ctx context.Context, main *db.DB, al *agentlogdb.DB, workbench
 
 	for _, c := range decisions {
 		label := cutLabel(c.Title)
+		if c.Status == "rolled_back" {
+			label = "rolled back: " + label
+		}
 		if c.WorkbenchID == 0 {
 			label = "global: " + label
 		}

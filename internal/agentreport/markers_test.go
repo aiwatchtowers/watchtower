@@ -169,3 +169,34 @@ func TestHistoryMarkers_SkillsAfterGap(t *testing.T) {
 	assert.Equal(t, local("2026-11-25", 9, 0).Format(time.RFC3339), sk[0].At)
 	assert.Equal(t, "skill alpha added, skill beta added, skill omega removed", sk[0].Label, "the latest listed session before is the baseline")
 }
+
+// A rolled-back decision is told apart from an accepted one: "rolled back: "
+// after "global: ", the title still cut to 80 characters.
+func TestHistoryMarkers_RolledBackCoach(t *testing.T) {
+	d, wb := buildDB(t)
+	rollBack := func(workbench int64, title string, at time.Time) {
+		t.Helper()
+		acceptCoach(t, d, workbench, title, at.Add(-time.Hour))
+		decided, err := d.CoachDecisions(workbench)
+		require.NoError(t, err)
+		for _, c := range decided {
+			if c.Title == title {
+				require.NoError(t, d.MarkCoachRolledBack(c.ID, "", at))
+			}
+		}
+	}
+	rollBack(wb, "Run the linter first", local("2026-12-05", 10, 0))
+	rollBack(0, "Keep answers short", local("2026-12-06", 10, 0))
+	long := strings.Repeat("z", 100)
+	rollBack(wb, long, local("2026-12-07", 10, 0))
+	acceptCoach(t, d, wb, "Still accepted", local("2026-12-08", 10, 0))
+
+	coach := markersOf(history(t, d, wb, "day", AgentAll, historyNow), "coach")
+	require.Len(t, coach, 4)
+	assert.Equal(t, "rolled back: Run the linter first", coach[0].Label)
+	assert.Equal(t, local("2026-12-05", 10, 0).Format(time.RFC3339), coach[0].At, "at the rollback")
+	assert.Equal(t, "global: rolled back: Keep answers short", coach[1].Label)
+	assert.Equal(t, "rolled back: "+cutLabel(long), coach[2].Label)
+	assert.Equal(t, 80, len([]rune(strings.TrimPrefix(coach[2].Label, "rolled back: "))))
+	assert.Equal(t, "Still accepted", coach[3].Label)
+}
