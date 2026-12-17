@@ -45,10 +45,22 @@ type AgentReportSession struct {
 }
 
 // AgentReportSessions lists a workbench's sessions of agent ("" = every agent)
-// that started or ended at or after since, oldest first.
+// that started or ended at or after since, or have an event at or after it,
+// oldest first. The event test keeps a Codex root whose own lines ended
+// before since while a sub-agent read under it still made calls: a child's
+// lines never move the root's ended_at. ts keeps the transcript's spelling,
+// so the exact test is julianday, behind a text range daySessionsSlack wider
+// that lets idx_agent_log_events_session seek.
 func (d *DB) AgentReportSessions(projectID int64, since, agent string) ([]AgentReportSession, error) {
-	out, err := d.reportSessions(context.Background(), projectID, `(s.started_at >= ? OR s.ended_at >= ?) AND (? = '' OR s.agent = ?)`,
-		since, since, agent, agent)
+	coarse := since
+	if t, err := time.Parse(time.RFC3339Nano, since); err == nil {
+		coarse = t.Add(-daySessionsSlack).UTC().Format("2006-01-02T15:04:05")
+	}
+	out, err := d.reportSessions(context.Background(), projectID, `(s.started_at >= ? OR s.ended_at >= ?
+		OR EXISTS (SELECT 1 FROM agent_log_events e WHERE e.session_uuid = s.session_uuid
+			AND e.ts >= ? AND julianday(e.ts) >= julianday(?)))
+		AND (? = '' OR s.agent = ?)`,
+		since, since, coarse, since, agent, agent)
 	if err != nil {
 		return nil, fmt.Errorf("agent report sessions: %w", err)
 	}

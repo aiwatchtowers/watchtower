@@ -77,7 +77,7 @@ type DaySpend struct {
 
 	partUSD    map[partKey]float64 // per baseline part, main lane vs subagent lanes
 	sourceUSD  map[string]float64  // per growth source (a tool name, model, owner, reminders)
-	bashTokens [2]int64            // the Bash growth tokens: code_read, other
+	bashTokens [2]int64            // the Bash growth tokens over the whole session (as Context's Bash row): code_read, other
 	writes     [numReasons]CacheWriteRow
 	period     periodSpend // the calls inside the walk's window only (the hints C4–C5)
 }
@@ -483,7 +483,10 @@ func (w *spendWalk) call(sid string, ln *spendLane, e agentlogdb.AgentReportEven
 		delta := ctx - ctxTokens(ln.ls.prev)
 		growth := splitGrowth(&ln.ls, delta, max(ln.ls.prev.OutputTokens-ln.ls.prev.ThinkingTokens, 0))
 		for _, p := range growth {
-			if p.tool != nil && p.tool.name == "Bash" && w.inWindow(e.TS) {
+			// Every Bash growth, in the window or before it: the split
+			// divides its parent row's tokens, which Context measures over
+			// the whole session.
+			if p.tool != nil && p.tool.name == "Bash" {
 				d.bashTokens[bashKind(p.tool.target)] += p.tokens
 			}
 		}

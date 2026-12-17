@@ -342,7 +342,11 @@ func BuildOverview(main *db.DB, al *agentlogdb.DB, workbenchID int64, since, now
 	ov.Totals.ActiveMS, ov.Totals.AwayMS = ov.Time.ActiveMS, ov.Time.AwayMS
 	ov.period, ov.Spend = periodSpend, emptySpend()
 
-	ov.Models = nonNil(Models(flatten(allEvents)))
+	// The model rows count the calls the totals count: those in [since, now].
+	win := spendWalk{from: since, to: now}
+	ov.Models = nonNil(Models(slices.DeleteFunc(flatten(allEvents), func(e agentlogdb.AgentReportEvent) bool {
+		return !win.inWindow(e.TS)
+	})))
 	ov.Commands = nonNil(Commands(flatten(b.events)))
 	tasks := touched(Tasks(targets, b.segments, b.events, now))
 	ov.Tasks, ov.TasksMore = capTasks(tasks)

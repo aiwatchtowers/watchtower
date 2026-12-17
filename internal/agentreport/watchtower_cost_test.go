@@ -3,6 +3,7 @@ package agentreport
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"math"
 	"testing"
 	"time"
@@ -259,7 +260,7 @@ func TestSpend_SessionStartedBeforeSince(t *testing.T) {
 	ts := func(at time.Time) string { return at.UTC().Format(tsLayout) }
 	evs := []agentlogdb.AgentLogEvent{
 		{Key: "o:" + id, Kind: "owner_turn", Trigger: "owner", TS: ts(start)},
-		{Key: "a1:" + id, Kind: "api_call", Name: "claude-opus-5-5", InputTokens: 1000, CacheWrite5mTokens: 1000, OutputTokens: 10,
+		{Key: "a1:" + id, Kind: "api_call", Name: "claude-sonnet-5", InputTokens: 1000, CacheWrite5mTokens: 1000, OutputTokens: 10,
 			CostUSD: 1, TS: ts(start.Add(time.Second))},
 		{Key: "tool:" + id + "-t1", Kind: "tool", Name: "mcp__watchtower-workbench__get_target", Target: "#1", Outcome: "pending",
 			TS: ts(start.Add(2 * time.Second))},
@@ -286,6 +287,10 @@ func TestSpend_SessionStartedBeforeSince(t *testing.T) {
 	assert.Equal(t, int64(3000), ov.Totals.Tokens.Input)
 	assert.Equal(t, int64(2000), ov.Totals.Tokens.CacheWrite5m)
 	assert.InDelta(t, ov.Totals.CostUSD, sumCategories(ov.Spend.Categories), 1e-9, "the categories add up to the period's cost")
+	require.Len(t, ov.Models, 1, "a model used only before the period is not listed")
+	assert.Equal(t, "claude-opus-5-5", ov.Models[0].Model)
+	assert.InDelta(t, ov.Totals.CostUSD, ov.Models[0].MainCostUSD+ov.Models[0].SubCostUSD, 1e-9, "the model rows add up to the totals")
+	assert.Equal(t, int64(3000+2000+10), ov.Models[0].Tokens)
 	wt := ov.Spend.Watchtower
 	assert.Positive(t, wt.ToolsUSD, "the earlier call rebuilt the context the tool's result grew")
 	assert.InDelta(t, (wt.ToolsUSD+wt.BriefUSD)/2, wt.Share, 1e-9)
@@ -308,4 +313,90 @@ func TestSpend_SessionStartedBeforeSince(t *testing.T) {
 	assert.InDelta(t, wt.Share, weeks[weekStart(since.Add(2*time.Hour)).Format(time.DateOnly)], 1e-9)
 	assert.Contains(t, weeks, weekStart(start).Format(time.DateOnly), "the earlier call is in its own week")
 	assert.NotEqual(t, weekStart(start), weekStart(since))
+}
+
+// putRawSession stores one claude- or codex-shaped session row spanning
+// [rowStart, rowEnd] with evs (keys and source set here) and tool results.
+func putRawSession(t *testing.T, d testDBs, wb int64, agent, id string, rowStart, rowEnd time.Time,
+	evs []agentlogdb.AgentLogEvent, results []agentlogdb.AgentToolResult) {
+	t.Helper()
+	path := "/tmp/x/" + id + ".jsonl"
+	for i := range evs {
+		evs[i].SessionUUID, evs[i].SrcPath, evs[i].SrcOffset = id, path, int64(i)
+		if evs[i].Key == "" {
+			evs[i].Key = fmt.Sprintf("%s:%s:%d", evs[i].Kind, id, i)
+		}
+	}
+	_, err := d.al.ApplyAgentLogBatch(agentlogdb.AgentLogBatch{
+		File: agentlogdb.AgentLogFile{Path: path, Agent: agent, ReadOffset: 10, ParserVersion: 4}, ExpectOffset: -1,
+		Sessions: []agentlogdb.AgentLogSession{{SessionUUID: id, Agent: agent, ProjectID: &wb, FolderPath: "/w", HomeCWD: "/w",
+			SourcePath: path, StartedAt: rowStart.UTC().Format(tsLayout), EndedAt: rowEnd.UTC().Format(tsLayout), Model: "claude-opus-5-5"}},
+		Events:      evs,
+		ToolResults: results,
+	})
+	require.NoError(t, err)
+}
+
+// Review round 3: a Codex sub-agent's lines never move its root's ended_at,
+// so a root that started and ended before since while its child still made a
+// call inside the period is kept by event time, and the child's call counts
+// in the totals, the model rows and the spend block.
+func TestSpend_CodexChildCallAfterRootEnded(t *testing.T) {
+	d, wb := buildDB(t)
+	since := t0
+	now := since.Add(24 * time.Hour)
+	start := since.Add(-48 * time.Hour)
+	ts := func(at time.Time) string { return at.UTC().Format(tsLayout) }
+	putRawSession(t, d, wb, "codex", "root", start, start.Add(time.Minute), []agentlogdb.AgentLogEvent{
+		{Kind: "owner_turn", Trigger: "owner", TS: ts(start)},
+		{Kind: "api_call", Name: "gpt-5.6-sol", InputTokens: 1000, OutputTokens: 10, CostUSD: 1, TS: ts(start.Add(time.Second))},
+		{Kind: "api_call", Name: "gpt-5.6-sol", AgentID: "child", InputTokens: 2000, OutputTokens: 10, CostUSD: 2,
+			TS: ts(since.Add(time.Hour))},
+	}, nil)
+
+	ov := reportOverview(t, d, wb, since, now, AgentAll, time.UTC)
+	require.Len(t, ov.Sessions, 1, "the root stays: its child called inside the period")
+	assert.Equal(t, 1, ov.Totals.Sessions)
+	assert.InDelta(t, 2, ov.Totals.CostUSD, 1e-9, "the child's call, not the root's earlier one")
+	assert.InDelta(t, ov.Totals.CostUSD, sumCategories(ov.Spend.Categories), 1e-9)
+	require.Len(t, ov.Models, 1)
+	assert.InDelta(t, 2, ov.Models[0].SubCostUSD, 1e-9)
+
+	ov = reportOverview(t, d, wb, now, now.Add(time.Hour), AgentAll, time.UTC)
+	assert.Empty(t, ov.Sessions, "no event after since: the root is out")
+}
+
+// Review round 3: the Bash split divides its parent row's tokens, which
+// Context measures over the whole session, so a cat's output that grew the
+// context before since still counts as code_read when only later calls are
+// in the period; the split's tokens add up to the row's.
+func TestSpend_BashSplitMatchesParentRow(t *testing.T) {
+	d, wb := buildDB(t)
+	since := t0
+	now := since.Add(24 * time.Hour)
+	start := since.Add(-48 * time.Hour)
+	ts := func(at time.Time) string { return at.UTC().Format(tsLayout) }
+	size := int64(8000)
+	putRawSession(t, d, wb, "claude", "bash", start, since.Add(2*time.Hour), []agentlogdb.AgentLogEvent{
+		{Kind: "owner_turn", Trigger: "owner", TS: ts(start)},
+		{Kind: "api_call", Name: "claude-opus-5-5", InputTokens: 1000, OutputTokens: 10, CostUSD: 1, TS: ts(start.Add(time.Second))},
+		{Key: "tool:bash-t1", Kind: "tool", Name: "Bash", Target: "cat main.go", Outcome: "pending", TS: ts(start.Add(2 * time.Second))},
+		{Kind: "api_call", Name: "claude-opus-5-5", InputTokens: 3000, OutputTokens: 10, CostUSD: 2, TS: ts(start.Add(3 * time.Second))},
+		{Kind: "api_call", Name: "claude-opus-5-5", InputTokens: 3000, OutputTokens: 10, CostUSD: 2, TS: ts(since.Add(time.Hour))},
+	}, []agentlogdb.AgentToolResult{{ToolUseID: "bash-t1", TS: ts(start.Add(2 * time.Second)), Outcome: "ok", ResultBytes: &size}})
+
+	ov := reportOverview(t, d, wb, since, now, AgentAll, time.UTC)
+	var row *GrowthRow
+	for i := range ov.Context.Growth {
+		if ov.Context.Growth[i].Source == "Bash" {
+			row = &ov.Context.Growth[i]
+		}
+	}
+	require.NotNil(t, row, "the Bash growth row")
+	require.Len(t, row.Split, 2)
+	assert.Positive(t, row.Tokens)
+	assert.Equal(t, row.Tokens, row.Split[0].Tokens+row.Split[1].Tokens, "the split's tokens add up to the row's")
+	assert.Equal(t, row.Tokens, row.Split[0].Tokens, "all of it is the cat's code_read")
+	assert.Positive(t, row.Split[0].CostUSD, "the in-period call still carries the cat's output")
+	assert.InDelta(t, row.CostUSD, row.Split[0].CostUSD+row.Split[1].CostUSD, 1e-9)
 }
