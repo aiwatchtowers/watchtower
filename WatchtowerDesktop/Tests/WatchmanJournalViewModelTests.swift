@@ -59,6 +59,35 @@ final class WatchmanJournalViewModelTests: XCTestCase {
         XCTAssertNil(page.decided.first { $0.id == 9 }?.badge)
     }
 
+    /// A read for session 61 still out when the owner picks session 62 is
+    /// stale from that moment (filter moves the read token itself, before
+    /// the new read starts): its late reply never lands, and the journal
+    /// waits for session 62's.
+    func testFilterDropsAReadStillOutForTheOldSession() async {
+        let reads = SessionReads()
+        let late = WatchmanJournalViewModel.Snapshot(nights: [night(decided: [item(1, question: "Session 61's")])],
+                                                     deciding: [])
+        let vm = WatchmanJournalViewModel(readSession: { try await reads.read($0) },
+                                          now: { .distantPast }, calendar: calendar)
+        vm.filter(session: .init(id: 61, title: "Session 61"))
+        await reads.waitStarted(61)
+        let slow = Task { await vm.load() }
+        await reads.waitStarted(61)
+        let slowToken = vm.readToken
+
+        vm.filter(session: .init(id: 62, title: "Session 62"))
+        XCTAssertGreaterThan(vm.readToken, slowToken, "the old read is stale before session 62's read starts")
+        reads.answer(61, with: late)
+        await slow.value
+        XCTAssertEqual(vm.phase, .loading, "session 61's late reply did not apply")
+        XCTAssertNil(vm.page)
+
+        await reads.waitStarted(62)
+        reads.answer(62, with: .init(nights: [], deciding: []))
+        await vm.load()
+        XCTAssertEqual(vm.phase, .empty)
+    }
+
     func testLoadingThenEmpty() async {
         let replies = Replies([.success(.init(nights: [], deciding: []))])
         let vm = model(replies)
@@ -287,6 +316,53 @@ final class WatchmanJournalViewModelTests: XCTestCase {
     private func until(_ done: () -> Bool) async {
         for _ in 0..<10_000 where !done() { await Task.yield() }
         XCTAssertTrue(done())
+    }
+}
+
+/// A reader the test steers per session: each read reports that it started,
+/// then waits until the test answers its session; a session answered once
+/// answers every later read at once.
+private final class SessionReads: @unchecked Sendable {
+    private let lock = NSLock()
+    private var answers: [Int64: WatchmanJournalViewModel.Snapshot] = [:]
+    private var held: [Int64: [CheckedContinuation<WatchmanJournalViewModel.Snapshot, Never>]] = [:]
+    private var started: [Int64: AsyncStream<Void>.Continuation] = [:]
+    private var streams: [Int64: AsyncStream<Void>] = [:]
+
+    private func stream(_ session: Int64) -> (AsyncStream<Void>, AsyncStream<Void>.Continuation) {
+        lock.withLock {
+            if let out = streams[session], let input = started[session] { return (out, input) }
+            let (out, input) = AsyncStream.makeStream(of: Void.self)
+            streams[session] = out
+            started[session] = input
+            return (out, input)
+        }
+    }
+
+    func read(_ session: Int64?) async throws -> WatchmanJournalViewModel.Snapshot {
+        let id = session ?? 0
+        stream(id).1.yield()
+        return await withCheckedContinuation { cont in
+            let ready: WatchmanJournalViewModel.Snapshot? = lock.withLock {
+                if let answer = answers[id] { return answer }
+                held[id, default: []].append(cont)
+                return nil
+            }
+            if let ready { cont.resume(returning: ready) }
+        }
+    }
+
+    /// Waits for the next read of session to start.
+    func waitStarted(_ session: Int64) async {
+        for await _ in stream(session).0 { break }
+    }
+
+    func answer(_ session: Int64, with snapshot: WatchmanJournalViewModel.Snapshot) {
+        let waiting = lock.withLock {
+            answers[session] = snapshot
+            return held.removeValue(forKey: session) ?? []
+        }
+        waiting.forEach { $0.resume(returning: snapshot) }
     }
 }
 

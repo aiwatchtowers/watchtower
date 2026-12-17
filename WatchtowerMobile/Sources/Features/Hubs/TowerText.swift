@@ -276,21 +276,6 @@ enum WatchmanLimitsText {
 /// The Watchman segment's and Project setup's lines that name the tower (orchestrator spec §5): the spec's own copy
 /// on a Mac hub, "your tower" on a server (#1783).
 enum WatchmanTowerText {
-    static func chatGrantOff(_ host: TowerHost) -> String {
-        switch host {
-        case .mac: "Chat is off for this iPhone. Turn it on in Watchtower on your Mac."
-        case let .server(device): "Chat is off for this iPhone. On your tower, run:\n" + TowerHost.allowCommand("chat", device: device)
-        }
-    }
-
-    /// Under an unsure decision and a coach suggestion: their buttons exist only on the tower (D21).
-    static func decideElsewhere(_ host: TowerHost) -> String { host == .mac ? "Decide on the Mac" : "Decide on your tower" }
-
-    /// The records carry the last days only.
-    static func olderElsewhere(_ host: TowerHost) -> String {
-        host == .mac ? "Older entries are on the Mac" : "Older entries are on your tower"
-    }
-
     /// A message queued while the tower is away.
     static func waiting(_ host: TowerHost) -> String {
         host == .mac ? "Waiting for your Mac — sent when it wakes" : "Waiting for your tower — sent when it is back"

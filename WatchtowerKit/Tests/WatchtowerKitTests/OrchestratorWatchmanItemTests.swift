@@ -26,21 +26,18 @@ final class OrchestratorWatchmanItemTests: XCTestCase {
 
         XCTAssertTrue(unsure.isUnsure)
         XCTAssertTrue(unsure.isDecided)
-        XCTAssertFalse(unsure.isParked)
 
-        XCTAssertTrue(parked.isParked)
+        XCTAssertEqual(parked.outcome, "parked")
         XCTAssertFalse(parked.isDecided, "a park is no decision")
         XCTAssertFalse(parked.isUnsure)
 
         XCTAssertTrue(sure.isDecided)
         XCTAssertFalse(sure.isUnsure)
 
-        // OK / Correct… given: still an unsure decision, but nothing is owed on it any more.
+        // OK / Correct… given: still an unsure decision.
         let judged = try XCTUnwrap(items[12])
-        XCTAssertTrue(unsure.owesFeedback)
         XCTAssertTrue(judged.isUnsure)
         XCTAssertEqual(judged.feedback, "ok")
-        XCTAssertFalse(judged.owesFeedback)
     }
 
     /// The Mac's rule (`WatchmanTwinDecision.isDecision`): a logged decision, or a finished non-check item

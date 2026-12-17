@@ -170,10 +170,6 @@ public struct OrchestratorWatchmanGroup: Decodable, Equatable, Sendable {
         /// An unsure decision: OK / Correct… are the owner's, on the Mac only (D21). Every item is journalled
         /// unsure (D43), so only a decision counts.
         public var isUnsure: Bool { unsure && isDecided }
-        /// An unsure decision the owner has not judged yet: OK / Correct… still wait on the tower.
-        public var owesFeedback: Bool { isUnsure && feedback.isEmpty }
-        /// Parked: `outcome = 'parked'`, whatever its state (the item stays `done`).
-        public var isParked: Bool { outcome == "parked" }
     }
 
     /// 0 = items of no session.

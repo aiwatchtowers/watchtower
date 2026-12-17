@@ -250,8 +250,8 @@ final class WatchmanJournalViewModel {
     /// An OK or Mark done that could not be saved.
     private(set) var actionError: String?
     /// Corrections sent (or not) this run, by item id — the app's store, so
-    /// a console closed and reopened mid-send (or the Inbox's journal) sees
-    /// Sending, not Not sent with a second Retry.
+    /// a journal closed and reopened mid-send (or a session's Watchman view)
+    /// sees Sending, not Not sent with a second Retry.
     private(set) var sends: [Int64: Send] {
         get { correctionSends.states }
         set { correctionSends.states = newValue }
@@ -280,8 +280,9 @@ final class WatchmanJournalViewModel {
     @ObservationIgnored private let calendar: Calendar
     @ObservationIgnored private let pool: DatabasePool?
     @ObservationIgnored private let tick: @Sendable (Duration) async -> Void
-    /// Bumped by every read: an older reply never overwrites a newer one.
-    @ObservationIgnored private var readToken = 0
+    /// Bumped by every read, and by a new session filter: an older reply
+    /// never overwrites a newer one. Readable for tests only.
+    @ObservationIgnored private(set) var readToken = 0
     /// The read behind the snapshot on screen, nil while none has applied:
     /// its token (`readToken`'s numbering; a merge press trusts the snapshot
     /// only once a read started after it did) and its session filter (nil =
@@ -517,6 +518,9 @@ final class WatchmanJournalViewModel {
         snapshot = Snapshot(nights: [], deciding: [])
         applied = nil
         phase = .loading
+        // A read for the old filter still out is dropped now, even before
+        // the new read starts.
+        readToken += 1
         Task { await load() }
     }
 
@@ -1021,7 +1025,7 @@ final class WatchmanJournalViewModel {
     private func deliver(_ item: WatchmanItem, text: String) async {
         let line = WatchmanJournalCopy.correctionLine(item, text: text)
         if item.sessionID > 0 {
-            // The held line may go after this journal is gone (its console
+            // The held line may go after this journal is gone (its screen
             // closed): the app's store and the write are held, not the journal.
             let store = correctionSends
             let write = actions.write
@@ -1072,7 +1076,7 @@ final class WatchmanJournalViewModel {
 
     /// A held correction was tried again — into the app's store, so a
     /// journal opened later reads Sent (or Not sent with Retry), never a
-    /// Held left over from a console that closed.
+    /// Held left over from a screen that closed.
     private static func heldLineTried(
         _ event: SessionLineDelivery.HeldEvent,
         item: WatchmanItem,
@@ -1137,34 +1141,6 @@ final class WatchmanJournalViewModel {
 
     private static func reason(_ error: Error) -> String {
         (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-    }
-
-    /// A twin item as the project console's session group draws it (spec
-    /// 2026-12-09 §4.2): the decided card's OK / Correct…, the correction's
-    /// delivery (with Retry) and a relevance close's Undo.
-    struct FeedState: Equatable {
-        /// OK / Correct… are offered: an unsure decision nobody judged yet.
-        var canJudge = false
-        var unsure = false
-        var feedbackLine: String?
-        var sendLine: String?
-        var sendFailed = false
-        var canUndo = false
-        var undoing = false
-        /// Mark done is offered: a check Watchman passed on that nobody ran.
-        var canMarkDone = false
-    }
-
-    /// The item's feed state; nil when the journal does not hold the item.
-    func feedState(_ itemID: Int64) -> FeedState? {
-        guard let item = item(itemID) else { return nil }
-        let card = decidedCard(item)
-        return FeedState(
-            canJudge: item.unsure && card.canJudge
-                && WatchmanTwinDecision.isDecision(state: item.state, kind: item.kind, outcome: item.outcome),
-            unsure: item.unsure, feedbackLine: card.feedbackLine,
-            sendLine: card.sendLine, sendFailed: card.sendFailed, canUndo: card.canUndo, undoing: card.undoing,
-            canMarkDone: item.isCheckNobodyRan)
     }
 
     /// An item of the nights read, one being decided, or one a session's view shows.
@@ -1276,8 +1252,8 @@ final class WatchmanJournalViewModel {
     }
 }
 
-/// Corrections on their way, app-wide (#2731): every journal instance — the
-/// Inbox's and each project console's — reads and writes this one store, so
+/// Corrections on their way, app-wide (#2731): every journal instance and
+/// each session's Watchman view read and write this one store, so
 /// a send outlives the screen that started it and Retry is offered only
 /// once it failed.
 @MainActor @Observable

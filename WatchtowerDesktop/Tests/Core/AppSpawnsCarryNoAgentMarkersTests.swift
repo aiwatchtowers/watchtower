@@ -6,11 +6,11 @@ import XCTest
 /// agent's environment marker (`Constants.agentEnvMarkers`, Go
 /// `agentEnvMarkers`, AGENT-07). The app launched from an agent's shell
 /// carries such a marker in its own environment; before #3057 the chat's
-/// `ai query` handed it on, and the CLI refused the owner's project console
-/// turn ("refusing to start a project console turn under an AI agent
-/// (CLAUDECODE is set)"). The CLI's own refusal is unchanged: an agent's
-/// shell running `watchtower ai query --compose orchestrator` still carries
-/// its marker and is still refused (`TestOrchestratorQuery_RefusedUnderAgent`).
+/// `ai query` handed it on, and the CLI refused the owner's turn as an
+/// agent's (the project console it was seen on went with #3058). The CLI's
+/// own refusals are unchanged: an agent's shell running an owner verb still
+/// carries its marker and is still refused (AGENT-07, e.g.
+/// `TestAgent07_SettleDraftRefusedUnderAgent`).
 final class AppSpawnsCarryNoAgentMarkersTests: XCTestCase {
     private static let sources = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent() // Core
