@@ -214,6 +214,39 @@ final class AOHNotHolderResendGlueTests: XCTestCase {
         XCTAssertEqual(relaunchHooked, 0)
     }
 
+    /// The holder's outbox could not queue the resend (a local write failure there): nothing reached the holder, so
+    /// the refusing hub's failed row stays, with its refusal and Retry, never dismissed.
+    func testAResendTheHolderCouldNotQueueKeepsTheRefusedRow() async throws {
+        let source = FakeInboxHub(feed: DemoSeed.Inbox.feed(now: Date()))
+        let holder = FakeInboxHub(feed: DemoSeed.Inbox.feed(now: Date()))
+        let center = try await startedInboxCenter(source)
+        let holderCenter = try await startedInboxCenter(holder)
+        holder.fail(true)
+        var dismissed: [String] = []
+        center.use(dismiss: { dismissed.append($0) }, retryUndelivered: { _ in })
+        var duringResend: PendingAction?
+        var resent: [Bool] = []
+        center.resendNotHolder = { build, _ in
+            if let row = duringResend { center.receive(InboxReplicaSnapshot(actions: [row])) }
+            let sent = await holderCenter.press(build, isResend: true)
+            resent.append(sent)
+            return sent
+        }
+        let request = request
+        let press = Task { await center.press { ActRequest(requestID: $0, target: request.target, verb: request.verb, params: request.params) } }
+        try await poll({ source.requests.count == 1 }, "pressed")
+        duringResend = try refusedRow(id: "act-1", requestID: try XCTUnwrap(source.requests.first?.requestID))
+        source.transport.settle(actionID: "act-1", .refused(code: .notHolder, sentence: "Another host holds the workspace."))
+        _ = await press.value
+        XCTAssertEqual(resent, [false], "nothing was queued on the holder")
+        XCTAssertTrue(holder.requests.isEmpty)
+        XCTAssertEqual(dismissed, [], "the refusing hub's row is the only record of the press: it stays")
+        XCTAssertEqual(center.actions.map(\.id), ["act-1"])
+        guard case .refused? = center.rowState(InboxPress.row(of: request)) else {
+            return XCTFail("the refusal stands on the refusing hub's row")
+        }
+    }
+
     private func refusedRow(id: String, requestID: String) throws -> PendingAction {
         let pressed = ActRequest(requestID: requestID, target: request.target, verb: request.verb, params: request.params)
         let at = Date()

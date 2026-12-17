@@ -417,8 +417,9 @@ final class InboxCenter {
     /// one that answered unknown.
     /// `isResend`: this is another hub's `not_holder` press sent here (`resendNotHolder`): a second refusal settles
     /// here, never sent on again (one resend per press).
-    /// Returns false when nothing was sent (the row busy, unknown or not delivered), so a resend that found the
-    /// holder's row so settles the refusal on the hub that refused instead of dropping the press.
+    /// Returns false when nothing was sent (the row busy, unknown or not delivered), and for a resend also when it
+    /// never reached the outbox (a local write failure), so a resend that found the holder's row so settles the
+    /// refusal on the hub that refused instead of dropping the press.
     @discardableResult
     func press(_ request: @escaping @Sendable (String) -> ActRequest, isResend: Bool = false) async -> Bool {
         let probe = request("")
@@ -447,6 +448,8 @@ final class InboxCenter {
             return request(requestID)
         }
         inflight[key] = nil
+        // Asked for every press, so the transport forgets it.
+        let queued = transport.takeQueued(requestID: sentID.withLock { $0 })
         switch outcome {
         case let .ok(result):
             succeeded(probe, already: InboxPress.already(result.data))
@@ -474,7 +477,9 @@ final class InboxCenter {
         case let .failed(failure):
             answer(key, probe, .refused(failure.sentence))
         }
-        return true
+        // A resend counts as sent only once the holder queued it: a refusal before its outbox (a local write
+        // failure) leaves the refusing hub's row as the press's only record, so `resentOn` must not dismiss it.
+        return !isResend || queued
     }
 
     /// A refused or not delivered press's Retry (`InboxRowState.refused`).
