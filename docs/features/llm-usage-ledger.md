@@ -51,7 +51,7 @@ Sections, each call in exactly one: **Watchtower** (surface `watchtower`, built-
 
 ## Daily history (`llm_daily`, #3124)
 
-`llm_calls` keeps 90 days (the prune cuts at the local midnight of today minus 89 days, `db.LLMPruneCutoff`), so the History screen of agent analytics reads `llm_daily` for anything older. Migration 00244 adds it: one row per local day, `surface` and `purpose` (`process:<name>` when the purpose is empty, like `llmUsageRows`) with calls, the token split, `cost_usd` and `written_at`. `phaseLLMLedger` runs `db.RollupLLMDaily` at the first cycle of each local day, before the prune: it recomputes every finished day still in `llm_calls` (today is never written) in one short write transaction and upserts the rows. If the rollup fails the cycle skips the prune, so a call is never pruned before its day is rolled up (`TestAgentlog08_PruneWaitsForRollup`); nothing deletes from `llm_daily` (AGENTLOG-08). `db.LLMDaily` reads it; `watchtower agents history` sums the surfaces `watchtower` and `workbench` as "own AI". Prune order per cycle: import spools, roll up finished days, then prune. See `agent-analytics.md`.
+`llm_calls` keeps 90 days (the prune cuts at the local midnight of today minus 89 days, `db.LLMPruneCutoff`), so the History screen of agent analytics reads `llm_daily` for anything older. Migration 00244 adds it: one row per local day, `surface` and `purpose` (`process:<name>` when the purpose is empty, like `llmUsageRows`) with calls, the token split, `cost_usd` and `written_at`. `phaseLLMLedger` runs `db.RollupLLMDaily` at the first cycle of each local day, before the prune: it recomputes every finished day still in `llm_calls` (today is never written) in one short write transaction and upserts the rows. If the rollup fails the cycle skips the prune: the prune waits for a rollup that succeeded earlier that local day, not for each call (`TestAgentlog08_PruneWaitsForRollup`); nothing deletes from `llm_daily` (AGENTLOG-08). `db.LLMDaily` reads it. History's own AI reads `llm_daily` for every finished day (yesterday included) and `llm_calls` only for today, so it is not tied to the 90-day cutoff; `watchtower agents history` sums the surfaces `watchtower` and `workbench` as "own AI". Prune order per cycle: import spools, roll up finished days, then prune. See `agent-analytics.md`.
 
 ## v1 limits
 
@@ -60,6 +60,7 @@ Sections, each call in exactly one: **Watchtower** (surface `watchtower`, built-
 - Workbench session totals are estimates priced from agent-analytics tokens and cover only workbenches with analytics on; the screen names the ones left out.
 - The table reads run in one read-only snapshot and the spool is read live file first, then `.importing`, without a lock; a daemon import racing the read can only make a call appear in both, which the `call_id` de-duplication removes.
 - Retention is 90 days; the screen's longest period is 30.
+- A call recorded late with an old timestamp (a spool import after the day's rollup) can be pruned before it is rolled up; `llm_daily` then misses it.
 - `llm_daily` days are the daemon's local days. A daemon restarted in another time zone re-buckets the days still in `llm_calls`; the rows written under the old zone stay (nothing deletes from `llm_daily`), so those calls count under both days.
 
 ### Guard blind spots

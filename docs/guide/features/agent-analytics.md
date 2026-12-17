@@ -58,7 +58,7 @@ watchtower agents disable --workbench 3
 - `enable` turns it on and nudges the daemon to start loading the folder's history. With no daemon running it says so; the history loads once the daemon starts.
 - `scan` reads new lines on demand.
 - `stats` prints totals and a per-session breakdown: tokens, `cost_usd`, `tools` and `outcomes` (separate keys), skills and owner turns.
-- `report` prints the time, cost, task, context, skills, trouble and hint breakdown the **Analytics** view shows (`--json` for scripts; `--session <uuid>` for one session; `--agent claude` or `--agent codex` for one agent's sessions).
+- `report` prints what the **Analytics** view shows (`--json`; `--session <uuid>`; `--agent claude` or `codex`).
 - `disable` stops reading.
 
 `watchtower agents history --by week` prints the spend history (see below). Find a workbench's number with `watchtower workbench list`.
@@ -69,8 +69,9 @@ watchtower agents disable --workbench 3
 - **No sessions.** Nothing in `~/.claude/projects/` matched the folder. Sessions run before the folder moved are not found.
 - **Cost is 0 for a model.** The price table does not know it yet. The totals say how many calls had **no price**.
 - **A Codex session is missing.** Only sessions started from a workbench terminal are read, and only once Codex has reported the session (its first prompt). `scan --json` counts `codex_rollouts_missing`, `codex_outside_workbench` and `codex_usage_mismatch`.
-- **History not moved yet — restart the daemon or run watchtower agents scan.** Analytics from an older version still sit in the main database and moving them failed. Nothing loads until the move succeeds; the daemon retries it every cycle, and the daemon log says why it failed.
+- **History not moved yet — restart the daemon or run watchtower agents scan.** Moving analytics from an older version's database failed. Nothing loads until it succeeds; the daemon retries every cycle and logs why.
 - **A block says "Not measured yet for older sessions".** The session was stored before the sizes were recorded. Wait for the daemon's next cycles, or run `watchtower agents scan`; if the transcript is gone, those sessions stay unmeasured.
+- **`unknown_records` is not 0.** Claude Code writes record types Watchtower skips; totals are unaffected.
 - **Repeated reads look wrong.** A file read in pages counts as read many times, because the page range is not stored.
 
 ## What the Analytics view shows
@@ -96,12 +97,12 @@ since: 0.28.1
 action: nav:projects
 -->
 
-The header has **All**, **Claude Code** and **Codex** (when both agents have sessions; the pick also applies to **How it's going**), the period (**1 day**, **7 days** or **30 days**) and **Tune**. Above the statistics sit the coach's sections: **How it's going**, **Proposed edits** and **Accepted edits** (see [Agent coach](agent-coach.md)). Under **Statistics** the view starts with the totals, then **The main thing**: the hint that would save the most, in your assistant's language, with a button. The buttons are **Copy Allow Rules** (for `.claude/settings.json`), **Open Session**, **Open Waiting for You** and **Open `<path>`**, named after the file it opens.
+The header has **All**, **Claude Code** and **Codex** (when both agents have sessions; the pick also applies to **How it's going**), the period (**1 day**, **7 days** or **30 days**) and **Tune**. Above the statistics sit the coach's sections (see [Agent coach](agent-coach.md)). Under **Statistics** the view starts with the totals, then **The main thing**: the hint that would save the most, in your assistant's language, with a button: **Copy Allow Rules** (for `.claude/settings.json`), **Open Session**, **Open Waiting for You** or **Open `<path>`**.
 
 - **Context** starts with a sentence saying what matters, then shows what a session carries before your first message (instructions, skills, tools, hooks) and what grew it afterwards: which tools and files, files read three or more times without an edit, compactions, and the size of your `CLAUDE.md` and rules.
 - **Skills** (with its own sentence) shows which skills ran and how, and which listed skills never did. Once five sessions over a week were measured, never-used skills are suggested for removal because each one's listing costs tokens in every session.
 - **Trouble** (also with a sentence) shows failed calls by class, commands that were denied, how often you interrupted or rejected the agent, subagents that never finished and rate limits.
-- **Where the money goes** splits the period's cost into **Work**, **Instructions**, **Tooling**, **Output** and **Not measured**; the split always adds up to the Cost tile. Under it, **Cache written again** shows what re-writing the cache after a pause or compaction cost.
+- **Where the money goes** splits the period's cost into **Work**, **Instructions**, **Tooling**, **Output** and **Not measured**; the split always adds up to the Cost tile. Under it, **Cache written again** totals every cache write by reason (session start, pauses, compactions, new content).
 - **What Watchtower itself costs** shows this workbench's share for Watchtower's tools and brief. A separate line, "All of Watchtower", gives Watchtower's own AI calls over all workbenches as a share of all AI spend; those calls are kept for 90 days.
 - **What else would save** lists the remaining hints. The **Time** section, collapsed, keeps the time bar, tasks, sessions and commands.
 
@@ -112,7 +113,7 @@ Older sessions show **Not measured yet for older sessions** until the next scan 
 ## History
 <!-- learn: none -->
 
-**History…** next to the totals opens spend by day, week or month, per workbench or for all of them, stacked by type, with the cost per session. Markers show when you changed `CLAUDE.md`, rules, skills or accepted a coach edit, and say if the cost per session moved in the 7 days after ("too early to tell" under 5 sessions). The daemon stores one row per day once it ends, so the history outlives the transcripts. Today is counted live.
+**History…** next to the totals opens spend by day, week or month, per workbench or for all of them, stacked by type, with the cost per session. Markers show when you changed `CLAUDE.md`, rules, skills or accepted a coach edit, and say if the cost per session moved in the 7 days after ("too early to tell" under 5 sessions). Markers show only for **This workbench**; **All workbenches** shows only coach decisions that apply to every workbench. The daemon stores one row per day once it ends, so the history outlives the transcripts. Today is counted live and stored at the next rollup; turning analytics off before then can lose that day's spend.
 
 ## Tuning
 <!-- learn: none -->
