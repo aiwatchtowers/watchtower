@@ -584,10 +584,12 @@ final class HostedRelaySessionTests: HostedRelayScenarioCase {
     }
 
     /// A caller of the wake that is cancelled (the app left) returns at once, though the wake itself still waits for
-    /// its pong: the shared wake goes on, and the next caller joins it.
+    /// its pong: the shared wake goes on, and the next caller joins it. The wake's background redial is held before
+    /// the relay, so the dropped socket is seen before a second one can take over (generation 2).
     func testACancelledWakeCallerReturnsWhileTheWakeGoesOn() async throws {
         let relay = try requireFake("holds pongs (fake only, R15)")
-        let (phone, _, _) = try await paired(macs: [1])
+        let gate = DialGate()
+        let (phone, _, _) = try await paired(macs: [1], gate: gate)
         let session = HostedRelaySession(client: phone)
         _ = await probe(session, zones: [])
         await waitUntilLive(session)
@@ -595,6 +597,8 @@ final class HostedRelaySessionTests: HostedRelayScenarioCase {
         let connection = try XCTUnwrap(current)
         relay.setPongs(false)
         defer { relay.setPongs(true) }
+        gate.hold()
+        defer { gate.release() }
 
         let returned = OSAllocatedUnfairLock(initialState: 0)
         let first = Task {

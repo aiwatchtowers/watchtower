@@ -198,9 +198,11 @@ final class ChatFeedBlankProbeWiringTests: XCTestCase {
         return hosting
     }
 
-    /// Lays the view out and runs pending main-actor work, pass by pass, until `done` holds (no clock involved).
-    private func drain(_ view: NSView, passes: Int = 400, until done: () -> Bool = { false }) {
-        for _ in 0..<passes where !done() {
+    /// Lays the view out and runs pending main-actor work for a number of passes: for a check that nothing more
+    /// happens. A wait for something to happen goes by the clock (below): a report comes from a task whose sleep or
+    /// notification resumes off the main thread, which a loaded runner may not schedule within any pass count.
+    private func drain(_ view: NSView, passes: Int) {
+        for _ in 0..<passes {
             view.layoutSubtreeIfNeeded()
             RunLoop.main.run(until: Date())
         }
@@ -222,10 +224,10 @@ final class ChatFeedBlankProbeWiringTests: XCTestCase {
             let feed = Feed()
             feed.messages = Self.messages(60)
             let view = host(Harness(feed: feed, follows: follows) { reports.append($0) })
-            drain(view) { reports.count == 1 }
+            drain(view, for: 10) { reports.count == 1 }
             feed.conversationID = 8
             feed.messages = Self.messages(40, from: 1000)
-            drain(view) { reports.count == 2 }
+            drain(view, for: 10) { reports.count == 2 }
 
             XCTAssertEqual(reports.map(\.event), [.appear, .switched], "follows=\(follows)")
             for report in reports {
@@ -240,12 +242,12 @@ final class ChatFeedBlankProbeWiringTests: XCTestCase {
         let feed = Feed()
         feed.messages = Self.messages(20)
         let view = host(Harness(feed: feed, follows: false) { reports.append($0) })
-        drain(view) { reports.count == 1 }
+        drain(view, for: 10) { reports.count == 1 }
         feed.conversationID = 8
         feed.messages = []
         drain(view, passes: 20)
         feed.messages = Self.messages(20, from: 500)
-        drain(view) { reports.count == 2 }
+        drain(view, for: 10) { reports.count == 2 }
         XCTAssertEqual(reports.map(\.event), [.appear, .switched])
     }
 
@@ -257,7 +259,7 @@ final class ChatFeedBlankProbeWiringTests: XCTestCase {
             drain(view, passes: 20)
             XCTAssertEqual(reports, [], "an empty feed is not checked, follows=\(follows)")
             feed.messages = Self.messages(30)
-            drain(view) { !reports.isEmpty }
+            drain(view, for: 10) { !reports.isEmpty }
             XCTAssertEqual(reports.map(\.event), [.loaded], "follows=\(follows)")
             XCTAssertEqual(reports.first?.messageCount, 30)
         }
@@ -269,7 +271,7 @@ final class ChatFeedBlankProbeWiringTests: XCTestCase {
             let feed = Feed()
             feed.messages = Self.messages(40)
             let view = host(Harness(feed: feed, follows: follows) { reports.append($0) })
-            drain(view) { reports.count == 1 }
+            drain(view, for: 10) { reports.count == 1 }
             // Workchat's window and the phone's snapshot drop their first entry as a new one arrives.
             feed.messages = Array(feed.messages.dropFirst()) + Self.messages(1, from: 41)
             drain(view, passes: 40)
@@ -282,9 +284,9 @@ final class ChatFeedBlankProbeWiringTests: XCTestCase {
         let feed = Feed()
         feed.messages = Self.messages(20)
         let view = host(Harness(feed: feed, follows: true) { reports.append($0) })
-        drain(view) { reports.count == 1 }
+        drain(view, for: 10) { reports.count == 1 }
         NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
-        drain(view) { reports.count == 2 }
+        drain(view, for: 10) { reports.count == 2 }
         XCTAssertEqual(reports.map(\.event), [.appear, .active])
     }
 
@@ -293,13 +295,13 @@ final class ChatFeedBlankProbeWiringTests: XCTestCase {
         let feed = Feed()
         feed.messages = Self.messages(20)
         let view = host(Harness(feed: feed, follows: false) { reports.append($0) })
-        drain(view) { reports.count == 1 }
+        drain(view, for: 10) { reports.count == 1 }
         feed.invisibleRows = true
         feed.conversationID = 8
         feed.messages = Self.messages(20, from: 300).map {
             ChatUIFixtures.message($0.id, role: ChatMessageRow.systemRole, text: $0.text)
         }
-        drain(view) { reports.count == 2 }
+        drain(view, for: 10) { reports.count == 2 }
         XCTAssertFalse(reports.first?.isBlank ?? true)
         XCTAssertEqual(reports.last?.event, .switched)
         XCTAssertTrue(reports.last?.isBlank ?? false, reports.last?.line ?? "no report")
@@ -316,8 +318,8 @@ final class ChatFeedBlankProbeWiringTests: XCTestCase {
         }
         let view = host(Harness(feed: feed, follows: true) { reports.append($0) })
         let repairs = { reports.filter { $0.event == .repaired }.count }
-        drain(view) { repairs() >= ChatFollowingScroll.maxBlankRepairs }
-        drain(view, passes: 100)
+        drain(view, for: 10) { repairs() >= ChatFollowingScroll.maxBlankRepairs }
+        drain(view, for: 0.3) // a while longer, to catch a fourth jump
         XCTAssertEqual(repairs(), ChatFollowingScroll.maxBlankRepairs)
     }
 
@@ -370,7 +372,7 @@ final class ChatFeedBlankProbeWiringTests: XCTestCase {
         feed.messages = Self.messages(3)
         feed.footer = "A streaming reply taller than the viewport"
         let view = host(Harness(feed: feed, follows: true) { reports.append($0) })
-        drain(view) { !reports.isEmpty }
+        drain(view, for: 10) { !reports.isEmpty }
         XCTAssertEqual(reports.count, 1)
         XCTAssertFalse(reports.first?.isBlank ?? true, reports.first?.line ?? "no report")
     }

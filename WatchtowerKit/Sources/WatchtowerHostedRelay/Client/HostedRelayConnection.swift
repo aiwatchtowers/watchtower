@@ -84,6 +84,9 @@ public final class HostedRelayConnection: Sendable {
         let socket: any RelaySocket
         let generation: Int
         let token: String
+        /// The zone set when the socket became live, read in that same step: `serve` subscribes these, and a
+        /// `setZones` from then on subscribes only what it adds, so no zone is subscribed twice (one marker each).
+        let zones: [String]
     }
 
     /// A wake's redial in flight, registered in the step that retires the socket it replaces: the reconnect
@@ -361,16 +364,15 @@ public final class HostedRelayConnection: Sendable {
     /// Serves `socket`, then each socket a wake's redial handed over in its place, at once (no `disconnected`, no
     /// backoff); how the last one ended, and the token it was opened with.
     private func serveHandingOver(_ socket: any RelaySocket, token: String) async -> (End, token: String) {
-        guard let generation = attach(socket) else {
+        guard var current = attach(socket, token: token) else {
             await socket.close(code: Self.closeNormal)
             return (.closed, token)
         }
-        var current = Handover(socket: socket, generation: generation, token: token)
-        var end = await serve(current.socket, generation: current.generation)
+        var end = await serve(current)
         while end != .closed, !isClosed, let redial = takeRedial(replacing: current.generation) {
             guard let next = await redial.value() else { return (isClosed ? .closed : .redialNow, current.token) }
             current = next
-            end = await serve(current.socket, generation: current.generation)
+            end = await serve(current)
         }
         return (end, current.token)
     }
@@ -515,11 +517,12 @@ public final class HostedRelayConnection: Sendable {
 
     // MARK: - One connection
 
-    /// Runs one open socket, live as `generation`, until it ends: the reader, the keepalive and the subscribes.
-    private func serve(_ socket: any RelaySocket, generation: Int) async -> End {
+    /// Runs one open socket, live as its generation, until it ends: the reader, the keepalive and the subscribes of
+    /// the zones it went live with.
+    private func serve(_ live: Handover) async -> End {
+        let (socket, generation, zones) = (live.socket, live.generation, live.zones)
         Self.logger.info("relay socket: connected")
         buffer.push(.connected)
-        let zones = state.withLock { $0.zones }
         return await withTaskGroup(of: End?.self) { group in
             group.addTask { await self.read(socket) }
             group.addTask { await self.keepAlive(socket) }
@@ -756,7 +759,7 @@ public final class HostedRelayConnection: Sendable {
             state.dialNow = false
             state.generation += 1
             state.live = Live(socket: socket, generation: state.generation)
-            return Handover(socket: socket, generation: state.generation, token: token)
+            return Handover(socket: socket, generation: state.generation, token: token, zones: state.zones)
         }
     }
 
@@ -922,13 +925,13 @@ public final class HostedRelayConnection: Sendable {
     }
 
     /// Makes `socket` the live one; nil once the connection is closed.
-    private func attach(_ socket: any RelaySocket) -> Int? {
+    private func attach(_ socket: any RelaySocket, token: String) -> Handover? {
         state.withLock { state in
             guard !state.closed else { return nil }
             state.dialNow = false
             state.generation += 1
             state.live = Live(socket: socket, generation: state.generation)
-            return state.generation
+            return Handover(socket: socket, generation: state.generation, token: token, zones: state.zones)
         }
     }
 
