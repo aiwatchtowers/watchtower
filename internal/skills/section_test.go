@@ -35,3 +35,10 @@ func TestSection_HeadingInsideAFenceIsText(t *testing.T) {
 	assert.False(t, ok)
 	assert.Equal(t, []string{"Template", "Next"}, SectionHeadings(body))
 }
+
+func TestSection_NestedFenceClosesOnlyOnItsOwnRun(t *testing.T) {
+	body := "## Doc\n\n````markdown\n```go\n## Inner\n```\n## Still inner\n````\n\n## Next\n"
+	assert.Equal(t, []string{"Doc", "Next"}, SectionHeadings(body))
+	body = "## Doc\n\n```\n```go\n## Inner\n```\n\n## Next\n"
+	assert.Equal(t, []string{"Doc", "Next"}, SectionHeadings(body), "an info string does not close a fence")
+}

@@ -34,19 +34,23 @@ func SectionHeadings(body string) []string {
 }
 
 // headingLines yields the index and the trimmed text of each "## " heading
-// line, skipping lines inside ``` or ~~~ fences.
+// line, skipping lines inside ``` or ~~~ fences. A fence closes on a run of
+// its own character at least as long as the opening one, with nothing after
+// it but spaces, as in CommonMark.
 func headingLines(lines []string) func(yield func(int, string) bool) {
 	return func(yield func(int, string) bool) {
 		fence := ""
 		for i, l := range lines {
 			l = strings.TrimRight(l, "\r\n")
-			if t := strings.TrimSpace(l); fence == "" && (strings.HasPrefix(t, "```") || strings.HasPrefix(t, "~~~")) {
-				fence = t[:3]
-				continue
-			} else if fence != "" {
-				if strings.HasPrefix(t, fence) {
+			t := strings.TrimSpace(l)
+			if fence != "" {
+				if run := fenceRun(t); len(run) >= len(fence) && run[0] == fence[0] && strings.TrimSpace(t[len(run):]) == "" {
 					fence = ""
 				}
+				continue
+			}
+			if run := fenceRun(t); run != "" {
+				fence = run
 				continue
 			}
 			if h, ok := strings.CutPrefix(l, "## "); ok && !yield(i, strings.TrimSpace(h)) {
@@ -54,4 +58,16 @@ func headingLines(lines []string) func(yield func(int, string) bool) {
 			}
 		}
 	}
+}
+
+// fenceRun is the leading run of ` or ~ of a line when it is 3 or longer.
+func fenceRun(t string) string {
+	if t == "" || (t[0] != '`' && t[0] != '~') {
+		return ""
+	}
+	n := len(t) - len(strings.TrimLeft(t, t[:1]))
+	if n < 3 {
+		return ""
+	}
+	return t[:n]
 }
