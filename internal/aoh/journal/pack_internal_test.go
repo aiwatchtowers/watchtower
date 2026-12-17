@@ -422,3 +422,32 @@ func TestAOHShipRefusesRecordThatDoesNotSeal(t *testing.T) {
 	assert.Zero(t, s.max, "nothing saved")
 	assert.Equal(t, 1, count(t, d, `SELECT COUNT(*) FROM handback_batches WHERE shipped = 0`), "the seq stays unshipped")
 }
+
+// A conditional reference (RemapIf) is a parent of the rows its condition
+// holds on only: a task day-plan item names its unshipped target as a soft
+// (nullable) parent, a manual item with the same source_id names none, so
+// collect defers the task item with a target deferred in the same Pack.
+func TestAOHParentsUnpackedReadsConditionalRefs(t *testing.T) {
+	d := journalDB(t)
+	mustExec(t, d, `INSERT INTO targets (id, text, period_start, period_end) VALUES (8, 'task', '2026-12-01', '2026-12-31')`)
+	mustExec(t, d, `INSERT INTO day_plans (id, user_id, plan_date, generated_at) VALUES (2, 'U1', '2026-12-17', '2026-12-17T08:00:00Z')`)
+	mustExec(t, d, `INSERT INTO day_plan_items (id, day_plan_id, kind, source_type, source_id, title) VALUES (20, 2, 'backlog', 'task', '8', 'do it')`)
+	mustExec(t, d, `INSERT INTO day_plan_items (id, day_plan_id, kind, source_type, source_id, title) VALUES (21, 2, 'backlog', 'manual', '8', 'note')`)
+	tx, err := d.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	p := &packer{w: testWriter(d), rtx: tx}
+	for _, tc := range []struct {
+		nkey string
+		soft []string
+	}{
+		{`[20]`, []string{"targets\x00[8]"}},
+		{`[21]`, nil},
+	} {
+		g := &group{table: "day_plan_items", nkey: tc.nkey, tag: "t"}
+		require.NoError(t, p.reload(context.Background(), g))
+		require.NoError(t, p.parentsUnpacked(context.Background(), g))
+		assert.Equal(t, tc.soft, g.soft, tc.nkey)
+		assert.Contains(t, g.parents, "day_plans\x00[2]", tc.nkey)
+	}
+}
