@@ -3,7 +3,9 @@ package cmd
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
+	"sync"
 
 	"github.com/spf13/cobra"
 
@@ -67,9 +69,17 @@ func aohCLILeaseProbe(onAOH bool) func() automations.HostLease {
 		return func() automations.HostLease { return unlinked }
 	}
 	workspace := aohWorkspace()
+	var logged sync.Once
 	return func() automations.HostLease {
-		if linked, _ := daemon.WorkspaceLinked(dir); !linked {
+		linked, err := daemon.WorkspaceLinked(dir)
+		if !linked {
 			return unlinked
+		}
+		if err != nil {
+			// Fail closed: a held file the daemon wrote before the link
+			// went unreadable is not trusted.
+			logged.Do(func() { log.Printf("automations: %v", aohLinkUnreadable(err)) })
+			return automations.HostLease{AOH: onAOH}
 		}
 		held, epoch := aohReadHeldEpoch(dir, workspace)
 		if !held {
@@ -107,16 +117,31 @@ func aohWorkspace() string {
 // — always nil without a link, so an unlinked install behaves as before. A
 // hub directory that cannot be resolved (no home directory) is no link, as
 // for the daemon: no link file can be read there either. An unreadable link
-// comes back as linked (with its error, unused here): refused.
+// comes back as linked with its error: refused whatever the held file says
+// (aohLinkUnreadable).
 func aohWriterRefusal() error {
 	dir, err := hubDir()
 	if err != nil {
 		return nil //nolint:nilerr // no hub dir, no link: the command is not ours to refuse
 	}
-	if linked, _ := daemon.WorkspaceLinked(dir); !linked || aohHostHoldsLease() {
+	linked, err := daemon.WorkspaceLinked(dir)
+	switch {
+	case !linked:
+		return nil
+	case err != nil:
+		return aohLinkUnreadable(err)
+	case aohHostHoldsLease():
 		return nil
 	}
 	return errAOHWriting
+}
+
+// aohLinkUnreadable is the refusal on a host whose always-on hub link
+// cannot be read (err names the file: aoh.json or the key ring): whether
+// this host may write is unknown, so it does not. It is errAOHWriting, with
+// the unreadable file said.
+func aohLinkUnreadable(err error) error {
+	return fmt.Errorf("%w (this host's always-on hub link cannot be read: %v)", errAOHWriting, err)
 }
 
 // errAOHMacOnly is the refusal of a run of a slack:live or workbench recipe
