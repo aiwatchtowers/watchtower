@@ -89,4 +89,36 @@ final class ArtifactWritingPartsTests: XCTestCase {
         XCTAssertFalse(noContent.isComplete, "the draft's own text is still half written")
         XCTAssertFalse(ChatArtifactContent(draft: writing, stored: nil).isComplete)
     }
+
+    private func text(_ body: String, cut: Bool) -> ChatPart {
+        ChatPart(kind: ChatPartKind.text, payload: .object(["text": .string(body), "text_cut": .bool(cut)]),
+                 fallback: ChatPartFallback(text: body))
+    }
+
+    func testTheStillWritingNoteGoesOnceOnTheLastText() {
+        let steps = ChatPart(kind: ChatPartKind.steps, payload: .object(["steps": .array([])]),
+                             fallback: ChatPartFallback(text: "steps"))
+        for firstCut in [false, true] {
+            let message = ChatFeed.Message(id: 1, role: "assistant", text: "", status: ChatMessageStatus.pending,
+                                           createdAt: .distantPast,
+                                           parts: [text("first", cut: firstCut), steps, text("second", cut: true)])
+            let parts = ChatMessageParts.parts(for: message)
+            XCTAssertEqual(parts.map(\.kind), [ChatPartKind.text, ChatPartKind.steps, ChatPartKind.text])
+            XCTAssertEqual(textPayloads(parts).map(\.stillWriting), [false, true], "first part cut: \(firstCut)")
+        }
+    }
+
+    func testTheNoteGoesOnTheLastSegmentOfOneCutText() {
+        let body = "Intro\n:::artifact key=\"d\" kind=\"document\" title=\"D\"\nbody\n:::\nOutro so far"
+        let parts = ChatMessageParts.parts(for: message(body, cut: true))
+        XCTAssertEqual(parts.map(\.kind), [ChatPartKind.text, ChatPartKind.artifact, ChatPartKind.text])
+        XCTAssertEqual(textPayloads(parts).map(\.stillWriting), [false, true])
+    }
+
+    func testTrailingWhitespaceAfterAnOpenBlockStillMarksTheCard() {
+        let parts = ChatMessageParts.parts(for: message(openPage + "\n   \n", cut: true))
+        XCTAssertEqual(parts.last?.kind, ChatPartKind.artifact)
+        XCTAssertTrue(parts.last.map(ChatMessageParts.liveTextCut) ?? false)
+        XCTAssertFalse(textPayloads(parts).contains(where: \.stillWriting))
+    }
 }

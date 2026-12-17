@@ -10,13 +10,16 @@ import WatchtowerChatText
 public enum ChatMessageParts {
     public static func parts(for message: ChatFeed.Message) -> [ChatPart] {
         let final = message.isFinal
+        let resolved = message.resolvedParts
+        // The "still writing" note goes once, after the last text: the cut is where the live text ends.
+        let lastText = resolved.lastIndex { $0.kind == ChatPartKind.text }
         var out: [ChatPart] = []
-        for part in message.resolvedParts {
+        for (index, part) in resolved.enumerated() {
             switch part.kind {
             case ChatPartKind.artifact, ChatPartKind.question:
                 continue
             case ChatPartKind.text:
-                out += split(part, final: final)
+                out += split(part, final: final, isLastText: index == lastText)
             default:
                 out.append(part)
             }
@@ -25,7 +28,7 @@ public enum ChatMessageParts {
     }
 
     /// The text part's derived parts, in reading order: Markdown and artifacts as they appear, the card last.
-    static func split(_ part: ChatPart, final: Bool) -> [ChatPart] {
+    static func split(_ part: ChatPart, final: Bool, isLastText: Bool = true) -> [ChatPart] {
         guard let payload = try? part.decodePayload(ChatTextPayload.self) else { return [part] }
         let (rest, card) = ChatQuestionParser.parse(payload.text, final: final)
         var out: [ChatPart] = []
@@ -39,7 +42,7 @@ public enum ChatMessageParts {
             }
         }
         if payload.textCut, !final {
-            markStillWriting(&out)
+            if isLastText { markStillWriting(&out) }
         } else if payload.textCut, let last = out.indices.last(where: { out[$0].kind == ChatPartKind.text }) {
             let text = (try? out[last].decodePayload(ChatTextPayload.self))?.text ?? ""
             out[last] = textPart(text, cut: true)
