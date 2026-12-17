@@ -111,8 +111,9 @@ api() {
 # pages <path> <list key> <what> <jq row>: reads a paginated list (100 a
 # page, up to MAX_PAGES) whose items are the array under <list key> and
 # prints <jq row> for each item, one line per output. Fails, with a note on
-# stderr, when a call fails or times out, or a page is not such a list or
-# <jq row> fails on it (any page: a part-read list is no list).
+# stderr, when a call fails or times out, or a page is not exactly one JSON
+# object holding such a list (an empty or whitespace body, HTML, a non-numeric
+# count) or <jq row> fails on it (any page: a part-read list is no list).
 pages() {
     local path=$1 key=$2 what=$3 row=$4 body page=1 count chunk out=""
     while :; do
@@ -120,8 +121,9 @@ pages() {
             echo "listing the $what failed" >&2
             return 1
         fi
-        if ! count=$(jq -r --arg k "$key" '.[$k] | if type == "array" then length else error("no list") end' \
+        if ! count=$(jq -rs --arg k "$key" 'if length == 1 and (.[0] | type) == "object" then .[0][$k] | if type == "array" then length else error("no list") end else error("not one object") end' \
             <<< "$body" 2>/dev/null) ||
+            ! [[ $count =~ ^[0-9]+$ ]] ||
             ! chunk=$(jq -r --arg k "$key" ".[\$k][] | $row" <<< "$body" 2>/dev/null); then
             echo "the list of $what did not parse" >&2
             return 1

@@ -59,10 +59,17 @@
 # Before it changes anything, it gets every token it will need (the
 # destination's registration token, a remove token for every place a runner
 # is leaving) and checks the --runnergroup exists; any failure stops it with
-# no runner changed. It gets them again right before the runners change (a
+# no runner changed. On a first install (no ci user home yet) only the
+# destination is checked this early (the registration token, the
+# --runnergroup), before the fork PR policy is set or anything is installed;
+# the full plan and the tokens come right before the runners change, after
+# the tools are installed, and a refusal there leaves the tools and the ci
+# user in place. The tokens are got again right before the runners change (a
 # token lasts an hour; installing tools may take longer). A failure while the
 # runners change prints which runners it left unregistered or stopped and how
-# to bring them back.
+# to bring them back. A runner is moved only when GitHub says it is idle
+# just before it is unregistered (a job assigned in the seconds between that
+# check and the unregistering is killed: move when CI is quiet).
 #
 # Compatible with bash 3.2 (macOS).
 set -euo pipefail
@@ -87,8 +94,15 @@ TOKENS=""
 # Runners this run (re-)registered: their LaunchAgents are not running.
 STOPPED=""
 # Runners this run unregistered and has not registered again yet (a move in
-# progress): what a failure part way leaves down.
+# progress): what a failure part way leaves down. A runner is named here only
+# once its unregistering has returned.
 DOWN=""
+# The runner whose unregistering was under way (it may still be registered at
+# its old target), runners this run removed, and runners --move left on the
+# old target because they were busy or their state could not be read.
+INTERRUPTED=""
+REMOVED=""
+LEFT=""
 # The public repository whose fork PR approval policy the run sets
 # (resolve_fork_repo).
 FORK_REPO=""
@@ -352,8 +366,11 @@ unregister_runner() {
 remove_runner() {
     local uid=$1 dir=$2
     step "removing $dir"
+    INTERRUPTED="wt-mac-${dir##*/actions-runner-}"
     unregister_runner "$uid" "$dir"
     sudo rm -rf "$dir"
+    INTERRUPTED=""
+    REMOVED="$REMOVED wt-mac-${dir##*/actions-runner-}"
 }
 
 # The runner folders in ci's home, one per line.
@@ -642,22 +659,31 @@ preflight() {
 }
 
 
-# runner_idle <target> <runner name>: GitHub lists exactly one runner of that
-# name at <target> and it is not running a job. Fails when it is busy, or
-# when that cannot be read (a failed call, no such runner, an unexpected
-# answer).
+# runner_idle <target> <runner name>: returns
+#   0  GitHub lists exactly one runner of that name at <target>, not running a
+#      job
+#   2  GitHub answered (a complete list) and lists no runner of that name
+#      there: a stale registration, nothing there to wait for
+#   1  anything else: busy, a failed call, an unexpected or truncated answer,
+#      several runners of the name
 runner_idle() {
-    local path body busy
+    local path body state
     case "$1" in
     */*) path="repos/$1/actions/runners" ;;
     *) path="orgs/$1/actions/runners" ;;
     esac
     body=$(gh api "$path?name=$2&per_page=100" 2>/dev/null) || return 1
-    busy=$(jq -r --arg n "$2" '.runners
-        | if type == "array" then [.[] | select(.name == $n)] else error("no runner list") end
-        | if length == 1 then .[0].busy else error("not exactly one") end
-        | if type == "boolean" then tostring else error("no busy flag") end' <<<"$body" 2>/dev/null) || return 1
-    [ "$busy" = false ]
+    state=$(jq -r --arg n "$2" '.runners
+        | if type == "array" then . else error("no runner list") end
+        | . as $all | [.[] | select(.name == $n)] as $m
+        | if ($m | length) == 0 then (if ($all | length) < 100 then "absent" else error("full page, no such runner") end)
+          elif ($m | length) == 1 then ($m[0].busy | if type == "boolean" then (if . then "busy" else "idle" end) else error("no busy flag") end)
+          else error("several") end' <<<"$body" 2>/dev/null) || return 1
+    case "$state" in
+    idle) return 0 ;;
+    absent) return 2 ;;
+    esac
+    return 1
 }
 
 # The runner reads PATH from .path and extra variables from .env at start.
@@ -724,13 +750,20 @@ apply_failed() {
     {
         echo
         echo "setup-mac-runner: stopped while changing the runners (exit $rc)."
+        if [ -n "$REMOVED" ]; then
+            echo "  Removed (unregistered, folder deleted):$REMOVED."
+        fi
+        if [ -n "$INTERRUPTED" ]; then
+            echo "  Stopped while unregistering $INTERRUPTED: it may still be registered at its old"
+            echo "  target (check Settings -> Actions -> Runners there); its folder is kept."
+        fi
         if [ -n "$DOWN" ]; then
             echo "  Unregistered, not registered again:$DOWN (its folder and _work are kept)."
         fi
         if [ -n "$STOPPED" ]; then
             echo "  Registered by this run, not running yet:$STOPPED."
         fi
-        if [ -z "$DOWN$STOPPED" ]; then
+        if [ -z "$REMOVED$INTERRUPTED$DOWN$STOPPED" ]; then
             echo "  No runner was unregistered or registered."
         fi
         echo "  To restore: fix the cause and run this script again with the same arguments"
@@ -745,7 +778,7 @@ apply_failed() {
 # registered but stopped until ci logs in again (apply_failed says which).
 # A runner running a job is not moved.
 apply_runners() {
-    local uid=$1 tarball=$2 runner_path=$3 action dir old label name
+    local uid=$1 tarball=$2 runner_path=$3 action dir old label name idle
     trap apply_failed EXIT
     while IFS='|' read -r action dir old label; do
         [ "$action" != remove ] || remove_runner "$uid" "$dir"
@@ -755,12 +788,20 @@ apply_runners() {
         case "$action" in
         '' | remove) continue ;;
         move)
-            if ! runner_idle "$old" "wt-mac-$name"; then
-                echo "   wt-mac-$name: running a job at $old, or its state could not be read there; left registered to $old (run again later to move it)"
+            idle=0
+            runner_idle "$old" "wt-mac-$name" || idle=$?
+            if [ "$idle" -eq 1 ]; then
+                echo "   wt-mac-$name: running a job at $old, or its state could not be read there; left registered to $old (run again with the same --move arguments when it is idle)"
+                LEFT="$LEFT wt-mac-$name($old)"
             else
+                if [ "$idle" -eq 2 ]; then
+                    echo "   wt-mac-$name: GitHub lists no such runner at $old (a stale registration); registering it again in place"
+                fi
                 step "moving wt-mac-$name from $old to $TARGET"
-                DOWN="$DOWN wt-mac-$name"
+                INTERRUPTED="wt-mac-$name"
                 unregister_runner "$uid" "$dir"
+                INTERRUPTED=""
+                DOWN="$DOWN wt-mac-$name"
                 register_runner "$dir" "$name" "$label" "$tarball"
             fi
             ;;
@@ -788,6 +829,12 @@ install() {
     if [ -n "$home" ]; then
         plan_runners "$home"
         preflight
+    else
+        # A first install: the destination is checked before anything is
+        # provisioned; the full plan and tokens follow right before the
+        # runners change.
+        check_runner_group
+        need_token registration-token "$TARGET"
     fi
     require_fork_approval
     ensure_user
@@ -817,6 +864,13 @@ install() {
     else
         echo "Runners installed. $CI_USER is logged in, so the runners still run as its last"
         echo "login loaded them: log $CI_USER out (while no job runs) and in again to apply this run."
+    fi
+    if [ -n "$LEFT" ]; then
+        echo
+        echo "Left on their old target, busy or unreadable there:$LEFT."
+        echo "The next plain run (no --org/--repo, or without --move) refuses to continue while the"
+        echo "runners are split between two targets: run again with the same --move arguments when"
+        echo "they are idle to move them."
     fi
     echo "Log in as $CI_USER with Fast User Switching, then switch back to your account"
     echo "without logging out of $CI_USER."

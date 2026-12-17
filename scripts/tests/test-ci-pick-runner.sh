@@ -6,7 +6,8 @@
 # STUB_RUNNERS_P2), the organization's runner group list STUB_GROUPS (page
 # 2: STUB_GROUPS_P2), group 1's runners STUB_ORG_RUNNERS, group 2's
 # STUB_ORG_RUNNERS2, group 1's repositories STUB_GROUP_REPOS, the repository
-# STUB_REPO (any of them FAIL → exits 1, HANG → sleeps past PICK_TIMEOUT).
+# STUB_REPO (any of them FAIL → exits 1, HANG → sleeps past PICK_TIMEOUT,
+# NOBODY → succeeds printing nothing).
 # The fixtures carry only the fields GitHub's REST reference documents for
 # these responses ("List self-hosted runners …", "List self-hosted runner
 # groups for an organization", "List repository access to a self-hosted
@@ -37,7 +38,8 @@
 #     from the API when REPO_VISIBILITY is empty, unknown → org left out
 #   - one deadline for all calls: a hanging first call leaves no time for the
 #     next, which is never made; a second page of the repository list and of
-#     the group list is read
+#     the group list is read; a later page that fails, is HTML, empty,
+#     blank or no list object fails the whole listing → cloud
 #   - the token reaches gh as GH_TOKEN; the script always exits 0
 set -euo pipefail
 
@@ -80,6 +82,7 @@ esac
 case "$body" in
 FAIL) exit 1 ;;
 HANG) exec sleep 5 ;;
+NOBODY) ;;
 *) echo "$body" ;;
 esac
 EOF
@@ -325,6 +328,24 @@ HUNDRED_GROUPS=$(for i in $(seq 2 101); do group "$i" all false false; echo; don
 ORG_GROUPS="{\"total_count\":101,\"runner_groups\":[$HUNDRED_GROUPS]}"
 GROUPS_P2=$GROUPS_ALL
 pick "group list page 2" push "" tok "$EMPTY" "$GENERAL" "$GENERAL" "$SWIFT" 4
+GROUPS_P2=""
+ORG_GROUPS=FAIL
+
+# A later page that is no valid list fails the whole listing: the labels of
+# the pages before it do not count (a part-read list is no list).
+HUNDRED_ONLINE=$(for i in $(seq 1 100); do runner "general-$i" online wt-general; echo; done | paste -sd, -)
+HUNDRED_ONLINE="{\"total_count\":101,\"runners\":[$HUNDRED_ONLINE]}"
+for bad in FAIL "<html>oops</html>" NOBODY "   " '[]' '{"runners":"x"}' '{"runners":[]} {"runners":[]}'; do
+    RUNNERS_P2=$bad
+    pick "repo list page 2 is '$bad'" push "" tok "$HUNDRED_ONLINE" "$LINUX_CLOUD" "$MACOS_CLOUD" "$MACOS_CLOUD" 3
+done
+RUNNERS_P2=""
+ORG_RUNNERS=$BOTH
+for bad in FAIL "<html>oops</html>" NOBODY "   " '[]' '{"runner_groups":"x"}'; do
+    ORG_GROUPS="{\"total_count\":101,\"runner_groups\":[$(group 1 all true false)$(for i in $(seq 2 100); do echo ,"$(group "$i" all false false)"; done | tr -d '\n')]}"
+    GROUPS_P2=$bad
+    pick "group list page 2 is '$bad'" push "" tok "$EMPTY" "$LINUX_CLOUD" "$MACOS_CLOUD" "$MACOS_CLOUD" 3
+done
 GROUPS_P2=""
 ORG_GROUPS=FAIL
 

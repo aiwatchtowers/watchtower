@@ -123,7 +123,12 @@ covers them; Mobile App stays in the cloud.
    Before it changes anything it gets every token it needs from GitHub and
    stops, with no runner changed, if one is refused; it gets them again right
    before the runners change, since installing the tools can outlast a
-   token's hour. It never starts or restarts a runner: after running it
+   token's hour. On a first install (no `ci` user yet) only the destination is
+   checked that early: the registration token and the `--runnergroup`, before
+   the fork PR policy is set or anything is installed. The rest (the plan and
+   a remove token for each place a runner leaves) is checked after the tools
+   are installed, right before the runners change; a refusal there leaves the
+   `ci` user and the tools in place, and no runner changed. It never starts or restarts a runner: after running it
    again, log `ci` out and in (step 3).
 
 3. **Log in as `ci` once and leave it logged in.** Turn on Fast User
@@ -255,8 +260,13 @@ One-time steps for the owner, in order:
    from the repository, registered again to the organization in the same
    folder. So `actions-runner-swift`'s warm `_work` stays. A runner that is
    running a job (GitHub's runner list says `busy`), or whose state GitHub
-   does not give, is not moved: it stays at the repository and the output
-   says so; run the command again once it is idle. A failure part way leaves
+   does not give (a failed or truncated answer), is not moved: it stays at the
+   repository, and the summary names it and says that the next plain run
+   refuses to continue while the runners are split, until you run the same
+   `--move` command again when it is idle. A runner GitHub lists nowhere at
+   its old place (a stale registration) is registered again in place. The
+   idle check and the unregistering are a few seconds apart: a job GitHub
+   assigns in between is killed, so run a move when CI is quiet. A failure part way leaves
    at most one runner unregistered; the runners moved before it are
    registered to the organization but, like every moved runner, stopped
    until `ci` logs in again. The script then names both and says how to

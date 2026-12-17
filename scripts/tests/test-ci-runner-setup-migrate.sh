@@ -12,8 +12,10 @@
 #              approval) logs only; the runner group listing prints
 #              STUB_GROUPS (FAIL → exits 1); `…/actions/runners?name=N` (the
 #              busy check) answers as GitHub's "List self-hosted runners"
-#              does: N busy when in STUB_BUSY, no such runner when in
-#              STUB_UNKNOWN, a failed call when in STUB_BUSY_FAIL;
+#              does: N busy when in STUB_BUSY, no such runner (a complete
+#              empty list) when in STUB_UNKNOWN, a failed call when in
+#              STUB_BUSY_FAIL, HTML when in STUB_JUNK, a full page of other
+#              runners when in STUB_FULLPAGE;
 #              `…/actions/runners?per_page=1` (the org access check) succeeds
 #   launchctl  logs only
 #   config.sh  (in each runner folder and the runner tarball) logs its
@@ -43,7 +45,13 @@
 #     named for removal by hand, and it is registered at the new target
 #   - a .runner with no github.com URL → left as it is, even with --move
 #   - --move skips a runner that is busy at its old target, or whose state
-#     cannot be read (failed call, not listed): it stays registered there
+#     cannot be read (failed call, junk, a full page without it): it stays
+#     registered there and the final summary names it; a runner GitHub lists
+#     nowhere (a complete list without it) is a stale registration: registered
+#     again in place
+#   - the EXIT trap names a runner as unregistered only once its unregistering
+#     returned; one interrupted before that is named separately, and runners
+#     removed earlier are listed (so "no runner was unregistered" stays true)
 #   - a new folder would register elsewhere than runners left in place
 #     (--org without --move) → refused before anything changes
 #   - a failure while the runners change → the runner left unregistered is
@@ -51,6 +59,8 @@
 #   - the fork PR approval goes to the target repository (given or read off
 #     the runners), --repo for an organization, the default repository for
 #     its own organization; another organization without --repo → refused
+#   - install() on a first install (no ci home): the registration token and the
+#     runner group are checked before the policy, ensure_user and ensure_tools
 #   - install(): the early checks (plan, tokens, approval policy) come before
 #     ensure_user/ensure_tools/download, the tokens are got again after them
 #     and before the first runner change; each refusal (split, organization
@@ -111,6 +121,20 @@ case "$1 $2" in
     n=${2#*name=}
     n=${n%%&*}
     for f in ${STUB_BUSY_FAIL:-}; do [ "$n" != "$f" ] || exit 1; done
+    for f in ${STUB_JUNK:-}; do
+        if [ "$n" = "$f" ]; then
+            echo '<html>rate limited</html>'
+            exit 0
+        fi
+    done
+    for f in ${STUB_FULLPAGE:-}; do
+        if [ "$n" = "$f" ]; then
+            printf '{"total_count":101,"runners":['
+            for i in $(seq 1 100); do printf '{"id":%s,"name":"other-%s","busy":false},' "$i" "$i"; done | sed 's/,$//'
+            echo ']}'
+            exit 0
+        fi
+    done
     for f in ${STUB_UNKNOWN:-}; do
         if [ "$n" = "$f" ]; then
             echo '{"total_count":0,"runners":[]}'
@@ -423,12 +447,30 @@ if run_case "--move, a busy runner" 0 case_move; then
 fi
 unset STUB_BUSY
 reset_move_home
-export STUB_BUSY_FAIL="wt-mac-swift" STUB_UNKNOWN="wt-mac-general-1"
+export STUB_BUSY_FAIL="wt-mac-swift" STUB_JUNK="wt-mac-general-1"
 if run_case "--move, state unreadable" 0 case_move; then
     expect "--move, state unreadable" "both left" eval '[[ "$LOG" != *"config swift remove"* && "$LOG" != *"config general-1 remove"* ]]'
     expect "--move, state unreadable" "both named" eval '[[ "$OUT" == *"wt-mac-swift: running a job"* && "$OUT" == *"wt-mac-general-1: running a job"* ]]'
 fi
-unset STUB_BUSY_FAIL STUB_UNKNOWN
+unset STUB_BUSY_FAIL STUB_JUNK
+reset_move_home
+export STUB_FULLPAGE="wt-mac-swift"
+if run_case "--move, full page without the runner" 0 case_move; then
+    expect "--move, full page" "not taken for absent: left" \
+        eval '[[ "$LOG" != *"config swift remove"* && "$OUT" == *"wt-mac-swift: running a job"* ]]'
+fi
+unset STUB_FULLPAGE
+# A runner GitHub lists nowhere at its old place: its registration is stale,
+# so it is registered again in place instead of being skipped for good.
+reset_move_home
+export STUB_UNKNOWN="wt-mac-swift"
+if run_case "--move, runner absent on GitHub" 0 case_move; then
+    expect "--move, runner absent" "says it is a stale registration" has "$OUT" "wt-mac-swift: GitHub lists no such runner at acme/repo"
+    expect "--move, runner absent" "registered to the organization with --replace" \
+        eval '[ "$(url_of "$HOME_DIR/actions-runner-swift")" = https://github.com/acme ] && [[ "$LOG" == *"config swift "*"--replace"* ]]'
+    expect "--move, runner absent" "not skipped" lacks "$OUT" "wt-mac-swift: running a job"
+fi
+unset STUB_UNKNOWN
 
 # --- a new folder elsewhere than runners left in place → refused -------
 fresh_home; HOME_DIR=$NEW_HOME
@@ -457,6 +499,46 @@ if run_case "rerun after the failure" 0 case_move; then
     expect "rerun after the failure" "swift registered again" \
         [ "$(url_of "$HOME_DIR/actions-runner-swift")" = "https://github.com/acme" ]
     expect "rerun after the failure" "no failure note" lacks "$OUT" "stopped while changing"
+fi
+
+# --- the EXIT trap names what really happened -------------------------
+# Unregistering fails (the process dies inside it): the runner is not named
+# as unregistered, it is named as interrupted, and the advice says to check.
+reset_move_home
+case_interrupted_move() {
+    unregister_runner() { return 1; }
+    rm -rf "$HOME_DIR/actions-runner-general-9"
+    case_move
+}
+if run_case "unregister interrupted" 1 case_interrupted_move; then
+    expect "unregister interrupted" "named as interrupted" has "$OUT" "Stopped while unregistering wt-mac-swift: it may still be registered at its old"
+    expect "unregister interrupted" "not named unregistered" lacks "$OUT" "Unregistered, not registered again"
+    expect "unregister interrupted" "no claim that nothing changed" lacks "$OUT" "No runner was unregistered or registered."
+fi
+# A runner removed by the first loop, then a failure: "no runner was
+# unregistered" would be untrue.
+reset_move_home
+case_removed_then_fail() {
+    configure_runner() { return 1; }
+    ORG=acme MOVE=1
+    validate_args
+    infer_target "$HOME_DIR"
+    plan_runners "$HOME_DIR"
+    preflight
+    apply_runners 501 "$TMP/runner.tar.gz" /usr/bin
+}
+if run_case "removed, then a failure" 1 case_removed_then_fail; then
+    expect "removed, then a failure" "names the removed stray" has "$OUT" "Removed (unregistered, folder deleted): wt-mac-general-9."
+    expect "removed, then a failure" "no false claim" lacks "$OUT" "No runner was unregistered or registered."
+fi
+reset_move_home
+case_nothing_changed() {
+    configure_runner() { return 1; }
+    rm -rf "$HOME_DIR/actions-runner-general-9"
+    migrate
+}
+if run_case "failure before any change" 1 case_nothing_changed; then
+    expect "failure before any change" "says nothing was changed" has "$OUT" "No runner was unregistered or registered."
 fi
 
 # --- which repository's fork PRs must wait -----------------------------
@@ -550,6 +632,55 @@ if run_case "install, no arguments, runners at a repository" 0 inst_plain; then
         has "$LOG" "X PUT repos/acme/custom/actions/permissions/fork-pr-contributor-approval"
     expect "install, no arguments" "no organization policy" lacks "$LOG" "X PUT orgs/"
 fi
+
+# --move leaves a busy runner: the final summary names it and the consequence.
+reset_move_home
+export STUB_BUSY="wt-mac-swift"
+if run_case "install --move, a busy runner" 0 inst_move; then
+    expect "install --move, a busy runner" "summary names the runner and its old target" \
+        has "$OUT" "Left on their old target, busy or unreadable there: wt-mac-swift(acme/repo)."
+    expect "install --move, a busy runner" "says the next plain run refuses a split" has "$OUT" "refuses to continue while the"
+fi
+unset STUB_BUSY
+reset_move_home
+if run_case "install --move, nothing left" 0 inst_move; then
+    expect "install --move, nothing left" "no summary" lacks "$OUT" "Left on their old target"
+fi
+
+# A first install (no ci home): the destination is checked before anything is
+# provisioned or the fork PR policy set.
+first_install() {
+    id() { return 1; }
+    ci_home() { echo "$HOME_DIR"; }
+    install_stubs
+    ensure_user() { echo "ensure_user" >> "$STUB_LOG"; mkdir -p "$HOME_DIR"; id() { echo 501; }; }
+    validate_args
+    install
+}
+inst_first_group() { ORG=acme REPO=acme/repo REPO_SET=1 RUNNER_GROUP=mac; first_install; }
+HOME_DIR="$TMP/home-first-1"
+export HOME_DIR STUB_GROUPS=$'Default\nother'
+if run_case "first install, group typo" 1 inst_first_group; then
+    expect "first install, group typo" "says so" has "$OUT" "acme has no runner group named mac"
+    installed_nothing "first install, group typo"
+    expect "first install, group typo" "no ci home created" [ ! -d "$HOME_DIR" ]
+fi
+export STUB_GH_DENY="orgs/acme/actions/runners/registration-token" STUB_GROUPS=$'Default\nmac'
+if run_case "first install, token refused" 1 inst_first_group; then
+    expect "first install, token refused" "says why" has "$OUT" "admin:org"
+    installed_nothing "first install, token refused"
+fi
+export STUB_GH_DENY=""
+HOME_DIR="$TMP/home-first-2"
+if run_case "first install, all good" 0 inst_first_group; then
+    expect "first install, all good" "token and group checked before the policy and ensure_user" \
+        eval '[ "$(line_of "runner-groups")" -lt "$(line_of "X PUT repos/acme/repo/")" ] && [ "$(line_of registration-token)" -lt "$(line_of "X PUT repos/acme/repo/")" ] && [ "$(line_of "X PUT repos/acme/repo/")" -lt "$(line_of ensure_user)" ]'
+    expect "first install, all good" "full plan and fresh tokens after the tools" \
+        eval '[ "$(line_of ensure_tools)" -lt "$(nth_line_of registration-token 2)" ]'
+    expect "first install, all good" "runners registered" \
+        [ "$(url_of "$HOME_DIR/actions-runner-swift")" = https://github.com/acme ]
+fi
+unset STUB_GROUPS
 
 if [ "$FAILURES" -gt 0 ]; then
     echo "$FAILURES failure(s)"
