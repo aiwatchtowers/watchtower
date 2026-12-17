@@ -534,7 +534,7 @@ func TestWalkSpend_TotalIsSpendOfMeasured(t *testing.T) {
 	all := []agentlogdb.AgentReportSession{measured[0], measured[1], {SessionUUID: "cx", Agent: agentlog.AgentCodex, Facts: true}}
 	parts := []agentlogdb.AgentContextPart{part("s1", "", "system", 1000), part("s1", "", "instructions", 1500)}
 
-	total, by := walkSpend(all, s, parts, nil, time.Time{}, time.Time{})
+	total, _, by := walkSpend(all, s, parts, nil, time.Time{}, time.Time{})
 	want := Spend(measured, s, parts, nil, noBucket)[""]
 	require.NotNil(t, total)
 	assert.Contains(t, by, "cx", "the hints read the Codex session")

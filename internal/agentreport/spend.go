@@ -77,7 +77,7 @@ type DaySpend struct {
 
 	partUSD    map[partKey]float64 // per baseline part, main lane vs subagent lanes
 	sourceUSD  map[string]float64  // per growth source (a tool name, model, owner, reminders)
-	bashTokens [2]int64            // the Bash growth tokens: code_read, other
+	bashTokens [2]int64            // the Bash growth tokens over the whole session (as Context's Bash row): code_read, other
 	writes     [numReasons]CacheWriteRow
 	period     periodSpend // the calls inside the walk's window only (the hints C4–C5)
 }
@@ -285,23 +285,32 @@ func SpendBySession(sessions []agentlogdb.AgentReportSession, events map[string]
 }
 
 // walkSpend is the one spend walk of a report: every session keyed by uuid,
-// its period part counting the calls in [from, to] (zero = open; earlier
-// calls only rebuild the context), for the hints C4–C5, which read any agent's
+// counting the calls in [from, to] only (zero = open; earlier calls only
+// rebuild the context), for the hints C4–C5, which read any agent's
 // session (a Codex rollout too: its Bash results and cache writes are in its
 // events) but an old-format one (parser v1: its events miss what they need).
 // The context block's costs (total) are the sum over the sessions it measures
-// (contextMeasured), so a Codex session's context stays Not measured.
+// (contextMeasured), so a Codex session's context stays Not measured; all is
+// the sum over every session, old-format ones included, so its categories add
+// up to the sessions' stored cost (the report's spend block).
 func walkSpend(sessions []agentlogdb.AgentReportSession, events map[string][]agentlogdb.AgentReportEvent,
-	parts []agentlogdb.AgentContextPart, skills []agentlogdb.AgentSkillListed, from, to time.Time) (total *DaySpend, by map[string]*DaySpend) {
+	parts []agentlogdb.AgentContextPart, skills []agentlogdb.AgentSkillListed, from, to time.Time) (total, all *DaySpend, by map[string]*DaySpend) {
 	by = spendWalkOf(sessions, events, parts, skills, func(sid, _ string) string { return sid }, from, to)
+	all = newDaySpend()
 	for _, s := range sessions {
-		if d := by[s.SessionUUID]; d != nil && contextMeasured(s) {
+		d := by[s.SessionUUID]
+		if d == nil {
+			continue
+		}
+		all.add(d)
+		if contextMeasured(s) {
 			if total == nil {
 				total = newDaySpend()
 			}
 			total.add(d)
 		}
 	}
+	all.finish()
 	if total != nil {
 		total.finish()
 	}
@@ -312,7 +321,7 @@ func walkSpend(sessions []agentlogdb.AgentReportSession, events map[string][]age
 			d.period.codex = s.Agent == agentlog.AgentCodex
 		}
 	}
-	return total, by
+	return total, all, by
 }
 
 func spendWalkOf(sessions []agentlogdb.AgentReportSession, events map[string][]agentlogdb.AgentReportEvent,
@@ -375,8 +384,7 @@ func (d *DaySpend) add(o *DaySpend) {
 // inWindow says whether a call at ts counts in the period part (a ts that
 // does not parse does).
 func (w *spendWalk) inWindow(ts string) bool {
-	at, ok := parseAt(ts)
-	return !ok || (w.from.IsZero() || !at.Before(w.from)) && (w.to.IsZero() || !at.After(w.to))
+	return agentlogdb.InWindow(ts, w.from, w.to) // the rule AgentCostAll counts by
 }
 
 // wtShares is, per session, the share of the skill listing's bytes that
@@ -474,6 +482,9 @@ func (w *spendWalk) call(sid string, ln *spendLane, e agentlogdb.AgentReportEven
 		delta := ctx - ctxTokens(ln.ls.prev)
 		growth := splitGrowth(&ln.ls, delta, max(ln.ls.prev.OutputTokens-ln.ls.prev.ThinkingTokens, 0))
 		for _, p := range growth {
+			// Every Bash growth, in the window or before it: the split
+			// divides its parent row's tokens, which Context measures over
+			// the whole session.
 			if p.tool != nil && p.tool.name == "Bash" {
 				d.bashTokens[bashKind(p.tool.target)] += p.tokens
 			}
@@ -581,7 +592,15 @@ func growthSeg(p growthPart) seg {
 
 // charge adds one call's cost to d (see Spend) and its cache writes to the
 // reasons' rows.
+//
+// A call outside the walk's window [from, to] is not charged: the calls
+// before it only rebuild the context (call keeps the composition), so the
+// categories, the tags and the cache writes count the window's calls, the
+// same calls as the report's totals (assemble).
 func (w *spendWalk) charge(d *DaySpend, e agentlogdb.AgentReportEvent, c *composition, reasons [numReasons]int64) {
+	if !w.inWindow(e.TS) {
+		return
+	}
 	for i, t := range reasons {
 		if t > 0 {
 			d.writes[i].Writes++
@@ -592,7 +611,6 @@ func (w *spendWalk) charge(d *DaySpend, e agentlogdb.AgentReportEvent, c *compos
 	if cost == 0 {
 		return
 	}
-	in := w.inWindow(e.TS)
 	r, known := pricing.Rates(cmp.Or(e.Model, e.Name))
 	if !known {
 		d.Categories.NotMeasured += cost
@@ -654,9 +672,7 @@ func (w *spendWalk) charge(d *DaySpend, e agentlogdb.AgentReportEvent, c *compos
 			d.Tags.WTBrief += v
 		case tagBashRead:
 			d.Tags.BashRead += v
-			if in {
-				d.period.bashRead += v
-			}
+			d.period.bashRead += v
 		case tagBashOther:
 			d.Tags.BashOther += v
 		}
@@ -681,10 +697,8 @@ func (w *spendWalk) charge(d *DaySpend, e agentlogdb.AgentReportEvent, c *compos
 		o5 := max(min(pos+t, m5)-max(pos, h1), 0)
 		v := (o1*r.CacheWrite1h + o5*r.CacheWrite5m) * f
 		d.writes[i].CostUSD += v
-		if in {
-			d.period.writes[i] += v
-			d.period.atRead[i] += (o1 + o5) * r.CacheRead * f
-		}
+		d.period.writes[i] += v
+		d.period.atRead[i] += (o1 + o5) * r.CacheRead * f
 		pos += t
 	}
 }

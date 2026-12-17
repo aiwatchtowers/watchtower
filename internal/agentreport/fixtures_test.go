@@ -1,6 +1,7 @@
 package agentreport
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -8,7 +9,9 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
 	"watchtower/internal/agentlogdb"
+	"watchtower/internal/llmusage"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -141,6 +144,16 @@ func seedFixtureDB(t *testing.T) (testDBs, int64) {
 	})
 	require.NoError(t, err)
 	require.NoError(t, d.al.SetImportProgress(wb, false, 2, day.Add(2*time.Hour)))
+	// Watchtower's own AI (the spend block's own_ai); chat is the owner's own.
+	usd := func(v float64) *float64 { return &v }
+	require.NoError(t, d.InsertLLMCalls([]llmusage.Call{
+		{CallID: "0000000000000f01", At: day.Add(time.Hour).Format(time.RFC3339), Surface: "watchtower", Purpose: "digest", OK: true,
+			Tokens: llmusage.Tokens{ReportedCostUSD: usd(1)}},
+		{CallID: "0000000000000f02", At: day.Add(time.Hour).Format(time.RFC3339), Surface: "workbench", Purpose: "hook:brief", OK: true,
+			Tokens: llmusage.Tokens{ReportedCostUSD: usd(0.25)}},
+		{CallID: "0000000000000f03", At: day.Add(time.Hour).Format(time.RFC3339), Surface: "chat", OK: true,
+			Tokens: llmusage.Tokens{ReportedCostUSD: usd(9)}},
+	}))
 	return d, wb
 }
 
@@ -152,6 +165,7 @@ func TestDesktopReportFixtures(t *testing.T) {
 	now := time.Date(2026, 10, 8, 0, 0, 0, 0, time.UTC)
 	ov, err := BuildOverview(d.DB, d.al, wb, time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC), now, English, AgentAll)
 	require.NoError(t, err)
+	require.NoError(t, ov.AddSpend(context.Background(), d.DB, d.al, time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC), now, time.UTC))
 	det, err := BuildSession(d.DB, d.al, wb, fixtureSession, now, English)
 	require.NoError(t, err)
 

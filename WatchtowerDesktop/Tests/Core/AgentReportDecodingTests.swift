@@ -212,9 +212,9 @@ final class AgentReportDecodingTests: XCTestCase {
         XCTAssertEqual(ctx.factsSessions, 2)
         XCTAssertEqual(ctx.sessions, 3)
         XCTAssertEqual(ctx.baseline?.tokens, 9000)
-        XCTAssertEqual(ctx.baseline?.parts?.first, AgentPartShare(part: "skills", tokens: 900, share: 0.1))
+        XCTAssertEqual(ctx.baseline?.parts?.first, AgentPartShare(part: "skills", tokens: 900, share: 0.1, costUSD: nil))
         XCTAssertEqual(ctx.subagentBaseline?.parts, [])
-        XCTAssertEqual(ctx.growth?.first, AgentGrowthRow(source: "Bash", tokens: 50, share: 0.5))
+        XCTAssertEqual(ctx.growth?.first, AgentGrowthRow(source: "Bash", tokens: 50, share: 0.5, costUSD: nil, split: nil))
         XCTAssertEqual(ctx.topSources?.first, AgentSourceRow(tool: "Read", target: "a.go", tokens: 70, calls: 4, sessions: 2))
         XCTAssertEqual(ctx.repeatedReads?.first, AgentRepeatRow(target: "a.go", reads: 5, sessionUUID: "s1", tokens: 40))
         XCTAssertEqual(ctx.compactions, AgentCompactionStats(count: 1, medianPreTokens: 800, medianPostTokens: 100, sessions: 1))
@@ -249,6 +249,58 @@ final class AgentReportDecodingTests: XCTestCase {
         XCTAssertNil(ov.hints[0].fix)
         XCTAssertNil(ov.hints[0].moreEvidence)
         XCTAssertNil(ov.hints[0].estimateTokens)
+    }
+
+    func testSpendDecodes() throws {
+        let ov = try JSONDecoder().decode(AgentReportOverview.self, from: fixture("agent-report-overview"))
+        let spend = try XCTUnwrap(ov.spend)
+        let c = spend.categories
+        XCTAssertEqual(c.work + c.instructions + c.tooling + c.output + c.notMeasured, ov.totals.costUSD, accuracy: 1e-9)
+        XCTAssertGreaterThan(c.notMeasured, 0, "the old-format session is not measured")
+        XCTAssertEqual(spend.cacheWrites, [])
+        XCTAssertEqual(spend.watchtower.weeklyShare.count, 8)
+        XCTAssertEqual(spend.watchtower.weeklyShare.last?.week, "2026-10-05")
+        XCTAssertEqual(spend.watchtower.ownAI.usd, 1.25)
+        XCTAssertEqual(spend.watchtower.ownAI.agentsAllUSD, 15.5)
+        XCTAssertEqual(spend.watchtower.ownAI.share, 1.25 / 16.75, accuracy: 1e-9)
+        XCTAssertEqual(spend.watchtower.ownAI.since, "2026-10-01")
+        let ctx = try XCTUnwrap(ov.context)
+        XCTAssertNotNil(ctx.baseline?.parts?.first?.costUSD)
+        XCTAssertNotNil(ctx.growth?.first?.costUSD)
+    }
+
+    func testSpendRowsDecode() throws {
+        let json = #"""
+        {"categories":{"work":1,"instructions":2,"tooling":3,"output":4,"not_measured":0},
+         "cache_writes":[{"reason":"pause_5m","writes":2,"tokens":9000,"cost_usd":0.5}],
+         "watchtower":{"tools_usd":0.25,"brief_usd":0.75,"share":0.1,
+                       "weekly_share":[{"week":"2026-11-09","share":0.2}],
+                       "own_ai":{"usd":1,"agents_all_usd":9,"share":0.1}}}
+        """#
+        let spend = try JSONDecoder().decode(AgentSpend.self, from: Data(json.utf8))
+        XCTAssertEqual(spend.categories.tooling, 3)
+        XCTAssertEqual(spend.cacheWrites, [AgentCacheWriteRow(reason: "pause_5m", writes: 2, tokens: 9000, costUSD: 0.5)])
+        XCTAssertEqual(spend.watchtower.briefUSD, 0.75)
+        XCTAssertEqual(spend.watchtower.weeklyShare, [AgentWeekShare(week: "2026-11-09", share: 0.2)])
+        XCTAssertEqual(spend.watchtower.ownAI, AgentOwnAICost(usd: 1, agentsAllUSD: 9, share: 0.1, since: nil),
+                       "an older CLI's own_ai has no since")
+        let row = try JSONDecoder().decode(AgentGrowthRow.self, from: Data(#"""
+        {"source":"Bash","tokens":100,"share":0.5,"cost_usd":2,
+         "split":[{"kind":"code_read","tokens":60,"cost_usd":1.5},{"kind":"other","tokens":40,"cost_usd":0.5}]}
+        """#.utf8))
+        XCTAssertEqual(row.costUSD, 2)
+        XCTAssertEqual(row.split, [AgentGrowthSplit(kind: "code_read", tokens: 60, costUSD: 1.5),
+                                   AgentGrowthSplit(kind: "other", tokens: 40, costUSD: 0.5)])
+    }
+
+    /// An older CLI prints no `spend` and no context costs: they decode as nil.
+    func testOverviewWithoutSpendDecodes() throws {
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: fixture("agent-report-overview")) as? [String: Any])
+        json["spend"] = nil
+        let ov = try JSONDecoder().decode(AgentReportOverview.self, from: JSONSerialization.data(withJSONObject: json))
+        XCTAssertNil(ov.spend)
+        let part = try JSONDecoder().decode(AgentPartShare.self, from: Data(#"{"part":"tools","tokens":1,"share":1}"#.utf8))
+        XCTAssertNil(part.costUSD)
     }
 
     func testSessionDetailDecodes() throws {

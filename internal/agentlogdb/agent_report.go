@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 )
 
 // agentReportMinParserVersion is the first agentlog parser version that stores
@@ -44,10 +45,28 @@ type AgentReportSession struct {
 }
 
 // AgentReportSessions lists a workbench's sessions of agent ("" = every agent)
-// that started or ended at or after since, oldest first.
-func (d *DB) AgentReportSessions(projectID int64, since, agent string) ([]AgentReportSession, error) {
-	out, err := d.reportSessions(context.Background(), projectID, `(s.started_at >= ? OR s.ended_at >= ?) AND (? = '' OR s.agent = ?)`,
-		since, since, agent, agent)
+// that started or ended at or after since, or have an event in [since,
+// until] ("" = open), oldest first. The event test keeps a Codex root whose
+// own lines ended before since while a sub-agent read under it still made
+// calls (a child's lines never move the root's ended_at); its upper bound
+// keeps such a root out of a past window its child only reached later. ts
+// keeps the transcript's spelling, so the exact test is julianday, behind a
+// text range daySessionsSlack wider that lets idx_agent_log_events_session
+// seek.
+func (d *DB) AgentReportSessions(projectID int64, since, until, agent string) ([]AgentReportSession, error) {
+	coarse := func(bound string, by time.Duration) string {
+		if t, err := time.Parse(time.RFC3339Nano, bound); err == nil {
+			return t.Add(by).UTC().Format("2006-01-02T15:04:05")
+		}
+		return bound
+	}
+	lo, hi := coarse(since, -daySessionsSlack), coarse(until, daySessionsSlack)
+	out, err := d.reportSessions(context.Background(), projectID, `(s.started_at >= ? OR s.ended_at >= ?
+		OR EXISTS (SELECT 1 FROM agent_log_events e WHERE e.session_uuid = s.session_uuid
+			AND e.ts >= ? AND julianday(e.ts) >= julianday(?)
+			AND (? = '' OR e.ts <= ? AND julianday(e.ts) <= julianday(?))))
+		AND (? = '' OR s.agent = ?)`,
+		since, since, lo, since, until, hi, until, agent, agent)
 	if err != nil {
 		return nil, fmt.Errorf("agent report sessions: %w", err)
 	}
@@ -169,6 +188,60 @@ func (d *DB) agentReportByUUIDs(ctx context.Context, uuids []string, query strin
 		}
 	}
 	return nil
+}
+
+// AgentCostAll sums the cost_usd of the API calls made in [since, until]
+// (a zero bound is open) over every stored session: every workbench,
+// analytics on or off, deleted ones included. A call is in by InWindow, the
+// rule the report's spend walk uses, so both sides of the own-AI share count
+// the same calls to the nanosecond (julianday keeps only milliseconds). The
+// coarse text range in SQL only narrows the rows read.
+func (d *DB) AgentCostAll(ctx context.Context, since, until time.Time) (float64, error) {
+	q, args := agentCostAllQuery(since, until)
+	var usd float64
+	err := d.agentLogRowsContext(ctx, q, args, func(r *sql.Rows) error {
+		var ts string
+		var cost float64
+		if err := r.Scan(&ts, &cost); err != nil {
+			return err
+		}
+		if InWindow(ts, since, until) {
+			usd += cost
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, fmt.Errorf("agent cost all: %w", err)
+	}
+	return usd, nil
+}
+
+// agentCostAllQuery reads the API calls AgentCostAll weighs: ts keeps the
+// transcript's spelling (any offset, any fraction), which text does not
+// order, so the range here is a day wider on each side (no offset moves an
+// instant by a day); it lets idx_agent_log_events_kind_ts narrow the scan,
+// and InWindow decides.
+func agentCostAllQuery(since, until time.Time) (string, []any) {
+	q := `SELECT ts, cost_usd FROM agent_log_events WHERE kind = 'api_call'`
+	var args []any
+	if !since.IsZero() {
+		q += ` AND ts >= ?`
+		args = append(args, since.UTC().AddDate(0, 0, -1).Format(time.RFC3339))
+	}
+	if !until.IsZero() {
+		q += ` AND ts <= ?`
+		args = append(args, until.UTC().AddDate(0, 0, 1).Format(time.RFC3339))
+	}
+	return q, args
+}
+
+// InWindow reports whether an event at ts (RFC 3339, any offset and
+// fraction) is in [from, to], compared as exact instants; a zero bound is
+// open, and a ts that does not parse is inside. The report's spend walk and
+// AgentCostAll both use it, so they count the same calls.
+func InWindow(ts string, from, to time.Time) bool {
+	at, err := time.Parse(time.RFC3339Nano, ts)
+	return err != nil || (from.IsZero() || !at.Before(from)) && (to.IsZero() || !at.After(to))
 }
 
 // AgentReportContextParts returns the baseline parts of the given sessions,

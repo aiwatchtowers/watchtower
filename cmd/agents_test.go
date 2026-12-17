@@ -53,7 +53,7 @@ func agentsFixture(t *testing.T) (wb int64) {
 	dir := filepath.Join(claude, "projects", agentlog.Slug(folder))
 	require.NoError(t, os.MkdirAll(dir, 0o755))
 	rec := `{"type":"assistant","sessionId":"s1","uuid":"u1","timestamp":"2026-10-01T10:00:00Z","cwd":"` + folder +
-		`","requestId":"r1","message":{"id":"m1","model":"claude-opus-5-5","role":"assistant","content":[],"usage":{"input_tokens":10,"output_tokens":5}}}` + "\n"
+		`","requestId":"r1","message":{"id":"m1","model":"claude-opus-5-5","role":"assistant","content":[],"usage":{"input_tokens":10,"output_tokens":5,"cache_creation_input_tokens":100}}}` + "\n"
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "s1.jsonl"), []byte(rec), 0o600))
 	return wb
 }
@@ -194,7 +194,7 @@ func TestAgentsReportJSON_PinnedKeys(t *testing.T) {
 	runAgentsCmd(t, "scan", "--workbench", wb)
 	out := runAgentsCmd(t, "report", "--workbench", wb, "--days", "0", "--json")
 	assert.Equal(t, []string{"agent", "agents", "commands", "context", "enabled", "hints", "import", "models", "old_format_sessions", "sessions", "since",
-		"skills", "subagents", "tasks", "tasks_more", "time", "totals", "trouble", "until", "workbench_id"}, jsonKeys(t, out))
+		"skills", "spend", "subagents", "tasks", "tasks_more", "time", "totals", "trouble", "until", "workbench_id"}, jsonKeys(t, out))
 	assert.Contains(t, out, `"agent": "all"`)
 	var ov struct {
 		Context  map[string]json.RawMessage `json:"context"`
@@ -223,6 +223,27 @@ func TestAgentsReportJSON_PinnedKeys(t *testing.T) {
 	assert.Equal(t, []string{"parts", "tokens"}, mapKeys(ctx.Baseline))
 	assert.Equal(t, []string{"count", "median_post_tokens", "median_pre_tokens", "sessions"}, mapKeys(ctx.Compactions))
 	assert.Equal(t, []string{"claude_md_bytes", "claude_md_lines", "rules_bytes"}, mapKeys(ctx.Disk))
+	var spend struct {
+		Spend map[string]json.RawMessage `json:"spend"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(out), &spend))
+	assert.Equal(t, []string{"cache_writes", "categories", "watchtower"}, mapKeys(spend.Spend))
+	var categories, wt, ownAI map[string]json.RawMessage
+	var weeks, writes []map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(spend.Spend["categories"], &categories))
+	require.NoError(t, json.Unmarshal(spend.Spend["cache_writes"], &writes))
+	require.NoError(t, json.Unmarshal(spend.Spend["watchtower"], &wt))
+	require.NoError(t, json.Unmarshal(wt["own_ai"], &ownAI))
+	require.NoError(t, json.Unmarshal(wt["weekly_share"], &weeks))
+	assert.Equal(t, []string{"instructions", "not_measured", "output", "tooling", "work"}, mapKeys(categories))
+	assert.Equal(t, []string{"brief_usd", "own_ai", "share", "tools_usd", "weekly_share"}, mapKeys(wt))
+	assert.Equal(t, []string{"agents_all_usd", "share", "since", "usd"}, mapKeys(ownAI))
+	require.Len(t, weeks, 8)
+	assert.Equal(t, []string{"share", "week"}, mapKeys(weeks[0]))
+	require.NotEmpty(t, writes, "the fixture's session writes the cache, so the row keys are pinned")
+	for _, row := range writes {
+		assert.Equal(t, []string{"cost_usd", "reason", "tokens", "writes"}, mapKeys(row))
+	}
 	assert.JSONEq(t, `"done"`, string(ov.Import["state"]))
 	assert.Equal(t, []string{"active_ms", "away_ms", "cost_estimated_calls", "cost_usd", "sessions", "tokens"}, mapKeys(ov.Totals))
 	assert.Equal(t, []string{"active_ms", "agent", "avg_parallel", "branch", "cost_estimated_calls", "cost_usd", "ended_at", "model",
@@ -521,4 +542,24 @@ func TestAgentsReport_AgentFlagRefusesUnknown(t *testing.T) {
 	t.Cleanup(func() { flagAgentsWorkbench, flagAgentsAgent = 0, agentreport.AgentAll; rootCmd.SetArgs(nil) })
 	// No workspace is configured: the flag is refused before anything is read.
 	assert.EqualError(t, rootCmd.Execute(), "--agent must be all, claude or codex")
+}
+
+// Review round 4: only the paths that emit the spend block pay for its
+// reads. With the own-AI query failing (llm_calls gone), the plain-text
+// report still prints, while the JSON report, which carries spend, fails.
+func TestAgentsReport_TextSkipsSpend(t *testing.T) {
+	database := writeActionsConfig(t)
+	wb, err := database.CreateWorkbench("app", t.TempDir())
+	require.NoError(t, err)
+	_, err = database.Exec(`DROP TABLE llm_calls`)
+	require.NoError(t, err)
+	id := strconv.FormatInt(wb, 10)
+	assert.Contains(t, runAgentsCmd(t, "report", "--workbench", id), "0 sessions", "the text path never reads spend")
+
+	t.Cleanup(func() { flagAgentsWorkbench, flagAgentsJSON = 0, false; rootCmd.SetArgs(nil) })
+	var out, errOut bytes.Buffer
+	rootCmd.SetOut(&out)
+	rootCmd.SetErr(&errOut)
+	rootCmd.SetArgs([]string{"agents", "report", "--workbench", id, "--json"})
+	assert.ErrorContains(t, rootCmd.Execute(), "llm_calls", "the JSON path reads spend, so its failure shows")
 }

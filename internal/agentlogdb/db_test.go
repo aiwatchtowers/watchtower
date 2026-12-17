@@ -31,7 +31,7 @@ func TestOpen_SchemaAndPerms(t *testing.T) {
 		assert.Equal(t, "table", objects[table], table)
 	}
 	assert.Equal(t, "view", objects["agent_log_session_totals"])
-	for _, idx := range []string{"idx_agent_log_events_session", "idx_agent_log_events_kind", "idx_agent_log_sessions_project"} {
+	for _, idx := range []string{"idx_agent_log_events_session", "idx_agent_log_events_kind", "idx_agent_log_events_kind_ts", "idx_agent_log_sessions_project"} {
 		assert.Equal(t, "index", objects[idx], idx)
 	}
 
