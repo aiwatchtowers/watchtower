@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"time"
 )
@@ -254,10 +255,9 @@ const daySessionsSlack = 26 * time.Hour
 // against bounds widened by daySessionsSlack; callers bucket the events
 // themselves (LocalDay). Stops when ctx is done.
 func (d *DB) AgentDaySessions(ctx context.Context, projectID int64, from, to time.Time) ([]AgentReportSession, error) {
-	const layout = "2006-01-02T15:04:05"
 	out, err := d.reportSessions(ctx, projectID, `EXISTS (SELECT 1 FROM agent_log_events e
 		WHERE e.session_uuid = s.session_uuid AND e.ts >= ? AND e.ts < ?)`,
-		from.Add(-daySessionsSlack).UTC().Format(layout), to.Add(daySessionsSlack).UTC().Format(layout))
+		from.Add(-daySessionsSlack).UTC().Format(slackBoundLayout), to.Add(daySessionsSlack).UTC().Format(slackBoundLayout))
 	if err != nil {
 		return nil, fmt.Errorf("agent day sessions: %w", err)
 	}
@@ -332,4 +332,137 @@ func (d *DB) DiskSnapshots(projectID int64) ([]DiskSnapshot, error) {
 		return nil, fmt.Errorf("disk snapshots: %w", err)
 	}
 	return out, nil
+}
+
+// SessionStart is a session's first api call and the cost of all its api
+// calls (agents history's before/after medians, spec §5).
+type SessionStart struct {
+	SessionUUID, Agent string
+	FirstCall          time.Time
+	CostUSD            float64
+}
+
+// SessionStarts lists, oldest first, the sessions of the given workbenches
+// (none = none) and agent ("" = every agent) whose first api call falls in
+// [from, to], each with the cost of all its api calls, those outside the
+// window included. Sessions are picked by a call in a text window
+// daySessionsSlack wider (idx_agent_log_events_kind_ts), and the first call
+// is the earliest julianday(ts), checked here as an instant; a session whose
+// calls have no parseable ts is left out.
+func (d *DB) SessionStarts(ctx context.Context, projectIDs []int64, agent string, from, to time.Time) ([]SessionStart, error) {
+	out := []SessionStart{}
+	if len(projectIDs) == 0 {
+		return out, nil
+	}
+	q, args := sessionStartsQuery(projectIDs, agent, from, to)
+	err := d.agentLogRowsContext(ctx, q, args, func(r *sql.Rows) error {
+		var x SessionStart
+		var ts string
+		var jd sql.NullFloat64
+		if err := r.Scan(&x.SessionUUID, &x.Agent, &ts, &jd, &x.CostUSD); err != nil {
+			return err
+		}
+		at, ok := parseInstant(ts)
+		if !jd.Valid || !ok || at.Before(from) || at.After(to) {
+			return nil // no parseable first call, or outside the window: left out
+		}
+		x.FirstCall = at
+		out = append(out, x)
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("session starts: %w", err)
+	}
+	slices.SortFunc(out, func(a, b SessionStart) int {
+		if c := a.FirstCall.Compare(b.FirstCall); c != 0 {
+			return c
+		}
+		return strings.Compare(a.SessionUUID, b.SessionUUID)
+	})
+	return out, nil
+}
+
+// sessionStartsQuery is SessionStarts' query, driven from the candidate
+// sessions: a range scan of idx_agent_log_events_kind_ts picks the sessions
+// with a call in the slack-widened window, and only their calls are then
+// read through idx_agent_log_events_session (CROSS JOIN pins that order),
+// so the read scales with the window, not with the whole log. SQLite takes
+// the bare column e.ts from the row that holds MIN().
+func sessionStartsQuery(projectIDs []int64, agent string, from, to time.Time) (string, []any) {
+	args := []any{from.Add(-daySessionsSlack).UTC().Format(slackBoundLayout), to.Add(daySessionsSlack).UTC().Format(slackBoundLayout)}
+	for _, id := range projectIDs {
+		args = append(args, id)
+	}
+	args = append(args, agent, agent)
+	return `SELECT s.session_uuid, s.agent, e.ts, MIN(julianday(e.ts)), SUM(e.cost_usd)
+		FROM (SELECT DISTINCT session_uuid FROM agent_log_events WHERE kind = 'api_call' AND ts >= ? AND ts < ?) c
+		CROSS JOIN agent_log_sessions s ON s.session_uuid = c.session_uuid
+		CROSS JOIN agent_log_events e ON e.session_uuid = c.session_uuid
+		WHERE e.kind = 'api_call' AND s.project_id IN (?` + strings.Repeat(",?", len(projectIDs)-1) + `)
+		AND (? = '' OR s.agent = ?)
+		GROUP BY s.session_uuid`, args
+}
+
+// slackBoundLayout spells the slack-widened text bounds of the ts queries.
+const slackBoundLayout = "2006-01-02T15:04:05"
+
+// LastListedSessionBefore is the session of projectID and agent ("" =
+// every agent) with a skill listing whose first api call is the latest one
+// before `before`, looking back to from (a bounded read: calls in [from,
+// before), widened by daySessionsSlack, then compared as instants); "" when
+// there is none. agents history takes its listing as the skill markers'
+// baseline, so a change after a gap in sessions is still marked.
+func (d *DB) LastListedSessionBefore(ctx context.Context, projectID int64, agent string, from, before time.Time) (string, error) {
+	var uuid string
+	err := d.agentLogRowsContext(ctx, `SELECT s.session_uuid, MIN(julianday(e.ts)) AS jd
+		FROM agent_log_events e JOIN agent_log_sessions s ON s.session_uuid = e.session_uuid
+		WHERE e.kind = 'api_call' AND e.ts >= ? AND e.ts < ?
+		AND s.project_id = ? AND (? = '' OR s.agent = ?)
+		AND EXISTS (SELECT 1 FROM agent_log_skill_listing l WHERE l.session_uuid = s.session_uuid)
+		GROUP BY s.session_uuid
+		HAVING jd IS NOT NULL AND jd < julianday(?)
+		ORDER BY jd DESC, s.session_uuid DESC LIMIT 1`,
+		[]any{from.Add(-daySessionsSlack).UTC().Format(slackBoundLayout), before.Add(daySessionsSlack).UTC().Format(slackBoundLayout),
+			projectID, agent, agent, before.UTC().Format(time.RFC3339Nano)},
+		func(r *sql.Rows) error {
+			var jd float64
+			return r.Scan(&uuid, &jd)
+		})
+	if err != nil {
+		return "", fmt.Errorf("last listed session: %w", err)
+	}
+	return uuid, nil
+}
+
+// ProjectsWithCalls lists, ascending, the workbenches with an api call in
+// [from, to] (compared as instants), whether their analytics is on, off or
+// the workbench is deleted: agents history's All view adds them to the
+// workbenches with daily rows for today's live part.
+func (d *DB) ProjectsWithCalls(ctx context.Context, from, to time.Time) ([]int64, error) {
+	out := []int64{}
+	err := d.agentLogRowsContext(ctx, `SELECT DISTINCT s.project_id
+		FROM agent_log_events e JOIN agent_log_sessions s ON s.session_uuid = e.session_uuid
+		WHERE e.kind = 'api_call' AND e.ts >= ? AND e.ts < ?
+		AND julianday(e.ts) >= julianday(?) AND julianday(e.ts) <= julianday(?)
+		AND s.project_id IS NOT NULL ORDER BY s.project_id`,
+		[]any{from.Add(-daySessionsSlack).UTC().Format(slackBoundLayout), to.Add(daySessionsSlack).UTC().Format(slackBoundLayout),
+			from.UTC().Format(time.RFC3339Nano), to.UTC().Format(time.RFC3339Nano)},
+		func(r *sql.Rows) error {
+			var id int64
+			if err := r.Scan(&id); err != nil {
+				return err
+			}
+			out = append(out, id)
+			return nil
+		})
+	if err != nil {
+		return nil, fmt.Errorf("projects with calls: %w", err)
+	}
+	return out, nil
+}
+
+// parseInstant parses a stored RFC 3339 ts (any offset and fraction).
+func parseInstant(ts string) (time.Time, bool) {
+	at, err := time.Parse(time.RFC3339Nano, ts)
+	return at, err == nil
 }

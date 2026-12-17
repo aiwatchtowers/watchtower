@@ -207,3 +207,65 @@ func TestAgentReportReads_StopOnCtx(t *testing.T) {
 	_, err = d.AgentReportSkillListingContext(ctx, []string{"a"})
 	require.ErrorIs(t, err, context.Canceled)
 }
+
+// History's before/after (spec §5): a session counts by its first api call,
+// at its whole cost (every call, also those outside the window); an
+// offset-spelled ts is compared as an instant.
+func TestSessionStarts_FirstCallAndWholeCost(t *testing.T) {
+	d := openTestDB(t)
+	pid := testWorkbenchID
+	putCalls(t, d, pid, "in", "2026-10-05T10:00:00.000Z", 0.5, "2026-10-05T10:00:00.000Z", "2026-10-09T10:00:00.000Z")
+	putCalls(t, d, pid, "offset", "2026-10-05T00:00:00+00:00", 1, "2026-10-05T00:00:00+00:00")
+	putCalls(t, d, pid, "earlier", "2026-10-04T23:00:00.000Z", 1, "2026-10-04T23:00:00.000Z", "2026-10-05T11:00:00.000Z")
+	putCalls(t, d, pid, "late", "2026-10-06T00:00:00.001Z", 1, "2026-10-06T00:00:00.001Z")
+	putCalls(t, d, pid+1, "other", "2026-10-05T09:00:00.000Z", 1, "2026-10-05T09:00:00.000Z")
+
+	from, to := time.Date(2026, 10, 5, 0, 0, 0, 0, time.UTC), time.Date(2026, 10, 6, 0, 0, 0, 0, time.UTC)
+	got, err := d.SessionStarts(context.Background(), []int64{pid}, "", from, to)
+	require.NoError(t, err)
+	require.Len(t, got, 2)
+	assert.Equal(t, "offset", got[0].SessionUUID, "oldest first")
+	assert.True(t, got[0].FirstCall.Equal(from))
+	assert.Equal(t, "in", got[1].SessionUUID)
+	assert.InDelta(t, 1.0, got[1].CostUSD, 1e-9, "both calls, the one after the window too")
+	assert.Equal(t, "claude", got[1].Agent)
+
+	codex, err := d.SessionStarts(context.Background(), []int64{pid}, "codex", from, to)
+	require.NoError(t, err)
+	assert.Empty(t, codex)
+	none, err := d.SessionStarts(context.Background(), nil, "", from, to)
+	require.NoError(t, err)
+	assert.Empty(t, none, "no workbench, no session")
+	both, err := d.SessionStarts(context.Background(), []int64{pid, pid + 1}, "", from, to)
+	require.NoError(t, err)
+	assert.Len(t, both, 3)
+}
+
+// History's All view takes today's workbenches from the events: a
+// workbench with a call in [from, to], compared as instants.
+func TestProjectsWithCalls_Window(t *testing.T) {
+	d := openTestDB(t)
+	pid := testWorkbenchID
+	putCalls(t, d, pid, "a", "2026-10-05T10:00:00.000Z", 1, "2026-10-05T10:00:00.000Z")
+	putCalls(t, d, pid+1, "b", "2026-10-04T23:59:59.999Z", 1, "2026-10-04T23:59:59.999Z")
+	putCalls(t, d, pid+2, "c", "2026-10-05T00:00:00+00:00", 1, "2026-10-05T00:00:00+00:00")
+
+	got, err := d.ProjectsWithCalls(context.Background(),
+		time.Date(2026, 10, 5, 0, 0, 0, 0, time.UTC), time.Date(2026, 10, 5, 12, 0, 0, 0, time.UTC))
+	require.NoError(t, err)
+	assert.Equal(t, []int64{pid, pid + 2}, got)
+}
+
+// Review round 2: SessionStarts is driven from the candidate sessions (the
+// kind+ts range), then reads only their calls by session; it never walks
+// every api_call row.
+func TestSessionStarts_PlanDrivenByCandidates(t *testing.T) {
+	d := openTestDB(t)
+	from := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	q, args := sessionStartsQuery([]int64{1, 2}, "claude", from, from.AddDate(0, 0, 37))
+	plan := explainDetails(t, d, q, args...)
+	assert.Contains(t, plan, "USING INDEX idx_agent_log_events_kind_ts (kind=? AND ts>? AND ts<?)", plan)
+	assert.Contains(t, plan, "SEARCH e USING INDEX idx_agent_log_events_session (session_uuid=?)", plan)
+	assert.NotContains(t, plan, "SCAN e", plan)
+	assert.NotContains(t, plan, "SCAN agent_log_events", plan)
+}

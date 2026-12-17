@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -30,6 +31,7 @@ func runAgentsCmd(t *testing.T, args ...string) string {
 	t.Cleanup(func() {
 		flagAgentsWorkbench, flagAgentsJSON = 0, false
 		flagAgentsSince, flagAgentsDays, flagAgentsSession, flagAgentsAgent = "", 7, "", agentreport.AgentAll
+		flagAgentsBy = ""
 		rootCmd.SetArgs(nil)
 	})
 	var out, errOut bytes.Buffer
@@ -562,4 +564,60 @@ func TestAgentsReport_TextSkipsSpend(t *testing.T) {
 	rootCmd.SetErr(&errOut)
 	rootCmd.SetArgs([]string{"agents", "report", "--workbench", id, "--json"})
 	assert.ErrorContains(t, rootCmd.Execute(), "llm_calls", "the JSON path reads spend, so its failure shows")
+}
+
+// Spec §5: `agents history` JSON keys are pinned (only ever added).
+func TestAgentsHistoryJSON_PinnedKeys(t *testing.T) {
+	wb := strconv.FormatInt(agentsFixture(t), 10)
+	runAgentsCmd(t, "enable", "--workbench", wb)
+	runAgentsCmd(t, "scan", "--workbench", wb)
+	// A far zone (UTC+13 in October): the fixture's call at 10:00Z is 23:00
+	// on Oct 1 there, and now (10:30Z) is the same local day, so the test
+	// holds whatever the host's zone is.
+	auckland, err := time.LoadLocation("Pacific/Auckland")
+	require.NoError(t, err)
+	prevNow, prevZone := agentsHistoryNow, agentsHistoryZone
+	agentsHistoryNow = func() time.Time { return time.Date(2026, 10, 1, 10, 30, 0, 0, time.UTC) }
+	agentsHistoryZone = func() *time.Location { return auckland }
+	t.Cleanup(func() { agentsHistoryNow, agentsHistoryZone = prevNow, prevZone })
+	cfg, err := workspaceConfigFromFlags()
+	require.NoError(t, err)
+	database, err := db.Open(cfg.DBPath())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = database.Close() })
+	decided := time.Date(2026, 9, 28, 9, 0, 0, 0, time.UTC)
+	id, err := database.InsertCoachProposal(db.CoachProposal{Fingerprint: "g", Kind: "add", Destination: "session",
+		Title: "Keep answers short", Why: "w", Metric: "corrections", BeforeText: "a", AfterText: "a\nb"}, decided.Add(-time.Hour))
+	require.NoError(t, err)
+	require.NoError(t, database.MarkCoachAccepted(id, "a\nb", "", "", db.CoachBaseline{}, decided))
+
+	flagAgentsWorkbench = 0 // cobra keeps a flag's value between Executes
+	out := runAgentsCmd(t, "history", "--by", "week", "--json")
+	assert.Equal(t, []string{"agent", "buckets", "by", "from", "markers", "to", "totals", "workbench"}, jsonKeys(t, out))
+	var h struct {
+		Workbench json.RawMessage              `json:"workbench"`
+		Buckets   []map[string]json.RawMessage `json:"buckets"`
+		Totals    map[string]json.RawMessage   `json:"totals"`
+		Markers   []map[string]json.RawMessage `json:"markers"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(out), &h))
+	assert.Equal(t, "null", string(h.Workbench))
+	require.Len(t, h.Buckets, 26)
+	assert.Equal(t, []string{"cost", "cost_per_session", "own_ai_usd", "sessions", "start"}, mapKeys(h.Buckets[0]))
+	var cost map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(h.Buckets[25]["cost"], &cost))
+	assert.Equal(t, []string{"instructions", "not_measured", "output", "tooling", "work"}, mapKeys(cost))
+	assert.Equal(t, "1", string(h.Buckets[25]["sessions"]), "today's session, live")
+	assert.Equal(t, []string{"agents_usd", "avg_per_bucket", "own_ai_usd", "work_share"}, mapKeys(h.Totals))
+	require.Len(t, h.Markers, 1)
+	assert.Equal(t, []string{"after", "at", "before", "effect_pct", "kind", "label"}, mapKeys(h.Markers[0]))
+	var side map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(h.Markers[0]["before"], &side))
+	assert.Equal(t, []string{"median_cost", "sessions"}, mapKeys(side))
+	assert.Equal(t, `"global: Keep answers short"`, string(h.Markers[0]["label"]))
+
+	flagAgentsJSON = false
+	one := runAgentsCmd(t, "history", "--workbench", wb, "--by", "day", "--agent", "claude")
+	assert.Equal(t, 30, strings.Count(one, "\n"), "one line per bucket")
+	assert.NotContains(t, one, "own AI", "one workbench has no own AI")
 }
