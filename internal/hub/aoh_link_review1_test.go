@@ -110,10 +110,13 @@ func TestAOHConfirmBeforeTheSAS(t *testing.T) {
 	r := startAOHRig(t)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	// The AOH never shows its code's run past the rendezvous: the hub joins
-	// and waits for an answer that does not come before the confirm.
+	// The AOH's run never gets past showing its code (ShowCode blocks until
+	// the test ends), so the hub joins and waits for an answer that never
+	// comes: no SAS exists when the confirm arrives. A ShowCode that returned
+	// let a fast host answer, see its own Confirm say no and end the link
+	// before the confirm reached the hub (seen on linux/arm64 CI).
 	l := &link.Link{HubDir: r.aohDir, Self: r.aoh, Relay: r.fake.As(r.aoh.RelayID), Poll: time.Hour,
-		ShowCode: func(code string, _ time.Time) { r.codes <- code },
+		ShowCode: func(code string, _ time.Time) { r.codes <- code; <-ctx.Done() },
 		Confirm:  func(context.Context, string) (bool, error) { return false, nil }}
 	drainFake(t, r.fake.As(r.aoh.RelayID).Events())
 	go func() { _, _ = l.Run(ctx) }()

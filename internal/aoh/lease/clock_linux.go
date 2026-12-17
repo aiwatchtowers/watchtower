@@ -16,7 +16,7 @@ func ntpSynced() bool {
 	if _, err := unix.Adjtimex(&tx); err != nil {
 		return false
 	}
-	return maxErrorSynced(int64(tx.Maxerror))
+	return maxErrorSynced(int64(tx.Maxerror)) //nolint:unconvert // Timex.Maxerror is int32 on 32-bit Linux
 }
 
 // bootClock is a monotonic reading that keeps counting while the host is
