@@ -354,10 +354,12 @@ func TestHintsC_CiteEvidence(t *testing.T) {
 			}
 		}
 	}
-	assert.Equal(t, map[string]bool{"C1": true, "C2": true, "C3": true}, ids)
+	assert.Equal(t, map[string]bool{"C1": true, "C2": true, "C3": true, "C4": true, "C5": true}, ids)
 }
 
-// contextRulesInput fires C1–C3 once each, from stored-shaped rows.
+// contextRulesInput fires C1–C5 once each, from stored-shaped rows: C1–C3
+// from session s1's context, C4–C5 from the spend walk of priced session s2
+// (code read through Bash, then a re-write after a pause).
 func contextRulesInput() HintInput {
 	s := evset{}
 	s.add("s1", 0, call("", 10000, 0, 0))
@@ -372,6 +374,11 @@ func contextRulesInput() HintInput {
 	parts := []agentlogdb.AgentContextPart{part("s1", "", "instructions", 4000), part("s1", "", "tools", 6000)}
 	in := eventsInput(s)
 	in.Context = Context(factsOf(s), s, parts, "")
+	s.add("s2", 0, pcall("", 0, 0, 10000, 0, 0))
+	s.add("s2", sec, result("", "Bash", "cat a.go", 800000))
+	s.add("s2", 2*sec, pcall("", 0, 10000, 200000, 0, 0))
+	s.add("s2", 2*sec+10*mn, pcall("", 0, 0, 210000, 0, 0))
+	in.Spend = SpendBySession(factsOf(s), s, parts, nil)
 	return in
 }
 
@@ -487,4 +494,24 @@ func TestContext_InsertClasses(t *testing.T) {
 		"reminders": 50, "owner": 100, "tool_lists": 100, "unmeasured": 300}, growthOf(r))
 	require.Len(t, r.TopSources, 1)
 	assert.Equal(t, "Bash", r.TopSources[0].Tool)
+}
+
+// Final review M5: a call with no measured context (ctx ≤ 0, an older Codex
+// first call) is not a step of its lane, as in Spend: the lane's first call
+// is the first measured one, so the baseline is that call's context and the
+// growth is measured from it, not from zero.
+func TestContext_ZeroContextCallIsNotALaneStep(t *testing.T) {
+	s := evset{}
+	s.add("s1", 0, call("", 0, 40, 0))       // no context measured
+	s.add("s1", sec, call("", 2000, 0, 0))   // the lane's first call
+	s.add("s1", 2*sec, call("", 0, 30, 0))   // skipped again
+	s.add("s1", 3*sec, call("", 2500, 0, 0)) // +500 over the measured call before it
+	r := Context(factsOf(s), s, []agentlogdb.AgentContextPart{part("s1", "", "instructions", 1000)}, "")
+
+	assert.Equal(t, int64(2000), r.Baseline.Tokens, "the baseline is the first measured call's context")
+	var grown int64
+	for _, g := range r.Growth {
+		grown += g.Tokens
+	}
+	assert.Equal(t, int64(500), grown, "growth runs from the measured call, not from the zero-context ones")
 }

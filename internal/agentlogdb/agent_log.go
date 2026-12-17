@@ -1,6 +1,7 @@
 package agentlogdb
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -444,18 +445,108 @@ func upsertAgentLogEvent(tx *sql.Tx, e AgentLogEvent) error {
 // between that snapshot and this update looks orphaned here, so its rows
 // change owner to projectID. Nothing is lost: the rows stay, counted under
 // projectID instead.
+//
+// The daily history follows its sessions in the same transaction
+// (AGENTLOG-08): when a former owner is left with no session, its
+// agent_log_daily rows move to projectID, summed into a row projectID
+// already has for that day and agent, so the adopted calls are counted once
+// and no day of spend is lost. A former owner that keeps sessions (bound to
+// another folder) keeps its rows. Disk snapshots stay with the former owner:
+// they describe its folder on its days.
 func (d *DB) AdoptAgentLogSessions(projectID int64, folder string, liveIDs []int64) (int64, error) {
 	live, err := json.Marshal(append([]int64{}, liveIDs...)) // never "null"
 	if err != nil {
 		return 0, err
 	}
-	res, err := d.Exec(`UPDATE agent_log_sessions SET project_id = ?
-		WHERE folder_path = ? COLLATE NOCASE
-		  AND (project_id IS NULL OR project_id NOT IN (SELECT value FROM json_each(?)))`, projectID, folder, string(live))
+	var n int64
+	err = d.withTx(func(tx *sql.Tx) error {
+		const orphaned = `folder_path = ? COLLATE NOCASE
+		  AND (project_id IS NULL OR project_id NOT IN (SELECT value FROM json_each(?)))`
+		former, err := formerOwners(tx, `SELECT DISTINCT project_id FROM agent_log_sessions
+			WHERE project_id IS NOT NULL AND project_id != ? AND `+orphaned, projectID, folder, string(live))
+		if err != nil {
+			return err
+		}
+		res, err := tx.Exec(`UPDATE agent_log_sessions SET project_id = ? WHERE `+orphaned, projectID, folder, string(live))
+		if err != nil {
+			return err
+		}
+		if n, err = res.RowsAffected(); err != nil {
+			return err
+		}
+		for _, id := range former {
+			if err := moveDailyRows(tx, id, projectID); err != nil {
+				return fmt.Errorf("moving the daily history of workbench %d: %w", id, err)
+			}
+		}
+		return nil
+	})
 	if err != nil {
 		return 0, err
 	}
-	return res.RowsAffected()
+	return n, nil
+}
+
+// formerOwners runs query, which selects one project_id column, and returns
+// the ids; its rows are closed before the caller's next statement.
+func formerOwners(tx *sql.Tx, query string, args ...any) ([]int64, error) {
+	rows, err := tx.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// moveDailyRows moves the agent_log_daily rows of workbench `from` to workbench
+// `to` (summed into a row `to` has for the same day and agent) once `from` has no session
+// left. Runs inside AdoptAgentLogSessions' transaction.
+func moveDailyRows(tx *sql.Tx, from, to int64) error {
+	var left bool
+	if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM agent_log_sessions WHERE project_id = ?)`, from).Scan(&left); err != nil {
+		return err
+	}
+	if left {
+		return nil
+	}
+	if _, err := tx.Exec(`INSERT INTO agent_log_daily (project_id, day, agent, sessions, calls,
+			input_tokens, cache_read_tokens, cache_write_tokens, output_tokens,
+			cost_usd, cost_work, cost_instructions, cost_tooling, cost_output, cost_not_measured, cost_wt_tools, cost_wt_brief,
+			sig_calls, sig_cost, sig_input_tokens, sig_cache_read_tokens, sig_cache_write_tokens, sig_output_tokens, sig_sessions, sig_parser, sig_results, written_at)
+		SELECT ?, day, agent, sessions, calls,
+			input_tokens, cache_read_tokens, cache_write_tokens, output_tokens,
+			cost_usd, cost_work, cost_instructions, cost_tooling, cost_output, cost_not_measured, cost_wt_tools, cost_wt_brief,
+			sig_calls, sig_cost, sig_input_tokens, sig_cache_read_tokens, sig_cache_write_tokens, sig_output_tokens, sig_sessions, sig_parser, sig_results, written_at
+		FROM agent_log_daily WHERE project_id = ?
+		ON CONFLICT(project_id, day, agent) DO UPDATE SET
+			sessions = sessions + excluded.sessions, calls = calls + excluded.calls,
+			input_tokens = input_tokens + excluded.input_tokens, cache_read_tokens = cache_read_tokens + excluded.cache_read_tokens,
+			cache_write_tokens = cache_write_tokens + excluded.cache_write_tokens, output_tokens = output_tokens + excluded.output_tokens,
+			cost_usd = cost_usd + excluded.cost_usd, cost_work = cost_work + excluded.cost_work,
+			cost_instructions = cost_instructions + excluded.cost_instructions, cost_tooling = cost_tooling + excluded.cost_tooling,
+			cost_output = cost_output + excluded.cost_output, cost_not_measured = cost_not_measured + excluded.cost_not_measured,
+			cost_wt_tools = cost_wt_tools + excluded.cost_wt_tools, cost_wt_brief = cost_wt_brief + excluded.cost_wt_brief,
+			sig_calls = sig_calls + excluded.sig_calls, sig_cost = sig_cost + excluded.sig_cost,
+			sig_input_tokens = sig_input_tokens + excluded.sig_input_tokens,
+			sig_cache_read_tokens = sig_cache_read_tokens + excluded.sig_cache_read_tokens,
+			sig_cache_write_tokens = sig_cache_write_tokens + excluded.sig_cache_write_tokens,
+			sig_output_tokens = sig_output_tokens + excluded.sig_output_tokens,
+			sig_sessions = sig_sessions + excluded.sig_sessions, sig_parser = sig_parser + excluded.sig_parser,
+			sig_results = sig_results + excluded.sig_results,
+			written_at = max(written_at, excluded.written_at)`, to, from); err != nil {
+		return err
+	}
+	// The rows now live under to: this removes the moved copies only.
+	_, err := tx.Exec(`DELETE FROM agent_log_daily WHERE project_id = ?`, from)
+	return err
 }
 
 // AgentLogSessionFolder returns the folder a stored session was matched to.
@@ -656,7 +747,12 @@ func (d *DB) AgentLogStats(projectID int64) (*AgentLogStats, error) {
 }
 
 func (d *DB) agentLogRows(q string, args []any, each func(*sql.Rows) error) error {
-	rows, err := d.Query(q, args...)
+	return d.agentLogRowsContext(context.Background(), q, args, each)
+}
+
+// agentLogRowsContext is agentLogRows stopping when ctx is done.
+func (d *DB) agentLogRowsContext(ctx context.Context, q string, args []any, each func(*sql.Rows) error) error {
+	rows, err := d.QueryContext(ctx, q, args...)
 	if err != nil {
 		return err
 	}

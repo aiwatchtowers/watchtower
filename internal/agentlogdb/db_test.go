@@ -27,11 +27,11 @@ func TestOpen_SchemaAndPerms(t *testing.T) {
 		objects[name] = typ
 	}
 	require.NoError(t, rows.Err())
-	for _, table := range []string{"agent_log_files", "agent_log_sessions", "agent_log_events", "agent_log_meta", "agent_log_import"} {
+	for _, table := range []string{"agent_log_files", "agent_log_sessions", "agent_log_events", "agent_log_meta", "agent_log_import", "agent_log_daily", "agent_log_disk_snapshots"} {
 		assert.Equal(t, "table", objects[table], table)
 	}
 	assert.Equal(t, "view", objects["agent_log_session_totals"])
-	for _, idx := range []string{"idx_agent_log_events_session", "idx_agent_log_events_kind", "idx_agent_log_sessions_project"} {
+	for _, idx := range []string{"idx_agent_log_events_session", "idx_agent_log_events_kind", "idx_agent_log_events_kind_ts", "idx_agent_log_sessions_project"} {
 		assert.Equal(t, "index", objects[idx], idx)
 	}
 
@@ -66,7 +66,7 @@ func TestOpen_SchemaAndPerms(t *testing.T) {
 	t.Cleanup(func() { _ = d2.Close() })
 	var versions int
 	require.NoError(t, d2.QueryRow(`SELECT COUNT(*) FROM goose_db_version WHERE version_id > 0`).Scan(&versions))
-	assert.Equal(t, 4, versions)
+	assert.Equal(t, 5, versions)
 }
 
 // agentlog.db's migrations run on a goose Provider; watchtower.db's on the

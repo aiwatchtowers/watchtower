@@ -3962,6 +3962,17 @@ CREATE TABLE IF NOT EXISTS llm_calls (
 );
 CREATE INDEX IF NOT EXISTS idx_llm_calls_at ON llm_calls(at);
 CREATE INDEX IF NOT EXISTS idx_llm_calls_surface_at ON llm_calls(surface, at);
+
+-- Per-day LLM spend kept for good (00244): the daemon rolls every finished
+-- local day (YYYY-MM-DD) of llm_calls into it before the 90-day prune; today
+-- is never written. purpose = the call's purpose, or 'process:<name>' when
+-- empty. cache_write_tokens = 5m + 1h writes; cost_usd = the reported cost
+-- when non-zero, else the estimate. Never deleted from.
+CREATE TABLE llm_daily (
+  day TEXT NOT NULL, surface TEXT NOT NULL, purpose TEXT NOT NULL, calls INTEGER NOT NULL,
+  input_tokens INTEGER NOT NULL, cache_read_tokens INTEGER NOT NULL, cache_write_tokens INTEGER NOT NULL,
+  output_tokens INTEGER NOT NULL, cost_usd REAL NOT NULL, written_at TEXT NOT NULL,
+  PRIMARY KEY (day, surface, purpose));
 CREATE TABLE ideas_extraction_windows (
     source TEXT NOT NULL CHECK (source IN ('gmail', 'imap', 'jira')),
     account_id INTEGER NOT NULL,

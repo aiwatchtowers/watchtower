@@ -233,6 +233,19 @@ type Daemon struct {
 	// until known); phaseWaitingForMe's goroutine only.
 	waitingShown, waitingSeen string
 
+	// llmRolledDay is the local YYYY-MM-DD of phaseLLMLedger's last
+	// successful llm_daily rollup; the ledger prune waits for today's.
+	// llmNow (nil = time.Now) and loc (nil = time.Local, the daemon's zone
+	// for local days) are seams for tests.
+	llmRolledDay string
+	llmNow       func() time.Time
+	loc          *time.Location
+	// rollupMu guards lastRollup, phaseAgentAnalytics' per-workbench state
+	// of the agent_log_daily rollup (in memory: a restart rolls up again,
+	// which rewrites only the days whose signature changed).
+	rollupMu   gosync.Mutex
+	lastRollup map[int64]rollupState
+
 	// ideasMu guards lastIdeas and lastIdeasLockSkip on every path: the Idea
 	// finder's gate reads them on the slot's goroutine and its primitive
 	// stamps lastIdeas on the script's, which can outlive the slot; the

@@ -2429,6 +2429,13 @@ automation_id INTEGER,
 automation_run_id INTEGER
 , operation_id TEXT NOT NULL DEFAULT '', attempt INTEGER NOT NULL DEFAULT 0, config_revision TEXT NOT NULL DEFAULT '')
 
+table	llm_daily
+CREATE TABLE llm_daily (
+day TEXT NOT NULL, surface TEXT NOT NULL, purpose TEXT NOT NULL, calls INTEGER NOT NULL,
+input_tokens INTEGER NOT NULL, cache_read_tokens INTEGER NOT NULL, cache_write_tokens INTEGER NOT NULL,
+output_tokens INTEGER NOT NULL, cost_usd REAL NOT NULL, written_at TEXT NOT NULL,
+PRIMARY KEY (day, surface, purpose))
+
 table	media_items
 CREATE TABLE media_items (
 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -6444,6 +6451,18 @@ GROUP BY up.ancestor
 20	operation_id	TEXT	notnull=1	dflt=''	pk=0
 21	attempt	INTEGER	notnull=1	dflt=0	pk=0
 22	config_revision	TEXT	notnull=1	dflt=''	pk=0
+
+## llm_daily
+0	day	TEXT	notnull=1	dflt=NULL	pk=1
+1	surface	TEXT	notnull=1	dflt=NULL	pk=2
+2	purpose	TEXT	notnull=1	dflt=NULL	pk=3
+3	calls	INTEGER	notnull=1	dflt=NULL	pk=0
+4	input_tokens	INTEGER	notnull=1	dflt=NULL	pk=0
+5	cache_read_tokens	INTEGER	notnull=1	dflt=NULL	pk=0
+6	cache_write_tokens	INTEGER	notnull=1	dflt=NULL	pk=0
+7	output_tokens	INTEGER	notnull=1	dflt=NULL	pk=0
+8	cost_usd	REAL	notnull=1	dflt=NULL	pk=0
+9	written_at	TEXT	notnull=1	dflt=NULL	pk=0
 
 ## media_items
 0	id	INTEGER	notnull=0	dflt=NULL	pk=1

@@ -16,7 +16,7 @@ enum StatisticsShotFixtures {
                 state: .overview(overview, staleError: nil), period: .constant(.week),
                 actions: AgentAnalyticsActions(turnOn: {}, openSession: { _ in }, openTarget: { _ in },
                                                openFile: { _ in }, openAsks: {}, tune: {},
-                                               asksWaiting: true)
+                                               openHistory: {}, asksWaiting: true)
             ).detailBackground())
         } catch {
             return DesignShotFixtures.failure(error)
@@ -45,8 +45,156 @@ enum StatisticsShotFixtures {
         let blocks = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(Self.blocks.utf8)) as? [String: Any])
         for (key, value) in blocks where key != "extra_hints" { json[key] = value }
         json["hints"] = try XCTUnwrap(json["hints"] as? [Any]) + XCTUnwrap(blocks["extra_hints"] as? [Any])
+        json["spend"] = try JSONSerialization.jsonObject(with: Data(Self.spendJSON.utf8))
         return json
     }
+
+    /// Where the money goes (#3124): the donut and the cache-write columns
+    /// over the Statistics figures (the categories add up to the $3042 tile).
+    static func spend() -> AnyView {
+        do {
+            let overview = try decode()
+            let spend = try XCTUnwrap(overview.spend)
+            return AnyView(AgentAnalyticsSpendView(spend: spend, totalCost: overview.totals.costUSD)
+                .padding(Spacing.page)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .detailBackground())
+        } catch {
+            return DesignShotFixtures.failure(error)
+        }
+    }
+
+    /// The History screen (#3124 Task 8) on the synthetic history fixture:
+    /// every workbench by day with two tuning markers.
+    static func historyAll() -> AnyView {
+        history { json in json }
+    }
+
+    /// The same history for one workbench: no own-AI figure (D12), its
+    /// legend toggle off with "only for all workbenches".
+    static func historyWorkbench() -> AnyView {
+        history(oneWorkbench: true) { json in
+            var json = json
+            json["workbench"] = 7
+            json["buckets"] = (json["buckets"] as? [[String: Any]])?.map { bucket in
+                var bucket = bucket
+                bucket["own_ai_usd"] = NSNull()
+                return bucket
+            }
+            if var totals = json["totals"] as? [String: Any] {
+                totals["own_ai_usd"] = NSNull()
+                json["totals"] = totals
+            }
+            return json
+        }
+    }
+
+    private static func history(oneWorkbench: Bool = false, patch: ([String: Any]) -> [String: Any]) -> AnyView {
+        do {
+            let url = URL(fileURLWithPath: #filePath)
+                .deletingLastPathComponent()
+                .deletingLastPathComponent()
+                .appendingPathComponent("Core/Fixtures/agent-history.json")
+            let json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+            let history = try JSONDecoder().decode(AgentHistory.self,
+                                                   from: JSONSerialization.data(withJSONObject: patch(withWork(json))))
+            return AnyView(AgentAnalyticsHistoryView(
+                state: .loaded(history), center: nil, workbench: 7, agent: .constant(.all), onBack: {},
+                oneWorkbench: oneWorkbench
+            ).detailBackground())
+        } catch {
+            return DesignShotFixtures.failure(error)
+        }
+    }
+
+    /// The synthetic sessions' tooling-only spend, 40% moved to Work, so the
+    /// shot shows the Work series and a non-zero work share.
+    private static func withWork(_ json: [String: Any]) -> [String: Any] {
+        var json = json
+        json["buckets"] = (json["buckets"] as? [[String: Any]])?.map { bucket in
+            guard var cost = bucket["cost"] as? [String: Any], let tooling = cost["tooling"] as? Double,
+                  tooling > 0 else { return bucket }
+            var bucket = bucket
+            cost["work"] = ((cost["work"] as? Double) ?? 0) + tooling * 0.4
+            cost["tooling"] = tooling * 0.6
+            bucket["cost"] = cost
+            return bucket
+        }
+        return json
+    }
+
+    /// What Watchtower itself costs (#3124): this workbench's part, its
+    /// 8-week share and the own-AI line.
+    static func watchtowerCost() -> AnyView {
+        do {
+            let watchtower = try XCTUnwrap(decode().spend?.watchtower)
+            return AnyView(AgentAnalyticsWatchtowerCostView(watchtower: watchtower)
+                .padding(Spacing.page)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .detailBackground())
+        } catch {
+            return DesignShotFixtures.failure(error)
+        }
+    }
+
+    /// The Context block switched to Cost (#3124), its Bash row open on the
+    /// code-read and tests/builds/git split.
+    static func contextCost() -> AnyView {
+        do {
+            var json = try json()
+            json["context"] = try JSONSerialization.jsonObject(with: Data(Self.costContext.utf8))
+            let overview = try JSONDecoder().decode(AgentReportOverview.self,
+                                                    from: JSONSerialization.data(withJSONObject: json))
+            return AnyView(AgentAnalyticsContextView(
+                context: overview.context, codex: .none,
+                actions: AgentAnalyticsActions(turnOn: {}, openSession: { _ in }, openTarget: { _ in },
+                                               openFile: { _ in }, openAsks: {}, tune: {}, asksWaiting: false),
+                unit: .cost,
+                expandSplit: true
+            )
+            .padding(Spacing.page)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .detailBackground())
+        } catch {
+            return DesignShotFixtures.failure(error)
+        }
+    }
+
+    private static let spendJSON = #"""
+    {"categories":{"work":1247.0,"instructions":560.0,"tooling":410.0,"output":790.0,"not_measured":35.0},
+     "cache_writes":[
+       {"reason":"session_start","writes":42,"tokens":3376800,"cost_usd":63.3},
+       {"reason":"subagent_start","writes":40,"tokens":1200000,"cost_usd":22.5},
+       {"reason":"after_compaction","writes":3,"tokens":450000,"cost_usd":8.4},
+       {"reason":"pause_1h","writes":11,"tokens":1650000,"cost_usd":49.5},
+       {"reason":"pause_5m","writes":96,"tokens":7680000,"cost_usd":144.0},
+       {"reason":"new_content","writes":9820,"tokens":41200000,"cost_usd":772.5}],
+     "watchtower":{"tools_usd":112.0,"brief_usd":68.0,"share":0.059,
+      "weekly_share":[{"week":"2026-10-19","share":0.031},{"week":"2026-10-26","share":0.038},
+        {"week":"2026-11-02","share":0.035},{"week":"2026-11-09","share":0.044},{"week":"2026-11-16","share":0.049},
+        {"week":"2026-11-23","share":0.047},{"week":"2026-11-30","share":0.054},{"week":"2026-12-07","share":0.059}],
+      "own_ai":{"usd":41.3,"agents_all_usd":9850.0,"share":0.0042,"since":"2026-09-20"}}}
+    """#
+
+    private static let costContext = #"""
+    {"lead":"Every session starts with 80.4k tokens; a third of that is tool schemas, another third your CLAUDE.md and rules.",
+     "facts_sessions":40,"sessions":42,
+     "baseline":{"tokens":80400,"parts":[
+       {"part":"tools","tokens":28600,"share":0.36,"cost_usd":61.2},
+       {"part":"instructions","tokens":25600,"share":0.32,"cost_usd":54.8},
+       {"part":"skills","tokens":10100,"share":0.13,"cost_usd":21.6},{"part":"system","tokens":5000,"share":0.06,"cost_usd":10.7},
+       {"part":"hooks","tokens":3400,"share":0.04,"cost_usd":7.3}]},
+     "subagent_baseline":{"tokens":100,"parts":[]},
+     "growth":[
+       {"source":"Bash","tokens":45600000,"share":0.46,"cost_usd":402.0,"split":[
+         {"kind":"code_read","tokens":31400000,"cost_usd":276.8},{"kind":"other","tokens":14200000,"cost_usd":125.2}]},
+       {"source":"reminders","tokens":33700000,"share":0.34,"cost_usd":297.1},
+       {"source":"model","tokens":11200000,"share":0.11,"cost_usd":98.7},
+       {"source":"Read","tokens":7200000,"share":0.07,"cost_usd":63.5}],
+     "top_sources":[],"repeated_reads":[],
+     "compactions":{"count":3,"median_pre_tokens":150000,"median_post_tokens":20000,"sessions":2},
+     "disk":{"claude_md_bytes":6144,"claude_md_lines":160,"rules_bytes":2048}}
+    """#
 
     private static let blocks = #"""
     {"context":{"lead":"Every session starts with 80.4k tokens; a third of that is tool schemas, another third your CLAUDE.md and rules.",

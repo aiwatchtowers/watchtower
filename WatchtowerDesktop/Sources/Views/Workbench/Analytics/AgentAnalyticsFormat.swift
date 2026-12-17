@@ -14,6 +14,11 @@ enum AgentAnalyticsFormat {
 
     static func cost(_ usd: Double) -> String { String(format: "$%.2f", usd) }
 
+    /// A money figure is shown only when it is priced: rows whose cost sums
+    /// to $0 while their tokens do not came from a model with no price, so
+    /// they read in tokens, never "$0.00".
+    static func isUnpriced(cost: Double, tokens: Int64) -> Bool { cost <= 0 && tokens > 0 }
+
     /// A session's cost cell when its model has no price (U4).
     static let noPrice = "no price"
 
@@ -120,6 +125,12 @@ enum AgentAnalyticsFormat {
             "hooks": "Hooks", "notifications": "Notifications & messages",
             "reminders": "Other reminders", "unmeasured": "Not measured"
         ][raw] ?? toolName(raw)
+    }
+
+    /// A part of the Bash growth row (`context.growth[].split`); an unknown
+    /// one as sent.
+    static func label(bashSplit raw: String) -> String {
+        ["code_read": "code read (cat, sed, grep, …)", "other": "tests, builds, git"][raw] ?? raw
     }
 
     /// An error class's name (`internal/agentlog/claude_tools.go`); an

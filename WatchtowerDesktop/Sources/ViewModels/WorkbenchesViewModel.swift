@@ -176,6 +176,9 @@ final class WorkbenchesViewModel {
     /// The session (its uuid) whose detail the Analytics pane shows per
     /// workbench; none = the overview.
     var analyticsSession: [Int64: String] = [:]
+    /// The workbenches whose Analytics pane shows the History screen
+    /// (**History…**, #3124); a session detail opened meanwhile wins.
+    var analyticsHistory: Set<Int64> = []
     /// The workbenches whose Analytics pane shows the tuning side panel
     /// (**Tune**, #1517); closed when analytics goes off or the workbench goes.
     var tuningOpen: Set<Int64> = []
@@ -208,6 +211,7 @@ final class WorkbenchesViewModel {
     /// detail open beside the tuning panel goes back to the overview first).
     func showAnalyticsSection(_ id: String, projectID: Int64) {
         analyticsSession[projectID] = nil
+        analyticsHistory.remove(projectID)
         analyticsScroll[projectID] = id
     }
     /// Session cleanup (board #535): the Clean Up screen, the placed

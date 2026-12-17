@@ -18,6 +18,7 @@ private final class AnalyticsActionLog {
     var tunes = 0
     var tuneOn = false
     var retries = 0
+    var histories = 0
     var asksWaiting = true
 
     var actions: AgentAnalyticsActions {
@@ -30,6 +31,7 @@ private final class AnalyticsActionLog {
             tune: { self.tunes += 1 },
             tuneOn: tuneOn,
             retry: { self.retries += 1 },
+            openHistory: { self.histories += 1 },
             asksWaiting: asksWaiting
         )
     }
@@ -520,12 +522,13 @@ final class AgentAnalyticsPaneViewTests: XCTestCase {
     }
 
     /// Pumps the run loop until `condition` holds (5 s at most).
-    private func until(_ condition: () -> Bool) async {
+    private func until(_ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async {
         let deadline = Date().addingTimeInterval(5)
         while !condition(), Date() < deadline {
             RunLoop.main.run(until: Date().addingTimeInterval(0.02))
             try? await Task.sleep(for: .milliseconds(10))
         }
+        XCTAssertTrue(condition(), "timed out waiting for the condition", file: file, line: line)
     }
 
     /// Tune opens the panel on the tuning session's start (here refused:
@@ -803,6 +806,58 @@ final class AgentAnalyticsPaneViewTests: XCTestCase {
         XCTAssertEqual(runner.invocations.filter { $0.contains("--session") }.count, 1)
     }
 
+    /// History (#3124) covers the overview: opening it pauses the overview's
+    /// and the coach's runs, so a tick makes one CLI call (the history's);
+    /// closing it reloads the overview and resumes both.
+    func testHistoryPausesTheOverviewAndTheCoachAndReloadsOnReturn() async throws {
+        let (pool, path) = try TestDatabase.createPool()
+        defer { TestDatabase.cleanup(path: path) }
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "AgentAnalyticsHistoryPane-\(UUID().uuidString)"))
+        let projectID = try await pool.write { d in try TestDatabase.insertWorkbench(d, folder: "/tmp/acme") }
+        let project = try await pool.read { d in
+            try XCTUnwrap(Workbench.fetchOne(d, sql: "SELECT * FROM projects WHERE id = ?", arguments: [projectID]))
+        }
+        let vm = WorkbenchesViewModel(dbPool: pool, cli: WorkbenchCLI(runner: FakeCLIRunner()), defaults: defaults,
+                                      terminalCenter: nil)
+        let runner = FakeCLIRunner(stdout: Self.fixture("agent-report-overview"))
+        let center = AgentAnalyticsCenter(runner: runner, interval: .seconds(3600))
+        defer { center.stop() }
+        center.isTabOnScreen = { true }
+        vm.agentAnalytics = center
+        vm.analyticsPeriod[projectID] = .week
+        let coach = CoachCenter(runner: FakeCLIRunner(stdout: Data(#"{"ok":true,"proposals":[]}"#.utf8)),
+                                interval: .seconds(3600))
+        defer { coach.stop() }
+        vm.coach = coach
+
+        let host = NSHostingView(rootView: AgentAnalyticsPaneView(vm: vm, project: project))
+        host.frame = NSRect(x: 0, y: 0, width: 1000, height: 600)
+        let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+        func overviewRuns() -> Int { runner.invocations.filter { !$0.contains("history") }.count }
+        func historyRuns() -> Int { runner.invocations.filter { $0.contains("history") }.count }
+
+        await until { center.isPolling && coach.isPolling }
+        XCTAssertTrue(coach.isPolling, "the coach runs beside the overview")
+        XCTAssertEqual(overviewRuns(), 1)
+
+        vm.analyticsHistory.insert(projectID)
+        await until { historyRuns() == 1 && !center.isPolling && !coach.isPolling }
+        XCTAssertEqual(historyRuns(), 1, "History runs its own load once")
+        XCTAssertFalse(center.isPolling, "History pauses the overview")
+        XCTAssertFalse(coach.isPolling, "History pauses the coach")
+        XCTAssertTrue(center.history.isPolling, "History runs its own loop")
+        XCTAssertEqual(overviewRuns(), 1)
+
+        vm.analyticsHistory.remove(projectID)
+        await until { overviewRuns() == 2 && center.isPolling && coach.isPolling }
+        XCTAssertEqual(overviewRuns(), 2, "back from History the overview reloads")
+        XCTAssertTrue(coach.isPolling)
+        XCTAssertFalse(center.history.isPolling, "History's loop stops with the screen")
+    }
+
     // MARK: - History import (#849)
 
     func testImportLine() throws {
@@ -1029,5 +1084,181 @@ final class AgentAnalyticsPaneViewTests: XCTestCase {
         XCTAssertEqual(target("review_round", "round:4"), .text("review round"))
         XCTAssertEqual(target("chat", "c9"), .text("chat"))
         XCTAssertEqual(target("suggestion", "sg:2"), .text("suggestion"))
+    }
+
+    // MARK: - Spend (#3124)
+
+    /// An older CLI sends no `spend`: none of the new cards (F9).
+    func testNoSpendShowsNoneOfTheNewCards() throws {
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: Self.fixture("agent-report-overview")) as? [String: Any])
+        json["spend"] = nil
+        let old = try JSONDecoder().decode(AgentReportOverview.self, from: JSONSerialization.data(withJSONObject: json))
+        let view = overviewView(.overview(old, staleError: nil))
+        XCTAssertThrowsError(try view.inspect().find(AgentAnalyticsSpendView.self))
+        XCTAssertThrowsError(try view.inspect().find(AgentAnalyticsWatchtowerCostView.self))
+    }
+
+    func testSpendShowsTheNewCards() throws {
+        let view = overviewView(.overview(try Self.overview(), staleError: nil))
+        XCTAssertNoThrow(try view.inspect().find(AgentAnalyticsSpendView.self))
+        XCTAssertNoThrow(try view.inspect().find(AgentAnalyticsWatchtowerCostView.self))
+    }
+
+    func testHistoryButtonOpensHistory() throws {
+        let log = AnalyticsActionLog()
+        try overviewView(.overview(try Self.overview(), staleError: nil), log: log).inspect().find(button: "History…").tap()
+        XCTAssertEqual(log.histories, 1)
+    }
+
+    /// The Context block with a Bash growth row split in two, with costs.
+    private static func bashContext() throws -> AgentContextReport {
+        let json = #"""
+        {"facts_sessions":2,"sessions":2,
+         "baseline":{"tokens":9000,"parts":[{"part":"instructions","tokens":9000,"share":1,"cost_usd":2.0}]},
+         "growth":[{"source":"Bash","tokens":45600000,"share":0.8,"cost_usd":3.25,
+                    "split":[{"kind":"code_read","tokens":31400000,"cost_usd":2.25},
+                             {"kind":"other","tokens":14200000,"cost_usd":1.0}]},
+                   {"source":"Read","tokens":11400000,"share":0.2,"cost_usd":0.75}]}
+        """#
+        return try JSONDecoder().decode(AgentContextReport.self, from: Data(json.utf8))
+    }
+
+    /// The picker's choice, kept where the test can read it back.
+    private final class UnitBox {
+        var unit = AgentAnalyticsContextView.Unit.tokens
+    }
+
+    /// One hosted block: tapping Cost on its own picker flips the Bash row
+    /// (and the totals) from tokens to dollars.
+    func testContextSwitchFlipsTheBashRowFromTokensToCost() throws {
+        let box = UnitBox()
+        let view = AgentAnalyticsContextView(
+            context: try Self.bashContext(), actions: AnalyticsActionLog().actions,
+            unitBinding: Binding(get: { box.unit }, set: { box.unit = $0 })
+        )
+        let tokens = try texts(view)
+        for line in ["Bash", "45.6M", "code read (cat, sed, grep, …)", "31.4M", "tests, builds, git", "14.2M",
+                     "At session start · 9.0k", "Growth during sessions · 57.0M"] {
+            XCTAssertTrue(tokens.contains(line), "\(line): \(tokens)")
+        }
+        XCTAssertFalse(tokens.contains("$3.25"), "\(tokens)")
+        let picker = try view.inspect().find(KitSegmentedPicker<AgentAnalyticsContextView.Unit>.self)
+        try picker.find(ViewType.Toggle.self) { (try? $0.find(text: "Cost")) != nil }.tap()
+        XCTAssertEqual(box.unit, .cost)
+        let cost = try texts(view)
+        for line in ["Bash", "$3.25", "81%", "$2.25", "56%", "$1.00", "25%",
+                     "Baseline content cost this period · $2.00", "Growth during sessions · $4.00"] {
+            XCTAssertTrue(cost.contains(line), "\(line): \(cost)")
+        }
+        XCTAssertFalse(cost.contains("45.6M"), "\(cost)")
+    }
+
+    /// Rows that all cost $0 (a model with no price) offer no Cost switch:
+    /// the block stays in Tokens instead of reading "$0.00".
+    func testZeroCostContextOffersNoCostSwitch() throws {
+        let context = try JSONDecoder().decode(AgentContextReport.self, from: Data(#"""
+        {"facts_sessions":2,"sessions":2,
+         "baseline":{"tokens":9000,"parts":[{"part":"instructions","tokens":9000,"share":1,"cost_usd":0}]},
+         "growth":[{"source":"Read","tokens":500,"share":1,"cost_usd":0}]}
+        """#.utf8))
+        XCTAssertFalse(AgentAnalyticsContextView.hasCosts(context))
+        let view = AgentAnalyticsContextView(context: context, actions: AnalyticsActionLog().actions)
+        XCTAssertThrowsError(try view.inspect().find(KitSegmentedPicker<AgentAnalyticsContextView.Unit>.self))
+        let all = try texts(view)
+        XCTAssertFalse(all.contains { $0.contains("$0.00") }, "\(all)")
+        let priced = AgentAnalyticsContextView(context: try Self.bashContext(), actions: AnalyticsActionLog().actions)
+        XCTAssertNoThrow(try priced.inspect().find(KitSegmentedPicker<AgentAnalyticsContextView.Unit>.self),
+                         "a priced report keeps the switch")
+    }
+
+    /// Cost picked on a priced period, then a refresh brings an all-$0
+    /// report: the hidden picker's Cost no longer applies, rows read tokens.
+    func testCostPickedEarlierFallsBackToTokensOnAnUnpricedReport() throws {
+        let box = UnitBox()
+        box.unit = .cost
+        let binding = Binding(get: { box.unit }, set: { box.unit = $0 })
+        let priced = try texts(AgentAnalyticsContextView(
+            context: try Self.bashContext(), actions: AnalyticsActionLog().actions, unitBinding: binding
+        ))
+        XCTAssertTrue(priced.contains("$3.25"), "\(priced)")
+        let zero = try JSONDecoder().decode(AgentContextReport.self, from: Data(#"""
+        {"facts_sessions":2,"sessions":2,
+         "baseline":{"tokens":9000,"parts":[{"part":"instructions","tokens":9000,"share":1,"cost_usd":0}]},
+         "growth":[{"source":"Read","tokens":500,"share":1,"cost_usd":0}]}
+        """#.utf8))
+        let refreshed = try texts(AgentAnalyticsContextView(
+            context: zero, actions: AnalyticsActionLog().actions, unitBinding: binding
+        ))
+        XCTAssertFalse(refreshed.contains { $0.contains("$0.00") }, "\(refreshed)")
+        XCTAssertTrue(refreshed.contains("At session start · 9.0k"), "\(refreshed)")
+        XCTAssertTrue(refreshed.contains("Growth during sessions · 500"), "\(refreshed)")
+    }
+
+    /// Cost ranks the growth money-first; Tokens keeps the token order.
+    func testCostModeRanksGrowthByCost() throws {
+        let growth = try JSONDecoder().decode([AgentGrowthRow].self, from: Data(#"""
+        [{"source":"Read","tokens":100,"share":0.67,"cost_usd":1.0},
+         {"source":"Grep","tokens":50,"share":0.33,"cost_usd":5.0}]
+        """#.utf8))
+        XCTAssertEqual(AgentAnalyticsContextView.growthLines(growth, unit: .tokens).map(\.id), ["Read", "Grep"])
+        XCTAssertEqual(AgentAnalyticsContextView.growthLines(growth, unit: .cost).map(\.id), ["Grep", "Read"])
+    }
+
+    /// The Bash split's bars share the scale of every other growth row.
+    func testBashSplitBarsUseTheBlockScale() throws {
+        let lines = AgentAnalyticsContextView.growthLines(try XCTUnwrap(Self.bashContext().growth), unit: .tokens)
+        let bash = try XCTUnwrap(lines.first { $0.id == "Bash" })
+        let view = AgentGrowthLineView(line: bash, largest: 99, initiallyOpen: true)
+        let rows = try view.inspect().findAll(AgentGrowthRowView.self).map { try $0.actualView() }
+        XCTAssertEqual(Set(rows.map(\.name)), ["Bash", "code read (cat, sed, grep, …)", "tests, builds, git"])
+        XCTAssertEqual(Set(rows.map(\.largest)), [99])
+    }
+
+    /// In Cost the baseline bar's segments are as wide as the legend's
+    /// dollar shares.
+    func testBaselineBarWidthsFollowTheUnit() {
+        let parts = [AgentBaselinePart(key: "tools", label: "Tool schemas", tokens: 900, share: 0.9, costUSD: 1),
+                     AgentBaselinePart(key: "system", label: "System prompt", tokens: 100, share: 0.1, costUSD: 3)]
+        XCTAssertEqual(AgentBaselineBar(parts: parts, unit: .tokens).share(parts[1]), 0.1, accuracy: 1e-9)
+        XCTAssertEqual(AgentBaselineBar(parts: parts, unit: .cost).share(parts[1]), 0.75, accuracy: 1e-9)
+    }
+
+    /// Cost mode keeps the parts largest by cost: one 6th by tokens but
+    /// 1st by cost stays its own row instead of folding into "N more".
+    func testBaselineFoldRanksByTheUnit() throws {
+        let parts = try JSONDecoder().decode([AgentPartShare].self, from: Data(#"""
+        [{"part":"tools","tokens":600,"share":0.3,"cost_usd":0.1},
+         {"part":"system","tokens":500,"share":0.25,"cost_usd":0.1},
+         {"part":"claude_md","tokens":400,"share":0.2,"cost_usd":0.1},
+         {"part":"skills","tokens":300,"share":0.15,"cost_usd":0.1},
+         {"part":"mcp","tokens":150,"share":0.075,"cost_usd":0.1},
+         {"part":"memory","tokens":50,"share":0.025,"cost_usd":9.0}]
+        """#.utf8))
+        let byTokens = AgentBaselinePart.fold(parts, unit: .tokens)
+        XCTAssertFalse(byTokens.contains { $0.key == "memory" }, "\(byTokens.map(\.key))")
+        XCTAssertEqual(byTokens.last?.label, "1 more")
+        let byCost = AgentBaselinePart.fold(parts, unit: .cost)
+        XCTAssertEqual(byCost.first?.key, "memory", "\(byCost.map(\.key))")
+        XCTAssertEqual(byCost.last?.label, "1 more")
+    }
+
+    func testHistoryButtonHiddenWithoutAnAction() throws {
+        var actions = AnalyticsActionLog().actions
+        actions.openHistory = nil
+        let view = AgentAnalyticsOverviewView(state: .overview(try Self.overview(), staleError: nil),
+                                              period: .constant(.week), actions: actions)
+        XCTAssertThrowsError(try view.inspect().find(button: "History…"))
+    }
+
+    /// An older CLI sends no costs: no switch.
+    func testContextSwitchHiddenWithoutCosts() throws {
+        let actions = AnalyticsActionLog().actions
+        let withCost = AgentAnalyticsContextView(context: try Self.bashContext(), actions: actions)
+        XCTAssertNoThrow(try withCost.inspect().find(KitSegmentedPicker<AgentAnalyticsContextView.Unit>.self))
+        let old = try JSONDecoder().decode(AgentContextReport.self, from: Data(#"""
+        {"facts_sessions":2,"sessions":2,"growth":[{"source":"Read","tokens":50,"share":1}]}
+        """#.utf8))
+        let without = AgentAnalyticsContextView(context: old, actions: actions)
+        XCTAssertThrowsError(try without.inspect().find(KitSegmentedPicker<AgentAnalyticsContextView.Unit>.self))
     }
 }

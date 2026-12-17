@@ -95,17 +95,28 @@ type BaselineSplit struct {
 // PartShare is one baseline part: instructions, skills, agents, mcp,
 // deferred_tools, hooks, other, system or tools.
 type PartShare struct {
-	Part   string  `json:"part"`
-	Tokens int64   `json:"tokens"`
-	Share  float64 `json:"share"`
+	Part    string  `json:"part"`
+	Tokens  int64   `json:"tokens"`
+	Share   float64 `json:"share"`
+	CostUSD float64 `json:"cost_usd"` // what the part cost over the period (attachContextCosts)
 }
 
 // GrowthRow is the context growth one source caused: a tool name, or one
 // of the Growth* sources.
 type GrowthRow struct {
-	Source string  `json:"source"`
-	Tokens int64   `json:"tokens"`
-	Share  float64 `json:"share"`
+	Source  string        `json:"source"`
+	Tokens  int64         `json:"tokens"`
+	Share   float64       `json:"share"`
+	CostUSD float64       `json:"cost_usd"`        // what the growth cost over the period (attachContextCosts)
+	Split   []GrowthSplit `json:"split,omitempty"` // the Bash row only: code_read, then other
+}
+
+// GrowthSplit is one kind of a Bash growth row: code_read (a program of
+// codeReadPrograms) or other.
+type GrowthSplit struct {
+	Kind    string  `json:"kind"`
+	Tokens  int64   `json:"tokens"`
+	CostUSD float64 `json:"cost_usd"`
 }
 
 // SourceRow is the growth of one tool and target (a shell verb, a path).
@@ -168,6 +179,7 @@ type laneParts struct {
 // two calls.
 type gapItem struct {
 	name   string
+	target string
 	bytes  int64 // -1 = not measured
 	tokens int64 // its share of the growth, set by attribute
 	src    int   // index into contextAcc.srcs, -1 = an insert
@@ -327,6 +339,9 @@ func (a *contextAcc) session(sid string, evs []agentlogdb.AgentReportEvent) {
 		}
 		switch e.Kind {
 		case "api_call":
+			if ctxTokens(e) <= 0 { // no context measured: not a step of the lane (as in Spend)
+				break
+			}
 			if ls.calls == 0 {
 				firstCtx[e.AgentID] = ctxTokens(e)
 				ls.perToken = tokensPerByte(a.partsFor[sid], e.AgentID, ctxTokens(e))
@@ -426,7 +441,7 @@ func (a *contextAcc) tool(sid string, e agentlogdb.AgentReportEvent) gapItem {
 		s.Sessions++
 		s.sessions = append(s.sessions, sid)
 	}
-	it := gapItem{name: e.Name, bytes: -1, src: i, read: -1}
+	it := gapItem{name: e.Name, target: e.Target, bytes: -1, src: i, read: -1}
 	if e.ResultBytes != nil {
 		it.bytes = max(*e.ResultBytes, 0)
 	}
@@ -444,14 +459,42 @@ func isFileEdit(tool string) bool {
 	return false
 }
 
-// attribute splits the growth of a lane up to its call e (see Context).
+// attribute counts the growth of a lane up to its call e (see Context) in
+// its sources.
 func (a *contextAcc) attribute(sid string, ls *laneState, e agentlogdb.AgentReportEvent) {
+	for _, p := range splitGrowth(sid, a.partsFor[sid], ls, e) {
+		a.growth[p.source] += p.tokens
+		if p.tool == nil || p.tool.src < 0 {
+			continue
+		}
+		a.srcs[p.tool.src].Tokens += p.tokens
+		if p.tool.read >= 0 {
+			a.reads.runs[p.tool.read].tokens += p.tokens
+		}
+	}
+}
+
+// growthPart is one source's share of a growth delta: a tool result (tool
+// set, source its name) or one of the Growth* sources (tool nil).
+type growthPart struct {
+	source string
+	tool   *gapItem
+	tokens int64
+}
+
+// splitGrowth splits the growth of a lane up to its call e (see Context; lps
+// = the session's lanes): a sub-agent's startup listings first, which join
+// its baseline (ls.late, not returned), then the model's share, the kept
+// thinking, the tool results and inserts in ls.gap order, then the owner's
+// turn or what no measured source explains. A delta ≤ 0 gives nothing; the
+// parts and ls.late's new tokens sum to delta.
+func splitGrowth(sid string, lps []laneParts, ls *laneState, e agentlogdb.AgentReportEvent) []growthPart {
 	delta := ctxTokens(e) - ctxTokens(ls.prev)
 	if delta <= 0 {
-		return
+		return nil
 	}
 	inserts := e.Inserts
-	if e.AgentID != "" && ls.calls == 1 && hasParts(a.partsFor[sid], e.AgentID) { // a subagent's startup listings only
+	if e.AgentID != "" && ls.calls == 1 && hasParts(lps, e.AgentID) { // a subagent's startup listings only
 		inserts = maps.Clone(inserts)
 		for _, part := range lateBaseline {
 			if n := inserts[part]; n > 0 {
@@ -470,16 +513,18 @@ func (a *contextAcc) attribute(sid string, ls *laneState, e agentlogdb.AgentRepo
 	}
 	rest := delta
 	model := min(rest, max(ls.prev.OutputTokens-ls.prev.ThinkingTokens, 0))
-	a.growth[GrowthModel] += model
+	out := []growthPart{{source: GrowthModel, tokens: model}}
 	rest -= model
 	if e.ThinkingKept {
 		thinking := min(rest, max(ls.prev.ThinkingTokens, 0))
-		a.growth[GrowthThinking] += thinking
+		out = append(out, growthPart{source: GrowthThinking, tokens: thinking})
 		rest -= thinking
 	}
 	if rest <= 0 {
-		return
+		return out
 	}
+	// The gap's tool results come first; the inserts follow them.
+	tools := len(ls.gap)
 	for _, class := range slices.Sorted(maps.Keys(inserts)) { // a fixed order: the same split every run
 		ls.gap = append(ls.gap, gapItem{name: growthOfInsert(class), bytes: max(inserts[class], 0), src: -1, read: -1})
 	}
@@ -509,26 +554,23 @@ func (a *contextAcc) attribute(sid string, ls *laneState, e agentlogdb.AgentRepo
 		ls.gap[largest].tokens += rest - given // the rounding remainder
 		given = rest
 	}
-	for _, it := range ls.gap {
-		if it.bytes <= 0 || it.tokens <= 0 {
-			continue
-		}
-		a.growth[it.name] += it.tokens
-		if it.src < 0 {
-			continue
-		}
-		a.srcs[it.src].Tokens += it.tokens
-		if it.read >= 0 {
-			a.reads.runs[it.read].tokens += it.tokens
+	for k := range ls.gap {
+		if it := &ls.gap[k]; it.bytes > 0 && it.tokens > 0 {
+			p := growthPart{source: it.name, tokens: it.tokens}
+			if k < tools {
+				p.tool = it
+			}
+			out = append(out, p)
 		}
 	}
 	if left := rest - given; left > 0 {
+		src := GrowthUnmeasured
 		if ls.owner {
-			a.growth[GrowthOwner] += left
-		} else {
-			a.growth[GrowthUnmeasured] += left
+			src = GrowthOwner
 		}
+		out = append(out, growthPart{source: src, tokens: left})
 	}
+	return out
 }
 
 // hasParts says whether the lane agent of a session (lps) has stored baseline parts.
