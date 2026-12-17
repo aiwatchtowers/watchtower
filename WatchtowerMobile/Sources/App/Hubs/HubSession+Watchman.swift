@@ -28,7 +28,7 @@ final class HubWatchman {
     /// All three observe the replica and the outbox for the session's lifetime.
     func start(hubName: @escaping @MainActor () -> String) {
         settings.hubName = hubName
-        // The orchestrator's setup record feeds the Watchman setup card and Project setup (orchestrator spec §5).
+        // The orchestrator's setup record feeds Project setup (orchestrator spec §5).
         settings.reading = OrchestratorSetupReader(store: store)
         settings.observe()
         sessions.hubName = hubName

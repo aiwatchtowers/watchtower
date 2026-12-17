@@ -4,8 +4,8 @@ import WatchtowerKit
 import XCTest
 @testable import WatchtowerMobile
 
-/// The Watchman setup card, section, merge cards on Sessions and Project setup for the by-eye comparison with `docs/design/mockups/watchman-settings/` screen
-/// 4 and `docs/design/mockups/watchman-checkpoints/` section 5. Synthetic data only.
+/// The Watchman setup section, merge cards on Sessions and Project setup for the by-eye comparison with
+/// `docs/design/mockups/watchman-settings/` and `docs/design/mockups/watchman-one/`. Synthetic data only.
 extension ScreenshotTourTests {
     func testTheWatchmanShots() async throws {
         guard let path = ProcessInfo.processInfo.environment["WATCHTOWER_SHOTS_DIR"],
@@ -27,10 +27,7 @@ extension ScreenshotTourTests {
         let section = WatchmanSetupFixture(
             value: "umbrella", source: "project", goal: "Never touch billing without asking me. Prefer small PRs.",
             learning: "Agrees with you on 86% · backtest 6 Dec", reviews: ["me", "me", "watchman"]).model()
-        try await host.captureThree("watchman-card", Self.card(WatchmanSetupFixture().model()))
-        try await host.captureThree("watchman-card-reviews", Self.card(WatchmanSetupFixture(reviews: [nil, nil, nil]).model()))
-        try await host.captureThree("watchman-card-armed", Self.card(WatchmanSetupFixture(armed: true).model()))
-        try await host.captureThree("watchman-card-refused", Self.card(refused))
+        try await host.captureThree("watchman-section-refused", NavigationStack { WatchmanSettingsView(model: refused) })
         try await host.captureThree("watchman-section", NavigationStack { WatchmanSettingsView(model: section) })
 
         // The merge cards on top of Sessions (#3058), over the hydrated demo's acme workbench.
@@ -53,15 +50,5 @@ extension ScreenshotTourTests {
             columns: [.init(id: 1, title: "To Do", status: "todo"), .init(id: 2, title: "In review", status: "in_review")])
         try await host.captureThree(
             "watchman-project-setup", NavigationStack { ProjectSetupPage(setup: setup, settings: section) })
-    }
-
-    private static func card(_ model: WatchmanSettingsModel) -> some View {
-        NavigationStack {
-            ScrollView {
-                WatchmanSetupCardView(model: model, workbenchName: "acme-web").padding(Spacing.large)
-            }
-            .navigationTitle("acme-web")
-            .navigationBarTitleDisplayMode(.inline)
-        }
     }
 }

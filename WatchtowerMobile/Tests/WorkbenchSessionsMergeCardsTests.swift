@@ -90,8 +90,9 @@ final class WorkbenchSessionsMergeCardsTests: XCTestCase {
         XCTAssertTrue(host.pump { HostedStack.accessibilityLabels(in: host.window).contains(WatchmanMergeText.merged) })
         XCTAssertTrue(WorkbenchHostedDemo.activate(WatchmanMergeText.merged), "the button is there")
         let client = root.env.watchmanChat
-        try await poll({ client.tap(item: 9).map { $0.state == .queued } ?? false }, "the tap is in the outbox")
-        let tap = try XCTUnwrap(client.tap(item: 9))
+        let tapOnItem9 = { client.taps.last { $0.params.params.item == 9 } }
+        try await poll({ tapOnItem9().map { $0.state == .queued } ?? false }, "the tap is in the outbox")
+        let tap = try XCTUnwrap(tapOnItem9())
         XCTAssertEqual(tap.command, .merged)
         XCTAssertFalse(tap.params.params.anyway)
         let row = try XCTUnwrap(root.env.store.pendingActions().first { $0.id == tap.id })

@@ -2,48 +2,7 @@ import SwiftUI
 import WatchtowerKit
 import WatchtowerSync
 
-/// The first-run card over the Watchman feed (watchman-settings mockup 4, watchman-checkpoints mockup 5): who approves
-/// the documents the project has not stored, who merges and an optional goal, saved together. It draws nothing once
-/// the project has its own merge choice, and before the first record.
-struct WatchmanSetupCardView: View {
-    let model: WatchmanSettingsModel
-    let workbenchName: String
-
-    var body: some View {
-        if model.needsSetup {
-            VStack(alignment: .leading, spacing: Spacing.regular) {
-                HStack(spacing: Spacing.compact) {
-                    Circle().fill(PhoneTone.purple.color).frame(width: 8, height: 8).accessibilityHidden(true)
-                    Text(WatchmanSettingsText.title(workbenchName, asksReviews: !model.cardReviewDocs.isEmpty))
-                        .font(TypeScale.rowEmphasis).accessibilityAddTraits(.isHeader)
-                }
-                if !model.cardReviewDocs.isEmpty {
-                    WatchmanSectionLabel(text: WatchmanText.reviewsQuestion)
-                    WatchmanCaption(text: WatchmanText.reviewsCardCaption)
-                    WatchmanReviewRows(docs: model.cardReviewDocs, selection: model.reviewChoice, isEnabled: model.canEdit) {
-                        model.pickReview($0, $1)
-                    }
-                    if let hint = model.reviewHint { WatchmanCaption(text: hint) }
-                }
-                WatchmanMergePicker(selection: model.choice, isEnabled: model.canEdit) { model.pick($0) }
-                if let hint = model.armedHint {
-                    Text(hint).font(TypeScale.meta).foregroundStyle(.secondary)
-                }
-                WatchmanGoalField(model: model, isOptional: true)
-                WatchmanSaveStatus(model: model)
-                HStack {
-                    Spacer()
-                    Button(WatchmanSettingsText.save) { model.save() }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(!model.canEdit)
-                }
-            }
-            .card(.watchman)
-            .onDisappear { model.forgetSeenFailure() }
-        }
-    }
-}
-
+/// The Project setup controls `WatchmanSettingsView` is built from, and their copy.
 enum WatchmanSettingsText {
     static let sectionTitle = "Project setup"
     static let whoMerges = "Who merges?"
@@ -51,15 +10,9 @@ enum WatchmanSettingsText {
     static let progressReportCaption =
         "While a goal is handed over, Watchman checks the plan and writes a short report in the goal chat."
     static let goal = "Goal"
-    static let optional = "Optional"
     static let goalPlaceholder = "e.g. Never touch billing…"
     static let limits = "Limits, all projects"
     static let learning = "Learning"
-    static let save = "Save"
-
-    static func title(_ workbench: String, asksReviews: Bool) -> String {
-        "\(asksReviews ? "Three" : "Two") things for \(workbench)"
-    }
 
     static func segment(_ value: WatchmanAutoMerge) -> String {
         switch value {
@@ -183,18 +136,12 @@ struct WatchmanSegments<Value: Hashable>: UIViewRepresentable {
 /// `leave` when the owner leaves the field.
 struct WatchmanGoalField: View {
     let model: WatchmanSettingsModel
-    var isOptional = false
     var submit: () -> Void = {}
     var leave: () -> Void = {}
     @FocusState private var isFocused: Bool
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: Spacing.small) {
-            WatchmanSectionLabel(text: WatchmanSettingsText.goal)
-            if isOptional {
-                Text(WatchmanSettingsText.optional).font(TypeScale.meta).foregroundStyle(.secondary)
-            }
-        }
+        WatchmanSectionLabel(text: WatchmanSettingsText.goal)
         TextField(WatchmanSettingsText.goalPlaceholder, text: Binding(get: { model.goal }, set: edit), axis: .vertical)
             .font(.subheadline)
             .lineLimit(2...6)

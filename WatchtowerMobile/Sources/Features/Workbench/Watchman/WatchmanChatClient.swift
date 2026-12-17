@@ -71,13 +71,6 @@ final class WatchmanChatClient {
         ))
     }
 
-    // MARK: - Reading
-
-    /// The newest tap on the merge card of `item`, if one is still shown.
-    func tap(item: Int64) -> Tap? {
-        taps.last { $0.command == .merged && $0.params.params.item == item }
-    }
-
     // MARK: - Writing
 
     /// A merge card's tap. A failed tap on the same item gives way to it.
@@ -126,7 +119,7 @@ final class WatchmanChatClient {
         var present: Set<String> = []
         for row in rows {
             // A merge tap names no workbench: its item finds its card wherever it shows.
-            guard let act = OrchestratorActParams(action: row.action), act.kind != nil else { continue }
+            guard let act = OrchestratorActParams(action: row.action) else { continue }
             present.insert(row.id)
             receive(row: row, act: act)
         }

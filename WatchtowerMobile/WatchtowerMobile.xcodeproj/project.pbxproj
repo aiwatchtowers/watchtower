@@ -346,6 +346,7 @@
 		B1578D0FB10503182BE725AF /* PhoneArtifactBlocks.swift in Sources */ = {isa = PBXBuildFile; fileRef = 332A47DE38044D90E30E5166 /* PhoneArtifactBlocks.swift */; };
 		B1F69F70BA8FFD9E650AC22D /* MainThread.swift in Sources */ = {isa = PBXBuildFile; fileRef = 67FF986EDA25416E7265A3D6 /* MainThread.swift */; };
 		B33391FF27E63A55A489DA03 /* HubSwitcherTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1751079508437F093108AD4 /* HubSwitcherTests.swift */; };
+		B35217E09EAA5904F6C38952 /* WatchmanSettingsControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = 263B8A4EB703998C6B9BF05C /* WatchmanSettingsControls.swift */; };
 		B359D7240F970BAE99378A60 /* InboxReplySheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A3F0DC4735450B18E3CCA99F /* InboxReplySheet.swift */; };
 		B3EC881E10827862686ACBB0 /* SettingsWiringTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F7CFE5AE719977FA1B0F3599 /* SettingsWiringTests.swift */; };
 		B417663C73CD2961FABE740F /* StoreKitRelayStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD391FA751F38532CCD56FB0 /* StoreKitRelayStoreTests.swift */; };
@@ -378,7 +379,6 @@
 		C38D922B0CFEFFE8F1E41701 /* MacStatusChip.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4848648462D5CFE94D4E58D3 /* MacStatusChip.swift */; };
 		C46891B60C8E78A5889FE010 /* TuneWire.swift in Sources */ = {isa = PBXBuildFile; fileRef = 811785FACAA13EA980142B73 /* TuneWire.swift */; };
 		C54517C9A6E1196BFAD5EE21 /* RelayCardModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9FC40A2129FAD7E956AE98BE /* RelayCardModelTests.swift */; };
-		C596176E7322392668BACDF2 /* WatchmanSetupCardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 866C5D16ABD1BA19FC96BBBB /* WatchmanSetupCardView.swift */; };
 		C5A4DBFA5BA08D2CEE2ABA22 /* WatchtowerE2ETesting in Frameworks */ = {isa = PBXBuildFile; productRef = 6D38595E8CBDC60347EDAD0B /* WatchtowerE2ETesting */; };
 		C67A728ACCCFB27B4CB007F4 /* AccountStatusStyleTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1B9B71FC5F7D9ACF453FFB26 /* AccountStatusStyleTests.swift */; };
 		C753034B078CF1407190AFEF /* ResilientObservationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 232CD623FB978407C3F5E7DE /* ResilientObservationTests.swift */; };
@@ -593,6 +593,7 @@
 		23FAC5D7A97B8E470DD52F4A /* HubListSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HubListSheet.swift; sourceTree = "<group>"; };
 		251A5D4D6991B8CA24069FFC /* StoreKitTest.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = StoreKitTest.framework; path = System/Library/Frameworks/StoreKitTest.framework; sourceTree = SDKROOT; };
 		2579FDC9CD7750401D759A28 /* ScreenshotTourTests+ThreeTabs.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ScreenshotTourTests+ThreeTabs.swift"; sourceTree = "<group>"; };
+		263B8A4EB703998C6B9BF05C /* WatchmanSettingsControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchmanSettingsControls.swift; sourceTree = "<group>"; };
 		272A3426C48C3697D2C9446E /* UsageScreenHostedTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UsageScreenHostedTests.swift; sourceTree = "<group>"; };
 		27B8A123959C505948B145E6 /* HubSession+Inbox.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "HubSession+Inbox.swift"; sourceTree = "<group>"; };
 		27F4069DD2533BDCF49E9311 /* LinkingViewModelTests+ClosedCode.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "LinkingViewModelTests+ClosedCode.swift"; sourceTree = "<group>"; };
@@ -772,7 +773,6 @@
 		85CF6FB6B18EC8CAC1C2671C /* StartSheetWiringTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StartSheetWiringTests.swift; sourceTree = "<group>"; };
 		85FC342668572B15131C541C /* HubDisplayName.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HubDisplayName.swift; sourceTree = "<group>"; };
 		860E6EAD6EE3C47D5F20AF1F /* InboxBriefHistoryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InboxBriefHistoryTests.swift; sourceTree = "<group>"; };
-		866C5D16ABD1BA19FC96BBBB /* WatchmanSetupCardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchmanSetupCardView.swift; sourceTree = "<group>"; };
 		86DE68E84DD6BBD3754E6B69 /* RecordingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordingView.swift; sourceTree = "<group>"; };
 		875EDFDCC672C2519A222DD3 /* HubSession+SealedStack.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "HubSession+SealedStack.swift"; sourceTree = "<group>"; };
 		87F65875669DE315A7E277E1 /* WatchtowerInterface */ = {isa = PBXFileReference; lastKnownFileType = folder; name = WatchtowerInterface; path = ../WatchtowerInterface; sourceTree = SOURCE_ROOT; };
@@ -1479,8 +1479,8 @@
 				AB2EA3DB88312AF8F548C2C0 /* StartSessionSheet.swift */,
 				A77BE4A4770AA32C088E80A3 /* WatchmanReviewRows.swift */,
 				E322FB7ED1B74AE23516C4E9 /* WatchmanSettingsCenter.swift */,
+				263B8A4EB703998C6B9BF05C /* WatchmanSettingsControls.swift */,
 				6BF82F08DCD922A761999316 /* WatchmanSettingsView.swift */,
-				866C5D16ABD1BA19FC96BBBB /* WatchmanSetupCardView.swift */,
 				4EAF7C6AFEA9CB356F5426FF /* WorkbenchAutomationsModel.swift */,
 				EE90B2DF231D47C2A8E03EA7 /* WorkbenchAutomationsView.swift */,
 				73C44BFFCC7A9B45EC6C8469 /* WorkbenchComponents.swift */,
@@ -2204,8 +2204,8 @@
 				9C2E936682BCFA1D312B0747 /* WatchmanReviewRows.swift in Sources */,
 				0AD643F33E7C0805429558B4 /* WatchmanSessionCenter.swift in Sources */,
 				44F0511FB7798DC7731C81A3 /* WatchmanSettingsCenter.swift in Sources */,
+				B35217E09EAA5904F6C38952 /* WatchmanSettingsControls.swift in Sources */,
 				474A2981742CB79D599F03C2 /* WatchmanSettingsView.swift in Sources */,
-				C596176E7322392668BACDF2 /* WatchmanSetupCardView.swift in Sources */,
 				DD8721FE3C3E934F209AF425 /* WatchtowerMobileApp.swift in Sources */,
 				89AB9D775F2DF39C5E7D5EDB /* WelcomeView.swift in Sources */,
 				06BA6C9ACCABAA061160AED9 /* WorkbenchAutomationsModel.swift in Sources */,

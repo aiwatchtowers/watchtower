@@ -60,7 +60,7 @@ struct WatchmanMergeRow: Equatable, Identifiable {
     static func rows(_ record: OrchestratorRecord?, taps: [WatchmanChatClient.Tap]) -> [Self] {
         OrchestratorFeed.entries(record).compactMap { entry in
             guard case let .merge(merge) = entry.body else { return nil }
-            return row(entry.id, merge, tap: taps.last { $0.command == .merged && $0.params.params.item == merge.itemID })
+            return row(entry.id, merge, tap: taps.last { $0.params.params.item == merge.itemID })
         }
     }
 
