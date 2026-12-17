@@ -365,7 +365,7 @@ func (s *aohRunnerStarter) unlinker(role string, keeper *link.Keeper) *link.Unli
 		},
 	}
 	if role == link.RoleAOH {
-		u.HubOff = aohRelay.LeaveHub
+		u.HubOff = func() (bool, error) { return aohRelay.LeaveHub(s.dir) }
 		u.Revoke = s.revoke
 	}
 	return u
