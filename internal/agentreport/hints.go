@@ -86,6 +86,11 @@ type Hint struct {
 	// empty on a hint no signal counts and when its signal counted nothing.
 	Signal string  `json:"signal,omitempty"`
 	Value  float64 `json:"value,omitempty"`
+	// rankUSD, when ranked, is the money the hint ranks by in place of
+	// EstimateUSD: the part in the period's window [Since, Now] (H6, H7
+	// count whole sessions) or over the period rather than a week (C4, C5).
+	rankUSD float64
+	ranked  bool
 }
 
 // SessionView is what the hints read of one session.
@@ -119,12 +124,17 @@ type HintInput struct {
 	Now      time.Time
 	Signals  *SignalCounts
 	Spend    map[string]*DaySpend
+	// WholeSession marks a session drill-down: with no Since, C4–C5 scale
+	// over the session's own span, first to last event, whatever Now is
+	// (decision #243); an overview with no Since stops the span at Now.
+	WholeSession bool
 }
 
 // Hints runs the rules H1–H7, C1–C5, S1 and T1–T3 over the period and ranks what fired
 // by the estimate: money, then time, then tokens (a stable sort); a hint with
-// no estimate is dropped. Money ranks in one unit, the period's: C4–C5 show
-// theirs a week, so they rank by it scaled back to the period (periodUSD).
+// no estimate is dropped. Money ranks in one unit, the period's window
+// (periodUSD): C4–C5 show theirs a week and H6–H7 count whole sessions, so
+// they rank by their part in the window.
 func Hints(in HintInput) []Hint {
 	sessions := hintSessions(in)
 	var all []Hint
@@ -152,7 +162,7 @@ func Hints(in HintInput) []Hint {
 			out[i].Evidence, out[i].MoreEvidence = out[i].Evidence[:evidenceMax], n-evidenceMax
 		}
 	}
-	rankHints(out, weekScale(in))
+	rankHints(out)
 	if out == nil {
 		out = []Hint{}
 	}
@@ -621,8 +631,15 @@ func expensiveContext(in HintInput, sessions []string) []Hint {
 	slices.SortStableFunc(all, func(a, b costly) int { return cmp.Compare(b.usd, a.usd) })
 	w := all[0]
 	h := Hint{ID: "H6", Action: l.f("h6.action"), Fix: &Fix{Kind: FixOpenSession, Ref: w.sid}}
+	h.ranked = true
 	for _, c := range all {
 		h.EstimateUSD += c.usd
+		h.rankUSD += c.usd
+		for _, e := range in.Events[c.sid] { // ranked by the part in the window
+			if e.Kind == "api_call" && !in.inPeriod(e) {
+				h.rankUSD -= e.CostUSD
+			}
+		}
 		h.Evidence = append(h.Evidence, sessionEv(c.sid, fmtUSD(c.usd)))
 	}
 	if len(all) == 1 {
@@ -658,7 +675,7 @@ func topModelOnSubagents(in HintInput, sessions []string) []Hint {
 	if next == "" {
 		return nil
 	}
-	var spend, subCost, repriced float64
+	var spend, subCost, repriced, inWindow float64
 	bySession := map[string]float64{}
 	models := map[string]bool{}
 	for _, sid := range sessions {
@@ -673,6 +690,9 @@ func topModelOnSubagents(in HintInput, sessions []string) []Hint {
 			alt, _ := agentlog.Cost(next, "", e.InputTokens, e.OutputTokens, e.CacheReadTokens, e.CacheWrite5mTokens, e.CacheWrite1hTokens)
 			subCost += e.CostUSD
 			repriced += alt
+			if in.inPeriod(e) {
+				inWindow += e.CostUSD - alt
+			}
 			bySession[sid] += e.CostUSD
 			models[e.Model] = true
 		}
@@ -681,7 +701,7 @@ func topModelOnSubagents(in HintInput, sessions []string) []Hint {
 		return nil
 	}
 	l := in.Lang
-	h := Hint{ID: "H7", EstimateUSD: subCost - repriced, Action: l.f("h7.action"),
+	h := Hint{ID: "H7", EstimateUSD: subCost - repriced, rankUSD: inWindow, ranked: true, Action: l.f("h7.action"),
 		Finding: l.f("h7.finding", strings.Join(slices.Sorted(maps.Keys(models)), ", "), fmtUSD(subCost), int(subCost*100/spend),
 			fmtUSD(spend), next, fmtUSD(subCost-repriced))}
 	// The costliest sessions first: the list is cut to evidenceMax.
@@ -819,9 +839,10 @@ func repeatedReads(in HintInput) []Hint {
 }
 
 // weekScale turns the period's dollars into dollars a week: 7 / its days,
-// at least one day. The period runs from Since to Now; with no Since (a
-// session drill-down, the whole history) it is the events' own span, first
-// to last, so the same sessions scale the same whenever they are opened.
+// at least one day. The period runs from Since to Now; with no Since it is
+// the events' own span, first to last: in a session drill-down (WholeSession)
+// all of them, so a session scales the same whenever it is opened; in an
+// overview clipped to Now, where its spend stops.
 func weekScale(in HintInput) float64 {
 	start, end := in.Since, in.Now
 	if start.IsZero() {
@@ -831,6 +852,9 @@ func weekScale(in HintInput) float64 {
 				at := tsOf(e)
 				if at.IsZero() {
 					continue
+				}
+				if !in.WholeSession && !in.Now.IsZero() && at.After(in.Now) {
+					at = in.Now // an overview's spend stops at Now
 				}
 				if start.IsZero() || at.Before(start) {
 					start = at
@@ -848,22 +872,29 @@ func weekScale(in HintInput) float64 {
 	return 7 / days
 }
 
-// rankHints sorts hs by money over the period (periodUSD; scale is
-// weekScale's), then time, then tokens, the largest first (a stable sort).
-func rankHints(hs []Hint, scale float64) {
+// rankHints sorts hs by money in the period's window (periodUSD), then
+// time, then tokens, the largest first (a stable sort).
+func rankHints(hs []Hint) {
 	slices.SortStableFunc(hs, func(a, b Hint) int {
-		return cmp.Or(cmp.Compare(periodUSD(b, scale), periodUSD(a, scale)), cmp.Compare(b.EstimateMS, a.EstimateMS),
+		return cmp.Or(cmp.Compare(periodUSD(b), periodUSD(a)), cmp.Compare(b.EstimateMS, a.EstimateMS),
 			cmp.Compare(b.EstimateTokens, a.EstimateTokens))
 	})
 }
 
-// periodUSD is a hint's money estimate over the period: C4–C5 carry theirs
-// a week (weekScale), every other hint over the period.
-func periodUSD(h Hint, scale float64) float64 {
-	if h.ID == "C4" || h.ID == "C5" {
-		return h.EstimateUSD / scale
+// periodUSD is the money a hint ranks by: rankUSD when set, else EstimateUSD.
+func periodUSD(h Hint) float64 {
+	if h.ranked {
+		return h.rankUSD
 	}
 	return h.EstimateUSD
+}
+
+// inPeriod says whether e is inside the window [Since, Now] (a zero bound is
+// open; a ts that does not parse is inside); a drill-down's is the whole
+// session, as its spend walk.
+func (in HintInput) inPeriod(e agentlogdb.AgentReportEvent) bool {
+	at, ok := parseAt(e.TS)
+	return in.WholeSession || !ok || (in.Since.IsZero() || !at.Before(in.Since)) && (in.Now.IsZero() || !at.After(in.Now))
 }
 
 // moneyHint is a hint over a per-session amount in the period and its saving (of): it
@@ -885,7 +916,7 @@ func moneyHint(in HintInput, id string, of func(*DaySpend) (amount, save float64
 		return nil
 	}
 	l, key := in.Lang, strings.ToLower(id)
-	h := Hint{ID: id, EstimateUSD: save * scale, Action: l.f(key + ".action")}
+	h := Hint{ID: id, EstimateUSD: save * scale, Action: l.f(key + ".action"), rankUSD: save, ranked: true}
 	h.Finding = l.f(key+".finding", fmtUSD(total), fmtUSD(total*scale), fmtUSD(h.EstimateUSD))
 	for _, sid := range slices.SortedFunc(maps.Keys(by), func(a, b string) int {
 		return cmp.Or(cmp.Compare(by[b], by[a]), cmp.Compare(a, b))
@@ -897,10 +928,27 @@ func moneyHint(in HintInput, id string, of func(*DaySpend) (amount, save float64
 
 // C4: code read through Bash (bash_read: cat, grep, sed and the like) cost
 // BashReadUSDMin+ a week; Read, Grep and Glob would save BashReadSaveShare of it.
+// The advice is the harness's of the larger share: Claude Code's (Read, Grep,
+// Glob in CLAUDE.md) or Codex's (rg and capped output in AGENTS.md).
 func bashReads(in HintInput) []Hint {
-	return moneyHint(in, "C4", func(d *DaySpend) (float64, float64) {
+	hs := moneyHint(in, "C4", func(d *DaySpend) (float64, float64) {
 		return d.period.bashRead, d.period.bashRead * BashReadSaveShare
 	}, BashReadUSDMin)
+	if len(hs) == 0 {
+		return nil
+	}
+	var codex, claude float64
+	for _, sid := range slices.Sorted(maps.Keys(in.Spend)) {
+		if d := in.Spend[sid]; d.period.codex {
+			codex += d.period.bashRead
+		} else {
+			claude += d.period.bashRead
+		}
+	}
+	if codex > claude {
+		hs[0].Action = in.Lang.f("c4.action.codex")
+	}
+	return hs
 }
 
 // C5: the cache written again after a pause (pause_5m, pause_1h) or a

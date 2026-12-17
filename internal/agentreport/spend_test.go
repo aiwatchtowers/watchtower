@@ -398,7 +398,7 @@ func TestSpend_LinearInLaneLength(t *testing.T) {
 			ctx += 100
 		}
 		w := &spendWalk{wtShare: map[string]float64{}, key: func(_, _ string) string { return "" }, out: map[string]*DaySpend{}}
-		w.session("s1", s["s1"])
+		w.session("s1", true, s["s1"])
 		assert.InDelta(t, costOf(s), catSum(w.out[""].Categories), costOf(s)*1e-6)
 		return w.visits
 	}
@@ -479,7 +479,7 @@ func TestSpend_LinearAcrossCompactions(t *testing.T) {
 			s.add("s1", at+3*sec, pcall("", 0, 500, 100, 0, 10))
 		}
 		w := &spendWalk{wtShare: map[string]float64{}, key: func(_, _ string) string { return "" }, out: map[string]*DaySpend{}}
-		w.session("s1", s["s1"])
+		w.session("s1", true, s["s1"])
 		assert.InDelta(t, costOf(s), catSum(w.out[""].Categories), costOf(s)*1e-9)
 		return w.visits
 	}

@@ -104,6 +104,8 @@ var msgs = map[string][2]string{
 		"Чтение кода через Bash (cat, grep, sed и подобные) стоило %s за период, %s в неделю; Read, Grep и Glob сэкономили бы около %s в неделю"},
 	"c4.action": {"Tell the agent in CLAUDE.md to read and search code with Read, Grep and Glob, not cat, grep or sed in Bash.",
 		"Напиши агенту в CLAUDE.md читать и искать код через Read, Grep и Glob, а не cat, grep или sed в Bash."},
+	"c4.action.codex": {"Tell the agent in AGENTS.md to search with rg and cap what a command prints (rg -m, head -n, sed -n on a line range) instead of printing whole files.",
+		"Напиши агенту в AGENTS.md искать через rg и ограничивать вывод команды (rg -m, head -n, sed -n по диапазону строк), а не печатать файлы целиком."},
 	"c5.finding": {"The cache was written again after pauses and compactions for %s in the period, %s a week; reading it from the cache would have cost about %s a week less",
 		"Кэш записывался заново после пауз и сжатий на %s за период, %s в неделю; чтение из кэша обошлось бы примерно на %s в неделю дешевле"},
 	"c5.action": {"After a break of more than 5 minutes, start a new session or /clear instead of going on, and split long tasks so they finish before a compaction; either way the whole context is written to the cache again.",

@@ -461,7 +461,7 @@ func BuildSession(main *db.DB, al *agentlogdb.DB, workbenchID int64, sessionUUID
 	ctx.Lead, skills.Lead, trouble.Lead = leads(lang, ctx, skills, trouble)
 	tasks := Tasks(targets, b.segments, b.events, now)
 	det.Hints = nonNil(Hints(HintInput{Lang: lang, Context: ctx, Skills: skills, Trouble: trouble, Sessions: b.views, Tasks: tasks,
-		Targets: targets, Events: b.events, Now: now, Spend: spend}))
+		Targets: targets, Events: b.events, Now: now, Spend: spend, WholeSession: true}))
 	return det, nil
 }
 

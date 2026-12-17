@@ -407,7 +407,7 @@ func TestHints_RankMoneyInPeriodUnit(t *testing.T) {
 	require.Len(t, hintsOf(got, "C4"), 1)
 	assert.InDelta(t, 10.0, hintsOf(got, "C4")[0].EstimateUSD, 1e-9, "shown a week")
 	all := append([]Hint{{ID: "H6", EstimateUSD: 12}}, got...)
-	rankHints(all, weekScale(weekInput(30, spend)))
+	rankHints(all)
 	assert.Equal(t, []string{"C4", "H6"}, []string{all[0].ID, all[1].ID})
 }
 
@@ -421,13 +421,25 @@ func TestHintsC_SessionSpanScale(t *testing.T) {
 	s.add("a", 14*mn+2*time.Hour, pcall("", 0, 1000, 100_000, 0, 0))
 	_, by := walkSpend(factsOf(s), s, nil, nil, time.Time{}, time.Time{})
 	at := func(now time.Time) []Hint {
-		hs := Hints(HintInput{Now: now, Events: s, Spend: by})
+		hs := Hints(HintInput{Now: now, Events: s, Spend: by, WholeSession: true})
 		return slices.DeleteFunc(hs, func(h Hint) bool { return h.ID != "C4" && h.ID != "C5" })
 	}
 	day1 := at(t0.Add(24 * time.Hour))
 	require.NotEmpty(t, hintsOf(day1, "C5"))
 	assert.Equal(t, day1, at(t0.Add(30*24*time.Hour)))
-	assert.InDelta(t, 7.0, weekScale(HintInput{Now: t0.Add(30 * 24 * time.Hour), Events: s}), 1e-9, "a 2-hour session counts as a day")
+	assert.InDelta(t, 7.0, weekScale(HintInput{Now: t0.Add(30 * 24 * time.Hour), Events: s, WholeSession: true}), 1e-9,
+		"a 2-hour session counts as a day")
+}
+
+// With no Since, an overview's span stops at Now, as its spend does; a
+// session drill-down keeps the whole session (decision #243).
+func TestHintsC_OverviewSpanStopsAtNow(t *testing.T) {
+	s := evset{}
+	s.add("a", 0, pcall("", 0, 0, 1000, 0, 0))
+	s.add("a", 10*24*time.Hour, pcall("", 0, 1000, 0, 0, 0))
+	now := t0.Add(3 * 24 * time.Hour)
+	assert.InDelta(t, 7.0/3, weekScale(HintInput{Now: now, Events: s}), 1e-9, "t0 to Now")
+	assert.InDelta(t, 7.0/10, weekScale(HintInput{Now: now, Events: s, WholeSession: true}), 1e-9, "first to last event")
 }
 
 // Only calls inside [Since, Now] count toward C4–C5: a rewrite two days
@@ -472,7 +484,69 @@ func TestHintsC_CodexSessions(t *testing.T) {
 	hs := Hints(HintInput{Now: t0.Add(24 * time.Hour), Events: s, Spend: by})
 	require.Len(t, hintsOf(hs, "C4"), 1)
 	assert.Equal(t, []string{"x"}, evidence(hintsOf(hs, "C4")[0], "session"))
-	require.Len(t, hintsOf(hs, "C5"), 1)
+	assert.Equal(t, English.f("c4.action.codex"), hintsOf(hs, "C4")[0].Action, "Codex's advice, not Claude Code's")
+	assert.Empty(t, hintsOf(hs, "C5"), "Codex's cache does not expire on the 5-minute rule: a pause is no re-write")
+}
+
+// A Codex session's writes after pauses are not re-writes; after a
+// compaction they are, with the compaction advice.
+func TestHintsC5_CodexPauses(t *testing.T) {
+	s := evset{}
+	s.add("x", 0, codexCall(0, 0, 10_000))
+	s.add("x", 10*mn, codexCall(0, 0, 1_000_000))
+	s.add("x", 3*time.Hour, codexCall(0, 0, 1_000_000))
+	codex := []agentlogdb.AgentReportSession{{SessionUUID: "x", Agent: agentlog.AgentCodex, Facts: true}}
+	_, by := walkSpend(codex, s, nil, nil, time.Time{}, time.Time{})
+	assert.Empty(t, hintsOf(Hints(weekInput(7, by)), "C5"))
+
+	s.add("x", 3*time.Hour+mn, compaction(1000))
+	s.add("x", 3*time.Hour+2*mn, codexCall(0, 0, 1_000_000))
+	_, by = walkSpend(codex, s, nil, nil, time.Time{}, time.Time{})
+	hs := hintsOf(Hints(weekInput(7, by)), "C5")
+	require.Len(t, hs, 1)
+	assert.Equal(t, English.f("c5.action.compaction"), hs[0].Action)
+}
+
+// C4's advice is the harness's with the larger share of the code read.
+func TestHintsC4_ActionByProvider(t *testing.T) {
+	mixed := func(codex, claude float64) string {
+		spend := map[string]*DaySpend{"x": {period: periodSpend{codex: true, bashRead: codex}}, "y": {period: periodSpend{bashRead: claude}}}
+		hs := hintsOf(Hints(weekInput(7, spend)), "C4")
+		require.Len(t, hs, 1)
+		return hs[0].Action
+	}
+	assert.Equal(t, English.f("c4.action.codex"), mixed(10, 3))
+	assert.Equal(t, English.f("c4.action"), mixed(3, 10))
+	assert.NotEqual(t, English.f("c4.action"), English.f("c4.action.codex"))
+}
+
+// An old-format session (parser v1) is left out of the hints' spend.
+func TestWalkSpend_OldFormatLeftOutOfHints(t *testing.T) {
+	s := evset{}
+	rewriteSession(s, "old", 2_000_000, 0, 0)
+	sessions := []agentlogdb.AgentReportSession{{SessionUUID: "old", Agent: agentlog.AgentClaude, OldFormat: true}}
+	_, by := walkSpend(sessions, s, nil, nil, time.Time{}, time.Time{})
+	assert.NotContains(t, by, "old")
+	assert.Empty(t, hintsOf(Hints(weekInput(7, by)), "C5"))
+}
+
+// H6 counts whole sessions; it ranks by their part in the window, so a
+// session mostly spent before Since goes below a C4 with more in it.
+func TestHints_RankH6ByWindow(t *testing.T) {
+	in := weekInput(7, map[string]*DaySpend{"m": {period: periodSpend{bashRead: 10}}}) // C4: $5 in the period
+	in.Sessions = map[string]SessionView{"h": {UUID: "h", CostUSD: 50, Compactions: CompactionsMax}}
+	s := evset{}
+	s.add("h", -24*time.Hour, apiEv("", spendModel, 48, 0, 0, 0, 0)) // before Since
+	s.add("h", time.Hour, apiEv("", spendModel, 2, 0, 0, 0, 0))
+	in.Events = s
+	var ids []string
+	for _, h := range Hints(in) {
+		if h.ID == "C4" || h.ID == "H6" {
+			ids = append(ids, h.ID)
+		}
+	}
+	assert.Equal(t, []string{"C4", "H6"}, ids)
+	assert.InDelta(t, 50.0, hintsOf(Hints(in), "H6")[0].EstimateUSD, 1e-9, "the text keeps the whole sessions")
 }
 
 // C5's advice follows the reasons that wrote: pauses, compactions or both.
