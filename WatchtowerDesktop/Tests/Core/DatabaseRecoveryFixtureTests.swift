@@ -104,15 +104,16 @@ final class DatabaseRecoveryFixtureTests: XCTestCase {
         XCTAssertEqual(DatabaseRecoveryFile.inspect(directory: dir, sidecarKeyID: "f7463f3c8dc2f890d00c83a15dcfed22"), .absent)
     }
 
-    /// Present but unreadable is its own state, never "no file".
-    func testUnreadableFileIsCorrupt() throws {
+    /// Present but unreadable is its own state, never "no file" (Go's
+    /// `unreadable`, spec §8.1 Stage 3 additions, O16 m10).
+    func testUnreadableFileIsUnreadable() throws {
         let fx = try loadFixture()
         let dir = try workspace(recoveryFile: nil)
         // A directory in the file's place cannot be read as a file.
         try FileManager.default.createDirectory(
             at: dir.appendingPathComponent(DatabaseRecoveryFile.fileName), withIntermediateDirectories: false
         )
-        XCTAssertEqual(DatabaseRecoveryFile.inspect(directory: dir, sidecarKeyID: fx.sidecar.keyID), .corrupt)
+        XCTAssertEqual(DatabaseRecoveryFile.inspect(directory: dir, sidecarKeyID: fx.sidecar.keyID), .unreadable)
     }
 
     /// Go's strict base64: a non-canonical encoding (non-zero pad bits) or
