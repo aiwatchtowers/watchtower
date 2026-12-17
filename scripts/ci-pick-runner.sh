@@ -18,28 +18,29 @@
 #   - RUNNER_STATUS_TOKEN is set (GITHUB_TOKEN cannot list runners);
 #   - a runner with the class's label (wt-swift for swifttest, wt-general for
 #     linux and macos) is online in the repository's runner list, OR online
-#     in the organization's (the owner part of GITHUB_REPOSITORY) AND in a
-#     runner group that lets this repository use it. Both lists are read:
+#     in a runner group of the organization (the owner part of
+#     GITHUB_REPOSITORY) that lets this repository use it. Both are read:
 #     GET /repos/{owner}/{repo}/actions/runners lists only the runners
 #     registered to the repository itself, not the organization runners it
-#     may use, and GET /orgs/{org}/actions/runners lists every organization
-#     runner, whether or not its group admits this repository — a job sent to
-#     a runner whose group does not admit the repository queues until GitHub
-#     drops it (24 h). So an organization runner counts only when its
-#     runner_group_id's group (GET /orgs/{org}/actions/runner-groups/{id}):
-#       - is not restricted to selected workflows (not checked: never counts);
-#       - admits the repository's visibility: a public repository needs
-#         allows_public_repositories, and visibility "private" admits only
-#         private and internal repositories;
-#       - has visibility "all", or "selected" with the repository in
-#         GET …/runner-groups/{id}/repositories.
-#     Anything the picker cannot verify (no group id, a failed call, an
-#     unexpected answer) leaves that group's runners out. The repository's
-#     visibility comes from REPO_VISIBILITY (the event's
+#     may use. The organization side goes group by group: the groups from
+#     GET /orgs/{org}/actions/runner-groups, and only for a group that admits
+#     the repository its runners from GET …/runner-groups/{id}/runners — a
+#     job sent to a runner whose group does not admit the repository queues
+#     until GitHub drops it (24 h). A group admits the repository when:
+#       - restricted_to_workflows is exactly false (missing, null or true:
+#         never counts — selected workflows are not checked);
+#       - for a public repository, allows_public_repositories is exactly true;
+#       - visibility is "all"; "private" and the repository is private or
+#         internal; or "selected" with the repository in
+#         GET …/runner-groups/{id}/repositories. Any other visibility (or
+#         none) never counts.
+#     Anything the picker cannot verify (a group without an id, a failed
+#     call, an unexpected answer) leaves that group's runners out. The
+#     repository's visibility comes from REPO_VISIBILITY (the event's
 #     repository.visibility) or, when that is empty, GET /repos/{repo}.
 #     Each list is checked on its own and only a well-formed one contributes
-#     labels; a failed or malformed list contributes nothing. Lists are read
-#     100 runners a page, up to 10 pages.
+#     labels; a failed or malformed list (any page of it) contributes
+#     nothing. Lists are read 100 items a page, up to 10 pages.
 # Anything else — a fork, no token, both lists failing (API error, timeout,
 # output that is not a runner list), no matching runner online — keeps the
 # class in the cloud (fail-safe). All API calls share one deadline,
@@ -49,7 +50,7 @@
 #
 # RUNNER_STATUS_TOKEN: a fine-grained token (resource owner the organization)
 # with the organization permission "Self-hosted runners: Read-only" (the
-# organization list and its runner groups) and, on each repository that
+# organization's runner groups and their runners and repositories) and, on each repository that
 # runs the picker, "Administration: Read-only" (the repository list;
 # "Metadata: Read-only" comes with it). Either part alone is enough for the
 # runners registered at that level. scripts/ci-runner/README.md.
@@ -104,30 +105,37 @@ api() {
     if command -v timeout >/dev/null; then
         limit=(timeout "$left")
     fi
-    GH_TOKEN=$RUNNER_STATUS_TOKEN ${limit[@]+"${limit[@]}"} gh api "$1" 2>/dev/null
+    GH_TOKEN=$RUNNER_STATUS_TOKEN ${limit[@]+"${limit[@]}"} gh api "$1" </dev/null 2>/dev/null
 }
 
-# list_online <api path> <what> <jq row>: prints one line per label of each
-# online runner, as <jq row> renders it, page after page. Fails, with a note
-# on stderr, when a call fails or times out or a page is not a runner list.
-list_online() {
-    local path=$1 what=$2 row=$3 body page=1 count out=""
+# pages <path> <list key> <what> <jq row>: reads a paginated list (100 a
+# page, up to MAX_PAGES) whose items are the array under <list key> and
+# prints <jq row> for each item, one line per output. Fails, with a note on
+# stderr, when a call fails or times out, or a page is not such a list or
+# <jq row> fails on it (any page: a part-read list is no list).
+pages() {
+    local path=$1 key=$2 what=$3 row=$4 body page=1 count chunk out=""
     while :; do
         if ! body=$(api "$path?per_page=100&page=$page"); then
-            echo "listing the $what runners failed" >&2
+            echo "listing the $what failed" >&2
             return 1
         fi
-        if ! count=$(jq -r '.runners | if type == "array" then length else error("no runner list") end' \
-            <<< "$body" 2>/dev/null); then
-            echo "the $what runner list did not parse" >&2
+        if ! count=$(jq -r --arg k "$key" '.[$k] | if type == "array" then length else error("no list") end' \
+            <<< "$body" 2>/dev/null) ||
+            ! chunk=$(jq -r --arg k "$key" ".[\$k][] | $row" <<< "$body" 2>/dev/null); then
+            echo "the list of $what did not parse" >&2
             return 1
         fi
-        out="$out$(jq -r ".runners[] | select(.status == \"online\") | $row" <<< "$body" 2>/dev/null)"$'\n'
+        out="$out$chunk"$'\n'
         [ "$count" -ge 100 ] && [ "$page" -lt "$MAX_PAGES" ] || break
         page=$((page + 1))
     done
     printf '%s' "$out" | grep -v '^$' || true
 }
+
+# The labels of a runner list's online runners (GET …/runners items: name,
+# status, busy, labels[].name).
+ONLINE_LABELS='select(.status == "online") | .labels[].name'
 
 # repo_visibility: public, private or internal (fails when unknown).
 repo_visibility() {
@@ -139,16 +147,22 @@ repo_visibility() {
     esac
 }
 
-# group_admits <org> <group id> <repo visibility>: the runner group lets
-# GITHUB_REPOSITORY use its runners (see the header); fails when it does not
-# or that cannot be verified.
+# One line per runner group of GET /orgs/{org}/actions/runner-groups:
+# "<id> <visibility> <allows_public_repositories> <restricted_to_workflows>",
+# a field the answer lacks or gives in another type rendered so that
+# group_admits refuses it ("none", "unknown", or JSON such as null).
+GROUP_ROW='[(.id | if type == "number" then tostring else "none" end),
+    (.visibility | if . == "all" or . == "selected" or . == "private" then . else "unknown" end),
+    (.allows_public_repositories | tojson), (.restricted_to_workflows | tojson)] | join(" ")'
+
+# group_admits <org> <id> <repo visibility> <group visibility> <allows public>
+# <restricted>: the runner group lets GITHUB_REPOSITORY use its runners (see
+# the header); fails when it does not or that cannot be verified. Only the
+# exact JSON values count: restricted_to_workflows must be false, and for a
+# public repository allows_public_repositories must be true.
 group_admits() {
-    local org=$1 id=$2 vis=$3 group gvis public restricted page=1 body names count
-    group=$(api "orgs/$org/actions/runner-groups/$id") || return 1
-    gvis=$(jq -r '.visibility' <<< "$group" 2>/dev/null) || return 1
-    public=$(jq -r '.allows_public_repositories' <<< "$group" 2>/dev/null) || return 1
-    restricted=$(jq -r '.restricted_to_workflows // false' <<< "$group" 2>/dev/null) || return 1
-    [ "$restricted" = false ] || return 1
+    local org=$1 id=$2 vis=$3 gvis=$4 public=$5 restricted=$6 names
+    [ "$id" != none ] && [ "$restricted" = false ] || return 1
     if [ "$vis" = public ] && [ "$public" != true ]; then
         return 1
     fi
@@ -156,42 +170,39 @@ group_admits() {
     all) return 0 ;;
     private) [ "$vis" != public ] ;;
     selected)
-        while [ "$page" -le "$MAX_PAGES" ]; do
-            body=$(api "orgs/$org/actions/runner-groups/$id/repositories?per_page=100&page=$page") || return 1
-            count=$(jq -r '.repositories | if type == "array" then length else error("no list") end' \
-                <<< "$body" 2>/dev/null) || return 1
-            names=$(jq -r '.repositories[].full_name | ascii_downcase' <<< "$body" 2>/dev/null) || return 1
-            if grep -qxF "$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')" <<< "$names"; then
-                return 0
-            fi
-            [ "$count" -ge 100 ] || return 1
-            page=$((page + 1))
-        done
-        return 1
+        names=$(pages "orgs/$org/actions/runner-groups/$id/repositories" repositories \
+            "repositories of runner group $id" '.full_name | ascii_downcase') || return 1
+        grep -qxF "$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')" <<< "$names"
         ;;
     *) return 1 ;;
     esac
 }
 
-# org_labels: the labels of the organization's online runners whose group
-# admits this repository, one per line. Fails when the list cannot be read.
+# org_labels: the labels of the online runners of the organization's runner
+# groups that admit this repository, one per line. The groups come from
+# GET /orgs/{org}/actions/runner-groups and each admitted group's runners
+# from GET …/runner-groups/{id}/runners, so no runner counts without its
+# group being checked. Fails when the group list cannot be read; a group
+# whose runner list cannot be read contributes nothing.
 org_labels() {
-    local org=${GITHUB_REPOSITORY%%/*} rows ids id vis
-    rows=$(list_online "orgs/$org/actions/runners" organization \
-        '(.runner_group_id | if type == "number" then tostring else "none" end) + " " + .labels[].name') || return 1
-    [ -n "$rows" ] || return 0
+    local org=${GITHUB_REPOSITORY%%/*} groups vis id gvis public restricted labels out=""
+    groups=$(pages "orgs/$org/actions/runner-groups" runner_groups "organization runner groups" "$GROUP_ROW") ||
+        return 1
+    [ -n "$groups" ] || return 0
     if ! vis=$(repo_visibility); then
         echo "the repository's visibility is unknown — organization runners left out" >&2
         return 0
     fi
-    ids=$(cut -d' ' -f1 <<< "$rows" | sort -u)
-    for id in $ids; do
-        if [ "$id" != none ] && group_admits "$org" "$id" "$vis"; then
-            grep "^$id " <<< "$rows" | cut -d' ' -f2-
-        else
+    while read -r id gvis public restricted; do
+        if ! group_admits "$org" "$id" "$vis" "$gvis" "$public" "$restricted"; then
             echo "organization runner group ${id/none/(none)} does not admit $GITHUB_REPOSITORY or could not be checked — its runners left out" >&2
+            continue
         fi
-    done
+        labels=$(pages "orgs/$org/actions/runner-groups/$id/runners" runners \
+            "runners of organization runner group $id" "$ONLINE_LABELS") || continue
+        out="$out${out:+${labels:+$'\n'}}$labels"
+    done <<< "$groups"
+    [ -z "$out" ] || printf '%s\n' "$out"
 }
 
 # Lists the labels of the online runners of the repository and of its
@@ -199,7 +210,7 @@ org_labels() {
 # neither list could be read or no usable runner is online in either.
 online_labels() {
     local repo org labels="" ok=0
-    if repo=$(list_online "repos/$GITHUB_REPOSITORY/actions/runners" repository '.labels[].name'); then
+    if repo=$(pages "repos/$GITHUB_REPOSITORY/actions/runners" runners "repository runners" "$ONLINE_LABELS"); then
         ok=1
         labels=$repo
     fi

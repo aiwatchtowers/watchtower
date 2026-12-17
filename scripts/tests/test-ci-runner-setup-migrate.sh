@@ -8,13 +8,21 @@
 #              98, logged BLOCKED) any absolute path outside this test's
 #              temp folder, so nothing on the machine can change
 #   gh         `api -X POST <path> --jq .token` prints tok:<path>, or fails
-#              when <path> is in STUB_GH_DENY; the runner group listing
-#              prints STUB_GROUPS (FAIL → exits 1)
+#              when <path> is in STUB_GH_DENY; `api -X PUT` (the fork PR
+#              approval) logs only; the runner group listing prints
+#              STUB_GROUPS (FAIL → exits 1); `…/actions/runners?name=N` (the
+#              busy check) answers as GitHub's "List self-hosted runners"
+#              does: N busy when in STUB_BUSY, no such runner when in
+#              STUB_UNKNOWN, a failed call when in STUB_BUSY_FAIL;
+#              `…/actions/runners?per_page=1` (the org access check) succeeds
 #   launchctl  logs only
 #   config.sh  (in each runner folder and the runner tarball) logs its
 #              arguments and token; `remove` deletes .runner (fails with
 #              STUB_REMOVE_FAIL=1), a registration writes .runner with --url
-# configure_runner and remove_trim_daemon are replaced by loggers.
+#              (fails with STUB_REG_FAIL=1)
+# configure_runner and remove_trim_daemon are replaced by loggers; for
+# install(), the slow or machine-wide steps (ensure_user, ensure_tools,
+# download_runner, install_trim_daemon, the home check) are loggers too.
 #
 # Covers:
 #   - registered_target: organization and repository URLs, a trailing slash,
@@ -34,6 +42,19 @@
 #   - unregistering fails → the local registration is dropped, the runner is
 #     named for removal by hand, and it is registered at the new target
 #   - a .runner with no github.com URL → left as it is, even with --move
+#   - --move skips a runner that is busy at its old target, or whose state
+#     cannot be read (failed call, not listed): it stays registered there
+#   - a new folder would register elsewhere than runners left in place
+#     (--org without --move) → refused before anything changes
+#   - a failure while the runners change → the runner left unregistered is
+#     named with how to restore; running again registers it
+#   - the fork PR approval goes to the target repository (given or read off
+#     the runners), --repo for an organization, the default repository for
+#     its own organization; another organization without --repo → refused
+#   - install(): the early checks (plan, tokens, approval policy) come before
+#     ensure_user/ensure_tools/download, the tokens are got again after them
+#     and before the first runner change; each refusal (split, organization
+#     without --repo, a token refused) stops before anything is installed
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -82,6 +103,27 @@ if [ "$1 $2 $3" = "api -X POST" ]; then
     echo "tok:$4"
     exit 0
 fi
+if [ "$1 $2 $3" = "api -X PUT" ]; then
+    exit 0
+fi
+case "$1 $2" in
+"api "*"/actions/runners?name="*)
+    n=${2#*name=}
+    n=${n%%&*}
+    for f in ${STUB_BUSY_FAIL:-}; do [ "$n" != "$f" ] || exit 1; done
+    for f in ${STUB_UNKNOWN:-}; do
+        if [ "$n" = "$f" ]; then
+            echo '{"total_count":0,"runners":[]}'
+            exit 0
+        fi
+    done
+    busy=false
+    for f in ${STUB_BUSY:-}; do [ "$n" != "$f" ] || busy=true; done
+    printf '{"total_count":1,"runners":[{"id":1,"name":"%s","os":"macOS","status":"online","busy":%s,"labels":[{"id":1,"name":"self-hosted","type":"read-only"}]}]}\n' "$n" "$busy"
+    exit 0
+    ;;
+"api "*"/actions/runners?per_page=1") exit 0 ;;
+esac
 if [ "$1 $2" = "api --paginate" ]; then
     [ "${STUB_GROUPS:-}" != FAIL ] || exit 1
     printf '%s\n' "${STUB_GROUPS:-Default}"
@@ -101,6 +143,7 @@ if [ "$1" = remove ]; then
     rm -f .runner .credentials
     exit 0
 fi
+[ "${STUB_REG_FAIL:-0}" != 1 ] || exit 1
 url=""
 while [ $# -gt 0 ]; do
     [ "$1" != --url ] || url=$2
@@ -363,6 +406,149 @@ if run_case "new folder" 0 case_plain; then
     expect "new folder" "registered to the runners' current target from the tarball" \
         [ "$(url_of "$HOME_DIR/actions-runner-general-1")" = "https://github.com/acme" ]
     expect "new folder" "swift untouched" lacks "$LOG" "config swift"
+fi
+
+# --- --move skips a busy runner, or one whose state is unknown ---------
+reset_move_home
+export STUB_BUSY="wt-mac-swift"
+if run_case "--move, a busy runner" 0 case_move; then
+    expect "--move, a busy runner" "says it is left" has "$OUT" "wt-mac-swift: running a job at acme/repo"
+    expect "--move, a busy runner" "not unregistered" lacks "$LOG" "config swift remove"
+    expect "--move, a busy runner" "still at the repository" \
+        [ "$(url_of "$HOME_DIR/actions-runner-swift")" = "https://github.com/acme/repo" ]
+    expect "--move, a busy runner" "the idle one moved" \
+        [ "$(url_of "$HOME_DIR/actions-runner-general-1")" = "https://github.com/acme" ]
+    expect "--move, a busy runner" "asked by name at the old target" \
+        has "$LOG" "gh api repos/acme/repo/actions/runners?name=wt-mac-swift&per_page=100"
+fi
+unset STUB_BUSY
+reset_move_home
+export STUB_BUSY_FAIL="wt-mac-swift" STUB_UNKNOWN="wt-mac-general-1"
+if run_case "--move, state unreadable" 0 case_move; then
+    expect "--move, state unreadable" "both left" eval '[[ "$LOG" != *"config swift remove"* && "$LOG" != *"config general-1 remove"* ]]'
+    expect "--move, state unreadable" "both named" eval '[[ "$OUT" == *"wt-mac-swift: running a job"* && "$OUT" == *"wt-mac-general-1: running a job"* ]]'
+fi
+unset STUB_BUSY_FAIL STUB_UNKNOWN
+
+# --- a new folder elsewhere than runners left in place → refused -------
+fresh_home; HOME_DIR=$NEW_HOME
+runner_dir "$HOME_DIR" swift "https://github.com/acme/repo"
+case_org_nomove() { ORG=acme; migrate; }
+if run_case "--org without --move, new folder" 1 case_org_nomove; then
+    expect "--org without --move, new folder" "says how" has "$OUT" "move them all with --move, or leave out --org/--repo"
+    expect "--org without --move, new folder" "no token, no config" eval '[[ "$LOG" != *"config "* && "$LOG" != *"gh "* ]]'
+    expect "--org without --move, new folder" "no folder created" [ ! -d "$HOME_DIR/actions-runner-general-1" ]
+fi
+if run_case "--org --move, new folder" 0 case_move; then
+    expect "--org --move, new folder" "both at the organization" eval \
+        '[ "$(url_of "$HOME_DIR/actions-runner-swift")" = https://github.com/acme ] && [ "$(url_of "$HOME_DIR/actions-runner-general-1")" = https://github.com/acme ]'
+fi
+
+# --- a failure while the runners change: named, and a rerun restores ---
+reset_move_home
+export STUB_REG_FAIL=1
+if run_case "registration fails part way" 1 case_move; then
+    expect "registration fails part way" "names the runner left down" has "$OUT" "Unregistered, not registered again: wt-mac-swift"
+    expect "registration fails part way" "says how to restore" has "$OUT" "run this script again with the same arguments"
+    expect "registration fails part way" "general-1 untouched" lacks "$LOG" "config general-1"
+fi
+unset STUB_REG_FAIL
+if run_case "rerun after the failure" 0 case_move; then
+    expect "rerun after the failure" "swift registered again" \
+        [ "$(url_of "$HOME_DIR/actions-runner-swift")" = "https://github.com/acme" ]
+    expect "rerun after the failure" "no failure note" lacks "$OUT" "stopped while changing"
+fi
+
+# --- which repository's fork PRs must wait -----------------------------
+fork_repo() { validate_args; infer_target "$HOME_DIR"; resolve_fork_repo; echo "FORK=$FORK_REPO"; }
+fresh_home; HOME_DIR=$NEW_HOME
+case_fork_org_default() { ORG=aiwatchtowers; fork_repo; }
+if run_case "fork repo: the default repository's organization" 0 case_fork_org_default; then
+    expect "fork repo: default org" "the default repository" has "$OUT" "FORK=aiwatchtowers/watchtower"
+fi
+case_fork_org_repo() { ORG=acme REPO=acme/pub REPO_SET=1; fork_repo; }
+if run_case "fork repo: --org with --repo" 0 case_fork_org_repo; then
+    expect "fork repo: --org with --repo" "--repo" has "$OUT" "FORK=acme/pub"
+fi
+case_fork_org_only() { ORG=acme; fork_repo; }
+if run_case "fork repo: another organization, no --repo" 1 case_fork_org_only; then
+    expect "fork repo: another org" "asks for --repo" has "$OUT" "with --repo acme/NAME"
+fi
+case_fork_repo() { REPO=acme/pub REPO_SET=1; fork_repo; }
+if run_case "fork repo: --repo target" 0 case_fork_repo; then
+    expect "fork repo: --repo target" "that repository" has "$OUT" "FORK=acme/pub"
+fi
+runner_dir "$HOME_DIR" swift "https://github.com/acme/custom"
+if run_case "fork repo: inferred repository" 0 fork_repo; then
+    expect "fork repo: inferred repository" "the runners' repository" has "$OUT" "FORK=acme/custom"
+fi
+fresh_home; HOME_DIR=$NEW_HOME
+runner_dir "$HOME_DIR" swift "https://github.com/acme"
+if run_case "fork repo: inferred other organization" 1 fork_repo; then
+    expect "fork repo: inferred other org" "asks for --repo" has "$OUT" "with --repo acme/NAME"
+fi
+
+# --- install(): order of the checks and the changes --------------------
+install_stubs() {
+    check_owner_home() { :; }
+    ensure_user() { echo "ensure_user" >> "$STUB_LOG"; }
+    ensure_tools() { echo "ensure_tools" >> "$STUB_LOG"; }
+    download_runner() { echo "download" >> "$STUB_LOG"; echo "$TMP/runner.tar.gz"; }
+    install_trim_daemon() { echo "install_trim_daemon" >> "$STUB_LOG"; }
+    gui_session() { return 1; }
+    brew() { echo /opt/homebrew; }
+}
+run_install() { validate_args; install_stubs; install; }
+line_of() { grep -n -m1 -- "$1" <<< "$LOG" | cut -d: -f1; }
+nth_line_of() { grep -n -- "$1" <<< "$LOG" | sed -n "${2}p" | cut -d: -f1; }
+installed_nothing() { # <label>
+    expect "$1" "nothing installed, no policy set" eval \
+        '[[ "$LOG" != *ensure_user* && "$LOG" != *ensure_tools* && "$LOG" != *download* && "$LOG" != *"-X PUT"* && "$LOG" != *"config "* ]]'
+}
+reset_move_home
+inst_move() { ORG=acme REPO=acme/repo REPO_SET=1 MOVE=1; run_install; }
+if run_case "install --org --move" 0 inst_move; then
+    first_tok=$(line_of "registration-token")
+    second_tok=$(nth_line_of "registration-token" 2)
+    expect "install --org --move" "tokens got before the policy, the policy before ensure_user" \
+        eval '[ "$first_tok" -lt "$(line_of "X PUT repos/acme/repo/")" ] && [ "$(line_of "X PUT repos/acme/repo/")" -lt "$(line_of ensure_user)" ]'
+    expect "install --org --move" "ensure_tools and the download before the fresh tokens" \
+        eval '[ -n "$second_tok" ] && [ "$(line_of ensure_tools)" -lt "$second_tok" ] && [ "$(line_of download)" -lt "$second_tok" ]'
+    expect "install --org --move" "fresh tokens before the first runner change" \
+        eval '[ "$second_tok" -lt "$(line_of "^config ")" ]'
+    expect "install --org --move" "the organization's own policy set too" has "$LOG" "X PUT orgs/acme/actions/permissions/fork-pr-contributor-approval"
+    expect "install --org --move" "runners moved, trim daemon installed" eval \
+        '[ "$(url_of "$HOME_DIR/actions-runner-swift")" = https://github.com/acme ] && [[ "$LOG" == *install_trim_daemon* ]]'
+fi
+reset_move_home
+inst_split() { ORG=acme REPO=acme/repo REPO_SET=1; run_install; }
+rm -rf "$HOME_DIR/actions-runner-general-1"
+if run_case "install --org, no --move, new folder" 1 inst_split; then
+    expect "install --org, no --move, new folder" "refused as a split" has "$OUT" "splitting them"
+    installed_nothing "install --org, no --move, new folder"
+fi
+reset_move_home
+inst_org_norepo() { ORG=acme MOVE=1; run_install; }
+if run_case "install --org acme, no --repo" 1 inst_org_norepo; then
+    expect "install --org acme, no --repo" "asks for --repo" has "$OUT" "with --repo acme/NAME"
+    expect "install --org acme, no --repo" "no gh call" lacks "$LOG" "gh "
+    installed_nothing "install --org acme, no --repo"
+fi
+reset_move_home
+export STUB_GH_DENY="orgs/acme/actions/runners/registration-token"
+if run_case "install, a token refused" 1 inst_move; then
+    expect "install, a token refused" "says why" has "$OUT" "admin:org"
+    installed_nothing "install, a token refused"
+fi
+export STUB_GH_DENY=""
+fresh_home; HOME_DIR=$NEW_HOME
+runner_dir "$HOME_DIR" swift "https://github.com/acme/custom"
+runner_dir "$HOME_DIR" general-1 "https://github.com/acme/custom"
+inst_plain() { run_install; }
+if run_case "install, no arguments, runners at a repository" 0 inst_plain; then
+    expect "install, no arguments" "policy on the runners' repository" \
+        has "$LOG" "X PUT repos/acme/custom/actions/permissions/fork-pr-contributor-approval"
+    expect "install, no arguments" "no organization policy" lacks "$LOG" "X PUT orgs/"
 fi
 
 if [ "$FAILURES" -gt 0 ]; then

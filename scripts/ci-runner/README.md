@@ -116,12 +116,15 @@ covers them; Mobile App stays in the cloud.
    each runner stays registered where it already is (a repository, or the
    organization — *Organization runners*), and the script stops if the runners
    are split between two places; it moves runners only when asked to with
-   `--move` (`--org ORG --move` or `--repo OWNER/NAME --move`). It removes
-   every other runner folder in `ci`'s home (`ci` is for these runners only),
-   so run it while no job is running. Before it changes any runner it gets
-   every token it needs from GitHub and stops, with no runner changed, if one
-   is refused. It never starts or restarts a runner: after running it again,
-   log `ci` out and in (step 3).
+   `--move` (`--org ORG --move` or `--repo OWNER/NAME --move`), and stops
+   rather than register a new runner folder somewhere other than the runners
+   it leaves in place. It removes every other runner folder in `ci`'s home
+   (`ci` is for these runners only), so run it while no job is running.
+   Before it changes anything it gets every token it needs from GitHub and
+   stops, with no runner changed, if one is refused; it gets them again right
+   before the runners change, since installing the tools can outlast a
+   token's hour. It never starts or restarts a runner: after running it
+   again, log `ci` out and in (step 3).
 
 3. **Log in as `ci` once and leave it logged in.** Turn on Fast User
    Switching (System Settings → Control Center → Fast User Switching), pick
@@ -226,8 +229,10 @@ One-time steps for the owner, in order:
 
 3. **Fork PRs wait for approval, in the repository and the organization.**
    The setup script (step 4) sets *Require approval for all external
-   contributors* on `--repo` (default `aiwatchtowers/watchtower`) and stops if
-   it cannot. For an organization target it also sets the organization's own
+   contributors* on `--repo` (default `aiwatchtowers/watchtower`; for an
+   organization other than `aiwatchtowers` the script stops unless `--repo`
+   names its public repository) and stops if it cannot. For a repository
+   target it sets that repository's. For an organization target it also sets the organization's own
    policy (`PUT /orgs/{org}/actions/permissions/fork-pr-contributor-approval`);
    a failure there is only a warning, because the public repository's own
    setting is in place. Check both by hand: the repository's under Settings →
@@ -248,10 +253,17 @@ One-time steps for the owner, in order:
    `--runnergroup <group>`, checks the group exists; any refusal stops it
    with no runner changed. Then it moves one runner at a time: unregistered
    from the repository, registered again to the organization in the same
-   folder. So `actions-runner-swift`'s warm `_work` stays, and a failure part
-   way leaves at most one runner down. A runner GitHub could not be told
-   about is named in the output: delete it under that repository's Settings →
-   Actions → Runners. `--runnergroup <group>` puts the moved runners in
+   folder. So `actions-runner-swift`'s warm `_work` stays. A runner that is
+   running a job (GitHub's runner list says `busy`), or whose state GitHub
+   does not give, is not moved: it stays at the repository and the output
+   says so; run the command again once it is idle. A failure part way leaves
+   at most one runner unregistered; the runners moved before it are
+   registered to the organization but, like every moved runner, stopped
+   until `ci` logs in again. The script then names both and says how to
+   restore: fix the cause, run the same command again (it registers the
+   unregistered one), and log `ci` out and in. A runner GitHub could not be
+   told about is named in the output: delete it under that repository's
+   Settings → Actions → Runners. `--runnergroup <group>` puts the moved runners in
    another group than Default. Later runs need no `--org`: with no arguments
    the runners stay where they are registered, and a run that names another
    target without `--move` leaves them where they are and says so. To move
@@ -261,7 +273,8 @@ One-time steps for the owner, in order:
    personal access token (or a GitHub App's installation token), resource
    owner `aiwatchtowers`, with read-only rights only:
    - organization permission **Self-hosted runners: Read-only**: the
-     organization's runner list and its runner groups (the group check below);
+     organization's runner groups, their runners and repositories (the
+     group check below);
    - repository access *Only select repositories* → `watchtower` and
      `nightwatch`, repository permission **Administration: Read-only**: the
      repositories' own runner lists (*Metadata: Read-only*, which comes with
@@ -288,17 +301,20 @@ One-time steps for the owner, in order:
    runner list is empty, and a push's *pick* step logs
    `runs-on: linux=["self-hosted","wt-general"] …` in both repositories.
 
-**How the picker checks the group.** For each online organization runner it
-reads the runner's `runner_group_id` and the group
-(`GET /orgs/{org}/actions/runner-groups/{id}`). A group restricted to
-selected workflows never counts; a public repository needs
-`allows_public_repositories`; visibility `all` admits every repository,
-`private` only private and internal ones, `selected` only the repositories
-that `GET …/runner-groups/{id}/repositories` lists. The repository's
-visibility comes from the event (`REPO_VISIBILITY` in the workflows) or the
-repository API. Anything it cannot verify leaves those runners out (the
-cloud); the repository's own runners need no group check. All the picker's
-API calls share one `PICK_TIMEOUT` (20 s).
+**How the picker checks the group.** It reads the organization's runner
+groups (`GET /orgs/{org}/actions/runner-groups`) and, only for a group that
+admits the repository, that group's runners
+(`GET …/runner-groups/{id}/runners`), so no runner counts unchecked. A group
+admits it only on exact values: `restricted_to_workflows` must be `false`
+(missing, `null` or `true` never counts); a public repository needs
+`allows_public_repositories` to be `true`; visibility `all` admits every
+repository, `private` only private and internal ones, `selected` only the
+repositories that `GET …/runner-groups/{id}/repositories` lists, and any
+other visibility none. The repository's visibility comes from the event
+(`REPO_VISIBILITY` in the workflows) or the repository API. Anything it
+cannot verify (a failed call, a page that does not parse) leaves those
+runners out (the cloud); the repository's own runners need no group check.
+All the picker's API calls share one `PICK_TIMEOUT` (20 s).
 
 ## Day to day
 

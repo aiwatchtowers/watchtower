@@ -32,17 +32,21 @@
 #   --repo             register the runners to this repository (default
 #                      aiwatchtowers/watchtower when nothing is registered
 #                      yet); with --org, only the public repository whose fork
-#                      PR approval policy the script sets (its owner must be ORG)
+#                      PR approval policy the script sets (its owner must be
+#                      ORG; needed when ORG is not aiwatchtowers)
 #   --org              register the runners at organization level instead, so
 #                      every repository the organization's runner group allows
 #                      can use them (README.md "Organization runners")
 #   --move             move runners registered somewhere else (a repository,
 #                      or another organization) to --org / --repo: one at a
 #                      time, each is unregistered there and registered again
-#                      in the same folder, keeping its _work. Without --move
+#                      in the same folder, keeping its _work. A runner
+#                      running a job (or whose state GitHub does not give)
+#                      is skipped: it stays, run again later. Without --move
 #                      such runners stay where they are, and with neither
 #                      --org nor --repo the runners' current registration is
-#                      the target
+#                      the target; a run that would register a new folder
+#                      elsewhere than the existing runners stops
 #   --runnergroup      with --org: the runner group to join (default: the
 #                      organization's Default group); applies when a runner is
 #                      registered, an already registered one stays in its group
@@ -52,10 +56,13 @@
 #                      other users (by default the script stops: the ci user
 #                      could read your ~/.config/watchtower and the live database)
 #
-# Before it unregisters or registers anything, it gets every token it will
-# need (the destination's registration token, a remove token for every place
-# a runner is leaving) and checks the --runnergroup exists; any failure stops
-# it with no runner changed.
+# Before it changes anything, it gets every token it will need (the
+# destination's registration token, a remove token for every place a runner
+# is leaving) and checks the --runnergroup exists; any failure stops it with
+# no runner changed. It gets them again right before the runners change (a
+# token lasts an hour; installing tools may take longer). A failure while the
+# runners change prints which runners it left unregistered or stopped and how
+# to bring them back.
 #
 # Compatible with bash 3.2 (macOS).
 set -euo pipefail
@@ -79,6 +86,12 @@ PLAN=""
 TOKENS=""
 # Runners this run (re-)registered: their LaunchAgents are not running.
 STOPPED=""
+# Runners this run unregistered and has not registered again yet (a move in
+# progress): what a failure part way leaves down.
+DOWN=""
+# The public repository whose fork PR approval policy the run sets
+# (resolve_fork_repo).
+FORK_REPO=""
 
 # actions/runner release (osx-arm64). The checksum is the one in the
 # release notes (<!-- BEGIN SHA osx-arm64 -->); the runner updates itself
@@ -490,20 +503,38 @@ check_org_access() {
     fi
 }
 
+# resolve_fork_repo: the repository require_fork_approval sets, into
+# FORK_REPO — the target itself when it is a repository (given or read off
+# the runners); for an organization, --repo, or the default repository when
+# the organization is its owner. Another organization without --repo stops:
+# the script cannot guess which public repository's forks must wait.
+resolve_fork_repo() {
+    case "$TARGET" in
+    */*) FORK_REPO=$TARGET ;;
+    *)
+        if [ "$REPO_SET" -eq 1 ] || same_target "${REPO%%/*}" "$TARGET"; then
+            FORK_REPO=$REPO
+        else
+            die "the runners go to organization $TARGET: name its public repository whose fork PRs must wait for approval with --repo $TARGET/NAME"
+        fi
+        ;;
+    esac
+}
+
 # Fork PRs could ask for the self-hosted runners in their own ci.yml (the
 # picker cannot stop that): make every outside contributor's workflow wait
-# for an approval. Set on --repo (the public one) and, for organization
+# for an approval. Set on FORK_REPO (the public one) and, for organization
 # runners, on the organization too (GitHub has the same setting there).
 require_fork_approval() {
     step "requiring approval for every outside contributor's fork PR workflow"
-    if ! gh api -X PUT "repos/$REPO/actions/permissions/fork-pr-contributor-approval" \
+    if ! gh api -X PUT "repos/$FORK_REPO/actions/permissions/fork-pr-contributor-approval" \
         -f approval_policy=all_external_contributors >/dev/null; then
-        die "could not set the fork PR approval policy on $REPO; set it by hand (README.md, step 6) and run again"
+        die "could not set the fork PR approval policy on $FORK_REPO; set it by hand (README.md, step 6) and run again"
     fi
     [ -n "$ORG" ] || return 0
     if ! gh api -X PUT "orgs/$ORG/actions/permissions/fork-pr-contributor-approval" \
         -f approval_policy=all_external_contributors >/dev/null; then
-        echo "warning: could not set $ORG's own fork PR approval policy ($REPO's is set);"
+        echo "warning: could not set $ORG's own fork PR approval policy ($FORK_REPO's is set);"
         echo "   set it under Organization settings → Actions → General (README.md \"Organization runners\")"
     fi
 }
@@ -552,7 +583,7 @@ infer_target() {
 #   stay     registered elsewhere, no --move: left there
 #   foreign  .runner names no github.com organization or repository: left as is
 plan_runners() {
-    local home=$1 dir entry current action
+    local home=$1 dir entry current action fresh="" stays=""
     PLAN=""
     while IFS= read -r dir; do
         [ -n "$dir" ] || continue
@@ -579,7 +610,16 @@ plan_runners() {
             fi
         fi
         PLAN="${PLAN}$action|$dir|$current|${entry#*:}"$'\n'
+        case "$action" in
+        register) fresh=$dir ;;
+        stay) stays=$current ;;
+        esac
     done
+    # A new folder registered to TARGET next to runners left elsewhere would
+    # split them, and the next plain run refuses a split.
+    if [ -n "$fresh" ] && [ -n "$stays" ]; then
+        die "the runners are registered to $stays, and ${fresh##*/} would be registered to $TARGET, splitting them; move them all with --move, or leave out --org/--repo to keep them at $stays; no runner was changed"
+    fi
 }
 
 # preflight: gets every token PLAN needs — a remove token for each place a
@@ -601,6 +641,24 @@ preflight() {
     fi
 }
 
+
+# runner_idle <target> <runner name>: GitHub lists exactly one runner of that
+# name at <target> and it is not running a job. Fails when it is busy, or
+# when that cannot be read (a failed call, no such runner, an unexpected
+# answer).
+runner_idle() {
+    local path body busy
+    case "$1" in
+    */*) path="repos/$1/actions/runners" ;;
+    *) path="orgs/$1/actions/runners" ;;
+    esac
+    body=$(gh api "$path?name=$2&per_page=100" 2>/dev/null) || return 1
+    busy=$(jq -r --arg n "$2" '.runners
+        | if type == "array" then [.[] | select(.name == $n)] else error("no runner list") end
+        | if length == 1 then .[0].busy else error("not exactly one") end
+        | if type == "boolean" then tostring else error("no busy flag") end' <<<"$body" 2>/dev/null) || return 1
+    [ "$busy" = false ]
+}
 
 # The runner reads PATH from .path and extra variables from .env at start.
 write_runner_env() {
@@ -640,7 +698,9 @@ register_runner() {
     [ -n "$token" ] || die "no registration token for $TARGET"
     runner_config "$dir" "$token" --unattended --replace \
         --url "https://github.com/$TARGET" --name "wt-mac-$name" \
-        --labels "$label" --work _work ${group[@]+"${group[@]}"}
+        --labels "$label" --work _work ${group[@]+"${group[@]}"} ||
+        die "registering wt-mac-$name to $TARGET failed"
+    DOWN=${DOWN/ wt-mac-$name/}
     STOPPED="$STOPPED wt-mac-$name"
 }
 
@@ -655,11 +715,38 @@ configure_runner() {
     echo "   wt-mac-$name: loaded at $CI_USER's login, in its Aqua session"
 }
 
+# apply_failed: the EXIT trap while apply_runners runs. On a failure it
+# says which runners the run left unregistered or stopped and how to bring
+# them back.
+apply_failed() {
+    local rc=$?
+    [ "$rc" -ne 0 ] || return 0
+    {
+        echo
+        echo "setup-mac-runner: stopped while changing the runners (exit $rc)."
+        if [ -n "$DOWN" ]; then
+            echo "  Unregistered, not registered again:$DOWN (its folder and _work are kept)."
+        fi
+        if [ -n "$STOPPED" ]; then
+            echo "  Registered by this run, not running yet:$STOPPED."
+        fi
+        if [ -z "$DOWN$STOPPED" ]; then
+            echo "  No runner was unregistered or registered."
+        fi
+        echo "  To restore: fix the cause and run this script again with the same arguments"
+        echo "  (it registers what is unregistered), then log $CI_USER out (while no job runs)"
+        echo "  and in again: its login starts the runners."
+    } >&2
+}
+
 # apply_runners <uid> <tarball> <runner path>: carries PLAN out. A move is
 # one runner at a time (unregister, then register again), so a failure part
-# way leaves at most one runner down.
+# way leaves at most one runner unregistered; runners already moved are
+# registered but stopped until ci logs in again (apply_failed says which).
+# A runner running a job is not moved.
 apply_runners() {
     local uid=$1 tarball=$2 runner_path=$3 action dir old label name
+    trap apply_failed EXIT
     while IFS='|' read -r action dir old label; do
         [ "$action" != remove ] || remove_runner "$uid" "$dir"
     done <<<"$PLAN"
@@ -668,9 +755,14 @@ apply_runners() {
         case "$action" in
         '' | remove) continue ;;
         move)
-            step "moving wt-mac-$name from $old to $TARGET"
-            unregister_runner "$uid" "$dir"
-            register_runner "$dir" "$name" "$label" "$tarball"
+            if ! runner_idle "$old" "wt-mac-$name"; then
+                echo "   wt-mac-$name: running a job at $old, or its state could not be read there; left registered to $old (run again later to move it)"
+            else
+                step "moving wt-mac-$name from $old to $TARGET"
+                DOWN="$DOWN wt-mac-$name"
+                unregister_runner "$uid" "$dir"
+                register_runner "$dir" "$name" "$label" "$tarball"
+            fi
             ;;
         register) register_runner "$dir" "$name" "$label" "$tarball" ;;
         stay) echo "   wt-mac-$name: registered to $old, left there (to move it to $TARGET: --move)" ;;
@@ -678,6 +770,7 @@ apply_runners() {
         esac
         configure_runner "$dir" "$name" "$runner_path"
     done <<<"$PLAN"
+    trap - EXIT
 }
 
 install() {
@@ -690,6 +783,7 @@ install() {
         [ -n "$home" ] && sudo test -d "$home" || home=""
     fi
     infer_target "$home"
+    resolve_fork_repo
     check_org_access
     if [ -n "$home" ]; then
         plan_runners "$home"
@@ -698,16 +792,17 @@ install() {
     require_fork_approval
     ensure_user
     ensure_tools
-    if [ -z "$home" ]; then
-        home=$(ci_home)
-        plan_runners "$home"
-        preflight
-    fi
+    [ -n "$home" ] || home=$(ci_home)
 
     uid=$(id -u "$CI_USER")
     brew_prefix=$(brew --prefix)
     runner_path="$brew_prefix/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
     tarball=$(download_runner "$home")
+    # The steps above may take longer than a token's hour: plan and get the
+    # tokens again right before the runners change.
+    TOKENS=""
+    plan_runners "$home"
+    preflight
     apply_runners "$uid" "$tarball" "$runner_path"
 
     install_trim_daemon "$home"
