@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -371,15 +372,19 @@ func TestQueryCompose_WatchmanToolTurn(t *testing.T) {
 
 // TestWatchmanGoalTools_NotOnOtherServers: a terminal session's server
 // (workbench mode), the main chat's server and the automation surfaces mount
-// none of the goal chat's write tools, so only a goal chat's own turn hands
-// a session over or stops one by them (moved from the console's WATCHMAN-04
-// case, #3058).
+// none of the goal chat's write tools (its session tools, close_session and
+// its watchman_* tools), so only a goal chat's own turn hands a session
+// over, stops one or writes its goal by them (moved from the console's
+// WATCHMAN-04 case, #3058).
 func TestWatchmanGoalTools_NotOnOtherServers(t *testing.T) {
 	clearAgentMarkers(t)
-	writes := make([]string, 0, len(orchestrator.WriteTools(orchestrator.ToolDeps{})))
-	for _, tool := range orchestrator.WriteTools(orchestrator.ToolDeps{}) {
+	var writes []string
+	all := slices.Concat(orchestrator.WriteTools(orchestrator.ToolDeps{}), orchestrator.GoalTools(orchestrator.ToolDeps{}),
+		watchmangoal.ChatTools(watchmangoal.ChatDeps{}))
+	for _, tool := range all {
 		writes = append(writes, tool.Name)
 	}
+	require.Contains(t, writes, "close_session")
 	check := func(t *testing.T, names map[string]bool) {
 		t.Helper()
 		require.NotEmpty(t, names)
