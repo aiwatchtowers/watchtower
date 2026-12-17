@@ -1,0 +1,72 @@
+import ChatWire
+import WatchtowerChatText
+import XCTest
+@testable import ChatUI
+
+/// A reply still writing an artifact: the card's size line, the "still writing" note when the live text stopped at
+/// the feed's cap, and the viewer never rendering half a page.
+final class ArtifactWritingPartsTests: XCTestCase {
+    private func message(_ text: String, cut: Bool, status: String = ChatMessageStatus.pending) -> ChatFeed.Message {
+        ChatFeed.Message(id: 1, role: "assistant", text: text, textCut: cut, status: status, createdAt: .distantPast)
+    }
+
+    private func textPayloads(_ parts: [ChatPart]) -> [ChatTextPayload] {
+        parts.filter { $0.kind == ChatPartKind.text }.compactMap { try? $0.decodePayload(ChatTextPayload.self) }
+    }
+
+    private let openPage = "Here it is.\n:::artifact key=\"page\" kind=\"html\" title=\"Page\"\n<html><body>half"
+
+    func testACutPendingReplyEndingInAWritingBlockMarksTheCardNotTheText() {
+        let parts = ChatMessageParts.parts(for: message(openPage, cut: true))
+        XCTAssertEqual(parts.map(\.kind), [ChatPartKind.text, ChatPartKind.artifact])
+        XCTAssertTrue(ChatMessageParts.liveTextCut(parts[1]), "the card carries the cut")
+        XCTAssertEqual(ChatMessageParts.draft(parts[1])?.isComplete, false)
+        XCTAssertEqual(textPayloads(parts).map(\.stillWriting), [false], "no second note under the text")
+        XCTAssertEqual(textPayloads(parts).map(\.textCut), [false], "not the final \"cut here\" line while writing")
+    }
+
+    func testACutPendingReplyEndingInTextNotesItIsStillWriting() {
+        let parts = ChatMessageParts.parts(for: message("A long answer…", cut: true))
+        XCTAssertEqual(textPayloads(parts).map(\.stillWriting), [true])
+        XCTAssertEqual(textPayloads(parts).map(\.textCut), [false])
+    }
+
+    func testACutPendingReplyEndingInAFinishedBlockAddsANoteOfItsOwn() {
+        let text = ":::artifact key=\"d\" kind=\"document\" title=\"D\"\nbody\n:::"
+        let parts = ChatMessageParts.parts(for: message(text, cut: true))
+        XCTAssertEqual(parts.map(\.kind), [ChatPartKind.artifact, ChatPartKind.text])
+        XCTAssertFalse(ChatMessageParts.liveTextCut(parts[0]))
+        XCTAssertEqual(textPayloads(parts).first, ChatTextPayload(text: "", stillWriting: true))
+    }
+
+    func testAnUncutOrFinalReplyHasNoStillWritingNote() {
+        let live = ChatMessageParts.parts(for: message(openPage, cut: false))
+        XCTAssertFalse(live.contains { ChatMessageParts.liveTextCut($0) })
+        XCTAssertFalse(textPayloads(live).contains(where: \.stillWriting))
+        let final = ChatMessageParts.parts(for: message("All of it", cut: true, status: ChatMessageStatus.complete))
+        XCTAssertEqual(textPayloads(final).map(\.textCut), [true], "a final cut reply keeps its \"cut here\" line")
+        XCTAssertFalse(textPayloads(final).contains(where: \.stillWriting))
+    }
+
+    func testCardSubtitleSaysTheSizeWhileWriting() {
+        let content = String(repeating: "a", count: 34_000)
+        let writing = ArtifactDraft(key: "p", kind: "html", title: "P", meta: [:], content: content, isComplete: false)
+        XCTAssertEqual(ArtifactPartView.subtitle(draft: writing, storedVersion: nil, liveTextCut: false),
+                       "HTML page · 34 KB so far")
+        XCTAssertEqual(ArtifactPartView.subtitle(draft: writing, storedVersion: 3, liveTextCut: false),
+                       "HTML page · writing v4 · 34 KB")
+        XCTAssertEqual(ArtifactPartView.subtitle(draft: writing, storedVersion: nil, liveTextCut: true),
+                       "HTML page · 34 KB+ so far")
+        var done = writing
+        done.isComplete = true
+        XCTAssertEqual(ArtifactPartView.subtitle(draft: done, storedVersion: 3, liveTextCut: false), "HTML page · v3")
+        XCTAssertEqual(ArtifactPartView.subtitle(draft: done, storedVersion: nil, liveTextCut: false), "HTML page")
+    }
+
+    func testTheViewerRendersAPageOnlyOnceItIsWhole() {
+        let half = ChatArtifactContent(key: "p", kind: "html", title: "P", content: "<html><body>", isComplete: false)
+        let whole = ChatArtifactContent(key: "p", kind: "html", title: "P", content: "<html></html>")
+        XCTAssertFalse(ArtifactViewer.rendersPage(half))
+        XCTAssertTrue(ArtifactViewer.rendersPage(whole))
+    }
+}

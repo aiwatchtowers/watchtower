@@ -8,19 +8,24 @@ import WatchtowerChatText
 struct ChatTextPayload: Decodable, Equatable {
     let text: String
     let textCut: Bool
+    /// Client-derived (`ChatMessageParts`), never sent: the reply is still being written and its live text stopped at
+    /// the feed's cap, so the row says the rest comes when the answer ends.
+    let stillWriting: Bool
 
-    init(text: String, textCut: Bool = false) {
+    init(text: String, textCut: Bool = false, stillWriting: Bool = false) {
         self.text = text
         self.textCut = textCut
+        self.stillWriting = stillWriting
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         text = try c.decodeIfPresent(String.self, forKey: .text) ?? ""
         textCut = try c.decodeIfPresent(Bool.self, forKey: .textCut) ?? false
+        stillWriting = try c.decodeIfPresent(Bool.self, forKey: .stillWriting) ?? false
     }
 
-    enum CodingKeys: String, CodingKey { case text, textCut }
+    enum CodingKeys: String, CodingKey { case text, textCut, stillWriting }
 }
 
 struct ChatStepsPayload: Decodable, Equatable {
