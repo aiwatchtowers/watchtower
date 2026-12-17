@@ -517,11 +517,14 @@ func TestHintsC4_ActionByProvider(t *testing.T) {
 		require.Len(t, hs, 1)
 		return hs[0]
 	}
-	cx := mixed(10, 3)
+	assert.Equal(t, English.f("c4.action.codex"), mixed(10, 3).Action)
+	assert.Equal(t, English.f("c4.action"), mixed(3, 10).Action)
+	// One provider: the finding follows the same harness.
+	cx := mixed(10, 0)
 	assert.Equal(t, English.f("c4.action.codex"), cx.Action)
 	assert.Contains(t, cx.Finding, "rg and capped output", "the finding follows the same harness")
 	assert.NotContains(t, cx.Finding, "Glob")
-	cl := mixed(3, 10)
+	cl := mixed(0, 10)
 	assert.Equal(t, English.f("c4.action"), cl.Action)
 	assert.Contains(t, cl.Finding, "Read, Grep and Glob")
 	assert.NotEqual(t, English.f("c4.action"), English.f("c4.action.codex"))
@@ -538,16 +541,23 @@ func TestHintsC4_ActionByProvider(t *testing.T) {
 	// one's part, so the figure is not credited to one harness alone.
 	both := mixed(20, 18) // a week: total $19.00 saved, Codex $10.00, Claude $9.00
 	assert.InDelta(t, 19.0, both.EstimateUSD, 1e-9, "the estimate stays the total")
-	assert.Contains(t, both.Finding, "about $19.00 a week: Codex $10.00, Claude $9.00")
+	assert.Equal(t, English.f("c4.action.codex"), both.Action, "the action stays the larger share's")
+	assert.Equal(t, "Code read through the shell (cat, grep, sed and the like) cost $38.00 in the period, $38.00 a week; "+
+		"each harness's own way of reading code would save about $19.00 a week: Codex $10.00, Claude $9.00", both.Finding)
+	assert.NotContains(t, both.Finding, "rg and capped output", "no one harness's tool is the saver")
 	bothRu := hintsOf(Hints(func() HintInput {
 		in := weekInput(7, map[string]*DaySpend{"x": {period: periodSpend{codex: true, bashRead: 20}}, "y": {period: periodSpend{bashRead: 18}}})
 		in.Lang = Russian
 		return in
 	}()), "C4")
 	require.Len(t, bothRu, 1)
-	assert.Contains(t, bothRu[0].Finding, "около $19.00 в неделю: Codex $10.00, Claude $9.00")
+	assert.Contains(t, bothRu[0].Finding, "собственный способ чтения кода у каждой среды сэкономил бы около $19.00 в неделю: Codex $10.00, Claude $9.00")
+	assert.NotContains(t, bothRu[0].Finding, "rg и ограниченный вывод")
 	// The Claude-larger split names Claude first, as its advice is shown.
-	assert.Contains(t, mixed(18, 20).Finding, "about $19.00 a week: Claude $10.00, Codex $9.00")
+	clBoth := mixed(18, 20)
+	assert.Equal(t, English.f("c4.action"), clBoth.Action)
+	assert.Contains(t, clBoth.Finding, "about $19.00 a week: Claude $10.00, Codex $9.00")
+	assert.NotContains(t, clBoth.Finding, "Read, Grep and Glob")
 	// One provider only: today's wording, no split.
 	solo := hintsOf(Hints(weekInput(7, map[string]*DaySpend{"y": {period: periodSpend{bashRead: 20}}})), "C4")
 	require.Len(t, solo, 1)

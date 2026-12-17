@@ -943,8 +943,9 @@ func moneyHint(in HintInput, id, variant string, of func(*DaySpend) (amount, sav
 // BashReadUSDMin+ a week; Read, Grep and Glob would save BashReadSaveShare of it.
 // The advice is the harness's of the larger share: Claude Code's (Read, Grep,
 // Glob in CLAUDE.md) or Codex's (rg and capped output in AGENTS.md). When both
-// read through the shell, the finding splits the saving between them, the
-// larger first; the estimate stays the total.
+// read through the shell, the finding is neutral (no one harness's tool as the
+// saver) and splits the saving between them, the larger first; the estimate
+// stays the total.
 func bashReads(in HintInput) []Hint {
 	var codex, claude float64
 	for _, sid := range slices.Sorted(maps.Keys(in.Spend)) {
@@ -961,9 +962,11 @@ func bashReads(in HintInput) []Hint {
 	hs := moneyHint(in, "C4", variant, func(d *DaySpend) (float64, float64) {
 		return d.period.bashRead, d.period.bashRead * BashReadSaveShare
 	}, BashReadUSDMin)
-	if len(hs) == 1 && b > 0 { // both harnesses: the saving names each one's part
-		scale := BashReadSaveShare * weekScale(in)
-		hs[0].Finding += in.Lang.f("c4.split", first, fmtUSD(a*scale), second, fmtUSD(b*scale))
+	if len(hs) == 1 && b > 0 { // both harnesses: a neutral finding with each one's part
+		scale := weekScale(in)
+		save := BashReadSaveShare * scale
+		hs[0].Finding = in.Lang.f("c4.finding.mixed", fmtUSD(a+b), fmtUSD((a+b)*scale), fmtUSD(hs[0].EstimateUSD),
+			first, fmtUSD(a*save), second, fmtUSD(b*save))
 	}
 	return hs
 }
