@@ -240,6 +240,9 @@ func runHubStatus(cmd *cobra.Command, _ []string) error {
 		line += "\n" + hubNoICloudLine
 	}
 	out := hubStatusJSON{Status: s, Recordings: rec, KeptRecordings: kept, Name: hub.DisplayName(dir), Transcriber: hubTranscriberSeen(dir)}
+	var aohNote string
+	out.AOHRemoved, aohNote = aohHubStatusNote(dir, s.AOH)
+	line += aohNote
 	out.Epoch, out.EpochAgeDays = hubEpochFacts(dir, time.Now())
 	return hubPrint(cmd, asJSON, out, line)
 }
@@ -289,6 +292,9 @@ type hubStatusJSON struct {
 	// null when the sidecar or its epochs cannot be read.
 	Epoch        *uint32 `json:"epoch"`
 	EpochAgeDays *int    `json:"epoch_age_days"`
+	// AOHRemoved: this host was an always-on host removed from the
+	// workspace (AOH Task 35, aoh-removed.json).
+	AOHRemoved bool `json:"aoh_removed,omitempty"`
 }
 
 // hubEpochFacts reads the current epoch and its age from the sidecar

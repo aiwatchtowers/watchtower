@@ -86,6 +86,11 @@ final class HubContractFixtureTests: XCTestCase {
             // #1886: background_ai is optional; an unknown value reads as nil.
             XCTAssertEqual(heartbeat.backgroundAI?.rawValue, kit["background_ai"] as? String, name)
             XCTAssertEqual(encoded["background_ai"] as? String, json["background_ai"] as? String, name)
+            // AOH Task 31: aoh_reason and aoh_link travel as the hub wrote them; absent from a hub with no link.
+            XCTAssertEqual(heartbeat.aohReason, kit["aoh_reason"] as? String, name)
+            let link = heartbeat.aohLink.map { [$0.workspaceLinkID, $0.role.rawValue, $0.hostID, $0.peerHostID] }
+            XCTAssertEqual(link, kit["aoh_link"] as? [String], name)
+            XCTAssertEqual(encoded["aoh_link"] as? NSDictionary, json["aoh_link"] as? NSDictionary, name)
             // Re-encoded, the capabilities this build knows are what the hub wrote (an unknown key is dropped).
             let knownKeys = ["recordings", "chat", "chat_reason", "inbox", "inbox_reason", "chat_actions", "inbox_tune", "builtin_always"]
             let known = (json["capabilities"] as? [String: Any])?.filter { knownKeys.contains($0.key) }

@@ -295,7 +295,7 @@ func TestSyncDaemon_StartRemovesStoppedMarker(t *testing.T) {
 	origChat, origHub := startChatEngineFn, startGoHubFn
 	t.Cleanup(func() { startChatEngineFn, startGoHubFn = origChat, origHub })
 	markedAtChat := true
-	startChatEngineFn = func(context.Context, *config.Config, *log.Logger) (*chatengine.Engine, func()) {
+	startChatEngineFn = func(context.Context, *config.Config, func() bool, *log.Logger) (*chatengine.Engine, func()) {
 		_, markedAtChat, _ = daemon.ReadStoppedMarker(cfg.WorkspaceDir())
 		return nil, func() {}
 	}

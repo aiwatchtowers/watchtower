@@ -29,9 +29,12 @@ const (
 )
 
 // Record is the only value a transport accepts (spec §13 point 2: nothing
-// leaves the hub unless it passed the Sealer). Its fields are unexported, so a
-// Record built outside this package is the zero value, which Sealed() reports
-// false; every transport refuses such a record with ErrUnsealed before any I/O.
+// leaves the hub unsealed). A Record comes only from this package's sealing
+// functions — the Sealer, or SealPeerRecord for a peer zone — and only for
+// bytes they sealed themselves, never from bytes sealed elsewhere. Its fields
+// are unexported, so a Record built outside this package is the zero value,
+// which Sealed() reports false; every transport refuses such a record with
+// ErrUnsealed before any I/O.
 type Record struct {
 	zone, wireName string
 	envelope       []byte
@@ -51,7 +54,8 @@ func (r Record) Envelope() []byte { return bytes.Clone(r.envelope) }
 // AssetPath is the sealed asset file the record's frame describes, or "".
 func (r Record) AssetPath() string { return r.assetPath }
 
-// Sealed is true only for a Record the Sealer produced.
+// Sealed is true only for a Record this package's sealing functions (the
+// Sealer or SealPeerRecord) produced.
 func (r Record) Sealed() bool { return r.sealed }
 
 // KeySource is the hub's keys (identity.Keyring in production). Ownership:
@@ -143,7 +147,8 @@ var (
 	relayKinds = []string{"action", "recording_upload", "chat_attachment", "workbench_upload", "device", "control", "heartbeat"}
 )
 
-// Sealer is the single sealing choke point: every Record comes from here.
+// Sealer is the sealing choke point of a hub's own zones: every Record but a
+// peer record (SealPeerRecord) comes from here.
 type Sealer struct{ k KeySource }
 
 // NewSealer seals with k.

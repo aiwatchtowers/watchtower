@@ -366,6 +366,9 @@ func openVaultForRecovery(cfg *config.Config) (*memory.Vault, func(), error) {
 }
 
 func runMemoryResetTo(cmd *cobra.Command, args []string) error {
+	if err := aohMemoryRefusal(); err != nil {
+		return err
+	}
 	dryRun, _ := cmd.Flags().GetBool("dry-run")
 	cfg, database, err := memoryConfigAndDB()
 	if err != nil {
@@ -429,6 +432,9 @@ func runMemoryResetTo(cmd *cobra.Command, args []string) error {
 }
 
 func runMemoryMigrateSlackIDs(cmd *cobra.Command, _ []string) error {
+	if err := aohMemoryRefusal(); err != nil {
+		return err
+	}
 	dryRun, _ := cmd.Flags().GetBool("dry-run")
 	cfg, database, err := memoryConfigAndDB()
 	if err != nil {
@@ -588,6 +594,9 @@ func runMemoryRecall(cmd *cobra.Command, args []string) error {
 }
 
 func runMemoryConsolidate(cmd *cobra.Command, _ []string) error {
+	if err := aohMemoryRefusal(); err != nil {
+		return err
+	}
 	cfg, database, err := memoryConfigAndDB()
 	if err != nil {
 		return err
@@ -722,6 +731,11 @@ func runMemoryRetrieveCompare(cmd *cobra.Command, _ []string) error {
 
 func runMemorySeed(cmd *cobra.Command, _ []string) error {
 	dryRun, _ := cmd.Flags().GetBool("dry-run")
+	if !dryRun {
+		if err := aohMemoryRefusal(); err != nil {
+			return err
+		}
+	}
 	cfg, database, err := memoryConfigAndDB()
 	if err != nil {
 		return err

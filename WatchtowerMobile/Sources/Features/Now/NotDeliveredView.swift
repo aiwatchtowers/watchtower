@@ -13,8 +13,13 @@ struct NotDeliveredView: View {
     @State private var confirming: Bool
     @State private var dismissError: String?
 
+    /// The hub whose outbox it lists: the Inbox passes the one it reads (`AppEnvironment.inboxSession`, AOH Task 31);
+    /// nil is the hub on screen.
+    private let hubID: String?
+
     /// The screenshot tour opens it confirming, or with a retry running over a failed one; the app passes nothing.
-    init(confirming: Bool = false, retrying: Set<String> = [], errors: [String: String] = [:]) {
+    init(hubID: String? = nil, confirming: Bool = false, retrying: Set<String> = [], errors: [String: String] = [:]) {
+        self.hubID = hubID
         _confirming = State(initialValue: confirming)
         _retrying = State(initialValue: retrying)
         _errors = State(initialValue: errors)
@@ -33,12 +38,24 @@ struct NotDeliveredView: View {
     }
 
     /// The list empties when the replica's last Not delivered row goes (a Retry, Dismiss All, another device).
+    /// A bound hub removed while the screen is open empties it (and closes it): its rows are never acted on
+    /// through another hub's outbox.
     private var isEmpty: Bool {
-        OutboxItem.rows(env.workbenchReplica.snapshot.pending, .undelivered).isEmpty
+        guard let session = boundSession else { return true }
+        return OutboxItem.rows(session.workbenchReplica.snapshot.pending, .undelivered).isEmpty
     }
 
+    /// The hub the screen lists: the one passed, nil once it is gone; the hub on screen when none was passed.
+    private var boundSession: HubSession? {
+        guard let hubID else { return env.activeSession }
+        return env.sessions[hubID]
+    }
+
+    /// What the screen draws until it closes; writes go only through `boundSession`.
+    private var session: HubSession { boundSession ?? env.activeSession }
+
     private func model(at date: Date) -> NotDeliveredModel {
-        let snapshot = env.workbenchReplica.snapshot
+        let snapshot = session.workbenchReplica.snapshot
         return NotDeliveredModel(
             items: OutboxItem.rows(snapshot.pending, .undelivered), snapshot: snapshot,
             macName: snapshot.heartbeat?.macName ?? "", now: date, calendar: .current,
@@ -91,8 +108,8 @@ struct NotDeliveredView: View {
     /// row until the next attempt ends.
     private func retry(_ id: String) {
         guard !retrying.contains(id) else { return }
+        guard let session = boundSession else { return }
         retrying.insert(id)
-        let session = env.activeSession
         Task {
             do {
                 try await session.retry(actionID: id)
@@ -111,8 +128,9 @@ struct NotDeliveredView: View {
     }
 
     private func dismissAllNow() {
+        guard let session = boundSession else { return }
         do {
-            try env.activeSession.dismissAllUndelivered()
+            try session.dismissAllUndelivered()
             dismissError = nil
         } catch {
             dismissError = NotDeliveredModel.dismissErrorText

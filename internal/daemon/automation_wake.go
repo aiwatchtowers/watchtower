@@ -187,9 +187,17 @@ func (d *Daemon) WakeAutomations() { d.wakeAutomationExecutor() }
 // installApprovalHook sets the database's approval hook to builtin.Fire with
 // the in-process executor wake, replacing a hook a tool registry built during
 // wiring may have set (cmd's SIGUSR2 wake, which would signal this process).
+// On a linked host without the writer lease the hook queues nothing (AOH
+// spec §6.1: the Needs approval run is the holder's, and its approval sweep
+// redraws the card); the approval's own change stands.
 func (d *Daemon) installApprovalHook() {
 	if d.db != nil {
-		d.db.SetApprovalHook(builtin.ApprovalHook(d.db, d.wakeAutomationExecutor, d.logger.Printf))
+		fire := builtin.ApprovalHook(d.db, d.wakeAutomationExecutor, d.logger.Printf)
+		d.db.SetApprovalHook(func(ref string) {
+			if d.leaseAllows("approval-hook") {
+				fire(ref)
+			}
+		})
 	}
 }
 

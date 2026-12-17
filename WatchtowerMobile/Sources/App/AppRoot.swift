@@ -256,7 +256,8 @@ final class AppRoot {
         let transports = TransportFactory.live(relay: relay)
         let factory = HubSessionFactory.live(paths: paths, keys: keys, transports: transports)
         let env = try AppEnvironment.live(
-            registry: registry, paths: paths, factory: factory, identity: identity, defaults: defaults, relay: relay
+            registry: registry, paths: paths, factory: factory, identity: identity, defaults: defaults, relay: relay,
+            workspaceKeys: AOHWorkspaceKeys(keys: keys, store: try PhoneKeychain.workspaceKeyRing())
         )
         let relayConfig = RelayConfig.from(bundle: .main)
         let productID = relayConfig.productID
@@ -486,6 +487,7 @@ final class AppRoot {
         session.onLinkSignal = { [weak self] signal in self?.handle(signal, hubID: hubID) }
         session.onFetched = { [weak self, weak session] in
             self?.checkLink(hubID: hubID)
+            self?.env.workspaceFetched(hubID: hubID)
             // A pending upgrade goes on at the feed's cadence while the app is active (at most every 30 s).
             if session?.isActive == true {
                 session?.relayUpgrader?.resumeAfterFetch()

@@ -37,6 +37,8 @@ func (a actor) approval(ctx context.Context, id int64) (api.ActResult, error) {
 	if reg == nil {
 		return api.ActResult{}, a.refuse(api.CodeUnsupported, reasonNoService)
 	}
+	// Every decision write below, and Apply's claim, is fenced on the lease.
+	reg = reg.Fenced(a.leaseFence())
 	hub := a.c.Origin.Transport == "hub"
 	switch v := a.req.Params.ApprovalVerb; v {
 	case api.ApprovalApprove, api.ApprovalRetry, api.ApprovalDismiss:
@@ -63,6 +65,19 @@ func (a actor) approval(ctx context.Context, id int64) (api.ActResult, error) {
 		if hub && a.deps.Background == nil {
 			return api.ActResult{}, a.refuse(api.CodeUnsupported, reasonNoService)
 		}
+		lease, err := a.insertFence(reg, id)
+		if err != nil {
+			return api.ActResult{}, err
+		}
+		if lease != nil {
+			// Asked first, before any write — a retry over the hub answers
+			// before its tool runs — and again inside the decision's and
+			// the claim's transactions.
+			if err := lease(); err != nil {
+				return api.ActResult{}, err
+			}
+			reg = reg.Fenced(lease)
+		}
 		if v == api.ApprovalApprove {
 			return a.approve(ctx, reg, id, hub)
 		}
@@ -73,6 +88,35 @@ func (a actor) approval(ctx context.Context, id int64) (api.ActResult, error) {
 		return a.dismissCall(reg, id)
 	}
 	return api.ActResult{}, a.unsupported()
+}
+
+// insertFence is the writer-lease fence of an approve or retry of action
+// id whose tool inserts a row the always-on hub journals under a bare id
+// (tools.Tool.NeedsWriterLease: a track, an idea, a reminder): on a host
+// that does not hold the lease (Ctx.Holds) it refuses not_holder, nothing
+// written, so the row stays pending (a failed row stays failed) for a
+// press once the lease is back (owner ask #2739). It holds for a row the
+// hub never journals too, which ActLocal lets through and the Mac's own
+// press over the socket never fences: the row is this host's alone, the id
+// it would insert is not. leaseFence, when set, is asked first. nil for
+// any other tool: such an approval stays as leaseFence has it (#2728).
+func (a actor) insertFence(reg *tools.Registry, id int64) (func() error, error) {
+	needs, err := reg.NeedsWriterLease(id)
+	if err != nil || !needs {
+		return nil, err
+	}
+	base := a.leaseFence()
+	return func() error {
+		if base != nil {
+			if err := base(); err != nil {
+				return err
+			}
+		}
+		if a.c.Holds() {
+			return nil
+		}
+		return a.refuse(api.CodeNotHolder, reasonWaitsForLease)
+	}, nil
 }
 
 // row reads action id; not there is not_found.
@@ -163,7 +207,7 @@ func (a actor) decided(row *db.AgentAction) (api.ActResult, error) {
 // --force). An older row of a button whose newer proposal is open is never
 // retried (AGENT-05).
 func (a actor) retry(ctx context.Context, reg *tools.Registry, id int64, hub bool) (api.ActResult, error) {
-	row, res, run, err := RetryAction(a.c.DB, reg, id, a.now())
+	row, res, run, err := RetryAction(a.c.DB.WithWriteFence(a.leaseFence()), reg, id, a.now())
 	if err != nil {
 		return api.ActResult{}, a.refusal(err)
 	}

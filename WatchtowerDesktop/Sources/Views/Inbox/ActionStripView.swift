@@ -284,7 +284,7 @@ struct ActionStripActionsView: View {
     /// settable at init so a design shot can open it.
     @State var tuneOpen = false
     @State private var newIdea = InboxNewIdeaDraft()
-    @Environment(\.markdownNavScreens) private var navScreens
+    @Environment(\.inboxCardNavScreens) private var navScreens
     @State private var backfillRange = InboxIdeaBackfillRange(from: Date(), to: Date())
     /// Proposals whose recipe card's **Edit…** was pressed: Needs approval
     /// draws their native card, with its argument editor, in its place.
