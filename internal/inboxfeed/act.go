@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"watchtower/internal/aoh/journal"
 	"watchtower/internal/automations"
 	"watchtower/internal/automations/blocks"
 	"watchtower/internal/automations/builtin"
@@ -91,8 +92,27 @@ func RegisterAct(r *tower.Registry, deps ActDeps) {
 		return res, faultOf(req, err)
 	}, tower.Spec{ChangeTables: ChangeTables, IdempotentFor: ActIdempotent, GrantFor: ActGrant,
 		// The phone's gestures reach either host of an always-on hub link:
-		// only the writer lease's holder applies them (AOH spec P1).
-		Replicated: true})
+		// only the writer lease's holder applies them (AOH spec P1), but an
+		// approval of a row that is never journalled is this host's alone.
+		Replicated: true, LocalFor: ActLocal})
+}
+
+// ActLocal is inbox.act's Spec.LocalFor (owner ask #2728): an approval verb
+// on an action card whose agent_actions row the always-on hub never
+// journals (a chat or workbench proposal, journal.AgentActionKeptLocal)
+// writes only that row and what its tool does, exactly as the Mac's own
+// press would, so it runs whatever the writer lease. Every other call, an
+// approval of a journalled row among them, is checked.
+func ActLocal(ctx context.Context, c *tower.Ctx, params json.RawMessage) (bool, error) {
+	req, err := decodeAct(params)
+	if err != nil || req.Verb != api.ActApproval {
+		return false, err
+	}
+	kind, id, _, err := ParseCardID(req.Target)
+	if err != nil || kind != KindAction {
+		return false, nil //nolint:nilerr // not an action card: checked as usual
+	}
+	return journal.AgentActionKeptLocal(ctx, c.DB, id)
 }
 
 // ActIdempotent is inbox.act's Spec.IdempotentFor: every verb is a guarded

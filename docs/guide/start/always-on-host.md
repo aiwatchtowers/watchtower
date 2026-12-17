@@ -45,6 +45,8 @@ The Mac and the Pi show as one tower. Under its name a line says what the Pi is 
 
 While the Pi holds the work, Chats has no **New chat**: chats run on the Mac only. You can still read them.
 
+A chat's or a workbench's proposal is the Mac's too. Approving, declining, retrying or dismissing one on the phone works while the Pi holds the work: the Mac runs it, as if you pressed it there.
+
 ### Update it
 
 Watchtower on the Pi does not update itself.

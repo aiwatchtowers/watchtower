@@ -153,3 +153,79 @@ func TestInboxAct_LeaseFenceOnlyOverTheHub(t *testing.T) {
 		t.Errorf("%d tool runs, want 1", n)
 	}
 }
+
+// TestInboxAct_KeptLocalActionsRunWithoutTheLease (owner ask #2728): a
+// phone's approve, reject, retry and dismiss of the Mac's own chat or
+// workbench proposal — a row the always-on hub never journals — runs on the
+// Mac while the host holds the lease, as the Mac's own press would; the
+// same verb on a journalled row is still refused not_holder, nothing
+// written, no tool run.
+func TestInboxAct_KeptLocalActionsRunWithoutTheLease(t *testing.T) {
+	cases := []struct {
+		name   string
+		local  int64 // the kept-local row pressed
+		shared int64 // its journalled twin of fenceRig
+		params api.ActParams
+		want   string // the kept-local row's status after the call
+	}{
+		{"approve a chat proposal", 11, 1, api.ActParams{ApprovalVerb: api.ApprovalApprove, ArgsSHA256: tools.ArgsSHA256(pendingArgs)}, "applied"},
+		{"reject a chat proposal", 11, 1, api.ActParams{ApprovalVerb: api.ApprovalReject}, "rejected"},
+		{"retry a workbench proposal", 12, 2, api.ActParams{ApprovalVerb: api.ApprovalRetry}, "applied"},
+		{"dismiss a chat proposal", 13, 3, api.ActParams{ApprovalVerb: api.ApprovalDismiss}, "failed"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			d, reg, ran := fenceRig(t)
+			for _, q := range []string{
+				`INSERT INTO projects (id, name, folder_path) VALUES (1, 'acme', '/tmp/acme')`,
+				`INSERT INTO agent_actions (id, tool, args_json, reason, status, surface, conversation_id, created_at)
+				VALUES (11, 'fake', '` + pendingArgs + `', 'r', 'pending', 'chat', 5, '2026-11-16T09:00:00Z')`,
+				`INSERT INTO agent_actions (id, tool, external, args_json, reason, status, error, surface, context_type, context_id, created_at)
+				VALUES (12, 'fake', 1, '` + pendingArgs + `', 'r', 'failed', 'boom', 'project', 'project', '1', '2026-11-16T09:00:00Z')`,
+				`INSERT INTO agent_actions (id, tool, args_json, reason, status, error, surface, conversation_id, created_at)
+				VALUES (13, 'once', '` + pendingArgs + `', 'r', 'failed', 'boom', 'chat', 5, '2026-11-16T09:00:00Z')`,
+			} {
+				if _, err := d.Exec(q); err != nil {
+					t.Fatal(err)
+				}
+			}
+			tw := fenceTower(d, ActDeps{Registry: reg, Wake: func() {}, Background: func(fn func()) { fn() }},
+				func() bool { return false })
+			resp := callAct(t, tw, actParams(t, ActionCardID(tc.local), api.ActApproval, tc.params), hubOrigin)
+			if resp.Status != api.StatusOK {
+				t.Fatalf("got %s %+v, want ok", resp.Status, resp.Refusal)
+			}
+			if got := actionStatusOf(t, d, tc.local); got != tc.want {
+				t.Errorf("row %s, want %s", got, tc.want)
+			}
+			if tc.params.ApprovalVerb == api.ApprovalDismiss {
+				if row(t, d, "agent_actions", tc.local)["dismissed_at"] == "" {
+					t.Error("not dismissed")
+				}
+			}
+			wantRan := int64(0)
+			if tc.want == "applied" {
+				wantRan = 1
+			}
+			if n := ran.Load(); n != wantRan {
+				t.Errorf("%d tool runs, want %d", n, wantRan)
+			}
+
+			// The journalled row next to it: still the holder's.
+			before := row(t, d, "agent_actions", tc.shared)
+			resp = callAct(t, tw, actParams(t, ActionCardID(tc.shared), api.ActApproval, tc.params), hubOrigin)
+			if resp.Status != api.StatusRefused || resp.Refusal.Code != api.CodeNotHolder {
+				t.Fatalf("journalled a%d: got %s %+v, want refused not_holder", tc.shared, resp.Status, resp.Refusal)
+			}
+			after := row(t, d, "agent_actions", tc.shared)
+			for col, v := range before {
+				if after[col] != v {
+					t.Errorf("journalled a%d.%s = %q, want %q unchanged", tc.shared, col, after[col], v)
+				}
+			}
+			if n := ran.Load(); n != wantRan {
+				t.Errorf("%d tool runs after the journalled press, want %d", n, wantRan)
+			}
+		})
+	}
+}
