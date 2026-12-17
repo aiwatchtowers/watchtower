@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/url"
 	"strings"
 	"time"
@@ -201,7 +202,10 @@ func (g aohICSGrant) Display() string {
 
 // Store reuses an ICS account whose saved feed URL is this one (a retried
 // Store after a crash, or the feed added before), else adds it. The
-// identity is the feed URL: accounts.Verify keys it by its hash.
+// identity is the feed URL: accounts.Verify keys it by its hash. An ICS
+// account with no credentials file is another feed; one whose file cannot
+// be read fails the Store with nothing added, since it may be this feed
+// (a second account for it would sync it twice).
 func (g aohICSGrant) Store(_ context.Context, env oauth.Env) (string, int64, string, error) {
 	accts, err := env.DB.ListCalendarAccounts()
 	if err != nil {
@@ -213,7 +217,13 @@ func (g aohICSGrant) Store(_ context.Context, env oauth.Env) (string, int64, str
 			continue
 		}
 		creds, err := caldav.NewCredentialStore(env.WorkspaceDir, a.ID).Load()
-		if err == nil && creds != nil && strings.TrimSpace(creds.FeedURL) == want {
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return "", 0, "", fmt.Errorf("reading the feed of calendar account %d: %w", a.ID, err)
+		}
+		if creds != nil && strings.TrimSpace(creds.FeedURL) == want {
 			return "calendar", a.ID, g.feed.URL, nil
 		}
 	}
