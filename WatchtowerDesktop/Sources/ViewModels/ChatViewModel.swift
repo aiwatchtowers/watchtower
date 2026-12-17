@@ -677,7 +677,7 @@ final class ChatViewModel {
                                                           dismissedKeys: dismissedArtifactKeys) {
                 openArtifact(key: key)
             }
-            artifactPanel?.applyStreaming(drafts)
+            artifactPanel?.applyStreaming(drafts, liveTextCut: live.textCut)
         } else if artifactPanel?.liveDraft != nil {
             artifactPanel?.turnFinished()
         } else {

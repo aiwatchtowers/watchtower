@@ -97,6 +97,71 @@ final class ArtifactPanelModelTests: XCTestCase {
         XCTAssertNotNil(model.errorMessage)
     }
 
+    func testWritingOverAStoredVersionKeepsShowingItWithTheNextVersionsProgress() throws {
+        try store("v1", message: m1)
+        let model = ArtifactPanelModel(db: dbQueue, writer: DatabaseArtifactWriter(db: dbQueue), conversationID: conversationID, key: "q3")
+        XCTAssertNil(model.writing)
+        XCTAssertEqual(model.versionLabel, "v1", "the version shows even with one version")
+        model.applyStreaming([doc(String(repeating: "a", count: 34_000), complete: false)])
+        XCTAssertEqual(model.displayed?.content, "v1", "the stored version stays on screen while v2 is written")
+        XCTAssertEqual(model.writing, ArtifactWritingState(
+            title: "Q3", previousVersion: 1,
+            progress: ArtifactWritingProgress(content: String(repeating: "a", count: 34_000), isCut: false)))
+        XCTAssertEqual(model.writing?.bannerText, "Writing v2… · 34 KB")
+        XCTAssertNil(model.writing?.cutNotice)
+        XCTAssertEqual(model.versionLabel, "v2 · writing")
+        XCTAssertFalse(model.canComment, "no comments while writing")
+        model.selectedVersion = 1
+        XCTAssertNil(model.writing, "an explicitly chosen version is not the one being written")
+        XCTAssertEqual(model.versionLabel, "v1")
+    }
+
+    func testAFirstVersionBeingWrittenIsAPlaceholderWithItsSource() {
+        let model = ArtifactPanelModel(db: dbQueue, writer: DatabaseArtifactWriter(db: dbQueue), conversationID: conversationID, key: "q3")
+        model.applyStreaming([doc("partial", complete: false)])
+        XCTAssertNil(model.writing?.previousVersion)
+        XCTAssertEqual(model.writing?.placeholderTitle, "Writing Q3…")
+        XCTAssertEqual(model.writing?.placeholderSize, "7 bytes so far")
+        XCTAssertEqual(model.displayed?.content, "partial", "the source behind Show source")
+        XCTAssertEqual(model.versionLabel, "v1 · writing")
+    }
+
+    func testACutLiveTextSaysThePreviewStoppedAndTheSizeIsAFloor() throws {
+        try store("v1", message: m1)
+        let model = ArtifactPanelModel(db: dbQueue, writer: DatabaseArtifactWriter(db: dbQueue), conversationID: conversationID, key: "q3")
+        model.applyStreaming([doc(String(repeating: "a", count: 40_000), complete: false)], liveTextCut: true)
+        XCTAssertEqual(model.writing?.bannerText, "Writing v2… · 40 KB+")
+        XCTAssertEqual(model.writing?.cutNotice, ArtifactWritingProgress.panelCutNotice)
+        model.applyStreaming([doc("whole")], liveTextCut: true)
+        XCTAssertFalse(model.liveTextCut, "a finished draft is not the one at the cut")
+        XCTAssertNil(model.writing)
+    }
+
+    func testFinishingOverAShownVersionNamesTheNewOneBriefly() throws {
+        try store("v1", message: m1)
+        let model = ArtifactPanelModel(db: dbQueue, writer: DatabaseArtifactWriter(db: dbQueue), conversationID: conversationID, key: "q3")
+        model.applyStreaming([doc("v2 partial", complete: false)], liveTextCut: true)
+        try store("v2", message: m2)
+        model.turnFinished()
+        XCTAssertEqual(model.justUpdatedTo, 2)
+        XCTAssertEqual(model.displayed?.content, "v2")
+        XCTAssertFalse(model.liveTextCut)
+        XCTAssertEqual(model.versionLabel, "v2")
+        model.clearUpdateNote()
+        XCTAssertNil(model.justUpdatedTo)
+    }
+
+    func testFinishingAFirstVersionOrWithoutANewVersionNamesNothing() throws {
+        let model = ArtifactPanelModel(db: dbQueue, writer: DatabaseArtifactWriter(db: dbQueue), conversationID: conversationID, key: "q3")
+        model.applyStreaming([doc("partial", complete: false)])
+        try store("v1", message: m1)
+        model.turnFinished()
+        XCTAssertNil(model.justUpdatedTo, "the placeholder turning into v1 needs no note")
+        model.applyStreaming([doc("partial", complete: false)])
+        model.turnFinished()
+        XCTAssertNil(model.justUpdatedTo, "a turn that stored nothing new names nothing")
+    }
+
     func testKeyToAutoOpen() {
         let writing = doc("x", complete: false)
         XCTAssertEqual(ArtifactPanelModel.keyToAutoOpen(drafts: [writing], currentKey: nil, dismissedKeys: []), "q3")

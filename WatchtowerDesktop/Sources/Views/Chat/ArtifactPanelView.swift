@@ -22,11 +22,14 @@ struct ArtifactPanelView: View {
     /// The comment list is open. Survives new comments, versions and
     /// launches; a click on a highlight opens it on that thread.
     @AppStorage("chat.artifact.commentsVisible") private var showComments = true
+    /// The raw source under the placeholder of a first version being written.
+    @State private var showSource = false
 
     var body: some View {
         VStack(spacing: 0) {
             header
             Divider()
+            statusBanner
             if let error = model.errorMessage ?? notice {
                 Text(error)
                     .font(.caption)
@@ -41,6 +44,16 @@ struct ArtifactPanelView: View {
         .onChange(of: shownArtifact) {
             notice = nil
             noticeGate.advance()
+            showSource = false
+        }
+        // Esc closes the panel (an open editor first) while the focus is inside it; the composer keeps its own Esc.
+        .onExitCommand {
+            if model.isEditing { model.cancelEdit() } else { onClose() }
+        }
+        .task(id: model.justUpdatedTo) {
+            guard model.justUpdatedTo != nil else { return }
+            try? await Task.sleep(for: .seconds(3))
+            if !Task.isCancelled { model.clearUpdateNote() }
         }
     }
 
@@ -69,6 +82,14 @@ struct ArtifactPanelView: View {
             Text(model.displayed?.title ?? model.key)
                 .font(.headline)
                 .lineLimit(1)
+            if let label = model.versionLabel {
+                Text(label)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .accessibilityIdentifier("chat.artifactPanel.version")
+            }
             if model.selectedArtifact?.edited == true && model.liveDraft == nil {
                 Text("edited").font(.caption).foregroundStyle(.secondary)
             }
@@ -96,11 +117,66 @@ struct ArtifactPanelView: View {
             if let expand { expand }
             Button(action: onClose) { Image(systemName: "xmark") }
                 .buttonStyle(.borderless)
-                .help("Close")
+                .help("Close (Esc)")
                 .accessibilityLabel("Close")
         }
         .padding(10)
     }
+
+    /// Over a stored version: the next one is being written (spinner, size, why it stopped growing), then briefly
+    /// which version replaced it once the turn ended.
+    @ViewBuilder private var statusBanner: some View {
+        if let writing = model.writing, writing.previousVersion != nil {
+            VStack(alignment: .leading, spacing: Spacing.tight) {
+                HStack(spacing: Spacing.compact) {
+                    ProgressView().controlSize(.mini)
+                    Text(writing.bannerText).monospacedDigit()
+                }
+                if let cut = writing.cutNotice {
+                    Text(cut).foregroundStyle(.secondary)
+                }
+            }
+            .modifier(PanelBannerStyle())
+            .accessibilityIdentifier("chat.artifactPanel.writing")
+        } else if let version = model.justUpdatedTo {
+            Label("Updated to v\(version)", systemImage: "checkmark.circle")
+                .modifier(PanelBannerStyle())
+                .accessibilityIdentifier("chat.artifactPanel.updated")
+        }
+    }
+
+    /// A first version being written: a placeholder with its size, the raw source behind "Show source".
+    private func writingPlaceholder(_ writing: ArtifactWritingState, draft: ArtifactDraft) -> some View {
+        VStack(spacing: 0) {
+            if !showSource { Spacer(minLength: 0) }
+            VStack(spacing: Spacing.regular) {
+                ProgressView().controlSize(.small)
+                Text(writing.placeholderTitle).font(.headline).multilineTextAlignment(.center)
+                Text(writing.placeholderSize).font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                if let cut = writing.cutNotice {
+                    Text(cut).font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                }
+                Button(showSource ? "Hide source" : "Show source") { showSource.toggle() }
+                    .buttonStyle(.kitQuiet)
+                    .accessibilityIdentifier("chat.artifactPanel.showSource")
+            }
+            .padding(Spacing.large)
+            if showSource {
+                ScrollView {
+                    ArtifactContentView(draft: draft)
+                        .padding(Spacing.medium)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            } else {
+                Spacer(minLength: 0)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityIdentifier("chat.artifactPanel.placeholder")
+    }
+
+    /// The panel has only a first version being written: no stored version to act on yet.
+    private var isPlaceholder: Bool { model.writing.map { $0.previousVersion == nil } ?? false }
 
     /// An html artifact renders as a page: no passage comments on it.
     private var isHTML: Bool { model.displayed?.kind == "html" }
@@ -125,6 +201,8 @@ struct ArtifactPanelView: View {
             TextEditor(text: $model.editText)
                 .font(.system(.body, design: .monospaced))
                 .padding(6)
+        } else if let writing = model.writing, writing.previousVersion == nil, let draft = model.displayed {
+            writingPlaceholder(writing, draft: draft)
         } else if let draft = model.displayed, draft.kind == "html", draft.isComplete {
             // Sandboxed: no network, no bridge; only the owner's click opens a web link, in the browser (#535, #1203).
             SandboxedHTMLView(content: .page(draft.content), reloadToken: htmlReload)
@@ -135,7 +213,7 @@ struct ArtifactPanelView: View {
                 canSend: canSendComments, showsList: $showComments, onSend: onSendComments
             )
         } else if let draft = model.displayed {
-            // A streaming draft or an older version.
+            // An older version, or the latest stored one while the next is written.
             ScrollView {
                 ArtifactContentView(draft: draft)
                     .padding(12)
@@ -154,7 +232,7 @@ struct ArtifactPanelView: View {
                     .keyboardShortcut(.defaultAction)
                     .disabled(model.isSavingEdit)
                 Button("Cancel") { model.cancelEdit() }.disabled(model.isSavingEdit)
-            } else if let draft = model.displayed {
+            } else if !isPlaceholder, let draft = model.displayed {
                 Button("Edit") { model.beginEdit() }.disabled(model.liveDraft != nil)
                 Button("Copy") { run(.copy(draft.content)) }
                 Button("Export…") {
@@ -256,6 +334,21 @@ struct ArtifactPanelView: View {
     }
 }
 
+/// The slim line under the panel's header.
+private struct PanelBannerStyle: ViewModifier {
+    func body(content: Content) -> some View {
+        VStack(spacing: 0) {
+            content
+                .font(.caption)
+                .padding(.horizontal, Spacing.cozy)
+                .padding(.vertical, Spacing.compact)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Fill.card)
+            Divider()
+        }
+    }
+}
+
 private struct ArtifactContentView: View {
     let draft: ArtifactDraft
 
@@ -266,7 +359,7 @@ private struct ArtifactContentView: View {
         case "code":
             MarkdownView(text: "````\(draft.meta["language"] ?? "")\n\(draft.content)\n````")
         case "html":
-            // Still being written: its source; the page renders once complete.
+            // Still being written: its source (behind "Show source"); the page renders once complete.
             MarkdownView(text: "````html\n\(draft.content)\n````")
         case "email", "slack", "event":
             VStack(alignment: .leading, spacing: 8) {

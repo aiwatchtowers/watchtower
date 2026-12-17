@@ -13,6 +13,12 @@ package final class ArtifactPanelModel {
     /// nil = follow the latest version (and a live draft while a turn writes this key).
     package var selectedVersion: Int?
     package private(set) var liveDraft: ArtifactDraft?
+    /// The reply's live text stopped at the feed's cap (`textCut`) while this key's draft was being written: the
+    /// draft stops growing until the answer ends.
+    package private(set) var liveTextCut = false
+    /// The version a finished turn stored over the one the panel showed while writing; the panel names it briefly
+    /// ("Updated to v4") and clears it with `clearUpdateNote()`.
+    package private(set) var justUpdatedTo: Int?
     package private(set) var isEditing = false
     package var editText = ""
     /// An edit is being written (board #670): Save waits for it.
@@ -62,9 +68,31 @@ package final class ArtifactPanelModel {
         return versions.first { $0.version == selectedVersion }
     }
 
+    /// What the panel shows: the chosen version; following the latest, a live draft once it is whole, and while it
+    /// is still being written the latest stored version (the panel renders it under a banner) or, for a first
+    /// version, the draft (the panel shows a placeholder, its source on request).
     package var displayed: ArtifactDraft? {
-        if selectedVersion == nil, let liveDraft { return liveDraft }
+        if selectedVersion == nil, let liveDraft {
+            if !liveDraft.isComplete, let latest = versions.last { return latest.asDraft }
+            return liveDraft
+        }
         return selectedArtifact?.asDraft
+    }
+
+    /// The draft being written while the panel follows the latest version; `nil` otherwise.
+    package var writing: ArtifactWritingState? {
+        guard selectedVersion == nil, let liveDraft, !liveDraft.isComplete else { return nil }
+        return ArtifactWritingState(
+            title: liveDraft.title.isEmpty ? key : liveDraft.title,
+            previousVersion: versions.last?.version,
+            progress: ArtifactWritingProgress(content: liveDraft.content, isCut: liveTextCut)
+        )
+    }
+
+    /// The header's version label: "v3", or "v4 · writing" while the turn writes the next one.
+    package var versionLabel: String? {
+        if selectedVersion == nil, liveDraft != nil { return "v\((versions.last?.version ?? 0) + 1) · writing" }
+        return selectedArtifact.map { "v\($0.version)" }
     }
 
     /// Comments go on the latest stored version, shown as stored: not an
@@ -74,16 +102,29 @@ package final class ArtifactPanelModel {
         return selectedArtifact?.id == latest.id
     }
 
-    /// Feed with the streaming message's drafts (`parse(…, final: false).artifacts`).
-    package func applyStreaming(_ drafts: [ArtifactDraft]) {
+    /// Feed with the streaming message's drafts (`parse(…, final: false).artifacts`); `liveTextCut` is the message's
+    /// `textCut` (it concerns only the draft still open at the cut).
+    package func applyStreaming(_ drafts: [ArtifactDraft], liveTextCut: Bool = false) {
         guard let draft = drafts.last(where: { $0.key == key }) else { return }
         liveDraft = draft
+        self.liveTextCut = liveTextCut && !draft.isComplete
+        justUpdatedTo = nil
     }
 
-    /// The turn ended and its artifacts are persisted: drop the draft, show the stored version.
+    /// The turn ended and its artifacts are persisted: drop the draft, show the stored version. When the panel
+    /// showed an older stored version while the new one was written, `justUpdatedTo` names the new one.
     package func turnFinished() {
+        let shownWhileWriting = writing?.previousVersion
         liveDraft = nil
+        liveTextCut = false
         reload()
+        if let before = shownWhileWriting, let after = versions.last?.version, after > before {
+            justUpdatedTo = after
+        }
+    }
+
+    package func clearUpdateNote() {
+        justUpdatedTo = nil
     }
 
     package func beginEdit() {
