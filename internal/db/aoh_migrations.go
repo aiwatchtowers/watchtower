@@ -15,10 +15,9 @@ import (
 )
 
 // The always-on hub's own goose run (AOH Phase 1 plan Task 7, P13 (c)): the
-// SQL files in aoh_migrations/ and the Go migrations in aoh_run_columns.go
-// and aoh_host_origin.go,
-// numbered from 1, recorded in their own
-// version table. Main's run (goose_db_version) never sees these versions, so
+// SQL files in aoh_migrations/ and the Go migrations in aoh_run_columns.go,
+// aoh_host_origin.go and aoh_action_origin.go, numbered from 1, recorded in
+// their own version table. Main's run (goose_db_version) never sees these versions, so
 // an upstream migration added after an AOH one is neither refused as out of
 // order nor given the same number. migrate runs this right after main's Up,
 // under the same gooseMu and <db>.migrate.lock.
@@ -48,7 +47,7 @@ func (db *DB) aohProvider() (*goose.Provider, error) {
 	p, err := goose.NewProvider(goose.DialectSQLite3, db.DB, aohMigrationsFS,
 		goose.WithTableName(aohVersionTable),
 		goose.WithDisableGlobalRegistry(true),
-		goose.WithGoMigrations(aohRunColumnsMigration(), aohHostOriginMigration()))
+		goose.WithGoMigrations(aohRunColumnsMigration(), aohHostOriginMigration(), aohActionOriginMigration()))
 	if err != nil {
 		return nil, fmt.Errorf("loading aoh migrations: %w", err)
 	}
@@ -184,6 +183,7 @@ func loadAOHMigrations() ([]migration, error) {
 	}{
 		{aohRunColumnsFile, aohRunColumnsVersion, aohRunColumnsSQL()},
 		{aohHostOriginFile, aohHostOriginVersion, aohHostOriginSQL()},
+		{aohActionOriginFile, aohActionOriginVersion, aohActionOriginSQL()},
 	} {
 		out = append(out, migration{
 			file:    g.file,

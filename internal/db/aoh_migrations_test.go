@@ -20,8 +20,8 @@ import (
 )
 
 // aohTables are the tables the AOH run's first migration creates.
-// aohShipVersion is the newest AOH version (00008_aoh_watermarks.sql, #3122; 7 is the relay purge's).
-const aohShipVersion = 8
+// aohShipVersion is the newest AOH version (00009_aoh_action_origin.go; 8 is the watermarks, #3122).
+const aohShipVersion = 9
 
 var aohTables = []string{"handback_log", "handback_applying", "handback_applied", "handback_account_map", "handback_row_order"}
 
@@ -39,6 +39,7 @@ func requireAOHTables(t *testing.T, d *DB) {
 		{"targets", "host"}, {"targets", "origin_id"},
 		{"automation_outputs", "host"}, {"automation_outputs", "origin_id"},
 		{"pipeline_steps", "host"}, {"pipeline_steps", "origin_id"},
+		{"agent_actions", "host"}, {"agent_actions", "origin_id"},
 	} {
 		var n int
 		require.NoError(t, d.QueryRow(`SELECT count(*) FROM pragma_table_info(?) WHERE name = ?`, tc.table, tc.column).Scan(&n))
@@ -221,7 +222,7 @@ func TestAOHAlteredTablesNotRebuiltUpstream(t *testing.T) {
 			}
 		}
 	}
-	require.ElementsMatch(t, []string{"automation_outputs", "automation_runs", "llm_calls", "pipeline_runs", "pipeline_steps", "targets"}, slices.Collect(maps.Keys(altered)))
+	require.ElementsMatch(t, []string{"agent_actions", "automation_outputs", "automation_runs", "llm_calls", "pipeline_runs", "pipeline_steps", "targets"}, slices.Collect(maps.Keys(altered)))
 	aohNames := aohOwnedNamesRe()
 	for _, m := range migs {
 		if m.aoh || m.version <= aohMainBaseline {
@@ -241,10 +242,10 @@ func TestAOHAlteredTablesNotRebuiltUpstream(t *testing.T) {
 // table (ADD or ADD COLUMN).
 func aohOwnedNamesRe() *regexp.Regexp {
 	alts := []string{`\bhandback_[a-z_]+\b`, `\bidx_handback_log_[a-z_]+\b`, `\bowner_actions\b`}
-	for _, ix := range append(slices.Clone(aohRunIndexes), aohHostOriginIndexes...) {
+	for _, ix := range slices.Concat(aohRunIndexes, aohHostOriginIndexes, aohActionOriginIndexes) {
 		alts = append(alts, `\b`+ix.name+`\b`)
 	}
-	for _, c := range append(slices.Clone(aohRunColumns), aohHostOriginColumns...) {
+	for _, c := range slices.Concat(aohRunColumns, aohHostOriginColumns, aohActionOriginColumns) {
 		alts = append(alts, `ALTER\s+TABLE\s+"?`+c.table+`"?\s+ADD\s+(COLUMN\s+)?"?`+c.column+`\b`)
 	}
 	return regexp.MustCompile(`(?i)(` + strings.Join(alts, "|") + `)`)
@@ -381,5 +382,38 @@ func TestAOHJournalTablesRepairable(t *testing.T) {
 	defer d.Close()
 	for _, name := range []string{"handback_applying", "handback_account_map"} {
 		require.Equal(t, 1, countWhere(t, d, `SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?`, name), name)
+	}
+}
+
+// TestAOHActionOriginSurvivesRestart (version 9): a file opened before the
+// migration keeps its agent actions as local rows (no backfill), a restart
+// finds the file current, and a version 9 left pending (the host closed
+// between a repair that already added host and the version record) adds
+// only what is absent on the next Open and keeps the rows.
+func TestAOHActionOriginSurvivesRestart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "w.db")
+	d, err := Open(path)
+	require.NoError(t, err)
+	p, err := d.aohProvider()
+	require.NoError(t, err)
+	_, err = p.DownTo(context.Background(), aohActionOriginVersion-1)
+	require.NoError(t, err)
+	require.Zero(t, countWhere(t, d, `SELECT count(*) FROM pragma_table_info('agent_actions') WHERE name = 'origin_id'`), "down removes the columns")
+	_, err = d.Exec(`INSERT INTO agent_actions (id, tool, args_json) VALUES (7, 'create_target', '{}')`)
+	require.NoError(t, err)
+	_, err = d.Exec(`ALTER TABLE agent_actions ADD COLUMN host TEXT NOT NULL DEFAULT ''`) // a repair made while 9 was pending
+	require.NoError(t, err)
+	require.NoError(t, d.Close())
+
+	for range 2 { // the migration's Open, then a plain restart
+		d, err = Open(path)
+		require.NoError(t, err)
+		current, err := d.aohCurrent()
+		require.NoError(t, err)
+		require.True(t, current)
+		require.Equal(t, 1, countWhere(t, d, `SELECT count(*) FROM pragma_table_info('agent_actions') WHERE name = 'origin_id'`))
+		require.Equal(t, 1, countWhere(t, d, `SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_agent_actions_host_origin'`))
+		require.Equal(t, 1, countWhere(t, d, `SELECT count(*) FROM agent_actions WHERE id = 7 AND host = '' AND origin_id IS NULL`), "an existing row becomes local")
+		require.NoError(t, d.Close())
 	}
 }
