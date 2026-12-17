@@ -3,7 +3,6 @@ package chatstore
 import (
 	"context"
 	"testing"
-	"time"
 
 	"watchtower/internal/db"
 
@@ -15,7 +14,7 @@ import (
 type formBegin func(s *Store, conv int64, text *string, turn string, files []int64) (*EmbeddedTurn, error)
 
 // formChats are the two Watchman chats with their entry and a fresh chat
-// (the goal chat with one pending file, the console with none).
+// (the goal chat with one pending file; the keyed goal chat with one too).
 func formChats(ctx context.Context) map[string]struct {
 	begin formBegin
 	chat  func(t *testing.T, d *db.DB) (conv, file int64)
@@ -30,12 +29,12 @@ func formChats(ctx context.Context) map[string]struct {
 			},
 			chat: goalChatWithFile,
 		},
-		db.OrchestratorContextType: {
+		keyedGoal: {
 			begin: func(s *Store, conv int64, text *string, turn string, files []int64) (*EmbeddedTurn, error) {
-				return s.BeginOrchestratorTurnWithFiles(ctx, conv, text, turn, "claude", consoleAccess, 0, files)
+				return s.BeginOrchestratorTurnWithFiles(ctx, conv, text, turn, "claude", goalMacAccess, files)
 			},
 			chat: func(t *testing.T, d *db.DB) (int64, int64) {
-				conv := newConsole(t, d)
+				conv := newKeyedGoalChat(t, d)
 				file, err := SaveAttachment(ctx, d, t.TempDir(), conv, "shot.png", AttachmentKind{"image", "image/png"}, []byte("png"), 1)
 				require.NoError(t, err)
 				return conv, file
@@ -67,7 +66,7 @@ func turnKeys(t *testing.T, d *db.DB, conv int64) int {
 // reply under it, and the leaf moves to the reply; the edited message's
 // files are sent again and stay linked to it (#3014 D4b). The rows are in
 // the database when the start returns, before the provider is spawned. A
-// console edit records a new turn key with this turn's own access.
+// keyed edit records a new turn key with this turn's own access.
 func TestEmbeddedTurn_EditLinksASiblingAndMovesTheLeaf(t *testing.T) {
 	ctx := context.Background()
 	for name, c := range formChats(ctx) {
@@ -116,7 +115,7 @@ func TestEmbeddedTurn_EditLinksASiblingAndMovesTheLeaf(t *testing.T) {
 			require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM chat_attachments WHERE message_id = ?`, root.OwnerID).Scan(&own))
 			assert.Equal(t, 1, own, "the edit names the file in a row of its own")
 
-			if name == db.OrchestratorContextType {
+			if name == keyedGoal {
 				for _, turn := range []struct {
 					id    string
 					owner int64
@@ -125,7 +124,7 @@ func TestEmbeddedTurn_EditLinksASiblingAndMovesTheLeaf(t *testing.T) {
 					require.NoError(t, err)
 					require.True(t, found, turn.id)
 					assert.Equal(t, turn.owner, rec.OwnerMessageID)
-					assert.Equal(t, consoleAccess, rec.Access, "the edit's own access")
+					assert.Equal(t, goalMacAccess, rec.Access, "the edit's own access")
 				}
 			}
 		})
@@ -136,7 +135,7 @@ func ptrTo(s string) *string { return &s }
 
 // TestEmbeddedTurn_RegenerateIsASiblingReply: a regenerate writes no owner
 // row; its reply hangs under the owner of the reply it replaces, the leaf
-// moves to it, and the owner's files are sent again. A console regenerate
+// moves to it, and the owner's files are sent again. A keyed regenerate
 // records a turn key copied from the replaced reply's turn (as Retry). A
 // later Retry reruns the regenerated reply's owner, not the newest owner
 // row of another branch.
@@ -169,21 +168,21 @@ func TestEmbeddedTurn_RegenerateIsASiblingReply(t *testing.T) {
 			require.Len(t, et.Attachments, 1, "the owner's file is sent again")
 			require.NoError(t, et.Finalize("error", nil))
 
-			if name == db.OrchestratorContextType {
+			if name == keyedGoal {
 				rec, found, err := db.OrchestratorTurn(d, conv, "t3")
 				require.NoError(t, err)
 				require.True(t, found)
 				assert.Equal(t, one.OwnerID, rec.OwnerMessageID)
-				assert.Equal(t, consoleAccess, rec.Access, "the replaced turn's access")
+				assert.Equal(t, goalMacAccess, rec.Access, "the replaced turn's access")
 			}
 
 			// A Retry of the regenerated reply reruns its owner.
-			owner, err := RetryOwner(ctx, d, conv, et.MessageID)
+			owner, err := RetryOwner(ctx, d, conv)
 			require.NoError(t, err)
 			assert.Equal(t, one.OwnerID, owner)
 			var retry *EmbeddedTurn
-			if name == db.OrchestratorContextType {
-				retry, err = s.BeginOrchestratorTurnWithFiles(ctx, conv, nil, "t4", "claude", consoleAccess, et.MessageID, nil)
+			if name == keyedGoal {
+				retry, err = s.BeginOrchestratorTurnWithFiles(ctx, conv, nil, "t4", "claude", goalMacAccess, nil)
 			} else {
 				retry, err = c.begin(s, conv, nil, "t4", nil)
 			}
@@ -392,8 +391,8 @@ func TestEmbeddedTurn_FileOnlyEditKeepsItsFiles(t *testing.T) {
 			// A Retry with no text of the failed edit resends its files.
 			rs := New(d, db.ChatLeaseHub, "hub-1", WithRetryWithoutText())
 			var retry *EmbeddedTurn
-			if name == db.OrchestratorContextType {
-				retry, err = rs.BeginOrchestratorTurnWithFiles(ctx, conv, nil, "t3", "claude", consoleAccess, edit.MessageID, nil)
+			if name == keyedGoal {
+				retry, err = rs.BeginOrchestratorTurnWithFiles(ctx, conv, nil, "t3", "claude", goalMacAccess, nil)
 			} else {
 				retry, err = c.begin(rs, conv, nil, "t3", nil)
 			}
@@ -425,43 +424,6 @@ func TestEmbeddedTurn_RegenerateOfALegacyRetryIsItsSibling(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, parentIDOf(t, d, 52), parentIDOf(t, d, et.MessageID), "a sibling of the replaced reply")
 	assert.Equal(t, []int64{50, 51, et.MessageID}, pathIDs(t, d, conv))
-}
-
-// TestEmbeddedTurn_EditRefusedWhenRetentionMovedItsParent: retention that
-// deletes the edited message's parent between the compose and the start
-// re-roots the message, so the edit would land as a root whose prompt still
-// held the deleted history. The start compares the row the compose replayed
-// from and refuses (ErrBranchMoved), writing nothing (#3014 D3b/D4b, codex
-// round 1).
-func TestEmbeddedTurn_EditRefusedWhenRetentionMovedItsParent(t *testing.T) {
-	ctx := context.Background()
-	d, s, _ := newStore(t)
-	conv := newConsole(t, d)
-	for i, text := range []string{"first", "second"} {
-		et, err := s.BeginOrchestratorTurnWithFiles(ctx, conv, ptrTo(text), "t"+text, "claude", consoleAccess, 0, nil)
-		require.NoError(t, err)
-		require.NoError(t, et.Finalize("complete", nil))
-		if i == 0 {
-			_, err = d.Exec(`UPDATE chat_messages SET created_at = 1 WHERE id IN (?, ?)`, et.OwnerID, et.MessageID)
-			require.NoError(t, err)
-		}
-	}
-	var second int64
-	require.NoError(t, d.QueryRow(`SELECT MAX(id) FROM chat_messages WHERE conversation_id = ? AND role = 'user'`, conv).Scan(&second))
-	form := TurnForm{EditOf: second}
-	from, anchor, err := FormStart(ctx, d, conv, form, ptrTo("second, better"), 0)
-	require.NoError(t, err)
-	require.NotEqual(t, db.ChatPathNone, from, "the compose replays the first turn")
-
-	n, err := d.DeleteOrchestratorHistoryBefore(ctx, time.Now().Add(-time.Hour))
-	require.NoError(t, err)
-	require.EqualValues(t, 2, n)
-	before, keys := convRows(t, d, conv), turnKeys(t, d, conv)
-	_, err = New(d, db.ChatLeaseHub, "hub-1", WithTurnForm(form, from), WithTreeAnchor(anchor)).
-		BeginOrchestratorTurnWithFiles(ctx, conv, ptrTo("second, better"), "t3", "claude", consoleAccess, 0, nil)
-	require.ErrorIs(t, err, ErrBranchMoved)
-	assert.Equal(t, before, convRows(t, d, conv), "nothing was written")
-	assert.Equal(t, keys, turnKeys(t, d, conv), "no turn key")
 }
 
 // TestEmbeddedTurn_EditSendsItsFilesInThePrecheckOrder: an edit that adds a

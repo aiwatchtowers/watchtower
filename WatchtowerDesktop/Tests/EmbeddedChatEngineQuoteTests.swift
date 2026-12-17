@@ -101,9 +101,9 @@ final class EmbeddedChatEngineQuoteTests: XCTestCase {
         XCTAssertEqual(engine.quotes.map(\.quote), ["two"])
     }
 
-    func testBothWatchmanChatsTakeQuotes() {
+    /// The goal chat takes quotes (the console that also did went in #3058).
+    func testWatchmanGoalChatTakesQuotes() {
         XCTAssertTrue(WatchmanChatSurface.spec(target: 1, conversationID: 5).quotes)
-        XCTAssertTrue(OrchestratorChatSurface.spec(workbenchID: 7, conversationID: 5).quotes)
     }
 
     /// Cancelling a queued quoted send: the draft gets the typed words only, the quotes stay in the batch.

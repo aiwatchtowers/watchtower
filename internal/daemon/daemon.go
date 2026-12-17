@@ -44,7 +44,6 @@ import (
 	"watchtower/internal/automations/authoring"
 	"watchtower/internal/customtracks"
 	"watchtower/internal/logredact"
-	"watchtower/internal/orchestrator"
 	"watchtower/internal/reactioncmd"
 	"watchtower/internal/sessions"
 	"watchtower/internal/sync"
@@ -141,7 +140,6 @@ type Daemon struct {
 	watchmanLearnWake   chan struct{}                                  // the learner's wake, ticked with watchmanWakeCh (forwardWakes)
 	watchmanLearnCycle  chan struct{}                                  // each cycle's nudge to the learner (nudgeWatchmanLearner)
 	watchmanLearnFailed map[int64]bool                                 // workbenches whose learner pass failed, retried next cycle (learner goroutine only)
-	orchestratorNow     *orchestrator.NowRefresher                     // the Now paragraph's builds (SetOrchestratorNow); nil = not wired
 	orchestratorRetain  time.Time                                      // the last orchestrator retention run (cycle goroutine only)
 	automationScheduler AutomationRunner                               // nil = automations not wired
 	automationExecutor  AutomationRunner
@@ -236,6 +234,19 @@ type Daemon struct {
 	// run showed, waitingSeen the one its gate read this cycle (both ""
 	// until known); phaseWaitingForMe's goroutine only.
 	waitingShown, waitingSeen string
+
+	// llmRolledDay is the local YYYY-MM-DD of phaseLLMLedger's last
+	// successful llm_daily rollup; the ledger prune waits for today's.
+	// llmNow (nil = time.Now) and loc (nil = time.Local, the daemon's zone
+	// for local days) are seams for tests.
+	llmRolledDay string
+	llmNow       func() time.Time
+	loc          *time.Location
+	// rollupMu guards lastRollup, phaseAgentAnalytics' per-workbench state
+	// of the agent_log_daily rollup (in memory: a restart rolls up again,
+	// which rewrites only the days whose signature changed).
+	rollupMu   gosync.Mutex
+	lastRollup map[int64]rollupState
 
 	// ideasMu guards lastIdeas and lastIdeasLockSkip on every path: the Idea
 	// finder's gate reads them on the slot's goroutine and its primitive
@@ -677,9 +688,6 @@ func (d *Daemon) Run(ctx context.Context) error {
 	defer stopMessages()
 	stopSessionCleanup := d.startSessionCleanup(ctx)
 	defer stopSessionCleanup()
-	if r := d.orchestratorNow; r != nil {
-		defer r.Close() // a Refresh build in hand is cancelled and waited for
-	}
 
 	// Calendars first on startup: a calendar sync takes seconds, while the
 	// first cycle's Slack sync of a fresh install takes minutes and runSync
@@ -845,8 +853,8 @@ func (d *Daemon) runSync(ctx, fetchCtx context.Context) {
 	d.phaseKnowledgeIndex(ctx)
 	// Watchman's learning, profiles and weekly backtest (background AI).
 	d.phaseWatchmanAI(ctx)
-	// The Watchman tab's Now paragraphs (background AI) and its chat's
-	// 14-day retention (mechanical).
+	// The old console chats' 14-day retention and the settle of interrupted
+	// goal chat actions (both mechanical).
 	d.orchestratorPhases(ctx, time.Now())
 	// After the knowledge index: the fill is mechanical (no AI) and needs no
 	// fresh sync — Slack sync's own writes already reach the new index

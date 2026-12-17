@@ -23,7 +23,7 @@ The AOH's schema lives in a goose run of its own, so an upstream migration can n
 | `JournalOwner` | holder inserts; the owner's state (read, done, dismissed) is edited on either host and merged by relay order |
 | `HostScoped` | each host's own ledger (`pipeline_runs`, `llm_calls` and their children), keyed by `(host, origin_id)` or `call_id`; `automation_runs` and its children keep `(host, origin_id)` keys but are `Journal` since Task 21 (below) |
 | `Config` | the primary's settings, published in the config record |
-| `HostLocal` | stays on its host: account grants, meters, caches, the journal machinery |
+| `HostLocal` | stays on its host: account grants, meters, caches, the journal machinery, and `llm_daily` (each host rolls up its own `llm_calls`, imported peer calls included, so shipping it would count them twice) |
 | `Never` | private or workbench data (AOH-03); the `Deny` prefixes win over everything |
 
 A shipped table lists its columns (`Columns`) and the ones that never ship (`Denied`); the two cover the table exactly, generated columns included (`messages.ts_unix` is denied: the receiver computes its own), so a new column fails `TestAOHColumnAllowListCoversSchema` until someone decides it. The other fields of a `TableSpec`:

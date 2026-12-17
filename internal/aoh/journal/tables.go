@@ -1088,15 +1088,18 @@ var Tables = map[string]TableSpec{
 		Columns:    []string{"user_id", "created_at"},
 	},
 	// Per-host state: each host keeps its own.
-	"calendar_accounts":         {Class: HostLocal}, // per-host grants (§5.1); no watermark to project
-	"email_accounts":            {Class: HostLocal}, // per-host grants (§5.1); watermarks in Projections
-	"google_accounts":           {Class: HostLocal}, // per-host grants (§5.1); watermarks in Projections
-	"jira_accounts":             {Class: HostLocal}, // per-host grants (§5.1); watermarks in Projections
-	"linear_accounts":           {Class: HostLocal}, // per-host grants (§5.1); watermarks in Projections
-	"slack_accounts":            {Class: HostLocal}, // per-host grants (§5.1); watermarks in Projections
-	"slack_app_setups":          {Class: HostLocal}, // Mac-side app creation state
-	"slack_live_status":         {Class: HostLocal}, // per-host connector state
-	"codex_plan_usage_samples":  {Class: HostLocal}, // meters of this host's own logins
+	"calendar_accounts":        {Class: HostLocal}, // per-host grants (§5.1); no watermark to project
+	"email_accounts":           {Class: HostLocal}, // per-host grants (§5.1); watermarks in Projections
+	"google_accounts":          {Class: HostLocal}, // per-host grants (§5.1); watermarks in Projections
+	"jira_accounts":            {Class: HostLocal}, // per-host grants (§5.1); watermarks in Projections
+	"linear_accounts":          {Class: HostLocal}, // per-host grants (§5.1); watermarks in Projections
+	"slack_accounts":           {Class: HostLocal}, // per-host grants (§5.1); watermarks in Projections
+	"slack_app_setups":         {Class: HostLocal}, // Mac-side app creation state
+	"slack_live_status":        {Class: HostLocal}, // per-host connector state
+	"codex_plan_usage_samples": {Class: HostLocal}, // meters of this host's own logins
+	// per-day rollup of this host's llm_calls, imported peer calls included;
+	// derived, so shipping it would count the peer's calls twice
+	"llm_daily":                 {Class: HostLocal},
 	"codex_plan_usage_status":   {Class: HostLocal}, // meters of this host's own logins
 	"plan_usage_samples":        {Class: HostLocal}, // meters of this host's own logins
 	"plan_usage_status":         {Class: HostLocal}, // meters of this host's own logins

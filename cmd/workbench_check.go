@@ -769,9 +769,16 @@ func readHookInputLimit[T any](ctx context.Context, stdin io.Reader, limit int64
 	}
 }
 
+// stopHookBoardSection is the watchtower-workbench section the Stop hook
+// sends the agent to; the v31 body leaves it out, so the agent reads it on
+// demand with load_skill (spec 2026-12-17). A folder that kept an edited older
+// skill still has it in its own text, so the reason names both.
+const stopHookBoardSection = "Keeping the board in step with git"
+
 func stopHookReason(id int64, findings []workbenchcheck.Finding) string {
 	lines := []string{fmt.Sprintf("Watchtower: the board of workbench %d disagrees with git. Fix the board before you finish "+
-		"(update_target; the %s skill's \"Keeping the board in step with git\"):", id, devpack.WorkbenchSkillName)}
+		"(update_target; the skill's section %q, from your skill text or with load_skill %s, section %q):",
+		id, stopHookBoardSection, devpack.WorkbenchSkillName, stopHookBoardSection)}
 	for i, f := range findings {
 		if i == stopHookMaxFindings {
 			lines = append(lines, fmt.Sprintf("- … %d more (watchtower workbench check --workbench %d)", len(findings)-i, id))

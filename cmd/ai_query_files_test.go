@@ -121,8 +121,8 @@ func TestHandTurnFiles_NoFilesLeavesTheProviderAlone(t *testing.T) {
 }
 
 // TestAIQuery_AttachmentFlagNeedsAPersistedTurn: --attachment rides only a
-// persisted turn — a Watchman goal's or the project console's (#3014 A1) —
-// and its argv carries ids only (CHAT-04).
+// persisted turn, a Watchman goal's, and its argv carries ids only
+// (CHAT-04). The project console is gone (#3058).
 func TestAIQuery_AttachmentFlagNeedsAPersistedTurn(t *testing.T) {
 	cases := []struct {
 		argv []string
@@ -130,7 +130,6 @@ func TestAIQuery_AttachmentFlagNeedsAPersistedTurn(t *testing.T) {
 	}{
 		{[]string{"--attachment", "7"}, "--attachment needs --persist"},
 		{[]string{"--persist", "--events", "v2", "--conversation", "3", "--turn", "t1", "--compose", "watchman_goal", "--attachment", "7", "--attachment", "8"}, ""},
-		{[]string{"--persist", "--events", "v2", "--conversation", "3", "--turn", "t1", "--compose", "orchestrator", "--attachment", "7", "--attachment", "8"}, ""},
 	}
 	for _, c := range cases {
 		t.Run(c.want+strings.Join(c.argv, " "), func(t *testing.T) {
@@ -151,8 +150,9 @@ func TestAIQuery_AttachmentFlagNeedsAPersistedTurn(t *testing.T) {
 // takes row ids only (CHAT-04: a file's name, path or bytes never ride
 // argv); a name or a path is refused by the flag parser itself.
 func TestChat04_AIQueryAttachmentArgvCarriesIdsOnly(t *testing.T) {
-	// The project console's turn takes the same ids (#3014 A1); subtests run
-	// first: resetAIQueryFlags resets in its cleanup, after the subtests.
+	// The argv check holds whatever --compose names, the retired console's
+	// (#3058, refused later as gone) included; subtests run first:
+	// resetAIQueryFlags resets in its cleanup, after the subtests.
 	t.Run("console", func(t *testing.T) {
 		resetAIQueryFlags(t)
 		require.NoError(t, aiQueryCmd.ParseFlags([]string{"--persist", "--events", "v2", "--conversation", "3", "--turn", "t1",
@@ -226,13 +226,17 @@ func TestQueryInput_EmptyPromptNeedsFiles(t *testing.T) {
 	_, _, err = queryInput(nil, strings.NewReader(retry))
 	assert.Error(t, err, "a Retry sends no new files")
 
-	for _, kind := range []string{db.WatchmanGoalContextType, db.OrchestratorContextType} {
-		aiFlagAttachments, aiFlagCompose = nil, kind
-		_, _, err = queryInput(nil, strings.NewReader(retry))
-		require.NoError(t, err, "a Retry of %s with no text", kind)
-		assert.True(t, aiQueryRetryWithoutText, kind)
-		_, _, err = queryInput(nil, strings.NewReader(`{"prompt":"hi"}`))
-		require.NoError(t, err)
-		assert.False(t, aiQueryRetryWithoutText, "a Retry with text")
-	}
+	aiFlagAttachments, aiFlagCompose = nil, db.WatchmanGoalContextType
+	_, _, err = queryInput(nil, strings.NewReader(retry))
+	require.NoError(t, err, "a Retry of the goal chat with no text")
+	assert.True(t, aiQueryRetryWithoutText)
+	_, _, err = queryInput(nil, strings.NewReader(`{"prompt":"hi"}`))
+	require.NoError(t, err)
+	assert.False(t, aiQueryRetryWithoutText, "a Retry with text")
+
+	// The project console was removed (#3058): its chat takes no files, so
+	// a Retry with no text is a lost prompt there.
+	aiFlagCompose = db.OrchestratorContextType
+	_, _, err = queryInput(nil, strings.NewReader(retry))
+	assert.ErrorContains(t, err, "the query has no prompt")
 }

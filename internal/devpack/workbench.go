@@ -183,6 +183,15 @@ func WorkbenchSkill() (name string, body []byte) {
 	return WorkbenchSkillName, b
 }
 
+//go:embed workbenchguide/watchtower-workbench.md
+var workbenchGuide []byte
+
+// WorkbenchGuide returns the sections of the watchtower-workbench skill that
+// its body leaves out. They are never installed into a folder: the agent reads
+// them on demand through load_skill's section, from the same binary that wrote
+// the skill, so the two always match.
+func WorkbenchGuide() []byte { return workbenchGuide }
+
 // workbenchSkill wraps WorkbenchSkill in the pack's Skill shape, so the
 // workbench install reuses the same DEV-04 decision (installSkill/planFor) as
 // the pack.

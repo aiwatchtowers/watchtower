@@ -1124,11 +1124,38 @@ func TestCheckQueryCompose_WatchmanTurnFlags(t *testing.T) {
 	tune := newComposeEnv(t, false)
 	ev := refusedBeforeStart(t, tune, runQuery(t, query(t, "Hi", ptr("Hi"), ""),
 		tune.args(tune.conv, "t1", "--turn-origin", orchestrator.OriginMac)...))
-	assert.Contains(t, ev.Message, "--turn-origin, --turn-grants and --turn-sent-at need --compose orchestrator or watchman_goal")
+	assert.Contains(t, ev.Message, "--turn-origin, --turn-grants and --turn-sent-at need --compose watchman_goal")
+}
+
+// TestComposeOrchestrator_RemovedSaysSo: the project console is gone
+// (#3058). `ai query --compose orchestrator` refuses with its own line on
+// stderr, exits non-zero and writes nothing.
+func TestComposeOrchestrator_RemovedSaysSo(t *testing.T) {
+	e := newComposeEnv(t, false)
+	conv := e.newChat(t, db.OrchestratorContextType, "7")
+	args := e.args(conv, "t1")
+	args[len(args)-1] = db.OrchestratorContextType
+	p := startCLI(t, args...)
+	// The refusal comes before stdin is read: no payload, so a write never
+	// races the child's exit (EPIPE).
+	require.NoError(t, p.stdin.Close())
+	for line := range p.lines {
+		var ev chat.Event
+		require.NoError(t, json.Unmarshal([]byte(line), &ev), line)
+		assert.NotEqual(t, chat.EventStarted, ev.Type)
+	}
+	assert.NotZero(t, exitCode(p.wait()), "a non-zero exit")
+	assert.Contains(t, p.stderr.String(),
+		"the project console was removed (#3058); talk to Watchman in a session's goal chat")
+	var messages, turns int
+	require.NoError(t, e.d.QueryRow(`SELECT COUNT(*) FROM chat_messages`).Scan(&messages))
+	require.NoError(t, e.d.QueryRow(`SELECT COUNT(*) FROM orchestrator_turns`).Scan(&turns))
+	assert.Zero(t, messages, "no chat_messages row")
+	assert.Zero(t, turns, "no orchestrator_turns row")
 }
 
 // TestCheckQueryCompose_CheckinFlags: --turn-origin and its two companions
-// belong to the console and the goal chat, except --turn-origin watchman,
+// belong to the goal chat (the console went in #3058), except --turn-origin watchman,
 // which is a Watchman check-in's (#3048 §3, §6) and comes only with
 // --checkin, which comes only with --compose watchman_goal and takes neither
 // companion; a check-in is a new turn of its own, never an edit, a
@@ -1140,12 +1167,10 @@ func TestCheckQueryCompose_CheckinFlags(t *testing.T) {
 		argv []string
 		want string
 	}{
-		{[]string{"--compose", "orchestrator", "--turn-origin", "phone", "--turn-grants", "none", "--turn-sent-at", slot}, ""},
-		{[]string{"--compose", "orchestrator", "--turn-origin", "mac"}, ""},
-		{[]string{"--turn-origin", "mac"}, "need --compose orchestrator or watchman_goal"},
+		{[]string{"--turn-origin", "mac"}, "need --compose watchman_goal"},
 		{[]string{"--compose", "watchman_goal", "--turn-origin", "mac"}, ""},
 		{[]string{"--compose", "watchman_goal", "--turn-grants", "none"}, ""},
-		{[]string{"--compose", "inbox_tuning", "--turn-sent-at", slot}, "need --compose orchestrator or watchman_goal"},
+		{[]string{"--compose", "inbox_tuning", "--turn-sent-at", slot}, "need --compose watchman_goal"},
 		// A check-in.
 		{[]string{"--compose", "watchman_goal", "--turn-origin", "watchman", "--checkin", slot}, ""},
 		{[]string{"--compose", "watchman_goal", "--turn-origin", "watchman", "--checkin", "2026-12-14T12:00:00+02:00"}, ""},

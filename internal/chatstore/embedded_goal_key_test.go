@@ -18,7 +18,7 @@ var (
 // keyedGoalTurn starts and completes a keyed goal chat turn with access.
 func keyedGoalTurn(t *testing.T, s *Store, conv int64, text, turn string, access db.OrchestratorTurnAccess) *EmbeddedTurn {
 	t.Helper()
-	et, err := s.BeginOrchestratorTurnWithFiles(context.Background(), conv, &text, turn, "claude", access, 0, nil)
+	et, err := s.BeginOrchestratorTurnWithFiles(context.Background(), conv, &text, turn, "claude", access, nil)
 	require.NoError(t, err)
 	require.NoError(t, et.Finalize("complete", nil))
 	return et
@@ -53,7 +53,7 @@ func TestGoalRegenerate_KeysWithTheAskingTurnsAccess(t *testing.T) {
 			from, anchor, err := FormStart(ctx, d, conv, TurnForm{RegenerateOf: one.MessageID}, nil, 0)
 			require.NoError(t, err)
 			re := New(d, db.ChatLeaseHub, "hub-1", WithTurnForm(TurnForm{RegenerateOf: one.MessageID}, from), WithTreeAnchor(anchor))
-			et, err := re.BeginOrchestratorTurnWithFiles(ctx, conv, nil, "t2", "claude", c.asks, 0, nil)
+			et, err := re.BeginOrchestratorTurnWithFiles(ctx, conv, nil, "t2", "claude", c.asks, nil)
 			require.NoError(t, err)
 			require.NoError(t, et.Finalize("complete", nil))
 
@@ -82,7 +82,7 @@ func TestGoalRegenerate_OfAnUnkeyedReplyKeysTheAskingTurn(t *testing.T) {
 	from, anchor, err := FormStart(ctx, d, conv, TurnForm{RegenerateOf: one.MessageID}, nil, 0)
 	require.NoError(t, err)
 	re := New(d, db.ChatLeaseHub, "hub-1", WithTurnForm(TurnForm{RegenerateOf: one.MessageID}, from), WithTreeAnchor(anchor))
-	et, err := re.BeginOrchestratorTurnWithFiles(ctx, conv, nil, "t2", "claude", goalPhoneAccess, 0, nil)
+	et, err := re.BeginOrchestratorTurnWithFiles(ctx, conv, nil, "t2", "claude", goalPhoneAccess, nil)
 	require.NoError(t, err)
 	require.NoError(t, et.Finalize("complete", nil))
 	rec, found := goalTurnKey(t, d, conv, "t2")
@@ -96,24 +96,16 @@ func TestGoalRegenerate_OfAnUnkeyedReplyKeysTheAskingTurn(t *testing.T) {
 // the phone.
 func TestGoalRetry_KeysWithTheAskingTurnsAccess(t *testing.T) {
 	ctx := context.Background()
-	for _, named := range []bool{true, false} {
-		t.Run(map[bool]string{true: "named", false: "unnamed"}[named], func(t *testing.T) {
-			d, s, _ := newStore(t)
-			conv, _ := goalChatWithFile(t, d)
-			one := keyedGoalTurn(t, s, conv, "first", "t1", goalMacAccess)
-			var reply int64
-			if named {
-				reply = one.MessageID
-			}
-			et, err := s.BeginOrchestratorTurnWithFiles(ctx, conv, nil, "t2", "claude", goalPhoneAccess, reply, nil)
-			require.NoError(t, err)
-			assert.Equal(t, one.OwnerID, parentIDOf(t, d, et.MessageID).Int64)
-			require.NoError(t, et.Finalize("complete", nil))
-			rec, found := goalTurnKey(t, d, conv, "t2")
-			require.True(t, found)
-			assert.Equal(t, db.OrchestratorTurnRecord{OwnerMessageID: one.OwnerID, Access: goalPhoneAccess}, rec)
-		})
-	}
+	d, s, _ := newStore(t)
+	conv, _ := goalChatWithFile(t, d)
+	one := keyedGoalTurn(t, s, conv, "first", "t1", goalMacAccess)
+	et, err := s.BeginOrchestratorTurnWithFiles(ctx, conv, nil, "t2", "claude", goalPhoneAccess, nil)
+	require.NoError(t, err)
+	assert.Equal(t, one.OwnerID, parentIDOf(t, d, et.MessageID).Int64)
+	require.NoError(t, et.Finalize("complete", nil))
+	rec, found := goalTurnKey(t, d, conv, "t2")
+	require.True(t, found)
+	assert.Equal(t, db.OrchestratorTurnRecord{OwnerMessageID: one.OwnerID, Access: goalPhoneAccess}, rec)
 }
 
 // TestGoalRetry_WithNoOwnerStartsUnkeyed: a goal chat Retry whose reply has
@@ -132,7 +124,7 @@ func TestGoalRetry_WithNoOwnerStartsUnkeyed(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, convRows(t, d, conv), "the ownerless reply survives")
 
-	et, err := s.BeginOrchestratorTurnWithFiles(ctx, conv, nil, "t2", "claude", goalPhoneAccess, one.MessageID, nil)
+	et, err := s.BeginOrchestratorTurnWithFiles(ctx, conv, nil, "t2", "claude", goalPhoneAccess, nil)
 	require.NoError(t, err, "the Retry starts")
 	assert.Equal(t, one.MessageID, parentIDOf(t, d, et.MessageID).Int64, "under the surviving reply, the leaf")
 	require.NoError(t, et.Finalize("complete", nil))
@@ -160,11 +152,7 @@ func TestGoalRerun_FailedKeyWritesNothing(t *testing.T) {
 				require.NoError(t, err)
 				start = New(d, db.ChatLeaseHub, "hub-1", WithTurnForm(TurnForm{RegenerateOf: one.MessageID}, from), WithTreeAnchor(anchor))
 			}
-			retryReply := one.MessageID
-			if regenerate {
-				retryReply = 0
-			}
-			_, err := start.BeginOrchestratorTurnWithFiles(ctx, conv, nil, "taken", "claude", goalPhoneAccess, retryReply, nil)
+			_, err := start.BeginOrchestratorTurnWithFiles(ctx, conv, nil, "taken", "claude", goalPhoneAccess, nil)
 			require.ErrorContains(t, err, "recording orchestrator turn", "the key's write fails")
 			assert.Equal(t, rows, convRows(t, d, conv), "no reply row")
 			assert.Equal(t, leaf, leafIDOf(t, d, conv), "the leaf stays")
@@ -188,13 +176,11 @@ func TestGoalRetry_OfAQuotaStoppedReplyIsRefused(t *testing.T) {
 			_, err := d.Exec(`UPDATE chat_messages SET status = ?, error_code = 'quota_exhausted' WHERE id = ?`, status, one.MessageID)
 			require.NoError(t, err)
 
-			_, err = RetryOwner(ctx, d, conv, one.MessageID)
+			_, err = RetryOwner(ctx, d, conv)
 			require.ErrorIs(t, err, ErrQuotaStopped)
 			before := convRows(t, d, conv)
-			for _, reply := range []int64{one.MessageID, 0} {
-				_, err = s.BeginOrchestratorTurnWithFiles(ctx, conv, nil, "t2", "claude", goalPhoneAccess, reply, nil)
-				require.ErrorIs(t, err, ErrQuotaStopped, "reply %d", reply)
-			}
+			_, err = s.BeginOrchestratorTurnWithFiles(ctx, conv, nil, "t2", "claude", goalPhoneAccess, nil)
+			require.ErrorIs(t, err, ErrQuotaStopped)
 			_, err = s.BeginEmbedded(ctx, conv, nil, "t2", "claude")
 			require.ErrorIs(t, err, ErrQuotaStopped, "the unkeyed start too")
 			assert.Equal(t, before, convRows(t, d, conv), "nothing was written")
@@ -203,7 +189,7 @@ func TestGoalRetry_OfAQuotaStoppedReplyIsRefused(t *testing.T) {
 
 			_, err = d.Exec(`UPDATE chat_messages SET error_code = 'provider_error' WHERE id = ?`, one.MessageID)
 			require.NoError(t, err)
-			et, err := s.BeginOrchestratorTurnWithFiles(ctx, conv, nil, "t2", "claude", goalPhoneAccess, one.MessageID, nil)
+			et, err := s.BeginOrchestratorTurnWithFiles(ctx, conv, nil, "t2", "claude", goalPhoneAccess, nil)
 			require.NoError(t, err, "another error is retried")
 			require.NoError(t, et.Finalize("complete", nil))
 		})

@@ -45,9 +45,7 @@ var writerLeaseInserts = map[string]bool{
 	"claim": false, "post_to_channel": false,
 	"watchman_goal_set": false, "watchman_instruction_set": false, "watchman_agent_line": false,
 	"start_project_session": false, "stop_session": false, "restart_session": false, "message_session": false,
-	"answer_ask": false, "hand_over": false, "take_back": false, "set_goal": false, "move_target": false,
-	"set_instructions": false, "set_board_columns": false, "set_watchman_setting": false, "add_hard_limit": false,
-	"set_project_goal": false, "undo": false, "close_session": false,
+	"answer_ask": false, "close_session": false,
 	"propose_tuning_edit": false, "propose_inbox_route": false,
 }
 

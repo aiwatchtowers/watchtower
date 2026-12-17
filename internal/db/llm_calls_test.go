@@ -422,3 +422,37 @@ func TestLLMCallAttemptLinkageSurvivesSpoolImport(t *testing.T) {
 		t.Fatal(operation, attempt, revision, provider, model)
 	}
 }
+
+// LLMOwnCost sums the watchtower and workbench surfaces in the window, never
+// chat, each call at its reported cost when non-zero, else its estimate.
+func TestLLMOwnCost(t *testing.T) {
+	d := openTestDB(t)
+	usd := func(v float64) *float64 { return &v }
+	call := func(id, at, surface string, reported, est *float64) llmusage.Call {
+		c := llmCall(id, at, surface, "p", "daemon", "haiku")
+		c.ReportedCostUSD, c.EstCostUSD = reported, est
+		return c
+	}
+	if err := d.InsertLLMCalls([]llmusage.Call{
+		call("o1", "2026-10-27T10:00:00Z", "watchtower", usd(1), usd(9)),
+		call("o2", "2026-10-27T11:00:00Z", "workbench", usd(0), usd(2)),
+		call("o3", "2026-10-27T12:00:00Z", "workbench", nil, nil),
+		call("o4", "2026-10-27T12:00:00Z", "chat", usd(50), nil),
+		call("o5", "2026-10-25T12:00:00Z", "watchtower", usd(40), nil),
+		call("o6", "2026-10-29T12:00:00Z", "watchtower", usd(40), nil),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	since := time.Date(2026, 10, 27, 0, 0, 0, 0, time.UTC)
+	got, err := d.LLMOwnCost(context.Background(), since, since.Add(24*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != 3 {
+		t.Fatalf("own cost = %v, want 3", got)
+	}
+	got, err = d.LLMOwnCost(context.Background(), since.Add(48*time.Hour), since.Add(72*time.Hour))
+	if err != nil || got != 40 {
+		t.Fatalf("own cost = %v, %v; want 40", got, err)
+	}
+}

@@ -1021,14 +1021,17 @@ One action kind carries Watchman's tower commands (`handlers/watchman_act.go`): 
 the command's generated request. `watchmanCommands` is a closed table command → grant (`permissions` or `chat`) and
 idempotency; `watchman.settings_set` and `watchman.merged` are in it, both `permissions` and idempotent, and a new command
 is one more row. The handler reads the device row at each call and passes the grants it holds in `tower.Origin.Grants`.
-The console chat's taps (#2811, orchestrator spec §6.6) are four more rows: `orchestrator.undo` and `orchestrator.confirm`
-need `permissions`, `orchestrator.clear` and `orchestrator.now_refresh` need `chat`; only `clear` is idempotent, so a hub
-stopped before the outcome of `undo`, `confirm` or `now_refresh` answers `outcome_unknown` instead of running it again.
+The console chat's four taps (#2811: `orchestrator.undo`, `.confirm`, `.clear`, `.now_refresh`) were removed by #3058, with
+the `orchestrator_chat` slice and the six `orchestrator.*` tower commands: a tap from an older phone answers `unsupported`
+("The project console was removed — talk to Watchman in a session's goal chat on your Mac"), as does a `tune_turn`
+in the `orchestrator` context. `watchman.merged` stays, and the hub still publishes `orchestrator_feed` (watchman and merge entries only, through a record allowlist) and
+`orchestrator_setup`. A phone ignores a leftover `orchestrator_chat` record: the Kit has no such kind, so it is stored and
+never shown.
 
 - **Refusals**, nothing written: a missing grant `device_not_allowed`; an unreadable device row `write_failed`; a command
   outside the table, no tower or `MobileSync` `off` `not_supported`; unreadable params `invalid_params`. The tower's own
   refusal maps as for `inbox_act` (its sentence, `result.code`). `workbench_only` keeps the kind for the `watchman.*`
-  rows; any policy but `allowed` refuses an `orchestrator.*` row `not_supported` (the chat on the phone is off).
+  rows.
 - **No result when applied.** The processor repeats a stored outcome without asking the handler, so after a revoke it would
   still hand out what the result held (`prev`, the old goal).
 - **A 10-minute window** (`watchmanActMaxAge`, the whole kind): a save made while the Mac was away is answered `expired`

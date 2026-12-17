@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"testing"
 	"time"
 
@@ -14,11 +13,10 @@ import (
 	"watchtower/internal/hub/slices/sources"
 )
 
-// TestOrchestratorSlices_ChangeWatchRepublishes: the three orchestrator
-// kinds are database kinds of the change watch, and a Mac write by another
-// connection (a turn's message in the orchestrator chat) moves
-// data_version, so the next poll sees it and the rebuilt chat record
-// carries it.
+// TestOrchestratorSlices_ChangeWatchRepublishes: the orchestrator kinds are
+// database kinds of the change watch, and a Mac write by another connection
+// (a decision in the Watchman's log) moves data_version, so the next poll
+// sees it and the rebuilt feed record carries it.
 func TestOrchestratorSlices_ChangeWatchRepublishes(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "watchtower.db")
 	d, err := db.Open(path)
@@ -32,12 +30,12 @@ func TestOrchestratorSlices_ChangeWatchRepublishes(t *testing.T) {
 	}
 	wb, _ := res.LastInsertId()
 	db.SeedTestHomeFolders(t, d)
-	res, err = d.Exec(`INSERT INTO chat_conversations (title, context_type, context_id, created_at, updated_at) VALUES ('', ?, ?, 1, 1)`,
-		db.OrchestratorContextType, strconv.FormatInt(wb, 10))
+	res, err = d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, last_active_at)
+		VALUES (?, 'shell', 'Session', '/tmp/acme-web', '2026-12-10T12:00:00Z')`, wb)
 	if err != nil {
 		t.Fatal(err)
 	}
-	conv, _ := res.LastInsertId()
+	session, _ := res.LastInsertId()
 	r, err := db.OpenExisting(path, time.Second)
 	if err != nil {
 		t.Fatal(err)
@@ -51,18 +49,26 @@ func TestOrchestratorSlices_ChangeWatchRepublishes(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	clock := func() time.Time { return now }
 	watch := hubslices.NewChangeWatch(conn, sources.ChangeTables, clock, clock)
-	for _, k := range []hubslices.Kind{hubslices.KindOrchestratorFeed, hubslices.KindOrchestratorChat, hubslices.KindOrchestratorSetup} {
+	for _, k := range []hubslices.Kind{hubslices.KindOrchestratorFeed, hubslices.KindOrchestratorSetup} {
 		if !slices.Contains(watch.Kinds(), k) {
 			t.Fatalf("%s is not a database kind: %v", k, watch.Kinds())
 		}
 	}
-	src := sources.OrchestratorChat(d, sources.OrchestratorOptions{Grant: func() (bool, error) { return true, nil }, Now: clock})
+	src := sources.OrchestratorFeed(d, sources.OrchestratorOptions{Now: clock})
 	ctx := context.Background()
 	if _, err := watch.PollOnce(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.Exec(`INSERT INTO chat_messages (conversation_id, role, text, created_at, turn_id) VALUES (?, 'user', 'Move billing', ?, 'mac-1')`,
-		conv, float64(now.Add(-time.Minute).Unix())); err != nil {
+	at := now.Add(-time.Minute).UTC().Format(time.RFC3339)
+	res, err = d.Exec(`INSERT INTO owner_asks (project_id, session_id, kind, title, status, answer, answered_at)
+		VALUES (?, ?, 'question', 'q', 'answered', '{}', '')`, wb, session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ask, _ := res.LastInsertId()
+	if _, err := d.Exec(`INSERT INTO watchman_items (workbench_id, session_id, kind, ref_kind, ref_id, state, outcome,
+		question, choice, created_at, decided_at) VALUES (?, ?, 'ask', 'ask', ?, 'done', 'answered', 'Use EUR?', 'yes', ?, ?)`,
+		wb, session, ask, at, at); err != nil {
 		t.Fatal(err)
 	}
 	if changed, err := watch.PollOnce(ctx); err != nil || !changed {
@@ -74,13 +80,16 @@ func TestOrchestratorSlices_ChangeWatchRepublishes(t *testing.T) {
 	}
 	var p struct {
 		Entries []struct {
-			Message *struct{ Text string } `json:"message"`
+			Watchman *struct {
+				Items []struct{ Question string } `json:"items"`
+			} `json:"watchman"`
 		} `json:"entries"`
 	}
 	if err := json.Unmarshal(items[0].Payload, &p); err != nil {
 		t.Fatal(err)
 	}
-	if len(p.Entries) != 1 || p.Entries[0].Message == nil || p.Entries[0].Message.Text != "Move billing" {
+	if len(p.Entries) != 1 || p.Entries[0].Watchman == nil || len(p.Entries[0].Watchman.Items) != 1 ||
+		p.Entries[0].Watchman.Items[0].Question != "Use EUR?" {
 		t.Fatalf("the rebuilt record: %s", items[0].Payload)
 	}
 }

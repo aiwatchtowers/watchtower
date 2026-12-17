@@ -2498,8 +2498,7 @@
         "inbox_card",
         "inbox_folder",
         "orchestrator_feed",
-        "orchestrator_setup",
-        "orchestrator_chat"
+        "orchestrator_setup"
       ]
     },
     {
@@ -2513,8 +2512,7 @@
       "slice_kinds": [
         "tune_feed",
         "orchestrator_feed",
-        "orchestrator_setup",
-        "orchestrator_chat"
+        "orchestrator_setup"
       ]
     },
     {

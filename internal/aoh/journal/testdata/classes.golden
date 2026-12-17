@@ -139,6 +139,7 @@ linear_teams	Journal
 linear_user_map	Journal
 linear_workflow_states	Journal
 llm_calls	HostScoped
+llm_daily	HostLocal
 media_items	Journal
 media_state	HostLocal
 meeting_notes	Journal
