@@ -65,10 +65,11 @@
 # the full plan and the tokens come right before the runners change, after
 # the tools are installed, and a refusal there leaves the tools and the ci
 # user in place. The tokens are got again right before the runners change (a
-# token lasts an hour; installing tools may take longer). A failure while the
-# runners change prints which runners it left unregistered or stopped and how
-# to bring them back. A runner is moved only when GitHub says it is idle
-# just before it is unregistered (a job assigned in the seconds between that
+# token lasts an hour; installing tools may take longer). The summary, and
+# the note a failure while the runners change prints, give each runner the
+# run touched once, with what was done to it, and say how to bring them back.
+# A runner is moved only when GitHub says its registration (the name and id
+# its .runner records) is idle just before it is unregistered (a job assigned in the seconds between that
 # check and the unregistering is killed: move when CI is quiet).
 #
 # Compatible with bash 3.2 (macOS).
@@ -91,23 +92,34 @@ TARGET=""
 # (plan_runners), and the tokens preflight got: "kind target token" lines.
 PLAN=""
 TOKENS=""
-# Runners this run (re-)registered: their LaunchAgents are not running.
-STOPPED=""
-# Runners this run unregistered and has not registered again yet (a move in
-# progress): what a failure part way leaves down. A runner is named here only
-# once its unregistering has returned.
-DOWN=""
-# The runner whose unregistering was under way (it may still be registered at
-# its old target), runners this run removed, and runners --move left on the
-# old target because they were busy or their state could not be read.
-INTERRUPTED=""
-REMOVED=""
-LEFT=""
-# Runners whose folder this run deleted although GitHub was not told; and
-# runners (name(old target)) still registered at their old target because
-# GitHub could not be told: they stay listed there until removed by hand.
-DELETED_LISTED=""
-STILL_LISTED=""
+# Every runner this run touched or left, one line each: "name|old target|state"
+# (set_runner), the state set before and after each risky step, so that it is
+# true wherever the run stops. Every summary (the EXIT failure note, the
+# install and the uninstall summary) is written from it alone (say_runners):
+# a runner appears once, with its last state.
+#   unregistering    its unregistering from <old> began and has not returned:
+#                    it may still be registered there; folder kept
+#   down             unregistered from <old>, not registered at TARGET (yet)
+#   down-listed      GitHub could not be told: local registration dropped,
+#                    still listed at <old>, not registered at TARGET (yet)
+#   down-stale       GitHub listed no such runner at <old>: local registration
+#                    dropped, not registered at TARGET (yet)
+#   moved            registered at TARGET by this run, after down or down-stale
+#   moved-listed     registered at TARGET by this run, still listed at <old>
+#   registering      a new folder's registration at TARGET began and has not
+#                    returned: it may be partly registered there
+#   registered       a new folder registered at TARGET by this run
+#   deleting         unregistered from <old> (or never registered: <old>
+#                    empty), its folder not (fully) deleted
+#   deleting-listed  still listed at <old>, local registration dropped, its
+#                    folder not (fully) deleted
+#   removed          unregistered from <old> (or never registered), folder deleted
+#   removed-listed   folder deleted, still listed at <old>
+#   left             --move left it registered at <old>: busy, or its state
+#                    there unreadable (no change)
+RUNNERS=""
+# The name runner_idle asked GitHub for (the registration's own agentName).
+IDLE_NAME=""
 # Set by unregister_runner: 1 when GitHub was told (or nothing was
 # registered), 0 when it fell back to dropping the local registration only.
 UNREG_TOLD=1
@@ -379,29 +391,92 @@ unregister_runner() {
 }
 
 # remove_runner <uid> <dir>: stops, unregisters and deletes one runner folder.
+# Call it as a plain command (errexit applies to its steps).
 remove_runner() {
-    local uid=$1 dir=$2 name old
+    local uid=$1 dir=$2 name old listed=""
     name="wt-mac-${dir##*/actions-runner-}"
     old=$(registered_target "$dir") || return 1
     step "removing $dir"
-    INTERRUPTED=$name
+    set_runner "$name" "$old" unregistering
     unregister_runner "$uid" "$dir"
-    INTERRUPTED=""
+    [ "$UNREG_TOLD" -eq 1 ] || listed=-listed
+    set_runner "$name" "$old" "deleting$listed"
     sudo rm -rf "$dir"
-    if [ "$UNREG_TOLD" -eq 1 ]; then
-        REMOVED="$REMOVED $name"
-    else
-        DELETED_LISTED="$DELETED_LISTED $name"
-        STILL_LISTED="$STILL_LISTED $name(${old:-unknown})"
-    fi
+    set_runner "$name" "$old" "removed$listed"
 }
 
-# say_still_listed: the runners GitHub was not told about.
-say_still_listed() {
-    [ -z "$STILL_LISTED" ] || {
-        echo "Still registered at their old target (GitHub could not be told):$STILL_LISTED."
-        echo "Remove each there under Settings → Actions → Runners."
-    }
+# set_runner <name> <old target> <state>: records a runner's state in RUNNERS
+# (replacing its earlier one, in place).
+set_runner() {
+    local line out="" found=0
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        if [ "${line%%|*}" = "$1" ]; then
+            line="$1|$2|$3"
+            found=1
+        fi
+        out="$out$line"$'\n'
+    done <<<"$RUNNERS"
+    [ "$found" -eq 1 ] || out="$out$1|$2|$3"$'\n'
+    RUNNERS=$out
+}
+
+# runners_in <state>...: succeeds when a runner in RUNNERS is in one of them.
+runners_in() {
+    local name old state s
+    while IFS='|' read -r name old state; do
+        [ -n "$name" ] || continue
+        for s in "$@"; do
+            [ "$state" != "$s" ] || return 0
+        done
+    done <<<"$RUNNERS"
+    return 1
+}
+
+# runners_changed: succeeds when this run unregistered, registered or deleted
+# a runner (or was doing so when it stopped).
+runners_changed() {
+    runners_in unregistering down down-listed down-stale moved moved-listed \
+        registering registered deleting deleting-listed removed removed-listed
+}
+
+# say_runners <indent>: one line per runner in RUNNERS, with its state.
+say_runners() {
+    local name old state at by_hand
+    while IFS='|' read -r name old state; do
+        [ -n "$name" ] || continue
+        at=${old:-its old target}
+        by_hand="GitHub could not be told: remove it there under Settings → Actions → Runners"
+        printf '%s%s: ' "$1" "$name"
+        case "$state" in
+        unregistering) echo "stopped while being unregistered from $at: it may still be registered there (check under Settings → Actions → Runners); its folder is kept" ;;
+        down) echo "unregistered from $at, not registered at $TARGET (its folder and _work are kept)" ;;
+        down-listed) echo "still listed at $at ($by_hand); its local registration is dropped, not registered at $TARGET (its folder and _work are kept)" ;;
+        down-stale) echo "not listed at $at (a stale registration); its local registration is dropped, not registered at $TARGET (its folder and _work are kept)" ;;
+        moved) echo "moved from $at to $TARGET; not running until $CI_USER logs in again" ;;
+        moved-listed) echo "registered at $TARGET, not running until $CI_USER logs in again; still listed at $at too ($by_hand)" ;;
+        registering) echo "stopped while being registered at $TARGET: it may be partly registered there" ;;
+        registered) echo "registered at $TARGET; not running until $CI_USER logs in again" ;;
+        deleting)
+            if [ -n "$old" ]; then
+                echo "unregistered from $old; its folder is not (fully) deleted"
+            else
+                echo "was not registered; its folder is not (fully) deleted"
+            fi
+            ;;
+        deleting-listed) echo "still listed at $at ($by_hand); its local registration is dropped, its folder not (fully) deleted" ;;
+        removed)
+            if [ -n "$old" ]; then
+                echo "unregistered from $old, folder deleted"
+            else
+                echo "was not registered, folder deleted"
+            fi
+            ;;
+        removed-listed) echo "folder deleted, still listed at $at ($by_hand)" ;;
+        left) echo "left registered to $at: running a job there, or its state could not be read (run again with the same --move arguments when it is idle)" ;;
+        *) echo "$state" ;;
+        esac
+    done <<<"$RUNNERS"
 }
 
 # The runner folders in ci's home, one per line.
@@ -482,12 +557,16 @@ uninstall() {
     preflight
     remove_trim_daemon "$home"
     uid=$(id -u "$CI_USER")
+    trap runners_failed EXIT
     while IFS='|' read -r action dir old _; do
-        [ "$action" != remove ] || remove_runner "$uid" "$dir"
+        if [ "$action" = remove ]; then
+            remove_runner "$uid" "$dir"
+        fi
     done <<<"$PLAN"
+    trap - EXIT
     remove_trim_daemon
     echo
-    say_still_listed
+    say_runners ""
     echo "Runners removed. The $CI_USER user and its caches are still there; to delete them:"
     echo "  sudo sysadminctl -deleteUser $CI_USER"
 }
@@ -707,28 +786,59 @@ split_targets() {
     return 1
 }
 
-# runner_idle <target> <runner name>: returns
-#   0  GitHub lists exactly one runner of that name at <target>, not running a
-#      job
+# runner_field <dir> <field>: a string or number field of the folder's
+# .runner (the runner's RunnerSettings, camelCase JSON: agentId is a number,
+# agentName a string); empty when absent.
+runner_field() {
+    local key='.*"'"$2"'"[[:space:]]*:[[:space:]]*'
+    sudo cat "$1/.runner" | tr -d '\r' |
+        sed -n -e "s/$key\"\([^\"]*\)\".*/\1/p" -e t -e "s/$key\([^\",}[:space:]]*\).*/\1/p" | head -1
+}
+
+# runner_idle <target> <dir>: asks GitHub about the registration in <dir> at
+# <target>, by the name and id its .runner records (agentName, agentId; the
+# folder's wt-mac-<name> when it records no name), and sets IDLE_NAME to that
+# name. GitHub has no runner rename, so a registration is listed under the
+# name it was registered with. Returns
+#   0  GitHub lists that registration (the one runner of the name with the
+#      recorded id; with no id recorded, the one runner of the name), not
+#      running a job
 #   2  GitHub answered (a complete list) and lists no runner of that name
-#      there: a stale registration, nothing there to wait for
+#      there, so none with that id either: a stale registration, nothing there
+#      to wait for
 #   1  anything else: busy, a failed call, an unexpected or truncated answer,
-#      several runners of the name
+#      runners of the name but none with the recorded id, several of the name,
+#      a .runner whose name or id is not plain
 runner_idle() {
-    local path body state
+    local dir=$2 name id path body state
+    name=$(runner_field "$dir" agentName) || return 1
+    id=$(runner_field "$dir" agentId) || return 1
+    [ -n "$name" ] || name="wt-mac-${dir##*/actions-runner-}"
+    IDLE_NAME=$name
+    case "$name" in
+    *[!A-Za-z0-9._-]*) return 1 ;;
+    esac
+    case "$id" in
+    *[!0-9]*) return 1 ;;
+    esac
     case "$1" in
     */*) path="repos/$1/actions/runners" ;;
     *) path="orgs/$1/actions/runners" ;;
     esac
-    body=$(gh api "$path?name=$2&per_page=100" 2>/dev/null) || return 1
-    state=$(jq -r --arg n "$2" '
+    body=$(gh api "$path?name=$name&per_page=100" 2>/dev/null) || return 1
+    state=$(jq -r --arg n "$name" --arg id "$id" '
         if type == "object" and (.total_count | type) == "number" and (.runners | type) == "array"
             and .total_count == (.runners | length) and all(.runners[]; (.name | type) == "string")
         then .runners else error("not a complete runner list") end
-        | . as $all | [.[] | select(.name == $n)] as $m
-        | if ($m | length) == 0 then (if ($all | length) < 100 then "absent" else error("full page, no such runner") end)
-          elif ($m | length) == 1 then ($m[0].busy | if type == "boolean" then (if . then "busy" else "idle" end) else error("no busy flag") end)
-          else error("several") end' <<<"$body" 2>/dev/null) || return 1
+        | [.[] | select(.name == $n)] as $m
+        | if ($m | length) == 0 then
+              (if length < 100 then "absent" else error("full page, no such runner") end)
+          else
+              (if $id == "" then $m else [$m[] | select(.id == ($id | tonumber))] end) as $own
+              | if ($own | length) == 1 then
+                    ($own[0].busy | if type == "boolean" then (if . then "busy" else "idle" end) else error("no busy flag") end)
+                else error("not exactly one runner of this registration") end
+          end' <<<"$body" 2>/dev/null) || return 1
     case "$state" in
     idle) return 0 ;;
     absent) return 2 ;;
@@ -776,8 +886,6 @@ register_runner() {
         --url "https://github.com/$TARGET" --name "wt-mac-$name" \
         --labels "$label" --work _work ${group[@]+"${group[@]}"} ||
         die "registering wt-mac-$name to $TARGET failed"
-    DOWN=${DOWN/ wt-mac-$name/}
-    STOPPED="$STOPPED wt-mac-$name"
 }
 
 # configure_runner <dir> <name> <runner path>: environment and Aqua LaunchAgent.
@@ -791,54 +899,41 @@ configure_runner() {
     echo "   wt-mac-$name: loaded at $CI_USER's login, in its Aqua session"
 }
 
-# apply_failed: the EXIT trap while apply_runners runs. On a failure it
-# says which runners the run left unregistered or stopped and how to bring
-# them back.
-apply_failed() {
+# runners_failed: the EXIT trap while the runners change. On a failure it
+# says what the run did to each runner (say_runners) and how to finish.
+runners_failed() {
     local rc=$?
     [ "$rc" -ne 0 ] || return 0
     {
         echo
         echo "setup-mac-runner: stopped while changing the runners (exit $rc)."
-        if [ -n "$REMOVED" ]; then
-            echo "  Removed (unregistered, folder deleted):$REMOVED."
-        fi
-        if [ -n "$DELETED_LISTED" ]; then
-            echo "  Folder deleted, still listed on GitHub:$DELETED_LISTED."
-        fi
-        if [ -n "$STILL_LISTED" ]; then
-            echo "  Still registered at their old target:$STILL_LISTED; remove each under"
-            echo "  Settings -> Actions -> Runners there."
-        fi
-        if [ -n "$INTERRUPTED" ]; then
-            echo "  Stopped while unregistering $INTERRUPTED: it may still be registered at its old"
-            echo "  target (check Settings -> Actions -> Runners there); its folder is kept."
-        fi
-        if [ -n "$DOWN" ]; then
-            echo "  Unregistered, not registered again:$DOWN (its folder and _work are kept)."
-        fi
-        if [ -n "$STOPPED" ]; then
-            echo "  Registered by this run, not running yet:$STOPPED."
-        fi
-        if [ -z "$REMOVED$DELETED_LISTED$INTERRUPTED$DOWN$STOPPED" ]; then
+        say_runners "  "
+        if ! runners_changed; then
             echo "  No runner was unregistered or registered."
         fi
-        echo "  To restore: fix the cause and run this script again with the same arguments"
-        echo "  (it registers what is unregistered), then log $CI_USER out (while no job runs)"
-        echo "  and in again: its login starts the runners."
+        if [ "$UNINSTALL" -eq 1 ]; then
+            echo "  To finish: fix the cause and run this script with --uninstall again."
+        else
+            echo "  To restore: fix the cause and run this script again with the same arguments"
+            echo "  (it registers what is unregistered), then log $CI_USER out (while no job runs)"
+            echo "  and in again: its login starts the runners."
+        fi
     } >&2
 }
 
 # apply_runners <uid> <tarball> <runner path>: carries PLAN out. A move is
 # one runner at a time (unregister, then register again), so a failure part
 # way leaves at most one runner unregistered; runners already moved are
-# registered but stopped until ci logs in again (apply_failed says which).
-# A runner running a job is not moved.
+# registered but stopped until ci logs in again (runners_failed says which).
+# A runner running a job is not moved. Each runner's state goes into RUNNERS
+# before and after each step that changes it.
 apply_runners() {
-    local uid=$1 tarball=$2 runner_path=$3 action dir old label name idle mode
-    trap apply_failed EXIT
+    local uid=$1 tarball=$2 runner_path=$3 action dir old label name idle mode down as
+    trap runners_failed EXIT
     while IFS='|' read -r action dir old label; do
-        [ "$action" != remove ] || remove_runner "$uid" "$dir"
+        if [ "$action" = remove ]; then
+            remove_runner "$uid" "$dir"
+        fi
     done <<<"$PLAN"
     while IFS='|' read -r action dir old label; do
         name=${dir##*/actions-runner-}
@@ -847,25 +942,37 @@ apply_runners() {
         move)
             idle=0
             mode=""
-            runner_idle "$old" "wt-mac-$name" || idle=$?
+            runner_idle "$old" "$dir" || idle=$?
+            as=""
+            [ "$IDLE_NAME" = "wt-mac-$name" ] || as=" (registered there as $IDLE_NAME)"
             if [ "$idle" -eq 1 ]; then
-                echo "   wt-mac-$name: running a job at $old, or its state could not be read there; left registered to $old (run again with the same --move arguments when it is idle)"
-                LEFT="$LEFT wt-mac-$name($old)"
+                echo "   wt-mac-$name$as: running a job at $old, or its state could not be read there; left registered to $old (run again with the same --move arguments when it is idle)"
+                set_runner "wt-mac-$name" "$old" left
             else
+                down=down
                 if [ "$idle" -eq 2 ]; then
-                    echo "   wt-mac-$name: GitHub lists no such runner at $old; registering this folder to $TARGET"
+                    echo "   wt-mac-$name$as: GitHub lists no such runner at $old; registering this folder to $TARGET"
                     mode=local
+                    down=down-stale
                 fi
                 step "moving wt-mac-$name from $old to $TARGET"
-                INTERRUPTED="wt-mac-$name"
+                set_runner "wt-mac-$name" "$old" unregistering
                 unregister_runner "$uid" "$dir" "$mode"
-                INTERRUPTED=""
-                [ "$UNREG_TOLD" -eq 1 ] || STILL_LISTED="$STILL_LISTED wt-mac-$name($old)"
-                DOWN="$DOWN wt-mac-$name"
+                [ "$UNREG_TOLD" -eq 1 ] || down=down-listed
+                set_runner "wt-mac-$name" "$old" "$down"
                 register_runner "$dir" "$name" "$label" "$tarball"
+                if [ "$down" = down-listed ]; then
+                    set_runner "wt-mac-$name" "$old" moved-listed
+                else
+                    set_runner "wt-mac-$name" "$old" moved
+                fi
             fi
             ;;
-        register) register_runner "$dir" "$name" "$label" "$tarball" ;;
+        register)
+            set_runner "wt-mac-$name" "" registering
+            register_runner "$dir" "$name" "$label" "$tarball"
+            set_runner "wt-mac-$name" "" registered
+            ;;
         stay) echo "   wt-mac-$name: registered to $old, left there (to move it to $TARGET: --move)" ;;
         foreign) echo "   wt-mac-$name: no github.com URL in its .runner; left as it is" ;;
         esac
@@ -917,28 +1024,22 @@ install() {
     echo
     if ! gui_session "$uid"; then
         echo "Runners installed. They start when $CI_USER logs in."
-    elif [ -n "$STOPPED" ]; then
-        echo "Runners installed.$STOPPED: not running (registered by this run, their"
+    elif runners_in moved moved-listed registered; then
+        echo "Runners installed. Those this run registered (below) are not running (their"
         echo "LaunchAgents stopped or new); the others still run as $CI_USER's last login"
         echo "loaded them. Log $CI_USER out (while no job runs) and in again: its login starts them all."
     else
         echo "Runners installed. $CI_USER is logged in, so the runners still run as its last"
         echo "login loaded them: log $CI_USER out (while no job runs) and in again to apply this run."
     fi
-    if [ -n "$STILL_LISTED" ]; then
+    if [ -n "$RUNNERS" ]; then
         echo
-        say_still_listed
+        say_runners ""
     fi
-    if [ -n "$LEFT" ]; then
-        echo
-        echo "Left on their old target, busy or unreadable there:$LEFT."
-        if split_targets "$home"; then
-            echo "The runners are now registered to two targets. A run with no --org/--repo refuses"
-            echo "to continue while they are split; a run naming the target needs --move to finish"
-            echo "the move: run it again with the same --move arguments when they are idle."
-        else
-            echo "Run again with the same --move arguments when they are idle to move them."
-        fi
+    if runners_in left && split_targets "$home"; then
+        echo "The runners are now registered to two targets. A run with no --org/--repo refuses"
+        echo "to continue while they are split; a run naming the target needs --move to finish"
+        echo "the move: run it again with the same --move arguments when they are idle."
     fi
     echo "Log in as $CI_USER with Fast User Switching, then switch back to your account"
     echo "without logging out of $CI_USER."

@@ -258,10 +258,13 @@ One-time steps for the owner, in order:
    `--runnergroup <group>`, checks the group exists; any refusal stops it
    with no runner changed. Then it moves one runner at a time: unregistered
    from the repository, registered again to the organization in the same
-   folder. So `actions-runner-swift`'s warm `_work` stays. A runner that is
-   running a job (GitHub's runner list says `busy`), or whose state GitHub
-   does not give (a failed or truncated answer), is not moved: it stays at the
-   repository, and the summary names it. If that leaves the runners on two
+   folder. So `actions-runner-swift`'s warm `_work` stays. GitHub is asked
+   about the registration the folder's `.runner` records (its `agentName` and
+   `agentId`), not the folder's name. A runner that is running a job
+   (GitHub's runner list says `busy`), or whose state GitHub does not give (a
+   failed or truncated answer, or runners of that name but none with the
+   recorded id), is not moved: it stays at the repository, and the summary
+   names it. If that leaves the runners on two
    targets, the summary says so: a run with no `--org`/`--repo` refuses to
    continue while they are split, and a run naming the target needs `--move`
    to finish the move, so run the same `--move` command again when it is
@@ -272,12 +275,14 @@ One-time steps for the owner, in order:
    GitHub assigns in between is killed, so run a move when CI is quiet. A
    failure part way leaves at most one runner unregistered; the runners moved
    before it are registered to the organization but, like every moved runner,
-   stopped until `ci` logs in again. The script then names both and says how
-   to restore: fix the cause, run the same command again (it registers the
+   stopped until `ci` logs in again. The final summary, and the note a
+   failure prints, give each runner the run touched one line with what was
+   done to it (moved, removed, unregistered and not registered again, left
+   busy, its folder not deleted, …); a failure note also says how to
+   restore: fix the cause, run the same command again (it registers the
    unregistered one), and log `ci` out and in. A runner GitHub could not be
-   told about stays listed at its old place: the final summary (and the
-   failure note) names it as still registered there; delete it under that
-   repository's Settings → Actions → Runners. `--runnergroup <group>` puts the
+   told about stays listed at its old place, and its line says so; delete it
+   under that repository's Settings → Actions → Runners. `--runnergroup <group>` puts the
    moved runners in another group than Default. Later runs need no `--org`:
    with no arguments the runners stay where they are registered, and a run
    that names another target without `--move` leaves them where they are and
