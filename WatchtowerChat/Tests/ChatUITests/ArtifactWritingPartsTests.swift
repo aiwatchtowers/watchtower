@@ -69,4 +69,24 @@ final class ArtifactWritingPartsTests: XCTestCase {
         XCTAssertFalse(ArtifactViewer.rendersPage(half))
         XCTAssertTrue(ArtifactViewer.rendersPage(whole))
     }
+
+    func testAWritingCardOpensOnlyWhereTheViewerFollowsTheDraft() {
+        XCTAssertFalse(ChatPartActions().followsLiveArtifacts, "hosts with a snapshot viewer are the default")
+        XCTAssertFalse(ArtifactPartView.opensWhile(writing: true, followsLive: false))
+        XCTAssertTrue(ArtifactPartView.opensWhile(writing: true, followsLive: true))
+        XCTAssertTrue(ArtifactPartView.opensWhile(writing: false, followsLive: false))
+    }
+
+    func testStoredContentIsWholeEvenUnderADraftStillBeingWritten() {
+        let writing = ArtifactDraft(key: "p", kind: "html", title: "P", meta: [:], content: "<html>", isComplete: false)
+        let stored = ChatFeed.Artifact(key: "p", kind: "html", title: "P", version: 3, content: "<html></html>")
+        let over = ChatArtifactContent(draft: writing, stored: stored)
+        XCTAssertEqual(over.content, "<html></html>")
+        XCTAssertTrue(over.isComplete, "a stored version is whole")
+        let noContent = ChatArtifactContent(draft: writing, stored: ChatFeed.Artifact(key: "p", kind: "html", title: "P",
+                                                                                      version: 3, content: nil))
+        XCTAssertEqual(noContent.content, "<html>")
+        XCTAssertFalse(noContent.isComplete, "the draft's own text is still half written")
+        XCTAssertFalse(ChatArtifactContent(draft: writing, stored: nil).isComplete)
+    }
 }

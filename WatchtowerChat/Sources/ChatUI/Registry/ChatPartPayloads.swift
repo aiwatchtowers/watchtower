@@ -138,12 +138,13 @@ public struct ChatArtifactContent: Equatable, Sendable, Identifiable {
     }
 
     /// The draft from the text, over the stored version of the same key (the stored content wins: the feed caps a
-    /// message's text, not the artifact row).
+    /// message's text, not the artifact row). A stored version is whole, so with its content the artifact is complete.
     public init(draft: ArtifactDraft, stored: ChatFeed.Artifact?) {
+        let storedContent = stored?.content
         self.init(
             key: draft.key, kind: stored?.kind ?? draft.kind, title: stored?.title ?? draft.title,
-            version: stored?.version ?? 1, meta: draft.meta, content: stored?.content ?? draft.content,
-            contentCut: stored?.contentCut ?? false, isComplete: draft.isComplete
+            version: stored?.version ?? 1, meta: draft.meta, content: storedContent ?? draft.content,
+            contentCut: stored?.contentCut ?? false, isComplete: storedContent != nil || draft.isComplete
         )
     }
 }

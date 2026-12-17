@@ -5,8 +5,8 @@ import WatchtowerDesign
 
 /// An artifact block of the answer (the client-derived `artifact` part, D14): a card that opens the viewer. CHAT-05:
 /// the card and the viewer only show, open and copy — nothing here sends. While the block is being written the card
-/// says how far it has got and still opens (the Mac's panel follows the draft; the viewer shows a page only once it
-/// is whole).
+/// says how far it has got; it opens then only in a host whose viewer follows the draft (`followsLiveArtifacts`, the
+/// Mac main chat's panel), since every other viewer is a snapshot.
 struct ArtifactPartView: View {
     let draft: ArtifactDraft
     /// The reply's live text stopped at the feed's cap while this block was being written.
@@ -44,6 +44,7 @@ struct ArtifactPartView: View {
             .contentShape(RoundedRectangle(cornerRadius: Radius.container))
         }
         .buttonStyle(.plain)
+        .disabled(!Self.opensWhile(writing: isWriting, followsLive: context.actions.followsLiveArtifacts))
         .help("Open \(draft.title)")
         .accessibilityIdentifier("chat.artifact.\(draft.key)")
     }
@@ -63,6 +64,9 @@ struct ArtifactPartView: View {
         guard let storedVersion else { return "\(label) · \(size) so far" }
         return "\(label) · writing v\(storedVersion + 1) · \(size)"
     }
+
+    /// A card opens once its block is whole; while it is written only into a viewer that follows it.
+    static func opensWhile(writing: Bool, followsLive: Bool) -> Bool { !writing || followsLive }
 
     static func icon(for kind: String) -> String {
         switch kind {
