@@ -595,7 +595,8 @@ func (w *spendWalk) partSegs(sid string, bytes map[string]int64, perToken float6
 // growthSeg is one growth source's segment: a tool result, the model's
 // output, its kept thinking and the owner's turn are Work, the tool listings
 // Tooling, every other insert (instructions, hooks, notifications, reminders)
-// and the unmeasured rest Instructions.
+// Instructions, and the unmeasured rest (growth no stored size explains)
+// Not measured, as the context block labels it.
 func growthSeg(p growthPart) seg {
 	s := seg{cat: catWork, source: p.source, tokens: float64(p.tokens)}
 	switch {
@@ -609,6 +610,8 @@ func growthSeg(p growthPart) seg {
 	case p.tool != nil, p.source == GrowthModel, p.source == GrowthThinking, p.source == GrowthOwner:
 	case p.source == GrowthToolLists:
 		s.cat = catTooling
+	case p.source == GrowthUnmeasured:
+		s.cat = catNotMeasured
 	default:
 		s.cat = catInstructions
 	}

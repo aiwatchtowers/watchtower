@@ -495,3 +495,23 @@ func TestContext_InsertClasses(t *testing.T) {
 	require.Len(t, r.TopSources, 1)
 	assert.Equal(t, "Bash", r.TopSources[0].Tool)
 }
+
+// Final review M5: a call with no measured context (ctx ≤ 0, an older Codex
+// first call) is not a step of its lane, as in Spend: the lane's first call
+// is the first measured one, so the baseline is that call's context and the
+// growth is measured from it, not from zero.
+func TestContext_ZeroContextCallIsNotALaneStep(t *testing.T) {
+	s := evset{}
+	s.add("s1", 0, call("", 0, 40, 0))       // no context measured
+	s.add("s1", sec, call("", 2000, 0, 0))   // the lane's first call
+	s.add("s1", 2*sec, call("", 0, 30, 0))   // skipped again
+	s.add("s1", 3*sec, call("", 2500, 0, 0)) // +500 over the measured call before it
+	r := Context(factsOf(s), s, []agentlogdb.AgentContextPart{part("s1", "", "instructions", 1000)}, "")
+
+	assert.Equal(t, int64(2000), r.Baseline.Tokens, "the baseline is the first measured call's context")
+	var grown int64
+	for _, g := range r.Growth {
+		grown += g.Tokens
+	}
+	assert.Equal(t, int64(500), grown, "growth runs from the measured call, not from the zero-context ones")
+}

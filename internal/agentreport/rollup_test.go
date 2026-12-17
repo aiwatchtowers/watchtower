@@ -116,38 +116,141 @@ func TestRollupDaily_CatchesUpMissedDays(t *testing.T) {
 	assert.Equal(t, RollupResult{}, res, "nothing differs")
 }
 
-func TestRollupDaily_FailureMidwayResumes(t *testing.T) {
+// Final review I1: a day that fails is skipped for the pass, not the end of
+// it: the later days and the disk snapshot are still written, the error
+// names the day, and the next pass retries it.
+func TestRollupDaily_FailedDaySkippedAndRetried(t *testing.T) {
 	al := rollupDB(t)
 	const wb = 1
-	days := []string{"2026-10-01", "2026-10-02", "2026-10-03", "2026-10-04", "2026-10-05"}
+	days := []string{"2026-10-01", "2026-10-02", "2026-10-03"}
 	for _, day := range days {
 		putRollupSession(t, al, wb, "s"+day, 0.2, local(day, 12, 0))
 	}
-	now := local("2026-10-06", 12, 0)
+	folder := t.TempDir()
+	now := local("2026-10-04", 12, 0)
 	written := map[string]int{}
-	n := 0
+	poisoned := true
 	r := testRoller(al)
 	r.upsert = func(rows []agentlogdb.DailyRow) error {
-		n++
-		if n == 3 {
-			return errors.New("killed")
+		if poisoned && rows[0].Day == "2026-10-02" {
+			return errors.New("poisoned")
 		}
 		written[rows[0].Day]++
 		return al.UpsertDaily(rows)
 	}
 
-	res, err := r.run(context.Background(), wb, "", now, rollupZone, 0)
-	require.ErrorContains(t, err, "killed")
-	assert.Equal(t, RollupResult{DaysWritten: 2, Pending: true}, res)
-	assert.Len(t, dailyRows(t, al), 2, "the days before the failure are complete")
-
-	res, err = r.run(context.Background(), wb, "", now, rollupZone, 0)
+	res, err := r.run(context.Background(), wb, folder, now, rollupZone, 0)
+	require.ErrorContains(t, err, "2026-10-02: poisoned")
+	assert.Equal(t, RollupResult{DaysWritten: 2, DaysFailed: 1, Pending: true}, res)
+	rows := dailyRows(t, al)
+	assert.Contains(t, rows, "2026-10-03", "the day after the failed one is written")
+	assert.NotContains(t, rows, "2026-10-02")
+	snaps, err := al.DiskSnapshots(wb)
 	require.NoError(t, err)
-	assert.Equal(t, RollupResult{DaysWritten: 3}, res)
-	assert.Len(t, dailyRows(t, al), 5)
+	assert.Len(t, snaps, 1, "the disk snapshot still runs")
+
+	res, err = r.run(context.Background(), wb, folder, now, rollupZone, 0)
+	require.ErrorContains(t, err, "poisoned", "a failure that persists fails every pass")
+	assert.Equal(t, RollupResult{DaysFailed: 1, Pending: true}, res, "only the failed day is retried")
+
+	poisoned = false
+	res, err = r.run(context.Background(), wb, folder, now, rollupZone, 0)
+	require.NoError(t, err)
+	assert.Equal(t, RollupResult{DaysWritten: 1}, res)
+	assert.Len(t, dailyRows(t, al), 3)
 	for _, day := range days {
 		assert.Equal(t, 1, written[day], "%s written once", day)
 	}
+}
+
+// Codex final P1: a replay that moves a day's only calls to another day
+// leaves the old day's row with no call behind it; the next pass rewrites
+// it as a zero row (kept, not deleted) so History does not count the calls
+// twice, and the zero signature settles it.
+func TestRollupDaily_MovedCallsZeroTheirOldDay(t *testing.T) {
+	al := rollupDB(t)
+	const wb = 1
+	putRollupSession(t, al, wb, "a", 0.2, local("2026-10-01", 12, 0))
+	putRollupSession(t, al, wb, "b", 0.3, local("2026-10-02", 12, 0))
+	now := local("2026-10-05", 9, 0)
+	_, err := RollupDaily(context.Background(), al, wb, "", now, rollupZone, 0)
+	require.NoError(t, err)
+	require.Equal(t, 1, dailyRows(t, al)["2026-10-02"].Calls)
+
+	// The replay: b's call is re-stamped onto 2026-10-03.
+	_, err = al.Exec(`UPDATE agent_log_events SET ts = ? WHERE session_uuid = 'b'`, local("2026-10-03", 12, 0).UTC().Format(tsLayout))
+	require.NoError(t, err)
+	_, err = RollupDaily(context.Background(), al, wb, "", now.Add(time.Hour), rollupZone, 0)
+	require.NoError(t, err)
+	rows := dailyRows(t, al)
+	require.Contains(t, rows, "2026-10-02", "the old day's row is kept")
+	assert.Zero(t, rows["2026-10-02"].Calls)
+	assert.Zero(t, rows["2026-10-02"].CostUSD)
+	assert.Equal(t, agentlogdb.Signature{}, rows["2026-10-02"].Sig)
+	assert.Equal(t, 1, rows["2026-10-03"].Calls)
+	assert.InDelta(t, 0.3, rows["2026-10-03"].CostUSD, 1e-9)
+	calls := 0
+	for _, r := range rows {
+		calls += r.Calls
+	}
+	assert.Equal(t, 2, calls, "every call counted once")
+
+	res, err := RollupDaily(context.Background(), al, wb, "", now.Add(2*time.Hour), rollupZone, 0)
+	require.NoError(t, err)
+	assert.Equal(t, RollupResult{}, res, "the zero row is settled")
+}
+
+// A stored day before the workbench's oldest day with a call is left as it
+// is: its events may be gone, and its row is the only record.
+func TestRollupDaily_KeepsDaysBeforeTheOldestCall(t *testing.T) {
+	al := rollupDB(t)
+	const wb = 1
+	putRollupSession(t, al, wb, "a", 0.2, local("2026-10-03", 12, 0))
+	old := agentlogdb.DailyRow{ProjectID: wb, Day: "2026-09-01", Agent: "claude", Calls: 4, CostUSD: 1, CostWork: 1,
+		Sig: agentlogdb.Signature{Calls: 4, Cost: 1}, WrittenAt: "w"}
+	require.NoError(t, al.UpsertDaily([]agentlogdb.DailyRow{old}))
+	_, err := RollupDaily(context.Background(), al, wb, "", local("2026-10-05", 9, 0), rollupZone, 0)
+	require.NoError(t, err)
+	assert.Equal(t, old, dailyRows(t, al)["2026-09-01"])
+}
+
+// Codex final P2: a reparse under a new parser version that keeps the tokens
+// but changes an attribution input (here a baseline part) rewrites the day's
+// category split, once the file has been re-read past the day's calls.
+func TestRollupDaily_ReparseRewritesCategorySplit(t *testing.T) {
+	al := rollupDB(t)
+	const wb = 1
+	putRollupSession(t, al, wb, "a", 0.2, local("2026-10-01", 12, 0), local("2026-10-01", 12, 1))
+	now := local("2026-10-03", 9, 0)
+	_, err := RollupDaily(context.Background(), al, wb, "", now, rollupZone, 0)
+	require.NoError(t, err)
+	before := dailyRows(t, al)["2026-10-01"]
+
+	// The reparse has re-read the first call (offset 1) but not the second
+	// (offset 3), and raised the instructions part.
+	_, err = al.Exec(`UPDATE agent_log_files SET parser_version = 4, read_offset = 2 WHERE path = '/x/a.jsonl'`)
+	require.NoError(t, err)
+	_, err = al.Exec(`UPDATE agent_log_context_parts SET bytes = 12000 WHERE session_uuid = 'a' AND part = 'instructions'`)
+	require.NoError(t, err)
+	_, err = RollupDaily(context.Background(), al, wb, "", now.Add(time.Hour), rollupZone, 0)
+	require.NoError(t, err)
+	mid := dailyRows(t, al)["2026-10-01"]
+	assert.NotEqual(t, before.Sig, mid.Sig, "a reparse in progress changes the signature")
+
+	_, err = al.Exec(`UPDATE agent_log_files SET read_offset = 10 WHERE path = '/x/a.jsonl'`)
+	require.NoError(t, err)
+	_, err = RollupDaily(context.Background(), al, wb, "", now.Add(2*time.Hour), rollupZone, 0)
+	require.NoError(t, err)
+	after := dailyRows(t, al)["2026-10-01"]
+	assert.Equal(t, int64(2*4), after.Sig.Parser, "both calls re-read under version 4")
+	assert.Equal(t, before.Calls, after.Calls)
+	assert.InDelta(t, before.CostUSD, after.CostUSD, 1e-9, "same tokens, same cost")
+	assert.Greater(t, after.CostInstructions, before.CostInstructions, "the split follows the new baseline")
+	assert.InDelta(t, after.CostUSD, rowCategories(after), 1e-9)
+
+	res, err := RollupDaily(context.Background(), al, wb, "", now.Add(3*time.Hour), rollupZone, 0)
+	require.NoError(t, err)
+	assert.Equal(t, RollupResult{}, res, "settled once the file is re-read")
 }
 
 func TestRollupDaily_RepriceRewritesDay(t *testing.T) {
@@ -203,7 +306,7 @@ func TestRollupDaily_BackfillIsBounded(t *testing.T) {
 		putRollupSession(t, al, wb, fmt.Sprintf("s%02d", i), 0.1, first.AddDate(0, 0, i))
 	}
 	now := first.AddDate(0, 0, 40)
-	for pass, want := range []RollupResult{{14, true}, {14, true}, {12, false}} {
+	for pass, want := range []RollupResult{{DaysWritten: 14, Pending: true}, {DaysWritten: 14, Pending: true}, {DaysWritten: 12}} {
 		res, err := RollupDaily(context.Background(), al, wb, "", now, rollupZone, 0)
 		require.NoError(t, err)
 		assert.Equal(t, want, res, "pass %d", pass+1)
@@ -374,7 +477,7 @@ func TestRollupDaily_EmptyDaysSettle(t *testing.T) {
 		return nil, nil // the walk sees no call on any day
 	}
 	now := first.AddDate(0, 0, 20)
-	for pass, want := range []RollupResult{{0, true}, {0, false}, {}} {
+	for pass, want := range []RollupResult{{Pending: true}, {}, {}} {
 		res, err := r.run(context.Background(), wb, "", now, rollupZone, 0)
 		require.NoError(t, err)
 		assert.Equal(t, want, res, "pass %d", pass+1)

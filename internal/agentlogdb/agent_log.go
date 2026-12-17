@@ -520,11 +520,11 @@ func moveDailyRows(tx *sql.Tx, from, to int64) error {
 	if _, err := tx.Exec(`INSERT INTO agent_log_daily (project_id, day, agent, sessions, calls,
 			input_tokens, cache_read_tokens, cache_write_tokens, output_tokens,
 			cost_usd, cost_work, cost_instructions, cost_tooling, cost_output, cost_not_measured, cost_wt_tools, cost_wt_brief,
-			sig_calls, sig_cost, sig_input_tokens, sig_cache_read_tokens, sig_cache_write_tokens, sig_output_tokens, sig_sessions, written_at)
+			sig_calls, sig_cost, sig_input_tokens, sig_cache_read_tokens, sig_cache_write_tokens, sig_output_tokens, sig_sessions, sig_parser, written_at)
 		SELECT ?, day, agent, sessions, calls,
 			input_tokens, cache_read_tokens, cache_write_tokens, output_tokens,
 			cost_usd, cost_work, cost_instructions, cost_tooling, cost_output, cost_not_measured, cost_wt_tools, cost_wt_brief,
-			sig_calls, sig_cost, sig_input_tokens, sig_cache_read_tokens, sig_cache_write_tokens, sig_output_tokens, sig_sessions, written_at
+			sig_calls, sig_cost, sig_input_tokens, sig_cache_read_tokens, sig_cache_write_tokens, sig_output_tokens, sig_sessions, sig_parser, written_at
 		FROM agent_log_daily WHERE project_id = ?
 		ON CONFLICT(project_id, day, agent) DO UPDATE SET
 			sessions = sessions + excluded.sessions, calls = calls + excluded.calls,
@@ -539,7 +539,7 @@ func moveDailyRows(tx *sql.Tx, from, to int64) error {
 			sig_cache_read_tokens = sig_cache_read_tokens + excluded.sig_cache_read_tokens,
 			sig_cache_write_tokens = sig_cache_write_tokens + excluded.sig_cache_write_tokens,
 			sig_output_tokens = sig_output_tokens + excluded.sig_output_tokens,
-			sig_sessions = sig_sessions + excluded.sig_sessions,
+			sig_sessions = sig_sessions + excluded.sig_sessions, sig_parser = sig_parser + excluded.sig_parser,
 			written_at = max(written_at, excluded.written_at)`, to, from); err != nil {
 		return err
 	}

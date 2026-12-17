@@ -80,7 +80,7 @@ func TestDaySignatures_LocalDayBeforeToday(t *testing.T) {
 
 	got, err := d.DaySignatures(context.Background(), pid, loc, "2026-10-03")
 	require.NoError(t, err)
-	one := Signature{Calls: 1, Cost: 0.25, InputTokens: 10, OutputTokens: 5}
+	one := Signature{Calls: 1, Cost: 0.25, InputTokens: 10, OutputTokens: 5, Parser: 3} // read under parser 3
 	first := one
 	first.Sessions = 1 // the session's first call is on 2026-10-01
 	assert.Equal(t, map[DayAgent]Signature{
@@ -105,6 +105,7 @@ func TestSignature_SameComparesTokens(t *testing.T) {
 		{Calls: 2, Cost: 1, InputTokens: 10, CacheReadTokens: 20, CacheWriteTokens: 31, OutputTokens: 40},
 		{Calls: 2, Cost: 1, InputTokens: 10, CacheReadTokens: 20, CacheWriteTokens: 30, OutputTokens: 41},
 		{Calls: 2, Cost: 1, InputTokens: 10, CacheReadTokens: 20, CacheWriteTokens: 30, OutputTokens: 40, Sessions: 1},
+		{Calls: 2, Cost: 1, InputTokens: 10, CacheReadTokens: 20, CacheWriteTokens: 30, OutputTokens: 40, Parser: 1},
 	} {
 		assert.False(t, a.Same(b), "%+v", b)
 	}
@@ -268,4 +269,26 @@ func TestSessionStarts_PlanDrivenByCandidates(t *testing.T) {
 	assert.Contains(t, plan, "SEARCH e USING INDEX idx_agent_log_events_session (session_uuid=?)", plan)
 	assert.NotContains(t, plan, "SCAN e", plan)
 	assert.NotContains(t, plan, "SCAN agent_log_events", plan)
+}
+
+// Codex final P2: Parser sums the parser version each call's file was read
+// under, and a call past the file's read offset (a reparse not there yet)
+// adds 0, so the signature moves as a reparse progresses and settles when
+// it is done.
+func TestDaySignatures_ParserFollowsTheReparse(t *testing.T) {
+	d := openTestDB(t)
+	putCalls(t, d, testWorkbenchID, "a", "2026-10-01T10:00:00Z", 0.1, "2026-10-01T10:00:00Z", "2026-10-01T11:00:00Z")
+	parser := func() int64 {
+		t.Helper()
+		sigs, err := d.DaySignatures(context.Background(), testWorkbenchID, time.UTC, "2026-10-02")
+		require.NoError(t, err)
+		return sigs[DayAgent{"2026-10-01", "claude"}].Parser
+	}
+	assert.Equal(t, int64(6), parser(), "two calls read under parser 3")
+	_, err := d.Exec(`UPDATE agent_log_files SET parser_version = 4, read_offset = 1 WHERE path = '/x/a.jsonl'`)
+	require.NoError(t, err)
+	assert.Equal(t, int64(4), parser(), "the second call (offset 1) is not re-read yet")
+	_, err = d.Exec(`UPDATE agent_log_files SET read_offset = 10 WHERE path = '/x/a.jsonl'`)
+	require.NoError(t, err)
+	assert.Equal(t, int64(8), parser())
 }

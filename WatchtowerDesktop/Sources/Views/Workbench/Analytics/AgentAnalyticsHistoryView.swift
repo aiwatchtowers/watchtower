@@ -198,9 +198,9 @@ struct AgentAnalyticsHistoryContent: View {
                 perSessionCard
                 tuningCard
             }
-            Text("Kept for good: the daemon stores one row per day once the day is over, so the history outlives "
+            Text("Kept for good: after a day ends the daemon stores it as one row, so the history outlives "
                 + "the transcripts (deleted after 30 days) and the AI usage ledger (90 days). "
-                + "Today is counted live until midnight.")
+                + "A day not stored yet shows as $0. Today is counted live until midnight.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

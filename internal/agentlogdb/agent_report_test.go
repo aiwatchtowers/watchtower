@@ -320,3 +320,28 @@ func TestAgentCostAll_UsesKindTSIndex(t *testing.T) {
 		assert.Contains(t, plan, "USING INDEX idx_agent_log_events_kind_ts (kind=? AND ts", c.name)
 	}
 }
+
+// Codex final P2: the transcript's ts spelling is stored as is, and text
+// order puts "10:00:00.500Z" before "10:00:00Z" ('.' < 'Z'); events are
+// ordered by their instant within a session, ties kept in the query's
+// order (ts text, src_path, src_offset, key), an unparsable ts after the
+// event before it.
+func TestSortByInstant_FractionalSecondsAfterWhole(t *testing.T) {
+	ev := func(sid, ts string, off int64) AgentReportEvent {
+		return AgentReportEvent{SessionUUID: sid, TS: ts, SrcOffset: off}
+	}
+	out := []AgentReportEvent{ // the text order the query returns
+		ev("a", "2026-10-01T10:00:00.500Z", 1),
+		ev("a", "2026-10-01T10:00:00Z", 0),
+		ev("a", "2026-10-01T10:00:01Z", 2),
+		ev("a", "garbled", 3),
+		ev("b", "2026-10-01T09:00:00.000Z", 0),
+		ev("b", "2026-10-01T09:00:00Z", 1), // same instant: the query's order stays
+	}
+	sortByInstant(out)
+	var got []string
+	for _, e := range out {
+		got = append(got, fmt.Sprintf("%s/%d", e.SessionUUID, e.SrcOffset))
+	}
+	assert.Equal(t, []string{"a/0", "a/1", "a/2", "a/3", "b/0", "b/1"}, got)
+}

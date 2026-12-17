@@ -113,7 +113,8 @@ func (d *DB) reportSessions(ctx context.Context, projectID int64, where string, 
 const agentReportChunk = 500
 
 // AgentReportEvents returns the events of the given sessions, ordered by
-// session, ts, src_path, src_offset, key.
+// session, then by ts as an instant (sortByInstant), then src_path,
+// src_offset, key.
 func (d *DB) AgentReportEvents(sessionUUIDs []string) ([]AgentReportEvent, error) {
 	return d.AgentReportEventsContext(context.Background(), sessionUUIDs)
 }
@@ -171,7 +172,42 @@ func (d *DB) AgentReportEventsContext(ctx context.Context, sessionUUIDs []string
 			return nil, fmt.Errorf("agent report events: %w", err)
 		}
 	}
+	sortByInstant(out)
 	return out, nil
+}
+
+// sortByInstant orders each session's run of events (out is grouped by
+// session) by ts as an instant. The stored ts keeps the transcript's
+// spelling ("Z" or "+00:00", with or without a fraction), so the query's
+// text order can put "10:00:00.500Z" before "10:00:00Z". The sort is
+// stable, so equal instants keep the query's src_path, src_offset, key
+// order; an event whose ts does not parse takes the instant of the event
+// before it and stays after it.
+func sortByInstant(out []AgentReportEvent) {
+	type keyed struct {
+		at time.Time
+		e  AgentReportEvent
+	}
+	var run []keyed
+	for i := 0; i < len(out); {
+		j := i
+		for j < len(out) && out[j].SessionUUID == out[i].SessionUUID {
+			j++
+		}
+		run = run[:0]
+		var prev time.Time
+		for _, e := range out[i:j] {
+			if at, ok := parseInstant(e.TS); ok {
+				prev = at
+			}
+			run = append(run, keyed{prev, e})
+		}
+		slices.SortStableFunc(run, func(a, b keyed) int { return a.at.Compare(b.at) })
+		for k, x := range run {
+			out[i+k] = x.e
+		}
+		i = j
+	}
 }
 
 // agentReportByUUIDs runs query (which must end with "session_uuid IN (%s)" and

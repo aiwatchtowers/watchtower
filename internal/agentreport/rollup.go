@@ -2,6 +2,7 @@ package agentreport
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -17,11 +18,13 @@ import (
 const RollupDaysPerPass = 14
 
 // RollupResult is what one RollupDaily pass did: DaysWritten counts the
-// days stored with calls (a settled marker day does not count). Pending:
-// differing days remain (the day cap, the budget or ctx stopped the pass,
-// or a write failed), so the caller runs it again next cycle.
+// days stored with calls (a settled marker day does not count), DaysFailed
+// the days whose computation or write failed. Pending: differing days
+// remain (the day cap, the budget or ctx stopped the pass, or a day
+// failed), so the caller runs it again next cycle.
 type RollupResult struct {
 	DaysWritten int
+	DaysFailed  int
 	Pending     bool
 }
 
@@ -38,9 +41,10 @@ type roller struct {
 
 // RollupDaily writes the workbench's finished local days (in loc, before
 // now's day) into agent_log_daily (spec §4). The signature (calls, cost,
-// token sums) of every finished day and agent is read from the events and
-// compared with the stored rows'; the differing days (no row, a late scan,
-// a reprice, a reparse) are recomputed oldest first, at most
+// token sums, parser versions) of every finished day and agent is read from
+// the events and compared with the stored rows'; the differing days (no
+// row, a late scan, a reprice, a reparse, a stored day whose calls a replay
+// moved to another day) are recomputed oldest first, at most
 // RollupDaysPerPass, until budget (0 = unbounded) or ctx runs out. Each day
 // is computed outside any write transaction — the sessions with an event
 // that day, their whole events and the spend walk, keeping only that day's
@@ -48,9 +52,12 @@ type roller struct {
 // anywhere leaves only complete days. The first day of a pass is computed
 // even past budget, so a slow machine still makes progress; later days'
 // reads stop at the budget's deadline. A pass stopped by ctx or the budget
-// is Pending with no error. Today is never written. Last, today's disk
-// sizes of folder are snapshotted ("" = none); the first snapshot of a day
-// wins.
+// is Pending with no error. A day that fails (its reads, the cost
+// invariant, its write) is counted in DaysFailed and the pass goes on to
+// the later days; it stays differing, so the next pass retries it, and its
+// error is returned, joined with the others, at the end. Today is never
+// written. Last, today's disk sizes of folder are snapshotted ("" = none);
+// the first snapshot of a day wins.
 func RollupDaily(ctx context.Context, al *agentlogdb.DB, projectID int64, folder string, now time.Time,
 	loc *time.Location, budget time.Duration) (RollupResult, error) {
 	r := roller{al: al, upsert: al.UpsertDaily, clock: time.Now, sessions: al.AgentDaySessions, spend: Spend}
@@ -81,11 +88,29 @@ func (r roller) run(ctx context.Context, projectID int64, folder string, now tim
 	}
 	byDay := map[string]map[string]agentlogdb.Signature{} // day → agent → signature
 	var days []string
-	for k, s := range sigs {
+	oldest := "" // the workbench's oldest finished day with a call
+	put := func(k agentlogdb.DayAgent, s agentlogdb.Signature) {
 		if byDay[k.Day] == nil {
 			byDay[k.Day] = map[string]agentlogdb.Signature{}
 		}
 		byDay[k.Day][k.Agent] = s
+	}
+	for k, s := range sigs {
+		put(k, s)
+		if oldest == "" || k.Day < oldest {
+			oldest = k.Day
+		}
+	}
+	// A stored day and agent with no call any more (a replay moved its calls
+	// to another day, which counts them now) is reconciled to a zero row:
+	// the row is kept, as every daily row is (AGENTLOG-08), and its zero
+	// signature settles it. Only from the oldest day with a call on: a day
+	// before it may be one whose events are gone, and its row is the only
+	// record left.
+	for k, old := range stored {
+		if _, ok := sigs[k]; !ok && oldest != "" && k.Day >= oldest && k.Day < today && !old.Same(agentlogdb.Signature{}) {
+			put(k, agentlogdb.Signature{})
+		}
 	}
 	for day, agents := range byDay {
 		for agent, s := range agents {
@@ -98,6 +123,7 @@ func (r roller) run(ctx context.Context, projectID int64, folder string, now tim
 	slices.Sort(days)
 
 	writtenAt := now.UTC().Format(time.RFC3339)
+	var errs []error
 	for i, day := range days {
 		dctx := ctx
 		if i > 0 {
@@ -115,9 +141,11 @@ func (r roller) run(ctx context.Context, projectID int64, folder string, now tim
 		if err == nil {
 			err = r.upsert(rows)
 		}
-		if err != nil {
+		if err != nil { // this day only: the later days are independent, the next pass retries it
 			res.Pending = true
-			return res, fmt.Errorf("daily rollup of workbench %d, %s: %w", projectID, day, err)
+			res.DaysFailed++
+			errs = append(errs, fmt.Errorf("daily rollup of workbench %d, %s: %w", projectID, day, err))
+			continue
 		}
 		if slices.ContainsFunc(rows, func(x agentlogdb.DailyRow) bool { return x.Calls > 0 }) {
 			res.DaysWritten++
@@ -128,10 +156,10 @@ func (r roller) run(ctx context.Context, projectID int64, folder string, now tim
 		ds := diskSizes(folder)
 		if err := r.al.SnapshotDisk(projectID, today, agentlogdb.DiskSnapshot{
 			ClaudeMDBytes: ds.ClaudeMDBytes, ClaudeMDLines: ds.ClaudeMDLines, RulesBytes: ds.RulesBytes}); err != nil {
-			return res, err
+			errs = append(errs, err)
 		}
 	}
-	return res, nil
+	return res, errors.Join(errs...)
 }
 
 // dayRows computes day's rows, one per agent of sigs (the day's

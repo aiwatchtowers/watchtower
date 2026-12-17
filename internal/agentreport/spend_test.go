@@ -260,11 +260,12 @@ func TestSpend_NoBaselineIsNotMeasured(t *testing.T) {
 	s := evset{}
 	first := pcall("", 0, 0, 1000, 0, 0)
 	s.add("s1", 0, first)
-	s.add("s1", sec, pcall("", 200, 1000, 0, 0, 0)) // +200 of reminders
+	s.add("s1", sec, pcall("", 200, 1000, 0, 0, 0)) // +200 nothing stored explains: unmeasured
 	d := spendOf(s, factsOf(s), nil, nil)
 
-	assert.InDelta(t, first.CostUSD+1000*r.CacheRead, d.Categories.NotMeasured, 1e-12)
-	assert.InDelta(t, 200*r.Input, d.Categories.Instructions, 1e-12)
+	// Final review I2: unmeasured growth is Not measured, never Instructions.
+	assert.InDelta(t, first.CostUSD+1000*r.CacheRead+200*r.Input, d.Categories.NotMeasured, 1e-12)
+	assert.Zero(t, d.Categories.Instructions)
 	assert.Zero(t, d.Categories.Tooling)
 	assert.Equal(t, int64(1000), cacheRow(d, "session_start").Tokens)
 }
@@ -595,4 +596,7 @@ func TestSpend_ContextInsertsAndLateBaseline(t *testing.T) {
 		assert.Positive(t, growth[src], src)
 	}
 	assert.Positive(t, d.Categories.Tooling)
+	// Final review I2: the unmeasured growth is Not measured in the money
+	// split too (the only Not measured tokens here), never Instructions.
+	assert.InDelta(t, growth[GrowthUnmeasured], d.Categories.NotMeasured, 1e-9)
 }

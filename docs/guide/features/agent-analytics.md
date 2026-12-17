@@ -103,7 +103,7 @@ The header has **All**, **Claude Code** and **Codex** (when both agents have ses
 - **Context** starts with a sentence saying what matters, then shows what a session carries before your first message (instructions, skills, tools, hooks) and what grew it afterwards: which tools and files, thinking, files read three or more times without an edit, compactions, and the size of your `CLAUDE.md` and rules.
 - **Skills** (with its own sentence) shows which skills ran and how, and which listed skills never did. Once five sessions over a week were measured, never-used skills are suggested for removal because each one's listing costs tokens in every session.
 - **Trouble** (also with a sentence) shows failed calls by class, commands that were denied, how often you interrupted or rejected the agent, subagents that never finished and rate limits.
-- **Where the money goes** splits the period's cost into **Work**, **Instructions**, **Tooling**, **Output** and **Not measured**; the split always adds up to the Cost tile. Under it, **Cache written again** totals every cache write by reason (session start, pauses, compactions, new content).
+- **Where the money goes** splits the period's cost into **Work**, **Instructions**, **Tooling**, **Output** and **Not measured**; the split always adds up to the Cost tile. Under it, **Cache written again** totals every cache write by reason (session start, pauses, compactions, new content). The Cost tile counts the period's spend only; a session row, the session's whole cost.
 - **What Watchtower itself costs** shows this workbench's share for Watchtower's tools and brief. A separate line, "All of Watchtower", gives Watchtower's own AI calls over all workbenches as a share of all AI spend; those calls are kept for 90 days.
 - **What else would save** lists the remaining hints. The **Time** section, collapsed, keeps the time bar, tasks, sessions and commands.
 
@@ -112,7 +112,7 @@ The **Tokens / Cost** switch in **Context** shows the baseline and growth in dol
 ## History
 <!-- learn: none -->
 
-**History…** next to the totals opens spend by day, week or month, per workbench or for all of them, stacked by type, with the cost per session. Markers show when you changed `CLAUDE.md`, rules, skills or accepted a coach edit, and say if the cost per session moved in the 7 days after ("too early to tell" under 5 sessions). **This workbench** shows every marker; **All workbenches** shows only coach decisions that apply to every workbench. The daemon stores one row per day once it ends, so the history outlives the transcripts. Today is counted live and stored at the next rollup; turning analytics off before then can lose that day's spend.
+**History…** next to the totals opens spend by day, week or month, per workbench or all of them, stacked by type, with the cost per session. Markers show when you changed `CLAUDE.md`, rules, skills or accepted a coach edit, and say if the cost per session moved in the 7 days after ("too early to tell" under 5 sessions). **All workbenches** shows only coach decisions that apply to every workbench. Each day is stored once it ends, so the history outlives the transcripts; a day not yet stored shows $0 until a retry, and late events of a stored day are added a day later. Today is counted live; turning analytics off before it is stored can lose it.
 
 ## Tuning
 <!-- learn: none -->
