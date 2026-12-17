@@ -156,3 +156,30 @@ func TestActions_InsertWaitsForTheLease(t *testing.T) {
 		})
 	}
 }
+
+// TestActions_ForceReclaimWaitsForTheLease: apply --force on an interrupted
+// (executing) create_track row whose lease is lost after withInsertFence's
+// first check refuses at the reclaim, so the row stays executing and no
+// track is written (review round 6).
+func TestActions_ForceReclaimWaitsForTheLease(t *testing.T) {
+	database := writeActionsConfig(t)
+	t.Setenv(hub.EnvHubDir, aohHubDir(t, ""))
+	origHeld := aohHostHoldsLease
+	calls := 0
+	aohHostHoldsLease = func() bool { calls++; return calls == 1 }
+	t.Cleanup(func() { aohHostHoldsLease = origHeld })
+
+	id, err := database.InsertAgentAction(db.AgentAction{Tool: "create_track",
+		ArgsJSON: `{"text":"Watch the acme launch","reason":"r"}`, Surface: "chat", ConversationID: 5,
+		Status: "executing"})
+	require.NoError(t, err)
+
+	_, err = runActions(t, "apply", strconv.FormatInt(id, 10), "--force", "--json")
+	require.ErrorIs(t, err, errAOHInsertWaits)
+	row, err := database.GetAgentAction(id)
+	require.NoError(t, err)
+	assert.Equal(t, "executing", row.Status)
+	var n int
+	require.NoError(t, database.QueryRow(`SELECT COUNT(*) FROM tracks`).Scan(&n))
+	assert.Equal(t, 0, n)
+}

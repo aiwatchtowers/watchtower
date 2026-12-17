@@ -399,8 +399,9 @@ func decideAndMaybeApply(cmd *cobra.Command, idArg, to string, execute bool) err
 		return err
 	}
 	defer database.Close()
+	var fence func() error
 	if to == "approved" || (to == "" && execute) {
-		if reg, err = withInsertFence(reg, id); err != nil {
+		if reg, fence, err = withInsertFence(reg, id); err != nil {
 			return err
 		}
 	}
@@ -418,7 +419,10 @@ func decideAndMaybeApply(cmd *cobra.Command, idArg, to string, execute bool) err
 			return err
 		}
 	case execute:
-		if env.Warning, err = prepareApply(database, id); err != nil {
+		// --force's reclaim of an interrupted row is a write too: fenced
+		// like the claim, so a lease lost since withInsertFence leaves the
+		// row as it was and the refusal's "nothing was written" stays true.
+		if env.Warning, err = prepareApply(database.WithWriteFence(fence), id); err != nil {
 			return err
 		}
 	}
@@ -478,11 +482,12 @@ var errAOHInsertWaits = errors.New("refused: this creates a track, reminder or i
 // write's transaction (aohWriterRefusal reads files only); the refusal
 // writes nothing, so the row stays pending (a failed row failed) for a
 // press once this Mac holds the lease again. An unlinked install, and any
-// other tool, are unchanged.
-func withInsertFence(reg *tools.Registry, id int64) (*tools.Registry, error) {
+// other tool, are unchanged. The fence is returned too (nil when none is
+// needed) for the writes outside reg: apply --force's reclaim.
+func withInsertFence(reg *tools.Registry, id int64) (*tools.Registry, func() error, error) {
 	needs, err := reg.NeedsWriterLease(id)
 	if err != nil || !needs {
-		return reg, err
+		return reg, nil, err
 	}
 	fence := func() error {
 		r := aohWriterRefusal()
@@ -492,9 +497,9 @@ func withInsertFence(reg *tools.Registry, id int64) (*tools.Registry, error) {
 		return r
 	}
 	if err := fence(); err != nil {
-		return reg, err
+		return reg, nil, err
 	}
-	return reg.Fenced(fence), nil
+	return reg.Fenced(fence), fence, nil
 }
 
 // mayApplyHere is whether this command may run row id itself. A
