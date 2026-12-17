@@ -93,6 +93,7 @@ The cost is attributed from stored rows only (D14). Per lane, the calls are walk
   - `model` (the previous reply read back) → Work;
   - `owner` → Work;
   - `reminders` → Instructions.
+  - Since #3171 (main sync): kept `thinking` → Work, `tool_lists` → Tooling, the other inserts (`instructions`, `hooks`, `notifications`, `reminders`) and `unmeasured` → Instructions; a subagent's late baseline joins its baseline segments at its part's category.
 - Results of `mcp__watchtower-workbench__*` / `mcp__watchtower_workbench__*` tools are also tagged `wt_tools`.
 - The baseline `hooks` part and the listing bytes of skills named `watchtower-*` are tagged `wt_brief`.
 - A Bash result whose target program is in `codeReadPrograms` (`cat sed head tail grep rg find ls wc awk`) is tagged `bash_read`. Other Bash results are tagged `bash_other`.
@@ -169,7 +170,7 @@ Every key is added; none is renamed or removed.
 
 ### 4. Daily history storage
 
-**agentlog.db migration `00004_daily_history.sql`:**
+**agentlog.db migration `00005_daily_history.sql`:**
 
 ```sql
 CREATE TABLE agent_log_daily (
@@ -337,7 +338,7 @@ The new inventory entry is **AGENTLOG-08 — Daily history is kept for good**:
 | T1 | §1 spend walk, categories, Watchtower tags, Bash split, cache-write reasons, context costs | `TestSpend_CategoriesSumToCost`, `TestSpend_PrefixCharging`, `TestSpend_CompactionResets`, `TestSpend_CacheWriteReasons`, `TestSpend_BashSplit`, `TestSpend_WatchtowerTags`, `TestSpend_NoBaselineIsNotMeasured`, `TestSpend_Codex` | none |
 | T2 | §2 hints C4, C5, money-first ranking (D17) | `TestHintsC4_BashReads`, `TestHintsC5_Rewrites`, `TestHints_RankMoneyFirst`, the extended `TestHintsC_CiteEvidence` | T1 |
 | T3 | §3 report keys, own-AI part, weekly share | `TestAgentsReportJSON_PinnedKeys` (extended), `TestSpend_OwnAIScope`, `TestDesktopReportFixtures` (regen) | T1 |
-| T4 | §4 agentlog migration 00004, `RollupDaily`, bounded backfill, disk snapshot, AGENTLOG-08 | F1, F2, F3, F5, F6 and F12 tests, `TestAgentlog01_DailyRowsHoldNoText`, `TestOpen_SchemaAndPerms` | T1 |
+| T4 | §4 agentlog migration 00005, `RollupDaily`, bounded backfill, disk snapshot, AGENTLOG-08 | F1, F2, F3, F5, F6 and F12 tests, `TestAgentlog01_DailyRowsHoldNoText`, `TestOpen_SchemaAndPerms` | T1 |
 | T5 | §4 watchtower.db migration 00244, `RollupLLMDaily` before the prune | F4 test, `TestAgentlog08_PruneWaitsForRollup`, `TestRollupLLMDaily_Idempotent`, schema goldens | none |
 | T6 | §5 `agents history`, the All scope, markers (global coach included), before/after | `TestAgentsHistoryJSON_PinnedKeys`, `TestAgentsHistory_OneWorkbenchHasNoOwnAI`, `TestAgentsHistory_AllKeepsDisabledAndDeleted`, `TestHistoryMarkers_GlobalCoach`, `TestAgentsHistory_TodayLive`, `TestAgentsHistory_WeekMonthBuckets`, `TestHistoryMarkers_*`, `TestHistoryMarkers_TooEarly`, F11 test | T4, T5 |
 | T7 | §6 pane: decoders, switch, Bash split, donut, cache columns, Watchtower card, History button | `AgentReportDecodingTests`, `AgentAnalyticsSpendViewTests`, `AgentAnalyticsPaneViewTests` (extended), the pane's new cards registered in `DesignShotsTests` with synthetic data and looked at through `make desktop-shots` | T3 |

@@ -53,7 +53,6 @@ import (
 	"watchtower/internal/logredact"
 	"watchtower/internal/media"
 	"watchtower/internal/oauthclient"
-	"watchtower/internal/orchestrator"
 	"watchtower/internal/ownerconfirm"
 	"watchtower/internal/platform"
 	"watchtower/internal/policy"
@@ -1081,14 +1080,11 @@ func runSyncDaemon(ctx context.Context, cfg *config.Config, database *db.DB, log
 	// folder-membership lock (lockFolders), so a workbench mid-merge waits.
 	folderLock := workbenchfolders.LockPath(cfg.WorkspaceDir())
 	d.SetMessageDeliverer(&delivery.Deliverer{DB: database, Port: messagePort, Log: logger.Printf,
-		Maintain:   agentBusUpkeep(database, orchestratorLive(messagePort), logger.Printf),
+		Maintain:   agentBusUpkeep(database, liveSessions(messagePort), logger.Printf),
 		FolderLock: func() (func(), bool, error) { return fsutil.TryLockFile(folderLock) }})
 	// Ended sessions' worktrees, branches and build output (#2131): the
 	// same port lists the host's live runs.
 	d.SetSessionCleanup(sessionCleanupPass(cfg, database, messagePort, logger))
-	// The Watchman tab's Now paragraph (#2731): the same port tells which
-	// sessions run. The refresher goes to the tower's Refresh (Task 8).
-	orchestratorNow := d.SetOrchestratorNow(orchestratorLive(messagePort))
 	// The sweep's relaunch is background work: the reviewer carries its
 	// origin (D20 of #1886).
 	d.SetSpecReviewLaunch(func(ctx context.Context, askID int64) error {
@@ -1223,10 +1219,6 @@ func runSyncDaemon(ctx context.Context, cfg *config.Config, database *db.DB, log
 	tw := newDaemonTower(ws, database, reads, noSync, commands.Deps{
 		DisabledFeatures: towerDisabledFeatures(cfg, logger),
 		Act:              act,
-		// The registry inbox.act decides with: it has the orchestrator's
-		// write tools (buildToolRegistry).
-		// A console Clear's sent files go after its commit (#3014 F4).
-		Orchestrator: orchestrator.CommandDeps{Registry: act.Registry, Refresh: orchestratorNow.Refresh, FilesGone: chatstore.RemoveUnreferenced},
 	}, logger)
 	// The chat engine before the Go hub, stopped after it (unified chat §7):
 	// chat.sock is served whatever the hub does. The hub gets the tower too
@@ -2590,10 +2582,10 @@ func newMediaPipeline(cfg *config.Config, database *db.DB, gen digest.Generator,
 	}
 }
 
-// orchestratorLive reads which sessions run off the session host's list,
-// the way the cleanup pass does (sessioncleanup.LiveRows): a host certainly not running
-// means none runs; any other failure leaves the states unknown in the brief.
-func orchestratorLive(port *sessionstart.Port) orchestrator.Live {
+// liveSessions reads which sessions run off the session host's list, the
+// way the cleanup pass does (sessioncleanup.LiveRows): a host certainly not
+// running means none runs; any other failure leaves the states unknown.
+func liveSessions(port *sessionstart.Port) func(context.Context) (map[int64]bool, error) {
 	return func(ctx context.Context) (map[int64]bool, error) {
 		return sessioncleanup.LiveRows(port.Runs(ctx))
 	}
@@ -2601,7 +2593,7 @@ func orchestratorLive(port *sessionstart.Port) orchestrator.Live {
 
 // agentBusUpkeep is the agent bus's upkeep on the deliverer's tick (spec
 // 2026-12-13 §4.3, §6): once a minute the stale-claim sweep, read against
-// live (the host's runs, the source the Watchman brief reads), and once an
+// live (the host's runs, liveSessions), and once an
 // hour the channel retention. A failed step logs one line and is retried at
 // its next turn (a minute or an hour later, not on every deliverer tick, so
 // a lasting fault logs once per turn); it never stops the deliverer. When
@@ -2609,7 +2601,8 @@ func orchestratorLive(port *sessionstart.Port) orchestrator.Live {
 // not lose its claims. The sweep's clock is the tick's now, taken before
 // live is read, so a holder a launch touched since (its run missing from
 // the read) is spared (agentbus.SweepStaleClaims, launchGrace).
-func agentBusUpkeep(d *db.DB, live orchestrator.Live, logf func(string, ...any)) func(ctx context.Context, now time.Time) {
+func agentBusUpkeep(d *db.DB, live func(context.Context) (map[int64]bool, error),
+	logf func(string, ...any)) func(ctx context.Context, now time.Time) {
 	var minute, hour time.Time
 	return func(ctx context.Context, now time.Time) {
 		if now.Sub(minute) >= time.Minute {

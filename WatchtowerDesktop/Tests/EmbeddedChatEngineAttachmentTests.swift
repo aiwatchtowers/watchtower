@@ -47,6 +47,14 @@ final class EmbeddedChatEngineAttachmentTests: XCTestCase {
         return engine
     }
 
+    /// The goal chat takes files and sends a message of files only (#3014 A5/B1); the console's twin of this
+    /// test went with the console (#3058).
+    func testGoalChatTakesFiles() {
+        let spec = WatchmanChatSurface.spec(target: 1, conversationID: conversationID)
+        XCTAssertTrue(spec.attachments)
+        XCTAssertFalse(spec.filesNeedText)
+    }
+
     private func attachTwo() async {
         await tray.attach(.path("/tmp/acme-plan.png"))
         await tray.attach(.path("/tmp/acme-notes.txt"))

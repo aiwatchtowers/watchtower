@@ -114,7 +114,7 @@ The block shows three cards you haven't seen ("3 of 12 new to you"). A card's bu
 ### Watchman
 <!-- learn: none -->
 
-The **Watchman** block shows last night ("Night: 4 decisions · 1 unsure") and **Journal ›**, which opens the latest [Watchman tab](watchman-tab.md). A quiet night says "Quiet night, nothing to decide.", a failed read "Couldn't read last night." with **Retry**. When off, **Turn On** opens your last workbench's **Watchman** tab.
+**Watchman** shows last night ("Night: 4 decisions · 1 unsure") and "N merges wait for you". **Journal ›** opens the [journal](watchman.md#read-the-nights-journal). A quiet night says "Quiet night, nothing to decide.", a failed read has **Retry**. **Turn On** opens **Project Setup…** for your last workbench.
 
 ### Numbers
 <!-- learn

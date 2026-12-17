@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-// The daily history (migration 00004, spec
+// The daily history (migration 00005, spec
 // docs/superpowers/specs/2026-12-15-agent-token-report-design.md §4) keeps a
 // workbench's per-day agent spend and its instruction files' sizes for good:
 // only the daemon's daily rollup writes agent_log_daily and

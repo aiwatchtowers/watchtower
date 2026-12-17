@@ -130,8 +130,8 @@ func TestTargetsDelete_MidTurnLeavesNoFolder(t *testing.T) {
 }
 
 // TestWorkbenchDelete_RemovesConsoleFiles: `project delete` removes the file
-// folders of the project's console chat and of its targets' Watchman chats
-// (#3014 F3), and no other project's.
+// folders of the project's console chat (one left from before #3058) and of
+// its targets' Watchman chats (#3014 F3), and no other project's.
 func TestWorkbenchDelete_RemovesConsoleFiles(t *testing.T) {
 	database := writeActionsConfig(t)
 	stubWorkbenchRemoveInstall(t)
@@ -147,10 +147,11 @@ func TestWorkbenchDelete_RemovesConsoleFiles(t *testing.T) {
 	var console int64
 	require.NoError(t, database.QueryRow(`INSERT INTO chat_conversations (title, context_type, context_id, created_at, updated_at)
 		VALUES ('console', ?, ?, 0, 0) RETURNING id`, db.OrchestratorContextType, strconv.FormatInt(pid, 10)).Scan(&console))
-	_, err = chatstore.SaveAttachment(context.Background(), database, root, console, "notes.txt",
-		chatstore.AttachmentKind{Class: "text", Mime: "text/plain"}, []byte("notes"), 1)
-	require.NoError(t, err)
+	// A console chat takes no new files since #3058, but one saved before
+	// that still has its folder: lay it down directly.
 	consoleDir := filepath.Join(root, "conversations", strconv.FormatInt(console, 10))
+	require.NoError(t, os.MkdirAll(consoleDir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(consoleDir, "notes.txt"), []byte("notes"), 0o600))
 
 	_, _, err = runWorkbench(t, "delete", strconv.FormatInt(pid, 10))
 	require.NoError(t, err)

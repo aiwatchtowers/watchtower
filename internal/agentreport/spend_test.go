@@ -557,3 +557,42 @@ func TestWalkSpend_TotalIsSpendOfMeasured(t *testing.T) {
 		assert.InDelta(t, r.CostUSD, total.CacheWrites[i].CostUSD, 1e-9)
 	}
 }
+
+// #3171 meets the spend walk: a subagent's late listings, kept thinking and
+// measured inserts get their cost from the same split as the context block —
+// the late listings priced to the subagent baseline's part, every new growth
+// source to its row — and the categories still sum to the stored cost.
+func TestSpend_ContextInsertsAndLateBaseline(t *testing.T) {
+	s := evset{}
+	s.add("s1", 0, pcall("", 0, 0, 2000, 0, 100))
+	s.add("s1", sec, pcall("a1", 0, 0, 2000, 0, 50)) // 1000 bytes of parts: 2 tokens a byte
+	late := pcall("a1", 0, 2000, 1000, 0, 40)        // +1000: 800 agents listing (late baseline) + 200 model
+	late.Inserts = map[string]int64{"agents": 400}
+	late.ThinkingTokens = 20
+	s.add("s1", 2*sec, late)
+	next := pcall("a1", 0, 3000, 500, 0, 10) // +500: 20 model, 20 thinking, 200 instructions, 100 tool_lists, 160 unmeasured
+	next.Inserts = map[string]int64{"instructions": 100, "mcp": 50}
+	next.ThinkingKept = true
+	s.add("s1", 3*sec, next)
+	parts := []agentlogdb.AgentContextPart{
+		part("s1", "", "tools", 1000), part("s1", "a1", "instructions", 600), part("s1", "a1", "tools", 400),
+	}
+	c := Context(factsOf(s), s, parts, "")
+	d := spendOf(s, factsOf(s), parts, nil)
+	attachContextCosts(&c, d)
+
+	assert.InDelta(t, costOf(s), catSum(d.Categories), 1e-9)
+	subParts := map[string]float64{}
+	for _, p := range c.SubagentBaseline.Parts {
+		subParts[p.Part] = p.CostUSD
+	}
+	assert.Positive(t, subParts["agents"], "the late listing is priced to the subagent's agents part")
+	growth := map[string]float64{}
+	for _, g := range c.Growth {
+		growth[g.Source] = g.CostUSD
+	}
+	for _, src := range []string{GrowthModel, GrowthThinking, GrowthInstructions, GrowthToolLists, GrowthUnmeasured} {
+		assert.Positive(t, growth[src], src)
+	}
+	assert.Positive(t, d.Categories.Tooling)
+}

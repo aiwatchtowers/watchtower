@@ -127,7 +127,6 @@ func TestAgent04_WatchmanChatMountsExactlyTheSpecSet(t *testing.T) {
 		}
 		assert.False(t, got["close_session"], "close_session on %s", surface)
 	}
-	assert.NotContains(t, tools.NarrowSurfaceTools(tools.SurfaceOrchestrator), "close_session")
 }
 
 // TestWatchmanChat_BindingIsTheTargetsChat: `mcp --chat` starts only for the

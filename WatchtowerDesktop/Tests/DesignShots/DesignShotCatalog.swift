@@ -44,7 +44,7 @@ struct DesignShot {
 /// rendered over a transparent, white-looking page.
 enum DesignShotCatalog {
     @MainActor static var all: [DesignShot] {
-        PlansShotFixtures.shots + OrchestratorConsoleShotFixtures.shots + WorktreeCleanupShotFixtures.shots + [
+        PlansShotFixtures.shots + WorktreeCleanupShotFixtures.shots + [
             DesignShot(name: "workbench-header", size: NSSize(width: 760, height: 44)) {
                 AnyView(DesignShotFixtures.workbenchHeader().padding(8).shotFrame().detailBackground())
             },
@@ -638,10 +638,6 @@ enum DesignShotCatalog {
             DesignShot(name: "workbench-project-setup", size: NSSize(width: 1040, height: 2700)) {
                 AgentSettingsShotFixtures.screen()
             },
-            // The project's Watchman tab (#2731 §4.2), its strip and the setup card.
-            DesignShot(name: "workbench-watchman-tab", size: NSSize(width: 1040, height: 520)) {
-                ConsoleShotFixtures.tab()
-            },
             // The coach on the Analytics pane (#1120, Plan 2).
             DesignShot(name: "analytics-coach", size: NSSize(width: 900, height: 1700)) {
                 CoachShotFixtures.screen(.sections)
@@ -891,8 +887,6 @@ enum DesignShotFixtures {
         AutoCleanupShotFixtures.cleanUp()
         AgentSettingsShotFixtures.cleanUp()
         WorktreeCleanupShotFixtures.cleanUp()
-        ConsoleShotFixtures.cleanUp()
-        OrchestratorConsoleShotFixtures.cleanUp()
         CoachShotFixtures.cleanUp()
         CoachRepoPRsShotFixtures.cleanUp()
         CoachSignalsShotFixtures.cleanUp()

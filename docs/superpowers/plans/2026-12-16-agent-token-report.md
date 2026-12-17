@@ -164,7 +164,7 @@ The growth split must come from the same code `Context` uses: extract `attribute
 Use the `add-migration` skill for the migration step (agentlog.db has its own migration dir; no schema.sql mirror there — check the skill's agentlog note).
 
 **Files:**
-- Create: `internal/agentlogdb/migrations/00004_daily_history.sql` (the spec §4 DDL verbatim, plus `-- +goose Down` dropping both tables)
+- Create: `internal/agentlogdb/migrations/00005_daily_history.sql` (the spec §4 DDL verbatim, plus `-- +goose Down` dropping both tables)
 - Create: `internal/agentlogdb/daily.go`, `daily_test.go`
 - Create: `internal/agentreport/rollup.go`, `rollup_test.go`
 - Modify: `internal/daemon/agent_analytics.go` (call the rollup), `internal/daemon/agent_analytics_test.go`

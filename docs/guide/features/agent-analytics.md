@@ -73,6 +73,7 @@ watchtower agents disable --workbench 3
 - **A block says "Not measured yet for older sessions".** The session was stored before the sizes were recorded. Wait for the daemon's next cycles, or run `watchtower agents scan`; if the transcript is gone, those sessions stay unmeasured.
 - **`unknown_records` is not 0.** `scan` counts skipped records (unread types, unusable Codex records); totals may be incomplete.
 - **Repeated reads look wrong.** A file read in pages counts as read many times, because the page range is not stored.
+- **Context growth shows "Not measured".** No stored size explains it.
 
 ## What the Analytics view shows
 <!-- learn
@@ -99,7 +100,7 @@ action: nav:projects
 
 The header has **All**, **Claude Code** and **Codex** (when both agents have sessions; the pick also applies to **How it's going**), the period (**1 day**, **7 days** or **30 days**) and **Tune**. Above the statistics sit the coach's sections (see [Agent coach](agent-coach.md)). Under **Statistics** the view starts with the totals, then **The main thing**: the hint that would save the most, in your assistant's language, with a button: **Copy Allow Rules** (for `.claude/settings.json`), **Open Session**, **Open Waiting for You** or **Open `<path>`**.
 
-- **Context** starts with a sentence saying what matters, then shows what a session carries before your first message (instructions, skills, tools, hooks) and what grew it afterwards: which tools and files, files read three or more times without an edit, compactions, and the size of your `CLAUDE.md` and rules.
+- **Context** starts with a sentence saying what matters, then shows what a session carries before your first message (instructions, skills, tools, hooks) and what grew it afterwards: which tools and files, thinking, files read three or more times without an edit, compactions, and the size of your `CLAUDE.md` and rules.
 - **Skills** (with its own sentence) shows which skills ran and how, and which listed skills never did. Once five sessions over a week were measured, never-used skills are suggested for removal because each one's listing costs tokens in every session.
 - **Trouble** (also with a sentence) shows failed calls by class, commands that were denied, how often you interrupted or rejected the agent, subagents that never finished and rate limits.
 - **Where the money goes** splits the period's cost into **Work**, **Instructions**, **Tooling**, **Output** and **Not measured**; the split always adds up to the Cost tile. Under it, **Cache written again** totals every cache write by reason (session start, pauses, compactions, new content).
@@ -107,8 +108,6 @@ The header has **All**, **Claude Code** and **Codex** (when both agents have ses
 - **What else would save** lists the remaining hints. The **Time** section, collapsed, keeps the time bar, tasks, sessions and commands.
 
 The **Tokens / Cost** switch in **Context** shows the baseline and growth in dollars.
-
-Older sessions show **Not measured yet for older sessions** until the next scan rereads them, while the transcripts exist (about 30 days).
 
 ## History
 <!-- learn: none -->

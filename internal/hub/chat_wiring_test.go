@@ -255,7 +255,7 @@ func TestChatTimer_RepublishesTimeOnlyChanges(t *testing.T) {
 	tm.grantMoved = func(k ...hubslices.Kind) { moved = append(moved, k...) }
 	r.published = nil
 	tm.check()
-	if !slices.Contains(moved, hubslices.KindOrchestratorChat) || !slices.Contains(moved, hubslices.KindChatList) || r.publishedChat() {
+	if !slices.Contains(moved, hubslices.KindTuneFeed) || !slices.Contains(moved, hubslices.KindChatList) || r.publishedChat() {
 		t.Fatalf("a grant toggled in the sidecar: past the backoff %v, published %v", moved, r.published)
 	}
 	// The work alert is re-rendered with it: a check-in's text leaves it

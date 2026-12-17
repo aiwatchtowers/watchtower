@@ -90,9 +90,8 @@ public enum SliceKind: String, Codable, CaseIterable, Sendable {
     /// A workbench's project setup, `orchestrator_setup-<workbench id>`: instructions, procedure, columns, the goal
     /// and the Watchman settings (`WatchmanSetup` reads its Watchman part).
     case orchestratorSetup = "orchestrator_setup"
-    /// A workbench's console chat, `orchestrator_chat-<workbench id>`: messages, action lines, Confirm cards, coach
-    /// cards and the Now paragraph. Written only while a phone holds the `chat` grant, never under `workbench_only`.
-    case orchestratorChat = "orchestrator_chat"
+    // `orchestrator_chat` (the console chat) is retired (#3058): a record an older Mac left reads as an unknown kind,
+    // stored but never surfaced.
     /// `usage-tower`: plan limits and AI spend; only under `allowed`.
     case usage
 

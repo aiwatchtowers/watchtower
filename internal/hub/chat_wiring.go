@@ -23,12 +23,10 @@ import (
 // them —, the requests the phone made, the relay-only capability and the
 // timer that republishes what only time changes.
 
-// chatKinds are the chat slice kinds: the Inbox Tune chat's tune_feed and
-// the orchestrator chat are dropped and republished with them (a grant
-// change, a watch lapse).
+// chatKinds are the chat slice kinds: the Inbox Tune chat's tune_feed is
+// dropped and republished with them (a grant change, a watch lapse).
 var chatKinds = []hubslices.Kind{hubslices.KindChatList, hubslices.KindChatFeed, hubslices.KindChatPage, hubslices.KindChatSearch,
-	hubslices.KindTuneFeed,
-	hubslices.KindOrchestratorChat}
+	hubslices.KindTuneFeed}
 
 // grantKinds are the kinds a chat-grant change republishes: the chat kinds
 // and the work alert, whose check-in alert carries the report's text only
@@ -146,9 +144,7 @@ func (h *hubRuntime) chatDeps(o Options, w *wiring, path string) *handlers.ChatD
 // (an "answering" chat turning back to read); a phone's chat grant toggled
 // in the sidecar; a watched Tune chat's turn lock taken or freed with no
 // commit (a child killed with kill -9). And the heartbeat and tune_feed when
-// the chat capability changed (the transport switching); orchestrator_chat
-// when an orchestrator turn's lock is taken or freed, or the background AI
-// is paused or resumed (turn_running and now.paused, no commit for either).
+// the chat capability changed (the transport switching).
 type chatTimer struct {
 	watches *sources.ChatWatches
 	// tune and held (nil = no Tune) are the Tune sheet's watches and a
@@ -158,13 +154,8 @@ type chatTimer struct {
 	fresh     func(nowMS int64) ([]int64, error)
 	grant     func() (string, error) // state.Store.ChatGrantState
 	available func() (bool, string)
-	// orch (nil = no orchestrator slices) is an OrchestratorTurnWatch's
-	// Read; a failed read keeps the last state seen.
-	orch func(ctx context.Context) (string, error)
-	// ctx is run's: a stop ends a read the timer waits on.
-	ctx     context.Context
-	now     func() time.Time
-	publish func(kinds ...hubslices.Kind)
+	now       func() time.Time
+	publish   func(kinds ...hubslices.Kind)
 	// grantMoved (nil = publish) takes the chat kinds when the grant moved
 	// without a control op (the last chat phone removed): past a kind's
 	// failure backoff, as OpAllow does.
@@ -172,7 +163,6 @@ type chatTimer struct {
 
 	primed                bool
 	lastChat, lastCap     string
-	lastOrch              string
 	lastLeases, lastGrant string
 }
 
@@ -198,20 +188,7 @@ func (c *chatTimer) check() {
 		c.tuneLocks(now))
 	on, reason := c.available()
 	capSig := fmt.Sprint(on, reason)
-	orch := c.lastOrch
-	if c.orch != nil {
-		ctx := c.ctx
-		if ctx == nil {
-			ctx = context.Background() // a test's check without run
-		}
-		if s, err := c.orch(ctx); err == nil {
-			orch = s
-		}
-	}
 	if c.primed {
-		if orch != c.lastOrch {
-			c.publish(hubslices.KindOrchestratorChat)
-		}
 		switch {
 		case grant != c.lastGrant && c.grantMoved != nil:
 			c.grantMoved(grantKinds...)
@@ -222,7 +199,7 @@ func (c *chatTimer) check() {
 			c.publish(hubslices.KindHeartbeat, hubslices.KindTuneFeed)
 		}
 	}
-	c.primed, c.lastChat, c.lastCap, c.lastOrch, c.lastGrant = true, chat, capSig, orch, grant
+	c.primed, c.lastChat, c.lastCap, c.lastGrant = true, chat, capSig, grant
 }
 
 // tuneLocks is each watched Tune chat with its turn lock's state (a failed
@@ -242,7 +219,6 @@ func (c *chatTimer) tuneLocks(now time.Time) string {
 
 // run checks every chatTickEvery until ctx ends.
 func (c *chatTimer) run(ctx context.Context) {
-	c.ctx = ctx
 	t := time.NewTicker(chatTickEvery)
 	defer t.Stop()
 	c.check()

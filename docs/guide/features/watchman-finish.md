@@ -11,7 +11,7 @@ Handing a target over used to stop at the approved review: you still merged ever
 <!-- learn
 id: watchman-setup-goal
 title: Give Watchman a goal per workbench
-text: Write the **Goal** in **Project setup**, the gear in a workbench's **Watchman** tab; sessions you hand it follow it.
+text: Write the **Goal** in **Project setup…**, in a workbench's **…** menu; sessions you hand it follow it.
 area: development
 level: power
 kind: feature
@@ -20,7 +20,7 @@ replaces: [watchman-project-goal]
 changed: The goal moved from Settings to the workbench's own **Project setup**.
 -->
 
-The **Goal** in **Project setup** (the gear in the workbench's **Watchman** tab) says what Watchman works toward in every session you hand it in that workbench, such as "finish the ticket: green CI, merged PR". A target's or a session's instruction refines it. **Edit** opens it and **Save** keeps it ("Saved 08:52"); an empty goal clears it. If the goal changed since you opened it, **Reload** shows the saved one in place of your text; if the workbench was merged or deleted, your text stays only until the page refreshes, so copy it first. A failed save shows why and keeps your text. Merging two workbenches keeps both goals; if the joined text (with a "From workbench <name>:" line) passes 2000 characters, the merge is refused until you shorten one. Watchman reads at most 2000 characters of a goal, and a goal over 64 KiB is not saved. From a terminal: `watchtower watchman instruct --workbench N --text-file F`.
+The **Goal** in **Project setup…** (the workbench's **…** menu) says what Watchman works toward in every session you hand it in that workbench, such as "finish the ticket: green CI, merged PR". A target's or a session's instruction refines it. **Edit** opens it and **Save** keeps it ("Saved 08:52"); an empty goal clears it. If the goal changed since you opened it, **Reload** shows the saved one in place of your text; if the workbench was merged or deleted, your text stays only until the page refreshes, so copy it first. A failed save shows why and keeps your text. Merging two workbenches keeps both goals; if the joined text (with a "From workbench <name>:" line) passes 2000 characters, the merge is refused until you shorten one. Watchman reads at most 2000 characters of a goal, and a goal over 64 KiB is not saved. From a terminal: `watchtower watchman instruct --workbench N --text-file F`.
 
 ### Who merges
 <!-- learn
@@ -33,15 +33,15 @@ kind: feature
 since: 0.31.0
 -->
 
-Each workbench has its own choice. A card asks for it the first time you open the **Watchman** tab; later, change **Who merges** in **Project setup**, the gear in that tab.
+Each workbench has its own choice. Hand-over asks for it the first time; later, change **Who merges** in **Project Setup…**, in the workbench's **…** menu.
 
 - **I merge everything**: Watchman does not merge and asks the agent not to.
 - **Watchman merges tasks, I merge into main**: tasks go into their umbrella branch without you; the pull request into main is yours.
 - **Watchman merges everything**: the default for a workbench where you never chose.
 
-When a merge is yours, Watchman still reviews and asks for fixes, then shows a card when ready. Merge it (and push, for a task's branch) and Watchman notices, or press **I merged it** to have it look now. If it cannot find a task's work in the umbrella (say, a squash with resolved conflicts), **Settle anyway** closes the task on your word. A pull request has no **Settle anyway**: GitHub says whether it is merged.
+When a merge is yours, Watchman still reviews and asks for fixes, then shows a card when ready, atop **Waiting for you** in **Inbox → Watchman** (iPhone: atop **Sessions**). Merge it (and push, for a task's branch) and Watchman notices, or press **I merged it** to have it look now. If it cannot find a task's work in the umbrella (say, a squash with resolved conflicts), **Settle anyway** closes the task on your word. A pull request has no **Settle anyway**: GitHub says whether it is merged.
 
-On the iPhone it reads **Me**, **Tasks: Watchman** or **All: Watchman**; saving needs your Mac on, and with no answer in 10 minutes the old value returns.
+On the iPhone, **Project Setup…** in the title's workbench menu reads **Me**, **Tasks: Watchman** or **All: Watchman**; saving needs your Mac on, and with no answer in 10 minutes the old value returns.
 
 ### Merging an approved pull request
 <!-- learn
@@ -64,17 +64,17 @@ A conflict, red checks or (unless you merge everything yourself) a branch missin
 
 ### Tasks main already covers
 <!-- learn
-id: watchman-undo-closed-task
+id: watchman-undo-in-journal
 title: Undo a task Watchman closed
-text: Watchman closes a task main already covers; **undo** in the workbench's **Watchman** tab reopens it.
+text: Watchman closes a task main already covers; **Undo** in the **Inbox → Watchman** journal reopens it.
 area: development
 level: power
 kind: tip
-since: 0.31.0
-replaces: [watchman-closes-done-tasks]
-changed: **Undo** moved from the Inbox to the workbench's **Watchman** tab.
+since: next
+replaces: [watchman-undo-closed-task]
+changed: **Undo** moved from the workbench's **Watchman** tab back to the Inbox's journal.
 -->
-Watchman checks a task against what landed on main when it moves to in progress under a handed-over target, when Watchman starts a session, around a merge and once at startup. A session handed over alone checks no other tasks. This needs background AI and costs tokens: at most 10 checks per pass. It closes a task only when it can name a commit that did the work; its line in the **Watchman** tab shows the reason and **undo**, which reopens the task. If the task changed after Watchman closed it, **undo** changes nothing and says so. A task you reopened after Watchman closed it, or brought back with **undo**, is never checked again.
+Watchman checks a task against what landed on main when it moves to in progress under a handed-over target, when Watchman starts a session, around a merge and once at startup. A session handed over alone checks no other tasks. This needs background AI and costs tokens: at most 10 checks per pass. It closes a task only when it can name a commit that did the work; its line in **Inbox → Watchman** shows the reason and **Undo**, which restores the earlier status unless the task changed since. A task you reopened or undid is never checked again.
 
 If a task looks obsolete, or you put it back to todo or dismissed it after the review, its merge waits for you instead.
 
@@ -95,7 +95,7 @@ Under a handed-over target, a stopped agent that does not react to 3 nudges is r
 ## Using it
 <!-- learn: none -->
 1. Hand a session or target to Watchman. From the menu bar, sessions without a goal or in a project with no merge choice are skipped and counted: hand those over from their own strip. It reviews, merges and starts tasks; pushes to main, tags, releases, TestFlight and force pushes stay yours ([full list](watchman.md)). Changes to behavior contracts and guard tests are Watchman's to decide; to keep them, say so in the workbench's **Goal** or a session's or target's instruction.
-2. Read the workbench's **Watchman** tab: merges, closed tasks (with **undo**) and finished targets.
+2. Read **Inbox → Watchman**: merges, closed tasks and finished targets.
 3. Press **Take back** at any time. If a handed-over target also covers the session, take that back too, or Watchman keeps working on it.
 4. On the iPhone, **Hand to Watchman** (session **⋯**) asks for a goal, **Done when** lines and, if unset, who approves, who merges; **◈** opens **Progress**, goal, instruction, journal, **Take back**, and **Finish** / **New goal…** when reached. Chat decisions take **OK** / **Correct…**. Needs your Mac on and the phone allowed to decide.
 

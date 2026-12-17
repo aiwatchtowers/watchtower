@@ -32,8 +32,10 @@ type AgentReportEvent struct {
 	ErrorClass                                                                            string
 	ResultBytes                                                                           *int64 // nil = not measured
 	ThinkingTokens                                                                        int64
-	PreTokens, PostTokens                                                                 *int64 // compaction context size before and after; nil = not measured
-	Skill                                                                                 string // api_call/tool: the skill it ran under (attributionSkill)
+	PreTokens, PostTokens                                                                 *int64           // compaction context size before and after; nil = not measured
+	Skill                                                                                 string           // api_call/tool: the skill it ran under (attributionSkill)
+	ThinkingKept                                                                          bool             // api_call: the previous call's thinking stayed in this call's context
+	Inserts                                                                               map[string]int64 // api_call: bytes per class that entered since the lane's previous call; nil = none
 }
 
 // AgentReportSession is one session of the report window.
@@ -133,16 +135,17 @@ func (d *DB) AgentReportEventsContext(ctx context.Context, sessionUUIDs []string
 		err := d.agentLogRowsContext(ctx, `SELECT session_uuid, kind, ts, agent_id, name, target, trigger, outcome,
 			spawned_agent_id, background, duration_ms, cost_usd, cost_estimated,
 			input_tokens, output_tokens, cache_read_tokens, cache_write_5m_tokens, cache_write_1h_tokens,
-			src_path, src_offset, error_class, result_bytes, thinking_tokens, pre_tokens, post_tokens, skill
+			src_path, src_offset, error_class, result_bytes, thinking_tokens, pre_tokens, post_tokens, skill, thinking_kept, inserts
 			FROM agent_log_events WHERE session_uuid IN (?`+strings.Repeat(",?", len(chunk)-1)+`)
 			ORDER BY session_uuid, ts, src_path, src_offset, key`, args,
 			func(r *sql.Rows) error {
 				var e AgentReportEvent
 				var dur, resultBytes, pre, post sql.NullInt64
+				var inserts string
 				if err := r.Scan(&e.SessionUUID, &e.Kind, &e.TS, &e.AgentID, &e.Name, &e.Target, &e.Trigger, &e.Outcome,
 					&e.SpawnedAgentID, &e.Background, &dur, &e.CostUSD, &e.CostEstimated,
 					&e.InputTokens, &e.OutputTokens, &e.CacheReadTokens, &e.CacheWrite5mTokens, &e.CacheWrite1hTokens,
-					&e.SrcPath, &e.SrcOffset, &e.ErrorClass, &resultBytes, &e.ThinkingTokens, &pre, &post, &e.Skill); err != nil {
+					&e.SrcPath, &e.SrcOffset, &e.ErrorClass, &resultBytes, &e.ThinkingTokens, &pre, &post, &e.Skill, &e.ThinkingKept, &inserts); err != nil {
 					return err
 				}
 				if dur.Valid {
@@ -157,6 +160,7 @@ func (d *DB) AgentReportEventsContext(ctx context.Context, sessionUUIDs []string
 				if post.Valid {
 					e.PostTokens = &post.Int64
 				}
+				e.Inserts = DecodeInserts(inserts)
 				if e.Kind == "api_call" {
 					e.Model = e.Name
 				}

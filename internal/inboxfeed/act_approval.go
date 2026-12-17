@@ -199,9 +199,13 @@ const reasonSessionOnly = "it runs only in its chat on the Mac."
 // tool: only a fresh proposal moves it. reasonNoRetryWatchman is the same
 // for a row of the Watchman goal chat, where the owner asks Watchman for it
 // again. ChatAgentAction's askAgainNote says the same words on the card.
+// reasonRetiredTool refuses a Retry of a failed row of a retired tool
+// (tools.RetiredTools, the project console's, #3058): no chat proposes it
+// again, so the card is only dismissed.
 const (
 	reasonNoRetry         = "ask Tune to propose it again."
 	reasonNoRetryWatchman = "ask Watchman to do it again."
+	reasonRetiredTool     = "this tool was removed; dismiss the card."
 )
 
 // noRetryReason names the chat that can do a failed row's change again: the
@@ -220,7 +224,8 @@ func noRetryReason(surface string) string {
 // never both run the tool); a stuck Inbox target row's executing claim is
 // reclaimed first; executing (not stuck) or applied is already, with its
 // state; an older row of a button whose newer proposal is open, a rejected
-// row, a session-applied call, a failed row of a NoRetry tool and a settled
+// row, a session-applied call, a failed row of a NoRetry or retired tool
+// (tools.Registry.NeverRetried) and a settled
 // (dismissed) failed row are refused (*ActionRefusal). A missing
 // row is refused not_found.
 func RetryAction(d *db.DB, reg *tools.Registry, id int64, now time.Time) (*db.AgentAction, api.ActResult, bool, error) {
@@ -242,8 +247,12 @@ func RetryAction(d *db.DB, reg *tools.Registry, id int64, now time.Time) (*db.Ag
 	if known && t.AppliedBySession {
 		return nil, api.ActResult{}, false, &ActionRefusal{Code: api.CodeUnsupported, Reason: reasonSessionOnly}
 	}
-	if known && t.NoRetry && row.Status == "failed" {
-		return nil, api.ActResult{}, false, &ActionRefusal{Code: api.CodeUnsupported, Reason: noRetryReason(row.Surface)}
+	if reg.NeverRetried(row.Tool) && row.Status == "failed" {
+		reason := noRetryReason(row.Surface)
+		if !known { // NeverRetried holds for an unregistered name only when it is retired
+			reason = reasonRetiredTool
+		}
+		return nil, api.ActResult{}, false, &ActionRefusal{Code: api.CodeUnsupported, Reason: reason}
 	}
 	// A dismissed failed row is settled (db.TransitionAgentAction never moves
 	// it — a chat proposal a workbench merge closed): the state changed under

@@ -19,7 +19,6 @@ import (
 	"watchtower/internal/sessioncleanup"
 	"watchtower/internal/sessionstart"
 	"watchtower/internal/watchmanact"
-	"watchtower/internal/watchmangoal"
 )
 
 // orchestratorToolDeps wires the Watchman chat's write tools to this
@@ -35,19 +34,11 @@ func orchestratorToolDeps(cfg *config.Config, database *db.DB) orchestrator.Tool
 		return port
 	}
 	// The tools run inside the MCP server, whose stdout is the protocol: the
-	// arming nudge and the learner's wake write their warnings to stderr.
+	// learner's wake writes its warnings to stderr.
 	quiet := &cobra.Command{}
 	quiet.SetErr(os.Stderr)
 	return orchestrator.ToolDeps{
-		Workspace: cfg.WorkspaceDir(),
-		HandOver: watchmangoal.Deps{
-			DB:         database,
-			Git:        watchmanGit,
-			ArmedRoots: func(ctx context.Context) (map[string]bool, error) { return watchmanact.ArmedRoots(ctx, database) },
-			Sync: func(ctx context.Context, before map[string]bool) watchmangoal.SyncResult {
-				return watchmanact.SyncArming(ctx, cfg.WorkspaceDir(), database, before, func() { watchmanArmingNudge(quiet, cfg) })
-			},
-		},
+		Workspace:   cfg.WorkspaceDir(),
 		WakeLearner: func() { watchmanLearnerWake(quiet, cfg) },
 		// A goal undo's cleared chats: their file folders go after its commit
 		// (#3014 F1).

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 )
@@ -18,6 +19,10 @@ type AgentLogFile struct {
 	ReadOffset    int64
 	ParserVersion int
 	MissingAt     string // "" = present
+	// Carry is the parser's state at ReadOffset that the next read needs
+	// (opaque here; the agentlog parser encodes it). It is written with the
+	// offset in one transaction, so the two never disagree.
+	Carry string
 }
 
 // AgentLogSession is one agent_log_sessions row (upserted per batch).
@@ -50,6 +55,8 @@ type AgentLogEvent struct {
 	ResultBytes                                                                        *int64 // tool: size of the result, nil = not measured
 	ThinkingTokens                                                                     int64
 	PreTokens, PostTokens                                                              *int64 // compaction: context size before and after
+	ThinkingKept                                                                       bool   // api_call: its request keeps every earlier thinking block
+	Inserts                                                                            string // api_call: JSON class -> bytes that entered since the lane's previous call
 }
 
 // AgentToolResult pairs a tool_result with its stored `tool:<ToolUseID>` event.
@@ -157,11 +164,11 @@ type AgentLogSessionStat struct {
 	ToolErrors      int      `json:"tool_errors"`
 }
 
-const agentLogFileCols = `path, agent, size, mtime, read_offset, parser_version, COALESCE(missing_at, '')`
+const agentLogFileCols = `path, agent, size, mtime, read_offset, parser_version, COALESCE(missing_at, ''), carry`
 
 func scanAgentLogFile(row interface{ Scan(...any) error }) (*AgentLogFile, error) {
 	var f AgentLogFile
-	if err := row.Scan(&f.Path, &f.Agent, &f.Size, &f.MTime, &f.ReadOffset, &f.ParserVersion, &f.MissingAt); err != nil {
+	if err := row.Scan(&f.Path, &f.Agent, &f.Size, &f.MTime, &f.ReadOffset, &f.ParserVersion, &f.MissingAt, &f.Carry); err != nil {
 		return nil, err
 	}
 	return &f, nil
@@ -217,13 +224,13 @@ func (d *DB) ApplyAgentLogBatch(b AgentLogBatch) (bool, error) {
 		var res sql.Result
 		var err error
 		if b.ExpectOffset < 0 {
-			res, err = tx.Exec(`INSERT INTO agent_log_files (path, agent, size, mtime, read_offset, parser_version, scanned_at)
-				VALUES (?, ?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ','now')) ON CONFLICT(path) DO NOTHING`,
-				b.File.Path, b.File.Agent, b.File.Size, b.File.MTime, b.File.ReadOffset, b.File.ParserVersion)
+			res, err = tx.Exec(`INSERT INTO agent_log_files (path, agent, size, mtime, read_offset, parser_version, carry, scanned_at)
+				VALUES (?, ?, ?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ','now')) ON CONFLICT(path) DO NOTHING`,
+				b.File.Path, b.File.Agent, b.File.Size, b.File.MTime, b.File.ReadOffset, b.File.ParserVersion, b.File.Carry)
 		} else {
-			res, err = tx.Exec(`UPDATE agent_log_files SET size = ?, mtime = ?, read_offset = ?, parser_version = ?,
+			res, err = tx.Exec(`UPDATE agent_log_files SET size = ?, mtime = ?, read_offset = ?, parser_version = ?, carry = ?,
 				missing_at = NULL, scanned_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE path = ? AND read_offset = ?`,
-				b.File.Size, b.File.MTime, b.File.ReadOffset, b.File.ParserVersion, b.File.Path, b.ExpectOffset)
+				b.File.Size, b.File.MTime, b.File.ReadOffset, b.File.ParserVersion, b.File.Carry, b.File.Path, b.ExpectOffset)
 		}
 		if err != nil {
 			return fmt.Errorf("advancing agent log file: %w", err)
@@ -393,8 +400,8 @@ func upsertAgentLogEvent(tx *sql.Tx, e AgentLogEvent) error {
 		is_sidechain, name, target, trigger, outcome, error_class, skill, input_tokens, output_tokens, cache_read_tokens,
 		cache_write_5m_tokens, cache_write_1h_tokens, speed, service_tier, cost_usd, price_version, cost_estimated,
 		lines_added, lines_removed, src_path, src_offset, spawned_agent_id, background,
-		result_bytes, thinking_tokens, pre_tokens, post_tokens)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		result_bytes, thinking_tokens, pre_tokens, post_tokens, thinking_kept, inserts)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(key) DO UPDATE SET
 		  session_uuid = CASE WHEN `+excludedOwns+` THEN excluded.session_uuid ELSE agent_log_events.session_uuid END,
 		  ts = CASE WHEN `+excludedOwns+` THEN excluded.ts ELSE agent_log_events.ts END,
@@ -407,6 +414,10 @@ func upsertAgentLogEvent(tx *sql.Tx, e AgentLogEvent) error {
 		  cost_usd = CASE WHEN excluded.output_tokens >= agent_log_events.output_tokens THEN excluded.cost_usd ELSE agent_log_events.cost_usd END,
 		  thinking_tokens = CASE WHEN excluded.output_tokens >= agent_log_events.output_tokens THEN excluded.thinking_tokens ELSE agent_log_events.thinking_tokens END,
 		  output_tokens = MAX(agent_log_events.output_tokens, excluded.output_tokens),
+		  thinking_kept = MAX(agent_log_events.thinking_kept, excluded.thinking_kept),
+		  inserts = CASE WHEN `+excludedOwns+` THEN excluded.inserts
+		                 WHEN excluded.session_uuid = agent_log_events.session_uuid AND excluded.inserts <> '' THEN excluded.inserts
+		                 ELSE agent_log_events.inserts END,
 		  pre_tokens = COALESCE(excluded.pre_tokens, agent_log_events.pre_tokens),
 		  post_tokens = COALESCE(excluded.post_tokens, agent_log_events.post_tokens),
 		  error_class = CASE WHEN excluded.error_class <> '' THEN excluded.error_class ELSE agent_log_events.error_class END,
@@ -418,7 +429,7 @@ func upsertAgentLogEvent(tx *sql.Tx, e AgentLogEvent) error {
 		e.Name, e.Target, e.Trigger, e.Outcome, e.ErrorClass, e.Skill, e.InputTokens, e.OutputTokens, e.CacheReadTokens,
 		e.CacheWrite5mTokens, e.CacheWrite1hTokens, e.Speed, e.ServiceTier, e.CostUSD, e.PriceVersion, e.CostEstimated,
 		e.LinesAdded, e.LinesRemoved, e.SrcPath, e.SrcOffset, e.SpawnedAgentID, e.Background,
-		e.ResultBytes, e.ThinkingTokens, e.PreTokens, e.PostTokens)
+		e.ResultBytes, e.ThinkingTokens, e.PreTokens, e.PostTokens, e.ThinkingKept, e.Inserts)
 	if err != nil {
 		return fmt.Errorf("upserting agent log event: %w", err)
 	}
@@ -855,4 +866,40 @@ func (d *DB) OwnerTurnTimes(projectID int64, since time.Time) ([]time.Time, erro
 		}
 	}
 	return out, rows.Err()
+}
+
+// EncodeInserts is an api_call's inserts column: the positive byte counts per
+// class as a JSON object (keys sorted by encoding/json), "" when none.
+func EncodeInserts(m map[string]int64) string {
+	out := make(map[string]int64, len(m))
+	for k, v := range m {
+		if v > 0 {
+			out[k] = v
+		}
+	}
+	if len(out) == 0 {
+		return ""
+	}
+	b, err := json.Marshal(out)
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+// DecodeInserts reads an inserts column; "" or a value that does not parse
+// is nil, and a non-positive count is dropped.
+func DecodeInserts(s string) map[string]int64 {
+	if s == "" {
+		return nil
+	}
+	var m map[string]int64
+	if json.Unmarshal([]byte(s), &m) != nil {
+		return nil
+	}
+	maps.DeleteFunc(m, func(_ string, v int64) bool { return v <= 0 })
+	if len(m) == 0 {
+		return nil
+	}
+	return m
 }

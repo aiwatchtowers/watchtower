@@ -281,26 +281,11 @@ var displayOnlyReadersAt = map[string]string{
 	"db/orchestrator.go:DeleteOrchestratorHistoryBefore": "retention: deletes old messages of orchestrator chats, no text read",
 	"db/orchestrator.go:deleteWorkbenchOrchestratorTx":   "deletes a workbench's orchestrator chat, no text read",
 	"db/orchestrator.go:MergeOrchestratorChatTx":         "re-keys or drops the merged workbench's orchestrator chat, existence check only",
-	// The Watchman tab's feed (#2731): rendered on the Mac and in the phone's
-	// in-memory slice, never stored or handed to a model.
-	"orchestrator/feed.go:ChatOf":           "the orchestrator conversation's id only, no text",
-	"orchestrator/feed.go:feedMessages":     "the console feed's messages, display only, like chatengine/feed.go:chatFeedMessageRowsTx",
-	"orchestrator/feed.go:feedActions":      "existence and time of the turn's messages, no text",
-	"orchestrator/feed.go:feedMessageFiles": "the console feed's messages' file names and sizes (#3014), display only, like feedMessages",
-	// The console chat's turn (#2731), like the Watchman chat's.
-	"chatstore/commands.go:EnsureOrchestratorChatTx": "finds or inserts a workbench's console conversation row and returns its id, no chat text read",
-	"chatstore/embedded.go:contextTypeTx":            "reads the turn's conversation context_type (console, Watchman goal chat); no text",
-	"chatstore/embedded.go:retriedTurnTx":            "a console Retry reads the named (or newest) reply's turn_id; ids only, no text",
-	"chatstore/embedded.go:retriedConsoleTurnTx":     "a console Retry reads the rerun turn's key and whether its owner row is still in the chat; ids only, no text",
-	"orchestrator/compose.go:ContextID":              "reads a console chat's context_type and context_id (its workbench); no text",
-	"orchestrator/compose.go:history":                "a console turn's own conversation rows (its active path) replayed into its next turn (the embedded replay), like watchmangoal's chatHistory",
-	"orchestrator/commands.go:RegisterCommands":      "names chat_messages and chat_conversations as the commands' change tables (invalidation keys); reads no row",
-	"orchestrator/commands.go:clear":                 "orchestrator.clear: reads the chat's context_id (its workbench), deletes its messages and resets its leaf; no text read",
-	"orchestrator/commands.go:confirm":               "orchestrator.confirm: an existence count of the action's conversation; no text",
-	"hub/slices/sources/work_alert.go:checkinGoals":  "a Watchman goal chat's check-in reply by id, scoped to that goal's conversation and blanked after a Live Slack turn (ChatNotLiveSlack); shown once in a push, stored nowhere (the work_alerts ledger holds keys and times only)",
-	"hub/slices/sources/orchestrator.go:Read":        "the orchestrator_chat timer's signature: the orchestrator conversations' ids, no text",
-	"watchmangoal/goal.go:ClearTx":                   "a cleared goal deletes its chat (messages cascade) and reads chat ids to keep the older chats' drafts; no text read",
-	"watchmangoal/goal.go:deleteGoalChatsTx":         "deletes a cleared goal's chats and reads their ids (RETURNING id); no text read",
+	// The Watchman goal chat's turn (the console went in #3058).
+	"chatstore/embedded.go:contextTypeTx":           "reads the turn's conversation context_type (Watchman goal chat, a retired console); no text",
+	"hub/slices/sources/work_alert.go:checkinGoals": "a Watchman goal chat's check-in reply by id, scoped to that goal's conversation and blanked after a Live Slack turn (ChatNotLiveSlack); shown once in a push, stored nowhere (the work_alerts ledger holds keys and times only)",
+	"watchmangoal/goal.go:ClearTx":                  "a cleared goal deletes its chat (messages cascade) and reads chat ids to keep the older chats' drafts; no text read",
+	"watchmangoal/goal.go:deleteGoalChatsTx":        "deletes a cleared goal's chats and reads their ids (RETURNING id); no text read",
 	// The phone's chat (iPhone chat spec §4.6): the hub's chat slices and the
 	// Go port of the Mac's ⌘K search show chat text on the phone and store
 	// nothing (the slices live in memory and the sealed relay records only).

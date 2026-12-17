@@ -76,7 +76,7 @@ type DaySpend struct {
 	CacheWrites []CacheWriteRow // reasons with a write, in cacheWriteReasons order
 
 	partUSD    map[partKey]float64 // per baseline part, main lane vs subagent lanes
-	sourceUSD  map[string]float64  // per growth source (a tool name, model, owner, reminders)
+	sourceUSD  map[string]float64  // per growth source (a tool name or a Growth* source)
 	bashTokens [2]int64            // the Bash growth tokens over the whole session (as Context's Bash row): code_read, other
 	writes     [numReasons]CacheWriteRow
 	period     periodSpend // the calls inside the walk's window only (the hints C4–C5)
@@ -435,7 +435,7 @@ func (w *spendWalk) session(sid string, pauses bool, evs []agentlogdb.AgentRepor
 		case "api_call":
 			w.call(sid, ln, e)
 		case "tool":
-			if ln.ls.seen { // as contextAcc.tool: a result before the lane's first call is in its baseline
+			if ln.ls.calls > 0 { // as contextAcc.tool: a result before the lane's first call is in its baseline
 				it := gapItem{name: e.Name, target: e.Target, bytes: -1, src: -1, read: -1}
 				if e.ResultBytes != nil {
 					it.bytes = max(*e.ResultBytes, 0)
@@ -465,7 +465,7 @@ func (w *spendWalk) call(sid string, ln *spendLane, e agentlogdb.AgentReportEven
 	}
 	write := e.CacheWrite5mTokens + e.CacheWrite1hTokens
 	var reasons [numReasons]int64
-	if !ln.ls.seen {
+	if ln.ls.calls == 0 {
 		ln.ls.perToken = tokensPerByte(w.partsFor[sid], e.AgentID, ctx)
 		ln.base = w.baseline(sid, e.AgentID, ln.ls.perToken)
 		ln.measured = len(ln.base) > 0
@@ -480,7 +480,20 @@ func (w *spendWalk) call(sid string, ln *spendLane, e agentlogdb.AgentReportEven
 		}
 	} else {
 		delta := ctx - ctxTokens(ln.ls.prev)
-		growth := splitGrowth(&ln.ls, delta, max(ln.ls.prev.OutputTokens-ln.ls.prev.ThinkingTokens, 0))
+		growth := splitGrowth(sid, w.partsFor[sid], &ln.ls, e)
+		if ln.ls.calls == 1 && len(ln.ls.late) > 0 { // a sub-agent's startup listings join its baseline (as in Context)
+			late := map[string]int64{}
+			for _, p := range ln.ls.late {
+				late[p.Part] += max(p.Bytes, 0)
+			}
+			segs := w.partSegs(sid, late, ln.ls.perToken)
+			ln.base = append(ln.base, segs...)
+			if !ln.compacted {
+				for _, s := range segs {
+					ln.comp.add(s)
+				}
+			}
+		}
 		for _, p := range growth {
 			// Every Bash growth, in the window or before it: the split
 			// divides its parent row's tokens, which Context measures over
@@ -521,7 +534,8 @@ func (w *spendWalk) call(sid string, ln *spendLane, e agentlogdb.AgentReportEven
 	}
 	ln.comp.fit(float64(ctx), rest)
 	w.charge(d, e, &ln.comp, reasons)
-	ln.ls.prev, ln.ls.seen, ln.ls.owner, ln.ls.gap = e, true, false, ln.ls.gap[:0]
+	ln.ls.prev, ln.ls.owner, ln.ls.gap = e, false, ln.ls.gap[:0]
+	ln.ls.calls++
 	ln.compacted, ln.post = false, 0
 }
 
@@ -542,6 +556,12 @@ func (w *spendWalk) baseline(sid, agent string, perToken float64) []seg {
 	for _, p := range lp.parts {
 		bytes[p.Part] += max(p.Bytes, 0)
 	}
+	return w.partSegs(sid, bytes, perToken)
+}
+
+// partSegs is baseline parts (bytes per part, consumed) as segments in send
+// order, converted at perToken.
+func (w *spendWalk) partSegs(sid string, bytes map[string]int64, perToken float64) []seg {
 	var out []seg
 	add := func(part string, cat spendCat) {
 		t := float64(bytes[part]) * perToken
@@ -573,7 +593,9 @@ func (w *spendWalk) baseline(sid, agent string, perToken float64) []seg {
 }
 
 // growthSeg is one growth source's segment: a tool result, the model's
-// output and the owner's turn are Work, reminders Instructions.
+// output, its kept thinking and the owner's turn are Work, the tool listings
+// Tooling, every other insert (instructions, hooks, notifications, reminders)
+// and the unmeasured rest Instructions.
 func growthSeg(p growthPart) seg {
 	s := seg{cat: catWork, source: p.source, tokens: float64(p.tokens)}
 	switch {
@@ -584,7 +606,10 @@ func growthSeg(p growthPart) seg {
 		if bashKind(p.tool.target) == 1 {
 			s.tag = tagBashOther
 		}
-	case p.tool == nil && p.source == GrowthReminders:
+	case p.tool != nil, p.source == GrowthModel, p.source == GrowthThinking, p.source == GrowthOwner:
+	case p.source == GrowthToolLists:
+		s.cat = catTooling
+	default:
 		s.cat = catInstructions
 	}
 	return s

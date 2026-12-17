@@ -120,49 +120,46 @@ final class WorkspaceLayoutTests: XCTestCase {
     }
 
     /// The Documents pane is gone (spec 2026-10-03 Part 8): a layout saved
-    /// naming it decodes to `.default`, as a pane this build does not know
-    /// always has (the Files precedent).
-    func testASavedLayoutNamingTheDocumentsPaneDecodesToDefault() {
+    /// naming it reads it as the Board, as any pane this build does not know
+    /// (#3058); the rest of the layout survives.
+    func testASavedLayoutNamingTheDocumentsPaneReadsItAsTheBoard() {
         let saved = { (pane: String) in
             Data(#"{"primary":{"session":{"_0":3}},"secondary":{"\#(pane)":{}},"dividerFraction":0.4}"#.utf8)
         }
         XCTAssertEqual(WorkspaceLayout.decode(saved("files")).visiblePanes, [.session(3), .files],
                        "the same layout with a known pane still reads")
-        XCTAssertEqual(WorkspaceLayout.decode(saved("documents")), .default)
+        XCTAssertEqual(WorkspaceLayout.decode(saved("documents")).visiblePanes, [.session(3), .board])
         let expanded = #"{"primary":{"board":{}},"secondary":{"files":{}},"expanded":{"documents":{}},"dividerFraction":0.5}"#
-        XCTAssertEqual(WorkspaceLayout.decode(Data(expanded.utf8)), .default)
+        let read = WorkspaceLayout.decode(Data(expanded.utf8))
+        XCTAssertEqual(read.visiblePanes, [.board], "the expansion reads as the Board, the primary")
+        XCTAssertEqual(read.secondary, .files)
+    }
+
+    /// The project console tab is gone (#3058): a saved console pane, and
+    /// any pane this build does not know, decodes to the Board, and the
+    /// rest of a saved layout holding one survives.
+    func testConsoleDecodesToBoard() throws {
+        let pane = { (json: String) in try JSONDecoder().decode(WorkspacePane.self, from: Data(json.utf8)) }
+        XCTAssertEqual(try pane(#"{"console":{}}"#), .board)
+        XCTAssertEqual(try pane(#"{"someFuturePane":{}}"#), .board)
+        XCTAssertEqual(try pane(#"{"sessionChat":{"_0":5}}"#), .sessionChat(5), "a known pane still reads")
+
+        let saved = #"{"primary":{"session":{"_0":3}},"secondary":{"console":{}},"expanded":{"console":{}},"#
+            + #""dividerFraction":0.4,"workchatSessions":[3]}"#
+        let layout = WorkspaceLayout.decode(Data(saved.utf8))
+        XCTAssertEqual(layout.primary, .session(3))
+        XCTAssertEqual(layout.secondary, .board)
+        XCTAssertEqual(layout.expanded, .board)
+        XCTAssertEqual(layout.dividerFraction, 0.4)
+        XCTAssertEqual(layout.workchatSessions, [3])
     }
 
     func testTheHeaderViewsAreTerminalSessionBoardFilesAnalyticsChangesAndChat() {
         XCTAssertEqual(WorkspaceView.allCases,
-                       [.terminal, .report, .board, .files, .analytics, .changes, .chat, .watchman, .console])
+                       [.terminal, .report, .board, .files, .analytics, .changes, .chat, .watchman])
         XCTAssertEqual(WorkspaceView(.sessionReport(4)), .report)
         XCTAssertEqual(WorkspaceView(.sessionChat(4)), .chat)
         XCTAssertEqual(WorkspaceView(.sessionWatchman(4)), .watchman)
-    }
-
-    /// The Watchman tab (#2731): a project-wide pane like the Board — no
-    /// session, shown, hidden in a split, expanded, saved and read back.
-    func testWatchmanPane() throws {
-        XCTAssertEqual(WorkspaceView(.console), .console)
-        XCTAssertNil(WorkspaceLayout.sessionID(ofAny: .console))
-        XCTAssertNil(WorkspaceLayout.sessionID(of: .console))
-
-        var l = WorkspaceLayout.default
-        l.showWorkbenchView(.console)
-        XCTAssertEqual(l.visiblePanes, [.console])
-        XCTAssertTrue(l.isShowing(.console))
-        XCTAssertFalse(l.isShowingSessionView)
-
-        var split = split()
-        split.showWorkbenchView(.console)
-        XCTAssertEqual(split.visiblePanes, [.console, .session(1)], "the session stays beside it")
-        split.toggleExpand(.console)
-        XCTAssertEqual(split.visiblePanes, [.console])
-        split.toggleExpand(.console)
-        XCTAssertEqual(WorkspaceLayout.decode(try JSONEncoder().encode(split)), split)
-        split.hide(.console)
-        XCTAssertEqual(split.visiblePanes, [.session(1)])
     }
 
     /// Files leaves the tabs (#2731 §4.1): its pane closes with the last
@@ -209,16 +206,16 @@ final class WorkspaceLayoutTests: XCTestCase {
 
     // MARK: - Session view (spec 2026-10-03-workbench-session-report Part 7)
 
-    /// A layout saved before the Session view decodes as it was; one naming
-    /// a pane this build does not know decodes to `.default`.
-    func testOldLayoutsStillDecodeAndAnUnknownPaneGivesDefault() throws {
+    /// A layout saved before the Session view decodes as it was; a pane this
+    /// build does not know reads as the Board (#3058).
+    func testOldLayoutsStillDecodeAndAnUnknownPaneReadsAsTheBoard() throws {
         let old = #"{"primary":{"session":{"_0":3}},"secondary":{"board":{}},"expanded":{"board":{}},"dividerFraction":0.4}"#
         let decoded = WorkspaceLayout.decode(Data(old.utf8))
         XCTAssertEqual(decoded.visiblePanes, [.board])
         XCTAssertEqual(decoded.primary, .session(3))
         XCTAssertEqual(decoded.dividerFraction, 0.4)
         let unknown = #"{"primary":{"session":{"_0":3}},"secondary":{"timeline":{"_0":3}},"dividerFraction":0.4}"#
-        XCTAssertEqual(WorkspaceLayout.decode(Data(unknown.utf8)), .default)
+        XCTAssertEqual(WorkspaceLayout.decode(Data(unknown.utf8)).visiblePanes, [.session(3), .board])
     }
 
     func testTheSessionViewRoundTrips() throws {

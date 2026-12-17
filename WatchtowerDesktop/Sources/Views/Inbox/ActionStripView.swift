@@ -70,7 +70,12 @@ struct ActionStripView: View {
                     artifactMenu: appState.inboxArtifactMenu,
                     onReadWatchmanStatus: { await appState.watchmanCenter?.load() },
                     watchmanJournal: appState.watchmanJournal,
-                    onOpenWatchmanConsole: { Task { await appState.openWatchmanConsole() } },
+                    watchmanPullRequestURL: { [weak workbenches = appState.workbenchesViewModel] folder, number in
+                        workbenches?.pullRequestURL(folder: folder, number: number)
+                    },
+                    onLoadMergeRepositories: { [weak workbenches = appState.workbenchesViewModel] merges in
+                        await workbenches?.loadMergeRepositories(merges)
+                    },
                     watchmanDaemon: appState.watchmanCenter?.daemon ?? .unknown,
                     watchmanLearning: appState.watchmanCenter?.lastStatus?.learningPercents ?? [:],
                     onOpenAISettings: {
@@ -258,9 +263,10 @@ struct ActionStripActionsView: View {
     var onReadWatchmanStatus: () async -> Void = {}
     /// The Watchman entry's journal (spec 2026-11-16 §10); nil before the database opens.
     var watchmanJournal: WatchmanJournalViewModel?
-    /// The Watchman entry's link to the journal's new home, the project
-    /// console (spec 2026-12-09 §4.4).
-    var onOpenWatchmanConsole: () -> Void = {}
+    /// A merge card's Open PR from its checkout's `origin` (#3058).
+    var watchmanPullRequestURL: (_ folder: String, _ number: Int) -> URL? = { _, _ in nil }
+    /// Reads the `origin` of each merge card's folder once.
+    var onLoadMergeRepositories: ([WatchmanOwnerMerge]) async -> Void = { _ in }
     /// `watchman status`'s `daemon_running`.
     var watchmanDaemon: WatchmanDaemonState = .unknown
     /// `watchman status`'s learning percent of each workbench still learning.
@@ -572,8 +578,9 @@ struct ActionStripActionsView: View {
         case let .builtinNotice(notice)?: pane(.builtinNotice(notice))
         case .watchman?:
             if let watchmanJournal {
-                WatchmanWaitingView(model: watchmanJournal, readStatus: onReadWatchmanStatus,
-                                    openConsole: onOpenWatchmanConsole)
+                WatchmanJournalView(model: watchmanJournal, readStatus: onReadWatchmanStatus,
+                                    pullRequestURL: watchmanPullRequestURL,
+                                    loadRepositories: onLoadMergeRepositories)
                     .onChange(of: watchmanDaemon, initial: true) { _, daemon in
                         watchmanJournal.daemon = daemon
                     }
