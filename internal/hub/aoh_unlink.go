@@ -167,10 +167,15 @@ func (r *AOHRelay) LeaveHub(dir string) (done bool, err error) {
 // published stays until its zone goes (as after an offline `hub disable`).
 //
 // Writers of the sidecar meanwhile: r.mu is held throughout, so a hub Run
-// starting now attaches only after this returns, then finds the switch
-// off and stays off (its own unlinkForOff finds nothing left). `hub
-// enable` from the CLI in between is the owner's own: the next tick turns
-// the switch off again.
+// of this process starting now attaches only after this returns, then
+// finds the switch off and stays off (its own unlinkForOff finds nothing
+// left). The sidecar's other writers (a CLI `hub enable`/`link`/`unlink`
+// writing directly, a hub Run of another process) hold hub.lock, so it is
+// taken here too, without waiting: held, this is not done and the next
+// tick tries again, the sidecar untouched; taken, nobody writes between
+// the switch written "0" and the phones counted. Once this answered done
+// the caller stops asking: a later `hub enable` is the owner's own and
+// stays (it needs a fresh pairing, every phone being unlinked).
 func (r *AOHRelay) leaveStoppedHub(dir string) (bool, error) {
 	if r == nil || dir == "" {
 		return true, nil
@@ -185,6 +190,13 @@ func (r *AOHRelay) leaveStoppedHub(dir string) (bool, error) {
 	} else if err != nil {
 		return false, err
 	}
+	lock, err := state.AcquireLock(dir)
+	if errors.Is(err, state.ErrLocked) {
+		return false, nil // another writer holds the sidecar: the next tick
+	} else if err != nil {
+		return false, err
+	}
+	defer func() { _ = lock.Release() }()
 	st, err := state.Open(dir)
 	if err != nil {
 		return false, err
