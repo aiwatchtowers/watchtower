@@ -319,15 +319,23 @@ fi
 fields() {
     local n
     for n in org crlf bom; do
-        printf '%s=%s;' "$n" "$(runner_field "$H/actions-runner-$n" agentName)"
+        runner_fields "$H/actions-runner-$n"
+        printf '%s=%s;' "$n" "$RF_NAME"
     done
     runner_ident "$H" org other-name 42
-    printf 'id=%s;name=%s;' "$(runner_field "$H/actions-runner-org" agentId)" "$(runner_field "$H/actions-runner-org" agentName)"
-    printf 'none=%s;' "$(runner_field "$H/actions-runner-repo" agentId)"
+    runner_fields "$H/actions-runner-org"
+    printf 'id=%s;name=%s;' "$RF_ID" "$RF_NAME"
+    runner_fields "$H/actions-runner-repo"
+    printf 'none=%s;' "$RF_ID"
+    # Two objects, or a name ending in a newline: refused, both fields empty.
+    for n in '{ "agentName": "x" }{ "agentName": "y" }' '{ "agentName": "x\n", "agentId": 3 }'; do
+        printf '%s\n' "$n" > "$H/actions-runner-repo/.runner"
+        if runner_fields "$H/actions-runner-repo"; then printf 'accepted;'; else printf 'refused[%s%s];' "$RF_NAME" "$RF_ID"; fi
+    done
 }
-if run_case "runner_field" 0 fields; then
-    expect "runner_field" "agentName with CRLF and BOM, a numeric agentId, a missing field" \
-        [ "$OUT" = "org=wt-mac-org;crlf=wt-mac-crlf;bom=wt-mac-bom;id=42;name=other-name;none=;" ]
+if run_case "runner_fields" 0 fields; then
+    expect "runner_fields" "agentName with CRLF and BOM, a numeric agentId, a missing field, malformed files refused" \
+        [ "$OUT" = "org=wt-mac-org;crlf=wt-mac-crlf;bom=wt-mac-bom;id=42;name=other-name;none=;refused[];refused[];" ]
 fi
 
 # --- runner_token routing ----------------------------------------------
@@ -548,7 +556,7 @@ reset_move_home
 case_configure_fails() { configure_runner() { return 1; }; rm -rf "$HOME_DIR/actions-runner-general-9"; case_move; }
 if run_case "configure fails after a move" 1 case_configure_fails; then
     expect "configure fails" "registered, LaunchAgent missing, run again" \
-        has "$OUT" "wt-mac-swift: registered at acme, but its LaunchAgent is not installed, so it will not run: run this script again"
+        has "$OUT" "wt-mac-swift: registered at acme, but its LaunchAgent setup did not finish: run this script again"
     expect "configure fails" "not called moved" lacks "$OUT" "wt-mac-swift: moved"
 fi
 # ... and the same for a new folder.
@@ -557,7 +565,7 @@ runner_dir "$HOME_DIR" swift "https://github.com/acme"
 case_configure_fails_new() { configure_runner() { [ "$2" != general-1 ] || return 1; }; case_plain; }
 if run_case "configure fails, new folder" 1 case_configure_fails_new; then
     expect "configure fails, new folder" "not called registered; run again" \
-        has "$OUT" "wt-mac-general-1: registered at acme, but its LaunchAgent is not installed"
+        has "$OUT" "wt-mac-general-1: registered at acme, but its LaunchAgent setup did not finish"
     expect "configure fails, new folder" "no 'not running until' claim" lacks "$OUT" "wt-mac-general-1: registered at acme; not running"
 fi
 
@@ -656,6 +664,19 @@ if run_case "--move, other name, remote removal fails" 0 case_move; then
         has "$OUT" "SUMMARY wt-mac-swift: registered at acme, not running until ci logs in again; still listed at acme/repo too (GitHub could not be told: remove it there, registered as old-host-swift (id 1), under Settings"
 fi
 unset STUB_REMOVE_FAIL
+# A runner registered under another name moves; its registration then fails:
+# the EXIT note has its line and does not claim that nothing changed.
+# Only this runner is in the home, so no other runner's state masks its own.
+fresh_home; HOME_DIR=$NEW_HOME
+runner_dir "$HOME_DIR" swift "https://github.com/acme/repo"
+runner_ident "$HOME_DIR" swift old-host-swift 1
+export STUB_REG_FAIL=1
+if run_case "--move, other name, registration fails" 1 case_move; then
+    expect "other name, registration fails" "the runner's line is there" \
+        has "$OUT" "  wt-mac-swift: unregistered from acme/repo; registering it at acme did not finish"
+    expect "other name, registration fails" "no claim that nothing changed" lacks "$OUT" "No runner was unregistered or registered."
+fi
+unset STUB_REG_FAIL
 # A pretty-printed .runner (a value on the line after its key) is read by that
 # name; a .runner that is not valid JSON, or whose name or id has the wrong
 # type, leaves the runner registered, without a busy lookup.
@@ -669,12 +690,16 @@ fi
 unset STUB_ID
 for bad in '{ "gitHubUrl": "https://github.com/acme/repo", "agentName": "x"' \
     '{ "gitHubUrl": "https://github.com/acme/repo", "agentName": 7 }' \
-    '{ "gitHubUrl": "https://github.com/acme/repo", "agentName": "x", "agentId": "5" }'; do
-    reset_move_home
+    '{ "gitHubUrl": "https://github.com/acme/repo", "agentName": "x", "agentId": "5" }' \
+    '{ "gitHubUrl": "https://github.com/acme/repo", "agentName": "x" }{ "agentName": "y" }' \
+    '{ "gitHubUrl": "https://github.com/acme/repo", "agentName": "x\n" }'; do
+    # Only this runner is in the home, so any runner-list query is its own.
+    fresh_home; HOME_DIR=$NEW_HOME
+    runner_dir "$HOME_DIR" swift "https://github.com/acme/repo"
     printf '%s\n' "$bad" > "$HOME_DIR/actions-runner-swift/.runner"
     if run_case "--move, corrupt .runner" 0 case_move; then
-        expect "--move, corrupt .runner" "left registered, no lookup, not unregistered" \
-            eval '[[ "$LOG" != *"config swift "* && "$LOG" != *"name=wt-mac-swift"* && "$OUT" == *"wt-mac-swift"*"running a job at acme/repo"* ]]'
+        expect "--move, corrupt .runner" "left registered, no lookup of any name, not unregistered" \
+            eval '[[ "$LOG" != *"config swift "* && "$LOG" != *"actions/runners?name="* && "$OUT" == *"wt-mac-swift"*"running a job at acme/repo"* ]]'
         expect "--move, corrupt .runner" "still at the repository" \
             [ "$(url_of "$HOME_DIR/actions-runner-swift")" = "https://github.com/acme/repo" ]
     fi
@@ -767,7 +792,7 @@ case_removed_then_fail() {
 if run_case "removed, then a failure" 1 case_removed_then_fail; then
     expect "removed, then a failure" "names the removed stray" has "$OUT" "  wt-mac-general-9: unregistered from acme/old, folder deleted"
     expect "removed, then a failure" "configure failed: registered, no LaunchAgent, not moved, once" \
-        eval '[[ "$OUT" == *"  wt-mac-swift: registered at acme, but its LaunchAgent is not installed, so it will not run: run this script again"* && "$OUT" != *"wt-mac-swift: moved"* ]] && once wt-mac-swift'
+        eval '[[ "$OUT" == *"  wt-mac-swift: registered at acme, but its LaunchAgent setup did not finish: run this script again"* && "$OUT" != *"wt-mac-swift: moved"* ]] && once wt-mac-swift'
     expect "removed, then a failure" "no false claim" lacks "$OUT" "No runner was unregistered or registered."
 fi
 reset_move_home
@@ -897,6 +922,19 @@ if run_case "install --org --move" 0 inst_move; then
     expect "install --org --move" "runners moved, trim daemon installed" eval \
         '[ "$(url_of "$HOME_DIR/actions-runner-swift")" = https://github.com/acme ] && [[ "$LOG" == *install_trim_daemon* ]]'
 fi
+# A runner registered under another name was moved while ci is logged in.
+fresh_home; HOME_DIR=$NEW_HOME
+runner_dir "$HOME_DIR" swift "https://github.com/acme/repo"
+runner_ident "$HOME_DIR" swift old-host-swift 1
+# A second runner, busy, stays where it is (a new one would be "registered").
+runner_dir "$HOME_DIR" general-1 "https://github.com/acme/repo"
+export STUB_BUSY="wt-mac-general-1"
+inst_move_gui() { ORG=acme REPO=acme/repo REPO_SET=1 MOVE=1; validate_args; install_stubs; gui_session() { return 0; }; install; }
+if run_case "install --move, other name, logged in" 0 inst_move_gui; then
+    expect "install, other name, logged in" "the registered runners are not running" \
+        has "$OUT" "Those this run registered (below) are not running"
+fi
+unset STUB_BUSY
 reset_move_home
 inst_split() { ORG=acme REPO=acme/repo REPO_SET=1; run_install; }
 rm -rf "$HOME_DIR/actions-runner-general-1"

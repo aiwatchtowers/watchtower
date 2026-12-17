@@ -388,8 +388,8 @@ unregister_runner() {
     fi
     sudo test -f "$dir/.runner" || return 0
     if [ "$mode" != local ]; then
-        reg_name=$(runner_field "$dir" agentName) || reg_name=""
-        reg_id=$(runner_field "$dir" agentId) || reg_id=""
+        runner_fields "$dir" || true
+        reg_name=$RF_NAME reg_id=$RF_ID
         if [ -n "$reg_name" ] && [ "$reg_name" != "wt-mac-$name" ]; then
             UNREG_REG="$reg_name${reg_id:+ (id $reg_id)}"
         fi
@@ -444,7 +444,7 @@ set_runner() {
 # runners_in <state>...: succeeds when a runner in RUNNERS is in one of them.
 runners_in() {
     local name old state s
-    while IFS='|' read -r name old state; do
+    while IFS='|' read -r name old state _; do
         [ -n "$name" ] || continue
         for s in "$@"; do
             [ "$state" != "$s" ] || return 0
@@ -477,8 +477,8 @@ say_runners() {
         moving) echo "unregistered from $at; registering it at $TARGET did not finish: it may be partly registered at $TARGET (check both $at and $TARGET under Settings → Actions → Runners)" ;;
         moving-listed) echo "still listed at $at ($by_hand); registering it at $TARGET did not finish: it may be partly registered at $TARGET (check both $at and $TARGET under Settings → Actions → Runners)" ;;
         moving-stale) echo "not listed at $at (a stale registration); registering it at $TARGET did not finish: it may be partly registered at $TARGET (check $TARGET under Settings → Actions → Runners)" ;;
-        configuring) echo "registered at $TARGET, but its LaunchAgent is not installed, so it will not run: run this script again" ;;
-        configuring-listed) echo "registered at $TARGET, but its LaunchAgent is not installed, so it will not run: run this script again; still listed at $at too ($by_hand)" ;;
+        configuring) echo "registered at $TARGET, but its LaunchAgent setup did not finish: run this script again" ;;
+        configuring-listed) echo "registered at $TARGET, but its LaunchAgent setup did not finish: run this script again; still listed at $at too ($by_hand)" ;;
         moved) echo "moved from $at to $TARGET; not running until $CI_USER logs in again" ;;
         moved-listed) echo "registered at $TARGET, not running until $CI_USER logs in again; still listed at $at too ($by_hand)" ;;
         registering) echo "stopped while being registered at $TARGET: it may be partly registered there" ;;
@@ -812,21 +812,31 @@ split_targets() {
     return 1
 }
 
-# runner_field <dir> <field>: a string (agentName) or number (agentId) field
-# of the folder's .runner (the runner's RunnerSettings, camelCase JSON), read
-# with jq whatever the line layout. Prints nothing when the file or the field
-# is absent. Fails (returns 1) when the file is not a JSON object, or the
-# field is there with the wrong type: callers then leave the runner alone.
-runner_field() {
-    local raw
+# runner_fields <dir>: sets RF_NAME (agentName, a string) and RF_ID (agentId,
+# a number) from the folder's .runner (the runner's RunnerSettings, camelCase
+# JSON), read with one jq call whatever the line layout; each is empty when
+# the file or the field is absent. Fails (returns 1, both empty) when the
+# file is not exactly one JSON object, a field has the wrong type, or the
+# name holds a control character (a "\n" would not survive `$(...)`):
+# callers then leave the runner alone.
+runner_fields() {
+    local raw out
+    RF_NAME="" RF_ID=""
     sudo test -f "$1/.runner" || return 0
     raw=$(sudo cat "$1/.runner") || return 1
     raw=${raw#$'\357\273\277'}
-    printf '%s' "$raw" | tr -d '\r' | jq -r --arg f "$2" '
-        if type != "object" then error("not an object")
-        elif has($f) | not then empty
-        elif $f == "agentId" then (if (.[$f] | type) == "number" then .[$f] | tostring else error("agentId is not a number") end)
-        else (if (.[$f] | type) == "string" then .[$f] else error("not a string") end) end' 2>/dev/null
+    out=$(printf '%s' "$raw" | tr -d '\r' | jq -rs '
+        if length != 1 or (.[0] | type) != "object" then error("not exactly one object")
+        else .[0] as $o
+        | (if $o | has("agentName") then
+              (if ($o.agentName | type) == "string" and ($o.agentName | explode | any(. < 32 or . == 127) | not) then $o.agentName else error("bad name") end)
+           else "" end) as $n
+        | (if $o | has("agentId") then
+              (if ($o.agentId | type) == "number" then $o.agentId | tostring else error("agentId is not a number") end)
+           else "" end) as $i
+        | $n + "\t" + $i end' 2>/dev/null) || return 1
+    RF_NAME=${out%%$'\t'*}
+    RF_ID=${out#*$'\t'}
 }
 
 # runner_idle <target> <dir>: asks GitHub about the registration in <dir> at
@@ -846,10 +856,10 @@ runner_field() {
 runner_idle() {
     local dir=$2 name id path body state
     IDLE_NAME=""
-    name=$(runner_field "$dir" agentName) || return 1
+    runner_fields "$dir" || return 1
+    name=$RF_NAME id=$RF_ID
     [ -n "$name" ] || name="wt-mac-${dir##*/actions-runner-}"
     IDLE_NAME=$name
-    id=$(runner_field "$dir" agentId) || return 1
     case "$name" in
     *[!A-Za-z0-9._-]*) return 1 ;;
     esac
