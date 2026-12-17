@@ -44,15 +44,19 @@ final class InboxTabHostedTests: XCTestCase {
     }
 
     /// One board move on `session`'s ordered outbox, listed as Not delivered: the demo hub answers no action, so the
-    /// row stays queued or sent until it is listed, and nothing takes it off the list during the test.
+    /// row stays queued or sent until it is listed, and nothing takes it off the list during the test. The screenshot
+    /// tour seeds the same way in `DemoSeed+Outbox.swift` (`loadOutboxDemo`): keep the two in step.
     private func listOneUndelivered(_ session: HubSession) async throws {
         try await session.outbox.enableOrderedActions()
         _ = try await session.outbox.enqueue(
             kind: .boardTargetStatus, entityRecordName: SliceKind.workbenchTarget.recordName(id: "416"),
             params: try BoardTargetStatusParams(workbenchID: DemoSeed.acmeID, status: .done, fromStatus: .todo).wireParams())
         let listed = try await session.outbox.listUnechoedAsUndelivered(reason: .noAnswer)
-        XCTAssertEqual(listed, 1, "the move is listed")
-        try await poll({ !OutboxItem.rows(session.workbenchReplica.snapshot.pending, .undelivered).isEmpty }, "Not delivered lists it")
+        guard listed == 1 else {
+            XCTFail("the move is listed: \(listed)")
+            throw CancellationError()
+        }
+        try await pollBounded({ !OutboxItem.rows(session.workbenchReplica.snapshot.pending, .undelivered).isEmpty }, "Not delivered lists it")
     }
 
     /// Every route Now's stack pushed (`NowStackScreen`) and the Not delivered list push their own screen (the
@@ -115,6 +119,9 @@ final class InboxTabHostedTests: XCTestCase {
                     && host.navigationController?.transitionCoordinator == nil
             }, "\(route) popped: \(host.navigationState)")
         }
+        // Otherwise Not delivered dismisses itself (its list is empty) and the old "depth 1, transition true" flake returns.
+        XCTAssertFalse(OutboxItem.rows(env.workbenchReplica.snapshot.pending, .undelivered).isEmpty,
+                       "the seeded move is still listed as Not delivered after the route loop")
     }
 
     /// The second demo Mac is an older hub with no Inbox: the state message replaces only the Inbox's part, Waiting
