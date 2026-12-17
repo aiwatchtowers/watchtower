@@ -27,7 +27,8 @@ package struct ArtifactWritingState: Equatable {
 /// How the reply that wrote the panel's key ended (its message status: complete, partial, error).
 package enum ArtifactTurnOutcome: Equatable {
     case complete
-    /// Stopped by the owner: the engine stores the unclosed block as a whole version.
+    /// Ended before the end (`partial`: the owner's Stop, the Stop watchdog, a process death, a daemon stop): the
+    /// engine stores the unclosed block as a whole version.
     case stopped
     /// The turn failed: nothing it wrote is stored.
     case failed
@@ -37,7 +38,7 @@ package enum ArtifactTurnOutcome: Equatable {
 package enum ArtifactTurnNote: Equatable {
     /// The new version replaced the one shown while it was written.
     case updated(version: Int)
-    /// The owner stopped the answer; the stored version holds the text so far.
+    /// The answer stopped before its end; the stored version holds the text so far.
     case stopped(version: Int)
     /// The answer failed while writing the next version over a stored one, which is unchanged.
     case failedOver(kept: Int)
