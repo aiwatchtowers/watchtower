@@ -52,6 +52,13 @@ const (
 	// sends it there itself, AOH spec P1).
 	reasonNotHolder = "the other host is writing now — send it there."
 	reasonNoService = "this Watchtower can't do that here — update the app."
+	// reasonWaitsForLease refuses an approve or retry whose tool creates a
+	// track, a reminder or an idea on a host without the writer lease
+	// (owner ask #2739): nothing was written, the card stays.
+	reasonWaitsForLease = "it creates a track, reminder or idea, which waits until your Mac has taken work back from the always-on host — press it again then."
+	// SentenceWaitsForLease is the same refusal as a whole sentence, for
+	// the phone's chat answer (hub chat_action_answer).
+	SentenceWaitsForLease = "This creates a track, reminder or idea, which waits until your Mac has taken work back from the always-on host — press it again then. Nothing was written."
 	// reasonOwnerDesktop refuses an AGENT-07 gesture over the socket from
 	// any peer but the signed Watchtower Desktop.
 	reasonOwnerDesktop = "the owner decides in Watchtower Desktop."

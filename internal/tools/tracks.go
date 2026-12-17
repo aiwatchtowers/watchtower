@@ -35,8 +35,9 @@ func NewCreateTrack() *Tool {
 		Description: "Propose a new narrative track to watch a topic over time in the owner's Watchtower " +
 			"tracks list. The owner approves it in the chat before it is created. Use it when the owner asks to " +
 			"keep an eye on or follow something over time.",
-		InputSchema: schema,
-		Access:      AccessWrite,
+		InputSchema:      schema,
+		Access:           AccessWrite,
+		NeedsWriterLease: true,
 		// The reaction path (REACT-02 binds the reacted message), every chat,
 		// where the owner asks for it directly (spec 2026-12-03 §1: one chat
 		// tool set; each call is a proposal the owner approves), and

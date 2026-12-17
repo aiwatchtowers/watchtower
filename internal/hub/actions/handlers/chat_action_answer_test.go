@@ -15,6 +15,7 @@ import (
 	"watchtower/internal/hub/wire"
 	"watchtower/internal/inboxfeed"
 	"watchtower/internal/tools"
+	"watchtower/internal/tower/api"
 )
 
 // The retry and dismiss decisions of chat_action_answer (mobile Inbox spec
@@ -525,5 +526,99 @@ func TestChatActionFence_OrphanedRecipeActionStaysFenced(t *testing.T) {
 	}
 	if _, held := notHolderOutcome(fence()); !held {
 		t.Fatal("the fence did not refuse not_holder")
+	}
+}
+
+// A chat's proposal whose tool inserts a row the always-on hub journals
+// under a bare id (create_track, remind_me) waits for the lease (owner ask
+// #2739): approve and retry are refused not_holder in plain words, nothing
+// written, the row as it was; reject still runs without the lease; with the
+// lease the same answers run.
+
+func (c *chatEnv) insertingAction(tool, args, status string) (int64, string) {
+	c.t.Helper()
+	id, err := c.db.InsertAgentAction(db.AgentAction{Tool: tool, ArgsJSON: args, Surface: "chat", ConversationID: c.conversation(),
+		TurnID: "T", Status: "pending"})
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	if status == "failed" {
+		if _, err := c.db.TransitionAgentAction(id, []string{"pending"}, "failed", "", "boom"); err != nil {
+			c.t.Fatal(err)
+		}
+	}
+	return id, tools.ArgsSHA256(args)
+}
+
+func newInsertingChatEnv(t *testing.T, holder func() bool) *chatEnv {
+	t.Helper()
+	c := newChatEnvHolder(t, false, holder)
+	for _, tool := range []*tools.Tool{tools.NewCreateTrack(), tools.NewRemindMe()} {
+		if err := c.reg.Register(tool); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return c
+}
+
+const (
+	chatTrackArgs  = `{"text":"Watch the acme launch","reason":"r"}`
+	chatRemindArgs = `{"remind_at":"2026-11-20T09:00:00Z","note":"follow up","reason":"r"}`
+)
+
+func TestChatActionAnswer_KeptLocalInsertWaitsForTheLease(t *testing.T) {
+	c := newInsertingChatEnv(t, func() bool { return false })
+	track, sum := c.insertingAction("create_track", chatTrackArgs, "pending")
+	remind, _ := c.insertingAction("remind_me", chatRemindArgs, "failed")
+	reminders := c.scalar(`SELECT COUNT(*) FROM reminders`)
+	for _, step := range []struct {
+		id     int64
+		params map[string]any
+		want   string
+	}{
+		{track, map[string]any{"action_id": track, "decision": "approve", "args_sha256": sum}, "pending"},
+		{remind, c.answer(remind, "retry"), "failed"},
+	} {
+		out := c.run("chat_action_answer", step.params)
+		wantOutcome(t, out, wire.StatusFailed, reasonNotSupported)
+		if out.Result["code"] != string(api.CodeNotHolder) || out.Message != inboxfeed.SentenceWaitsForLease {
+			t.Fatalf("a%d: result %+v message %q, want not_holder in plain words", step.id, out.Result, out.Message)
+		}
+		c.h.WaitChat()
+		if got := c.scalar(`SELECT status FROM agent_actions WHERE id = ?`, step.id); got != step.want {
+			t.Fatalf("a%d %q, want %s", step.id, got, step.want)
+		}
+	}
+	if n := c.scalar(`SELECT COUNT(*) FROM tracks`); n != "0" {
+		t.Fatalf("%s tracks rows, want none", n)
+	}
+	if n := c.scalar(`SELECT COUNT(*) FROM reminders`); n != reminders {
+		t.Fatalf("%s reminders rows, want %s", n, reminders)
+	}
+	rejectMe, _ := c.insertingAction("create_track", chatTrackArgs, "pending")
+	wantOutcome(t, c.run("chat_action_answer", c.answer(rejectMe, "reject")), wire.StatusApplied, "")
+	if got := c.scalar(`SELECT status FROM agent_actions WHERE id = ?`, rejectMe); got != "rejected" {
+		t.Fatalf("rejected row %q", got)
+	}
+}
+
+func TestChatActionAnswer_KeptLocalInsertRunsWithTheLease(t *testing.T) {
+	for name, holder := range map[string]func() bool{"held": func() bool { return true }, "unlinked": nil} {
+		t.Run(name, func(t *testing.T) {
+			c := newInsertingChatEnv(t, holder)
+			track, sum := c.insertingAction("create_track", chatTrackArgs, "pending")
+			remind, _ := c.insertingAction("remind_me", chatRemindArgs, "failed")
+			wantOutcome(t, c.run("chat_action_answer", map[string]any{"action_id": track, "decision": "approve", "args_sha256": sum}), wire.StatusApplied, "")
+			wantOutcome(t, c.run("chat_action_answer", c.answer(remind, "retry")), wire.StatusApplied, "")
+			c.h.WaitChat()
+			for _, id := range []int64{track, remind} {
+				if got := c.scalar(`SELECT status FROM agent_actions WHERE id = ?`, id); got != "applied" {
+					t.Fatalf("a%d %q, want applied", id, got)
+				}
+			}
+			if n := c.scalar(`SELECT COUNT(*) FROM tracks`); n != "1" {
+				t.Fatalf("%s tracks rows, want 1", n)
+			}
+		})
 	}
 }
