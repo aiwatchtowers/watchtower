@@ -468,6 +468,9 @@ func scanFile(st store, tf TranscriptFile, wb *db.Workbench, stop func() bool, r
 	defer fh.Close()
 	o := ParseOptions{Path: tf.Path, Folder: wb.FolderPath, Subagent: tf.Subagent, AgentID: tf.AgentID, MaxRows: batchRows,
 		LaneBaseline: func(sid string) (bool, map[string]int64, error) { return st.al.AgentLaneBaseline(sid, tf.AgentID) }}
+	if start > 0 {
+		o.Carry = stored.Carry // start > 0 only resumes a stored read
+	}
 	if prefix := start; prefix > 0 {
 		o.PriorSkills = func() ([]string, error) { return listedSkills(io.NewSectionReader(fh, 0, prefix), prefix) }
 	}
@@ -480,6 +483,7 @@ func scanFile(st store, tf TranscriptFile, wb *db.Workbench, stop func() bool, r
 			return err
 		}
 		o.KnownSkills = pr.Skills // the next slice starts where this one ended
+		o.Carry = pr.Carry
 		if pr.PriorLoaded {
 			o.PriorSkills = nil // already in Skills; otherwise a later slice may still need them
 		}
@@ -509,7 +513,7 @@ func scanFile(st store, tf TranscriptFile, wb *db.Workbench, stop func() bool, r
 // file (a Claude transcript) or the session (a codex rollout, FILES-01).
 func storeSlice(st store, tf TranscriptFile, wb *db.Workbench, pr *ParseResult, start, expect int64) (int64, bool, error) {
 	f := agentlogdb.AgentLogFile{Path: tf.Path, Agent: cmp.Or(tf.Agent, AgentClaude), Size: tf.Size, MTime: tf.MTime,
-		ReadOffset: start + pr.Consumed, ParserVersion: parserVersionFor(tf.Agent)}
+		ReadOffset: start + pr.Consumed, ParserVersion: parserVersionFor(tf.Agent), Carry: pr.Carry}
 	if pr.More {
 		// Not the whole file yet: no mtime, so a stop here never reads as "unchanged".
 		f.Size, f.MTime = f.ReadOffset, ""

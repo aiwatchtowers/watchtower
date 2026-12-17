@@ -30,10 +30,38 @@ const (
 
 // Growth sources that are not a tool.
 const (
-	GrowthModel     = "model"     // the previous call's output, thinking excluded
-	GrowthOwner     = "owner"     // an owner turn and what came with it
-	GrowthReminders = "reminders" // attachments and reminders of unknown size
+	GrowthModel         = "model"         // the previous call's output, thinking excluded
+	GrowthThinking      = "thinking"      // the previous call's thinking, when the request kept it
+	GrowthOwner         = "owner"         // an owner turn and what came with it
+	GrowthInstructions  = "instructions"  // instruction files, nested memory and skill bodies loaded mid-session
+	GrowthToolLists     = "tool_lists"    // skill, agent, MCP and deferred tool listings after the baseline
+	GrowthHooks         = "hooks"         // hook output and feedback
+	GrowthNotifications = "notifications" // task and sub-agent notifications, messages from other sessions
+	GrowthReminders     = "reminders"     // every other measured reminder and attachment
+	GrowthUnmeasured    = "unmeasured"    // what no measured source explains
 )
+
+// growthOfInsert is the growth source of an insert class (agentlog's Insert*).
+func growthOfInsert(class string) string {
+	switch class {
+	case "instructions":
+		return GrowthInstructions
+	case "skills", "agents", "mcp", "deferred_tools":
+		return GrowthToolLists
+	case "hooks":
+		return GrowthHooks
+	case "notifications":
+		return GrowthNotifications
+	case "owner":
+		return GrowthOwner
+	}
+	return GrowthReminders
+}
+
+// lateBaseline are the insert classes that join a lane's baseline when they
+// arrive with its second call: Claude Code sends a sub-agent its listings
+// after the first request.
+var lateBaseline = []string{"agents", "deferred_tools", "mcp", "skills"}
 
 // ContextReport is where the period's context went: what every session start
 // costs, what made it grow, the biggest sources, files read again and again,
@@ -72,8 +100,8 @@ type PartShare struct {
 	Share  float64 `json:"share"`
 }
 
-// GrowthRow is the context growth one source caused: a tool name, or
-// GrowthModel, GrowthOwner, GrowthReminders.
+// GrowthRow is the context growth one source caused: a tool name, or one
+// of the Growth* sources.
 type GrowthRow struct {
 	Source string  `json:"source"`
 	Tokens int64   `json:"tokens"`
@@ -136,21 +164,24 @@ type laneParts struct {
 	parts []agentlogdb.AgentContextPart
 }
 
-// gapItem is a tool result that entered the context between two calls.
+// gapItem is a tool result or an insert that entered the context between
+// two calls.
 type gapItem struct {
 	name   string
 	bytes  int64 // -1 = not measured
 	tokens int64 // its share of the growth, set by attribute
-	src    int   // index into contextAcc.srcs
+	src    int   // index into contextAcc.srcs, -1 = an insert
 	read   int   // index into contextAcc.reads, -1 = not a repeated read
 }
 
 type laneState struct {
 	prev     agentlogdb.AgentReportEvent
-	seen     bool // prev is set
+	calls    int // calls seen
 	perToken float64
 	owner    bool // an owner turn since prev
 	gap      []gapItem
+	late     []agentlogdb.AgentContextPart // the listings of its second call (lateBaseline)
+	lateTok  int64                         // their tokens
 }
 
 type srcKey struct{ tool, target string }
@@ -296,16 +327,17 @@ func (a *contextAcc) session(sid string, evs []agentlogdb.AgentReportEvent) {
 		}
 		switch e.Kind {
 		case "api_call":
-			if !ls.seen {
+			if ls.calls == 0 {
 				firstCtx[e.AgentID] = ctxTokens(e)
 				ls.perToken = tokensPerByte(a.partsFor[sid], e.AgentID, ctxTokens(e))
 			} else {
-				a.attribute(ls, ctxTokens(e)-ctxTokens(ls.prev), max(ls.prev.OutputTokens-ls.prev.ThinkingTokens, 0))
+				a.attribute(sid, ls, e)
 			}
-			ls.prev, ls.seen, ls.owner, ls.gap = e, true, false, ls.gap[:0]
+			ls.prev, ls.owner, ls.gap = e, false, ls.gap[:0]
+			ls.calls++
 		case "tool":
 			it := a.tool(sid, e)
-			if ls.seen {
+			if ls.calls > 0 {
 				ls.gap = append(ls.gap, it)
 			}
 		case "owner_turn":
@@ -330,6 +362,13 @@ func (a *contextAcc) session(sid string, evs []agentlogdb.AgentReportEvent) {
 		total, ok := firstCtx[lp.agent]
 		if !ok || total <= 0 {
 			total = int64(math.Round(float64(lp.bytes) / defaultBytesPerToken))
+		}
+		if ls := lanes[lp.agent]; ls != nil && len(ls.late) > 0 {
+			lp.parts = append(slices.Clone(lp.parts), ls.late...)
+			for _, p := range ls.late {
+				lp.bytes += p.Bytes
+			}
+			total += ls.lateTok
 		}
 		agg := &a.main
 		if lp.agent != "" {
@@ -405,16 +444,44 @@ func isFileEdit(tool string) bool {
 	return false
 }
 
-// attribute splits one growth delta of a lane (see Context).
-func (a *contextAcc) attribute(ls *laneState, delta, prevOut int64) {
+// attribute splits the growth of a lane up to its call e (see Context).
+func (a *contextAcc) attribute(sid string, ls *laneState, e agentlogdb.AgentReportEvent) {
+	delta := ctxTokens(e) - ctxTokens(ls.prev)
 	if delta <= 0 {
 		return
 	}
-	model := min(delta, prevOut)
+	inserts := e.Inserts
+	if e.AgentID != "" && ls.calls == 1 && hasParts(a.partsFor[sid], e.AgentID) { // a subagent's startup listings only
+		inserts = maps.Clone(inserts)
+		for _, part := range lateBaseline {
+			if n := inserts[part]; n > 0 {
+				ls.late = append(ls.late, agentlogdb.AgentContextPart{SessionUUID: sid, AgentID: e.AgentID, Part: part, Bytes: n})
+				ls.lateTok += int64(math.Round(float64(n) * ls.perToken))
+				delete(inserts, part)
+			}
+		}
+		if ls.lateTok > delta { // more listed than grew: the listings join at the growth's size
+			for i := range ls.late {
+				ls.late[i].Bytes = int64(math.Round(float64(ls.late[i].Bytes) * float64(delta) / float64(ls.lateTok)))
+			}
+			ls.lateTok = delta
+		}
+		delta -= ls.lateTok
+	}
+	rest := delta
+	model := min(rest, max(ls.prev.OutputTokens-ls.prev.ThinkingTokens, 0))
 	a.growth[GrowthModel] += model
-	rest := delta - model
-	if rest == 0 {
+	rest -= model
+	if e.ThinkingKept {
+		thinking := min(rest, max(ls.prev.ThinkingTokens, 0))
+		a.growth[GrowthThinking] += thinking
+		rest -= thinking
+	}
+	if rest <= 0 {
 		return
+	}
+	for _, class := range slices.Sorted(maps.Keys(inserts)) { // a fixed order: the same split every run
+		ls.gap = append(ls.gap, gapItem{name: growthOfInsert(class), bytes: max(inserts[class], 0), src: -1, read: -1})
 	}
 	var size, measured int64
 	largest := -1
@@ -447,6 +514,9 @@ func (a *contextAcc) attribute(ls *laneState, delta, prevOut int64) {
 			continue
 		}
 		a.growth[it.name] += it.tokens
+		if it.src < 0 {
+			continue
+		}
 		a.srcs[it.src].Tokens += it.tokens
 		if it.read >= 0 {
 			a.reads.runs[it.read].tokens += it.tokens
@@ -456,9 +526,14 @@ func (a *contextAcc) attribute(ls *laneState, delta, prevOut int64) {
 		if ls.owner {
 			a.growth[GrowthOwner] += left
 		} else {
-			a.growth[GrowthReminders] += left
+			a.growth[GrowthUnmeasured] += left
 		}
 	}
+}
+
+// hasParts says whether the lane agent of a session (lps) has stored baseline parts.
+func hasParts(lps []laneParts, agent string) bool {
+	return slices.ContainsFunc(lps, func(lp laneParts) bool { return lp.agent == agent && lp.bytes > 0 })
 }
 
 // add counts one lane's baseline: its parts scaled to total tokens.

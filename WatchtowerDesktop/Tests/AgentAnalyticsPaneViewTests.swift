@@ -373,8 +373,11 @@ final class AgentAnalyticsPaneViewTests: XCTestCase {
             ("class", "429", "Rate limited"), ("class", "brand_new", "brand_new"),
             ("denial", "permission-rule", "Permission rule"), ("denial", "user-rejected", "You declined"),
             ("denial", "automode-blocked", "Blocked in auto mode"), ("denial", "brand_new", "brand_new"),
-            ("growth", "reminders", "System reminders & other"), ("growth", "owner", "Your turns"),
-            ("growth", "model", "Model output"), ("growth", "Read", "Read")
+            ("growth", "reminders", "Other reminders"), ("growth", "owner", "Your turns"),
+            ("growth", "model", "Model output"), ("growth", "Read", "Read"),
+            ("growth", "thinking", "Kept thinking"), ("growth", "instructions", "Instructions & skills loaded"),
+            ("growth", "tool_lists", "Tool & agent lists"), ("growth", "hooks", "Hooks"),
+            ("growth", "notifications", "Notifications & messages"), ("growth", "unmeasured", "Not measured")
         ]
         for (kind, raw, want) in cases {
             let got = switch kind {
