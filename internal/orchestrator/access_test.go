@@ -131,16 +131,6 @@ func TestOrchestratorTools_SeedEqualsWriteTools(t *testing.T) {
 	assert.Equal(t, want, seeded)
 }
 
-// TestOrchestratorStaleNote_NamesTheSendTime: the note asks for the reply
-// line with the send time in the Mac's clock, or without a time when the
-// send time is unreadable.
-func TestOrchestratorStaleNote_NamesTheSendTime(t *testing.T) {
-	sent := time.Date(2026, 12, 10, 9, 12, 0, 0, time.Local).Format(time.RFC3339)
-	assert.Contains(t, StaleNote(sent), `"this was sent at 09:12 — say it again to act"`)
-	assert.Contains(t, StaleNote(sent), "only reads")
-	assert.Contains(t, StaleNote("yesterday"), `"this message waited too long to reach the Mac — say it again to act"`)
-}
-
 // TestParseAccess_WatchmanOnlyProposes: a check-in turn (origin watchman,
 // #3048 D4) keeps its own origin, so the journal and the ledger tell it
 // from the owner's turn, but writes only the goal chat's three proposals,

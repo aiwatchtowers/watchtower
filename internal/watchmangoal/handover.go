@@ -580,35 +580,11 @@ func mergeChosen(tx *sql.Tx, workbench int64) error {
 // in the same transaction, then runs the arming effects. The goal, the
 // criteria and the instruction stay.
 func TakeBack(ctx context.Context, deps Deps, sessionID int64, origin string) (TakeBackResult, error) {
-	return takeBack(ctx, deps, sessionID, nil, origin)
-}
-
-// TakeBackIf is TakeBack only while the session's own arming row is the one
-// armed at armedAt, read in the same transaction: another armed_at (the
-// owner handed it over again since) is ErrStale, no own row ErrNotArmed;
-// either writes nothing. An undo of a hand-over takes back only its own.
-func TakeBackIf(ctx context.Context, deps Deps, sessionID int64, armedAt time.Time, origin string) (TakeBackResult, error) {
-	return takeBack(ctx, deps, sessionID, &armedAt, origin)
-}
-
-func takeBack(ctx context.Context, deps Deps, sessionID int64, armedAt *time.Time, origin string) (TakeBackResult, error) {
 	if _, ok := origins[origin]; !ok {
 		return TakeBackResult{}, fmt.Errorf("unknown take back origin %q", origin)
 	}
 	var res TakeBackResult
 	sync, err := deps.write(ctx, func(tx *sql.Tx) error {
-		if armedAt != nil {
-			at, err := ownArmedAt(tx, sessionID)
-			if errors.Is(err, sql.ErrNoRows) {
-				return fmt.Errorf("session %d %w", sessionID, ErrNotArmed)
-			}
-			if err != nil {
-				return err
-			}
-			if !at.Equal(*armedAt) {
-				return ErrStale
-			}
-		}
 		a, err := db.DeleteWatchmanArmingTx(tx, "session", sessionID)
 		if err != nil {
 			return err

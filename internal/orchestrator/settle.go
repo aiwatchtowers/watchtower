@@ -3,8 +3,6 @@ package orchestrator
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -15,7 +13,6 @@ import (
 
 	"watchtower/internal/db"
 	"watchtower/internal/fsutil"
-	"watchtower/internal/watchmangoal"
 )
 
 // InterruptedReason is the error of an action settled while executing: its
@@ -150,211 +147,18 @@ func settle(ctx context.Context, d *db.DB, dbDir string, conv int64, probeTurn b
 	return len(ids), nil
 }
 
-// actionTarget reads the ids an action's args name.
-type actionTarget struct {
-	SessionID int64  `json:"session_id"`
-	TargetID  int64  `json:"target_id"`
-	Key       string `json:"key"`
-	Field     string `json:"field"`
-	Kind      string `json:"kind"`
-	Pattern   string `json:"pattern"`
-}
-
-// AfterInterrupted is what an interrupted action left, as the feed shows it
-// under the row: the sessions started on its target since the call, or the
-// setup's current value and where the owner changes it by hand. "" for a
-// tool with nothing to read.
-func AfterInterrupted(ctx context.Context, d *db.DB, a db.AgentAction) (string, error) {
-	var t actionTarget
-	if err := json.Unmarshal([]byte(a.ArgsJSON), &t); err != nil {
-		return "", nil //nolint:nilerr // a row with unreadable args has nothing to show
-	}
-	wb, err := actionWorkbench(ctx, d, a)
+// withTxContext runs fn in one write transaction opened with ctx: a ctx
+// cancelled before the commit rolls it back.
+func withTxContext(ctx context.Context, d *db.DB, fn func(tx *sql.Tx) error) error {
+	tx, err := d.BeginTx(ctx, nil)
 	if err != nil {
-		return "", err
-	}
-	switch a.Tool {
-	case "start_project_session":
-		return startedSince(ctx, d, wb, t.TargetID, a.CreatedAt)
-	case "restart_session":
-		return restartedSince(ctx, d, wb, t.SessionID, a.CreatedAt)
-	case "hand_over", "take_back":
-		armed, err := withWatchman(ctx, d, t.SessionID)
-		if err != nil {
-			return "", err
-		}
-		state := "is not"
-		if armed {
-			state = "is"
-		}
-		return fmt.Sprintf("#%d %s with the Watchman now — change it with the session's Watchman switch", t.SessionID, state), nil
-	case "set_goal":
-		g, err := watchmangoal.Get(ctx, d, t.TargetID)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) { // no row: the target never had a goal
-			return "", err //nolint:wrapcheck // names the target
-		}
-		goal := "no goal"
-		if g.Goal != "" {
-			goal = "“" + clipLine(g.Goal) + "”"
-		}
-		return fmt.Sprintf("#%d's goal now: %s — change it in the target's goal", t.TargetID, goal), nil
-	case "add_hard_limit":
-		limits, err := d.WatchmanExtraLimits()
-		if err != nil {
-			return "", err //nolint:wrapcheck // names the table
-		}
-		state := "is not"
-		for _, l := range limits {
-			if l.Kind == strings.TrimSpace(t.Kind) && l.Pattern == strings.TrimSpace(t.Pattern) {
-				state = "is"
-			}
-		}
-		return fmt.Sprintf("The limit %s in force — change it in %s", state, limitsPlace), nil
-	case "set_watchman_setting":
-		if _, ok := settingTitles[t.Key]; !ok {
-			return "", nil
-		}
-		cur, err := storedSetting(ctx, d, wb, t.Key)
-		if err != nil {
-			return "", err
-		}
-		return fmt.Sprintf("%s now: %s — change it in Project setup → Watchman", settingTitles[t.Key], settingLabel(t.Key, cur)), nil
-	case "move_target":
-		p, err := readPlace(ctx, d, t.TargetID)
-		if errors.Is(err, sql.ErrNoRows) {
-			return "", nil
-		}
-		if err != nil {
-			return "", err
-		}
-		return fmt.Sprintf("#%d is in %s now — move it on the board", t.TargetID, placeLabel(p)), nil
-	case "set_instructions":
-		if _, ok := instructionTitles[t.Field]; !ok {
-			return "", nil
-		}
-		text, err := readInstruction(ctx, d, wb, t.Field)
-		if err != nil {
-			return "", err
-		}
-		return fmt.Sprintf("%s now: %s — change them in Project setup", instructionTitles[t.Field], firstLine(text)), nil
-	case "set_project_goal":
-		text, err := db.WatchmanInstructionText(d, "workbench", wb)
-		if err != nil {
-			return "", err //nolint:wrapcheck // names the workbench
-		}
-		return "Project goal now: " + firstLine(text) + " — change it in Project setup → Watchman", nil
-	case "set_board_columns":
-		cols, err := d.GetBoardColumns(wb)
-		if err != nil {
-			return "", err //nolint:wrapcheck // as above
-		}
-		return "Board columns now: " + clipLine(columnsLine(cols)) + " — change them in Project setup → Board", nil
-	}
-	return "", nil
-}
-
-// actionWorkbench is the workbench an action ran on: a console row's
-// context id, or a Watchman goal chat row's target's workbench now (0 for a
-// target that is gone or has none).
-func actionWorkbench(ctx context.Context, d *db.DB, a db.AgentAction) (int64, error) {
-	id, _ := strconv.ParseInt(a.ContextID, 10, 64)
-	if a.ContextType != db.WatchmanGoalContextType {
-		return id, nil
-	}
-	var wb int64
-	err := d.QueryRowContext(ctx, `SELECT COALESCE(project_id, 0) FROM targets WHERE id = ?`, id).Scan(&wb)
-	if errors.Is(err, sql.ErrNoRows) {
-		return 0, nil
-	}
-	if err != nil {
-		return 0, fmt.Errorf("reading the workbench of target #%d: %w", id, err)
-	}
-	return wb, nil
-}
-
-func firstLine(s string) string {
-	s = strings.TrimSpace(s)
-	if s == "" {
-		return "empty"
-	}
-	line, _, _ := strings.Cut(s, "\n")
-	return "“" + clipLine(strings.TrimSpace(line)) + "”"
-}
-
-// startedSince lists the sessions of target (of wb when target is 0)
-// created at or after since.
-func startedSince(ctx context.Context, d *db.DB, wb, target int64, since string) (string, error) {
-	ids, err := sessionsSince(ctx, d, wb, target, since, 0)
-	if err != nil {
-		return "", err
-	}
-	if len(ids) == 0 {
-		return "No session started since", nil
-	}
-	return "Started since: " + strings.Join(ids, ", "), nil
-}
-
-// restartedSince is what an interrupted restart left: the sessions started
-// on the old session's target since, the old one left out.
-func restartedSince(ctx context.Context, d *db.DB, wb, session int64, since string) (string, error) {
-	var target int64
-	err := d.QueryRowContext(ctx, `SELECT COALESCE(target_id, 0) FROM terminal_sessions
-		WHERE id = ? AND project_id = ? AND `+db.NotDeletingSQL, session, wb).Scan(&target)
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && target == 0) {
-		return "", nil
-	}
-	if err != nil {
-		return "", fmt.Errorf("reading session #%d: %w", session, err)
-	}
-	ids, err := sessionsSince(ctx, d, wb, target, since, session)
-	if err != nil {
-		return "", err
-	}
-	// A restart stops the launch and leaves the session unfinished, and the
-	// stop is written nowhere: whether it happened is not known here.
-	if len(ids) == 0 {
-		return fmt.Sprintf("whether #%d was stopped is not known; no session started on #%d since", session, target), nil
-	}
-	return fmt.Sprintf("whether #%d was stopped is not known; started on #%d since: %s", session, target, strings.Join(ids, ", ")), nil
-}
-
-// sessionsSince is "#id" of the sessions of target (of wb when target is
-// 0) created at or after since, but except (0 = none): created_at has whole
-// seconds, so the action's own source session can fall in its second.
-func sessionsSince(ctx context.Context, d *db.DB, wb, target int64, since string, except int64) ([]string, error) {
-	q := `SELECT id FROM terminal_sessions WHERE project_id = ? AND created_at >= ? AND id != ? AND ` + db.NotDeletingSQL
-	args := []any{wb, since, except}
-	if target != 0 {
-		q += ` AND target_id = ?`
-		args = append(args, target)
-	}
-	ids, err := queryIDs(ctx, d, q+` ORDER BY id`, args...)
-	if err != nil {
-		return nil, fmt.Errorf("listing sessions started since %s: %w", since, err)
-	}
-	out := make([]string, 0, len(ids))
-	for _, id := range ids {
-		out = append(out, "#"+strconv.FormatInt(id, 10))
-	}
-	return out, nil
-}
-
-// withWatchman: the session's own arming, or an armed target covering it.
-func withWatchman(ctx context.Context, d *db.DB, session int64) (bool, error) {
-	tx, err := d.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		return false, fmt.Errorf("reading the arming of #%d: %w", session, err)
+		return fmt.Errorf("beginning transaction: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	var own int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM watchman_arming WHERE scope = 'session' AND ref_id = ?`, session).Scan(&own); err != nil {
-		return false, fmt.Errorf("reading the arming of #%d: %w", session, err)
+	if err := fn(tx); err != nil {
+		return err
 	}
-	if own > 0 {
-		return true, nil
-	}
-	target, err := db.WatchmanCoveringTargetTx(ctx, tx, session)
-	return target != 0, err //nolint:wrapcheck // wrapped in db
+	return tx.Commit() //nolint:wrapcheck // the commit's own error
 }
 
 // queryIDs reads a one-column integer query.
