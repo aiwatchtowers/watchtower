@@ -490,7 +490,32 @@ type Registry struct {
 	// beforeClaim, nil outside tests, runs in apply between its read of the
 	// row and its claim: the seam a test lands another Apply in.
 	beforeClaim func(id int64)
+	// fence, set on a copy by Fenced, is asked inside the transaction of
+	// every decision write (propose's insert, approve, reject, dismiss,
+	// Apply's claim and its External end); nil on New's registry.
+	fence func() error
 }
+
+// Fenced returns a copy of the registry whose decision writes ask fence
+// inside their transaction, under the write lock, and write nothing when it
+// errs (db.WithWriteFence): the always-on hub's writer-lease re-check of an
+// Inbox decision made outside the tower call's Ctx.Write. Propose's insert,
+// Approve*, Reject*, Dismiss and Apply's claim are fenced; Apply's end is
+// fenced as Binding.Fence is (an External tool's only), so a lease lost
+// between the claim and the end leaves the row executing for the holder's
+// settle. The tool's own Execute is not. A nil fence returns r itself.
+func (r *Registry) Fenced(fence func() error) *Registry {
+	if fence == nil {
+		return r
+	}
+	c := *r
+	c.fence = fence
+	return &c
+}
+
+// wdb is the handle of the registry's decision writes: fenced on a Fenced
+// copy, the plain handle otherwise.
+func (r *Registry) wdb() *db.DB { return r.db.WithWriteFence(r.fence) }
 
 // New creates a registry backed by d.
 func New(d *db.DB) *Registry {
@@ -825,7 +850,7 @@ func (r *Registry) insertProposal(row db.AgentAction) (int64, error) {
 	case row.ContextType == db.InboxItemContextType && IsInboxReplyTool(row.Tool):
 		id, err = r.db.InsertInboxReplyProposal(row, inboxReplyTools)
 	default:
-		return r.db.InsertAgentAction(row)
+		return r.wdb().InsertAgentAction(row)
 	}
 	if err != nil {
 		return 0, fmt.Errorf("%s: %w", row.Tool, err)
@@ -853,7 +878,7 @@ func (r *Registry) Approve(ctx context.Context, id int64, patch json.RawMessage)
 // rewritten in between.
 func (r *Registry) ApproveSeen(ctx context.Context, id int64, patch json.RawMessage, seenArgsSHA256 string) (bool, error) {
 	return r.approveSeen(ctx, id, patch, seenArgsSHA256, func(row *db.AgentAction, args json.RawMessage) (bool, error) {
-		return r.db.ApproveAgentActionWithArgs(row.ID, row.ArgsJSON, string(args))
+		return r.wdb().ApproveAgentActionWithArgs(row.ID, row.ArgsJSON, string(args))
 	})
 }
 
@@ -932,14 +957,14 @@ func (r *Registry) Reject(id int64) (bool, error) {
 	if row != nil && row.Status == "failed" && r.failureAwaitsRetry(row.Tool) {
 		from = append(from, "failed")
 	}
-	return r.db.RejectAgentAction(id, from)
+	return r.wdb().RejectAgentAction(id, from)
 }
 
 // RejectPending is Reject of a pending row only: the decline that stays
 // open under an AI agent's markers (AGENT-07). False (no error) means the
 // row was not pending.
 func (r *Registry) RejectPending(id int64) (bool, error) {
-	return r.db.RejectAgentAction(id, []string{"pending"})
+	return r.wdb().RejectAgentAction(id, []string{"pending"})
 }
 
 // failureAwaitsRetry is whether a failed row of tool waits on the owner's
@@ -1499,7 +1524,7 @@ func (r *Registry) apply(ctx context.Context, id int64, live Binding) (*db.Agent
 	if applyClaimHook != nil {
 		applyClaimHook(id)
 	}
-	claimed, err := r.db.ClaimAgentAction(id, claimFrom, row.Error)
+	claimed, err := r.wdb().ClaimAgentAction(id, claimFrom, row.Error)
 	if err != nil {
 		return nil, err
 	}
@@ -1555,6 +1580,9 @@ func (r *Registry) apply(ctx context.Context, id int64, live Binding) (*db.Agent
 	// Only an External effect's end is fenced: it is the one a stranded-row
 	// settle may write on the new holder; another tool's row is never settled.
 	fence := live.Fence
+	if fence == nil {
+		fence = r.fence // a Fenced registry's (Fenced)
+	}
 	if !t.External {
 		fence = nil
 	}

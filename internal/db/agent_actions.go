@@ -78,7 +78,7 @@ func (db *DB) InsertAgentAction(a AgentAction) (int64, error) {
 	if a.TrustAtCreate == "" {
 		a.TrustAtCreate = "ask"
 	}
-	res, err := db.Exec(`INSERT INTO agent_actions
+	res, err := db.execW(`INSERT INTO agent_actions
 		(tool, external, args_json, reason, surface, conversation_id, context_type, context_id,
 		 turn_id, status, trust_at_create, session_token)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -188,7 +188,7 @@ func (db *DB) TransitionAgentAction(id int64, from []string, to, resultJSON, err
 	if err != nil {
 		return false, err
 	}
-	res, err := db.Exec(transitionAgentActionSQL+tail, args...)
+	res, err := db.execW(transitionAgentActionSQL+tail, args...)
 	if err != nil {
 		// A retry's claim of an Inbox button's older row while a newer
 		// proposal of the button is open: typed, the UPDATE changed nothing.
@@ -213,7 +213,7 @@ func (db *DB) ClaimAgentAction(id int64, from []string, seenError string) (bool,
 	if err != nil {
 		return false, err
 	}
-	res, err := db.Exec(transitionAgentActionSQL+tail+" AND error = ?", append(args, seenError)...)
+	res, err := db.execW(transitionAgentActionSQL+tail+" AND error = ?", append(args, seenError)...)
 	if err != nil {
 		if open := db.openProposalAfterViolation(id, err); open != 0 {
 			return false, &ErrButtonNewerProposalOpen{ID: open}
@@ -348,7 +348,7 @@ func approvalStatus(s string) bool { return s == "pending" || s == "failed" }
 // row is not such a row (or is gone).
 func (db *DB) DismissAgentAction(id int64, errMsg string) (bool, error) {
 	now := time.Now().UTC().Format("2006-01-02T15:04:05Z")
-	res, err := db.Exec(`UPDATE agent_actions SET dismissed_at = ?
+	res, err := db.execW(`UPDATE agent_actions SET dismissed_at = ?
 		WHERE id = ? AND status = 'failed' AND error = ? AND dismissed_at = ''`, now, id, errMsg)
 	if err != nil {
 		return false, fmt.Errorf("dismissing agent action %d: %w", id, err)
@@ -362,7 +362,7 @@ func (db *DB) DismissAgentAction(id int64, errMsg string) (bool, error) {
 // another edit that landed first. False means the row moved on (or is gone).
 func (db *DB) ApproveAgentActionWithArgs(id int64, oldArgs, newArgs string) (bool, error) {
 	now := time.Now().UTC().Format("2006-01-02T15:04:05Z")
-	res, err := db.Exec(`UPDATE agent_actions SET status = 'approved', args_json = ?, decided_at = ?
+	res, err := db.execW(`UPDATE agent_actions SET status = 'approved', args_json = ?, decided_at = ?
 		WHERE id = ? AND status = 'pending' AND args_json = ?`, newArgs, now, id, oldArgs)
 	if err != nil {
 		return false, fmt.Errorf("approving agent action %d with edits: %w", id, err)
@@ -407,6 +407,9 @@ func (db *DB) ApproveAgentActionWithRule(id int64, oldArgs, newArgs string, rule
 		return false, nil, fmt.Errorf("approving agent action %d: %w", id, err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	if err := db.askWriteFence(); err != nil {
+		return false, nil, fmt.Errorf("approving agent action %d: %w", id, err)
+	}
 	now := time.Now().UTC().Format("2006-01-02T15:04:05Z")
 	res, err := tx.Exec(`UPDATE agent_actions SET status = 'approved', args_json = ?, decided_at = ?
 		WHERE id = ? AND status = 'pending' AND args_json = ?`, newArgs, now, id, oldArgs)

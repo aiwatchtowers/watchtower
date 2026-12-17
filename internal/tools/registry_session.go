@@ -275,7 +275,7 @@ func (r *Registry) dismissSessionCall(id int64) (bool, error) {
 	if !r.sessionApplied(row.Tool) || row.Status != "failed" || row.Error != sessionEndedWhileRunning {
 		return false, fmt.Errorf("%w: #%d is not a chat-session call whose outcome is unknown", ErrBadTransition, id)
 	}
-	stamped, err := r.db.DismissAgentAction(id, sessionEndedWhileRunning)
+	stamped, err := r.wdb().DismissAgentAction(id, sessionEndedWhileRunning)
 	if err != nil {
 		return false, fmt.Errorf("dismissing action #%d: %w", id, err)
 	}
@@ -310,7 +310,7 @@ func (r *Registry) dismissFailed(id int64) (bool, error) {
 	if row.DismissedAt != "" {
 		return false, nil
 	}
-	stamped, err := r.db.DismissAgentAction(id, row.Error)
+	stamped, err := r.wdb().DismissAgentAction(id, row.Error)
 	if err != nil {
 		return false, fmt.Errorf("dismissing action #%d: %w", id, err)
 	}

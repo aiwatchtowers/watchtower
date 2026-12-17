@@ -37,6 +37,8 @@ func (a actor) approval(ctx context.Context, id int64) (api.ActResult, error) {
 	if reg == nil {
 		return api.ActResult{}, a.refuse(api.CodeUnsupported, reasonNoService)
 	}
+	// Every decision write below, and Apply's claim, is fenced on the lease.
+	reg = reg.Fenced(a.leaseFence())
 	hub := a.c.Origin.Transport == "hub"
 	switch v := a.req.Params.ApprovalVerb; v {
 	case api.ApprovalApprove, api.ApprovalRetry, api.ApprovalDismiss:
@@ -163,7 +165,7 @@ func (a actor) decided(row *db.AgentAction) (api.ActResult, error) {
 // --force). An older row of a button whose newer proposal is open is never
 // retried (AGENT-05).
 func (a actor) retry(ctx context.Context, reg *tools.Registry, id int64, hub bool) (api.ActResult, error) {
-	row, res, run, err := RetryAction(a.c.DB, reg, id, a.now())
+	row, res, run, err := RetryAction(a.c.DB.WithWriteFence(a.leaseFence()), reg, id, a.now())
 	if err != nil {
 		return api.ActResult{}, a.refusal(err)
 	}

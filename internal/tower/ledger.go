@@ -72,6 +72,19 @@ func (c *Ctx) Holds() bool {
 	return h == nil || h()
 }
 
+// HolderFence is Ctx.Write's lease re-check for a write a handler makes
+// outside Write, on its own handle (a tools registry decision, a reminder
+// write): asked inside that write's transaction, under the write lock
+// (db.WithWriteFence), it refuses not_holder — nothing written — while a
+// Spec.Replicated call from the hub reaches a host that no longer holds the
+// writer lease. nil = this call may write.
+func (c *Ctx) HolderFence() error {
+	if r := c.holderCheck(); r != nil {
+		return r
+	}
+	return nil
+}
+
 // holderCheck refuses a Spec.Replicated write from the hub while
 // Options.Holder says this host does not hold the writer lease.
 func (c *Ctx) holderCheck() *RefusalError {

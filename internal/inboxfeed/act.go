@@ -177,6 +177,20 @@ func (a actor) refuse(code api.RefusalCode, reason string) error { return refuse
 
 func (a actor) unsupported() error { return a.refuse(api.CodeUnsupported, "") }
 
+// leaseFence is the writer-lease fence of the writes inbox.act makes
+// outside Ctx.Write — an approval's decision and Apply's claim through the
+// tools registry, a reminder's Done or Snooze — asked inside each write's
+// transaction (Ctx.HolderFence): a lease lost since the call's pre-check
+// refuses not_holder with nothing written. Only a call from the hub is
+// fenced, as Ctx.Write's re-check; nil over the socket, so those writes
+// stay the single autocommit statements they are on an unlinked install.
+func (a actor) leaseFence() func() error {
+	if a.c.Origin.Transport != "hub" {
+		return nil
+	}
+	return a.c.HolderFence
+}
+
 // ownerGesture admits an AGENT-07 owner gesture (the twin of a CLI verb
 // refused under agent markers and run only on the Desktop's confirmation):
 // over the socket only from the signed Watchtower Desktop (Origin.Desktop,
@@ -715,6 +729,7 @@ func (a actor) makeTask(ctx context.Context, trackID int64) (api.ActResult, erro
 	if reg == nil {
 		return api.ActResult{}, a.refuse(api.CodeUnsupported, reasonNoService)
 	}
+	reg = reg.Fenced(a.leaseFence())
 	var owner int64
 	err := a.c.DB.QueryRowContext(ctx, `SELECT track_id FROM track_events WHERE id = ?`, eventID).Scan(&owner)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && owner != trackID) {
@@ -811,12 +826,12 @@ func (a actor) refReminder(_ context.Context, id int64) (api.ActResult, error) {
 	}
 	var changed bool
 	if verb == api.RefDone {
-		changed, err = a.c.DB.MarkReminderDone(id)
+		changed, err = a.c.DB.WithWriteFence(a.leaseFence()).MarkReminderDone(id)
 	} else {
 		if status == "pending" && remindAt == until {
 			return already, nil
 		}
-		changed, err = a.c.DB.SnoozeReminder(id, until)
+		changed, err = a.c.DB.WithWriteFence(a.leaseFence()).SnoozeReminder(id, until)
 	}
 	if err != nil {
 		return api.ActResult{}, err

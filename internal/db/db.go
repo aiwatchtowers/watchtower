@@ -38,6 +38,9 @@ type DB struct {
 	// presentCols remembers the "table:cols" sets hasColumnsCached found
 	// (a pointer, shared by copies); nil = no caching.
 	presentCols *sync.Map
+	// writeFence is set on a copy by WithWriteFence (aoh_write_fence.go);
+	// nil on every handle Open returns.
+	writeFence func() error
 }
 
 // pragmaConnector opens each pool connection through base — the engine
