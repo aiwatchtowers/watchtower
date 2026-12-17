@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"time"
 )
@@ -332,4 +333,99 @@ func (d *DB) DiskSnapshots(projectID int64) ([]DiskSnapshot, error) {
 		return nil, fmt.Errorf("disk snapshots: %w", err)
 	}
 	return out, nil
+}
+
+// SessionStart is a session's first api call and the cost of all its api
+// calls (agents history's before/after medians, spec §5).
+type SessionStart struct {
+	SessionUUID, Agent string
+	FirstCall          time.Time
+	CostUSD            float64
+}
+
+// SessionStarts lists, oldest first, the sessions of the given workbenches
+// (none = none) and agent ("" = every agent) whose first api call falls in
+// [from, to], each with the cost of all its api calls, those outside the
+// window included. Sessions are picked by a call in a text window
+// daySessionsSlack wider (idx_agent_log_events_kind_ts), and the first call
+// is the earliest julianday(ts), checked here as an instant; a session whose
+// calls have no parseable ts is left out.
+func (d *DB) SessionStarts(ctx context.Context, projectIDs []int64, agent string, from, to time.Time) ([]SessionStart, error) {
+	out := []SessionStart{}
+	if len(projectIDs) == 0 {
+		return out, nil
+	}
+	const layout = "2006-01-02T15:04:05"
+	args := []any{from.Add(-daySessionsSlack).UTC().Format(layout), to.Add(daySessionsSlack).UTC().Format(layout)}
+	for _, id := range projectIDs {
+		args = append(args, id)
+	}
+	args = append(args, agent, agent)
+	// SQLite takes a bare column (e.ts) from the row that holds MIN().
+	q := `SELECT s.session_uuid, s.agent, e.ts, MIN(julianday(e.ts)), SUM(e.cost_usd)
+		FROM agent_log_events e JOIN agent_log_sessions s ON s.session_uuid = e.session_uuid
+		WHERE e.kind = 'api_call' AND s.session_uuid IN (
+			SELECT session_uuid FROM agent_log_events WHERE kind = 'api_call' AND ts >= ? AND ts < ?)
+		AND s.project_id IN (?` + strings.Repeat(",?", len(projectIDs)-1) + `)
+		AND (? = '' OR s.agent = ?)
+		GROUP BY s.session_uuid`
+	err := d.agentLogRowsContext(ctx, q, args, func(r *sql.Rows) error {
+		var x SessionStart
+		var ts string
+		var jd sql.NullFloat64
+		if err := r.Scan(&x.SessionUUID, &x.Agent, &ts, &jd, &x.CostUSD); err != nil {
+			return err
+		}
+		at, ok := parseInstant(ts)
+		if !jd.Valid || !ok || at.Before(from) || at.After(to) {
+			return nil // no parseable first call, or outside the window: left out
+		}
+		x.FirstCall = at
+		out = append(out, x)
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("session starts: %w", err)
+	}
+	slices.SortFunc(out, func(a, b SessionStart) int {
+		if c := a.FirstCall.Compare(b.FirstCall); c != 0 {
+			return c
+		}
+		return strings.Compare(a.SessionUUID, b.SessionUUID)
+	})
+	return out, nil
+}
+
+// ProjectsWithCalls lists, ascending, the workbenches with an api call in
+// [from, to] (compared as instants), whether their analytics is on, off or
+// the workbench is deleted: agents history's All view adds them to the
+// workbenches with daily rows for today's live part.
+func (d *DB) ProjectsWithCalls(ctx context.Context, from, to time.Time) ([]int64, error) {
+	const layout = "2006-01-02T15:04:05"
+	out := []int64{}
+	err := d.agentLogRowsContext(ctx, `SELECT DISTINCT s.project_id
+		FROM agent_log_events e JOIN agent_log_sessions s ON s.session_uuid = e.session_uuid
+		WHERE e.kind = 'api_call' AND e.ts >= ? AND e.ts < ?
+		AND julianday(e.ts) >= julianday(?) AND julianday(e.ts) <= julianday(?)
+		AND s.project_id IS NOT NULL ORDER BY s.project_id`,
+		[]any{from.Add(-daySessionsSlack).UTC().Format(layout), to.Add(daySessionsSlack).UTC().Format(layout),
+			from.UTC().Format(time.RFC3339Nano), to.UTC().Format(time.RFC3339Nano)},
+		func(r *sql.Rows) error {
+			var id int64
+			if err := r.Scan(&id); err != nil {
+				return err
+			}
+			out = append(out, id)
+			return nil
+		})
+	if err != nil {
+		return nil, fmt.Errorf("projects with calls: %w", err)
+	}
+	return out, nil
+}
+
+// parseInstant parses a stored RFC 3339 ts (any offset and fraction).
+func parseInstant(ts string) (time.Time, bool) {
+	at, err := time.Parse(time.RFC3339Nano, ts)
+	return at, err == nil
 }

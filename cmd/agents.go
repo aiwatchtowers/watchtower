@@ -25,8 +25,11 @@ var (
 	flagAgentsWorkbench int64
 	flagAgentsJSON      bool
 	flagAgentsAgent     string
+	flagAgentsBy        string
 	// agentsClaudeDir is a test seam; ~/.claude, never CLAUDE_CONFIG_DIR.
 	agentsClaudeDir = agentlog.DefaultClaudeDir
+	// agentsHistoryNow is `agents history`'s clock, a test seam.
+	agentsHistoryNow = time.Now
 )
 
 func init() {
@@ -51,6 +54,13 @@ func init() {
 	report.MarkFlagsMutuallyExclusive("since", "days")
 	_ = report.MarkFlagRequired("workbench")
 	agentsCmd.AddCommand(report)
+	history := &cobra.Command{Use: "history", Short: "Agent spend per day, week or month, with the tuning markers", RunE: runAgentsHistory}
+	history.Flags().Int64Var(&flagAgentsWorkbench, "workbench", 0, "workbench id (0 = every workbench)")
+	history.Flags().StringVar(&flagAgentsBy, "by", "", "bucket: day (30), week (26, from Monday) or month (12)")
+	history.Flags().StringVar(&flagAgentsAgent, "agent", agentreport.AgentAll, "the agent's sessions only: all, claude or codex")
+	history.Flags().BoolVar(&flagAgentsJSON, "json", false, "print JSON")
+	_ = history.MarkFlagRequired("by")
+	agentsCmd.AddCommand(history)
 	rootCmd.AddCommand(agentsCmd)
 }
 
@@ -307,6 +317,43 @@ func runAgentsReport(cmd *cobra.Command, _ []string) error {
 		reportDur(ov.Totals.ActiveMS), reportDur(ov.Totals.AwayMS))
 	printReportTime(out, ov.Time)
 	printReportHints(out, ov.Hints)
+	return nil
+}
+
+// runAgentsHistory prints the agents' spend per bucket in the local zone.
+// It reads only: no move of the analytics rows, no rollup (the daemon
+// writes the daily tables), so a finished day the daemon has not rolled up
+// yet shows as empty until it does.
+func runAgentsHistory(cmd *cobra.Command, _ []string) error {
+	cfg, err := workspaceConfigFromFlags()
+	if err != nil {
+		return err
+	}
+	database, al, _, err := openAgentsDBs(cfg)
+	if err != nil {
+		return err
+	}
+	defer database.Close()
+	defer al.Close()
+	h, err := agentreport.BuildHistory(database, al, flagAgentsWorkbench, flagAgentsBy, flagAgentsAgent, agentsHistoryNow(), time.Local)
+	if err != nil {
+		return err
+	}
+	out := cmd.OutOrStdout()
+	if flagAgentsJSON {
+		return writeJSON(out, h)
+	}
+	for _, b := range h.Buckets {
+		c := b.Cost
+		fmt.Fprintf(out, "%s  %d sessions  $%.2f", b.Start, b.Sessions, c.Work+c.Instructions+c.Tooling+c.Output+c.NotMeasured)
+		if b.OwnAIUSD != nil {
+			fmt.Fprintf(out, "  own AI $%.2f", *b.OwnAIUSD)
+		}
+		fmt.Fprintln(out)
+	}
+	for _, m := range h.Markers {
+		fmt.Fprintf(out, "marker %s  %s: %s\n", m.At, m.Kind, m.Label)
+	}
 	return nil
 }
 
