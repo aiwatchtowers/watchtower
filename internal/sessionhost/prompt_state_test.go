@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -359,26 +361,41 @@ func TestPromptState_OwnerReturnInPauseKeepsTheNextDraftExact(t *testing.T) {
 }
 
 // Review round 3: a long single-line paste is read in linear time — the
-// run grows by appending, never by copying itself — so the allocations of
-// a paste twice as long stay within a few of the shorter one's (counted,
-// never timed).
+// run grows by appending, never by copying itself — so a paste twice as
+// long allocates about twice the bytes, where a run that copies itself as
+// it grows allocates four times (counted, never timed).
+//
+// The runtime's counters are process-wide: a goroutine an earlier test left
+// running that gets the CPU while a paste is read lands in them (#3180: 35
+// against 45 allocations on a loaded CI runner, once, under a bound of +4).
+// Each size keeps its quietest of several reads, and the bound sits between
+// the two growth rates: measured 514 864 bytes for 100 KiB and 908 080 for
+// 200 KiB (×1.76, appending by Go's growth steps), against ×4 for any
+// growth by copying.
 func TestDraftLongPasteIsLinear(t *testing.T) {
-	allocs := func(n int) float64 {
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	allocated := func(n int) uint64 {
 		chunk := []byte(strings.Repeat("x", n))
-		return testing.AllocsPerRun(3, func() {
+		prof := ProfileFor("claude")
+		quietest := uint64(math.MaxUint64)
+		for range 5 {
+			var before, after runtime.MemStats
 			var d draftModel
-			prof := ProfileFor("claude")
+			runtime.ReadMemStats(&before)
 			d.feed([]byte(escPasteStart), prof, false)
 			d.feed(chunk, prof, false)
 			d.feed([]byte(escPasteEnd), prof, false)
+			runtime.ReadMemStats(&after)
 			if d.count != n || d.inexact {
 				t.Fatalf("paste of %d = %+v", n, d.count)
 			}
-		})
+			quietest = min(quietest, after.TotalAlloc-before.TotalAlloc)
+		}
+		return quietest
 	}
-	short, long := allocs(100<<10), allocs(200<<10)
-	if long > short+4 {
-		t.Fatalf("allocations: %v for 100 KiB, %v for 200 KiB — not linear", short, long)
+	short, long := allocated(100<<10), allocated(200<<10)
+	if long > 3*short {
+		t.Fatalf("bytes allocated: %d for 100 KiB, %d for 200 KiB — not linear", short, long)
 	}
 }
 
