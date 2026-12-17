@@ -2,13 +2,16 @@ package tools_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/db"
 	"watchtower/internal/tools"
 )
 
@@ -68,4 +71,44 @@ func TestAOHEffectPermanentFailureSettleIsFenced(t *testing.T) {
 	assert.Equal(t, "failed", rc.Status)
 	assert.Equal(t, "failed", row.Status)
 	assert.NotEmpty(t, row.DismissedAt, "an open fence settles the row for good")
+}
+
+// TestAOHEffectFencedSettleLostRace: with the fence open, a row that left
+// executing between the claim and the permanent failure's settle (an owner
+// reject or dismiss landing meanwhile) is not settled: ErrBadTransition, the
+// row as the other writer left it, and no approval notification.
+func TestAOHEffectFencedSettleLostRace(t *testing.T) {
+	f := newAutoFixture(t)
+	var moved *db.AgentAction
+	var mu sync.Mutex
+	var notified []string
+	require.NoError(t, f.reg.Register(f.tool(t, "ext_gone_raced", func(tl *tools.Tool) {
+		tl.External = true
+		tl.Execute = func(_ context.Context, d *db.DB, call tools.Call) (any, error) {
+			_, err := d.Exec(`UPDATE agent_actions SET status = 'rejected', dismissed_at = '2026-12-01T00:00:00Z' WHERE id = ?`, call.ActionID)
+			require.NoError(t, err)
+			moved, err = d.GetAgentAction(call.ActionID)
+			require.NoError(t, err)
+			d.SetApprovalHook(func(ref string) { mu.Lock(); notified = append(notified, ref); mu.Unlock() })
+			return nil, tools.Permanent(errors.New("the workspace is gone"))
+		}
+	})))
+	t.Cleanup(func() { f.d.SetApprovalHook(nil) })
+	rc, err := f.reg.Propose(context.Background(), "ext_gone_raced", json.RawMessage(autoCallArgs), tools.Binding{Surface: "main"})
+	require.NoError(t, err)
+	require.Equal(t, "pending", rc.Status)
+	_, err = f.d.Exec(`UPDATE agent_actions SET status = 'approved' WHERE id = ?`, rc.ActionID)
+	require.NoError(t, err)
+
+	fenceAsked := 0
+	_, err = f.reg.Fenced(func() error { fenceAsked++; return nil }).Apply(context.Background(), rc.ActionID)
+	require.ErrorIs(t, err, tools.ErrBadTransition)
+	require.NotNil(t, moved, "Execute ran")
+	row, err := f.d.GetAgentAction(rc.ActionID)
+	require.NoError(t, err)
+	assert.Equal(t, moved, row, "the row stays as the other writer left it")
+	assert.Positive(t, fenceAsked, "the settle went through the fence")
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Empty(t, notified, "a settle that closed nothing notifies nothing")
 }
