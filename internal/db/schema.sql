@@ -4399,8 +4399,9 @@ CREATE TABLE IF NOT EXISTS chat_tool_rules (
     UNIQUE (tool, pattern)
 );
 
--- Watchman orchestrator (00225): the Now paragraph of a workbench (one writer,
--- BuildNow's upsert; no foreign key, DeleteWorkbench and Merge handle the row).
+-- Watchman orchestrator (00225): the Now paragraph of a workbench. No writer
+-- since #3058 removed the console; no foreign key, DeleteWorkbench and Merge
+-- handle the row.
 CREATE TABLE IF NOT EXISTS orchestrator_now (
     workbench_id INTEGER PRIMARY KEY,
     body         TEXT NOT NULL,

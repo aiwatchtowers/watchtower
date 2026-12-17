@@ -808,8 +808,8 @@ func (d *Daemon) runSync(ctx, fetchCtx context.Context) {
 	d.phaseKnowledgeIndex(ctx)
 	// Watchman's learning, profiles and weekly backtest (background AI).
 	d.phaseWatchmanAI(ctx)
-	// The Watchman tab's Now paragraphs (background AI) and its chat's
-	// 14-day retention (mechanical).
+	// The old console chats' 14-day retention and the settle of interrupted
+	// goal chat actions (both mechanical).
 	d.orchestratorPhases(ctx, time.Now())
 	// After the knowledge index: the fill is mechanical (no AI) and needs no
 	// fresh sync — Slack sync's own writes already reach the new index

@@ -39,7 +39,7 @@ The header ⋯ menu's **Project Setup…** opens the same sheet without the cons
 | Chat with session control | yes (`orchestrator_chat`, chat grant) | yes (`WatchmanChatView`, `GoalToolGrants`) |
 | The twin's log, folded per session | yes (`orchestrator_feed`) | its own session's decision lines in the chat |
 | Merge-is-yours card | yes, the only place | — |
-| Setup card, Project setup rows (`WatchmanSetupCardView`, `WatchmanSettingsView`) | the setup card at the top of the segment | — |
+| Setup card, Project setup rows (`WatchmanSetupCardView`, `WatchmanSettingsView`; the card was deleted later in #3058) | the setup card at the top of the segment | — |
 | Now, Confirm cards, Undo, Clear | yes | — |
 
 ## Proposal
@@ -72,7 +72,7 @@ Other options, one line each:
 - **`internal/orchestrator` package.** The goal chat's tools live here (`tools_sessions.go`, `tools_close.go`, `access.go`, `GoalToolGrants`), so the package stays. Only the console's pieces go: `ai query --compose orchestrator`, the `orchestrator` surface and its prompt, the Now refresher, feed, setup chat tools, undo and the `orchestrator.*` tower commands. The goal chat keeps running on the `watchman` surface.
 - **Hub slices.** `orchestrator_setup` stays, because it feeds Project setup on the phone. `orchestrator_feed` stays too: it carries the merge cards and the per-session log. `orchestrator_chat` is no longer published. An older phone build keeps its Watchman segment with the setup card and the log, the way a `workbench_only` phone already sees it today (D25). `watchman_act` keeps `orchestrator.undo/confirm/clear/now_refresh`, but they refuse with `unsupported` once there is no chat, and an old phone shows its usual failure line.
 - **Mac layout state.** A saved `WorkspacePane.console` or `WorkspaceView.console` decodes to `.board`, so an old window restore never lands on a dead tab.
-- **Deep links.** `AppState.openWatchmanConsole()` is renamed and opens the session's Watchman view. With no session, it opens the Inbox's Watchman entries.
+- **Deep links.** `AppState.openWatchmanConsole()` is renamed and opens the session's Watchman view. With no session, it opens the Inbox's Watchman entries. (Superseded by the spec: it became `openWatchmanJournal(session:)`, which selects the Inbox's Watchman entry, filtered to the session when there is one.)
 
 ## Guard tests touched (names are exact; the spec gives each one's fix)
 
