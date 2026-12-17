@@ -49,6 +49,11 @@ func (t *Tower) callWrite(ctx context.Context, resp api.Response, c *Ctx,
 			return unknown(resp)
 		}
 	}
+	if c.spec.Replicated && c.spec.LocalFor != nil && c.Origin.Transport == "hub" {
+		if c.local, err = c.spec.LocalFor(ctx, c, params); err != nil {
+			return t.fail(resp, c.command, err)
+		}
+	}
 	if err := c.holderCheck(); err != nil {
 		// Before any ledger row: a resend here once this host holds the
 		// lease runs it afresh.
@@ -104,9 +109,10 @@ func (t *Tower) HubFence() func() error {
 }
 
 // holderCheck refuses a Spec.Replicated write from the hub while
-// Options.Holder says this host does not hold the writer lease.
+// Options.Holder says this host does not hold the writer lease, unless
+// Spec.LocalFor found the call writes only rows that are never journalled.
 func (c *Ctx) holderCheck() *RefusalError {
-	if !c.spec.Replicated || c.Origin.Transport != "hub" {
+	if !c.spec.Replicated || c.Origin.Transport != "hub" || c.local {
 		return nil
 	}
 	if c.Holds() {

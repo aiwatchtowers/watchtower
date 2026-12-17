@@ -3,6 +3,7 @@ package tower
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 
 	"watchtower/internal/tower/api"
@@ -94,4 +95,43 @@ func TestAOHTowerRefusesActAfterLeaseExpiry(t *testing.T) {
 		*held = false
 		wantStatus(t, f.callFrom("hub", "test.guarded", write("h3", "a")), api.StatusOK)
 	})
+}
+
+// TestAOHTowerLocalCallSkipsTheLease (owner ask #2728): a replicated call
+// from the hub that Spec.LocalFor finds writes only never-journalled rows
+// runs on a host without the lease, its write's re-check included; any
+// other call of the same command is still refused not_holder with nothing
+// written; a LocalFor error fails the call before it runs.
+func TestAOHTowerLocalCallSkipsTheLease(t *testing.T) {
+	for _, cmd := range []string{"test.replicated", "test.rep_once"} {
+		t.Run(cmd, func(t *testing.T) {
+			f, held := holderFixture(t)
+			c := f.tower.opts.Registry.cmds[cmd]
+			c.Spec.LocalFor = func(_ context.Context, _ *Ctx, params json.RawMessage) (bool, error) {
+				var p testParams
+				if err := json.Unmarshal(params, &p); err != nil {
+					return false, err
+				}
+				if p.Note == "broken" {
+					return false, errors.New("reading the row failed")
+				}
+				return p.Note == "local", nil
+			}
+			f.tower.opts.Registry.cmds[cmd] = c
+			*held = false
+			f.beforeWrite = func() { *held = false }
+
+			wantStatus(t, f.callFrom("hub", cmd, write("l1", "local")), api.StatusOK)
+			if f.rows() != 1 {
+				t.Fatalf("rows=%d, want the local call's write", f.rows())
+			}
+			r := f.callFrom("hub", cmd, write("l2", "shared"))
+			if r.Status != api.StatusRefused || r.Refusal.Code != api.CodeNotHolder || f.rows() != 1 || f.ledger("l2") != nil {
+				t.Fatalf("status %s refusal %+v rows=%d ledger=%+v", r.Status, r.Refusal, f.rows(), f.ledger("l2"))
+			}
+			if r := f.callFrom("hub", cmd, write("l3", "broken")); r.Status == api.StatusOK || f.rows() != 1 {
+				t.Fatalf("status %s rows=%d: a LocalFor error ran the call", r.Status, f.rows())
+			}
+		})
+	}
 }

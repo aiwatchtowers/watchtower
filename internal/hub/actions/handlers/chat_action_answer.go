@@ -7,6 +7,7 @@ import (
 
 	"time"
 
+	"watchtower/internal/aoh/journal"
 	"watchtower/internal/db"
 	"watchtower/internal/hub/actions"
 	"watchtower/internal/inboxfeed"
@@ -78,8 +79,14 @@ func (h *Handlers) chatActionAnswer(ctx context.Context, r actions.Request) acti
 		}
 		// Every decision write below, and Apply's claim, asks the writer
 		// lease inside its own transaction (always-on host: the phone's
-		// answer may reach a host that lost the lease since it was routed).
-		fence := h.leaseFence()
+		// answer may reach a host that lost the lease since it was routed)
+		// — unless the always-on hub never journals the row: then no peer
+		// holds it and this host decides it whatever the lease (ask #2728).
+		fence, err := h.chatActionFence(ctx, id)
+		if err != nil {
+			log.Printf("hub chat: reading whether action %d ships failed (%s)", id, errClass(err))
+			return failed(reasonWriteFailed, chatWriteFailedMessage)
+		}
 		reg = reg.Fenced(fence)
 		switch decision {
 		case "retry":
@@ -232,6 +239,24 @@ func (h *Handlers) leaseFence() func() error {
 		return nil
 	}
 	return h.d.Tower.HubFence()
+}
+
+// chatActionFence is the lease fence of the writes on action id: none for
+// a row the always-on hub never journals (journal.AgentActionKeptLocal: a
+// chat or workbench proposal, only this host's to write, as its Mac press
+// would be), else leaseFence. A chat or workbench row's deciding columns
+// (conversation_id, surface, context_type) are set at its insert, so the
+// answer holds for the whole call.
+func (h *Handlers) chatActionFence(ctx context.Context, id int64) (func() error, error) {
+	fence := h.leaseFence()
+	if fence == nil {
+		return nil, nil
+	}
+	local, err := journal.AgentActionKeptLocal(ctx, h.d.DB, id)
+	if err != nil || local {
+		return nil, err
+	}
+	return fence, nil
 }
 
 // notHolderOutcome is the answer for a write the lease fence refused: the

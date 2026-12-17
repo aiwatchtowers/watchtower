@@ -407,75 +407,84 @@ func TestChatActionAnswer_RejectClosesAFailedRow(t *testing.T) {
 	}
 }
 
-// The always-on host's writer lease (AOH): the chat's action answers ask it
-// inside their own write, as inbox.act does.
+// The always-on host's writer lease (AOH). A chat's action is never
+// journalled (journal.AgentActionKeptLocal): no peer holds it, so the Mac
+// decides it whatever the lease, as its own press would (owner ask #2728).
+// A journalled row's writes stay fenced (chatActionFence; end to end in
+// inboxfeed's TestInboxAct_KeptLocalActionsRunWithoutTheLease).
 
-func (c *chatEnv) wantNotHolder(out actions.Outcome) {
-	c.t.Helper()
-	wantOutcome(c.t, out, wire.StatusFailed, reasonNotSupported)
-	if out.Result["code"] != "not_holder" {
-		c.t.Fatalf("result %+v", out.Result)
-	}
-}
-
-func TestChatActionAnswer_LostLeaseWritesNothing(t *testing.T) {
-	var lost atomic.Bool
-	c := newChatEnvHolder(t, false, func() bool { return !lost.Load() })
+func TestChatActionAnswer_KeptLocalActionRunsWithoutTheLease(t *testing.T) {
+	c := newChatEnvHolder(t, false, func() bool { return false })
 	pending, sum := c.chatAction("fake_send", "pending")
 	rejectMe, _ := c.chatAction("fake_send", "pending")
 	unknown := c.failedChatAction("claude_ai_connector_call", "session ended while the call ran; outcome unknown")
-	lost.Store(true)
 
-	c.wantNotHolder(c.run("chat_action_answer", map[string]any{"action_id": pending, "decision": "approve", "args_sha256": sum}))
-	c.wantNotHolder(c.run("chat_action_answer", c.answer(rejectMe, "reject")))
-	c.wantNotHolder(c.run("chat_action_answer", c.answer(unknown, "dismiss")))
-	c.h.WaitChat()
-	if c.scalar(`SELECT status FROM agent_actions WHERE id = ?`, pending) != "pending" ||
-		c.scalar(`SELECT status FROM agent_actions WHERE id = ?`, rejectMe) != "pending" ||
-		c.scalar(`SELECT dismissed_at FROM agent_actions WHERE id = ?`, unknown) != "" {
-		t.Fatal("a write landed on a host without the lease")
-	}
-
-	// The lease back: the same answers go through.
-	lost.Store(false)
+	wantOutcome(t, c.run("chat_action_answer", map[string]any{"action_id": pending, "decision": "approve", "args_sha256": sum}), wire.StatusApplied, "")
 	wantOutcome(t, c.run("chat_action_answer", c.answer(rejectMe, "reject")), wire.StatusApplied, "")
-}
-
-// A retry is answered before its background claim; a claim the lease fence
-// refuses leaves the row as it was (the only trace is the log: the phone
-// reads the row's state from its feed, there is no later outcome channel).
-func TestChatActionAnswer_RetryClaimRefusedByTheLeaseLeavesTheRow(t *testing.T) {
-	var lost atomic.Bool
-	c := newChatEnvHolder(t, false, func() bool { return !lost.Load() })
-	id := c.failedChatAction("fake_send", "jira: 503")
-	lost.Store(true)
-	out := c.run("chat_action_answer", c.answer(id, "retry"))
-	wantOutcome(t, out, wire.StatusApplied, "")
+	wantOutcome(t, c.run("chat_action_answer", c.answer(unknown, "dismiss")), wire.StatusApplied, "")
 	c.h.WaitChat()
-	if got := c.scalar(`SELECT status FROM agent_actions WHERE id = ?`, id); got != "failed" {
-		t.Fatalf("status %q: the refused claim changed the row", got)
+	if got := c.scalar(`SELECT status FROM agent_actions WHERE id = ?`, pending); got != "applied" {
+		t.Fatalf("approved row %q, want applied", got)
 	}
-	if got := c.scalar(`SELECT error FROM agent_actions WHERE id = ?`, id); got != "jira: 503" {
-		t.Fatalf("error %q", got)
+	if got := c.scalar(`SELECT status FROM agent_actions WHERE id = ?`, rejectMe); got != "rejected" {
+		t.Fatalf("rejected row %q", got)
+	}
+	if c.scalar(`SELECT dismissed_at FROM agent_actions WHERE id = ?`, unknown) == "" {
+		t.Fatal("not dismissed")
 	}
 }
 
-// A stuck row's retry writes before the claim (executing → failed): the
-// fence refuses that write, answered not_holder, the row still executing.
-func TestChatActionAnswer_RetryOfAStuckRowRefusedByTheLease(t *testing.T) {
-	var lost atomic.Bool
-	c := newChatEnvHolder(t, false, func() bool { return !lost.Load() })
+// A retry of a chat's failed action claims and runs it without the lease.
+func TestChatActionAnswer_KeptLocalRetryRunsWithoutTheLease(t *testing.T) {
+	c := newChatEnvHolder(t, false, func() bool { return false })
+	id := c.failedChatAction("fake_send", "jira: 503")
+	wantOutcome(t, c.run("chat_action_answer", c.answer(id, "retry")), wire.StatusApplied, "")
+	c.h.WaitChat()
+	if got := c.scalar(`SELECT status FROM agent_actions WHERE id = ?`, id); got != "applied" {
+		t.Fatalf("status %q, want applied", got)
+	}
+}
+
+// A stuck row's retry writes before the claim (executing → failed); for a
+// chat's row that write and the claim run without the lease too.
+func TestChatActionAnswer_KeptLocalStuckRetryRunsWithoutTheLease(t *testing.T) {
+	c := newChatEnvHolder(t, false, func() bool { return false })
 	id, _ := c.chatAction("fake_send", "executing")
 	if _, err := c.db.Exec(`UPDATE agent_actions SET context_type = ?, decided_at = ? WHERE id = ?`,
 		db.InboxButtonContextType, c.now.Add(-time.Hour).UTC().Format(time.RFC3339Nano), id); err != nil {
 		t.Fatal(err)
 	}
-	lost.Store(true)
-	out := c.run("chat_action_answer", c.answer(id, "retry"))
+	wantOutcome(t, c.run("chat_action_answer", c.answer(id, "retry")), wire.StatusApplied, "")
 	c.h.WaitChat()
-	c.wantNotHolder(out)
-	if c.scalar(`SELECT status FROM agent_actions WHERE id = ?`, id) != "executing" {
-		t.Fatal("row moved")
+	if got := c.scalar(`SELECT status FROM agent_actions WHERE id = ?`, id); got != "applied" {
+		t.Fatalf("status %q, want applied", got)
+	}
+}
+
+// chatActionFence: a journalled row's writes ask the lease and are refused
+// not_holder while another host holds it; a chat's row gets no fence; an
+// unlinked install (no lease probe) fences nothing.
+func TestChatActionFence_JournalledRowStaysFenced(t *testing.T) {
+	c := newChatEnvHolder(t, false, func() bool { return false })
+	shared, err := c.db.InsertAgentAction(db.AgentAction{Tool: "fake_send", ArgsJSON: `{"text":"hi"}`, Surface: "inbox", Status: "pending"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fence, err := c.h.chatActionFence(context.Background(), shared)
+	if err != nil || fence == nil {
+		t.Fatalf("fence %v, err %v: a journalled row must be fenced", fence != nil, err)
+	}
+	if _, held := notHolderOutcome(fence()); !held {
+		t.Fatal("the fence did not refuse not_holder")
+	}
+	local, _ := c.chatAction("fake_send", "pending")
+	if fence, err := c.h.chatActionFence(context.Background(), local); err != nil || fence != nil {
+		t.Fatalf("a chat's row: fence %v, err %v; want none", fence != nil, err)
+	}
+
+	unlinked := newChatEnvHolder(t, false, nil)
+	if fence, err := unlinked.h.chatActionFence(context.Background(), shared); err != nil || fence != nil {
+		t.Fatalf("unlinked: fence %v, err %v; want none", fence != nil, err)
 	}
 }
 
