@@ -246,7 +246,8 @@ func (h *Handlers) leaseFence() func() error {
 // chat or workbench proposal, only this host's to write, as its Mac press
 // would be), else leaseFence. A chat or workbench row's deciding columns
 // (conversation_id, surface, context_type) are set at its insert, so the
-// answer holds for the whole call.
+// answer holds for the whole call; a recipe row's parent deleted mid-call
+// only turns a fence on.
 func (h *Handlers) chatActionFence(ctx context.Context, id int64) (func() error, error) {
 	fence := h.leaseFence()
 	if fence == nil {
