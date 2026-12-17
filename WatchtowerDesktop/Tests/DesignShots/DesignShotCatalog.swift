@@ -646,8 +646,21 @@ enum DesignShotCatalog {
             DesignShot(name: "analytics-coach", size: NSSize(width: 900, height: 1700)) {
                 CoachShotFixtures.screen(.sections)
             },
-            DesignShot(name: "analytics-statistics", size: NSSize(width: 900, height: 1340)) {
+            DesignShot(name: "analytics-statistics", size: NSSize(width: 900, height: 2000)) {
                 StatisticsShotFixtures.screen()
+            },
+            // The agent token report on the Analytics pane (#3124).
+            DesignShot(name: "analytics-spend", size: NSSize(width: 900, height: 340)) {
+                StatisticsShotFixtures.spend()
+            },
+            DesignShot(name: "analytics-spend-narrow", size: NSSize(width: 560, height: 600)) {
+                StatisticsShotFixtures.spend()
+            },
+            DesignShot(name: "analytics-watchtower-cost", size: NSSize(width: 900, height: 200)) {
+                StatisticsShotFixtures.watchtowerCost()
+            },
+            DesignShot(name: "analytics-context-cost", size: NSSize(width: 900, height: 480)) {
+                StatisticsShotFixtures.contextCost()
             },
             // Codex sessions on the Analytics pane (U4, board #975).
             DesignShot(name: "analytics-codex-blocks", size: NSSize(width: 900, height: 1340)) {

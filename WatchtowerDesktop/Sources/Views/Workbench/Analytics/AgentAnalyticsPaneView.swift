@@ -186,6 +186,10 @@ struct AgentAnalyticsActions {
     var tuneOn = false
     /// Retry on the report's error line: the overview runs once more.
     var retry: () -> Void = {}
+    /// **History…** on the tiles row: the workbench's spend over weeks and
+    /// months; nil hides the button. (The pane passes none until the History
+    /// screen lands, #3124 Task 8.)
+    var openHistory: (() -> Void)?
     /// Whether an ask of the workbench waits now (Open Waiting for You is
     /// off without one).
     let asksWaiting: Bool
