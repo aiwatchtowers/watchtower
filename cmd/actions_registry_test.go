@@ -309,7 +309,9 @@ func pinProjectSurface(t *testing.T, reg *tools.Registry, main, target, reaction
 		"create_targets", "update_target", "list_comments", "add_comment", "resolve_comment",
 		"ask_owner", "get_ask", "get_review", "get_spec_review", "list_asks", "withdraw_ask", "finish_session", "record_decision", "set_session_target",
 		"annotate_changes", "reply_review_comment", "answer_review_question", "send_to_session",
-		"start_session", "list_sessions", "suggest_workbench_folder",
+		"start_session", "list_sessions", "suggest_workbench_folder", "set_cache_folder", "claim",
+		// The agent bus (spec 2026-12-13 §4.2).
+		"post_to_channel", "read_channel",
 		// The tuning session's tools (spec 2026-11-28 §2.1).
 		"get_agent_report", "list_agent_sessions", "get_agent_session", "get_llm_usage",
 		"list_prompts", "get_prompt", "list_skills", "get_skill", "get_agent_instructions",
@@ -320,10 +322,10 @@ func pinProjectSurface(t *testing.T, reg *tools.Registry, main, target, reaction
 	// chat too, a proposal there naming its workbench by the chat's binding or
 	// workbench_id (spec 2026-12-03-chat-workbench-parity-design §1, asks
 	// #2068, #2069, #2078), with list_workbenches on the chats only.
-	projectOnly := []string{"finish_session", "record_decision", "set_session_target", "annotate_changes", "send_to_session",
-		"start_session", "answer_review_question", "get_agent_report", "list_agent_sessions", "get_agent_session",
+	projectOnly := []string{"finish_session", "record_decision", "set_session_target", "annotate_changes", "send_to_session", "claim",
+		"start_session", "answer_review_question", "post_to_channel", "read_channel", "get_agent_report", "list_agent_sessions", "get_agent_session",
 		"get_llm_usage", "list_prompts", "get_prompt", "list_skills", "get_skill", "get_agent_instructions",
-		"list_coach_proposals", "propose_tuning_edit"}
+		"list_coach_proposals", "propose_tuning_edit", "set_cache_folder"}
 	project := surfaceToolNames(reg, "project")
 	for _, p := range workbenchTools {
 		assert.True(t, project[p], "%s missing on the project surface", p)
@@ -450,7 +452,7 @@ func pinAutomationWriteTools(t *testing.T, reg *tools.Registry, automation map[s
 	for _, name := range []string{"connect_jira_board", "dismiss_tracks", "edit_confluence_page", "brief_context",
 		"create_targets", "update_target", "add_comment", "ask_owner", "finish_session", "record_decision", "set_session_target", "update_workbench",
 		"annotate_changes", "reply_review_comment", "answer_review_question", "send_to_session", "start_session",
-		"suggest_workbench_folder"} {
+		"suggest_workbench_folder", "claim", "post_to_channel", "read_channel"} {
 		assert.False(t, automation[name], "%s is never offered to automations", name)
 	}
 }

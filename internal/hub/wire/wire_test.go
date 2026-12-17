@@ -1,6 +1,8 @@
 package wire_test
 
 import (
+	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -60,4 +62,32 @@ func TestControl_TransportSwitchedCarriesTargetAndKeybox(t *testing.T) {
 	b, err = wire.Marshal(wire.Control{ID: "c2", Kind: wire.ControlSwitchRejected, RetryAfterS: &secs})
 	require.NoError(t, err)
 	require.Contains(t, string(b), `"retry_after_s":300`)
+}
+
+// TestDevicePayloadNotificationsOffUnknownToOlderHub: an older hub's struct
+// has no such field, so a record carrying the key still decodes there.
+func TestDevicePayloadNotificationsOffUnknownToOlderHub(t *testing.T) {
+	on := true
+	b, err := json.Marshal(wire.DevicePayload{DeviceID: "d", NotificationsOff: &on})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"notifications_off":true`) {
+		t.Fatalf("key missing: %s", b)
+	}
+	var older struct {
+		DeviceID      string `json:"device_id"`
+		WorkAlertsOff *bool  `json:"work_alerts_off,omitempty"`
+	}
+	if err := json.Unmarshal(b, &older); err != nil || older.DeviceID != "d" {
+		t.Fatalf("an older hub's decode: %+v %v", older, err)
+	}
+	var back wire.DevicePayload
+	if err := json.Unmarshal(b, &back); err != nil || back.NotificationsOff == nil || !*back.NotificationsOff {
+		t.Fatalf("round trip: %+v %v", back, err)
+	}
+	b, _ = json.Marshal(wire.DevicePayload{DeviceID: "d"})
+	if strings.Contains(string(b), "notifications_off") {
+		t.Fatalf("an unset field is written: %s", b)
+	}
 }

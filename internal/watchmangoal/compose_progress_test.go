@@ -18,7 +18,7 @@ import (
 // block and what was logged.
 func composedAt(t *testing.T, d *db.DB, target int64, activity ActivityFunc) (data goalData, logged []string) {
 	t.Helper()
-	_, prompt, err := composeAt(context.Background(), d, goalChat(t, d, target), "t1", "Hi", true, testNow, activity,
+	_, prompt, _, err := composeAt(context.Background(), d, goalChat(t, d, target), "t1", "Hi", 0, false, true, testNow, activity,
 		func(f string, a ...any) { logged = append(logged, fmt.Sprintf(f, a...)) })
 	require.NoError(t, err)
 	return dataOf(t, prompt), logged
@@ -110,7 +110,7 @@ func TestWatchmanCompose_SessionMovedAfterTheSnapshot(t *testing.T) {
 		arm(t, d, s, "cli")
 		working(t, d, s)
 	}
-	_, prompt, err := composeAt(context.Background(), d, goalChat(t, d, goal), "t1", "Hi", true, testNow, func(_ context.Context, session int64) Activity {
+	_, prompt, _, err := composeAt(context.Background(), d, goalChat(t, d, goal), "t1", "Hi", 0, false, true, testNow, func(_ context.Context, session int64) Activity {
 		exec(t, d, `UPDATE terminal_sessions SET target_id = ? WHERE id = ?`, other, moved)
 		if session == moved {
 			return doing("other goal's call")
@@ -216,7 +216,7 @@ func TestWatchmanCompose_WorkingWithoutAReader(t *testing.T) {
 	lead := newSession(t, d, wb, "claude", goal)
 	arm(t, d, lead, "cli")
 	working(t, d, lead)
-	system, prompt, err := composeAt(context.Background(), d, goalChat(t, d, goal), "t1", "Hi", true, testNow, nil, t.Logf)
+	system, prompt, _, err := composeAt(context.Background(), d, goalChat(t, d, goal), "t1", "Hi", 0, false, true, testNow, nil, t.Logf)
 	require.NoError(t, err)
 	data := dataOf(t, prompt)
 	require.Len(t, data.Tasks, 1)
@@ -239,7 +239,7 @@ func TestWatchmanCompose_CancelStopsTheReads(t *testing.T) {
 	defer cancel()
 	reads := 0
 	var logged []string
-	system, prompt, err := composeAt(ctx, d, goalChat(t, d, goal), "t1", "Hi", true, testNow, func(context.Context, int64) Activity {
+	system, prompt, _, err := composeAt(ctx, d, goalChat(t, d, goal), "t1", "Hi", 0, false, true, testNow, func(context.Context, int64) Activity {
 		reads++
 		cancel()
 		return doing("Run the tests")
@@ -281,7 +281,7 @@ func TestWatchmanCompose_TimesAreLocal(t *testing.T) {
 	goal := newTarget(t, d, wb, 0)
 	moves(t, d, wb, goal, "first", step{"in_progress", "2026-12-10T08:00:00Z"})
 	moves(t, d, wb, goal, "second", step{"in_progress", "2026-12-10T08:30:00Z"})
-	_, prompt, err := composeAt(context.Background(), d, goalChat(t, d, goal), "t1", "Hi", true,
+	_, prompt, _, err := composeAt(context.Background(), d, goalChat(t, d, goal), "t1", "Hi", 0, false, true,
 		testNow.In(time.FixedZone("", 2*60*60)), nil, t.Logf)
 	require.NoError(t, err)
 	assert.Contains(t, prompt, `"current_time":"2026-12-10T11:00:00+02:00"`)

@@ -17,6 +17,7 @@ import (
 	"watchtower/internal/ai"
 	"watchtower/internal/aiconsent"
 	"watchtower/internal/chat"
+	"watchtower/internal/chatstore"
 	"watchtower/internal/config"
 	"watchtower/internal/connectplay"
 	"watchtower/internal/db"
@@ -32,6 +33,7 @@ import (
 	"watchtower/internal/sessionagent"
 	"watchtower/internal/specreview"
 	"watchtower/internal/tools"
+	"watchtower/internal/watchmangoal"
 
 	"github.com/spf13/cobra"
 )
@@ -77,10 +79,20 @@ var (
 	aiFlagPersist bool
 	// aiQueryOwnerText is --prompt-stdin's owner_text (--persist only).
 	aiQueryOwnerText *string
+	// aiQueryRetryWithoutText: --prompt-stdin's query is a Retry with an
+	// empty prompt, the rerun of a Watchman message of files only; the
+	// rerun owner message must have files (chatstore.WithRetryWithoutText).
+	aiQueryRetryWithoutText bool
 	// aiFlagAttachments are the chat_attachments rows (pending, of
 	// --conversation) the owner's new message binds (--persist only). Ids
 	// only: a file's path and bytes never ride argv (CHAT-04).
 	aiFlagAttachments []int64
+	// aiFlagEdit and aiFlagRegenerate make a Watchman chat's composed turn
+	// an edit of that owner message (its new text is stdin's owner_text) or
+	// a regenerate of that reply (no owner_text), as chatstore.TurnForm
+	// (#3014 D4b). Ids only (CHAT-04).
+	aiFlagEdit       int64
+	aiFlagRegenerate int64
 	// aiFlagConnectService and aiFlagConnectMode are --tools connect's
 	// service (a connectplay service id) and mode (browser|words).
 	aiFlagConnectService string
@@ -90,7 +102,7 @@ var (
 // queryPurposes are the --purpose values ai query accepts: embedded chats
 // whose turns the usage ledger shows apart from the plain chat.
 var queryPurposes = map[string]bool{"spec_review.discuss": true, "review.reviewer": true, "ask.explain": true,
-	"decision.discuss": true, inboxtune.ChatPurpose: true, orchestrator.ChatPurpose: true}
+	"decision.discuss": true, inboxtune.ChatPurpose: true, orchestrator.ChatPurpose: true, watchmangoal.CheckinPurpose: true}
 
 var aiCmd = &cobra.Command{
 	Use:   "ai",
@@ -213,14 +225,22 @@ func init() {
 		"build the turn's prompts from the database ("+composeKindNames()+"; with --persist): stdin's prompt is the owner's text, and no system_prompt")
 	aiQueryCmd.Flags().Int64Var(&aiFlagExpectReply, "expect-reply", 0,
 		"with --compose: the reply this Retry reruns; refused (stale_retry, nothing written) when a newer reply is in the chat")
+	aiQueryCmd.Flags().Int64Var(&aiFlagEdit, "edit", 0,
+		"with --compose watchman_goal|orchestrator: the owner message this turn edits (stdin's owner_text is the new text); refused (stale_retry, nothing written) when it is off the chat's branch")
+	aiQueryCmd.Flags().Int64Var(&aiFlagRegenerate, "regenerate", 0,
+		"with --compose watchman_goal|orchestrator: the reply this turn regenerates (no owner_text); refused (stale_retry, nothing written) when it is off the chat's branch")
 	aiQueryCmd.Flags().StringVar(&aiFlagPurpose, "purpose", "",
-		"record this query's LLM calls under this usage purpose (spec_review.discuss, review.reviewer, ask.explain, decision.discuss, inbox_tune.chat, orchestrator.chat); exit 2 on any other value")
+		"record this query's LLM calls under this usage purpose (spec_review.discuss, review.reviewer, ask.explain, decision.discuss, inbox_tune.chat, orchestrator.chat, watchman.checkin); exit 2 on any other value")
 	aiQueryCmd.Flags().StringVar(&aiFlagTurnOrigin, "turn-origin", "",
-		"with --compose orchestrator: where the owner typed the turn (mac | phone); any other value reads only")
+		"with --compose orchestrator: where the owner typed the turn (mac | phone); any other value reads only. "+
+			"watchman: a Watchman check-in, only with --checkin")
 	aiQueryCmd.Flags().StringVar(&aiFlagTurnGrants, "turn-grants", "",
 		"with --turn-origin phone: what this phone may do (a comma list of typing, start_sessions, permissions, or none)")
 	aiQueryCmd.Flags().StringVar(&aiFlagTurnSentAt, "turn-sent-at", "",
 		"with --turn-origin phone: when the phone sent the turn (RFC 3339); a turn older than 10 minutes reads only")
+	aiQueryCmd.Flags().StringVar(&aiFlagCheckin, "checkin", "",
+		"with --compose watchman_goal --turn-origin watchman: the turn is the Watchman check-in of this slot (RFC 3339); "+
+			"stdin carries no owner_text, the turn writes the slot's trigger row or reruns it")
 }
 
 // queryContext tags ctx with the --purpose value for the LLM usage ledger.
@@ -294,6 +314,7 @@ func queryInput(args []string, stdin io.Reader) (prompt, systemPrompt string, er
 		if len(args) != 1 {
 			return "", "", errors.New("a prompt is required: pass it as the argument or use --prompt-stdin")
 		}
+		aiQueryOwnerText, aiQueryRetryWithoutText = nil, false
 		systemPrompt, err = querySystemPrompt(stdin)
 		return args[0], systemPrompt, err
 	}
@@ -317,15 +338,50 @@ func queryInput(args []string, stdin io.Reader) (prompt, systemPrompt string, er
 		// A second object or stray bytes: the writer is not the one we expect.
 		return "", "", errors.New("--prompt-stdin: unexpected data after the query object")
 	}
-	if q.Prompt == "" {
+	if aiFlagCheckin != "" {
+		// A check-in's text is its trigger row's (db.CheckinTriggerText):
+		// stdin carries no owner text, and its prompt, if any, is not read.
+		if q.OwnerText != nil {
+			return "", "", errors.New("--prompt-stdin: --checkin takes no owner_text")
+		}
+		aiQueryOwnerText, aiQueryRetryWithoutText = nil, false
+		return q.Prompt, q.SystemPrompt, nil
+	}
+	if q.Prompt == "" && !filesOnlyQuery(q.OwnerText) {
 		// An empty prompt means the delivery failed: never run without it.
+		// Only a Watchman message of files only, or its Retry, has none.
 		return "", "", errors.New("--prompt-stdin: the query has no prompt")
 	}
 	if q.OwnerText != nil && !aiFlagPersist {
 		return "", "", errors.New("--prompt-stdin: owner_text is read with --persist only")
 	}
+	if aiFlagEdit != 0 && q.OwnerText == nil {
+		return "", "", errors.New("--prompt-stdin: --edit needs the message's new text in owner_text")
+	}
+	if aiFlagRegenerate != 0 && q.OwnerText != nil {
+		return "", "", errors.New("--prompt-stdin: --regenerate takes no owner_text")
+	}
 	aiQueryOwnerText = q.OwnerText
+	aiQueryRetryWithoutText = q.Prompt == "" && q.OwnerText == nil
 	return q.Prompt, q.SystemPrompt, nil
+}
+
+// filesOnlyQuery reports whether a --prompt-stdin query may have an empty
+// prompt (#3014 B2): a persisted owner message of files only — it sends
+// files (--attachment) and its text is blank, since a prompt lost on the way
+// would otherwise save the owner's text the model never saw — or a
+// persisted Retry of a chat that takes files, which must find files and no
+// text on the message it reruns.
+func filesOnlyQuery(ownerText *string) bool {
+	if !aiFlagPersist {
+		return false
+	}
+	if ownerText != nil {
+		// An edit of a message with files may drop its text: the store
+		// resends those files, or refuses an edit with nothing to send.
+		return (len(aiFlagAttachments) > 0 || aiFlagEdit != 0) && strings.TrimSpace(*ownerText) == ""
+	}
+	return len(aiFlagAttachments) == 0 && chatstore.TakesFiles(aiFlagCompose)
 }
 
 // childDBPath is dbPath as a CLI child's MCP server is handed it: the
@@ -404,10 +460,11 @@ func runAIQuery(cmd *cobra.Command, args []string) error {
 		emitError(enc, err.Error())
 		return nil
 	}
-	if aiFlagCompose == db.OrchestratorContextType {
-		// The console chat acts without a card, so only the owner starts
-		// its turn: never an agent's shell (spec §6.2, Binding).
-		if err := refuseUnderAgent("start a project console turn"); err != nil {
+	if ownerTurnCompose(aiFlagCompose) {
+		// The console chat and the goal chat's session tools act without a
+		// card, so only the owner starts their turn: never an agent's shell
+		// (spec §6.2, Binding; 2026-12-13-watchman-chat-session-control §4).
+		if err := refuseUnderAgent("start an owner's chat turn"); err != nil {
 			return err
 		}
 	}
@@ -510,10 +567,10 @@ func runAIQuery(cmd *cobra.Command, args []string) error {
 	}
 
 	queryOpts.ReadFolder, queryOpts.ToolEvents = readFolder, aiFlagEvents == "v2"
-	if aiFlagCompose == db.OrchestratorContextType && aiFlagTools == "chat" {
-		// The console chat's MCP child checks this turn and reads its
-		// access from the turn's row (checkOrchestratorBinding); only the
-		// turn id rides the environment.
+	if ownerTurnCompose(aiFlagCompose) && aiFlagTools == "chat" {
+		// The console's or goal chat's MCP child checks this turn and reads
+		// its access from the turn's row (checkOrchestratorBinding); only
+		// the turn id rides the environment.
 		if err := os.Setenv(orchestrator.TurnEnv, aiFlagTurn); err != nil {
 			emitError(enc, fmt.Sprintf("setting %s: %v", orchestrator.TurnEnv, err))
 			return nil

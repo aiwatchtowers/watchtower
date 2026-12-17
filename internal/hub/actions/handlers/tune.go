@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"os"
 	"slices"
@@ -59,7 +60,26 @@ const (
 	orchestratorWorkbenchGone = "This workbench no longer exists."
 	tuneNoFilesMessage        = "This chat takes no files"
 	tuneTurnParamsMessage     = "tune_turn needs a conversation_id or the orchestrator's context_type and context_id, a text and a client_key"
+	tuneModeParamsMessage     = "tune_turn's mode is send, edit or regenerate; an edit or a regenerate needs a message_id and a conversation_id, a regenerate takes no files"
+	tuneModeChatMessage       = "Only a Watchman chat edits or regenerates its messages"
+	// tuneFormStaleMessage answers an edit or a regenerate whose message
+	// left the chat's branch (another device's turn, a select, this
+	// phone's own).
+	tuneFormStaleMessage = "This chat changed meanwhile, so this no longer applies — check the chat and try again"
+	// tuneNoOwnerMessage answers a regenerate of a reply with no message of
+	// the owner's above it (chatstore.ErrNoOwner).
+	tuneNoOwnerMessage = "This reply answers no message of yours, so it cannot be regenerated"
+	// tuneQuotaStoppedMessage answers a regenerate or a retry of a reply
+	// the provider's quota stopped (chatstore.ErrQuotaStopped).
+	tuneQuotaStoppedMessage = "This reply stopped at the provider's usage limit, so it cannot be regenerated — send a new message instead"
+	// tuneOwnerGoneMessage answers a resend of a regenerate whose owner
+	// message is gone since (errTuneOwnerGone).
+	tuneOwnerGoneMessage = "The message this reply answered is no longer in the chat"
 )
+
+// errTuneOwnerGone: a regenerate's turn is found by its reply, but no owner
+// message is above that reply any more; never answered as owner 0.
+var errTuneOwnerGone = errors.New("hub tune: the turn's owner message is gone")
 
 // The hub's own Tune turn ids: hub-<client_key>.
 const tuneTurnPrefix = "hub-"
@@ -119,7 +139,20 @@ type TuneTurn struct {
 	// AttachmentIDs are the pending files of a Watchman goal chat the
 	// owner's message carries (ids only on the child's argv: CHAT-04).
 	AttachmentIDs []int64
+	// Mode is how a Watchman goal chat turn joins its tree (#3014 D8b):
+	// TuneModeSend (or ""), TuneModeEdit of owner message MessageID (Text
+	// is its new text) or TuneModeRegenerate of reply MessageID (Text is
+	// the owner's stored text, the prompt only: no owner_text).
+	Mode      string
+	MessageID int64
 }
+
+// tune_turn's modes.
+const (
+	TuneModeSend       = "send"
+	TuneModeEdit       = "edit"
+	TuneModeRegenerate = "regenerate"
+)
 
 // maxTuneAttachments caps one turn's files: each is an argv flag.
 const maxTuneAttachments = 32
@@ -180,10 +213,11 @@ type TuneRunner interface {
 // chatKinds (relay_ops.json and the engine's op lists do not cover them).
 func (h *Handlers) tuneKinds() map[string]actions.Handler {
 	return map[string]actions.Handler{
-		"tune_start":        h.tuneStart,
-		"tune_turn":         h.tuneTurn,
-		"tune_cancel":       h.tuneCancel,
-		"tune_feed_request": h.tuneFeedRequest,
+		"tune_start":         h.tuneStart,
+		"tune_turn":          h.tuneTurn,
+		"tune_cancel":        h.tuneCancel,
+		"tune_feed_request":  h.tuneFeedRequest,
+		"tune_branch_select": h.tuneBranchSelect,
 	}
 }
 
@@ -338,43 +372,24 @@ func (h *Handlers) tuneConversationLock(conv int64) *sync.Mutex {
 }
 
 // tuneTurn is `tune_turn` (params {conversation_id | context_type +
-// context_id, text, client_key, attachment_ids?}): a turn of turn id hub-<client_key> on the
+// context_id, text, client_key, attachment_ids?, routing?}): a turn of turn id hub-<client_key> on the
 // runner. The context form names the orchestrator's chat of a workbench
 // only, made on first use through the tower's chat.new (one per workbench).
 // A resend of the key is answered with the first turn (already: true);
 // otherwise the child is spawned and the answer waits for its start, judged
 // by its events (see tuneStartOutcome). Result {conversation_id, turn_id,
-// owner_message_id, already}.
+// owner_message_id, already}. routing {mode auto|pinned, provider, model}
+// (a Watchman goal chat only) is stored as the chat's model pick before the
+// spawn (#3014 D-M5).
 func (h *Handlers) tuneTurn(ctx context.Context, r actions.Request) actions.Outcome {
 	first := func(ctx context.Context) *actions.Outcome { return h.orchestratorTurnRefused(ctx, r) }
 	return h.tuneActionFirst(ctx, "tune_turn", r, first, func(ctx context.Context, c *ChatDeps) actions.Outcome {
-		conv, okConv := intParam(r, "conversation_id")
-		ctxType, okType := stringParam(r, "context_type")
-		ctxID, okID := stringParam(r, "context_id")
-		text, okText := stringParam(r, "text")
-		key, okKey := stringParam(r, "client_key")
-		files, okFiles := attachmentIDsParam(r)
-		byContext := !isNull(r, "context_type") || !isNull(r, "context_id")
-		switch {
-		case !okKey || !validTuneClientKey(key):
-			return failed(reasonInvalidParams, tuneTurnParamsMessage)
-		case byContext && (!isNull(r, "conversation_id") || !okType || !okID):
-			return failed(reasonInvalidParams, tuneTurnParamsMessage)
-		case byContext && ctxType != db.OrchestratorContextType:
-			return failed(reasonInvalidParams, "tune_turn takes a context only for the orchestrator chat")
-		case !byContext && !okConv:
-			return failed(reasonInvalidParams, tuneTurnParamsMessage)
-		case !okText || strings.TrimSpace(text) == "":
-			return failed(reasonInvalidParams, chatTurnInvalidMessage)
-		case utf8.RuneCountInString(text) > MaxChatText:
-			return failed(reasonInvalidParams, chatTextTooLongMessage)
-		case !okFiles:
-			return failed(reasonInvalidParams, tuneTurnParamsMessage)
-		case byContext && len(files) > 0:
-			// A by-context turn starts a console chat, which takes no files:
-			// refused before that chat is created.
-			return failed(reasonInvalidParams, tuneNoFilesMessage)
+		p, refused := parseTuneTurnParams(r)
+		if refused != nil {
+			return *refused
 		}
+		conv, ctxType, ctxID, text, key := p.conv, p.ctxType, p.ctxID, p.text, p.key
+		files, byContext, mode, msgID, routing := p.files, p.byContext, p.mode, p.msgID, p.routing
 		var chatContext api.ChatContext
 		if byContext {
 			if refused := h.orchestratorRefused(); refused != nil {
@@ -396,8 +411,18 @@ func (h *Handlers) tuneTurn(ctx context.Context, r actions.Request) actions.Outc
 				}
 			}
 		}
-		if len(files) > 0 && chatContext.Type != db.WatchmanGoalContextType {
+		if mode != TuneModeSend && chatContext.Type != db.WatchmanGoalContextType {
+			return failed(reasonInvalidParams, tuneModeChatMessage)
+		}
+		if len(files) > 0 && !chatstore.TakesFiles(chatContext.Type) {
 			return failed(reasonInvalidParams, tuneNoFilesMessage)
+		}
+		if routing != nil && !chatstore.PicksModel(chatContext.Type) {
+			return failed(reasonInvalidParams, tuneRoutingMessage)
+		}
+		if strings.TrimSpace(text) == "" {
+			// Files only: the owner row stores no text, as the main chat's.
+			text = ""
 		}
 		turnID := tuneTurnPrefix + key
 		mu := h.tuneConversationLock(conv)
@@ -405,6 +430,16 @@ func (h *Handlers) tuneTurn(ctx context.Context, r actions.Request) actions.Outc
 		defer mu.Unlock()
 		if o, done := h.tuneTurnFound(ctx, conv, chatContext.Type, turnID, true, false); done {
 			return o
+		}
+		var formOwner int64
+		if mode != TuneModeSend {
+			var refused *actions.Outcome
+			if text, formOwner, refused = h.tuneFormPrecheck(ctx, conv, mode, msgID, text, len(files)); refused != nil {
+				return *refused
+			}
+		}
+		if refused := h.storeTunePickRefused(ctx, conv, routing); refused != nil {
+			return *refused
 		}
 		// The wait for the start is bounded by the handlers' deadline only
 		// to free the conversation's lock when a child is stuck before its
@@ -414,35 +449,133 @@ func (h *Handlers) tuneTurn(ctx context.Context, r actions.Request) actions.Outc
 		startCtx, cancel := context.WithTimeout(ctx, h.d.Timeout)
 		defer cancel()
 		st, err := c.Tune.Start(startCtx, TuneTurn{ConversationID: conv, ContextType: chatContext.Type, ContextID: chatContext.ID,
-			TurnID: turnID, Text: text, Device: r.Device.String(), SentAt: r.Action.CreatedAt.Time, AttachmentIDs: files})
-		switch {
-		case errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled):
-			return failed(reasonOutcomeUnknown, aiChatTimeoutMessage)
-		case errors.Is(err, ErrTuneTurnRunning):
-			if o, done := h.tuneTurnFound(ctx, conv, chatContext.Type, turnID, true, true); done {
-				return o
-			}
-			return failed(reasonOutcomeUnknown, tuneStillStarting)
-		case errors.Is(err, ErrTuneUnlinked):
-			return failed(reasonDeviceNotAllowed, deviceUnlinkedMessage)
-		case errors.Is(err, ErrTuneNotAllowed):
-			return failed(reasonDeviceNotAllowed, h.chatAllowStep(chatNotAllowedLead, r.Device, "chat"))
-		case errors.Is(err, ErrTuneFull):
-			if chatContext.Type != chatstore.TuneContextType {
-				return failed(reasonConversationBusy, composedFullMessage)
-			}
-			return failed(reasonConversationBusy, tuneFullMessage)
-		case errors.Is(err, ErrTuneStopping):
-			if chatContext.Type != chatstore.TuneContextType {
-				return failed(reasonNotSupported, composedStopMessage)
-			}
-			return failed(reasonNotSupported, tuneStoppingMessage)
-		case err != nil:
-			log.Printf("hub tune: starting a turn of chat %d failed (%s)", conv, errClass(err))
-			return failed(reasonWriteFailed, tuneStartFailed)
+			TurnID: turnID, Text: text, Device: r.Device.String(), SentAt: r.Action.CreatedAt.Time, AttachmentIDs: files,
+			Mode: mode, MessageID: msgID})
+		if err != nil {
+			return h.tuneStartRefused(ctx, r, conv, chatContext.Type, turnID, err)
+		}
+		if mode == TuneModeRegenerate && st.Started && st.OwnerMessageID == 0 {
+			// A regenerate writes no owner row (its started names none):
+			// its owner is the replaced reply's, as a resend answers it
+			// (tuneTurnOwner).
+			st.OwnerMessageID = formOwner
 		}
 		return h.tuneStartOutcome(ctx, conv, chatContext.Type, turnID, st)
 	})
+}
+
+// tuneTurnParams are tune_turn's parsed and validated params.
+type tuneTurnParams struct {
+	conv                      int64
+	ctxType, ctxID, text, key string
+	files                     []int64
+	byContext                 bool
+	mode                      string
+	msgID                     int64
+	routing                   *chatstore.Routing
+}
+
+// parseTuneTurnParams reads tune_turn's params and checks them in order; a
+// refusal is the invalid_params answer of the first check that fails.
+func parseTuneTurnParams(r actions.Request) (tuneTurnParams, *actions.Outcome) {
+	refuse := func(msg string) (tuneTurnParams, *actions.Outcome) {
+		o := failed(reasonInvalidParams, msg)
+		return tuneTurnParams{}, &o
+	}
+	conv, okConv := intParam(r, "conversation_id")
+	ctxType, okType := stringParam(r, "context_type")
+	ctxID, okID := stringParam(r, "context_id")
+	text, okText := stringParam(r, "text")
+	key, okKey := stringParam(r, "client_key")
+	files, okFiles := attachmentIDsParam(r)
+	byContext := !isNull(r, "context_type") || !isNull(r, "context_id")
+	mode, msgID, okMode := tuneModeParams(r)
+	routing, okRouting := chatRouting(r)
+	if okMode && mode == TuneModeRegenerate {
+		// A regenerate sends no words: the owner's stored text is its
+		// prompt, read below.
+		text, okText = "", true
+	}
+	switch {
+	case !okMode:
+		return refuse(tuneModeParamsMessage)
+	case mode != TuneModeSend && (byContext || (mode == TuneModeRegenerate && len(files) > 0)):
+		return refuse(tuneModeParamsMessage)
+	case !okKey || !validTuneClientKey(key):
+		return refuse(tuneTurnParamsMessage)
+	case byContext && (!isNull(r, "conversation_id") || !okType || !okID):
+		return refuse(tuneTurnParamsMessage)
+	case byContext && ctxType != db.OrchestratorContextType:
+		return refuse("tune_turn takes a context only for the orchestrator chat")
+	case !byContext && !okConv:
+		return refuse(tuneTurnParamsMessage)
+	case !okText || (strings.TrimSpace(text) == "" && len(files) == 0 && mode == TuneModeSend):
+		// A Watchman message may be files only (#3014 B3); a chat that
+		// takes no files is refused below. An edit may drop its text
+		// when the message keeps files (checked by FormStart below).
+		return refuse(chatTurnInvalidMessage)
+	case utf8.RuneCountInString(text) > MaxChatText:
+		return refuse(chatTextTooLongMessage)
+	case !okFiles || !okRouting:
+		return refuse(tuneTurnParamsMessage)
+	case routing != nil && (byContext || chatstore.ModelIDTooLong(routing.Model) ||
+		(!routing.Automatic && !chatstore.OffersPick(routing.Provider))):
+		// The pick is a Watchman goal chat's (checked below), Auto or a
+		// provider that runs a child.
+		return refuse(tuneRoutingMessage)
+	case byContext && len(files) > 0:
+		// A by-context turn may create the console chat, and files are
+		// uploaded into a chat that exists: they ride a turn by its
+		// conversation id only (#3014), refused here before the chat
+		// is created.
+		return refuse(tuneNoFilesMessage)
+	}
+	return tuneTurnParams{conv: conv, ctxType: ctxType, ctxID: ctxID, text: text, key: key, files: files,
+		byContext: byContext, mode: mode, msgID: msgID, routing: routing}, nil
+}
+
+// storeTunePickRefused stores routing as the chat's model pick before the
+// spawn; a nil routing stores nothing. A failed write is the refusal.
+func (h *Handlers) storeTunePickRefused(ctx context.Context, conv int64, routing *chatstore.Routing) *actions.Outcome {
+	if routing == nil {
+		return nil
+	}
+	err := h.storeTunePick(ctx, conv, routing)
+	if err == nil {
+		return nil
+	}
+	log.Printf("hub tune: storing the model pick of chat %d failed (%s)", conv, errClass(err))
+	o := failed(reasonWriteFailed, chatWriteFailedMessage)
+	if errors.Is(err, chatstore.ErrConversationGone) {
+		o = failed(reasonNotFound, chatGoneMessage)
+	}
+	return &o
+}
+
+// tuneRoutingMessage refuses a tune_turn routing the chat cannot take.
+var tuneRoutingMessage = fmt.Sprintf("Only a Watchman chat picks its model, from Auto or a provider that runs tools, with a model name of at most %d bytes.", chatstore.MaxModelIDBytes)
+
+// storeTunePick stores tune_turn's routing as the Watchman goal chat's model
+// pick (chatstore.SetEmbeddedModel; Auto = provider and model NULL) before
+// the turn's spawn, in one short write transaction: the child reads it at
+// its start (CHAT-04: the pick reaches it through the database, never
+// argv). A spawn that fails after it leaves the pick stored, as the Mac's
+// picker keeps it. The other writer is the Mac's chat.set_model; neither
+// reads first, so the last write wins.
+func (h *Handlers) storeTunePick(ctx context.Context, conv int64, routing *chatstore.Routing) error {
+	provider, model := routing.Provider, routing.Model
+	if routing.Automatic {
+		provider, model = "", ""
+	}
+	tx, err := h.d.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("storing a chat's model pick: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := chatstore.SetEmbeddedModel(tx, conv, provider, model); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // orchestratorRefused refuses the console chat's phone writes (a turn, and
@@ -538,6 +671,16 @@ func (h *Handlers) tuneStartOutcome(ctx context.Context, conv int64, ctxType, tu
 		return failed(reasonConversationBusy, chatBusyMessage)
 	case st.Errored && st.Reason == chat.ReasonNotFound:
 		return failed(reasonNotFound, chatGoneMessage)
+	case st.Errored && (st.Reason == chat.ReasonStaleRetry || st.Reason == chat.ReasonBranchMoved || st.Reason == chat.ReasonCheckinStale):
+		// An edit or a regenerate whose message left the branch, a
+		// select that moved the chat while the child composed, or a
+		// rerun of a check-in's reply the chat went on past (#3048 §3):
+		// nothing was written, the phone reloads the feed.
+		msg := st.Message
+		if msg == "" {
+			msg = tuneFormStaleMessage
+		}
+		return failed(reasonConflict, msg)
 	case st.Errored && st.Reason == chat.ReasonAttachmentMissing:
 		return failed(reasonAttachmentMissing, chatAttachmentGone)
 	case st.Errored && st.Reason == chat.ReasonAttachmentUnsupported:
@@ -558,6 +701,9 @@ func (h *Handlers) tuneStartOutcome(ctx context.Context, conv int64, ctxType, tu
 // written its turn).
 func (h *Handlers) tuneTurnFound(ctx context.Context, conv int64, ctxType, turnID string, already, spawned bool) (actions.Outcome, bool) {
 	owner, ok, err := tuneTurnOwner(ctx, h.d.DB, conv, ctxType, turnID)
+	if errors.Is(err, errTuneOwnerGone) {
+		return failed(reasonNotFound, tuneOwnerGoneMessage), true
+	}
 	if err != nil {
 		log.Printf("hub tune: looking up a turn of chat %d failed (%s)", conv, errClass(err))
 		if spawned {
@@ -680,16 +826,35 @@ func newestTuneChat(ctx context.Context, d *db.DB) (int64, bool, error) {
 }
 
 // tuneTurnOwner is the owner row of turn turnID in conv; ok is false when
-// none was committed. An orchestrator chat's turn is also found by its key
-// (orchestrator_turns), which a Clear keeps: a resend after a Clear answers
-// the first turn instead of running it again.
+// none was committed. A Watchman goal chat's regenerate writes no owner
+// row, only its reply with the turn id (#3014 D8b): its owner is the
+// nearest owner row above that reply (chatstore.ReplyOwner — the parent,
+// or further up under a legacy Retry's reply), errTuneOwnerGone when none
+// is left. The turn's first row decides, since a send writes its owner
+// row before its reply; other chats match owner rows only, as before.
+// An orchestrator chat's turn is also found by its key (orchestrator_turns),
+// which a Clear keeps: a resend after a Clear answers the first turn
+// instead of running it again.
 func tuneTurnOwner(ctx context.Context, d *db.DB, conv int64, ctxType, turnID string) (int64, bool, error) {
+	q := `SELECT id, role FROM chat_messages WHERE conversation_id = ? AND turn_id = ? AND role = 'user' ORDER BY id LIMIT 1`
+	if ctxType == db.WatchmanGoalContextType {
+		q = `SELECT id, role FROM chat_messages WHERE conversation_id = ? AND turn_id = ? ORDER BY id LIMIT 1`
+	}
 	var id int64
-	err := d.QueryRowContext(ctx, `SELECT id FROM chat_messages WHERE conversation_id = ? AND turn_id = ? AND role = 'user'
-		ORDER BY id LIMIT 1`, conv, turnID).Scan(&id)
+	var role string
+	err := d.QueryRowContext(ctx, q, conv, turnID).Scan(&id, &role)
 	switch {
-	case err == nil:
+	case err == nil && role == "user":
 		return id, true, nil
+	case err == nil:
+		owner, err := chatstore.ReplyOwner(ctx, d, conv, id)
+		switch {
+		case err != nil:
+			return 0, false, err
+		case owner == 0:
+			return 0, true, errTuneOwnerGone
+		}
+		return owner, true, nil
 	case !errors.Is(err, sql.ErrNoRows):
 		return 0, false, err
 	case ctxType != db.OrchestratorContextType:
@@ -700,4 +865,140 @@ func tuneTurnOwner(ctx context.Context, d *db.DB, conv int64, ctxType, turnID st
 		return 0, false, err
 	}
 	return rec.OwnerMessageID, true, nil
+}
+
+// tuneModeParams is tune_turn's mode (send when absent) and message_id; ok
+// is false for another mode, or for an edit or a regenerate with no
+// positive message_id, or a send with one.
+func tuneModeParams(r actions.Request) (mode string, msgID int64, ok bool) {
+	mode = TuneModeSend
+	if !isNull(r, "mode") {
+		if mode, ok = stringParam(r, "mode"); !ok {
+			return "", 0, false
+		}
+	}
+	switch mode {
+	case TuneModeSend:
+		return mode, 0, isNull(r, "message_id")
+	case TuneModeEdit, TuneModeRegenerate:
+		msgID, ok = intParam(r, "message_id")
+		return mode, msgID, ok && msgID > 0
+	}
+	return "", 0, false
+}
+
+// tuneStartRefused answers a tune_turn whose child did not start: a lost
+// start is looked up by its turn id; the runner's refusals map to reasons.
+func (h *Handlers) tuneStartRefused(ctx context.Context, r actions.Request, conv int64, ctxType, turnID string, err error) actions.Outcome {
+	switch {
+	case errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled):
+		return failed(reasonOutcomeUnknown, aiChatTimeoutMessage)
+	case errors.Is(err, ErrTuneTurnRunning):
+		if o, done := h.tuneTurnFound(ctx, conv, ctxType, turnID, true, true); done {
+			return o
+		}
+		return failed(reasonOutcomeUnknown, tuneStillStarting)
+	case errors.Is(err, ErrTuneUnlinked):
+		return failed(reasonDeviceNotAllowed, deviceUnlinkedMessage)
+	case errors.Is(err, ErrTuneNotAllowed):
+		return failed(reasonDeviceNotAllowed, h.chatAllowStep(chatNotAllowedLead, r.Device, "chat"))
+	case errors.Is(err, ErrTuneFull):
+		if ctxType != chatstore.TuneContextType {
+			return failed(reasonConversationBusy, composedFullMessage)
+		}
+		return failed(reasonConversationBusy, tuneFullMessage)
+	case errors.Is(err, ErrTuneStopping):
+		if ctxType != chatstore.TuneContextType {
+			return failed(reasonNotSupported, composedStopMessage)
+		}
+		return failed(reasonNotSupported, tuneStoppingMessage)
+	default:
+		log.Printf("hub tune: starting a turn of chat %d failed (%s)", conv, errClass(err))
+		return failed(reasonWriteFailed, tuneStartFailed)
+	}
+}
+
+// tuneFormPrecheck is an edit's or a regenerate's compose read before its
+// child is spawned (chatstore.FormStart, read only): a message off the
+// chat's branch is a conflict, an edit with nothing to send invalid_params,
+// a gone chat not_found — answered before anything runs. A regenerate's
+// text is the replaced reply's owner message's stored text (its prompt,
+// Retry's rule). The child checks all of it again in its start
+// transaction, so a select or another turn landing in between refuses
+// there (tuneStartOutcome). owner is a regenerate's owner message.
+func (h *Handlers) tuneFormPrecheck(ctx context.Context, conv int64, mode string, msgID int64, text string, newFiles int) (prompt string, owner int64, refused *actions.Outcome) {
+	form := chatstore.TurnForm{EditOf: msgID}
+	ownerText := &text
+	if mode == TuneModeRegenerate {
+		form, ownerText = chatstore.TurnForm{RegenerateOf: msgID}, nil
+	}
+	refuse := func(reason, msg string) (string, int64, *actions.Outcome) {
+		o := failed(reason, msg)
+		return "", 0, &o
+	}
+	from, _, err := chatstore.FormStart(ctx, h.d.DB, conv, form, ownerText, newFiles)
+	switch {
+	case errors.Is(err, chatstore.ErrConversationGone):
+		return refuse(reasonNotFound, chatGoneMessage)
+	case errors.Is(err, chatstore.ErrNoOwner):
+		return refuse(reasonInvalidParams, tuneNoOwnerMessage)
+	case errors.Is(err, chatstore.ErrQuotaStopped):
+		return refuse(reasonInvalidParams, tuneQuotaStoppedMessage)
+	case errors.Is(err, chatstore.ErrNotOnBranch):
+		return refuse(reasonConflict, tuneFormStaleMessage)
+	case errors.Is(err, chatstore.ErrEditEmpty):
+		return refuse(reasonInvalidParams, chatTurnInvalidMessage)
+	case errors.Is(err, chatstore.ErrInvalid):
+		return refuse(reasonInvalidParams, tuneModeParamsMessage)
+	case err != nil:
+		log.Printf("hub tune: reading the message a turn replaces in chat %d failed (%s)", conv, errClass(err))
+		return refuse(reasonWriteFailed, chatReadFailedMessage)
+	}
+	if mode != TuneModeRegenerate {
+		return text, 0, nil
+	}
+	var stored string
+	err = h.d.DB.QueryRowContext(ctx, `SELECT COALESCE(text, '') FROM chat_messages WHERE id = ? AND conversation_id = ?`, from, conv).Scan(&stored)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return refuse(reasonConflict, tuneFormStaleMessage)
+	case err != nil:
+		log.Printf("hub tune: reading the owner message of a regenerate in chat %d failed (%s)", conv, errClass(err))
+		return refuse(reasonWriteFailed, chatReadFailedMessage)
+	}
+	return stored, from, nil
+}
+
+// tuneBranchSelect is `tune_branch_select` (params {conversation_id,
+// message_id}): a Watchman goal chat shows that message's branch (its
+// newest leaf, chatstore.SelectEmbeddedBranch), as the Mac's
+// chat.select_branch. A set, so a replay answers the same; never refused
+// during a turn: a running reply writes its own row by id (#3014 D5b).
+// Any other chat is not_found.
+func (h *Handlers) tuneBranchSelect(ctx context.Context, r actions.Request) actions.Outcome {
+	return h.tuneAction(ctx, "tune_branch_select", r, func(ctx context.Context, _ *ChatDeps) actions.Outcome {
+		conv, okConv := intParam(r, "conversation_id")
+		msg, okMsg := intParam(r, "message_id")
+		if !okConv || conv <= 0 || !okMsg || msg <= 0 {
+			return failed(reasonInvalidParams, "tune_branch_select needs a conversation_id and a message_id")
+		}
+		c, refused := h.tuneChat(ctx, conv)
+		if refused != nil {
+			return *refused
+		}
+		if c.Type != db.WatchmanGoalContextType {
+			return failed(reasonNotFound, chatGoneMessage)
+		}
+		err := chatstore.New(h.d.DB, db.ChatLeaseHub, tuneTurnPrefix+"select").SelectEmbeddedBranch(ctx, conv, msg)
+		switch {
+		case errors.Is(err, chatstore.ErrConversationGone):
+			return failed(reasonNotFound, chatGoneMessage)
+		case errors.Is(err, chatstore.ErrNotFound):
+			return failed(reasonNotFound, chatMessageGoneMessage)
+		case err != nil:
+			log.Printf("hub tune: selecting a branch of chat %d failed (%s)", conv, errClass(err))
+			return failed(reasonWriteFailed, chatWriteFailedMessage)
+		}
+		return applied(nil)
+	})
 }

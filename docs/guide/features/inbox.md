@@ -66,7 +66,7 @@ text: Proposed actions and due reminders wait in **Needs approval**; **Reject** 
 area: communication
 level: basics
 kind: feature
-since: next
+since: 0.32.0
 action: nav:inbox
 replaces: [inbox-needs-approval]
 changed: Reject closes a failed action; one unanswered for 7 days or bound for a gone Slack workspace closes itself.

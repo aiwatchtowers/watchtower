@@ -250,6 +250,7 @@ public struct Approval: Codable, Hashable, Sendable {
     public var actionID: Int64?
     public var ruleSaved: Bool?
     public var ruleError: String?
+    public var surface: String?
 
     public init(
         tool: String,
@@ -276,7 +277,8 @@ public struct Approval: Codable, Hashable, Sendable {
         needsWorkspace: Bool? = nil,
         actionID: Int64? = nil,
         ruleSaved: Bool? = nil,
-        ruleError: String? = nil
+        ruleError: String? = nil,
+        surface: String? = nil
     ) {
         self.tool = tool
         self.title = title
@@ -303,6 +305,7 @@ public struct Approval: Codable, Hashable, Sendable {
         self.actionID = actionID
         self.ruleSaved = ruleSaved
         self.ruleError = ruleError
+        self.surface = surface
     }
 
     enum CodingKeys: String, CodingKey {
@@ -331,6 +334,7 @@ public struct Approval: Codable, Hashable, Sendable {
         case actionID = "action_id"
         case ruleSaved = "rule_saved"
         case ruleError = "rule_error"
+        case surface
     }
 
     public init(from decoder: Decoder) throws {
@@ -360,6 +364,7 @@ public struct Approval: Codable, Hashable, Sendable {
         self.actionID = try container.decodeIfPresent(Int64.self, forKey: .actionID)
         self.ruleSaved = try container.decodeIfPresent(Bool.self, forKey: .ruleSaved)
         self.ruleError = try container.decodeIfPresent(String.self, forKey: .ruleError)
+        self.surface = try container.decodeIfPresent(String.self, forKey: .surface)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -391,6 +396,7 @@ public struct Approval: Codable, Hashable, Sendable {
         try container.encodeIfPresent(self.actionID, forKey: .actionID)
         try container.encodeIfPresent(self.ruleSaved, forKey: .ruleSaved)
         try container.encodeIfPresent(self.ruleError, forKey: .ruleError)
+        try container.encodeIfPresent(self.surface, forKey: .surface)
     }
 }
 
@@ -1139,6 +1145,28 @@ public struct ChatReviewerThreadRequest: Codable, Hashable, Sendable {
         case projectID = "project_id"
         case folderID = "folder_id"
         case branch
+    }
+}
+
+public struct ChatSelectBranchRequest: Codable, Hashable, Sendable {
+    public var requestID: String
+    public var conversationID: Int64
+    public var messageID: Int64
+
+    public init(
+        requestID: String,
+        conversationID: Int64,
+        messageID: Int64
+    ) {
+        self.requestID = requestID
+        self.conversationID = conversationID
+        self.messageID = messageID
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case requestID = "request_id"
+        case conversationID = "conversation_id"
+        case messageID = "message_id"
     }
 }
 

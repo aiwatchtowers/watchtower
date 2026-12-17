@@ -144,6 +144,34 @@ final class TuneChatClientAttachTests: XCTestCase {
         XCTAssertEqual(made.composer.line, TuneChatClient.filesExpiredLine)
     }
 
+    /// #3015: an applied turn takes only its own files out of the draft; a pill added while it was on its way stays.
+    func testAnAppliedTurnKeepsAPillAddedDuringTheSend() async throws {
+        let center = center()
+        let made = try await openedWatchman(center)
+        let send = try await sendWithAFile(center, made, "Read this")
+        XCTAssertNil(center.attach(data: Data("later".utf8), fileName: "later.md", conversation: Self.chat))
+        center.receiveApplied(applied(try turnIndex(), .tuneTurn, ["owner_message_id": .integer(40)]))
+        _ = try await finished(send)
+        XCTAssertEqual(center.drafts.draft(Self.chat).attachments.map(\.name), ["later.md"], "the later pill stays")
+    }
+
+    /// #3015: the Watchman chat takes at most 32 files a send, as the hub's `tune_turn` does.
+    func testAWatchmanDraftOverTheCapIsRefusedAtSend() async throws {
+        let center = center()
+        let made = try await openedWatchman(center)
+        let files = (0...ComposerAttachment.fileLimit).map {
+            ComposerAttachment(id: "f\($0)", name: "f\($0).md", mime: "text/markdown", size: 1, file: URL(fileURLWithPath: "/nonexistent/f\($0).md"))
+        }
+        center.drafts.update(Self.chat) { $0.attachments = files }
+        made.composer.hasShellAttachments = true
+        made.composer.draft = "Read these"
+        let sent = try await finished(Task { await made.composer.send() })
+        XCTAssertFalse(sent)
+        XCTAssertEqual(made.composer.line, ComposerAttachment.fileLimitNotice)
+        XCTAssertTrue(uploaded.isEmpty)
+        XCTAssertTrue(try recorder.params(TuneTurnParams.self).isEmpty)
+    }
+
     /// A queued message's refusal drops its own frozen files, never the pills of the next message in the field.
     func testMissingFilesOfAQueuedMessageLeaveTheFieldsPills() async throws {
         let center = center()
@@ -168,19 +196,87 @@ final class TuneChatClientAttachTests: XCTestCase {
         XCTAssertTrue(center.drafts.frozenFiles(frozen.key).isEmpty, "the queued message's files go")
     }
 
-    /// Files alone are no message in the Watchman chat (the hub refuses a blank turn): Send needs text; the Inbox Tune
-    /// sheet's composer is the main chat's.
-    func testWatchmanSendNeedsTextBesideTheFiles() async throws {
+    /// Files alone are a message in the Watchman chat (#3014 B4, turned around by intent from
+    /// `testWatchmanSendNeedsTextBesideTheFiles`): the turn goes with blank text and the files' ids. The Inbox Tune
+    /// sheet takes no files, so its Send still needs text.
+    func testWatchmanFilesWithoutTextAreSent() async throws {
         let center = center()
         let made = try await openedWatchman(center)
-        XCTAssertTrue(made.composer.filesNeedText)
+        XCTAssertFalse(made.composer.filesNeedText)
         XCTAssertNil(center.attach(data: Data("notes".utf8), fileName: "notes.md", conversation: Self.chat))
         made.composer.hasShellAttachments = true
-        XCTAssertFalse(made.composer.canSend, "files without text")
-        made.composer.draft = "Read this"
-        XCTAssertTrue(made.composer.canSend, "files with text")
-        XCTAssertFalse(center.tuneSession(folderID: 7, deviceID: Self.phone).composer.filesNeedText)
+        XCTAssertTrue(made.composer.canSend, "files without text")
+        made.composer.hasShellAttachments = false
+        center.drafts.draft(Self.chat).attachments.forEach { center.removeAttachment($0.id, conversation: Self.chat) }
+        XCTAssertFalse(made.composer.canSend, "nothing at all is no message")
+
+        let send = try await sendWithAFile(center, made, "")
+        let turn = try XCTUnwrap(try recorder.params(TuneTurnParams.self).first)
+        XCTAssertEqual(turn.text, "")
+        XCTAssertEqual(turn.attachmentIDs, [501])
+        center.receiveApplied(applied(try turnIndex(), .tuneTurn, ["owner_message_id": .integer(40)]))
+        let sent = try await finished(send)
+        XCTAssertTrue(sent)
+        XCTAssertTrue(center.drafts.draft(Self.chat).attachments.isEmpty, "the sent pills leave the draft")
+
+        let inbox = center.tuneSession(folderID: 7, deviceID: Self.phone)
+        XCTAssertFalse(inbox.composer.filesNeedText)
+        XCTAssertNil(inbox.composer.shellFileHooks, "the Inbox Tune sheet stages no files, so blank text never sends")
     }
+
+    /// A tower from before #3014 refuses a blank `tune_turn` (`invalid_params`, its own sentence): the refusal shows
+    /// under the field, and the message stays — the pills (uploaded, so a resend reuses them) and an empty field.
+    func testOldTowerRefusalOfFilesWithoutTextShowsOnTheMessage() async throws {
+        let center = center()
+        let made = try await openedWatchman(center)
+        let send = try await sendWithAFile(center, made, "")
+        refuse(center, try turnIndex(), .invalidParams, Self.oldTowerLine)
+        let sent = try await finished(send)
+        XCTAssertFalse(sent)
+        XCTAssertEqual(made.composer.line, Self.oldTowerLine)
+        XCTAssertEqual(made.composer.draft, "")
+        let pills = center.drafts.draft(Self.chat).attachments
+        XCTAssertEqual(pills.map(\.name), ["notes.md"], "the pills stay")
+        XCTAssertEqual(pills.first?.state, .uploaded(501))
+        XCTAssertTrue(made.composer.canSend, "Send is offered again")
+    }
+
+    /// Killed after a files-only turn left, and the older tower refused it meanwhile: the next launch gives the files
+    /// back to the chat's draft with the tower's sentence, nothing is lost.
+    func testOldTowerRefusalAfterARelaunchGivesTheFilesBack() async throws {
+        let copy = try ChatOfflineCopy(path: nil)
+        let sleeper: TickSleeper = sleeper
+        let uploads = ChatUploads { [weak self] payload, _ in self?.uploaded.append(payload) }
+        let first = ChatsCenter(sender: recorder.sender, uploads: uploads, copy: copy, now: { ChatFixture.now },
+                                sleep: { try await sleeper.sleep($0) })
+        let made = try await openedWatchman(first)
+        let send = try await sendWithAFile(first, made, "")
+        try await pollBounded({ (try? copy.outgoing().sends.first?.turnActionID) != nil }, "kept")
+        let kept = try XCTUnwrap(try copy.outgoing().sends.first)
+        XCTAssertEqual(kept.text, "")
+        XCTAssertEqual(kept.files.map(\.attachmentID), [501])
+        let turn = try XCTUnwrap(kept.turnActionID)
+
+        // Killed. The next launch hears the refusal.
+        let second = ChatsCenter(sender: RecordingChatSender().sender, copy: copy, now: { ChatFixture.now },
+                                 sleep: { try await sleeper.sleep($0) })
+        var refused = ChatsSnapshot()
+        refused.failures = [turn: ChatActionFailure(reason: .invalidParams, message: Self.oldTowerLine)]
+        second.apply(refused)
+        let draft = second.drafts.draft(Self.chat)
+        XCTAssertEqual(draft.text, "")
+        XCTAssertEqual(draft.notice, Self.oldTowerLine)
+        XCTAssertEqual(draft.attachments.map(\.name), ["notes.md"])
+        XCTAssertEqual(draft.attachments.first?.state, .uploaded(501))
+        XCTAssertTrue(try copy.outgoing().sends.isEmpty, "the refused send is no longer kept")
+
+        // The killed run's own send ends too.
+        first.apply(refused)
+        _ = try await finished(send)
+    }
+
+    /// The sentence a tower from before #3014 refuses a blank turn with (`chatTurnInvalidMessage`).
+    private static let oldTowerLine = "Your Mac can't send this message as it is"
 
     func testRefusedTurnKeepsDraftAndPills() async throws {
         let center = center()

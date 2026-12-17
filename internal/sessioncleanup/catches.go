@@ -212,7 +212,7 @@ func catchUncommitted(ctx context.Context, b *builder, w worktree) (string, stri
 // (ignored.go, #1878). It runs after W9 so a nested worktree or repository
 // keeps its own reason; the sweep runs it too.
 func catchIgnoredWork(ctx context.Context, b *builder, w worktree) (string, string, error) {
-	first, err := b.ignoredWork(ctx, w.Root, nestedScanBudget)
+	first, err := b.ignoredWork(ctx, w, nestedScanBudget)
 	if err != nil || first == "" {
 		return "", "", err
 	}

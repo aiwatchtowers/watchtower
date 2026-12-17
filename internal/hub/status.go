@@ -129,6 +129,18 @@ type Status struct {
 	// refused a write as over quota, each until a write to that phone's
 	// mailbox succeeds or it is unlinked (kept in hub_meta across restarts).
 	MailboxFullPhones []string `json:"mailbox_full_phones"`
+	// ApnsFailures is the APNs refusal of each linked phone that has one
+	// (device id to reason and since when); only those phones appear. Empty
+	// unless the active transport is the relay, and null when not known, like
+	// PayingPhones.
+	ApnsFailures map[string]ApnsFailure `json:"apns_failures"`
+}
+
+// ApnsFailure is why APNs refuses alerts to a phone and since when (RFC 3339,
+// to the minute).
+type ApnsFailure struct {
+	Reason string `json:"reason"`
+	At     string `json:"at"`
 }
 
 // RelayHealth is the hosted relay's indicators in the status (RC §10).
@@ -183,7 +195,7 @@ func ReadStatus(dir string) (Status, error) {
 	f.Dir = dir
 	if f.State != StateOff && !processAlive(f.PID) {
 		// The runtime's live facts went with it.
-		f.State, f.Reason, f.Relay, f.PayingPhones, f.MailboxFullPhones = StateOff, "", nil, nil, nil
+		f.State, f.Reason, f.Relay, f.PayingPhones, f.MailboxFullPhones, f.ApnsFailures = StateOff, "", nil, nil, nil, nil
 	}
 	return f.withLists(), nil
 }

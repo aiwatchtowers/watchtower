@@ -483,6 +483,9 @@ func TestMergeIsAllOrNothing(t *testing.T) {
 	require.NoError(t, err)
 	setGoal(t, d, a, "A's goal")
 	setGoal(t, d, b, "B's goal")
+	require.NoError(t, d.SetWorktreeCleanupMode(ctx, b, db.CleanupLeave))
+	_, _, err = d.AddCacheFolder(ctx, b, db.CacheFolderRow{Path: ".derived", State: db.CacheFolderAdded, AddedBy: db.CacheAddedByOwner})
+	require.NoError(t, err)
 	t.Cleanup(func() { mergeStepHook = nil })
 	// The same bench is merged again and again, failing one table later
 	// each time: every earlier table had moved when it fails.
@@ -509,6 +512,8 @@ func TestMergeIsAllOrNothing(t *testing.T) {
 		assert.Equal(t, 1, countRows(t, d, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name = ?`, rollupTrigger), step)
 		assert.Equal(t, 1, countRows(t, d, `SELECT COUNT(*) FROM agent_actions WHERE context_type = 'project' AND context_id = ?`, bs), step)
 		assert.Equal(t, map[int64]string{a: "A's goal", b: "B's goal"}, goalRows(t, d), step)
+		assert.Equal(t, 1, countRows(t, d, `SELECT COUNT(*) FROM workbench_cache_folders WHERE workbench_id = ?`, b), step)
+		assert.Equal(t, 1, countRows(t, d, `SELECT COUNT(*) FROM projects WHERE id = ? AND worktree_cleanup IS NULL`, a), step)
 	}
 }
 
@@ -1068,4 +1073,236 @@ func TestMerge_OrchestratorChat(t *testing.T) {
 		assert.Equal(t, 0, countRows(t, d, `SELECT COUNT(*) FROM orchestrator_now WHERE workbench_id = ?`, from))
 		assert.Equal(t, 1, countRows(t, d, `SELECT COUNT(*) FROM orchestrator_now WHERE workbench_id = ?`, into))
 	})
+}
+
+// The agent bus (00236): a claim both benches hold stays with the surviving
+// bench's holder; the merged bench's other claims move.
+func TestMerge_ClaimsKeepIntosHolder(t *testing.T) {
+	d := testDB(t)
+	a := bench(t, d, "acme-web", dir(t, "acme-web"))
+	b := bench(t, d, "tools", dir(t, "tools"))
+	sa, sb := seedSession(t, d, homeOf(t, d, a)), seedSession(t, d, homeOf(t, d, b))
+	_, err := d.Exec(`UPDATE terminal_sessions SET finished_at = '2026-11-01T00:00:00.000Z' WHERE id IN (?, ?)`, sa, sb)
+	require.NoError(t, err)
+	for _, r := range []struct {
+		wb, sess int64
+		key      string
+	}{{a, sa, "migration:00232"}, {b, sb, "migration:00232"}, {b, sb, "port:8080"}} {
+		_, err := d.Exec(`INSERT INTO session_claims (workbench_id, key, session_id) VALUES (?, ?, ?)`, r.wb, r.key, r.sess)
+		require.NoError(t, err)
+	}
+
+	_, err = Merge(context.Background(), d, b, a, nil)
+	require.NoError(t, err)
+
+	var holder int64
+	require.NoError(t, d.QueryRow(`SELECT session_id FROM session_claims WHERE workbench_id = ? AND key = 'migration:00232'`, a).Scan(&holder))
+	assert.Equal(t, sa, holder)
+	assert.Equal(t, 2, countRows(t, d, `SELECT COUNT(*) FROM session_claims WHERE workbench_id = ?`, a))
+	assert.Zero(t, countRows(t, d, `SELECT COUNT(*) FROM session_claims WHERE workbench_id = ?`, b))
+}
+
+// The stricter wake switch wins; no row counts as on.
+func TestMerge_WakeSwitchKeepsOff(t *testing.T) {
+	for _, tc := range []struct{ from, into, want string }{
+		{"off", "on", "off"},
+		{"on", "off", "off"},
+		{"on", "on", "on"},
+		{"off", "-", "off"},
+		{"on", "-", "on"},
+		{"-", "off", "off"},
+	} {
+		d := testDB(t)
+		a := bench(t, d, "acme-web", dir(t, "acme-web"))
+		b := bench(t, d, "tools", dir(t, "tools"))
+		for _, r := range []struct {
+			wb int64
+			v  string
+		}{{b, tc.from}, {a, tc.into}} {
+			if r.v == "-" {
+				continue
+			}
+			_, err := d.Exec(`INSERT INTO workbench_bus_settings (workbench_id, agent_wakes) VALUES (?, ?)`, r.wb, r.v)
+			require.NoError(t, err)
+		}
+		_, err := Merge(context.Background(), d, b, a, nil)
+		require.NoError(t, err)
+		var got string
+		require.NoError(t, d.QueryRow(`SELECT agent_wakes FROM workbench_bus_settings WHERE workbench_id = ?`, a).Scan(&got))
+		assert.Equal(t, tc.want, got, "from %s into %s", tc.from, tc.into)
+	}
+}
+
+// The agent bus (00236): once both benches' posts share a channel, a cursor
+// past a session's own newest post must not hide the other bench's older
+// posts; a channel only one side had keeps its cursor.
+func TestMerge_ChannelCursorsRewindToMovedPosts(t *testing.T) {
+	d := testDB(t)
+	a := bench(t, d, "acme-web", dir(t, "acme-web"))
+	b := bench(t, d, "tools", dir(t, "tools"))
+	sa, sb := seedSession(t, d, homeOf(t, d, a)), seedSession(t, d, homeOf(t, d, b))
+	_, err := d.Exec(`UPDATE terminal_sessions SET finished_at = '2026-11-01T00:00:00.000Z' WHERE id IN (?, ?)`, sa, sb)
+	require.NoError(t, err)
+	post := func(wb int64, channel string) int64 {
+		res, err := d.Exec(`INSERT INTO channel_posts (workbench_id, channel, text) VALUES (?, ?, 'x')`, wb, channel)
+		require.NoError(t, err)
+		id, err := res.LastInsertId()
+		require.NoError(t, err)
+		return id
+	}
+	bOld := post(b, "bench")
+	aNew := post(a, "bench")
+	bLater := post(b, "bench")
+	aOnly := post(a, "group:ui")
+	for _, c := range []struct {
+		sess    int64
+		channel string
+		last    int64
+	}{{sa, "bench", aNew}, {sb, "bench", bLater}, {sa, "group:ui", aOnly}} {
+		_, err := d.Exec(`INSERT INTO channel_cursors (session_id, channel, last_id) VALUES (?, ?, ?)`, c.sess, c.channel, c.last)
+		require.NoError(t, err)
+	}
+
+	_, err = Merge(context.Background(), d, b, a, nil)
+	require.NoError(t, err)
+
+	cursor := func(sess int64, channel string) int64 {
+		var last int64
+		require.NoError(t, d.QueryRow(`SELECT last_id FROM channel_cursors WHERE session_id = ? AND channel = ?`, sess, channel).Scan(&last))
+		return last
+	}
+	// A's session read up to its own post: B's older post is unread again.
+	assert.Equal(t, bOld-1, cursor(sa, "bench"))
+	// B's session read up to B's later post: A's oldest post is aNew, so its
+	// cursor drops to just before it.
+	assert.Equal(t, aNew-1, cursor(sb, "bench"))
+	// A channel only A had posts in is unchanged.
+	assert.Equal(t, aOnly, cursor(sa, "group:ui"))
+	assert.Equal(t, 4, countRows(t, d, `SELECT COUNT(*) FROM channel_posts WHERE workbench_id = ?`, a))
+}
+
+// TestMergeMovesTheCacheFolders: B's cache folder rows move to A; on a path
+// both store (without case) A's row stays.
+func TestMergeMovesTheCacheFolders(t *testing.T) {
+	ctx := context.Background()
+	d := testDB(t)
+	a := bench(t, d, "acme", dir(t, "acme"))
+	b := bench(t, d, "tools", dir(t, "tools"))
+	add := func(wb int64, path, by, label string) {
+		t.Helper()
+		_, _, err := d.AddCacheFolder(ctx, wb, db.CacheFolderRow{Path: path, State: db.CacheFolderAdded, AddedBy: by, SessionLabel: label})
+		require.NoError(t, err)
+	}
+	add(a, ".cache", db.CacheAddedByOwner, "")
+	add(b, ".Cache", db.CacheAddedByAgent, "B's session")
+	add(b, ".derived-mobile", db.CacheAddedByAgent, "Phone tabs")
+	require.NoError(t, d.SetCacheKindOff(ctx, b, "node_modules", true))
+
+	_, err := Merge(ctx, d, b, a, nil)
+	require.NoError(t, err)
+
+	s, err := d.WorktreeCleanup(ctx, a)
+	require.NoError(t, err)
+	got := map[string]db.CacheFolderRow{}
+	for _, r := range s.Rows {
+		got[r.Path] = r
+	}
+	require.Len(t, got, 3)
+	assert.Equal(t, db.CacheAddedByOwner, got[".cache"].AddedBy, "the survivor's row wins a shared path")
+	assert.Empty(t, got[".cache"].SessionLabel)
+	assert.Equal(t, "Phone tabs", got[".derived-mobile"].SessionLabel, "B's own rows move")
+	assert.Equal(t, db.CacheFolderOff, got["node_modules"].State, "B's switched-off kind moves")
+	assert.Zero(t, countRows(t, d, `SELECT COUNT(*) FROM workbench_cache_folders WHERE workbench_id = ?`, b))
+}
+
+// TestMergeKeepsTheStricterWorktreeCleanup: the merged bench gets the mode
+// that removes less, whichever bench had it (NULL = remove_merged).
+func TestMergeKeepsTheStricterWorktreeCleanup(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name       string
+		from, into db.WorktreeCleanupMode // "" = NULL
+		want       db.WorktreeCleanupMode
+	}{
+		{"from stricter", db.CleanupLeave, db.CleanupCachesOnly, db.CleanupLeave},
+		{"into stricter", db.CleanupCachesOnly, db.CleanupLeave, db.CleanupLeave},
+		{"from over NULL", db.CleanupCachesOnly, "", db.CleanupCachesOnly},
+		{"NULL from keeps into", "", db.CleanupCachesOnly, db.CleanupCachesOnly},
+		{"both NULL", "", "", db.CleanupRemoveMerged},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := testDB(t)
+			a := bench(t, d, "acme", dir(t, "acme"))
+			b := bench(t, d, "tools", dir(t, "tools"))
+			for wb, m := range map[int64]db.WorktreeCleanupMode{b: tc.from, a: tc.into} {
+				if m != "" {
+					require.NoError(t, d.SetWorktreeCleanupMode(ctx, wb, m))
+				}
+			}
+			_, err := Merge(ctx, d, b, a, nil)
+			require.NoError(t, err)
+			s, err := d.WorktreeCleanup(ctx, a)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, s.Mode)
+		})
+	}
+}
+
+// TestMergeCacheFoldersOwnerRowWins: on a path both benches store, the
+// owner's row survives whichever bench had it; with the same writer the
+// surviving bench's row does.
+func TestMergeCacheFoldersOwnerRowWins(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name             string
+		intoBy, fromBy   string
+		wantBy, wantFrom string // wantFrom: the label of the winning row
+	}{
+		{"survivor agent, merged owner", db.CacheAddedByAgent, db.CacheAddedByOwner, db.CacheAddedByOwner, "from"},
+		{"survivor owner, merged agent", db.CacheAddedByOwner, db.CacheAddedByAgent, db.CacheAddedByOwner, "into"},
+		{"both agent", db.CacheAddedByAgent, db.CacheAddedByAgent, db.CacheAddedByAgent, "into"},
+		{"both owner", db.CacheAddedByOwner, db.CacheAddedByOwner, db.CacheAddedByOwner, "into"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := testDB(t)
+			a := bench(t, d, "acme", dir(t, "acme"))
+			b := bench(t, d, "tools", dir(t, "tools"))
+			_, _, err := d.AddCacheFolder(ctx, a, db.CacheFolderRow{Path: ".cache", State: db.CacheFolderAdded, AddedBy: tc.intoBy, SessionLabel: "into"})
+			require.NoError(t, err)
+			_, _, err = d.AddCacheFolder(ctx, b, db.CacheFolderRow{Path: ".Cache", State: db.CacheFolderAdded, AddedBy: tc.fromBy, SessionLabel: "from"})
+			require.NoError(t, err)
+
+			_, err = Merge(ctx, d, b, a, nil)
+			require.NoError(t, err)
+			s, err := d.WorktreeCleanup(ctx, a)
+			require.NoError(t, err)
+			require.Len(t, s.Rows, 1)
+			assert.Equal(t, tc.wantBy, s.Rows[0].AddedBy)
+			assert.Equal(t, tc.wantFrom, s.Rows[0].SessionLabel)
+		})
+	}
+}
+
+// TestMergeCacheFoldersOwnerOffBeatsAgentAdd: the merged bench's owner 'off'
+// row beats the survivor's agent 'added' row on the same name, so the kind
+// stays switched off and no agent can remove it.
+func TestMergeCacheFoldersOwnerOffBeatsAgentAdd(t *testing.T) {
+	ctx := context.Background()
+	d := testDB(t)
+	a := bench(t, d, "acme", dir(t, "acme"))
+	b := bench(t, d, "tools", dir(t, "tools"))
+	_, _, err := d.AddCacheFolder(ctx, a, db.CacheFolderRow{Path: "node_modules", State: db.CacheFolderAdded, AddedBy: db.CacheAddedByAgent})
+	require.NoError(t, err)
+	require.NoError(t, d.SetCacheKindOff(ctx, b, "node_modules", true))
+
+	_, err = Merge(ctx, d, b, a, nil)
+	require.NoError(t, err)
+	removed, err := d.RemoveCacheFolder(ctx, a, "node_modules", true)
+	require.NoError(t, err)
+	assert.False(t, removed)
+	s, err := d.WorktreeCleanup(ctx, a)
+	require.NoError(t, err)
+	require.Len(t, s.Rows, 1)
+	assert.Equal(t, db.CacheFolderOff, s.Rows[0].State)
+	assert.Equal(t, db.CacheAddedByOwner, s.Rows[0].AddedBy)
 }

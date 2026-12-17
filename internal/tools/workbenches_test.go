@@ -95,7 +95,7 @@ func countActions(t *testing.T, d *db.DB) int {
 // taking workbench_id; the session tools stay on the project surface only.
 func TestProjectTools_AllOnProjectSurfaceNeverExternal(t *testing.T) {
 	sessionTools := []string{"finish_session", "record_decision", "set_session_target", "annotate_changes", "send_to_session",
-		"start_session", "answer_review_question"}
+		"start_session", "answer_review_question", "set_cache_folder", "claim", "post_to_channel", "read_channel"}
 	for _, tool := range WorkbenchTools(WorkbenchDeps{}) {
 		if slices.Contains(sessionTools, tool.Name) {
 			assert.Equal(t, []string{"project"}, tool.Surfaces, tool.Name)
@@ -433,6 +433,7 @@ func outsideWorkbenchCalls(t *testing.T, fx workbenchFixture) []outsideWorkbench
 		{"nest under another project's target", "create_targets", fmt.Sprintf(`{"items":[{"text":"x","parent_id":%d}],"reason":"r"}`, fx.bTarget), true},
 		{"smuggle a project_id", "create_targets", fmt.Sprintf(`{"project_id":%d,"items":[{"text":"x"}],"reason":"r"}`, fx.b), false},
 		{"smuggle a project_id into a source", "add_workbench_source", fmt.Sprintf(`{"project_id":%d,"kind":"link","ref":"x","reason":"r"}`, fx.b), false},
+		{"smuggle a workbench_id into a cache folder", "set_cache_folder", fmt.Sprintf(`{"workbench_id":%d,"action":"add","path":".cache","reason":"r"}`, fx.b), false},
 		{"remove another project's source", "remove_workbench_source", fmt.Sprintf(`{"source_id":%d,"reason":"r"}`, fx.bSource), true},
 		{"comment on another project's target", "add_comment", fmt.Sprintf(`{"target_id":%d,"body":"hi","reason":"r"}`, fx.bTarget), true},
 		{"comment on a non-project target", "add_comment", fmt.Sprintf(`{"target_id":%d,"body":"hi","reason":"r"}`, fx.plain), true},

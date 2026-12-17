@@ -186,3 +186,22 @@ func TestSessionMessages_FollowTheirSessionsAndBench(t *testing.T) {
 	require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM session_messages`).Scan(&n))
 	assert.Zero(t, n)
 }
+
+func TestSessionMessage_NoticeRoundTrips(t *testing.T) {
+	ctx := context.Background()
+	d := openTestDB(t)
+	wb := newTestWorkbench(t, d)
+	a, b := newTestSession(t, d, wb), newTestSession(t, d, wb)
+
+	_, err := d.InsertSessionMessage(ctx, SessionMessage{WorkbenchID: wb, FromSessionID: nullID(a), ToSessionID: nullID(b),
+		Kind: "failure", Text: "not delivered", Notice: true})
+	require.NoError(t, err)
+	plain := newTestMessage(t, d, wb, a, b)
+
+	queued, err := d.QueuedSessionMessages(ctx)
+	require.NoError(t, err)
+	require.Len(t, queued, 2)
+	assert.True(t, queued[0].Notice)
+	assert.Equal(t, plain, queued[1].ID)
+	assert.False(t, queued[1].Notice)
+}

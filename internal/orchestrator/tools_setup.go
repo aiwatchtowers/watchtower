@@ -69,8 +69,8 @@ func setupWrite(ctx context.Context, d *db.DB, action int64, kind string,
 // --- set_watchman_setting ---
 
 type settingArgs struct {
-	Key   string `json:"key" jsonschema:"auto_merge (who merges), review_design, review_spec or review_plan (who approves that document)"`
-	Value string `json:"value" jsonschema:"auto_merge: off (the owner merges), umbrella (Watchman merges into the umbrella branch only) or all (Watchman merges, main included); review_*: me or watchman"`
+	Key   string `json:"key" jsonschema:"auto_merge (who merges), review_design, review_spec or review_plan (who approves that document), or checkin_every (how often the Watchman posts a progress report in a goal's chat)"`
+	Value string `json:"value" jsonschema:"auto_merge: off (the owner merges), umbrella (Watchman merges into the umbrella branch only) or all (Watchman merges, main included); review_*: me or watchman; checkin_every: off, 6h, 4h, 3h, 2h or 1h"`
 	From  string `json:"from,omitempty" jsonschema:"filled in by Watchtower with the value it changes from; leave it empty"`
 	// Reason is why the chat makes the change.
 	Reason string `json:"reason"`
@@ -110,7 +110,7 @@ func settingNeedsConfirm(key, from, to string) bool {
 
 func setWatchmanSettingTool(deps ToolDeps) *tools.Tool {
 	t := writeTool("set_watchman_setting",
-		"Change one of this project's Watchman settings: who merges (auto_merge) or who approves the design, the spec or the plan (review_design, review_spec, review_plan). A change that gives the Watchman more freedom waits for the owner's Confirm.",
+		"Change one of this project's Watchman settings: who merges (auto_merge) or who approves the design, the spec or the plan (review_design, review_spec, review_plan), or how often the Watchman posts a progress report in a goal's chat (checkin_every: off, 6h, 4h, 3h, 2h, 1h). A change that gives the Watchman more freedom waits for the owner's Confirm.",
 		deps,
 		func(a *settingArgs) error {
 			if err := needReason(&a.Reason); err != nil {
@@ -188,6 +188,7 @@ var settingTitles = map[string]string{
 	"review_design": "Who approves the design",
 	"review_spec":   "Who approves the spec",
 	"review_plan":   "Who approves the plan",
+	"checkin_every": "Progress report",
 }
 
 // settingLabel is value as the owner reads it; "" is the default's.
@@ -205,6 +206,15 @@ func settingLabel(key, value string) string {
 			return "Watchman, main included"
 		}
 		return value
+	}
+	if key == "checkin_every" {
+		switch value {
+		case "off":
+			return "off"
+		case "1h":
+			return "every hour"
+		}
+		return "every " + strings.TrimSuffix(value, "h") + " h"
 	}
 	switch value {
 	case "me":

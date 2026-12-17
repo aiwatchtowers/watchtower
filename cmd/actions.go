@@ -14,7 +14,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"watchtower/internal/automations"
+	"watchtower/internal/aiconsent"
 	"watchtower/internal/db"
 	"watchtower/internal/tools"
 )
@@ -151,7 +151,7 @@ func init() {
 	actionsListCmd.Flags().Int64Var(&actionsFlagConversation, "conversation", 0, "filter by chat conversation id")
 	actionsToolsCmd.Flags().StringVar(&actionsFlagSurface, "surface", "", "filter by surface (main|target|automation_editor|inbox_tuning|watchman|reaction|project|automation)")
 	actionsTrustCmd.Flags().StringVar(&actionsFlagSurface, "surface", "",
-		"set the trust on this surface only: main|target|reaction|automation (default: every surface the tool is on but automation)")
+		"set the trust on this surface only: main|target|reaction|automation|orchestrator|watchman (default: every surface the tool is on but automation)")
 }
 
 // actionJSON is the wire shape of one row. Field names are load-bearing:
@@ -481,14 +481,10 @@ func mayApplyHere(reg *tools.Registry, database *db.DB, id int64, to string) (bo
 	return false, nil
 }
 
-// agentEnvMarkers are the variables an AI coding agent's shell carries:
-// Claude Code sets CLAUDECODE=1; Codex sets CODEX_THREAD_ID on every command
-// it runs and CODEX_SANDBOX when it runs one sandboxed; a Watchtower
-// workbench terminal hands its agent tools.TerminalSessionEnv (a plain shell
-// terminal does not get it); a child an automation run starts carries
-// automations.RunEnvMarker.
-var agentEnvMarkers = []string{"CLAUDECODE", "CODEX_THREAD_ID", "CODEX_SANDBOX", tools.TerminalSessionEnv,
-	automations.RunEnvMarker}
+// agentEnvMarkers are the variables an AI coding agent's shell carries
+// (aiconsent.AgentEnvMarkers: the list the hub strips from an owner turn's
+// child, so the refusal and the strip never drift).
+var agentEnvMarkers = aiconsent.AgentEnvMarkers
 
 // refuseUnderAgent keeps the owner's decision the owner's (AGENT-07): an
 // agent that can run `watchtower` could otherwise approve or apply its own

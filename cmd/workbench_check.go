@@ -770,7 +770,7 @@ func readHookInputLimit[T any](ctx context.Context, stdin io.Reader, limit int64
 }
 
 // stopHookBoardSection is the watchtower-workbench section the Stop hook
-// sends the agent to; the v30 body leaves it out, so the agent reads it on
+// sends the agent to; the v31 body leaves it out, so the agent reads it on
 // demand with load_skill (spec 2026-12-17). A folder that kept an edited older
 // skill still has it in its own text, so the reason names both.
 const stopHookBoardSection = "Keeping the board in step with git"

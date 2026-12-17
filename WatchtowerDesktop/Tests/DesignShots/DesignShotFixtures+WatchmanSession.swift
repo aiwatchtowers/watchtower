@@ -60,8 +60,8 @@ enum WatchmanSessionShotFixtures {
             }
             return engine
         }
-        let chat = WatchmanChat(targetID: 4, conversationID: 1, dbPool: pool, center: center,
-                                decide: { _, _ in nil }, decideTools: { true }, lockHeld: { _ in false })
+        let chat = WatchmanChat(targetID: 4, conversationID: 1, dbPool: pool, center: center, writes: .fake(pool),
+                                decide: { _, _ in nil }, lockHeld: { _ in false })
         chat.appeared()
         chats.append(chat)
         await chat.follow()

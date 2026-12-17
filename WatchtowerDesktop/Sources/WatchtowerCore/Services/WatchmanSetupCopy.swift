@@ -40,6 +40,9 @@ package enum WatchmanSetupCopy {
     package static let whoMerges = "Who merges"
     package static let whoMergesCaption = WatchmanMergeChoice.allCases.map(choice).joined(separator: " · ")
     package static let whoMergesOffNote = "Off: Watchman does not merge and asks the agent not to."
+    package static let progressReport = "Progress report"
+    package static let progressReportCaption = "While a goal is handed over, Watchman checks the plan and writes a "
+        + "short report in the goal chat."
     package static let whoApproves = "Who approves"
     package static let whoApprovesCaption = "Yours wait in your asks. A change counts from the next review; "
         + "one already waiting for you stays yours."
@@ -96,6 +99,20 @@ package enum WatchmanSetupCopy {
     }
 
     /// The menu pill's short title.
+    /// The Progress report menu's items (watchman-checkin mockup).
+    package static func checkin(_ value: WatchmanCheckinEvery) -> String {
+        switch value {
+        case .off: "Off"
+        case .every1h: "Every hour"
+        default: "Every \(checkinPill(value))"
+        }
+    }
+
+    /// The Progress report pill: "2 h", or "Off".
+    package static func checkinPill(_ value: WatchmanCheckinEvery) -> String {
+        value == .off ? "Off" : "\(value.rawValue.dropLast()) h"
+    }
+
     package static func pill(_ choice: WatchmanMergeChoice) -> String {
         choice == .umbrella ? "Watchman merges tasks" : self.choice(choice)
     }

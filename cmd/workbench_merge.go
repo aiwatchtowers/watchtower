@@ -105,15 +105,9 @@ var mergeLiveSessions = func(cfg *config.Config, database *db.DB) workbenchfolde
 		if err != nil {
 			return 0, err //nolint:wrapcheck // advisory: any error falls back to the database count
 		}
-		if _, err := os.Stat(socket); errors.Is(err, fs.ErrNotExist) {
-			return 0, nil
-		}
-		c, err := sessionhost.Dial(ctx, socket)
-		if err != nil {
-			return 0, err //nolint:wrapcheck // advisory, as above
-		}
-		defer func() { _ = c.Close() }()
-		list, err := c.List(ctx)
+		// The host's live rows and those still live in an earlier darwin
+		// host (#3134); no host at all is none.
+		live, err := sessionhost.ScopeLiveRows(ctx, socket, sessionhost.Scope(cfg.DBPath()))
 		if err != nil {
 			return 0, err //nolint:wrapcheck // advisory, as above
 		}
@@ -134,9 +128,9 @@ var mergeLiveSessions = func(cfg *config.Config, database *db.DB) workbenchfolde
 		if err := rows.Err(); err != nil {
 			return 0, err //nolint:wrapcheck // advisory, as above
 		}
-		scope, n := sessionhost.Scope(cfg.DBPath()), 0
-		for _, info := range list {
-			if info.Scope == scope && !info.Exited && ofBench[info.Row] {
+		n := 0
+		for row := range live {
+			if ofBench[row] {
 				n++
 			}
 		}

@@ -70,28 +70,29 @@ rules, images.
    (`AccessRead`, no row written); the folder's Claude Code settings do not change (the
    agent already calls `load_skill` and the other workbench reads); Codex runs the server
    with `default_tools_approval_mode="approve"`.
-7. **Pack v30** for the core skill. DEV-04 upgrade as always: an unedited v1..v29 copy is
+7. **Pack v31** for the core skill (main's agent bus, #2965, shipped v30 while this branch was open). DEV-04 upgrade as always: an unedited v1..v30 copy is
    replaced, an edited one is kept and keeps working with its full old text.
 8. **Stop hook text** (`cmd/workbench_check.go` `stopHookReason`) says
    `(update_target; load_skill watchtower-workbench, section "Keeping the board in step with git")`.
 9. **`watchtower-flow` stays as is.** 7 KB; its sections are guarded verbatim against v8
    and each one is used whenever a feature or a plan runs; cutting it saves < 2 KB.
 
-**Size (measured on the branch):** body 23 267 bytes (from 34 290, −32 %); the guide
-file 15 845 bytes. Keeping the review rounds and the tool hints in the body (ask #2708)
+**Size (measured on the branch):** body 26 398 bytes (from v30's 37 519, −30 %; before the agent bus
+landed it was 23 474 from v29's 34 290). The agent bus's "Other agents of this workbench" stays in the
+body: `TestWorkbenchSkill_TeachesChannelsAndClaims` reads it there. Keeping the review rounds and the tool hints in the body (ask #2708)
 costs the rest of the −50 % goal; a later cut is possible if the owner wants it.
 
 ## Contracts in `docs/inventory` (findings ag:095cfc566cbc, ck:124eec368bfa)
 
 - **DEV-04** (`dev-surface.md`, `workbench.md` "follows DEV-04"): unchanged rule; the
-  skill goes v29 → v30, a changelog line in `dev-surface.md`.
+  skill goes v30 → v31, a changelog line in `dev-surface.md`.
 - **DEV-06** (`dev-surface.md`, the workbench surface's tool list): no tool added or
   removed; `load_skill`'s entry (slice 2b, `internal/tools/skills.go`, AccessRead) gains
   "an optional `section`; `watchtower-workbench` sections come from the binary" in a
   changelog line.
 - **workbench.md install section** ("the install writes two skills into `.claude/skills`
   and `.agents/skills`"): unchanged — still one `SKILL.md` per skill; the guide file is
-  never written into a folder; the version note says v30.
+  never written into a folder; the version note says v31.
 - **Codex copy** (`TestInstallCodex_SkillBytesEqualClaudeCopy`, `workbench.md` "the same
   bytes"): unchanged, the same file.
 
@@ -114,7 +115,7 @@ section and every moved section have a pointer.
   served (embedded), test below.
 - **Old server, new skill:** at install the same binary writes the skill and serves
   `load_skill`. A session started before an app update keeps its old `watchtower mcp`
-  process, whose `load_skill` has no `section`; if that session reads the new v30 body (or
+  process, whose `load_skill` has no `section`; if that session reads the new v31 body (or
   gets the new Stop hook text) the section loads fail until the session restarts. v1 limit,
   accepted: the Stop hook text still lists each finding and names `update_target`, and a
   restarted session gets the matching server. **New server, old (edited) skill:** the old skill never asks for a section.
@@ -157,8 +158,9 @@ instead of the body's, with the same assertions. This is the owner decision aske
 | `TestWorkbenchSkill_TeachesTheSpecReviewAuthorLoop`, `…TeachesAnswerReviewQuestion`, `…V29_DesignSpecPlanOrder`, `…AskingTheOwnerTeachesLevelsAndDiscipline` (withdrawn, raised from chat) | yes | the moved bullets from `Design, spec and plan reviews`; the rest from the body |
 | `TestFlowSkill_SpecReviewRules`, `TestWorkbenchSkill_FolderRulesAndConditionalChecks` | only the `in_review` tool entry | that phrase from `Tool reference` |
 | `TestSkillText_NamesBothToolSpellings` (the pasted-image phrase) | yes | from `Images` |
-| `TestProjectSkillShipsWithMarkerAndName` | yes (v29 → v30) | marker v30, `testdata/watchtower-workbench-v29.md` added |
-| `TestWorkbenchSkill_UpgradesAnUneditedPreviousVersionAndKeepsAnEditedOne` (DEV-04) | no | runs over v1..v29 |
+| `TestProjectSkillShipsWithMarkerAndName` | yes (v30 → v31) | marker v31, `testdata/watchtower-workbench-v30.md` added |
+| `TestWorkbenchSkill_TeachesChannelsAndClaims` (agent bus, v30) | yes: it cut Tools at `## Setup`, which left the body | Tools cut at `## Other agents of this workbench`; every assertion kept, the section stays in the body |
+| `TestWorkbenchSkill_UpgradesAnUneditedPreviousVersionAndKeepsAnEditedOne` (DEV-04) | no | runs over v1..v30 |
 | `cmd/workbench_check_test.go` (the stop-hook reason) | yes | expects the `load_skill` wording |
 | review rounds, Watchman merge, group prompt, finishing, cleanup, overview, replies, folder rules, board columns, decisions, the Codex copy | no | — |
 
@@ -172,7 +174,7 @@ instead of the body's, with the same assertions. This is the owner decision aske
 | every pointer in the body names a guide section, every guide section has a pointer | `internal/devpack` |
 | the review pointer fires on the typed lines (see Failure modes: `TestWorkbenchSkill_ReviewPointerFiresOnTheTypedLines`), and also names `origin: chat` and the filing step (`doc_type` `design`, `spec` or `plan`) (finding ck:8627446cbf87) | `internal/devpack` |
 | the Stop hook text names `Keeping the board in step with git`; the board pointer names every kind `Finding.Blocking()` lets through (`TestWorkbenchSkill_BoardPointerNamesTheDriftKinds`) | `cmd`, `internal/devpack` |
-| the body is at most 24 000 bytes | `internal/devpack` |
+| the body is at most 27 000 bytes | `internal/devpack` |
 
 ## User guide
 

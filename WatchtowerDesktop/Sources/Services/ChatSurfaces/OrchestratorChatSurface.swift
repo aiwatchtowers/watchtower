@@ -7,7 +7,8 @@ import WatchtowerInterface
 /// conversation per workbench (`context_type` `orchestrator`, `context_id`
 /// the workbench id). Go composes every turn (`ai query --compose
 /// orchestrator`): the brief, the replay and the system prompt; the Mac
-/// sends the owner's text only, with `--turn-origin mac` (every write tool;
+/// sends the owner's text and the draft's file ids (`--attachment`, a message
+/// of files only included, #3014), with `--turn-origin mac` (every write tool;
 /// absence never means the Mac). The feed draws the action lines and Confirm
 /// cards itself, so the engine draws none.
 enum OrchestratorChatSurface {
@@ -32,7 +33,10 @@ enum OrchestratorChatSurface {
             composeArgs: turnOriginArgs,
             emptyHint: OrchestratorFeedViewModel.composerPlaceholder,
             starterPrompts: [],
-            runOptions: runOptions
+            runOptions: runOptions,
+            attachments: true,
+            filesNeedText: false,
+            quotes: true
         )
     }
 
