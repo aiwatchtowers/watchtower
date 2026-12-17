@@ -43,6 +43,18 @@ final class InboxTabHostedTests: XCTestCase {
         return root
     }
 
+    /// One board move on `session`'s ordered outbox, listed as Not delivered: the demo hub answers no action, so the
+    /// row stays queued or sent until it is listed, and nothing takes it off the list during the test.
+    private func listOneUndelivered(_ session: HubSession) async throws {
+        try await session.outbox.enableOrderedActions()
+        _ = try await session.outbox.enqueue(
+            kind: .boardTargetStatus, entityRecordName: SliceKind.workbenchTarget.recordName(id: "416"),
+            params: try BoardTargetStatusParams(workbenchID: DemoSeed.acmeID, status: .done, fromStatus: .todo).wireParams())
+        let listed = try await session.outbox.listUnechoedAsUndelivered(reason: .noAnswer)
+        XCTAssertEqual(listed, 1, "the move is listed")
+        try await poll({ !OutboxItem.rows(session.workbenchReplica.snapshot.pending, .undelivered).isEmpty }, "Not delivered lists it")
+    }
+
     /// Every route Now's stack pushed (`NowStackScreen`) and the Not delivered list push their own screen (the
     /// drawn view's `ScreenID`) on the live Inbox stack and pop back to its root.
     func testInboxStackCarriesNowsDestinations() async throws {
@@ -65,6 +77,11 @@ final class InboxTabHostedTests: XCTestCase {
             return labels.contains(SectionHeader.spokenLabel(InboxRootScreen.waitingTitle, count: nowCount))
                 && labels.contains { $0.contains(filter) }
         }, "Now's Waiting for you counts \(nowCount) and the header shows \(filter): \(labels)")
+
+        // Not delivered pops itself when its list is empty (Now shows its row only then), and the demo lists nothing:
+        // pushed empty, its dismiss lands a turn later as an animated pop that cut into the next route's push (#3178).
+        // One move the demo hub never echoes, listed as Not delivered, keeps the screen up as the app would.
+        try await listOneUndelivered(env.activeSession)
 
         let routes: [(route: any Hashable, screen: String)] = [
             (InboxRoute.notDelivered, "screen.notDelivered"),
