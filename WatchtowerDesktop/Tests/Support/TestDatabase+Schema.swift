@@ -931,7 +931,7 @@ CREATE TABLE IF NOT EXISTS agent_actions (
     created_at      TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
     decided_at      TEXT    NOT NULL DEFAULT '',
     applied_at      TEXT    NOT NULL DEFAULT ''
-, session_token TEXT NOT NULL DEFAULT '', dismissed_at TEXT NOT NULL DEFAULT '');
+, session_token TEXT NOT NULL DEFAULT '', dismissed_at TEXT NOT NULL DEFAULT '', host TEXT NOT NULL DEFAULT '', origin_id INTEGER);
 CREATE TABLE IF NOT EXISTS reaction_command_map (
     emoji      TEXT PRIMARY KEY,
     kind       TEXT    NOT NULL DEFAULT 'builtin_tool'
@@ -3518,6 +3518,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_automation_outputs_host_origin ON automati
 CREATE UNIQUE INDEX IF NOT EXISTS idx_pipeline_steps_host_origin ON pipeline_steps(host, origin_id);
 CREATE INDEX IF NOT EXISTS idx_handback_apply_skipped_account ON handback_apply_skipped(account_source, account_id);
 CREATE INDEX IF NOT EXISTS idx_handback_apply_skipped_key ON handback_apply_skipped(tbl, nkey, reason);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_actions_host_origin ON agent_actions(host, origin_id);
 CREATE TRIGGER IF NOT EXISTS kb_chunks_ai AFTER INSERT ON kb_chunks BEGIN
     INSERT INTO kb_fts(rowid, title, body, meta) VALUES (NEW.id, NEW.title, NEW.body, NEW.meta);
 END;

@@ -149,7 +149,7 @@ func (s *schema) parses(t *testing.T, table, pred string) {
 }
 
 // remapRules are the computed Remap targets (TableSpec.Remap).
-var remapRules = []string{"@calendar_id", "@media_parent", "@agent_action_context"}
+var remapRules = []string{"@calendar_id", "@media_parent", "@agent_action_context", "@action_source"}
 
 // fillRules are the computed Fill values (TableSpec.Fill).
 var fillRules = []string{"''", "NULL", "@recipe_path"}
@@ -489,6 +489,9 @@ var noFKRefs = map[string]string{
 	"inbox_items.target_id":             "targets",
 	"ideas.converted_target_id":         "targets",
 	"day_plan_items.source_id":          "targets", // when source_type = 'task' (RemapIf)
+	"automation_run_steps.action_id":    "agent_actions",
+	"reaction_commands.action_id":       "agent_actions", // when status = 'dispatched' (RemapIf)
+	"targets.source_id":                 "@action_source",
 }
 
 // TestAOHRemapCoversHostLocalIDs: a shipped column holding an id the

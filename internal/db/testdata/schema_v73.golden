@@ -9,6 +9,9 @@ ON account_purges(source, account_id) WHERE state IN ('scheduled','running')
 index	idx_agent_actions_conversation
 CREATE INDEX idx_agent_actions_conversation ON agent_actions(conversation_id, created_at)
 
+index	idx_agent_actions_host_origin
+CREATE UNIQUE INDEX idx_agent_actions_host_origin ON agent_actions(host, origin_id)
+
 index	idx_agent_actions_open_context
 CREATE UNIQUE INDEX idx_agent_actions_open_context ON agent_actions(context_type, context_id) WHERE context_type = 'automation_output' AND status IN ('pending','approved','executing')
 
@@ -809,7 +812,7 @@ error TEXT NOT NULL DEFAULT '',
 created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
 decided_at TEXT NOT NULL DEFAULT '',
 applied_at TEXT NOT NULL DEFAULT ''
-, session_token TEXT NOT NULL DEFAULT '', dismissed_at TEXT NOT NULL DEFAULT '')
+, session_token TEXT NOT NULL DEFAULT '', dismissed_at TEXT NOT NULL DEFAULT '', host TEXT NOT NULL DEFAULT '', origin_id INTEGER)
 
 table	agent_log_events
 CREATE TABLE agent_log_events (
@@ -5248,6 +5251,8 @@ GROUP BY up.ancestor
 16	applied_at	TEXT	notnull=1	dflt=''	pk=0
 17	session_token	TEXT	notnull=1	dflt=''	pk=0
 18	dismissed_at	TEXT	notnull=1	dflt=''	pk=0
+19	host	TEXT	notnull=1	dflt=''	pk=0
+20	origin_id	INTEGER	notnull=0	dflt=NULL	pk=0
 
 ## agent_log_events
 0	id	INTEGER	notnull=0	dflt=NULL	pk=1

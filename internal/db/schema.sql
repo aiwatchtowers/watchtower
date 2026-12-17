@@ -2168,7 +2168,9 @@ CREATE TABLE IF NOT EXISTS agent_actions (
     -- When the owner dismissed a session-applied call that failed with an
     -- unknown outcome (it waits on the Inbox badge until then; `actions
     -- dismiss`). '' = not dismissed.
-    dismissed_at    TEXT    NOT NULL DEFAULT ''
+    dismissed_at    TEXT    NOT NULL DEFAULT '',
+    host            TEXT    NOT NULL DEFAULT '',  -- AOH: writer host id, '' = this host's own row (aoh 00009)
+    origin_id       INTEGER                       -- AOH: the row's id on its writer host; NULL = local (aoh 00009)
 );
 CREATE INDEX IF NOT EXISTS idx_agent_actions_conversation ON agent_actions(conversation_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_agent_actions_status ON agent_actions(status);
@@ -2176,6 +2178,7 @@ CREATE INDEX IF NOT EXISTS idx_agent_actions_status ON agent_actions(status);
 -- hash>', 00181, AGENT-05). A rebuild of agent_actions recreates it.
 CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_actions_open_context ON agent_actions(context_type, context_id)
     WHERE context_type = 'automation_output' AND status IN ('pending','approved','executing');
+CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_actions_host_origin ON agent_actions(host, origin_id);
 
 -- Owner's standing trust per (tool, chat surface) (migration 00112): no row
 -- = ask; an execute on one surface (e.g. reaction) never covers another.
