@@ -171,7 +171,7 @@ struct WatchmanJournalContent: View {
             if let line = model.daemonLine {
                 WatchmanJournalNotice(icon: "exclamationmark.triangle.fill", tone: Tone.warning, text: line)
             }
-            if let error = model.actionError {
+            if let error = model.journalActionError {
                 WatchmanJournalNotice(icon: "exclamationmark.triangle.fill", tone: Tone.warning, text: error)
             }
             switch model.phase {
@@ -489,7 +489,7 @@ extension WatchmanDecisionCard {
 }
 
 /// A line above the journal that says why it may be stale.
-private struct WatchmanJournalNotice: View {
+struct WatchmanJournalNotice: View {
     let icon: String
     let tone: Color
     let text: String

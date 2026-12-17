@@ -121,4 +121,62 @@ final class ActionStripTests: XCTestCase {
         let error = try XCTUnwrap(refused.actionError)
         XCTAssertNoThrow(try WatchmanJournalContent(model: refused, scrolls: false).inspect().find(text: error))
     }
+
+    private struct MacSaidNo: LocalizedError {
+        var errorDescription: String? { "The Mac didn't confirm. Try again." }
+    }
+
+    /// Two merges on two workbenches, each press failing: the journal with every workbench.
+    private func twoWorkbenches() async -> WatchmanJournalViewModel {
+        let web = WatchmanOwnerMerge(itemID: 50, sessionID: 62, targetID: 0, workbenchID: 1, folder: "/repo/acme-web",
+                                     since: Self.date("2026-12-09T23:00:00Z"), card: nil, ask: "",
+                                     workbenchName: "acme-web")
+        let api = WatchmanOwnerMerge(itemID: 51, sessionID: 63, targetID: 0, workbenchID: 2, folder: "/repo/acme-api",
+                                     since: Self.date("2026-12-09T23:30:00Z"), card: nil, ask: "",
+                                     workbenchName: "acme-api")
+        var actions = WatchmanJournalViewModel.Actions.none
+        actions.merged = { _, _ in throw MacSaidNo() }
+        let model = WatchmanJournalViewModel(read: { .init(nights: [], deciding: [], merges: [web, api]) },
+                                             now: { Self.date("2026-12-10T09:00:00Z") }, actions: actions)
+        await model.load()
+        return model
+    }
+
+    /// With every workbench in the journal a merge card names its workbench
+    /// on a meta line; narrowed to one workbench, the scope names it.
+    func testMergeCardNamesItsWorkbenchOnlyUnfiltered() async throws {
+        let model = await twoWorkbenches()
+        let api = try XCTUnwrap(model.merges.first { $0.itemID == 51 })
+        XCTAssertNoThrow(try WatchmanMergeCard(model: model, merge: api).inspect().find(text: "acme-api"))
+        let unnamed = WatchmanOwnerMerge(itemID: 52, sessionID: 64, targetID: 0, workbenchID: 7, folder: "/repo/x",
+                                         since: Self.date("2026-12-09T23:00:00Z"), card: nil, ask: "")
+        XCTAssertEqual(WatchmanMergeCard.workbenchLine(unnamed), "#7", "a nameless workbench reads as the scope menu names it")
+
+        model.pick(scope: 2)
+        XCTAssertThrowsError(try WatchmanMergeCard(model: model, merge: api).inspect().find(text: "acme-api"))
+        model.pick(scope: nil)
+        model.filter(session: .init(id: 63, title: "Billing session"))
+        XCTAssertFalse(model.mergesNameTheirWorkbench, "a session's Journal names its session already")
+    }
+
+    /// A failed merge press shows on that merge's card only, never on the
+    /// journal's line; out of scope it shows nowhere, back in scope it is there again.
+    func testMergeErrorStaysOnItsCardAndFollowsTheScope() async throws {
+        let model = await twoWorkbenches()
+        await model.merged(itemID: 50, anyway: false)
+        let line = "The Mac didn't confirm. Try again."
+        XCTAssertNil(model.journalActionError, "the journal's line leaves a merge failure to its card")
+        let web = try XCTUnwrap(model.merges.first { $0.itemID == 50 })
+        let api = try XCTUnwrap(model.merges.first { $0.itemID == 51 })
+        XCTAssertNoThrow(try WatchmanMergeCard(model: model, merge: web).inspect().find(text: line))
+        XCTAssertThrowsError(try WatchmanMergeCard(model: model, merge: api).inspect().find(text: line),
+                             "another merge's card says nothing")
+        XCTAssertNoThrow(try WatchmanJournalContent(model: model, scrolls: false).inspect().find(text: line))
+
+        model.pick(scope: 2)
+        XCTAssertThrowsError(try WatchmanJournalContent(model: model, scrolls: false).inspect().find(text: line),
+                             "the failed merge is out of scope: its line is too")
+        model.pick(scope: 1)
+        XCTAssertNoThrow(try WatchmanJournalContent(model: model, scrolls: false).inspect().find(text: line))
+    }
 }

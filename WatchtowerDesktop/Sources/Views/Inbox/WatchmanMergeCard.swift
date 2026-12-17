@@ -6,7 +6,8 @@ import WatchtowerCore
 /// (#3058; the project console's card, moved): its line, the merge command
 /// of a task with no PR, and Open PR, I merged it / Check again, Settle
 /// anyway, Copy. Its buttons go through `WatchmanJournalViewModel.merged`
-/// (`watchman.merged`); a failure shows on the journal's error line.
+/// (`watchman.merged`); a failure shows on this card (`mergeError`). With
+/// every workbench in the journal, a meta line names the card's workbench.
 struct WatchmanMergeCard: View {
     let model: WatchmanJournalViewModel
     let merge: WatchmanOwnerMerge
@@ -22,6 +23,9 @@ struct WatchmanMergeCard: View {
     var body: some View {
         let text = OrchestratorMergeCardText(merge)
         VStack(alignment: .leading, spacing: Spacing.regular) {
+            if model.mergesNameTheirWorkbench {
+                Text(Self.workbenchLine(merge)).font(.caption).foregroundStyle(.secondary)
+            }
             Text(text.line).font(.callout).fixedSize(horizontal: false, vertical: true)
             if let command = text.command {
                 Text(command)
@@ -38,10 +42,18 @@ struct WatchmanMergeCard: View {
                     }
                 }
             }
+            if let error = model.mergeError, error.itemID == merge.itemID {
+                WatchmanJournalNotice(icon: "exclamationmark.triangle.fill", tone: Tone.warning, text: error.line)
+            }
         }
         .padding(Spacing.medium)
         .frame(maxWidth: .infinity, alignment: .leading)
         .card()
+    }
+
+    /// The card's workbench, as the scope menu names it: "#id" without a name.
+    static func workbenchLine(_ merge: WatchmanOwnerMerge) -> String {
+        merge.workbenchName.isEmpty ? "#\(merge.workbenchID)" : merge.workbenchName
     }
 
     @ViewBuilder private func button(_ button: OrchestratorMergeCardText.Button, command: String?) -> some View {

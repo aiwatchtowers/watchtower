@@ -296,10 +296,11 @@ final class WatchmanJournalViewModel {
         guard let applied else { return false }
         return applied.session == nil || applied.session == pressSession
     }
-    /// The merge whose failed press `actionError` shows, and the session
+    /// The merge whose failed press `actionError` holds, and the session
     /// filter it was pressed under: a read under that filter that no longer
-    /// lists it clears the line (it was settled elsewhere).
-    @ObservationIgnored private var mergeErrorItem: (id: Int64, session: Int64?)?
+    /// lists it clears the line (it was settled elsewhere). The line shows on
+    /// that merge's card (`mergeError`), never on the journal's line.
+    private var mergeErrorItem: (id: Int64, session: Int64?)?
     /// Corrections stored this run, by item id (Retry's text before the
     /// reread has it).
     @ObservationIgnored private var storedCorrections: [Int64: String] = [:]
@@ -551,6 +552,21 @@ final class WatchmanJournalViewModel {
     var nights: [WatchmanNight] {
         snapshot.nights.map { $0.scoped(to: scope) }.filter { !$0.items.isEmpty }
     }
+
+    /// The journal's action line: a failed merge press shows on its own card
+    /// instead (`mergeError`), so a scope without that card never shows it.
+    var journalActionError: String? { mergeErrorItem == nil ? actionError : nil }
+
+    /// A failed merge press's line and its merge: only that card shows it,
+    /// and only while it is in scope (an out-of-scope card is not drawn).
+    var mergeError: (itemID: Int64, line: String)? {
+        guard let item = mergeErrorItem, let actionError else { return nil }
+        return (item.id, actionError)
+    }
+
+    /// Merge cards name their workbench while the journal shows every
+    /// workbench; a workbench scope or a session filter already names it.
+    var mergesNameTheirWorkbench: Bool { scope == nil && session == nil }
 
     /// The merges that wait for the owner in scope, oldest first.
     var merges: [WatchmanOwnerMerge] {
