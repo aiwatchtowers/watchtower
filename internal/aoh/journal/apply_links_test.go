@@ -1,7 +1,10 @@
 package journal
 
 import (
+	"bytes"
 	"database/sql"
+	"log"
+	"os"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -80,4 +83,29 @@ func TestAOHDayPlanTaskSourceRemapped(t *testing.T) {
 	applyAll(t, p, atPrimary, send(t, aohWriter(a), s))
 	assert.Equal(t, "2|done", str(t, p, `SELECT source_id || '|' || status FROM day_plan_items WHERE id = 1`))
 	assert.Equal(t, "ACME-2|done", str(t, p, `SELECT source_id || '|' || status FROM day_plan_items WHERE id = 2`))
+}
+
+// A peer write skipped because the row left the Where here is counted in
+// Skipped and logged with the table only, never the row's content.
+func TestAOHApplyLeftTheWhereLoggedAndCounted(t *testing.T) {
+	p, a := journalDB(t), aohDB(t)
+	mustExec(t, p, `INSERT INTO targets (id, text, period_start, period_end) VALUES (1, 'mac card', '2026-12-01', '2026-12-31')`)
+	s := &fakeSaver{}
+	applyAll(t, a, atAOH, send(t, testWriter(p), s))
+	mustExec(t, p, `UPDATE targets SET project_id = 1 WHERE id = 1`)
+	mustExec(t, a, `UPDATE targets SET text = 'secret aoh edit'`)
+
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	skipped := 0
+	for _, b := range send(t, aohWriter(a), s) {
+		res := apply(t, p, atPrimary, b)
+		assert.True(t, res.Applied)
+		skipped += res.Skipped
+	}
+	assert.Equal(t, 1, skipped)
+	assert.Contains(t, buf.String(), "a targets upsert skipped: the row left this table's shared set here")
+	assert.NotContains(t, buf.String(), "secret")
+	assert.Equal(t, "mac card", str(t, p, `SELECT text FROM targets WHERE id = 1`))
 }

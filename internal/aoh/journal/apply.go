@@ -504,8 +504,13 @@ func (a *applier) row(ctx context.Context, r Row, final bool) (rowOutcome, error
 		}
 		return a.parentMissing(ctx, spec, r, final)
 	}
-	if left, err := leftWhere(ctx, a.tx, r.Table, spec, key); err != nil || left {
-		return rowSkipped, err
+	if left, err := leftWhere(ctx, a.tx, r.Table, spec, key); err != nil {
+		return 0, err
+	} else if left {
+		// Counted in Skipped; not recorded in handback_apply_skipped,
+		// whose reasons only mark rows a later child must follow.
+		log.Printf("aoh journal: %s seq %d: a %s %s skipped: the row left this table's shared set here", a.b.Host, a.b.SeqFrom, r.Table, r.Op)
+		return rowSkipped, nil
 	}
 	// mergeKey is the local row the change lands on: the key's, or, when
 	// the key finds no row here, the row its AltKey matches (upsert then
