@@ -25,7 +25,7 @@ At session start a hook prints the brief: act on answered asks and new owner com
 - `get_ask` / `list_asks` / `withdraw_ask` — your asks.
 - `get_spec_review` / `answer_review_question` — a spec or plan review's findings; the owner's thread.
 - `get_review` / `annotate_changes` / `reply_review_comment` — the diff reviewer.
-- `set_session_target` — re-point this session when its work moves to a new group.
+- `set_session_target` — re-point this session at a new group.
 - `start_session` / `send_to_session` / `list_sessions` — sub-sessions, messages to sessions running or stopped.
 - `post_to_channel` — a channel note.
 - `read_channel` — unread notes.
@@ -108,7 +108,7 @@ A Stop hook hands you the targets' branch drift after every turn. It never fetch
 
 - **On starting a target**, set it `in_progress` with its `branch` (plain local name, no `origin/`) once it exists, and `pr` once there is one. A plan task done on the feature branch carries that branch too.
 - **After a merge**, every target whose work landed goes `done`.
-- In a session handed to Watchman, never merge a PR yourself; Watchman merges it.
+- In a session handed to Watchman, never merge a PR yourself; your instructions say who does.
 - When the hook reports drift, a branch merged in part, `done_but_unmerged` or `stale`: read topic `git` with `workbench_guide`.
 
 ## Blocked, or an owner decision is needed
