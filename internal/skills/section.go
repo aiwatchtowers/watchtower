@@ -43,8 +43,8 @@ func headingLines(lines []string) func(yield func(int, string) bool) {
 		for i, l := range lines {
 			l = strings.TrimRight(l, "\r\n")
 			t := strings.TrimSpace(l)
-			if indent := len(l) - len(strings.TrimLeft(l, " ")); indent > 3 {
-				t = "" // four spaces in: indented text, never a fence
+			if indent := len(l) - len(strings.TrimLeft(l, " ")); indent > 3 || strings.HasPrefix(l[indent:], "\t") {
+				t = "" // four columns in (a tab reaches them): indented text, never a fence
 			}
 			if fence != "" {
 				if run := fenceRun(t); len(run) >= len(fence) && run[0] == fence[0] && strings.TrimSpace(t[len(run):]) == "" {
