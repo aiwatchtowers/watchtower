@@ -2,17 +2,45 @@ import SwiftUI
 import WatchtowerCore
 
 /// "Context": what a session starts with (the baseline by part), what made
-/// it grow (by source), the biggest sources, files read again and again,
-/// compactions, and the instruction files' size on disk.
+/// it grow (by source, Bash split into code reads and the rest), the biggest
+/// sources, files read again and again, compactions, and the instruction
+/// files' size on disk. A Tokens / Cost switch flips the baseline and growth
+/// numbers between tokens and dollars.
 struct AgentAnalyticsContextView: View {
+    /// What the block's numbers count.
+    enum Unit: Hashable {
+        case tokens, cost
+    }
+
     let context: AgentContextReport?
     var codex: AgentAnalyticsCodexShare = .none
     let actions: AgentAnalyticsActions
+    @State private var unit: Unit
 
     static let shownGrowth = 6
 
+    init(
+        context: AgentContextReport?,
+        codex: AgentAnalyticsCodexShare = .none,
+        actions: AgentAnalyticsActions,
+        unit: Unit = .tokens
+    ) {
+        self.context = context
+        self.codex = codex
+        self.actions = actions
+        _unit = State(initialValue: unit)
+    }
+
     var body: some View {
         AgentAnalyticsBlock(title: "Context", lead: context?.lead, state: state, codex: codex) {
+            if state == .measured, codex != .all, Self.hasCosts(context) {
+                KitSegmentedPicker(title: "Context unit", selection: $unit, segments: [
+                    KitSegment(value: Unit.tokens, title: "Tokens"), KitSegment(value: Unit.cost, title: "Cost")
+                ])
+                .controlSize(.small)
+                .fixedSize()
+            }
+        } content: {
             if let context { measured(context) }
         } footer: {
             // Compactions and the files on disk show in any state.
@@ -37,9 +65,9 @@ struct AgentAnalyticsContextView: View {
         VStack(alignment: .leading, spacing: Spacing.medium) {
             if let baseline = context.baseline, let parts = baseline.parts, !parts.isEmpty {
                 VStack(alignment: .leading, spacing: Spacing.regular) {
-                    Text("At session start · \(AgentAnalyticsFormat.tokens(baseline.tokens ?? 0))")
+                    Text("At session start · \(baselineTotal(baseline.tokens ?? 0, parts: parts))")
                         .font(.caption).foregroundStyle(.secondary)
-                    AgentBaselineBar(parts: AgentBaselinePart.fold(parts))
+                    AgentBaselineBar(parts: AgentBaselinePart.fold(parts), unit: unit)
                 }
             }
             if let growth = context.growth, !growth.isEmpty { growthRows(growth) }
@@ -78,27 +106,80 @@ struct AgentAnalyticsContextView: View {
         }
     }
 
+    /// Whether the report priced the baseline and growth (an older CLI
+    /// sends no `cost_usd`): the switch shows only then.
+    static func hasCosts(_ context: AgentContextReport?) -> Bool {
+        (context?.growth ?? []).contains { $0.costUSD != nil }
+            || (context?.baseline?.parts ?? []).contains { $0.costUSD != nil }
+    }
+
+    private func baselineTotal(_ tokens: Int64, parts: [AgentPartShare]) -> String {
+        switch unit {
+        case .tokens: AgentAnalyticsFormat.tokens(tokens)
+        case .cost: AgentAnalyticsFormat.cost(parts.reduce(0) { $0 + ($1.costUSD ?? 0) })
+        }
+    }
+
+    /// One growth row as drawn: the Bash row carries its split.
+    struct GrowthLine: Equatable {
+        let name: String
+        let amount: Double
+        let value: String
+        let share: String
+        var split: [Self] = []
+    }
+
+    /// The growth rows in `unit`, largest first by tokens; shares are of the
+    /// whole growth (tokens or cost), the Bash split's too.
+    static func growthLines(_ growth: [AgentGrowthRow], unit: Unit) -> [GrowthLine] {
+        let totalCost = growth.reduce(0) { $0 + ($1.costUSD ?? 0) }
+        let totalTokens = growth.reduce(Int64(0)) { $0 + $1.tokens }
+        func line(_ name: String, tokens: Int64, cost: Double, tokenShare: Double) -> GrowthLine {
+            switch unit {
+            case .tokens:
+                GrowthLine(name: name, amount: Double(tokens), value: AgentAnalyticsFormat.tokens(tokens),
+                           share: AgentAnalyticsFormat.share(tokenShare))
+            case .cost:
+                GrowthLine(name: name, amount: cost, value: AgentAnalyticsFormat.cost(cost),
+                           share: AgentAnalyticsFormat.share(totalCost > 0 ? cost / totalCost : 0))
+            }
+        }
+        return growth.sorted { $0.tokens > $1.tokens }.map { row in
+            var out = line(AgentAnalyticsFormat.label(growthSource: row.source), tokens: row.tokens,
+                           cost: row.costUSD ?? 0, tokenShare: row.share)
+            out.split = (row.split ?? []).map { part in
+                line(AgentAnalyticsFormat.label(bashSplit: part.kind), tokens: part.tokens, cost: part.costUSD,
+                     tokenShare: totalTokens > 0 ? Double(part.tokens) / Double(totalTokens) : 0)
+            }
+            return out
+        }
+    }
+
+    /// An amount in `unit`: "45.6M" tokens or "$3.25".
+    private func amountText(_ amount: Double) -> String {
+        unit == .tokens ? AgentAnalyticsFormat.tokens(Int64(amount)) : AgentAnalyticsFormat.cost(amount)
+    }
+
     /// The six largest growth sources as bar rows; the rest folded.
     private func growthRows(_ growth: [AgentGrowthRow]) -> some View {
-        let sorted = growth.sorted { $0.tokens > $1.tokens }
-        let (shown, rest) = AgentAnalyticsFormat.fold(sorted, keep: Self.shownGrowth)
-        let largest = sorted.first?.tokens ?? 0
-        let total = sorted.reduce(0) { $0 + $1.tokens }
-        let row = { (item: AgentGrowthRow) in
-            AgentGrowthRowView(name: AgentAnalyticsFormat.label(growthSource: item.source), tokens: item.tokens,
-                               share: item.share, largest: largest)
-        }
+        let lines = Self.growthLines(growth, unit: unit)
+        let (shown, rest) = AgentAnalyticsFormat.fold(lines, keep: Self.shownGrowth)
+        let largest = lines.map(\.amount).max() ?? 0
+        let total = unit == .tokens
+            ? Double(growth.reduce(0) { $0 + $1.tokens }) : growth.reduce(0) { $0 + ($1.costUSD ?? 0) }
+        let restAmount = amountText(rest.reduce(0) { $0 + $1.amount })
         return VStack(alignment: .leading, spacing: Spacing.compact) {
-            Text("Growth during sessions · \(AgentAnalyticsFormat.tokens(total))")
+            Text("Growth during sessions · \(amountText(total))")
                 .font(.caption).foregroundStyle(.secondary)
             LazyVStack(alignment: .leading, spacing: Spacing.compact) {
-                ForEach(Array(shown.enumerated()), id: \.offset) { _, item in row(item) }
+                ForEach(Array(shown.enumerated()), id: \.offset) { _, line in AgentGrowthLineView(line: line, largest: largest) }
             }
             if !rest.isEmpty {
-                DisclosureGroup("\(rest.count) more \(rest.count == 1 ? "source" : "sources") · "
-                    + AgentAnalyticsFormat.tokens(rest.reduce(0) { $0 + $1.tokens })) {
+                DisclosureGroup("\(rest.count) more \(rest.count == 1 ? "source" : "sources") · \(restAmount)") {
                     LazyVStack(alignment: .leading, spacing: Spacing.compact) {
-                        ForEach(Array(rest.enumerated()), id: \.offset) { _, item in row(item) }
+                        ForEach(Array(rest.enumerated()), id: \.offset) { _, line in
+                            AgentGrowthLineView(line: line, largest: largest)
+                        }
                     }
                     .padding(.top, Spacing.small)
                 }
@@ -123,5 +204,59 @@ struct AgentAnalyticsContextView: View {
         if disk.claudeMDBytes > 0 { parts.append("CLAUDE.md: \(disk.claudeMDLines) lines, \(bytes(disk.claudeMDBytes))") }
         if disk.rulesBytes > 0 { parts.append("rules \(bytes(disk.rulesBytes))") }
         return parts.joined(separator: " · ")
+    }
+}
+
+/// A growth row; one with a split (Bash) opens into its parts, each bar
+/// scaled to the row.
+struct AgentGrowthLineView: View {
+    let line: AgentAnalyticsContextView.GrowthLine
+    let largest: Double
+    @State private var open = false
+
+    var body: some View {
+        if line.split.isEmpty {
+            row(line, largest: largest)
+        } else {
+            DisclosureGroup(isExpanded: $open) {
+                ForEach(Array(line.split.enumerated()), id: \.offset) { _, part in
+                    row(part, largest: line.amount, nested: true).foregroundStyle(.secondary)
+                }
+            } label: {
+                row(line, largest: largest, chevron: open ? .open : .closed)
+            }
+            .disclosureGroupStyle(AgentGrowthDisclosureStyle())
+        }
+    }
+
+    private func row(
+        _ line: AgentAnalyticsContextView.GrowthLine,
+        largest: Double,
+        chevron: AgentGrowthRowView.Chevron = .none,
+        nested: Bool = false
+    ) -> some View {
+        AgentGrowthRowView(name: line.name, amount: line.amount, largest: largest, value: line.value,
+                           share: line.share, chevron: chevron, nested: nested)
+    }
+}
+
+/// The Bash row's disclosure without the system indent, so its bar lines
+/// up with the rows around it; the row itself carries the chevron.
+private struct AgentGrowthDisclosureStyle: DisclosureGroupStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        VStack(alignment: .leading, spacing: Spacing.compact) {
+            Button {
+                withAnimation(.snappy) { configuration.isExpanded.toggle() }
+            } label: {
+                configuration.label.contentShape(Rectangle())
+            }
+            // The row itself is the control: a kit style's plate and padding
+            // would push its bar out of line with the rows around it.
+            .buttonStyle(.plain)
+            .accessibilityHint(configuration.isExpanded ? "Hides the split" : "Shows the split")
+            if configuration.isExpanded {
+                configuration.content
+            }
+        }
     }
 }

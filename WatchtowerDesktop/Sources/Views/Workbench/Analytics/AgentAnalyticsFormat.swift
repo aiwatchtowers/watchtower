@@ -119,6 +119,12 @@ enum AgentAnalyticsFormat {
         ][raw] ?? toolName(raw)
     }
 
+    /// A part of the Bash growth row (`context.growth[].split`); an unknown
+    /// one as sent.
+    static func label(bashSplit raw: String) -> String {
+        ["code_read": "code read (cat, sed, grep, …)", "other": "tests, builds, git"][raw] ?? raw
+    }
+
     /// An error class's name (`internal/agentlog/claude_tools.go`); an
     /// unknown one as sent.
     static func label(errorClass raw: String) -> String {

@@ -18,6 +18,7 @@ private final class AnalyticsActionLog {
     var tunes = 0
     var tuneOn = false
     var retries = 0
+    var histories = 0
     var asksWaiting = true
 
     var actions: AgentAnalyticsActions {
@@ -30,6 +31,7 @@ private final class AnalyticsActionLog {
             tune: { self.tunes += 1 },
             tuneOn: tuneOn,
             retry: { self.retries += 1 },
+            openHistory: { self.histories += 1 },
             asksWaiting: asksWaiting
         )
     }
@@ -1026,5 +1028,70 @@ final class AgentAnalyticsPaneViewTests: XCTestCase {
         XCTAssertEqual(target("review_round", "round:4"), .text("review round"))
         XCTAssertEqual(target("chat", "c9"), .text("chat"))
         XCTAssertEqual(target("suggestion", "sg:2"), .text("suggestion"))
+    }
+
+    // MARK: - Spend (#3124)
+
+    /// An older CLI sends no `spend`: none of the new cards (F9).
+    func testNoSpendShowsNoneOfTheNewCards() throws {
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: Self.fixture("agent-report-overview")) as? [String: Any])
+        json["spend"] = nil
+        let old = try JSONDecoder().decode(AgentReportOverview.self, from: JSONSerialization.data(withJSONObject: json))
+        let view = overviewView(.overview(old, staleError: nil))
+        XCTAssertThrowsError(try view.inspect().find(AgentAnalyticsSpendView.self))
+        XCTAssertThrowsError(try view.inspect().find(AgentAnalyticsWatchtowerCostView.self))
+    }
+
+    func testSpendShowsTheNewCards() throws {
+        let view = overviewView(.overview(try Self.overview(), staleError: nil))
+        XCTAssertNoThrow(try view.inspect().find(AgentAnalyticsSpendView.self))
+        XCTAssertNoThrow(try view.inspect().find(AgentAnalyticsWatchtowerCostView.self))
+    }
+
+    func testHistoryButtonOpensHistory() throws {
+        let log = AnalyticsActionLog()
+        try overviewView(.overview(try Self.overview(), staleError: nil), log: log).inspect().find(button: "History…").tap()
+        XCTAssertEqual(log.histories, 1)
+    }
+
+    /// The Context block with a Bash growth row split in two, with costs.
+    private static func bashContext() throws -> AgentContextReport {
+        let json = #"""
+        {"facts_sessions":2,"sessions":2,
+         "baseline":{"tokens":9000,"parts":[{"part":"instructions","tokens":9000,"share":1,"cost_usd":2.0}]},
+         "growth":[{"source":"Bash","tokens":45600000,"share":0.8,"cost_usd":3.25,
+                    "split":[{"kind":"code_read","tokens":31400000,"cost_usd":2.25},
+                             {"kind":"other","tokens":14200000,"cost_usd":1.0}]},
+                   {"source":"Read","tokens":11400000,"share":0.2,"cost_usd":0.75}]}
+        """#
+        return try JSONDecoder().decode(AgentContextReport.self, from: Data(json.utf8))
+    }
+
+    func testContextSwitchFlipsTheBashRowFromTokensToCost() throws {
+        let actions = AnalyticsActionLog().actions
+        let tokens = try texts(AgentAnalyticsContextView(context: try Self.bashContext(), actions: actions, unit: .tokens))
+        for line in ["Bash", "45.6M", "code read (cat, sed, grep, …)", "31.4M", "tests, builds, git", "14.2M",
+                     "At session start · 9.0k", "Growth during sessions · 57.0M"] {
+            XCTAssertTrue(tokens.contains(line), "\(line): \(tokens)")
+        }
+        XCTAssertFalse(tokens.contains("$3.25"), "\(tokens)")
+        let cost = try texts(AgentAnalyticsContextView(context: try Self.bashContext(), actions: actions, unit: .cost))
+        for line in ["Bash", "$3.25", "81%", "$2.25", "56%", "$1.00", "25%",
+                     "At session start · $2.00", "Growth during sessions · $4.00"] {
+            XCTAssertTrue(cost.contains(line), "\(line): \(cost)")
+        }
+        XCTAssertFalse(cost.contains("45.6M"), "\(cost)")
+    }
+
+    /// An older CLI sends no costs: no switch.
+    func testContextSwitchHiddenWithoutCosts() throws {
+        let actions = AnalyticsActionLog().actions
+        let withCost = AgentAnalyticsContextView(context: try Self.bashContext(), actions: actions)
+        XCTAssertNoThrow(try withCost.inspect().find(KitSegmentedPicker<AgentAnalyticsContextView.Unit>.self))
+        let old = try JSONDecoder().decode(AgentContextReport.self, from: Data(#"""
+        {"facts_sessions":2,"sessions":2,"growth":[{"source":"Read","tokens":50,"share":1}]}
+        """#.utf8))
+        let without = AgentAnalyticsContextView(context: old, actions: actions)
+        XCTAssertThrowsError(try without.inspect().find(KitSegmentedPicker<AgentAnalyticsContextView.Unit>.self))
     }
 }

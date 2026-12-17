@@ -1,0 +1,248 @@
+import Charts
+import SwiftUI
+import WatchtowerCore
+
+/// Two cards side by side: "Where the money goes" (a donut of the period's
+/// cost by category, adding up to the Cost tile) and "Cache written again"
+/// (columns by cache-write reason). A period with no spend shows one empty
+/// state instead (spec §6, D15, D18).
+struct AgentAnalyticsSpendView: View {
+    let spend: AgentSpend
+    /// The Cost tile's figure, drawn in the donut's middle.
+    let totalCost: Double
+
+    /// One sector of the donut.
+    struct Slice: Equatable {
+        let key: String
+        let label: String
+        let usd: Double
+    }
+
+    /// One cache-write column.
+    struct Column: Equatable {
+        let reason: String
+        let label: String
+        let writes: Int
+        let tokens: Int64
+        let usd: Double
+    }
+
+    /// The donut's order (the mockup's legend): Work, Output, Instructions,
+    /// Tooling, then "Not measured" only when above zero (D15).
+    static func slices(_ categories: AgentSpendCategories) -> [Slice] {
+        var slices = [
+            Slice(key: "work", label: "Work", usd: categories.work),
+            Slice(key: "output", label: "Output", usd: categories.output),
+            Slice(key: "instructions", label: "Instructions", usd: categories.instructions),
+            Slice(key: "tooling", label: "Tooling", usd: categories.tooling)
+        ]
+        if categories.notMeasured > 0 {
+            slices.append(Slice(key: "not_measured", label: "Not measured", usd: categories.notMeasured))
+        }
+        return slices
+    }
+
+    /// The reasons in the spec's rule order, with their labels.
+    static let reasons: [(key: String, label: String)] = [
+        ("session_start", "Session start"), ("subagent_start", "Subagent start"),
+        ("after_compaction", "After compaction"), ("pause_1h", "Pause over 1 h"),
+        ("pause_5m", "Pause over 5 min"), ("new_content", "New content"), ("prefix_changed", "Prefix changed")
+    ]
+
+    /// The reasons with a write, in the spec's order (an unknown reason from
+    /// a newer CLI last, as sent); "Prefix changed" therefore only when
+    /// above zero (D18).
+    static func columns(_ rows: [AgentCacheWriteRow]) -> [Column] {
+        let rank = Dictionary(uniqueKeysWithValues: reasons.enumerated().map { ($1.key, $0) })
+        let label = Dictionary(uniqueKeysWithValues: reasons.map { ($0.key, $0.label) })
+        let order = { (item: (offset: Int, element: AgentCacheWriteRow)) in
+            (rank[item.element.reason] ?? reasons.count, item.offset)
+        }
+        return rows.enumerated()
+            .filter { $0.element.writes > 0 }
+            .sorted { order($0) < order($1) }
+            .map { item in
+                Column(reason: item.element.reason, label: label[item.element.reason] ?? item.element.reason,
+                       writes: item.element.writes, tokens: item.element.tokens, usd: item.element.costUSD)
+            }
+    }
+
+    /// A column's hover line: "9,820 writes · 1.2M tokens".
+    static func tooltip(_ column: Column) -> String {
+        "\(column.writes.formatted()) \(column.writes == 1 ? "write" : "writes") · "
+            + "\(AgentAnalyticsFormat.tokens(column.tokens)) tokens"
+    }
+
+    /// Nothing was spent in the period.
+    static func isEmpty(_ spend: AgentSpend) -> Bool {
+        slices(spend.categories).allSatisfy { $0.usd <= 0 } && columns(spend.cacheWrites).isEmpty
+    }
+
+    static let emptyCopy = EmptyStateCopy(
+        icon: "chart.pie", title: "No spend in this period",
+        landsHere: "Where the money goes shows once an agent session in this folder costs something.",
+        feature: nil, primaryAction: nil
+    )
+
+    var body: some View {
+        if Self.isEmpty(spend) {
+            FeatureEmptyState(copy: Self.emptyCopy, readiness: nil, syncLine: nil, turnOnError: nil,
+                              isTurningOn: false) { _ in }
+                .controlSize(.small)
+                .padding(Spacing.medium)
+                .frame(maxWidth: .infinity)
+                .card()
+        } else {
+            HStack(alignment: .top, spacing: Spacing.cozy) {
+                moneyCard
+                cacheCard
+            }
+        }
+    }
+
+    private var moneyCard: some View {
+        let slices = Self.slices(spend.categories)
+        let sum = slices.reduce(0) { $0 + $1.usd }
+        return VStack(alignment: .leading, spacing: Spacing.regular) {
+            title("Where the money goes")
+            HStack(spacing: Spacing.large) {
+                AgentSpendDonut(slices: slices, total: AgentAnalyticsFormat.cost(totalCost))
+                VStack(alignment: .leading, spacing: Spacing.compact) {
+                    ForEach(slices, id: \.key) { slice in
+                        HStack(spacing: Spacing.compact) {
+                            RoundedRectangle(cornerRadius: Radius.mark)
+                                .fill(AgentAnalyticsPalette.color(forCategory: slice.key))
+                                .frame(width: 10, height: 10)
+                                .accessibilityHidden(true)
+                            Text(slice.label).lineLimit(1)
+                            Spacer(minLength: Spacing.regular)
+                            Text("\(AgentAnalyticsFormat.cost(slice.usd)) · "
+                                + AgentAnalyticsFormat.share(sum > 0 ? slice.usd / sum : 0))
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        }
+                        .accessibilityElement(children: .combine)
+                    }
+                }
+                .font(.callout)
+            }
+            Text("Adds up to the Cost tile. Work = code, tool results, your turns.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .padding(Spacing.medium)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .card()
+    }
+
+    private var cacheCard: some View {
+        let columns = Self.columns(spend.cacheWrites)
+        let total = columns.reduce(0) { $0 + $1.usd }
+        return VStack(alignment: .leading, spacing: Spacing.regular) {
+            title("Cache written again · \(AgentAnalyticsFormat.cost(total))")
+            if columns.isEmpty {
+                Text("No cache writes in this period.").font(.callout).foregroundStyle(.secondary)
+            } else {
+                AgentCacheWriteColumns(columns: columns)
+            }
+        }
+        .padding(Spacing.medium)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .card()
+    }
+
+    private func title(_ text: String) -> some View {
+        Text(text).font(.subheadline.weight(.semibold)).accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// The cost donut: 180 pt, inner radius 0.62, the total in the middle.
+struct AgentSpendDonut: View {
+    let slices: [AgentAnalyticsSpendView.Slice]
+    let total: String
+
+    var body: some View {
+        Chart(slices, id: \.key) { slice in
+            SectorMark(angle: .value("Cost", slice.usd), innerRadius: .ratio(0.62), angularInset: 1)
+                .foregroundStyle(AgentAnalyticsPalette.color(forCategory: slice.key))
+        }
+        .chartLegend(.hidden)
+        .frame(width: 180, height: 180)
+        .overlay {
+            Text(total).font(.title3.weight(.semibold).monospacedDigit())
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(slices.map { "\($0.label) \(AgentAnalyticsFormat.cost($0.usd))" }.joined(separator: ", "))
+    }
+}
+
+/// The cache-write columns by cost; the caption under them gives the
+/// hovered column's count of writes and tokens.
+struct AgentCacheWriteColumns: View {
+    let columns: [AgentAnalyticsSpendView.Column]
+    @State private var hovered: String?
+
+    static let hoverHint = "Hover a column for the count of writes."
+
+    /// "Pause over 5 min" as two lines under its column, so neighbours
+    /// never run into each other.
+    static func axisLabel(_ label: String) -> String {
+        guard let space = label.firstIndex(of: " ") else { return label }
+        return label.replacingCharacters(in: space...space, with: "\n")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.regular) {
+            chart
+            Text(caption).font(.caption).foregroundStyle(.secondary).monospacedDigit()
+        }
+    }
+
+    private var caption: String {
+        guard let column = columns.first(where: { $0.label == hovered }) else { return Self.hoverHint }
+        return "\(column.label): \(AgentAnalyticsSpendView.tooltip(column))"
+    }
+
+    private var chart: some View {
+        Chart(columns, id: \.reason) { column in
+            BarMark(x: .value("Reason", column.label), y: .value("Cost", column.usd))
+                .foregroundStyle(AgentAnalyticsPalette.color(forCacheReason: column.reason))
+                .cornerRadius(Radius.mark)
+                .opacity(hovered == nil || hovered == column.label ? 1 : 0.6)
+                .annotation(position: .top, spacing: Spacing.tight) {
+                    Text(AgentAnalyticsFormat.cost(column.usd))
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+        }
+        .chartYAxis(.hidden)
+        .chartXAxis {
+            AxisMarks { value in
+                AxisValueLabel(centered: true, multiLabelAlignment: .center) {
+                    Text(Self.axisLabel(value.as(String.self) ?? ""))
+                        .multilineTextAlignment(.center)
+                        .lineLimit(2)
+                }
+            }
+        }
+        .chartOverlay { proxy in
+            Rectangle()
+                .fill(.clear)
+                .contentShape(Rectangle())
+                .onContinuousHover { phase in
+                    switch phase {
+                    case let .active(point): hovered = proxy.value(atX: point.x, as: String.self)
+                    case .ended: hovered = nil
+                    }
+                }
+        }
+        .frame(height: 150)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibilitySummary)
+    }
+
+    private var accessibilitySummary: String {
+        columns
+            .map { "\($0.label) \(AgentAnalyticsFormat.cost($0.usd)), " + AgentAnalyticsSpendView.tooltip($0) }
+            .joined(separator: "; ")
+    }
+}
