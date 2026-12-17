@@ -10,31 +10,39 @@
 # (scripts/ci-pick-runner.sh); otherwise CI runs on GitHub-hosted runners.
 #
 # Run it as yourself (not root) with `gh` signed in as a repository admin (an
-# organization admin with the admin:org scope for --org); it asks for your
-# sudo password. Safe to run again: it creates what is missing,
+# organization admin with the admin:org scope for organization runners); it
+# asks for your sudo password. Safe to run again: it creates what is missing,
 # rewrites each runner's PATH, environment and LaunchAgent, and removes every
 # other actions-runner-* folder in ci's home (ci serves these runners only).
-# It also installs a LaunchDaemon (as ci) that trims ci's Go and
-# golangci-lint caches once a day, while no job runs (trim-ci-caches.sh, README.md "Cache trim").
-# It never starts a runner: ci's login does, so after a run that changed
-# anything, log ci out (while no job runs) and in again.
+# A runner stays registered where it is (a repository or the organization)
+# unless --move asks to move it. It also installs a LaunchDaemon (as ci) that
+# trims ci's Go and golangci-lint caches once a day, while no job runs
+# (trim-ci-caches.sh, README.md "Cache trim"). It never starts a runner:
+# ci's login does, so after a run that changed anything, log ci out (while no
+# job runs) and in again.
 #
-# Usage: scripts/ci-runner/setup-mac-runner.sh [--uninstall] [--repo OWNER/NAME]
-#            [--org ORG [--runnergroup GROUP]]
-#            [--xcode /Applications/Xcode.app] [--allow-open-home]
+# Usage: scripts/ci-runner/setup-mac-runner.sh [--uninstall]
+#            [--repo OWNER/NAME | --org ORG [--runnergroup GROUP] [--repo OWNER/NAME]]
+#            [--move] [--xcode /Applications/Xcode.app] [--allow-open-home]
 #
 #   --uninstall        stop, unregister and delete the runners and the
 #                      cache trim daemon and script (the ci user and its caches stay; the script prints how to
-#                      remove the user)
-#   --repo             repository the runners serve (default aiwatchtowers/watchtower);
-#                      with --org, only the public repository whose fork PR
-#                      approval policy the script sets
+#                      remove the user). Checks first that GitHub hands out a
+#                      remove token for every place a runner is registered
+#   --repo             register the runners to this repository (default
+#                      aiwatchtowers/watchtower when nothing is registered
+#                      yet); with --org, only the public repository whose fork
+#                      PR approval policy the script sets (its owner must be ORG)
 #   --org              register the runners at organization level instead, so
 #                      every repository the organization's runner group allows
-#                      can use them (README.md "Organization runners"). Runners
-#                      an earlier run registered elsewhere (to a repository, or
-#                      another organization) are unregistered there and
-#                      registered again in the same folders, keeping their _work
+#                      can use them (README.md "Organization runners")
+#   --move             move runners registered somewhere else (a repository,
+#                      or another organization) to --org / --repo: one at a
+#                      time, each is unregistered there and registered again
+#                      in the same folder, keeping its _work. Without --move
+#                      such runners stay where they are, and with neither
+#                      --org nor --repo the runners' current registration is
+#                      the target
 #   --runnergroup      with --org: the runner group to join (default: the
 #                      organization's Default group); applies when a runner is
 #                      registered, an already registered one stays in its group
@@ -44,16 +52,33 @@
 #                      other users (by default the script stops: the ci user
 #                      could read your ~/.config/watchtower and the live database)
 #
+# Before it unregisters or registers anything, it gets every token it will
+# need (the destination's registration token, a remove token for every place
+# a runner is leaving) and checks the --runnergroup exists; any failure stops
+# it with no runner changed.
+#
 # Compatible with bash 3.2 (macOS).
 set -euo pipefail
 
 REPO="aiwatchtowers/watchtower"
+REPO_SET=0
 ORG=""
 RUNNER_GROUP=""
+MOVE=0
 CI_USER="ci"
 XCODE_APP="/Applications/Xcode.app"
 ALLOW_OPEN_HOME=0
 UNINSTALL=0
+# Where the runners register: an organization or OWNER/NAME, the part of
+# https://github.com/<TARGET> that config.sh takes. Empty until --org/--repo
+# set it or infer_target reads it off the registered runners.
+TARGET=""
+# The run's plan, one line per runner folder: action|dir|current target|label
+# (plan_runners), and the tokens preflight got: "kind target token" lines.
+PLAN=""
+TOKENS=""
+# Runners this run (re-)registered: their LaunchAgents are not running.
+STOPPED=""
 
 # actions/runner release (osx-arm64). The checksum is the one in the
 # release notes (<!-- BEGIN SHA osx-arm64 -->); the runner updates itself
@@ -77,62 +102,98 @@ die() {
 }
 step() { echo "==> $*"; }
 
-while [ $# -gt 0 ]; do
+# need_value <flag> <argc> <value>: the flag's value, refused when missing or empty.
+need_value() {
+    [ "$2" -ge 2 ] && [ -n "$3" ] || die "$1 needs a value"
+}
+
+parse_args() {
+    while [ $# -gt 0 ]; do
+        case "$1" in
+        --uninstall) UNINSTALL=1 ;;
+        --move) MOVE=1 ;;
+        --repo)
+            need_value "$1" $# "${2:-}"
+            REPO=$2
+            REPO_SET=1
+            shift
+            ;;
+        --org)
+            need_value "$1" $# "${2:-}"
+            ORG=$2
+            shift
+            ;;
+        --runnergroup)
+            need_value "$1" $# "${2:-}"
+            RUNNER_GROUP=$2
+            shift
+            ;;
+        --xcode)
+            need_value "$1" $# "${2:-}"
+            XCODE_APP=$2
+            shift
+            ;;
+        --allow-open-home) ALLOW_OPEN_HOME=1 ;;
+        -h | --help)
+            sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed '$d; s/^# \{0,1\}//'
+            exit 0
+            ;;
+        *) die "unknown argument: $1 (see --help)" ;;
+        esac
+        shift
+    done
+}
+
+# GitHub's charsets: a user or organization name is letters, digits and
+# hyphens, not starting with one (39 at most); a repository name is letters,
+# digits, '.', '_' and '-' (100 at most), never "." or "..".
+valid_owner() {
     case "$1" in
-    --uninstall) UNINSTALL=1 ;;
-    --repo)
-        [ $# -ge 2 ] || die "--repo needs a value"
-        REPO=$2
-        shift
-        ;;
-    --org)
-        [ $# -ge 2 ] || die "--org needs a value"
-        ORG=$2
-        shift
-        ;;
-    --runnergroup)
-        [ $# -ge 2 ] || die "--runnergroup needs a value"
-        RUNNER_GROUP=$2
-        shift
-        ;;
-    --xcode)
-        [ $# -ge 2 ] || die "--xcode needs a value"
-        XCODE_APP=$2
-        shift
-        ;;
-    --allow-open-home) ALLOW_OPEN_HOME=1 ;;
-    -h | --help)
-        sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'
-        exit 0
-        ;;
-    *) die "unknown argument: $1 (see --help)" ;;
+    '' | -* | *[!A-Za-z0-9-]*) return 1 ;;
     esac
-    shift
-done
+    [ "${#1}" -le 39 ]
+}
+valid_repo_name() {
+    case "$1" in
+    '' | . | .. | *[!A-Za-z0-9._-]*) return 1 ;;
+    esac
+    [ "${#1}" -le 100 ]
+}
+# valid_target <ORG | OWNER/NAME>
+valid_target() {
+    case "$1" in
+    */*/*) return 1 ;;
+    */*) valid_owner "${1%%/*}" && valid_repo_name "${1#*/}" ;;
+    *) valid_owner "$1" ;;
+    esac
+}
 
-case "$REPO" in
-*/*/* | /* | */ | *[!A-Za-z0-9._/-]*) die "--repo must be OWNER/NAME, not $REPO" ;;
-*/*) ;;
-*) die "--repo must be OWNER/NAME, not $REPO" ;;
-esac
-case "$ORG" in
-*[!A-Za-z0-9-]*) die "--org must be an organization name, not $ORG" ;;
-esac
-[ -z "$RUNNER_GROUP" ] || [ -n "$ORG" ] || die "--runnergroup needs --org (runner groups are organization-level)"
+validate_args() {
+    case "$REPO" in
+    */*) valid_target "$REPO" || die "--repo must be OWNER/NAME, not $REPO" ;;
+    *) die "--repo must be OWNER/NAME, not $REPO" ;;
+    esac
+    [ -z "$ORG" ] || valid_owner "$ORG" || die "--org must be an organization name, not $ORG"
+    [ -z "$RUNNER_GROUP" ] || [ -n "$ORG" ] || die "--runnergroup needs --org (runner groups are organization-level)"
+    if [ -n "$ORG" ] && [ "$REPO_SET" -eq 1 ] &&
+        [ "$(lower "${REPO%%/*}")" != "$(lower "$ORG")" ]; then
+        die "--repo $REPO is not in organization $ORG"
+    fi
+    if [ -n "$ORG" ]; then
+        TARGET=$ORG
+    elif [ "$REPO_SET" -eq 1 ]; then
+        TARGET=$REPO
+    fi
+    [ "$MOVE" -eq 0 ] || [ -n "$TARGET" ] || die "--move needs --org or --repo (where to move the runners)"
+}
 
-# Where the runners register: an organization (--org) or one repository.
-# TARGET is the part of https://github.com/<TARGET> that config.sh takes.
-if [ -n "$ORG" ]; then
-    TARGET=$ORG
-else
-    TARGET=$REPO
-fi
-
-[ "$(uname -s)" = Darwin ] || die "macOS only"
-[ "$(uname -m)" = arm64 ] || die "Apple silicon only (the runner download is osx-arm64)"
-[ "$(id -u)" -ne 0 ] || die "run it as yourself, not with sudo"
-command -v gh >/dev/null || die "gh is not installed"
-gh auth status >/dev/null 2>&1 || die "gh is not signed in (gh auth login)"
+check_platform() {
+    [ "$(uname -s)" = Darwin ] || die "macOS only"
+    [ "$(uname -m)" = arm64 ] || die "Apple silicon only (the runner download is osx-arm64)"
+    [ "$(id -u)" -ne 0 ] || die "run it as yourself, not with sudo"
+    command -v gh >/dev/null || die "gh is not installed"
+    gh auth status >/dev/null 2>&1 || die "gh is not signed in (gh auth login)"
+}
 
 # Commands as the ci user, with its own HOME.
 as_ci() { sudo -u "$CI_USER" -H "$@"; }
@@ -150,11 +211,10 @@ ci_home() {
     dscl . -read "/Users/$CI_USER" NFSHomeDirectory 2>/dev/null | awk '{print $2}'
 }
 
-# runner_token <registration-token|remove-token> [target]: a one-time token
-# from GitHub for an organization (no slash) or a repository (OWNER/NAME);
-# target defaults to TARGET.
+# runner_token <registration-token|remove-token> <target>: a one-time token
+# from GitHub for an organization (no slash) or a repository (OWNER/NAME).
 runner_token() {
-    local target=${2:-$TARGET}
+    local target=$2
     case "$target" in
     */*) gh api -X POST "repos/$target/actions/runners/$1" --jq .token ;;
     *) gh api -X POST "orgs/$target/actions/runners/$1" --jq .token ;;
@@ -163,19 +223,53 @@ runner_token() {
 
 # GitHub owner and repository names are case-insensitive (bash 3.2 has no ${x,,}).
 lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
+same_target() { [ "$(lower "$1")" = "$(lower "$2")" ]; }
 
 # registered_target <dir>: the organization or OWNER/NAME a runner folder is
 # registered to, from the gitHubUrl its .runner file records (empty when the
-# folder is not registered or the URL is not a github.com one).
+# folder is not registered, or the URL is not a github.com one naming a valid
+# organization or repository).
 registered_target() {
-    local dir=$1 url
+    local dir=$1 url target
     sudo test -f "$dir/.runner" || return 0
     url=$(sudo cat "$dir/.runner" | tr -d '\r' |
         sed -n 's/.*"gitHubUrl"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)
     url=${url%/}
     case "$url" in
-    https://github.com/?*) echo "${url#https://github.com/}" ;;
+    https://github.com/?*) target=${url#https://github.com/} ;;
+    *) return 0 ;;
     esac
+    if valid_target "$target"; then
+        echo "$target"
+    fi
+}
+
+# cached_token <kind> <target>: the token preflight got (empty when none).
+cached_token() {
+    local want line
+    want="$1 $(lower "$2") "
+    while IFS= read -r line; do
+        case "$line" in
+        "$want"*)
+            printf '%s' "${line#"$want"}"
+            return 0
+            ;;
+        esac
+    done <<<"$TOKENS"
+}
+
+# need_token <registration-token|remove-token> <target>: gets the token now
+# and keeps it for the run (a token lasts an hour); stops when GitHub refuses.
+need_token() {
+    local tok
+    [ -z "$(cached_token "$1" "$2")" ] || return 0
+    if ! tok=$(runner_token "$1" "$2") || [ -z "$tok" ] || [ "$tok" = null ]; then
+        case "$2" in
+        */*) die "GitHub gave no $1 for $2 (gh must be signed in as an admin of that repository); no runner was changed" ;;
+        *) die "GitHub gave no $1 for organization $2 (gh must be signed in as its admin, with the admin:org scope: gh auth refresh -h github.com -s admin:org); no runner was changed" ;;
+        esac
+    fi
+    TOKENS="$TOKENS$1 $(lower "$2") $tok"$'\n'
 }
 
 # runner_config <dir> <token> <config.sh args...>: the token travels in the
@@ -229,9 +323,12 @@ unregister_runner() {
     fi
     sudo test -f "$dir/.runner" || return 0
     target=$(registered_target "$dir")
-    if [ -n "$target" ] && token=$(runner_token remove-token "$target") &&
-        runner_config "$dir" "$token" remove; then
-        return 0
+    if [ -n "$target" ]; then
+        token=$(cached_token remove-token "$target")
+        [ -n "$token" ] || token=$(runner_token remove-token "$target") || token=""
+        if [ -n "$token" ] && runner_config "$dir" "$token" remove; then
+            return 0
+        fi
     fi
     echo "   could not unregister wt-mac-$name from ${target:-its repository or organization};"
     echo "   remove it there under Settings → Actions → Runners"
@@ -268,7 +365,7 @@ remove_trim_daemon() {
 # depend on this checkout.
 install_trim_daemon() {
     local home=$1 here script tmp
-    here=$(cd "$(dirname "$0")" && pwd)
+    here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
     script="$home/bin/trim-ci-caches.sh"
     step "installing the daily cache trim ($TRIM_PLIST)"
     as_ci mkdir -p "$home/bin"
@@ -310,14 +407,23 @@ PLIST
 }
 
 uninstall() {
-    local home uid dir
+    local home uid dir action old
     home=$(ci_home)
-    remove_trim_daemon "$home"
-    [ -n "$home" ] || die "no user $CI_USER"
-    uid=$(id -u "$CI_USER")
+    if [ -z "$home" ]; then
+        remove_trim_daemon
+        die "no user $CI_USER"
+    fi
+    PLAN=""
     while IFS= read -r dir; do
-        [ -n "$dir" ] && remove_runner "$uid" "$dir"
-    done <<< "$(runner_dirs "$home")"
+        [ -n "$dir" ] || continue
+        PLAN="${PLAN}remove|$dir|$(registered_target "$dir")|"$'\n'
+    done <<<"$(runner_dirs "$home")"
+    preflight
+    remove_trim_daemon "$home"
+    uid=$(id -u "$CI_USER")
+    while IFS='|' read -r action dir old _; do
+        [ "$action" != remove ] || remove_runner "$uid" "$dir"
+    done <<<"$PLAN"
     remove_trim_daemon
     echo
     echo "Runners removed. The $CI_USER user and its caches are still there; to delete them:"
@@ -384,16 +490,117 @@ check_org_access() {
     fi
 }
 
-# Fork PRs could ask for the self-hosted runners in their own ci.yml: make
-# every outside contributor's workflow wait for an approval. With --org the
-# setting stays per repository: it is set on --repo (the public one).
+# Fork PRs could ask for the self-hosted runners in their own ci.yml (the
+# picker cannot stop that): make every outside contributor's workflow wait
+# for an approval. Set on --repo (the public one) and, for organization
+# runners, on the organization too (GitHub has the same setting there).
 require_fork_approval() {
     step "requiring approval for every outside contributor's fork PR workflow"
     if ! gh api -X PUT "repos/$REPO/actions/permissions/fork-pr-contributor-approval" \
         -f approval_policy=all_external_contributors >/dev/null; then
-        die "could not set the fork PR approval policy; set it by hand (README.md, step 6) and run again"
+        die "could not set the fork PR approval policy on $REPO; set it by hand (README.md, step 6) and run again"
+    fi
+    [ -n "$ORG" ] || return 0
+    if ! gh api -X PUT "orgs/$ORG/actions/permissions/fork-pr-contributor-approval" \
+        -f approval_policy=all_external_contributors >/dev/null; then
+        echo "warning: could not set $ORG's own fork PR approval policy ($REPO's is set);"
+        echo "   set it under Organization settings → Actions → General (README.md \"Organization runners\")"
     fi
 }
+
+# check_runner_group: with --runnergroup, the group must exist in ORG.
+check_runner_group() {
+    [ -n "$RUNNER_GROUP" ] || return 0
+    local names
+    names=$(gh api --paginate "orgs/$ORG/actions/runner-groups?per_page=100" \
+        --jq '.runner_groups[].name') ||
+        die "could not list $ORG's runner groups; no runner was changed"
+    grep -qxF -- "$RUNNER_GROUP" <<<"$names" ||
+        die "$ORG has no runner group named $RUNNER_GROUP (create it under Organization settings → Actions → Runner groups); no runner was changed"
+}
+
+# infer_target <home>: with neither --org nor --repo, the runners stay where
+# they are registered (all in one place, or the script stops); with nothing
+# registered yet, the default repository.
+infer_target() {
+    local home=$1 entry t found=""
+    [ -z "$TARGET" ] || return 0
+    if [ -n "$home" ]; then
+        for entry in $INSTANCES; do
+            t=$(registered_target "$home/actions-runner-${entry%%:*}")
+            [ -n "$t" ] || continue
+            if [ -z "$found" ]; then
+                found=$t
+            elif ! same_target "$t" "$found"; then
+                die "the runners are registered to both $found and $t; say where they belong with --org ORG or --repo OWNER/NAME, and --move"
+            fi
+        done
+    fi
+    TARGET=${found:-$REPO}
+    case "$TARGET" in
+    */*) ;;
+    *) ORG=$TARGET ;;
+    esac
+    [ -z "$found" ] || echo "   the runners stay registered to $TARGET (--org or --repo with --move moves them)"
+}
+
+# plan_runners <home>: what this run does with each runner folder, into PLAN:
+#   remove   a folder INSTANCES no longer lists
+#   register not registered yet
+#   keep     registered to TARGET
+#   move     registered elsewhere, and --move given
+#   stay     registered elsewhere, no --move: left there
+#   foreign  .runner names no github.com organization or repository: left as is
+plan_runners() {
+    local home=$1 dir entry current action
+    PLAN=""
+    while IFS= read -r dir; do
+        [ -n "$dir" ] || continue
+        case " $INSTANCES " in
+        *" ${dir##*/actions-runner-}:"*) continue ;;
+        esac
+        PLAN="${PLAN}remove|$dir|$(registered_target "$dir")|"$'\n'
+    done <<<"$(runner_dirs "$home")"
+    for entry in $INSTANCES; do
+        dir="$home/actions-runner-${entry%%:*}"
+        current=""
+        if ! sudo test -f "$dir/.runner"; then
+            action=register
+        else
+            current=$(registered_target "$dir")
+            if [ -z "$current" ]; then
+                action=foreign
+            elif same_target "$current" "$TARGET"; then
+                action=keep
+            elif [ "$MOVE" -eq 1 ]; then
+                action=move
+            else
+                action=stay
+            fi
+        fi
+        PLAN="${PLAN}$action|$dir|$current|${entry#*:}"$'\n'
+    done
+}
+
+# preflight: gets every token PLAN needs — a remove token for each place a
+# runner leaves, the registration token for TARGET — and checks the runner
+# group, before anything changes. Any failure stops the script.
+preflight() {
+    local action dir old need_reg=0
+    while IFS='|' read -r action dir old _; do
+        case "$action" in
+        register | move) need_reg=1 ;;
+        esac
+        case "$action" in
+        remove | move) [ -z "$old" ] || need_token remove-token "$old" ;;
+        esac
+    done <<<"$PLAN"
+    if [ "$need_reg" -eq 1 ]; then
+        check_runner_group
+        need_token registration-token "$TARGET"
+    fi
+}
+
 
 # The runner reads PATH from .path and extra variables from .env at start.
 write_runner_env() {
@@ -418,79 +625,103 @@ download_runner() {
     echo "$tarball"
 }
 
+# register_runner <dir> <name> <label> <tarball>: registers one runner folder
+# to TARGET with the token preflight got.
+register_runner() {
+    local dir=$1 name=$2 label=$3 tarball=$4 token
+    local -a group=()
+    [ -z "$RUNNER_GROUP" ] || group=(--runnergroup "$RUNNER_GROUP")
+    step "registering wt-mac-$name ($label) to $TARGET"
+    as_ci mkdir -p "$dir"
+    # A folder kept from an earlier registration has the runner already
+    # (possibly self-updated past RUNNER_VERSION).
+    as_ci test -f "$dir/config.sh" || as_ci tar xzf "$tarball" -C "$dir"
+    token=$(cached_token registration-token "$TARGET")
+    [ -n "$token" ] || die "no registration token for $TARGET"
+    runner_config "$dir" "$token" --unattended --replace \
+        --url "https://github.com/$TARGET" --name "wt-mac-$name" \
+        --labels "$label" --work _work ${group[@]+"${group[@]}"}
+    STOPPED="$STOPPED wt-mac-$name"
+}
+
+# configure_runner <dir> <name> <runner path>: environment and Aqua LaunchAgent.
+configure_runner() {
+    local dir=$1 name=$2 runner_path=$3 plist
+    write_runner_env "$dir" "$runner_path"
+    as_ci test -f "$dir/.service" || in_dir_as_ci "$dir" ./svc.sh install >/dev/null
+    plist=$(service_plist "$dir")
+    [ -n "$plist" ] || die "svc.sh left no LaunchAgent for wt-mac-$name"
+    aqua_agent "$plist"
+    echo "   wt-mac-$name: loaded at $CI_USER's login, in its Aqua session"
+}
+
+# apply_runners <uid> <tarball> <runner path>: carries PLAN out. A move is
+# one runner at a time (unregister, then register again), so a failure part
+# way leaves at most one runner down.
+apply_runners() {
+    local uid=$1 tarball=$2 runner_path=$3 action dir old label name
+    while IFS='|' read -r action dir old label; do
+        [ "$action" != remove ] || remove_runner "$uid" "$dir"
+    done <<<"$PLAN"
+    while IFS='|' read -r action dir old label; do
+        name=${dir##*/actions-runner-}
+        case "$action" in
+        '' | remove) continue ;;
+        move)
+            step "moving wt-mac-$name from $old to $TARGET"
+            unregister_runner "$uid" "$dir"
+            register_runner "$dir" "$name" "$label" "$tarball"
+            ;;
+        register) register_runner "$dir" "$name" "$label" "$tarball" ;;
+        stay) echo "   wt-mac-$name: registered to $old, left there (to move it to $TARGET: --move)" ;;
+        foreign) echo "   wt-mac-$name: no github.com URL in its .runner; left as it is" ;;
+        esac
+        configure_runner "$dir" "$name" "$runner_path"
+    done <<<"$PLAN"
+}
+
 install() {
+    local home="" uid brew_prefix runner_path tarball
     check_owner_home
+    # With the ci user there, everything that can fail on GitHub's side is
+    # checked before this Mac or GitHub's settings change.
+    if id "$CI_USER" >/dev/null 2>&1; then
+        home=$(ci_home)
+        [ -n "$home" ] && sudo test -d "$home" || home=""
+    fi
+    infer_target "$home"
     check_org_access
+    if [ -n "$home" ]; then
+        plan_runners "$home"
+        preflight
+    fi
     require_fork_approval
     ensure_user
     ensure_tools
+    if [ -z "$home" ]; then
+        home=$(ci_home)
+        plan_runners "$home"
+        preflight
+    fi
 
-    local home uid brew_prefix runner_path tarball entry name label dir plist token="" current
-    local -a group=()
-    [ -z "$RUNNER_GROUP" ] || group=(--runnergroup "$RUNNER_GROUP")
-    home=$(ci_home)
     uid=$(id -u "$CI_USER")
     brew_prefix=$(brew --prefix)
     runner_path="$brew_prefix/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
     tarball=$(download_runner "$home")
-
-    # A folder an earlier setup made that INSTANCES no longer lists.
-    while IFS= read -r dir; do
-        [ -n "$dir" ] || continue
-        case " $INSTANCES " in
-        *" ${dir##*/actions-runner-}:"*) ;;
-        *) remove_runner "$uid" "$dir" ;;
-        esac
-    done <<< "$(runner_dirs "$home")"
-
-    # A runner registered somewhere else (a repository before --org, or the
-    # other way round): unregister it there; the loop below registers it
-    # again in the same folder.
-    for entry in $INSTANCES; do
-        dir="$home/actions-runner-${entry%%:*}"
-        as_ci test -f "$dir/.runner" || continue
-        current=$(registered_target "$dir")
-        if [ -z "$current" ]; then
-            echo "   wt-mac-${entry%%:*}: no github.com URL in its .runner; left as it is"
-        elif [ "$(lower "$current")" != "$(lower "$TARGET")" ]; then
-            step "moving wt-mac-${entry%%:*} from $current to $TARGET"
-            unregister_runner "$uid" "$dir"
-        fi
-    done
-
-    for entry in $INSTANCES; do
-        name=${entry%%:*}
-        label=${entry#*:}
-        dir="$home/actions-runner-$name"
-        if ! as_ci test -f "$dir/.runner"; then
-            step "registering wt-mac-$name ($label) to $TARGET"
-            as_ci mkdir -p "$dir"
-            # A folder kept from an earlier registration has the runner
-            # already (possibly self-updated past RUNNER_VERSION).
-            as_ci test -f "$dir/config.sh" || as_ci tar xzf "$tarball" -C "$dir"
-            [ -n "$token" ] || token=$(runner_token registration-token)
-            runner_config "$dir" "$token" --unattended --replace \
-                --url "https://github.com/$TARGET" --name "wt-mac-$name" \
-                --labels "$label" --work _work ${group[@]+"${group[@]}"}
-        fi
-        write_runner_env "$dir" "$runner_path"
-        if ! as_ci test -f "$dir/.service"; then
-            in_dir_as_ci "$dir" ./svc.sh install >/dev/null
-        fi
-        plist=$(service_plist "$dir")
-        [ -n "$plist" ] || die "svc.sh left no LaunchAgent for wt-mac-$name"
-        aqua_agent "$plist"
-        echo "   wt-mac-$name: loaded at $CI_USER's login, in its Aqua session"
-    done
+    apply_runners "$uid" "$tarball" "$runner_path"
 
     install_trim_daemon "$home"
 
     echo
-    if gui_session "$uid"; then
-        echo "Runners installed. $CI_USER is logged in, so the runners still run the old way:"
-        echo "log $CI_USER out (while no job runs) and in again; its login starts them."
-    else
+    if ! gui_session "$uid"; then
         echo "Runners installed. They start when $CI_USER logs in."
+    elif [ -n "$STOPPED" ]; then
+        echo "Runners installed.$STOPPED: not running (registered by this run, their"
+        echo "LaunchAgents stopped or new); the others still run as $CI_USER's last login"
+        echo "loaded them. Log $CI_USER out (while no job runs) and in again: its login starts them all."
+    else
+        echo "Runners installed. $CI_USER is logged in, so the runners still run as its last"
+        echo "login loaded them: log $CI_USER out (while no job runs) and in again to apply this run."
     fi
     echo "Log in as $CI_USER with Fast User Switching, then switch back to your account"
     echo "without logging out of $CI_USER."
@@ -498,9 +729,19 @@ install() {
     echo "The rest of the checklist (the RUNNER_STATUS_TOKEN secret) is in scripts/ci-runner/README.md."
 }
 
-sudo -v || die "sudo is required"
-if [ "$UNINSTALL" -eq 1 ]; then
-    uninstall
-else
-    install
+main() {
+    parse_args "$@"
+    validate_args
+    check_platform
+    sudo -v || die "sudo is required"
+    if [ "$UNINSTALL" -eq 1 ]; then
+        uninstall
+    else
+        install
+    fi
+}
+
+# SETUP_MAC_RUNNER_LIB=1: only define the functions (scripts/tests source it).
+if [ "${SETUP_MAC_RUNNER_LIB:-0}" != 1 ]; then
+    main "$@"
 fi
