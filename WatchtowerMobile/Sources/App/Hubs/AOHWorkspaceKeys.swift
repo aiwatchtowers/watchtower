@@ -7,7 +7,8 @@ import WatchtowerSync
 /// phone's keyboxes `kb/<device id>/<epoch>` with its device agreement key, trusting the two hubs of the pair, and
 /// adds the epochs it lacks; the ring is kept in the Keychain (`AOHWorkspaceKeyRingStore`) so a relaunch, or a
 /// keybox the host deleted since, loses nothing. An epoch leaves only by `AOHKeyboxReader.retire` (older than every
-/// box of this phone the read still holds: the hosts dropped it) or by a Forget of the workspace.
+/// box of this phone the read opened: the hosts dropped it; a box that does not open moves nothing) or by a Forget of
+/// the workspace.
 ///
 /// Writer: the ring and its Keychain item are written only here, by `take` (from `refreshWorkspace`, after a read
 /// whose pair is still the one on the phone) and `forget` (from `forgetWorkspace`), both on the main actor, so two
@@ -68,12 +69,13 @@ final class AOHWorkspaceKeys {
         }
         let boxes = records.map { (name: $0.name, sealed: $0.sealed) }
         var next = ring
-        let added = AOHKeyboxReader.read(
+        let read = AOHKeyboxReader.read(
             boxes, member: identity.deviceID, recipients: [identity.agreement], writers: writers, into: &next
         ) { _, error in
             Self.logger.error("a workspace keybox was skipped: \(String(describing: error), privacy: .public)")
         }
-        let retired = AOHKeyboxReader.retire(boxes, member: identity.deviceID, ring: &next)
+        let added = read.added
+        let retired = AOHKeyboxReader.retire(opened: read.opened, ring: &next)
         if !added.isEmpty || !retired.isEmpty {
             ring = next
             unsaved = true

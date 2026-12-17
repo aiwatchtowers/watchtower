@@ -82,9 +82,22 @@ public enum AOHKeyboxReader {
         throw AOHKeyboxError.unopenable
     }
 
+    /// What one `read` did: the epochs it added to the ring, and the epochs of every keybox that opened (signed by
+    /// a trusted hub for this phone under its name, held or added or in conflict alike), which alone may move
+    /// `retire`.
+    public struct ReadResult: Equatable, Sendable {
+        public let added: [UInt32]
+        public let opened: [UInt32]
+
+        public init(added: [UInt32], opened: [UInt32]) {
+            self.added = added
+            self.opened = opened
+        }
+    }
+
     /// Adds every keybox of `member` among `records` (the peer zone's live records, zone-free names) to `ring`.
     /// Other records are skipped; a keybox that does not open is reported by name and left out, the rest still
-    /// open. Returns the epochs it added.
+    /// open.
     @discardableResult
     public static func read(
         _ records: [(name: String, sealed: Data)],
@@ -93,14 +106,16 @@ public enum AOHKeyboxReader {
         writers: [AOHKeyboxWriter],
         into ring: inout AOHWorkspaceKeyRing,
         failed: ((String, AOHKeyboxError) -> Void)? = nil
-    ) -> [UInt32] {
+    ) -> ReadResult {
         var added: [UInt32] = []
+        var opened: [UInt32] = []
         for record in records {
             guard let parsed = parseName(record.name), parsed.member == member else { continue }
             do {
                 let key = try open(
                     name: record.name, sealed: record.sealed, member: member, recipients: recipients, writers: writers
                 )
+                opened.append(key.epoch)
                 switch ring.key(epoch: key.epoch) {
                 case nil:
                     ring.add(key)
@@ -116,22 +131,19 @@ public enum AOHKeyboxReader {
                 failed?(record.name, .unopenable)
             }
         }
-        return added.sorted()
+        return ReadResult(added: added.sorted(), opened: opened.sorted())
     }
 
-    /// Drops from `ring` every epoch below the oldest one `member` still has a keybox of among `records` (a whole
-    /// read of the zone). A host deletes a member's boxes of the epochs it dropped (Go keeper, `EpochRetention`),
-    /// and it drops an epoch only once nothing is sealed under it, so an epoch older than every box left is one no
-    /// record needs. A read with no box of `member` at all (an unlink and regrant in between, a host not done
+    /// Drops from `ring` every epoch below the oldest of `opened`: the epochs of `member`'s keyboxes that opened in
+    /// a whole read of the zone (`read`'s `opened`). A host deletes a member's boxes of the epochs it dropped (Go
+    /// keeper, `EpochRetention`), and it drops an epoch only once nothing is sealed under it, so an epoch older than
+    /// every box left is one no record needs. Only an opened box counts: a record merely named `kb/<member>/<epoch>`
+    /// (forged, renamed, another hub's, unopenable) moves nothing, or a forged high epoch would drop every key below
+    /// it on every read. A read with no box of `member` opened (an unlink and regrant in between, a host not done
     /// writing) drops nothing. Returns the epochs it dropped.
     @discardableResult
-    public static func retire(
-        _ records: [(name: String, sealed: Data)],
-        member: UUID,
-        ring: inout AOHWorkspaceKeyRing
-    ) -> [UInt32] {
-        let boxed = records.compactMap { parseName($0.name) }.filter { $0.member == member }.map(\.epoch)
-        guard let oldest = boxed.min() else { return [] }
+    public static func retire(opened: [UInt32], ring: inout AOHWorkspaceKeyRing) -> [UInt32] {
+        guard let oldest = opened.min() else { return [] }
         let dropped = ring.keys.map(\.epoch).filter { $0 < oldest }
         for epoch in dropped { ring.remove(epoch: epoch) }
         return dropped

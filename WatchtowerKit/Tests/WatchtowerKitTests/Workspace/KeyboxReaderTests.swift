@@ -111,7 +111,7 @@ final class AOHKeyboxReaderTests: XCTestCase {
             all.filter { !$0.name.hasSuffix("/2") }, member: v.phone, recipients: [v.recipient], writers: [v.writer],
             into: &ring
         ) { failures[$0] = $1 }
-        XCTAssertEqual(first, [1])
+        XCTAssertEqual(first.added, [1])
         XCTAssertEqual(Set(failures.values), [.unopenable], "the forged and the renamed keybox are left out")
         XCTAssertThrowsError(try AOHLeaseRecord.open(sealed, ring: ring)) {
             XCTAssertEqual($0 as? AOHPeerRecordError, .unknownEpoch(2))
@@ -125,11 +125,11 @@ final class AOHKeyboxReaderTests: XCTestCase {
         let second = AOHKeyboxReader.read(
             all, member: v.phone, recipients: [v.recipient], writers: [v.writer], into: &ring
         )
-        XCTAssertEqual(second, [2])
+        XCTAssertEqual(second.added, [2])
         XCTAssertEqual(try AOHLeaseRecord.open(sealed, ring: ring), lease)
         XCTAssertEqual(
-            AOHKeyboxReader.read(all, member: v.phone, recipients: [v.recipient], writers: [v.writer], into: &ring), [],
-            "a second read adds nothing"
+            AOHKeyboxReader.read(all, member: v.phone, recipients: [v.recipient], writers: [v.writer], into: &ring),
+            AOHKeyboxReader.ReadResult(added: [], opened: [1, 2]), "a second read adds nothing; both boxes still open"
         )
     }
 
@@ -145,8 +145,35 @@ final class AOHKeyboxReaderTests: XCTestCase {
         let added = AOHKeyboxReader.read(
             all, member: v.phone, recipients: [v.recipient], writers: [v.writer], into: &ring
         ) { failures[$0] = $1 }
-        XCTAssertEqual(added, [2])
+        XCTAssertEqual(added.added, [2])
+        XCTAssertEqual(added.opened, [1, 2], "the conflicting box is still a genuine box of epoch 1")
         XCTAssertEqual(ring.key(epoch: 1), held)
         XCTAssertEqual(failures[AOHKeyboxReader.name(member: v.phone, epoch: 1)], .conflict)
+    }
+
+    /// A record merely named like a newer keybox (forged by another hub, renamed) never retires anything: only the
+    /// boxes that open count, so the held epochs stay, read after read.
+    func testAnUnopenableNewerBoxRetiresNothing() throws {
+        let v = try vectors()
+        let all = try records(v)
+        var ring = AOHWorkspaceKeyRing()
+        AOHKeyboxReader.read(all, member: v.phone, recipients: [v.recipient], writers: [v.writer], into: &ring)
+        XCTAssertEqual(ring.keys.map(\.epoch), [1, 2])
+
+        let forgedOnly = all.filter { $0.name.hasSuffix("/3") || $0.name.hasSuffix("/4") }
+        for _ in 0..<2 {
+            let read = AOHKeyboxReader.read(
+                forgedOnly, member: v.phone, recipients: [v.recipient], writers: [v.writer], into: &ring
+            )
+            XCTAssertEqual(read.opened, [])
+            XCTAssertEqual(AOHKeyboxReader.retire(opened: read.opened, ring: &ring), [])
+            XCTAssertEqual(ring.keys.map(\.epoch), [1, 2], "the forged epochs 3 and 4 drop nothing")
+        }
+
+        let withEpoch2 = all.filter { !$0.name.hasSuffix("/1") }
+        let read = AOHKeyboxReader.read(withEpoch2, member: v.phone, recipients: [v.recipient], writers: [v.writer], into: &ring)
+        XCTAssertEqual(read.opened, [2])
+        XCTAssertEqual(AOHKeyboxReader.retire(opened: read.opened, ring: &ring), [1], "the oldest opened box moves it")
+        XCTAssertEqual(ring.keys.map(\.epoch), [2])
     }
 }

@@ -35,17 +35,15 @@ final class AOHKeyRingStoreTests: XCTestCase {
         }
     }
 
-    /// Epochs below the oldest box of this phone go (the host dropped them); a read with none of its boxes drops
-    /// nothing; another member's boxes do not count.
-    func testRetireFollowsTheOldestBox() {
-        let phone = UUID()
-        let box = { (member: UUID, epoch: UInt32) in (name: AOHKeyboxReader.name(member: member, epoch: epoch), sealed: Data()) }
+    /// Epochs below the oldest opened box of this phone go (the host dropped them); a read with none of its boxes
+    /// opened drops nothing.
+    func testRetireFollowsTheOldestOpenedBox() {
         var ring = AOHWorkspaceKeyRing([key(1), key(2), key(3)])
-        XCTAssertEqual(AOHKeyboxReader.retire([box(UUID(), 3), ("lease", Data())], member: phone, ring: &ring), [])
-        XCTAssertEqual(ring.keys.map(\.epoch), [1, 2, 3], "no box of this phone: nothing dropped")
-        XCTAssertEqual(AOHKeyboxReader.retire([box(phone, 3), box(phone, 2), box(UUID(), 1)], member: phone, ring: &ring), [1])
+        XCTAssertEqual(AOHKeyboxReader.retire(opened: [], ring: &ring), [])
+        XCTAssertEqual(ring.keys.map(\.epoch), [1, 2, 3], "no box of this phone opened: nothing dropped")
+        XCTAssertEqual(AOHKeyboxReader.retire(opened: [3, 2], ring: &ring), [1])
         XCTAssertEqual(ring.keys.map(\.epoch), [2, 3])
-        XCTAssertEqual(AOHKeyboxReader.retire([box(phone, 2), box(phone, 3)], member: phone, ring: &ring), [], "idempotent")
+        XCTAssertEqual(AOHKeyboxReader.retire(opened: [2, 3], ring: &ring), [], "idempotent")
     }
 
     /// A removal record Go's `link.SealRemoval` wrote (a fixed key and time, produced by Go's `encoding/json` and
