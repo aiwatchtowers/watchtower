@@ -74,11 +74,8 @@ type Grants struct {
 }
 
 // Grant is the set of grants one write tool requires on a phone turn.
-// WatchmanPermissions adds Permissions when the call carries a `watchman`
-// argument (start_project_session hands the new session over).
 type Grant struct {
 	Grants
-	WatchmanPermissions bool
 }
 
 // ToolGrants is spec §6.6's table: what a phone turn needs for each write
@@ -87,7 +84,7 @@ type Grant struct {
 var ToolGrants = map[string]Grant{
 	"message_session":       {Grants: Grants{Typing: true}},
 	"stop_session":          {Grants: Grants{Typing: true}},
-	"start_project_session": {Grants: Grants{StartSessions: true, Typing: true}, WatchmanPermissions: true},
+	"start_project_session": {Grants: Grants{StartSessions: true, Typing: true}},
 	"restart_session":       {Grants: Grants{StartSessions: true, Typing: true}},
 	"answer_ask":            {Grants: Grants{Permissions: true}},
 }
@@ -98,8 +95,9 @@ var ToolGrants = map[string]Grant{
 // kept apart from ToolGrants, whose set is WriteTools.
 var GoalToolGrants = map[string]Grant{
 	"close_session": {Grants: Grants{Typing: true}},
-	// The goal chat's own tools (ask #2543), as the console's
-	// message_session, set_instructions and set_goal.
+	// The goal chat's own tools (ask #2543): a line into a session needs
+	// typing, as message_session does; an instruction or a goal needs
+	// permissions.
 	"watchman_agent_line":      {Grants: Grants{Typing: true}},
 	"watchman_instruction_set": {Grants: Grants{Permissions: true}},
 	"watchman_goal_set":        {Grants: Grants{Permissions: true}},
@@ -169,9 +167,10 @@ func parseGrants(list string) (Grants, bool) {
 	return g, true
 }
 
-// Allows says whether this turn may run write tool `tool` with args: nil, or
-// the refusal the tool returns before it changes anything.
-func (a Access) Allows(tool string, args json.RawMessage) error {
+// Allows says whether this turn may run write tool `tool`: nil, or the
+// refusal the tool returns before it changes anything. The grant depends on
+// the tool alone; args is kept for the TurnGate signature.
+func (a Access) Allows(tool string, _ json.RawMessage) error {
 	switch a.Origin {
 	case OriginMac:
 		return nil
@@ -191,9 +190,6 @@ func (a Access) Allows(tool string, args json.RawMessage) error {
 		return ErrPhoneNotAllowed
 	}
 	want := need.Grants
-	if need.WatchmanPermissions && hasArg(args, "watchman") {
-		want.Permissions = true
-	}
 	if (want.Typing && !a.Grants.Typing) || (want.StartSessions && !a.Grants.StartSessions) ||
 		(want.Permissions && !a.Grants.Permissions) {
 		return ErrPhoneNotAllowed
@@ -218,18 +214,4 @@ func (a Access) AsksOnly() bool { return a.Origin == OriginWatchman }
 // off the Mac.
 func WatchmanTurnGate(a Access) func(tool string, args json.RawMessage) error {
 	return a.Allows
-}
-
-// hasArg reports whether args is an object with a non-null key; anything
-// unreadable counts as having it, so the stricter grant applies.
-func hasArg(args json.RawMessage, key string) bool {
-	if len(args) == 0 {
-		return false
-	}
-	var m map[string]json.RawMessage
-	if err := json.Unmarshal(args, &m); err != nil {
-		return true
-	}
-	v, ok := m[key]
-	return ok && string(v) != "null"
 }

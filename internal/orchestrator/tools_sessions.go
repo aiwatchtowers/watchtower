@@ -16,7 +16,6 @@ import (
 	"watchtower/internal/sessionmsg"
 	"watchtower/internal/tools"
 	"watchtower/internal/watchmanact"
-	"watchtower/internal/watchmangoal"
 	"watchtower/internal/workbenchfolders"
 )
 
@@ -31,37 +30,28 @@ type sessionResult struct {
 	Delivery  string `json:"delivery,omitempty"`
 }
 
-// watchmanArgs is start_project_session's hand-over: empty goal or criteria
-// are the target's stored ones.
-type watchmanArgs struct {
-	Goal     string   `json:"goal"`
-	Criteria []string `json:"criteria,omitempty"`
-}
-
 type startArgs struct {
-	TargetID int64         `json:"target_id,omitempty" jsonschema:"the project's target to work on; give this or prompt"`
-	Prompt   string        `json:"prompt,omitempty" jsonschema:"what the session does, when it has no target"`
-	Folder   string        `json:"folder,omitempty" jsonschema:"the project folder's name to start in; empty = the home folder"`
-	Agent    string        `json:"agent,omitempty" jsonschema:"claude or codex; empty = the default agent"`
-	Watchman *watchmanArgs `json:"watchman,omitempty" jsonschema:"hand the new session over to the Watchman with this goal"`
-	// ParentSessionID makes the new session that session's sub-session:
-	// the goal chat's only. It must be in the goal's tree; 0 is the default
-	// parent (goalParent). The console refuses it.
-	ParentSessionID int64  `json:"parent_session_id,omitempty" jsonschema:"Goal chat only: the session to start under. Empty = under the goal's oldest live root; with a target and no live root the start takes no parent; with neither, under the oldest live session."`
+	TargetID int64  `json:"target_id,omitempty" jsonschema:"the project's target to work on; give this or prompt"`
+	Prompt   string `json:"prompt,omitempty" jsonschema:"what the session does, when it has no target"`
+	Folder   string `json:"folder,omitempty" jsonschema:"the project folder's name to start in; empty = the home folder"`
+	Agent    string `json:"agent,omitempty" jsonschema:"claude or codex; empty = the default agent"`
+	// ParentSessionID makes the new session that session's sub-session. It
+	// must be in the goal's tree; 0 is the default parent (goalParent).
+	// There is no hand-over argument: the input schema refuses a
+	// `watchman` key, as a session is handed over with the Watchman button
+	// on its strip (#3058).
+	ParentSessionID int64  `json:"parent_session_id,omitempty" jsonschema:"the session to start under. Empty = under the goal's oldest live root; with a target and no live root the start takes no parent; with neither, under the oldest live session."`
 	Reason          string `json:"reason"`
 }
 
 func startProjectSessionTool(deps ToolDeps) *tools.Tool {
-	t := goalWriteTool("start_project_session",
+	return goalWriteTool("start_project_session",
 		"Start a session in this project: on one of its targets, or with a prompt. It starts at once; the feed links the new session.",
 		deps,
 		func(a *startArgs) error {
 			a.Prompt, a.Folder, a.Agent = strings.TrimSpace(a.Prompt), strings.TrimSpace(a.Folder), strings.TrimSpace(a.Agent)
 			if err := needReason(&a.Reason); err != nil {
 				return err
-			}
-			if a.Watchman != nil {
-				a.Watchman.Goal, a.Watchman.Criteria = strings.TrimSpace(a.Watchman.Goal), trimCriteria(a.Watchman.Criteria)
 			}
 			if a.TargetID <= 0 && a.Prompt == "" {
 				return errors.New("give target_id or prompt")
@@ -97,22 +87,7 @@ func startProjectSessionTool(deps ToolDeps) *tools.Tool {
 			return goalStart(ctx, d, deps, a, b)
 		},
 		runStart)
-	// The console starts no sub-session (its sessions are the project's,
-	// not a tree's): refused at the proposal, so no row is written, and
-	// again in the run.
-	scope := t.Scope
-	t.Scope = func(ctx context.Context, d *db.DB, raw json.RawMessage, b tools.Binding) error {
-		var a startArgs
-		if b.GoalTargetID == 0 && json.Unmarshal(raw, &a) == nil && a.ParentSessionID != 0 {
-			return errConsoleParent
-		}
-		return scope(ctx, d, raw, b)
-	}
-	return t
 }
-
-// errConsoleParent refuses parent_session_id on the console.
-var errConsoleParent = &tools.ValidationError{Msg: "parent_session_id works only from a goal's Watchman chat"}
 
 func runStart(ctx context.Context, d *db.DB, deps ToolDeps, a startArgs, call tools.Call) (any, error) {
 	if deps.Start == nil {
@@ -123,30 +98,12 @@ func runStart(ctx context.Context, d *db.DB, deps ToolDeps, a startArgs, call to
 	if err != nil {
 		return nil, err
 	}
-	// A hand-over that cannot happen starts nothing: the D22 check and the
-	// turn-on's plan (its estimate) run before the start.
-	var merge string
-	if a.Watchman != nil {
-		if merge, err = handOverReady(d, wb); err != nil {
-			return nil, err
-		}
-		first, err := watchmangoal.FirstTime(d, []int64{wb})
-		if err != nil {
-			return nil, fmt.Errorf("the Watchman could not be turned on; nothing started: %w", err)
-		}
-		if _, err := watchmangoal.PlanTurnOn(ctx, d, deps.HandOver.Git, first); err != nil {
-			return nil, fmt.Errorf("the Watchman could not be turned on; nothing started: %w", err)
-		}
-	}
-	// The goal chat's start joins its tree (spec §3.4), read under the
-	// apply lock, just before the start; the console's has no parent.
-	var parent int64
-	if call.Binding.GoalTargetID != 0 {
-		if parent, err = goalParent(ctx, d, deps, a, call.Binding); err != nil {
-			return nil, err
-		}
-	} else if a.ParentSessionID != 0 {
-		return nil, errConsoleParent
+	// The start joins the goal's tree (spec §3.4), read under the apply
+	// lock, just before the start (goalWriteTool refused a binding with no
+	// goal).
+	parent, err := goalParent(ctx, d, deps, a, call.Binding)
+	if err != nil {
+		return nil, err
 	}
 	res, err := deps.Start(ctx, StartRequest{WorkbenchID: wb, TargetID: a.TargetID, Brief: a.Prompt, Agent: a.Agent,
 		FolderID: folder, ParentSessionID: parent})
@@ -160,26 +117,6 @@ func runStart(ctx context.Context, d *db.DB, deps ToolDeps, a startArgs, call to
 	if parent > 0 {
 		out.Line += fmt.Sprintf(" under #%d", parent)
 	}
-	if a.Watchman == nil {
-		return out, nil
-	}
-	// The session runs whatever the hand-over says: a failure keeps it and
-	// says why.
-	line, err := handOverSession(ctx, d, deps, call, res.SessionID, a.Watchman.Goal, a.Watchman.Criteria, &merge)
-	if err != nil {
-		// Only a refusal's own line reaches the phone: fixed text and ids,
-		// never an error's (FILES-01 keeps it out of the log too).
-		var r *Refusal
-		if errors.As(err, &r) {
-			log.Printf("orchestrator: start_project_session: #%d not handed over: refused %s", res.SessionID, r.Code)
-			out.Line = fmt.Sprintf("#%d started, not handed over: ", res.SessionID) + r.Line
-			return out, nil
-		}
-		log.Printf("orchestrator: start_project_session: #%d not handed over (%T)", res.SessionID, err)
-		out.Line = fmt.Sprintf("#%d started, not handed over: the hand-over could not be written", res.SessionID)
-		return out, nil
-	}
-	out.Line = fmt.Sprintf("Started session #%d and handed it over to the Watchman", res.SessionID) + line
 	return out, nil
 }
 
@@ -282,13 +219,10 @@ func goalSession(ctx context.Context, d *db.DB, a sessionArgs, b tools.Binding) 
 }
 
 // goalStart is start_project_session's goal scope: a target-bound start is
-// on a target under the goal; a hand-over is the project chat's (its
-// Watchman settings, TestMCP_NoWatchmanSettingsWrite); the session lands in
-// the goal's tree (goalParent).
+// on a target under the goal; the session lands in the goal's tree
+// (goalParent). It hands nothing over: the start has no such argument (a
+// hand-over is the session strip's Watchman button, #3058).
 func goalStart(ctx context.Context, d *db.DB, deps ToolDeps, a startArgs, b tools.Binding) error {
-	if a.Watchman != nil {
-		return &tools.ValidationError{Msg: "hand a session over from the project chat"}
-	}
 	if a.TargetID > 0 {
 		under, err := d.InTicketSubtree(b.WorkbenchID, b.GoalTargetID, a.TargetID)
 		if err != nil {
@@ -502,13 +436,9 @@ func runRestart(ctx context.Context, d *db.DB, deps ToolDeps, a sessionArgs, cal
 	return out, nil
 }
 
-// chatName is the chat a restart brief names: the goal chat's goal, else
-// the console.
+// chatName is the chat a restart brief names: the goal chat's goal.
 func chatName(b tools.Binding) string {
-	if b.GoalTargetID != 0 {
-		return fmt.Sprintf("goal #%d's Watchman chat", b.GoalTargetID)
-	}
-	return "the project's Watchman chat"
+	return fmt.Sprintf("goal #%d's Watchman chat", b.GoalTargetID)
 }
 
 type messageArgs struct {
@@ -647,12 +577,13 @@ func goalAsk(ctx context.Context, d *db.DB, a answerArgs, b tools.Binding) error
 // goalAskTx is goalAsk's tree check in tx, on the session the ask row names
 // now: run at the proposal, and again inside the answer's own transaction
 // (runAnswer), so an ask whose session left the tree meanwhile is not
-// answered. A binding with no goal passes.
+// answered. A binding with no goal is refused (goalWriteTool refuses it
+// first; this check never fails open on its own).
 func goalAskTx(tx *sql.Tx, b tools.Binding, askID int64) error {
-	if b.GoalTargetID == 0 {
-		return nil
-	}
 	refusal := &tools.ValidationError{Msg: fmt.Sprintf("ask #%d is not from this goal's sessions", askID)}
+	if b.GoalTargetID == 0 {
+		return refusal
+	}
 	var session sql.NullInt64
 	if err := tx.QueryRow(`SELECT session_id FROM owner_asks WHERE id = ?`, askID).Scan(&session); err != nil {
 		return fmt.Errorf("reading ask #%d: %w", askID, err)

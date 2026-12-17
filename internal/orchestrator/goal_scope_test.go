@@ -134,8 +134,9 @@ func TestGoalScope_AnswerAsk(t *testing.T) {
 }
 
 // TestGoalScope_StartProjectSession: the goal chat starts sessions only on a
-// target under its goal, and hands nothing over (that is the project chat's
-// Watchman button, TestMCP_NoWatchmanSettingsWrite).
+// target under its goal, and hands nothing over: the start has no
+// `watchman` argument (a hand-over is the session strip's Watchman button,
+// #3058; TestMCP_NoWatchmanSettingsWrite).
 func TestGoalScope_StartProjectSession(t *testing.T) {
 	fx := newGoalFx(t)
 	child := exec(t, fx.d, `INSERT INTO targets (text, period_start, period_end, status, project_id, parent_id)
@@ -143,7 +144,7 @@ func TestGoalScope_StartProjectSession(t *testing.T) {
 	fx.refusedOnGoal("start_project_session", map[string]any{"target_id": fx.other},
 		fmt.Sprintf("target #%d is not under this goal", fx.other))
 	fx.refusedOnGoal("start_project_session", map[string]any{"target_id": child, "watchman": map[string]any{"goal": "ship"}},
-		"hand a session over from the project chat")
+		`validating root: unexpected additional properties ["watchman"]`)
 	assert.Empty(t, fx.fake.starts)
 	for _, target := range []int64{fx.goal, child} {
 		rc, err := fx.callGoal(fx.reg, "start_project_session", map[string]any{"target_id": target})
@@ -264,4 +265,19 @@ func TestGoalScope_NoGoalBindingRefused(t *testing.T) {
 	require.ErrorAs(t, err, &verr)
 	assert.Equal(t, "stop_session works only from a goal's Watchman chat", verr.Msg)
 	assert.Empty(t, fx.fake.stops)
+}
+
+// TestGoalScope_AskCheckRefusesNoGoal: answer_ask's own tree check, which
+// also runs inside the answer's transaction, refuses a binding with no goal
+// on its own: it never fails open, even for an ask of a session in a tree.
+func TestGoalScope_AskCheckRefusesNoGoal(t *testing.T) {
+	fx := newGoalFx(t)
+	ask := newAsk(t, fx.d, fx.wb, fx.in, "Which?", "pick")
+	tx, err := fx.d.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	var verr *tools.ValidationError
+	require.ErrorAs(t, goalAskTx(tx, tools.Binding{Surface: tools.SurfaceWatchman, WorkbenchID: fx.wb}, ask), &verr)
+	assert.Equal(t, fmt.Sprintf("ask #%d is not from this goal's sessions", ask), verr.Msg)
+	require.NoError(t, goalAskTx(tx, tools.Binding{Surface: tools.SurfaceWatchman, WorkbenchID: fx.wb, GoalTargetID: fx.goal}, ask))
 }

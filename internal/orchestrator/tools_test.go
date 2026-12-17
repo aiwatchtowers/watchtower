@@ -22,9 +22,7 @@ import (
 	"watchtower/internal/fsutil"
 	"watchtower/internal/logcanary"
 	"watchtower/internal/tools"
-	"watchtower/internal/watchman"
 	"watchtower/internal/watchmanact"
-	"watchtower/internal/watchmangoal"
 )
 
 // toolFx is one project with a goal (root) and its Watchman chat on a file
@@ -60,17 +58,10 @@ type fakeSessions struct {
 	probe        func(where string) // called inside every effect
 	seq          int
 
-	// The hand-over's effects: handOvers counts HandOver calls (its
-	// ArmedRoots), learnerWakes WakeLearner; beforeWrite and inWrite are
-	// HandOver's hooks (set_goal runs beforeWrite before its write too).
-	syncRes      watchmangoal.SyncResult
-	handOvers    int
+	// learnerWakes counts WakeLearner's calls.
 	learnerWakes int
-	beforeWrite  func() error
-	inWrite      func() error
-	git          watchman.GitRunner // nil = a repository with 7 commits
-	workspace    string             // ToolDeps.Workspace: the limits sidecar's home
-	now          func() time.Time   // nil = the wall clock
+	workspace    string           // ToolDeps.Workspace: the limits sidecar's home
+	now          func() time.Time // nil = the wall clock
 	// chatsGone records ChatsGone's calls; goneLive, whether each named
 	// chat still had its row when the call came (it must not: after commit).
 	chatsGone [][]int64
@@ -89,15 +80,6 @@ type fakeSessions struct {
 	// runPanic makes Run panic (close_session's re-checks past its mark).
 	runPanic bool
 	notified [][2]int64
-}
-
-func (f *fakeSessions) gitRunner() watchman.GitRunner {
-	return func(ctx context.Context, dir string, args ...string) ([]byte, error) {
-		if f.git != nil {
-			return f.git(ctx, dir, args...)
-		}
-		return []byte("7\n"), nil
-	}
 }
 
 func (f *fakeSessions) hit(where string) {
@@ -227,27 +209,6 @@ func (f *fakeSessions) deps() ToolDeps {
 				panic("notice bug")
 			}
 			return f.notifyErr
-		},
-		HandOver: watchmangoal.Deps{
-			ArmedRoots: func(context.Context) (map[string]bool, error) {
-				f.handOvers++
-				return map[string]bool{}, nil
-			},
-			Sync: func(context.Context, map[string]bool) watchmangoal.SyncResult { return f.syncRes },
-			BeforeWrite: func() error {
-				if f.beforeWrite != nil {
-					return f.beforeWrite()
-				}
-				return nil
-			},
-			InWrite: func() error {
-				if f.inWrite != nil {
-					return f.inWrite()
-				}
-				return nil
-			},
-			Git: f.gitRunner(),
-			Now: f.clock(),
 		},
 		WakeLearner: func() { f.learnerWakes++ },
 		ChatsGone: func(ids []int64) {
@@ -870,8 +831,10 @@ func TestOrchestratorAnswer_OwnerWasFirst(t *testing.T) {
 }
 
 // TestOrchestratorTools_PhoneGrantPerTool: on a phone turn every write tool
-// is refused without its ToolGrants entry's grants and admitted with them;
-// start_project_session with `watchman` needs permissions too.
+// is refused without its ToolGrants entry's grants and admitted with them.
+// The grant is the tool's alone: start_project_session hands nothing over
+// (#3058), so a `watchman` key asks no extra grant; the tool's schema
+// refuses it (TestOrchestratorStart_Refusals).
 func TestOrchestratorTools_PhoneGrantPerTool(t *testing.T) {
 	grantNames := func(g Grants) string {
 		var out []string
@@ -904,8 +867,7 @@ func TestOrchestratorTools_PhoneGrantPerTool(t *testing.T) {
 	}
 	withWatchman := json.RawMessage(`{"prompt":"x","watchman":{"goal":"g"},"reason":"r"}`)
 	start := ToolGrants["start_project_session"].Grants
-	require.ErrorIs(t, ParseAccess(OriginPhone, grantNames(start)).Allows("start_project_session", withWatchman), ErrPhoneNotAllowed)
-	start.Permissions = true
+	assert.False(t, start.Permissions)
 	require.NoError(t, ParseAccess(OriginPhone, grantNames(start)).Allows("start_project_session", withWatchman))
 
 	// Through the registry: the refusal is the turn gate's, no row.
@@ -921,15 +883,16 @@ func TestOrchestratorTools_PhoneGrantPerTool(t *testing.T) {
 }
 
 // TestOrchestratorStart_Refusals: the arguments a start refuses before any
-// row: no target and no prompt, an unknown agent or folder. A start with
-// `watchman` is a hand-over now (tools_handover_test.go).
+// row: no target and no prompt, an unknown agent or folder, an unknown key,
+// and `watchman` (the start hands nothing over since #3058).
 func TestOrchestratorStart_Refusals(t *testing.T) {
 	fx := newToolFx(t)
 	for name, args := range map[string]map[string]any{
-		"nothing": {},
-		"agent":   {"prompt": "x", "agent": "gpt-9"},
-		"folder":  {"prompt": "x", "folder": "nope"},
-		"unknown": {"prompt": "x", "colour": "red"},
+		"nothing":  {},
+		"agent":    {"prompt": "x", "agent": "gpt-9"},
+		"folder":   {"prompt": "x", "folder": "nope"},
+		"unknown":  {"prompt": "x", "colour": "red"},
+		"watchman": {"prompt": "x", "watchman": map[string]any{"goal": "g"}},
 	} {
 		_, err := fx.call("start_project_session", args)
 		var verr *tools.ValidationError

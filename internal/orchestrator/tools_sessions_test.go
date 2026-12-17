@@ -136,8 +136,10 @@ func TestStartFromGoal_ParentOutsideTreeRefused(t *testing.T) {
 	assert.True(t, fx.inTree(resultOf(t, rc).SessionID))
 }
 
-// TestStartFromGoal_WatchmanArgRefused: the hand-over is the project chat's,
-// whatever else the start names.
+// TestStartFromGoal_WatchmanArgRefused: the start has no hand-over argument
+// (a hand-over is the session strip's Watchman button, #3058): a `watchman`
+// key is refused by the input schema, whatever else the start names, and
+// nothing starts.
 func TestStartFromGoal_WatchmanArgRefused(t *testing.T) {
 	fx := newGoalFx(t)
 	for _, args := range []map[string]any{
@@ -145,10 +147,9 @@ func TestStartFromGoal_WatchmanArgRefused(t *testing.T) {
 		{"prompt": "go", "watchman": map[string]any{"goal": "ship"}},
 		{"prompt": "go", "parent_session_id": fx.in, "watchman": map[string]any{"goal": "ship"}},
 	} {
-		fx.refusedOnGoal("start_project_session", args, "hand a session over from the project chat")
+		fx.refusedOnGoal("start_project_session", args, `validating root: unexpected additional properties ["watchman"]`)
 	}
 	assert.Empty(t, fx.fake.starts)
-	assert.Zero(t, fx.fake.handOvers)
 }
 
 // TestStartFromGoal_StaleRootIsNoParent: a root the tree calls running that

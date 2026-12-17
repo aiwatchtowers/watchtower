@@ -62,7 +62,7 @@ func TestOrchestratorTools_UnreadableGrantsMeanReadOnly(t *testing.T) {
 func TestOrchestratorAccess_MacAndPhoneGrants(t *testing.T) {
 	mac := ParseAccess("mac", "")
 	for _, name := range writeNames(t) {
-		assert.NoError(t, mac.Allows(name, json.RawMessage(`{"watchman":{}}`)), name)
+		assert.NoError(t, mac.Allows(name, json.RawMessage(`{}`)), name)
 	}
 	assert.NoError(t, mac.Allows("not_in_the_table", nil), "the Mac's writes are the registry's to refuse")
 
@@ -75,13 +75,15 @@ func TestOrchestratorAccess_MacAndPhoneGrants(t *testing.T) {
 
 	start := ParseAccess("phone", "typing, start_sessions")
 	assert.NoError(t, start.Allows("start_project_session", json.RawMessage(`{"target_id":3}`)))
-	assert.NoError(t, start.Allows("start_project_session", json.RawMessage(`{"watchman":null}`)))
-	assert.ErrorIs(t, start.Allows("start_project_session", json.RawMessage(`{"watchman":{"goal":"g"}}`)), ErrPhoneNotAllowed)
-	assert.ErrorIs(t, start.Allows("start_project_session", json.RawMessage(`not json`)), ErrPhoneNotAllowed)
+	// The grant is the tool's alone (#3058: the start hands nothing over;
+	// the tool refuses a `watchman` key and unreadable args).
+	assert.NoError(t, start.Allows("start_project_session", json.RawMessage(`{"watchman":{"goal":"g"}}`)))
+	assert.NoError(t, start.Allows("start_project_session", json.RawMessage(`not json`)))
+	assert.ErrorIs(t, typing.Allows("start_project_session", json.RawMessage(`{"target_id":3}`)), ErrPhoneNotAllowed)
 	assert.NoError(t, start.Allows("restart_session", nil))
 
 	all := ParseAccess("phone", "typing,start_sessions,permissions")
-	assert.NoError(t, all.Allows("start_project_session", json.RawMessage(`{"watchman":{"goal":"g"}}`)))
+	assert.NoError(t, all.Allows("start_project_session", json.RawMessage(`{"target_id":3}`)))
 	assert.ErrorIs(t, all.Allows("not_in_the_table", nil), ErrPhoneNotAllowed, "a write without a row is refused on a phone")
 
 	none := ParseAccess("phone", "none")

@@ -422,8 +422,11 @@ func checkQueryNarrowContext(dbPath string) error {
 }
 
 func runAIQuery(cmd *cobra.Command, args []string) error {
+	// `--compose orchestrator`: the project console chat and its turn path
+	// are gone (#3058); a turn written into it would run with no tools and
+	// no brief.
 	if aiFlagCompose == db.OrchestratorContextType {
-		return errConsoleRemoved
+		return chatstore.ErrConsoleRetired
 	}
 	enc := json.NewEncoder(os.Stdout)
 	if aiFlagEvents != "v1" && aiFlagEvents != "v2" {
