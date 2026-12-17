@@ -354,19 +354,7 @@ func (d *DB) SessionStarts(ctx context.Context, projectIDs []int64, agent string
 	if len(projectIDs) == 0 {
 		return out, nil
 	}
-	args := []any{from.Add(-daySessionsSlack).UTC().Format(slackBoundLayout), to.Add(daySessionsSlack).UTC().Format(slackBoundLayout)}
-	for _, id := range projectIDs {
-		args = append(args, id)
-	}
-	args = append(args, agent, agent)
-	// SQLite takes a bare column (e.ts) from the row that holds MIN().
-	q := `SELECT s.session_uuid, s.agent, e.ts, MIN(julianday(e.ts)), SUM(e.cost_usd)
-		FROM agent_log_events e JOIN agent_log_sessions s ON s.session_uuid = e.session_uuid
-		WHERE e.kind = 'api_call' AND s.session_uuid IN (
-			SELECT session_uuid FROM agent_log_events WHERE kind = 'api_call' AND ts >= ? AND ts < ?)
-		AND s.project_id IN (?` + strings.Repeat(",?", len(projectIDs)-1) + `)
-		AND (? = '' OR s.agent = ?)
-		GROUP BY s.session_uuid`
+	q, args := sessionStartsQuery(projectIDs, agent, from, to)
 	err := d.agentLogRowsContext(ctx, q, args, func(r *sql.Rows) error {
 		var x SessionStart
 		var ts string
@@ -392,6 +380,27 @@ func (d *DB) SessionStarts(ctx context.Context, projectIDs []int64, agent string
 		return strings.Compare(a.SessionUUID, b.SessionUUID)
 	})
 	return out, nil
+}
+
+// sessionStartsQuery is SessionStarts' query, driven from the candidate
+// sessions: a range scan of idx_agent_log_events_kind_ts picks the sessions
+// with a call in the slack-widened window, and only their calls are then
+// read through idx_agent_log_events_session (CROSS JOIN pins that order),
+// so the read scales with the window, not with the whole log. SQLite takes
+// the bare column e.ts from the row that holds MIN().
+func sessionStartsQuery(projectIDs []int64, agent string, from, to time.Time) (string, []any) {
+	args := []any{from.Add(-daySessionsSlack).UTC().Format(slackBoundLayout), to.Add(daySessionsSlack).UTC().Format(slackBoundLayout)}
+	for _, id := range projectIDs {
+		args = append(args, id)
+	}
+	args = append(args, agent, agent)
+	return `SELECT s.session_uuid, s.agent, e.ts, MIN(julianday(e.ts)), SUM(e.cost_usd)
+		FROM (SELECT DISTINCT session_uuid FROM agent_log_events WHERE kind = 'api_call' AND ts >= ? AND ts < ?) c
+		CROSS JOIN agent_log_sessions s ON s.session_uuid = c.session_uuid
+		CROSS JOIN agent_log_events e ON e.session_uuid = c.session_uuid
+		WHERE e.kind = 'api_call' AND s.project_id IN (?` + strings.Repeat(",?", len(projectIDs)-1) + `)
+		AND (? = '' OR s.agent = ?)
+		GROUP BY s.session_uuid`, args
 }
 
 // slackBoundLayout spells the slack-widened text bounds of the ts queries.

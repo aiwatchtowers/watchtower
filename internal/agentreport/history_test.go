@@ -221,6 +221,33 @@ func TestAgentsHistory_AllKeepsDisabledAndDeleted(t *testing.T) {
 	assert.Equal(t, "codex", codex.Agent)
 }
 
+// Review round 2: today's live read walks only the workbenches with a call
+// today; one with daily rows and nothing today is not read for today, in
+// the All view and in its own view alike.
+func TestAgentsHistory_TodayReadsOnlyLiveWorkbenches(t *testing.T) {
+	d, wb := buildDB(t)
+	idle, err := d.CreateWorkbench("idle", t.TempDir())
+	require.NoError(t, err)
+	putHistorySession(t, d.al, idle, "claude", "idle-past", 2, nil, local("2026-12-11", 10, 0))
+	putHistorySession(t, d.al, wb, "claude", "busy-today", 4, nil, local("2026-12-16", 10, 0))
+	rollUp(t, d.al, idle, historyNow)
+	var read []int64
+	orig := daySessions
+	daySessions = func(al *agentlogdb.DB, ctx context.Context, pid int64, from, to time.Time) ([]agentlogdb.AgentReportSession, error) {
+		read = append(read, pid)
+		return orig(al, ctx, pid, from, to)
+	}
+	t.Cleanup(func() { daySessions = orig })
+
+	h := history(t, d, 0, "day", AgentAll, historyNow)
+	assert.Equal(t, []int64{wb}, read, "All: only the workbench with a call today")
+	assert.InDelta(t, 6, h.Totals.AgentsUSD, 1e-9, "the idle workbench's rows still count")
+
+	read = nil
+	history(t, d, idle, "day", AgentAll, historyNow)
+	assert.Empty(t, read, "own view of an idle workbench reads nothing for today")
+}
+
 // Review Focus 3: a workbench with analytics on and no events has every
 // bucket, all zero, no NaN, and no markers.
 func TestAgentsHistory_EmptyWorkbench(t *testing.T) {

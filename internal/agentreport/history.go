@@ -97,15 +97,23 @@ func BuildHistory(main *db.DB, al *agentlogdb.DB, workbenchID int64, by, agent s
 	}
 	at := func(day string) *HistoryBucket { return idx[bucketStart(by, day)] }
 
+	// live: the workbenches with a call today, the only ones today's read
+	// walks (one with daily rows but idle today costs no session read).
+	live, err := al.ProjectsWithCalls(ctx, todayStart, now)
+	if err != nil {
+		return nil, err
+	}
 	var projects, rowScope []int64
 	if workbenchID != 0 {
 		h.Workbench = &workbenchID
 		projects, rowScope = []int64{workbenchID}, []int64{workbenchID}
-	} else {
-		var err error
-		if projects, err = allProjects(ctx, al, todayStart, now); err != nil {
-			return nil, err
+		if slices.Contains(live, workbenchID) {
+			live = []int64{workbenchID}
+		} else {
+			live = nil
 		}
+	} else if projects, err = allProjects(al, live); err != nil {
+		return nil, err
 	}
 
 	// Finished days: the daemon's rows. A zero-call row is a marker that
@@ -125,7 +133,7 @@ func BuildHistory(main *db.DB, al *agentlogdb.DB, workbenchID int64, by, agent s
 	}
 
 	// Today, live.
-	sessions, spend, err := todaySpend(ctx, al, projects, agent, todayStart, now, loc)
+	sessions, spend, err := todaySpend(ctx, al, live, agent, todayStart, now, loc)
 	if err != nil {
 		return nil, err
 	}
@@ -219,13 +227,9 @@ func addCategories(to *SpendCategories, c SpendCategories) {
 }
 
 // allProjects is the All view's scope: every workbench with daily rows, and
-// every one with a call today (D19: deleted and disabled ones included).
-func allProjects(ctx context.Context, al *agentlogdb.DB, todayStart, now time.Time) ([]int64, error) {
+// every one with a call today, live (D19: deleted and disabled ones included).
+func allProjects(al *agentlogdb.DB, live []int64) ([]int64, error) {
 	rolled, err := al.DailyProjects()
-	if err != nil {
-		return nil, err
-	}
-	live, err := al.ProjectsWithCalls(ctx, todayStart, now)
 	if err != nil {
 		return nil, err
 	}
@@ -234,7 +238,12 @@ func allProjects(ctx context.Context, al *agentlogdb.DB, todayStart, now time.Ti
 	return slices.Compact(out), nil
 }
 
-// todaySpend is today's live part: the sessions of projects whose first api
+// daySessions reads one workbench's sessions of a day; a test counts the
+// reads through it.
+var daySessions = (*agentlogdb.DB).AgentDaySessions
+
+// todaySpend is today's live part: the sessions of projects (those with a
+// call today) whose first api
 // call is in [todayStart, now], and the spend of every call in that window
 // (a session that started yesterday included), by the rollup's walk.
 func todaySpend(ctx context.Context, al *agentlogdb.DB, projects []int64, agent string, todayStart, now time.Time,
@@ -244,7 +253,7 @@ func todaySpend(ctx context.Context, al *agentlogdb.DB, projects []int64, agent 
 	var sessions []agentlogdb.AgentReportSession
 	seen := map[string]bool{}
 	for _, pid := range projects {
-		ss, err := al.AgentDaySessions(ctx, pid, todayStart, tomorrow)
+		ss, err := daySessions(al, ctx, pid, todayStart, tomorrow)
 		if err != nil {
 			return 0, DaySpend{}, err
 		}

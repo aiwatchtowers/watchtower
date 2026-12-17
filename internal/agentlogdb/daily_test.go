@@ -255,3 +255,17 @@ func TestProjectsWithCalls_Window(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []int64{pid, pid + 2}, got)
 }
+
+// Review round 2: SessionStarts is driven from the candidate sessions (the
+// kind+ts range), then reads only their calls by session; it never walks
+// every api_call row.
+func TestSessionStarts_PlanDrivenByCandidates(t *testing.T) {
+	d := openTestDB(t)
+	from := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	q, args := sessionStartsQuery([]int64{1, 2}, "claude", from, from.AddDate(0, 0, 37))
+	plan := explainDetails(t, d, q, args...)
+	assert.Contains(t, plan, "USING INDEX idx_agent_log_events_kind_ts (kind=? AND ts>? AND ts<?)", plan)
+	assert.Contains(t, plan, "SEARCH e USING INDEX idx_agent_log_events_session (session_uuid=?)", plan)
+	assert.NotContains(t, plan, "SCAN e", plan)
+	assert.NotContains(t, plan, "SCAN agent_log_events", plan)
+}
