@@ -96,6 +96,11 @@ const (
 	ReasonCatchingUp       = "catching_up"
 	ReasonHandingBack      = "handing_back"
 	ReasonNotAdmitted      = "not_admitted"
+	// ReasonApplyFailed: a pulled batch's Apply failed this tick (an error,
+	// not a wait); it is retried at the next tick and the reason goes with
+	// the tick that applies it. This host's own: the status block does not
+	// carry it (buildAOHStatus), the log has the error.
+	ReasonApplyFailed = "apply_failed"
 	// ReasonRemovedSuspected (the AOH): the relay refuses this host's
 	// writes into the zone, or has no zone: maybe removed, maybe a relay
 	// glitch. Nothing is erased on it; only a verified removal record

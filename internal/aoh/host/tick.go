@@ -466,6 +466,7 @@ func (h *Host) pullApply(ctx context.Context, r *tickResult) error {
 			log.Printf("aoh host: apply of seq %d failed: %v", b.SeqFrom, err)
 			all = false
 			r.waiting++
+			r.reason(ReasonApplyFailed)
 			continue
 		}
 		if res.Applied {

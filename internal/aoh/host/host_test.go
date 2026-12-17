@@ -1134,3 +1134,31 @@ func TestAOHNothingSealedUnderAnEpochNotDurable(t *testing.T) {
 	b.Tick()
 	assert.Equal(t, next, sealedEpochs(t, w)[peer.AppliedPrefix+aohID], "the confirmed epoch is used")
 }
+
+// TestAOHApplyFailureShowsInReasons: a batch whose Apply fails leaves
+// apply_failed in the reader's status while it keeps failing; the tick
+// that applies it clears it.
+func TestAOHApplyFailureShowsInReasons(t *testing.T) {
+	_, a, b := pair(t, nil)
+	b.Tick()
+	require.True(t, held(b))
+	// The apply's own marker write fails: the whole batch rolls back (a
+	// refused data row would be skipped, not failed).
+	_, err := a.DB.Exec(`CREATE TRIGGER aoh_test_refuse BEFORE INSERT ON handback_applying
+		BEGIN SELECT RAISE(ABORT, 'refused by the test'); END`)
+	require.NoError(t, err)
+	write(t, b, "e1")
+	b.Tick()
+
+	a.Tick()
+	assert.True(t, hasReason(a, host.ReasonApplyFailed))
+	assert.Empty(t, simtest.Emojis(t, a.DB))
+	a.Tick()
+	assert.True(t, hasReason(a, host.ReasonApplyFailed), "kept while the failure persists")
+
+	_, err = a.DB.Exec(`DROP TRIGGER aoh_test_refuse`)
+	require.NoError(t, err)
+	a.Tick()
+	assert.False(t, hasReason(a, host.ReasonApplyFailed), "cleared by the tick that applies")
+	assert.Equal(t, []string{"e1"}, simtest.Emojis(t, a.DB))
+}
