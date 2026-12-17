@@ -368,7 +368,10 @@ func TestPromptState_OwnerReturnInPauseKeepsTheNextDraftExact(t *testing.T) {
 // The runtime's counters are process-wide: a goroutine an earlier test left
 // running that gets the CPU while a paste is read lands in them (#3180: 35
 // against 45 allocations on a loaded CI runner, once, under a bound of +4).
-// Each size keeps its quietest of several reads, and the bound sits between
+// GOMAXPROCS(1) keeps every other goroutine off the CPU while a paste is
+// read (one P, and the read is far shorter than a preemption slice), which
+// is what keeps them out of the count; do not drop it. Each size also keeps
+// its quietest of several reads, and the bound sits between
 // the two growth rates: measured 514 864 bytes for 100 KiB and 908 080 for
 // 200 KiB (×1.76, appending by Go's growth steps), against ×4 for any
 // growth by copying.
