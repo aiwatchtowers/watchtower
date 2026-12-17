@@ -65,12 +65,16 @@ func (e *Executor) voidMark() int64 {
 }
 
 // effectFence is tools.Binding.Fence for a's run claimed under how: nil
-// for a workbench recipe's run, else errLeaseMoved once effectFenced. Apply
-// asks it inside the transaction that records the claimed row's end, so a
-// fenced run writes nothing there: agent_actions ships whoever holds the
-// lease (JournalOwner, never voided), and the holder settles the row.
+// for a workbench recipe's run and on an install with no always-on hub link
+// (the lease held at epoch 0 when the run starts: Apply
+// then records the end in autocommit, as without the feature), else
+// errLeaseMoved once effectFenced. Apply asks it inside the transaction that
+// records the claimed row's end, so a fenced run writes nothing there:
+// agent_actions ships whoever holds the lease (JournalOwner, never voided),
+// and the holder settles the row. A link made while such a run runs leaves
+// that run's end unfenced; its External effect still waits at beforeEffect.
 func (e *Executor) effectFence(a *db.Automation, how claimKind) func() error {
-	if a.Scope == string(ScopeWorkbench) {
+	if a.Scope == string(ScopeWorkbench) || e.unlinked(how) {
 		return nil
 	}
 	return func() error {
@@ -79,6 +83,16 @@ func (e *Executor) effectFence(a *db.Automation, how claimKind) func() error {
 		}
 		return nil
 	}
+}
+
+// unlinked reports whether this install has no always-on hub link now, by
+// the lease effectFenced reads for how: held at epoch 0.
+func (e *Executor) unlinked(how claimKind) bool {
+	l := e.leaseNow()
+	if e.effectLease != nil && how.inline {
+		l = e.effectLease()
+	}
+	return l.Held && l.Epoch == 0
 }
 
 // effectFenced reports whether a journalled run claimed under how may no
