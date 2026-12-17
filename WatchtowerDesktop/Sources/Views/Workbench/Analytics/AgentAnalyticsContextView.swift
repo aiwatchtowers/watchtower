@@ -79,10 +79,10 @@ struct AgentAnalyticsContextView: View {
                 VStack(alignment: .leading, spacing: Spacing.regular) {
                     // In Cost mode the figure is the period's sum, not a
                     // price per session, so the header says so.
-                    Text("\(unit == .cost ? "At session start, this period" : "At session start") · "
+                    Text("\(unit == .cost ? "Baseline content cost this period" : "At session start") · "
                         + baselineTotal(baseline.tokens ?? 0, parts: parts))
                         .font(.caption).foregroundStyle(.secondary)
-                    AgentBaselineBar(parts: AgentBaselinePart.fold(parts), unit: unit)
+                    AgentBaselineBar(parts: AgentBaselinePart.fold(parts, unit: unit), unit: unit)
                 }
             }
             if let growth = context.growth, !growth.isEmpty { growthRows(growth) }

@@ -157,8 +157,20 @@ struct AgentBaselinePart: Equatable {
 
     /// The five largest parts and, when there are more, one grey "N more"
     /// that adds up the rest.
-    static func fold(_ parts: [AgentPartShare], keep: Int = 5) -> [Self] {
-        let sorted = parts.sorted { $0.tokens > $1.tokens }
+    /// Keeps the `keep` largest parts in the block's unit (cost first,
+    /// ties by tokens, in Cost mode, like the growth rows) and folds the
+    /// rest into one "N more" row.
+    static func fold(
+        _ parts: [AgentPartShare],
+        unit: AgentAnalyticsContextView.Unit = .tokens,
+        keep: Int = 5
+    ) -> [Self] {
+        let sorted = parts.sorted { lhs, rhs in
+            if unit == .cost, (lhs.costUSD ?? 0) != (rhs.costUSD ?? 0) {
+                return (lhs.costUSD ?? 0) > (rhs.costUSD ?? 0)
+            }
+            return lhs.tokens > rhs.tokens
+        }
         let (shown, rest) = AgentAnalyticsFormat.fold(sorted, keep: keep)
         var rows = shown.map {
             Self(key: $0.part, label: AgentAnalyticsFormat.label(part: $0.part), tokens: $0.tokens, share: $0.share,

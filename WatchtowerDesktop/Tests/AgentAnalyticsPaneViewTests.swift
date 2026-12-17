@@ -1091,7 +1091,7 @@ final class AgentAnalyticsPaneViewTests: XCTestCase {
         XCTAssertEqual(box.unit, .cost)
         let cost = try texts(view)
         for line in ["Bash", "$3.25", "81%", "$2.25", "56%", "$1.00", "25%",
-                     "At session start, this period · $2.00", "Growth during sessions · $4.00"] {
+                     "Baseline content cost this period · $2.00", "Growth during sessions · $4.00"] {
             XCTAssertTrue(cost.contains(line), "\(line): \(cost)")
         }
         XCTAssertFalse(cost.contains("45.6M"), "\(cost)")
@@ -1124,6 +1124,25 @@ final class AgentAnalyticsPaneViewTests: XCTestCase {
                      AgentBaselinePart(key: "system", label: "System prompt", tokens: 100, share: 0.1, costUSD: 3)]
         XCTAssertEqual(AgentBaselineBar(parts: parts, unit: .tokens).share(parts[1]), 0.1, accuracy: 1e-9)
         XCTAssertEqual(AgentBaselineBar(parts: parts, unit: .cost).share(parts[1]), 0.75, accuracy: 1e-9)
+    }
+
+    /// Cost mode keeps the parts largest by cost: one 6th by tokens but
+    /// 1st by cost stays its own row instead of folding into "N more".
+    func testBaselineFoldRanksByTheUnit() throws {
+        let parts = try JSONDecoder().decode([AgentPartShare].self, from: Data(#"""
+        [{"part":"tools","tokens":600,"share":0.3,"cost_usd":0.1},
+         {"part":"system","tokens":500,"share":0.25,"cost_usd":0.1},
+         {"part":"claude_md","tokens":400,"share":0.2,"cost_usd":0.1},
+         {"part":"skills","tokens":300,"share":0.15,"cost_usd":0.1},
+         {"part":"mcp","tokens":150,"share":0.075,"cost_usd":0.1},
+         {"part":"memory","tokens":50,"share":0.025,"cost_usd":9.0}]
+        """#.utf8))
+        let byTokens = AgentBaselinePart.fold(parts, unit: .tokens)
+        XCTAssertFalse(byTokens.contains { $0.key == "memory" }, "\(byTokens.map(\.key))")
+        XCTAssertEqual(byTokens.last?.label, "1 more")
+        let byCost = AgentBaselinePart.fold(parts, unit: .cost)
+        XCTAssertEqual(byCost.first?.key, "memory", "\(byCost.map(\.key))")
+        XCTAssertEqual(byCost.last?.label, "1 more")
     }
 
     func testHistoryButtonHiddenWithoutAnAction() throws {

@@ -177,7 +177,7 @@ struct AgentAnalyticsSpendView: View {
             if columns.isEmpty {
                 Text("No cache writes in this period.").font(.callout).foregroundStyle(.secondary)
             } else {
-                AgentCacheWriteColumns(columns: columns)
+                AgentCacheWriteColumns(columns: columns, byTokens: unpricedTokens != nil)
             }
         }
         .padding(Spacing.medium)
@@ -218,10 +218,13 @@ struct AgentSpendDonut: View {
     }
 }
 
-/// The cache-write columns by cost; the caption under them gives the
-/// hovered column's count of writes and tokens.
+/// The cache-write columns by cost (by tokens for a model without a
+/// price); the caption under them gives the hovered column's count of
+/// writes and tokens.
 struct AgentCacheWriteColumns: View {
     let columns: [AgentAnalyticsSpendView.Column]
+    /// Plot and label tokens instead of dollars: the period's model has no price.
+    var byTokens = false
     @State private var hovered: String?
 
     static let hoverHint = "Hover a column for the count of writes."
@@ -240,6 +243,15 @@ struct AgentCacheWriteColumns: View {
         }
     }
 
+    private func amount(_ column: AgentAnalyticsSpendView.Column) -> Double {
+        byTokens ? Double(column.tokens) : column.usd
+    }
+
+    /// The figure over a column: its tokens or its cost.
+    func label(_ column: AgentAnalyticsSpendView.Column) -> String {
+        byTokens ? AgentAnalyticsFormat.tokens(column.tokens) : AgentAnalyticsFormat.cost(column.usd)
+    }
+
     private var caption: String {
         guard let column = columns.first(where: { $0.label == hovered }) else { return Self.hoverHint }
         return "\(column.label): \(AgentAnalyticsSpendView.tooltip(column))"
@@ -247,12 +259,12 @@ struct AgentCacheWriteColumns: View {
 
     private var chart: some View {
         Chart(columns, id: \.reason) { column in
-            BarMark(x: .value("Reason", column.label), y: .value("Cost", column.usd))
+            BarMark(x: .value("Reason", column.label), y: .value(byTokens ? "Tokens" : "Cost", amount(column)))
                 .foregroundStyle(AgentAnalyticsPalette.color(forCacheReason: column.reason))
                 .cornerRadius(Radius.mark)
                 .opacity(hovered == nil || hovered == column.label ? 1 : 0.6)
                 .annotation(position: .top, spacing: Spacing.tight) {
-                    Text(AgentAnalyticsFormat.cost(column.usd))
+                    Text(label(column))
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
@@ -290,9 +302,13 @@ struct AgentCacheWriteColumns: View {
         .accessibilityLabel(accessibilitySummary)
     }
 
-    private var accessibilitySummary: String {
+    /// "New content $1.50, 40 writes · 120.0k tokens"; no dollars by tokens.
+    var accessibilitySummary: String {
         columns
-            .map { "\($0.label) \(AgentAnalyticsFormat.cost($0.usd)), " + AgentAnalyticsSpendView.tooltip($0) }
+            .map { column in
+                let head = byTokens ? column.label : "\(column.label) \(AgentAnalyticsFormat.cost(column.usd))"
+                return "\(head), " + AgentAnalyticsSpendView.tooltip(column)
+            }
             .joined(separator: "; ")
     }
 }

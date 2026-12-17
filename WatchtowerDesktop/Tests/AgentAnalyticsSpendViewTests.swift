@@ -140,6 +140,21 @@ final class AgentAnalyticsSpendViewTests: XCTestCase {
         XCTAssertFalse(all.contains { $0.contains("$0.00") }, "no free-looking $0.00: \(all)")
     }
 
+    func testUnpricedCacheColumnsPlotAndLabelTokens() throws {
+        let columns = AgentAnalyticsSpendView.columns(try JSONDecoder().decode(
+            [AgentCacheWriteRow].self,
+            from: Data(#"[{"reason":"new_content","writes":4,"tokens":9000,"cost_usd":0}]"#.utf8)
+        ))
+        let unpriced = AgentCacheWriteColumns(columns: columns, byTokens: true)
+        // The annotations sit inside the Chart, out of the inspector's
+        // reach: the label and the accessibility text are checked directly.
+        let all = try texts(unpriced)
+        XCTAssertFalse(all.contains { $0.contains("$") }, "\(all)")
+        XCTAssertEqual(unpriced.label(columns[0]), "9.0k")
+        XCTAssertEqual(unpriced.accessibilitySummary, "New content, 4 writes · 9.0k tokens")
+        XCTAssertEqual(AgentCacheWriteColumns(columns: columns).label(columns[0]), "$0.00")
+    }
+
     // MARK: - What Watchtower itself costs
 
     func testWatchtowerCardShowsTheWorkbenchPartAndOwnAIApart() throws {
