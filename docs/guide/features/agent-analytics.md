@@ -1,6 +1,6 @@
 # Agent analytics
 
-Agent analytics reads the history of the Claude Code and Codex sessions that ran in a workbench folder and totals their tokens, cost, tools and errors. It is for the person who wants to know what their agents cost and did. The workbench page's **Analytics** view shows it (see [Session report and analytics](workbench/session-report.md#read-the-analytics-view)), and the `watchtower agents` commands print it.
+Agent analytics reads the history of the Claude Code and Codex sessions that ran in a workbench folder and totals their tokens, cost, tools and errors. It shows what your agents cost and did. The workbench page's **Analytics** view shows it (see [Session report and analytics](workbench/session-report.md#read-the-analytics-view)), and the `watchtower agents` commands print it.
 
 ## Why use it
 
@@ -58,7 +58,7 @@ watchtower agents disable --workbench 3
 - `enable` turns it on and nudges the daemon to start loading the folder's history. With no daemon running it says so; the history loads once the daemon starts.
 - `scan` reads new lines on demand.
 - `stats` prints totals and a per-session breakdown: tokens, `cost_usd`, `tools` and `outcomes` (separate keys), skills and owner turns.
-- `report` prints what the **Analytics** view shows (`--json`; `--session <uuid>`; `--agent claude` or `codex`). The **Where the money goes** split is only in `--json`.
+- `report` prints what the **Analytics** view shows (`--json`; `--session <uuid>`; `--agent claude` or `codex`). **Where the money goes** is only in the `--json` overview, not with `--session`.
 - `disable` stops reading.
 
 `watchtower agents history --by week` prints the spend history (see below). Find a workbench's number with `watchtower workbench list`.
