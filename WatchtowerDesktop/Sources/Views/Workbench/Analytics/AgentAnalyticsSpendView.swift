@@ -5,11 +5,27 @@ import WatchtowerCore
 /// Two cards side by side: "Where the money goes" (a donut of the period's
 /// cost by category, adding up to the Cost tile) and "Cache written again"
 /// (columns by cache-write reason). A period with no spend shows one empty
-/// state instead (spec §6, D15, D18).
+/// state instead (spec §6, D15, D18). A period whose calls all came from a
+/// model with no price shows its tokens and "price unknown for this model",
+/// never a free-looking $0.00 or the no-spend state.
 struct AgentAnalyticsSpendView: View {
     let spend: AgentSpend
     /// The Cost tile's figure, drawn in the donut's middle.
     let totalCost: Double
+    /// The period's tokens when its cost is $0 only because the model has
+    /// no price (`unpricedTokens(_:)`); nil for a priced period.
+    var unpricedTokens: Int64?
+
+    static let priceUnknown = "Price unknown for this model"
+
+    /// The period's tokens when it has tokens but a $0 cost and calls of a
+    /// model without a price (`cost_estimated_calls`); nil otherwise.
+    static func unpricedTokens(_ totals: AgentReportTotals) -> Int64? {
+        let tokens = totals.tokens
+        let sum = tokens.input + tokens.output + tokens.cacheRead + tokens.cacheWrite5m + tokens.cacheWrite1h
+        guard totals.costUSD <= 0, totals.costEstimatedCalls > 0, sum > 0 else { return nil }
+        return sum
+    }
 
     /// One sector of the donut.
     struct Slice: Equatable {
@@ -85,7 +101,7 @@ struct AgentAnalyticsSpendView: View {
     )
 
     var body: some View {
-        if Self.isEmpty(spend) {
+        if unpricedTokens == nil, Self.isEmpty(spend) {
             FeatureEmptyState(copy: Self.emptyCopy, readiness: nil, syncLine: nil, turnOnError: nil,
                               isTurningOn: false) { _ in }
                 .controlSize(.small)
@@ -113,40 +129,51 @@ struct AgentAnalyticsSpendView: View {
         let sum = slices.reduce(0) { $0 + $1.usd }
         return VStack(alignment: .leading, spacing: Spacing.regular) {
             title("Where the money goes")
-            HStack(spacing: Spacing.large) {
-                AgentSpendDonut(slices: slices, total: AgentAnalyticsFormat.cost(totalCost))
-                VStack(alignment: .leading, spacing: Spacing.compact) {
-                    ForEach(slices, id: \.key) { slice in
-                        HStack(spacing: Spacing.compact) {
-                            RoundedRectangle(cornerRadius: Radius.mark)
-                                .fill(AgentAnalyticsPalette.color(forCategory: slice.key))
-                                .frame(width: 10, height: 10)
-                                .accessibilityHidden(true)
-                            Text(slice.label).lineLimit(1)
-                            Spacer(minLength: Spacing.regular)
-                            Text("\(AgentAnalyticsFormat.cost(slice.usd)) · "
-                                + AgentAnalyticsFormat.share(sum > 0 ? slice.usd / sum : 0))
-                                .foregroundStyle(.secondary)
-                                .monospacedDigit()
-                        }
-                        .accessibilityElement(children: .combine)
-                    }
-                }
-                .font(.callout)
+            if let tokens = unpricedTokens {
+                AgentSpendDonut(slices: [], total: "\(AgentAnalyticsFormat.tokens(tokens)) tokens")
+                Text(Self.priceUnknown)
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
+                pricedSplit(slices, sum: sum)
+                Text("Adds up to the Cost tile. Work = code, tool results, your turns.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
-            Text("Adds up to the Cost tile. Work = code, tool results, your turns.")
-                .font(.caption).foregroundStyle(.secondary)
         }
         .padding(Spacing.medium)
         .frame(maxWidth: .infinity, alignment: .leading)
         .card()
     }
 
+    private func pricedSplit(_ slices: [Slice], sum: Double) -> some View {
+        HStack(spacing: Spacing.large) {
+            AgentSpendDonut(slices: slices, total: AgentAnalyticsFormat.cost(totalCost))
+            VStack(alignment: .leading, spacing: Spacing.compact) {
+                ForEach(slices, id: \.key) { slice in
+                    HStack(spacing: Spacing.compact) {
+                        RoundedRectangle(cornerRadius: Radius.mark)
+                            .fill(AgentAnalyticsPalette.color(forCategory: slice.key))
+                            .frame(width: 10, height: 10)
+                            .accessibilityHidden(true)
+                        Text(slice.label).lineLimit(1)
+                        Spacer(minLength: Spacing.regular)
+                        Text("\(AgentAnalyticsFormat.cost(slice.usd)) · "
+                            + AgentAnalyticsFormat.share(sum > 0 ? slice.usd / sum : 0))
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+            }
+            .font(.callout)
+        }
+    }
+
     private var cacheCard: some View {
         let columns = Self.columns(spend.cacheWrites)
         let total = columns.reduce(0) { $0 + $1.usd }
         return VStack(alignment: .leading, spacing: Spacing.regular) {
-            title("Cache written again · \(AgentAnalyticsFormat.cost(total))")
+            title(unpricedTokens == nil ? "Cache written again · \(AgentAnalyticsFormat.cost(total))"
+                : "Cache written again")
             if columns.isEmpty {
                 Text("No cache writes in this period.").font(.callout).foregroundStyle(.secondary)
             } else {
@@ -169,17 +196,25 @@ struct AgentSpendDonut: View {
     let total: String
 
     var body: some View {
-        Chart(slices, id: \.key) { slice in
-            SectorMark(angle: .value("Cost", slice.usd), innerRadius: .ratio(0.62), angularInset: 1)
-                .foregroundStyle(AgentAnalyticsPalette.color(forCategory: slice.key))
+        Group {
+            if slices.isEmpty {
+                // No dollar split (a model without a price): a plain ring.
+                Circle().strokeBorder(.quaternary, lineWidth: 34)
+            } else {
+                Chart(slices, id: \.key) { slice in
+                    SectorMark(angle: .value("Cost", slice.usd), innerRadius: .ratio(0.62), angularInset: 1)
+                        .foregroundStyle(AgentAnalyticsPalette.color(forCategory: slice.key))
+                }
+                .chartLegend(.hidden)
+            }
         }
-        .chartLegend(.hidden)
         .frame(width: 180, height: 180)
         .overlay {
             Text(total).font(.title3.weight(.semibold).monospacedDigit())
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(slices.map { "\($0.label) \(AgentAnalyticsFormat.cost($0.usd))" }.joined(separator: ", "))
+        .accessibilityLabel(slices.isEmpty ? total
+            : slices.map { "\($0.label) \(AgentAnalyticsFormat.cost($0.usd))" }.joined(separator: ", "))
     }
 }
 

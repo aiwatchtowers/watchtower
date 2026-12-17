@@ -123,7 +123,11 @@ struct AgentAnalyticsOverviewView: View {
             let codex = AgentAnalyticsCodexShare.of(overview.sessions)
             AgentAnalyticsContextView(context: overview.context, codex: codex, actions: actions)
             if let spend = overview.spend {
-                AgentAnalyticsSpendView(spend: spend, totalCost: overview.totals.costUSD)
+                AgentAnalyticsSpendView(
+                    spend: spend,
+                    totalCost: overview.totals.costUSD,
+                    unpricedTokens: AgentAnalyticsSpendView.unpricedTokens(overview.totals)
+                )
             }
             AgentAnalyticsSkillsView(skills: overview.skills, codex: codex)
             AgentAnalyticsTroubleView(trouble: overview.trouble, actions: actions)

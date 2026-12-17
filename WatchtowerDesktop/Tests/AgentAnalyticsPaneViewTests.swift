@@ -1091,7 +1091,7 @@ final class AgentAnalyticsPaneViewTests: XCTestCase {
         XCTAssertEqual(box.unit, .cost)
         let cost = try texts(view)
         for line in ["Bash", "$3.25", "81%", "$2.25", "56%", "$1.00", "25%",
-                     "At session start · $2.00", "Growth during sessions · $4.00"] {
+                     "At session start, this period · $2.00", "Growth during sessions · $4.00"] {
             XCTAssertTrue(cost.contains(line), "\(line): \(cost)")
         }
         XCTAssertFalse(cost.contains("45.6M"), "\(cost)")

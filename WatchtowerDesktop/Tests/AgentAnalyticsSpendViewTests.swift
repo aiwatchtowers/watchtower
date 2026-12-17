@@ -107,6 +107,39 @@ final class AgentAnalyticsSpendViewTests: XCTestCase {
         XCTAssertFalse(card.contains { $0.lowercased().contains("nan") }, "\(card)")
     }
 
+    // MARK: - A model without a price
+
+    private static func totals(cost: Double, unpriced: Int, input: Int64 = 40000) throws -> AgentReportTotals {
+        let json = """
+        {"sessions":2,"active_ms":0,"away_ms":0,"cost_usd":\(cost),"cost_estimated_calls":\(unpriced),
+         "tokens":{"input":\(input),"output":2000,"cache_read":3000,"cache_write_5m":0,"cache_write_1h":0}}
+        """
+        return try JSONDecoder().decode(AgentReportTotals.self, from: Data(json.utf8))
+    }
+
+    func testUnpricedTokensOnlyForAZeroCostOfAModelWithoutAPrice() throws {
+        XCTAssertEqual(AgentAnalyticsSpendView.unpricedTokens(try Self.totals(cost: 0, unpriced: 3)), 45000)
+        XCTAssertNil(AgentAnalyticsSpendView.unpricedTokens(try Self.totals(cost: 2.5, unpriced: 3)), "partly priced")
+        XCTAssertNil(AgentAnalyticsSpendView.unpricedTokens(try Self.totals(cost: 0, unpriced: 0)), "truly free")
+    }
+
+    func testUnpricedPeriodShowsTokensAndPriceUnknownNotFreeOrEmpty() throws {
+        let spend = try Self.spend(
+            work: 0, instructions: 0, tooling: 0, output: 0, notMeasured: 0,
+            cacheWrites: #"[{"reason":"new_content","writes":4,"tokens":9000,"cost_usd":0}]"#,
+            toolsUSD: 0, briefUSD: 0, share: 0,
+            ownAI: #"{"usd":0,"agents_all_usd":0,"share":0,"since":"2026-10-01"}"#
+        )
+        let view = AgentAnalyticsSpendView(spend: spend, totalCost: 0, unpricedTokens: 45000)
+        XCTAssertThrowsError(try view.inspect().find(FeatureEmptyState<EmptyView>.self), "not the no-spend state")
+        XCTAssertNoThrow(try view.inspect().find(AgentSpendDonut.self))
+        let all = try texts(view)
+        XCTAssertTrue(all.contains("45.0k tokens"), "\(all)")
+        XCTAssertTrue(all.contains(AgentAnalyticsSpendView.priceUnknown), "\(all)")
+        XCTAssertTrue(all.contains("Cache written again"), "\(all)")
+        XCTAssertFalse(all.contains { $0.contains("$0.00") }, "no free-looking $0.00: \(all)")
+    }
+
     // MARK: - What Watchtower itself costs
 
     func testWatchtowerCardShowsTheWorkbenchPartAndOwnAIApart() throws {
