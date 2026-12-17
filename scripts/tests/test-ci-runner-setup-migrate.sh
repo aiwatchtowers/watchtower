@@ -489,7 +489,7 @@ if run_case "unregister falls back, then registration fails" 1 case_move; then
         has "$OUT" "  wt-mac-general-9: folder deleted, still listed at acme/old (GitHub could not be told"
     expect "fallback, then failure" "stray not called unregistered" lacks "$OUT" "wt-mac-general-9: unregistered"
     expect "fallback, then failure" "swift: still listed, not registered at the new target" \
-        has "$OUT" "  wt-mac-swift: still listed at acme/repo (GitHub could not be told: remove it there under Settings → Actions → Runners); its local registration is dropped, not registered at acme"
+        has "$OUT" "  wt-mac-swift: still listed at acme/repo (GitHub could not be told: remove it there under Settings → Actions → Runners); registering it at acme did not finish: it may be partly registered at acme"
     expect "fallback, then failure" "one line per runner" eval 'once wt-mac-general-9 && once wt-mac-swift'
     expect "fallback, then failure" "no false claim" lacks "$OUT" "No runner was unregistered or registered."
 fi
@@ -533,6 +533,33 @@ if run_case "new folder, registration fails" 1 case_plain; then
     expect "new folder, registration fails" "no claim that nothing changed" lacks "$OUT" "No runner was unregistered or registered."
 fi
 unset STUB_REG_FAIL
+
+# A stale (absent) registration whose new registration then fails: still the
+# stale line, with the maybe-partly-registered warning.
+reset_move_home
+export STUB_UNKNOWN="wt-mac-swift" STUB_REG_FAIL=1
+if run_case "stale runner, registration fails" 1 case_move; then
+    expect "stale runner, registration fails" "stale line, partly registered" \
+        has "$OUT" "  wt-mac-swift: not listed at acme/repo (a stale registration); registering it at acme did not finish: it may be partly registered at acme"
+fi
+unset STUB_UNKNOWN STUB_REG_FAIL
+# A moved runner whose configuring then fails is not "moved".
+reset_move_home
+case_configure_fails() { configure_runner() { return 1; }; rm -rf "$HOME_DIR/actions-runner-general-9"; case_move; }
+if run_case "configure fails after a move" 1 case_configure_fails; then
+    expect "configure fails" "registered, LaunchAgent missing, run again" \
+        has "$OUT" "wt-mac-swift: registered at acme, but its LaunchAgent is not installed, so it will not run: run this script again"
+    expect "configure fails" "not called moved" lacks "$OUT" "wt-mac-swift: moved"
+fi
+# ... and the same for a new folder.
+fresh_home; HOME_DIR=$NEW_HOME
+runner_dir "$HOME_DIR" swift "https://github.com/acme"
+case_configure_fails_new() { configure_runner() { [ "$2" != general-1 ] || return 1; }; case_plain; }
+if run_case "configure fails, new folder" 1 case_configure_fails_new; then
+    expect "configure fails, new folder" "not called registered; run again" \
+        has "$OUT" "wt-mac-general-1: registered at acme, but its LaunchAgent is not installed"
+    expect "configure fails, new folder" "no 'not running until' claim" lacks "$OUT" "wt-mac-general-1: registered at acme; not running"
+fi
 
 # --- --move skips a busy runner, or one whose state is unknown ---------
 reset_move_home
@@ -617,6 +644,51 @@ if run_case "--move, the registered name absent" 0 case_move; then
     expect "--move, registered name absent" "summary: stale, then moved" has "$OUT" "SUMMARY wt-mac-swift: moved from acme/repo to acme"
 fi
 unset STUB_UNKNOWN
+# A registration under another name that GitHub cannot be told to remove: the
+# by-hand line names the registration, not the folder's name.
+reset_move_home
+runner_ident "$HOME_DIR" swift old-host-swift 1
+export STUB_REMOVE_FAIL=1
+if run_case "--move, other name, remote removal fails" 0 case_move; then
+    expect "other name, removal fails" "the could-not line names the registration" \
+        has "$OUT" "could not unregister wt-mac-swift (registered as old-host-swift (id 1)) from acme/repo"
+    expect "other name, removal fails" "the summary names the registration" \
+        has "$OUT" "SUMMARY wt-mac-swift: registered at acme, not running until ci logs in again; still listed at acme/repo too (GitHub could not be told: remove it there, registered as old-host-swift (id 1), under Settings"
+fi
+unset STUB_REMOVE_FAIL
+# A pretty-printed .runner (a value on the line after its key) is read by that
+# name; a .runner that is not valid JSON, or whose name or id has the wrong
+# type, leaves the runner registered, without a busy lookup.
+reset_move_home
+printf '{\n  "agentId":\n    5,\n  "agentName":\n    "old-host-swift",\n  "gitHubUrl": "https://github.com/acme/repo"\n}\n' > "$HOME_DIR/actions-runner-swift/.runner"
+export STUB_ID=5
+if run_case "--move, pretty-printed .runner" 0 case_move; then
+    expect "pretty-printed .runner" "looked up by that name" has "$LOG" "runners?name=old-host-swift&per_page=100"
+    expect "pretty-printed .runner" "not looked up by the folder name" lacks "$LOG" "runners?name=wt-mac-swift&"
+fi
+unset STUB_ID
+for bad in '{ "gitHubUrl": "https://github.com/acme/repo", "agentName": "x"' \
+    '{ "gitHubUrl": "https://github.com/acme/repo", "agentName": 7 }' \
+    '{ "gitHubUrl": "https://github.com/acme/repo", "agentName": "x", "agentId": "5" }'; do
+    reset_move_home
+    printf '%s\n' "$bad" > "$HOME_DIR/actions-runner-swift/.runner"
+    if run_case "--move, corrupt .runner" 0 case_move; then
+        expect "--move, corrupt .runner" "left registered, no lookup, not unregistered" \
+            eval '[[ "$LOG" != *"config swift "* && "$LOG" != *"name=wt-mac-swift"* && "$OUT" == *"wt-mac-swift"*"running a job at acme/repo"* ]]'
+        expect "--move, corrupt .runner" "still at the repository" \
+            [ "$(url_of "$HOME_DIR/actions-runner-swift")" = "https://github.com/acme/repo" ]
+    fi
+done
+# The second runner's .runner is unreadable: its line does not name the first
+# runner's registration.
+reset_move_home
+runner_ident "$HOME_DIR" swift old-host-s 1
+printf '{ "gitHubUrl": "https://github.com/acme/repo", "agentName": 7 }\n' > "$HOME_DIR/actions-runner-general-1/.runner"
+if run_case "--move, second .runner unreadable" 0 case_move; then
+    expect "second .runner unreadable" "the first moved" has "$LOG" "config swift remove"
+    expect "second .runner unreadable" "the second is left" has "$OUT" "wt-mac-general-1: running a job"
+    expect "second .runner unreadable" "the second's line has no stale name" lacks "$OUT" "(registered there as old-host-s)"
+fi
 reset_move_home
 runner_ident "$HOME_DIR" swift 'bad name' 1
 if run_case "--move, a .runner name that is not plain" 0 case_move; then
@@ -653,7 +725,7 @@ reset_move_home
 export STUB_REG_FAIL=1
 if run_case "registration fails part way" 1 case_move; then
     expect "registration fails part way" "names the runner left down" \
-        has "$OUT" "  wt-mac-swift: unregistered from acme/repo, not registered at acme (its folder and _work are kept)"
+        has "$OUT" "  wt-mac-swift: unregistered from acme/repo; registering it at acme did not finish: it may be partly registered at acme (check both acme/repo and acme"
     expect "registration fails part way" "the removed stray named once" \
         eval 'once wt-mac-general-9 && [[ "$OUT" == *"  wt-mac-general-9: unregistered from acme/old, folder deleted"* ]]'
     expect "registration fails part way" "says how to restore" has "$OUT" "run this script again with the same arguments"
@@ -694,8 +766,8 @@ case_removed_then_fail() {
 }
 if run_case "removed, then a failure" 1 case_removed_then_fail; then
     expect "removed, then a failure" "names the removed stray" has "$OUT" "  wt-mac-general-9: unregistered from acme/old, folder deleted"
-    expect "removed, then a failure" "names the moved runner as moved, once" \
-        eval '[[ "$OUT" == *"  wt-mac-swift: moved from acme/repo to acme; not running until ci logs in again"* ]] && once wt-mac-swift'
+    expect "removed, then a failure" "configure failed: registered, no LaunchAgent, not moved, once" \
+        eval '[[ "$OUT" == *"  wt-mac-swift: registered at acme, but its LaunchAgent is not installed, so it will not run: run this script again"* && "$OUT" != *"wt-mac-swift: moved"* ]] && once wt-mac-swift'
     expect "removed, then a failure" "no false claim" lacks "$OUT" "No runner was unregistered or registered."
 fi
 reset_move_home

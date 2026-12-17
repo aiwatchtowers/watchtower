@@ -92,7 +92,7 @@ TARGET=""
 # (plan_runners), and the tokens preflight got: "kind target token" lines.
 PLAN=""
 TOKENS=""
-# Every runner this run touched or left, one line each: "name|old target|state"
+# Every runner this run touched or left, one line each: "name|old target|state[|registered as]"
 # (set_runner), the state set before and after each risky step, so that it is
 # true wherever the run stops. Every summary (the EXIT failure note, the
 # install and the uninstall summary) is written from it alone (say_runners):
@@ -104,11 +104,19 @@ TOKENS=""
 #                    still listed at <old>, not registered at TARGET (yet)
 #   down-stale       GitHub listed no such runner at <old>: local registration
 #                    dropped, not registered at TARGET (yet)
-#   moved            registered at TARGET by this run, after down or down-stale
-#   moved-listed     registered at TARGET by this run, still listed at <old>
+#   moving           as down, and registering at TARGET began and has not
+#                    returned: it may be partly registered there
+#   moving-listed    as down-listed, registering at TARGET began (same)
+#   moving-stale     as down-stale, registering at TARGET began (same)
+#   configuring      registered at TARGET by this run (after down or
+#                    down-stale), its LaunchAgent not installed yet
+#   configuring-listed  the same, still listed at <old>
+#   moved            registered at TARGET by this run and configured
+#   moved-listed     the same, still listed at <old>
 #   registering      a new folder's registration at TARGET began and has not
 #                    returned: it may be partly registered there
-#   registered       a new folder registered at TARGET by this run
+#   configuring      (a new folder) registered at TARGET, no LaunchAgent yet
+#   registered       a new folder registered at TARGET and configured
 #   deleting         unregistered from <old> (or never registered: <old>
 #                    empty), its folder not (fully) deleted
 #   deleting-listed  still listed at <old>, local registration dropped, its
@@ -120,6 +128,10 @@ TOKENS=""
 RUNNERS=""
 # The name runner_idle asked GitHub for (the registration's own agentName).
 IDLE_NAME=""
+# Set by unregister_runner: the registration's own name (and id) when .runner
+# records a name other than the folder's wt-mac-<name>, else empty; what the
+# by-hand removal line must name.
+UNREG_REG=""
 # Set by unregister_runner: 1 when GitHub was told (or nothing was
 # registered), 0 when it fell back to dropping the local registration only.
 UNREG_TOLD=1
@@ -365,8 +377,9 @@ gui_session() { sudo launchctl print "gui/$1" >/dev/null 2>&1; }
 # Call it as a plain command (not in an if/||/&&/$(...) list), where errexit
 # applies to its steps.
 unregister_runner() {
-    local uid=$1 dir=$2 mode=${3:-} name plist target token
+    local uid=$1 dir=$2 mode=${3:-} name plist target token reg_name reg_id
     UNREG_TOLD=1
+    UNREG_REG=""
     name=${dir##*/actions-runner-}
     plist=$(service_plist "$dir") || return 1
     if [ -n "$plist" ]; then
@@ -375,6 +388,11 @@ unregister_runner() {
     fi
     sudo test -f "$dir/.runner" || return 0
     if [ "$mode" != local ]; then
+        reg_name=$(runner_field "$dir" agentName) || reg_name=""
+        reg_id=$(runner_field "$dir" agentId) || reg_id=""
+        if [ -n "$reg_name" ] && [ "$reg_name" != "wt-mac-$name" ]; then
+            UNREG_REG="$reg_name${reg_id:+ (id $reg_id)}"
+        fi
         target=$(registered_target "$dir") || return 1
         if [ -n "$target" ]; then
             token=$(cached_token remove-token "$target") || return 1
@@ -384,7 +402,7 @@ unregister_runner() {
             fi
         fi
         UNREG_TOLD=0
-        echo "   could not unregister wt-mac-$name from ${target:-its repository or organization};"
+        echo "   could not unregister wt-mac-$name${UNREG_REG:+ (registered as $UNREG_REG)} from ${target:-its repository or organization};"
         echo "   remove it there under Settings → Actions → Runners"
     fi
     sudo rm -f "$dir/.runner" "$dir/.credentials" "$dir/.credentials_rsaparams" || return 1
@@ -400,24 +418,26 @@ remove_runner() {
     set_runner "$name" "$old" unregistering
     unregister_runner "$uid" "$dir"
     [ "$UNREG_TOLD" -eq 1 ] || listed=-listed
-    set_runner "$name" "$old" "deleting$listed"
+    set_runner "$name" "$old" "deleting$listed" "$UNREG_REG"
     sudo rm -rf "$dir"
     set_runner "$name" "$old" "removed$listed"
 }
 
-# set_runner <name> <old target> <state>: records a runner's state in RUNNERS
-# (replacing its earlier one, in place).
+# set_runner <name> <old target> <state> [registered as]: records a runner's
+# state in RUNNERS (replacing its earlier one, in place). The registration's
+# own name (UNREG_REG) is kept from the earlier line when not given again.
 set_runner() {
-    local line out="" found=0
+    local line out="" found=0 n o s r
     while IFS= read -r line; do
         [ -n "$line" ] || continue
         if [ "${line%%|*}" = "$1" ]; then
-            line="$1|$2|$3"
+            IFS='|' read -r n o s r <<<"$line"
+            line="$1|$2|$3|${4-$r}"
             found=1
         fi
         out="$out$line"$'\n'
     done <<<"$RUNNERS"
-    [ "$found" -eq 1 ] || out="$out$1|$2|$3"$'\n'
+    [ "$found" -eq 1 ] || out="$out$1|$2|$3|${4-}"$'\n'
     RUNNERS=$out
 }
 
@@ -436,23 +456,29 @@ runners_in() {
 # runners_changed: succeeds when this run unregistered, registered or deleted
 # a runner (or was doing so when it stopped).
 runners_changed() {
-    runners_in unregistering down down-listed down-stale moved moved-listed \
+    runners_in unregistering down down-listed down-stale moving moving-listed \
+        moving-stale configuring configuring-listed moved moved-listed \
         registering registered deleting deleting-listed removed removed-listed
 }
 
 # say_runners <indent>: one line per runner in RUNNERS, with its state.
 say_runners() {
-    local name old state at by_hand
-    while IFS='|' read -r name old state; do
+    local name old state reg at by_hand
+    while IFS='|' read -r name old state reg; do
         [ -n "$name" ] || continue
         at=${old:-its old target}
-        by_hand="GitHub could not be told: remove it there under Settings → Actions → Runners"
+        by_hand="GitHub could not be told: remove it there${reg:+, registered as $reg,} under Settings → Actions → Runners"
         printf '%s%s: ' "$1" "$name"
         case "$state" in
         unregistering) echo "stopped while being unregistered from $at: it may still be registered there (check under Settings → Actions → Runners); its folder is kept" ;;
         down) echo "unregistered from $at, not registered at $TARGET (its folder and _work are kept)" ;;
         down-listed) echo "still listed at $at ($by_hand); its local registration is dropped, not registered at $TARGET (its folder and _work are kept)" ;;
         down-stale) echo "not listed at $at (a stale registration); its local registration is dropped, not registered at $TARGET (its folder and _work are kept)" ;;
+        moving) echo "unregistered from $at; registering it at $TARGET did not finish: it may be partly registered at $TARGET (check both $at and $TARGET under Settings → Actions → Runners)" ;;
+        moving-listed) echo "still listed at $at ($by_hand); registering it at $TARGET did not finish: it may be partly registered at $TARGET (check both $at and $TARGET under Settings → Actions → Runners)" ;;
+        moving-stale) echo "not listed at $at (a stale registration); registering it at $TARGET did not finish: it may be partly registered at $TARGET (check $TARGET under Settings → Actions → Runners)" ;;
+        configuring) echo "registered at $TARGET, but its LaunchAgent is not installed, so it will not run: run this script again" ;;
+        configuring-listed) echo "registered at $TARGET, but its LaunchAgent is not installed, so it will not run: run this script again; still listed at $at too ($by_hand)" ;;
         moved) echo "moved from $at to $TARGET; not running until $CI_USER logs in again" ;;
         moved-listed) echo "registered at $TARGET, not running until $CI_USER logs in again; still listed at $at too ($by_hand)" ;;
         registering) echo "stopped while being registered at $TARGET: it may be partly registered there" ;;
@@ -786,13 +812,21 @@ split_targets() {
     return 1
 }
 
-# runner_field <dir> <field>: a string or number field of the folder's
-# .runner (the runner's RunnerSettings, camelCase JSON: agentId is a number,
-# agentName a string); empty when absent.
+# runner_field <dir> <field>: a string (agentName) or number (agentId) field
+# of the folder's .runner (the runner's RunnerSettings, camelCase JSON), read
+# with jq whatever the line layout. Prints nothing when the file or the field
+# is absent. Fails (returns 1) when the file is not a JSON object, or the
+# field is there with the wrong type: callers then leave the runner alone.
 runner_field() {
-    local key='.*"'"$2"'"[[:space:]]*:[[:space:]]*'
-    sudo cat "$1/.runner" | tr -d '\r' |
-        sed -n -e "s/$key\"\([^\"]*\)\".*/\1/p" -e t -e "s/$key\([^\",}[:space:]]*\).*/\1/p" | head -1
+    local raw
+    sudo test -f "$1/.runner" || return 0
+    raw=$(sudo cat "$1/.runner") || return 1
+    raw=${raw#$'\357\273\277'}
+    printf '%s' "$raw" | tr -d '\r' | jq -r --arg f "$2" '
+        if type != "object" then error("not an object")
+        elif has($f) | not then empty
+        elif $f == "agentId" then (if (.[$f] | type) == "number" then .[$f] | tostring else error("agentId is not a number") end)
+        else (if (.[$f] | type) == "string" then .[$f] else error("not a string") end) end' 2>/dev/null
 }
 
 # runner_idle <target> <dir>: asks GitHub about the registration in <dir> at
@@ -811,10 +845,11 @@ runner_field() {
 #      a .runner whose name or id is not plain
 runner_idle() {
     local dir=$2 name id path body state
+    IDLE_NAME=""
     name=$(runner_field "$dir" agentName) || return 1
-    id=$(runner_field "$dir" agentId) || return 1
     [ -n "$name" ] || name="wt-mac-${dir##*/actions-runner-}"
     IDLE_NAME=$name
+    id=$(runner_field "$dir" agentId) || return 1
     case "$name" in
     *[!A-Za-z0-9._-]*) return 1 ;;
     esac
@@ -928,7 +963,7 @@ runners_failed() {
 # A runner running a job is not moved. Each runner's state goes into RUNNERS
 # before and after each step that changes it.
 apply_runners() {
-    local uid=$1 tarball=$2 runner_path=$3 action dir old label name idle mode down as
+    local uid=$1 tarball=$2 runner_path=$3 action dir old label name idle mode down as configured
     trap runners_failed EXIT
     while IFS='|' read -r action dir old label; do
         if [ "$action" = remove ]; then
@@ -937,6 +972,7 @@ apply_runners() {
     done <<<"$PLAN"
     while IFS='|' read -r action dir old label; do
         name=${dir##*/actions-runner-}
+        configured=0
         case "$action" in
         '' | remove) continue ;;
         move)
@@ -944,7 +980,7 @@ apply_runners() {
             mode=""
             runner_idle "$old" "$dir" || idle=$?
             as=""
-            [ "$IDLE_NAME" = "wt-mac-$name" ] || as=" (registered there as $IDLE_NAME)"
+            [ -z "$IDLE_NAME" ] || [ "$IDLE_NAME" = "wt-mac-$name" ] || as=" (registered there as $IDLE_NAME)"
             if [ "$idle" -eq 1 ]; then
                 echo "   wt-mac-$name$as: running a job at $old, or its state could not be read there; left registered to $old (run again with the same --move arguments when it is idle)"
                 set_runner "wt-mac-$name" "$old" left
@@ -959,24 +995,37 @@ apply_runners() {
                 set_runner "wt-mac-$name" "$old" unregistering
                 unregister_runner "$uid" "$dir" "$mode"
                 [ "$UNREG_TOLD" -eq 1 ] || down=down-listed
-                set_runner "wt-mac-$name" "$old" "$down"
+                set_runner "wt-mac-$name" "$old" "$down" "$UNREG_REG"
+                case "$down" in
+                down) set_runner "wt-mac-$name" "$old" moving ;;
+                down-listed) set_runner "wt-mac-$name" "$old" moving-listed ;;
+                down-stale) set_runner "wt-mac-$name" "$old" moving-stale ;;
+                esac
                 register_runner "$dir" "$name" "$label" "$tarball"
                 if [ "$down" = down-listed ]; then
+                    set_runner "wt-mac-$name" "$old" configuring-listed
+                    configure_runner "$dir" "$name" "$runner_path"
                     set_runner "wt-mac-$name" "$old" moved-listed
                 else
+                    set_runner "wt-mac-$name" "$old" configuring
+                    configure_runner "$dir" "$name" "$runner_path"
                     set_runner "wt-mac-$name" "$old" moved
                 fi
+                configured=1
             fi
             ;;
         register)
             set_runner "wt-mac-$name" "" registering
             register_runner "$dir" "$name" "$label" "$tarball"
+            set_runner "wt-mac-$name" "" configuring
+            configure_runner "$dir" "$name" "$runner_path"
             set_runner "wt-mac-$name" "" registered
+            configured=1
             ;;
         stay) echo "   wt-mac-$name: registered to $old, left there (to move it to $TARGET: --move)" ;;
         foreign) echo "   wt-mac-$name: no github.com URL in its .runner; left as it is" ;;
         esac
-        configure_runner "$dir" "$name" "$runner_path"
+        [ "$configured" -eq 1 ] || configure_runner "$dir" "$name" "$runner_path"
     done <<<"$PLAN"
     trap - EXIT
 }
