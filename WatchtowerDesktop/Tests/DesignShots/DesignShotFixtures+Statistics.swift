@@ -59,7 +59,9 @@ enum StatisticsShotFixtures {
         {"part":"other","tokens":600,"share":0.0}]},
       "subagent_baseline":{"tokens":100,"parts":[]},
       "growth":[
-        {"source":"Bash","tokens":45600000,"share":0.46},{"source":"reminders","tokens":33700000,"share":0.34},
+        {"source":"Bash","tokens":45600000,"share":0.46},{"source":"thinking","tokens":12000000,"share":0.12},
+        {"source":"notifications","tokens":9000000,"share":0.09},{"source":"unmeasured","tokens":8000000,"share":0.08},
+        {"source":"reminders","tokens":4700000,"share":0.05},
         {"source":"model","tokens":11200000,"share":0.11},{"source":"Read","tokens":7200000,"share":0.07},
         {"source":"Agent","tokens":494000,"share":0.005},{"source":"mcp__watchtower-workbench__get_ask","tokens":94800,"share":0.001},
         {"source":"Grep","tokens":400000,"share":0.004},{"source":"mcp__github__get_issue","tokens":300000,"share":0.003},

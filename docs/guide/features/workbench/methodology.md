@@ -58,6 +58,8 @@ action: nav:projects
 
 A methodology change reinstalls the folder's skills. A session worktree takes the change when it is next set up.
 
+The `watchtower-workbench` skill keeps only what nearly every session needs. Its rare parts (first setup, the full tool notes, the design, spec and plan review rules, fixing the board after a merge, images) are served on demand: the agent reads one through `load_skill` when it reaches that step. A skill you edited keeps its old full text.
+
 ## When it's empty or wrong
 
 - **"workflow.md was ignored: …".** The file is malformed or unsafe to read. The built-in defaults apply until you fix it.
