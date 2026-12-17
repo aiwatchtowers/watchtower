@@ -83,6 +83,7 @@ func TestWorkbenchSkill_CoreSectionsUnchangedFromV8(t *testing.T) {
 	for _, gone := range []string{"## Features, specs and plans", "## Working a group", "## Running a plan", "## Comment discipline",
 		"`in_review` means agents are reviewing"} {
 		assert.NotContains(t, core, gone, "the methodology lives in the preset")
+		assert.NotContains(t, DeliveredWorkbenchSkill(), gone, "the methodology lives in the preset, not in the guide")
 	}
 }
 

@@ -148,4 +148,11 @@ func TestLoadSkill_PersonaSkillSection(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "## Second\n\nTwo.", got.Body)
 	assert.Equal(t, "Two parts.", got.Description)
+
+	_, err = callLoadSkillSection(t, dir, "two-parts", "Third")
+	var verr *ValidationError
+	require.ErrorAs(t, err, &verr)
+	assert.Contains(t, verr.Msg, `no section "Third"`)
+	assert.Contains(t, verr.Msg, "First")
+	assert.Contains(t, verr.Msg, "Second")
 }

@@ -25,3 +25,13 @@ func TestSection_Unknown(t *testing.T) {
 	assert.False(t, ok, "a ### heading is not a section")
 	assert.Equal(t, []string{"Setup", "Images"}, SectionHeadings(sectionBody))
 }
+
+func TestSection_HeadingInsideAFenceIsText(t *testing.T) {
+	body := "## Template\n\n```markdown\n## Example\n```\n\nAfter.\n\n## Next\n\nEnd.\n"
+	got, ok := Section(body, "Template")
+	assert.True(t, ok)
+	assert.Equal(t, "## Template\n\n```markdown\n## Example\n```\n\nAfter.", got)
+	_, ok = Section(body, "Example")
+	assert.False(t, ok)
+	assert.Equal(t, []string{"Template", "Next"}, SectionHeadings(body))
+}

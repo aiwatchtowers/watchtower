@@ -51,7 +51,7 @@ Each tool's own description carries its arguments. Their full notes are the sect
 
 These sections are not in this text. Read one with `load_skill` (`name: watchtower-workbench`, `section` = the name below) at the step that needs it, and follow it as part of this skill:
 
-- `Setup` — the first prompt reads "Set up this Watchtower workbench using the watchtower-workbench skill.", or `workbench_info` shows an empty description.
+- `Setup` — the first prompt reads "Set up this Watchtower workbench using the watchtower-workbench skill.", or `workbench_info` shows an empty description, or the owner answers your first-board ask.
 - `Design, spec and plan reviews` — before you file a review with `doc_type` `design`, `spec` or `plan`, and whenever a `Spec review of ask #N` or `Owner's thread on spec review ask #N` line arrives, `ask_owner` refuses a document for its order or a round without `changes`, or an ask carries `origin: chat`.
 - `Keeping the board in step with git` — the Stop hook lists drift (`merged_but_open`, `branch_missing`, `pr_closed_unmerged`), the brief lists it (those, `done_but_unmerged`, `stale`), or a target is only partly done when its branch merges.
 - `Images` — the owner shared an image (a screenshot, a mockup) for a target.
@@ -77,7 +77,7 @@ Working on a target is all of it — the brainstorm, the spec, the decisions and
 
 The owner answers asks from one stack in Watchtower. A question has one of three levels — choose it by what you need:
 
-- **Chat** — a short question the owner can answer from the conversation (a clarification, a yes/no, a choice of two). Ask it in plain text, as one short question, and end the turn. With the ask guard `strict` (the default) the check at the end of every turn lets it stand when the owner is in this session, and otherwise sends you back to file it; with `soft` it is never sent back; with `off` nothing checks it. If it waits unanswered, Watchtower raises it to an ask for you (see "Raised from chat") — except with the ask guard `off`.
+- **Chat** — a short question the owner can answer from the conversation (a clarification, a yes/no, a choice of two). Ask it in plain text, as one short question, and end the turn. With the ask guard `strict` (the default) the check at the end of every turn lets it stand when the owner is in this session, and otherwise sends you back to file it; with `soft` it is never sent back; with `off` nothing checks it. If it waits unanswered, Watchtower raises it to an ask for you (section `Design, spec and plan reviews`) — except with the ask guard `off`.
 - **Quick** — one decision with 2–3 short options (labels up to 40 characters, descriptions up to 100): `ask_owner` with `kind: question` and one question; the owner answers with one tap. The level follows the shape; `level: quick` on a shape that is not Quick is stored `full`, and the result's `level_note` says why.
 - **Full** — a review, a manual check, or several related decisions: always an `ask_owner` call, never text. `level: full` opens even a Quick-shaped question in the drawer (when its summary must be read).
 

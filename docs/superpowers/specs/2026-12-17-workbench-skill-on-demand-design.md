@@ -112,8 +112,12 @@ section and every moved section have a pointer.
 - **MCP server down:** every workbench tool is down too; nothing new.
 - **Server without a skills directory:** the `watchtower-workbench` sections are still
   served (embedded), test below.
-- **Old server, new skill:** impossible — the same binary installs the skill and serves
-  `load_skill`. **New server, old (edited) skill:** the old skill never asks for a section.
+- **Old server, new skill:** at install the same binary writes the skill and serves
+  `load_skill`. A session started before an app update keeps its old `watchtower mcp`
+  process, whose `load_skill` has no `section`; if that session reads the new v30 body (or
+  gets the new Stop hook text) the section loads fail until the session restarts. v1 limit,
+  accepted: the Stop hook text still lists each finding and names `update_target`, and a
+  restarted session gets the matching server. **New server, old (edited) skill:** the old skill never asks for a section.
 - **Section renamed later:** the pointer test fails the build.
 - **Section lost to a compaction, then a findings or thread line arrives:** the body (put
   back after every compaction) names that line as a trigger, so the agent loads the

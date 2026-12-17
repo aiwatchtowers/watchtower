@@ -105,7 +105,8 @@ func TestWorkbenchSkill_AsksReplaceDocuments(t *testing.T) {
 	_, body := WorkbenchSkill()
 	content := string(body)
 	for _, gone := range []string{"attach_document", "document_id", "import-docs", "Documents for review", "Revising"} {
-		if strings.Contains(content, gone) {
+		// Spec 2026-12-17: the on-demand guide is checked too.
+		if strings.Contains(DeliveredWorkbenchSkill(), gone) {
 			t.Errorf("the skill still says %q", gone)
 		}
 	}

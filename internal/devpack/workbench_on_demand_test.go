@@ -43,9 +43,16 @@ func TestWorkbenchSkill_NothingLostSinceV29(t *testing.T) {
 		if line == "" || strings.HasPrefix(line, MarkerKey+":") || changedOnPurpose(line) {
 			continue
 		}
-		assert.Contains(t, delivered, line)
+		assert.Contains(t, delivered, v29Rewrites.Replace(line))
 	}
 }
+
+// v29Rewrites are in-line rewrites the cut made: the rest of the line is
+// still checked word for word.
+var v29Rewrites = strings.NewReplacer(
+	// The Chat bullet names the section that now holds "Raised from chat".
+	`(see "Raised from chat")`, "(section `Design, spec and plan reviews`)",
+)
 
 func changedOnPurpose(line string) bool {
 	for _, c := range v29lineChanged {

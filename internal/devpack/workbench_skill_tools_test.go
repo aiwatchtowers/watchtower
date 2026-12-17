@@ -21,8 +21,10 @@ func TestWorkbenchSkill_NamesOnlyCurrentToolsAndServer(t *testing.T) {
 	if !strings.Contains(content, "`mcp__watchtower-workbench__<tool>`") {
 		t.Fatalf("the skill must name the mcp__watchtower-workbench__ prefix")
 	}
+	// Spec 2026-12-17: the retired names stay out of the guide too.
+	delivered := devpack.DeliveredWorkbenchSkill()
 	for _, old := range []string{"mcp__watchtower-project__", "watchtower-project", "project_scope"} {
-		if strings.Contains(content, old) {
+		if strings.Contains(delivered, old) {
 			t.Errorf("the skill still says %q", old)
 		}
 	}
@@ -30,7 +32,7 @@ func TestWorkbenchSkill_NamesOnlyCurrentToolsAndServer(t *testing.T) {
 		if tools.CanonicalToolName(old) == old {
 			t.Fatalf("%s is not a pre-rename workbench tool name", old)
 		}
-		if strings.Contains(content, old) {
+		if strings.Contains(delivered, old) {
 			t.Errorf("the skill still names the old tool %s", old)
 		}
 	}
