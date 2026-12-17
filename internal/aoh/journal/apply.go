@@ -611,12 +611,24 @@ func (a *applier) parentMissing(ctx context.Context, spec TableSpec, r Row, fina
 		return rowParentMissing, nil
 	}
 	for c, p := range spec.Remap {
-		if _, ok := remapParent(spec, c); !ok || !refApplies(spec, c, r.Cols) {
-			continue
+		var ref json.RawMessage
+		if _, ok := remapParent(spec, c); ok && refApplies(spec, c, r.Cols) {
+			var err error
+			if ref, err = a.refOf(spec, r, c); err != nil {
+				return 0, err
+			}
+		} else {
+			e, ok, err := embeddedRefOf(spec, r, c)
+			if err != nil {
+				return 0, err
+			}
+			if !ok {
+				continue
+			}
+			p, ref = e.parent, e.key
 		}
-		ref, err := a.refOf(spec, r, c)
-		if err != nil {
-			return 0, err
+		if isKeptLocal(ref) {
+			continue // a parent the sender never ships: nothing to wait for
 		}
 		gone, err := deletedHere(ctx, a.tx, a.h.Self, p, ref)
 		if err != nil {
@@ -708,6 +720,17 @@ func (a *applier) refValue(ctx context.Context, p, c string, v any, notNull, fin
 	return nil, "", false, nil
 }
 
+// keyElem is one element of a shipped natural key as a column value.
+func keyElem(raw json.RawMessage) (any, error) {
+	var v any
+	d := json.NewDecoder(strings.NewReader(string(raw)))
+	d.UseNumber()
+	if err := d.Decode(&v); err != nil {
+		return nil, fmt.Errorf("malformed key: %w", err)
+	}
+	return v, nil
+}
+
 // updateByKey updates the row named by the key (updArgs[0]) with assign;
 // with nothing to assign it only checks the row is held. done: the row is
 // here, nothing to insert.
@@ -769,13 +792,9 @@ func (a *applier) upsert(ctx context.Context, spec TableSpec, r Row, key string,
 		}
 		if i, ok := keyIdx[c]; ok && !automationKey(spec) {
 			// the key in local form (a remapped key column resolved)
-			var kv any
-			d := json.NewDecoder(strings.NewReader(string(keyElems[i])))
-			d.UseNumber()
-			if err := d.Decode(&kv); err != nil {
-				return 0, fmt.Errorf("malformed key: %w", err)
+			if v, err = keyElem(keyElems[i]); err != nil {
+				return 0, err
 			}
-			v = kv
 		} else if p, ok := remapParent(spec, c); ok && refApplies(spec, c, r.Cols) {
 			var k string
 			var missing bool
@@ -792,6 +811,10 @@ func (a *applier) upsert(ctx context.Context, spec TableSpec, r Row, key string,
 			case k != "":
 				keep[c] = k
 			}
+		} else if ev, out, done, err := a.embeddedColumn(ctx, spec, r, c, v, keep, final); done {
+			return out, err
+		} else {
+			v = ev
 		}
 		if rule, ok := spec.Scrub[c]; ok {
 			if v, err = scrubValue(rule, v); err != nil {

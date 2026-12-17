@@ -674,6 +674,9 @@ var projectionTables = func() string {
 type parentRef struct {
 	col, parent, to string
 	soft            bool
+	// idExpr, when set, is the SQL parent id over the child row (a
+	// reference inside a text column, embeddedParentRefs); else the column.
+	idExpr string
 }
 
 // parentRefs lists table's parent columns (cached): its Remap columns to a
@@ -715,6 +718,7 @@ func (p *packer) parentRefs(ctx context.Context, table string) ([]parentRef, err
 			refs = append(refs, parentRef{col: c, parent: parent, to: "id", soft: !m[c]})
 		}
 	}
+	refs = append(refs, embeddedParentRefs(spec, table)...)
 	if p.refs == nil {
 		p.refs = map[string][]parentRef{}
 	}
@@ -746,9 +750,13 @@ func (p *packer) parentsUnpacked(ctx context.Context, g *group) error {
 			continue
 		}
 		key := nkeyExpr(Tables[r.parent], "q__")
-		exprs = append(exprs, fmt.Sprintf(`(SELECT %[1]s FROM %[2]s AS q__ WHERE q__.%[3]s = %[4]s.%[5]s
-			AND EXISTS (SELECT 1 FROM handback_log l WHERE l.tbl = %[6]s AND l.nkey = %[1]s AND l.shipped_seq IS NULL))`,
-			key, quoteIdent(r.parent), quoteIdent(r.to), quoteIdent(g.table), quoteIdent(r.col), sqlString(r.parent)))
+		id := r.idExpr
+		if id == "" {
+			id = quoteIdent(g.table) + "." + quoteIdent(r.col)
+		}
+		exprs = append(exprs, fmt.Sprintf(`(SELECT %[1]s FROM %[2]s AS q__ WHERE q__.%[3]s = %[4]s
+			AND EXISTS (SELECT 1 FROM handback_log l WHERE l.tbl = %[5]s AND l.nkey = %[1]s AND l.shipped_seq IS NULL))`,
+			key, quoteIdent(r.parent), quoteIdent(r.to), id, sqlString(r.parent)))
 		used = append(used, r)
 	}
 	if len(exprs) == 0 {
@@ -1910,7 +1918,9 @@ func readRow(ctx context.Context, tx *sql.Tx, host string, g *group) error {
 	cols := make([]string, len(spec.Columns))
 	for i, c := range spec.Columns {
 		cols[i] = quoteIdent(c)
-		if p, ok := remapParent(spec, c); ok {
+		if e, ok := shipExpr(spec, g.table, c, host); ok {
+			cols[i] = e
+		} else if p, ok := remapParent(spec, c); ok {
 			cols[i] = refExpr(g.table, c, p, host)
 			if cond, ok := spec.RemapIf[c]; ok {
 				t := quoteIdent(g.table)

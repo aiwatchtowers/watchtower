@@ -81,8 +81,11 @@ type TableSpec struct {
 	// an automation_runs id for "automation_run", "<automation_outputs
 	// id>:<index>:<hash>" for "automation_output" — the output id remapped —,
 	// an inbox_items id for "inbox_item", and "<namespaced channel>@<ts>"
-	// for "reaction", its Slack account prefix translated). A parent the
-	// receiver does not hold (a row its Where kept back) maps to NULL.
+	// for "reaction", its Slack account prefix translated; the run and
+	// output ids ship as the parent's shipped key) or "@action_source"
+	// (targets.source_id "action:<agent_actions id>", action_refs.go). A
+	// parent the receiver does not hold (a row its Where kept back) maps to
+	// NULL.
 	Remap map[string]string
 	// RemapIf limits a Remap column to the rows whose column [0] holds the
 	// value [1]; other rows ship the column as it is.
@@ -707,6 +710,9 @@ var Tables = map[string]TableSpec{
 		NaturalKey: []string{"id"},
 		Account:    &AccountRef{Source: "slack", IDColumn: "account_id", NamespacedColumns: []string{"channel_id"}},
 		Columns:    []string{"id", "account_id", "channel_id", "message_ts", "emoji", "status", "action_id", "error", "created_at"},
+		// action_id is the dispatched command's agent_actions row (0 otherwise)
+		Remap:   map[string]string{"action_id": "agent_actions"},
+		RemapIf: map[string][2]string{"action_id": {"status", "dispatched"}},
 	},
 	// derived in the gated phases
 	"reaction_command_map": {
@@ -728,12 +734,15 @@ var Tables = map[string]TableSpec{
 		Columns:    []string{"id", "period_from", "period_to", "status", "tldr", "body_json", "coverage_json", "error", "regen_of_id", "acknowledged_at", "model", "input_tokens", "output_tokens", "cost_usd", "created_at", "updated_at"},
 	},
 	// the owner approves or dismisses actions; chat proposals (P7), workbench proposals and those of workbench recipes stay on the primary
+	// both hosts insert actions (the primary's private proposals outside
+	// the lease): keyed by (host, origin_id), AOH migration v9, so a
+	// shipped action never lands on a receiver's own row of the same id
 	"agent_actions": {
 		Class:      JournalOwner,
-		NaturalKey: []string{"id"},
+		NaturalKey: []string{"host", "origin_id"},
 		Where:      "conversation_id = 0 AND surface != 'project' AND context_type != 'project' AND (context_type != 'automation_run' OR CAST(context_id AS INTEGER) IN (SELECT r.id FROM automation_runs r JOIN automations a ON a.id = r.automation_id WHERE a.scope = 'personal')) AND (context_type != 'automation_output' OR CAST(substr(context_id, 1, instr(context_id, ':') - 1) AS INTEGER) IN (SELECT o.id FROM automation_outputs o JOIN automations a ON a.id = o.automation_id WHERE a.scope = 'personal'))",
 		Account:    &AccountRef{Rules: map[string]string{"context_id": "@agent_action_context", "args_json": "@agent_action_args"}},
-		Columns:    []string{"id", "tool", "external", "args_json", "reason", "surface", "conversation_id", "context_type", "context_id", "turn_id", "status", "trust_at_create", "result_json", "error", "created_at", "decided_at", "applied_at", "dismissed_at"},
+		Columns:    []string{"id", "tool", "external", "args_json", "reason", "surface", "conversation_id", "context_type", "context_id", "turn_id", "status", "trust_at_create", "result_json", "error", "created_at", "decided_at", "applied_at", "dismissed_at", "host", "origin_id"},
 		Denied: []string{
 			"session_token", // a chat-session process's claim on its row; meaningless on another host
 		},
@@ -749,8 +758,10 @@ var Tables = map[string]TableSpec{
 		NaturalKey: []string{"host", "origin_id"},
 		Where:      "project_id IS NULL",
 		Account:    &AccountRef{NamespacedColumns: []string{"ball_on"}},
-		Remap:      map[string]string{"parent_id": "targets"},
-		Columns:    []string{"id", "text", "intent", "level", "custom_label", "period_start", "period_end", "parent_id", "status", "priority", "ownership", "ball_on", "due_date", "snooze_until", "blocking", "tags", "sub_items", "notes", "progress", "source_type", "source_id", "ai_level_confidence", "created_at", "updated_at", "notified_at", "next_step", "next_step_at", "next_step_attempts", "next_step_attempted_at", "status_actor", "host", "origin_id"},
+		// source_id is "action:<agent_actions id>" for a task an approved
+		// create_target made (source_type 'chat'): "@action_source"
+		Remap:   map[string]string{"parent_id": "targets", "source_id": "@action_source"},
+		Columns: []string{"id", "text", "intent", "level", "custom_label", "period_start", "period_end", "parent_id", "status", "priority", "ownership", "ball_on", "due_date", "snooze_until", "blocking", "tags", "sub_items", "notes", "progress", "source_type", "source_id", "ai_level_confidence", "created_at", "updated_at", "notified_at", "next_step", "next_step_at", "next_step_attempts", "next_step_attempted_at", "status_actor", "host", "origin_id"},
 		Denied: []string{
 			"project_id",          // workbench board link (workbench data never ships)
 			"board_column_id",     // workbench board column
@@ -901,7 +912,8 @@ var Tables = map[string]TableSpec{
 			"session_id": "NULL",
 		},
 		Remap: map[string]string{
-			"run_id": "automation_runs",
+			"run_id":    "automation_runs",
+			"action_id": "agent_actions", // the write the step proposed; no FK
 		},
 	},
 	// child of automation_runs; the replay log a waiting run resumes from (AUTO-08)
