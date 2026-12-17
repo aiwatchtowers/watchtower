@@ -196,6 +196,21 @@ func TestToolTarget_WorkbenchTargetID(t *testing.T) {
 	assert.Equal(t, "", tt("mcp__other__update_target", `{"target_id":3}`))
 }
 
+// #3123: a workbench_guide call records its topic when the guide knows it —
+// a fixed enum, so no content leaks (AGENTLOG-01) — under both server
+// spellings; an unknown topic records nothing.
+func TestToolTarget_WorkbenchGuideTopic(t *testing.T) {
+	tt := func(name, in string) string { return toolTarget(name, json.RawMessage(in), "/w") }
+	for _, server := range []string{"mcp__watchtower-workbench__", "mcp__watchtower_workbench__"} {
+		assert.Equal(t, "topic:finishing", tt(server+"workbench_guide", `{"topic":"finishing"}`), server)
+		assert.Equal(t, "topic:review-rounds", tt(server+"workbench_guide", `{"topic":"review-rounds"}`), server)
+		assert.Equal(t, "", tt(server+"workbench_guide", `{"topic":"SENTINEL"}`), server)
+		assert.Equal(t, "", tt(server+"workbench_guide", `{}`), server)
+		assert.Equal(t, "", tt(server+"workbench_guide", `{"topic":`), server)
+	}
+	assert.Equal(t, "", tt("mcp__other__workbench_guide", `{"topic":"finishing"}`))
+}
+
 // #571: the listings before an incremental read's offset are loaded only
 // when a slash command needs them, never on a plain scan.
 func TestParseClaude_PriorSkillsLoadedOnlyForUnknownSlashCommand(t *testing.T) {

@@ -310,6 +310,7 @@ func pinProjectSurface(t *testing.T, reg *tools.Registry, main, target, reaction
 		"ask_owner", "get_ask", "get_review", "get_spec_review", "list_asks", "withdraw_ask", "finish_session", "record_decision", "set_session_target",
 		"annotate_changes", "reply_review_comment", "answer_review_question", "send_to_session",
 		"start_session", "list_sessions", "suggest_workbench_folder", "set_cache_folder", "claim",
+		"workbench_guide",
 		// The agent bus (spec 2026-12-13 §4.2).
 		"post_to_channel", "read_channel",
 		// The tuning session's tools (spec 2026-11-28 §2.1).
@@ -325,7 +326,7 @@ func pinProjectSurface(t *testing.T, reg *tools.Registry, main, target, reaction
 	projectOnly := []string{"finish_session", "record_decision", "set_session_target", "annotate_changes", "send_to_session", "claim",
 		"start_session", "answer_review_question", "post_to_channel", "read_channel", "get_agent_report", "list_agent_sessions", "get_agent_session",
 		"get_llm_usage", "list_prompts", "get_prompt", "list_skills", "get_skill", "get_agent_instructions",
-		"list_coach_proposals", "propose_tuning_edit", "set_cache_folder"}
+		"list_coach_proposals", "propose_tuning_edit", "set_cache_folder", "workbench_guide"}
 	project := surfaceToolNames(reg, "project")
 	for _, p := range workbenchTools {
 		assert.True(t, project[p], "%s missing on the project surface", p)

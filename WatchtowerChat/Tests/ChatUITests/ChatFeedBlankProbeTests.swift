@@ -316,8 +316,8 @@ final class ChatFeedBlankProbeWiringTests: XCTestCase {
         }
         let view = host(Harness(feed: feed, follows: true) { reports.append($0) })
         let repairs = { reports.filter { $0.event == .repaired }.count }
-        drain(view) { repairs() >= ChatFollowingScroll.maxBlankRepairs }
-        drain(view, passes: 100)
+        drain(view, for: 10) { repairs() >= ChatFollowingScroll.maxBlankRepairs }
+        drain(view, for: 0.3)
         XCTAssertEqual(repairs(), ChatFollowingScroll.maxBlankRepairs)
     }
 

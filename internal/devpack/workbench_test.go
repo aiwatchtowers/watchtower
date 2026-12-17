@@ -64,8 +64,14 @@ func TestProjectSkillTeachesEveryProjectTool(t *testing.T) {
 }
 
 // Spec §5: every flow the skill must teach, pinned by a phrase from it.
+// Pack v31 (spec 2026-12-15, "Guard tests"): read in the core, the flow
+// preset and the guide topics the core names; Setup's steps live in topic
+// `setup`, which the core names.
 func TestProjectSkillTeachesEveryFlow(t *testing.T) {
-	content := string(mustCore()) + "\n" + string(mustFlow())
+	content := reachable() + "\n" + string(mustFlow())
+	if !strings.Contains(string(mustCore()), "read topic `setup` with `workbench_guide`") {
+		t.Fatal("the core must name topic setup")
+	}
 	for _, phrase := range []string{
 		"## Setup",
 		"empty description",                // setup trigger #2
@@ -122,7 +128,7 @@ func TestWorkbenchSkill_AsksReplaceDocuments(t *testing.T) {
 }
 
 // Spec 2026-10-03-workbench-session-report Part 5: the skill teaches
-// finishing a session (pack v3); the marker is now v30 (v4: spec 2026-10-08,
+// finishing a session (pack v3); the marker is now v31 (v4: spec 2026-10-08,
 // Working a target / Working a group; v5: board #499, in_progress from the
 // first prompt; v6: spec 2026-10-10-owner-asks-v2 Part 7, Asking the owner;
 // v7: spec 2026-10-12-codex-workbench-agent §6.5, both agents' tool spellings;
@@ -147,12 +153,13 @@ func TestWorkbenchSkill_AsksReplaceDocuments(t *testing.T) {
 // v28: ask #1168, the reader line names only image descriptions — Watchtower
 // never opens links; v29: spec 2026-12-10 checkpoints §4, doc_type design and
 // the order design, spec, plan; v30: spec 2026-12-13 agent bus, channels,
-// claims and wakes).
+// claims and wakes; v31: spec 2026-12-15-lean-agent-context, the core
+// shrinks and the step detail moves to the workbench_guide topics).
 func TestWorkbenchSkill_TeachesFinishingASession(t *testing.T) {
 	_, body := WorkbenchSkill()
 	content := string(body)
-	if !strings.Contains(content, "\n"+MarkerKey+": v30\n") {
-		t.Fatalf("the skill must carry %s: v30", MarkerKey)
+	if !strings.Contains(content, "\n"+MarkerKey+": v31\n") {
+		t.Fatalf("the skill must carry %s: v31", MarkerKey)
 	}
 	start := strings.Index(content, "## Finishing a session")
 	if start < 0 {
@@ -162,10 +169,14 @@ func TestWorkbenchSkill_TeachesFinishingASession(t *testing.T) {
 	if next := strings.Index(section[1:], "\n## "); next >= 0 {
 		section = section[:next+1]
 	}
-	for _, want := range []string{"`finish_session`", `"session finished"`, "`ask #", "Do not call it after every task"} {
+	for _, want := range []string{"`finish_session`", `"session finished"`, "Do not call it after every task"} {
 		if !strings.Contains(section, want) {
 			t.Errorf("the Finishing a session section never says %q", want)
 		}
+	}
+	// Pack v31: the summary's ask line moved to topic finishing.
+	if !strings.Contains(section+"\n"+skillSection(t, topicText(t, "finishing"), "Finishing a session"), "`ask #") {
+		t.Error("the Finishing a session section and topic finishing never say \"`ask #\"")
 	}
 }
 
@@ -174,17 +185,15 @@ func TestWorkbenchSkill_TeachesFinishingASession(t *testing.T) {
 // worktree or branch by hand, skips the step when the brief has no Cleanup:
 // line, and keeps the finish_session schema's limit (2–3 lines, at most 4)
 // with the cleanup line counted within it.
+//
+// Pack v31 (spec 2026-12-15): the steps moved to topic finishing, so they are
+// checked in the core's section and that topic together; the cleanup-before-
+// summary order is checked within the topic, where both steps now live.
 func TestWorkbenchSkill_FinishingSectionNamesTheCleanupStep(t *testing.T) {
 	_, body := WorkbenchSkill()
 	content := string(body)
-	start := strings.Index(content, "## Finishing a session")
-	if start < 0 {
-		t.Fatal("the skill has no Finishing a session section")
-	}
-	section := content[start:]
-	if next := strings.Index(section[1:], "\n## "); next >= 0 {
-		section = section[:next+1]
-	}
+	topic := skillSection(t, topicText(t, "finishing"), "Finishing a session")
+	section := skillSection(t, content, "Finishing a session") + "\n" + topic
 	for _, want := range []string{
 		"**Clean up first.**", "the brief's `Cleanup:` command", "`--apply` only when that plan marks something removable",
 		"run the plan again with `--worktree`/`--branch` for it first", "Kept items are not a failure",
@@ -197,7 +206,7 @@ func TestWorkbenchSkill_FinishingSectionNamesTheCleanupStep(t *testing.T) {
 			t.Errorf("the Finishing a session section never says %q", want)
 		}
 	}
-	cleanup, finish := strings.Index(section, "`Cleanup:`"), strings.Index(section, "**The summary**")
+	cleanup, finish := strings.Index(topic, "`Cleanup:`"), strings.Index(topic, "**The summary**")
 	if cleanup < 0 || finish < cleanup {
 		t.Error("the cleanup step must come before the summary")
 	}
@@ -231,7 +240,9 @@ func TestWorkbenchSkill_InProgressFromTheFirstPrompt(t *testing.T) {
 
 // Spec 2026-10-10-owner-asks-v2 Part 7: Asking the owner teaches the three
 // levels, what not to ask, collecting decisions, re-filing a withdrawn ask
-// and an ask raised from chat.
+// and an ask raised from chat. Pack v31 (spec 2026-12-15): the withdrawn and
+// raised-from-chat rules moved to topic asks, so they are checked in the
+// core's section and that topic; the rest stays checked in the core.
 func TestWorkbenchSkill_AskingTheOwnerTeachesLevelsAndDiscipline(t *testing.T) {
 	_, body := WorkbenchSkill()
 	content := string(body)
@@ -248,12 +259,19 @@ func TestWorkbenchSkill_AskingTheOwnerTeachesLevelsAndDiscipline(t *testing.T) {
 		"2–3 short options", "`level_note`", "`level: full`",
 		"**What not to ask:**", "whether to run the tests", "run the command, read the file", `"shall I continue?"`,
 		"up to 4 questions", "a `hint` in the result",
-		"`previous_ask_id` = the withdrawn ask, `changes` = what is new", "the last 7 days",
-		"`origin: chat`", "answered in the terminal meanwhile, `withdraw_ask` it",
 		"`AskUserQuestion` tool is blocked",
 	} {
 		if !strings.Contains(section, want) {
 			t.Errorf("the Asking the owner section never says %q", want)
+		}
+	}
+	withTopic := section + "\n" + skillSection(t, topicText(t, "asks"), "Asking the owner — details")
+	for _, want := range []string{
+		"`previous_ask_id` = the withdrawn ask, `changes` = what is new", "the last 7 days",
+		"`origin: chat`", "answered in the terminal meanwhile, `withdraw_ask` it",
+	} {
+		if !strings.Contains(withTopic, want) {
+			t.Errorf("the Asking the owner section and topic asks never say %q", want)
 		}
 	}
 	tools := content[strings.Index(content, "## Tools"):strings.Index(content, "## Setup")]
@@ -262,11 +280,11 @@ func TestWorkbenchSkill_AskingTheOwnerTeachesLevelsAndDiscipline(t *testing.T) {
 	}
 }
 
-// DEV-04 across every previous version (v1..v29 → v30): a copy we wrote
+// DEV-04 across every previous version (v1..v30 → v31): a copy we wrote
 // and the owner never touched is upgraded; an edited one is kept,
 // byte-identical, as drifted.
 func TestWorkbenchSkill_UpgradesAnUneditedPreviousVersionAndKeepsAnEditedOne(t *testing.T) {
-	for _, fixture := range []string{"watchtower-workbench-v1.md", "watchtower-workbench-v2.md", "watchtower-workbench-v3.md", "watchtower-workbench-v4.md", "watchtower-workbench-v5.md", "watchtower-workbench-v6.md", "watchtower-workbench-v7.md", "watchtower-workbench-v8.md", "watchtower-workbench-v9.md", "watchtower-workbench-v10.md", "watchtower-workbench-v11.md", "watchtower-workbench-v12.md", "watchtower-workbench-v13.md", "watchtower-workbench-v14.md", "watchtower-workbench-v15.md", "watchtower-workbench-v16.md", "watchtower-workbench-v17.md", "watchtower-workbench-v18.md", "watchtower-workbench-v19.md", "watchtower-workbench-v20.md", "watchtower-workbench-v21.md", "watchtower-workbench-v22.md", "watchtower-workbench-v23.md", "watchtower-workbench-v24.md", "watchtower-workbench-v25.md", "watchtower-workbench-v26.md", "watchtower-workbench-v27.md", "watchtower-workbench-v28.md", "watchtower-workbench-v29.md"} {
+	for _, fixture := range []string{"watchtower-workbench-v1.md", "watchtower-workbench-v2.md", "watchtower-workbench-v3.md", "watchtower-workbench-v4.md", "watchtower-workbench-v5.md", "watchtower-workbench-v6.md", "watchtower-workbench-v7.md", "watchtower-workbench-v8.md", "watchtower-workbench-v9.md", "watchtower-workbench-v10.md", "watchtower-workbench-v11.md", "watchtower-workbench-v12.md", "watchtower-workbench-v13.md", "watchtower-workbench-v14.md", "watchtower-workbench-v15.md", "watchtower-workbench-v16.md", "watchtower-workbench-v17.md", "watchtower-workbench-v18.md", "watchtower-workbench-v19.md", "watchtower-workbench-v20.md", "watchtower-workbench-v21.md", "watchtower-workbench-v22.md", "watchtower-workbench-v23.md", "watchtower-workbench-v24.md", "watchtower-workbench-v25.md", "watchtower-workbench-v26.md", "watchtower-workbench-v27.md", "watchtower-workbench-v28.md", "watchtower-workbench-v29.md", "watchtower-workbench-v30.md"} {
 		prev, err := os.ReadFile(filepath.Join("testdata", fixture))
 		if err != nil {
 			t.Fatal(err)
@@ -319,7 +337,8 @@ func assertUpgradeLayout(t *testing.T, fixture, folder string, want State, rep W
 		fixture == "watchtower-workbench-v22.md" || fixture == "watchtower-workbench-v23.md" ||
 		fixture == "watchtower-workbench-v24.md" || fixture == "watchtower-workbench-v25.md" ||
 		fixture == "watchtower-workbench-v26.md" || fixture == "watchtower-workbench-v27.md" ||
-		fixture == "watchtower-workbench-v28.md" || fixture == "watchtower-workbench-v29.md"
+		fixture == "watchtower-workbench-v28.md" || fixture == "watchtower-workbench-v29.md" ||
+		fixture == "watchtower-workbench-v30.md"
 	if want == StateUpdated || splitCore {
 		if rep.Flow.State != StateInstalled || rep.SingleFileLayout {
 			t.Fatalf("%s %s: flow %+v single=%v, want the preset installed", want, fixture, rep.Flow, rep.SingleFileLayout)
@@ -886,10 +905,10 @@ func TestInstallWorkbenchNewFolderRegistersWithOneAdd(t *testing.T) {
 }
 
 // Pack v15 (branch review polish): an approved round tells the agent to
-// finish the branch without asking for another review.
+// finish the branch without asking for another review. Pack v31 (spec
+// 2026-12-15): the section moved whole to topic review-rounds.
 func TestWorkbenchSkill_ApprovedReviewRoundMeansFinish(t *testing.T) {
-	_, body := WorkbenchSkill()
-	rounds := skillSection(t, string(body), "Review rounds")
+	rounds := skillSection(t, topicText(t, "review-rounds"), "Review rounds")
 	for _, want := range []string{"Review round #N approved", "Outcome: approved", "`finish_session`"} {
 		if !strings.Contains(rounds, want) {
 			t.Errorf("the Review rounds section never says %q", want)
@@ -926,13 +945,19 @@ func TestWorkbenchSkill_TeachesSetSessionTarget(t *testing.T) {
 
 // Pack v20 (spec 2026-11-08): the owner's review thread may ask the author a
 // question; the author answers that one question with answer_review_question.
+// Pack v31 (spec 2026-12-15): the thread line and the answer rule moved to
+// topic asks (checked in reachable()); the tool stays named in the core.
 func TestWorkbenchSkill_TeachesAnswerReviewQuestion(t *testing.T) {
 	_, core := WorkbenchSkill()
+	if !strings.Contains(string(core), "`answer_review_question`") {
+		t.Errorf("the core skill lacks %q", "`answer_review_question`")
+	}
+	all := reachable()
 	for _, want := range []string{"`answer_review_question`",
 		"`Owner's thread on spec review ask #N asks you: <question> — answer with answer_review_question <id>.`",
 		"Answer only that question", "then carry on"} {
-		if !strings.Contains(string(core), want) {
-			t.Errorf("the core skill lacks %q", want)
+		if !strings.Contains(all, want) {
+			t.Errorf("the core skill and its guide lack %q", want)
 		}
 	}
 }
@@ -940,13 +965,17 @@ func TestWorkbenchSkill_TeachesAnswerReviewQuestion(t *testing.T) {
 // Pack v21 (board #1025): the overview of a big branch runs in the
 // background; busy means Branch review is describing it; a re-run redoes
 // only the missing chapters.
+// Pack v31 (spec 2026-12-15): checked in the core's Finishing section and
+// topic finishing, where the overview step moved.
 func TestWorkbenchSkill_TeachesTheBigBranchOverview(t *testing.T) {
 	_, core := WorkbenchSkill()
+	finishing := skillSection(t, string(core), "Finishing a session") + "\n" +
+		skillSection(t, topicText(t, "finishing"), "Finishing a session")
 	for _, want := range []string{"run the overview command in the background",
 		"redoes only the missing chapters", "If it answers `busy`, Branch review is describing this branch",
 		"nothing is lost"} {
-		if !strings.Contains(string(core), want) {
-			t.Errorf("the core skill lacks %q", want)
+		if !strings.Contains(finishing, want) {
+			t.Errorf("the core skill's finishing and its guide lack %q", want)
 		}
 	}
 }
@@ -1000,11 +1029,12 @@ func TestWorkbenchSkill_TeachesChannelsAndClaims(t *testing.T) {
 }
 
 // Pack v22/v24: the Watchman merge rule (v24: Watchman merges, the agent does not) reaches workbenches without the flow preset.
+// Pack v31 (spec 2026-12-15): it moved with Review rounds to topic
+// review-rounds, which the core names, so it is checked in reachable().
 func TestWorkbenchSkill_WatchmanMergeRule(t *testing.T) {
-	_, core := WorkbenchSkill()
 	rule := "In a session handed to Watchman, merge a task branch into its umbrella locally and push the umbrella, as before, but never merge a PR yourself: finish the session; Watchman merges the PR into the default branch (and the umbrella into it) after its Approve and green CI."
-	if !strings.Contains(string(core), rule) {
-		t.Errorf("the core skill lacks the Watchman merge rule")
+	if !strings.Contains(reachable(), rule) {
+		t.Errorf("the core skill and its guide lack the Watchman merge rule")
 	}
 }
 
@@ -1036,10 +1066,13 @@ func TestWorkbenchSkillV27_DecisionWithLongContext(t *testing.T) {
 }
 
 // Pack v29 (spec 2026-12-10 checkpoints §4): doc_type design, and the order
-// ask_owner keeps.
+// ask_owner keeps. Pack v31 (spec 2026-12-15): the full rule moved to topic
+// asks, so it is checked in the core's section and that topic; the core keeps
+// the short order (TestWorkbenchSkill_CoreKeepsHardRules).
 func TestWorkbenchSkillV29_DesignSpecPlanOrder(t *testing.T) {
 	_, body := WorkbenchSkill()
-	section := skillSection(t, string(body), "Asking the owner")
+	section := skillSection(t, string(body), "Asking the owner") + "\n" +
+		skillSection(t, topicText(t, "asks"), "Asking the owner — details")
 	for _, want := range []string{"**Design, spec, plan — in this order:**",
 		"a mockup or a layout to approve before the spec: a Markdown file that links it",
 		"`doc_type: design` on every round", "only after the one before it is approved", "was sent back"} {

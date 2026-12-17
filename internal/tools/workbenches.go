@@ -79,7 +79,7 @@ func workbenchTools(deps WorkbenchDeps, sessionEnv func() string) []*Tool {
 		NewFinishSession(sessionEnv, wake, sessions), NewRecordDecision(sessionEnv, deps.OwnerTurns), NewSetSessionTarget(sessionEnv),
 		NewSendToSession(sessionEnv, sessions), NewStartSession(sessionEnv, sessions), NewListSessions(sessionEnv, sessions),
 		NewSuggestWorkbenchFolder(sessionEnv), NewSetCacheFolder(deps.CacheFolders), NewClaim(sessionEnv),
-		NewPostToChannel(sessionEnv), NewReadChannel(sessionEnv),
+		NewPostToChannel(sessionEnv), NewReadChannel(sessionEnv), NewWorkbenchGuide(),
 	}
 	for _, t := range ts {
 		t.needsWorkbench = true
@@ -107,9 +107,7 @@ func acceptWorkbenchArg(t *Tool) {
 	}
 	t.InputSchema.Properties[workbenchIDArg] = &jsonschema.Schema{
 		Type: "integer", Minimum: jsonschema.Ptr(1.0),
-		Description: "The workbench to act in (its id from list_workbenches). Required in a chat that is not " +
-			"bound to a workbench; in a workbench session or a chat bound to one, leave it out or pass that " +
-			"workbench's id.",
+		Description: "The workbench id (list_workbenches); omit it in a workbench session or a chat bound to a workbench.",
 	}
 	// Last: the chat copy carries workbench_id too.
 	t.chatSchema = chatSchemaOf(t.InputSchema)
@@ -295,13 +293,12 @@ type folderView struct {
 func NewWorkbenchInfo() *Tool {
 	return &Tool{
 		Name: WorkbenchInfoTool,
-		Description: "Describe this Watchtower workbench: name, folder, description, board language, sources, target counts by " +
-			"status (the whole board), how many targets are archived and owner comments waiting for you. An empty description means the " +
-			"workbench is not set up yet (run the setup of the Watchtower skill in this folder). It also shows the methodology this " +
-			"workbench runs under (preset, ask guard, finish check and where each comes from); only the owner changes it. When the " +
-			"owner defined board columns, it lists them (columns, each with the description of when a card goes there) and the " +
-			"statuses turned off on this board (hidden_statuses). It lists the bench's folders (name, path, whether it is " +
-			"the home folder and whether Watchtower is installed in it); start_session takes a folder's name.",
+		Description: "Describe this workbench: name, folder, description (empty = not set up yet), board language, " +
+			"sources, target counts by status (whole board), the archived count, owner comments waiting for you, " +
+			"the methodology (preset, ask guard, finish check and where each comes from; only the owner changes " +
+			"it), the owner's board columns (columns, each with when a card goes there) and statuses turned off " +
+			"(hidden_statuses), and the bench's folders (name, path, home or not, Watchtower installed or not; " +
+			"start_session takes a name).",
 		InputSchema: mustSchema[emptyArgs](WorkbenchInfoTool),
 		Access:      AccessRead,
 		Surfaces:    workbenchSurfaces,
@@ -421,7 +418,7 @@ const BoardLanguageLine = "Board language: follow the session language (write ta
 
 type addWorkbenchSourceArgs struct {
 	Kind   string `json:"kind" jsonschema:"slack_channel | jira_project | confluence_space | person | link"`
-	Ref    string `json:"ref" jsonschema:"the source reference: channel id or name, Jira project key, space key, person email, URL"`
+	Ref    string `json:"ref" jsonschema:"channel id or name, Jira project key, space key, person email or URL"`
 	Label  string `json:"label,omitempty" jsonschema:"short human label"`
 	Reason string `json:"reason" jsonschema:"one sentence: why this source belongs to the workbench"`
 }
@@ -432,7 +429,7 @@ func NewAddWorkbenchSource() *Tool {
 	return &Tool{
 		Name: AddWorkbenchSourceTool,
 		Description: "Record a source that belongs to this workbench (a Slack channel, Jira project, Confluence " +
-			"space, person or link). Add only sources the workbench's docs clearly name. Applied immediately.",
+			"space, person or link); add only sources the workbench's docs clearly name. Applied immediately.",
 		InputSchema: mustSchema[addWorkbenchSourceArgs](AddWorkbenchSourceTool),
 		Access:      AccessWrite,
 		Surfaces:    workbenchSurfaces,

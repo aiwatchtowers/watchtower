@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"watchtower/internal/agentlogdb"
+	"watchtower/internal/workbenchguide"
 )
 
 // subcommandPrograms keep their first argument in the target ("git commit")
@@ -273,9 +274,23 @@ func workbenchTool(name string) (string, bool) {
 	return "", false
 }
 
-// workbenchTarget is "#<id>" of the board target an MCP call is about; no
-// other input field is read.
+// workbenchTarget is "#<id>" of the board target an MCP call is about, or
+// "topic:<name>" of a workbench_guide call when the guide knows the name (a
+// fixed enum, so no content leaks — AGENTLOG-01); no other input field is
+// read.
 func workbenchTarget(tool string, input json.RawMessage) string {
+	if tool == "workbench_guide" {
+		var in struct {
+			Topic string `json:"topic"`
+		}
+		if json.Unmarshal(input, &in) != nil {
+			return ""
+		}
+		if !workbenchguide.Known(in.Topic) {
+			return ""
+		}
+		return "topic:" + in.Topic
+	}
 	var in struct {
 		TargetID *int64 `json:"target_id"`
 		Items    []struct {
