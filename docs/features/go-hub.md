@@ -1023,8 +1023,8 @@ idempotency; `watchman.settings_set` and `watchman.merged` are in it, both `perm
 is one more row. The handler reads the device row at each call and passes the grants it holds in `tower.Origin.Grants`.
 The console chat's four taps (#2811: `orchestrator.undo`, `.confirm`, `.clear`, `.now_refresh`) were removed by #3058, with
 the `orchestrator_chat` slice and the six `orchestrator.*` tower commands: a tap from an older phone answers `unsupported`
-("The project console was removed — talk to Watchman in a session's goal chat on your Mac"), as does a `tune_turn` in the `orchestrator` context. `watchman.merged` stays, and the
-hub still publishes `orchestrator_feed` (watchman and merge entries only, through a record allowlist) and
+("The project console was removed — talk to Watchman in a session's goal chat on your Mac"), as does a `tune_turn`
+in the `orchestrator` context. `watchman.merged` stays, and the hub still publishes `orchestrator_feed` (watchman and merge entries only, through a record allowlist) and
 `orchestrator_setup`. A phone ignores a leftover `orchestrator_chat` record: the Kit has no such kind, so it is stored and
 never shown.
 
