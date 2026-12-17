@@ -171,6 +171,17 @@ package final class ArtifactPanelModel {
         return !drafts.contains { $0.key == key }
     }
 
+    /// What Esc does in the panel.
+    package enum EscapeAction: Equatable { case close, cancelEdit, ignore }
+
+    /// Esc closes the panel; with the editor open it cancels an unchanged edit and leaves a changed one alone (no
+    /// typing lost to a stray key); while an edit is being saved it does nothing.
+    package var escapeAction: EscapeAction {
+        if isSavingEdit { return .ignore }
+        guard isEditing else { return .close }
+        return editText == selectedArtifact?.content ? .cancelEdit : .ignore
+    }
+
     package func beginEdit() {
         guard liveDraft == nil, let displayed else { return }
         editText = displayed.content

@@ -46,9 +46,13 @@ struct ArtifactPanelView: View {
             noticeGate.advance()
             showSource = false
         }
-        // Esc closes the panel (an open editor first) while the focus is inside it; the composer keeps its own Esc.
+        // Esc while the focus is inside the panel (the composer keeps its own Esc): `escapeAction` decides.
         .onExitCommand {
-            if model.isEditing { model.cancelEdit() } else { onClose() }
+            switch model.escapeAction {
+            case .close: onClose()
+            case .cancelEdit: model.cancelEdit()
+            case .ignore: break
+            }
         }
         .task(id: model.turnNote) {
             guard model.turnNote?.clearsItself == true else { return }

@@ -245,6 +245,16 @@ final class ArtifactPanelModelTests: XCTestCase {
         XCTAssertNil(model.liveMessageID)
     }
 
+    func testEscapeClosesCancelsAnUnchangedEditAndKeepsAChangedOne() throws {
+        try store("v1", message: m1)
+        let model = ArtifactPanelModel(db: dbQueue, writer: DatabaseArtifactWriter(db: dbQueue), conversationID: conversationID, key: "q3")
+        XCTAssertEqual(model.escapeAction, .close)
+        model.beginEdit()
+        XCTAssertEqual(model.escapeAction, .cancelEdit, "nothing typed yet")
+        model.editText = "v1 changed"
+        XCTAssertEqual(model.escapeAction, .ignore, "typing is never lost to Esc")
+    }
+
     func testKeyToAutoOpen() {
         let writing = doc("x", complete: false)
         XCTAssertEqual(ArtifactPanelModel.keyToAutoOpen(drafts: [writing], currentKey: nil, dismissedKeys: []), "q3")
