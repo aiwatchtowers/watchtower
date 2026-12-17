@@ -290,18 +290,27 @@ func SpendBySession(sessions []agentlogdb.AgentReportSession, events map[string]
 // session (a Codex rollout too: its Bash results and cache writes are in its
 // events) but an old-format one (parser v1: its events miss what they need).
 // The context block's costs (total) are the sum over the sessions it measures
-// (contextMeasured), so a Codex session's context stays Not measured.
+// (contextMeasured), so a Codex session's context stays Not measured; all is
+// the sum over every session, old-format ones included, so its categories add
+// up to the sessions' stored cost (the report's spend block).
 func walkSpend(sessions []agentlogdb.AgentReportSession, events map[string][]agentlogdb.AgentReportEvent,
-	parts []agentlogdb.AgentContextPart, skills []agentlogdb.AgentSkillListed, from, to time.Time) (total *DaySpend, by map[string]*DaySpend) {
+	parts []agentlogdb.AgentContextPart, skills []agentlogdb.AgentSkillListed, from, to time.Time) (total, all *DaySpend, by map[string]*DaySpend) {
 	by = spendWalkOf(sessions, events, parts, skills, func(sid, _ string) string { return sid }, from, to)
+	all = newDaySpend()
 	for _, s := range sessions {
-		if d := by[s.SessionUUID]; d != nil && contextMeasured(s) {
+		d := by[s.SessionUUID]
+		if d == nil {
+			continue
+		}
+		all.add(d)
+		if contextMeasured(s) {
 			if total == nil {
 				total = newDaySpend()
 			}
 			total.add(d)
 		}
 	}
+	all.finish()
 	if total != nil {
 		total.finish()
 	}
@@ -312,7 +321,7 @@ func walkSpend(sessions []agentlogdb.AgentReportSession, events map[string][]age
 			d.period.codex = s.Agent == agentlog.AgentCodex
 		}
 	}
-	return total, by
+	return total, all, by
 }
 
 func spendWalkOf(sessions []agentlogdb.AgentReportSession, events map[string][]agentlogdb.AgentReportEvent,

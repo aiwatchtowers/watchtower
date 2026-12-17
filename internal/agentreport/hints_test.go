@@ -419,7 +419,7 @@ func TestHintsC_SessionSpanScale(t *testing.T) {
 	rewriteSession(s, "a", 600_000, 200_000, 200_000)
 	s.add("a", 13*mn+2*time.Hour, result("", "Bash", "cat a.go", 400_000))
 	s.add("a", 14*mn+2*time.Hour, pcall("", 0, 1000, 100_000, 0, 0))
-	_, by := walkSpend(factsOf(s), s, nil, nil, time.Time{}, time.Time{})
+	_, _, by := walkSpend(factsOf(s), s, nil, nil, time.Time{}, time.Time{})
 	at := func(now time.Time) []Hint {
 		hs := Hints(HintInput{Now: now, Events: s, Spend: by, WholeSession: true})
 		return slices.DeleteFunc(hs, func(h Hint) bool { return h.ID != "C4" && h.ID != "C5" })
@@ -452,9 +452,9 @@ func TestHintsC_OnlyThePeriodCounts(t *testing.T) {
 	s.add("a", 2*24*time.Hour+mn, pcall("", 0, 1000, 0, 0, 10)) // in the view, no write
 	since, now := t0.Add(2*24*time.Hour), t0.Add(3*24*time.Hour)
 	in := HintInput{Since: since, Now: now, Events: s}
-	_, in.Spend = walkSpend(factsOf(s), s, nil, nil, since, now)
+	_, _, in.Spend = walkSpend(factsOf(s), s, nil, nil, since, now)
 	assert.Empty(t, hintsOf(Hints(in), "C5"))
-	_, in.Spend = walkSpend(factsOf(s), s, nil, nil, time.Time{}, time.Time{})
+	_, _, in.Spend = walkSpend(factsOf(s), s, nil, nil, time.Time{}, time.Time{})
 	assert.Len(t, hintsOf(Hints(in), "C5"), 1, "the same writes, not windowed")
 }
 
@@ -479,7 +479,7 @@ func TestHintsC_CodexSessions(t *testing.T) {
 	s.add("x", 2*sec+10*mn, codexCall(0, 0, 210_000)) // a pause: rewritten
 	sessions := []agentlogdb.AgentReportSession{{SessionUUID: "x", Agent: agentlog.AgentCodex, Facts: true}}
 	require.False(t, contextMeasured(sessions[0]))
-	total, by := walkSpend(sessions, s, nil, nil, time.Time{}, time.Time{})
+	total, _, by := walkSpend(sessions, s, nil, nil, time.Time{}, time.Time{})
 	assert.Nil(t, total, "no measured session: the context block prices nothing")
 	hs := Hints(HintInput{Now: t0.Add(24 * time.Hour), Events: s, Spend: by})
 	require.Len(t, hintsOf(hs, "C4"), 1)
@@ -496,12 +496,12 @@ func TestHintsC5_CodexPauses(t *testing.T) {
 	s.add("x", 10*mn, codexCall(0, 0, 1_000_000))
 	s.add("x", 3*time.Hour, codexCall(0, 0, 1_000_000))
 	codex := []agentlogdb.AgentReportSession{{SessionUUID: "x", Agent: agentlog.AgentCodex, Facts: true}}
-	_, by := walkSpend(codex, s, nil, nil, time.Time{}, time.Time{})
+	_, _, by := walkSpend(codex, s, nil, nil, time.Time{}, time.Time{})
 	assert.Empty(t, hintsOf(Hints(weekInput(7, by)), "C5"))
 
 	s.add("x", 3*time.Hour+mn, compaction(1000))
 	s.add("x", 3*time.Hour+2*mn, codexCall(0, 0, 1_000_000))
-	_, by = walkSpend(codex, s, nil, nil, time.Time{}, time.Time{})
+	_, _, by = walkSpend(codex, s, nil, nil, time.Time{}, time.Time{})
 	hs := hintsOf(Hints(weekInput(7, by)), "C5")
 	require.Len(t, hs, 1)
 	assert.Equal(t, English.f("c5.action.compaction"), hs[0].Action)
@@ -569,7 +569,7 @@ func TestWalkSpend_OldFormatLeftOutOfHints(t *testing.T) {
 	s := evset{}
 	rewriteSession(s, "old", 2_000_000, 0, 0)
 	sessions := []agentlogdb.AgentReportSession{{SessionUUID: "old", Agent: agentlog.AgentClaude, OldFormat: true}}
-	_, by := walkSpend(sessions, s, nil, nil, time.Time{}, time.Time{})
+	_, _, by := walkSpend(sessions, s, nil, nil, time.Time{}, time.Time{})
 	assert.NotContains(t, by, "old")
 	assert.Empty(t, hintsOf(Hints(weekInput(7, by)), "C5"))
 }

@@ -230,3 +230,43 @@ func TestAgentReportSessions_AgentFilter(t *testing.T) {
 	assert.Equal(t, []string{"cx:codex"}, ids("codex"))
 	assert.Equal(t, []string{"cl:claude"}, ids("claude"))
 }
+
+// AgentCostAll sums the API calls of every workbench in the window, and
+// nothing but API calls.
+func TestAgentCostAll(t *testing.T) {
+	d := openTestDB(t)
+	other := testWorkbenchID + 1
+	for i, f := range []struct {
+		session string
+		pid     int64
+		ts      string
+		cost    float64
+	}{
+		{"a", testWorkbenchID, "2026-10-01T10:00:00.000Z", 1},
+		{"b", other, "2026-10-02T10:00:00.000Z", 2},
+		{"c", other, "2026-09-01T10:00:00.000Z", 40},
+	} {
+		path := fmt.Sprintf("/x/%s.jsonl", f.session)
+		_, err := d.ApplyAgentLogBatch(AgentLogBatch{
+			File:         AgentLogFile{Path: path, Agent: "claude", ReadOffset: 10, ParserVersion: 3},
+			ExpectOffset: -1,
+			Sessions:     []AgentLogSession{agentSession(f.session, f.ts, f.pid)},
+			Events: []AgentLogEvent{
+				{SessionUUID: f.session, Key: f.session + ":m", Kind: "api_call", TS: f.ts, Name: "claude-opus-5-5", CostUSD: f.cost,
+					SrcPath: path, SrcOffset: int64(i)},
+				{SessionUUID: f.session, Key: f.session + ":t", Kind: "tool", TS: f.ts, Name: "Bash", CostUSD: 100, SrcPath: path,
+					SrcOffset: int64(10 + i)},
+			},
+		})
+		require.NoError(t, err)
+	}
+	got, err := d.AgentCostAll("2026-09-15T00:00:00.000Z", "2026-10-31T00:00:00.000Z")
+	require.NoError(t, err)
+	assert.InDelta(t, 3, got, 1e-9)
+	got, err = d.AgentCostAll("", "")
+	require.NoError(t, err)
+	assert.InDelta(t, 43, got, 1e-9)
+	got, err = d.AgentCostAll("2026-11-01T00:00:00.000Z", "")
+	require.NoError(t, err)
+	assert.Zero(t, got)
+}

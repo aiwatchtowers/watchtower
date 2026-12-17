@@ -92,6 +92,7 @@ type Overview struct {
 	Trouble     TroubleReport `json:"trouble"`
 	Tasks       []TaskRow     `json:"tasks"`
 	TasksMore   int           `json:"tasks_more"`
+	Spend       SpendReport   `json:"spend"`
 	// TasksAgentMS and TasksCostUSD total every touched task, the ones past
 	// TasksMax included (the coach divides them by len(Tasks)+TasksMore).
 	TasksAgentMS      int64        `json:"-"`
@@ -300,7 +301,8 @@ func BuildOverview(main *db.DB, al *agentlogdb.DB, workbenchID int64, since, now
 		return nil, err
 	}
 	var spend map[string]*DaySpend
-	ov.Context, ov.Skills, spend, err = loadBlocks(al, sessions, allEvents, wb.FolderPath, since, now)
+	var periodSpend *DaySpend
+	ov.Context, ov.Skills, spend, periodSpend, err = loadBlocks(al, sessions, allEvents, wb.FolderPath, since, now)
 	if err != nil {
 		return nil, err
 	}
@@ -326,6 +328,9 @@ func BuildOverview(main *db.DB, al *agentlogdb.DB, workbenchID int64, since, now
 	ov.Time.seal()
 	ov.Totals = b.totals
 	ov.Totals.ActiveMS, ov.Totals.AwayMS = ov.Time.ActiveMS, ov.Time.AwayMS
+	if ov.Spend, err = spendReport(main, al, workbenchID, agent, periodSpend, ov.Totals.CostUSD, since, now); err != nil {
+		return nil, err
+	}
 
 	ov.Models = nonNil(Models(flatten(allEvents)))
 	ov.Commands = nonNil(Commands(flatten(b.events)))
@@ -348,10 +353,11 @@ func BuildOverview(main *db.DB, al *agentlogdb.DB, workbenchID int64, since, now
 // loadBlocks reads the baseline parts and the skill listing of the sessions
 // with the v2 facts and measures the context and skills blocks, the context
 // rows priced by the spend walk of the same sessions (attachContextCosts),
-// and that walk per session, its calls in [from, to] (the hints C4–C5; zero =
-// open); folder is the workbench folder for the disk sizes ("" = none).
+// that walk per session, its calls in [from, to] (the hints C4–C5; zero =
+// open), and its sum over every session (the spend block); folder is the
+// workbench folder for the disk sizes ("" = none).
 func loadBlocks(al *agentlogdb.DB, sessions []agentlogdb.AgentReportSession, events map[string][]agentlogdb.AgentReportEvent,
-	folder string, from, to time.Time) (ContextReport, SkillsReport, map[string]*DaySpend, error) {
+	folder string, from, to time.Time) (ContextReport, SkillsReport, map[string]*DaySpend, *DaySpend, error) {
 	var facts []string
 	for _, s := range sessions {
 		if s.Facts {
@@ -363,16 +369,16 @@ func loadBlocks(al *agentlogdb.DB, sessions []agentlogdb.AgentReportSession, eve
 	if len(facts) > 0 {
 		var err error
 		if parts, err = al.AgentReportContextParts(facts); err != nil {
-			return ContextReport{}, SkillsReport{}, nil, err
+			return ContextReport{}, SkillsReport{}, nil, nil, err
 		}
 		if listing, err = al.AgentReportSkillListing(facts); err != nil {
-			return ContextReport{}, SkillsReport{}, nil, err
+			return ContextReport{}, SkillsReport{}, nil, nil, err
 		}
 	}
 	ctx := Context(sessions, events, parts, folder)
-	total, by := walkSpend(sessions, events, parts, listing, from, to)
+	total, all, by := walkSpend(sessions, events, parts, listing, from, to)
 	attachContextCosts(&ctx, total)
-	return ctx, Skills(sessions, events, parts, listing), by, nil
+	return ctx, Skills(sessions, events, parts, listing), by, all, nil
 }
 
 // loadTrouble reads the subagents of the sessions with the v2 facts and
@@ -450,7 +456,7 @@ func BuildSession(main *db.DB, al *agentlogdb.DB, workbenchID int64, sessionUUID
 		return nil, err
 	}
 	// The whole session (no window): its C4–C5 scale over its own span.
-	ctx, skills, spend, err := loadBlocks(al, all[i:i+1], by, folder, time.Time{}, time.Time{}) // the folder: C1's open_file fix
+	ctx, skills, spend, _, err := loadBlocks(al, all[i:i+1], by, folder, time.Time{}, time.Time{}) // the folder: C1's open_file fix
 	if err != nil {
 		return nil, err
 	}

@@ -444,6 +444,60 @@
     }
   ],
   "tasks_more": 0,
+  "spend": {
+    "categories": {
+      "work": 0.4339630681818181,
+      "instructions": 2.5060066287878793,
+      "tooling": 1.4066212121212123,
+      "output": 11.010551948051946,
+      "not_measured": 0.14285714285714282
+    },
+    "cache_writes": [],
+    "watchtower": {
+      "tools_usd": 0,
+      "brief_usd": 0,
+      "share": 0,
+      "weekly_share": [
+        {
+          "week": "2026-08-17",
+          "share": 0
+        },
+        {
+          "week": "2026-08-24",
+          "share": 0
+        },
+        {
+          "week": "2026-08-31",
+          "share": 0
+        },
+        {
+          "week": "2026-09-07",
+          "share": 0
+        },
+        {
+          "week": "2026-09-14",
+          "share": 0
+        },
+        {
+          "week": "2026-09-21",
+          "share": 0
+        },
+        {
+          "week": "2026-09-28",
+          "share": 0
+        },
+        {
+          "week": "2026-10-05",
+          "share": 0
+        }
+      ],
+      "own_ai": {
+        "usd": 1.25,
+        "agents_all_usd": 15.5,
+        "share": 0.07462686567164178
+      }
+    }
+  },
   "sessions": [
     {
       "session_uuid": "22222222-aaaa-bbbb-cccc-000000000002",

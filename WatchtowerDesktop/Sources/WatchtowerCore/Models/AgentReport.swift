@@ -269,10 +269,12 @@ package struct AgentReportOverview: Decodable, Equatable, Sendable {
     package let context: AgentContextReport?
     package let skills: AgentSkillsReport?
     package let trouble: AgentTroubleReport?
+    /// Where the period's cost went; absent from an older CLI.
+    package let spend: AgentSpend?
 
     enum CodingKeys: String, CodingKey {
         case enabled, since, until, totals, time, subagents, commands, models, hints, tasks, sessions
-        case context, skills, trouble, agent, agents
+        case context, skills, trouble, agent, agents, spend
         case agentFilter = "agent_filter"
         case tasksMore = "tasks_more"
         case workbenchID = "workbench_id", oldFormatSessions = "old_format_sessions"
@@ -291,7 +293,7 @@ extension AgentReportOverview {
             && tasksMore == other.tasksMore
             && sessions == other.sessions && oldFormatSessions == other.oldFormatSessions
             && importState == other.importState && context == other.context
-            && skills == other.skills && trouble == other.trouble
+            && skills == other.skills && trouble == other.trouble && spend == other.spend
     }
 }
 
@@ -338,12 +340,42 @@ package struct AgentPartShare: Decodable, Equatable, Sendable {
     package let part: String
     package let tokens: Int64
     package let share: Double
+    /// What the part cost over the period; absent from an older CLI.
+    package let costUSD: Double?
+
+    enum CodingKeys: String, CodingKey {
+        case part, tokens, share
+        case costUSD = "cost_usd"
+    }
 }
 
 package struct AgentGrowthRow: Decodable, Equatable, Sendable {
     package let source: String
     package let tokens: Int64
     package let share: Double
+    /// What the growth cost over the period; absent from an older CLI.
+    package let costUSD: Double?
+    /// The Bash row only: `code_read`, then `other`; absent elsewhere and
+    /// from an older CLI.
+    package let split: [AgentGrowthSplit]?
+
+    enum CodingKeys: String, CodingKey {
+        case source, tokens, share, split
+        case costUSD = "cost_usd"
+    }
+}
+
+/// One kind of the Bash growth row: `code_read` (a program that reads code)
+/// or `other`.
+package struct AgentGrowthSplit: Decodable, Equatable, Sendable {
+    package let kind: String
+    package let tokens: Int64
+    package let costUSD: Double
+
+    enum CodingKeys: String, CodingKey {
+        case kind, tokens
+        case costUSD = "cost_usd"
+    }
 }
 
 package struct AgentSourceRow: Decodable, Equatable, Sendable {
@@ -478,4 +510,84 @@ package struct AgentDenialRow: Decodable, Equatable, Sendable {
     package let tool: String
     package let target: String
     package let count: Int
+}
+
+// MARK: - Spend (`internal/agentreport/watchtower_cost.go`)
+
+/// The overview's `spend` block: where the period's cost went (the
+/// categories add up to `totals.cost_usd`), its cache writes by reason and
+/// what Watchtower cost.
+package struct AgentSpend: Decodable, Equatable, Sendable {
+    package let categories: AgentSpendCategories
+    package let cacheWrites: [AgentCacheWriteRow]
+    package let watchtower: AgentWatchtowerCost
+
+    enum CodingKeys: String, CodingKey {
+        case categories, watchtower
+        case cacheWrites = "cache_writes"
+    }
+}
+
+/// The period's cost in USD by category.
+package struct AgentSpendCategories: Decodable, Equatable, Sendable {
+    package let work: Double
+    package let instructions: Double
+    package let tooling: Double
+    package let output: Double
+    package let notMeasured: Double
+
+    enum CodingKeys: String, CodingKey {
+        case work, instructions, tooling, output
+        case notMeasured = "not_measured"
+    }
+}
+
+/// The cache writes of one reason (`session_start`, `subagent_start`,
+/// `after_compaction`, `pause_1h`, `pause_5m`, `new_content`,
+/// `prefix_changed`).
+package struct AgentCacheWriteRow: Decodable, Equatable, Sendable {
+    package let reason: String
+    package let writes: Int
+    package let tokens: Int64
+    package let costUSD: Double
+
+    enum CodingKeys: String, CodingKey {
+        case reason, writes, tokens
+        case costUSD = "cost_usd"
+    }
+}
+
+/// Watchtower's part: its tools and brief inside this workbench's cost
+/// (`share` of it, and per week for the last 8 weeks, oldest first), and its
+/// own AI, which is global and never part of one workbench's numbers.
+package struct AgentWatchtowerCost: Decodable, Equatable, Sendable {
+    package let toolsUSD: Double
+    package let briefUSD: Double
+    package let share: Double
+    package let weeklyShare: [AgentWeekShare]
+    package let ownAI: AgentOwnAICost
+
+    enum CodingKeys: String, CodingKey {
+        case share
+        case toolsUSD = "tools_usd", briefUSD = "brief_usd"
+        case weeklyShare = "weekly_share", ownAI = "own_ai"
+    }
+}
+
+/// `share` over the week starting on Monday `week` (local `YYYY-MM-DD`).
+package struct AgentWeekShare: Decodable, Equatable, Sendable {
+    package let week: String
+    package let share: Double
+}
+
+/// Watchtower's own AI against every workbench's agent cost in the period.
+package struct AgentOwnAICost: Decodable, Equatable, Sendable {
+    package let usd: Double
+    package let agentsAllUSD: Double
+    package let share: Double
+
+    enum CodingKeys: String, CodingKey {
+        case usd, share
+        case agentsAllUSD = "agents_all_usd"
+    }
 }

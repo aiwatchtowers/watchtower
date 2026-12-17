@@ -194,7 +194,7 @@ func TestAgentsReportJSON_PinnedKeys(t *testing.T) {
 	runAgentsCmd(t, "scan", "--workbench", wb)
 	out := runAgentsCmd(t, "report", "--workbench", wb, "--days", "0", "--json")
 	assert.Equal(t, []string{"agent", "agents", "commands", "context", "enabled", "hints", "import", "models", "old_format_sessions", "sessions", "since",
-		"skills", "subagents", "tasks", "tasks_more", "time", "totals", "trouble", "until", "workbench_id"}, jsonKeys(t, out))
+		"skills", "spend", "subagents", "tasks", "tasks_more", "time", "totals", "trouble", "until", "workbench_id"}, jsonKeys(t, out))
 	assert.Contains(t, out, `"agent": "all"`)
 	var ov struct {
 		Context  map[string]json.RawMessage `json:"context"`
@@ -223,6 +223,26 @@ func TestAgentsReportJSON_PinnedKeys(t *testing.T) {
 	assert.Equal(t, []string{"parts", "tokens"}, mapKeys(ctx.Baseline))
 	assert.Equal(t, []string{"count", "median_post_tokens", "median_pre_tokens", "sessions"}, mapKeys(ctx.Compactions))
 	assert.Equal(t, []string{"claude_md_bytes", "claude_md_lines", "rules_bytes"}, mapKeys(ctx.Disk))
+	var spend struct {
+		Spend map[string]json.RawMessage `json:"spend"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(out), &spend))
+	assert.Equal(t, []string{"cache_writes", "categories", "watchtower"}, mapKeys(spend.Spend))
+	var categories, wt, ownAI map[string]json.RawMessage
+	var weeks, writes []map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(spend.Spend["categories"], &categories))
+	require.NoError(t, json.Unmarshal(spend.Spend["cache_writes"], &writes))
+	require.NoError(t, json.Unmarshal(spend.Spend["watchtower"], &wt))
+	require.NoError(t, json.Unmarshal(wt["own_ai"], &ownAI))
+	require.NoError(t, json.Unmarshal(wt["weekly_share"], &weeks))
+	assert.Equal(t, []string{"instructions", "not_measured", "output", "tooling", "work"}, mapKeys(categories))
+	assert.Equal(t, []string{"brief_usd", "own_ai", "share", "tools_usd", "weekly_share"}, mapKeys(wt))
+	assert.Equal(t, []string{"agents_all_usd", "share", "usd"}, mapKeys(ownAI))
+	require.Len(t, weeks, 8)
+	assert.Equal(t, []string{"share", "week"}, mapKeys(weeks[0]))
+	for _, row := range writes {
+		assert.Equal(t, []string{"cost_usd", "reason", "tokens", "writes"}, mapKeys(row))
+	}
 	assert.JSONEq(t, `"done"`, string(ov.Import["state"]))
 	assert.Equal(t, []string{"active_ms", "away_ms", "cost_estimated_calls", "cost_usd", "sessions", "tokens"}, mapKeys(ov.Totals))
 	assert.Equal(t, []string{"active_ms", "agent", "avg_parallel", "branch", "cost_estimated_calls", "cost_usd", "ended_at", "model",

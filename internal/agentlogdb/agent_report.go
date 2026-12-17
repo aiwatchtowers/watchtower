@@ -171,6 +171,20 @@ func (d *DB) agentReportByUUIDs(ctx context.Context, uuids []string, query strin
 	return nil
 }
 
+// AgentCostAll sums the cost_usd of the API calls made in [since, until]
+// (bounds formatted as agent_log_events.ts; "" = open) over every stored
+// session: every workbench, analytics on or off, deleted ones included.
+func (d *DB) AgentCostAll(since, until string) (float64, error) {
+	var usd float64
+	err := d.QueryRow(`SELECT COALESCE(SUM(cost_usd), 0) FROM agent_log_events
+		WHERE kind = 'api_call' AND (? = '' OR ts >= ?) AND (? = '' OR ts <= ?)`,
+		since, since, until, until).Scan(&usd)
+	if err != nil {
+		return 0, fmt.Errorf("agent cost all: %w", err)
+	}
+	return usd, nil
+}
+
 // AgentReportContextParts returns the baseline parts of the given sessions,
 // ordered by session, agent id, part.
 func (d *DB) AgentReportContextParts(uuids []string) ([]AgentContextPart, error) {
