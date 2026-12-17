@@ -872,13 +872,25 @@ func weekScale(in HintInput) float64 {
 	return 7 / days
 }
 
-// rankHints sorts hs by money in the period's window (periodUSD), then
-// time, then tokens, the largest first (a stable sort).
+// rankHints puts the hints with money first, by their money in the period's
+// window (periodUSD, which may be 0 for one whose calls all fell before it),
+// then the rest by time, then tokens, the largest first (a stable sort).
 func rankHints(hs []Hint) {
 	slices.SortStableFunc(hs, func(a, b Hint) int {
-		return cmp.Or(cmp.Compare(periodUSD(b), periodUSD(a)), cmp.Compare(b.EstimateMS, a.EstimateMS),
+		money := func(h Hint) bool { return h.EstimateUSD > 0 }
+		return cmp.Or(compareBool(money(b), money(a)), cmp.Compare(periodUSD(b), periodUSD(a)), cmp.Compare(b.EstimateMS, a.EstimateMS),
 			cmp.Compare(b.EstimateTokens, a.EstimateTokens))
 	})
+}
+
+func compareBool(a, b bool) int {
+	switch {
+	case a == b:
+		return 0
+	case a:
+		return 1
+	}
+	return -1
 }
 
 // periodUSD is the money a hint ranks by: rankUSD when set, else EstimateUSD.
@@ -901,8 +913,9 @@ func (in HintInput) inPeriod(e agentlogdb.AgentReportEvent) bool {
 // fires when the sessions' amounts, scaled to a week, add up to minWeek or
 // more; the estimate is their savings scaled to a week, the evidence the
 // sessions by their amount, the largest first. The finding gets the total in
-// the period, the total a week and the estimate.
-func moneyHint(in HintInput, id string, of func(*DaySpend) (amount, save float64), minWeek float64) []Hint {
+// the period, the total a week and the estimate. variant ("" or ".<name>")
+// picks the wording of both the finding and the action.
+func moneyHint(in HintInput, id, variant string, of func(*DaySpend) (amount, save float64), minWeek float64) []Hint {
 	by := map[string]float64{}
 	var total, save float64
 	for _, sid := range slices.Sorted(maps.Keys(in.Spend)) { // sorted: the float sums do not depend on map order
@@ -916,8 +929,8 @@ func moneyHint(in HintInput, id string, of func(*DaySpend) (amount, save float64
 		return nil
 	}
 	l, key := in.Lang, strings.ToLower(id)
-	h := Hint{ID: id, EstimateUSD: save * scale, Action: l.f(key + ".action"), rankUSD: save, ranked: true}
-	h.Finding = l.f(key+".finding", fmtUSD(total), fmtUSD(total*scale), fmtUSD(h.EstimateUSD))
+	h := Hint{ID: id, EstimateUSD: save * scale, Action: l.f(key + ".action" + variant), rankUSD: save, ranked: true}
+	h.Finding = l.f(key+".finding"+variant, fmtUSD(total), fmtUSD(total*scale), fmtUSD(h.EstimateUSD))
 	for _, sid := range slices.SortedFunc(maps.Keys(by), func(a, b string) int {
 		return cmp.Or(cmp.Compare(by[b], by[a]), cmp.Compare(a, b))
 	}) {
@@ -931,12 +944,6 @@ func moneyHint(in HintInput, id string, of func(*DaySpend) (amount, save float64
 // The advice is the harness's of the larger share: Claude Code's (Read, Grep,
 // Glob in CLAUDE.md) or Codex's (rg and capped output in AGENTS.md).
 func bashReads(in HintInput) []Hint {
-	hs := moneyHint(in, "C4", func(d *DaySpend) (float64, float64) {
-		return d.period.bashRead, d.period.bashRead * BashReadSaveShare
-	}, BashReadUSDMin)
-	if len(hs) == 0 {
-		return nil
-	}
 	var codex, claude float64
 	for _, sid := range slices.Sorted(maps.Keys(in.Spend)) {
 		if d := in.Spend[sid]; d.period.codex {
@@ -945,10 +952,13 @@ func bashReads(in HintInput) []Hint {
 			claude += d.period.bashRead
 		}
 	}
+	variant := ""
 	if codex > claude {
-		hs[0].Action = in.Lang.f("c4.action.codex")
+		variant = ".codex"
 	}
-	return hs
+	return moneyHint(in, "C4", variant, func(d *DaySpend) (float64, float64) {
+		return d.period.bashRead, d.period.bashRead * BashReadSaveShare
+	}, BashReadUSDMin)
 }
 
 // C5: the cache written again after a pause (pause_5m, pause_1h) or a
@@ -956,22 +966,19 @@ func bashReads(in HintInput) []Hint {
 // what reading those tokens from the cache would have saved. The advice is
 // for the reasons that wrote: pauses, compactions, or both.
 func cacheRewrites(in HintInput) []Hint {
-	hs := moneyHint(in, "C5", (*DaySpend).rewrites, RewriteUSDMin)
-	if len(hs) == 0 {
-		return nil
-	}
 	var pause, compaction bool
 	for _, d := range in.Spend {
 		pause = pause || d.pauseRewrites() > 0
 		compaction = compaction || d.period.writes[reasonAfterCompaction] > 0
 	}
+	variant := "" // both
 	switch {
 	case !pause:
-		hs[0].Action = in.Lang.f("c5.action.compaction")
+		variant = ".compaction"
 	case !compaction:
-		hs[0].Action = in.Lang.f("c5.action.pause")
+		variant = ".pause"
 	}
-	return hs
+	return moneyHint(in, "C5", variant, (*DaySpend).rewrites, RewriteUSDMin)
 }
 
 // S1: skills listed in the period's measured sessions and never used, once

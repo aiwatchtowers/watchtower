@@ -505,19 +505,33 @@ func TestHintsC5_CodexPauses(t *testing.T) {
 	hs := hintsOf(Hints(weekInput(7, by)), "C5")
 	require.Len(t, hs, 1)
 	assert.Equal(t, English.f("c5.action.compaction"), hs[0].Action)
+	assert.Contains(t, hs[0].Finding, "after compactions")
+	assert.NotContains(t, hs[0].Finding, "pause", "compactions only: the finding names no pauses")
 }
 
 // C4's advice is the harness's with the larger share of the code read.
 func TestHintsC4_ActionByProvider(t *testing.T) {
-	mixed := func(codex, claude float64) string {
+	mixed := func(codex, claude float64) Hint {
 		spend := map[string]*DaySpend{"x": {period: periodSpend{codex: true, bashRead: codex}}, "y": {period: periodSpend{bashRead: claude}}}
 		hs := hintsOf(Hints(weekInput(7, spend)), "C4")
 		require.Len(t, hs, 1)
-		return hs[0].Action
+		return hs[0]
 	}
-	assert.Equal(t, English.f("c4.action.codex"), mixed(10, 3))
-	assert.Equal(t, English.f("c4.action"), mixed(3, 10))
+	cx := mixed(10, 3)
+	assert.Equal(t, English.f("c4.action.codex"), cx.Action)
+	assert.Contains(t, cx.Finding, "rg and capped output", "the finding follows the same harness")
+	assert.NotContains(t, cx.Finding, "Glob")
+	cl := mixed(3, 10)
+	assert.Equal(t, English.f("c4.action"), cl.Action)
+	assert.Contains(t, cl.Finding, "Read, Grep and Glob")
 	assert.NotEqual(t, English.f("c4.action"), English.f("c4.action.codex"))
+	ru := hintsOf(Hints(func() HintInput {
+		in := weekInput(7, map[string]*DaySpend{"x": {period: periodSpend{codex: true, bashRead: 10}}})
+		in.Lang = Russian
+		return in
+	}()), "C4")
+	require.Len(t, ru, 1)
+	assert.Contains(t, ru[0].Finding, "rg и ограниченный вывод")
 }
 
 // An old-format session (parser v1) is left out of the hints' spend.
@@ -528,6 +542,22 @@ func TestWalkSpend_OldFormatLeftOutOfHints(t *testing.T) {
 	_, by := walkSpend(sessions, s, nil, nil, time.Time{}, time.Time{})
 	assert.NotContains(t, by, "old")
 	assert.Empty(t, hintsOf(Hints(weekInput(7, by)), "C5"))
+}
+
+// A money hint stays above the time hints even when none of its money fell
+// in the window (H6 over a session spent before Since).
+func TestHints_MoneyAboveTimeAtZeroInWindow(t *testing.T) {
+	in := weekInput(7, nil)
+	in.Sessions = map[string]SessionView{"h": {UUID: "h", CostUSD: 50, Compactions: CompactionsMax}}
+	s := evset{}
+	s.add("h", -24*time.Hour, apiEv("", spendModel, 50, 0, 0, 0, 0))
+	in.Events = s
+	h6 := hintsOf(Hints(in), "H6")
+	require.Len(t, h6, 1)
+	require.Zero(t, periodUSD(h6[0]))
+	hs := []Hint{{ID: "H1", EstimateMS: 60_000}, h6[0]}
+	rankHints(hs)
+	assert.Equal(t, "H6", hs[0].ID)
 }
 
 // H6 counts whole sessions; it ranks by their part in the window, so a
