@@ -124,6 +124,9 @@ func TestWorkbenchSkill_BoardPointerNamesTheDriftKinds(t *testing.T) {
 			assert.Contains(t, pointer, "`"+k+"`", "the board pointer misses the blocking kind %s", k)
 		}
 	}
+	// The Desktop's Fix prompt runs `watchtower workbench check`, which also
+	// reports done targets the brief leaves out (done_but_unmerged).
+	assert.Contains(t, pointer, "`watchtower workbench check` reports drift")
 }
 
 // driftKinds returns the value of every Kind* string constant declared in
