@@ -196,3 +196,43 @@ func TestAOHActionDismissRetryLaterWriteWins(t *testing.T) {
 		})
 	}
 }
+
+// Migration 00181 renamed duplicate tasks of one action "action:<id>:dup<n>"
+// (n the task's own id there). Such a pair ships with its ":dup<n>" after
+// the action's key and lands as "action:<receiver id>" and
+// "action:<receiver id>:dup<n>", two values of idx_targets_action_source:
+// collapsed to one, the receiver refused the second as a row_error. Edited
+// on the receiver and shipped back, both return to the sender's values.
+func TestAOHActionSourceDuplicatePairShips(t *testing.T) {
+	p, a := journalDB(t), aohDB(t)
+	mustExec(t, a, `INSERT INTO agent_actions (id, tool, args_json, surface, context_type, context_id, status) VALUES (2, 'create_target', '{}', 'inbox', 'inbox', '9', 'applied')`)
+	mustExec(t, a, `INSERT INTO targets (id, text, period_start, period_end, source_type, source_id) VALUES (11, 'orig', '2026-12-01', '2026-12-31', 'chat', 'action:2')`)
+	mustExec(t, a, `INSERT INTO targets (id, text, period_start, period_end, source_type, source_id) VALUES (12, 'dup', '2026-12-01', '2026-12-31', 'chat', 'action:2:dup12')`)
+	mustExec(t, p, `CREATE UNIQUE INDEX IF NOT EXISTS idx_targets_action_source ON targets(source_id) WHERE source_type = 'chat' AND source_id LIKE 'action:%' AND source_id != 'action:0'`)
+
+	s := &fakeSaver{}
+	applyAll(t, p, atPrimary, send(t, aohWriter(a), s))
+	assert.Equal(t, 0, count(t, p, `SELECT COUNT(*) FROM handback_apply_skipped`), "nothing refused")
+	act := peerID(t, p, "agent_actions", aohHost, 2)
+	assert.Equal(t, "action:"+strconv.Itoa(act), str(t, p, `SELECT source_id FROM targets WHERE text = 'orig'`))
+	assert.Equal(t, "action:"+strconv.Itoa(act)+":dup12", str(t, p, `SELECT source_id FROM targets WHERE text = 'dup'`), "the duplicate keeps its tag after the receiver's id")
+
+	mustExec(t, p, `UPDATE targets SET status = 'done' WHERE text IN ('orig', 'dup')`)
+	applyAll(t, a, atAOH, send(t, testWriter(p), s))
+	assert.Equal(t, "action:2", str(t, a, `SELECT source_id FROM targets WHERE id = 11`))
+	assert.Equal(t, "action:2:dup12", str(t, a, `SELECT source_id FROM targets WHERE id = 12`), "the round trip keeps the tag")
+	assert.Equal(t, 2, count(t, a, `SELECT COUNT(*) FROM targets WHERE status = 'done'`))
+}
+
+// An action source whose rest is not a 00181 duplicate tag is malformed.
+func TestAOHActionSourceRestMustBeADupTag(t *testing.T) {
+	spec := Tables["targets"]
+	for _, v := range []string{`action:["h",2]:dup`, `action:["h",2]:x1`, `action:["h",2]:dup-1`, `action:["h",2] `} {
+		_, _, err := embeddedRefOf(spec, Row{Cols: map[string]any{"source_type": "chat", "source_id": v}}, "source_id")
+		assert.Error(t, err, v)
+	}
+	e, ok, err := embeddedRefOf(spec, Row{Cols: map[string]any{"source_type": "chat", "source_id": `action:["h",2]:dup12`}}, "source_id")
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.Equal(t, ":dup12", e.rest)
+}
