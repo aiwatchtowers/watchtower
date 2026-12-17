@@ -24,8 +24,8 @@ package final class ArtifactPanelModel {
         if case .updated(let version) = turnNote { return version }
         return nil
     }
-    /// The latest stored version while this turn wrote the next one: recorded when an unfinished draft first arrives
-    /// over a stored version, kept once the draft is whole, cleared when the turn ends.
+    /// The latest stored version while this turn wrote the next one: recorded when the turn's first draft arrives
+    /// over a stored version (finished or not), kept for the turn, cleared when it ends.
     package private(set) var writingOverVersion: Int?
     /// The reply whose draft `liveDraft` is: a draft belongs to one turn's message.
     package private(set) var liveMessageID: Int64?
@@ -132,7 +132,8 @@ package final class ArtifactPanelModel {
         liveMessageID = messageID
         self.liveTextCut = liveTextCut && !draft.isComplete
         turnNote = nil
-        if writingOverVersion == nil, !draft.isComplete, let latest = versions.last?.version {
+        // Once per turn, from its first draft seen here, finished or not (a panel opened after the block closed).
+        if writingOverVersion == nil, let latest = versions.last?.version {
             writingOverVersion = latest
         }
     }

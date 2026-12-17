@@ -168,6 +168,21 @@ final class ArtifactPanelModelTests: XCTestCase {
         XCTAssertNil(model.writingOverVersion)
     }
 
+    func testAPanelOpenedAfterTheBlockClosedStillKnowsTheVersionItWritesOver() throws {
+        try store("v1", message: m1)
+        let failing = ArtifactPanelModel(db: dbQueue, writer: DatabaseArtifactWriter(db: dbQueue), conversationID: conversationID, key: "q3")
+        failing.applyStreaming([doc("v2 whole")])
+        XCTAssertEqual(failing.writingOverVersion, 1)
+        failing.turnFinished(.failed)
+        XCTAssertEqual(failing.turnNote, .failedOver(kept: 1), "no silent revert to v1")
+
+        let completing = ArtifactPanelModel(db: dbQueue, writer: DatabaseArtifactWriter(db: dbQueue), conversationID: conversationID, key: "q3")
+        completing.applyStreaming([doc("v2 whole")])
+        try store("v2 whole", message: m2)
+        completing.turnFinished(.complete)
+        XCTAssertEqual(completing.turnNote?.text, "Updated to v2")
+    }
+
     func testStreamingAgainClearsTheUpdateNote() throws {
         try store("v1", message: m1)
         let model = ArtifactPanelModel(db: dbQueue, writer: DatabaseArtifactWriter(db: dbQueue), conversationID: conversationID, key: "q3")
