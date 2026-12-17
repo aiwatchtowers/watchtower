@@ -102,7 +102,10 @@ func RegisterAct(r *tower.Registry, deps ActDeps) {
 // journals (a chat or workbench proposal, journal.AgentActionKeptLocal)
 // writes only that row and what its tool does, exactly as the Mac's own
 // press would, so it runs whatever the writer lease. Every other call, an
-// approval of a journalled row among them, is checked.
+// approval of a journalled row among them, is checked. An approve or retry
+// whose tool inserts a row journalled under a bare id is let through here
+// and refused by the handler itself without the lease, in its own words
+// (actor.insertFence, owner ask #2739).
 func ActLocal(ctx context.Context, c *tower.Ctx, params json.RawMessage) (bool, error) {
 	req, err := decodeAct(params)
 	if err != nil || req.Verb != api.ActApproval {

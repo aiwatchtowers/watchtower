@@ -266,6 +266,17 @@ type Tool struct {
 	// RetryAction) refuses such a row and no card offers it; the tool's own
 	// Execute refuses Call.Retry, which covers `actions apply`.
 	NoRetry bool
+	// NeedsWriterLease marks a tool whose Execute inserts a row into a table
+	// the always-on hub journals under a bare id (create_track → tracks,
+	// create_idea → ideas, remind_me → reminders): only the writer lease's
+	// holder may pick such an id, or the two hosts' rows collide. The owner's
+	// approve or retry of such a row on a host without the lease is refused
+	// not_holder with nothing written, even for a row that is never
+	// journalled itself (owner ask #2739). TestAOHInsertToolsNeedTheWriterLease
+	// (internal/aoh/journal) checks the flag against the rows the tools
+	// insert; TestActionsWriterLeaseToolsAreClassified (cmd) makes every
+	// write tool say whether it is one.
+	NeedsWriterLease bool
 	// Surfaces lists the chat surfaces that may see the tool; empty = every
 	// surface.
 	Surfaces []string
@@ -641,6 +652,18 @@ func visibleOn(t *Tool, surface string) bool {
 // VisibleOn reports whether surface may see t (visibleOn) — the check Propose makes, for a caller that wants it
 // before paying for the call's arguments.
 func (t *Tool) VisibleOn(surface string) bool { return visibleOn(t, surface) }
+
+// NeedsWriterLease reports whether action id's tool is a
+// Tool.NeedsWriterLease tool. A missing row or an unknown tool is false: the
+// decision that follows reports those as it always does.
+func (r *Registry) NeedsWriterLease(id int64) (bool, error) {
+	row, err := r.db.GetAgentAction(id)
+	if err != nil || row == nil {
+		return false, err
+	}
+	t, ok := r.Get(row.Tool)
+	return ok && t.NeedsWriterLease, nil
+}
 
 // All returns every registered tool in registration order.
 func (r *Registry) All() []*Tool {

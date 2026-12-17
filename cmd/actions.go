@@ -399,6 +399,11 @@ func decideAndMaybeApply(cmd *cobra.Command, idArg, to string, execute bool) err
 		return err
 	}
 	defer database.Close()
+	if to == "approved" || (to == "" && execute) {
+		if reg, err = withInsertFence(reg, id); err != nil {
+			return err
+		}
+	}
 	if execute {
 		applyHere, err := mayApplyHere(reg, database, id, to)
 		if err != nil {
@@ -456,6 +461,40 @@ func decideAndMaybeApply(cmd *cobra.Command, idArg, to string, execute bool) err
 		fmt.Fprintf(cmd.OutOrStdout(), "  warning: %s\n", env.Warning)
 	}
 	return nil
+}
+
+// errAOHInsertWaits refuses an approve or apply whose tool inserts a row
+// the always-on hub journals under a bare id, on a linked host that does
+// not hold the writer lease (owner ask #2739).
+var errAOHInsertWaits = errors.New("refused: this creates a track, reminder or idea, which waits until this Mac has " +
+	"taken work back from the always-on host — approve it again then; nothing was written")
+
+// withInsertFence fences reg's decision and claim of action id on the
+// writer lease when its tool inserts a row the always-on hub journals under
+// a bare id (tools.Tool.NeedsWriterLease: a track, an idea, a reminder) —
+// a chat or workbench proposal too, whose own row is never journalled
+// (#2728): only the lease's holder may pick that id (owner ask #2739). The
+// lease is asked once here, before any write, and again inside each
+// write's transaction (aohWriterRefusal reads files only); the refusal
+// writes nothing, so the row stays pending (a failed row failed) for a
+// press once this Mac holds the lease again. An unlinked install, and any
+// other tool, are unchanged.
+func withInsertFence(reg *tools.Registry, id int64) (*tools.Registry, error) {
+	needs, err := reg.NeedsWriterLease(id)
+	if err != nil || !needs {
+		return reg, err
+	}
+	fence := func() error {
+		r := aohWriterRefusal()
+		if r == errAOHWriting { //nolint:errorlint // the bare refusal; an unreadable link keeps its own words
+			return errAOHInsertWaits
+		}
+		return r
+	}
+	if err := fence(); err != nil {
+		return reg, err
+	}
+	return reg.Fenced(fence), nil
 }
 
 // mayApplyHere is whether this command may run row id itself. A

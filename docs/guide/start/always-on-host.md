@@ -45,7 +45,7 @@ The Mac and the Pi show as one tower. Under its name a line says what the Pi is 
 
 While the Pi holds the work, Chats has no **New chat**: chats run on the Mac only. You can still read them.
 
-A chat's or a workbench's proposal is the Mac's too. Approving, declining, retrying or dismissing one on the phone works while the Pi holds the work: the Mac runs it, as if you pressed it there.
+A chat's or a workbench's proposal is the Mac's too. Approving, declining, retrying or dismissing one on the phone works while the Pi holds the work: the Mac runs it, as if you pressed it there. Approving a proposal that creates a track, reminder or idea waits until the Mac has taken work back from the Pi: nothing happens yet, so press it again then.
 
 ### Update it
 

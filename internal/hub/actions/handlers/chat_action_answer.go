@@ -87,6 +87,21 @@ func (h *Handlers) chatActionAnswer(ctx context.Context, r actions.Request) acti
 			log.Printf("hub chat: reading whether action %d ships failed (%s)", id, errClass(err))
 			return failed(reasonWriteFailed, chatWriteFailedMessage)
 		}
+		if decision == "approve" || decision == "retry" {
+			lease, err := h.insertFence(reg, id, fence)
+			if err != nil {
+				log.Printf("hub chat: reading the tool of action %d failed (%s)", id, errClass(err))
+				return failed(reasonWriteFailed, chatWriteFailedMessage)
+			}
+			if lease != nil {
+				// Asked first, before any write (a retry's run goes after
+				// the answer), and again inside each write's transaction.
+				if o, held := notHolderOutcome(lease()); held {
+					return o
+				}
+				fence = lease
+			}
+		}
 		reg = reg.Fenced(fence)
 		switch decision {
 		case "retry":
@@ -258,6 +273,35 @@ func (h *Handlers) chatActionFence(ctx context.Context, id int64) (func() error,
 		return nil, err
 	}
 	return fence, nil
+}
+
+// insertFence is the fence of an approve or retry of action id whose tool
+// inserts a row the always-on hub journals under a bare id
+// (tools.Tool.NeedsWriterLease: a track, an idea, a reminder): fence
+// first (nil for a row the hub never journals), then the writer lease
+// itself, refused not_holder in plain words — nothing written, the row as
+// it was, for a press once the lease is back (owner ask #2739). nil for
+// any other tool, or on a host that never checks the lease.
+func (h *Handlers) insertFence(reg *tools.Registry, id int64, fence func() error) (func() error, error) {
+	hub := h.leaseFence()
+	if hub == nil {
+		return nil, nil
+	}
+	needs, err := reg.NeedsWriterLease(id)
+	if err != nil || !needs {
+		return nil, err
+	}
+	return func() error {
+		if fence != nil {
+			if err := fence(); err != nil {
+				return err
+			}
+		}
+		if hub() != nil {
+			return &tower.RefusalError{Code: api.CodeNotHolder, Sentence: inboxfeed.SentenceWaitsForLease}
+		}
+		return nil
+	}, nil
 }
 
 // notHolderOutcome is the answer for a write the lease fence refused: the
