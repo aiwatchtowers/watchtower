@@ -76,27 +76,33 @@ final class InboxTabHostedTests: XCTestCase {
             (SessionChatRoute(sessionID: 10, agentID: nil), "screen.sessionChat"),
             (BoardTargetRoute(id: 400), "screen.boardTarget")
         ]
+        host.close()
+        // Each route on a fresh stack: a push set right after a pop can meet UIKit's deferred pop, which starts at the
+        // next display-driven layout (after `pump`'s turns, which never wait), and SwiftUI's willShow(root) then
+        // writes the path back to empty — the push is dropped and the stack stays mid-transition.
         for (route, screen) in routes {
+            root.env.navigation.inboxPath = NavigationPath()
+            let stack = HostedStack(InboxTabView(), env: root.env, linking: root.linking)
+            defer { stack.close() }
+            XCTAssertTrue(
+                stack.pump { stack.navigationController?.viewControllers.count == 1 }, "\(route): the Inbox root")
             var path = NavigationPath()
             path.append(route)
             root.env.navigation.inboxPath = path
             // A value with no destination still pushes a screen (SwiftUI's "Warning" placeholder), and a wrong
             // destination pushes the wrong one: the pushed root's identifier names the screen drawn.
             var pushed: [String] = []
-            XCTAssertTrue(host.pump {
-                guard host.navigationController?.viewControllers.count == 2,
-                      let top = host.navigationController?.topViewController?.viewIfLoaded else { return false }
+            XCTAssertTrue(stack.pump {
+                guard stack.navigationController?.viewControllers.count == 2,
+                      let top = stack.navigationController?.topViewController?.viewIfLoaded else { return false }
                 pushed = HostedStack.accessibilityIdentifiers(in: top)
                 return pushed.contains(screen)
-            }, "\(route) did not push \(screen): \(Set(pushed)); \(host.navigationState); labels "
-                + "\(host.navigationController?.topViewController?.viewIfLoaded.map(HostedStack.accessibilityLabels) ?? [])")
+            }, "\(route) did not push \(screen): \(Set(pushed)); \(stack.navigationState); labels "
+                + "\(stack.navigationController?.topViewController?.viewIfLoaded.map(HostedStack.accessibilityLabels) ?? [])")
             root.env.navigation.inboxPath = NavigationPath()
-            // `viewControllers` drops the screen when the pop starts: wait for the transition to end too, so the next
-            // route's push never meets a pop still running.
-            XCTAssertTrue(host.pump {
-                host.navigationController?.viewControllers.count == 1
-                    && host.navigationController?.transitionCoordinator == nil
-            }, "\(route) popped: \(host.navigationState)")
+            XCTAssertTrue(
+                stack.pump { stack.navigationController?.viewControllers.count == 1 },
+                "\(route) popped: \(stack.navigationState)")
         }
     }
 
