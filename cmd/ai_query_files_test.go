@@ -226,13 +226,17 @@ func TestQueryInput_EmptyPromptNeedsFiles(t *testing.T) {
 	_, _, err = queryInput(nil, strings.NewReader(retry))
 	assert.Error(t, err, "a Retry sends no new files")
 
-	for _, kind := range []string{db.WatchmanGoalContextType, db.OrchestratorContextType} {
-		aiFlagAttachments, aiFlagCompose = nil, kind
-		_, _, err = queryInput(nil, strings.NewReader(retry))
-		require.NoError(t, err, "a Retry of %s with no text", kind)
-		assert.True(t, aiQueryRetryWithoutText, kind)
-		_, _, err = queryInput(nil, strings.NewReader(`{"prompt":"hi"}`))
-		require.NoError(t, err)
-		assert.False(t, aiQueryRetryWithoutText, "a Retry with text")
-	}
+	aiFlagAttachments, aiFlagCompose = nil, db.WatchmanGoalContextType
+	_, _, err = queryInput(nil, strings.NewReader(retry))
+	require.NoError(t, err, "a Retry of the goal chat with no text")
+	assert.True(t, aiQueryRetryWithoutText)
+	_, _, err = queryInput(nil, strings.NewReader(`{"prompt":"hi"}`))
+	require.NoError(t, err)
+	assert.False(t, aiQueryRetryWithoutText, "a Retry with text")
+
+	// The project console was removed (#3058): its chat takes no files, so
+	// a Retry with no text is a lost prompt there.
+	aiFlagCompose = db.OrchestratorContextType
+	_, _, err = queryInput(nil, strings.NewReader(retry))
+	assert.ErrorContains(t, err, "the query has no prompt")
 }

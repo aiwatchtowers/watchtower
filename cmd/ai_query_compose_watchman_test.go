@@ -123,7 +123,13 @@ func TestWatchmanGoalNow_NoSecretReachesThePrompt(t *testing.T) {
 	home := t.TempDir()
 	prev := terminalCodexHome
 	terminalCodexHome = func() string { return home }
-	t.Cleanup(func() { terminalCodexHome = prev })
+	// composeWatchmanGoal with tools pins the MCP child's workbench and the
+	// turn clock (pinGoalTurn): put them back for the tests after this one.
+	savedWB, savedClock := aiFlagChatWorkbench, orchestratorTurnClock
+	t.Cleanup(func() {
+		terminalCodexHome = prev
+		aiFlagChatWorkbench, orchestratorTurnClock = savedWB, savedClock
+	})
 	day := filepath.Join(home, "sessions", "2026", "10", "12")
 	require.NoError(t, os.MkdirAll(day, 0o755))
 	const rollout = "01a10000-0000-7000-8000-000000000101"
