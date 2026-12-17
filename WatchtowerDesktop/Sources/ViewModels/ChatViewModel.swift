@@ -679,7 +679,8 @@ final class ChatViewModel {
             }
             artifactPanel?.applyStreaming(drafts, liveTextCut: live.textCut)
         } else if artifactPanel?.liveDraft != nil {
-            artifactPanel?.turnFinished()
+            let finished = messages.last { $0.role == "assistant" }
+            artifactPanel?.turnFinished(Self.artifactOutcome(status: finished?.status))
         } else {
             artifactPanel?.reload()
         }
@@ -688,6 +689,15 @@ final class ChatViewModel {
         }
         loadFullTexts(messages)
         loadMessageTurnIDs()
+    }
+
+    /// How the reply that wrote an artifact ended, from its message status (partial: stopped; error: nothing stored).
+    nonisolated static func artifactOutcome(status: String?) -> ArtifactTurnOutcome {
+        switch status {
+        case ChatMessageStatus.partial: .stopped
+        case ChatMessageStatus.error: .failed
+        default: .complete
+        }
     }
 
     private func loadFullTexts(_ messages: [ChatFeed.Message]) {

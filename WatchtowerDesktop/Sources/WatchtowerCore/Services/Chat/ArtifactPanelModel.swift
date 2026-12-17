@@ -16,9 +16,14 @@ package final class ArtifactPanelModel {
     /// The reply's live text stopped at the feed's cap (`textCut`) while this key's draft was being written: the
     /// draft stops growing until the answer ends.
     package private(set) var liveTextCut = false
-    /// The version a finished turn stored over the one the panel showed while writing; the panel names it briefly
-    /// ("Updated to v4") and clears it with `clearUpdateNote()`.
-    package private(set) var justUpdatedTo: Int?
+    /// What the panel says about the turn that last wrote this key once it ended ("Updated to v4", stopped, failed);
+    /// a self-clearing note goes with `clearUpdateNote()`, every note with the next streamed draft.
+    package private(set) var turnNote: ArtifactTurnNote?
+    /// The version a finished turn stored over the one the panel showed while writing.
+    package var justUpdatedTo: Int? {
+        if case .updated(let version) = turnNote { return version }
+        return nil
+    }
     /// The latest stored version while this turn wrote the next one: recorded when an unfinished draft first arrives
     /// over a stored version, kept once the draft is whole, cleared when the turn ends.
     package private(set) var writingOverVersion: Int?
@@ -115,28 +120,42 @@ package final class ArtifactPanelModel {
         guard let draft = drafts.last(where: { $0.key == key }) else { return }
         liveDraft = draft
         self.liveTextCut = liveTextCut && !draft.isComplete
-        justUpdatedTo = nil
+        turnNote = nil
         if writingOverVersion == nil, !draft.isComplete, let latest = versions.last?.version {
             writingOverVersion = latest
         }
     }
 
-    /// The turn ended and its artifacts are persisted: drop the draft, show the stored version. When the turn wrote
-    /// over a stored version and the panel follows the latest, `justUpdatedTo` names the new one; a panel pinned to a
-    /// chosen version keeps it and names nothing.
-    package func turnFinished() {
+    /// The turn ended and its artifacts are persisted: drop the draft, show the stored version. While the panel
+    /// follows the latest, `turnNote` says how it ended: the new version over the one shown while writing, a stopped
+    /// answer's stored version, or a failure that stored nothing. A panel pinned to a chosen version keeps it and
+    /// says nothing.
+    package func turnFinished(_ outcome: ArtifactTurnOutcome = .complete) {
         let before = writingOverVersion
+        let wrote = liveDraft
         liveDraft = nil
         liveTextCut = false
         writingOverVersion = nil
         reload()
-        if selectedVersion == nil, let before, let after = versions.last?.version, after > before {
-            justUpdatedTo = after
+        guard selectedVersion == nil, let wrote else { return }
+        let after = versions.last?.version
+        switch outcome {
+        case .complete:
+            if let before, let after, after > before { turnNote = .updated(version: after) }
+        case .stopped:
+            if let after, after > (before ?? 0) { turnNote = .stopped(version: after) }
+        case .failed:
+            if let before {
+                turnNote = .failedOver(kept: before)
+            } else if versions.isEmpty {
+                turnNote = .failedFirst(title: wrote.title.isEmpty ? key : wrote.title)
+            }
         }
     }
 
+    /// Drops a note that goes by itself ("Updated to v4"); a stopped or failed note stays.
     package func clearUpdateNote() {
-        justUpdatedTo = nil
+        if turnNote?.clearsItself == true { turnNote = nil }
     }
 
     package func beginEdit() {

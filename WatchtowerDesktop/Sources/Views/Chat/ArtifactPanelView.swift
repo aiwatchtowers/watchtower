@@ -50,8 +50,8 @@ struct ArtifactPanelView: View {
         .onExitCommand {
             if model.isEditing { model.cancelEdit() } else { onClose() }
         }
-        .task(id: model.justUpdatedTo) {
-            guard model.justUpdatedTo != nil else { return }
+        .task(id: model.turnNote) {
+            guard model.turnNote?.clearsItself == true else { return }
             try? await Task.sleep(for: .seconds(3))
             if !Task.isCancelled { model.clearUpdateNote() }
         }
@@ -123,8 +123,9 @@ struct ArtifactPanelView: View {
         .padding(10)
     }
 
-    /// Over a stored version: the next one is being written (spinner, size, why it stopped growing), then briefly
-    /// which version replaced it once the turn ended.
+    /// Over a stored version: the next one is being written (spinner, size, why it stopped growing), then how the
+    /// turn ended (briefly "Updated to vN"; a stopped or failed answer stays). With no stored version a failure
+    /// takes the empty state's place instead.
     @ViewBuilder private var statusBanner: some View {
         if let writing = model.writing, writing.previousVersion != nil {
             VStack(alignment: .leading, spacing: Spacing.tight) {
@@ -138,10 +139,10 @@ struct ArtifactPanelView: View {
             }
             .modifier(PanelBannerStyle())
             .accessibilityIdentifier("chat.artifactPanel.writing")
-        } else if let version = model.justUpdatedTo {
-            Label("Updated to v\(version)", systemImage: "checkmark.circle")
+        } else if let note = model.turnNote, !model.versions.isEmpty {
+            Label(note.text, systemImage: note.systemImage)
                 .modifier(PanelBannerStyle())
-                .accessibilityIdentifier("chat.artifactPanel.updated")
+                .accessibilityIdentifier("chat.artifactPanel.turnNote")
         }
     }
 
@@ -220,7 +221,11 @@ struct ArtifactPanelView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         } else {
-            ContentUnavailableView("Nothing here yet", systemImage: "doc")
+            if let note = model.turnNote {
+                ContentUnavailableView(note.text, systemImage: note.systemImage)
+            } else {
+                ContentUnavailableView("Nothing here yet", systemImage: "doc")
+            }
         }
     }
 

@@ -190,6 +190,36 @@ final class ArtifactPanelModelTests: XCTestCase {
         XCTAssertNil(model.justUpdatedTo)
     }
 
+    func testAStoppedAnswerSaysItsStoredVersionHoldsTheTextSoFar() throws {
+        try store("v1", message: m1)
+        let model = ArtifactPanelModel(db: dbQueue, writer: DatabaseArtifactWriter(db: dbQueue), conversationID: conversationID, key: "q3")
+        model.applyStreaming([doc("v2 part", complete: false)])
+        try store("v2 part", message: m2)
+        model.turnFinished(.stopped)
+        XCTAssertEqual(model.turnNote, .stopped(version: 2))
+        XCTAssertEqual(model.turnNote?.text, "Stopped — v2 holds what was written so far")
+        XCTAssertNil(model.justUpdatedTo, "no check mark for a stopped answer")
+        model.clearUpdateNote()
+        XCTAssertEqual(model.turnNote, .stopped(version: 2), "it does not go by itself")
+    }
+
+    func testAFailedAnswerOverAStoredVersionSaysItIsUnchanged() throws {
+        try store("v1", message: m1)
+        let model = ArtifactPanelModel(db: dbQueue, writer: DatabaseArtifactWriter(db: dbQueue), conversationID: conversationID, key: "q3")
+        model.applyStreaming([doc("v2 part", complete: false)])
+        model.turnFinished(.failed)
+        XCTAssertEqual(model.turnNote?.text, "The answer failed before v2 was saved — v1 is unchanged")
+        XCTAssertEqual(model.displayed?.content, "v1")
+    }
+
+    func testAFailedFirstVersionNamesWhatWasNotSaved() {
+        let model = ArtifactPanelModel(db: dbQueue, writer: DatabaseArtifactWriter(db: dbQueue), conversationID: conversationID, key: "q3")
+        model.applyStreaming([doc("part", complete: false)])
+        model.turnFinished(.failed)
+        XCTAssertEqual(model.turnNote?.text, "The answer failed before Q3 was saved")
+        XCTAssertNil(model.displayed)
+    }
+
     func testFinishingAFirstVersionOrWithoutANewVersionNamesNothing() throws {
         let model = ArtifactPanelModel(db: dbQueue, writer: DatabaseArtifactWriter(db: dbQueue), conversationID: conversationID, key: "q3")
         model.applyStreaming([doc("partial", complete: false)])

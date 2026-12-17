@@ -23,3 +23,47 @@ package struct ArtifactWritingState: Equatable {
     /// Why the size stopped growing, when the reply's live text reached the feed's cap.
     package var cutNotice: String? { progress.isCut ? ArtifactWritingProgress.panelCutNotice : nil }
 }
+
+/// How the reply that wrote the panel's key ended (its message status: complete, partial, error).
+package enum ArtifactTurnOutcome: Equatable {
+    case complete
+    /// Stopped by the owner: the engine stores the unclosed block as a whole version.
+    case stopped
+    /// The turn failed: nothing it wrote is stored.
+    case failed
+}
+
+/// What the panel says once a turn that wrote its key ended (`ArtifactPanelModel.turnNote`). Pure.
+package enum ArtifactTurnNote: Equatable {
+    /// The new version replaced the one shown while it was written.
+    case updated(version: Int)
+    /// The owner stopped the answer; the stored version holds the text so far.
+    case stopped(version: Int)
+    /// The answer failed while writing the next version over a stored one, which is unchanged.
+    case failedOver(kept: Int)
+    /// The answer failed before the key's first version was stored.
+    case failedFirst(title: String)
+
+    package var text: String {
+        switch self {
+        case .updated(let version): "Updated to v\(version)"
+        case .stopped(let version): "Stopped — v\(version) holds what was written so far"
+        case .failedOver(let kept): "The answer failed before v\(kept + 1) was saved — v\(kept) is unchanged"
+        case .failedFirst(let title): "The answer failed before \(title) was saved"
+        }
+    }
+
+    package var systemImage: String {
+        switch self {
+        case .updated: "checkmark.circle"
+        case .stopped: "stop.circle"
+        case .failedOver, .failedFirst: "exclamationmark.triangle"
+        }
+    }
+
+    /// Only the "Updated" note goes by itself after a moment; the others stay until the next turn writes the key.
+    package var clearsItself: Bool {
+        if case .updated = self { return true }
+        return false
+    }
+}

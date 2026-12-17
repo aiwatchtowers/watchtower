@@ -373,6 +373,13 @@ final class ChatViewModelShellTests: XCTestCase {
         XCTAssertNil(vm.artifactPanel, "closed during the turn: the next update does not reopen it")
     }
 
+    func testArtifactOutcomeFollowsTheReplyStatus() {
+        XCTAssertEqual(ChatViewModel.artifactOutcome(status: ChatMessageStatus.complete), .complete)
+        XCTAssertEqual(ChatViewModel.artifactOutcome(status: ChatMessageStatus.partial), .stopped)
+        XCTAssertEqual(ChatViewModel.artifactOutcome(status: ChatMessageStatus.error), .failed)
+        XCTAssertEqual(ChatViewModel.artifactOutcome(status: nil), .complete)
+    }
+
     /// Entering the tab resumes a chat the list shows as answering, whatever the time; else the landing.
     func testEnterTabResumesAnAnsweringChat() {
         let old = Date().addingTimeInterval(-10 * 3600)
