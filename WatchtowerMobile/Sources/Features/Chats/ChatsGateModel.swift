@@ -98,9 +98,13 @@ struct ChatsGateModel: Equatable {
     /// The list (or its loading bars) shows; every other state is a centred message.
     var showsList: Bool { state == .ready || state == .offline }
 
-    /// P7 (a): the host holds, so New chat is gone; the screen says why after whatever else it says (the away line,
-    /// a read error). An empty list online says it in place of the invitation to start a chat.
-    private static func sayTheHostHolds(state: State, online: Bool, line: inout String?, banner: inout String?) {
+    /// P7 (a): when the host holds, New chat is gone and the screen says why after whatever else it says (the away
+    /// line, a read error). An empty list online says it in place of the invitation to start a chat.
+    private static func sayTheHostHolds(
+        _ holds: Bool, state: State, online: Bool, line: inout String?, banner: inout String?, action: inout Action?
+    ) {
+        guard holds else { return }
+        if action == .newChat { action = nil }
         let say = TowerText.aohChatsSentence
         if state == .empty || state == .away {
             line = online ? say : line.map { "\($0) \(say)" } ?? say
@@ -160,11 +164,11 @@ struct ChatsGateModel: Equatable {
             state = .loading
             banner = ChatText.loading(host)
         }
-        if inputs.aohHolds { Self.sayTheHostHolds(state: state, online: online, line: &line, banner: &banner) }
+        Self.sayTheHostHolds(inputs.aohHolds, state: state, online: online, line: &line, banner: &banner, action: &action)
         self.state = state
         self.title = title
         self.line = line
-        self.action = inputs.aohHolds && action == .newChat ? nil : action
+        self.action = action
         self.banner = Self.showsBanner(state) ? banner : nil
         self.online = online
         aohHolds = inputs.aohHolds
