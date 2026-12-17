@@ -364,6 +364,36 @@ func TestSpend_CodexChildCallAfterRootEnded(t *testing.T) {
 
 	ov = reportOverview(t, d, wb, now, now.Add(time.Hour), AgentAll, time.UTC)
 	assert.Empty(t, ov.Sessions, "no event after since: the root is out")
+
+	// Review round 4: a past window (the coach's previous period) between
+	// the root's end and the child's call keeps the root out: the child's
+	// event is after the window's end.
+	ov = reportOverview(t, d, wb, start.Add(time.Hour), since, AgentAll, time.UTC)
+	assert.Empty(t, ov.Sessions, "the child's call came after the window: the root is out")
+	assert.Zero(t, ov.Totals.Sessions)
+}
+
+// Review round 4: the spend walk and AgentCostAll count a call by the same
+// rule at both bounds, to the nanosecond, though SQLite's julianday keeps
+// milliseconds: calls 0.4 ms before since and 0.123 ms after now are out of
+// both, so the own-AI denominator equals the cost tile.
+func TestSpend_SubMillisecondBoundsAgree(t *testing.T) {
+	d, wb := buildDB(t)
+	since := t0
+	now := since.Add(24 * time.Hour)
+	putRawSession(t, d, wb, "claude", "edges", since.Add(-time.Second), now.Add(123*time.Microsecond), []agentlogdb.AgentLogEvent{
+		{Kind: "owner_turn", Trigger: "owner", TS: since.Add(-time.Second).UTC().Format(tsLayout)},
+		{Kind: "api_call", Name: "claude-opus-5-5", InputTokens: 1000, OutputTokens: 10, CostUSD: 100,
+			TS: "2026-10-01T09:59:59.9996Z"}, // julianday rounds it up to since
+		{Kind: "api_call", Name: "claude-opus-5-5", InputTokens: 1000, OutputTokens: 10, CostUSD: 1, TS: since.Add(time.Hour).UTC().Format(tsLayout)},
+		{Kind: "api_call", Name: "claude-opus-5-5", InputTokens: 1000, OutputTokens: 10, CostUSD: 1000,
+			TS: "2026-10-02T10:00:00.000123Z"}, // julianday rounds it down to now
+	}, nil)
+	require.Equal(t, "2026-10-02T10:00:00Z", now.UTC().Format(time.RFC3339Nano))
+
+	ov := reportOverview(t, d, wb, since, now, AgentAll, time.UTC)
+	assert.InDelta(t, 1, ov.Totals.CostUSD, 1e-9, "only the call inside")
+	assert.InDelta(t, ov.Totals.CostUSD, ov.Spend.Watchtower.OwnAI.AgentsAllUSD, 1e-9, "both sides count the same calls")
 }
 
 // Review round 3: the Bash split divides its parent row's tokens, which

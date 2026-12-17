@@ -37,7 +37,7 @@ func TestAgentReportSessions_OldFormat(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	got, err := d.AgentReportSessions(pid, "2026-09-15T00:00:00.000Z", "")
+	got, err := d.AgentReportSessions(pid, "2026-09-15T00:00:00.000Z", "", "")
 	require.NoError(t, err)
 	require.Len(t, got, 3)
 	byID := map[string]AgentReportSession{}
@@ -122,7 +122,7 @@ func TestAgentReportSessions_FactsFlag(t *testing.T) {
 	applyFactsFile(t, d, "/x/nofile.jsonl", "nofile", 3, nil)
 	_, err := d.Exec(`DELETE FROM agent_log_files WHERE path = '/x/nofile.jsonl'`)
 	require.NoError(t, err)
-	got, err := d.AgentReportSessions(testWorkbenchID, "2026-09-01T00:00:00.000Z", "")
+	got, err := d.AgentReportSessions(testWorkbenchID, "2026-09-01T00:00:00.000Z", "", "")
 	require.NoError(t, err)
 	byID := map[string]AgentReportSession{}
 	for _, s := range got {
@@ -220,7 +220,7 @@ func TestAgentReportSessions_AgentFilter(t *testing.T) {
 		b.Sessions[0].Agent = "codex"
 	})
 	ids := func(agent string) []string {
-		got, err := d.AgentReportSessions(testWorkbenchID, "2026-09-01T00:00:00.000Z", agent)
+		got, err := d.AgentReportSessions(testWorkbenchID, "2026-09-01T00:00:00.000Z", "", agent)
 		require.NoError(t, err)
 		out := []string{}
 		for _, s := range got {
@@ -286,6 +286,8 @@ func TestAgentCostAll_MixedTSFormats(t *testing.T) {
 		{"2026-10-02T00:00:00Z", 8},             // the upper bound itself: in
 		{"2026-10-02T00:00:00.001+00:00", 1600}, // just after: out
 		{"2026-10-01T19:00:00-05:00", 3200},     // the upper bound in a negative offset: in
+		{"2026-10-02T00:00:00.000123Z", 6400},   // 123 µs after: out (julianday rounds it to the bound)
+		{"2026-09-30T23:59:59.9996Z", 12800},    // 0.4 ms before: out (julianday rounds it to the bound)
 	} {
 		id := fmt.Sprintf("s%d", i)
 		path := "/x/" + id + ".jsonl"

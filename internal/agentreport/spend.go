@@ -384,8 +384,7 @@ func (d *DaySpend) add(o *DaySpend) {
 // inWindow says whether a call at ts counts in the period part (a ts that
 // does not parse does).
 func (w *spendWalk) inWindow(ts string) bool {
-	at, ok := parseAt(ts)
-	return !ok || (w.from.IsZero() || !at.Before(w.from)) && (w.to.IsZero() || !at.After(w.to))
+	return agentlogdb.InWindow(ts, w.from, w.to) // the rule AgentCostAll counts by
 }
 
 // wtShares is, per session, the share of the skill listing's bytes that

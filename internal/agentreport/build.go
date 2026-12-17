@@ -281,7 +281,7 @@ func BuildOverview(main *db.DB, al *agentlogdb.DB, workbenchID int64, since, now
 	nowStr := now.UTC().Format(tsLayout)
 	// The unfiltered period's sessions decide agent_filter; a filter then
 	// keeps its agent's.
-	sessions, err := al.AgentReportSessions(workbenchID, sinceStr, "")
+	sessions, err := al.AgentReportSessions(workbenchID, sinceStr, nowStr, "")
 	if err != nil {
 		return nil, err
 	}
@@ -441,7 +441,7 @@ func capTasks(rows []TaskRow) ([]TaskRow, int) {
 // hints written in lang. Its lanes start with the main agent's (AgentID "")
 // unless the session is old-format.
 func BuildSession(main *db.DB, al *agentlogdb.DB, workbenchID int64, sessionUUID string, now time.Time, lang Lang) (*SessionDetail, error) {
-	all, err := al.AgentReportSessions(workbenchID, "", "")
+	all, err := al.AgentReportSessions(workbenchID, "", "", "")
 	if err != nil {
 		return nil, err
 	}

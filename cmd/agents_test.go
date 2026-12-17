@@ -543,3 +543,23 @@ func TestAgentsReport_AgentFlagRefusesUnknown(t *testing.T) {
 	// No workspace is configured: the flag is refused before anything is read.
 	assert.EqualError(t, rootCmd.Execute(), "--agent must be all, claude or codex")
 }
+
+// Review round 4: only the paths that emit the spend block pay for its
+// reads. With the own-AI query failing (llm_calls gone), the plain-text
+// report still prints, while the JSON report, which carries spend, fails.
+func TestAgentsReport_TextSkipsSpend(t *testing.T) {
+	database := writeActionsConfig(t)
+	wb, err := database.CreateWorkbench("app", t.TempDir())
+	require.NoError(t, err)
+	_, err = database.Exec(`DROP TABLE llm_calls`)
+	require.NoError(t, err)
+	id := strconv.FormatInt(wb, 10)
+	assert.Contains(t, runAgentsCmd(t, "report", "--workbench", id), "0 sessions", "the text path never reads spend")
+
+	t.Cleanup(func() { flagAgentsWorkbench, flagAgentsJSON = 0, false; rootCmd.SetArgs(nil) })
+	var out, errOut bytes.Buffer
+	rootCmd.SetOut(&out)
+	rootCmd.SetErr(&errOut)
+	rootCmd.SetArgs([]string{"agents", "report", "--workbench", id, "--json"})
+	assert.ErrorContains(t, rootCmd.Execute(), "llm_calls", "the JSON path reads spend, so its failure shows")
+}
