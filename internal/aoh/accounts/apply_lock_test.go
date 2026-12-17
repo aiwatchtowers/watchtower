@@ -98,7 +98,7 @@ func TestAOHApplyHoldsWriteLockUnder200ms(t *testing.T) {
 		require.True(t, res.Applied, "%+v", res)
 		require.Zero(t, res.Skipped, "every row of the mix applies")
 		t.Logf("seq %d: applied %d rows, %d bytes in %s CPU, %s wall clock", b.SeqFrom, len(b.Rows), size, cpu, took)
-		assert.Less(t, cpu, lockmetrics.DefaultThreshold*raceSlowdown*coverSlowdown(), "seq %d: %d rows, %d bytes", b.SeqFrom, len(b.Rows), size)
+		assert.Less(t, cpu, cpuBound(), "seq %d: %d rows, %d bytes", b.SeqFrom, len(b.Rows), size)
 	}
 	require.Greater(t, biggest, 850_000, "the test needs a batch near the record limit")
 	assert.Equal(t, 250, count(t, a, `SELECT COUNT(*) FROM inbox_items WHERE target_id IS NOT NULL`))
@@ -119,14 +119,15 @@ func TestAOHApplyHoldsWriteLockUnder200ms(t *testing.T) {
 	}
 }
 
-// coverSlowdown widens the bound under coverage instrumentation (CI's
-// coverage shard measured 214 ms CPU for the 900 KB seq); a plain run keeps
-// the 200 ms lock-metrics bound.
-func coverSlowdown() time.Duration {
+// cpuBound is the lock-metrics bound, widened under the race detector and,
+// twice, under coverage instrumentation (CI's coverage shard measured 214 ms
+// CPU for the 900 KB seq); a plain run keeps 200 ms.
+func cpuBound() time.Duration {
+	bound := lockmetrics.DefaultThreshold * raceSlowdown
 	if testing.CoverMode() != "" {
-		return 2
+		bound *= 2
 	}
-	return 1
+	return bound
 }
 
 // processCPU is the user + system CPU time this process has used.
