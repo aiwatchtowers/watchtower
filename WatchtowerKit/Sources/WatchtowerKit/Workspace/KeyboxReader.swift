@@ -119,6 +119,24 @@ public enum AOHKeyboxReader {
         return added.sorted()
     }
 
+    /// Drops from `ring` every epoch below the oldest one `member` still has a keybox of among `records` (a whole
+    /// read of the zone). A host deletes a member's boxes of the epochs it dropped (Go keeper, `EpochRetention`),
+    /// and it drops an epoch only once nothing is sealed under it, so an epoch older than every box left is one no
+    /// record needs. A read with no box of `member` at all (an unlink and regrant in between, a host not done
+    /// writing) drops nothing. Returns the epochs it dropped.
+    @discardableResult
+    public static func retire(
+        _ records: [(name: String, sealed: Data)],
+        member: UUID,
+        ring: inout AOHWorkspaceKeyRing
+    ) -> [UInt32] {
+        let boxed = records.compactMap { parseName($0.name) }.filter { $0.member == member }.map(\.epoch)
+        guard let oldest = boxed.min() else { return [] }
+        let dropped = ring.keys.map(\.epoch).filter { $0 < oldest }
+        for epoch in dropped { ring.remove(epoch: epoch) }
+        return dropped
+    }
+
     /// The keybox payload (Go `peer.EncodeKeyPayload`): `{"id", "epoch", "secret" (base64)}`.
     private struct Payload: Decodable {
         let id: String

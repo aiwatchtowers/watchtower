@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import WatchtowerKit
 import XCTest
@@ -8,6 +9,10 @@ final class AOHPeerZoneReaderTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
     private let key = AOHTest.vectorKey()
     private var ring: AOHWorkspaceKeyRing { AOHWorkspaceKeyRing([key]) }
+    private let primaryKey = Curve25519.Signing.PrivateKey()
+    private var verifier: AOHRemovalVerifier {
+        AOHRemovalVerifier(workspaceLinkID: "ws-link", primaryRelayAuth: primaryKey.publicKey)
+    }
 
     private func lease(holder: String?, lastWriter: String?, savedAgo: TimeInterval) -> AOHPeerZoneRecord {
         var json = #"{"epoch":4,"format":1"#
@@ -18,25 +23,27 @@ final class AOHPeerZoneReaderTests: XCTestCase {
         return AOHPeerZoneRecord(name: AOHLeaseRecord.recordName, sealed: sealed, savedAt: now.addingTimeInterval(-savedAgo))
     }
 
-    private func removed(_ host: String) -> AOHPeerZoneRecord {
+    /// The primary's signed removal of `host` (Go `link.SealRemoval`), signed by `signer`.
+    private func removed(_ host: String, signer: Curve25519.Signing.PrivateKey? = nil) -> AOHPeerZoneRecord {
         let name = "removed/\(host)"
-        return AOHPeerZoneRecord(name: name, sealed: AOHTest.seal(Data("{}".utf8), name: name, key: key), savedAt: now)
+        let plain = AOHTest.removal(link: "ws-link", aoh: host, signer: signer ?? primaryKey)
+        return AOHPeerZoneRecord(name: name, sealed: AOHTest.seal(plain, name: name, key: key), savedAt: now)
     }
 
     private func view(_ read: AOHPeerZoneRead, previous: AOHPeerZoneView? = nil) -> AOHPeerZoneView {
-        AOHPeerZoneReader.view(read, ring: ring, previous: previous, aohHubID: AOHTest.aoh, now: now)
+        AOHPeerZoneReader.view(read, ring: ring, removals: verifier, previous: previous, aohHubID: AOHTest.aoh, now: now)
     }
 
     /// The lease and `removed/` names carry the link's host ids; the view carries the phone's hub ids.
     func testHostIDsBecomeHubIDs() {
         let read = AOHPeerZoneRead.records([lease(holder: "host-aoh", lastWriter: "host-mac", savedAgo: 1)])
         let hubIDs = ["host-aoh": AOHTest.aoh, "host-mac": AOHTest.primary]
-        let got = AOHPeerZoneReader.view(read, ring: ring, previous: nil, hubIDs: hubIDs, aohHubID: AOHTest.aoh, now: now)
+        let got = AOHPeerZoneReader.view(
+            read, ring: ring, removals: verifier, previous: nil, hubIDs: hubIDs, aohHubID: AOHTest.aoh, now: now
+        )
         XCTAssertEqual(AOHTest.workspace(got).mode, .held(by: AOHTest.aoh))
-        let removedName = "removed/host-aoh"
-        let sealed = AOHTest.seal(Data("{}".utf8), name: removedName, key: key)
         let gone = AOHPeerZoneReader.view(
-            .records([AOHPeerZoneRecord(name: removedName, sealed: sealed, savedAt: now)]), ring: ring, previous: nil,
+            .records([removed("host-aoh")]), ring: ring, removals: verifier, previous: nil,
             hubIDs: hubIDs, aohHubID: AOHTest.aoh, now: now
         )
         XCTAssertTrue(AOHTest.workspace(gone).isRemovedFromWorkspace(AOHTest.aoh))
@@ -79,7 +86,7 @@ final class AOHPeerZoneReaderTests: XCTestCase {
     }
 
     /// A `removed/<aoh>` record that opens under the ring ends the workspace even with the lease still there; one
-    /// that does not open (sealed elsewhere, renamed) is ignored. Its signature is Task 35's.
+    /// that does not open (sealed elsewhere, renamed) is ignored.
     func testRemovedRecordEndsTheWorkspace() {
         let lease = lease(holder: AOHTest.aoh, lastWriter: AOHTest.aoh, savedAgo: 1)
         let got = view(.records([lease, removed(AOHTest.aoh)]))
@@ -87,6 +94,23 @@ final class AOHPeerZoneReaderTests: XCTestCase {
         XCTAssertEqual(AOHTest.workspace(got).mode, .singleHub(AOHTest.primary))
         let forged = AOHPeerZoneRecord(name: "removed/\(AOHTest.aoh)", sealed: Data("junk".utf8), savedAt: now)
         XCTAssertEqual(AOHTest.workspace(view(.records([lease, forged]))).mode, .held(by: AOHTest.aoh))
+    }
+
+    /// A `removed/` record that opens under the workspace key but is not the primary's signed removal of this host
+    /// from this link (any zone member can seal one; codex #9) does not end the workspace; with no primary key
+    /// known no record does.
+    func testRemovedRecordNeedsThePrimarysSignature() {
+        let lease = lease(holder: AOHTest.aoh, lastWriter: AOHTest.aoh, savedAgo: 1)
+        let stranger = removed(AOHTest.aoh, signer: Curve25519.Signing.PrivateKey())
+        XCTAssertEqual(AOHTest.workspace(view(.records([lease, stranger]))).mode, .held(by: AOHTest.aoh))
+        let name = "removed/\(AOHTest.aoh)"
+        let unsigned = AOHPeerZoneRecord(name: name, sealed: AOHTest.seal(Data("{}".utf8), name: name, key: key), savedAt: now)
+        XCTAssertEqual(AOHTest.workspace(view(.records([lease, unsigned]))).mode, .held(by: AOHTest.aoh))
+        let noKey = AOHPeerZoneReader.view(
+            .records([lease, removed(AOHTest.aoh)]), ring: ring, removals: nil, previous: nil, aohHubID: AOHTest.aoh,
+            now: now
+        )
+        XCTAssertEqual(AOHTest.workspace(noKey).mode, .held(by: AOHTest.aoh))
     }
 
     /// A lease sealed under an epoch the ring lacks waits for its keybox with the last lease opened; one that does

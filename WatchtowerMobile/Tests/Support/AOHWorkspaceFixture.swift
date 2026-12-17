@@ -3,13 +3,15 @@ import Foundation
 import WatchtowerHostedRelay
 import WatchtowerKit
 import WatchtowerRelayProto
+import WatchtowerE2ETesting
 import WatchtowerSync
 import XCTest
 @testable import WatchtowerMobile
 
 /// A phone with one workspace for the AOH Task 31 glue tests: `TestHub.hubA` is the tower (primary), `TestHub.hubB`
 /// its always-on host, both live sessions whose replicas hold heartbeats naming each other (`aoh_link`), and a
-/// fake relay zone whose lease the test sets (sealed under a test key the environment's ring holds).
+/// fake relay zone whose lease the test sets, sealed under a test key that reaches the phone as production's does:
+/// the tower's keybox `kb/<phone>/3` in the zone, opened by the environment's `AOHWorkspaceKeys` (no ring injected).
 @MainActor
 final class AOHWorkspaceFixture {
     static let tower = TestHub.hubA
@@ -22,6 +24,13 @@ final class AOHWorkspaceFixture {
     let zone = FakePeerZone()
     var now = Date(timeIntervalSince1970: 1_800_000_000)
     let transports: [String: InMemoryCloudTransport]
+    /// The phone's paired keys (its identity, both hubs' links): what `AOHWorkspaceKeys` opens keyboxes with.
+    let phoneKeys: InMemoryPhoneKeyStore
+    /// The Keychain under the workspace ring: a relaunch builds another `AOHWorkspaceKeys` over it (`relaunchKeys`).
+    let ringBackend = InMemoryKeychainBackend()
+
+    /// The tower's RelayAuth key: it signs the host's `removed/` record (`removeHost`).
+    static let relayAuth = Curve25519.Signing.PrivateKey()
 
     /// The vectors' workspace key (Kit `AOHTest.vectorKey`).
     static let key: AOHWorkspaceKey = {
@@ -32,7 +41,10 @@ final class AOHWorkspaceFixture {
         return key
     }()
 
-    init(_ test: XCTestCase, defaults: UserDefaults) throws {
+    /// `keybox: false` leaves the zone without this phone's keybox (the key has not reached it).
+    init(_ test: XCTestCase, defaults: UserDefaults, keybox: Bool = true) throws {
+        phoneKeys = try TestE2E.phoneStore()
+        for hubID in [Self.tower, Self.host] { try TestHub.link(hubID, into: phoneKeys) }
         let base = FileManager.default.temporaryDirectory.appendingPathComponent("aoh-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
         test.addTeardownBlock { try? FileManager.default.removeItem(at: base) }
@@ -54,7 +66,9 @@ final class AOHWorkspaceFixture {
         env.activate(Self.tower)
         let zone = zone
         env.aohZoneFetch = AOHPeerZoneFetch { try await zone.changes($0) }
-        env.aohKeyRing = { AOHWorkspaceKeyRing([Self.key]) }
+        env.aohKeys = AOHWorkspaceKeys(keys: phoneKeys, store: AOHWorkspaceKeyRingStore(backend: ringBackend, group: nil))
+        env.aohRelayAuthKey = { $0 == Self.tower ? Self.relayAuth.publicKey : nil }
+        if keybox { putKeybox() }
         env.aohNow = { [weak self] in self?.now ?? Date() }
         env.aohRecheckPause = {}
     }
@@ -91,22 +105,30 @@ final class AOHWorkspaceFixture {
     var tower: HubSession { env.sessions[Self.tower]! } // swiftlint:disable:this force_unwrapping
     var host: HubSession { env.sessions[Self.host]! } // swiftlint:disable:this force_unwrapping
 
-    /// Both hubs publish a heartbeat; `linked: false` drops the tower's link (a removal on the tower's side).
-    func publishHeartbeats(towerLinked: Bool = true, hostLinked: Bool = true) async throws {
+    /// Both hubs publish a heartbeat; `linked: false` drops the tower's link (a removal on the tower's side);
+    /// `towerCapabilities` / `hostCapabilities` are what each says it serves.
+    func publishHeartbeats(
+        towerLinked: Bool = true,
+        hostLinked: Bool = true,
+        towerCapabilities: HeartbeatCapabilities? = nil,
+        hostCapabilities: HeartbeatCapabilities? = nil
+    ) async throws {
         let towerLink = HeartbeatAOHLink(workspaceLinkID: Self.link, role: .primary, hostID: Self.towerHost, peerHostID: Self.piHost)
         let hostLink = HeartbeatAOHLink(workspaceLinkID: Self.link, role: .aoh, hostID: Self.piHost, peerHostID: Self.towerHost)
-        try await publish(Self.tower, macName: "Acme Mac", link: towerLinked ? towerLink : nil)
-        try await publish(Self.host, macName: "Pi at home", link: hostLinked ? hostLink : nil)
+        try await publish(Self.tower, macName: "Acme Mac", link: towerLinked ? towerLink : nil, capabilities: towerCapabilities)
+        try await publish(Self.host, macName: "Pi at home", link: hostLinked ? hostLink : nil, capabilities: hostCapabilities)
         await env.waitForBoot()
         for session in [tower, host] { _ = await session.refresh(.pull) }
     }
 
-    private func publish(_ hubID: String, macName: String, link: HeartbeatAOHLink?) async throws {
+    private func publish(
+        _ hubID: String, macName: String, link: HeartbeatAOHLink?, capabilities: HeartbeatCapabilities?
+    ) async throws {
         let at = Date()
         let heartbeat = HeartbeatPayload(
             updatedAt: at, appVersion: "1.0", hubID: hubID, macName: macName, flavor: .default,
             lastPublishAt: at, lastRelayAt: at, relayBacklog: 0, accounts: [], enabledAt: at,
-            ownerUser: "_owner-acme", sharing: .none, aohLink: link
+            ownerUser: "_owner-acme", sharing: .none, capabilities: capabilities, aohLink: link
         )
         // swiftlint:disable:next force_unwrapping
         try await TestHub.hub(over: transports[hubID]!, hubID).save([try CloudRecordFactory.record(for: heartbeat, modifiedAt: at)])
@@ -121,10 +143,51 @@ final class AOHWorkspaceFixture {
         zone.put(AOHLeaseRecord.recordName, Self.seal(Data(json.utf8), name: AOHLeaseRecord.recordName), savedAt: now)
     }
 
-    /// The host's `removed/<host>` record.
-    func removeHost() {
+    /// The host's `removed/<host>` record, signed by `signer` (the tower's RelayAuth key, as Go `link.SealRemoval`).
+    func removeHost(signer: Curve25519.Signing.PrivateKey = AOHWorkspaceFixture.relayAuth) {
         let name = AOHPeerZoneReader.removedPrefix + Self.piHost
-        zone.put(name, Self.seal(Data("{}".utf8), name: name), savedAt: now)
+        zone.put(name, Self.seal(Self.removal(signer: signer), name: name), savedAt: now)
+    }
+
+    /// Go `link.Removal`'s plaintext: `{workspace_link_id, aoh, at, sig}`.
+    static func removal(signer: Curve25519.Signing.PrivateKey) -> Data {
+        let at = "2027-01-02T03:04:05Z"
+        // swiftlint:disable:next force_unwrapping
+        let signed = AOHRemovalVerifier.signedBytes(workspaceLinkID: link, aoh: piHost, at: at)!
+        // swiftlint:disable:next force_try
+        let sig = try! signer.signature(for: signed).base64EncodedString()
+        return Data(#"{"workspace_link_id":"\#(link)","aoh":"\#(piHost)","at":"\#(at)","sig":"\#(sig)"}"#.utf8)
+    }
+
+    /// This phone's keybox of `key` from `writer` (Go `peer.SealKeybox`): the zone record `kb/<phone>/<epoch>`.
+    func putKeybox(
+        key: AOHWorkspaceKey = AOHWorkspaceFixture.key, writer: String = AOHWorkspaceFixture.tower, tamper: Bool = false
+    ) {
+        let name = AOHKeyboxReader.name(member: TestE2E.deviceIdentity.deviceID, epoch: key.epoch)
+        var sealed = Self.keybox(key, name: name, writer: writer)
+        if tamper { sealed[sealed.count - 1] ^= 0x01 }
+        zone.put(name, sealed, savedAt: now)
+    }
+
+    static func keybox(_ key: AOHWorkspaceKey, name: String, writer: String) -> Data {
+        let hub = TestHub.HubKeys(writer)
+        let hubID = KeyDerivation.deviceID(signingPublicKey: hub.signing.publicKey)
+        let secret = key.secret.withUnsafeBytes { Data($0) }.base64EncodedString()
+        let payload = Data(#"{"id":"\#(key.id.uuidString.lowercased())","epoch":\#(key.epoch),"secret":"\#(secret)"}"#.utf8)
+        // swiftlint:disable:next force_try
+        return try! SealedBox.seal(
+            InnerFrame(kind: "peer_keybox", id: name, payload: payload), envelopeClass: .keybox,
+            to: TestE2E.deviceIdentity.agreement.publicKey,
+            info: SealedBox.keyboxInfo(hubID: hubID, deviceID: TestE2E.deviceIdentity.deviceID),
+            hubID: hubID, senderID: hubID, epoch: key.epoch, seq: 1, context: .peer(wireName: name), signer: hub.signing
+        )
+    }
+
+    /// The app relaunched: a fresh `AOHWorkspaceKeys` over the same Keychain (and `store: nil` for none).
+    func relaunchKeys(keychain: Bool = true) {
+        env.aohKeys = AOHWorkspaceKeys(
+            keys: phoneKeys, store: keychain ? AOHWorkspaceKeyRingStore(backend: ringBackend, group: nil) : nil
+        )
     }
 
     /// Go `secure.SealPeer` (Kit `AOHTest.seal`): the phone never seals a peer record outside tests.

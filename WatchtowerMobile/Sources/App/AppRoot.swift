@@ -256,7 +256,8 @@ final class AppRoot {
         let transports = TransportFactory.live(relay: relay)
         let factory = HubSessionFactory.live(paths: paths, keys: keys, transports: transports)
         let env = try AppEnvironment.live(
-            registry: registry, paths: paths, factory: factory, identity: identity, defaults: defaults, relay: relay
+            registry: registry, paths: paths, factory: factory, identity: identity, defaults: defaults, relay: relay,
+            workspaceKeys: AOHWorkspaceKeys(keys: keys, store: try PhoneKeychain.workspaceKeyRing())
         )
         let relayConfig = RelayConfig.from(bundle: .main)
         let productID = relayConfig.productID

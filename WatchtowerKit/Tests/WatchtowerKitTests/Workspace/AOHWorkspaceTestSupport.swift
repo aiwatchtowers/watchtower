@@ -57,6 +57,17 @@ enum AOHTest {
         AOHWorkspaceKey(id: UUID(uuidString: id)!, epoch: epoch, secret: Data((0 ..< 32).map { UInt8($0) }))!
     }
 
+    /// Go `link.SealRemoval`'s plaintext: the removal of `aoh` from `link`, signed by `signer` (the primary's
+    /// RelayAuth key).
+    static func removal(link: String, aoh: String, at: String = "2027-01-02T02:04:05Z", signer: Curve25519.Signing.PrivateKey)
+        -> Data {
+        // swiftlint:disable:next force_unwrapping
+        let signed = AOHRemovalVerifier.signedBytes(workspaceLinkID: link, aoh: aoh, at: at)!
+        // swiftlint:disable:next force_try
+        let sig = try! signer.signature(for: signed).base64EncodedString()
+        return Data(#"{"workspace_link_id":"\#(link)","aoh":"\#(aoh)","at":"\#(at)","sig":"\#(sig)"}"#.utf8)
+    }
+
     /// Go `secure.SealPeer` (test only).
     static func seal(_ plain: Data, name: String, key: AOHWorkspaceKey, nonce: Data = Data(repeating: 0x5a, count: 24))
         -> Data {

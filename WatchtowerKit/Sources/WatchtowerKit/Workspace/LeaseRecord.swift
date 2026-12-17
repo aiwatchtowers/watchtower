@@ -31,17 +31,23 @@ public struct AOHWorkspaceKey: Equatable, Sendable {
 }
 
 /// The phone's workspace key ring: the epochs its keyboxes gave it (Go `peer.KeyRing`).
-public struct AOHWorkspaceKeyRing: Sendable {
-    private var keys: [UInt32: AOHWorkspaceKey]
+public struct AOHWorkspaceKeyRing: Equatable, Sendable {
+    private var byEpoch: [UInt32: AOHWorkspaceKey]
 
     public init(_ keys: [AOHWorkspaceKey] = []) {
-        self.keys = Dictionary(keys.map { ($0.epoch, $0) }) { _, new in new }
+        byEpoch = Dictionary(keys.map { ($0.epoch, $0) }) { _, new in new }
     }
 
-    public func key(epoch: UInt32) -> AOHWorkspaceKey? { keys[epoch] }
+    public func key(epoch: UInt32) -> AOHWorkspaceKey? { byEpoch[epoch] }
+
+    /// Every held key, oldest epoch first.
+    public var keys: [AOHWorkspaceKey] { byEpoch.values.sorted { $0.epoch < $1.epoch } }
 
     /// Adds (or replaces) the key of its epoch.
-    public mutating func add(_ key: AOHWorkspaceKey) { keys[key.epoch] = key }
+    public mutating func add(_ key: AOHWorkspaceKey) { byEpoch[key.epoch] = key }
+
+    /// Takes the key of `epoch` out; nothing when the ring lacks it.
+    public mutating func remove(epoch: UInt32) { byEpoch[epoch] = nil }
 }
 
 /// Why a peer record did not open (Go `peer.ErrUnknownEpoch`, `ErrTampered`, `ErrMalformed`). Never carries a byte

@@ -138,6 +138,10 @@ final class InboxCenter {
     ) async -> Bool)?
     /// The press's clock for `resendNotHolder`'s `pressedAt` (the workspace's clock once wired).
     @ObservationIgnored var pressClock: @MainActor () -> Date = { Date() }
+    /// A queued press this hub refused `not_holder` with no press waiting on it that the holder did not take
+    /// (`reroute`): true when the Inbox on screen is another hub's and said so (`AppEnvironment.queuedPressDropped`),
+    /// so the row's refusal here goes; false keeps it on this hub's row, with Retry.
+    @ObservationIgnored var queuedPressDropped: @MainActor () -> Bool = { false }
     @ObservationIgnored private var tasks: [Task<Void, Never>] = []
     @ObservationIgnored private var observation: ResilientObservation?
     @ObservationIgnored private var replica = InboxReplicaSnapshot()
@@ -565,6 +569,7 @@ final class InboxCenter {
             guard let settlement = InboxActSettlement.of(row, hubName: hubName()) else { continue }
             settled.insert(row.id)
             transport.settle(actionID: row.id, settlement)
+            if case .refused(code: .notHolder, _) = settlement { reroute(row) }
         }
     }
 
@@ -579,6 +584,30 @@ final class InboxCenter {
             succeeded(request, already: InboxPress.already(result))
             if let note = InboxPress.note(result) { notice = note }
         }
+    }
+
+    /// A queued press this hub refused `not_holder` while no press waits on it (the client stopped waiting, or the
+    /// app was relaunched; codex #8): the outbox cannot re-target a queued action, so the refusal is the cue. It is
+    /// sent once to the holder as `press` sends a live refusal on (`resendNotHolder`: the same card, a free row,
+    /// within the overlay's expiry after the row's creation); sent, the failed row here is dismissed. Not sent, it is
+    /// dropped visibly: the Inbox on screen says a queued press was not applied (`queuedPressDropped`), and the row
+    /// here is dismissed then, so a relaunch does not say it again. A press still waiting resends itself (`press`).
+    private func reroute(_ row: PendingAction) {
+        guard let resend = resendNotHolder, let request = InboxPress.request(of: row) else { return }
+        let pressedRow = InboxPress.row(of: request)
+        guard !inflight.values.contains(where: { InboxPress.row(of: $0) == pressedRow }) else { return }
+        Task { [weak self] in
+            let sent = await resend({ requestID in
+                ActRequest(requestID: requestID, target: request.target, verb: request.verb, params: request.params)
+            }, row.createdAt)
+            guard let self else { return }
+            if sent || queuedPressDropped() { forget(row.id) }
+        }
+    }
+
+    /// Says the line `queuedPressDropped` asks for (the Inbox on screen is this hub's).
+    func noteQueuedPressDropped(hub: String) {
+        notice = InboxPhoneText.queuedPressDropped(hub: hub)
     }
 
     /// The notice's Close.

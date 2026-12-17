@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Observation
 import os
@@ -87,9 +88,14 @@ final class AppEnvironment {
     var aohRemembered: AOHWorkspaceMemory.Entry?
     @ObservationIgnored let aohMemory: AOHWorkspaceMemory
     @ObservationIgnored var aohZoneFetch: AOHPeerZoneFetch
-    /// The workspace keys this phone holds (Task 34's keyboxes); empty until they arrive, which reads every lease
-    /// as waiting for its key.
-    @ObservationIgnored var aohKeyRing: @MainActor () -> AOHWorkspaceKeyRing = { AOHWorkspaceKeyRing([]) }
+    /// The workspace keys this phone holds (Task 34's keyboxes, `AOHWorkspaceKeys`); empty until they arrive, which
+    /// reads every lease as waiting for its key. `live` gives it the Keychain; the default takes no keybox.
+    @ObservationIgnored var aohKeys = AOHWorkspaceKeys(keys: nil, store: nil)
+    /// The hub whose Inbox the tab showed at the last `applyRoles` (its only writer); a change resets the Inbox stack.
+    @ObservationIgnored var inboxHubShown: String?
+    /// The primary's RelayAuth key a `removed/` record must be signed with (Task 35): the link's, as the Mac's
+    /// code or grant gave it (`LinkRecord.relayAuthPub`); nil when the phone has none.
+    @ObservationIgnored var aohRelayAuthKey: @MainActor (String) -> Curve25519.Signing.PublicKey? = { _ in nil }
     @ObservationIgnored var aohNow: @MainActor () -> Date = { Date() }
     /// When `refreshWorkspace` last began, for `workspaceFetched`'s pace.
     @ObservationIgnored var aohLastRead: Date?
@@ -114,6 +120,13 @@ final class AppEnvironment {
         aohMemory = AOHWorkspaceMemory(defaults: defaults)
         aohRemembered = aohMemory.entry
         aohZoneFetch = AOHPeerZoneFetch.live(relay)
+        if let registry {
+            aohRelayAuthKey = { hubID in
+                (try? registry.row(hubID))?.link.relayAuthPub
+                    .flatMap(WireBytes.fromBase64URL)
+                    .flatMap { try? Curve25519.Signing.PublicKey(rawRepresentation: $0) }
+            }
+        }
         recordingsSeen = RecordingsSeenStore(defaults: defaults)
         boardFolds = BoardFoldStore(defaults: defaults)
         endedSeen = NowEndedSeenStore(defaults: defaults)
@@ -263,6 +276,12 @@ final class AppEnvironment {
     func applyRoles() {
         guard activeHubID != nil else { return }
         let inboxHubID = inboxSession.hubID
+        // The Inbox tab moved to another hub (the workspace's lease changed holder, codex #5): the pushed card and
+        // row screens named the other hub's card ids, so its stack goes back to the root.
+        if let shown = inboxHubShown, shown != inboxHubID {
+            navigation.resetInbox()
+        }
+        inboxHubShown = inboxHubID
         for (hubID, session) in sessions {
             session.setRole(hubID == activeHubID || hubID == inboxHubID ? .active : .inactive)
         }
@@ -603,9 +622,11 @@ final class AppEnvironment {
         identity: DeviceIdentity,
         defaults: UserDefaults,
         relay: SharedRelaySession = .off,
+        workspaceKeys: AOHWorkspaceKeys? = nil,
         setBadge: @escaping @MainActor (Int) -> Void = AppEnvironment.setAppBadge
     ) throws -> AppEnvironment {
         let env = AppEnvironment(backend: .live, defaults: defaults, registry: registry, relay: relay, setBadge: setBadge)
+        if let workspaceKeys { env.aohKeys = workspaceKeys }
         let rows = try registry.rows()
         for row in rows {
             do {

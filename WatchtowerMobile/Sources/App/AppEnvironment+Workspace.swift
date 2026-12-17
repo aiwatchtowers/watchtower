@@ -11,7 +11,9 @@ import WatchtowerSync
 /// Writers: `aohZone` / `aohZoneLink`: `refreshWorkspace` (main actor; two reads of the same zone share one relay
 /// read, `AOHPeerZoneFetch`; a read whose pair changed or was forgotten while it ran writes nothing) and
 /// `forgetWorkspace`. `aohRemembered` / `aohMemory`: `refreshWorkspace` (a pair, a removal, a removal undone by a
-/// zone found again) and `forgetWorkspace` (a Forget). The hosts write the zone; the phone never does.
+/// zone found again) and `forgetWorkspace` (a Forget). `aohKeys` (the ring, in memory and the Keychain):
+/// `refreshWorkspace` (`take`, each whole read) and `forgetWorkspace` (`forget`), both on the main actor, so the
+/// later one wins. The hosts write the zone; the phone never does.
 ///
 /// Failure paths: the zone unreadable (relay off, refused, unreachable) keeps the last removals and serves from the
 /// tower (`.unavailable`); the zone deleted mid-session removes the host: the tower shows alone, the Inbox and
@@ -103,13 +105,16 @@ extension AppEnvironment {
         // view (a NOT_FOUND, kept through a failed read) is not carried into a read with no `removed/` record of it.
         var previous = aohZoneLink == pair.workspaceLinkID ? aohZone : nil
         let readWhole: [AOHPeerZoneRecord]? = if case let .records(records) = read { records } else { nil }
+        // The keyboxes first: a lease or a removal sealed under an epoch this read brings opens in the same read.
+        if let readWhole { aohKeys.take(readWhole, pair: pair) }
         let removal = readWhole.map { removalRecord(in: $0, pair: pair) }
         if removal == AOHRemovalRecord.none,
            AOHPeerZoneReader.removals(of: previous, aohHubID: pair.aohHubID).contains(pair.aohHubID) {
             previous = nil
         }
         let view = AOHPeerZoneReader.view(
-            read, ring: aohKeyRing(), previous: previous, hubIDs: pair.hubIDs, aohHubID: pair.aohHubID, now: aohNow()
+            read, ring: aohKeyRing(), removals: aohRemovalVerifier(pair), previous: previous, hubIDs: pair.hubIDs,
+            aohHubID: pair.aohHubID, now: aohNow()
         )
         aohZone = view
         aohZoneLink = pair.workspaceLinkID
@@ -128,21 +133,46 @@ extension AppEnvironment {
         applyRoles()
     }
 
-    /// The host's `removed/` record in a whole read: opened (the removal is confirmed), sealed under an epoch the
-    /// ring lacks yet (it may open once the keybox arrives: the removal stays pending), or none. A record that does
-    /// not open for any other reason (tampered, malformed: forged or foreign) is ignored, logged without content.
+    /// The workspace keys of the pair's link (`AOHWorkspaceKeys`).
+    func aohKeyRing() -> AOHWorkspaceKeyRing {
+        guard let pair = aohPair else { return AOHWorkspaceKeyRing() }
+        return aohKeys.ring(link: pair.workspaceLinkID)
+    }
+
+    /// The check a `removed/` record of the pair must pass (Task 35): signed by the primary's RelayAuth key for
+    /// this link; nil when the phone does not know that key.
+    func aohRemovalVerifier(_ pair: AOHWorkspacePair) -> AOHRemovalVerifier? {
+        aohRelayAuthKey(pair.primaryHubID).map {
+            AOHRemovalVerifier(workspaceLinkID: pair.workspaceLinkID, primaryRelayAuth: $0)
+        }
+    }
+
+    /// The host's `removed/` record in a whole read: opened and signed by the primary for this link and host (the
+    /// removal is confirmed); sealed under an epoch the ring lacks yet, or opened while the phone does not know
+    /// the primary's RelayAuth key (it may check later: the removal stays pending); or none. A record that does not
+    /// open for any other reason (tampered, malformed: forged or foreign) or whose signature does not check (any
+    /// zone member can seal one, codex #9) is ignored, logged without content.
     func removalRecord(in records: [AOHPeerZoneRecord], pair: AOHWorkspacePair) -> AOHRemovalRecord {
         let name = AOHPeerZoneReader.removedPrefix + pair.aohHostID
         guard let record = records.first(where: { $0.name == name }) else { return .none }
+        let plain: Data
         do {
-            _ = try AOHPeerRecord.open(name: record.name, sealed: record.sealed, ring: aohKeyRing())
-            return .opened
+            plain = try AOHPeerRecord.open(name: record.name, sealed: record.sealed, ring: aohKeyRing())
         } catch AOHPeerRecordError.unknownEpoch {
             return .pending
         } catch {
             Self.workspaceLogger.error("the host's removed/ record does not open; ignored")
             return .none
         }
+        guard let verifier = aohRemovalVerifier(pair) else {
+            Self.workspaceLogger.info("the host's removed/ record waits for the primary's relay key")
+            return .pending
+        }
+        guard verifier.accepts(name: record.name, plain: plain) else {
+            Self.workspaceLogger.error("the host's removed/ record is not the primary's signed removal; ignored")
+            return .none
+        }
+        return .opened
     }
 
     /// The zone's pace: a hub of the workspace fetched (`HubSession.onFetched`, wired by `AppRoot`) re-reads the
@@ -194,6 +224,7 @@ extension AppEnvironment {
         aohRemembered = nil
         aohZone = nil
         aohZoneLink = nil
+        aohKeys.forget()
     }
 
     // MARK: - not_holder
@@ -205,6 +236,17 @@ extension AppEnvironment {
         session.inbox.resendNotHolder = { [weak self] request, pressedAt in
             await self?.resendNotHolder(from: hubID, request, createdAt: pressedAt) ?? false
         }
+        session.inbox.queuedPressDropped = { [weak self] in self?.queuedPressDropped(from: hubID) ?? false }
+    }
+
+    /// A press queued for `hubID` it refused `not_holder` and the holder did not take (`InboxCenter.reroute`): the
+    /// Inbox on screen, when it is another hub's, says so and the refusal leaves `hubID`'s row (true); when it is
+    /// `hubID`'s own, its row shows the refusal with Retry (false).
+    func queuedPressDropped(from hubID: String) -> Bool {
+        let shown = inboxSession
+        guard shown.hubID != hubID else { return false }
+        shown.inbox.noteQueuedPressDropped(hub: sessions[hubID]?.hubName ?? "")
+        return true
     }
 
     /// A press `hubID` refused `not_holder`: sent once to the hub holding the lease now (`AOHResendPolicy`). A lease

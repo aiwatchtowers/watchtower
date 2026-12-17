@@ -36,10 +36,14 @@ public enum AOHPeerZoneReader {
     /// (an id it does not hold stays as it is, and the workspace model counts it as no hub). `previous` is the last
     /// view of this workspace (nil before the first read); `aohHubID` the AOH's hub, which a gone zone removes.
     /// `now` is the phone's clock: a skewed clock moves the TTL by its skew, and a holder read as free stays the
-    /// slices' side (its `lastWriter`), so only the New chat gate and the refresh route see it.
+    /// slices' side (its `lastWriter`), so only the New chat gate and the refresh route see it. A `removed/`
+    /// record counts only when it opens under `ring` and `removals` accepts it (the primary signed it, Task 35);
+    /// with no verifier (the phone does not know the primary's RelayAuth key) no record removes the host — a gone
+    /// zone still does.
     public static func view(
         _ read: AOHPeerZoneRead,
         ring: AOHWorkspaceKeyRing,
+        removals verifier: AOHRemovalVerifier?,
         previous: AOHPeerZoneView?,
         hubIDs: [String: String] = [:],
         aohHubID: String,
@@ -59,8 +63,8 @@ public enum AOHPeerZoneReader {
                 if record.name == AOHLeaseRecord.recordName {
                     leaseRecord = record
                 } else if record.name.hasPrefix(removedPrefix),
-                          (try? AOHPeerRecord.open(name: record.name, sealed: record.sealed, ring: ring)) != nil {
-                    // Sealed under the workspace key: written by a host of the link. Its signature is Task 35's.
+                          let plain = try? AOHPeerRecord.open(name: record.name, sealed: record.sealed, ring: ring),
+                          verifier?.accepts(name: record.name, plain: plain) == true {
                     removed.insert(hub(String(record.name.dropFirst(removedPrefix.count))))
                 }
             }
