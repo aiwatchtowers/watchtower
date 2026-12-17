@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 )
@@ -18,11 +19,18 @@ const ChatPurpose = "orchestrator.chat"
 const TurnEnv = "WATCHTOWER_ORCHESTRATOR_TURN"
 
 // The origins of a turn. OriginStale is a phone turn that waited too long to
-// run (PhoneTurnMaxAge): it reads, it acts on nothing.
+// run (PhoneTurnMaxAge): it reads, it acts on nothing. OriginWatchman is a
+// Watchman check-in (#3048 §6): the daemon's own turn in a goal chat. It
+// reads what the Mac reads but only files the goal chat's proposals as
+// cards (CheckinTools, AsksOnly; D4), and it is kept apart from the Mac so
+// the ledger and the journal tell it from the owner's turn. Only the
+// daemon's check-in spawn passes it (`ai query --checkin`); the hub never
+// does.
 const (
-	OriginMac   = "mac"
-	OriginPhone = "phone"
-	OriginStale = "stale"
+	OriginMac      = "mac"
+	OriginPhone    = "phone"
+	OriginStale    = "stale"
+	OriginWatchman = "watchman"
 )
 
 // The grant names of a phone turn (--turn-grants), as the device record
@@ -70,6 +78,10 @@ func StaleNote(sentAt string) string {
 // ErrPhoneNotAllowed is a write the turn's origin does not allow; it changes
 // nothing.
 var ErrPhoneNotAllowed = errors.New("This phone is not allowed to do that") //nolint:staticcheck // ST1005: the owner reads it as a sentence
+
+// ErrCheckinNotAllowed is a write a check-in turn may not make (#3048 D4):
+// it only files CheckinTools' proposals; it changes nothing.
+var ErrCheckinNotAllowed = errors.New("a check-in only files proposals for the owner: this tool is the owner's to run")
 
 // Grants are what a turn may do.
 type Grants struct {
@@ -125,14 +137,15 @@ type Access struct {
 }
 
 // ParseAccess reads a turn's origin and grants (the env of the MCP child).
-// `mac` may do everything; `phone` what its comma list of grant names allows
+// `mac` may do everything, `watchman` (a check-in) only file CheckinTools'
+// proposals, each as a card (AsksOnly); `phone` what its comma list of grant names allows
 // (`none` = nothing); anything else — missing, unknown, `stale`, a phone with
 // missing or unreadable grants (one unknown name spoils the list) — is
 // read-only: absence never means the Mac.
 func ParseAccess(origin, grants string) Access {
 	switch origin {
-	case OriginMac:
-		return Access{Origin: OriginMac, Grants: Grants{Typing: true, StartSessions: true, Permissions: true}}
+	case OriginMac, OriginWatchman:
+		return Access{Origin: origin, Grants: Grants{Typing: true, StartSessions: true, Permissions: true}}
 	case OriginPhone:
 		g, ok := parseGrants(grants)
 		if !ok {
@@ -177,6 +190,11 @@ func (a Access) Allows(tool string, args json.RawMessage) error {
 	switch a.Origin {
 	case OriginMac:
 		return nil
+	case OriginWatchman:
+		if slices.Contains(CheckinTools, tool) {
+			return nil
+		}
+		return ErrCheckinNotAllowed
 	case OriginPhone:
 	case OriginStale:
 		return errors.New("this message waited too long to be sent, so this turn only reads: say it again to act")
@@ -197,6 +215,15 @@ func (a Access) Allows(tool string, args json.RawMessage) error {
 	}
 	return nil
 }
+
+// CheckinTools are the only writes a check-in turn may make (#3048 D4, ask
+// #2597): the goal chat's three proposals. They never run at once on that
+// turn, whatever the owner's trust: AsksOnly files each as a card.
+var CheckinTools = []string{"watchman_goal_set", "watchman_instruction_set", "watchman_agent_line"}
+
+// AsksOnly reports whether every write this turn makes waits for the
+// owner's Approve (tools.Binding.AskOnly): a check-in's.
+func (a Access) AsksOnly() bool { return a.Origin == OriginWatchman }
 
 // WatchmanTurnGate is the goal chat's Binding.TurnGate (spec
 // 2026-12-13-watchman-chat-session-control §4): every write, the three

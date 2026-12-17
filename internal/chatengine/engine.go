@@ -79,7 +79,8 @@ type Config struct {
 	// detached on its session socket (`ai session --listen`,
 	// SessionSocketPath) and outlives the engine, and Start reattaches to
 	// the sessions an earlier engine left ("" = sessions on stdio, ended with
-	// the engine). TempDir is the socket fallback's root ("" = os.TempDir()).
+	// the engine). TempDir is the socket fallback's root ("" =
+	// platform.SocketTempDir(), the Desktop's NSTemporaryDirectory()).
 	Workspace, TempDir string
 	// procArgs reads a process's command line (nil = ps); a test seam.
 	procArgs func(pid int) (string, error)
@@ -540,7 +541,7 @@ func (e *Engine) MarkRead(ctx context.Context, conv, messageID int64) error {
 }
 
 // ConversationAttachable says whether conv takes files: a main chat or a
-// Watchman goal chat (chatstore.ConversationAttachable).
+// Watchman chat (chatstore.ConversationAttachable).
 func (e *Engine) ConversationAttachable(ctx context.Context, conv int64) (bool, error) {
 	return e.store.ConversationAttachable(ctx, conv)
 }

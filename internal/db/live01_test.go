@@ -163,9 +163,22 @@ var displayOnlyReadersAt = map[string]string{
 	"workbenchfolders/merge.go:chatContextsStep": "the merge step that runs reKeyChats; reads no text",
 	"tools/chat_history.go:boundConversation":    "reads the bound conversation's context_type to refuse isolated threads; no text. The chat-history tools hand a chat its own rows for its next answer, like ActiveChatPath",
 	"db/chat_lease.go:MarkChatTurnSessionLost":   "writes the error code of a dead hub turn's reply; reads no text",
+	"db/workspace.go:ensureWorkspaceRowSQL":      "MAX(id) for a new workspace row's ideas chat floor, a number with no text (as IdeasChatFloorTop)",
 	"db/ask_explain.go:askExplainDraftKeyTx":     "reads an ask explain chat's or a session decision Discuss chat's context_id by id to route its queued draft's key; no text",
 	// A deleted workbench's session decision Discuss chats.
 	"db/session_decision_discuss.go:deleteWorkbenchSessionDecisionDiscussChats": "delete only",
+	// The Watchman chats' tree (#3014 D1b-D3b).
+	"db/chat_tree.go:LinkChatRowTx":      "links a just-inserted Watchman chat row under its parent (or the leaf) and moves the leaf; reads ids and context_type, no text",
+	"db/chat_tree.go:OnChatPathSQL":      "a constant path clause the Watchman replays add to their own reads; reads nothing itself",
+	"db/chat_tree.go:ChatPathFrom":       "the root-to-row walk ActiveChatPath reads: the chat engine's own history for its next turn",
+	"db/chat_tree.go:chatTreeTx":         "ids only: a Watchman chat's leaf, newest linked row and unlinked tail, the effective path every reader and LinkChatRowTx share",
+	"db/chat_tree.go:chainUnlinkedTx":    "ids only: chains a Watchman chat's unlinked tail under its base, in id order",
+	"db/chat_tree.go:unlinkedRowsTx":     "ids only: the rows chainUnlinkedTx chains (the unlinked tail)",
+	"db/chat_tree.go:ChainChatTailTx":    "ids only: chains a Watchman chat's unlinked tail before the retention sweep freezes a console chat's roots or a branch select reads the tree",
+	"db/chat_tree.go:pathOfTree":         "ids only: the effective path's bounds and the tail's first row",
+	"db/chat.go:watchmanChatPath":        "ActiveChatPath for a Watchman chat (its effective path): the chat engine's own history for its next turn",
+	"db/orchestrator.go:sweptConsolesTx": "ids only: the console chats the retention sweep touches",
+	"db/chat_tree.go:ChatLeafUnderTx":    "ids only: whether a Watchman chat's leaf is still under the row a turn was composed from (branch_moved)",
 	// internal/hub chat_answer push: ids, status and the conversation title only.
 	"hub/chat_turn_watch.go:send":           "the chat_answer push reads a conversation title, never message text into a store",
 	"hub/chat_turn_watch.go:pendingActions": "the chat_answer push: pending action ids of main chats, no text",
@@ -195,26 +208,41 @@ var displayOnlyReadersAt = map[string]string{
 	// --persist` turn (the DatabaseEmbeddedChatStore twin). It writes that
 	// turn's rows and reads no chat text; embedded chats never carry Slack
 	// connectors (main surface only).
-	"chatstore/embedded.go:beginEmbedded": "an existence probe of the conversation, then inserts the turn's owner row and empty reply",
-	"chatstore/embedded.go:Apply":         "writes the turn's own reply text and steps",
-	"chatstore/embedded.go:saveActual":    "routing columns of the turn's own reply",
-	"chatstore/embedded.go:Finalize":      "writes the turn's own reply (text, status, tokens) and the conversation's updated_at",
+	"chatstore/embedded.go:beginEmbedded":   "an existence probe of the conversation, then inserts the turn's owner row and empty reply, linked into a Watchman chat's tree (LinkChatRowTx)",
+	"chatstore/embedded.go:writeOwnerRowTx": "inserts the turn's owner row (beginEmbedded's split), linked into a Watchman chat's tree, with its files; reads an edited message's file rows, no text",
+	"chatstore/embedded.go:Apply":           "writes the turn's own reply text and steps",
+	"chatstore/embedded.go:saveActual":      "routing columns of the turn's own reply",
+	"chatstore/embedded.go:Finalize":        "writes the turn's own reply (text, status, tokens) and the conversation's updated_at",
 	// A composed Tune turn (`ai query --compose inbox_tuning`, Inbox
 	// redesign "Phone Tune over the hub"): the same process, its own turn.
 	"chatstore/embedded.go:NewestEmbeddedReply":          "a composed chat's context type and the ids of its newest reply, for a composed Retry's --expect-reply check; ids only, no text",
 	"chatstore/embedded.go:setTitleIfEmptyTx":            "the end of a composed turn (Inbox Tune, Watchman) reads its chat's first owner message (role 'user', the owner's own words, never a reply) and stores its first line as the untitled chat's title (TuningChatSurface.setTitleIfEmpty's rule)",
 	"chatstore/embedded.go:EmbeddedTurnExists":           "an existence probe of a turn id in the conversation (turn_exists); no text",
-	"chatstore/embedded.go:newestOwnerAttachmentsTx":     "a Watchman Retry reads the id of its chat's newest owner row (role 'user') to resend that message's files; ids only, no text",
+	"chatstore/embedded.go:newestOwnerTx":                "a Watchman Retry reads the id of its chat's newest owner row (role 'user') to resend that message's files; ids only, no text",
+	"chatstore/embedded.go:goalRetryOwnerTx":             "a Watchman goal chat's Retry reads its newest reply's id to find the owner row that reply answers (#3014 D4b); ids only, no text",
+	"chatstore/embedded.go:pathRowsTx":                   "an edit's, regenerate's or Retry's check reads the ids, roles, Watchman-note marks and error codes of the chat's path rows (#3014 D4b; the error code refuses a quota-stopped regenerate); no text",
+	"chatstore/embedded.go:retryWithoutTextTx":           "a Watchman Retry with no text asks whether the owner row it reruns has blank text (a yes/no, #3014 A1); no text is read",
+	"chatstore/embedded.go:checkinTriggerQ":              "a Watchman check-in reads its slot's trigger row by client_key (id, turn_id) and whether a complete reply sits under it (#3048 §3); ids only, no text",
+	"chatstore/embedded.go:checkinKeyOfQ":                "an owner's Retry or Regenerate reads whether the owner row it reruns is a Watchman check-in trigger (its client_key, #3048 §3); no text",
+	"chatstore/embedded.go:insertCheckinTriggerTx":       "a Watchman check-in inserts its slot's trigger row (a Watchman note) into its goal chat and links it into the tree (LinkChatRowTx)",
 	"chatstore/embedded.go:removeOrphanConversationDirs": "after a Watchman turn: an existence probe per chat files folder's id (gone chat → its folder removed); no text",
+	"chatstore/model.go:SetEmbeddedModel":                "writes a Watchman chat's model pick (provider and model columns); no text",
+	"chatstore/model.go:ReadModelPick":                   "reads a Watchman chat's context_type and model pick (provider and model columns); no text",
+	"chatstore/select_branch.go:selectEmbeddedBranchTx":  "a Watchman goal chat's branch select: an existence probe of the picked message, then the chat's leaf moves (the tree read is loadMessagesTx's); no text",
 	"inboxtune/compose.go:tuneHistory":                   "a Tune turn's own conversation rows replayed into its next turn (the embedded replay), like ActiveChatPath; a Tune chat mounts no Slack connector",
 	"inboxtune/compose.go:Folder":                        "reads a Tune chat's context_type and context_id (its folder); no text",
 	// The Inbox Tune chat from the phone (#2427, ask #1997): the hub's Tune
 	// kinds and its tune_feed record.
-	"hub/actions/handlers/tune.go:tuneChatFolder": "reads a Tune chat's context_type and context_id (its folder) before a Tune kind acts on it; no text",
-	"hub/actions/handlers/tune.go:newestTuneChat": "reads the id of the newest Tune chat (tune_start's reuse); no text",
-	"hub/actions/handlers/tune.go:tuneTurnOwner":  "an existence probe of a turn id's owner row (tune_turn's resend and start lookups); reads the id, no text",
-	"chatengine/tune_feed.go:tuneWindowTx":        "reads the ids of a Tune chat's newest messages for the phone's Tune sheet (display only); no text",
-	"chatengine/tune_feed.go:tuneProposalsTx":     "maps a Tune chat's proposals to the reply ids of their turns for the phone's Tune sheet (display only); reads ids, no text. A Tune chat mounts no Slack connector",
+	"hub/actions/handlers/tune.go:tuneChatFolder":   "reads a Tune chat's context_type and context_id (its folder) before a Tune kind acts on it; no text",
+	"hub/actions/handlers/tune.go:newestTuneChat":   "reads the id of the newest Tune chat (tune_start's reuse); no text",
+	"hub/actions/handlers/tune.go:tuneTurnOwner":    "an existence probe of a turn id's first row (tune_turn's resend and start lookups); reads its id and role (a Watchman regenerate's reply then finds its owner through chatstore.ReplyOwner's path read), no text",
+	"chatengine/tune_feed.go:tuneWindowTx":          "reads the ids of a Tune chat's newest messages for the phone's Tune sheet (display only); no text",
+	"chatengine/tune_feed.go:goalNotesTx":           "reads which of a Watchman goal chat's shown rows are Watchman notes (client_key prefix) for the phone sheet's row actions (display only, #3014); ids only, no text",
+	"chatengine/tune_feed.go:goalPathNodesTx":       "reads the ids and parent ids of a Watchman goal chat's newest active-path rows for the phone's sheet (display only, #3014 D6b); no text",
+	"chatengine/tune_feed.go:RunningReply":          "reads the id of the partial reply of the turn that holds a composed chat's turn lock, to name the running reply for the phone's sheet (display only, #3014 F-485-1); no text",
+	"chatengine/tune_feed.go:goalSiblingsSQL":       "goalSiblingsTx's read: the ids and parent ids of the children of a Watchman goal chat's active-path parents (and its roots), one read for the phone sheet's branch arrows (display only, #3014 D6b); no text",
+	"hub/actions/handlers/tune.go:tuneFormPrecheck": "a phone regenerate of a Watchman goal chat reads its owner row's text as that same chat's turn prompt (the child's own Retry check requires it, #3014 D8b); feeds no lasting store, and a goal chat mounts no Slack connector",
+	"chatengine/tune_feed.go:tuneProposalsTx":       "maps a Tune chat's proposals to the reply ids of their turns for the phone's Tune sheet (display only); reads ids, no text. A Tune chat mounts no Slack connector",
 	// The phone's chat actions (iPhone chat §4.5): conversation rows the
 	// Mac's Chats panel writes too, and the attachment intake's row.
 	"chatstore/conversations.go:NewConversation":        "inserts an empty conversation row",
@@ -227,7 +255,7 @@ var displayOnlyReadersAt = map[string]string{
 	"chatstore/conversations.go:Move":                   "the project column, an existence count, no text",
 	"chatstore/conversations.go:UsePreferred":           "routing columns only (Use preferred, #1822 T17), no text",
 	"chatstore/attachments.go:SaveAttachment":           "inserts an attachment row of an existing conversation, no text read",
-	"chatstore/conversations.go:ConversationAttachable": "reads a conversation's context_type by id (main or Watchman goal chat takes files); no text",
+	"chatstore/conversations.go:ConversationAttachable": "reads a conversation's context_type by id (a main or Watchman chat takes files); no text",
 	// The chat.* tower commands (mobile-inbox spec §8): the embedded chats'
 	// writes, ported from the Desktop's GRDB writers. They write rows and
 	// read ids, flags and counts, never text into a store.
@@ -236,7 +264,7 @@ var displayOnlyReadersAt = map[string]string{
 	"chatstore/commands.go:refuseMainChatTx":              "reads a conversation's context_type by id (main chat or not), no text",
 	"chatstore/commands.go:chatDelete":                    "deletes an embedded chat of a context type, no read",
 	"chatstore/commands.go:requireEmbeddedTx":             "reads a conversation's context_type by id (embedded or not), no text",
-	"chatstore/commands.go:chatMessageAppend":             "inserts an embedded chat's notice row; reads no chat text",
+	"chatstore/commands.go:chatMessageAppend":             "inserts an embedded chat's notice row, linked under a Watchman chat's leaf; reads no chat text",
 	"chatstore/commands.go:chatReplyFinish":               "writes an embedded chat's reply end and updated_at; reads no chat text",
 	"chatstore/commands.go:chatNew":                       "finds a context's chat id and inserts a conversation row",
 	"chatstore/commands.go:insertContextChatTx":           "inserts an empty conversation row",
@@ -247,15 +275,17 @@ var displayOnlyReadersAt = map[string]string{
 	"chatstore/commands.go:emptyCodeQuestionsTx":          "ids of code questions with no message, no text",
 	"db/meeting_transcripts.go:DeleteMeetingTranscriptTx": "deletes a recording's meeting chat (meetings.delete), no text read",
 	"db/workbenches.go:workbenchChatsTx":                  "ids of the workbench's chats it deletes, no text read",
+	"db/targets.go:DeleteTargetChats":                     "ids of the target's Watchman chats its delete takes, no text read",
 	// The orchestrator chat's retention and its workbench delete/merge (#2731): deletes and
 	// existence checks on conversation rows, no text read.
 	"db/orchestrator.go:DeleteOrchestratorHistoryBefore": "retention: deletes old messages of orchestrator chats, no text read",
 	"db/orchestrator.go:deleteWorkbenchOrchestratorTx":   "deletes a workbench's orchestrator chat, no text read",
 	"db/orchestrator.go:MergeOrchestratorChatTx":         "re-keys or drops the merged workbench's orchestrator chat, existence check only",
-	// The console chat's turn (#2731), like the Watchman chat's.
-	"chatstore/embedded.go:contextTypeTx": "reads the turn's conversation context_type (console, Watchman goal chat); no text",
-	"chatstore/embedded.go:retriedTurnTx": "a console Retry reads the named (or newest) reply's turn_id; ids only, no text",
-	"watchmangoal/goal.go:ClearTx":        "a cleared goal deletes its chat (messages cascade) and reads chat ids to keep the older chats' drafts; no text read",
+	// The Watchman goal chat's turn (the console went in #3058).
+	"chatstore/embedded.go:contextTypeTx":           "reads the turn's conversation context_type (Watchman goal chat, a retired console); no text",
+	"hub/slices/sources/work_alert.go:checkinGoals": "a Watchman goal chat's check-in reply by id, scoped to that goal's conversation and blanked after a Live Slack turn (ChatNotLiveSlack); shown once in a push, stored nowhere (the work_alerts ledger holds keys and times only)",
+	"watchmangoal/goal.go:ClearTx":                  "a cleared goal deletes its chat (messages cascade) and reads chat ids to keep the older chats' drafts; no text read",
+	"watchmangoal/goal.go:deleteGoalChatsTx":        "deletes a cleared goal's chats and reads their ids (RETURNING id); no text read",
 	// The phone's chat (iPhone chat spec §4.6): the hub's chat slices and the
 	// Go port of the Mac's ⌘K search show chat text on the phone and store
 	// nothing (the slices live in memory and the sealed relay records only).
@@ -279,11 +309,11 @@ var displayOnlyReadersAt = map[string]string{
 	"chatengine/projects.go:dropSessionsTx":          "clears the session id of a project's chats",
 	"chatstore/attachments.go:SaveProjectAttachment": "inserts a project file row and clears the project chats' session ids, no text read",
 	"watchmangoal/conversation.go:ConversationFor":   "finds or inserts a goal's conversation row and returns its id, no chat text read",
-	"watchmanact/goal_reached.go:insertChatNote":     "inserts a decision line or a goal's report into the goal's chat, no chat text read",
+	"watchmanact/goal_reached.go:insertChatNote":     "inserts a decision line or a goal's report into the goal's chat under its leaf, no chat text read",
 	"watchmangoal/compose.go:ContextID":              "reads a Watchman chat's context_type and context_id (its target); no text",
 	"watchmangoal/detail.go:DecisionsTx":             "reads the ids and client_key of a goal's Watchman decision lines to join their items; no chat text",
 	"watchmangoal/compose.go:loadChat":               "reads a Watchman chat's context_type and context_id (its target); no text",
-	"watchmangoal/compose.go:chatHistory":            "a Watchman turn's own conversation rows replayed into its next turn (the embedded replay), like tuneHistory",
+	"watchmangoal/compose.go:chatHistory":            "a Watchman turn's own conversation rows (its active path) replayed into its next turn (the embedded replay), like tuneHistory",
 }
 
 // TestLIVE01_ReaderList fails when a non-test function in internal/ mentions

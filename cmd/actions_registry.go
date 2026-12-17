@@ -14,6 +14,7 @@ import (
 	"watchtower/internal/jira"
 	"watchtower/internal/linear"
 	"watchtower/internal/orchestrator"
+	"watchtower/internal/sessioncleanup"
 	watchtowerslack "watchtower/internal/slack"
 	"watchtower/internal/tools"
 	"watchtower/internal/tuning"
@@ -257,7 +258,7 @@ func buildToolRegistry(cfg *config.Config, database *db.DB) *tools.Registry {
 	regTools = append(regTools, tools.WorkbenchTools(tools.WorkbenchDeps{
 		Files: workbenchfiles.New(cfg.WorkspaceDir()), LaunchSpecReview: specReviewLauncher(cfg),
 		WakeWatchman: watchmanWaitPointWake(cfg), Sessions: workbenchSessionDeps(cfg),
-		OwnerTurns: sessionOwnerTurns(database),
+		OwnerTurns: sessionOwnerTurns(database), CacheFolders: cacheFolderRules(sessioncleanup.SystemGit{}),
 	})...)
 	regTools = append(regTools, tools.NewListWorkbenches())
 	// The project's Watchman chat's writes (spec 2026-12-09 §6.2), run without
@@ -294,4 +295,29 @@ func buildToolRegistry(cfg *config.Config, database *db.DB) *tools.Registry {
 		}
 	}
 	return reg
+}
+
+// cacheFolderRules is the worktree cleanup engine's cache folder rules for
+// set_cache_folder, its git checks run through git (internal/tools cannot
+// import internal/sessioncleanup: it imports tools through sessionstart).
+func cacheFolderRules(git sessioncleanup.GitRunner) tools.CacheFolderRules {
+	refusal := func(r *sessioncleanup.CacheFolderRefusal) *tools.CacheFolderRefusal {
+		if r == nil {
+			return nil
+		}
+		return &tools.CacheFolderRefusal{Code: r.Code, Message: r.Message}
+	}
+	return tools.CacheFolderRules{
+		Clean: func(raw string) (string, *tools.CacheFolderRefusal) {
+			p, r := sessioncleanup.CleanCacheFolderPath(raw)
+			return p, refusal(r)
+		},
+		CheckAdd: func(ctx context.Context, folders []string, raw string) *tools.CacheFolderRefusal {
+			return refusal(sessioncleanup.CheckCacheFolderAdd(ctx, git, folders, raw))
+		},
+		IsKind:                sessioncleanup.IsCacheKind,
+		SamePath:              sessioncleanup.SameCacheFolderPath,
+		DetectedRemoveRefusal: sessioncleanup.DetectedRemoveRefusal,
+		OwnerRowRemoveRefusal: sessioncleanup.OwnerRowRemoveRefusal,
+	}
 }

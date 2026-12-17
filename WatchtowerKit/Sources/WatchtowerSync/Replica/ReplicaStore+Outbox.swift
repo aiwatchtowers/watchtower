@@ -135,9 +135,14 @@ extension ReplicaStore {
     }
 
     /// Inserts the row (`queued`, its epoch) and moves the counter from `seq` to `seq + 1` only if it still reads
-    /// `seq`; false = lost the race, nothing written.
+    /// `seq`; false = lost the race, nothing written. `alongside` runs in the same transaction, only when the row goes in.
     func insertOrderedAction(
-        _ action: ActionRequestPayload, entityRecordName: String?, sealed: CloudRecord, epoch: UInt32, seq: UInt64
+        _ action: ActionRequestPayload,
+        entityRecordName: String?,
+        sealed: CloudRecord,
+        epoch: UInt32,
+        seq: UInt64,
+        alongside: ((Database) throws -> Void)? = nil
     ) throws -> Bool {
         try writer.write { db in
             guard try Self.nextActionSeq(db) == seq else { return false }
@@ -153,6 +158,7 @@ extension ReplicaStore {
                     action.createdAt.timeIntervalSince1970, Int64(clamping: seq), Int64(epoch)
                 ])
             try Self.setMeta(db, Self.actionSeqNextKey, String(seq + 1))
+            try alongside?(db)
             return true
         }
     }

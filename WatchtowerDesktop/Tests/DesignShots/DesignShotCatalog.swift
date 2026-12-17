@@ -44,7 +44,7 @@ struct DesignShot {
 /// rendered over a transparent, white-looking page.
 enum DesignShotCatalog {
     @MainActor static var all: [DesignShot] {
-        PlansShotFixtures.shots + [
+        PlansShotFixtures.shots + WorktreeCleanupShotFixtures.shots + [
             DesignShot(name: "workbench-header", size: NSSize(width: 760, height: 44)) {
                 AnyView(DesignShotFixtures.workbenchHeader().padding(8).shotFrame().detailBackground())
             },
@@ -635,7 +635,7 @@ enum DesignShotCatalog {
                 ReviewShotFixtures.chapterRisks()
             },
             // Project setup as a page screen (#2731, Agent Settings before it, #1150).
-            DesignShot(name: "workbench-project-setup", size: NSSize(width: 1040, height: 2200)) {
+            DesignShot(name: "workbench-project-setup", size: NSSize(width: 1040, height: 2700)) {
                 AgentSettingsShotFixtures.screen()
             },
             // The coach on the Analytics pane (#1120, Plan 2).
@@ -862,6 +862,7 @@ enum DesignShotFixtures {
         CleanupShotFixtures.cleanUp()
         AutoCleanupShotFixtures.cleanUp()
         AgentSettingsShotFixtures.cleanUp()
+        WorktreeCleanupShotFixtures.cleanUp()
         CoachShotFixtures.cleanUp()
         CoachRepoPRsShotFixtures.cleanUp()
         CoachSignalsShotFixtures.cleanUp()

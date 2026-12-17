@@ -83,7 +83,8 @@ final class EmbeddedChatEngineFactory {
             store = MemoryEmbeddedChatStore()
         case .database(let conversationID):
             if let dbPool = pool.value, let writes = pool.writes {
-                store = DatabaseEmbeddedChatStore(dbPool: dbPool, writes: writes, conversationID: conversationID)
+                store = DatabaseEmbeddedChatStore(dbPool: dbPool, writes: writes, conversationID: conversationID,
+                                                  branches: spec.branches)
             } else {
                 // Unreachable while ids come from this pool; if it ever is
                 // not, the chat shows an error instead of crashing the app.

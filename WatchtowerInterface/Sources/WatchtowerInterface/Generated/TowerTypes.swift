@@ -1148,6 +1148,28 @@ public struct ChatReviewerThreadRequest: Codable, Hashable, Sendable {
     }
 }
 
+public struct ChatSelectBranchRequest: Codable, Hashable, Sendable {
+    public var requestID: String
+    public var conversationID: Int64
+    public var messageID: Int64
+
+    public init(
+        requestID: String,
+        conversationID: Int64,
+        messageID: Int64
+    ) {
+        self.requestID = requestID
+        self.conversationID = conversationID
+        self.messageID = messageID
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case requestID = "request_id"
+        case conversationID = "conversation_id"
+        case messageID = "message_id"
+    }
+}
+
 public struct ChatSetModelRequest: Codable, Hashable, Sendable {
     public var requestID: String
     public var conversationID: Int64

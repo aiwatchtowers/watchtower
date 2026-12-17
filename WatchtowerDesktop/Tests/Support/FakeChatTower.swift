@@ -149,7 +149,10 @@ package final class FakeChatTower: ChatTowerSending, @unchecked Sendable {
             let q = try request(ChatSetModelRequest.self)
             try await write(gone: Self.chatGone) { db in
                 try Self.refuseMainChat(db, q.conversationID)
-                try ChatConversationQueries.setProviderModel(db, id: q.conversationID, provider: q.provider, model: q.model)
+                // Go's SetEmbeddedModel: "" is Auto, provider and model both NULL (#3014 D-M1).
+                try db.execute(sql: "UPDATE chat_conversations SET provider = ?, model = ? WHERE id = ?",
+                               arguments: [q.provider.isEmpty ? nil : q.provider,
+                                           q.provider.isEmpty ? nil : q.model, q.conversationID])
                 guard db.changesCount > 0 else { throw Refusal(sentence: Self.chatGone) }
             }
             return done
@@ -201,6 +204,21 @@ package final class FakeChatTower: ChatTowerSending, @unchecked Sendable {
                 return try ChatMessageQueries.insert(db, conversationID: q.conversationID, role: q.role, text: q.text)
             }
             return try encode(ChatMessageAppendResponse(messageID: id))
+        case .chatSelectBranch:
+            // Go's selectEmbeddedBranchTx, without the legacy tail chaining: the leaf moves to the newest leaf
+            // under the message.
+            let q = try request(ChatSelectBranchRequest.self)
+            try await write(gone: Self.chatGone) { db in
+                guard try ChatConversationQueries.fetchByID(db, id: q.conversationID) != nil else {
+                    throw Refusal(sentence: Self.chatGone)
+                }
+                let all = try ChatTreeQueries.allMessages(db, conversationID: q.conversationID)
+                guard all.contains(where: { $0.id == q.messageID }) else { throw Refusal(sentence: Self.messageGone) }
+                let leaf = ChatTree(nodes: all.map(ChatTreeQueries.node)).newestLeaf(under: q.messageID)
+                try db.execute(sql: "UPDATE chat_conversations SET active_leaf_message_id = ? WHERE id = ?",
+                               arguments: [leaf, q.conversationID])
+            }
+            return done
         case .chatReplyFinish:
             let q = try request(ChatReplyFinishRequest.self)
             try await write(gone: Self.messageGone) { db in

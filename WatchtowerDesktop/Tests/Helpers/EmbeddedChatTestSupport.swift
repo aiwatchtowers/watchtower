@@ -16,7 +16,8 @@ func makeSurfaceEngine(
     let store: EmbeddedChatStore
     switch spec.persistence {
     case .database(let conversationID):
-        store = DatabaseEmbeddedChatStore(dbPool: dbPool, conversationID: conversationID)
+        store = DatabaseEmbeddedChatStore(dbPool: dbPool, writes: .fake(dbPool), conversationID: conversationID,
+                                          branches: spec.branches)
     case .memory:
         store = MemoryEmbeddedChatStore()
     }

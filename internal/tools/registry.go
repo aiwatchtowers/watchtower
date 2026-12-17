@@ -146,6 +146,11 @@ type Binding struct {
 	// Watchman goal chat sets it from its turn's origin and grants (spec
 	// 2026-12-13-watchman-chat-session-control §4); reads never pass it.
 	TurnGate func(tool string, args json.RawMessage) error
+	// AskOnly files every write this binding admits as a pending card the
+	// owner approves, whatever trust row or grant exists. Set only for a
+	// Watchman check-in turn (orchestrator.Access.AsksOnly, #3048 D4); not
+	// persisted — the owner's later Apply does not need it.
+	AskOnly bool
 }
 
 // live is b with WorkbenchIDFunc read into WorkbenchID: the binding one
@@ -1063,7 +1068,8 @@ func directApplyGate(t *Tool, b Binding) error {
 // not, and a trust row keyed by tool NAME outlives a tool later being marked
 // External — the read side decides too (AGENT-03). DirectApply is execute for
 // this call only; the stored trust row is not consulted or changed. An
-// AlwaysAsk tool is ask on the same grounds as External. Otherwise the row
+// AlwaysAsk tool is ask on the same grounds as External, and so is every
+// call of an AskOnly binding (a Watchman check-in). Otherwise the row
 // for the binding's own surface decides: an execute set for another surface
 // does not apply here. The automation surface has its own order
 // (resolveAutomationTrust); auto reports that an automation grant decided.
@@ -1074,6 +1080,9 @@ func (r *Registry) resolveTrust(ctx context.Context, t *Tool, args json.RawMessa
 		if ask, err := t.AskFirst(ctx, r.db, args, b); ask || err != nil {
 			return TrustAsk, false, nil //nolint:nilerr // an error is an answer here: the owner's Approve
 		}
+	}
+	if b.AskOnly {
+		return TrustAsk, false, nil
 	}
 	if b.Surface == AutomationSurface {
 		return r.resolveAutomationTrust(t, args, b)

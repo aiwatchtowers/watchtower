@@ -26,7 +26,9 @@ package enum WatchmanSetupFixtures {
         learningLine: String? = nil,
         reviews: [WatchmanReviewDoc: WatchmanReviewer] = allWatchman,
         reviewPreFill: [WatchmanReviewDoc: WatchmanReviewer] = mockupReviews,
-        reviewHint: String? = nil
+        reviewHint: String? = nil,
+        checkinEvery: String = "2h",
+        checkinSource: String = "default"
     ) -> String {
         let learning = learningLine.map { #", "learning_line": "\#($0)""# } ?? ""
         let docs = WatchmanReviewDoc.allCases
@@ -35,8 +37,8 @@ package enum WatchmanSetupFixtures {
         let filled = docs.map { #""\#($0.rawValue)": "\#((reviewPreFill[$0] ?? .me).rawValue)""# }
         let why = reviewHint ?? (reviews.count == docs.count ? "" : reviewLastHint)
         return """
-            {"workbench_id": \(workbench), "auto_merge": "\(autoMerge)",
-             "sources": {"auto_merge": "\(source)", \(sources.joined(separator: ", "))},
+            {"workbench_id": \(workbench), "auto_merge": "\(autoMerge)", "checkin_every": "\(checkinEvery)",
+             "sources": {"auto_merge": "\(source)", \(sources.joined(separator: ", ")), "checkin_every": "\(checkinSource)"},
              "last_saved": {"auto_merge": ""}, "armed": \(armed),
              "pre_fill": {"auto_merge": "\(preFill)", "hint": "\(hint)"},
              "reviews": {\(inForce.joined(separator: ", "))},
@@ -49,13 +51,26 @@ package enum WatchmanSetupFixtures {
         autoMerge: String? = nil,
         goal: String = "",
         limits: [WatchmanProjectLimit] = [limit],
-        reviews: [WatchmanReviewDoc: WatchmanReviewer] = allWatchman
+        reviews: [WatchmanReviewDoc: WatchmanReviewer] = allWatchman,
+        checkinEvery: String? = nil
     ) -> WatchmanProjectRows {
-        WatchmanProjectRows(name: name, autoMerge: autoMerge, goal: goal, limits: limits, reviews: reviews)
+        WatchmanProjectRows(name: name, autoMerge: autoMerge, goal: goal, limits: limits, reviews: reviews,
+                            checkinEvery: checkinEvery)
     }
 
     package static let limit = WatchmanProjectLimit(
         id: 4, kind: "command", pattern: "terraform apply", createdAt: "2026-12-09T12:00:00Z", addedVia: "chat")
+
+    /// A model that has read `rows` and `settings`.
+    @MainActor
+    package static func model(
+        rows: WatchmanProjectRows?, settings: String, runner: ScriptedSetupRunner? = nil
+    ) async -> WatchmanProjectSetupModel {
+        let runner = runner ?? ScriptedSetupRunner(settings: settings)
+        let model = WatchmanProjectSetupModel(workbenchID: 1, runner: runner) { _ in rows }
+        await model.load()
+        return model
+    }
 }
 
 /// `watchman settings|limits|merged` with scripted results. A verb (`get`,

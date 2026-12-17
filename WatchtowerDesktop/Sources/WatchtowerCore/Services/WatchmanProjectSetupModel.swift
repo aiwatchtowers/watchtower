@@ -40,6 +40,8 @@ package final class WatchmanProjectSetupModel {
     package private(set) var mergeError: String?
     /// The section's last failed approver save; its row shows the stored value.
     package private(set) var reviewError: String?
+    /// The Progress report row's last failed save; it shows the stored value.
+    package private(set) var checkinError: String?
     /// Limits whose Remove runs.
     package private(set) var removing: Set<Int64> = []
     package private(set) var limitNote: LimitNote?
@@ -74,6 +76,13 @@ package final class WatchmanProjectSetupModel {
     /// The section's value in force; an unknown stored one is off, as in Go.
     package var mergeChoice: WatchmanMergeChoice? {
         (rows?.autoMerge ?? settings?.autoMerge).map { WatchmanMergeChoice(rawValue: $0) ?? .off }
+    }
+
+    /// The Progress report row's value in force: the project's own, else
+    /// the CLI's default; unknown while neither is read. An unknown stored
+    /// one is off, as in Go.
+    package var checkinEvery: WatchmanCheckinEvery? {
+        (rows?.checkinEvery ?? settings?.checkinEvery).map(WatchmanCheckinEvery.init(stored:))
     }
 
     package var learningLine: String? {
@@ -143,15 +152,31 @@ package final class WatchmanProjectSetupModel {
         return failure == nil
     }
 
+    /// The Progress report row: that key alone, at once, also when it equals
+    /// the default. A failed save shows its line and the stored value.
+    @discardableResult
+    package func setCheckinEvery(_ value: WatchmanCheckinEvery) async -> Bool {
+        guard !isSaving else { return false }
+        isSaving = true
+        let failure = await write(nil, reviews: [:], checkin: value)
+        isSaving = false
+        checkinError = failure
+        await load()
+        return failure == nil
+    }
+
     /// `watchman settings set` with what is given; its failure line, nil once
     /// saved or with nothing to save.
     private func write(
-        _ choice: WatchmanMergeChoice?, reviews: [WatchmanReviewDoc: WatchmanReviewer]
+        _ choice: WatchmanMergeChoice?,
+        reviews: [WatchmanReviewDoc: WatchmanReviewer],
+        checkin: WatchmanCheckinEvery? = nil
     ) async -> String? {
-        if choice == nil, reviews.isEmpty { return nil }
+        if choice == nil, reviews.isEmpty, checkin == nil { return nil }
         // One value goes as --key/--value; several as --set, in one call.
         var values = WatchmanReviewDoc.allCases.compactMap { doc in reviews[doc].map { (doc.key, $0.rawValue) } }
         if let choice { values.append(("auto_merge", choice.rawValue)) }
+        if let checkin { values.append(("checkin_every", checkin.rawValue)) }
         let flags = values.count == 1
             ? ["--key", values[0].0, "--value", values[0].1]
             : values.flatMap { ["--set", "\($0.0)=\($0.1)"] }
@@ -160,6 +185,7 @@ package final class WatchmanProjectSetupModel {
         loadToken += 1
         if let choice { rows?.autoMerge = choice.rawValue }
         for (doc, reviewer) in reviews { rows?.reviews[doc] = reviewer }
+        if let checkin { rows?.checkinEvery = checkin.rawValue }
         return nil
     }
 

@@ -324,7 +324,7 @@ func (h *hubRuntime) buildWiring(o Options, st *state.Store, mode string, d *act
 			clock = time.Now
 		}
 		w.chatTimer = &chatTimer{
-			watches: set.ChatWatches, fresh: o.DB.FreshChatLeases, grant: st.AnyChatPhone,
+			watches: set.ChatWatches, fresh: o.DB.FreshChatLeases, grant: st.ChatGrantState,
 			available: h.chatAvailable, now: clock, publish: h.publishSoon, grantMoved: h.publishPastRetry,
 		}
 		if w.tune != nil {

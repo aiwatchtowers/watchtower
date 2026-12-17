@@ -25,6 +25,9 @@ type SessionMessage struct {
 	// PromptClearedAt is, on a typed_not_submitted row, when the text left
 	// the receiver's prompt; NULL while it may still sit there.
 	PromptClearedAt sql.NullString
+	// Notice marks the deliverer's notice to a sender (00236): it never
+	// wakes a session.
+	Notice bool
 	// GoalTargetID ties a row a Watchman goal chat queued to its goal
 	// (00234): the deliverer types it only while the receiver is still the
 	// goal's (SessionInGoalScope); NULL for every other sender.
@@ -50,18 +53,22 @@ const (
 )
 
 const sessionMessageCols = `id, workbench_id, from_session_id, to_session_id, kind, text, created_at, state, reason,
-	delivered_at, prompt_cleared_at, goal_target_id, goal_armed`
+	delivered_at, prompt_cleared_at, notice, goal_target_id, goal_armed`
 
 // InsertSessionMessage queues m (its State, Reason and stamps are ignored;
 // an empty CreatedAt takes the default) and returns its id.
 func (db *DB) InsertSessionMessage(ctx context.Context, m SessionMessage) (int64, error) {
+	return insertSessionMessage(ctx, db, m)
+}
+
+func insertSessionMessage(ctx context.Context, q Querier, m SessionMessage) (int64, error) {
 	var createdAt any
 	if m.CreatedAt != "" {
 		createdAt = m.CreatedAt
 	}
-	res, err := db.ExecContext(ctx, `INSERT INTO session_messages (workbench_id, from_session_id, to_session_id, kind, text,
-		created_at, goal_target_id, goal_armed) VALUES (?, ?, ?, ?, ?, COALESCE(?, strftime('%Y-%m-%dT%H:%M:%SZ','now')), ?, ?)`,
-		m.WorkbenchID, m.FromSessionID, m.ToSessionID, m.Kind, m.Text, createdAt, m.GoalTargetID, m.GoalArmed)
+	res, err := q.ExecContext(ctx, `INSERT INTO session_messages (workbench_id, from_session_id, to_session_id, kind, text,
+		created_at, notice, goal_target_id, goal_armed) VALUES (?, ?, ?, ?, ?, COALESCE(?, strftime('%Y-%m-%dT%H:%M:%SZ','now')), ?, ?, ?)`,
+		m.WorkbenchID, m.FromSessionID, m.ToSessionID, m.Kind, m.Text, createdAt, m.Notice, m.GoalTargetID, m.GoalArmed)
 	if err != nil {
 		return 0, fmt.Errorf("queueing a session message: %w", err)
 	}
@@ -144,6 +151,43 @@ func (db *DB) FailQueuedSessionMessage(ctx context.Context, id int64, reason str
 	return requireMessageMoved(res, err, id, "failing")
 }
 
+// SessionMessageWaitingPrefix starts the reason of a queued message whose
+// stopped receiver may not be woken (agent bus, spec 2026-12-13 §4.4): its
+// sender was told once.
+const SessionMessageWaitingPrefix = "waiting:"
+
+// MarkSessionMessageWaiting stores on queued message id that its sender was
+// told why it waits (SessionMessageWaitingPrefix + reason) and, when it
+// changed the row and notice is set, queues notice (the sender's line) in
+// the same transaction: the mark and the line land together or not at all,
+// so a crash between them never leaves a row marked with no line sent. The
+// update is guarded: only a queued row with no reason yet changes, so the
+// line goes to the sender once, across ticks and daemon restarts. changed
+// is false when the row was already marked, settled or gone.
+func (db *DB) MarkSessionMessageWaiting(ctx context.Context, id int64, reason string, notice *SessionMessage) (changed bool, err error) {
+	err = db.WithTx(func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `UPDATE session_messages SET reason = ?
+			WHERE id = ? AND state = 'queued' AND (reason IS NULL OR reason = '')`,
+			SessionMessageWaitingPrefix+reason, id)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		changed = n == 1
+		if changed && notice != nil {
+			_, err = insertSessionMessage(ctx, tx, *notice)
+		}
+		return err
+	})
+	if err != nil {
+		return false, fmt.Errorf("marking session message %d waiting: %w", id, err)
+	}
+	return changed, nil
+}
+
 // RequeueSessionMessage puts claimed message id back in the queue: the
 // session host held it (nothing was pasted). A row not delivering is
 // ErrSessionMessageNotPending.
@@ -195,7 +239,7 @@ func (db *DB) scanSessionMessages(ctx context.Context, what, query string, args 
 	for rows.Next() {
 		var m SessionMessage
 		if err := rows.Scan(&m.ID, &m.WorkbenchID, &m.FromSessionID, &m.ToSessionID, &m.Kind, &m.Text, &m.CreatedAt,
-			&m.State, &m.Reason, &m.DeliveredAt, &m.PromptClearedAt, &m.GoalTargetID, &m.GoalArmed); err != nil {
+			&m.State, &m.Reason, &m.DeliveredAt, &m.PromptClearedAt, &m.Notice, &m.GoalTargetID, &m.GoalArmed); err != nil {
 			return nil, fmt.Errorf("%s: %w", what, err)
 		}
 		out = append(out, m)

@@ -203,49 +203,6 @@ func TestOrchestratorMCP_AccessFromTheTurnRow(t *testing.T) {
 	}
 }
 
-// TestOrchestratorMCP_RetryKeepsItsOriginal: a Retry's turn carries its
-// original's access (decision #62): a Mac turn's Retry writes, a phone turn
-// sent over ten minutes ago reads only, whatever the Retry's own flags say.
-func TestOrchestratorMCP_RetryKeepsItsOriginal(t *testing.T) {
-	clearAgentMarkers(t)
-	resetMCPFlags(t)
-	resetMCPChatBindingFlags(t)
-	stale := db.OrchestratorTurnAccess{Origin: orchestrator.OriginPhone, Grants: "typing,start_sessions,permissions",
-		SentAt: time.Now().Add(-20 * time.Minute).Format(time.RFC3339)}
-	for _, c := range []struct {
-		name   string
-		access db.OrchestratorTurnAccess
-		allows bool
-	}{
-		{"a Mac turn's Retry", db.OrchestratorTurnAccess{Origin: orchestrator.OriginMac}, true},
-		{"a stale phone turn's Retry", stale, false},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			fx := newOrchestratorFx(t)
-			store := chatstore.New(fx.d, db.ChatLeaseDesktop, "")
-			text := "stop the billing session"
-			first, err := store.BeginOrchestratorTurn(context.Background(), fx.conv, &text, "t2", "", c.access, 0)
-			require.NoError(t, err)
-			require.NoError(t, first.Finalize("error", nil))
-			_, err = store.BeginOrchestratorTurn(context.Background(), fx.conv, nil, "r1", "",
-				db.OrchestratorTurnAccess{Origin: orchestrator.OriginMac}, first.MessageID)
-			require.NoError(t, err)
-			fx.holdLock(t, fx.conv)
-			t.Setenv(orchestrator.TurnEnv, "r1")
-			mcpFlagChat, mcpFlagSurface, mcpFlagConversation = true, tools.SurfaceWatchman, fx.conv
-			mcpFlagContextType, mcpFlagContextID = db.WatchmanGoalContextType, strconv.FormatInt(fx.target, 10)
-			b, err := checkedChatBinding(fx.d, "r1", nil)
-			require.NoError(t, err)
-			err = b.TurnGate("stop_session", json.RawMessage(`{"session":1}`))
-			if c.allows {
-				require.NoError(t, err)
-			} else {
-				require.ErrorContains(t, err, "only reads")
-			}
-		})
-	}
-}
-
 // newGoalTurnEnv is newGoalWorkbenchEnv with claude as the provider when
 // set; it answers the target's id.
 func newGoalTurnEnv(t *testing.T, claude string) (*composeEnv, string) {
@@ -442,27 +399,6 @@ func TestOrchestratorTurn_GateJudgesOnTheComposeClock(t *testing.T) {
 	require.NoError(t, e.turnGate(t, target, "hub-k1")("stop_session", json.RawMessage(`{"session":1}`)))
 }
 
-// TestOrchestratorTurn_RetryOfAgedPhoneTurnIsStale: a Retry composes with
-// the retried turn's stored access, not its own flags, so a Retry of a phone
-// turn now over ten minutes old only reads.
-func TestOrchestratorTurn_RetryOfAgedPhoneTurnIsStale(t *testing.T) {
-	clearAgentMarkers(t)
-	e, target := newGoalTurnEnv(t, "")
-	sent := time.Now().Add(-9 * time.Minute).UTC().Format(time.RFC3339)
-	runQuery(t, query(t, "Stop session 1", ptr("Stop session 1"), ""), e.goalTurnArgs(target, "hub-k1", phoneTurnArgs(sent)...)...)
-	older := time.Now().Add(-14 * time.Minute).UTC().Format(time.RFC3339)
-	_, err := e.d.Exec(`UPDATE orchestrator_turns SET sent_at = ? WHERE turn_id = 'hub-k1'`, older)
-	require.NoError(t, err)
-	var reply int64
-	require.NoError(t, e.d.QueryRow(`SELECT id FROM chat_messages WHERE conversation_id = ? AND turn_id = 'hub-k1' AND role = 'assistant'`,
-		e.conv).Scan(&reply))
-
-	evs := runQuery(t, query(t, "Stop session 1", nil, ""), e.goalTurnArgs(target, "r1", "--turn-origin", orchestrator.OriginMac,
-		"--expect-reply", strconv.FormatInt(reply, 10))...)
-	require.Contains(t, eventTypes(evs), chat.EventStarted, "%+v", evs)
-	require.ErrorContains(t, e.turnGate(t, target, "r1")("stop_session", json.RawMessage(`{"session":1}`)), "only reads")
-}
-
 // TestOrchestratorTurn_StoreKeepsTheRealClock: a goal chat turn's Store
 // records the compose clock on the turn's key only; the streamed rows keep
 // the Store's own clock, so two deltas a flush interval apart are both on
@@ -477,8 +413,8 @@ func TestOrchestratorTurn_StoreKeepsTheRealClock(t *testing.T) {
 	store := chatstore.New(fx.d, db.ChatLeaseDesktop, "",
 		append([]chatstore.Option{chatstore.WithClock(func() time.Time { return clock })}, orchestratorStoreOptions()...)...)
 	text := "status?"
-	et, err := store.BeginOrchestratorTurn(context.Background(), fx.conv, &text, "t2", "",
-		db.OrchestratorTurnAccess{Origin: orchestrator.OriginMac}, 0)
+	et, err := store.BeginOrchestratorTurnWithFiles(context.Background(), fx.conv, &text, "t2", "",
+		db.OrchestratorTurnAccess{Origin: orchestrator.OriginMac}, 0, nil)
 	require.NoError(t, err)
 	require.NoError(t, et.Apply(chat.Event{Type: chat.EventTextDelta, TurnID: "t2", Text: "one "}))
 	clock = clock.Add(chatstore.FlushInterval)

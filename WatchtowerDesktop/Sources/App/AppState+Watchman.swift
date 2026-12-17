@@ -85,10 +85,13 @@ extension AppState {
         }
         watchmanCenter?.journal = { [weak self] in self?.watchmanJournal }
         let writes = chatWrites
+        let policy = managedPolicy
         watchmanCenter?.chats = WatchmanChats(
             find: { try await WatchmanChatSurface.conversation(target: $0, dbPool: dbPool, writes: writes) },
             make: { [center = embeddedChatCenter, remember = embeddedChats.rememberCenter, weak self] target, conversation in
                 WatchmanChat(targetID: target, conversationID: conversation, dbPool: dbPool, center: center,
+                             writes: writes,
+                             providerAllowed: { policy.policy.providerAllowed($0) },
                              decide: { [weak self] decision, id in
                                  guard let inbox = self?.actionStripViewModel else { return TowerText.daemonDown }
                                  return await inbox.decide(decision, id)

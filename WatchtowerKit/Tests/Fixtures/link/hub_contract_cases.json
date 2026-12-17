@@ -2479,6 +2479,12 @@
       ]
     },
     {
+      "action_kind": "tune_branch_select",
+      "slice_kinds": [
+        "tune_feed"
+      ]
+    },
+    {
       "action_kind": "watchman_hand_over",
       "slice_kinds": [
         "watchman_session",

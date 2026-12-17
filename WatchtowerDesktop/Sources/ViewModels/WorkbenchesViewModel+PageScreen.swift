@@ -25,12 +25,14 @@ enum WorkbenchPageScreen: Equatable {
 enum ProjectSetupSection: CaseIterable, Equatable {
     case workflow
     case board
+    case worktrees
     case watchman
 
     var title: String {
         switch self {
         case .workflow: "Workflow"
         case .board: "Board"
+        case .worktrees: "Worktrees"
         case .watchman: "Watchman"
         }
     }

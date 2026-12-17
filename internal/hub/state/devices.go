@@ -370,6 +370,31 @@ func (s *Store) AnyChatPhone() (bool, error) {
 	return ok, nil
 }
 
+// AllChatPhones says whether at least one phone is linked and every linked
+// phone holds the `chat` grant: a record every phone receives (the work
+// alert) may carry chat text only then.
+func (s *Store) AllChatPhones() (bool, error) {
+	var ok bool
+	if err := s.db.QueryRow(`SELECT EXISTS (SELECT 1 FROM devices) AND NOT EXISTS (SELECT 1 FROM devices WHERE chat_allowed = 0)`).Scan(&ok); err != nil {
+		return false, fmt.Errorf("reading the chat grants: %w", err)
+	}
+	return ok, nil
+}
+
+// ChatGrantState is a signature of the chat grants (AnyChatPhone and
+// AllChatPhones): it changes when either answer does.
+func (s *Store) ChatGrantState() (string, error) {
+	anyPhone, err := s.AnyChatPhone()
+	if err != nil {
+		return "", err
+	}
+	all, err := s.AllChatPhones()
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("any=%v all=%v", anyPhone, all), nil
+}
+
 // CloudKitLinks counts the phones linked over CloudKit: they carry the
 // iCloud user that created their hello; a relay link carries none.
 func (s *Store) CloudKitLinks() (int, error) {
