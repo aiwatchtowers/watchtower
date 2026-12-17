@@ -156,6 +156,9 @@ final class AgentAnalyticsHistoryViewTests: XCTestCase {
         let unpriced = AgentAnalyticsHistoryView.tooltipLines(data.buckets[4], shown: all)
         XCTAssertEqual(unpriced, [Line(title: "Agents", value: "\(AgentAnalyticsSpendView.priceUnknown) (3 sessions)")])
         XCTAssertFalse(unpriced.contains { $0.value.contains("$0") })
+        let ownOnly = AgentAnalyticsHistoryView.tooltipLines(data.buckets[4], shown: [.ownAI])
+        XCTAssertFalse(ownOnly.contains { $0.title == "Agents" }, "no price warning with every agent type hidden")
+        XCTAssertFalse(ownOnly.contains { $0.value.contains("$0") })
     }
 
     /// Sessions whose calls had no price sum to $0: the screen says the
@@ -194,7 +197,7 @@ final class AgentAnalyticsHistoryViewTests: XCTestCase {
         XCTAssertEqual(AgentAnalyticsHistoryView.effect(data.markers[0]), "▼ 25% per session")
         XCTAssertEqual(AgentAnalyticsHistoryView.effect(data.markers[1]), "too early to tell (3 sessions after)")
         XCTAssertEqual(AgentAnalyticsHistoryView.effect(data.markers[2]), "too early to tell (1 session after)")
-        XCTAssertEqual(AgentAnalyticsHistoryView.effect(data.markers[3]), "— (no spend before)",
+        XCTAssertEqual(AgentAnalyticsHistoryView.effect(data.markers[3]), "— (before median is $0)",
                        "a zero baseline is not \"too early to tell\"")
 
         let view = AgentAnalyticsHistoryContent(history: data, by: .day, oneWorkbench: false)

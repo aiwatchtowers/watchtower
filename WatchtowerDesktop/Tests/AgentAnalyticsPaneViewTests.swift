@@ -519,12 +519,13 @@ final class AgentAnalyticsPaneViewTests: XCTestCase {
     }
 
     /// Pumps the run loop until `condition` holds (5 s at most).
-    private func until(_ condition: () -> Bool) async {
+    private func until(_ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async {
         let deadline = Date().addingTimeInterval(5)
         while !condition(), Date() < deadline {
             RunLoop.main.run(until: Date().addingTimeInterval(0.02))
             try? await Task.sleep(for: .milliseconds(10))
         }
+        XCTAssertTrue(condition(), "timed out waiting for the condition", file: file, line: line)
     }
 
     /// Tune opens the panel on the tuning session's start (here refused:
@@ -841,6 +842,7 @@ final class AgentAnalyticsPaneViewTests: XCTestCase {
 
         vm.analyticsHistory.insert(projectID)
         await until { historyRuns() == 1 && !center.isPolling && !coach.isPolling }
+        XCTAssertEqual(historyRuns(), 1, "History runs its own load once")
         XCTAssertFalse(center.isPolling, "History pauses the overview")
         XCTAssertFalse(coach.isPolling, "History pauses the coach")
         XCTAssertTrue(center.history.isPolling, "History runs its own loop")

@@ -617,12 +617,13 @@ extension AgentAnalyticsHistoryView {
             guard shown.contains(kind), kind.amount(bucket) > 0 else { return nil }
             return TooltipLine(title: kind.title, value: AgentAnalyticsFormat.cost(kind.amount(bucket)))
         }
-        if unpriced {
+        if unpriced, shown.contains(where: { Kind.agentKinds.contains($0) }) {
             let sessions = bucket.sessions == 1 ? "1 session" : "\(bucket.sessions) sessions"
             lines.append(TooltipLine(title: "Agents", value: "\(AgentAnalyticsSpendView.priceUnknown) (\(sessions))"))
             return lines
         }
         let total = Kind.allCases.filter(shown.contains).reduce(0) { $0 + $1.amount(bucket) }
+        if unpriced, total <= 0 { return lines }
         lines.append(TooltipLine(title: "Total", value: money(total)))
         return lines
     }
@@ -643,11 +644,11 @@ extension AgentAnalyticsHistoryView {
     }
 
     /// "▼ 25% per session", "▲ 10% per session", "too early to tell (3
-    /// sessions after)" when either side has under 5 sessions, or "— (no
-    /// spend before)" when the side before cost nothing to compare with.
+    /// sessions after)" when either side has under 5 sessions, or "— (before
+    /// median is $0)" when the side before has no median to compare with.
     static func effect(_ marker: AgentHistoryMarker) -> String {
         guard let pct = marker.effectPct else {
-            if marker.before.sessions >= 5, marker.after.sessions >= 5 { return "— (no spend before)" }
+            if marker.before.sessions >= 5, marker.after.sessions >= 5 { return "— (before median is $0)" }
             let after = marker.after.sessions < 5
             let count = after ? marker.after.sessions : marker.before.sessions
             return "too early to tell (\(count) \(count == 1 ? "session" : "sessions") \(after ? "after" : "before"))"

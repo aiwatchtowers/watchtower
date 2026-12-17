@@ -151,6 +151,7 @@ final class AgentAnalyticsHistoryCenterTests: XCTestCase {
 
         ticks.tick()
         await waitUntil { self.ticks.waits == 2 }
+        await settle(center)
         XCTAssertEqual(runner.invocations.count, 1, "the tick runs nothing while the CLI needs an update")
 
         center.retry()
