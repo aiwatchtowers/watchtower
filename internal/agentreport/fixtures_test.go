@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -182,7 +183,7 @@ func TestDesktopReportFixtures(t *testing.T) {
 		}
 		want, err := os.ReadFile(file)
 		require.NoError(t, err, "missing fixture — run with -update to create it")
-		assert.JSONEq(t, string(want), string(got), "%s is stale — run with -update", name)
+		assertFixtureEq(t, want, got, name)
 	}
 }
 
@@ -219,5 +220,33 @@ func TestDesktopHistoryFixture(t *testing.T) {
 	}
 	want, err := os.ReadFile(file)
 	require.NoError(t, err, "missing fixture — run with -update to create it")
-	assert.JSONEq(t, string(want), string(got), "agent-history.json is stale — run with -update")
+	assertFixtureEq(t, want, got, "agent-history.json")
+}
+
+// assertFixtureEq compares a fixture with what the builders produce, with
+// every number rounded to 9 decimals: the last bits of a float sum differ
+// between arm64 (fused multiply-add) and amd64, and a fixture written on a
+// Mac must still pass on the Linux CI runner.
+func assertFixtureEq(t *testing.T, want, got []byte, name string) {
+	t.Helper()
+	var w, g any
+	require.NoError(t, json.Unmarshal(want, &w), name)
+	require.NoError(t, json.Unmarshal(got, &g), name)
+	assert.Equal(t, roundFloats(w), roundFloats(g), "%s is stale — run with -update", name)
+}
+
+func roundFloats(v any) any {
+	switch x := v.(type) {
+	case float64:
+		return math.Round(x*1e9) / 1e9
+	case []any:
+		for i := range x {
+			x[i] = roundFloats(x[i])
+		}
+	case map[string]any:
+		for k := range x {
+			x[k] = roundFloats(x[k])
+		}
+	}
+	return v
 }
