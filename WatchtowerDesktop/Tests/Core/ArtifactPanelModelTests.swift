@@ -129,8 +129,8 @@ final class ArtifactPanelModelTests: XCTestCase {
     func testACutLiveTextSaysThePreviewStoppedAndTheSizeIsAFloor() throws {
         try store("v1", message: m1)
         let model = ArtifactPanelModel(db: dbQueue, writer: DatabaseArtifactWriter(db: dbQueue), conversationID: conversationID, key: "q3")
-        model.applyStreaming([doc(String(repeating: "a", count: 40_000), complete: false)], liveTextCut: true)
-        XCTAssertEqual(model.writing?.bannerText, "Writing v2… · 40 KB+")
+        model.applyStreaming([doc(String(repeating: "a", count: 12_000), complete: false)], liveTextCut: true)
+        XCTAssertEqual(model.writing?.bannerText, "Writing v2… · 12 KB+")
         XCTAssertEqual(model.writing?.cutNotice, ArtifactWritingProgress.panelCutNotice)
         model.applyStreaming([doc("whole")], liveTextCut: true)
         XCTAssertFalse(model.liveTextCut, "a finished draft is not the one at the cut")

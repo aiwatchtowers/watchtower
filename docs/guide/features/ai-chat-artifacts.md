@@ -122,7 +122,7 @@ A document, table, code or HTML page has **Add to Knowledge** in its header. It 
 ## When it's empty or wrong
 
 - **An HTML page shows nothing yet.** It renders once it is fully written.
-- **The size stops at 40 KB+ while the assistant is still writing.** The live preview stops at 40,000 characters; the full version appears when the answer ends.
+- **The size stops growing and shows a + while the assistant is still writing.** The live preview stops at a size limit; the full version appears when the answer ends.
 - **A page loads no images or styles.** It runs with every network load blocked; ask for one self-contained file.
 - **Print… is greyed out.** The artifact is still being written, or it is empty.
 - **No Add to Knowledge button.** Only documents, tables, code and HTML pages have it, and not in a code question chat.

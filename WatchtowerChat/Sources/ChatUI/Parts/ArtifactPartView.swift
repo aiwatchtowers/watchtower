@@ -54,7 +54,7 @@ struct ArtifactPartView: View {
     }
 
     /// "HTML page · v3" once written; while writing, its size so far: "HTML page · 34 KB so far", or over a stored
-    /// version "HTML page · writing v4 · 34 KB" ("40 KB+" once the live text stopped at the cap).
+    /// version "HTML page · writing v4 · 34 KB" ("34 KB+", a floor, once the live text stopped at the cap).
     static func subtitle(draft: ArtifactDraft, storedVersion: Int?, liveTextCut: Bool) -> String {
         let label = kindLabel(draft.kind)
         guard !draft.isComplete else {

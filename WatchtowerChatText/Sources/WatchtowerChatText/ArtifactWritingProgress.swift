@@ -1,8 +1,8 @@
 import Foundation
 
 /// How far an artifact still being written has got, in the words the feed card and the Mac's artifact panel use. The
-/// live text of a reply stops at the feed's cap (40 000 characters, `textCut`) until the answer ends, so a cut draft's
-/// size is a floor ("40 KB+"), never a number that pretends to grow.
+/// live text of a reply stops at the feed's cap (`textCut`) until the answer ends, so a cut draft's size is a floor
+/// ("{size}+"), never a number that pretends to grow.
 public struct ArtifactWritingProgress: Equatable, Sendable {
     /// The UTF-8 size of the draft's content so far.
     public let byteCount: Int
@@ -14,14 +14,14 @@ public struct ArtifactWritingProgress: Equatable, Sendable {
         self.isCut = isCut
     }
 
-    /// "34 KB", or "40 KB+" once the live text stopped.
+    /// "34 KB", or "34 KB+" (a floor) once the live text stopped.
     public var sizeLabel: String {
         Self.sizeText(bytes: byteCount) + (isCut ? "+" : "")
     }
 
     /// The panel's line when the live preview stopped at the cap.
     public static let panelCutNotice =
-        "Still writing — the live preview stops at 40,000 characters; the full version appears when the answer ends."
+        "Still writing — the live preview stops here; the full version appears when the answer ends."
 
     /// The feed's line under a reply still being written whose live text stopped at the cap.
     public static let feedCutNotice = "Still writing — the rest appears when the answer ends."

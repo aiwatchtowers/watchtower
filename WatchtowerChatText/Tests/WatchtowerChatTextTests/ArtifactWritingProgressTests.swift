@@ -17,7 +17,7 @@ final class ArtifactWritingProgressTests: XCTestCase {
         let live = ArtifactWritingProgress(content: String(repeating: "é", count: 1000), isCut: false)
         XCTAssertEqual(live.byteCount, 2000)
         XCTAssertEqual(live.sizeLabel, "2 KB")
-        let cut = ArtifactWritingProgress(content: String(repeating: "a", count: 40_000), isCut: true)
-        XCTAssertEqual(cut.sizeLabel, "40 KB+")
+        let cut = ArtifactWritingProgress(content: String(repeating: "a", count: 12_000), isCut: true)
+        XCTAssertEqual(cut.sizeLabel, "12 KB+")
     }
 }

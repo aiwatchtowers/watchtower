@@ -17,7 +17,7 @@ package struct ArtifactWritingState: Equatable {
     /// The placeholder of a first version: "Writing Q3 plan…".
     package var placeholderTitle: String { "Writing \(title)…" }
 
-    /// "34 KB so far" ("40 KB+ so far" once the live text stopped).
+    /// "34 KB so far" ("34 KB+ so far", a floor, once the live text stopped).
     package var placeholderSize: String { "\(progress.sizeLabel) so far" }
 
     /// Why the size stopped growing, when the reply's live text reached the feed's cap.
