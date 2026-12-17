@@ -126,6 +126,54 @@ final class AgentAnalyticsHistoryCenterTests: XCTestCase {
         await waitUntil { center.state == .needsUpdate }
     }
 
+    /// A CLI whose `agents` takes arguments reads `history` as one and
+    /// refuses the flag instead of the verb.
+    func testRefusedByFlagNeedsUpdate() async {
+        let runner = ScriptedHistoryRunner { _ in
+            throw CLIRunnerError.nonZeroExit(code: 1, stderr: "Error: unknown flag: --by")
+        }
+        let center = makeCenter(runner)
+        center.show(scope: .all, by: .day, agent: .all)
+        await waitUntil { center.state == .needsUpdate }
+    }
+
+    /// Needs-update is not retried every 60 s; `retry` and a picker change
+    /// still run.
+    func testNeedsUpdateSkipsTheTickButNotRetryOrShow() async {
+        let runner = ScriptedHistoryRunner { _ in
+            throw CLIRunnerError.nonZeroExit(code: 1, stderr: "Error: unknown command \"history\"")
+        }
+        let center = makeCenter(runner)
+        center.isTabOnScreen = { true }
+        center.show(scope: .all, by: .day, agent: .all)
+        await waitUntil { center.state == .needsUpdate && self.ticks.waits == 1 }
+        await settle(center)
+
+        ticks.tick()
+        await waitUntil { self.ticks.waits == 2 }
+        XCTAssertEqual(runner.invocations.count, 1, "the tick runs nothing while the CLI needs an update")
+
+        center.retry()
+        await waitUntil { runner.invocations.count == 2 }
+        await settle(center)
+        center.show(scope: .all, by: .week, agent: .all)
+        await waitUntil { runner.invocations.count == 3 }
+    }
+
+    /// A failed run for other pickers never leaves the last pickers'
+    /// totals standing under the new ones.
+    func testFailedPickerChangeFailsInsteadOfKeepingOtherTotals() async {
+        let runner = ScriptedHistoryRunner { _ in Self.fixture() }
+        let center = makeCenter(runner)
+        center.show(scope: .all, by: .day, agent: .all)
+        await waitUntil { self.isLoaded(center) }
+
+        runner.answer { _ in throw CLIRunnerError.nonZeroExit(code: 1, stderr: "boom") }
+        center.show(scope: .workbench(3), by: .day, agent: .all)
+        await waitUntil { if case .failed = center.state { true } else { false } }
+        XCTAssertNil(center.staleError)
+    }
+
     func testFailureBeforeAnyValueFailsAndAfterOneKeepsIt() async {
         let runner = ScriptedHistoryRunner { _ in throw CLIRunnerError.nonZeroExit(code: 1, stderr: "boom\nmore") }
         let center = makeCenter(runner)
@@ -138,9 +186,10 @@ final class AgentAnalyticsHistoryCenterTests: XCTestCase {
         XCTAssertNil(center.staleError)
 
         runner.answer { _ in throw CLIRunnerError.nonZeroExit(code: 1, stderr: "boom") }
-        center.show(scope: .all, by: .month, agent: .all)
+        await settle(center)
+        center.retry()
         await waitUntil { center.staleError != nil }
-        XCTAssertTrue(isLoaded(center), "a failed reload keeps the last history")
+        XCTAssertTrue(isLoaded(center), "a failed reload of the same pickers keeps the last history")
     }
 
     func testTickRunsOnlyWhileShownAndOnScreen() async {

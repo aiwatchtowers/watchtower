@@ -802,6 +802,57 @@ final class AgentAnalyticsPaneViewTests: XCTestCase {
         XCTAssertEqual(runner.invocations.filter { $0.contains("--session") }.count, 1)
     }
 
+    /// History (#3124) covers the overview: opening it pauses the overview's
+    /// and the coach's runs, so a tick makes one CLI call (the history's);
+    /// closing it reloads the overview and resumes both.
+    func testHistoryPausesTheOverviewAndTheCoachAndReloadsOnReturn() async throws {
+        let (pool, path) = try TestDatabase.createPool()
+        defer { TestDatabase.cleanup(path: path) }
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "AgentAnalyticsHistoryPane-\(UUID().uuidString)"))
+        let projectID = try await pool.write { d in try TestDatabase.insertWorkbench(d, folder: "/tmp/acme") }
+        let project = try await pool.read { d in
+            try XCTUnwrap(Workbench.fetchOne(d, sql: "SELECT * FROM projects WHERE id = ?", arguments: [projectID]))
+        }
+        let vm = WorkbenchesViewModel(dbPool: pool, cli: WorkbenchCLI(runner: FakeCLIRunner()), defaults: defaults,
+                                      terminalCenter: nil)
+        let runner = FakeCLIRunner(stdout: Self.fixture("agent-report-overview"))
+        let center = AgentAnalyticsCenter(runner: runner, interval: .seconds(3600))
+        defer { center.stop() }
+        center.isTabOnScreen = { true }
+        vm.agentAnalytics = center
+        vm.analyticsPeriod[projectID] = .week
+        let coach = CoachCenter(runner: FakeCLIRunner(stdout: Data(#"{"ok":true,"proposals":[]}"#.utf8)),
+                                interval: .seconds(3600))
+        defer { coach.stop() }
+        vm.coach = coach
+
+        let host = NSHostingView(rootView: AgentAnalyticsPaneView(vm: vm, project: project))
+        host.frame = NSRect(x: 0, y: 0, width: 1000, height: 600)
+        let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+        func overviewRuns() -> Int { runner.invocations.filter { !$0.contains("history") }.count }
+        func historyRuns() -> Int { runner.invocations.filter { $0.contains("history") }.count }
+
+        await until { center.isPolling && coach.isPolling }
+        XCTAssertTrue(coach.isPolling, "the coach runs beside the overview")
+        XCTAssertEqual(overviewRuns(), 1)
+
+        vm.analyticsHistory.insert(projectID)
+        await until { historyRuns() == 1 && !center.isPolling && !coach.isPolling }
+        XCTAssertFalse(center.isPolling, "History pauses the overview")
+        XCTAssertFalse(coach.isPolling, "History pauses the coach")
+        XCTAssertTrue(center.history.isPolling, "History runs its own loop")
+        XCTAssertEqual(overviewRuns(), 1)
+
+        vm.analyticsHistory.remove(projectID)
+        await until { overviewRuns() == 2 && center.isPolling && coach.isPolling }
+        XCTAssertEqual(overviewRuns(), 2, "back from History the overview reloads")
+        XCTAssertTrue(coach.isPolling)
+        XCTAssertFalse(center.history.isPolling, "History's loop stops with the screen")
+    }
+
     // MARK: - History import (#849)
 
     func testImportLine() throws {

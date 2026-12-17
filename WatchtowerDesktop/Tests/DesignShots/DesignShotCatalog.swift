@@ -669,6 +669,10 @@ enum DesignShotCatalog {
             DesignShot(name: "analytics-history-workbench", size: NSSize(width: 900, height: 1200)) {
                 StatisticsShotFixtures.historyWorkbench()
             },
+            // A narrow split: the pickers wrap instead of clipping.
+            DesignShot(name: "analytics-history-narrow", size: NSSize(width: 520, height: 1400)) {
+                StatisticsShotFixtures.historyWorkbench()
+            },
             // Codex sessions on the Analytics pane (U4, board #975).
             DesignShot(name: "analytics-codex-blocks", size: NSSize(width: 900, height: 1340)) {
                 CodexAnalyticsShotFixtures.blocks()

@@ -35,7 +35,7 @@ struct AgentAnalyticsHistoryView: View {
     static let failedCopy = EmptyStateCopy(
         icon: "exclamationmark.triangle",
         title: "Could not load the history",
-        landsHere: "",
+        landsHere: "The command line answered with an error.",
         feature: nil,
         primaryAction: nil
     )
@@ -87,6 +87,11 @@ struct AgentAnalyticsHistoryView: View {
             VStack(alignment: .leading, spacing: Spacing.regular) {
                 title
                 HStack(spacing: Spacing.regular) { pickers }
+            }
+            // A narrow split: one picker per line, never clipped.
+            VStack(alignment: .leading, spacing: Spacing.regular) {
+                title
+                VStack(alignment: .leading, spacing: Spacing.compact) { pickers }
             }
         }
         .controlSize(.small)
@@ -173,6 +178,8 @@ struct AgentAnalyticsHistoryContent: View {
     let oneWorkbench: Bool
     /// The types the owner left on in the legend.
     @State private var shown = Set(Kind.allCases)
+    /// The bucket under the pointer on the cost chart (its tooltip).
+    @State private var hovered: String?
 
     var body: some View {
         let legend = AgentAnalyticsHistoryView.legend(history, oneWorkbench: oneWorkbench)
@@ -241,8 +248,16 @@ struct AgentAnalyticsHistoryContent: View {
     private func costCard(legend: [AgentAnalyticsHistoryView.LegendItem], visible: Set<Kind>) -> some View {
         VStack(alignment: .leading, spacing: Spacing.regular) {
             cardTitle("Cost by \(by.rawValue)")
-            HStack(spacing: Spacing.compact) {
-                ForEach(legend, id: \.kind) { item in legendButton(item, on: visible.contains(item.kind)) }
+            // Wraps in a narrow split; a greyed type says why next to it.
+            FlowLayout(spacing: Spacing.compact) {
+                ForEach(legend, id: \.kind) { item in
+                    HStack(spacing: Spacing.tight) {
+                        legendButton(item, on: visible.contains(item.kind))
+                        if !item.isEnabled, let note = item.help {
+                            Text(note).font(.caption).foregroundStyle(.secondary).fixedSize()
+                        }
+                    }
+                }
             }
             Text("Click a type to hide or show it.").font(.caption).foregroundStyle(.secondary)
             costChart(visible: visible)
@@ -285,7 +300,16 @@ struct AgentAnalyticsHistoryContent: View {
                     .foregroundStyle(row.kind.color)
             }
             markers
+            if let hovered, let bucket = history.buckets.first(where: { $0.start == hovered }) {
+                RuleMark(x: .value("Start", hovered))
+                    .foregroundStyle(Fill.hover)
+                    .annotation(position: .top, spacing: 0,
+                                overflowResolution: .init(x: .fit(to: .chart), y: .fit(to: .chart))) {
+                        tooltip(bucket, visible: visible)
+                    }
+            }
         }
+        .chartXSelection(value: $hovered)
         .chartYScale(domain: 0...(top > 0 ? top * 1.1 : 1))
         .chartXScale(domain: history.buckets.map(\.start))
         .chartXAxis { xAxis }
@@ -300,19 +324,40 @@ struct AgentAnalyticsHistoryContent: View {
         .accessibilityLabel("Cost by \(by.rawValue), stacked by type")
     }
 
+    private func tooltip(_ bucket: AgentHistoryBucket, visible: Set<Kind>) -> some View {
+        VStack(alignment: .leading, spacing: Spacing.tight) {
+            Text(AgentAnalyticsHistoryView.bucketLabel(bucket.start, by: by)).font(.caption.weight(.semibold))
+            ForEach(AgentAnalyticsHistoryView.tooltipLines(bucket, shown: visible), id: \.title) { line in
+                HStack(spacing: Spacing.regular) {
+                    Text(line.title).foregroundStyle(.secondary)
+                    Spacer(minLength: Spacing.regular)
+                    Text(line.value).monospacedDigit()
+                }
+                .font(.caption)
+            }
+        }
+        .padding(Spacing.regular)
+        .frame(minWidth: 160)
+        .card()
+    }
+
     // MARK: - Cost per session
 
     private var perSessionCard: some View {
-        let points = AgentAnalyticsHistoryView.perSessionPoints(history)
+        let runs = AgentAnalyticsHistoryView.perSessionRuns(history)
         return VStack(alignment: .leading, spacing: Spacing.regular) {
             cardTitle("Cost per session")
             Text("Spend divided by sessions: shows whether the work itself got cheaper, not just whether there was less of it.")
                 .font(.caption).foregroundStyle(.secondary)
             Chart {
-                ForEach(points, id: \.start) { bucket in
-                    LineMark(x: .value("Start", bucket.start), y: .value("Per session", bucket.costPerSession))
-                    PointMark(x: .value("Start", bucket.start), y: .value("Per session", bucket.costPerSession))
-                        .symbolSize(16)
+                // One series per run of priced buckets: a gap breaks the line.
+                ForEach(Array(runs.enumerated()), id: \.offset) { run, buckets in
+                    ForEach(buckets, id: \.start) { bucket in
+                        LineMark(x: .value("Start", bucket.start), y: .value("Per session", bucket.costPerSession),
+                                 series: .value("Run", run))
+                        PointMark(x: .value("Start", bucket.start), y: .value("Per session", bucket.costPerSession))
+                            .symbolSize(16)
+                    }
                 }
                 markers
             }
@@ -335,17 +380,16 @@ struct AgentAnalyticsHistoryContent: View {
 
     // MARK: - Shared chart parts
 
-    /// A numbered rule at each tuning change's bucket.
+    /// One rule per bucket with tuning changes, numbered "1" or "1,2" when
+    /// several fall in the same bucket.
     @ChartContentBuilder private var markers: some ChartContent {
-        ForEach(Array(history.markers.enumerated()), id: \.offset) { index, marker in
-            if let start = AgentAnalyticsHistoryView.bucketStart(of: marker, in: history) {
-                RuleMark(x: .value("Start", start))
-                    .foregroundStyle(.secondary)
-                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
-                    .annotation(position: .top, spacing: Spacing.tight) {
-                        Text("\(index + 1)").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
-                    }
-            }
+        ForEach(AgentAnalyticsHistoryView.markerGroups(history), id: \.start) { group in
+            RuleMark(x: .value("Start", group.start))
+                .foregroundStyle(.secondary)
+                .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                .annotation(position: .top, spacing: Spacing.tight) {
+                    Text(group.label).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                }
         }
     }
 
@@ -505,8 +549,13 @@ extension AgentAnalyticsHistoryView {
         let unpriced = isUnpriced(history)
         let count = Double(history.buckets.count)
         let average = unpriced ? "—" : money(count > 0 ? (agents + (own ?? 0)) / count : 0)
-        let ownShare = own.flatMap { own in
-            own > 0 && !unpriced ? "\(AgentAnalyticsFormat.share(own / (agents + own))) of all AI spend" : nil
+        // The share of all AI spend reads the range's totals, whatever the
+        // legend hides.
+        let ownTotal = history.totals.ownAIUSD ?? 0
+        let ownShare = own.flatMap { _ in
+            ownTotal > 0 && !unpriced
+                ? "\(AgentAnalyticsFormat.share(ownTotal / (history.totals.agentsUSD + ownTotal))) of all AI spend"
+                : nil
         }
         return Tiles(
             agents: unpriced ? AgentAnalyticsSpendView.priceUnknown : money(agents),
@@ -535,18 +584,70 @@ extension AgentAnalyticsHistoryView {
         }
     }
 
-    /// The cost-per-session line's points: buckets with sessions and a
-    /// price; the rest leave a gap, never a $0 dip.
-    static func perSessionPoints(_ history: AgentHistory) -> [AgentHistoryBucket] {
-        history.buckets.filter { bucket in
-            bucket.sessions > 0 && Kind.agentKinds.reduce(0) { $0 + $1.amount(bucket) } > 0
+    /// The cost-per-session line's runs: consecutive buckets with sessions
+    /// and a price. A bucket without either ends a run, so the line breaks
+    /// there instead of dipping to $0 or bridging the gap.
+    static func perSessionRuns(_ history: AgentHistory) -> [[AgentHistoryBucket]] {
+        var runs: [[AgentHistoryBucket]] = []
+        var current: [AgentHistoryBucket] = []
+        for bucket in history.buckets {
+            if bucket.sessions > 0 && Kind.agentKinds.reduce(0, { $0 + $1.amount(bucket) }) > 0 {
+                current.append(bucket)
+            } else if !current.isEmpty {
+                runs.append(current)
+                current = []
+            }
+        }
+        if !current.isEmpty { runs.append(current) }
+        return runs
+    }
+
+    /// One line of the cost chart's tooltip.
+    struct TooltipLine: Equatable {
+        let title: String
+        let value: String
+    }
+
+    /// The hovered bucket's shown types with spend, then the total. A
+    /// bucket whose sessions have no price says so instead of "$0.00".
+    static func tooltipLines(_ bucket: AgentHistoryBucket, shown: Set<Kind>) -> [TooltipLine] {
+        let agentCost = Kind.agentKinds.reduce(0) { $0 + $1.amount(bucket) }
+        let unpriced = bucket.sessions > 0 && agentCost <= 0
+        var lines: [TooltipLine] = Kind.allCases.compactMap { kind in
+            guard shown.contains(kind), kind.amount(bucket) > 0 else { return nil }
+            return TooltipLine(title: kind.title, value: AgentAnalyticsFormat.cost(kind.amount(bucket)))
+        }
+        if unpriced {
+            let sessions = bucket.sessions == 1 ? "1 session" : "\(bucket.sessions) sessions"
+            lines.append(TooltipLine(title: "Agents", value: "\(AgentAnalyticsSpendView.priceUnknown) (\(sessions))"))
+            return lines
+        }
+        let total = Kind.allCases.filter(shown.contains).reduce(0) { $0 + $1.amount(bucket) }
+        lines.append(TooltipLine(title: "Total", value: money(total)))
+        return lines
+    }
+
+    /// The marker rules: one per bucket, labelled with the numbers of its
+    /// changes in table order ("1", "2,3").
+    static func markerGroups(_ history: AgentHistory) -> [(start: String, label: String)] {
+        var order: [String] = []
+        var numbers: [String: [Int]] = [:]
+        for (index, marker) in history.markers.enumerated() {
+            guard let start = bucketStart(of: marker, in: history) else { continue }
+            if numbers[start] == nil { order.append(start) }
+            numbers[start, default: []].append(index + 1)
+        }
+        return order.map { start in
+            (start, numbers[start, default: []].map(String.init).joined(separator: ","))
         }
     }
 
-    /// "▼ 25% per session", "▲ 10% per session", or "too early to tell (3
-    /// sessions after)" when either side has under 5 sessions.
+    /// "▼ 25% per session", "▲ 10% per session", "too early to tell (3
+    /// sessions after)" when either side has under 5 sessions, or "— (no
+    /// spend before)" when the side before cost nothing to compare with.
     static func effect(_ marker: AgentHistoryMarker) -> String {
         guard let pct = marker.effectPct else {
+            if marker.before.sessions >= 5, marker.after.sessions >= 5 { return "— (no spend before)" }
             let after = marker.after.sessions < 5
             let count = after ? marker.after.sessions : marker.before.sessions
             return "too early to tell (\(count) \(count == 1 ? "session" : "sessions") \(after ? "after" : "before"))"

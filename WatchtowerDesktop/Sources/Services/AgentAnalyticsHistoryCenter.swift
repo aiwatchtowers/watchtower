@@ -7,12 +7,15 @@ import WatchtowerCore
 /// [--agent A]`: at once on `show`, again on a picker change, then every
 /// 60 s while the screen is shown and the Workbench tab is on screen. One
 /// screen at a time; an answer for pickers the screen has since left is
-/// dropped. A CLI without the `history` verb gives `.needsUpdate`.
+/// dropped. A CLI without the `history` verb gives `.needsUpdate`, and the
+/// 60 s tick then runs nothing (`show` and `retry` still do).
 ///
 /// Same run discipline as `AgentAnalyticsCenter`: at most one run in flight
-/// plus one queued rerun; a failed reload keeps the last history with its
-/// error line (`staleError`). Owned by `AppState`; `stop()` cancels the run,
-/// which terminates its child.
+/// plus one queued rerun; a failed reload of the same pickers keeps the last
+/// history with its error line (`staleError`), while a failed run for other
+/// pickers fails outright, so another filter's totals never stand under the
+/// new pickers. Owned by `AgentAnalyticsCenter` (`history`); `stop()`
+/// cancels the run, which terminates its child.
 @MainActor
 @Observable
 final class AgentAnalyticsHistoryCenter {
@@ -45,7 +48,8 @@ final class AgentAnalyticsHistoryCenter {
     }
 
     private(set) var state: State = .loading
-    /// The error line of a failed reload after a loaded history.
+    /// The error line of a failed reload of the pickers the shown history
+    /// answers.
     private(set) var staleError: String?
 
     /// Whether the Workbench tab is what the owner sees; the 60 s tick runs
@@ -58,6 +62,8 @@ final class AgentAnalyticsHistoryCenter {
     @ObservationIgnored private let sleep: @Sendable (Duration) async -> Void
     /// What the shown screen asks for; nil while hidden.
     @ObservationIgnored private var shown: Query?
+    /// The pickers the loaded history answers.
+    @ObservationIgnored private var loadedQuery: Query?
     @ObservationIgnored private var inFlight: (token: Int, task: Task<Void, Never>)?
     @ObservationIgnored private var runsStarted = 0
     @ObservationIgnored private var queued = false
@@ -90,6 +96,7 @@ final class AgentAnalyticsHistoryCenter {
         if shown == nil {
             state = .loading
             staleError = nil
+            loadedQuery = nil
         }
         let changed = shown != query
         shown = query
@@ -127,7 +134,7 @@ final class AgentAnalyticsHistoryCenter {
     // MARK: - Runs
 
     private func tick() {
-        guard isTabOnScreen() else { return }
+        guard isTabOnScreen(), state != .needsUpdate else { return }
         request()
     }
 
@@ -176,6 +183,7 @@ final class AgentAnalyticsHistoryCenter {
             // queued by that change brings the new one).
             guard !Task.isCancelled, shown == query else { return }
             if state != .loaded(history) { state = .loaded(history) }
+            loadedQuery = query
             staleError = nil
         } catch {
             guard !Task.isCancelled, !(error is CancellationError), shown == query else { return }
@@ -184,10 +192,12 @@ final class AgentAnalyticsHistoryCenter {
                 return
             }
             let line = SessionReportCenter.errorLine(error)
-            if case .loaded = state {
+            if case .loaded = state, loadedQuery == query {
                 staleError = line
             } else {
                 state = .failed(line)
+                staleError = nil
+                loadedQuery = nil
             }
         }
     }
@@ -202,9 +212,10 @@ final class AgentAnalyticsHistoryCenter {
     }
 
     /// A CLI older than History fails with cobra's `unknown command
-    /// "history" for "watchtower agents"`.
-    private static func refusesHistoryVerb(_ error: Error) -> Bool {
+    /// "history" for "watchtower agents"`, or — where `agents` takes
+    /// arguments, so `history` is read as one — with `unknown flag: --by`.
+    static func refusesHistoryVerb(_ error: Error) -> Bool {
         guard case let CLIRunnerError.nonZeroExit(_, stderr) = error else { return false }
-        return stderr.contains("unknown command \"history\"")
+        return stderr.contains("unknown command \"history\"") || stderr.contains("unknown flag: --by")
     }
 }

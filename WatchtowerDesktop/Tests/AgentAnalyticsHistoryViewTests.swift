@@ -98,6 +98,64 @@ final class AgentAnalyticsHistoryViewTests: XCTestCase {
         let view = AgentAnalyticsHistoryContent(history: one, by: .day, oneWorkbench: true)
         let button = try view.inspect().find(button: Kind.ownAI.title)
         XCTAssertTrue(button.isDisabled())
+        XCTAssertNoThrow(try view.inspect().find(text: "only for all workbenches"), "a visible caption, not only help")
+    }
+
+    /// "of all AI spend" divides by every agent's spend plus own AI from the
+    /// range's totals, whatever the legend hides.
+    func testOwnAIShareReadsTheTotalsWhateverIsHidden() throws {
+        let data = try history([
+            Bucket(start: "2026-12-01", sessions: 2, work: 3, tooling: 1, ownAI: 0.5),
+            Bucket(start: "2026-12-02", sessions: 1, work: 0, tooling: 2, ownAI: 0.5)
+        ])
+        let expected = "\(AgentAnalyticsFormat.share(1.0 / (6 + 1))) of all AI spend"
+        let all = Set(Kind.allCases)
+        XCTAssertEqual(AgentAnalyticsHistoryView.tiles(data, shown: all, by: .day).ownAIShare, expected)
+        var noWork = all
+        noWork.remove(.work)
+        noWork.remove(.tooling)
+        XCTAssertEqual(AgentAnalyticsHistoryView.tiles(data, shown: noWork, by: .day).ownAIShare, expected)
+    }
+
+    /// The line breaks where buckets have no priced sessions; the tooltip
+    /// lists the shown types and never prints $0.00 for unpriced sessions;
+    /// changes in one bucket share one numbered rule.
+    func testRunsTooltipAndMarkerGroups() throws {
+        let data = try history([
+            Bucket(start: "2026-12-01", sessions: 1, work: 1),
+            Bucket(start: "2026-12-02", sessions: 1, tooling: 2),
+            Bucket(start: "2026-12-03"),
+            Bucket(start: "2026-12-04", sessions: 2, work: 2, ownAI: 0.5),
+            Bucket(start: "2026-12-05", sessions: 3)
+        ], markers: """
+        [{"at":"2026-12-02T09:00:00+03:00","kind":"coach","label":"a",
+          "before":{"sessions":0,"median_cost":0},"after":{"sessions":0,"median_cost":0},"effect_pct":null},
+         {"at":"2026-12-02T18:00:00+03:00","kind":"coach","label":"b",
+          "before":{"sessions":0,"median_cost":0},"after":{"sessions":0,"median_cost":0},"effect_pct":null},
+         {"at":"2026-12-04T09:00:00+03:00","kind":"coach","label":"c",
+          "before":{"sessions":0,"median_cost":0},"after":{"sessions":0,"median_cost":0},"effect_pct":null}]
+        """)
+        XCTAssertEqual(AgentAnalyticsHistoryView.perSessionRuns(data).map { $0.map(\.start) },
+                       [["2026-12-01", "2026-12-02"], ["2026-12-04"]])
+
+        let groups = AgentAnalyticsHistoryView.markerGroups(data)
+        XCTAssertEqual(groups.map(\.start), ["2026-12-02", "2026-12-04"])
+        XCTAssertEqual(groups.map(\.label), ["1,2", "3"])
+
+        typealias Line = AgentAnalyticsHistoryView.TooltipLine
+        let all = Set(Kind.allCases)
+        XCTAssertEqual(AgentAnalyticsHistoryView.tooltipLines(data.buckets[3], shown: all), [
+            Line(title: "Work", value: "$2.00"),
+            Line(title: "Watchtower's own AI", value: "$0.50"),
+            Line(title: "Total", value: "$2.50")
+        ])
+        var noOwn = all
+        noOwn.remove(.ownAI)
+        XCTAssertEqual(AgentAnalyticsHistoryView.tooltipLines(data.buckets[3], shown: noOwn).last,
+                       Line(title: "Total", value: "$2.00"), "the total follows the legend")
+        let unpriced = AgentAnalyticsHistoryView.tooltipLines(data.buckets[4], shown: all)
+        XCTAssertEqual(unpriced, [Line(title: "Agents", value: "\(AgentAnalyticsSpendView.priceUnknown) (3 sessions)")])
+        XCTAssertFalse(unpriced.contains { $0.value.contains("$0") })
     }
 
     /// Sessions whose calls had no price sum to $0: the screen says the
@@ -113,8 +171,8 @@ final class AgentAnalyticsHistoryViewTests: XCTestCase {
         let tiles = AgentAnalyticsHistoryView.tiles(unpriced, shown: Set(Kind.allCases), by: .day)
         XCTAssertEqual(tiles.agents, AgentAnalyticsSpendView.priceUnknown)
         XCTAssertNotEqual(tiles.average, "$0.00")
-        XCTAssertEqual(AgentAnalyticsHistoryView.perSessionPoints(data).map(\.start), ["2026-12-02"])
-        XCTAssertTrue(AgentAnalyticsHistoryView.perSessionPoints(unpriced).isEmpty)
+        XCTAssertEqual(AgentAnalyticsHistoryView.perSessionRuns(data).map { $0.map(\.start) }, [["2026-12-02"]])
+        XCTAssertTrue(AgentAnalyticsHistoryView.perSessionRuns(unpriced).isEmpty)
 
         let view = AgentAnalyticsHistoryContent(history: unpriced, by: .day, oneWorkbench: false)
         XCTAssertThrowsError(try view.inspect().find(text: AgentAnalyticsHistoryView.emptyTitle))
@@ -128,12 +186,16 @@ final class AgentAnalyticsHistoryViewTests: XCTestCase {
          {"at":"2026-12-15T10:00:00+03:00","kind":"coach","label":"Read files with a line range",
           "before":{"sessions":4,"median_cost":1.5},"after":{"sessions":3,"median_cost":1},"effect_pct":null},
          {"at":"2026-12-16T10:00:00+03:00","kind":"coach","label":"global: Skip the recap",
-          "before":{"sessions":6,"median_cost":1},"after":{"sessions":1,"median_cost":1},"effect_pct":null}]
+          "before":{"sessions":6,"median_cost":1},"after":{"sessions":1,"median_cost":1},"effect_pct":null},
+         {"at":"2026-12-16T11:00:00+03:00","kind":"coach","label":"global: Drop the preamble",
+          "before":{"sessions":6,"median_cost":0},"after":{"sessions":7,"median_cost":1},"effect_pct":null}]
         """
         let data = try history([Bucket(sessions: 1, work: 1)], markers: markers)
         XCTAssertEqual(AgentAnalyticsHistoryView.effect(data.markers[0]), "▼ 25% per session")
         XCTAssertEqual(AgentAnalyticsHistoryView.effect(data.markers[1]), "too early to tell (3 sessions after)")
         XCTAssertEqual(AgentAnalyticsHistoryView.effect(data.markers[2]), "too early to tell (1 session after)")
+        XCTAssertEqual(AgentAnalyticsHistoryView.effect(data.markers[3]), "— (no spend before)",
+                       "a zero baseline is not \"too early to tell\"")
 
         let view = AgentAnalyticsHistoryContent(history: data, by: .day, oneWorkbench: false)
         XCTAssertNoThrow(try view.inspect().find(text: "Did the tuning help?"))

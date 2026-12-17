@@ -97,7 +97,7 @@ enum StatisticsShotFixtures {
                 .appendingPathComponent("Core/Fixtures/agent-history.json")
             let json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
             let history = try JSONDecoder().decode(AgentHistory.self,
-                                                   from: JSONSerialization.data(withJSONObject: patch(json)))
+                                                   from: JSONSerialization.data(withJSONObject: patch(withWork(json))))
             return AnyView(AgentAnalyticsHistoryView(
                 state: .loaded(history), center: nil, workbench: 7, agent: .constant(.all), onBack: {},
                 oneWorkbench: oneWorkbench
@@ -105,6 +105,22 @@ enum StatisticsShotFixtures {
         } catch {
             return DesignShotFixtures.failure(error)
         }
+    }
+
+    /// The synthetic sessions' tooling-only spend, 40% moved to Work, so the
+    /// shot shows the Work series and a non-zero work share.
+    private static func withWork(_ json: [String: Any]) -> [String: Any] {
+        var json = json
+        json["buckets"] = (json["buckets"] as? [[String: Any]])?.map { bucket in
+            guard var cost = bucket["cost"] as? [String: Any], let tooling = cost["tooling"] as? Double,
+                  tooling > 0 else { return bucket }
+            var bucket = bucket
+            cost["work"] = ((cost["work"] as? Double) ?? 0) + tooling * 0.4
+            cost["tooling"] = tooling * 0.6
+            bucket["cost"] = cost
+            return bucket
+        }
+        return json
     }
 
     /// What Watchtower itself costs (#3124): this workbench's part, its
