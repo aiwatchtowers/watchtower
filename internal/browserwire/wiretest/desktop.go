@@ -7,6 +7,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -31,8 +32,9 @@ type Call struct {
 }
 
 // Desktop is the fake. It answers ensure with Instance and install_grant
-// with {}; until a grant is installed every page command is no_grant, as
-// the real one answers. On replaces a command's answer.
+// with {}, and status with the browser there is, {} for none; until a grant
+// is installed every page command is no_grant, as the real one answers. On
+// replaces a command's answer.
 type Desktop struct {
 	tb       testing.TB
 	sock     string
@@ -44,6 +46,7 @@ type Desktop struct {
 	hellos   []browserwire.Hello
 	dials    int
 	granted  bool
+	stops    int
 }
 
 // New starts a fake Desktop whose browser instance is instance. The
@@ -111,8 +114,17 @@ func (d *Desktop) Dial(ctx context.Context, _ string, h browserwire.Hello) (*bro
 	d.mu.Lock()
 	d.dials++
 	d.mu.Unlock()
+	return DialSock(ctx, d.sock, h)
+}
+
+// Sock is the socket this Desktop serves, for a test's own subprocess
+// (DialSock there).
+func (d *Desktop) Sock() string { return d.sock }
+
+// DialSock is Dial from another process than the Desktop's.
+func DialSock(ctx context.Context, sock string, h browserwire.Hello) (*browserwire.Client, error) {
 	var nd net.Dialer
-	conn, err := nd.DialContext(ctx, "unix", d.sock)
+	conn, err := nd.DialContext(ctx, "unix", sock)
 	if err != nil {
 		return nil, err
 	}
@@ -143,6 +155,14 @@ func (d *Desktop) Restart(instance string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.instance, d.granted = instance, false
+}
+
+// Stop is the owner's Stop (BrowserHost.stopBrowser): the browser is gone,
+// and the next ensure opens a new one. The rows are the test's to end.
+func (d *Desktop) Stop() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.instance, d.granted = "", false
 }
 
 // Calls are the requests so far, in order.
@@ -237,17 +257,29 @@ func (d *Desktop) serve(c net.Conn) {
 func (d *Desktop) answer(r browserwire.Request) (any, *browserwire.Error) {
 	d.mu.Lock()
 	d.calls = append(d.calls, Call{Cmd: r.Cmd, Args: slices.Clone(r.Args)})
-	h, instance := d.handlers[r.Cmd], d.instance
-	if r.Cmd == browserwire.CmdInstallGrant && h == nil {
+	h := d.handlers[r.Cmd]
+	if r.Cmd == browserwire.CmdEnsure && h == nil && d.instance == "" {
+		d.stops++
+		d.instance = fmt.Sprintf("opened-again-%d", d.stops)
+	}
+	instance := d.instance
+	if r.Cmd == browserwire.CmdInstallGrant && h == nil && instance != "" {
 		d.granted = true
 	}
 	granted := d.granted
 	d.mu.Unlock()
 	switch {
-	case r.Cmd == browserwire.CmdInstallGrant && h == nil:
+	case r.Cmd == browserwire.CmdInstallGrant && h == nil && instance != "":
 		return struct{}{}, nil
 	case r.Cmd == browserwire.CmdEnsure && h == nil:
 		return map[string]string{"instance_id": instance}, nil
+	case r.Cmd == browserwire.CmdStatus && h == nil:
+		if instance == "" {
+			return struct{}{}, nil
+		}
+		return map[string]string{"instance_id": instance}, nil
+	case instance == "" && r.Cmd != browserwire.CmdEnsure && r.Cmd != browserwire.CmdStatus:
+		return nil, &browserwire.Error{Code: browserwire.CodeNoGrant, Message: "the browser is not open; call browser_request first"}
 	case r.Cmd != browserwire.CmdEnsure && r.Cmd != browserwire.CmdInstallGrant && !granted:
 		return nil, &browserwire.Error{Code: browserwire.CodeNoGrant, Message: "no grant is installed"}
 	case h != nil:

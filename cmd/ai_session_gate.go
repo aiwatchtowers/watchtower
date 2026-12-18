@@ -152,7 +152,8 @@ func withChatBuiltins(opts chat.ClaudeOptions, database *db.DB, sink chat.Action
 		}
 	}
 	opts.Gate.Builtin, opts.Gate.LoadRules = place.builtin(), database.ListChatToolRules
-	opts.Gate.WorkDir = place.cwd // the child's cwd, recorded on every card
+	opts.Gate.Builtin.ConversationID = opts.ConversationID // the child's environment names it (claudeEnv)
+	opts.Gate.WorkDir = place.cwd                          // the child's cwd, recorded on every card
 	return opts
 }
 

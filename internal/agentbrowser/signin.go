@@ -126,12 +126,15 @@ func pendingSignin(s signin) Result {
 
 // signinOutcome is where s stands: panelOpen, panelDone or
 // panelCancelled. A sign-in the owner cancelled in the panel is cancelled,
-// whatever the ask says (F14). Else an answered ask decides for a session,
+// whatever the ask says (F14). Else the answered ask or card decides,
 // and only the owner's answer does (BROWSER-04); before it the owner may
 // have pressed done in the panel, which takes the ask back.
 func (c *call) signinOutcome(ctx context.Context, s signin) (string, error) {
 	if s.State != panelOpen && s.State != panelDone && s.State != panelCancelled {
 		return "", failed("Watchtower answered an unknown sign-in state %q", s.State)
+	}
+	if id, isCard := refID(s.Ref, "action"); isCard {
+		return c.signinCard(ctx, s, id)
 	}
 	id, isAsk := refID(s.Ref, "ask")
 	if !isAsk {
@@ -247,20 +250,21 @@ func (c *call) forgetSignin(ctx context.Context, s signin) {
 
 // openSignin files the owner's question and opens the sign-in for it. When
 // several calls do so at once, the Desktop's first login_open wins, whoever
-// filed first. Only the winner takes back the asks of other sign-ins; a
-// loser takes back the ask it filed itself and touches no other.
+// filed first. Only the winner takes back the questions of other sign-ins; a
+// loser takes back the one it filed itself and touches no other.
 func (c *call) openSignin(ctx context.Context) (Result, error) {
 	mine := signin{Host: c.args.Host}
-	var ask signinAsk // none in a chat
+	var ask signinAsk // of a session
+	var filed bool
 	var err error
 	if c.conversationID > 0 {
 		if c.deps.SigninCard == nil {
 			return Result{}, failed("sign-in in a chat comes with browser_request")
 		}
-		mine.Ref, err = c.deps.SigninCard(ctx, c.key, mine.Host)
+		mine.Ref, filed, err = c.deps.SigninCard(ctx, c.key, mine.Host)
 	} else {
 		ask, err = c.signinAsk(ctx, mine.Host)
-		mine.Ref = fmt.Sprintf("ask:%d", ask.id)
+		mine.Ref, filed = fmt.Sprintf("ask:%d", ask.id), ask.filed
 	}
 	if err != nil {
 		if ctx.Err() != nil {
@@ -275,11 +279,13 @@ func (c *call) openSignin(ctx context.Context) (Result, error) {
 	}{mine.Host, mine.Ref}, &now)
 	switch {
 	case err == nil && now.Ref == mine.Ref:
-		for _, id := range ask.others {
-			c.withdrawAsk(id)
+		c.withdrawOthers(mine.Ref, ask.others)
+	case filed && (err == nil || c.notOpened(ctx, mine.Ref)):
+		if id, isCard := refID(mine.Ref, "action"); isCard {
+			c.withdrawCard(id)
+		} else {
+			c.withdrawAsk(ask.id)
 		}
-	case ask.filed && (err == nil || c.notOpened(ctx, mine.Ref)):
-		c.withdrawAsk(ask.id)
 	}
 	switch {
 	case err != nil:
@@ -288,6 +294,21 @@ func (c *call) openSignin(ctx context.Context) (Result, error) {
 		return Result{}, failed("a sign-in to %s still waits for the owner, %s; one at a time", now.Host, now.question())
 	}
 	return pendingSignin(now), nil
+}
+
+// withdrawOthers takes back the questions of the sign-ins that the open one,
+// ref, left without a panel.
+func (c *call) withdrawOthers(ref string, asks []int64) {
+	for _, id := range asks {
+		c.withdrawAsk(id)
+	}
+	id, isCard := refID(ref, "action")
+	if !isCard {
+		return
+	}
+	if err := c.deps.DB.CloseOtherBrowserSigninCards(c.conversationID, id, signinCardWithdrawn); err != nil {
+		c.deps.Logf("agentbrowser: withdrawing the other sign-in cards of %s failed (%s)", c.key, errKind(err))
+	}
 }
 
 // notOpened reports, after a failed login_open, that the Desktop has no

@@ -17,6 +17,8 @@ import (
 	"watchtower/internal/aiconsent"
 	"watchtower/internal/aiconsent/aiconsenttest"
 	"watchtower/internal/auditlog"
+	"watchtower/internal/browserwire"
+	"watchtower/internal/browserwire/wiretest"
 	"watchtower/internal/calendar"
 	"watchtower/internal/chat/listenstub"
 	"watchtower/internal/codex"
@@ -100,6 +102,13 @@ func TestMain(m *testing.M) {
 		// the signed app: its subprocess trusts the peer (test binary only).
 		if os.Getenv(trustTestPeerEnv) == "1" {
 			ownerconfirm.VerifyPeer = func(context.Context, int) error { return nil }
+		}
+		// The browser call tests' Desktop is their fake, which no signature
+		// check would pass (test binary only).
+		if sock := os.Getenv(testBrowserSockEnv); sock != "" {
+			browserDial = func(ctx context.Context, _ string, h browserwire.Hello) (*browserwire.Client, error) {
+				return wiretest.DialSock(ctx, sock, h)
+			}
 		}
 		// The source-guard Execute test's policy (test binary only; the
 		// shipped CLI reads managed preferences alone).
