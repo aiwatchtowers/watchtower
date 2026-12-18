@@ -142,6 +142,10 @@ enum TowerHost: Equatable {
 /// The Chats tab's lines that name the hub (iPhone chat spec §6.1, mockups 1a–1j): the spec's own copy on a Mac
 /// hub, "your tower" on a server (#1783). Lines that never name the hub live in the chat models.
 enum ChatText {
+    /// The agent browser's sign-in card (#3215): that browser runs only in the Mac app, so the line says Mac for
+    /// every hub.
+    static let browserSignin = "Sign in on your Mac"
+
     static func updateTitle(_ host: TowerHost) -> String {
         host == .mac ? "Update Watchtower on your Mac" : "Update Watchtower on your tower"
     }
