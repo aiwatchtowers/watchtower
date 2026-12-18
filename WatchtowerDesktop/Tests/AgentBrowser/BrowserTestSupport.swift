@@ -2,6 +2,7 @@ import Darwin
 import Foundation
 import GRDB
 import WatchtowerTestSupport
+import WebKit
 import XCTest
 @testable import WatchtowerCore
 @testable import WatchtowerDesktop
@@ -198,6 +199,11 @@ final class FakeBoundary: BrowserBoundaryApplying {
     var applied: [[String]] = []
     var error: Error?
     var gate: BrowserGate?
+
+    func prepare(_ grant: LiveGrant, for _: WKWebView) async throws -> @MainActor () -> Void {
+        try await apply(domains: grant.domains, signin: [], signinOpen: false)
+        return {}
+    }
 
     func apply(domains: [String], signin _: [String], signinOpen _: Bool) async throws {
         await gate?.pass()

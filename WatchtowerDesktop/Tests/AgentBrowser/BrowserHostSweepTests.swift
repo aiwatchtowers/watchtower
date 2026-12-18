@@ -156,12 +156,12 @@ final class BrowserHostSweepTests: XCTestCase {
         let key = BrowserKey.session(space.session)
         let granted = try space.grant(key, instance: "x", granted: ["allowed.example.com"])
         let pending = try space.grant(key, instance: "x")
-        try space.store.setSigninDomains(grantID: granted.id, ["login.example.net"])
+        try space.store.allowSignin("login.example.net", grantID: granted.id, key: key, at: space.now)
         let column = "SELECT signin_domains FROM browser_grants WHERE id = "
         XCTAssertEqual(try space.string(column + "\(granted.id)"), #"["login.example.net"]"#)
         try space.store.endGrant(id: granted.id, at: space.now)
         for id in [granted.id, pending.id, 999] {
-            XCTAssertThrowsError(try space.store.setSigninDomains(grantID: id, ["other.example.net"])) {
+            XCTAssertThrowsError(try space.store.allowSignin("other.example.net", grantID: id, key: key, at: space.now)) {
                 XCTAssertEqual($0 as? BrowserGrantStore.StoreError, .notLive)
             }
         }

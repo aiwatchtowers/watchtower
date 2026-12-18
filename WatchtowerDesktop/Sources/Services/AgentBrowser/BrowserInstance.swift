@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import os
 import WebKit
 
@@ -12,75 +13,142 @@ struct LiveGrant: Equatable, Sendable {
 
     /// Whether a host is one of the allowed domains or under one — Go's
     /// `DomainAllowed`.
-    func covers(host raw: String) -> Bool {
-        var host = raw.lowercased()
-        while host.hasSuffix(".") { host.removeLast() }
-        return domains.contains { domain in
-            !domain.isEmpty && (host == domain || host.hasSuffix("." + domain))
-        }
-    }
+    func covers(host: String) -> Bool { BrowserDomain.allowed(host, in: domains) }
 }
 
-/// The network boundary of one browser. `apply` is all or nothing: when it
+/// The network boundary of one browser. Both steps are all or nothing: when one
 /// throws, what was allowed before still is and nothing more.
 @MainActor
 protocol BrowserBoundaryApplying: AnyObject {
+    /// Everything a new grant needs that can fail or wait, for a view that has
+    /// shown nothing yet. The closure it returns puts the grant into force in that
+    /// view, at once; until then, and if it is never called, nothing changes.
+    func prepare(_ grant: LiveGrant, for view: WKWebView) async throws -> @MainActor () -> Void
+
+    /// Opens or closes the sign-in hosts of the grant in force.
     func apply(domains: [String], signin: [String], signinOpen: Bool) async throws
 }
 
-/// Stands in until there is a real boundary: every grant is refused, so nothing
-/// is ever opened without one.
+/// No boundary: every grant is refused, so nothing is ever opened without one.
 @MainActor
 final class NoBrowserBoundary: BrowserBoundaryApplying {
     nonisolated init() {}
 
-    func apply(domains _: [String], signin _: [String], signinOpen _: Bool) async throws {
-        throw BrowserWire.Failure(.failed, "this version of Watchtower cannot open pages for agents yet")
-    }
+    func prepare(_: LiveGrant, for _: WKWebView) async throws -> @MainActor () -> Void { throw refusal }
+
+    func apply(domains _: [String], signin _: [String], signinOpen _: Bool) async throws { throw refusal }
+
+    private var refusal: BrowserWire.Failure { .init(.failed, "this browser has no boundary and opens no pages") }
+}
+
+/// A dialog of the page. None is shown; each is answered at once the way that
+/// lets the page go on: an alert is dismissed, confirm gets no, prompt nothing,
+/// "leave this page?" yes.
+struct BrowserDialog: Equatable, Sendable {
+    enum Kind: String, Sendable { case alert, confirm, prompt, beforeUnload }
+    let kind: Kind
+    let text: String
 }
 
 /// One browser: a web view with its own cookies, kept in memory only, and one
 /// queue of calls. It belongs to one session or chat and is never reused: a
 /// closed one stays closed, the next has a new `id`.
+///
+/// Every grant gets a view of its own with an empty data store, so no login, page
+/// or request of an earlier grant reaches it. `webView` is therefore another
+/// object after a replacement, and the instance is `@Observable`: a view that
+/// shows `webView` reads the property and is updated. Never keep the web view.
 @MainActor
+@Observable
 final class BrowserInstance {
     let key: BrowserKey
     let id = UUID()
-    let webView: WKWebView
+    private(set) var webView: WKWebView
     private(set) var grant: LiveGrant?
     /// Why the browser is closed; nil while it is open.
     private(set) var closed: BrowserWire.Failure?
     /// The last page of the grant that was shown: what a reload after a crash opens.
-    private(set) var lastAllowedURL: URL?
+    @ObservationIgnored private(set) var lastAllowedURL: URL?
 
-    var boundary: BrowserBoundaryApplying?
+    @ObservationIgnored var boundary: BrowserBoundaryApplying?
     /// The second crash within `crashWindow`.
-    var onCrashedAgain: (() -> Void)?
+    @ObservationIgnored var onCrashedAgain: (() -> Void)?
     /// Opens a page after a crash (a seam for tests).
-    lazy var reload: (URL) -> Void = { [weak self] url in _ = self?.webView.load(URLRequest(url: url)) }
+    @ObservationIgnored lazy var reload: (URL) -> Void = { [weak self] url in _ = self?.webView.load(URLRequest(url: url)) }
 
     static let crashWindow: TimeInterval = 60
+    /// How many dialogs wait for `takeDialogs`, and how much of each: a page can
+    /// open them without end.
+    static let dialogLimit = 20
+    static let dialogTextLimit = 1000
 
     private let clock: () -> Date
-    private let navigation = BrowserInstanceNavigation()
-    private var lastCrash: Date?
-    private var waiting: [Call] = []
-    private var running: Call?
+    private let makeDataStore: () -> WKWebsiteDataStore
+    @ObservationIgnored private let navigation = BrowserInstanceNavigation()
+    @ObservationIgnored private var lastCrash: Date?
+    @ObservationIgnored private var dialogs: [BrowserDialog] = []
+    @ObservationIgnored private var waiting: [Call] = []
+    @ObservationIgnored private var running: Call?
 
-    init(key: BrowserKey, clock: @escaping () -> Date) {
+    init(
+        key: BrowserKey,
+        clock: @escaping () -> Date,
+        makeDataStore: @escaping () -> WKWebsiteDataStore = { .nonPersistent() }
+    ) {
         self.key = key
         self.clock = clock
-        let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = .nonPersistent()
-        webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 1280, height: 800), configuration: configuration)
+        self.makeDataStore = makeDataStore
+        webView = Self.view(makeDataStore(), navigation)
         navigation.owner = self
-        webView.navigationDelegate = navigation
-        if let blank = URL(string: "about:blank") { webView.load(URLRequest(url: blank)) }
     }
 
-    func install(_ grant: LiveGrant) {
+    /// A view for a new grant: an empty store, nothing shown, and every page
+    /// refused until a boundary takes it over.
+    func makeView() -> WKWebView { Self.view(makeDataStore(), navigation) }
+
+    private static func view(_ store: WKWebsiteDataStore, _ navigation: BrowserInstanceNavigation) -> WKWebView {
+        let view = WKWebView(
+            frame: CGRect(x: 0, y: 0, width: 1280, height: 800), configuration: BrowserLockdown.configuration(store)
+        )
+        view.allowsLinkPreview = false
+        view.navigationDelegate = navigation
+        if let blank = URL(string: "about:blank") { view.load(URLRequest(url: blank)) }
+        return view
+    }
+
+    /// Puts a grant into force in the view made for it. The old view stops, is
+    /// emptied and is dropped with its store.
+    func install(_ grant: LiveGrant, in view: WKWebView) {
         guard closed == nil else { return }
+        let old = webView
         self.grant = grant
+        (lastAllowedURL, dialogs) = (nil, [])
+        webView = view
+        Self.retire(old)
+    }
+
+    private static func retire(_ view: WKWebView) {
+        // Weak in the view, and a view without a delegate loads anything.
+        view.navigationDelegate = BrowserInstanceNavigation.refusing
+        view.uiDelegate = nil
+        view.stopLoading()
+        view.loadHTMLString("", baseURL: nil)
+        view.removeFromSuperview()
+    }
+
+    // MARK: - Dialogs
+
+    /// The boundary answered a dialog of the page.
+    func didDismiss(_ dialog: BrowserDialog) {
+        dialogs.append(.init(kind: dialog.kind, text: String(dialog.text.prefix(Self.dialogTextLimit))))
+        if dialogs.count > Self.dialogLimit { dialogs.removeFirst() }
+    }
+
+    /// The dialogs since the last call, oldest first. A command calls it before it
+    /// acts, to drop what is not its own, and after, for its answer.
+    func takeDialogs() -> [BrowserDialog] {
+        defer { dialogs = [] }
+        return dialogs
     }
 
     // MARK: - The queue
@@ -144,10 +212,7 @@ final class BrowserInstance {
         waiting = []
         running?.fail(reason)
         calls.forEach { $0.fail(reason) }
-        webView.navigationDelegate = nil
-        webView.stopLoading()
-        webView.loadHTMLString("", baseURL: nil)
-        webView.removeFromSuperview()
+        Self.retire(webView)
     }
 
     /// The page's process died. Once: the last page of the grant opens again.
@@ -188,15 +253,23 @@ private final class OneAnswer<T> {
     }
 }
 
+/// The delegate of a view no boundary has: nothing but the empty page opens.
 @MainActor
 private final class BrowserInstanceNavigation: NSObject, WKNavigationDelegate {
+    /// For views that are over; it lives as long as they can.
+    static let refusing = BrowserInstanceNavigation()
+
     weak var owner: BrowserInstance?
 
-    func webViewWebContentProcessDidTerminate(_: WKWebView) {
-        owner?.webContentProcessDidTerminate()
+    func webView(
+        _: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void
+    ) {
+        decisionHandler(navigationAction.request.url?.absoluteString == "about:blank" ? .allow : .cancel)
     }
 
-    func webView(_ webView: WKWebView, didCommit _: WKNavigation?) {
-        owner?.didShow(webView.url)
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        if webView === owner?.webView { owner?.webContentProcessDidTerminate() }
     }
 }

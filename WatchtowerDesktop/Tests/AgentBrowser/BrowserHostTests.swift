@@ -266,7 +266,7 @@ final class BrowserHostTests: XCTestCase {
 
     /// A failure half way: without the boundary there is no grant and no cookie.
     func testInstallGrantWithoutABoundaryInstallsNothing() async throws {
-        let host = try await started()
+        let host = try await started { $0.makeBoundary = { _ in NoBrowserBoundary() } }
         let client = try await space.client()
         let instance = try await client.ensure()
         let grant = try space.grant(.session(space.session), instance: instance, granted: ["allowed.example.com"])

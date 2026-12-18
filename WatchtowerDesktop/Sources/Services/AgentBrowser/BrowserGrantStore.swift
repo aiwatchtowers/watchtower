@@ -64,18 +64,36 @@ struct BrowserGrantStore: Sendable {
         }
     }
 
-    /// Replaces the hosts the owner allowed for signing in. Only a granted, live
-    /// row takes them: one that ended meanwhile throws `notLive`.
-    func setSigninDomains(grantID: Int64, _ hosts: [String]) throws {
-        let json = hosts.isEmpty ? "" : String(data: try JSONEncoder().encode(hosts), encoding: .utf8) ?? ""
-        let changed = try pool.write { db in
+    /// Adds a host the owner allowed for signing in, with its audit line (the
+    /// host, never an address or text of the page), and returns all of them. Only a
+    /// granted, live row takes one: a row that ended meanwhile throws `notLive`, and
+    /// nothing is written.
+    @discardableResult
+    func allowSignin(_ host: String, grantID: Int64, key: BrowserKey, at date: Date) throws -> [String] {
+        try pool.write { db in
+            let raw = try String.fetchOne(db, sql: """
+                SELECT signin_domains FROM browser_grants WHERE id = ? AND granted_at <> '' AND ended_at IS NULL
+                """, arguments: [grantID])
+            guard let raw else { throw StoreError.notLive }
+            var hosts = try Self.domains(raw)
+            if !hosts.contains(host) { hosts.append(host) }
+            try db.execute(
+                sql: "UPDATE browser_grants SET signin_domains = ? WHERE id = ?",
+                arguments: [String(data: try JSONEncoder().encode(hosts), encoding: .utf8), grantID]
+            )
+            // As Go's InsertBrowserAudit; a chat has no session.
+            var session: Int64 = 0
+            var chat: Int64?
+            switch key {
+            case let .session(id): session = id
+            case let .chat(id): chat = id
+            }
             try db.execute(sql: """
-                UPDATE browser_grants SET signin_domains = ?
-                WHERE id = ? AND granted_at <> '' AND ended_at IS NULL
-                """, arguments: [json, grantID])
-            return db.changesCount
+                INSERT INTO browser_audit (session_id, conversation_id, tool, host, bytes_out, ok, created_at)
+                VALUES (?, ?, 'owner_allow', ?, 0, 1, ?)
+                """, arguments: [session, chat, host, Self.stamp(date)])
+            return hosts
         }
-        guard changed == 1 else { throw StoreError.notLive }
     }
 
     // MARK: - Rules shared with Go

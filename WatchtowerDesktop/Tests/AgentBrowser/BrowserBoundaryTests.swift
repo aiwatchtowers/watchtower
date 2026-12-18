@@ -1,0 +1,353 @@
+import AppKit
+import WebKit
+import XCTest
+@testable import WatchtowerDesktop
+
+/// BROWSER-02: the page loads and contacts only the hosts the owner granted.
+@MainActor
+final class BrowserBoundaryTests: XCTestCase {
+    private var page: BoundaryFixture!
+
+    private let other = "http://other.example.net"
+    private let allowed = "http://allowed.example.com"
+
+    override func setUp() async throws { page = try await BoundaryFixture() }
+
+    override func tearDown() async throws {
+        page.end()
+        page = nil
+    }
+
+    // MARK: - Documents
+
+    func testNavigateOutsideRefused() async throws {
+        for url in [other + "/a", "https://notallowed.example.com/", "https://example.com/", "http://192.0.2.1/"] {
+            try await page.show("/start")
+            try page.go(url)
+            try await page.assertBlocked(try XCTUnwrap(BoundaryFixture.url(url).host()))
+            XCTAssertEqual(try page.boundary.blockedURL?.absoluteString, url)
+        }
+        for host in ["other.example.net", "notallowed", "192.0.2.1"] { page.assertNotContacted(host) }
+        XCTAssertEqual(page.proxy.requests, Array(repeating: "GET allowed.example.com/start", count: 4))
+    }
+
+    /// The same host on another port is another service.
+    func testOtherPortRefused() async throws {
+        for url in [allowed + ":8080/", "https://allowed.example.com:80/"] {
+            try page.go(url)
+            try await page.assertBlocked(String(url.drop { $0 != "/" }.dropFirst(2).dropLast()))
+            try await page.show("/start")
+        }
+        page.assertNotContacted(":8080")
+    }
+
+    func testRedirectOutsideBlocked() async throws {
+        page.proxy.serve("allowed.example.com/r", .redirect(other + "/landed"))
+        try page.go(allowed + "/r")
+        try await page.assertBlocked()
+        page.assertNotContacted()
+    }
+
+    func testJSLocationOutsideBlocked() async throws {
+        page.proxy.serve("allowed.example.com/js", .html("<script>location.href='\(other)/js'</script>"))
+        try page.go(allowed + "/js")
+        try await page.assertBlocked()
+        page.assertNotContacted()
+    }
+
+    func testMetaRefreshOutsideBlocked() async throws {
+        page.proxy.serve("allowed.example.com/m", .html("<meta http-equiv=refresh content='0;url=\(other)/m'>"))
+        try page.go(allowed + "/m")
+        try await page.assertBlocked()
+        page.assertNotContacted()
+    }
+
+    func testOwnerClickOutsideBlocked() async throws {
+        try await page.show("/links", "<a id=a href='\(other)/a' ping='\(other)/ping'>x</a>")
+        try page.boundary.ownerGestureAt = page.space.now
+        try await page.run("a.click()")
+        try await page.assertBlocked()
+        page.assertNotContacted()
+    }
+
+    func testFormPostOutsideBlocked() async throws {
+        page.proxy.serve("allowed.example.com/form", .html("""
+            <form id=f method=post action='\(other)/post'><input name=a value=b></form><script>f.submit()</script>
+            """))
+        try page.go(allowed + "/form")
+        try await page.assertBlocked()
+        page.assertNotContacted()
+    }
+
+    /// A frame stays empty; the page around it stays.
+    func testFrameOutsideBlocked() async throws {
+        page.proxy.serve("allowed.example.com/frame-redirect", .redirect(other + "/f2"))
+        try await page.show("/frames", "<iframe src='\(other)/f1'></iframe><iframe src='/frame-redirect'></iframe><iframe src='/in'></iframe>")
+        try await page.settle()
+        XCTAssertTrue(page.proxy.requests.contains("GET allowed.example.com/in"))
+        XCTAssertEqual(page.view.url?.path(), "/frames")
+        page.assertNotContacted()
+    }
+
+    func testNonHTTPSchemeRefused() async throws {
+        let file = page.space.dir + "/secret.html"
+        try Data("secret".utf8).write(to: URL(fileURLWithPath: file))
+        for (url, name) in [("file://\(file)", "file:"), ("data:text/html,hello", "data:"), ("about:srcdoc", "about:")] {
+            try await page.show("/start")
+            try page.go(url)
+            try await page.assertBlocked(name)
+        }
+        // From the page itself.
+        try await page.show("/start")
+        try await page.run("location.href = URL.createObjectURL(new Blob(['x'], {type: 'text/html'}))")
+        await eventually("the page is blocked") { (try? page.boundary.blockedURL) != nil }
+    }
+
+    /// Text in the blocked page is text.
+    func testBlockedPageShowsTheHostAsText() {
+        let html = BrowserBoundary.blockedPage("<img src=x>&")
+        XCTAssertTrue(html.contains("<span id=\"host\">&lt;img src=x&gt;&amp;</span>"), html)
+    }
+
+    // MARK: - Subresources
+
+    func testSubresourceOutsideBlocked() async throws {
+        page.proxy.serve("allowed.example.com/img-redirect", .redirect(other + "/redirected"))
+        page.proxy.serve("allowed.example.com/worker.js", .init(type: "text/javascript", body: """
+            fetch('\(other)/worker').catch(() => {}); new WebSocket('ws://other.example.net/worker-ws');
+            fetch('/worker-in');
+            """))
+        try await page.show("/sub", """
+            <img src='\(other)/img'><img src='/img-redirect'><script src='\(other)/script'></script>
+            <link rel=stylesheet href='\(other)/css'><link rel=preload as=image href='\(other)/preload'>
+            <link rel=prefetch href='\(other)/prefetch'><link rel=preconnect href='\(other)'>
+            <link rel=dns-prefetch href='\(other)'><object data='\(other)/object'></object>
+            <script>
+            fetch('\(other)/fetch').catch(() => {}); navigator.sendBeacon('\(other)/beacon', 'x');
+            new EventSource('\(other)/events'); new WebSocket('ws://other.example.net/ws');
+            new WebSocket('ws://allowed.example.com/ws-in'); new Worker('/worker.js');
+            </script>
+            """)
+        // The layer lets the granted host through, sockets and workers included.
+        await eventually("the granted host is reached") {
+            page.proxy.contacted("/ws-in") && page.proxy.contacted("/worker-in") && page.proxy.contacted("/img-redirect")
+        }
+        try await page.settle()
+        page.assertNotContacted()
+    }
+
+    /// `data:` and `blob:` contact nobody and pages need them.
+    func testInlineImagesLoad() async throws {
+        let pixel = "data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw=="
+        try await page.show("/inline", "<img id=i onload='this.alt=\"yes\"'><img id=b onload='this.alt=\"yes\"'>")
+        try await page.run("""
+            i.src='\(pixel)';
+            b.src=URL.createObjectURL(new Blob([Uint8Array.from(atob(i.src.split(',')[1]), c => c.charCodeAt(0))], {type: 'image/gif'}));
+            """)
+        for _ in 0..<100 {
+            if try await page.text("i.alt + b.alt") == "yesyes" { return }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTFail("the images did not load")
+    }
+
+    /// A video's playlist names the segments; WebKit's player loads them, not the page.
+    func testMediaPlaylistOutsideBlocked() async throws {
+        func playlist(_ url: String) -> BrowserProxy.Reply {
+            .init(type: "application/vnd.apple.mpegurl", body: "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\n\(url)\n#EXT-X-ENDLIST\n")
+        }
+        page.proxy.serve("allowed.example.com/in.m3u8", playlist(allowed + "/in.ts"))
+        page.proxy.serve("allowed.example.com/out.m3u8", playlist(other + "/out.ts"))
+        // Media loads only in a window; it is never put on the screen.
+        let window = page.window()
+        defer { window.close() }
+        try await page.show("/video", "<video muted autoplay src='/out.m3u8'></video><video muted autoplay src='/in.m3u8'></video>")
+        if BrowserRules.mediaIsChecked {
+            await eventually("a granted segment loads") { page.proxy.contacted("/in.ts") && page.proxy.contacted("/out.m3u8") }
+        }
+        try await page.settle()
+        page.assertNotContacted()
+    }
+
+    // MARK: - The spelling of a host
+
+    func testHostSpellingMatchesGrant() async throws {
+        try await page.install(["allowed.example.com", "xn--bcher-kva.example.net"])
+        for url in ["http://ALLOWED.EXAMPLE.COM./a", "http://Allowed.Example.Com/b", "http://sub.allowed.example.com/c",
+                    "http://xn--bcher-kva.example.net/d", "http://b\u{FC}cher.example.net/e", "http://user@allowed.example.com/f"] {
+            let path = String(url.suffix(2))
+            page.proxy.serve("allowed.example.com" + path, .html("<img src='/img\(path)'>"))
+            var parts = try XCTUnwrap(URLComponents(string: url))
+            parts.host = parts.host.flatMap { $0.allSatisfy(\.isASCII) ? $0 : BrowserDomain.key($0) }
+            try page.go(XCTUnwrap(parts.string))
+            await eventually("\(url) loads") { page.view.url?.path() == path && !page.view.isLoading }
+            XCTAssertNil(try page.boundary.blockedURL, url)
+        }
+        // As the page itself writes it.
+        try await page.show("/links", "<a id=a href='http://B\u{DC}CHER.example.net./g'>x</a>")
+        try await page.run("a.click()")
+        await eventually("the link opens") { page.view.url?.path() == "/g" }
+        XCTAssertEqual(page.proxy.requests.filter { !$0.contains("/img") }.count, 8)
+    }
+
+    // MARK: - Where the rules come from
+
+    func testRuleListCompiledFromDatabaseNotSocket() async throws {
+        let response = try await page.install(["allowed.example.com"], also: #","domains":["other.example.net"]"#)
+        XCTAssertNil(response.error)
+        try await page.show("/start", "<img src='\(other)/img'>")
+        try await page.settle()
+        try page.go(other + "/a")
+        try await page.assertBlocked()
+        page.assertNotContacted()
+    }
+
+    // MARK: - Windows, files, dialogs
+
+    func testPopupNeverOpensWindow() async throws {
+        let windows = NSApp.windows.count
+        try await page.show("/start", "<a id=a target=_blank href='/linked'>x</a>")
+        try await page.run("window.open('/opened')")
+        await page.shown(allowed + "/opened")
+        try await page.show("/start", "<a id=a target=_blank href='/linked'>x</a>")
+        try await page.run("a.click()")
+        await page.shown(allowed + "/linked")
+        XCTAssertEqual(NSApp.windows.count, windows)
+    }
+
+    /// The page stays: nothing took its place.
+    func testPopupOutsideRefused() async throws {
+        let windows = NSApp.windows.count
+        try await page.show("/start", "<a id=a target=_blank href='\(other)/linked'>x</a>")
+        try await page.run("window.open('\(other)/opened'); a.click(); window.open('about:blank')")
+        try await page.settle()
+        XCTAssertEqual(page.view.url?.path(), "/start")
+        XCTAssertNil(try page.boundary.blockedURL)
+        XCTAssertEqual(NSApp.windows.count, windows)
+        page.assertNotContacted()
+    }
+
+    func testDownloadRefused() async throws {
+        page.proxy.serve("allowed.example.com/zip", .init(type: "application/zip", body: "PK"))
+        page.proxy.serve("allowed.example.com/att", .init(headers: ["Content-Disposition": "Attachment; filename=a.html"], body: "x"))
+        try await page.show("/start", "<a id=a download href='/saved'>x</a>")
+        for path in ["/zip", "/att"] {
+            try page.go(allowed + path)
+            await eventually("\(path) was answered") { page.proxy.contacted(path) && !page.view.isLoading }
+            XCTAssertEqual(page.view.url?.path(), "/start")
+        }
+        try await page.run("a.click()")
+        try await page.settle()
+        XCTAssertFalse(page.proxy.contacted("/saved"))
+        XCTAssertEqual(page.view.url?.path(), "/start")
+    }
+
+    func testDialogNeverBlocksThePage() async throws {
+        try await page.show("/start")
+        XCTAssertEqual(page.instance.takeDialogs(), [])
+        let answers = try await page.text("[alert('one'), confirm('two?'), prompt('three?', 'x')].join('|')")
+        XCTAssertEqual(answers, "|false|")
+        XCTAssertEqual(page.instance.takeDialogs(), [
+            .init(kind: .alert, text: "one"), .init(kind: .confirm, text: "two?"), .init(kind: .prompt, text: "three?")
+        ])
+        XCTAssertEqual(page.instance.takeDialogs(), [], "each is told once")
+
+        try await page.run("for (let i = 0; i < 50; i++) alert(i + 'x'.repeat(5000))")
+        let kept = page.instance.takeDialogs()
+        XCTAssertEqual(kept.count, BrowserInstance.dialogLimit)
+        XCTAssertTrue(kept.last?.text.hasPrefix("49x") ?? false)
+        XCTAssertEqual(kept.last?.text.count, BrowserInstance.dialogTextLimit)
+    }
+
+    /// "Leave this page?" is answered with yes.
+    func testBeforeUnloadLetsThePageGo() async throws {
+        let window = page.window()
+        defer { window.close() }
+        try await page.show("/start", "<script>onmousedown = () => fetch('/clicked')</script>")
+        try page.click(in: window)
+        await eventually("the page is clicked") { page.proxy.contacted("/clicked") }
+        try await page.run("onbeforeunload = e => { e.preventDefault(); return 'stay' }")
+        let asks = NSSelectorFromString("_webView:runBeforeUnloadConfirmPanelWithMessage:initiatedByFrame:completionHandler:")
+        XCTAssertTrue(try page.boundary.responds(to: asks))
+        try await page.run("location.href = '/next'")
+        await page.shown(allowed + "/next")
+        XCTAssertEqual(page.instance.takeDialogs(), [.init(kind: .beforeUnload, text: "stay")])
+    }
+
+    // MARK: - Each layer alone
+
+    /// The content rules without the delegate: they stop every request, documents
+    /// included.
+    func testRulesAloneStopEveryPath() async throws {
+        let open = OpenDelegate()
+        page.view.navigationDelegate = open
+        page.proxy.serve("allowed.example.com/r", .redirect(other + "/redirect"))
+        let links = """
+            <form id=f method=post action='\(other)/post'></form><iframe src='\(other)/frame'></iframe>
+            <img src='\(other)/img'><script>fetch('\(other)/fetch').catch(() => {})</script>
+            """
+        for (count, script) in ["f.submit()", "location.href='/r'", "location.href='\(other)/js'"].enumerated() {
+            try await page.show("/sub", links)
+            try await page.settle()
+            try await page.run(script)
+            await eventually("\(script) fails") { open.failures == count + 1 }
+        }
+        XCTAssertFalse(page.proxy.requests.contains { $0.contains("other.example.net") }, "\(page.proxy.log)")
+        XCTAssertTrue(page.proxy.contacted("/r"))
+    }
+
+    /// The delegate without the rules: documents are stopped, subresources are not.
+    /// So both are needed.
+    func testDelegateAloneStopsDocumentsOnly() async throws {
+        page.view.configuration.userContentController.removeAllContentRuleLists()
+        try await page.show("/sub", "<iframe src='\(other)/frame'></iframe><img src='\(other)/img'>")
+        await eventually("the image loads") { page.proxy.contacted("/img") }
+        page.proxy.serve("allowed.example.com/r", .redirect(other + "/redirect"))
+        try page.go(allowed + "/r")
+        try await page.assertBlocked()
+        XCTAssertEqual(page.proxy.requests.filter { $0.contains("other.example.net") }, ["GET other.example.net/img"])
+    }
+
+    // MARK: - Side doors
+
+    /// The page is a secure one, where WebKit offers all it has.
+    func testSideDoorsAreClosed() async throws {
+        page.view.loadHTMLString("<p>x</p>", baseURL: try BoundaryFixture.url("https://allowed.example.com/"))
+        await eventually("the page is shown") { page.view.url?.host() == "allowed.example.com" && !page.view.isLoading }
+        let secure = try await page.text("isSecureContext")
+        XCTAssertEqual(secure, "true")
+        let found = try await page.text("""
+            ['serviceWorker' in navigator, typeof SharedWorker, typeof WebTransport, typeof RTCPeerConnection,
+             typeof webkitRTCPeerConnection, typeof RTCDataChannel].join()
+            """)
+        XCTAssertEqual(found, "false,undefined,undefined,undefined,undefined,undefined")
+        XCTAssertNil(BrowserLockdown.failure(in: page.view.configuration.preferences))
+        XCTAssertFalse(page.view.configuration.preferences.javaScriptCanOpenWindowsAutomatically)
+    }
+
+    func testRulesRefuseADomainNoHostMatches() {
+        XCTAssertNotNil(BrowserRules.json(["allowed.example.com"], blockMedia: false))
+        for domain in ["", "Allowed.example.com", "allowed.example.com.", "a/b.example.com", ".*", "b\u{FC}cher.example.com"] {
+            XCTAssertNil(BrowserRules.json([domain], blockMedia: false), domain)
+        }
+        XCTAssertTrue(BrowserRules.json([], blockMedia: true)?.contains(#""resource-type":["media"]"#) ?? false)
+    }
+
+    /// No list of a grant stays on disk, nor one a crash left there.
+    func testNoRuleListStaysOnDisk() async throws {
+        let store = try XCTUnwrap(WKContentRuleListStore.default())
+        let json = try XCTUnwrap(BrowserRules.json(["allowed.example.com"], blockMedia: false))
+        _ = try await store.compileContentRuleList(forIdentifier: "grant-0-left", encodedContentRuleList: json)
+        await BrowserRules.clean()
+        let left = await store.availableIdentifiers() ?? []
+        XCTAssertEqual(left.filter { $0.hasPrefix("grant-") }, [])
+    }
+}
+
+/// Lets every navigation through and counts those that failed.
+@MainActor
+private final class OpenDelegate: NSObject, WKNavigationDelegate {
+    private(set) var failures = 0
+
+    func webView(_: WKWebView, didFailProvisionalNavigation _: WKNavigation?, withError _: Error) { failures += 1 }
+}

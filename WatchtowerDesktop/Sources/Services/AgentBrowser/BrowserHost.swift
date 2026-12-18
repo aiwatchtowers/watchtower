@@ -37,7 +37,9 @@ final class BrowserHost {
     /// The seams tests and later parts replace.
     struct Parts {
         var handler: BrowserCommandHandler?
-        var makeBoundary: (BrowserInstance) -> BrowserBoundaryApplying = { _ in NoBrowserBoundary() }
+        /// Nil: the real one.
+        var makeBoundary: ((BrowserInstance) -> BrowserBoundaryApplying)?
+        var makeDataStore: () -> WKWebsiteDataStore = { .nonPersistent() }
         var peerUID: @Sendable (Int32) -> uid_t? = BrowserSocketServer.peerUID
         var helloTimeout: TimeInterval = BrowserWire.helloTimeout
         var timing = Timing()
@@ -360,8 +362,8 @@ final class BrowserHost {
         guard server != nil else { throw BrowserWire.Failure(.closed, "Watchtower is quitting") }
         try Task.checkCancellation()
         if let instance = instances[key] { return instance }
-        let instance = BrowserInstance(key: key, clock: clock)
-        instance.boundary = parts.makeBoundary(instance)
+        let instance = BrowserInstance(key: key, clock: clock, makeDataStore: parts.makeDataStore)
+        instance.boundary = parts.makeBoundary?(instance) ?? BrowserBoundary(instance: instance, store: store, clock: clock)
         let id = instance.id
         instance.onCrashedAgain = { [weak self] in self?.crashed(key, id) }
         instances[key] = instance
@@ -433,18 +435,21 @@ final class BrowserHost {
             // The CLI may write into it after every answer.
             try folders.create(id)
             if id == current { return .object([:]) }
-            // The steps that can fail come first, the cookies of the old grant go last.
+            // All that waits or fails happens to a new view, aside; the page in force
+            // goes on meanwhile. Then the new view takes its place in one step.
+            let view = instance.makeView()
+            let putInForce: @MainActor () -> Void
             do {
                 guard let boundary = instance.boundary else { throw BrowserWire.Failure(.failed, "the browser has no boundary") }
-                try await boundary.apply(domains: domains, signin: [], signinOpen: false)
+                putInForce = try await boundary.prepare(grant, for: view)
+                await Self.installCookies(arguments.cookies ?? [], of: grant, in: view.configuration.websiteDataStore)
                 if let closed = instance.closed { throw closed }
             } catch {
                 Self.remove(id, folders)
                 throw error
             }
-            await Self.installCookies(arguments.cookies ?? [], of: grant, in: instance.webView.configuration.websiteDataStore)
-            if let closed = instance.closed { throw closed }
-            instance.install(grant)
+            putInForce()
+            instance.install(grant, in: view)
             self.owed[owner] = id
             if let current { self.over.insert(current) }
             Task { await self.settle() }
@@ -453,12 +458,11 @@ final class BrowserHost {
         }
     }
 
-    /// Empties the jar and puts in the cookies of the granted hosts. The newer
-    /// grant decides the logins: none of an earlier one stays, not even on a host
-    /// both cover.
+    /// Puts the cookies of the granted hosts into the empty jar of a new view. The
+    /// newer grant decides the logins: none of an earlier one is there, not even on
+    /// a host both cover.
     private static func installCookies(_ cookies: [BrowserCookie], of grant: LiveGrant, in data: WKWebsiteDataStore) async {
         let jar = data.httpCookieStore
-        for old in await jar.allCookies() { await jar.deleteCookie(old) }
         var invalid = 0
         for cookie in cookies where grant.covers(host: BrowserCookie.host(cookie.domain)) {
             if let cookie = cookie.http { await jar.setCookie(cookie) } else { invalid += 1 }
