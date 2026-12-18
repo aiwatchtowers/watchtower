@@ -418,7 +418,7 @@ final class DatabaseEncryptionStepTests: XCTestCase {
                 calls.append("stopDaemon")
                 await box.step?.terminateForQuit()
             },
-            sleep: { _ in },
+            sleep: { await LaunchStepSleeper.instant($0) },
             log: { _ in }
         )
         box.step = step
@@ -492,7 +492,7 @@ final class DatabaseEncryptionStepTests: XCTestCase {
         let step = DatabaseEncryptionStep(
             cli: FakeEncryptionCLI(calls: LaunchStepRecorder(), result: .success(.fixture()), child: child),
             stopDaemon: {},
-            sleep: { _ in },
+            sleep: { await LaunchStepSleeper.instant($0) },
             log: { [logs] in logs.append($0) }
         )
         child.exit(status: status, stdout: stdout, stderr: stderr)
