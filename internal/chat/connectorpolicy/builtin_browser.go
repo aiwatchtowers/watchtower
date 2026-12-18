@@ -1,11 +1,14 @@
 package connectorpolicy
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 
+	"watchtower/internal/chatsandbox"
 	"watchtower/internal/shellread"
 )
 
@@ -25,8 +28,13 @@ var selfBinary = os.Executable
 // browserCallAllowed is the one exception to Watchtower's own CLI always
 // getting the card (#3215 spec §9.2): a line that is exactly one plain
 // browser verb, names no secret, and runs a program the chat could not have
-// written. False leaves the line to decideBash's usual course.
+// written. Only in a chat whose child carries its conversation id: another
+// run would act as whatever its environment names. False leaves the line to
+// decideBash's usual course.
 func (b *BuiltinContext) browserCallAllowed(line string) bool {
+	if b.ConversationID <= 0 {
+		return false
+	}
 	self, err := selfBinary()
 	if err != nil {
 		self = ""
@@ -63,7 +71,7 @@ func (b *BuiltinContext) browserVerbLine(line, self string) bool {
 		}
 	}
 	if prog == "watchtower" {
-		return b.bareWatchtowerSafe()
+		return b.bareIsSelf(self)
 	}
 	return b.isSelf(prog, self)
 }
@@ -99,48 +107,98 @@ func cutProgram(line string) (prog, rest string, ok bool) {
 }
 
 // isSelf reports prog as a clean absolute path of the running binary that
-// the chat cannot write without a card.
+// the chat cannot repoint or write without a card.
 func (b *BuiltinContext) isSelf(prog, self string) bool {
 	if !filepath.IsAbs(self) || !filepath.IsAbs(prog) || filepath.Clean(prog) != prog {
 		return false
 	}
 	p, ok := b.ownersProgram(prog)
 	s := b.locate(self)
-	return ok && s.err == nil && p.resolved == s.resolved
+	return ok && s.err == nil && p == s.resolved
 }
 
-// bareWatchtowerSafe reports that the shell's search for a bare "watchtower"
-// along the child's PATH meets no folder the chat can write without a card,
-// up to and including the program found. The chat's own folder is searched
-// only when PATH names it. Found nowhere is safe: nothing runs.
-func (b *BuiltinContext) bareWatchtowerSafe() bool {
+// bareIsSelf reports that the first "watchtower" a search of the child's PATH
+// finds is the running binary, and that no folder searched up to it is one
+// the chat can write without a card. The chat's own folder is searched only
+// when PATH names it. Found nowhere is let through: nothing runs.
+//
+// The PATH is childPATH's, the one the child is started with. Claude Code
+// 2.1.352 runs a Bash command after sourcing its shell snapshot, whose last
+// line exports that same PATH over whatever the owner's rc files set. When
+// no snapshot could be made (an rc file that exits or hangs) it starts a
+// login shell instead, whose PATH can differ; a snapshot also keeps the rc
+// files' aliases and functions. Neither is visible here.
+func (b *BuiltinContext) bareIsSelf(self string) bool {
 	if relativePATH() {
 		return false
 	}
 	for _, dir := range strings.Split(childPATH(), ":") {
-		p, ok := b.ownersProgram(strings.TrimSuffix(dir, "/") + "/watchtower")
+		prog := filepath.Join(dir, "watchtower")
+		if strings.TrimSuffix(dir, "/")+"/watchtower" != prog {
+			return false // "..": Join would drop what the shell walks
+		}
+		p, ok := b.ownersProgram(prog)
 		if !ok {
 			return false
 		}
-		if info, err := os.Stat(p.resolved); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0 {
-			return true
+		info, err := os.Stat(p)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+		case err != nil:
+			return false
+		case info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0:
+			return b.isSelf(prog, self)
 		}
 	}
 	return true
 }
 
-// ownersProgram places the program file p, refused when the chat may write it
-// or its folder without a card: through a link into the chat's folder the
-// file itself may be a link the chat can replace.
-func (b *BuiltinContext) ownersProgram(p string) (spot, bool) {
-	dir, s := b.locate(filepath.Dir(p)), b.locate(p)
-	return s, dir.err == nil && s.err == nil && !b.chatWritable(dir) && !b.chatWritable(s)
+// ownersProgram walks the program path p to its end, refused when the chat
+// may write any step of the way without a card: the folders, every link
+// between them (the chat could repoint it) and the file itself.
+func (b *BuiltinContext) ownersProgram(p string) (resolved string, ok bool) {
+	s := b.locate(p)
+	if s.err != nil || b.chatWritable(s.lexical) {
+		return "", false
+	}
+	_, visited, err := chatsandbox.WalkVisited(p, b.homes(), b.trusted()...)
+	if err != nil || slices.ContainsFunc(visited, b.chatWritable) {
+		return "", false
+	}
+	return s.resolved, true
 }
 
-// chatWritable reports a placed path the chat's file tools may write without
-// a card, under either spelling.
-func (b *BuiltinContext) chatWritable(s spot) bool {
-	return slices.ContainsFunc([]string{s.lexical, s.resolved}, func(p string) bool {
-		return b.inScope(p) || b.ruleCovers("Edit", p)
+// chatWritable reports a path that is, or lies in, a folder the chat's file
+// tools may write without a card: its own folders and an owner's Edit rules.
+// Unlike inScope it refuses, so it matches wide: either spelling, any case,
+// and the same folder on disk under another name (a Unicode form). p's
+// parents are not looked at; the caller asks about each step it walks.
+func (b *BuiltinContext) chatWritable(p string) bool {
+	var dirs []string
+	for _, d := range b.trusted() {
+		dirs = append(dirs, d, b.resolveDir(d))
+	}
+	for _, r := range b.Rules {
+		if r.Tool == "Edit" && filepath.IsAbs(r.Pattern) {
+			s := b.locate(r.Pattern)
+			dirs = append(dirs, s.lexical)
+			if s.err == nil {
+				dirs = append(dirs, s.resolved)
+			}
+		}
+	}
+	return slices.ContainsFunc(dirs, func(d string) bool {
+		return chatsandbox.Within(chatsandbox.Lexical(p), d, true) || b.sameFile(p, d)
 	})
+}
+
+// sameFile reports p and d as one existing file; a protected path is not
+// touched.
+func (b *BuiltinContext) sameFile(p, d string) bool {
+	if b.untouchable(p) || b.untouchable(d) {
+		return false
+	}
+	pi, perr := os.Lstat(p)
+	di, derr := os.Lstat(d)
+	return perr == nil && derr == nil && os.SameFile(pi, di)
 }

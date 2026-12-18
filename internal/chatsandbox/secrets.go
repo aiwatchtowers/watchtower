@@ -222,7 +222,7 @@ func WithAliases(list []SecretPath, homes []string, allowed ...string) []SecretP
 		var r string
 		found := false
 		if d != "" {
-			if w, err := walkFrom(d, base, homes, allowed, true); err == nil {
+			if w, err := walkFrom(d, base, homes, allowed, true, nil); err == nil {
 				r, found = w, true
 			}
 		}
@@ -486,6 +486,19 @@ func Walk(path string, homes []string, allowed ...string) (string, error) {
 	return walk(path, homeSpellings(homes), Exempt(allowed, homes), false)
 }
 
+// WalkVisited is Walk that also lists every place it looked at, in order:
+// each folder and link on the way, spelled physically, what a link leads
+// through included, and a missing tail as one path. A decision that trusts
+// where a path ends asks them who may replace a step of it.
+func WalkVisited(path string, homes []string, allowed ...string) (resolved string, visited []string, err error) {
+	if !filepath.IsAbs(path) {
+		return filepath.Clean(path), nil, nil
+	}
+	resolved, err = walkFrom("/", path, homeSpellings(homes), Exempt(allowed, homes), false,
+		func(p string) { visited = append(visited, p) })
+	return resolved, visited, err
+}
+
 // walk is Walk against homes spelled both ways and allowed already scoped
 // by Exempt. fold matches allowed case-insensitively: only for alias
 // discovery, where a wider walk can only find more secrets (R-R).
@@ -493,12 +506,13 @@ func walk(path string, homes, allowed []string, fold bool) (string, error) {
 	if !filepath.IsAbs(path) {
 		return filepath.Clean(path), nil
 	}
-	return walkFrom("/", path, homes, allowed, fold)
+	return walkFrom("/", path, homes, allowed, fold, nil)
 }
 
 // walkFrom walks path's components starting at cur, a folder already
-// walked (physical, absolute).
-func walkFrom(cur, path string, homes, allowed []string, fold bool) (string, error) {
+// walked (physical, absolute). visit, when set, is told each place looked at
+// (WalkVisited).
+func walkFrom(cur, path string, homes, allowed []string, fold bool, visit func(string)) (string, error) {
 	// inside reports a protected p within an allowed folder: it may be
 	// touched and may be where the walk ends.
 	inside := func(p string) bool {
@@ -550,6 +564,9 @@ func walkFrom(cur, path string, homes, allowed []string, fold bool) (string, err
 		if refused(next) {
 			return "", ErrProtected
 		}
+		if visit != nil {
+			visit(next)
+		}
 		info, err := os.Lstat(next)
 		if errors.Is(err, fs.ErrNotExist) {
 			rest := []string{next}
@@ -561,6 +578,9 @@ func walkFrom(cur, path string, homes, allowed []string, fold bool) (string, err
 			}
 			if c.fromLink {
 				return "", ErrDangling
+			}
+			if visit != nil {
+				visit(filepath.Join(rest...))
 			}
 			return landed(foldFirmlink(filepath.Join(rest...), homes))
 		}

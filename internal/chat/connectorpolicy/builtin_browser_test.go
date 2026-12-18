@@ -226,6 +226,27 @@ func TestBashRules_CompoundBrowserVerbWritableProgram(t *testing.T) {
 	outBin, outDir := filepath.Join(h.repo, "bin"), filepath.Join(h.home, "out")
 	putLink(t, ruled, filepath.Join(outBin, "watchtower"))
 	symlink(t, outBin, outDir)
+	// The middle hop is the chat's: a file link and a folder link.
+	midFile, midDir := filepath.Join(h.home, "midfile"), filepath.Join(h.home, "middir")
+	putLink(t, filepath.Join(outBin, "watchtower"), filepath.Join(midFile, "watchtower"))
+	putLink(t, clean, filepath.Join(h.repo, "hop"))
+	symlink(t, filepath.Join(h.repo, "hop"), midDir)
+	// The workbench's folder in another case and another Unicode form.
+	upper := filepath.Join(h.home, "src", "ACME", "bin")
+	cafe := filepath.Join(h.home, "src", "caf\u00e9")
+	putLink(t, ruled, filepath.Join(cafe, "watchtower"))
+	// An unrelated program, and a file that does not run, in the owner's folders.
+	stray, plain := filepath.Join(h.home, "stray"), filepath.Join(h.home, "plain")
+	putProgram(t, filepath.Join(stray, "watchtower"))
+	if err := os.Mkdir(plain, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(plain, "watchtower"), "x")
+	ruleLink := filepath.Join(h.home, "rulelink")
+	symlink(t, clean, ruleLink)
+	selfLink := filepath.Join(h.home, "selflink")
+	putLink(t, ruled, filepath.Join(selfLink, "watchtower"))
+	pinSelf(t, ruled)
 	for _, tc := range []struct {
 		name, path string
 		rules      []db.ChatToolRule
@@ -240,6 +261,17 @@ func TestBashRules_CompoundBrowserVerbWritableProgram(t *testing.T) {
 		{"a link into the chat's folder", into + ":" + clean, nil, false},
 		{"a program linked into the chat's folder", linked, nil, false},
 		{"a link of the chat's back out", outDir, nil, false},
+		{"a link through a file link of the chat's", midFile, nil, false},
+		{"a link through a folder link of the chat's", midDir, nil, false},
+		{"the chat's folder in another case", upper, nil, false},
+		{"an Edit rule's folder in another case", clean, []db.ChatToolRule{rule("Edit", filepath.Join(h.home, "CLEAN"))}, false},
+		{"an Edit rule's missing folder in another case", filepath.Join(h.home, "soon") + ":" + clean, []db.ChatToolRule{rule("Edit", filepath.Join(h.home, "SOON"))}, false},
+		{"an Edit rule on a link to the folder", clean, []db.ChatToolRule{rule("Edit", ruleLink)}, false},
+		{"an unrelated program first", stray + ":" + clean, nil, false},
+		{"an unrelated program after the found one", clean + ":" + stray, nil, true},
+		{"a link to the running binary", selfLink, nil, true},
+		{"a file that does not run, then the running binary", plain + ":" + clean, nil, true},
+		{"a file that does not run, then the chat's folder", plain + ":" + h.repo, nil, false},
 		{"an Edit rule's folder", tools + ":" + clean, []db.ChatToolRule{rule("Edit", tools)}, false},
 		{"a relative entry", "node_modules/.bin:" + clean, nil, false},
 		{"an empty entry", clean + ":", nil, false},
@@ -260,8 +292,27 @@ func TestBashRules_CompoundBrowserVerbWritableProgram(t *testing.T) {
 	pinSelf(t, ruled)
 	wantBrowserAllowed(t, ruled, h.policy(h.repo).Decide(bash(ruled+" browser read")))
 	wantNoKeys(t, ruled, h.policy(h.repo, rule("Edit", clean)).Decide(bash(ruled+" browser read")))
-	back := filepath.Join(outDir, "watchtower") + " browser read"
-	wantNoKeys(t, back, h.policy(h.repo).Decide(bash(back)))
+	for _, dir := range []string{outDir, midFile, midDir, upper} {
+		line := filepath.Join(dir, "watchtower") + " browser read"
+		wantNoKeys(t, line, h.policy(h.repo).Decide(bash(line)))
+	}
+	pinChildPATH(t, filepath.Join(h.home, "src", "cafe\u0301"))
+	wantNoKeys(t, "another Unicode form", h.policy(cafe).Decide(bash(line)))
 	selfBinary = func() (string, error) { return "", os.ErrNotExist }
 	wantNoKeys(t, ruled, h.policy(h.repo).Decide(bash(ruled+" browser read")))
+}
+
+// The exception is for a chat whose child carries its conversation id: a
+// one-shot run inherits its environment and would drive the browser of the
+// terminal session it was started from.
+func TestBashRules_CompoundBrowserVerbNeedsConversation(t *testing.T) {
+	h := newBuiltinHome(t)
+	bin := browserBin(t, h)
+	p := h.policy(h.repo)
+	for _, line := range []string{"watchtower browser read", "'" + bin + "' browser read"} {
+		p.Builtin.ConversationID = 1
+		wantBrowserAllowed(t, line, p.Decide(bash(line)))
+		p.Builtin.ConversationID = 0
+		wantNoKeys(t, line, p.Decide(bash(line)))
+	}
 }

@@ -29,6 +29,10 @@ import (
 // Builtin keeps the claude.ai-only table: every built-in but the publish-dir
 // file tools and Artifact is denied.
 type BuiltinContext struct {
+	// ConversationID is the chat the child's environment names (the warm
+	// session's chat.ConversationEnv). 0 = none, as for a one-shot run, which
+	// inherits its environment: the browser verbs then keep their card.
+	ConversationID int64
 	// Cwd is the chat's folder: reads inside it need no card. "" places no
 	// relative path (a relative path is then refused).
 	Cwd string
