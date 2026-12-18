@@ -126,7 +126,13 @@ package enum AgentToolsContract {
             + "bound to a workbench leave it out or pass that id; another workbench's id is refused."
     ]
 
-    private static let mainTools = mainWriteTools + [saveAutomationTool]
+    private static let mainTools = mainWriteTools + [saveAutomationTool, browserRequestTool]
+
+    /// browser_request's line on main and target. The block is the same for every provider, and only a Claude chat
+    /// has the tool.
+    private static let browserRequestTool = "- browser_request, when you have it: ask the owner to let you "
+        + "browse sites with `watchtower browser`. It is no proposal: it waits for the owner's answer on its card, "
+        + "then says what is allowed."
 
     /// save_automation's line on main and automation_editor (Automations P3, spec 2026-10-14 §11).
     private static let saveAutomationTool = "- save_automation — propose saving an automation recipe: draft and "

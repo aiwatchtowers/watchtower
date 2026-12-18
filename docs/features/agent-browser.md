@@ -33,6 +33,30 @@ Registrable domain plus subdomains; IP addresses refused; default ports only. A 
 
 `browser_logins` holds one row per registrable domain (storage state JSON) in the encrypted database. `browser_close(save_logins)` saves only a domain whose saved login the grant loaded (or a sign-in saved) and whose cookies the browser holds: a grant answered *Allow, no cookies* (or with Other alone) never overwrites a saved login, and a domain the browser holds nothing for keeps its row. The child gets the merged state through a 0600 `wt-browser-state-*` temp file, held while it runs, removed on stop, swept after a crash. Sign-in (`browser_login`) opens a visible window bound to its grant; Done saves the domain's row; a window the owner closed never overwrites a saved login, and Done after it keeps the saved one. Import from Chrome or Firefox runs only when the owner picked it, only from the owner's own profiles; the Keychain read asks only for `Chrome Safe Storage` (PLANUSAGE-01's one exemption). A failed import keeps the saved logins and goes on.
 
+## The WebKit browser's request (`browser_request`, #3215)
+
+The WebKit browser replaces the engine above; until that engine is removed both run side by side (`mcp --browser` is its own MCP server and has no tool of this name).
+
+`browser_request(hosts, reason)` (`internal/tools/browser_request.go`, flow in `internal/agentbrowser/request.go`) files the owner's question and waits for the answer. It is a read tool: what it files is the question itself, so there is no proposal before it and no trust to grant. It is in the registry next to the workbench tools, always on the workbench surface, and on `main` and `target` only for a server started with `mcp --chat --chat-browser`, which `claudeSessionOptions` passes when the chat has its built-ins: a Codex chat has no shell for `watchtower browser`. The chat's mcp-config gives the watchtower server a 20 min tool timeout, longer than the card.
+
+| Caller | Files | Waits | Nobody answered | Call stopped |
+|---|---|---|---|---|
+| workbench session | an owner ask | 2 min | "waits for the owner, ask #N"; the next call takes the ask over | the ask stays |
+| Claude chat | a `browser_grant` card | 15 min (`chat.GateApprovalTimeout`) | the card is closed, "not answered within 15 minutes; ask again when needed" | the card is withdrawn |
+
+- **Cards.** `browser_grant` and `browser_signin` (`watchtower browser login` in a chat) are `agent_actions` rows with args `{"hosts", "reason", "instance_key": "chat:N"}`. Only `internal/agentbrowser` files them (`Tool.OwnerCard`: no surface lists them, `Propose` refuses them, they can never be trusted). The owner answers with `watchtower actions approve <id> --patch '{"answer": <the asks.Answer JSON>}'`; an approve without an answer is refused and the row stays pending; Reject is the refusal. The same BROWSER-04 check runs on the reader's side: an answer not marked as the owner's is refused.
+- **One open question per instance.** The ask or card and its `browser_grants` row are one transaction. A request that finds this instance's unanswered row waits on that one. A row whose answer is dead (declined, withdrawn, Watchman's) is ended first.
+- **An older grant stays in force** until a newer one is answered. A refused newer one changes nothing; an allowed one replaces the older whole (highest id wins), so the agent lists every site it still needs. Go never ends a granted row: the Desktop ends the replaced one once the newer is installed.
+- The workbench's switch is read at each call, so turning it on needs no new session.
+
+| Race | Who wins |
+|---|---|
+| two requests of one instance | the first commit files; the other gets its row |
+| the card's expiry or a stop, and the owner's answer | whoever settles the pending card first; an answer that was first counts |
+| two readers of one answer | one writes the decision (`SetBrowserGrantDecision`) and installs; the other reads it |
+| Watchtower closes or restarts during the wait | the call ends with the closed or restarted message; the Desktop's sweep ends the rows of the old instance |
+| the chat's process is killed | the card and row stay; the next request takes them over |
+
 ## Writers and who wins
 
 | Data | Writers | Race |

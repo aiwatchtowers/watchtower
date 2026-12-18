@@ -106,7 +106,9 @@ func callBrowser(cmd *cobra.Command, verb string, args agentbrowser.VerbArgs) (a
 	if err != nil {
 		return agentbrowser.Result{}, err
 	}
-	return agentbrowser.Run(ctx, agentbrowser.Deps{DB: database, Dial: browserDial, Cwd: cwd, PID: os.Getpid()}, key, verb, args)
+	installApprovalHook(cfg, database) // login files a chat's sign-in card
+	return agentbrowser.Run(ctx, agentbrowser.Deps{DB: database, Dial: browserDial, Cwd: cwd, PID: os.Getpid(),
+		SigninCard: agentbrowser.ChatSigninCard(database)}, key, verb, args)
 }
 
 // printBrowserJSON prints a verb's answer, or its refusal as code and

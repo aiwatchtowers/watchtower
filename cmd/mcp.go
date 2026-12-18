@@ -141,8 +141,11 @@ var (
 	// no context names (the "New automation" chat's), the hint of
 	// tools.ResolveChatWorkbench.
 	mcpFlagChatWorkbench int64
-	mcpFlagWorkbench     int64
-	mcpFlagAgent         string
+	// mcpFlagChatBrowser is `--chat-browser`: the chat is Claude's, which has
+	// the shell `watchtower browser` runs in (claudeSessionOptions).
+	mcpFlagChatBrowser bool
+	mcpFlagWorkbench   int64
+	mcpFlagAgent       string
 	// mcpFlagAutomationRun / mcpFlagAutomationTools bind `--chat --surface
 	// automation` to one automation run's agent() call and the tools it asked
 	// for (mcpAutomationOptions).
@@ -168,6 +171,7 @@ func init() {
 	mcpCmd.Flags().StringVar(&mcpFlagContextID, "context-id", "", "chat context id for --chat")
 	mcpCmd.Flags().Int64Var(&mcpFlagChatProject, "chat-project", 0, "chat project for --chat: search_knowledge prefers its pinned sources")
 	mcpCmd.Flags().Int64Var(&mcpFlagChatWorkbench, chatWorkbenchFlag, 0, "workbench for --chat when the chat's context names none (the New automation chat's): its workbench tools act there")
+	mcpCmd.Flags().BoolVar(&mcpFlagChatBrowser, "chat-browser", false, "offer browser_request on --chat's main and target surfaces (a Claude chat)")
 	mcpCmd.Flags().Int64Var(&mcpFlagAutomationRun, "automation-run", 0, "--surface automation: the running automation run whose agent() child this server serves")
 	mcpCmd.Flags().StringVar(&mcpFlagAutomationReadyFile, "automation-ready-file", "", "--surface automation: a file created once the server accepted the run's binding and serves")
 	mcpCmd.Flags().StringSliceVar(&mcpFlagAutomationTools, "automation-tools", nil, "--surface automation: the tools the agent() call asked for (comma-separated)")
@@ -240,6 +244,9 @@ func checkMCPModeFlags() error {
 	if mcpFlagChatWorkbench != 0 && !mcpFlagChat {
 		return errors.New("--" + chatWorkbenchFlag + " requires --chat")
 	}
+	if mcpFlagChatBrowser && !mcpFlagChat {
+		return errors.New("--chat-browser requires --chat")
+	}
 	if err := checkChatWorkbenchFlag(mcpFlagChatWorkbench); err != nil {
 		return err
 	}
@@ -281,7 +288,7 @@ func mcpChatOptions(cfg *config.Config, database *db.DB, turn string, turnFunc f
 	if err != nil {
 		return nil, err
 	}
-	return []internalmcp.ServerOption{internalmcp.WithRegistry(buildToolRegistry(cfg, database), binding)}, nil
+	return []internalmcp.ServerOption{internalmcp.WithRegistry(buildToolRegistryFor(cfg, database, mcpFlagChatBrowser), binding)}, nil
 }
 
 // checkedChatBinding is the chat binding the flags name, checked against the

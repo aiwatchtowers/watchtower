@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strconv"
 	"time"
 
@@ -259,11 +260,16 @@ func sessionToolBinding(w sessionWiring) tools.Binding {
 // web search), and every external tool QC-02 denies hidden outright.
 func claudeSessionOptions(w sessionWiring, ext []ai.ExternalMCPServer) chat.ClaudeOptions {
 	builtins := ai.SessionBuiltins(false)
+	mcpArgs := w.mcpArgs
+	if ai.ChatBuiltinsOn() { // the browser's verbs run in the chat's shell
+		// A copy: a Codex chat's server gets w.mcpArgs too.
+		mcpArgs = append(slices.Clone(mcpArgs), "--chat-browser")
+	}
 	return chat.ClaudeOptions{
 		Binary:          claude.FindBinary(w.cfg.ClaudePath),
 		Model:           w.model,
 		SystemPrompt:    ai.WithExternalDataRule(w.prompt, ext),
-		MCPConfig:       ai.ChatMCPConfig(cmp.Or(w.mcpDBPath, w.dbPath), w.mcpArgs, ext),
+		MCPConfig:       ai.ChatMCPConfig(cmp.Or(w.mcpDBPath, w.dbPath), mcpArgs, ext),
 		Tools:           builtins.Tools,
 		AllowedTools:    ai.AllowedTools(ext) + "," + builtins.PreAllowed,
 		DisallowedTools: ai.WithExternalDisallowed(builtins.Disallowed, ext),

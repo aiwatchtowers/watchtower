@@ -71,9 +71,11 @@ type Result struct {
 }
 
 // SigninFiler files the sign-in card of chat key for host and returns its
-// ref, "action:<agent_actions id>". Workbench sessions do not use it: their
-// sign-in is an owner ask this package files ("ask:<owner_asks id>").
-type SigninFiler func(ctx context.Context, key, host string) (string, error)
+// ref, "action:<agent_actions id>", and whether this call filed it (else it
+// took over one that still waits): ChatSigninCard. Workbench sessions do not
+// use it: their sign-in is an owner ask this package files
+// ("ask:<owner_asks id>").
+type SigninFiler func(ctx context.Context, key, host string) (ref string, filed bool, err error)
 
 // Deps are what the verbs run on.
 type Deps struct {
@@ -196,26 +198,35 @@ func (c *call) reach(ctx context.Context) (db.BrowserGrant, error) {
 	if err := c.switchOn(ctx); err != nil {
 		return db.BrowserGrant{}, err
 	}
-	var err error
+	instance, err := c.connect(ctx)
+	if err != nil {
+		return db.BrowserGrant{}, err
+	}
+	return c.currentGrant(ctx, instance)
+}
+
+// connect opens the connection to the Desktop, which the caller closes
+// (c.client), and names the browser instance the Desktop has for the key.
+func (c *call) connect(ctx context.Context) (instance string, err error) {
 	if c.dbPath, err = chatdir.DatabaseFile(c.deps.DB); err != nil {
-		return db.BrowserGrant{}, failed("the workspace's folder could not be read: %v", err)
+		return "", failed("the workspace's folder could not be read: %v", err)
 	}
 	c.client, err = c.deps.Dial(ctx, browserwire.SocketPath(c.dbPath),
 		browserwire.Hello{Cwd: c.deps.Cwd, Key: c.key, PID: c.deps.PID, V: browserwire.Version})
 	if err != nil {
 		c.client = nil
-		return db.BrowserGrant{}, err
+		return "", err
 	}
 	var in struct {
 		InstanceID string `json:"instance_id"`
 	}
 	if err := c.client.Call(ctx, browserwire.CmdEnsure, nil, &in); err != nil {
-		return db.BrowserGrant{}, err
+		return "", err
 	}
 	if in.InstanceID == "" {
-		return db.BrowserGrant{}, failed("Watchtower named no browser for this caller")
+		return "", failed("Watchtower named no browser for this caller")
 	}
-	return c.currentGrant(ctx, in.InstanceID)
+	return in.InstanceID, nil
 }
 
 // check reads the verb's arguments; what it finds wrong reaches no browser.
@@ -273,9 +284,26 @@ func (c *call) check() error {
 // workbench, or what db.ChatSwitchFor decides for a chat. One that cannot be
 // read is off.
 func (c *call) switchOn(ctx context.Context) error {
-	var on bool
-	var err error
+	on, err := c.switchState(ctx)
+	if err != nil {
+		c.deps.Logf("agentbrowser: reading the switch of %s failed (%s)", c.key, errKind(err))
+		return &browserwire.Error{Code: browserwire.CodeOff, Message: "whether the agent browser is on could not be read, so it stays off; try again"}
+	}
+	if on {
+		return nil
+	}
 	where := "for this workbench; the owner turns it on with Agent browser in the workbench's settings"
+	flag := fmt.Sprintf("--workbench %d", c.workbenchID)
+	if c.workbenchID == 0 {
+		where, flag = "in chats; the owner turns it on with Agent browser in chats in the chat settings", "--chats"
+	}
+	return &browserwire.Error{Code: browserwire.CodeOff,
+		Message: fmt.Sprintf("the agent browser is off %s (or: watchtower browser enable %s)", where, flag)}
+}
+
+// switchState reads the caller's switch and sets c.workbenchID: always for
+// a session, and for a chat whose workbench turned it off.
+func (c *call) switchState(ctx context.Context) (on bool, err error) {
 	if c.conversationID > 0 {
 		on, err = c.deps.DB.ChatSwitchFor(ctx, c.conversationID)
 		if err == nil && !on {
@@ -288,19 +316,7 @@ func (c *call) switchOn(ctx context.Context) error {
 			on, err = c.deps.DB.AgentBrowserEnabled(ctx, c.workbenchID)
 		}
 	}
-	if err != nil {
-		c.deps.Logf("agentbrowser: reading the switch of %s failed (%s)", c.key, errKind(err))
-		return &browserwire.Error{Code: browserwire.CodeOff, Message: "whether the agent browser is on could not be read, so it stays off; try again"}
-	}
-	if on {
-		return nil
-	}
-	flag := fmt.Sprintf("--workbench %d", c.workbenchID)
-	if c.workbenchID == 0 {
-		where, flag = "in chats; the owner turns it on with Agent browser in chats in the chat settings", "--chats"
-	}
-	return &browserwire.Error{Code: browserwire.CodeOff,
-		Message: fmt.Sprintf("the agent browser is off %s (or: watchtower browser enable %s)", where, flag)}
+	return on, err
 }
 
 // Messages of a call with no grant.
@@ -308,6 +324,7 @@ const (
 	msgAskFirst  = "no access to a browser yet: call browser_request first"
 	msgRestarted = "the browser restarted; call browser_request again"
 	msgEnded     = "the grant has ended; call browser_request again"
+	msgReplaced  = "a newer grant replaced the one this command ran on; run it again"
 	msgSettingUp = "the grant is still being set up; try again in a minute"
 )
 
@@ -323,68 +340,96 @@ func failed(format string, args ...any) error {
 	return &browserwire.Error{Code: browserwire.CodeFailed, Message: fmt.Sprintf(format, args...)}
 }
 
-// currentGrant is the caller's live grant filed for the browser named
-// instance (BROWSER-01: never another one's), or why there is none.
-func (c *call) currentGrant(ctx context.Context, instance string) (db.BrowserGrant, error) {
-	g, ok, err := c.deps.DB.PendingBrowserGrant(ctx, c.key, instance)
+// grants are the caller's live grants for the browser named instance,
+// newest first (BROWSER-01: never another instance's).
+func (c *call) grants(ctx context.Context, instance string) ([]db.BrowserGrant, error) {
+	gs, err := c.deps.DB.InstanceBrowserGrants(ctx, c.key, instance)
 	if err != nil {
-		c.deps.Logf("agentbrowser: reading the grant of %s failed (%s)", c.key, errKind(err))
-		return db.BrowserGrant{}, failed("the grant could not be read; try again")
+		c.deps.Logf("agentbrowser: reading the grants of %s failed (%s)", c.key, errKind(err))
+		return nil, failed("the grant could not be read; try again")
 	}
-	if ok {
-		return g, nil
+	return gs, nil
+}
+
+// currentGrant is the grant a call starts on, or why there is none. The
+// newest one the owner allowed is in force and replaces the older whole:
+// while a newer request waits, or once it is refused, the older one stays.
+// With no older one in force it is the newest, whose answer granted reads.
+func (c *call) currentGrant(ctx context.Context, instance string) (db.BrowserGrant, error) {
+	gs, err := c.grants(ctx, instance)
+	if err != nil {
+		return db.BrowserGrant{}, err
 	}
+	for i, g := range gs {
+		if g.GrantedAt != "" || !slices.ContainsFunc(gs[i+1:], isGranted) {
+			return g, nil
+		}
+		if _, err := c.ownersAnswer(ctx, g); err == nil {
+			return g, nil
+		}
+	}
+	return db.BrowserGrant{}, c.whyNone(ctx, instance)
+}
+
+func isGranted(g db.BrowserGrant) bool { return g.GrantedAt != "" }
+
+// whyNone says why the caller has no live grant for the browser named
+// instance.
+func (c *call) whyNone(ctx context.Context, instance string) error {
 	last, ok, err := c.deps.DB.LatestBrowserGrant(ctx, c.key)
 	switch {
 	case err != nil:
 		c.deps.Logf("agentbrowser: reading the last grant of %s failed (%s)", c.key, errKind(err))
-		return db.BrowserGrant{}, failed("the grant could not be read; try again")
+		return failed("the grant could not be read; try again")
 	case !ok:
-		return db.BrowserGrant{}, noGrant(msgAskFirst)
+		return noGrant(msgAskFirst)
 	case last.InstanceID != instance:
-		return db.BrowserGrant{}, noGrant(msgRestarted)
+		return noGrant(msgRestarted)
 	}
-	return db.BrowserGrant{}, noGrant(msgEnded)
+	return noGrant(msgEnded)
 }
 
-// stillGranted re-reads g during a verb. Another grant filed meanwhile for
-// the same browser is not the one the verb started with: g has ended for it.
+// stillGranted re-reads g during a verb. A newer request that waits changes
+// nothing; one the owner allowed, and this or another call wrote down, takes
+// over, so what the verb started on no longer stands.
 func (c *call) stillGranted(ctx context.Context, g db.BrowserGrant) (db.BrowserGrant, error) {
-	now, err := c.currentGrant(ctx, g.InstanceID)
-	if err == nil && now.ID != g.ID {
-		err = noGrant(msgEnded)
-	}
+	gs, err := c.grants(ctx, g.InstanceID)
 	if err != nil {
 		return db.BrowserGrant{}, err
 	}
-	return now, nil
+	for _, now := range gs {
+		if now.ID == g.ID {
+			return now, nil
+		}
+		if isGranted(now) {
+			return db.BrowserGrant{}, noGrant(msgReplaced)
+		}
+	}
+	return db.BrowserGrant{}, c.whyNone(ctx, g.InstanceID)
 }
 
 // granted runs the verb on g, which the first reader of the owner's answer
 // turns into a decision and installs in the Desktop.
 func (c *call) granted(ctx context.Context, g db.BrowserGrant, run func(context.Context, db.BrowserGrant) (Result, error)) (Result, error) {
 	var notes []string
+	var replaces bool // an older grant is still live: the Desktop may be on that one
+	var err error
 	if g.GrantedAt == "" {
-		dec, err := c.ownersAnswer(ctx, g)
-		if err != nil {
-			return Result{}, err
+		if g, notes, err = c.decide(ctx, g); err != nil {
+			return Result{}, withNotes(notes, err)
 		}
-		won, err := c.deps.DB.SetBrowserGrantDecision(ctx, g.ID, dec.domains, dec.cookies.column(), c.deps.Now())
-		if err != nil {
-			c.deps.Logf("agentbrowser: writing the decision of grant #%d failed (%s)", g.ID, errKind(err))
-			return Result{}, failed("the owner's decision could not be stored; try again")
-		}
-		if won {
-			if notes, err = c.install(ctx, g.ID, dec); err != nil {
-				return Result{}, err
-			}
-		}
-		// The row says what was decided, by this call or the one that won.
-		if g, err = c.stillGranted(ctx, g); err != nil {
+		replaces = c.replaces(ctx, g) // the winner still installs it
+	} else if replaces = c.replaces(ctx, g); replaces {
+		// The call that decided g is still installing it, or never did.
+		notes, err = c.installAgain(ctx, g)
+		if err != nil && !isSettingUp(err) {
 			return Result{}, withNotes(notes, err)
 		}
 	}
 	res, err := run(ctx, g)
+	if replaces && codeOf(err) == browserwire.CodeOutsideGrant && c.covered(g) {
+		return Result{}, withNotes(notes, noGrant(msgSettingUp))
+	}
 	if codeOf(err) == browserwire.CodeNoGrant {
 		// The Desktop has no grant for a granted row: the call that
 		// decided it is still installing, or died before it did.
@@ -405,6 +450,47 @@ func (c *call) granted(ctx context.Context, g db.BrowserGrant, run func(context.
 	return res, nil
 }
 
+// decide writes the owner's answer on g down and, when this call was the
+// first to, installs the grant in the Desktop. The grant it returns says
+// what was decided, by this call or the one that won.
+func (c *call) decide(ctx context.Context, g db.BrowserGrant) (_ db.BrowserGrant, notes []string, err error) {
+	dec, err := c.ownersAnswer(ctx, g)
+	if err != nil {
+		return g, nil, err
+	}
+	won, err := c.deps.DB.SetBrowserGrantDecision(ctx, g.ID, dec.domains, dec.cookies.column(), c.deps.Now())
+	if err != nil {
+		c.deps.Logf("agentbrowser: writing the decision of grant #%d failed (%s)", g.ID, errKind(err))
+		return g, nil, failed("the owner's decision could not be stored; try again")
+	}
+	if won {
+		if notes, err = c.install(ctx, g.ID, dec); err != nil {
+			return g, nil, err
+		}
+	}
+	g, err = c.stillGranted(ctx, g)
+	return g, notes, err
+}
+
+// replaces reports whether an older grant is still live under the granted g:
+// the Desktop ends it once g is installed. An unreadable list says no, and
+// the Desktop's own answer decides.
+func (c *call) replaces(ctx context.Context, g db.BrowserGrant) bool {
+	gs, err := c.grants(ctx, g.InstanceID)
+	return err == nil && slices.ContainsFunc(gs, func(o db.BrowserGrant) bool { return o.ID < g.ID && isGranted(o) })
+}
+
+// covered reports whether g covers the host the verb names.
+func (c *call) covered(g db.BrowserGrant) bool {
+	switch c.verb {
+	case VerbOpen:
+		return urlAllowed(c.args.URL, g.GrantedDomains)
+	case VerbLogin:
+		return DomainAllowed(c.args.Host, g.GrantedDomains)
+	}
+	return false
+}
+
 // withNotes is err with what the grant started without before its message:
 // no later call says it again. The code stays.
 func withNotes(notes []string, err error) error {
@@ -415,13 +501,10 @@ func withNotes(notes []string, err error) error {
 	return &browserwire.Error{Code: we.Code, Message: strings.Join(notes, "\n") + "\n" + we.Message}
 }
 
-// ownersAnswer is the owner's decision on g's ask, or the refusal. A dead
-// answer also ends g, which was never granted; a granted row is the
+// ownersAnswer is the owner's decision on g's ask or card, or the refusal.
+// A dead answer also ends g, which was never granted; a granted row is the
 // Desktop's alone to end.
 func (c *call) ownersAnswer(ctx context.Context, g db.BrowserGrant) (decision, error) {
-	if g.AskID == 0 {
-		return decision{}, noGrant("still waits for the owner, card #%d in the chat", g.ActionID)
-	}
 	dec, msg, state := readGrant(ctx, c.deps.DB, func(format string, args ...any) { c.deps.Logf("agentbrowser: "+format, args...) },
 		g, "browser_request")
 	if state == answerDead {
@@ -453,6 +536,11 @@ func (c *call) installAgain(ctx context.Context, g db.BrowserGrant) ([]string, e
 		}
 	}
 	return c.install(ctx, g.ID, decision{domains: g.GrantedDomains, cookies: cookieSourceOf(g.CookieSource)})
+}
+
+func isSettingUp(err error) bool {
+	var we *browserwire.Error
+	return errors.As(err, &we) && we.Message == msgSettingUp
 }
 
 // install hands the Desktop grant id and its starting cookies; the domains
