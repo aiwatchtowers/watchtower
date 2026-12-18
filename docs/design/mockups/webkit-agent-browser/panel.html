@@ -65,7 +65,7 @@
 </head>
 <body>
 <h1>Agent browser in the session's right panel — layout mockup</h1>
-<p class="note">A layout to agree on before the spec. Neutral sample data only (example.com). The panel sits where the ask drawer opens beside a session's terminal; it belongs to that session. Colours and spacing come from the design kit when built.</p>
+<p class="note">A layout to agree on before the spec. Neutral sample data only (example.com). The panel sits where the ask drawer opens beside a session's terminal; it belongs to that session and opens by itself when the agent opens the browser. Colours and spacing come from the design kit when built.</p>
 
 <div class="state">
   <h2>1 · The agent works — the owner watches</h2>
@@ -78,11 +78,12 @@
     </div>
     <div class="term">
       <div class="strip"><b>Fix invoice export</b><span class="chip">🌐 browser</span></div>
-      <div class="tty">› browser_navigate https://app.example.com/invoices
-  page: Invoices — 3 tables, 1 form
-› browser_table t2
-  42 rows → /tmp/…/table-2.json (head shown)
-› browser_click e12   "Export CSV"</div>
+      <div class="tty">› browser_open https://app.example.com/invoices
+  Invoices · app.example.com/invoices?month=11
+› browser_read tables
+  table 1: 42 rows × 5 (first 10 shown, offset to page)
+› browser_act e12 click   "Export CSV"
+  ok · page unchanged · download started</div>
     </div>
     <div class="drawer">
       <div class="tabs"><div class="tab on">Browser</div><div class="tab">Asks</div></div>
@@ -112,7 +113,7 @@
     </div>
     <div class="term">
       <div class="strip"><b>Fix invoice export</b><span class="chip">🌐 browser · you</span></div>
-      <div class="tty">› browser_click e14
+      <div class="tty">› browser_act e14 click
   waiting: the owner is using the browser…</div>
     </div>
     <div class="drawer">
@@ -168,8 +169,25 @@
 
 <div class="state">
   <h2>5 · The agent calls the browser while Watchtower is closed</h2>
-  <div class="err">› browser_open ["example.com"] "check the invoice export"
+  <div class="err">› browser_open https://app.example.com/invoices "check the invoice export"
   error: the agent browser runs inside the Watchtower app. Open Watchtower and try again.</div>
+</div>
+<div class="state">
+  <h2>6 · The panel is closed while the agent browses</h2>
+  <div class="win">
+    <div class="side">
+      <div class="lbl">SESSIONS</div>
+      <div class="row sel">● Fix invoice export <span class="globe">🌐</span></div>
+      <div class="row">○ Review PR 412</div>
+    </div>
+    <div class="term" style="flex:1">
+      <div class="strip"><b>Fix invoice export</b><span class="chip">🌐 browser · app.example.com — open</span></div>
+      <div class="tty">› browser_read outline
+  Invoices — 14 items
+› browser_act e7 click   "November"</div>
+    </div>
+  </div>
+  <p class="note">The page keeps running while the panel is closed, the window is minimised or Watchtower is in the background. The chip on the session opens the panel on the same page.</p>
 </div>
 </body>
 </html>
