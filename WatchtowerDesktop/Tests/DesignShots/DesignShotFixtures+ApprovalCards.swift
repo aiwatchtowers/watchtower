@@ -139,6 +139,21 @@ enum ApprovalCardShotFixtures {
         ))
     }
 
+    /// The same card with **Edit sites** open on the whole list asked for.
+    private static func browserEditor(_ args: String) -> AnyView {
+        let action = row(tool: "browser_grant", args: args)
+        let hosts = BrowserCardProposal(action: action)?.hosts ?? []
+        let drafts = ChatUI.AgentActionCard.CardDrafts(
+            key: ChatUI.AgentActionCard.draftKey(action), sites: hosts.joined(separator: ", "))
+        return AnyView(ChatUI.AgentActionCard(
+            action: action, services: Card(action: action, inFlight: false, onApprove: {}, onReject: {}, onRetry: {},
+                                           onApproveEdited: { _ in }).services,
+            fallbackTitle: nil, drafts: drafts
+        )
+        .environment(\.chatUIStyle, DesignKitChatStyle())
+        .environment(\.chatHostText, .mac))
+    }
+
     private static var browserCards: [(String, () -> AnyView)] {
         let grant = browserArgs(["app.example.com", "example.net"], "check the invoice export")
         let signin = browserArgs(["app.example.com"], "the export needs an account")
@@ -148,6 +163,7 @@ enum ApprovalCardShotFixtures {
         return [
             ("approval-browser-grant-pending", { browserCard("browser_grant", grant) }),
             ("approval-browser-grant-long", { browserCard("browser_grant", long) }),
+            ("approval-browser-grant-editing", { browserEditor(long) }),
             ("approval-browser-grant-allowed", { browserCard("browser_grant", grant, status: "applied") }),
             ("approval-browser-grant-timed-out", {
                 browserCard("browser_grant", grant, status: "failed", error: "not answered within 15 minutes; ask again when needed")

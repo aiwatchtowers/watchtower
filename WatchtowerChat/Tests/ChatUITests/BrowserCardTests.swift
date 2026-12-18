@@ -96,14 +96,59 @@ final class BrowserCardTests: XCTestCase {
         XCTAssertFalse(AgentActionCard.showsReasonLine(action, presentation: .standard), "said once")
     }
 
-    /// Many hosts and a long reason: clipped behind Show all, so the buttons stay near and every host can be read.
-    func testLongTextIsClippedBehindShowAll() throws {
-        let hosts = (1...40).map { "host\($0).example.com" }
+    /// Every site Allow would send is on the card, however many; the agent's long reason alone is clipped behind Show all.
+    func testEverySiteShowsAndALongReasonIsClipped() throws {
+        let hosts = Self.hosts(40)
         let action = try grant(hosts: hosts, reason: String(repeating: "long reason ", count: 60))
         let lines = AgentActionCard.browserLines(for: action, proposal: BrowserCardProposal(action: action))
         XCTAssertEqual(lines.count, 2)
-        XCTAssertTrue(lines.allSatisfy { BuiltinCallDetails.clip($0, shownWhole: [])?.lineLimit == 3 })
-        XCTAssertTrue(hosts.allSatisfy(lines[0].text.contains))
+        XCTAssertEqual(lines[0], .init(.plain, hosts.joined(separator: ", ")))
+        XCTAssertNil(AgentActionCard.browserClip(lines[0], shownWhole: []), "the sites are never clipped")
+        XCTAssertEqual(AgentActionCard.browserClip(lines[1], shownWhole: [])?.lineLimit, 3)
+        XCTAssertGreaterThan(height(try grant(hosts: Self.hosts(60))), height(try grant(hosts: hosts)), "the drawn card grows with the list")
+    }
+
+    /// The editor grows with the list typed in it: no site scrolls out of view while Allow is live.
+    func testSitesEditorShowsTheWholeList() throws {
+        let action = try grant()
+        XCTAssertGreaterThan(height(action, sites: Self.hosts(60).joined(separator: ", ")),
+                             height(action, sites: Self.hosts(40).joined(separator: ", ")))
+    }
+
+    /// The cookie options also give the saved logins; the card says so itself, since a phone has no tooltip.
+    func testCardSaysWhatTheCookieOptionsGive() throws {
+        let note = "Cookies from Chrome or Firefox come on top of your saved logins."
+        let hint = try XCTUnwrap(AgentActionCard.browserHint(for: try grant(), services: mac(), hostText: .plain))
+        XCTAssertTrue(hint.contains(note), hint)
+        let denyAlone = AgentActionCard.browserHint(for: try grant(), services: ChatApprovalServices(), hostText: .plain)
+        XCTAssertFalse(try XCTUnwrap(denyAlone).contains(note), "no options, no word on them")
+    }
+
+    /// A typed path is dropped and a site's subdomains come with it (Go `grantDomain`): said while the editor is open.
+    func testOpenEditorSaysWhatASiteCovers() throws {
+        XCTAssertEqual(AgentActionCard.browserSitesNote(editing: true),
+                       "A site includes all its subdomains. A path after it is ignored.")
+        XCTAssertNil(AgentActionCard.browserSitesNote(editing: false))
+    }
+
+    /// The headline of a folded card is cut to one line, so its details name the whole host.
+    func testSettledSigninNamesItsHost() {
+        for status in ["applied", "rejected", "failed"] {
+            let settled = ChatAgentAction(id: 6, tool: signin.tool, argsJSON: signin.argsJSON, status: status)
+            XCTAssertEqual(AgentActionCard.browserLines(for: settled, proposal: BrowserCardProposal(action: settled)),
+                           [.init(.plain, "app.example.com")], status)
+        }
+        XCTAssertEqual(AgentActionCard.browserLines(for: signin, proposal: BrowserCardProposal(action: signin)), [],
+                       "a waiting card's title names it")
+    }
+
+    private static func hosts(_ count: Int) -> [String] { (1...count).map { "host\($0).example.com" } }
+
+    /// The card's drawn height at the Mac chat's width.
+    private func height(_ action: ChatAgentAction, sites: String? = nil) -> CGFloat {
+        let drafts = AgentActionCard.CardDrafts(key: AgentActionCard.draftKey(action), sites: sites)
+        let card = AgentActionCard(action: action, services: mac(), fallbackTitle: nil, drafts: drafts)
+        return NSHostingView(rootView: card.frame(width: 560)).fittingSize.height
     }
 
     /// Approve all never answers a card that needs an option or a sign-in.

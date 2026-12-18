@@ -1,4 +1,4 @@
-import ChatUI
+@testable import ChatUI
 import ChatWire
 import SwiftUI
 import WatchtowerDesign
@@ -108,6 +108,11 @@ private enum InboxApprovalShots {
             ("chat-browser-grant-long", chatPage(
                 card(browser("browser_grant", longGrantArgs), label: "Many sites and a long reason", nil, answers: true)
             )),
+            ("chat-browser-grant-long-end", AnyView(chatPage(
+                card(browser("browser_grant", longGrantArgs), label: "Many sites and a long reason", nil, answers: true)
+            ).defaultScrollAnchor(.bottom))),
+            ("chat-browser-grant-editing", chatPage(browserEditor())),
+            ("chat-browser-grant-editing-end", AnyView(chatPage(browserEditor()).defaultScrollAnchor(.bottom))),
             ("chat-browser-signin", chatPage(
                 card(browser("browser_signin", signinArgs), label: "The agent needs a sign-in", nil, answers: true)
             )),
@@ -170,6 +175,16 @@ private enum InboxApprovalShots {
         let hosts = (1...24).map { "\"team-\($0).reports.example.com\"" }.joined(separator: ", ")
         let reason = String(repeating: "Compare **each** report with [the plan](https://example.com) and note what differs. ", count: 12)
         return "{\"hosts\": [\(hosts)], \"instance_key\": \"chat:7\", \"reason\": \"\(reason)\"}"
+    }
+
+    /// The long grant card with **Edit sites** open on the whole list asked for.
+    static func browserEditor() -> AnyView {
+        let action = browser("browser_grant", longGrantArgs)
+        var services = ChatApprovalServices()
+        services.answersBrowserGrant = true
+        let sites = (1...24).map { "team-\($0).reports.example.com" }.joined(separator: ", ")
+        let drafts = AgentActionCard.CardDrafts(key: AgentActionCard.draftKey(action), sites: sites)
+        return AnyView(AgentActionCard(action: action, services: services, fallbackTitle: nil, drafts: drafts))
     }
 
     /// A browser card; a `failed` one was closed by its own call, so it is dismissed too.

@@ -5,7 +5,8 @@ import WatchtowerDesign
 /// The agent browser's cards on the shared card (#3215, mockup states 9 and 10 of
 /// `docs/design/mockups/webkit-agent-browser/`): a grant card names the sites, quotes the agent's reason and offers the
 /// four ways to allow, with the sites editable first; a sign-in card sends the owner to the browser panel on the Mac and
-/// can only be cancelled elsewhere. What the agent wrote is drawn as plain text, clipped behind **Show all ▸** when long.
+/// can only be cancelled elsewhere. What the agent wrote is drawn as plain text; its reason is clipped behind
+/// **Show all ▸** when long, the sites never are.
 extension AgentActionCard {
     /// A pending browser card's buttons, in order.
     public enum BrowserButton: Hashable {
@@ -50,19 +51,32 @@ extension AgentActionCard {
                 : "Sign in on your Mac"
         }
         guard BrowserCardProposal(action: action) != nil else { return hostText.proposalCut }
-        return services.answersBrowserGrant ? "The agent waits for your answer." : hostText.browserGrantElsewhere
+        return services.answersBrowserGrant
+            ? "The agent waits for your answer. Cookies from Chrome or Firefox come on top of your saved logins."
+            : hostText.browserGrantElsewhere
     }
 
-    /// The card's facts: the sites and, quoted, the agent's reason. A sign-in card's title names its site already.
+    /// The card's facts: the sites and, quoted, the agent's reason. A waiting sign-in card's title names its site
+    /// already; a settled one's is cut to one line, so its details name it.
     static func browserLines(for action: ChatAgentAction, proposal: BrowserCardProposal?) -> [BuiltinLine] {
         guard let proposal else { return [] }
         let sites = proposal.hosts.joined(separator: ", ")
         if action.tool == BrowserCardProposal.signinTool {
-            return headlineNames(sites, action) ? [] : [BuiltinLine(.plain, sites)]
+            return action.isPending && headlineNames(sites, action) ? [] : [BuiltinLine(.plain, sites)]
         }
         let allowed = proposal.option.map { [BuiltinLine(.secondary, $0.rawValue)] } ?? []
         return [BuiltinLine(.plain, sites)]
             + (proposal.reason.isEmpty ? [] : [BuiltinLine(.secondary, "“\(proposal.reason)”")]) + allowed
+    }
+
+    /// How a fact is clipped: the agent's reason when long, the sites never — Allow covers every one of them.
+    static func browserClip(_ line: BuiltinLine, shownWhole: Set<BuiltinLine>) -> BuiltinCallDetails.Clip? {
+        line.kind == .plain ? nil : BuiltinCallDetails.clip(line, shownWhole: shownWhole)
+    }
+
+    /// What a typed site covers, as Go grants it (`grantDomain`); shown under the open editor.
+    static func browserSitesNote(editing: Bool) -> String? {
+        editing ? "A site includes all its subdomains. A path after it is ignored." : nil
     }
 
     private static func headlineNames(_ sites: String, _ action: ChatAgentAction) -> Bool {
@@ -86,7 +100,8 @@ extension AgentActionCard {
         }
     }
 
-    /// **Edit sites**: the owner's own list in place of the one asked for.
+    /// **Edit sites**: the owner's own list in place of the one asked for. The field grows with it, so no site is out of
+    /// view while Allow is live.
     @ViewBuilder
     private func sitesEditor(_ proposal: BrowserCardProposal) -> some View {
         let editing = drafts.sites != nil
@@ -94,7 +109,7 @@ extension AgentActionCard {
             if editing {
                 TextField("Sites", text: Binding(get: { drafts.sites ?? "" }, set: { text in editDrafts { $0.sites = text } }),
                           axis: .vertical)
-                    .lineLimit(1...5)
+                    .lineLimit(1...)
                     .textFieldStyle(.plain)
                     .font(.callout)
                     .padding(Spacing.small)
@@ -102,6 +117,9 @@ extension AgentActionCard {
                     .overlay(RoundedRectangle(cornerRadius: Radius.control).stroke(ApprovalEditorChrome.stroke))
                     .autocorrectionDisabled()
                     .accessibilityIdentifier("agentAction.browserSites")
+            }
+            if let note = Self.browserSitesNote(editing: editing) {
+                Text(note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Button(editing ? "Use the sites asked for" : "Edit sites") {
                 editDrafts { $0.sites = editing ? nil : proposal.hosts.joined(separator: ", ") }
@@ -166,7 +184,7 @@ extension AgentActionCard {
     }
 }
 
-/// A browser card's facts, each long one clipped to three lines behind **Show all ▸**.
+/// A browser card's facts: the sites whole, a long reason clipped to three lines behind **Show all ▸**.
 private struct BrowserCardLines: View {
     let lines: [AgentActionCard.BuiltinLine]
     @State private var shownWhole: Set<AgentActionCard.BuiltinLine> = []
@@ -174,7 +192,7 @@ private struct BrowserCardLines: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.small) {
             ForEach(lines, id: \.self) { line in
-                let clip = BuiltinCallDetails.clip(line, shownWhole: shownWhole)
+                let clip = AgentActionCard.browserClip(line, shownWhole: shownWhole)
                 Text(verbatim: line.text)
                     .font(.callout)
                     .foregroundStyle(line.kind == .plain ? .primary : .secondary)
