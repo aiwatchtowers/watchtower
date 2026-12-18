@@ -7,12 +7,15 @@ package struct ProcessEncryptionCLI: EncryptionCLI, DatabaseRestoreCLI {
         case cliNotFound
         case timedOut
         case exited(Int32, detail: String)
+        /// `db plaintext-copies` gave no answer line (`PlaintextCopiesCLI`).
+        case copiesFailed(String)
 
         package var errorDescription: String? {
             switch self {
             case .cliNotFound: "the watchtower CLI was not found"
             case .timedOut: "db encrypt --check timed out after 30 s"
             case let .exited(status, detail): "db encrypt exited \(status): \(detail)"
+            case let .copiesFailed(detail): detail
             }
         }
     }
@@ -100,7 +103,7 @@ package struct ProcessEncryptionCLI: EncryptionCLI, DatabaseRestoreCLI {
         }
     }
 
-    private func makeProcess(_ arguments: [String]) throws -> Process {
+    func makeProcess(_ arguments: [String]) throws -> Process {
         guard let cliPath = executablePath ?? Constants.findCLIPath() else { throw Failure.cliNotFound }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: cliPath)

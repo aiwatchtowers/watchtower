@@ -17,13 +17,15 @@ extension AppState {
     /// workspace directory or stamps; Home's Getting ready memory lives in
     /// the same suite. The launch's migration is a no-op and its encryption
     /// and compaction steps check fake CLIs that report not due, unless a
-    /// test passes its own; the key screen's restore runs a CLI that refuses.
+    /// test passes its own; the key screen's restore runs a CLI that refuses,
+    /// and the done notice's `db plaintext-copies` one that finds nothing.
     static func isolated(
         migrateDatabase: @escaping @Sendable () -> Void = {},
         openDatabase: @escaping @Sendable () throws -> DatabaseManager = { throw CocoaError(.fileNoSuchFile) },
         databaseCompaction: DatabaseCompactionStep? = nil,
         databaseEncryption: (@MainActor () -> DatabaseEncryptionStep)? = nil,
         databaseRestoreCLI: (any DatabaseRestoreCLI)? = nil,
+        encryptionDoneCLI: (any PlaintextCopiesCLI)? = nil,
         peopleRosterRun: @escaping PeopleRosterLoad.Run = { _, _ in (0, "") },
         featuresRunner: any CLIRunnerProtocol = FakeCLIRunner(stdout: Data(#"{"features":[]}"#.utf8)),
         managedPolicy: [String: Any] = [:],
@@ -44,6 +46,7 @@ extension AppState {
                 DatabaseEncryptionStep(cli: NotDueEncryptionCLI(), stopDaemon: {}, sleep: { _ in }, log: { _ in })
             },
             databaseRestoreCLI: databaseRestoreCLI ?? NoRestoreCLI(),
+            encryptionDoneCLI: encryptionDoneCLI ?? NoCopiesCLI(),
             peopleRosterRun: peopleRosterRun,
             featureManager: FeatureManagerService(runner: featuresRunner),
             onboardingGoals: onboardingGoals?(defaults)
@@ -275,6 +278,17 @@ struct NoRestoreCLI: DatabaseRestoreCLI {
     struct Unexpected: Error {}
 
     func restorePlaintext() async throws -> RestoreAnswer {
+        throw Unexpected()
+    }
+}
+
+/// `db plaintext-copies` that finds nothing and never deletes.
+struct NoCopiesCLI: PlaintextCopiesCLI {
+    struct Unexpected: Error {}
+
+    func listCopies() async throws -> [PlaintextCopy] { [] }
+
+    func deleteCopies(_ names: [String]) async throws -> PlaintextCopiesDeleteAnswer {
         throw Unexpected()
     }
 }

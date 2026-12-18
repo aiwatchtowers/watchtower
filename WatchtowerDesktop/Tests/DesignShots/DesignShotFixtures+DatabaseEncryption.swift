@@ -1,13 +1,14 @@
 import AppKit
 import DesignKit
 import SwiftUI
-import WatchtowerCore
+@testable import WatchtowerCore
 @testable import WatchtowerDesktop
 
 /// The one-time encryption at launch (db encryption Stage 3, spec §6.5;
-/// mockups `docs/design/mockups/db-encryption-stage3/index.html` §1, §2, §4,
-/// §4b): the splash, the notices in the detail header's slot, and the key
-/// screen's R9 variants with Restore Unencrypted Copy…. Sample values only.
+/// mockups `docs/design/mockups/db-encryption-stage3/index.html` §1–§4b):
+/// the splash, the notices and the done notice in the detail header's slot,
+/// and the key screen's R9 variants with Restore Unencrypted Copy…. Sample
+/// values only.
 @MainActor
 enum DatabaseEncryptionShotFixtures {
     private static let splashSize = NSSize(width: 900, height: 560)
@@ -15,7 +16,7 @@ enum DatabaseEncryptionShotFixtures {
     private static let keySize = NSSize(width: 900, height: 560)
 
     static var shots: [DesignShot] {
-        splashShots + noticeShots + keyScreenShots
+        splashShots + noticeShots + doneShots + keyScreenShots
     }
 
     // MARK: - Splash (§1)
@@ -51,6 +52,52 @@ enum DatabaseEncryptionShotFixtures {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 .detailBackground())
             }
+        }
+    }
+
+    // MARK: - The done notice (§3)
+
+    private static let doneCopies = [
+        PlaintextCopy(name: "watchtower.db.bak-1", bytes: 600_000_000),
+        PlaintextCopy(name: "watchtower.db.old", bytes: 300_000_000)
+    ]
+    private static let refusal = "watchtower.db.old is not a plaintext copy of the database any more; nothing was deleted."
+
+    private static var doneShots: [DesignShot] {
+        [
+            DesignShot(name: "encrypt-done", size: noticeSize) { doneSlot(copies: []) },
+            DesignShot(name: "encrypt-done-copies", size: noticeSize) { doneSlot(copies: doneCopies) },
+            DesignShot(name: "encrypt-done-copies-confirm", size: NSSize(width: 900, height: 380)) {
+                AnyView(doneSlot(copies: doneCopies).overlay { deleteConfirm })
+            },
+            DesignShot(name: "encrypt-done-copies-refused", size: noticeSize) {
+                doneSlot(copies: doneCopies, deleteError: refusal)
+            }
+        ]
+    }
+
+    private static func doneSlot(copies: [PlaintextCopy], deleteError: String? = nil) -> AnyView {
+        let sidecar = DatabaseKeySidecar(format: 1, keyID: "k1", kind: .mac, createdAt: "2026-12-14T10:00:00Z", restoredAt: nil)
+        let notice = EncryptionDoneNotice.make(pendingKeyID: "k1", sidecar: sidecar, copies: copies, deleteError: deleteError)
+        return AnyView(VStack(spacing: 0) {
+            if let notice { EncryptionDoneNoticeView(notice: notice, copiesCount: copies.count) }
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .detailBackground())
+    }
+
+    /// The delete's confirm, drawn from the notice's data (an alert does not
+    /// render off screen): Delete destructive, Cancel the default.
+    private static var deleteConfirm: some View {
+        let confirm = EncryptionDoneNotice.deleteConfirm(count: doneCopies.count)
+        return alertCard(title: confirm.title, message: confirm.message) {
+            Button(confirm.confirmTitle) {}
+                .buttonStyle(.kitDestructive)
+                .frame(maxWidth: .infinity)
+            Button(confirm.cancelTitle) {}
+                .buttonStyle(.kitPrimary)
+                .frame(maxWidth: .infinity)
         }
     }
 
@@ -104,25 +151,35 @@ enum DatabaseEncryptionShotFixtures {
     /// alert does not render off screen): Restore, and Cancel as the default.
     private static var restoreConfirm: some View {
         let confirm = DatabaseKeyScreenModel.restoreConfirm
-        return ZStack {
+        return alertCard(title: confirm.title, message: confirm.message) {
+            Button(confirm.confirmTitle) {}
+                .buttonStyle(.kitSecondary)
+                .frame(maxWidth: .infinity)
+            Button(confirm.cancelTitle) {}
+                .buttonStyle(.kitPrimary)
+                .frame(maxWidth: .infinity)
+        }
+    }
+
+    /// A macOS alert drawn as a view: the app icon, the title, the message
+    /// and the buttons stacked.
+    private static func alertCard(
+        title: String,
+        message: String,
+        @ViewBuilder buttons: () -> some View
+    ) -> some View {
+        ZStack {
             Color.black.opacity(0.18)
             VStack(spacing: Spacing.medium) {
                 Image(nsImage: NSImage(named: NSImage.applicationIconName) ?? NSImage())
                     .resizable()
                     .frame(width: 48, height: 48)
-                Text(confirm.title).font(.headline)
-                Text(confirm.message)
+                Text(title).font(.headline)
+                Text(message)
                     .font(.callout)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
-                VStack(spacing: Spacing.compact) {
-                    Button(confirm.confirmTitle) {}
-                        .buttonStyle(.kitSecondary)
-                        .frame(maxWidth: .infinity)
-                    Button(confirm.cancelTitle) {}
-                        .buttonStyle(.kitPrimary)
-                        .frame(maxWidth: .infinity)
-                }
+                VStack(spacing: Spacing.compact, content: buttons)
             }
             .padding(Spacing.page)
             .frame(width: 280)

@@ -131,6 +131,29 @@ final class DatabaseEncryptionLaunchTests: XCTestCase {
         XCTAssertEqual(opens.count, 2)
     }
 
+    /// A run that encrypted `watchtower.db` records the done notice's key as
+    /// the launch's step ends, so a Try Again that replaces the step (only
+    /// its notice carries over) keeps it (spec §6.5, O11 (a)).
+    func testDoneRecordedBeforeTryAgainReplacesTheStep() async {
+        let opens = KeyOpenScript([
+            .failure(DatabaseKeyFailure.encryptionUnfinished(swapped: false)), .failure(CocoaError(.fileNoSuchFile))
+        ])
+        let made = makeAppState(open: { try opens.open() }, childExitsAtOnce: true)
+        await made.appState.openDatabaseAndStartDaemon()
+        XCTAssertEqual(made.appState.encryptionDone.pendingKeyID, "k1", "recorded before the key screen")
+
+        // The second run repairs the pending sidecar and encrypts no file.
+        made.cli.exitsAtOnce = (0, #"{"encrypted":true,"files":[],"duration_ms":1}"#)
+        await made.appState.retryDatabaseKeyOpen()
+
+        XCTAssertNil(made.appState.databaseEncryption.done, "the fresh step encrypted nothing")
+        XCTAssertEqual(made.appState.encryptionDone.pendingKeyID, "k1")
+        XCTAssertEqual(
+            AppState.isolatedDefaults.string(forKey: EncryptionDoneCenter.keyIDDefaultsKey), "k1",
+            "kept for the next launch"
+        )
+    }
+
     /// Try Again re-runs `db encrypt --if-due` with the splash in front of
     /// the key screen: its line, and Skip from 15 s, which ends the child;
     /// then the key screen comes back (the open still fails).
@@ -233,6 +256,17 @@ final class DatabaseEncryptionLaunchTests: XCTestCase {
         XCTAssertEqual(LaunchDatabaseNotice.current(daemonBannerShown: false, encryption: "e", compaction: "c"), .encryption("e"))
         XCTAssertEqual(LaunchDatabaseNotice.current(daemonBannerShown: false, encryption: nil, compaction: "c"), .compaction("c"))
         XCTAssertNil(LaunchDatabaseNotice.current(daemonBannerShown: false, encryption: nil, compaction: nil))
+        // The done notice is a Stage 3 notice: after this launch's
+        // encryption notice, before compaction's.
+        let done = EncryptionDoneNotice(text: "d", copiesLine: nil, deleteButton: nil, deleteError: nil)
+        XCTAssertEqual(
+            LaunchDatabaseNotice.current(daemonBannerShown: false, encryption: "e", done: done, compaction: "c"),
+            .encryption("e")
+        )
+        XCTAssertEqual(
+            LaunchDatabaseNotice.current(daemonBannerShown: false, encryption: nil, done: done, compaction: "c"), .done(done)
+        )
+        XCTAssertNil(LaunchDatabaseNotice.current(daemonBannerShown: true, encryption: nil, done: done, compaction: nil))
 
         // Both steps short of disk: two notices, the encryption one first.
         let made = makeAppState(

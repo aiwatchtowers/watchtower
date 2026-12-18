@@ -200,22 +200,97 @@ struct SplashContent: View {
 }
 
 /// The detail header's database notice (db encryption spec §6.5): nothing
-/// while the daemon banner shows, else the encryption step's, else
-/// compaction's, shown once the encryption one is dismissed.
+/// while the daemon banner shows, else a Stage 3 notice — this launch's
+/// encryption notice, then the done notice — else compaction's, shown once
+/// the Stage 3 ones are answered.
 enum LaunchDatabaseNotice: Equatable {
     case encryption(String)
+    case done(EncryptionDoneNotice)
     case compaction(String)
 
-    static func current(daemonBannerShown: Bool, encryption: String?, compaction: String?) -> Self? {
+    static func current(
+        daemonBannerShown: Bool,
+        encryption: String?,
+        done: EncryptionDoneNotice? = nil,
+        compaction: String?
+    ) -> Self? {
         if daemonBannerShown { return nil }
         if let encryption { return .encryption(encryption) }
+        if let done { return .done(done) }
         return compaction.map(Self.compaction)
     }
 
     var text: String {
         switch self {
         case let .encryption(text), let .compaction(text): text
+        case let .done(notice): notice.text
         }
+    }
+}
+
+/// The done notice (spec §6.5, mockup §3): the text, the plaintext backups'
+/// line with the delete's refusal under it, **Delete N plaintext backups
+/// (<size>)…** (plain, behind a confirm whose default is Cancel), **Prepare
+/// to move to a new Mac…** (the prominent one) and ✕. `HostRestartNotice`'s
+/// shape.
+struct EncryptionDoneNoticeView: View {
+    let notice: EncryptionDoneNotice
+    var copiesCount = 0
+    var isDeleting = false
+    var onPrepare: () -> Void = {}
+    var onDelete: () -> Void = {}
+    var onDismiss: () -> Void = {}
+
+    @State private var confirmingDelete = false
+
+    var body: some View {
+        HStack(alignment: .center, spacing: Spacing.medium) {
+            Image(systemName: "info.circle.fill").foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: Spacing.small) {
+                Text(notice.text)
+                    .font(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let copiesLine = notice.copiesLine {
+                    Text(copiesLine)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if let deleteError = notice.deleteError {
+                    Text(deleteError)
+                        .font(.caption)
+                        .foregroundStyle(Tone.error)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if let deleteButton = notice.deleteButton {
+                Button(deleteButton) { confirmingDelete = true }
+                    .buttonStyle(.kitSecondary)
+                    .disabled(isDeleting)
+            }
+            Button(EncryptionDoneNotice.prepareButton, action: onPrepare)
+                .buttonStyle(.kitPrimary)
+            Button(action: onDismiss) {
+                Image(systemName: "xmark")
+            }
+            .buttonStyle(.borderless)
+            .help("Dismiss")
+        }
+        .padding(.horizontal, Spacing.medium)
+        .padding(.vertical, Spacing.regular)
+        .background(Fill.card)
+        .alert(confirm.title, isPresented: $confirmingDelete) {
+            Button(confirm.confirmTitle, role: .destructive, action: onDelete)
+            Button(confirm.cancelTitle, role: .cancel) {}
+                .keyboardShortcut(.defaultAction)
+        } message: {
+            Text(confirm.message)
+        }
+    }
+
+    private var confirm: EncryptionDoneNotice.DeleteConfirm {
+        EncryptionDoneNotice.deleteConfirm(count: copiesCount)
     }
 }
 
@@ -256,6 +331,28 @@ struct MainNavigationView: View {
 
     /// The fold/unfold toggle at the top of the menu column — leading in the
     /// full menu, centred as the rail's first item.
+    /// The notice slot's view: the done notice with its buttons, any other
+    /// with ✕ alone.
+    @ViewBuilder
+    private func launchDatabaseNoticeView(_ notice: LaunchDatabaseNotice) -> some View {
+        switch notice {
+        case let .done(done):
+            let center = appState.encryptionDone
+            EncryptionDoneNoticeView(
+                notice: done,
+                copiesCount: center.copies.count,
+                isDeleting: center.isDeleting,
+                onPrepare: { center.prepare() },
+                onDelete: { center.deleteCopies() },
+                onDismiss: { center.dismiss() }
+            )
+        case .encryption:
+            DatabaseCompactionNoticeView(text: notice.text) { appState.databaseEncryption.dismissNotice() }
+        case .compaction:
+            DatabaseCompactionNoticeView(text: notice.text) { appState.databaseCompaction.dismissNotice() }
+        }
+    }
+
     private var sidebarToggleRow: some View {
         HStack(spacing: 8) {
             if !showMenu { Spacer(minLength: 0) }
@@ -315,14 +412,10 @@ struct MainNavigationView: View {
                             if let notice = LaunchDatabaseNotice.current(
                                 daemonBannerShown: appState.daemonBanner != nil,
                                 encryption: appState.databaseEncryption.notice,
+                                done: appState.encryptionDone.notice,
                                 compaction: appState.databaseCompaction.notice
                             ) {
-                                DatabaseCompactionNoticeView(text: notice.text) {
-                                    switch notice {
-                                    case .encryption: appState.databaseEncryption.dismissNotice()
-                                    case .compaction: appState.databaseCompaction.dismissNotice()
-                                    }
-                                }
+                                launchDatabaseNoticeView(notice)
                             }
                         }
                     }

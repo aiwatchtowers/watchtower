@@ -43,6 +43,9 @@ extension AppState {
         let resolveDBPath = launchStepsDBPathOverride ?? Self.resolveLaunchStepsDBPath
         if !quitDuringLaunchDatabaseSteps {
             await databaseEncryption.run(resolveDBPath: resolveDBPath)
+            // Now, before a Try Again replaces the step: only its notice
+            // carries over to the new one.
+            if let done = databaseEncryption.done { encryptionDone.record(done) }
         }
         if !quitDuringLaunchDatabaseSteps {
             await databaseCompaction.run(resolveDBPath: resolveDBPath)
@@ -139,6 +142,8 @@ extension AppState {
         databaseCompaction.serializeDaemonStop = queuedDaemonStop
         databaseEncryption.serializeDaemonStop = queuedDaemonStop
         databaseRestore.reopen = { [weak self] in await self?.retryDatabaseKeyOpen() }
+        encryptionDone.readSidecar = { [weak self] in self?.databaseKeyRecovery.readSidecar() }
+        encryptionDone.openPrepare = { [weak self] in self?.openDatabaseSettings(prepare: true) }
     }
 
     /// A launch step's daemon stop, queued behind any start already running.
@@ -269,6 +274,9 @@ extension AppState {
                 await loadSidebarCounts(manager.dbPool)
             }
             isLoading = false
+            // The done notice of an earlier launch's encryption lists the
+            // plaintext backups again (nothing runs without one).
+            Task { await encryptionDone.refreshCopies() }
             // During onboarding only the account view models run (above):
             // the rest (watchers that ask for notification permission,
             // meeting reminders, polling) waits for completeOnboarding().

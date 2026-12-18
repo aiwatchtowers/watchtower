@@ -514,6 +514,9 @@ final class AppState {
     /// The key screen's Restore Unencrypted Copy… (spec §6.3.1, R13): owned
     /// here, so a restore that is running survives the screen.
     let databaseRestore: DatabaseRestoreCenter
+    /// The done notice after the encryption and its plaintext backups (spec
+    /// §6.5): owned here, so the notice and a running delete outlive the view.
+    let encryptionDone: EncryptionDoneCenter
 
     /// A quit landed before or during the launch's encryption or compaction
     /// step: the launch skips what is left of them and starts no daemon
@@ -580,7 +583,9 @@ final class AppState {
     /// `openDatabase` the database migration and open, `databaseCompaction`
     /// the launch's compaction step (nil: the real one), `databaseEncryption`
     /// makes its encryption step (nil: the real one), `databaseRestoreCLI`
-    /// runs the key screen's restore (nil: the real CLI), `peopleRosterRun`
+    /// runs the key screen's restore (nil: the real CLI), `encryptionDoneCLI`
+    /// the done notice's `db plaintext-copies` (nil: the real CLI; the
+    /// notice's key lives in `onboardingDefaults`), `peopleRosterRun`
     /// the people load, `featureManager` the Feature Manager — tests pass
     /// isolated suites and fakes.
     init(
@@ -591,6 +596,7 @@ final class AppState {
         databaseCompaction: DatabaseCompactionStep? = nil,
         databaseEncryption: (@MainActor () -> DatabaseEncryptionStep)? = nil,
         databaseRestoreCLI: (any DatabaseRestoreCLI)? = nil,
+        encryptionDoneCLI: (any PlaintextCopiesCLI)? = nil,
         peopleRosterRun: @escaping PeopleRosterLoad.Run = PeopleRosterLoad.cliRun,
         featureManager: FeatureManagerService? = nil,
         onboardingGoals: OnboardingGoalsModel? = nil,
@@ -617,6 +623,7 @@ final class AppState {
         databaseRestore = DatabaseRestoreCenter(cli: databaseRestoreCLI ?? ProcessEncryptionCLI()) {
             NSLog("[Watchtower] %@", $0)
         }
+        encryptionDone = EncryptionDoneCenter(defaults: onboardingDefaults, cli: encryptionDoneCLI ?? ProcessEncryptionCLI())
         // A daemon that came up after all (a later poll, a Settings start)
         // takes the "did not start" banner with it.
         wireDaemonStartQueue()
