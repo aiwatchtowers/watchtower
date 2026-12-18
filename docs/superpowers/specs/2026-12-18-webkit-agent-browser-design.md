@@ -159,7 +159,7 @@ A cross-origin iframe of a granted origin is read through its `WKFrameInfo` (col
 - Desktop keeps `wheel: agent | owner` per instance (main actor).
 - Any mouse-down or key-down that reaches the web view while `injecting == false` is the owner's: the wheel goes to the owner, the status line shows "You have the wheel" and **Give back to agent**. **Take over** sets it too.
 - While the owner has it: `open`, `act`, `login` wait up to 60 s for the wheel, then answer `owner_wheel` ("the owner is using the browser, try again later"); `read`, `eval`, `screenshot` run.
-- It goes back on **Give back to agent**, or after 2 minutes with no owner input, or on Stop (which ends everything).
+- It goes back on **Give back to agent**, or after 2 minutes with no owner input, or on Stop (which ends everything). The 2-minute return does not run while a sign-in is open or the main frame is on a sign-in host (§7.2): a 2FA prompt on the phone or a password search can take longer without a click in the panel. The timer starts again when the page is back on a granted host and no sign-in is open. Only **Give back to agent** or Stop hands the wheel back from a sign-in host, and then the page is blocked as §7.2 says.
 - The marker of the agent's last click (D12) is drawn by the panel over the page at the point `act` used, and cleared on the next navigation; it is not in the page.
 - Back / forward / reload in the panel are owner input: they take the wheel and go through the same navigation delegate.
 - The owner clicking while an agent action is running: the running action finishes; the next waits.
@@ -213,7 +213,7 @@ One `browser_audit` row per verb call, written by the CLI (the only writer): ins
 | F3 | Session ends / chat deleted | Desktop closes the instance and ends its grant, withdraws a pending ask/card | Swift: `BrowserInstanceLifecycleTests.testSessionEndEndsGrant` |
 | F4 | Web content process crashes | reload the last allowed URL once; a second crash within 60 s closes the instance, ends the grant; the call answers `crashed` | Swift: `testCrashOnceReloads`, `testCrashTwiceEnds` |
 | F5 | CLI killed mid-call | Desktop finishes the action, drops the reply; row `ok=NULL` | Go: `TestBrowserAudit_UnfinishedRow`; Swift: `testClientGoneMidCall` |
-| F6 | Owner has the wheel | agent actions wait 60 s then `owner_wheel`; reads run | Swift: `BrowserWheelTests` (3 cases) |
+| F6 | Owner has the wheel | agent actions wait 60 s then `owner_wheel`; reads run; no 2-minute return while on a sign-in host or a sign-in is open | Swift: `BrowserWheelTests` (3 cases + `testNoAutoReturnOnSigninHost`, `testNoAutoReturnWhileSigninOpen`, `testTimerRestartsBackOnGrantedHost`) |
 | F7 | No grant / pending | verbs answer `no_grant` with the ask/card number if pending; `browser_request` while pending returns the same ask | Go: `TestBrowserRequest_PendingReturnsSameAsk` |
 | F8 | Two calls at once | run in order per instance | Swift: `testCallsOfOneInstanceRunInOrder` |
 | F9 | Second Desktop on the same workspace | socket held → the second runs no browser, logs it | Swift: `testSecondServerRefused` |
