@@ -1,8 +1,8 @@
 package connectorpolicy
 
 import (
-	"errors"
-	"io/fs"
+	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -25,37 +25,50 @@ var browserFlags = []string{"--json", "--mode", "--find", "--offset", "--max-cha
 // selfBinary is the running binary's path; a variable so tests pin it.
 var selfBinary = os.Executable
 
-// browserCallAllowed is the one exception to Watchtower's own CLI always
-// getting the card (#3215 spec §9.2): a line that is exactly one plain
-// browser verb, names no secret, and runs a program the chat could not have
-// written. Only in a chat whose child carries its conversation id: another
-// run would act as whatever its environment names. False leaves the line to
-// decideBash's usual course.
-func (b *BuiltinContext) browserCallAllowed(line string) bool {
+// browserCall is the one exception to Watchtower's own CLI always getting
+// the card (#3215 spec §9.2): a line that is exactly one plain browser verb,
+// names no secret, and runs the running binary, which the chat could not
+// have written. Only in a chat whose child carries its conversation id:
+// another run would act as whatever its environment names. ok false leaves
+// the line to decideBash's usual course.
+//
+// run is what the shell is given: line, with a bare "watchtower" replaced by
+// the running binary's quoted path. The shell may know another program by
+// that name, unseen from here: Claude Code (2.1.352) keeps the aliases and
+// functions of the owner's rc files, and falls back to a login shell with
+// its own PATH when an rc file exits or hangs.
+func (b *BuiltinContext) browserCall(line string) (run string, ok bool) {
 	if b.ConversationID <= 0 {
-		return false
+		return "", false
+	}
+	prog, rest, ok := cutProgram(line)
+	if !ok || !browserVerbLine(prog, rest) {
+		return "", false
 	}
 	self, err := selfBinary()
 	if err != nil {
-		self = ""
+		return "", false
 	}
-	if !b.browserVerbLine(line, self) {
-		return false
+	run = line
+	if prog == "watchtower" {
+		// cutProgram took the word at the first non-blank.
+		lead := line[:len(line)-len(prog)-len(rest)]
+		prog, run = self, lead+"'"+strings.ReplaceAll(self, "'", `'\''`)+"'"+rest
+	}
+	if !b.isSelf(prog, self) {
+		return "", false
 	}
 	// The program's own path is checked by now and may lie in the data
 	// folder, which is a secret place: only the words after it count.
-	_, rest, _ := cutProgram(line)
 	plain := "watchtower" + rest
-	return !b.overCandidateBudget(plain) && !b.bashTouchesSecrets(plain)
+	return run, !b.overCandidateBudget(plain) && !b.bashTouchesSecrets(plain)
 }
 
-// browserVerbLine reports a line that is one plain "browser <verb>" call
-// (shellread.Simple and the unplainChars belt: no wrapper, environment
-// prefix, redirect, compound or expansion) of a bare watchtower or of self,
-// compared after links are resolved.
-func (b *BuiltinContext) browserVerbLine(line, self string) bool {
-	prog, rest, ok := cutProgram(line)
-	if !ok || strings.ContainsAny(prog+rest, unplainChars) {
+// browserVerbLine reports a program word and the rest of its line as one
+// plain "browser <verb>" call (shellread.Simple and the unplainChars belt: no
+// wrapper, environment prefix, redirect, compound or expansion).
+func browserVerbLine(prog, rest string) bool {
+	if strings.ContainsAny(prog+rest, unplainChars) {
 		return false
 	}
 	// Simple refuses a quoted program word, and the installed CLI's path
@@ -70,10 +83,7 @@ func (b *BuiltinContext) browserVerbLine(line, self string) bool {
 			return false
 		}
 	}
-	if prog == "watchtower" {
-		return b.bareIsSelf(self)
-	}
-	return b.isSelf(prog, self)
+	return true
 }
 
 // cutProgram splits a line into its program word and the rest, the blank
@@ -115,42 +125,6 @@ func (b *BuiltinContext) isSelf(prog, self string) bool {
 	p, ok := b.ownersProgram(prog)
 	s := b.locate(self)
 	return ok && s.err == nil && p == s.resolved
-}
-
-// bareIsSelf reports that the first "watchtower" a search of the child's PATH
-// finds is the running binary, and that no folder searched up to it is one
-// the chat can write without a card. The chat's own folder is searched only
-// when PATH names it. Found nowhere is let through: nothing runs.
-//
-// The PATH is childPATH's, the one the child is started with. Claude Code
-// 2.1.352 runs a Bash command after sourcing its shell snapshot, whose last
-// line exports that same PATH over whatever the owner's rc files set. When
-// no snapshot could be made (an rc file that exits or hangs) it starts a
-// login shell instead, whose PATH can differ; a snapshot also keeps the rc
-// files' aliases and functions. Neither is visible here.
-func (b *BuiltinContext) bareIsSelf(self string) bool {
-	if relativePATH() {
-		return false
-	}
-	for _, dir := range strings.Split(childPATH(), ":") {
-		prog := filepath.Join(dir, "watchtower")
-		if strings.TrimSuffix(dir, "/")+"/watchtower" != prog {
-			return false // "..": Join would drop what the shell walks
-		}
-		p, ok := b.ownersProgram(prog)
-		if !ok {
-			return false
-		}
-		info, err := os.Stat(p)
-		switch {
-		case errors.Is(err, fs.ErrNotExist):
-		case err != nil:
-			return false
-		case info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0:
-			return b.isSelf(prog, self)
-		}
-	}
-	return true
 }
 
 // ownersProgram walks the program path p to its end, refused when the chat
@@ -201,4 +175,21 @@ func (b *BuiltinContext) sameFile(p, d string) bool {
 	pi, perr := os.Lstat(p)
 	di, derr := os.Lstat(d)
 	return perr == nil && derr == nil && os.SameFile(pi, di)
+}
+
+// withCommand is the input in with its command replaced, every other field
+// as sent.
+func withCommand(in fields, command string) (json.RawMessage, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(command); err != nil {
+		return nil, err
+	}
+	in["command"] = bytes.Clone(buf.Bytes())
+	buf.Reset()
+	if err := enc.Encode(map[string]json.RawMessage(in)); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSpace(buf.Bytes()), nil
 }

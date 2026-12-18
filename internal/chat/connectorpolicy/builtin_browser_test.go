@@ -1,6 +1,7 @@
 package connectorpolicy
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,6 +16,19 @@ func wantBrowserAllowed(t *testing.T, line string, d Decision) {
 	if d.Verdict != Allow || d.AlwaysKey != "" || d.AlwaysKeys != nil {
 		t.Errorf("%q = %+v; want Allow with no rule", line, d)
 	}
+}
+
+// ranCommand is the command d lets run: line as sent, or its replacement.
+func ranCommand(t *testing.T, line string, d Decision) string {
+	t.Helper()
+	if d.UpdatedInput == nil {
+		return line
+	}
+	var in struct{ Command string }
+	if err := json.Unmarshal(d.UpdatedInput, &in); err != nil {
+		t.Fatal(err)
+	}
+	return in.Command
 }
 
 // pinSelf makes bin the running binary.
@@ -181,7 +195,11 @@ func TestBashRules_CompoundBrowserVerbCards(t *testing.T) {
 		"'bin/watchtower' browser read",
 		strings.ReplaceAll(bin, " ", `\ `) + " browser read",
 	} {
-		wantNoKeys(t, line, p.Decide(bash(line)))
+		d := p.Decide(bash(line))
+		wantNoKeys(t, line, d)
+		if d.UpdatedInput != nil {
+			t.Errorf("%q: a card carries the rewritten input %s", line, d.UpdatedInput)
+		}
 	}
 }
 
@@ -205,21 +223,101 @@ func TestBashRules_CompoundBrowserVerbSecrets(t *testing.T) {
 	line := "'" + bin + "' browser read"
 	wantBrowserAllowed(t, line, p.Decide(bash(line)))
 	for _, line := range []string{"'" + bin + "' browser enable", "'" + bin + "' actions list"} {
-		wantNoKeys(t, line, p.Decide(bash(line)))
+		d := p.Decide(bash(line))
+		wantNoKeys(t, line, d)
+		if d.UpdatedInput != nil {
+			t.Errorf("%q: rewritten in a one-shot run: %s", line, d.UpdatedInput)
+		}
 	}
 }
 
-// A program the chat could have written runs only behind a card: a bare
-// watchtower that a PATH folder of the chat's would supply, or the running
-// binary itself in the chat's folders or under an owner's Edit rule.
+// A bare watchtower becomes the running binary's quoted path, so neither
+// PATH nor the owner's aliases and functions pick the program; every other
+// byte of the command, and every other field, stays as sent.
+func TestBashRules_CompoundBrowserVerbRunsSelf(t *testing.T) {
+	h := newBuiltinHome(t)
+	for _, tc := range []struct{ name, bin, quoted string }{
+		{"a plain path", h.home + "/plain/watchtower", "'" + h.home + "/plain/watchtower'"},
+		{"a path with a space", h.home + "/App Support/watchtower", "'" + h.home + "/App Support/watchtower'"},
+		{"a path with a quote", h.home + "/it's mine/watchtower", "'" + h.home + `/it'\''s mine/watchtower'`},
+		{"a path with shell characters", h.home + "/a$(id)`b`\"/watchtower", "'" + h.home + "/a$(id)`b`\"/watchtower'"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			putProgram(t, tc.bin)
+			pinSelf(t, tc.bin)
+			p := h.policy(h.repo)
+			for _, args := range []string{
+				" browser read", "\tbrowser  read\t--json  ", ` browser act o3 type "two  words"`,
+				" browser act o3 type 'watchtower  it'", " browser open https://example.com/watchtower",
+			} {
+				for _, lead := range []string{"", " \t"} {
+					line := lead + "watchtower" + args
+					d := p.Decide(bash(line))
+					wantBrowserAllowed(t, line, d)
+					if got, want := ranCommand(t, line, d), lead+tc.quoted+args; got != want {
+						t.Errorf("%q runs %q; want %q", line, got, want)
+					}
+				}
+			}
+		})
+	}
+	bin := browserBin(t, h)
+	p := h.policy(h.repo, rule("Bash", "git status"))
+	raw := `{"timeout":12345678901234567890,"command":"watchtower browser read","description":"<a> & b","run_in_background":true,"x":{"b":[1.50,null]}}`
+	d := p.Decide(Call{Tool: "Bash", Input: json.RawMessage(raw)})
+	var sent, got map[string]json.RawMessage
+	if json.Unmarshal([]byte(raw), &sent) != nil || json.Unmarshal(d.UpdatedInput, &got) != nil {
+		t.Fatalf("UpdatedInput = %s", d.UpdatedInput)
+	}
+	if c := string(got["command"]); c != `"'`+bin+`' browser read"` {
+		t.Errorf("command = %s", c)
+	}
+	for k, v := range sent {
+		if k != "command" && string(got[k]) != string(v) {
+			t.Errorf("%s = %s; want %s", k, got[k], v)
+		}
+	}
+	if len(got) != len(sent) {
+		t.Errorf("fields = %s; want those of %s", d.UpdatedInput, raw)
+	}
+	// Already the binary's own path, or no browser call: as sent.
+	for _, line := range []string{"'" + bin + "' browser read", `"` + bin + `" browser read`, "git status"} {
+		if d := p.Decide(bash(line)); d.Verdict != Allow || d.UpdatedInput != nil {
+			t.Errorf("%q = %+v; want Allow as sent", line, d)
+		}
+	}
+}
+
+// Whatever "watchtower" PATH would supply, the chat's own included, is not
+// what runs.
+func TestBashRules_CompoundBrowserVerbIgnoresPATH(t *testing.T) {
+	h := newBuiltinHome(t)
+	bin := browserBin(t, h)
+	stray := filepath.Join(h.home, "stray")
+	putProgram(t, filepath.Join(stray, "watchtower"))
+	putProgram(t, filepath.Join(h.repo, "watchtower"))
+	const line = "watchtower browser read"
+	for _, path := range []string{stray + ":/usr/bin", h.repo + ":" + filepath.Dir(bin), "/usr/bin:/bin", "node_modules/.bin:/bin", "/bin:"} {
+		pinChildPATH(t, path)
+		d := h.policy(h.repo).Decide(bash(line))
+		wantBrowserAllowed(t, line, d)
+		if got := ranCommand(t, line, d); got != "'"+bin+"' browser read" {
+			t.Errorf("PATH %q: runs %q; want the running binary", path, got)
+		}
+	}
+}
+
+// A program the chat could have written runs only behind a card: the running
+// binary in the chat's folders or under an owner's Edit rule, or reached
+// through a step that is. By name and by path alike.
 func TestBashRules_CompoundBrowserVerbWritableProgram(t *testing.T) {
 	h := newBuiltinHome(t)
-	const line = "watchtower browser read"
 	tools, clean := filepath.Join(h.home, "tools"), filepath.Join(h.home, "clean")
 	into, linked := filepath.Join(h.home, "into"), filepath.Join(h.home, "linked")
 	own, ruled := filepath.Join(h.repo, "watchtower"), filepath.Join(clean, "watchtower")
 	putProgram(t, own)
 	putProgram(t, ruled)
+	putProgram(t, filepath.Join(h.work, "watchtower"))
 	symlink(t, h.repo, into)
 	putLink(t, own, filepath.Join(linked, "watchtower"))
 	// Out again: the file is the owner's, the link to it the chat's.
@@ -235,71 +333,60 @@ func TestBashRules_CompoundBrowserVerbWritableProgram(t *testing.T) {
 	upper := filepath.Join(h.home, "src", "ACME", "bin")
 	cafe := filepath.Join(h.home, "src", "caf\u00e9")
 	putLink(t, ruled, filepath.Join(cafe, "watchtower"))
-	// An unrelated program, and a file that does not run, in the owner's folders.
-	stray, plain := filepath.Join(h.home, "stray"), filepath.Join(h.home, "plain")
-	putProgram(t, filepath.Join(stray, "watchtower"))
-	if err := os.Mkdir(plain, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	writeFile(t, filepath.Join(plain, "watchtower"), "x")
 	ruleLink := filepath.Join(h.home, "rulelink")
 	symlink(t, clean, ruleLink)
 	selfLink := filepath.Join(h.home, "selflink")
 	putLink(t, ruled, filepath.Join(selfLink, "watchtower"))
-	pinSelf(t, ruled)
 	for _, tc := range []struct {
-		name, path string
-		rules      []db.ChatToolRule
-		allow      bool
+		name, dir string
+		rules     []db.ChatToolRule
+		allow     bool
 	}{
-		{"a file in the chat's folder is not on PATH", "/usr/bin:" + clean, nil, true},
-		{"in no PATH folder", "/usr/bin:/bin", nil, true},
-		{"the chat's folder first", h.repo + ":" + clean, nil, false},
-		{"the chat's folder after the found one", clean + ":" + h.repo, nil, true},
-		{"a folder of the chat's not made yet", filepath.Join(h.repo, "new/bin") + ":" + clean, nil, false},
-		{"the chat's own folder", h.work + ":" + clean, nil, false},
-		{"a link into the chat's folder", into + ":" + clean, nil, false},
+		{"the owner's folder", clean, nil, true},
+		{"a link to the running binary", selfLink, nil, true},
+		{"an Edit rule elsewhere", clean, []db.ChatToolRule{rule("Edit", tools)}, true},
+		{"the chat's folder", h.repo, nil, false},
+		{"a folder of the chat's not made yet", filepath.Join(h.repo, "new/bin"), nil, false},
+		{"the chat's own folder", h.work, nil, false},
+		{"a link into the chat's folder", into, nil, false},
 		{"a program linked into the chat's folder", linked, nil, false},
 		{"a link of the chat's back out", outDir, nil, false},
 		{"a link through a file link of the chat's", midFile, nil, false},
 		{"a link through a folder link of the chat's", midDir, nil, false},
 		{"the chat's folder in another case", upper, nil, false},
+		{"an Edit rule's folder", clean, []db.ChatToolRule{rule("Edit", clean)}, false},
 		{"an Edit rule's folder in another case", clean, []db.ChatToolRule{rule("Edit", filepath.Join(h.home, "CLEAN"))}, false},
-		{"an Edit rule's missing folder in another case", filepath.Join(h.home, "soon") + ":" + clean, []db.ChatToolRule{rule("Edit", filepath.Join(h.home, "SOON"))}, false},
+		{"an Edit rule's missing folder in another case", filepath.Join(h.home, "soon"), []db.ChatToolRule{rule("Edit", filepath.Join(h.home, "SOON"))}, false},
 		{"an Edit rule on a link to the folder", clean, []db.ChatToolRule{rule("Edit", ruleLink)}, false},
-		{"an unrelated program first", stray + ":" + clean, nil, false},
-		{"an unrelated program after the found one", clean + ":" + stray, nil, true},
-		{"a link to the running binary", selfLink, nil, true},
-		{"a file that does not run, then the running binary", plain + ":" + clean, nil, true},
-		{"a file that does not run, then the chat's folder", plain + ":" + h.repo, nil, false},
-		{"an Edit rule's folder", tools + ":" + clean, []db.ChatToolRule{rule("Edit", tools)}, false},
-		{"a relative entry", "node_modules/.bin:" + clean, nil, false},
-		{"an empty entry", clean + ":", nil, false},
-		{"a folder the gate may not touch", filepath.Join(h.home, "Documents/bin") + ":" + clean, nil, false},
+		{"a folder the gate may not touch", filepath.Join(h.home, "Documents/bin"), nil, false},
+		{"a relative path", "bin", nil, false},
+		{"a path with ..", clean + "/../clean", nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			pinChildPATH(t, tc.path)
-			d := h.policy(h.repo, tc.rules...).Decide(bash(line))
-			if tc.allow {
-				wantBrowserAllowed(t, line, d)
-			} else {
-				wantNoKeys(t, line, d)
+			bin := tc.dir + "/watchtower"
+			pinSelf(t, bin)
+			for _, line := range []string{"watchtower browser read", bin + " browser read"} {
+				d := h.policy(h.repo, tc.rules...).Decide(bash(line))
+				if tc.allow {
+					wantBrowserAllowed(t, line, d)
+				} else {
+					wantNoKeys(t, line, d)
+				}
 			}
 		})
 	}
-	pinSelf(t, own)
-	wantNoKeys(t, own, h.policy(h.repo).Decide(bash(own+" browser read")))
+	// Another spelling of the running binary that goes through the chat's.
 	pinSelf(t, ruled)
-	wantBrowserAllowed(t, ruled, h.policy(h.repo).Decide(bash(ruled+" browser read")))
-	wantNoKeys(t, ruled, h.policy(h.repo, rule("Edit", clean)).Decide(bash(ruled+" browser read")))
 	for _, dir := range []string{outDir, midFile, midDir, upper} {
 		line := filepath.Join(dir, "watchtower") + " browser read"
 		wantNoKeys(t, line, h.policy(h.repo).Decide(bash(line)))
 	}
-	pinChildPATH(t, filepath.Join(h.home, "src", "cafe\u0301"))
-	wantNoKeys(t, "another Unicode form", h.policy(cafe).Decide(bash(line)))
+	pinSelf(t, filepath.Join(h.home, "src", "cafe\u0301", "watchtower"))
+	wantNoKeys(t, "another Unicode form", h.policy(cafe).Decide(bash("watchtower browser read")))
 	selfBinary = func() (string, error) { return "", os.ErrNotExist }
-	wantNoKeys(t, ruled, h.policy(h.repo).Decide(bash(ruled+" browser read")))
+	for _, line := range []string{"watchtower browser read", ruled + " browser read"} {
+		wantNoKeys(t, line, h.policy(h.repo).Decide(bash(line)))
+	}
 }
 
 // The exception is for a chat whose child carries its conversation id: a
@@ -313,6 +400,10 @@ func TestBashRules_CompoundBrowserVerbNeedsConversation(t *testing.T) {
 		p.Builtin.ConversationID = 1
 		wantBrowserAllowed(t, line, p.Decide(bash(line)))
 		p.Builtin.ConversationID = 0
-		wantNoKeys(t, line, p.Decide(bash(line)))
+		d := p.Decide(bash(line))
+		wantNoKeys(t, line, d)
+		if d.UpdatedInput != nil {
+			t.Errorf("%q: rewritten in a one-shot run: %s", line, d.UpdatedInput)
+		}
 	}
 }
