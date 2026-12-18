@@ -328,9 +328,11 @@ func (db *DB) Keyed() bool { return db.connector != nil && db.connector.keyed.Lo
 
 // VerifyKey reports whether key opens the database at path: it opens the
 // file read-only with key on a private connection, reads sqlite_master and
-// closes, writing nothing. A key that does not open it (another key, a
-// plaintext file, or a damaged file: VerifyKey applies no damaged rule, so a
-// damaged-looking file is never proof of a key) is ErrWrongKey.
+// closes. It changes nothing in the database; beside a WAL database SQLite
+// may still create an empty -wal and -shm. A key that does not open it
+// (another key, a plaintext file, or a damaged file: VerifyKey applies no
+// damaged rule, so a damaged-looking file is never proof of a key) is
+// ErrWrongKey.
 func VerifyKey(path string, key []byte) error {
 	if err := verifyKeyRaw(path, key); err != nil {
 		return fmt.Errorf("verifying the key of %s: %w", path, wrongKeyError("", err, nil))
