@@ -16,8 +16,9 @@ Find what you see on the screen in the first column; the second column opens the
 | The iPhone shows "<tower> · offline", never finds the Mac, or the code will not link | [The iPhone is not syncing](iphone-not-syncing.md) |
 | "Claude plan limit", "rate-limiting requests", or the AI costs more than you expect | [Plan limits and high cost](plan-limits-or-high-cost.md) |
 | An automation run says "more than 2000 SDK calls", "already started 10 sessions", "journal is incomplete" or "could not be finished" | [An automation run stopped at a limit](automation-run-limits.md) |
+| The app opens with "Encrypting your database", or says it "could not encrypt its database" or that "Claude Code sessions … keep the database open" | [Privacy: your existing database is encrypted once](../concepts/privacy.md#your-existing-database-is-encrypted-once) |
 | The app opens with "Optimizing database" or "Updating search index", or says it "could not optimize its database" or "could not update its search index" | [Why the app says "Optimizing database" at launch](../concepts/how-watchtower-works.md#why-the-app-says-optimizing-database-at-launch) |
-| "Watchtower can't unlock its database on this Mac.", "Watchtower's database key is not available yet.", or a command stops with a sentence about the database key | [Watchtower can't unlock its database](database-cannot-be-unlocked.md) |
+| "Watchtower can't unlock its database on this Mac.", "Watchtower's database key is not available yet.", "Watchtower couldn't read its database key.", or a command stops with a sentence about the database key | [Watchtower can't unlock its database](database-cannot-be-unlocked.md) |
 | The app does something other than what its own screen says | [Known issues](known-issues.md) |
 
 Nothing here? Run `watchtower status` and `watchtower logs` in a terminal ([Command line](../reference/cli.md)) and read the last lines for the failing step.

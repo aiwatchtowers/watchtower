@@ -34,6 +34,9 @@ var (
 	ErrUnwrapRejected = errors.New("dbkey: the wrapped key does not open under this Secure Enclave key")
 	// ErrCreateBusy: another process held dbkey.lock past the wait.
 	ErrCreateBusy = errors.New("dbkey: another process is creating the database key")
+	// ErrPendingInUse: DropPending refused, an encrypted database exists
+	// that may need the pending key. It is not key loss.
+	ErrPendingInUse = errors.New("dbkey: an encrypted database may need the pending key")
 
 	// ErrNotAPhrase: the input is not 24 characters of A–Z and 2–7 once
 	// spaces, tabs and dashes are dropped. It never carries the input.

@@ -228,8 +228,10 @@ func TestHooks_KeyFailureSaysItsSentence(t *testing.T) {
 				assert.Contains(t, stdout, keySentenceKeyMissing)
 				return
 			}
-			if c.kind == agentkind.Claude && slices.Contains(c.argv, "--pre-tool-use") {
-				// PROJ-13: silent (TestProj13_PreToolUseKeyFailurePrintsNothing).
+			if slices.Contains(c.argv, "--pre-tool-use") {
+				// PROJ-13: silent, Claude and Codex alike
+				// (TestProj13_PreToolUseKeyFailurePrintsNothing,
+				// TestProj13_CodexPreToolUseSilentOnFailure).
 				assert.Empty(t, stderr)
 				return
 			}

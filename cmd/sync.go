@@ -35,6 +35,7 @@ import (
 	"watchtower/internal/daemon"
 	"watchtower/internal/dayplan"
 	"watchtower/internal/db"
+	"watchtower/internal/dbencrypt"
 	"watchtower/internal/dbkey"
 	"watchtower/internal/digest"
 	"watchtower/internal/extsync"
@@ -882,23 +883,24 @@ const daemonKeyWaitOver = "Watchtower's database key is available; opening the d
 
 // daemonKeyStopHint follows a permanent key failure in the daemon's log. It
 // names a command that starts the stopped service: after a clean exit the
-// LaunchAgent stays loaded but not running, and `service install` leaves a
-// loaded agent as it is, so on a Mac only a kickstart (or the app) brings it
-// back.
-func daemonKeyStopHint(goos string, uid int) string {
-	restart := "`systemctl --user restart " + service.SystemdUnitName + "`"
+// LaunchAgent stays loaded but not running, and `service install` kickstarts
+// such an agent (O14 (a)); on Linux the systemd unit is restarted.
+func daemonKeyStopHint(goos string) string {
 	if goos == "darwin" {
-		restart = fmt.Sprintf("`launchctl kickstart gui/%d/%s`, or open the Watchtower app", uid, service.LaunchdLabel)
+		return "The background sync stays stopped. Once the database key is fixed, run " +
+			"`watchtower service install`, or open the Watchtower app."
 	}
-	return "The background sync stays stopped. Once the database key is fixed, restart it with " + restart + "."
+	return "The background sync stays stopped. Once the database key is fixed, restart it with " +
+		"`systemctl --user restart " + service.SystemdUnitName + "`."
 }
 
 // daemonOpenFailed is the daemon's answer to a failed open. A key failure's
 // sentence goes to the log first (a LaunchAgent's stderr goes nowhere). A
-// permanent one (key missing, wrong key, no entitlement, no key source) is a
-// clean exit with a hint, so launchd's KeepAlive (SuccessfulExit false)
-// stops relaunching a daemon that can only fail again; a retryable one
-// (a Keychain error, a damaged key file, a busy key) still exits 1.
+// permanent one (key missing, wrong key, a damaged database, no entitlement,
+// no key source) is a clean exit with a hint, so launchd's KeepAlive
+// (SuccessfulExit false) stops relaunching a daemon that can only fail
+// again; a retryable one (a Keychain error, a damaged key file, a busy key)
+// still exits 1.
 func daemonOpenFailed(logger *log.Logger, err error) error {
 	ke, ok := classifyKeyError(err)
 	if !ok {
@@ -906,8 +908,8 @@ func daemonOpenFailed(logger *log.Logger, err error) error {
 	}
 	logger.Println(ke.msg)
 	switch ke.code {
-	case "key_missing", "wrong_key", "no_entitlement", "no_key_source":
-		logger.Println(daemonKeyStopHint(runtime.GOOS, os.Getuid()))
+	case "key_missing", "wrong_key", "damaged", "no_entitlement", "no_key_source":
+		logger.Println(daemonKeyStopHint(runtime.GOOS))
 		return nil
 	}
 	return fmt.Errorf("opening database: %w", err)
@@ -1135,6 +1137,9 @@ func runSyncDaemon(ctx context.Context, cfg *config.Config, database *db.DB, log
 	}
 	// A CLI-only install has no Desktop launch to run db migrate (BACKUP-01).
 	applyBackupExclusion()
+	// O13 (a): the step never runs under the daemon (it holds the file); a
+	// CLI-only install learns here that it is due.
+	logEncryptionDue(logger, filepath.Dir(cfg.DBPath()), keyStore())
 	// The daemon's one connection holds the page cache every cycle reads
 	// through; other long-lived processes let theirs close when idle.
 	database.KeepConnectionWarm()
@@ -2745,5 +2750,29 @@ func newMediaPipeline(cfg *config.Config, database *db.DB, gen digest.Generator,
 func orchestratorLive(port *sessionstart.Port) orchestrator.Live {
 	return func(ctx context.Context) (map[int64]bool, error) {
 		return sessioncleanup.LiveRows(port.Runs(ctx))
+	}
+}
+
+// encryptionDueLogLine is the daemon's start line while the database is
+// due for encryption on a Mac (O13 (a)).
+const encryptionDueLogLine = "The database is not encrypted yet. Stop the background sync and run `watchtower db encrypt` to encrypt it."
+
+// logEncryptionDue logs encryptionDueLogLine once when dbencrypt.CheckDir
+// says the step is due and store makes mac keys; nothing for a dev or
+// unsupported store (Linux, a dev build) or when not due. The check reads
+// only: it takes no lock and writes nothing beside the daemon's open file.
+func logEncryptionDue(logger *log.Logger, dir string, store *dbkey.Store) {
+	if store == nil {
+		return
+	}
+	if kind, err := store.Capability(); err != nil || kind != dbkey.KindMac {
+		return
+	}
+	c, err := dbencrypt.CheckDir(dir, dbencrypt.Options{Store: store, Version: Version})
+	switch {
+	case err != nil:
+		logger.Printf("database encryption: could not check whether it is due: %v", err)
+	case c.Due:
+		logger.Println(encryptionDueLogLine)
 	}
 }

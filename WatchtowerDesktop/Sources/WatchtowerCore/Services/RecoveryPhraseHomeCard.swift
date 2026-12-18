@@ -10,11 +10,15 @@ package struct RecoveryPhraseCardMemory: Equatable, Sendable {
         self.dismissed = dismissed
     }
 
-    /// Onboarding finished on this sidecar: a `mac` key other than the
-    /// stored one becomes the eligible key, its card not yet answered. The
-    /// same key again (a re-run) and any other kind change nothing.
-    package mutating func record(_ sidecar: DatabaseKeySidecar?) {
-        guard let sidecar, sidecar.kind == .mac, sidecar.keyID != eligibleKeyID else { return }
+    /// Onboarding finished on this sidecar, having started on the key
+    /// `startKeyID` (nil with no sidecar then): a `mac` key it minted (not
+    /// the one it started with) and other than the stored one becomes the
+    /// eligible key, its card not yet answered. The key onboarding started
+    /// with (a re-run, a key Stage 3 made), the stored key again and any
+    /// other kind change nothing (spec §8.1 "Home card", Stage 3 note).
+    package mutating func record(_ sidecar: DatabaseKeySidecar?, startedWith startKeyID: String? = nil) {
+        guard let sidecar, sidecar.kind == .mac, sidecar.keyID != startKeyID, sidecar.keyID != eligibleKeyID
+        else { return }
         eligibleKeyID = sidecar.keyID
         dismissed = false
     }

@@ -48,7 +48,7 @@ func RunSchemaUpgrade(dbPath string) error {
 	if err != nil {
 		return fmt.Errorf("opening db for schema upgrade: %w", err)
 	}
-	raw := sql.OpenDB(metricsConnector(sqliteDSN(dbPath, fmt.Sprintf("%s&_busy_timeout=%d", immediateTxDSN, busyTimeoutMS)), key))
+	raw := sql.OpenDB(metricsConnector(sqliteDSN(dbPath, fmt.Sprintf("%s&_busy_timeout=%d", immediateTxDSN, busyTimeoutMS)), dbPath, key))
 	defer raw.Close()
 	raw.SetMaxOpenConns(1)
 	// Only an open that worked points the lock-metrics sink at its file.

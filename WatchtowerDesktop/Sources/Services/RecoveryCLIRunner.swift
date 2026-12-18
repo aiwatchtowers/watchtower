@@ -47,7 +47,7 @@ struct RecoveryCLIRunner: RecoveryCLI {
                 result = try await runner.capture(args: args, environment: env, timeout: Self.timeout)
             }
         } catch {
-            throw RecoveryCLIError.launch("Watchtower couldn't run its watchtower command: \(CLIRunnerError.line(error))")
+            throw RecoveryCLIError.launchFailure(error)
         }
         let answer = RecoveryAnswerLine.decode(
             Answer.self, stdout: result.stdout, exitCode: result.exitCode, stderr: result.stderr

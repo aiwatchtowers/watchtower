@@ -183,16 +183,56 @@ package final class DatabaseKeyStore: Sendable {
     /// absent file (the header decides, not the sidecar), else the key or a
     /// thrown `DatabaseKeyFailure`. A file that cannot be read throws its
     /// `POSIXError`: that is not a key failure.
+    ///
+    /// An unfinished one-time encryption (spec §6.3, §6.5, R9) is never key
+    /// loss: no `dbkey.json` beside a `dbkey.json.pending` throws
+    /// `.encryptionUnfinished`, and so does any key failure while a swap is
+    /// not retired (`encryptionSwapped`). A key that loads there opens the
+    /// file as usual: the next launch's step retires the swap.
     package func key(forDatabaseAt path: String) throws -> Data? {
         switch try DatabaseFileState.classify(path: path) {
         case .absent, .plaintext:
             return nil
         case .encrypted:
             let directory = Self.directory(of: path)
-            guard let sidecar = try DatabaseKeySidecar.read(directory: directory) else {
-                throw DatabaseKeyFailure.keyMissing
+            let swapped = Self.encryptionSwapped(besideDatabaseAt: path)
+            do {
+                guard let sidecar = try DatabaseKeySidecar.read(directory: directory) else {
+                    let pending = directory.appendingPathComponent(Self.pendingSidecarName).path
+                    if FileManager.default.fileExists(atPath: pending) {
+                        throw DatabaseKeyFailure.encryptionUnfinished(swapped: swapped)
+                    }
+                    throw DatabaseKeyFailure.keyMissing
+                }
+                return try key(for: sidecar, in: directory)
+            } catch let failure as DatabaseKeyFailure {
+                throw failure.duringEncryption(swapped: swapped)
             }
-            return try key(for: sidecar, in: directory)
+        }
+    }
+
+    /// Go's `dbkey` pending sidecar: written before the key is minted,
+    /// renamed to `dbkey.json` once it is (spec §6.3 row 3).
+    static let pendingSidecarName = DatabaseKeySidecar.fileName + ".pending"
+
+    /// The files the one-time encryption swaps, beside each other in the
+    /// workspace (Go's `dbencrypt.Files`).
+    static let encryptedFiles = ["watchtower.db", "agentlog.db"]
+
+    /// Whether a swap of the one-time encryption is not yet retired beside
+    /// the database at `path` (spec §6.3): `<file>.encrypting` is plaintext
+    /// while `<file>` is encrypted, for `path` itself or the workspace's
+    /// other database. Reads the files' headers only, the temp transiently
+    /// (it is retired and unlinked, so no descriptor may pin it); a file that
+    /// cannot be read counts as not swapped.
+    package static func encryptionSwapped(besideDatabaseAt path: String) -> Bool {
+        let url = URL(fileURLWithPath: path)
+        let directory = url.deletingLastPathComponent()
+        let names = Set(encryptedFiles + [url.lastPathComponent])
+        return names.contains { name in
+            let file = directory.appendingPathComponent(name).path
+            return (try? DatabaseFileState.classify(path: file)) == .encrypted
+                && (try? DatabaseFileState.classifyTransient(path: file + ".encrypting")) == .plaintext
         }
     }
 

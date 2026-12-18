@@ -588,14 +588,18 @@ func (s *Store) forget(dir string) {
 }
 
 // recoveryState is Status.Recovery for dir, the recovery file's created_at
-// when its header parses.
+// when its header parses. A file that exists but cannot be read
+// (permissions, an I/O error) is "unreadable", not "corrupt" (spec §8.1
+// Stage 3 additions, O16 m10).
 func recoveryState(dir, ownID string) (state, createdAt string) {
 	h, err := ReadRecovery(dir)
 	switch {
 	case errors.Is(err, ErrRecoveryMissing):
 		return "absent", ""
-	case err != nil:
+	case errors.Is(err, ErrRecoveryCorrupt):
 		return "corrupt", ""
+	case err != nil:
+		return "unreadable", ""
 	case ownID != "" && h.KeyID != ownID:
 		return "other_key", h.CreatedAt
 	}

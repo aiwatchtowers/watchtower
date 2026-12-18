@@ -5,7 +5,7 @@
 package enum DatabaseKeyCopy {
     // MARK: - Key screen titles
 
-    /// `.keyMissing`, `.wrongKey`.
+    /// `.keyMissing`, `.wrongKey`, `.damaged`.
     package static let keyLostTitle = "Watchtower can't unlock its database on this Mac."
     /// `.notThisBuild`: the spec §5.4 sentence, in place of the title (Go's
     /// `dbkey.ErrNoEntitlement`).
@@ -42,6 +42,10 @@ package enum DatabaseKeyCopy {
     /// copied recovery file cannot help (Go's `ErrWrongKey` sentence).
     package static let wrongKeyBody = "The key on this Mac doesn't open this database, and a recovery phrase "
         + "can't help. Start fresh, or send a report with Report a Problem… so we can look into it."
+    /// `.damaged`: the file cannot be the key's database (spec §8.1 Stage 3
+    /// additions, O15; Go's `damaged` sentence).
+    package static let damagedBody = "This database file is damaged and can't be opened. Start fresh, or send "
+        + "a report with Report a Problem… so we can look into it."
 
     // MARK: - Key screen buttons
 
@@ -88,6 +92,8 @@ package enum DatabaseKeyCopy {
     }
     package static let recoveryDamaged = "Recovery phrase: damaged — make a new one"
     package static let recoveryOtherDatabase = "Recovery phrase: belongs to another database — make a new one"
+    /// A recovery file that exists but cannot be read (O16, m10).
+    package static let recoveryUnreadable = "Recovery phrase: couldn't read the recovery file"
     package static func restoredOn(_ date: String) -> String {
         "Restored on this Mac on \(date)"
     }
@@ -130,6 +136,14 @@ package enum DatabaseKeyCopy {
     /// `watchtower` binary is found (not in §8.1: a launch failure, shown
     /// like the CLI's own sentences).
     package static let recoveryCLINotFound = "Watchtower couldn't run its watchtower command: it was not found."
+    /// The Prepare sheet's and the Forget confirm's sentence when the
+    /// recovery command cannot run (O16, m9): the system's reason, its own
+    /// closing period dropped, in one sentence.
+    package static func recoveryCLIFailed(reason: String) -> String {
+        var reason = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+        if reason.hasSuffix(".") { reason.removeLast() }
+        return "Watchtower couldn't run its watchtower command: \(reason)."
+    }
 
     // MARK: - Home card
 

@@ -260,6 +260,8 @@ func (r dbKeyReport) recoveryLine() (string, bool) {
 		return "set up", true
 	case "corrupt":
 		return "damaged", true
+	case "unreadable":
+		return "couldn't read the recovery file", true
 	case "other_key":
 		return "belongs to another database", true
 	}

@@ -12,14 +12,19 @@ struct NavigationRoot: View {
     /// everything but the splash: a lost key must never fall into onboarding,
     /// whose Goals would run `workspace init` over the old workspace. The
     /// ambiguous-workspace screen wins over onboarding: with no workspace
-    /// picked there is no database to onboard into.
+    /// picked there is no database to onboard into. While the encryption
+    /// step's child runs (`encrypting`; Try Again and the restore's reopen
+    /// re-run it from the key screen) the splash shows, with its progress
+    /// and Skip (db encryption spec §6.1); the key screen returns once it
+    /// ends, if the open still fails.
     static func screen(
         isLoading: Bool,
         ambiguousWorkspaces: [String],
         databaseKeyFailure: DatabaseKeyFailure?,
-        needsOnboarding: Bool
+        needsOnboarding: Bool,
+        encrypting: Bool = false
     ) -> Screen {
-        if isLoading { return .splash }
+        if isLoading || encrypting { return .splash }
         if databaseKeyFailure != nil { return .databaseKey }
         if !ambiguousWorkspaces.isEmpty { return .ambiguousWorkspace }
         return needsOnboarding ? .onboarding : .main
@@ -39,21 +44,24 @@ struct NavigationRoot: View {
             isLoading: appState.isLoading,
             ambiguousWorkspaces: appState.ambiguousWorkspaces,
             databaseKeyFailure: appState.databaseKeyFailure,
-            needsOnboarding: appState.needsOnboarding
+            needsOnboarding: appState.needsOnboarding,
+            encrypting: appState.databaseEncryption.isEncrypting
         ) {
         case .splash:
-            SplashView(compaction: appState.databaseCompaction)
+            SplashView(compaction: appState.databaseCompaction, encryption: appState.databaseEncryption)
         case .databaseKey:
             if let model = appState.databaseKeyScreenModel {
                 DatabaseKeyView(
                     model: model,
                     isWorking: appState.isDatabaseKeyActionRunning,
-                    startFreshError: appState.startFreshError
+                    startFreshError: appState.startFreshError,
+                    restore: appState.databaseRestore
                 ) { action in
                     switch action {
                     case .enterRecoveryPhrase: appState.openRecoveryUnlock()
                     case .startFresh: Task { await appState.startFreshFromKeyScreen() }
                     case .checkAgain, .tryAgain: Task { await appState.retryDatabaseKeyOpen() }
+                    case .restoreUnencryptedCopy: appState.databaseRestore.askToRestore()
                     case .reportProblem: appState.reportProblem()
                     case .quit: NSApp.terminate(nil)
                     }
@@ -94,12 +102,70 @@ struct NavigationRoot: View {
     }
 }
 
+/// What the splash says under its progress view while a launch step's child
+/// runs: the line, the subtitle, and whether Skip for now shows.
+struct SplashProgress: Equatable {
+    let line: String
+    let subtitle: String
+    let canSkip: Bool
+
+    /// The encryption step's while it encrypts (db encryption spec §6.5),
+    /// else compaction's running phase, timed from that phase's start; nil
+    /// when no child runs.
+    @MainActor
+    static func current(compaction: DatabaseCompactionStep, encryption: DatabaseEncryptionStep?) -> Self? {
+        if let encryption, case let .encrypting(bytes) = encryption.phase {
+            return Self(
+                line: DatabaseEncryptionCopy.progressLine(bytes: bytes, elapsedSeconds: encryption.elapsedSeconds),
+                subtitle: DatabaseEncryptionCopy.subtitle,
+                canSkip: encryption.canSkip
+            )
+        }
+        let line: String
+        switch compaction.phase {
+        case .updatingSearchIndex:
+            line = DatabaseCompactionStep.searchIndexLine(elapsedSeconds: compaction.phaseElapsedSeconds)
+        case let .compacting(dbBytes):
+            line = DatabaseCompactionStep.progressLine(dbBytes: dbBytes, elapsedSeconds: compaction.phaseElapsedSeconds)
+        case .idle, .checking, .finished:
+            return nil
+        }
+        return Self(line: line, subtitle: DatabaseCompactionStep.subtitle, canSkip: compaction.canSkip)
+    }
+}
+
 struct SplashView: View {
     /// The launch's compaction step: while its child runs (search index
     /// update, then compaction), the phase's line, subtitle and (from 15 s)
     /// Skip sit under the progress view.
     let compaction: DatabaseCompactionStep
+    /// The launch's encryption step, before compaction: the same while it
+    /// encrypts.
+    var encryption: DatabaseEncryptionStep?
     @State private var opacity: Double = 0
+
+    var body: some View {
+        SplashContent(progress: SplashProgress.current(compaction: compaction, encryption: encryption)) {
+            if let encryption, encryption.canSkip {
+                encryption.skip()
+            } else {
+                compaction.skip()
+            }
+        }
+        .opacity(opacity)
+        .onAppear {
+            withAnimation(.easeIn(duration: 0.4)) {
+                opacity = 1
+            }
+        }
+    }
+}
+
+/// The splash itself: the banner, the progress view and, while a launch
+/// step's child runs, its line, subtitle and Skip for now.
+struct SplashContent: View {
+    let progress: SplashProgress?
+    let onSkip: () -> Void
 
     var body: some View {
         VStack(spacing: 24) {
@@ -111,16 +177,16 @@ struct SplashView: View {
                 .scaleEffect(0.8)
                 .padding(.top, 8)
 
-            if let progressLine {
+            if let progress {
                 VStack(spacing: Spacing.compact) {
-                    Text(progressLine)
+                    Text(progress.line)
                         .font(.callout)
                         .monospacedDigit()
-                    Text(DatabaseCompactionStep.subtitle)
+                    Text(progress.subtitle)
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                    if compaction.canSkip {
-                        Button("Skip for now") { compaction.skip() }
+                    if progress.canSkip {
+                        Button("Skip for now", action: onSkip)
                             .padding(.top, Spacing.small)
                     }
                 }
@@ -130,30 +196,108 @@ struct SplashView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(nsColor: .windowBackgroundColor))
-        .opacity(opacity)
-        .onAppear {
-            withAnimation(.easeIn(duration: 0.4)) {
-                opacity = 1
-            }
-        }
+    }
+}
+
+/// The detail header's database notice (db encryption spec §6.5): nothing
+/// while the daemon banner shows, else a Stage 3 notice — this launch's
+/// encryption notice, then the done notice — else compaction's, shown once
+/// the Stage 3 ones are answered.
+enum LaunchDatabaseNotice: Equatable {
+    case encryption(String)
+    case done(EncryptionDoneNotice)
+    case compaction(String)
+
+    static func current(
+        daemonBannerShown: Bool,
+        encryption: String?,
+        done: EncryptionDoneNotice? = nil,
+        compaction: String?
+    ) -> Self? {
+        if daemonBannerShown { return nil }
+        if let encryption { return .encryption(encryption) }
+        if let done { return .done(done) }
+        return compaction.map(Self.compaction)
     }
 
-    /// The running phase's line, timed from that phase's start; nil when no
-    /// child runs.
-    private var progressLine: String? {
-        switch compaction.phase {
-        case .updatingSearchIndex:
-            DatabaseCompactionStep.searchIndexLine(elapsedSeconds: compaction.phaseElapsedSeconds)
-        case let .compacting(dbBytes):
-            DatabaseCompactionStep.progressLine(dbBytes: dbBytes, elapsedSeconds: compaction.phaseElapsedSeconds)
-        case .idle, .checking, .finished:
-            nil
+    var text: String {
+        switch self {
+        case let .encryption(text), let .compaction(text): text
+        case let .done(notice): notice.text
         }
     }
 }
 
-/// The compaction step's notice (disk short, gave up): non-blocking, shown
-/// until dismissed, in the daemon banner's slot when that has nothing to say.
+/// The done notice (spec §6.5, mockup §3): the text, the plaintext backups'
+/// line with the delete's refusal under it, **Delete N plaintext backups
+/// (<size>)…** (plain, behind a confirm whose default is Cancel), **Prepare
+/// to move to a new Mac…** (the prominent one) and ✕. `HostRestartNotice`'s
+/// shape.
+struct EncryptionDoneNoticeView: View {
+    let notice: EncryptionDoneNotice
+    var copiesCount = 0
+    var isDeleting = false
+    var onPrepare: () -> Void = {}
+    var onDelete: () -> Void = {}
+    var onDismiss: () -> Void = {}
+
+    @State private var confirmingDelete = false
+
+    var body: some View {
+        HStack(alignment: .center, spacing: Spacing.medium) {
+            Image(systemName: "info.circle.fill").foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: Spacing.small) {
+                Text(notice.text)
+                    .font(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let copiesLine = notice.copiesLine {
+                    Text(copiesLine)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if let deleteError = notice.deleteError {
+                    Text(deleteError)
+                        .font(.caption)
+                        .foregroundStyle(Tone.error)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if let deleteButton = notice.deleteButton {
+                Button(deleteButton) { confirmingDelete = true }
+                    .buttonStyle(.kitSecondary)
+                    .disabled(isDeleting)
+            }
+            Button(EncryptionDoneNotice.prepareButton, action: onPrepare)
+                .buttonStyle(.kitPrimary)
+            Button(action: onDismiss) {
+                Image(systemName: "xmark")
+            }
+            .buttonStyle(.borderless)
+            .help("Dismiss")
+        }
+        .padding(.horizontal, Spacing.medium)
+        .padding(.vertical, Spacing.regular)
+        .background(Fill.card)
+        .alert(confirm.title, isPresented: $confirmingDelete) {
+            Button(confirm.confirmTitle, role: .destructive, action: onDelete)
+            Button(confirm.cancelTitle, role: .cancel) {}
+                .keyboardShortcut(.defaultAction)
+        } message: {
+            Text(confirm.message)
+        }
+    }
+
+    private var confirm: EncryptionDoneNotice.DeleteConfirm {
+        EncryptionDoneNotice.deleteConfirm(count: copiesCount)
+    }
+}
+
+/// A launch step's notice (encryption: disk, in use, failed, gave up, no
+/// atomic swap; compaction: disk short, gave up): non-blocking, shown until
+/// dismissed, in the daemon banner's slot when that has nothing to say
+/// (`LaunchDatabaseNotice`).
 struct DatabaseCompactionNoticeView: View {
     let text: String
     let onDismiss: () -> Void
@@ -184,6 +328,28 @@ struct MainNavigationView: View {
     /// Menu column widths: the full menu, and the icon rail ⌘B folds it into.
     private static let menuWidth: CGFloat = 180
     private static let railWidth: CGFloat = 52
+
+    /// The notice slot's view: the done notice with its buttons, any other
+    /// with ✕ alone.
+    @ViewBuilder
+    private func launchDatabaseNoticeView(_ notice: LaunchDatabaseNotice) -> some View {
+        switch notice {
+        case let .done(done):
+            let center = appState.encryptionDone
+            EncryptionDoneNoticeView(
+                notice: done,
+                copiesCount: center.copies.count,
+                isDeleting: center.isDeleting,
+                onPrepare: { center.prepare() },
+                onDelete: { center.deleteCopies() },
+                onDismiss: { center.dismiss() }
+            )
+        case .encryption:
+            DatabaseCompactionNoticeView(text: notice.text) { appState.databaseEncryption.dismissNotice() }
+        case .compaction:
+            DatabaseCompactionNoticeView(text: notice.text) { appState.databaseCompaction.dismissNotice() }
+        }
+    }
 
     /// The fold/unfold toggle at the top of the menu column — leading in the
     /// full menu, centred as the rail's first item.
@@ -242,10 +408,14 @@ struct MainNavigationView: View {
                                     onOpenLogs: { openWindow(id: "logs") },
                                     onDismiss: { appState.dismissDaemonBanner() }
                                 )
-                            } else if let notice = appState.databaseCompaction.notice {
-                                DatabaseCompactionNoticeView(text: notice) {
-                                    appState.databaseCompaction.dismissNotice()
-                                }
+                            }
+                            if let notice = LaunchDatabaseNotice.current(
+                                daemonBannerShown: appState.daemonBanner != nil,
+                                encryption: appState.databaseEncryption.notice,
+                                done: appState.encryptionDone.notice,
+                                compaction: appState.databaseCompaction.notice
+                            ) {
+                                launchDatabaseNoticeView(notice)
                             }
                         }
                     }

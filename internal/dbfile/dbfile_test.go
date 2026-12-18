@@ -17,6 +17,15 @@ var encryptedFirstPage = []byte{
 }
 
 func TestClassify(t *testing.T) {
+	for name, classify := range map[string]func(string) (dbfile.State, error){
+		"Classify":          dbfile.Classify,
+		"ClassifyTransient": dbfile.ClassifyTransient,
+	} {
+		t.Run(name, func(t *testing.T) { testClassify(t, classify) })
+	}
+}
+
+func testClassify(t *testing.T, classify func(string) (dbfile.State, error)) {
 	dir := t.TempDir()
 	write := func(name string, data []byte) string {
 		t.Helper()
@@ -42,7 +51,7 @@ func TestClassify(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := dbfile.Classify(tc.path)
+			got, err := classify(tc.path)
 			if err != nil {
 				t.Fatalf("Classify: %v", err)
 			}
@@ -61,7 +70,7 @@ func TestClassify(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = os.Chmod(p, 0o600) })
-		if _, err := dbfile.Classify(p); err == nil {
+		if _, err := classify(p); err == nil {
 			t.Fatal("Classify of an unreadable file: want an error")
 		}
 	})

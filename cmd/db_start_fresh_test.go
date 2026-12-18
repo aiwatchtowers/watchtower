@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -20,6 +21,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/config"
+	"watchtower/internal/db"
+	"watchtower/internal/dbencrypt"
 	"watchtower/internal/dbkey"
 	"watchtower/internal/sqlcipher"
 )
@@ -108,20 +111,6 @@ func TestStartFresh_SetAsideKeepsItsWAL(t *testing.T) {
 	assert.Equal(t, "kept", v)
 }
 
-func TestSetAsideName(t *testing.T) {
-	for name, want := range map[string]string{
-		"watchtower.db":     "watchtower.db.unreadable-S",
-		"watchtower.db-wal": "watchtower.db.unreadable-S-wal",
-		"watchtower.db-shm": "watchtower.db.unreadable-S-shm",
-		"agentlog.db-wal":   "agentlog.db.unreadable-S-wal",
-		dbkey.SidecarFile:   dbkey.SidecarFile + ".unreadable-S",
-		dbkey.RecoveryFile:  dbkey.RecoveryFile + ".unreadable-S",
-		dbkey.PendingFile:   dbkey.PendingFile + ".unreadable-S",
-	} {
-		assert.Equal(t, want, setAsideName(name, "S"), name)
-	}
-}
-
 // keyMissingWorkspace is a mac workspace whose key is gone from the
 // Keychain (a new Mac), with a store on that Keychain installed.
 func keyMissingWorkspace(t *testing.T) keyWorkspace {
@@ -133,8 +122,8 @@ func keyMissingWorkspace(t *testing.T) keyWorkspace {
 	return w
 }
 
-// TestStartFresh_SetsAsideOnKeyMissing: with the key missing, or a key that
-// does not open the file, every database file and key file present is
+// TestStartFresh_SetsAsideOnKeyMissing: with the key missing, a key that
+// does not open the file, or a damaged file, every database file and key file present is
 // renamed to <name>.unreadable-<stamp>; the result line names them, no
 // paths.
 func TestStartFresh_SetsAsideOnKeyMissing(t *testing.T) {
@@ -176,6 +165,24 @@ func TestStartFresh_SetsAsideOnKeyMissing(t *testing.T) {
 		data, err := os.ReadFile(filepath.Join(otherDir, "watchtower.db"))
 		require.NoError(t, err)
 		require.NoError(t, os.WriteFile(w.dbPath, data, 0o600))
+		withTestKeyStore(t, dbkey.NewStore(kc))
+		startFreshSeams(t, false)
+
+		code, stdout, stderr := runStartFresh(t, false)
+		require.Equal(t, 0, code, stderr)
+		assert.Contains(t, stdout, "watchtower.db.unreadable-"+startFreshStamp)
+		assert.FileExists(t, filepath.Join(w.dir, "watchtower.db.unreadable-"+startFreshStamp))
+		assert.NoFileExists(t, w.dbPath)
+	})
+	t.Run("damaged", func(t *testing.T) {
+		// The workspace's own key, over a file cut short of one page (spec
+		// §8.1, O15): the key screen offers Start fresh for it.
+		w := newKeyWorkspace(t)
+		kc := w.macWorkspace(t)
+		for _, name := range []string{"watchtower.db-wal", "watchtower.db-shm"} {
+			require.NoError(t, os.RemoveAll(filepath.Join(w.dir, name)))
+		}
+		require.NoError(t, os.Truncate(w.dbPath, 2000))
 		withTestKeyStore(t, dbkey.NewStore(kc))
 		startFreshSeams(t, false)
 
@@ -355,7 +362,7 @@ func TestStartFresh_NeverDeletes(t *testing.T) {
 	after := dirContents(t, w.dir)
 	require.Len(t, after, len(before), "no file removed or added")
 	for name, sum := range before {
-		if moved, ok := after[setAsideName(name, startFreshStamp)]; ok {
+		if moved, ok := after[dbkey.SetAsideName(name, startFreshStamp)]; ok {
 			assert.Equal(t, sum, moved, "%s moved intact", name)
 			assert.NotContains(t, after, name)
 			continue
@@ -533,7 +540,7 @@ func TestStartFresh_ResumesAfterAPartWayFailure(t *testing.T) {
 	assert.Equal(t, true, lastStartFreshLine(t, stdout)["ok"])
 	for _, name := range startFreshFiles {
 		assert.NoFileExists(t, filepath.Join(w.dir, name))
-		assert.FileExists(t, filepath.Join(w.dir, setAsideName(name, startFreshStamp)))
+		assert.FileExists(t, filepath.Join(w.dir, dbkey.SetAsideName(name, startFreshStamp)))
 	}
 }
 
@@ -571,4 +578,181 @@ func TestStartFresh_SetsAsidePendingSidecar(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotEqual(t, pendingID, sc.KeyID, "a clean key, not the old pending one")
 	assert.NoFileExists(t, filepath.Join(w.dir, dbkey.PendingFile))
+}
+
+// startFreshAnswersDir holds one golden line per `db start-fresh --json`
+// outcome, which the Desktop decodes (StartFreshAnswerDecodingTests).
+// Rewritten with -update.
+var startFreshAnswersDir = filepath.Join("testdata", "start_fresh_answers")
+
+// stubStartFreshLock swaps the key-lock seam for fn.
+func stubStartFreshLock(t *testing.T, fn func(s *dbkey.Store, dir string) (func(), error)) {
+	t.Helper()
+	prev := startFreshLock
+	t.Cleanup(func() { startFreshLock = prev })
+	startFreshLock = fn
+}
+
+// TestStartFresh_Goldens: each outcome's --json line equals its golden in
+// testdata/start_fresh_answers. A new outcome adds a row here and its file
+// (-update).
+func TestStartFresh_Goldens(t *testing.T) {
+	refusal := func(code string) func(t *testing.T) (keyWorkspace, bool) {
+		return func(t *testing.T) (keyWorkspace, bool) {
+			for _, r := range startFreshRefusals() {
+				if r.code == code {
+					return r.setup(t), r.daemon
+				}
+			}
+			t.Fatalf("no refusal with code %s", code)
+			return keyWorkspace{}, false
+		}
+	}
+	answers := []struct {
+		name     string
+		wantCode int
+		setup    func(t *testing.T) (keyWorkspace, bool)
+	}{
+		{"set_aside", 0, func(t *testing.T) (keyWorkspace, bool) { return fullStartFreshWorkspace(t), false }},
+		{"refused_under_agent", 1, refusal("refused_under_agent")},
+		{"daemon_running", 1, refusal("daemon_running")},
+		{"not_needed", 1, refusal("not_needed")},
+		{"locked", 1, refusal("locked")},
+		{"no_entitlement", 1, refusal("no_entitlement")},
+		{"keychain", 1, refusal("keychain")},
+		{"sidecar_corrupt", 1, func(t *testing.T) (keyWorkspace, bool) {
+			w := newKeyWorkspace(t)
+			kc := w.macWorkspace(t)
+			require.NoError(t, os.WriteFile(filepath.Join(w.dir, dbkey.SidecarFile), []byte("{not json"), 0o600))
+			withTestKeyStore(t, dbkey.NewStore(kc))
+			return w, false
+		}},
+		{"create_busy", 1, func(t *testing.T) (keyWorkspace, bool) {
+			stubStartFreshLock(t, func(*dbkey.Store, string) (func(), error) {
+				return nil, fmt.Errorf("%w: %s held for 10s", dbkey.ErrCreateBusy, dbkey.LockFile)
+			})
+			return keyMissingWorkspace(t), false
+		}},
+		{"no_key_source", 1, refusal("no_key_source")},
+		{"failed", 1, func(t *testing.T) (keyWorkspace, bool) {
+			stubStartFreshRename(t, func(string, string) error { return errors.New("no space left on device") })
+			return keyMissingWorkspace(t), false
+		}},
+		{"encryption_unfinished", 1, func(t *testing.T) (keyWorkspace, bool) { return swappedKeyMissingWorkspace(t), false }},
+	}
+	for _, a := range answers {
+		t.Run(a.name, func(t *testing.T) {
+			_, daemonRunning := a.setup(t)
+			startFreshSeams(t, daemonRunning)
+			code, stdout, stderr := runStartFresh(t, true)
+			require.Equal(t, a.wantCode, code, "stdout %q stderr %q", stdout, stderr)
+			got := lastLineOf(stdout)
+			path := filepath.Join(startFreshAnswersDir, a.name+".json")
+			if *updateSessionReportGolden {
+				require.NoError(t, os.MkdirAll(startFreshAnswersDir, 0o755))
+				require.NoError(t, os.WriteFile(path, []byte(got+"\n"), 0o644))
+			}
+			data, err := os.ReadFile(path)
+			require.NoError(t, err, "golden %s (rewrite with -update)", path)
+			assert.Equal(t, strings.TrimSpace(string(data)), got)
+		})
+	}
+}
+
+// swappedKeyMissingWorkspace is the swapped state of an unfinished
+// encryption (spec §6.3): an encrypted watchtower.db beside its plaintext
+// original at watchtower.db.encrypting, the key gone from the Keychain.
+func swappedKeyMissingWorkspace(t *testing.T) keyWorkspace {
+	t.Helper()
+	w := keyMissingWorkspace(t)
+	plainDir := t.TempDir()
+	plain := keyWorkspace{dir: plainDir, dbPath: filepath.Join(plainDir, "watchtower.db")}
+	withoutKeySourceDo(t, func() { plain.writePlaintext(t) })
+	data, err := os.ReadFile(plain.dbPath)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(w.dbPath+dbencrypt.SuffixEncrypting, data, 0o600))
+	return w
+}
+
+// withoutKeySourceDo runs fn with no key source installed, so the files it
+// creates stay plaintext.
+func withoutKeySourceDo(t *testing.T, fn func()) {
+	t.Helper()
+	prev := db.SetKeySource(nil)
+	defer db.SetKeySource(prev)
+	fn()
+}
+
+// TestStartFresh_RefusesSwappedState: an unfinished encryption (an encrypted
+// watchtower.db beside its plaintext original), key missing, is never key
+// loss: start-fresh answers encryption_unfinished, names the restore, and
+// renames nothing. The check runs again under the key lock.
+func TestStartFresh_RefusesSwappedState(t *testing.T) {
+	t.Run("before the lock", func(t *testing.T) {
+		w := swappedKeyMissingWorkspace(t)
+		startFreshSeams(t, false)
+		before := dirContents(t, w.dir)
+
+		code, stdout, stderr := runStartFresh(t, true)
+		assert.Equal(t, 1, code)
+		line := lastStartFreshLine(t, stdout)
+		assert.Equal(t, "encryption_unfinished", line["error"])
+		assert.Equal(t, startFreshEncryptionUnfinished, line["message"])
+		assert.Contains(t, line["message"], "watchtower db encrypt --restore-plaintext")
+		assert.Contains(t, stderr, "watchtower db encrypt --restore-plaintext")
+		assert.Equal(t, before, dirContents(t, w.dir), "nothing renamed")
+	})
+	t.Run("under the lock", func(t *testing.T) {
+		w := keyMissingWorkspace(t)
+		startFreshSeams(t, false)
+		plainDir := t.TempDir()
+		plain := keyWorkspace{dir: plainDir, dbPath: filepath.Join(plainDir, "watchtower.db")}
+		withoutKeySourceDo(t, func() { plain.writePlaintext(t) })
+		data, err := os.ReadFile(plain.dbPath)
+		require.NoError(t, err)
+		// The swap lands between the first check and the lock.
+		stubStartFreshLock(t, func(s *dbkey.Store, dir string) (func(), error) {
+			require.NoError(t, os.WriteFile(w.dbPath+dbencrypt.SuffixEncrypting, data, 0o600))
+			return s.Lock(dir)
+		})
+
+		code, stdout, _ := runStartFresh(t, true)
+		assert.Equal(t, 1, code)
+		assert.Equal(t, "encryption_unfinished", lastStartFreshLine(t, stdout)["error"])
+		assert.FileExists(t, w.dbPath, "nothing renamed")
+		assert.FileExists(t, filepath.Join(w.dir, dbkey.SidecarFile))
+	})
+}
+
+// TestStartFresh_InspectErrorRenamesNothing: a state the encryption step's
+// Inspect cannot read (a torn restore marker, a plaintext temp beside no
+// database) answers failed and renames nothing: a guess could set aside
+// the only good copy.
+func TestStartFresh_InspectErrorRenamesNothing(t *testing.T) {
+	cases := map[string]func(t *testing.T, w keyWorkspace){
+		"torn restore marker": func(t *testing.T, w keyWorkspace) {
+			require.NoError(t, os.WriteFile(filepath.Join(w.dir, dbencrypt.RestoreMarker), []byte(`{"state":"rest`), 0o600))
+		},
+		"orphan temp": func(t *testing.T, w keyWorkspace) {
+			plainDir := t.TempDir()
+			plain := keyWorkspace{dir: plainDir, dbPath: filepath.Join(plainDir, "agentlog.db")}
+			withoutKeySourceDo(t, func() { plain.writePlaintext(t) })
+			data, err := os.ReadFile(plain.dbPath)
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(filepath.Join(w.dir, "agentlog.db"+dbencrypt.SuffixEncrypting), data, 0o600))
+		},
+	}
+	for name, setup := range cases {
+		t.Run(name, func(t *testing.T) {
+			w := keyMissingWorkspace(t)
+			setup(t, w)
+			startFreshSeams(t, false)
+			before := dirContents(t, w.dir)
+
+			code, stdout, _ := runStartFresh(t, true)
+			assert.Equal(t, 1, code)
+			assert.Equal(t, "failed", lastStartFreshLine(t, stdout)["error"])
+			assert.Equal(t, before, dirContents(t, w.dir), "nothing renamed")
+		})
+	}
 }

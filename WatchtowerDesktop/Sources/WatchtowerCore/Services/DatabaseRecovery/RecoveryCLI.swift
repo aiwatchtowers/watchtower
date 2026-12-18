@@ -8,6 +8,14 @@ package enum RecoveryCLIError: Error, Equatable, Sendable {
     /// show.
     case launch(String)
 
+    /// The recovery command could not run because of `error` (O16, m9): its
+    /// reason, the first line `CLIRunnerError.line` gives, wrapped in
+    /// `DatabaseKeyCopy.recoveryCLIFailed(reason:)`. Every launch failure
+    /// builds its sentence here, so one failure reads the same everywhere.
+    package static func launchFailure(_ error: any Error) -> Self {
+        .launch(DatabaseKeyCopy.recoveryCLIFailed(reason: CLIRunnerError.line(error)))
+    }
+
     /// The sentence the sheet shows.
     package var message: String {
         switch self {

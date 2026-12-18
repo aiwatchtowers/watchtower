@@ -58,6 +58,10 @@ var statSize = func(path string) (int64, error) {
 	return fi.Size(), nil
 }
 
+// cachePragma builds a connection's cache PRAGMA; a var so a test can
+// count them.
+var cachePragma = cacheSizePragma
+
 // cacheSizePragma is the PRAGMA that gives a connection to the database at
 // path budget b. CacheDaemon reads the file's size now; when it cannot, it
 // takes the 64 MiB floor.
@@ -78,33 +82,43 @@ func cacheSizePragma(b CacheBudget, path string) string {
 	return fmt.Sprintf("PRAGMA cache_size=%d", kib)
 }
 
-// SetCacheBudget gives the handle's connections budget b: the current one
-// now and every one the pool opens later (pragmaConnector), like
-// SetBusyTimeout. On a plaintext handle it does nothing (spec Decision 10:
-// plaintext databases keep today's sizes). A pragma that fails on the
-// current connection is logged; the budget stays recorded, so the next
-// connection gets it.
+// SetCacheBudget gives the handle's connections that open keyed budget b:
+// the current one now, when the handle is Keyed, and every keyed one the
+// pool opens later (pragmaConnector), like SetBusyTimeout. It is recorded on
+// every file handle, plaintext ones included, so a connection that opens
+// keyed after the file was encrypted underneath gets it; a plaintext
+// connection never runs the pragma (spec Decision 10: plaintext databases
+// keep today's sizes). A pragma that fails on the current connection is
+// logged; the budget stays recorded, so the next connection gets it. Known
+// limit: Keyed is a latch, so on a handle latched keyed whose file was
+// restored to plaintext the immediate Exec still runs on its current
+// connection, which may be a plaintext one; new connections follow their
+// own header.
 func (db *DB) SetCacheBudget(b CacheBudget) {
 	c := db.connector
-	if !db.keyed || c == nil {
+	if c == nil {
 		return
 	}
 	c.mu.Lock()
-	c.state.cache = b
+	c.state.requestedCache = b
 	c.mu.Unlock()
-	if _, err := db.Exec(cacheSizePragma(b, c.path)); err != nil {
+	if !db.Keyed() {
+		return
+	}
+	if _, err := db.Exec(cachePragma(b, c.path)); err != nil {
 		slog.Warn("could not set the database cache size", "path", c.path, "budget", b.String(), "error", err)
 	}
 }
 
-// CacheBudget is the budget SetCacheBudget (or Open) gave the handle;
-// CacheDefault on a plaintext handle.
+// CacheBudget is the budget the handle's keyed connections get: the one
+// SetCacheBudget (or Open) recorded once the handle is Keyed, CacheDefault
+// before that.
 func (db *DB) CacheBudget() CacheBudget {
 	c := db.connector
-	if c == nil {
+	if c == nil || !db.Keyed() {
 		return CacheDefault
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.state.cache
+	return c.state.requestedCache
 }

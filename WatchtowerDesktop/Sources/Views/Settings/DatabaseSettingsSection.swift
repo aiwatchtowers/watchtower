@@ -107,8 +107,8 @@ struct DatabaseSettingsStatusRow: View {
     }
 }
 
-/// The rows under the status line (mockups §4): the recovery and restored
-/// lines, then the buttons at the right.
+/// The rows under the status line (mockups §4, Stage 3 mockups 6a): the
+/// recovery, restored and key problem lines, then the buttons at the right.
 struct DatabaseSettingsDetailRows: View {
     let model: DatabaseSettingsModel
     var isForgetting = false
@@ -120,6 +120,9 @@ struct DatabaseSettingsDetailRows: View {
             Text(line).foregroundStyle(.secondary)
         }
         if let line = model.restoredLine {
+            Text(line).foregroundStyle(.secondary)
+        }
+        if let line = model.keyProblemLine {
             Text(line).foregroundStyle(.secondary)
         }
         if model.showsForget || model.showsPrepare {

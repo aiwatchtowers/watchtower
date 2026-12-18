@@ -634,6 +634,39 @@ func TestDBKeyRecovery_UnlockEndToEnd(t *testing.T) {
 	assert.FileExists(t, filepath.Join(dir, dbkey.RecoveryFile), "the recovery file stays")
 }
 
+// statusRecoveryUnreadableGolden is `db key status --json` with a recovery
+// file that exists but cannot be read, its key id and creation time
+// replaced by placeholders. Rewritten with -update.
+var statusRecoveryUnreadableGolden = filepath.Join("testdata", "dbkey", "status_recovery_unreadable.json")
+
+// TestDBKeyStatus_JSONRecoveryUnreadable: a recovery file that cannot be read
+// reports recovery "unreadable" (spec §8.1 Stage 3 additions, O16 m10) and
+// the text line "couldn't read the recovery file", never "damaged".
+func TestDBKeyStatus_JSONRecoveryUnreadable(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a 0000-mode file")
+	}
+	r := newRecoveryWS(t)
+	r.create(t)
+	recoveryPath := filepath.Join(r.dir, dbkey.RecoveryFile)
+	require.NoError(t, os.Chmod(recoveryPath, 0))
+	t.Cleanup(func() { _ = os.Chmod(recoveryPath, 0o600) })
+
+	assert.Contains(t, runDBKeyStatusCLI(t, false), "Recovery phrase: couldn't read the recovery file\n")
+	out := strings.TrimSpace(runDBKeyStatusCLI(t, true))
+	sc, err := dbkey.ReadSidecar(r.dir)
+	require.NoError(t, err)
+	got := strings.NewReplacer(sc.KeyID, "<key_id>", sc.CreatedAt, "<created_at>").Replace(out)
+	if *updateSessionReportGolden {
+		require.NoError(t, os.MkdirAll(filepath.Dir(statusRecoveryUnreadableGolden), 0o755))
+		require.NoError(t, os.WriteFile(statusRecoveryUnreadableGolden, []byte(got+"\n"), 0o644))
+	}
+	want, err := os.ReadFile(statusRecoveryUnreadableGolden)
+	require.NoError(t, err, "golden %s (rewrite with -update)", statusRecoveryUnreadableGolden)
+	assert.Equal(t, strings.TrimSpace(string(want)), got)
+	assert.Equal(t, "unreadable", decodeKeyStatus(t, out).Recovery)
+}
+
 func TestDBKeyStatus_RecoveryLines(t *testing.T) {
 	today := time.Now().UTC().Format(time.DateOnly)
 	r := newRecoveryWS(t)

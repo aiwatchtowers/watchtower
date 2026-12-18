@@ -1,8 +1,8 @@
 # Database encryption (board #603)
 
-Design: `docs/superpowers/specs/2026-10-21-db-encryption-design.md` (approved 2026-10-21, ask #483, Q1–Q4 = (a); Stage 2 questions O1–O9, ask #1227). Plans: Stage 1 `docs/superpowers/plans/2026-10-21-db-encryption-stage1.md`, Stage 2 `docs/superpowers/plans/2026-12-12-db-encryption-stage2.md`. Stage 3 (one-time encryption of existing installs, #1279) gets its own plan.
+Design: `docs/superpowers/specs/2026-10-21-db-encryption-design.md` (approved 2026-10-21, ask #483, Q1–Q4 = (a); Stage 2 questions O1–O9, ask #1227). Plans: Stage 1 `docs/superpowers/plans/2026-10-21-db-encryption-stage1.md`, Stage 2 `docs/superpowers/plans/2026-12-12-db-encryption-stage2.md`. Stage 3 (one-time encryption of existing installs, #1279) `docs/superpowers/plans/2026-12-14-db-encryption-stage3.md` (questions O11–O16 and refinements R1–R13, ask #1282).
 
-**New workspaces are encrypted; existing installs stay plaintext until Stage 3.** Stage 1 swapped the engine. Stage 2 adds the key: on macOS a new workspace's `watchtower.db` and `agentlog.db` are created encrypted with one per-workspace key bound to this Mac (a Secure Enclave key wraps it in the Keychain), or with a `dev` key file in an unsigned build. A file's header decides how it opens, so an existing plaintext `watchtower.db` keeps opening as it is. Linux never encrypts (O1 (a)). `sqlite3` cannot read an encrypted file: inspect one with `watchtower db shell` ([below](#watchtower-db-shell)). The phone and the hub sidecar stay unkeyed.
+**New workspaces are encrypted, and an existing install is encrypted once, at the first launch of the app after the update ([Stage 3](#stage-3--existing-installs-as-built-board-1279)).** Stage 1 swapped the engine. Stage 2 adds the key: on macOS a new workspace's `watchtower.db` and `agentlog.db` are created encrypted with one per-workspace key bound to this Mac (a Secure Enclave key wraps it in the Keychain), or with a `dev` key file in an unsigned build. A file's header decides how it opens, for each new connection. Stage 3's launch step (`db encrypt`) exports a plaintext file to an encrypted copy, verifies it and swaps it in; a Mac without the app runs `watchtower db encrypt` by hand, and a dev or unsigned build stays plaintext. Linux never encrypts (O1 (a)). `sqlite3` cannot read an encrypted file: inspect one with `watchtower db shell` ([below](#watchtower-db-shell)). The phone and the hub sidecar stay unkeyed.
 
 ## Stage 1 — engine
 
@@ -182,18 +182,18 @@ A `dbkey.json` whose key is missing or damaged **with no database beside it** (a
 - `internal/dbfile` (leaf, no cgo) holds the one rule: `Classify` reads at most 16 bytes. `SQLite format 3\0` is plaintext; any other non-empty file is encrypted; a missing or zero-byte file is new. The header decides, the sidecar names the provider.
 - `db.KeySource{Existing(dir), ForNew(dir)}`, installed once per process by `db.SetKeySource`. `cmd` installs `dbkey.Store` in `cobra.OnInitialize` (`wireKeySource`, before `wireAIConsent`), so commands whose own `PersistentPreRunE` replaces the root's (`db compact`, `diagnostics`, `mcp`, the hooks) get it too. `internal/*` tests never install one and stay plaintext.
 - Openers: a plaintext file opens unkeyed; an encrypted file gets a connector `Key` func that asks `Existing` on every new connection (no source: `ErrNoKeySource`); an absent file asks `ForNew` only on a creating open. `OpenSidecar(path, migrations, db.Keyed())` keys `agentlog.db` by the same rule, except that a new `agentlog.db` beside a plaintext `watchtower.db` is created plaintext, so Stage 3 encrypts both together. `internal/hub/state` stays unkeyed. `db.VerifyKey(path, key)` opens a private read-only connection (the unlock's proof before writing anything); `(*DB).Keyed()` says whether a handle has a key.
-- **Swift** (`WatchtowerCore/Database/Key/`): `DatabaseFileState` (the same header rule), `DatabaseKeySidecar`, `DatabaseKeyStore.key(forDatabaseAt:)` (nil for a plaintext file; for a `mac` sidecar the entitlement is checked first; `errSecMissingEntitlement` is `.notThisBuild`, any other unnamed status `.keychain`, an unwrapped key that is not 32 bytes `.keychain`, never `.keyMissing`), on its own pure query builders (data protection + UIFail; the Kit's backend is not used). The Desktop only reads keys; it never mints, wraps or writes an item.
+- **Swift** (`WatchtowerCore/Database/Key/`): `DatabaseFileState` (the same header rule; like Go's `dbfile.Classify`, `classify` reads through a descriptor kept open per file for the app's life, because closing one would drop the pool's SQLite locks and let `db encrypt` take the file under it; `classifyTransient` reads the `.encrypting` temp and keeps nothing), `DatabaseKeySidecar`, `DatabaseKeyStore.key(forDatabaseAt:)` (nil for a plaintext file; for a `mac` sidecar the entitlement is checked first; `errSecMissingEntitlement` is `.notThisBuild`, any other unnamed status `.keychain`, an unwrapped key that is not 32 bytes `.keychain`, never `.keyMissing`), on its own pure query builders (data protection + UIFail; the Kit's backend is not used). The Desktop only reads keys; it never mints, wraps or writes an item.
 
 ### Who sees which failure
 
-Each key failure has one sentence, the same for every command (`cmd/dbkey_errors.go`; `cmd/testdata/dbkey/key_error_sentences.json` pins them by sentinel name, and the Desktop's `DatabaseKeyCopySentenceTests` read that file). Only `ErrKeyMissing` and `ErrWrongKey` offer **Start fresh**; every other error leaves the database alone.
+Each key failure has one sentence, the same for every command (`cmd/dbkey_errors.go`; `cmd/testdata/dbkey/key_error_sentences.json` pins them by sentinel name, and the Desktop's `DatabaseKeyCopySentenceTests` read that file). Only `ErrKeyMissing`, `ErrWrongKey` and (Stage 3, O15) `db.ErrDatabaseDamaged` offer **Start fresh**; every other error leaves the database alone. Stage 3's unfinished encryption never does, whatever the key error ([below](#the-desktop-splash-notices-the-done-notice-and-the-key-screen)).
 
-| Caller | Locked | Key missing / wrong key | No entitlement, Keychain error, damaged sidecar, busy, no key source |
+| Caller | Locked | Key missing / wrong key / damaged database | No entitlement, Keychain error, damaged sidecar, busy, no key source |
 |---|---|---|---|
-| Daemon (`sync --daemon`) | waits: retries the open (and a schema upgrade the root deferred) every 30 s, one log line, one more when the key comes, until stopped (a clean exit); `daemon.pid` is written before the wait | logs the sentence and a restart hint to `watchtower.log`, exits 0 (launchd stops relaunching) | no entitlement, no key source: as key missing; the others log the sentence and exit 1 |
+| Daemon (`sync --daemon`) | waits: retries the open (and a schema upgrade the root deferred) every 30 s, one log line, one more when the key comes, until stopped (a clean exit); `daemon.pid` is written before the wait | logs the sentence and a restart hint to `watchtower.log` (`daemonKeyStopHint`: on a Mac "run `watchtower service install`, or open the Watchtower app", O14), exits 0 (launchd stops relaunching) | no entitlement, no key source: as key missing; the others log the sentence and exit 1 |
 | One-off commands, `watchtower mcp` | exit 1 with the sentence (`printFinalError`) | same | same |
 | Hooks | fail open per their contracts; the workbench brief says "is unavailable: <sentence>" | same | same |
-| `watchtower diagnostics` | `unknown (database unreadable: key (locked))` | `key (key_missing)` / `key (wrong_key)` | `key (<code>)`: `no_entitlement`, `keychain`, `sidecar_corrupt`, `create_busy`, `no_key_source` (DIAG-01, ask #1256) |
+| `watchtower diagnostics` | `unknown (database unreadable: key (locked))` | `key (key_missing)` / `key (wrong_key)` / `key (damaged)` | `key (<code>)`: `no_entitlement`, `keychain`, `sidecar_corrupt`, `create_busy`, `no_key_source` (DIAG-01, ask #1256) |
 | Desktop | key screen, "not available yet", **Try Again** | key screen with the recovery variants (below) | key screen: the §5.4 sentence with **Quit**, or "couldn't read its database key" with **Try Again** |
 
 ### `cache_size`
@@ -229,7 +229,7 @@ Each key failure has one sentence, the same for every command (`cmd/dbkey_errors
 
 ### `watchtower db key status`
 
-Read-only, works under an agent, never prints key bytes, skips the schema upgrade. It prints the database line ("encrypted, key bound to this Mac", "encrypted, development key (not bound to this Mac)", "not encrypted (created before encryption)", …), the key id's first four characters and creation date (plus "restored on this Mac <date> from a recovery phrase"), each file's state, the Keychain state, the recovery phrase's state and the count of **other Watchtower keys** in this Mac's group: keys no sidecar here uses, marked set aside when a `dbkey.json.unreadable-*`, `.stale-*` or `dbkey.json.pending.unreadable-*` file here names them. v1 deletes none of them (no prune, spec §11): Start fresh keeps the old key on purpose, and the scratch keys of the Stage 2 manual checks stay too, their ids recorded on the board. `--json` keys: `kind` (`mac|dev|none`), `key_id` (in full: a name, not a secret), `created_at`, `files`, `keychain` (`ok|locked|missing|no_entitlement|unsupported|corrupt|error`), `other_keys` (`key_id`, `set_aside`), `recovery` (`ready|absent|corrupt|other_key`, the words Swift's `RecoveryFileState` uses), `recovery_created_at`, `restored_at`.
+Read-only, works under an agent, never prints key bytes, skips the schema upgrade. It prints the database line ("encrypted, key bound to this Mac", "encrypted, development key (not bound to this Mac)", "not encrypted (created before encryption)", …), the key id's first four characters and creation date (plus "restored on this Mac <date> from a recovery phrase"), each file's state, the Keychain state, the recovery phrase's state and the count of **other Watchtower keys** in this Mac's group: keys no sidecar here uses, marked set aside when a `dbkey.json.unreadable-*`, `.stale-*` or `dbkey.json.pending.unreadable-*` file here names them. v1 deletes none of them (no prune, spec §11): Start fresh keeps the old key on purpose, and the scratch keys of the Stage 2 manual checks stay too, their ids recorded on the board. `--json` keys: `kind` (`mac|dev|none`), `key_id` (in full: a name, not a secret), `created_at`, `files`, `keychain` (`ok|locked|missing|no_entitlement|unsupported|corrupt|error`), `other_keys` (`key_id`, `set_aside`), `recovery` (`ready|absent|corrupt|unreadable|other_key`, the words Swift's `RecoveryFileState` uses; `unreadable` is a file that exists but cannot be read, text "couldn't read the recovery file", pinned by `cmd/testdata/dbkey/status_recovery_unreadable.json`), `recovery_created_at`, `restored_at`.
 
 ### `watchtower db start-fresh`
 
@@ -270,17 +270,21 @@ Two unlockers at once: the flock serializes them and the second reports already 
   - locked: "Watchtower's database key is not available yet.", **Try Again**, **Quit**;
   - not this build: the §5.4 sentence as title, **Quit** only;
   - Keychain error or damaged sidecar: "Watchtower couldn't read its database key." (with "OSStatus <n>" when known), **Try Again**, **Report a Problem…**, **Quit**;
+  - damaged database (Stage 3, O15): the key-loss title, `DatabaseKeyCopy.damagedBody` ("This database file is damaged and can't be opened. …"), **Start fresh**, **Report a Problem…** (default), **Quit**;
+  - an unfinished Stage 3 encryption (R9): "couldn't read its database key" with no OSStatus line, **Try Again**, **Report a Problem…**, **Quit**, and in the swapped state **Restore Unencrypted Copy…** ([Stage 3](#the-desktop-splash-notices-the-done-notice-and-the-key-screen));
   - the unlock sheet and Start fresh keep an unlisted CLI code (and a launch failure) on screen with its sentence.
 - **Start fresh** confirms in an alert whose default is **Cancel**, runs `db start-fresh --json`, then onboarding from **Purpose** with no open database; the new key comes from onboarding's `workspace init`.
 - **Enter recovery phrase…** opens a sheet (monospace field with spellcheck, completion and AutoFill off; **Unlock** enabled once the input normalizes) that pipes the phrase to `db key recovery unlock --phrase-stdin --json`. Its model lives in `AppState`, so a running unlock survives the sheet; **Continue** reopens the database.
-- **Settings → System → Database** (between Workspace and AI; `DatabaseSettingsSection`, `DatabaseRecoveryCenter`, owned by `AppState` so a phrase on screen survives closing Settings): the status lines from `DatabaseKeyStore.status` and the recovery file's header (`DatabaseRecoveryFile.inspect`); **Prepare to move to a new Mac…** and **Forget Recovery Phrase…** (alert default **Cancel**) for a `mac` key only.
-- **Home card** (O7 (b), ask #1230): "Your Watchtower data is locked to this Mac. …" at the top of Home, once after onboarding, on a new Stage 2 install only: the `mac` key onboarding minted (`RecoveryPhraseCardMemory.eligibleKeyID`, in UserDefaults `home.recoveryPhraseCard.*`), never restored, no recovery file. **Create Recovery Phrase…** opens Settings → System → Database with the Prepare sheet open; **Not Now** dismisses it for that key for good; only a new key minted after Start fresh shows it again.
+- **Settings → System → Database** (between Workspace and AI; `DatabaseSettingsSection`, `DatabaseRecoveryCenter`, owned by `AppState` so a phrase on screen survives closing Settings): the status lines from `DatabaseKeyStore.status` and the recovery file's header (`DatabaseRecoveryFile.inspect`); **Prepare to move to a new Mac…** and **Forget Recovery Phrase…** (alert default **Cancel**) for a `mac` key only. Stage 3 (O16 (a)): a `mac` key that does not load gets a third line, the key screen's title for its failure (`DatabaseSettingsModel.keyProblemLine`), Prepare stays hidden; a recovery file that exists but cannot be read is `RecoveryFileState.unreadable`, "Recovery phrase: couldn't read the recovery file" (Forget shown; the key screen shows the damaged variant); a recovery command that cannot run shows `DatabaseKeyCopy.recoveryCLIFailed(reason:)`, "Watchtower couldn't run its watchtower command: <reason>." in the Prepare sheet and the Forget error.
+- **Home card** (O7 (b), ask #1230): "Your Watchtower data is locked to this Mac. …" at the top of Home, once after onboarding, on a new Stage 2 install only: the `mac` key onboarding minted (`RecoveryPhraseCardMemory.eligibleKeyID`, in UserDefaults `home.recoveryPhraseCard.*`), never restored, no recovery file. A re-run of onboarding from Settings remembers the key it starts on (`AppState.onboardingStartKeyID`) and its finish records only another key (`RecoveryPhraseCardMemory.record(_:startedWith:)`), so a key Stage 3 made never becomes eligible. **Create Recovery Phrase…** opens Settings → System → Database with the Prepare sheet open; **Not Now** dismisses it for that key for good; only a new key minted after Start fresh shows it again.
 
 ### Moving to a new Mac
 
 Migration Assistant (Mac to Mac) carries the folder: ciphertext, `dbkey.json`, `dbkey.recovery`, the 0600 token files, Memory. It does not carry the key. It also carries the hub's identity file (`~/.local/share/watchtower/.hub/identity.key`, [go-hub.md](go-hub.md)) and the hub sidecar with its phone list, so whether the phone must pair again after the move is G9's check; the Unlocked text and the guide tell the owner to pair again (spec §8.1), which is safe either way. A Time Machine restore brings no Watchtower data (#605). If Migration Assistant drops the backup exclusion attribute, `db migrate` re-applies it before it opens the database, so also while the key is missing ([time-machine-exclusion.md](time-machine-exclusion.md)). #601's lease is unchanged: no lock by withholding the key ([revoke-purge.md](revoke-purge.md)).
 
 ### Seams Stage 3 needs (left in place)
+
+All of them are used by Stage 3 ([below](#stage-3--existing-installs-as-built-board-1279)).
 
 - `dbkey.Store.Mint` + `Pending.Commit`: mint before the swap, commit after it; spec §6.3's row "encrypted, no sidecar" reads "encrypted + `dbkey.json.pending` whose key loads → `Commit`".
 - `dbfile.Classify`: the "due" check (a `SQLite format 3` header on either file).
@@ -290,7 +294,7 @@ Migration Assistant (Mac to Mac) carries the folder: ciphertext, `dbkey.json`, `
 - `Navigation.Screen.databaseKey` and `DatabaseKeyFailure` for Stage 3's failures; the `cache_size` budgets apply to any keyed handle.
 - `dbkey.recovery` is keyed by `key_id`, and Stage 3 keeps the key, so a recovery file made before Stage 3 stays valid.
 - FILES-02 (#604 Stage B): `dbkey.Store.Existing(dir)` and Swift `DatabaseKeyStore.key(forDatabaseAt:)` return the raw key for its HKDF ([files-outside-db.md](files-outside-db.md)).
-- Deferred to Stage 3's brief: an onboarding re-run records a key it did not mint for the Home card (harmless in Stage 2, which mints a second key only after Start fresh).
+- Done in Stage 3: an onboarding re-run no longer records a key it did not mint for the Home card (see the Home card above).
 
 ## Stage 2 manual checks
 
@@ -306,3 +310,123 @@ Results of the agent-side half (scratch workspaces, a dev-signed build):
 - Hook cost: on a keyed database every process that opens it pays about 12–13 ms more at start. That is the Secure Enclave unwrap (~7 ms) plus two Keychain reads (~2 ms each). The spike above estimated 6–10 ms; the extra comes from the second Keychain read and the Secure Enclave round trip, and it was accepted as the cost of the Keychain design.
 
 The owner's half (G2 with the screen locked, a second macOS account, the new screens by eye, key loss and the phrase, Start fresh, G8, G9) runs on the release build. Two checks join it from the final review: the status the Secure Enclave returns for a key wrapped on another Mac (expected `errSecParam`, -50, in the OSStatus domain), and that a copied recovery phrase does not reach Universal Clipboard (`.currentHostOnly`).
+
+## Stage 3 — existing installs (as built, board #1279)
+
+Spec §6 (with R1–R13), §8.1's Stage 3 additions, §9; plan `docs/superpowers/plans/2026-12-14-db-encryption-stage3.md`. The owner approved the revised spec with no comments (ask #1282): O11–O16 are (a). No goose migration: the failure counter lives in `db_maintenance` (`encrypt_failures`, `encrypt_failures_version`), the rest in files.
+
+**Ordering (hard):** the launch step (the Desktop running `db encrypt` in `migrateCompactOpen`, and the done notice) reaches no release before #1286 (incremental scans and a channel-stats rewrite, ≤ 1.2× plaintext at the 64 MiB cache) is merged. Stage 2 and Stage 3 reach main in one umbrella PR (ask #1266), so that PR waits for #1286.
+
+### Where it runs and when it is due
+
+- **Launch order** (`AppState.migrateCompactOpen`): `db migrate` → **encrypt** → compact → open → daemon. `db migrate` re-applies the Time Machine exclusion right before the step (BACKUP-01). A Mac without the app (O13 (a)) runs `watchtower db encrypt` by hand; its daemon logs one line at start while the step is due ([below](#the-daemon-and-a-mac-without-the-app)).
+- **Due** (`dbencrypt.CheckDir`, reads only, no lock, no file created): `watchtower.db` or `agentlog.db` starts with `SQLite format 3\0`, or a crashed run's state is on disk (a `.encrypting` file, a pending sidecar beside an encrypted `watchtower.db`, an unfinished restore). Not due: `skipped: no_keychain` when no sidecar exists and `dbkey.Store.Capability()` is not `mac` (a dev or unsigned build, Linux: nothing minted, nothing written); `gave_up` after 3 counted failures under one CLI version (O12 (a)); `restored` while a restore marker of this version says the unencrypted copy was restored (R13).
+- **Key origin (R1, §6.2 step 0)**, once for both files, from the workspace's files only: `dbkey.json` → `Store.Existing` (a key that fails to load ends the run, nothing written); else `dbkey.json.pending` → `Store.Resume`; else `Store.Mint` (`mac` only, R8). A workspace with a sidecar of either kind encrypts a plaintext `agentlog.db` with that key and never mints a second one. `Pending.Commit` is idempotent, and `Store.Existing` itself promotes a pending key that loads beside an encrypted `watchtower.db`, so every opener heals that crash state.
+- **One run at a time (R7):** a non-blocking flock on `<workspace>/dbencrypt.lock` → `busy`.
+- **Disk (R10):** 2 × (`db_bytes` + `wal_bytes`) of the due files must be free, else `disk`; a copy that fills the volume anyway is removed and the run ends `disk` too.
+- **No atomic swap (R6):** `fsutil.SwapFiles` (`renameatx_np(RENAME_SWAP)` on darwin, `renameat2(RENAME_EXCHANGE)` on Linux) answering `ENOTSUP`/`EINVAL` is `fsutil.ErrSwapUnsupported` → `unsupported_fs`, probed before anything is written; no two-rename fallback.
+- **Nobody else holds the file:** `wal_checkpoint(TRUNCATE)` and `journal_mode=DELETE` with a 2 s busy timeout, else `in_use`. Any abort after that switch sets `journal_mode=WAL` back (R11).
+- **The daemon:** the CLI refuses while one runs (`daemon_running`, exit 3; `--force` overrides). The Desktop ends chat sessions (`watchtower chat shutdown`, bounded) and stops the daemon on the start queue first; daemon starts are gated while the step runs (`databaseEncryptionInProgress`, [tray-daemon-lifecycle.md](tray-daemon-lifecycle.md)).
+
+### The run, per file (`watchtower.db`, then `agentlog.db`)
+
+`internal/dbencrypt` (`encrypt.go`, `retire.go`, `state.go`):
+
+1. The source `*sql.Conn` sets `locking_mode=EXCLUSIVE` and runs one empty write transaction, so it holds SQLite's EXCLUSIVE lock until the retire.
+2. `db.ExportEncrypted` into `<file>.encrypting` (`ATTACH … KEY`, `sqlcipher_export`, `user_version` copied).
+3. `db.VerifyCopy` on the copy (`cipher_integrity_check`, `quick_check`, goose max version, `sqlite_master` count, row counts of the big tables). For `watchtower.db` the copy gets its `db_maintenance` record here (`last_compacted_version`, `compacted_at`, the failure counter removed), then `journal_mode=WAL`, fsync, and the verification connection is **closed** before the swap, so no `.encrypting-wal` is left (R4). A failure deletes the copy; no swap.
+4. `fsutil.SwapFiles` exchanges the two names, the directory is fsynced. From the swap to the end of that file's retire a SIGTERM is held, then ends the run after that file (R5).
+5. `Pending.Commit` (after `watchtower.db`'s swap), then `db.VerifyKey` opens the swapped-in file with the key `dbkey.json` names.
+6. **The retire (R3):** still under step 1's lock, the plaintext now at `<file>.encrypting` gets its first page zeroed and is truncated to one page and fsynced; the source closes (releasing the lock), the file and its companions are unlinked, the directory fsynced. A process that opened the plaintext before the swap and waited for the lock then reads `SQLITE_NOTADB` and never writes into a file about to go.
+
+**Invariant:** a plaintext file is retired only after its encrypted copy has its name, the key is committed and the key opened the copy in this run.
+
+After the last file the plaintext copies beside the database are listed (`plaintext_copies`).
+
+### Openers read the header per connection (R2)
+
+`internal/db`'s connector classifies the file (`dbfile.Classify`, 16 bytes) on **every** new connection of `Open`, `OpenExisting*`, `OpenReadOnly` and a keyed `OpenSidecar`, not once per handle. A long-lived process that opened the file plaintext before the step (a `watchtower mcp` server, after its 30 s idle close) keys its next connection instead of failing with "file is not a database". A connection that classified just before the swap and meets `SQLITE_NOTADB` unkeyed classifies once more and retries once. The handle records the cache budget its opener asked for and applies it to each keyed connection; the first keyed connection of a handle that opened plaintext logs "The database is encrypted now; new connections use its key and the encrypted cache size." once per handle. `(*DB).Keyed()` is a latch: true once the handle or any of its connections opened keyed, never false again. Tests: `internal/db/keying_reclassify_test.go`.
+
+### Crash states and the rollback (spec §6.3)
+
+Read from the files under `dbencrypt.lock` (`dbencrypt.Inspect`), per file F:
+
+| Found | Action |
+|---|---|
+| F plaintext + `F.encrypting` (any content) | delete the temp and its `-wal`/`-shm`, run the steps; the key is resumed, never minted twice |
+| `dbkey.json.pending`, plaintext `watchtower.db`, no temp | run the steps with the pending key |
+| F encrypted + plaintext `F.encrypting`, key loads and `VerifyKey(F)` passes | the retire |
+| the same, and **positive proof** the key is gone (a loaded key fails `VerifyKey` with `ErrWrongKey`, or neither `dbkey.json` nor `dbkey.json.pending` exists) | **rollback:** swap back, delete the encrypted file now at the temp; for `watchtower.db` drop a pending key that names it (`DropPending`); due again |
+| the same, but the key fails to **load** (any error) | nothing written; the run ends with the key error, due again next launch; the Desktop shows the R9 variant |
+| F encrypted + a temp that is not plaintext (the zeroed file) | delete the temp and its companions |
+| encrypted `watchtower.db`, only `dbkey.json.pending` whose key loads | `Pending.Commit` (every opener does the same) |
+| a plaintext `.encrypting` with no database beside it (missing or empty) | refused, `orphan_temp`: it is the only copy, nothing touched |
+
+### Restoring the unencrypted copy (R13, spec §6.3.1)
+
+`watchtower db encrypt --restore-plaintext [--json]` (Desktop **Restore Unencrypted Copy…**, `DatabaseRestoreCenter`): refused under an agent's markers and while the daemon runs; acts only in the swapped state. Under the lock it proves the key fails **permanently** for each swapped F (`ErrKeyMissing`, `ErrWrongKey`, or no key file; a key that opens F → `key_works`, a transient failure → `key_unavailable`), takes an exclusive `fcntl` lock on the dead-man byte of F's `-shm` (held → `in_use`), runs `quick_check` on the plaintext temp (`copy_damaged`), writes the marker `<workspace>/dbencrypt.restore` (`restoring`), swaps back, renames the encrypted file with its `-wal`/`-shm` to `F.unreadable-<stamp>`, and, with no encrypted database left, sets `dbkey.json` and `dbkey.json.pending` aside as `.unreadable-<stamp>` (the Keychain item stays). The marker then says `restored` for this CLI version: the step is not due again until the next version (`skipped: restored`). A `restoring` marker makes the next `--restore-plaintext` or `--if-due` finish the restore first. `db start-fresh` refuses the swapped state with `encryption_unfinished`.
+
+### `watchtower db encrypt`
+
+`db encrypt [--check | --if-due] [--force] [--json]` and `db encrypt --restore-plaintext [--json]` (`cmd/db_encrypt.go`). It skips the root's schema upgrade and holds no handle on the database of its own. `--check` writes nothing and takes neither `--if-due` nor `--force`; `--if-due` runs only when the check says due; `--force` runs while the daemon runs and after the cap. Not refused under an agent (`TestDBEncrypt_NotRefusedUnderAgent`); `--restore-plaintext` is.
+
+- **Exits** (Decision 10): 0 encrypted, `not_due`, `no_keychain`, `restored`; 1 any error (export, verify, swap, key errors, `orphan_temp`, `restore_unfinished`, `gave_up`); 2 `disk`; 3 `daemon_running`; 4 `interrupted`; 5 `in_use`; 6 `busy`; 7 `unsupported_fs`.
+- **`--check --json`** (one line): `due`, `reason` (`plaintext`, `leftover` or empty), `files`, `db_bytes`, `wal_bytes`, `free_disk_bytes`, `needs_disk_bytes`, `disk_ok`, `skipped` (`no_keychain`, `gave_up`, `restored` or empty), `failures`, `swapped`, `restore_offered` (swapped and the key fails permanently for every swapped file, the same proof without the lock). A `--check` that fails (a workspace or state it cannot read) prints a result-shaped line instead, `{"encrypted":false,"error":"…"}`, exit 1 (golden `check_failed.json`).
+- **A run with `--json`**: a `{"phase":"encrypt"}` line before the first export, then the result as the **last** stdout line on every outcome: `encrypted`, `files`, `key_id`, `skipped`, `reason`, `error` (the failure's sentence: a key error's §5.4 sentence, else the error), `bytes`, `duration_ms`, `failures`, `gave_up` (this run's failure reached the cap), `plaintext_copies` (`name`, `bytes`).
+- **`--restore-plaintext --json`**: `{"restored":true,"files":[…],"set_aside":[…]}`, or `{"restored":false,"error":"<code>","message":"…"}` (with `files`/`set_aside` when a resumed restore set something aside before it stopped). Codes and exits: `not_needed`, `key_works`, `key_unavailable`, `copy_damaged`, `orphan_temp`, `restore_unfinished`, `refused_under_agent`, `failed` → 1; `daemon_running` → 3; `in_use` → 5; `busy` → 6.
+- **The failure cap (O12 (a)):** an export or verification failure, and any failure from the swap to the retire, counts (`encrypt_failures` under `encrypt_failures_version` in `watchtower.db`'s `db_maintenance`); busy, disk, in use, interrupted and a key that fails to load before the export do not. The third failure under one version answers `gave_up: true`; after it the check says `skipped: gave_up` until the version changes. `--check` reads the counter on an immutable read-only connection (keyed with `Store.LoadPending`, which promotes nothing) and reads it as 0 beside a `-wal` with frames or a `-journal`; then the run reads it again read-write before it takes the key (`recheckCapRW`).
+- Goldens: `cmd/testdata/db_encrypt_answers/*.json`, decoded by the Desktop's `DatabaseEncryptionAnswerDecodingTests`.
+
+### `watchtower db plaintext-copies`
+
+`db plaintext-copies [--json]` lists, `db plaintext-copies --delete NAME… [--json]` deletes (`cmd/db_plaintext_copies.go`, `dbencrypt.FindCopies`/`DeleteCopies`, R12, spec §9). A copy is a regular file directly in the workspace folder (no symlink, no subfolder) whose first 16 bytes are `SQLite format 3\0`, other than `watchtower.db`, `agentlog.db`, their `-wal`/`-shm`/`-journal` and the step's `.encrypting` files; headers only, SQLite never opens them. `--delete` checks every name again and deletes all or none ("<name> is not a plaintext copy of the database any more; nothing was deleted.", `not_a_copy`), with their companions, then fsyncs the directory; it is refused under an agent's markers. `--json`: `{"copies":[{"name","bytes"}]}`, `{"ok":true,"deleted":[…]}` or `{"ok":false,"error":"<code>","message":"…"}` (`not_a_copy`, `refused_under_agent`, `failed`), exit 1 on a refusal or failure. Goldens: `cmd/testdata/plaintext_copies_answers/`.
+
+### The Desktop: splash, notices, the done notice and the key screen
+
+- **The step** (`DatabaseEncryptionStep` in `WatchtowerCore`, `ProcessEncryptionCLI`): `db encrypt --check --json` (30 s timeout), then, when due and the disk suffices, `chat shutdown`, the daemon stop, and `db encrypt --if-due --json` with no timeout. The splash (`SplashProgress`) shows "Encrypting your database — <size>, <m:ss>" with "This happens once, after this update."; with 0 bytes to encrypt (a run that only finishes an earlier one) the size is left out. **Skip for now** from 15 s sends SIGTERM, SIGKILL 10 s later if the child ignored it; the launch continues plaintext and the step is due again. A quit sends the running child SIGTERM, then SIGKILL after the grace (`terminateLaunchDatabaseStepsForQuit`). A failure never fails the launch.
+- **Notices** (`DatabaseEncryptionCopy`, the detail header's slot, once per launch until dismissed): disk ("… it needs <N> free, <M> available."), in use, failed, gave up (only from the run whose failure reached the cap), no atomic swap. Not due, `no_keychain`, `restored`, Skip, `daemon_running` and `busy` are only logged.
+- **Precedence in the slot** (`LaunchDatabaseNotice.current`): the daemon banner hides it; then this launch's encryption notice, then the done notice, then compaction's notice.
+- **The done notice** (`EncryptionDoneNotice`, `EncryptionDoneCenter` owned by `AppState`): after a run whose `files` include `watchtower.db` (interrupted or not; never for an `agentlog.db`-only run beside a Stage 2 database). The run's key id is stored in UserDefaults `database.encryptionDone.keyID`; the notice shows while the sidecar still names that key, across launches, until **Prepare to move to a new Mac…** (opens Settings → System → Database with the Prepare sheet) or ✕. With plaintext copies it adds "Older unencrypted copies of your database are still in its folder: <names>." and **Delete N plaintext backups (<size>)…** behind a confirm (Cancel default, Delete destructive) that runs `db plaintext-copies --delete --json` (`PlaintextCopiesCLI`); a refusal keeps the line with the CLI's sentence under it. A relaunch lists the copies again. New Stage 3 installs never get the Home card; the done notice is their prompt.
+- **The key screen (R9).** An encrypted `watchtower.db` with only a pending sidecar, or one beside a plaintext `watchtower.db.encrypting` (`DatabaseKeyFailure.encryptionUnfinished(swapped:restoreOffered:)`), is never key loss: "Watchtower couldn't read its database key." with **Try Again** (re-runs the launch's database steps, whose `db encrypt` commits or retires), **Report a Problem…**, **Quit**, never Start fresh. In the swapped state, when the check reported `restore_offered`, **Restore Unencrypted Copy…** (plain; Try Again stays prominent) opens "Restore the unencrypted copy?" (**Restore**, **Cancel** default); working: "Restoring…" with the buttons disabled; done: the launch steps run again. `key_works` runs Try Again's path; any other refusal keeps the screen with the CLI's sentence under the buttons. The restore has no timeout; a quit kills it and the next launch resumes from the marker.
+- **Damaged database (O15):** see [Who sees which failure](#who-sees-which-failure) and the variants above. Swift mirrors Go's proof (`DatabaseManager.keyDoesNotOpen(path:key:)`): a size that is not a whole number of pages, or the same key opening the sibling read-only.
+
+### A damaged database is not a wrong key (O15)
+
+`db.ErrDatabaseDamaged` (`internal/db/keying.go`): a file a loaded key does not open (`SQLITE_NOTADB`) that cannot be the key's database — shorter than one page or a size that is not a whole number of pages — or whose sibling (`watchtower.db` ↔ `agentlog.db`) opens with the same key. A page-aligned file whose sibling is damaged too stays `ErrWrongKey`: a damaged sibling proves nothing. Code `damaged`, sentence "The database file is damaged and can't be opened.", `key (damaged)` in diagnostics (DIAG-01). `db start-fresh` accepts it; the daemon treats it as permanent (clean exit with the stop hint, no relaunch).
+
+### The daemon and a Mac without the app
+
+- **O13 (a):** `runSyncDaemon` logs "The database is not encrypted yet. Stop the background sync and run `watchtower db encrypt` to encrypt it." once at start when `dbencrypt.CheckDir` says due and the store makes `mac` keys (`logEncryptionDue`); nothing on Linux or a dev build. The daemon never runs the step.
+- **O14 (a):** `watchtower service install` kickstarts a LaunchAgent that is loaded with the same plist but not running, in the domain it is loaded in (`gui/` or `user/`). The daemon's stop hint after a permanent key failure (`daemonKeyStopHint`) says "Once the database key is fixed, run `watchtower service install`, or open the Watchtower app." on a Mac; on Linux `systemctl --user restart watchtower.service`.
+
+### Other processes during the step (spec §6.4)
+
+- The daemon is stopped; one launchd starts meanwhile fails its open, and the launch's own `ensureDaemonRunning` brings it back.
+- Chat sessions end first. An idle `watchtower mcp` server holds no handle; a busy one makes the step `in_use` ("Some Claude Code sessions started before this update keep the database open; restart them to finish encryption."); after the step it keys its next connection (R2).
+- Hooks during the exclusive window wait their 500 ms / 1 s and fail open; one that opened before the swap meets the retired file and fails open the same way.
+- A second `db encrypt` is `busy`; a manual `db compact` meets `in_use` or busy; `db start-fresh` and `db key recovery …` see a plaintext file as `not_needed`.
+- The Desktop opens the database only after the step. Time Machine: the folder is excluded and the retired plaintext is zeroed before it is unlinked; earlier backups, local snapshots and freed blocks keep what they held.
+
+### v1 limits
+
+- No key-id prune: keys set aside by a restore, a rollback or Start fresh stay in the access group (§11).
+- A killed restore has no timeout and resumes from its marker at the next launch.
+- A read-only probe of a WAL sibling (the damaged-database proof) may leave empty `-wal`/`-shm` files beside it.
+- Older versions of Watchtower cannot read the database once this version has encrypted it; problems are fixed forward, never by a downgrade. The release notes of the version that ships the launch step say so (the owner cuts releases).
+
+### Release check
+
+Task 13 (one run on a read-only copy of a real install) and Task 16 (the manual checks) moved to the release check of the build that carries the launch step (Decision 15, ask #1262). Results go to the board, never here; no live numbers, no team id. On scratch workspaces only (`--workspace stage3-check-<n>`):
+
+- one `db encrypt` on a copy of a real install: time, bytes, the copy verifies, and the hot scans against #1286's bar;
+- first launch on a plaintext workspace: the splash, the app opens with the data, `db key status` says bound to this Mac, no system dialog;
+- the done notice with two `*.bak-*` copies: the copies line, the delete with Cancel as default, the notice kept until ✕, Prepare opens the Prepare sheet;
+- Skip for now on a large database: the launch continues plaintext, the next launch encrypts;
+- a busy MCP call during launch: the in-use notice; an idle MCP server keys its next call (R2);
+- `kill -9` of the child at the phase line, then relaunch: encrypted, no leftovers;
+- the swapped state built by hand with its key deleted: the R9 variant with Restore Unencrypted Copy…, Cancel does nothing, Restore opens the plaintext data and sets the encrypted file aside, the next launch does not encrypt, and `db start-fresh` before it refuses;
+- a too-small disk image (the disk notice) and an exFAT one (the unsupported notice);
+- a Stage 2 workspace with an old plaintext `agentlog.db`: only it is encrypted, no done notice, no Home card;
+- `service install` restarting a stopped agent in `gui/` and, over SSH with no console login, `user/`;
+- a Codex session on a workspace whose key fails: `request_user_input` runs with no stderr line (PROJ-13);
+- the Stage 2 carry-overs: the Secure Enclave's real status for a key wrapped on another Mac, and `.currentHostOnly`.

@@ -501,10 +501,29 @@ final class AppState {
     let databaseCompaction: DatabaseCompactionStep
     var databaseCompactionInProgress: Bool { databaseCompaction.isRunning }
 
-    /// A quit landed before or during the compaction step: the launch skips
-    /// the step and starts no daemon (`terminateDatabaseCompactionForQuit`).
-    @ObservationIgnored var quitDuringCompaction = false
-    /// The launch's migrate → compact → open steps run (`daemonStartBlocked`).
+    /// The launch's one-time encryption step between the migration and
+    /// compaction (db encryption spec §6.1). A re-run of the launch's steps
+    /// (Try Again) gets a fresh one from `makeDatabaseEncryption`
+    /// (`renewDatabaseEncryption`).
+    var databaseEncryption: DatabaseEncryptionStep
+    @ObservationIgnored let makeDatabaseEncryption: @MainActor () -> DatabaseEncryptionStep
+    var databaseEncryptionInProgress: Bool { databaseEncryption.isRunning }
+    /// An encryption step replaced by Try Again's had stopped the daemon
+    /// (`restoreDaemonStoppedForCompaction`).
+    @ObservationIgnored var earlierEncryptionStoppedDaemon = false
+    /// The key screen's Restore Unencrypted Copy… (spec §6.3.1, R13): owned
+    /// here, so a restore that is running survives the screen.
+    let databaseRestore: DatabaseRestoreCenter
+    /// The done notice after the encryption and its plaintext backups (spec
+    /// §6.5): owned here, so the notice and a running delete outlive the view.
+    let encryptionDone: EncryptionDoneCenter
+
+    /// A quit landed before or during the launch's encryption or compaction
+    /// step: the launch skips what is left of them and starts no daemon
+    /// (`terminateLaunchDatabaseStepsForQuit`).
+    @ObservationIgnored var quitDuringLaunchDatabaseSteps = false
+    /// The launch's migrate → encrypt → compact → open steps run
+    /// (`daemonStartBlocked`).
     @ObservationIgnored var launchDatabaseStepsRunning = false
     /// A restart the launch's database steps refused (`restoreDaemonStoppedForCompaction`).
     @ObservationIgnored var deferredRestartDuringLaunch = false
@@ -517,6 +536,10 @@ final class AppState {
     /// running action, Start fresh's refusal, the recovery file and sheet (and Settings → System → Database's center); the CLI and Sync Now are seams.
     var databaseKeyFailure: DatabaseKeyFailure?
     var databaseKeyRecovery = DatabaseKeyRecovery()
+    /// The sidecar's key id when a re-run of onboarding started (nil with no
+    /// sidecar, and for a first run): its finish records only another key
+    /// (AppState+RecoveryPhraseCard.swift).
+    @ObservationIgnored var onboardingStartKeyID: String?
     @ObservationIgnored var databaseKeyFailureSource = DatabaseKeyFailureSource.launch
     var isDatabaseKeyActionRunning = false
     var startFreshError: String?
@@ -544,8 +567,9 @@ final class AppState {
     /// Test seams: Home's inputs, and the suite its Getting ready memory lives in.
     @ObservationIgnored var homeEnvironmentOverride: (any HomeEnvironment)?
     @ObservationIgnored var homeDefaultsOverride: UserDefaults?
-    /// Test seam: the database path the compaction step checks (no live config).
-    @ObservationIgnored var compactionDBPathOverride: (() throws -> String)?
+    /// Test seam: the database path the encryption and compaction steps
+    /// check (no live config).
+    @ObservationIgnored var launchStepsDBPathOverride: (() throws -> String)?
     /// Test seam: the CLI a custom track's activity applies actions through
     /// (design shots have no installed CLI); nil finds the installed one.
     @ObservationIgnored var trackActionRunnerOverride: (any CLIRunnerProtocol)?
@@ -557,7 +581,11 @@ final class AppState {
     /// fixture). `onboardingDefaults` backs the onboarding step and goals,
     /// `workbenchDefaults` the workbench page's state, `migrateDatabase` and
     /// `openDatabase` the database migration and open, `databaseCompaction`
-    /// the launch's compaction step (nil: the real one), `peopleRosterRun`
+    /// the launch's compaction step (nil: the real one), `databaseEncryption`
+    /// makes its encryption step (nil: the real one), `databaseRestoreCLI`
+    /// runs the key screen's restore (nil: the real CLI), `encryptionDoneCLI`
+    /// the done notice's `db plaintext-copies` (nil: the real CLI; the
+    /// notice's key lives in `onboardingDefaults`), `peopleRosterRun`
     /// the people load, `featureManager` the Feature Manager — tests pass
     /// isolated suites and fakes.
     init(
@@ -566,6 +594,9 @@ final class AppState {
         migrateDatabase: @escaping @Sendable () -> Void = { DatabaseManager.runCLIMigrations() },
         openDatabase: @escaping @Sendable () throws -> DatabaseManager = { try DatabaseManager(path: DatabaseManager.resolveDBPath()) },
         databaseCompaction: DatabaseCompactionStep? = nil,
+        databaseEncryption: (@MainActor () -> DatabaseEncryptionStep)? = nil,
+        databaseRestoreCLI: (any DatabaseRestoreCLI)? = nil,
+        encryptionDoneCLI: (any PlaintextCopiesCLI)? = nil,
         peopleRosterRun: @escaping PeopleRosterLoad.Run = PeopleRosterLoad.cliRun,
         featureManager: FeatureManagerService? = nil,
         onboardingGoals: OnboardingGoalsModel? = nil,
@@ -586,6 +617,13 @@ final class AppState {
         self.migrateDatabase = migrateDatabase
         self.openDatabase = openDatabase
         self.databaseCompaction = databaseCompaction ?? .production()
+        let makeEncryption = databaseEncryption ?? { DatabaseEncryptionStep.production() }
+        makeDatabaseEncryption = makeEncryption
+        self.databaseEncryption = makeEncryption()
+        databaseRestore = DatabaseRestoreCenter(cli: databaseRestoreCLI ?? ProcessEncryptionCLI()) {
+            NSLog("[Watchtower] %@", $0)
+        }
+        encryptionDone = EncryptionDoneCenter(defaults: onboardingDefaults, cli: encryptionDoneCLI ?? ProcessEncryptionCLI())
         // A daemon that came up after all (a later poll, a Settings start)
         // takes the "did not start" banner with it.
         wireDaemonStartQueue()
@@ -1402,6 +1440,7 @@ final class AppState {
         onboardingStepError = nil
         isOnboardingRerun = true
         rerunAccountsAtStart = accountFingerprint
+        rememberOnboardingStartKey()
         needsOnboarding = true
         profileComplete = false
     }
@@ -1415,6 +1454,7 @@ final class AppState {
             bringUpDaemonInBackground(startOnly: false)
         }
         isOnboardingRerun = false
+        onboardingStartKeyID = nil
         onboarding.goTo(.complete)
         onboardingStepError = nil
         needsOnboarding = false

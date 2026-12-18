@@ -196,6 +196,22 @@ mutant 'docs/mdm/site.json' swift "$WORK_DIR/swift.reads" "Swift reads the MDM s
 mutant 'WatchtowerKit/Tests/Fixtures/**' go_input "$WORK_DIR/go.reads" "Go reads the Kit fixtures"
 mutant 'docs/inventory/**' go_input "$WORK_DIR/go.reads" "the inventory guard reads docs/inventory"
 
+# The database-encryption goldens the Swift decode tests read (Stage 2's
+# recovery answers; Stage 3's db encrypt, plaintext-copies and start-fresh
+# answers). Pinned by name, not found by the literal scan: a decode test may
+# build the folder's path in pieces, or may not have landed when the goldens
+# do, and a golden change must still run Swift Test.
+for d in recovery_answers db_encrypt_answers plaintext_copies_answers start_fresh_answers; do
+    git ls-files "cmd/testdata/$d/" > "$WORK_DIR/goldens.$d"
+    if [ ! -s "$WORK_DIR/goldens.$d" ]; then
+        note_fail "cmd/testdata/$d/ has no tracked goldens — update this check"
+        continue
+    fi
+    missing="$(uncovered "$WORK_DIR/swift.re" < "$WORK_DIR/goldens.$d")"
+    [ -z "$missing" ] && echo "ok: cmd/testdata/$d/ is in the swift filter" || note_fail "cmd/testdata/$d/ misses the swift filter: $missing"
+done
+mutant 'cmd/testdata/**' swift "$WORK_DIR/goldens.plaintext_copies_answers" "Swift decodes the plaintext-copies goldens"
+
 # The owner_asks payload guard (internal/db/ask_payload_guard_test.go, spec
 # 2026-11-27 D18) walks every Swift source of the Desktop, the Kit and the
 # phone — roots the literal scan above misses past the first on its line.
