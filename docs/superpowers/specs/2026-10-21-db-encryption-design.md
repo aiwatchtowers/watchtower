@@ -648,8 +648,9 @@ The plaintext original exists until the verified encrypted file has taken its na
 data.
 
 - **Rollback:** a binary from before Stage 2 cannot open an encrypted file. Problems in Stage 3 are fixed
-  forward, never by a downgrade. Stage 1 and 2 binaries already carry the SQLCipher engine, so a
-  downgrade to them still opens the file once they have the key. The release notes of the Stage 3
+  forward, never by a downgrade. *Corrected (Stage 3 docs):* a Stage 1 binary carries the SQLCipher
+  engine but no key code, so it cannot open an encrypted file either; older versions of Watchtower
+  cannot read the database once Stage 3 has encrypted it. The release notes of the Stage 3
   version say that older versions cannot read the database. *Refined:* within a run, "rollback" also
   names the swap back of the table above, the only case where the step undoes a swap.
 
