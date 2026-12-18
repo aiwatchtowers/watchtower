@@ -25,6 +25,7 @@ Feature note: [docs/features/agent-browser.md](../features/agent-browser.md). Sp
 
 **Test guards:**
 - `internal/agentbrowser/session_test.go::TestBROWSER01_GrantEndsWithTheBrowser`
+- `internal/agentbrowser/client_test.go::TestBROWSER01_GrantNotHonouredForAnotherInstance`
 - `internal/db/browser_test.go::TestBrowserGrants_PendingIsThisInstancesOpenRow`
 
 **Locked since:** 2026-12-13
@@ -38,7 +39,7 @@ Feature note: [docs/features/agent-browser.md](../features/agent-browser.md). Sp
 **Why locked:** `--allowed-origins` of `@playwright/mcp` is not a security boundary and ignores redirects; this check is the boundary (D4).
 
 **Test guards:**
-- `internal/agentbrowser/session_test.go::TestBROWSER02_DomainAllowed`
+- `internal/agentbrowser/allowlist_test.go::TestBROWSER02_DomainAllowed`
 - `internal/agentbrowser/session_test.go::TestBROWSER02_NavigateOutsideIsRefused`
 - `internal/agentbrowser/session_test.go::TestBROWSER02_RedirectOutsideIsBlanked`
 - `internal/agentbrowser/tools_test.go::TestGrantCheckBlanksEveryOffGrantTab`
@@ -46,7 +47,7 @@ Feature note: [docs/features/agent-browser.md](../features/agent-browser.md). Sp
 - `internal/agentbrowser/tools_test.go::TestBROWSER02_MultiLineTitleFailsClosed`
 - `internal/agentbrowser/child_test.go::TestBROWSER02_ChildResolvesOnlyGrantedDomains`
 - `internal/agentbrowser/session_test.go::TestBROWSER02_GrantChildrenResolveOnlyItsDomains`
-- `internal/agentbrowser/session_test.go::TestBROWSER02_IPLiteralsRefused`
+- `internal/agentbrowser/allowlist_test.go::TestBROWSER02_IPLiteralsRefused`
 - `internal/agentbrowser/child_test.go::TestBROWSER02_RecoveryNeverReturnsToAnUncheckedPage`
 - `internal/agentbrowser/tools_test.go::TestBROWSER02_LayerVerifiesThePageRecoveryReturnsTo`
 - `internal/agentbrowser/tools_test.go::TestBROWSER02_DialogTextKeepsTheTabListReadable`
@@ -62,8 +63,8 @@ Feature note: [docs/features/agent-browser.md](../features/agent-browser.md). Sp
 **Why locked:** The audit log is how the owner sees what an agent did inside the allowlist (the accepted risk of D4); the database and logs can travel in support bundles (FILES-01).
 
 **Test guards:**
-- `internal/agentbrowser/session_test.go::TestBROWSER03_OneAuditRowPerCallNoContent`
-- `internal/agentbrowser/session_test.go::TestFILES01_AgentBrowser`
+- `internal/agentbrowser/audit_test.go::TestBROWSER03_OneAuditRowPerCallNoContent`
+- `internal/agentbrowser/client_test.go::TestFILES01_AgentBrowser`
 - `cmd/browser_test.go::TestBrowserLogPrintsAuditRowsOnly`
 - `cmd/mcp_browser_test.go::TestBrowserMCPServeNonObjectArgumentsAreAnError` (the exception)
 
@@ -85,6 +86,7 @@ Feature note: [docs/features/agent-browser.md](../features/agent-browser.md). Sp
 - `internal/watchmanact/twin_browser_test.go::TestBROWSER04_OwnerAnswersBeforeGrantPark`
 - `internal/watchmanact/twin_browser_test.go::TestBROWSER04_HandoverBesideTwinAnswerParks`
 - `internal/agentbrowser/session_test.go::TestBROWSER04_ReaderRejectsWatchmanAnswer`
+- `internal/agentbrowser/grant_test.go::TestBROWSER04_VerbsRejectWatchmanAnswer`
 - `internal/orchestrator/tools_browser_test.go::TestBROWSER04_WatchmanChatRefusesSignin`
 - `internal/watchmanact/twin_browser_test.go::TestBROWSER04_TwinParksSignin`
 - `internal/watchmanact/twin_browser_test.go::TestBROWSER04_SigninCheckErrorFailsClosed`
@@ -112,3 +114,4 @@ Feature note: [docs/features/agent-browser.md](../features/agent-browser.md). Sp
 - 2026-12-13 (final review adjudication): BROWSER-02 Observable adds `--no-proxy-server` (a proxy resolves names past the rules); `TestBROWSER02_ChildResolvesOnlyGrantedDomains` now asserts it (strengthened).
 - 2026-12-13 (final review adjudication): BROWSER-02 guard added `TestBROWSER02_DialogTextKeepsTheTabListReadable` — a `](` in a dialog message or the page title keeps a complete list readable; a tab-tail-shaped line there still fails closed.
 - 2026-12-13 (final review adjudication): BROWSER-01 `TestBROWSER01_GrantEndsWithTheBrowser` gains the subtest "server exit when withdrawing the ask fails" — the grant's end and the ask's withdraw are one transaction (strengthened); db `TestEndBrowserGrantWithdrawingAsk` covers the write.
+- 2026-12-18 (WebKit engine, board #3215): the `watchtower browser` verbs read the same grants. `TestBROWSER02_DomainAllowed`, `TestBROWSER02_IPLiteralsRefused` (its last part now through `open`), `TestBROWSER03_OneAuditRowPerCallNoContent` (one row per verb) and `TestFILES01_AgentBrowser` moved out of `session_test.go`; guards added `TestBROWSER01_GrantNotHonouredForAnotherInstance` and `TestBROWSER04_VerbsRejectWatchmanAnswer`.

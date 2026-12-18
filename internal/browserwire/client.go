@@ -82,7 +82,7 @@ func Dial(ctx context.Context, sock string, h Hello) (*Client, error) {
 			return nil, &Error{Code: CodeNoDesktop, Message: "the program serving the browser socket changed while it was checked, so nothing was sent; try again"}
 		}
 	}
-	return handshake(ctx, conn, h)
+	return Handshake(ctx, conn, h)
 }
 
 // dialPeer connects to sock and reads the audit token of the process
@@ -134,9 +134,11 @@ func scanLine(data []byte, _ bool) (advance int, token []byte, err error) {
 	return 0, nil, nil
 }
 
-// handshake sends the hello on conn and reads its reply within
-// HelloTimeout, then starts the response reader.
-func handshake(ctx context.Context, conn net.Conn, h Hello) (*Client, error) {
+// Handshake sends the hello on conn and reads its reply within
+// HelloTimeout, then starts the response reader. It does not check who serves
+// conn: callers use Dial; only a test's fake Desktop (wiretest) comes here
+// directly.
+func Handshake(ctx context.Context, conn net.Conn, h Hello) (*Client, error) {
 	deadline := time.Now().Add(HelloTimeout)
 	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
 		deadline = d

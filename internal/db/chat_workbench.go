@@ -168,22 +168,21 @@ func draftContextWorkbench(contextID string) int64 {
 	return id
 }
 
-// ChatSwitchFor is the agent browser switch that decides for chat
-// conversationID: a chat whose stored context names a live workbench
-// (ResolveChatWorkbench) follows that workbench's switch only
-// (AgentBrowserEnabled), every other chat AgentBrowserInChats. One switch
-// decides for any chat, never two (spec
-// 2026-12-18-webkit-agent-browser-design §11, S6). A "New automation" chat's
-// workbench, which ResolveChatWorkbench takes as its turn's hint, is read
-// here from its context id (draftContextWorkbench). A conversation that does
-// not exist is an error: callers treat any error as off.
-func (db *DB) ChatSwitchFor(ctx context.Context, conversationID int64) (bool, error) {
+// ErrChatNotFound is a conversation id with no chat_conversations row.
+var ErrChatNotFound = errors.New("the chat does not exist")
+
+// ChatWorkbenchFor is the live workbench chat conversationID works on, by
+// its stored context (ResolveChatWorkbench); 0 = none. A "New automation"
+// chat's workbench, which ResolveChatWorkbench takes as its turn's hint, is
+// read here from its context id (draftContextWorkbench). A conversation that
+// does not exist is an error.
+func (db *DB) ChatWorkbenchFor(conversationID int64) (int64, error) {
 	c, err := db.GetChatConversation(conversationID)
 	if err != nil {
-		return false, err
+		return 0, err
 	}
 	if c == nil {
-		return false, fmt.Errorf("chat #%d does not exist", conversationID)
+		return 0, fmt.Errorf("chat #%d: %w", conversationID, ErrChatNotFound)
 	}
 	var hint int64
 	if c.ContextType == chatContextAutomationDraft {
@@ -191,7 +190,22 @@ func (db *DB) ChatSwitchFor(ctx context.Context, conversationID int64) (bool, er
 	}
 	wb, err := db.ResolveChatWorkbench(c.ContextType, c.ContextID, hint)
 	if err != nil {
-		return false, fmt.Errorf("reading the workbench of chat #%d: %w", conversationID, err)
+		return 0, fmt.Errorf("reading the workbench of chat #%d: %w", conversationID, err)
+	}
+	return wb, nil
+}
+
+// ChatSwitchFor is the agent browser switch that decides for chat
+// conversationID: a chat whose stored context names a live workbench
+// (ChatWorkbenchFor) follows that workbench's switch only
+// (AgentBrowserEnabled), every other chat AgentBrowserInChats. One switch
+// decides for any chat, never two (spec
+// 2026-12-18-webkit-agent-browser-design §11, S6). A conversation that does
+// not exist is an error: callers treat any error as off.
+func (db *DB) ChatSwitchFor(ctx context.Context, conversationID int64) (bool, error) {
+	wb, err := db.ChatWorkbenchFor(conversationID)
+	if err != nil {
+		return false, err
 	}
 	if wb > 0 {
 		return db.AgentBrowserEnabled(ctx, wb)

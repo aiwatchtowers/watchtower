@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/agentbrowser"
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
 )
@@ -101,10 +102,18 @@ func browserCLIFixture(t *testing.T) (database *db.DB, wb int64, folder string, 
 	return database, wb, folder, f
 }
 
+// resetBrowserFlags puts the flags browser commands share back to their
+// defaults (each command registers its own copy of the same variable).
+func resetBrowserFlags() {
+	flagBrowserWorkbench, flagBrowserSession, flagBrowserChat = 0, 0, 0
+	flagBrowserChats, flagBrowserJSON = false, false
+	flagBrowserMode, flagBrowserFind, flagBrowserOffset, flagBrowserMaxChars = agentbrowser.ReadModes[0], "", 0, agentbrowser.DefaultMaxChars
+}
+
 func runBrowserCmd(t *testing.T, args ...string) (string, error) {
 	t.Helper()
 	t.Cleanup(func() {
-		flagBrowserWorkbench, flagBrowserSession = 0, 0
+		resetBrowserFlags()
 		rootCmd.SetArgs(nil)
 	})
 	var out bytes.Buffer
@@ -115,7 +124,7 @@ func runBrowserCmd(t *testing.T, args ...string) (string, error) {
 	err := rootCmd.Execute()
 	resetSetFlags(append(browserCmd.Commands(), rootCmd)...)
 	flagConfig = cfgPath
-	flagBrowserWorkbench, flagBrowserSession = 0, 0
+	resetBrowserFlags()
 	return out.String(), err
 }
 
@@ -188,19 +197,6 @@ func TestBrowserUnknownWorkbenchIsRefused(t *testing.T) {
 	assert.ErrorContains(t, err, "--workbench")
 }
 
-func TestBrowserStatusNamesMissingRequirements(t *testing.T) {
-	_, wb, folder, _ := browserCLIFixture(t)
-	browserRequirements = func(context.Context) error {
-		return errors.Join(errors.New("need Node.js 20 or newer: node not found on PATH"),
-			errors.New("need Google Chrome: not installed"))
-	}
-	out, err := runBrowserCmd(t, "status", "--workbench", strconv.FormatInt(wb, 10))
-	require.NoError(t, err, "status reports, it does not fail")
-	assert.Contains(t, out, folder+": not registered")
-	assert.Contains(t, out, "need Node.js 20 or newer")
-	assert.Contains(t, out, "need Google Chrome")
-}
-
 // A failed `mcp get` that is not the CLI's not-found answer is no
 // "not registered": status says unknown with the error and fails, disable
 // and the uninstall path fail (fix round 3, item 3).
@@ -230,13 +226,15 @@ func TestBrowserLogPrintsAuditRowsOnly(t *testing.T) {
 	require.NoError(t, database.InsertBrowserAudit(ctx, db.BrowserAuditRow{SessionID: 42, AskID: 7001, Tool: "browser_navigate",
 		Host: "example.com", BytesOut: 0, OK: new(false), CreatedAt: at.Add(time.Second)}))
 	require.NoError(t, database.InsertBrowserAudit(ctx, db.BrowserAuditRow{SessionID: 43, Tool: "browser_open", Host: "acme.example.com", OK: new(true), CreatedAt: at}))
+	require.NoError(t, database.InsertBrowserAudit(ctx, db.BrowserAuditRow{SessionID: 42, AskID: 7001, Tool: "read", CreatedAt: at.Add(2 * time.Second)}))
 
 	out, err := runBrowserCmd(t, "log", "--session", "42")
 	require.NoError(t, err, out)
 	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
-	require.Len(t, lines, 2, out)
+	require.Len(t, lines, 3, out)
 	assert.Equal(t, []string{"2026-12-12", "10:00:00", "browser_read", "docs.example.com", "1234", "ok"}, strings.Fields(lines[0]))
 	assert.Equal(t, []string{"2026-12-12", "10:00:01", "browser_navigate", "example.com", "0", "failed"}, strings.Fields(lines[1]))
+	assert.Equal(t, []string{"2026-12-12", "10:00:02", "read", "-", "0", "unfinished"}, strings.Fields(lines[2]))
 	assert.NotContains(t, out, "7001", "the ask id is not printed")
 	assert.NotContains(t, out, "acme.example.com", "another session's rows are not printed")
 }

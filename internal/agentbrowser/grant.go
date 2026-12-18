@@ -14,12 +14,11 @@ import (
 	"watchtower/internal/db"
 )
 
-// The grant: browser_open files an ordinary owner ask (kind question,
-// origin agent) with its browser_grants row in one transaction, and reads
-// the owner's answer on the next call. Only the owner's answer is a grant
-// (BROWSER-04): one the Watchman chat stored or the twin claims is
-// refused. See "Session grant" in
-// docs/superpowers/specs/2026-12-12-agent-browser-design.md.
+// The grant: an ordinary owner ask (kind question, origin agent) with its
+// browser_grants row, filed in one transaction; a later call reads the
+// owner's answer. Only the owner's answer is a grant (BROWSER-04): one the
+// Watchman chat stored or the twin claims is refused. See §5 of
+// docs/superpowers/specs/2026-12-18-webkit-agent-browser-design.md.
 
 // The grant ask's one question and its options. asks allows at most four
 // options a question, so Refuse is dismissing the ask; a domain list in
@@ -53,6 +52,25 @@ func (c cookieSource) String() string {
 	case cookiesNone:
 	}
 	return "no cookies"
+}
+
+// grantColumns are browser_grants.cookie_source per cookieSource.
+var grantColumns = map[cookieSource]string{
+	cookiesNone: "none", cookiesSaved: "logins", cookiesChrome: "chrome", cookiesFirefox: "firefox",
+}
+
+// column is c as browser_grants.cookie_source.
+func (c cookieSource) column() string { return grantColumns[c] }
+
+// cookieSourceOf reads a browser_grants.cookie_source; one it does not know
+// starts with no cookies.
+func cookieSourceOf(column string) cookieSource {
+	for c, name := range grantColumns {
+		if name == column {
+			return c
+		}
+	}
+	return cookiesNone
 }
 
 // decision is what the owner's answer grants.
@@ -141,12 +159,12 @@ func grantAsk(domains []string, reason string) asks.Input {
 	}
 }
 
-// fileAsk inserts an agent ask bound to the server's terminal session and
-// its owner-only row in the same transaction: a browser_grants row for a
-// grant (grantDomains), a browser_sign_ins row for a sign-in window's ask
-// (grantDomains nil). The ask is never visible without it (the Watchman
-// refusals key off that row). The transaction holds the two inserts only.
-func (s *Server) fileAsk(in asks.Input, grantDomains []string) (int64, error) {
+// insertAsk inserts an agent ask bound to terminal session sessionID of
+// workbench workbenchID and its owner-only row (extra: a browser_grants or a
+// browser_sign_ins row) in one transaction: the ask is never visible without
+// it, since the Watchman refusals key off that row. The transaction holds the
+// two inserts only.
+func insertAsk(d *db.DB, workbenchID, sessionID int64, in asks.Input, extra func(tx *sql.Tx, askID int64) error) (int64, error) {
 	payload, err := asks.Validate(in, asks.OriginAgent)
 	if err != nil {
 		return 0, err
@@ -156,24 +174,19 @@ func (s *Server) fileAsk(in asks.Input, grantDomains []string) (int64, error) {
 		return 0, err
 	}
 	ask := db.OwnerAsk{
-		WorkbenchID: s.cfg.WorkbenchID,
-		SessionID:   sql.NullInt64{Int64: s.cfg.SessionID, Valid: true},
+		WorkbenchID: workbenchID,
+		SessionID:   sql.NullInt64{Int64: sessionID, Valid: true},
 		Kind:        in.Kind, Title: in.Title, Summary: in.Summary, Payload: string(raw),
 		Level:  asks.Level(in.Kind, payload, asks.OriginAgent),
 		Origin: asks.OriginAgent,
 	}
 	var id int64
-	err = s.cfg.DB.WithTx(func(tx *sql.Tx) error {
+	err = d.WithTx(func(tx *sql.Tx) error {
 		var err error
-		if id, _, err = s.cfg.DB.InsertOwnerAsk(tx, ask); err != nil {
+		if id, _, err = d.InsertOwnerAsk(tx, ask); err != nil {
 			return err
 		}
-		if grantDomains == nil {
-			return s.cfg.DB.InsertBrowserSigninTx(tx, id, s.now())
-		}
-		_, err = s.cfg.DB.InsertBrowserGrantTx(tx, db.BrowserGrant{AskID: id, InstanceKey: s.instanceKey(),
-			InstanceID: s.instance, Domains: grantDomains, CreatedAt: db.BrowserStamp(s.now())})
-		return err
+		return extra(tx, id)
 	})
 	if err != nil {
 		return 0, err
@@ -181,89 +194,58 @@ func (s *Server) fileAsk(in asks.Input, grantDomains []string) (int64, error) {
 	return id, nil
 }
 
-// instanceKey is this server's browser_grants.instance_key: its terminal
-// session's.
-func (s *Server) instanceKey() string { return fmt.Sprintf("session:%d", s.cfg.SessionID) }
+// answerState is what a grant ask's answer amounts to.
+type answerState int
 
-// endGrant marks the grant of askID ended. A failed write is remembered,
-// so this server never honours the grant again, and logged by id.
-func (s *Server) endGrant(askID int64) {
-	s.mu.Lock()
-	s.ended[askID] = true
-	s.mu.Unlock()
-	// A fresh context: Close ends grants after its caller's may be gone.
-	ctx, cancel := context.WithTimeout(context.Background(), dbWriteTimeout)
-	defer cancel()
-	if err := s.cfg.DB.EndBrowserGrantOfAsk(ctx, askID, s.now()); err != nil {
-		s.logf("ending the grant of ask #%d: %v", askID, err)
+const (
+	answerGrants  answerState = iota // the owner allowed it
+	answerWaits                      // still open
+	answerUnknown                    // it could not be read now: try again
+	answerDead                       // gone, withdrawn, refused, or not the owner's: never a grant
+)
+
+// readGrant reads the answer of g's ask: the owner's decision, or what to
+// tell the agent. again is the call that asks the owner anew. It writes
+// nothing: who ends the grant of a dead answer is the caller's business.
+func readGrant(ctx context.Context, d *db.DB, logf func(string, ...any), g db.BrowserGrant, again string) (decision, string, answerState) {
+	ask, err := d.GetOwnerAskByID(g.AskID)
+	switch {
+	case errors.Is(err, db.ErrAskNotFound):
+		return decision{}, fmt.Sprintf("ask #%d is gone; call %s again to ask the owner anew", g.AskID, again), answerDead
+	case err != nil:
+		logf("reading grant ask #%d: %v", g.AskID, err)
+		return decision{}, fmt.Sprintf("the answer to ask #%d could not be read; try again", g.AskID), answerUnknown
 	}
+	switch ask.Status {
+	case "open":
+		return decision{}, fmt.Sprintf("still waits for the owner, ask #%d; end your turn, the answer arrives as a message", g.AskID), answerWaits
+	case "answered", "delivered":
+	default:
+		return decision{}, fmt.Sprintf("ask #%d was withdrawn; call %s again to ask the owner anew", g.AskID, again), answerDead
+	}
+	// BROWSER-04, third layer: only the owner's answer grants. A failed
+	// read refuses too, with the row kept for a retry.
+	byWatchman, err := d.AskAnsweredByWatchman(ctx, g.AskID)
+	if err != nil {
+		logf("checking who answered grant ask #%d: %v", g.AskID, err)
+		return decision{}, fmt.Sprintf("who answered ask #%d could not be checked; try again", g.AskID), answerUnknown
+	}
+	if byWatchman {
+		logf("grant ask #%d was answered by Watchman: refused", g.AskID)
+		return decision{}, fmt.Sprintf("ask #%d was answered by Watchman, not the owner; a browser grant is the owner's alone. "+
+			"Call %s again to ask the owner", g.AskID, again), answerDead
+	}
+	dec, perr := parseGrantAnswer(ask.Answer, g.Domains)
+	if dec.refused {
+		if perr != nil {
+			logf("grant ask #%d: the answer is not a grant (%d bytes)", g.AskID, len(ask.Answer))
+			return decision{}, fmt.Sprintf("the owner's answer to ask #%d is not a grant (%v); nothing runs", g.AskID, perr), answerDead
+		}
+		return decision{}, fmt.Sprintf("the owner refused ask #%d; nothing runs", g.AskID), answerDead
+	}
+	return dec, "", answerGrants
 }
 
 // dbWriteTimeout bounds a write on a path that has no caller's context
 // (closing); busy_timeout bounds the wait for the lock anyway.
 const dbWriteTimeout = 30 * time.Second
-
-// pendingGrant is this server's newest grant not ended, skipping one
-// whose end did not reach the database.
-func (s *Server) pendingGrant(ctx context.Context) (db.BrowserGrant, bool, error) {
-	g, ok, err := s.cfg.DB.PendingBrowserGrant(ctx, s.instanceKey(), s.instance)
-	if err != nil || !ok {
-		return g, false, err
-	}
-	s.mu.Lock()
-	ended := s.ended[g.AskID]
-	s.mu.Unlock()
-	if ended {
-		// Once more, with its ask if still open: an earlier end failed.
-		// It is never honoured either way.
-		s.endPendingGrant(g.AskID)
-		return g, false, nil
-	}
-	return g, true, nil
-}
-
-// readGrant reads the answer of g's ask. A result is the refusal or the
-// wait to show the agent (the grant ended where it can never be honoured);
-// otherwise the decision is the owner's.
-func (s *Server) readGrant(ctx context.Context, g db.BrowserGrant) (decision, string, bool) {
-	ask, err := s.cfg.DB.GetOwnerAskByID(g.AskID)
-	switch {
-	case errors.Is(err, db.ErrAskNotFound):
-		s.endGrant(g.AskID)
-		return decision{}, fmt.Sprintf("ask #%d is gone; call browser_open again to ask the owner anew", g.AskID), false
-	case err != nil:
-		s.logf("reading grant ask #%d: %v", g.AskID, err)
-		return decision{}, fmt.Sprintf("the answer to ask #%d could not be read; try again", g.AskID), false
-	}
-	switch ask.Status {
-	case "open":
-		return decision{}, fmt.Sprintf("still waits for the owner, ask #%d; end your turn, the answer arrives as a message", g.AskID), false
-	case "answered", "delivered":
-	default:
-		s.endGrant(g.AskID)
-		return decision{}, fmt.Sprintf("ask #%d was withdrawn; call browser_open again to ask the owner anew", g.AskID), false
-	}
-	// BROWSER-04, third layer: only the owner's answer grants. A failed
-	// read refuses too, with the row kept for a retry.
-	byWatchman, err := s.cfg.DB.AskAnsweredByWatchman(ctx, g.AskID)
-	if err != nil {
-		s.logf("checking who answered grant ask #%d: %v", g.AskID, err)
-		return decision{}, fmt.Sprintf("who answered ask #%d could not be checked; try again", g.AskID), false
-	}
-	if byWatchman {
-		s.endGrant(g.AskID)
-		s.logf("grant ask #%d was answered by Watchman: refused", g.AskID)
-		return decision{}, fmt.Sprintf("ask #%d was answered by Watchman, not the owner; a browser grant is the owner's alone. "+
-			"Call browser_open again to ask the owner", g.AskID), false
-	}
-	d, perr := parseGrantAnswer(ask.Answer, g.Domains)
-	if d.refused {
-		s.endGrant(g.AskID)
-		if perr != nil {
-			s.logf("grant ask #%d: the answer is not a grant (%d bytes)", g.AskID, len(ask.Answer))
-			return decision{}, fmt.Sprintf("the owner's answer to ask #%d is not a grant (%v); nothing runs", g.AskID, perr), false
-		}
-		return decision{}, fmt.Sprintf("the owner refused ask #%d; nothing runs", g.AskID), false
-	}
-	return d, "", true
-}

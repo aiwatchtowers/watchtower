@@ -789,3 +789,119 @@ func TestChatSwitchFor_AutomationDraftFollowsItsWorkbench(t *testing.T) {
 	require.NoError(t, err)
 	assert.Zero(t, got)
 }
+
+// A call's row is written before it runs (ok NULL) and finished after; the
+// finish writes ok and the size only, once: a row already finished, or one
+// that is gone, is an error and keeps its first outcome.
+func TestBrowserAudit_StartThenFinish(t *testing.T) {
+	d := openTestDB(t)
+	ctx := context.Background()
+	at := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	first, err := d.StartBrowserAudit(ctx, BrowserAuditRow{SessionID: 3, AskID: 8, Tool: "open", Host: "example.com", CreatedAt: at})
+	require.NoError(t, err)
+	second, err := d.StartBrowserAudit(ctx, BrowserAuditRow{SessionID: 3, Tool: "read", CreatedAt: at})
+	require.NoError(t, err)
+	require.NotEqual(t, first, second)
+
+	require.NoError(t, d.FinishBrowserAudit(ctx, first, true, 42))
+	require.Error(t, d.FinishBrowserAudit(ctx, first, false, 7), "finished once")
+	require.Error(t, d.FinishBrowserAudit(ctx, second+100, true, 1), "no such row")
+
+	rows, err := d.BrowserAudit(ctx, 3)
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+	assert.Equal(t, BrowserAuditRow{ID: first, SessionID: 3, AskID: 8, Tool: "open", Host: "example.com", BytesOut: 42, OK: new(true), CreatedAt: at}, rows[0])
+	assert.Nil(t, rows[1].OK, "never finished")
+}
+
+// A chat's rows are read by its conversation; a session's rows and another
+// chat's are not among them.
+func TestBrowserChatAudit_OneConversation(t *testing.T) {
+	d := openTestDB(t)
+	ctx := context.Background()
+	at := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	for _, r := range []BrowserAuditRow{
+		{ConversationID: 5, Tool: "open", Host: "example.com", CreatedAt: at},
+		{ConversationID: 6, Tool: "read", CreatedAt: at},
+		{SessionID: 5, Tool: "act", CreatedAt: at},
+		{ConversationID: 5, Tool: "eval", CreatedAt: at},
+	} {
+		require.NoError(t, d.InsertBrowserAudit(ctx, r))
+	}
+	rows, err := d.BrowserChatAudit(ctx, 5)
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+	assert.Equal(t, "open", rows[0].Tool)
+	assert.Equal(t, "eval", rows[1].Tool)
+	assert.Zero(t, rows[0].SessionID)
+}
+
+// The latest grant of a key is found whatever its instance and even once
+// ended (the F10 answer reads it); the live list leaves ended rows out.
+func TestBrowserGrants_LatestAndLive(t *testing.T) {
+	d := openTestDB(t)
+	ctx := context.Background()
+	_, session, ask := newBrowserAsk(t, d)
+	_, ok, err := d.LatestBrowserGrant(ctx, sessionKey(session))
+	require.NoError(t, err)
+	require.False(t, ok)
+
+	at := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	old := insertTestGrant(t, d, BrowserGrant{AskID: ask, InstanceKey: sessionKey(session), InstanceID: "inst-a", Domains: []string{"example.com"}, CreatedAt: BrowserStamp(at)})
+	chat := insertTestGrant(t, d, BrowserGrant{ActionID: newBrowserCard(t, d), InstanceKey: "chat:5", InstanceID: "inst-b", Domains: []string{"example.net"}, CreatedAt: BrowserStamp(at)})
+
+	live, err := d.LiveBrowserGrants(ctx)
+	require.NoError(t, err)
+	require.Len(t, live, 2)
+
+	require.NoError(t, d.EndBrowserGrant(ctx, old, at))
+	g, ok, err := d.LatestBrowserGrant(ctx, sessionKey(session))
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.Equal(t, old, g.ID)
+	assert.True(t, g.EndedAt.Valid)
+	assert.Equal(t, "inst-a", g.InstanceID)
+
+	live, err = d.LiveBrowserGrants(ctx)
+	require.NoError(t, err)
+	require.Len(t, live, 1)
+	assert.Equal(t, chat, live[0].ID)
+}
+
+// Only open sign-in asks of the session are listed: not a grant ask, not a
+// plain one, not an answered or withdrawn one, not another session's.
+func TestOpenBrowserSignins(t *testing.T) {
+	d := openTestDB(t)
+	ctx := context.Background()
+	wb, session, grant := newBrowserAsk(t, d)
+	insertTestGrant(t, d, BrowserGrant{AskID: grant, InstanceKey: sessionKey(session), InstanceID: "inst-a", Domains: []string{"example.com"}, CreatedAt: BrowserStamp(time.Now())})
+	file := func(title string, signin bool) int64 {
+		id := mustInsertAsk(t, d, OwnerAsk{WorkbenchID: wb, SessionID: nullID(session), Kind: asks.KindQuestion, Title: title})
+		if signin {
+			require.NoError(t, d.WithTx(func(tx *sql.Tx) error { return d.InsertBrowserSigninTx(tx, id, time.Now()) }))
+		}
+		return id
+	}
+	file("plain", false)
+	gone := file("withdrawn", true)
+	require.NoError(t, d.WithdrawOwnerAsk(wb, gone, WithdrawnByAgent))
+	open := file("open", true)
+
+	got, err := d.OpenBrowserSignins(ctx, session)
+	require.NoError(t, err)
+	assert.Equal(t, []BrowserSignin{{AskID: open, Title: "open"}}, got)
+	got, err = d.OpenBrowserSignins(ctx, session+1)
+	require.NoError(t, err)
+	assert.Empty(t, got)
+}
+
+// The workbench of a chat is its stored context's; a chat that is gone is
+// ErrChatNotFound, never "no workbench".
+func TestChatWorkbenchFor_MissingChatIsAnError(t *testing.T) {
+	d := openTestDB(t)
+	_, err := d.ChatWorkbenchFor(404)
+	require.ErrorIs(t, err, ErrChatNotFound)
+	on, err := d.ChatSwitchFor(context.Background(), 404)
+	require.ErrorIs(t, err, ErrChatNotFound)
+	assert.False(t, on)
+}

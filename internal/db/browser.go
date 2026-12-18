@@ -311,6 +311,44 @@ func (db *DB) PendingBrowserGrant(ctx context.Context, instanceKey, instanceID s
 	return g, true, nil
 }
 
+// LatestBrowserGrant is the newest grant filed for instanceKey, whatever
+// browser instance it was filed for and whether or not it ended; ok is false
+// when the key never had one. It only explains why a call has no grant:
+// nothing may run on it (PendingBrowserGrant is the one to honour).
+func (db *DB) LatestBrowserGrant(ctx context.Context, instanceKey string) (g BrowserGrant, ok bool, err error) {
+	g, err = scanBrowserGrant(db.QueryRowContext(ctx, `SELECT `+browserGrantColumns+` FROM browser_grants
+		WHERE instance_key = ? ORDER BY id DESC LIMIT 1`, instanceKey))
+	if errors.Is(err, sql.ErrNoRows) {
+		return BrowserGrant{}, false, nil
+	}
+	if err != nil {
+		return BrowserGrant{}, false, fmt.Errorf("reading the latest browser grant: %w", err)
+	}
+	return g, true, nil
+}
+
+// LiveBrowserGrants are the grants that have not ended, oldest first, the
+// ones still waiting for the owner included (an empty GrantedAt).
+func (db *DB) LiveBrowserGrants(ctx context.Context) ([]BrowserGrant, error) {
+	rows, err := db.QueryContext(ctx, `SELECT `+browserGrantColumns+` FROM browser_grants WHERE ended_at IS NULL ORDER BY id`)
+	if err != nil {
+		return nil, fmt.Errorf("reading live browser grants: %w", err)
+	}
+	defer rows.Close()
+	var out []BrowserGrant
+	for rows.Next() {
+		g, err := scanBrowserGrant(rows)
+		if err != nil {
+			return nil, fmt.Errorf("reading live browser grants: %w", err)
+		}
+		out = append(out, g)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading live browser grants: %w", err)
+	}
+	return out, nil
+}
+
 // SetBrowserGrantDecision writes the owner's decision on grant id: the
 // domains allowed (stored as browserDomain; an invalid one refuses the
 // write), the cookie source (one of BrowserCookieSources) and when. Only the
@@ -476,6 +514,35 @@ func (db *DB) InsertBrowserSigninTx(tx *sql.Tx, askID int64, at time.Time) error
 	return nil
 }
 
+// BrowserSignin is one open sign-in ask.
+type BrowserSignin struct {
+	AskID int64
+	Title string
+}
+
+// OpenBrowserSignins are the sign-in asks of terminal session sessionID that
+// still wait for the owner, oldest first.
+func (db *DB) OpenBrowserSignins(ctx context.Context, sessionID int64) ([]BrowserSignin, error) {
+	rows, err := db.QueryContext(ctx, `SELECT a.id, a.title FROM browser_sign_ins s JOIN owner_asks a ON a.id = s.ask_id
+		WHERE a.session_id = ? AND a.status = 'open' ORDER BY a.id`, sessionID)
+	if err != nil {
+		return nil, fmt.Errorf("reading open browser sign-ins: %w", err)
+	}
+	defer rows.Close()
+	var out []BrowserSignin
+	for rows.Next() {
+		var b BrowserSignin
+		if err := rows.Scan(&b.AskID, &b.Title); err != nil {
+			return nil, fmt.Errorf("reading open browser sign-ins: %w", err)
+		}
+		out = append(out, b)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading open browser sign-ins: %w", err)
+	}
+	return out, nil
+}
+
 // IsBrowserGrantAsk reports whether askID is an agent browser ask only the
 // owner answers: a grant (a browser_grants row) or a sign-in window's ask
 // (a browser_sign_ins row). Callers that refuse such an ask treat an error
@@ -532,23 +599,70 @@ type BrowserAuditRow struct {
 
 // InsertBrowserAudit appends r in one statement.
 func (db *DB) InsertBrowserAudit(ctx context.Context, r BrowserAuditRow) error {
+	_, err := db.StartBrowserAudit(ctx, r)
+	return err
+}
+
+// StartBrowserAudit appends r in one statement and returns its id: the row
+// of a call about to run has a nil OK, which FinishBrowserAudit fills in. A
+// call that never finishes (its process was killed) leaves it NULL.
+func (db *DB) StartBrowserAudit(ctx context.Context, r BrowserAuditRow) (int64, error) {
 	ask := sql.NullInt64{Int64: r.AskID, Valid: r.AskID != 0}
 	conv := sql.NullInt64{Int64: r.ConversationID, Valid: r.ConversationID != 0}
 	var ok sql.NullBool
 	if r.OK != nil {
 		ok = sql.NullBool{Bool: *r.OK, Valid: true}
 	}
-	if _, err := db.ExecContext(ctx, `INSERT INTO browser_audit (session_id, conversation_id, ask_id, tool, host, bytes_out, ok, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, r.SessionID, conv, ask, r.Tool, r.Host, r.BytesOut, ok, browserStamp(r.CreatedAt)); err != nil {
-		return fmt.Errorf("writing browser audit for session %d: %w", r.SessionID, err)
+	of := fmt.Sprintf("session %d", r.SessionID)
+	if r.ConversationID != 0 {
+		of = fmt.Sprintf("chat %d", r.ConversationID)
+	}
+	res, err := db.ExecContext(ctx, `INSERT INTO browser_audit (session_id, conversation_id, ask_id, tool, host, bytes_out, ok, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, r.SessionID, conv, ask, r.Tool, r.Host, r.BytesOut, ok, browserStamp(r.CreatedAt))
+	if err != nil {
+		return 0, fmt.Errorf("writing browser audit for %s: %w", of, err)
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return 0, fmt.Errorf("writing browser audit for %s: %w", of, err)
+	}
+	return id, nil
+}
+
+// FinishBrowserAudit writes the outcome of the call whose row is id: ok and
+// the size of what it returned, nothing else. Only an unfinished row is
+// finished; a row already finished keeps its outcome and is an error, as a
+// missing one is.
+func (db *DB) FinishBrowserAudit(ctx context.Context, id int64, ok bool, bytesOut int64) error {
+	res, err := db.ExecContext(ctx, `UPDATE browser_audit SET ok = ?, bytes_out = ? WHERE id = ? AND ok IS NULL`, ok, bytesOut, id)
+	if err != nil {
+		return fmt.Errorf("finishing browser audit row %d: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("finishing browser audit row %d: %w", id, err)
+	}
+	if n != 1 {
+		return fmt.Errorf("finishing browser audit row %d: no unfinished row", id)
 	}
 	return nil
 }
 
 // BrowserAudit returns the session's audit rows, oldest first.
 func (db *DB) BrowserAudit(ctx context.Context, sessionID int64) ([]BrowserAuditRow, error) {
+	return db.browserAuditRows(ctx, `session_id = ?`, sessionID)
+}
+
+// BrowserChatAudit returns the audit rows of chat conversationID, oldest
+// first.
+func (db *DB) BrowserChatAudit(ctx context.Context, conversationID int64) ([]BrowserAuditRow, error) {
+	return db.browserAuditRows(ctx, `conversation_id = ?`, conversationID)
+}
+
+// browserAuditRows are the audit rows where (one condition over id) matches.
+func (db *DB) browserAuditRows(ctx context.Context, where string, id int64) ([]BrowserAuditRow, error) {
 	rows, err := db.QueryContext(ctx, `SELECT id, session_id, conversation_id, ask_id, tool, host, bytes_out, ok, created_at
-		FROM browser_audit WHERE session_id = ? ORDER BY id`, sessionID)
+		FROM browser_audit WHERE `+where+` ORDER BY id`, id)
 	if err != nil {
 		return nil, fmt.Errorf("reading browser audit: %w", err)
 	}
