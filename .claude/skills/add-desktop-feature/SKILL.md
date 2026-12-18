@@ -1,6 +1,6 @@
 ---
 name: add-desktop-feature
-description: Use when adding a feature, tab, or screen to the Watchtower macOS SwiftUI app (WatchtowerDesktop/) — the Models→Queries→ViewModel→View (GRDB + MVVM) stack, a sidebar tab/badge, or a view that reads the shared SQLite DB or calls the CLI.
+description: Use before writing or changing any screen, view, view model, model or GRDB query under WatchtowerDesktop/ (new or reworked) — the Models→Queries→ViewModel→View (GRDB + MVVM) stack, DesignKit and the style guide, desktop shots for review, a sidebar tab/badge, or a view that reads the shared SQLite DB or calls the CLI. Also when a plan task or subagent brief touches WatchtowerDesktop/Sources/Views or ViewModels.
 ---
 
 # Add a Desktop Feature (Watchtower SwiftUI)
