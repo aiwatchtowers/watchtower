@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/agentbrowser"
 	"watchtower/internal/ai"
 	"watchtower/internal/chat"
 	"watchtower/internal/config"
@@ -142,6 +143,8 @@ func TestClaudeSessionOptions_ClaudeAIModeWiring(t *testing.T) {
 
 	opts := withClaudeAI(claudeSessionOptions(w, ext), w, ext, sink)
 
+	assert.Equal(t, conv.ID, opts.ConversationID, "the browser verbs run as this chat (#3215)")
+	assert.Equal(t, agentbrowser.ChatEnv, chat.ConversationEnv, "the CLI reads the variable the chat sets")
 	assert.Equal(t, w.claudeAI.mode, opts.ClaudeAI)
 	assert.Equal(t, "ToolSearch,WebSearch,Artifact,Write", opts.Tools, "the chat built-ins off: today's claude.ai set")
 	assert.Equal(t, filepath.Join(filepath.Dir(dbPath), chat.ConnectorsFileName), opts.ConnectorsFile)

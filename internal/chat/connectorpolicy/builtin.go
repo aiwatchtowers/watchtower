@@ -73,8 +73,9 @@ const SkillCardWarning = "This skill can run its own allowed tools without askin
 // the card. subcommandPrograms are ruled per subcommand ("git log"),
 // plainPrograms as a whole ("ls"), hostPrograms per host ("curl
 // example.com", hostRule). Everything else — interpreters,
-// Watchtower's own CLI (it could approve its own cards), cd and the like,
-// a program named by a path — gets the card every time. The spec's list
+// Watchtower's own CLI (it could approve its own cards; its browser verbs
+// alone pass before the rules, browserCallAllowed), cd and the like, a
+// program named by a path — gets the card every time. The spec's list
 // named watchtower; review round 1 (R2) took it out. rm, rmdir, mv, cp,
 // chmod, ln (delete or overwrite), tar, zip (run code: --to-command, -TT)
 // and unzip (writes where its archive says) are on no list (D5, #2874 T3).
@@ -1204,6 +1205,9 @@ func (b *BuiltinContext) decideBash(c Call) Decision {
 	line, ok, err := in.str("command")
 	if err != nil || !ok || strings.TrimSpace(line) == "" {
 		return deny("Bash has no command")
+	}
+	if b.browserCallAllowed(line) {
+		return Decision{Verdict: Allow, Reason: "drives the chat's own browser, under the owner's browser grant"}
 	}
 	if b.overCandidateBudget(line) {
 		if b.mentionsSecret(line) {
