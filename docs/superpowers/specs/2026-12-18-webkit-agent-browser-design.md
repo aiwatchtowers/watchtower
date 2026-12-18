@@ -62,7 +62,7 @@ The instance key is `session:<terminal_sessions.id>` or `chat:<conversation id>`
 - Peer check: `getpeereid` uid equals the owner's, else the connection closes. The CLI checks the other side as `ownerconfirm` does: the peer's audit token is the signed Watchtower app (`internal/ownerconfirm/signature.go`, reused), else it refuses with "not the Watchtower app".
 - Framing: JSON lines as `connectwire` (1 MiB per line; results larger than that are written by Desktop to the grant folder and the line carries the path). First line `hello {v, key, cwd, pid}`; reply `{ok}` or `{ok:false, error}`. Then `request {id, cmd, args}` / `response {id, result | error {code, message}}`. Several connections at once (one per CLI run); calls of one instance run one at a time in order (§6.4).
 - Error codes: `no_desktop` (client side, dial failed), `bad_hello`, `unknown_key`, `off`, `no_grant`, `outside_grant`, `owner_wheel`, `timeout`, `crashed`, `closed`, `bad_args`, `failed`.
-- Timeouts: hello 5 s; per call `open` 30 s, `act` 15 s (action plus settle), `read`/`eval`/`screenshot` 15 s, client deadline = call budget + 5 s.
+- Timeouts: hello 5 s; per call `open` 30 s, `act` 15 s (action plus settle), `read`/`eval`/`screenshot` 15 s, client deadline = call budget + 5 s, plus the 60 s wheel wait (§8) for `open`, `act` and `login`. If the client disconnects while its call waits for the wheel, the Desktop drops the call and never runs it late.
 
 ## 4. Who is calling (identity)
 
