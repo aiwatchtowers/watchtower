@@ -16,7 +16,7 @@ Swift only: no Go side, no Go↔Swift dual path, no migration. The tour writes n
 
 ## Screen and fallback
 
-`WelcomeTourScreen`: a native toolbar (`WelcomeTourToolbar` on `KitPaneHeader`: title, sub-line, a `KitSegmentedPicker` of `WelcomeTourMode` `.explore` / `.whereItRuns` / `.flows`, **Don't show again**, primary **Start using Watchtower**) over the page. `WelcomeTourModel` holds `phase` (`loading → ready | failed`), the mode and `closeRequested`. The page has 3 s (`readyTimeout`) to post `ready`; a timeout, any `error` message, or data that does not load switches to `WelcomeTourFallback` (three beats, one line each, and **Start using Watchtower**) for the rest of the screen's life. A late `ready` never brings the map back. The toolbar works whatever the page does.
+`WelcomeTourScreen`: a native toolbar (`WelcomeTourToolbar` on `KitPaneHeader`: title, sub-line, a `KitSegmentedPicker` of `WelcomeTourMode` `.explore` / `.whereItRuns` / `.flows`, **Don't show again**, primary **Start using Watchtower**) over the page. `WelcomeTourModel` holds `phase` (`loading → ready | failed`), the mode and `closeRequested`. The page has 10 s (`WelcomeTourModel.readyDeadline`; 3 s was missed by a cold WebKit start after a restart, ask #1269) to post `ready`; a timeout (logged with the elapsed time), any `error` message (a page-posted one is logged with its text), or data that does not load switches to `WelcomeTourFallback` (three beats, one line each, and **Start using Watchtower**) for the rest of the screen's life, so for the launch. A late `ready` never brings the map back. The toolbar works whatever the page does.
 
 ## Page contract
 

@@ -115,7 +115,7 @@ A story list in the inspector; picking one plays it on the Explore map (conversa
 - **Availability badges** live in the same table; moving Linux, Windows or Nightwatch to *Available* is a one-line change made in the release that ships it.
 - **Open <module>** and opening a module from a console row go through existing `AppState` entry points (`openNavLink`); the tour writes nothing but its dismissed flag.
 - No Go side, no Go↔Swift dual path, no migration.
-- **The page can fail.** The toolbar is native, so Esc, **Don't show again** and **Start using Watchtower** work whatever the map does. If the map has not reported ready within 3 s, or reports an error, the content area shows a short native fallback (the three beats in one line each) with **Start using Watchtower**; auto-show never leaves a blank window. (*Builder's call* on the 3 s.)
+- **The page can fail.** The toolbar is native, so Esc, **Don't show again** and **Start using Watchtower** work whatever the map does. If the map has not reported ready within 10 s, or reports an error, the content area shows a short native fallback (the three beats in one line each) with **Start using Watchtower**; auto-show never leaves a blank window. (*Builder's call* on the deadline; 10 s since ask #1269.)
 - **Colours.** The tour is always dark and uses the brand palette in hex inside the map: a deliberate exception to the style guide's semantic-colours rule, limited to the map. The native toolbar and frame follow the style guide.
 - User-facing change: a guide page for the tour and the Help menu item, per `docs/guide/WRITING.md`; a Learn card points at **Help → Welcome to Watchtower**.
 
@@ -166,6 +166,7 @@ A story list in the inspector; picking one plays it on the Explore map (conversa
 - *See it work together* keeps the playing dot (no scroll-driven version, no pinball); the ball enters and fills a module; trails stop at rims; sources stay as traces; a slightly slower pace. — conversation
 - Role stories with Mac/iPhone per step and a "what you saved" ending; abstract copy, no invented specifics. — conversation
 - Developer story — ask #1232; Product manager story — ask #1235; Team lead story — ask #1239.
+- Ready deadline 10 s, fallback stays final for the launch (a cold WebKit start after a restart missed 3 s). — ask #1269
 
 - The spec was approved without comments on its open points, so each takes the option the spec recommends, except how to build the screen, which is being discussed with the owner and recorded separately: database encryption badged **Planned** until it ships, and the privacy page's Relay line corrected first; existing installs follow the new-install rule; hidden modules stay dimmed; the **Open** targets as listed; the catalog's stories stay below the role stories. — ask #1246
 - How to build it: option 2, the mockup as a bundled local page in a `WKWebView`, embedded in the main window's content area (not a separate window), with a native toolbar. — conversation
