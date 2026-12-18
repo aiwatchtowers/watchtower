@@ -171,7 +171,7 @@ func TestBashRules_CompoundBrowserVerbCards(t *testing.T) {
 		"watchtower browser eval `id`",
 		"watchtower browser open $URL",
 		`watchtower browser eval "$URL"`,
-		"watchtower browser eval 'a;b'",
+		"watchtower browser eval a;b",
 		"watchtower browser act o3 type *",
 		"watchtower browser act o3 type a?",
 		"watchtower browser act o3 type {a,b}",

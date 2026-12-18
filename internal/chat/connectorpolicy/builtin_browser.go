@@ -7,6 +7,10 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"golang.org/x/text/unicode/bidi"
 
 	"watchtower/internal/chatsandbox"
 	"watchtower/internal/shellread"
@@ -42,7 +46,11 @@ func (b *BuiltinContext) browserCall(line string) (run string, ok bool) {
 		return "", false
 	}
 	prog, rest, ok := cutProgram(line)
-	if !ok || !browserVerbLine(prog, rest) {
+	if !ok {
+		return "", false
+	}
+	words, ok := browserWords(rest)
+	if !ok || !browserVerbLine(prog, words) {
 		return "", false
 	}
 	self, err := selfBinary()
@@ -53,7 +61,7 @@ func (b *BuiltinContext) browserCall(line string) (run string, ok bool) {
 	if prog == "watchtower" {
 		// cutProgram took the word at the first non-blank.
 		lead := line[:len(line)-len(prog)-len(rest)]
-		prog, run = self, lead+"'"+strings.ReplaceAll(self, "'", `'\''`)+"'"+rest
+		prog, run = self, lead+shellQuoted(self)+rest
 	}
 	if !b.isSelf(prog, self) {
 		return "", false
@@ -61,29 +69,155 @@ func (b *BuiltinContext) browserCall(line string) (run string, ok bool) {
 	// The program's own path is checked by now and may lie in the data
 	// folder, which is a secret place: only the words after it count.
 	plain := "watchtower" + rest
-	return run, !b.overCandidateBudget(plain) && !b.bashTouchesSecrets(plain)
+	if b.overCandidateBudget(plain) || b.bashTouchesSecrets(plain) {
+		return "", false
+	}
+	// bashTouchesSecrets reads the line as any command's and skips a "$".
+	return run, !slices.ContainsFunc(words, b.wordTouchesSecrets)
 }
 
-// browserVerbLine reports a program word and the rest of its line as one
-// plain "browser <verb>" call (shellread.Simple and the unplainChars belt: no
-// wrapper, environment prefix, redirect, compound or expansion).
-func browserVerbLine(prog, rest string) bool {
-	if strings.ContainsAny(prog+rest, unplainChars) {
+// browserVerbLine reports a program word and the words after it as one plain
+// "browser <verb>" call with no flag but browserFlags.
+func browserVerbLine(prog string, words []string) bool {
+	if strings.ContainsAny(prog, unplainChars) || len(words) < 2 || words[0] != "browser" || !slices.Contains(browserVerbs, words[1]) {
 		return false
 	}
-	// Simple refuses a quoted program word, and the installed CLI's path
-	// needs quotes: cutProgram read that word, Simple reads the others.
-	cmd, ok := shellread.Simple("watchtower" + rest)
-	if !ok || len(cmd.Words) < 3 || cmd.Words[1] != "browser" || !slices.Contains(browserVerbs, cmd.Words[2]) {
-		return false
-	}
-	for _, w := range cmd.Words[3:] {
+	for _, w := range words[2:] {
 		name, _, _ := strings.Cut(w, "=")
 		if strings.HasPrefix(w, "-") && !slices.Contains(browserFlags, name) {
 			return false
 		}
 	}
 	return true
+}
+
+// browserWords are the words after the program word, as zsh and bash read
+// them; ok is false for a line with anything in it but plain words: a
+// wrapper, redirect, compound, expansion or glob.
+//
+// Past the verb a word may be one pair of single quotes around any
+// printable text (ask #2758): no shell reads anything in them. The rest of
+// the line, each such word put as "x", is held to what every plain command
+// is: shellread.Simple and the unplainChars belt. Single quotes next to
+// other text are refused: with RC_QUOTES zsh reads two of them inside a
+// quoted word as a literal one.
+func browserWords(rest string) (words []string, ok bool) {
+	var plain strings.Builder
+	quoted := map[int]string{} // by word
+	n := 0
+	for i := 0; i < len(rest); {
+		if isBlank(rest[i]) {
+			plain.WriteByte(rest[i])
+			i++
+			continue
+		}
+		if rest[i] == '\'' {
+			text, _, closed := strings.Cut(rest[i+1:], "'")
+			end := i + len(text) + 2
+			if !closed || end < len(rest) && !isBlank(rest[end]) || !showsAsItIs(text) {
+				return nil, false
+			}
+			if n < 2 { // "browser" and the verb
+				plain.WriteString(rest[i:end])
+			} else {
+				quoted[n] = text
+				plain.WriteByte('x')
+			}
+			i = end
+		} else {
+			end := plainWordEnd(rest, i)
+			if end < 0 {
+				return nil, false
+			}
+			plain.WriteString(rest[i:end])
+			i = end
+		}
+		n++
+	}
+	if strings.ContainsAny(plain.String(), unplainChars) {
+		return nil, false
+	}
+	// Simple refuses a quoted program word, and the installed CLI's path
+	// needs quotes: cutProgram read that word, Simple reads the others.
+	cmd, simple := shellread.Simple("watchtower" + plain.String())
+	if !simple || len(cmd.Words) != n+1 {
+		return nil, false
+	}
+	words = slices.Clone(cmd.Words[1:])
+	for i, text := range quoted {
+		words[i] = text
+	}
+	return words, true
+}
+
+// plainWordEnd is the end of the bare or double-quoted word at start, or -1
+// for one that holds single quotes as quotes, a control character in double
+// quotes, an open quote, or a "^" or second "=" outside quotes: zsh expands
+// those under EXTENDED_GLOB and MAGIC_EQUAL_SUBST, which an rc file may set.
+func plainWordEnd(line string, start int) int {
+	var inQuotes bool
+	equals := 0
+	for i := start; i < len(line); i++ {
+		c := line[i]
+		switch {
+		case c == '"':
+			inQuotes = !inQuotes
+		case c < ' ' && inQuotes:
+			return -1
+		case inQuotes:
+		case isBlank(c):
+			return i
+		case c == '\'' || c == '^':
+			return -1
+		case c == '=':
+			if equals++; equals > 1 {
+				return -1
+			}
+		}
+	}
+	if inQuotes {
+		return -1
+	}
+	return len(line)
+}
+
+func isBlank(c byte) bool { return c == ' ' || c == '\t' }
+
+// showsAsItIs reports text a person reads off the screen as it is: valid
+// UTF-8 with no control, format or invisible character, no blank but the
+// space, and nothing written right to left, which would change places with
+// the quotes around it.
+func showsAsItIs(text string) bool {
+	if !utf8.ValidString(text) {
+		return false
+	}
+	for i, r := range text {
+		if !unicode.IsPrint(r) || r == utf8.RuneError || r == '\u2800' || // blank Braille
+			unicode.In(r, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector) ||
+			i == 0 && unicode.IsMark(r) { // sits on the quote
+			return false
+		}
+		p, _ := bidi.LookupRune(r)
+		if c := p.Class(); c == bidi.R || c == bidi.AL || c == bidi.AN {
+			return false
+		}
+	}
+	return true
+}
+
+// wordTouchesSecrets is bashTouchesSecrets for a word the shell passes on as
+// it stands, a "$" in it included.
+func (b *BuiltinContext) wordTouchesSecrets(w string) bool {
+	cands, ok := pathCandidates(w)
+	if !ok {
+		return true
+	}
+	for _, cand := range cands {
+		if s := b.locate(cand); b.mentionsSecret(cand) || b.isSecret(s) || b.holdsSecret(s) {
+			return true
+		}
+	}
+	return false
 }
 
 // cutProgram splits a line into its program word and the rest, the blank
@@ -193,3 +327,6 @@ func withCommand(in fields, command string) (json.RawMessage, error) {
 	}
 	return bytes.TrimSpace(buf.Bytes()), nil
 }
+
+// shellQuoted is s as one single-quoted shell word.
+func shellQuoted(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
