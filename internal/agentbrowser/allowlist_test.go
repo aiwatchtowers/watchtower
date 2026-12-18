@@ -54,6 +54,18 @@ func TestBROWSER02_IPLiteralsRefused(t *testing.T) {
 		assert.False(t, urlAllowed(raw, []string{"example.com"}), raw)
 	}
 
+	ts := newTestServer(t, nil)
+	launches := fakeLaunches(t, ts)
+	ts.grant(t, optNone, "example.com")
+	res := ts.call(t, NavigateTool, map[string]any{"url": "http://192.0.2.1/"})
+	require.True(t, res.IsError, resultText(res))
+	for _, c := range (*launches)[0].callList() {
+		if c.Tool == NavigateTool {
+			assert.NotEqual(t, "http://192.0.2.1/", c.Args["url"])
+		}
+	}
+
+	// The same through the watchtower browser verb.
 	f := newCLI(t)
 	f.granted(t, optNone, "example.com")
 	before := len(f.desk.Cmds())

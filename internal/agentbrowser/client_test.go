@@ -157,6 +157,7 @@ func (f *cli) audit(t *testing.T) []db.BrowserAuditRow {
 type panel struct {
 	mu               sync.Mutex
 	state, host, ref string
+	open             wiretest.Handler // the answer to login_open
 }
 
 func (p *panel) set(state string) { p.mu.Lock(); p.state = state; p.mu.Unlock() }
@@ -171,7 +172,7 @@ func (p *panel) get() (state, host, ref string) {
 func (f *cli) signinPanel(t *testing.T) *panel {
 	t.Helper()
 	p := &panel{state: "none"}
-	f.desk.On(browserwire.CmdLoginOpen, func(raw json.RawMessage) (any, *browserwire.Error) {
+	p.open = func(raw json.RawMessage) (any, *browserwire.Error) {
 		var in struct{ Host, Ref string }
 		_ = json.Unmarshal(raw, &in)
 		p.mu.Lock()
@@ -180,7 +181,8 @@ func (f *cli) signinPanel(t *testing.T) *panel {
 			p.state, p.host, p.ref = "open", in.Host, in.Ref
 		}
 		return map[string]string{"host": p.host, "ref": p.ref}, nil
-	})
+	}
+	f.desk.On(browserwire.CmdLoginOpen, p.open)
 	f.desk.On(browserwire.CmdLoginState, func(raw json.RawMessage) (any, *browserwire.Error) {
 		var in struct{ Clear string }
 		_ = json.Unmarshal(raw, &in)
@@ -877,6 +879,264 @@ func TestBrowserLogin_LoserWithdrawsItsAsk(t *testing.T) {
 	assert.Equal(t, "pending", res.State)
 	assert.Contains(t, res.Text, "ask #7777")
 	assert.Equal(t, "withdrawn", f.askStatus(t, f.lastAsk(t)))
+}
+
+// Two hosts at once: both calls filed an ask before either opened its
+// sign-in. The Desktop's first login_open wins, whoever filed first; the
+// loser takes back its own ask, never the winner's.
+func TestBrowserLogin_TwoHostsAtOnce(t *testing.T) {
+	for _, winner := range []string{"example.com", "example.org"} {
+		t.Run(winner+" wins", func(t *testing.T) {
+			f := newCLI(t)
+			f.granted(t, optNone, "example.com", "example.org")
+			p := f.signinPanel(t)
+			open := p.open
+			var comAsk, orgAsk int64
+			var orgErr error
+			var orgRes Result
+			// example.com's login_open is held while example.org's whole
+			// login runs.
+			f.desk.On(browserwire.CmdLoginOpen, func(com json.RawMessage) (any, *browserwire.Error) {
+				comAsk = f.lastAsk(t)
+				f.desk.On(browserwire.CmdLoginOpen, func(org json.RawMessage) (any, *browserwire.Error) {
+					orgAsk = f.lastAsk(t)
+					if winner == "example.com" {
+						_, _ = open(com)
+					}
+					return open(org)
+				})
+				orgRes, orgErr = f.run(t, VerbLogin, VerbArgs{Host: "example.org"})
+				return open(com)
+			})
+			comRes, comErr := f.run(t, VerbLogin, VerbArgs{Host: "example.com"})
+			require.NotEqual(t, comAsk, orgAsk)
+
+			wonRes, wonErr, won, lostErr, lost := comRes, comErr, comAsk, orgErr, orgAsk
+			if winner == "example.org" {
+				wonRes, wonErr, won, lostErr, lost = orgRes, orgErr, orgAsk, comErr, comAsk
+			}
+			require.NoError(t, wonErr)
+			assert.Equal(t, LoginPending, wonRes.State)
+			requireWireCode(t, lostErr, browserwire.CodeFailed)
+			assert.Contains(t, lostErr.Error(), fmt.Sprintf("ask #%d; one at a time", won))
+			assert.Equal(t, "open", f.askStatus(t, won))
+			assert.Equal(t, "withdrawn", f.askStatus(t, lost))
+
+			res, err := f.run(t, VerbLogin, VerbArgs{Host: winner})
+			require.NoError(t, err)
+			assert.Equal(t, LoginPending, res.State, "the winner's sign-in still waits")
+			state, host, ref := p.get()
+			assert.Equal(t, []string{"open", winner, fmt.Sprintf("ask:%d", won)}, []string{state, host, ref})
+		})
+	}
+}
+
+// One host at once: the second call takes the first one's ask over, so they
+// share it. The call whose login_open fails leaves it to the one that opened
+// it, and one that only took it over never withdraws it.
+func TestBrowserLogin_OneHostAtOnceSharesTheAsk(t *testing.T) {
+	for _, failing := range []string{"filer", "other"} {
+		t.Run("the "+failing+"'s open fails", func(t *testing.T) {
+			f := newCLI(t)
+			f.granted(t, optNone, "example.com")
+			p := f.signinPanel(t)
+			open := p.open
+			answer := func(who string, raw json.RawMessage) (any, *browserwire.Error) {
+				if who == failing {
+					return nil, wiretest.Drop
+				}
+				return open(raw)
+			}
+			var id int64
+			var otherErr error
+			ran := make(chan struct{}) // the other call is over
+			// The filer's login_open is held while the other call runs.
+			f.desk.On(browserwire.CmdLoginOpen, func(mine json.RawMessage) (any, *browserwire.Error) {
+				id = f.lastAsk(t)
+				f.desk.On(browserwire.CmdLoginOpen, func(raw json.RawMessage) (any, *browserwire.Error) { return answer("other", raw) })
+				_, otherErr = f.run(t, VerbLogin, VerbArgs{Host: "example.com"})
+				close(ran)
+				return answer("filer", mine)
+			})
+			_, filerErr := f.run(t, VerbLogin, VerbArgs{Host: "example.com"})
+			<-ran
+			failed, fine := filerErr, otherErr
+			if failing == "other" {
+				failed, fine = otherErr, filerErr
+			}
+			requireWireCode(t, failed, browserwire.CodeClosed)
+			require.NoError(t, fine)
+			assert.Equal(t, id, f.lastAsk(t), "one ask for both")
+			assert.Equal(t, "open", f.askStatus(t, id))
+			state, _, ref := p.get()
+			assert.Equal(t, []string{"open", fmt.Sprintf("ask:%d", id)}, []string{state, ref})
+		})
+	}
+}
+
+// F14: the owner closed the sign-in in the panel and answered Done as well,
+// both between two login calls: the cancel wins, no cookie leaves the
+// browser and the login saved before stays as it was.
+func TestBrowserLogin_PanelCancelBeatsDone(t *testing.T) {
+	f := newCLI(t)
+	saveLoginRow(t, f.d, "example.com", StorageState{Cookies: []Cookie{{Name: "keep", Value: "saved", Domain: ".example.com", Path: "/"}}})
+	f.granted(t, optNone, "example.com")
+	p := f.signinPanel(t)
+	f.desk.Answer(browserwire.CmdCookies, []Cookie{{Name: "sid", Value: "v", Domain: ".example.com", Path: "/"}})
+	_, err := f.run(t, VerbLogin, VerbArgs{Host: "example.com"})
+	require.NoError(t, err)
+	p.set("cancelled")
+	f.answer(t, f.lastAsk(t), doneAnswer)
+	res, err := f.run(t, VerbLogin, VerbArgs{Host: "example.com"})
+	require.NoError(t, err)
+	assert.Equal(t, LoginCancelled, res.State)
+	assert.Contains(t, res.Text, "nothing saved")
+	assert.NotContains(t, f.desk.Cmds(), browserwire.CmdCookies)
+	rows, err := f.d.BrowserLoginsFor(context.Background(), []string{"example.com"})
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.Contains(t, rows[0].StorageState, `"keep"`)
+	state, _, _ := p.get()
+	assert.Equal(t, "none", state)
+}
+
+// F15 on the error path: the first verb after the decision fails, and it is
+// the only call that can still say what the grant started without.
+func TestBrowserGrant_ImportFailureIsSaidByAFailingVerb(t *testing.T) {
+	f := newCLI(t)
+	f.deps.importChrome = func(context.Context, Keychain, []string) (StorageState, error) {
+		return StorageState{}, ErrKeychainRefused
+	}
+	id := f.file(t, "example.com")
+	f.answer(t, id, grantAnswer(optChrome, ""))
+	_, err := f.run(t, VerbOpen, VerbArgs{URL: "https://example.net/"})
+	requireWireCode(t, err, browserwire.CodeOutsideGrant)
+	assert.Equal(t, 2, ExitCode(err))
+	assert.Contains(t, err.Error(), "Cookies from Chrome were not imported")
+	assert.Contains(t, err.Error(), "example.net is outside the domains")
+	assert.Contains(t, f.desk.Cmds(), browserwire.CmdInstallGrant)
+}
+
+// BROWSER-01: a verb's grant ended while it ran and the agent filed a new
+// one for the same browser. The verb never goes on with the new one, which
+// the owner has not decided.
+func TestBrowserGrant_AnotherGrantFiledMeanwhile(t *testing.T) {
+	replace := func(f *cli, t *testing.T, old int64) int64 {
+		assert.NoError(t, f.d.EndBrowserGrantOfAsk(context.Background(), old, time.Now()))
+		return f.file(t, "example.org")
+	}
+	t.Run("before the second install", func(t *testing.T) {
+		f := newCLI(t)
+		id := f.granted(t, optNone, "example.com")
+		installs := len(f.desk.Cmds())
+		var filed int64
+		f.desk.On(browserwire.CmdRead, func(json.RawMessage) (any, *browserwire.Error) {
+			if filed == 0 {
+				filed = replace(f, t, id)
+			}
+			return nil, &browserwire.Error{Code: browserwire.CodeNoGrant, Message: "no grant is installed"}
+		})
+		f.deps.Now = func() time.Time { return time.Now().Add(2 * time.Minute) }
+		_, err := f.run(t, VerbRead, VerbArgs{})
+		requireWireCode(t, err, browserwire.CodeNoGrant)
+		assert.Contains(t, err.Error(), msgEnded)
+		assert.NotContains(t, f.desk.Cmds()[installs:], browserwire.CmdInstallGrant)
+		assert.Empty(t, f.grantOf(t, filed).GrantedAt)
+	})
+	t.Run("before the result is written", func(t *testing.T) {
+		f := newCLI(t)
+		id := f.granted(t, optNone, "example.com")
+		dir := browserwire.GrantDir(f.dbPath, f.grantOf(t, id).ID)
+		f.desk.On(browserwire.CmdEval, func(json.RawMessage) (any, *browserwire.Error) {
+			replace(f, t, id)
+			return map[string]string{"json": `"` + strings.Repeat("x", inlineLimit+1) + `"`}, nil
+		})
+		_, err := f.run(t, VerbEval, VerbArgs{JS: "document.title"})
+		requireWireCode(t, err, browserwire.CodeNoGrant)
+		assert.Contains(t, err.Error(), msgEnded)
+		_, err = os.Stat(dir)
+		assert.ErrorIs(t, err, os.ErrNotExist)
+	})
+	t.Run("right after the decision", func(t *testing.T) {
+		f := newCLI(t)
+		id := f.file(t, "example.com")
+		f.answer(t, id, grantAnswer(optNone, ""))
+		f.desk.On(browserwire.CmdInstallGrant, func(json.RawMessage) (any, *browserwire.Error) {
+			replace(f, t, id)
+			return struct{}{}, nil
+		})
+		_, err := f.run(t, VerbRead, VerbArgs{})
+		requireWireCode(t, err, browserwire.CodeNoGrant)
+		assert.Contains(t, err.Error(), msgEnded)
+		assert.NotContains(t, f.desk.Cmds(), browserwire.CmdRead)
+	})
+}
+
+// A reply over one line is the Desktop's file whatever the verb: the ones
+// whose reply is read, not shown, read it from there, and the file goes.
+func TestBrowserReplyInAFile(t *testing.T) {
+	start := func(t *testing.T) (*cli, func(cmd string, reply any) string) {
+		f := newCLI(t)
+		id := f.granted(t, optNone, "example.com")
+		dir := browserwire.GrantDir(f.dbPath, f.grantOf(t, id).ID)
+		require.NoError(t, os.MkdirAll(dir, 0o700))
+		return f, func(cmd string, reply any) string {
+			raw, err := json.Marshal(reply)
+			require.NoError(t, err)
+			require.Greater(t, len(raw), browserwire.MaxLine)
+			path := filepath.Join(dir, cmd+"-1.json")
+			require.NoError(t, os.WriteFile(path, raw, 0o600))
+			f.desk.Answer(cmd, map[string]any{"path": path, "total_chars": len(raw)})
+			return path
+		}
+	}
+	long := strings.Repeat("x", browserwire.MaxLine)
+	t.Run("open", func(t *testing.T) {
+		f, file := start(t)
+		path := file(browserwire.CmdOpen, map[string]string{"url": "https://example.com/docs", "title": "Docs " + long})
+		res, err := f.run(t, VerbOpen, VerbArgs{URL: "https://example.com/docs"})
+		require.NoError(t, err)
+		assertWrapped(t, res.Text, "Address: https://example.com/docs\nTitle: Docs x")
+		assert.Less(t, len(res.Text), 2*inlineLimit+600, "a title is never a megabyte of context")
+		assert.NoFileExists(t, path)
+	})
+	t.Run("act", func(t *testing.T) {
+		f, file := start(t)
+		path := file(browserwire.CmdAct, map[string]any{"url": "https://example.com/docs", "title": "Docs " + long, "changed": true})
+		res, err := f.run(t, VerbAct, VerbArgs{Ref: "o7", Action: "click"})
+		require.NoError(t, err)
+		assert.Equal(t, new(true), res.Changed)
+		assert.True(t, strings.HasPrefix(res.Text, "page changed\n"), head(res.Text))
+		assertWrapped(t, res.Text, "Address: https://example.com/docs")
+		assert.NoFileExists(t, path)
+	})
+	t.Run("cookies", func(t *testing.T) {
+		f, file := start(t)
+		f.signinPanel(t)
+		_, err := f.run(t, VerbLogin, VerbArgs{Host: "example.com"})
+		require.NoError(t, err)
+		f.answer(t, f.lastAsk(t), doneAnswer)
+		path := file(browserwire.CmdCookies, []Cookie{{Name: "sid", Value: "v", Domain: ".example.com", Path: "/"},
+			{Name: "big", Value: long, Domain: ".example.net", Path: "/"}})
+		res, err := f.run(t, VerbLogin, VerbArgs{Host: "example.com"})
+		require.NoError(t, err)
+		assert.Equal(t, LoginDone, res.State)
+		rows, err := f.d.BrowserLoginsFor(context.Background(), []string{"example.com"})
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		assert.Contains(t, rows[0].StorageState, `"sid"`)
+		assert.NoFileExists(t, path, "cookies do not stay in a folder the agent reads")
+	})
+	t.Run("outside the grant's folder", func(t *testing.T) {
+		f, _ := start(t)
+		outside := filepath.Join(t.TempDir(), "secret.json")
+		require.NoError(t, os.WriteFile(outside, []byte(`{"title":"secret","url":"https://example.com/"}`), 0o600))
+		f.desk.Answer(browserwire.CmdOpen, map[string]any{"path": outside, "total_chars": 5})
+		_, err := f.run(t, VerbOpen, VerbArgs{URL: "https://example.com/"})
+		requireWireCode(t, err, browserwire.CodeFailed)
+		assert.NotContains(t, err.Error(), "secret")
+		assert.FileExists(t, outside)
+	})
 }
 
 // A chat files its sign-in through the caller's filer (the chat card); with

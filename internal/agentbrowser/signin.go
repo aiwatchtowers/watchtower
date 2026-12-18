@@ -105,7 +105,7 @@ func (c *call) login(ctx context.Context, g db.BrowserGrant) (Result, error) {
 		case outcome == panelOpen:
 			return Result{}, failed("a sign-in to %s still waits for the owner, %s; one at a time", s.Host, s.question())
 		case outcome == panelDone && s.Host == host:
-			return c.saveSignin(ctx, s)
+			return c.saveSignin(ctx, g, s)
 		case outcome == panelDone:
 			return Result{}, failed("the owner signed in to %s: run login %s first, it saves that login", s.Host, s.Host)
 		}
@@ -124,9 +124,10 @@ func pendingSignin(s signin) Result {
 }
 
 // signinOutcome is where s stands: panelOpen, panelDone or
-// panelCancelled. An answered ask decides for a session, and only the
-// owner's answer does (BROWSER-04); before it the owner may have ended the
-// sign-in in the panel, which takes the ask back.
+// panelCancelled. A sign-in the owner cancelled in the panel is cancelled,
+// whatever the ask says (F14). Else an answered ask decides for a session,
+// and only the owner's answer does (BROWSER-04); before it the owner may
+// have pressed done in the panel, which takes the ask back.
 func (c *call) signinOutcome(ctx context.Context, s signin) (string, error) {
 	if s.State != panelOpen && s.State != panelDone && s.State != panelCancelled {
 		return "", failed("Watchtower answered an unknown sign-in state %q", s.State)
@@ -134,6 +135,10 @@ func (c *call) signinOutcome(ctx context.Context, s signin) (string, error) {
 	id, isAsk := refID(s.Ref, "ask")
 	if !isAsk {
 		return s.State, nil
+	}
+	if s.State == panelCancelled {
+		c.withdrawAsk(id)
+		return panelCancelled, nil
 	}
 	ask, err := c.deps.DB.GetOwnerAskByID(id)
 	if errors.Is(err, db.ErrAskNotFound) {
@@ -174,9 +179,9 @@ func (c *call) signinOutcome(ctx context.Context, s signin) (string, error) {
 
 // saveSignin writes the host's cookies as its saved login. A failed export
 // or write keeps the sign-in, so the same call tries again.
-func (c *call) saveSignin(ctx context.Context, s signin) (Result, error) {
+func (c *call) saveSignin(ctx context.Context, g db.BrowserGrant, s signin) (Result, error) {
 	var cookies []Cookie
-	err := c.client.Call(ctx, browserwire.CmdCookies, struct {
+	err := c.replyInto(ctx, g, browserwire.CmdCookies, struct {
 		Host string `json:"host"`
 	}{s.Host}, &cookies)
 	if err != nil {
@@ -218,10 +223,12 @@ func (c *call) forgetSignin(ctx context.Context, s signin) {
 }
 
 // openSignin files the owner's question and opens the sign-in for it. When
-// two calls do so at once the Desktop keeps the first, and the second takes
-// its own ask back.
+// several calls do so at once, the Desktop's first login_open wins, whoever
+// filed first. Only the winner takes back the asks of other sign-ins; a
+// loser takes back the ask it filed itself and touches no other.
 func (c *call) openSignin(ctx context.Context) (Result, error) {
 	mine := signin{Host: c.args.Host}
+	var ask signinAsk // none in a chat
 	var err error
 	if c.conversationID > 0 {
 		if c.deps.SigninCard == nil {
@@ -229,7 +236,8 @@ func (c *call) openSignin(ctx context.Context) (Result, error) {
 		}
 		mine.Ref, err = c.deps.SigninCard(ctx, c.key, mine.Host)
 	} else {
-		mine.Ref, err = c.signinAsk(ctx, mine.Host)
+		ask, err = c.signinAsk(ctx, mine.Host)
+		mine.Ref = fmt.Sprintf("ask:%d", ask.id)
 	}
 	if err != nil {
 		if ctx.Err() != nil {
@@ -242,10 +250,13 @@ func (c *call) openSignin(ctx context.Context) (Result, error) {
 		Host string `json:"host"`
 		Ref  string `json:"ref"`
 	}{mine.Host, mine.Ref}, &now)
-	if err != nil || now.Ref != mine.Ref {
-		if id, ok := refID(mine.Ref, "ask"); ok {
+	switch {
+	case err == nil && now.Ref == mine.Ref:
+		for _, id := range ask.others {
 			c.withdrawAsk(id)
 		}
+	case ask.filed && (err == nil || c.notOpened(ctx, mine.Ref)):
+		c.withdrawAsk(ask.id)
 	}
 	switch {
 	case err != nil:
@@ -256,38 +267,69 @@ func (c *call) openSignin(ctx context.Context) (Result, error) {
 	return pendingSignin(now), nil
 }
 
-// signinAsk is the ref of the session's open sign-in ask for host: the one
-// left by a Desktop that restarted under it, else a new one. Open ones for
-// other hosts have no panel any more and are withdrawn.
-func (c *call) signinAsk(ctx context.Context, host string) (string, error) {
+// notOpened reports, after a failed login_open, that the Desktop has no
+// sign-in of ref. The call may have failed after the Desktop opened it, and
+// another call for the same host may have opened it with the same ask. When
+// the Desktop cannot say, the ask stays: the next login takes it over.
+func (c *call) notOpened(ctx context.Context, ref string) bool {
+	// On its own connection and time: either may be what failed.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), browserwire.HelloTimeout)
+	defer cancel()
+	cl, err := c.deps.Dial(ctx, browserwire.SocketPath(c.dbPath),
+		browserwire.Hello{Cwd: c.deps.Cwd, Key: c.key, PID: c.deps.PID, V: browserwire.Version})
+	var s signin
+	if err == nil {
+		defer func() { _ = cl.Close() }()
+		err = cl.Call(ctx, browserwire.CmdLoginState, nil, &s)
+	}
+	switch codeOf(err) {
+	case browserwire.CodeNoDesktop, browserwire.CodeNoGrant:
+		return true // the sign-in went with the Desktop, or with the grant
+	}
+	return err == nil && (s.State == panelNone || s.Ref != ref)
+}
+
+// signinAsk is the session's ask of one sign-in.
+type signinAsk struct {
+	id     int64
+	filed  bool    // by this call; else taken over from another
+	others []int64 // the session's other open sign-in asks
+}
+
+// signinAsk is the session's open sign-in ask for host: the one left by a
+// Desktop that restarted under it, or of another call at this moment, else a
+// new one. The others have no panel once this one's sign-in is open.
+func (c *call) signinAsk(ctx context.Context, host string) (signinAsk, error) {
 	open, err := c.deps.DB.OpenBrowserSignins(ctx, c.sessionID)
 	if err != nil {
-		return "", err
+		return signinAsk{}, err
 	}
 	title := signinTitleLead + host + signinTitleTail
-	var id int64
+	var ask signinAsk
 	for _, o := range open {
 		switch {
-		case o.Title == title && id == 0:
-			id = o.AskID
+		case o.Title == title && ask.id == 0:
+			ask.id = o.AskID
 		case strings.HasPrefix(o.Title, signinTitleLead) && strings.HasSuffix(o.Title, signinTitleTail):
-			c.withdrawAsk(o.AskID)
+			ask.others = append(ask.others, o.AskID)
 		}
 	}
-	if id == 0 {
-		id, err = insertAsk(c.deps.DB, c.workbenchID, c.sessionID, asks.Input{
-			Kind:  asks.KindQuestion,
-			Title: title,
-			Summary: "The agent's browser is open on " + host + " for you to sign in. Sign in there, then answer Done: " +
-				"the login is saved and the agent's browser uses it. Cancel saves nothing.",
-			Questions: []asks.Question{{ID: signinQuestionID, Question: "Signed in to " + host + "?",
-				Options: []asks.Option{{Label: optDone}, {Label: optCancel}}}},
-		}, func(tx *sql.Tx, askID int64) error { return c.deps.DB.InsertBrowserSigninTx(tx, askID, c.deps.Now()) })
-		if err != nil {
-			return "", err
-		}
+	if ask.id != 0 {
+		return ask, nil
 	}
-	return fmt.Sprintf("ask:%d", id), nil
+	ask.filed = true
+	ask.id, err = insertAsk(c.deps.DB, c.workbenchID, c.sessionID, asks.Input{
+		Kind:  asks.KindQuestion,
+		Title: title,
+		Summary: "The agent's browser is open on " + host + " for you to sign in. Sign in there, then answer Done: " +
+			"the login is saved and the agent's browser uses it. Cancel saves nothing.",
+		Questions: []asks.Question{{ID: signinQuestionID, Question: "Signed in to " + host + "?",
+			Options: []asks.Option{{Label: optDone}, {Label: optCancel}}}},
+	}, func(tx *sql.Tx, askID int64) error { return c.deps.DB.InsertBrowserSigninTx(tx, askID, c.deps.Now()) })
+	if err != nil {
+		return signinAsk{}, err
+	}
+	return ask, nil
 }
 
 // withdrawAsk takes a sign-in ask of the session back. One already settled
