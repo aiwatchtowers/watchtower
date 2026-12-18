@@ -21,7 +21,9 @@ import (
 const (
 	// SessionEnv names the calling terminal session (tools.TerminalSessionEnv).
 	SessionEnv = "WATCHTOWER_TERMINAL_SESSION_ID"
-	// ChatEnv names the calling chat conversation.
+	// ChatEnv names the calling chat conversation. Only the warm Claude chat
+	// session sets it (claudeEnv, internal/chat), over any inherited value; a
+	// Codex chat has no shell and gets none.
 	ChatEnv = "WATCHTOWER_CHAT_CONVERSATION_ID"
 )
 

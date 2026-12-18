@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -217,6 +218,57 @@ func TestBrowserVerbs_ChatWithAContextIsRefused(t *testing.T) {
 			}
 			assert.Zero(t, desk.Dials())
 			assert.Equal(t, before, rows())
+		})
+	}
+}
+
+// browserEnvClaude is fakeSessionClaude that first records who its shell
+// would name to `watchtower browser`, and from where.
+const browserEnvClaude = `#!/bin/sh
+d=$(dirname "$0")
+printenv WATCHTOWER_CHAT_CONVERSATION_ID > "$d/chat"
+printenv WATCHTOWER_TERMINAL_SESSION_ID > "$d/session"
+pwd -P > "$d/cwd"
+` + fakeSessionClaude
+
+// What a real chat session gives its Claude (claudeEnv, the chat's folder) is
+// enough for the main AI Chat to get its browser key, and a chat with a
+// context type gets the refusal with the same variable set (ask #2763).
+func TestAISession_ChildsBrowserIdentity(t *testing.T) {
+	for _, contextType := range []string{"", "idea"} {
+		t.Run("context "+contextType, func(t *testing.T) {
+			claudeAILoginEnv(t)
+			t.Setenv(agentbrowser.SessionEnv, "9") // inherited: never the chat's
+			t.Setenv(agentbrowser.ChatEnv, "999")
+			dir := t.TempDir()
+			t.Cleanup(func() { reapProcessesOf(t, dir) })
+			bin := filepath.Join(dir, "claude")
+			require.NoError(t, os.WriteFile(bin, []byte(browserEnvClaude), 0o755))
+			r := startAISessionOn(t, bin, "main", contextType)
+			r.next(chat.EventSessionReady)
+			r.send(chat.Command{Type: chat.CommandTurn, TurnID: "t1", Text: "hi"})
+			r.next(chat.EventTurnDone)
+
+			recorded := func(name string) string {
+				data, err := os.ReadFile(filepath.Join(dir, name))
+				require.NoError(t, err)
+				return strings.TrimSpace(string(data))
+			}
+			env := map[string]string{agentbrowser.ChatEnv: recorded("chat"), agentbrowser.SessionEnv: recorded("session")}
+			conv := strconv.FormatInt(r.convID, 10)
+			assert.Equal(t, map[string]string{agentbrowser.ChatEnv: conv, agentbrowser.SessionEnv: ""}, env)
+			database, err := db.Open(r.dbPath)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = database.Close() })
+			key, _, err := agentbrowser.ResolveKey(context.Background(), database, func(k string) string { return env[k] }, recorded("cwd"))
+			if contextType == "" {
+				require.NoError(t, err)
+				assert.Equal(t, "chat:"+conv, key)
+			} else {
+				require.ErrorContains(t, err, agentbrowser.MsgBigChatOnly)
+				assert.Empty(t, key)
+			}
+			r.close()
 		})
 	}
 }

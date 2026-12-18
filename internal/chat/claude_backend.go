@@ -20,6 +20,7 @@ import (
 	"syscall"
 	"time"
 
+	"watchtower/internal/agentbrowser"
 	"watchtower/internal/aiconsent"
 	"watchtower/internal/chatdir"
 	"watchtower/internal/claude"
@@ -28,12 +29,6 @@ import (
 	"watchtower/internal/providers"
 	"watchtower/internal/streamline"
 )
-
-// ConversationEnv names the chat to the CLI verbs its Claude runs ("watchtower
-// browser …", #3215); it equals agentbrowser.ChatEnv (pinned in cmd). Only
-// claudeEnv sets it, over any inherited value; a Codex chat has no shell and
-// gets none.
-const ConversationEnv = "WATCHTOWER_CHAT_CONVERSATION_ID"
 
 // ClaudeOptions configures the warm Claude backend.
 type ClaudeOptions struct {
@@ -78,7 +73,7 @@ type ClaudeOptions struct {
 	// machine without the file sandbox: ai.SandboxlessNotice).
 	Notice string
 	// ConversationID is the chat's row id, handed to the child as
-	// ConversationEnv; 0 = none.
+	// agentbrowser.ChatEnv; 0 = none.
 	ConversationID int64
 	Env            []string // extra environment (tests)
 	// Replay renders the history before turnID (BuildReplaySteps output; ""
@@ -418,17 +413,18 @@ func claudeArgs(o ClaudeOptions, promptFile, mcpFile string) []string {
 // claude.GatedChildEnvDrop (CDPATH, GREP_OPTIONS, MAGIC, POSIXLY_CORRECT),
 // so a leading cd and the programs after it run as the Bash gate read them,
 // and with GIT_OPTIONAL_LOCKS=0 (git never refreshes .git/index). Last comes
-// the chat's own ConversationEnv: an inherited one is dropped, and so is a
-// terminal session's id, which the browser verbs would act as (#3215).
+// the chat's own agentbrowser.ChatEnv, which names it to the CLI verbs it
+// runs ("watchtower browser …"): an inherited one is dropped, and so is a
+// terminal session's id, which those verbs would act as (#3215).
 func claudeEnv(o ClaudeOptions) []string {
 	env := append(os.Environ(), providers.ChildAPIKeyEnv("claude")...)
 	env = append(env, "PATH="+claude.AbsolutePATH(claude.RichPATH()), claude.KeepStartFolderEnv)
 	env = append(env, claudeAIEnv(o.ClaudeAI)...)
 	env = claude.WithoutEnv(append(env, o.Env...), slices.Concat(claude.GatedChildEnvDrop,
-		[]string{"GIT_OPTIONAL_LOCKS", ConversationEnv, aiconsent.TerminalSessionEnv}))
+		[]string{"GIT_OPTIONAL_LOCKS", agentbrowser.ChatEnv, aiconsent.TerminalSessionEnv}))
 	env = append(env, claude.GitNoOptionalLocksEnv)
 	if o.ConversationID > 0 {
-		env = append(env, ConversationEnv+"="+strconv.FormatInt(o.ConversationID, 10))
+		env = append(env, agentbrowser.ChatEnv+"="+strconv.FormatInt(o.ConversationID, 10))
 	}
 	return env
 }
