@@ -222,8 +222,9 @@ package final class DatabaseKeyStore: Sendable {
     /// Whether a swap of the one-time encryption is not yet retired beside
     /// the database at `path` (spec §6.3): `<file>.encrypting` is plaintext
     /// while `<file>` is encrypted, for `path` itself or the workspace's
-    /// other database. Reads the files' headers only; a file that cannot be
-    /// read counts as not swapped.
+    /// other database. Reads the files' headers only, the temp transiently
+    /// (it is retired and unlinked, so no descriptor may pin it); a file that
+    /// cannot be read counts as not swapped.
     package static func encryptionSwapped(besideDatabaseAt path: String) -> Bool {
         let url = URL(fileURLWithPath: path)
         let directory = url.deletingLastPathComponent()
@@ -231,7 +232,7 @@ package final class DatabaseKeyStore: Sendable {
         return names.contains { name in
             let file = directory.appendingPathComponent(name).path
             return (try? DatabaseFileState.classify(path: file)) == .encrypted
-                && (try? DatabaseFileState.classify(path: file + ".encrypting")) == .plaintext
+                && (try? DatabaseFileState.classifyTransient(path: file + ".encrypting")) == .plaintext
         }
     }
 
