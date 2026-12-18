@@ -17,8 +17,12 @@
 | D9 | The main chat gets the same browser, in a panel on the right of the chat | ask #2747 review, design |
 | D10 | A shipped skill `watchtower-browser` teaches any agent how to use it | conversation, design (ask #2750) |
 | D11 | On by default, with an on/off switch per workbench; one browser per session | conversation, design (ask #2750) |
+| D12 | The first time the agent opens a page, the panel opens by itself on a **Browser** tab next to **Asks**; it has back / forward / reload, the address, the grant line, the status line, and a marker where the agent last clicked | design (ask #2750) |
+| D13 | `browser_request` returns when the owner answers. Spec bound: in a chat it waits up to 15 minutes (the chat card limit, §9.1); in a workbench session up to 2 minutes, then it returns "waits for the owner, ask #N" and the answer reaches the session as the usual answered-ask line | design (ask #2750) |
+| D14 | ask #2742's "only one tool before a grant" is superseded by D7: no browser tool is in context at all (CLI), and `browser_request` is the one MCP tool, always listed | ask #2748 |
+| D15 | The design said "running sessions change after a restart" for the switch; the spec makes it stronger: the switch acts at once on running sessions too (§11) | design (ask #2750), §11 |
 
-Calls this spec makes and the review should check (not yet owner decisions): S1 a chat grant is a card in the chat, not a workbench ask (§9); S2 turning the switch off closes running browsers at once (§11); S3 the R2 exception for the browser verbs in the chat gate (§9.2); S4 the identity model (§4); S5 Codex chats get no browser (§9.3).
+Calls this spec makes and the review should check (not yet owner decisions): S1 a chat grant is a card in the chat, not a workbench ask (§9); S2 turning the switch off closes running browsers at once (§11); S3 the R2 exception for the browser verbs in the chat gate (§9.2); S4 the identity model (§4); S5 Codex chats get no browser (§9.3); S6 a chat-wide switch for chats outside a workbench, a chat in a workbench follows that workbench's switch (§11); S7 the owner's own clicks and typing in the panel are not audited, only the agent's commands and the hosts the owner allows from the panel (§10); S8 the owner may allow a sign-in host from the panel (§7.2). S4 also changes what I said in the conversation (a secret token per session): §4 says why there is none.
 
 ## 1. Scope
 
@@ -93,7 +97,7 @@ CHECK: exactly one of `ask_id`, `action_id`. Old rows are copied with `ask_id` k
 
 ### 5.2 Flow
 
-1. `browser_request(hosts, reason)` (MCP). Go asks Desktop over the socket for the instance (`ensure` creates it and returns `instance_id`; Desktop not running → "open Watchtower", D3). If the instance has a live answered grant covering the hosts: returns "allowed". If it has a pending one: returns its ask/card number. Else files the ask (workbench, `asks.KindQuestion`, `OriginAgent`, the four options of today) or the chat card `browser_grant` (§9.1) and the row, in one transaction. Returns "waits for the owner, ask #N" at once; the workbench session gets the answered line as for any ask; the chat card answer is seen by the agent on its next call.
+1. `browser_request(hosts, reason)` (MCP). Go asks Desktop over the socket for the instance (`ensure` creates it and returns `instance_id`; Desktop not running → "open Watchtower", D3). If the instance has a live answered grant covering the hosts: returns "allowed". If it has a pending one: returns its ask/card number. Else files the ask (workbench, `asks.KindQuestion`, `OriginAgent`, the four options of today) or the chat card `browser_grant` (§9.1) and the row, in one transaction. Then it waits for the answer (D13): in a chat up to 15 minutes, the call returning the grant result; in a workbench session up to 2 minutes, then "waits for the owner, ask #N" and the session gets the answered line as for any ask. A wait ends early on the session or chat stopping, and on the grant ending.
 2. Any verb (or the next `browser_request`) reads the grant: `readGrant` (kept, BROWSER-04 reader check kept) parses the answer; the first reader writes `granted_domains`, `cookie_source`, `granted_at` with `WHERE id=? AND ended_at IS NULL AND granted_at=''` (one writer wins, others re-read). Then it builds the cookie state (`grantState`: saved logins and/or Chrome/Firefox import, kept) and sends `install_grant {grant_id, cookies}` to Desktop.
 3. Desktop reads `granted_domains` for its instance **from the database** (it never takes domains from the socket), compiles the rule list (§7), installs cookies into the instance's `WKHTTPCookieStore`, and marks the grant live.
 4. A grant ends (`ended_at`), written only by Desktop: **Stop**, the session ends (terminal session row closed) or the chat is deleted, the instance crashes twice (F4), the switch goes off (§11), and at Desktop start for every row whose `instance_id` is not a live instance (sweep). An unanswered ask/card of an ended grant is withdrawn (today's `EndBrowserGrantWithdrawingAsk`).
@@ -142,7 +146,7 @@ Promise kept: **nothing outside the granted domains loads in the agent's browser
 7. No instance has a page before a grant except the start page and the blocked page (bundled, no network).
 
 ### 7.2 Owner navigation
-The address bar and owner clicks go through the same delegate; the owner cannot widen the grant from the panel (a new host needs the agent's `browser_request` and the owner's Allow).
+The address bar and owner clicks go through the same delegate. A host outside the grant is blocked for the owner too, with one exception for sign-in (S8): when the off-grant navigation is the owner's (their click or typed address, or a redirect while the owner has the wheel or a sign-in is open), the panel shows "The sign-in moves to <host>, which this browser is not allowed to open" with **Allow <host> for this browser** / **Not now** (mockup state 7). Allow adds the host to the live grant: Desktop appends it to `granted_domains` (only on a row with `granted_at` set and `ended_at` empty), recompiles the rule list and repeats the navigation, and writes an audit row `tool = owner_allow` with the host. The agent's own navigations are never offered this way; it asks with `browser_request`. IP literals and public suffixes cannot be allowed this way either.
 
 ### 7.3 Frames
 A cross-origin iframe of a granted origin is read through its `WKFrameInfo` (collected from `decidePolicyFor` navigation actions); a frame of another origin is blocked by 1–2 and appears in `read` as "[blocked frame: host]".
@@ -153,12 +157,14 @@ A cross-origin iframe of a granted origin is read through its `WKFrameInfo` (col
 - Any mouse-down or key-down that reaches the web view while `injecting == false` is the owner's: the wheel goes to the owner, the status line shows "You have the wheel" and **Give back to agent**. **Take over** sets it too.
 - While the owner has it: `open`, `act`, `login` wait up to 60 s for the wheel, then answer `owner_wheel` ("the owner is using the browser, try again later"); `read`, `eval`, `screenshot` run.
 - It goes back on **Give back to agent**, or after 2 minutes with no owner input, or on Stop (which ends everything).
+- The marker of the agent's last click (D12) is drawn by the panel over the page at the point `act` used, and cleared on the next navigation; it is not in the page.
+- Back / forward / reload in the panel are owner input: they take the wheel and go through the same navigation delegate.
 - The owner clicking while an agent action is running: the running action finishes; the next waits.
 
 ## 9. The main chat (D9)
 
 ### 9.1 Grant as a chat card (S1)
-`owner_asks` needs a workbench, and an unbound chat has none, so in a chat `browser_request` makes an `agent_actions` card `browser_grant` with the same four options and the hosts and reason; the agent's turn goes on. The owner answers in the chat (Mac or phone). `browser_grants.action_id` points at it. Sign-in in a chat is a `browser_signin` card. Watchman never answers these (it has no chat-card answering path); a test pins that an answer attributed to Watchman is rejected by the reader, as in BROWSER-04.
+`owner_asks` needs a workbench, and an unbound chat has none, so in a chat `browser_request` makes an `agent_actions` card `browser_grant` with the same four options and the hosts and reason (mockup state 9). The call waits for the answer up to 15 minutes (D13), as a gated Bash call waits for its card (`GateApprovalTimeout`), so the chat goes on by itself when the owner answers; the tool's timeout in the chat's Claude config is raised to cover it. At 15 minutes the card expires, the row is ended, and the call answers "not answered within 15 minutes; ask again when needed". The chat stopping or the agent process exiting ends the wait and withdraws the card. The owner answers in the chat on the Mac or the iPhone: both render the two new card kinds (T9b). On the iPhone the sign-in card offers Cancel only, saying "Sign in on your Mac" (mockup state 10). `browser_grants.action_id` points at it. Sign-in in a chat is a `browser_signin` card. Watchman never answers these (it has no chat-card answering path); a test pins that an answer attributed to Watchman is rejected by the reader, as in BROWSER-04.
 
 ### 9.2 Bash without a card (D7, S3)
 `decideBash` gets one branch before the rules: the line is allowed when it is exactly one simple command (`shellread.Simple`, the `unplainChars` belt, no wrapper, no env prefix, no compound, no redirect) whose program is `watchtower` or the absolute path of the running binary (`os.Executable`, compared after resolving links) and whose first two words are `browser` and one of `open read act eval screenshot login`. Everything else keeps today's decision, and every other `watchtower` verb keeps its card with no Allow always (R2). Rationale: these verbs only act inside a grant the owner gave and cannot answer cards. `TestReview_R2_WatchtowerNeverRuled` is extended, not weakened: it gains the browser verbs as allowed and keeps every existing assertion (owner approval needed, §15).
@@ -171,19 +177,19 @@ The chat inspector (`ChatInspectorContent`) gets a third mode, **Browser**, next
 
 ## 10. Audit (BROWSER-03)
 
-One `browser_audit` row per verb call, written by the CLI (the only writer): inserted before the call with `ok = NULL`, updated with `ok` and `bytes_out` after. A CLI killed mid-call leaves `ok = NULL`; `log` prints it as "unfinished". Columns unchanged except a nullable `conversation_id` (in 00245); host only, no paths or page text (kept). Owner actions in the panel are not audited.
+One `browser_audit` row per verb call, written by the CLI (the only writer): inserted before the call with `ok = NULL`, updated with `ok` and `bytes_out` after. A CLI killed mid-call leaves `ok = NULL`; `log` prints it as "unfinished". Columns unchanged except a nullable `conversation_id` (in 00245); host only, no paths or page text (kept). The owner's own clicks and typing in the panel are not audited (S7): the audit records what the agent did. A host the owner allows from the panel (§7.2) is audited (`tool = owner_allow`, Desktop writes that row).
 
 ## 11. The switch (D11, S2)
 
 - `projects.agent_browser`, default on. Workbench settings (`ProjectSetupScreen`) get a Toggle **Agent browser** written through the CLI (`browser enable|disable --workbench N --json`), as `ProjectSetupWorktreesSection` does (seq counter, re-read on error).
 - Off: the CLI refuses every verb and `browser_request` with `off`; Desktop observes the column and closes that workbench's instances, ending their grants; the skill and allow line stay installed (they do nothing while off). On again: works at once, no restart.
-- Chats: one workspace setting **Agent browser in chats** (Settings → Profile, default on), stored with the other chat settings; off → the same refusals for chat keys.
+- Chats (S6): a chat bound to a workbench follows that workbench's switch, nothing else. Chats outside any workbench follow one workspace setting **Agent browser in chats** (chat settings, default on, mockup state 11); off → the same refusals and closing for those chat keys. So one switch decides for any chat, never two.
 
 ## 12. Install (D7, D10)
 
 - `InstallWorkbench` installs the skill `watchtower-browser` beside `watchtower-workbench` and `watchtower-flow` (same digest/ownership rules, PROJ-04), into `.claude/skills/` and, for Codex, `.agents/skills/`; adds its exclude lines.
 - It writes the allow line `Bash('<abs bin>' browser:*)` into `.claude/settings.local.json` `permissions.allow`, the pattern of `workbench_cleanup_permission.go`.
-- `browser_request` is a tool of the workbench MCP server (`mcp --workbench`), listed only when the workbench's switch is on; no separate MCP server. Resync removes the old `watchtower-browser` MCP entry (`UnregisterBrowserMCP`, then the code goes).
+- `browser_request` is a tool of the workbench MCP server (`mcp --workbench`), always listed (tool lists are built when a session starts, so a listing that depended on the switch could not follow it at once); when the switch is off it answers `off`. No separate MCP server. Resync removes the old `watchtower-browser` MCP entry (`UnregisterBrowserMCP`, then the code goes).
 - Chats: the skill ships in `internal/skills/shipped/` and appears in AVAILABLE SKILLS; `load_skill` serves it.
 - Codex workbench sessions run the CLI under the owner's Codex config; when its sandbox blocks the socket the CLI says "the Codex sandbox blocked the connection to Watchtower" (F12).
 
@@ -193,6 +199,7 @@ One `browser_audit` row per verb call, written by the CLI (the only writer): ins
 - Otherwise (panel closed, pane hidden, window minimised, ⌘H, app inactive) it is moved to a helper `NSWindow` ordered in off screen (origin −20000, `canHide = false`, not in the window list, no shadow). The spike measured rAF 60/s and working direct input there, including under ⌘H.
 - Moving keeps the same `WKWebView` (no reload). One helper window for all hidden instances.
 - The session header chip "🌐 browser · host — open" shows while an instance has a page and its panel is closed; it opens the panel.
+- The panel opens by itself (D12) on the instance's first successful `open`, once per instance; after the owner closes it, it stays closed and the chip shows instead. In a chat the inspector switches to **Browser** the same way.
 
 ## 14. Failure paths
 
@@ -217,6 +224,10 @@ One `browser_audit` row per verb call, written by the CLI (the only writer): ins
 | F17 | Result too large | head inline, rest in `grant-<id>/`; folder removed when the grant ends (Desktop) and by the existing temp sweep | Go: kept output tests |
 | F18 | Page tries to navigate off grant (JS, meta refresh, redirect, popup) | cancelled, blocked page | Swift: `BrowserBoundaryTests` (one per case, against a local test server with two host names) |
 | F19 | Hello from an unknown or dead session / wrong cwd | `unknown_key`, nothing created | Swift: `testHelloUnknownKey`; Go: kept `TestBrowserSession*` |
+| F20 | Sign-in redirects to an off-grant IdP | owner-driven: the panel offers Allow (§7.2); agent-driven: blocked page | Swift: `BrowserBoundaryTests.testOwnerRedirectOffersAllow`, `testAgentRedirectNeverOffers`, `testAllowRefusesIPLiteral` |
+| F21 | Chat card not answered in 15 minutes / chat stopped while waiting | card expires or is withdrawn, grant row ended, the call answers so | Go: `TestBrowserRequest_ChatCardExpires`, `TestBrowserRequest_ChatStopWithdraws` |
+| F22 | Workbench answer after the 2-minute wait | the session gets the answered line; the next verb reads the grant | Go: `TestBrowserRequest_WorkbenchWaitThenPending` |
+| F23 | Switch turned on while a session runs | `browser_request` (always listed) works at once | Go: `TestBrowserRequest_SwitchOnWorksWithoutRestart` |
 
 ## 15. Writers and races
 
@@ -224,6 +235,7 @@ One `browser_audit` row per verb call, written by the CLI (the only writer): ins
 |---|---|---|
 | `browser_grants` insert | Go `browser_request` (one tx with the ask/card) | two `browser_request` at once for one instance: the tx checks for a pending row first under `BEGIN IMMEDIATE`; the second gets the first's ask |
 | `granted_domains`/`cookie_source`/`granted_at` | Go, first reader of the answer | guarded `UPDATE … WHERE granted_at='' AND ended_at IS NULL`; the loser re-reads |
+| `granted_domains` widened | Desktop only, owner's Allow in the panel (§7.2) | only on a granted, live row; the Go first-reader update cannot run on it (its guard needs `granted_at=''`); Stop vs Allow: both on the main actor, in order |
 | `ended_at` | Desktop only | end vs grant-set: the guard above makes an ended row never become granted; end wins |
 | owner answer | owner (Desktop, phone) | existing ask/card rules |
 | `browser_audit` | Go CLI only | none (own rows) |
@@ -285,9 +297,10 @@ One `browser_audit` row per verb call, written by the CLI (the only writer): ins
 | Boundary (BROWSER-02) | T4 Desktop boundary | §16 BROWSER-02 list, F18 |
 | Read/act/eval/screenshot/settle/cookies | T5 Desktop commands | `BrowserCommandTests` against a local page |
 | Wheel, window placement | T6 | F6, `BrowserPlacementTests` (moves keep the view), F16 owner check |
-| Panel, chip, start page, toggle, chat inspector | T7 Desktop UI | view-model tests, `make desktop-shots` |
+| Panel (auto-open, back/forward/reload, last-click marker, SSO Allow prompt, blocked page), chip, start page, toggles, chat inspector | T7 Desktop UI | view-model tests incl. `testPanelOpensOnceOnFirstOpen`, F20, `make desktop-shots` against mockup states 1–11 |
 | CLI verbs, identity, audit | T8 Go agentbrowser + `cmd/browser*` | F7, F10, F11, F14, F15, F17, BROWSER-03 |
-| `browser_request` workbench + chat card, BROWSER-04 | T9 | F7, BROWSER-04 list |
+| `browser_request` workbench + chat card, waits (D13), BROWSER-04 | T9 Go | F7, F21–F23, BROWSER-04 list |
+| Chat cards `browser_grant` / `browser_signin` on the Mac and the iPhone (the chat actions contract, both sides) | T9b Swift Desktop + Kit + iPhone | contract pin test (`actions_contract_pin_test.go` and its Swift twin), card view tests, `make mobile-test` filter |
 | Chat env and gate exception | T10 | R2 test, compound tests, `TestClaudeEnv_ChatConversationID` |
 | Skill + allow line + resync | T11 devpack | install tests in §16 |
 | Removal of Chrome engine | T12 | the removed tests gone, `TestLLMUSAGE01_LeavesRecord` |

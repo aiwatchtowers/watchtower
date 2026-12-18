@@ -61,6 +61,20 @@
   .sw { width:34px; height:20px; border-radius:10px; background:var(--ok); position:relative; }
   .sw:after { content:""; position:absolute; right:2px; top:2px; width:16px; height:16px; border-radius:8px; background:#fff; }
   .err { width:640px; background:#1e1e22; color:#cfd2d6; font:12px Menlo, monospace; padding:12px; border-radius:8px; white-space:pre-wrap; }
+  .idp { margin:10px; padding:10px 12px; border:1px solid #f0c98a; background:#fff8ec; border-radius:8px; font-size:12px; }
+  .idp .acts { margin-top:8px; display:flex; gap:6px; }
+  .blocked { max-width:360px; margin:60px auto 0; text-align:center; color:var(--muted); }
+  .blocked b { color:#1d1d1f; display:block; font-size:15px; margin-bottom:6px; }
+  .chat { flex:1; display:flex; flex-direction:column; padding:14px 16px; gap:10px; background:var(--pane); min-width:0; }
+  .msg { max-width:520px; padding:8px 10px; border-radius:8px; background:#f1f1f4; }
+  .msg.me { align-self:flex-end; background:#e4eefc; }
+  .card { max-width:520px; border:1px solid var(--line); border-radius:8px; padding:10px 12px; background:#fff; }
+  .card .h { font-weight:600; margin-bottom:4px; }
+  .card .d { color:var(--muted); font-size:12px; margin-bottom:8px; }
+  .card .opts { display:flex; flex-wrap:wrap; gap:6px; }
+  .seg { display:flex; gap:2px; padding:8px 10px; border-bottom:1px solid var(--line); }
+  .seg span { padding:3px 10px; border-radius:6px; color:var(--muted); }
+  .seg span.on { background:var(--bg); color:#1d1d1f; font-weight:600; border:1px solid var(--line); }
 </style>
 </head>
 <body>
@@ -163,7 +177,7 @@
   <h2>4 · Workbench settings — the toggle (on by default)</h2>
   <div class="settings">
     <h4>Agent</h4>
-    <div class="set"><div class="t">Agent browser<div class="d">Sessions in this workbench can open sites you allow, in a browser panel beside the session. New sessions see the change; running ones after a restart.</div></div><div class="sw"></div></div>
+    <div class="set"><div class="t">Agent browser<div class="d">Sessions in this workbench can open sites you allow, in a browser panel beside the session. Takes effect at once: off closes this workbench's open browsers and the agent's commands answer "the agent browser is off".</div></div><div class="sw"></div></div>
   </div>
 </div>
 
@@ -188,6 +202,75 @@
     </div>
   </div>
   <p class="note">The page keeps running while the panel is closed, the window is minimised or Watchtower is in the background. The chip on the session opens the panel on the same page.</p>
+</div>
+
+<div class="state">
+  <h2>7 · Sign-in goes to another domain (company SSO) — the owner allows it from the panel</h2>
+  <div class="win">
+    <div class="side"><div class="lbl">SESSIONS</div><div class="row sel">● Fix invoice export <span class="globe">🌐</span></div></div>
+    <div class="term"><div class="strip"><b>Fix invoice export</b><span class="chip">🌐 sign-in</span></div>
+      <div class="tty">› watchtower browser login app.example.com
+  waits for the owner, ask #N</div></div>
+    <div class="drawer">
+      <div class="tabs"><div class="tab on">Browser</div><div class="tab">Asks</div></div>
+      <div class="bar"><div class="nav">‹</div><div class="nav">›</div><div class="nav">↻</div><div class="url"><span class="host">app.example.com</span><span class="path">/signin</span></div></div>
+      <div class="grant">Allowed: app.example.com</div>
+      <div class="who signin">🔑 Sign in to app.example.com, then press Done<span class="sp"></span><span class="btn">Cancel</span><span class="btn pri">Done</span></div>
+      <div class="idp">The sign-in moves to <b>sso.example.net</b>, which this browser is not allowed to open.
+        <div class="acts"><span class="btn pri">Allow sso.example.net for this browser</span><span class="btn">Not now</span></div></div>
+      <div class="page"><div class="form"><div class="f"></div><div class="b"></div></div></div>
+    </div>
+  </div>
+  <p class="note">Shown only for your own clicks and for redirects while you have the wheel or a sign-in is open. A site the agent opens by itself outside the grant is never offered here: the agent asks with browser_request.</p>
+</div>
+
+<div class="state">
+  <h2>8 · A page outside the grant (agent's navigation)</h2>
+  <div class="win" style="height:300px">
+    <div class="drawer" style="width:100%;border-left:none">
+      <div class="bar"><div class="nav">‹</div><div class="nav off">›</div><div class="nav">↻</div><div class="url"><span class="host">tracker.example.org</span><span class="path">/</span></div></div>
+      <div class="grant">Allowed: app.example.com</div>
+      <div class="page"><div class="blocked"><b>Not allowed in this browser</b>tracker.example.org is outside the sites you allowed. The agent was told the page is blocked.</div></div>
+    </div>
+  </div>
+</div>
+
+<div class="state">
+  <h2>9 · The main chat — the grant card, then the Browser mode of the inspector</h2>
+  <div class="win">
+    <div class="side"><div class="lbl">CHATS</div><div class="row sel">Invoice export check <span class="globe">🌐</span></div><div class="row">Weekly notes</div></div>
+    <div class="chat">
+      <div class="msg me">Check that the invoice export on app.example.com has November in it</div>
+      <div class="card"><div class="h">🌐 Let the agent open these sites?</div><div class="d">app.example.com — "check the invoice export". The agent waits for your answer.</div><div class="opts"><span class="btn pri">Allow, with my saved logins</span><span class="btn">Allow, cookies from Chrome</span><span class="btn">Allow, no cookies</span><span class="btn">Deny</span></div></div>
+      <div class="msg">Opened the invoices page; November is there, 14 items.</div>
+    </div>
+    <div class="drawer">
+      <div class="seg"><span>Artifact</span><span>Sources</span><span class="on">Browser</span></div>
+      <div class="bar"><div class="nav">‹</div><div class="nav">›</div><div class="nav">↻</div><div class="url"><span class="host">app.example.com</span><span class="path">/invoices</span></div></div>
+      <div class="grant">Allowed: app.example.com · cookies: saved logins</div>
+      <div class="who agent">● The agent is using the browser<span class="sp"></span><span class="btn">Take over</span><span class="btn">Stop</span></div>
+      <div class="page"><h3>Invoices</h3><div class="ph m"></div><div class="tbl"><div><span></span><span></span></div><div><span></span><span></span></div></div></div>
+    </div>
+  </div>
+  <p class="note">The card is the same on the iPhone. The agent's call waits for the answer (up to 15 minutes, like any chat card), so the chat goes on by itself after you answer.</p>
+</div>
+
+<div class="state">
+  <h2>10 · The main chat — sign-in card</h2>
+  <div class="win" style="height:260px">
+    <div class="chat">
+      <div class="card"><div class="h">🔑 Sign in to app.example.com</div><div class="d">Sign in in the Browser panel of this chat, then press Done. Your password never reaches the agent.</div><div class="opts"><span class="btn pri">Open the panel</span><span class="btn">Done</span><span class="btn">Cancel</span></div></div>
+    </div>
+  </div>
+  <p class="note">On the iPhone the card says "Sign in on your Mac" (the browser runs on the Mac) and offers Cancel only.</p>
+</div>
+
+<div class="state">
+  <h2>11 · Chat settings — the toggle for chats that are not in a workbench</h2>
+  <div class="settings">
+    <h4>Chat</h4>
+    <div class="set"><div class="t">Agent browser in chats<div class="d">Chats can open sites you allow, in a Browser panel beside the chat. A chat that works in a workbench follows that workbench's switch instead.</div></div><div class="sw"></div></div>
+  </div>
 </div>
 </body>
 </html>
