@@ -26,10 +26,11 @@ const (
 )
 
 // MsgNoIdentity is the refusal of a call from anywhere else.
-const MsgNoIdentity = "run this from a Watchtower session or chat"
+const MsgNoIdentity = "run this from a Watchtower workbench session or the main AI Chat"
 
-// BigChat reports whether a chat on surface with contextType ("" = none) is
-// the big chat, the only chat with the browser (owner's ask #2763). The
+// BigChat reports whether a chat on surface with contextType is the big chat,
+// the only chat with the browser (owner's ask #2763). An empty contextType
+// counts as none: GetChatConversation reads a NULL context_type as "". The
 // target chat and the chats embedded elsewhere, which run on main with a
 // context type, have none.
 func BigChat(surface, contextType string) bool {

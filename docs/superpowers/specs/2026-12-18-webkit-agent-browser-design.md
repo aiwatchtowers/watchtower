@@ -69,10 +69,10 @@ The instance key is `session:<terminal_sessions.id>` or `chat:<conversation id>`
 
 The CLI resolves its key before dialing:
 - workbench session: `WATCHTOWER_TERMINAL_SESSION_ID`, trusted only when the cwd is inside a live folder of that session's workbench (today's `browserSession` rule, kept with its tests).
-- chat: new env `WATCHTOWER_CHAT_CONVERSATION_ID`, set in `claudeEnv` (`internal/chat/claude_backend.go`) from the `ai session --conversation` argument; trusted only when the cwd is that chat's `ChatCwd` (its `chat-work/<id>` folder, or the bound workbench's folder).
-- neither: refused ("run this from a Watchtower session or chat").
+- chat: new env `WATCHTOWER_CHAT_CONVERSATION_ID`, set in `claudeEnv` (`internal/chat/claude_backend.go`) from the `ai session --conversation` argument; trusted only when the cwd is that chat's `ChatCwd` (its own `chat-work/<id>` folder) and the conversation has no context type (D16). A chat with one, bound to a workbench or not, is refused ("the agent browser works only in the main AI Chat and in workbench sessions, not in this chat").
+- neither: refused ("run this from a Watchtower workbench session or the main AI Chat").
 
-Desktop re-checks the key on hello: the session row exists and is live (or the conversation exists), and the workbench's switch is on. The hello's `cwd` is checked again on the Desktop side with the same rule.
+Desktop re-checks the key on hello: the session row exists and is live (or the conversation exists and has no context type, D16), and the switch is on: the workbench's for a session, **Agent browser in chats** for a chat (§11). The hello's `cwd` is checked again on the Desktop side with the same rule.
 
 Threat model (S4): this stops an agent from using another session's browser by mistake and keeps every page inside its own grant. It does not stop a hostile process of the same macOS user: such a process can read other processes' environment and could also drive the owner's own browsers. The same holds for every `watchtower` command today. No token is added, because a token in the environment would be readable the same way.
 
