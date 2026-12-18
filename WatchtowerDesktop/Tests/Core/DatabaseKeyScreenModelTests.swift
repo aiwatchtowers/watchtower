@@ -7,7 +7,9 @@ final class DatabaseKeyScreenModelTests: XCTestCase {
     private typealias Action = DatabaseKeyScreenModel.Action
 
     private static let allFailures: [DatabaseKeyFailure] = [
-        .keyMissing, .wrongKey, .notThisBuild, .locked, .keychain(status: -25293), .sidecarCorrupt
+        .keyMissing, .wrongKey, .notThisBuild, .locked, .keychain(status: -25293), .sidecarCorrupt,
+        .encryptionUnfinished(swapped: false), .encryptionUnfinished(swapped: true),
+        .encryptionUnfinished(swapped: true, restoreOffered: true)
     ]
 
     func testButtonsPerVariant() {
@@ -17,7 +19,11 @@ final class DatabaseKeyScreenModelTests: XCTestCase {
             (.notThisBuild, [.quit]),
             (.locked, [.tryAgain, .quit]),
             (.keychain(status: -25293), [.tryAgain, .reportProblem, .quit]),
-            (.sidecarCorrupt, [.tryAgain, .reportProblem, .quit])
+            (.sidecarCorrupt, [.tryAgain, .reportProblem, .quit]),
+            (.encryptionUnfinished(swapped: false), [.tryAgain, .reportProblem, .quit]),
+            (.encryptionUnfinished(swapped: true), [.tryAgain, .reportProblem, .quit]),
+            (.encryptionUnfinished(swapped: true, restoreOffered: true),
+             [.tryAgain, .restoreUnencryptedCopy, .reportProblem, .quit])
         ]
         for (failure, actions) in expected {
             XCTAssertEqual(DatabaseKeyScreenModel(failure: failure).actions, actions, "\(failure)")
@@ -95,6 +101,73 @@ final class DatabaseKeyScreenModelTests: XCTestCase {
         for (action, title) in titles {
             XCTAssertEqual(action.title, title)
         }
+    }
+
+    // MARK: - An unfinished encryption (Stage 3, R9, R13)
+
+    /// The "couldn't read its database key" variant with no OSStatus line,
+    /// never Start fresh, Try Again the default.
+    func testUnfinishedNeverOffersStartFresh() {
+        for failure: DatabaseKeyFailure in [
+            .encryptionUnfinished(swapped: false), .encryptionUnfinished(swapped: true),
+            .encryptionUnfinished(swapped: true, restoreOffered: true)
+        ] {
+            let model = DatabaseKeyScreenModel(failure: failure)
+            XCTAssertFalse(failure.offersStartFresh, "\(failure)")
+            XCTAssertTrue(failure.offersRetry, "\(failure)")
+            XCTAssertFalse(model.actions.contains(.startFresh), "\(failure)")
+            XCTAssertEqual(model.title, "Watchtower couldn't read its database key.")
+            XCTAssertNil(model.body)
+            XCTAssertNil(model.secondary, "\(failure): no OSStatus line")
+            XCTAssertEqual(model.defaultAction, .tryAgain)
+        }
+    }
+
+    /// Spec §6.5: on every variant one prominent button (the default); on
+    /// R9, Try Again, with Restore Unencrypted Copy… plain.
+    func testOneProminentButton() {
+        for failure in Self.allFailures {
+            let model = DatabaseKeyScreenModel(failure: failure)
+            XCTAssertTrue(model.actions.contains(model.defaultAction), "\(failure)")
+            XCTAssertNotEqual(model.defaultAction, .restoreUnencryptedCopy, "\(failure)")
+        }
+        let restore = DatabaseKeyScreenModel(failure: .encryptionUnfinished(swapped: true, restoreOffered: true))
+        XCTAssertEqual(restore.defaultAction, .tryAgain)
+        XCTAssertEqual(restore.actions.firstIndex(of: .restoreUnencryptedCopy), 1, "next to Try Again")
+        XCTAssertEqual(Action.restoreUnencryptedCopy.title, "Restore Unencrypted Copy…")
+    }
+
+    /// In the swapped state every key error is R9 (with Restore when the
+    /// check offered it), never key loss, never Start fresh.
+    func testSwappedStateAlwaysUnfinished() {
+        let errors: [DatabaseKeyFailure] = [
+            .keyMissing, .locked, .keychain(status: -25293), .notThisBuild, .wrongKey, .sidecarCorrupt
+        ]
+        for error in errors {
+            let failure = error.duringEncryption(swapped: true)
+            guard case .encryptionUnfinished(swapped: true, _) = failure else {
+                return XCTFail("\(error) in the swapped state is \(failure)")
+            }
+            let model = DatabaseKeyScreenModel(failure: .encryptionUnfinished(swapped: true, restoreOffered: true))
+            XCTAssertEqual(model.actions, [.tryAgain, .restoreUnencryptedCopy, .reportProblem, .quit], "\(error)")
+            XCTAssertNotEqual(model.title, DatabaseKeyCopy.keyLostTitle)
+            XCTAssertFalse(failure.offersStartFresh)
+            XCTAssertEqual(error.duringEncryption(swapped: false), error, "outside the swap it is itself")
+        }
+    }
+
+    /// One Enter never restores.
+    func testRestoreConfirmDefaultsToCancel() {
+        let confirm = DatabaseKeyScreenModel.restoreConfirm
+        XCTAssertEqual(confirm.title, "Restore the unencrypted copy?")
+        XCTAssertEqual(
+            confirm.message,
+            "Watchtower goes back to your database as it was before encryption. The encrypted copy is kept as an "
+                + "unreadable file, and encryption is not tried again until the next update."
+        )
+        XCTAssertEqual(confirm.confirmTitle, "Restore")
+        XCTAssertEqual(confirm.cancelTitle, "Cancel")
+        XCTAssertEqual(confirm.defaultButton, .cancel)
     }
 
     // MARK: - The recovery file (Task 14)

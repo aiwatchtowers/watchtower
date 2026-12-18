@@ -284,15 +284,16 @@ final class TrayAppDelegate: NSObject, NSApplicationDelegate {
         )
     }
 
-    /// The quit's daemon step: the launch's compaction child goes first
-    /// (#850), so neither it nor a daemon start after it outlives the app.
+    /// The quit's daemon step: the launch's encryption or compaction child
+    /// goes first (#850), so neither it nor a daemon start after it outlives
+    /// the app.
     /// `stop` is a seam for tests.
     @MainActor
     static func stopDaemonForQuit(
         _ app: AppState,
         stop: () async -> Void = { await DaemonManager.stopDaemonBounded() }
     ) async {
-        await app.terminateDatabaseCompactionForQuit()
+        await app.terminateLaunchDatabaseStepsForQuit()
         await stop()
     }
 

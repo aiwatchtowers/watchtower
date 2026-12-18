@@ -17,6 +17,10 @@ package struct DatabaseKeyScreenModel: Equatable, Sendable {
         case checkAgain
         /// Re-runs the open after a failure a later attempt can get past.
         case tryAgain
+        /// Restores the plaintext copy an unfinished encryption left beside
+        /// the database (`db encrypt --restore-plaintext`), after the
+        /// confirm; only when the launch's check offered it (R13).
+        case restoreUnencryptedCopy
         /// The app's Report a Problem….
         case reportProblem
         case quit
@@ -27,6 +31,7 @@ package struct DatabaseKeyScreenModel: Equatable, Sendable {
             case .startFresh: DatabaseKeyCopy.startFreshButton
             case .checkAgain: DatabaseKeyCopy.checkAgainButton
             case .tryAgain: DatabaseKeyCopy.tryAgainButton
+            case .restoreUnencryptedCopy: DatabaseEncryptionCopy.restoreButton
             case .reportProblem: DatabaseKeyCopy.reportProblemButton
             case .quit: DatabaseKeyCopy.quitButton
             }
@@ -47,6 +52,21 @@ package struct DatabaseKeyScreenModel: Equatable, Sendable {
     }
 
     package static let startFreshConfirm = StartFreshConfirm()
+
+    /// Restore Unencrypted Copy…'s confirm (spec §6.5): Restore, and Cancel
+    /// as the default.
+    package struct RestoreConfirm: Equatable, Sendable {
+        package enum Button: Equatable, Sendable { case restore, cancel }
+
+        package let title = DatabaseEncryptionCopy.restoreConfirmTitle
+        package let message = DatabaseEncryptionCopy.restoreConfirmMessage
+        package let confirmTitle = DatabaseEncryptionCopy.restoreConfirmButton
+        package let cancelTitle = DatabaseKeyCopy.cancelButton
+        /// Cancel, so one Enter never restores.
+        package let defaultButton = Button.cancel
+    }
+
+    package static let restoreConfirm = RestoreConfirm()
 
     /// The headline (for `.notThisBuild`, the spec §5.4 sentence in its place).
     package let title: String
@@ -109,6 +129,16 @@ package struct DatabaseKeyScreenModel: Equatable, Sendable {
             body = nil
             secondary = nil
             actions = [.tryAgain, .reportProblem, .quit]
+            defaultAction = .tryAgain
+        case .encryptionUnfinished(_, let restoreOffered):
+            // R9: "couldn't read", no OSStatus line, never Start fresh; the
+            // restore only when the check proved the key fails for good.
+            title = DatabaseKeyCopy.unreadableTitle
+            body = nil
+            secondary = nil
+            actions = restoreOffered
+                ? [.tryAgain, .restoreUnencryptedCopy, .reportProblem, .quit]
+                : [.tryAgain, .reportProblem, .quit]
             defaultAction = .tryAgain
         }
     }

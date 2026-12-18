@@ -76,6 +76,10 @@ package final class DatabaseEncryptionStep {
         return elapsedSeconds >= Self.skipAfterSeconds && skipRequestedAt == nil
     }
 
+    /// The `db encrypt --if-due` child runs: the splash shows its line and
+    /// Skip, over the key screen too (Try Again re-runs the step).
+    package var isEncrypting: Bool { childIsRunning }
+
     private var childIsRunning: Bool {
         if case .encrypting = phase { return true }
         return false
@@ -207,6 +211,15 @@ package final class DatabaseEncryptionStep {
 
     package func dismissNotice() {
         notice = nil
+    }
+
+    /// A fresh step for a re-run of the launch's database steps (Try Again)
+    /// takes over the notice the previous one still shows: it stays until
+    /// dismissed, and this step's own notice, if its run sets one, replaces
+    /// it.
+    package func carryOverNotice(from previous: DatabaseEncryptionStep) {
+        guard phase == .idle, notice == nil else { return }
+        notice = previous.notice
     }
 
     /// Whether the running child exits before `grace` elapses (the injected

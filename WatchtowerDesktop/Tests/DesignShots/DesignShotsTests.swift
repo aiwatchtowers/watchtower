@@ -225,6 +225,12 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("launch-database-key-") })
     }
 
+    /// The one-time encryption at launch: splash, notices, the key screen's
+    /// R9 variants (db encryption Stage 3, mockup §1, §2, §4, §4b).
+    func testDatabaseEncryptionShotsRender() throws {
+        try renderShots(DatabaseEncryptionShotFixtures.shots)
+    }
+
     /// Settings → System → Database and the Prepare to move sheet (Task 15).
     func testDatabaseSettingsShotsRender() throws {
         try renderShots(DesignShotCatalog.all.filter {

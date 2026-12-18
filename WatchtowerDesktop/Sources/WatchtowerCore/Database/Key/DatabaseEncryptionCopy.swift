@@ -6,13 +6,19 @@ import Foundation
 package enum DatabaseEncryptionCopy {
     // MARK: - Splash
 
-    /// "Encrypting your database — <size>, <m:ss>".
+    /// "Encrypting your database — <size>, <m:ss>"; with no bytes to
+    /// encrypt, "Encrypting your database — <m:ss>".
     package static func progressLine(
         bytes: Int64,
         elapsedSeconds: Int,
         size: (Int64) -> String = byteText
     ) -> String {
-        "Encrypting your database — \(size(bytes)), \(DatabaseCompactionStep.elapsedText(seconds: elapsedSeconds))"
+        let elapsed = DatabaseCompactionStep.elapsedText(seconds: elapsedSeconds)
+        // A run that only finishes an earlier one (a leftover, a swap to
+        // retire) has no file to encrypt: its check says 0 bytes, and the
+        // line leaves the size out rather than say "Zero KB".
+        guard bytes > 0 else { return "Encrypting your database — \(elapsed)" }
+        return "Encrypting your database — \(size(bytes)), \(elapsed)"
     }
 
     package static let subtitle = "This happens once, after this update."
@@ -54,6 +60,15 @@ package enum DatabaseEncryptionCopy {
     package static let deleteConfirmMessage =
         "They hold your Watchtower data without encryption. They are deleted from this Mac for good."
     package static let deleteButton = "Delete"
+
+    // MARK: - The key screen's way back (R9, R13)
+
+    package static let restoreButton = "Restore Unencrypted Copy…"
+    package static let restoreConfirmTitle = "Restore the unencrypted copy?"
+    package static let restoreConfirmMessage = "Watchtower goes back to your database as it was before encryption. "
+        + "The encrypted copy is kept as an unreadable file, and encryption is not tried again until the next update."
+    package static let restoreConfirmButton = "Restore"
+    package static let restoringLine = "Restoring…"
 
     /// Sizes in the owner's locale, file style (1000-based, as Finder shows),
     /// as compaction's.
