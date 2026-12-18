@@ -190,33 +190,39 @@ struct BrowserSettle {
         run.boundary.loads.refusedWindows == loads.refusedWindows ? nil : run.boundary.loads.refusedWindow
     }
 
-    /// After an address was asked for: until it is there. Throws what kept it from
-    /// coming, or at the command's end.
-    func loaded() async throws {
+    /// After an address was asked for, in the call `id` of `load`: until it is there.
+    /// Throws what kept it from coming, or at the command's end. A page that came in
+    /// its place is a failure, whoever opened it: the agent must not take it for its own.
+    func loaded(_ id: Int) async throws {
         var idle = 0
-        while true {
+        waiting: while true {
             try run.check()
             let now = run.boundary.loads
             // A blocked page from before stays until the new one is there.
             if now.blocked != loads.blocked { return }
-            if let before = now.beforeAsked, now.committed != before { break }
+            guard now.asked.id == id else { throw Self.replaced }
+            switch now.asked.fate {
+            case .shown: break waiting
+            case .failed(let error): throw Self.failure(error)
+            case .lost: throw Self.replaced
+            case .coming: break
+            }
             idle = run.instance.webView.isLoading || run.boundary.isComing ? 0 : idle + 1
-            if idle > 0, now.failures != loads.failures, let error = now.failure { throw Self.failure(error) }
-            // Only the part after "#" is new: there is nothing to load.
-            if idle > 2, now.begun != loads.begun, !run.boundary.mayLeave { break }
+            if idle > 2, run.boundary.isMove { break }
             if idle > 20 { throw Self.noPage }
             try await run.pause(Self.step)
         }
         _ = try await rest(mayMove: false)
     }
 
+    private static let replaced = BrowserWire.Failure(
+        .failed, "another page took the place of the one asked for; read what is there, or open the address again"
+    )
     private static let noPage = BrowserWire.Failure(.failed, "the address gave no page to show; the browser saves no files")
 
     private static func failure(_ error: Error) -> BrowserWire.Failure {
         let code = error as NSError
-        if code.domain == "WebKitErrorDomain" || code.code == NSURLErrorCancelled {
-            return noPage
-        }
+        if code.domain == "WebKitErrorDomain" { return noPage }
         return .init(.failed, "the page did not load: \(error.localizedDescription)")
     }
 

@@ -57,9 +57,8 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
         /// One let through that is either, until what follows tells.
         var unclear: (url: URL, since: ContinuousClock.Instant)?
         var committed = 0
-        /// `committed` when the page `load` asked for started; nil until it does. What
-        /// comes before that is of an earlier load.
-        var beforeAsked: Int?
+        /// What became of the page `load` asked for last, and which call that was.
+        var asked = (id: 0, fate: Fate.coming)
         var failures = 0
         var failure: Error?
         /// How often the blocked page took the place of one.
@@ -69,30 +68,54 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
         var refusedWindow: URL?
     }
 
+    /// Only the navigation that `load` began counts, with its redirects. A page that
+    /// something else brought is never taken for the one asked for, not even at the
+    /// same address.
+    enum Fate {
+        case coming, shown
+        case failed(Error)
+        /// Another page took its place, or WebKit dropped it twice.
+        case lost
+    }
+
     private(set) var loads = Loads()
 
     /// Whether the page may be about to leave. Nothing follows one the page gave up.
     var mayLeave: Bool { loads.unclear.map { $0.since.duration(to: .now) < .seconds(1) } ?? false }
 
-    /// What `load` asked for last, until it starts or fails.
+    /// What `load` asked for last, while its fate is open.
     private var coming: Coming?
 
     private struct Coming {
         let page: WKNavigation
+        let url: URL
+        let starter: Starter
         /// Asked for a second time already.
         let isAgain: Bool
         /// Nil until it is let through.
         var course: Course?
-        /// The page before it started once more after that.
+        var hasStarted = false
+        /// Another page was let through after it.
+        var hasRival = false
+        /// The page before it started once more after it was let through.
         var isOvertaken = false
     }
 
-    /// The navigation that started last.
-    private var started: WKNavigation?
-
     /// Whether a page that `load` asked for has yet to start. WebKit may tell of no load
     /// between the decision to let it through and its start.
-    var isComing: Bool { coming.map { [nil, .load].contains($0.course) } ?? false }
+    var isComing: Bool {
+        coming.map { !$0.hasStarted && !$0.isOvertaken && $0.course != .move } ?? false
+    }
+
+    /// Whether what `load` asked for is only another part of the page that is there:
+    /// nothing tells when WebKit has gone to it.
+    var isMove: Bool { coming.map { !$0.hasStarted && !$0.isOvertaken && $0.course == .move } ?? false }
+
+    private func ends(_ fate: Fate) {
+        guard coming != nil else { return }
+        coming = nil
+        loads.asked.fate = fate
+    }
 
     /// How often the end of a sign-in took the page away: that is no crash.
     private(set) var replacements = 0
@@ -201,7 +224,8 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
             force = Force(grantID: grant.id, domains: grant.domains, rules: rules)
             (signinHosts, signinOpen, ownerGestureAt) = ([], false, nil)
             (asked, lastMain, shown, blockedURL, blocking, offer) = (nil, nil, nil, nil, nil, nil)
-            (frames, agentActs, isAgentTouched, coming) = ([], false, false, nil)
+            (frames, agentActs, isAgentTouched) = ([], false, false)
+            ends(.lost)
             scripts = (0, scripts.pages + 1)
             view.configuration.userContentController.add(rules)
             view.configuration.userContentController.addUserScript(script)
@@ -408,11 +432,20 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
     /// The only way for the app to open an address. `WKWebView.load` connects to
     /// the host before it asks the delegate, and the content rules do not stop that;
     /// so the address is judged here first.
-    func load(_ url: URL, for starter: Starter) { load(url, for: starter, isAgain: false) }
+    ///
+    /// Returns which call this was, as `loads.asked` has it.
+    @discardableResult
+    func load(_ url: URL, for starter: Starter) -> Int {
+        loads.asked = (loads.asked.id + 1, .coming)
+        load(url, for: starter, isAgain: false)
+        return loads.asked.id
+    }
 
-    /// Gives up what `load` asked for last.
-    func stopLoad() {
-        coming = nil
+    /// Gives up what `load` was asked for in the call `id`. A later load goes on.
+    func stopLoad(_ id: Int) {
+        guard loads.asked.id == id else { return }
+        if case .lost = loads.asked.fate { return }
+        ends(.lost)
         instance?.webView.stopLoading()
     }
 
@@ -424,8 +457,7 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
             return refuse(url, startedBy: starter, from: shown, in: view)
         }
         let page = view.url
-        loads.beforeAsked = nil
-        coming = view.load(URLRequest(url: url)).map { Coming(page: $0, isAgain: isAgain) }
+        coming = view.load(URLRequest(url: url)).map { Coming(page: $0, url: url, starter: starter, isAgain: isAgain) }
         // As WebKit spells it, which is how the delegate gets it.
         asked = (view.url ?? url, starter, page)
     }
@@ -491,7 +523,12 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
             if !isWindow {
                 loads.begun += 1
                 let course = Self.course(action, from: page)
-                if isAsked { coming?.course = course }
+                if isAsked, coming?.course == nil {
+                    coming?.course = course
+                } else if coming?.course != nil, course != .move, redirect(action) != .yes {
+                    // Not a redirect, of the page asked for or of the one before it.
+                    coming?.hasRival = true
+                }
                 switch course {
                 case .load: loads.leaving += 1
                 case .move: break
@@ -524,7 +561,9 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
     /// The page shows the address of the unclear one: it is a move, or a load, which
     /// WebKit then says in the same breath.
     private func didMove(to url: URL?) {
-        if let url, let unclear = loads.unclear, Self.isSamePage(url, unclear.url) { loads.unclear = nil }
+        guard let url, let unclear = loads.unclear, Self.isSamePage(url, unclear.url) else { return }
+        loads.unclear = nil
+        if coming?.course == .unclear { coming?.course = .move }
     }
 
     private func refuse(_ url: URL, startedBy starter: Starter, from: URL?, in view: WKWebView?) {
@@ -548,7 +587,7 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
 
     private func showBlocked(_ url: URL, in view: WKWebView) {
         loads.blocked += 1
-        coming = nil
+        ends(.lost)
         blockedURL = url
         blocking = (view.loadHTMLString(Self.blockedPage(Self.name(url)), baseURL: nil), url)
     }
@@ -603,17 +642,15 @@ extension BrowserBoundary: WKNavigationDelegate {
     /// Not called for a move within the page.
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation?) {
         guard webView === instance?.webView else { return }
-        // Once it was let through, another that starts has taken its place; but WebKit
-        // may start the one before it a second time, when a new process takes over.
-        if let coming, coming.page === navigation || coming.course != nil {
-            if coming.page !== navigation, navigation === started {
-                self.coming?.isOvertaken = true
-            } else {
-                self.coming = nil
-                loads.beforeAsked = loads.committed
-            }
+        if let coming, coming.page === navigation {
+            self.coming?.hasStarted = true
+            self.coming?.isOvertaken = false
+        } else if let coming, coming.course != nil {
+            // Let through, then another starts. One that was let through later has taken
+            // its place; one that was not is the page before it, which WebKit may start
+            // a second time when a new process takes over.
+            if coming.hasRival || coming.course == .move { ends(.lost) } else { self.coming?.isOvertaken = true }
         }
-        started = navigation
         loads.leaving += 1
         loads.unclear = nil
     }
@@ -627,12 +664,13 @@ extension BrowserBoundary: WKNavigationDelegate {
         // The page before it may still commit after the blocked one was asked for.
         blockedURL = blocking.flatMap { navigation != nil && navigation === $0.page ? $0.url : nil }
         instance?.didShow(webView.url)
+        guard let coming else { return }
+        if coming.page === navigation { return ends(.shown) }
         // When the page before it comes a second time, WebKit drops the one asked for
-        // and tells nobody.
-        if let coming, coming.isOvertaken, navigation === started, let lastMain {
-            self.coming = nil
-            if !coming.isAgain { load(lastMain.url, for: lastMain.starter, isAgain: true) }
-        }
+        // and tells nobody. One more try: a second drop is the end of it.
+        guard coming.isOvertaken else { return }
+        if coming.isAgain { return ends(.lost) }
+        load(coming.url, for: coming.starter, isAgain: true)
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation?, withError error: Error) {
@@ -648,7 +686,8 @@ extension BrowserBoundary: WKNavigationDelegate {
         if let coming {
             // An earlier one gave way to it.
             guard coming.page === navigation else { return }
-            self.coming = nil
+            // Nothing but another load, or the end of this one, cancels it.
+            ends((error as NSError).code == NSURLErrorCancelled ? .lost : .failed(error))
         }
         loads.failures += 1
         loads.failure = error
@@ -676,6 +715,7 @@ extension BrowserBoundary: WKUIDelegate {
         let starter = starter(of: navigationAction, now: clock())
         if allows(url, for: starter) {
             let page = webView.url
+            ends(.lost)
             webView.load(navigationAction.request)
             asked = (webView.url ?? url, starter, page)
         } else {

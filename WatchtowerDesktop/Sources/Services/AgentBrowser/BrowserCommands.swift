@@ -307,11 +307,11 @@ final class BrowserCommands: BrowserCommandHandler {
         try run.check()
         // No script of the page before has a say in this: it may never answer.
         let settle = BrowserSettle(run, watched: nil)
-        run.boundary.load(url, for: .agent)
+        let load = run.boundary.load(url, for: .agent)
         do {
-            try await settle.loaded()
+            try await settle.loaded(load)
         } catch let failure as Failure where failure.code == .timeout {
-            run.boundary.stopLoad()
+            run.boundary.stopLoad(load)
             throw failure
         }
         try checkPage(run)
