@@ -942,3 +942,22 @@ func TestRunSyncDaemon_CallsLogEncryptionDue(t *testing.T) {
 	}
 	assert.Equal(t, 1, calls, "runSyncDaemon must call logEncryptionDue(logger, <dir>, keyStore()) once")
 }
+
+// TestEncryptExitCodes_Golden pins encryptExitCodes to
+// testdata/db_encrypt_exit_codes.json, which the Desktop's
+// DatabaseEncryptionStepTests reads as its exit table (run with -update
+// after a table change).
+func TestEncryptExitCodes_Golden(t *testing.T) {
+	got, err := json.MarshalIndent(encryptExitCodes, "", "  ")
+	require.NoError(t, err)
+	got = append(got, '\n')
+
+	file := filepath.Join("testdata", "db_encrypt_exit_codes.json")
+	if *updateSessionReportGolden {
+		require.NoError(t, os.WriteFile(file, got, 0o644))
+		return
+	}
+	want, err := os.ReadFile(file)
+	require.NoError(t, err, "run with -update to write the golden")
+	assert.Equal(t, string(want), string(got), "the exit table golden is stale: run with -update")
+}
