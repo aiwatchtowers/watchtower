@@ -706,3 +706,86 @@ func TestBrowserGrantsV2_Down(t *testing.T) {
 	wantRowCount(t, d, "browser_grants", 1)
 	wantRowCount(t, d, "browser_audit", 1)
 }
+
+// The upgrade withdraws the open ask of a grant it ends, as
+// EndBrowserGrantWithdrawingAsk does: an answer to it could open nothing.
+// Every other ask stays as it was.
+func TestBrowserGrantsV2_UpgradeWithdrawsOpenAsks(t *testing.T) {
+	raw := openRawDBAtVersion(t, 244)
+	_, err := raw.Exec(`INSERT INTO projects (id, name, folder_path) VALUES (1, 'wb', '/tmp/wb')`)
+	require.NoError(t, err)
+	_, err = raw.Exec(`INSERT INTO owner_asks (id, project_id, kind, title, status, answer, answered_at) VALUES
+		(41, 1, 'question', 'open grant, open ask', 'open', '', ''),
+		(42, 1, 'question', 'open grant, answered ask', 'answered', '{}', '2026-12-12T10:30:00Z'),
+		(43, 1, 'question', 'open grant, delivered ask', 'delivered', '{}', '2026-12-12T10:30:00Z'),
+		(44, 1, 'question', 'ended grant, open ask', 'open', '', ''),
+		(45, 1, 'question', 'no grant', 'open', '', '')`)
+	require.NoError(t, err)
+	_, err = raw.Exec(`INSERT INTO browser_grants (ask_id, session_id, server_instance, domains, created_at, ended_at) VALUES
+		(41, 7, 'x', '["example.com"]', '2026-12-12T10:00:00.000000000Z', NULL),
+		(42, 7, 'x', '["example.com"]', '2026-12-12T10:00:00.000000000Z', NULL),
+		(43, 7, 'x', '["example.com"]', '2026-12-12T10:00:00.000000000Z', NULL),
+		(44, 7, 'x', '["example.com"]', '2026-12-12T10:00:00.000000000Z', '2026-12-12T11:00:00.000000000Z')`)
+	require.NoError(t, err)
+
+	applyNextMigration(t, raw)
+
+	for id, want := range map[int64][2]string{
+		41: {"withdrawn", WithdrawnByAgent}, 42: {"answered", ""}, 43: {"delivered", ""}, 44: {"open", ""}, 45: {"open", ""},
+	} {
+		var status, reason, at string
+		require.NoError(t, raw.QueryRow(`SELECT status, withdrawn_reason, withdrawn_at FROM owner_asks WHERE id = ?`, id).Scan(&status, &reason, &at))
+		assert.Equal(t, want, [2]string{status, reason}, "ask %d", id)
+		if want[0] != "withdrawn" {
+			assert.Empty(t, at, "ask %d", id)
+			continue
+		}
+		_, err := time.Parse(askCreatedAtLayout, at)
+		assert.NoError(t, err, "ask %d: withdrawn_at %q", id, at)
+	}
+	var open int
+	require.NoError(t, raw.QueryRow(`SELECT COUNT(*) FROM browser_grants WHERE ended_at IS NULL`).Scan(&open))
+	assert.Zero(t, open, "every grant is ended")
+	var ended string
+	require.NoError(t, raw.QueryRow(`SELECT ended_at FROM browser_grants WHERE ask_id = 44`).Scan(&ended))
+	assert.Equal(t, "2026-12-12T11:00:00.000000000Z", ended)
+}
+
+// A "New automation" chat names its workbench in its draft context id
+// ("<draft>-wb<id>", written by the Desktop): it follows that workbench's
+// switch only. An id that names no live workbench follows the chat switch.
+func TestChatSwitchFor_AutomationDraftFollowsItsWorkbench(t *testing.T) {
+	d := openTestDB(t)
+	ctx := context.Background()
+	wb := newTestWorkbench(t, d)
+	suffix := fmt.Sprintf("-wb%d", wb)
+	bound := []string{"x" + suffix, "x-wb999" + suffix}
+	unbound := []string{"x", "x-wb", "x-wb0", "x-wb+1", "x-wb 1", "x-wb1a", "x" + suffix + "-wb", "x-wb99999999999999999999",
+		fmt.Sprintf("x-wb%d", wb+100)} // the last one's workbench was deleted
+	chats := map[string]int64{}
+	for _, contextID := range append(append([]string{}, bound...), unbound...) {
+		res, err := d.Exec(`INSERT INTO chat_conversations (context_type, context_id, created_at, updated_at) VALUES (?, ?, 1, 1)`,
+			chatContextAutomationDraft, contextID)
+		require.NoError(t, err)
+		chats[contextID], err = res.LastInsertId()
+		require.NoError(t, err)
+	}
+	for _, tc := range []struct{ workbench, chats bool }{{false, true}, {true, false}} {
+		require.NoError(t, d.SetAgentBrowser(ctx, wb, tc.workbench))
+		require.NoError(t, d.SetAgentBrowserInChats(ctx, tc.chats))
+		for _, contextID := range bound {
+			on, err := d.ChatSwitchFor(ctx, chats[contextID])
+			require.NoError(t, err)
+			assert.Equal(t, tc.workbench, on, "%q with %+v", contextID, tc)
+		}
+		for _, contextID := range unbound {
+			on, err := d.ChatSwitchFor(ctx, chats[contextID])
+			require.NoError(t, err)
+			assert.Equal(t, tc.chats, on, "%q with %+v", contextID, tc)
+		}
+	}
+	// The resolver's other callers keep their rule: the turn's hint alone.
+	got, err := d.ResolveChatWorkbench(chatContextAutomationDraft, "x"+suffix, 0)
+	require.NoError(t, err)
+	assert.Zero(t, got)
+}

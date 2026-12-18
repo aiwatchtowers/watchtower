@@ -147,15 +147,36 @@ func parseChatRowID(raw string) (int64, bool) {
 	return id, err == nil && id > 0
 }
 
+// draftContextWorkbench is the workbench a "New automation" chat's context id
+// names: its last "-wb<id>", as the Desktop writes it
+// (AutomationEditorChatSurface.draftContextID) and reads it back
+// (AutomationListSections.workbenchID(fromContextID:)); 0 for a personal
+// draft or a suffix that is not a positive id in plain digits.
+func draftContextWorkbench(contextID string) int64 {
+	i := strings.LastIndex(contextID, "-wb")
+	if i < 0 {
+		return 0
+	}
+	digits := contextID[i+len("-wb"):]
+	if strings.Trim(digits, "0123456789") != "" {
+		return 0
+	}
+	id, ok := parseChatRowID(digits)
+	if !ok {
+		return 0
+	}
+	return id
+}
+
 // ChatSwitchFor is the agent browser switch that decides for chat
 // conversationID: a chat whose stored context names a live workbench
 // (ResolveChatWorkbench) follows that workbench's switch only
 // (AgentBrowserEnabled), every other chat AgentBrowserInChats. One switch
 // decides for any chat, never two (spec
-// 2026-12-18-webkit-agent-browser-design §11, S6). The "New automation"
-// chat's workbench is a hint of its turn, not stored on the row, so it
-// counts as unbound here. A conversation that does not exist is an error:
-// callers treat any error as off.
+// 2026-12-18-webkit-agent-browser-design §11, S6). A "New automation" chat's
+// workbench, which ResolveChatWorkbench takes as its turn's hint, is read
+// here from its context id (draftContextWorkbench). A conversation that does
+// not exist is an error: callers treat any error as off.
 func (db *DB) ChatSwitchFor(ctx context.Context, conversationID int64) (bool, error) {
 	c, err := db.GetChatConversation(conversationID)
 	if err != nil {
@@ -164,7 +185,11 @@ func (db *DB) ChatSwitchFor(ctx context.Context, conversationID int64) (bool, er
 	if c == nil {
 		return false, fmt.Errorf("chat #%d does not exist", conversationID)
 	}
-	wb, err := db.ResolveChatWorkbench(c.ContextType, c.ContextID, 0)
+	var hint int64
+	if c.ContextType == chatContextAutomationDraft {
+		hint = draftContextWorkbench(c.ContextID)
+	}
+	wb, err := db.ResolveChatWorkbench(c.ContextType, c.ContextID, hint)
 	if err != nil {
 		return false, fmt.Errorf("reading the workbench of chat #%d: %w", conversationID, err)
 	}

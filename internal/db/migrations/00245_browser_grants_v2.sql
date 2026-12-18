@@ -13,7 +13,9 @@
 --    and ended_at IS NULL); signin_domains are hosts the owner allowed from
 --    the panel. Old rows keep their ask, become 'session:'||session_id with
 --    instance_id = server_instance, and are ended: no live instance survives
---    the upgrade.
+--    the upgrade. The still open ask of a grant ended here is withdrawn, with
+--    the values EndBrowserGrantWithdrawingAsk writes: its answer could open
+--    nothing. The Down does not reopen it.
 -- 2. browser_audit is rebuilt: ok becomes nullable (the CLI inserts the row
 --    with ok = NULL before the call and sets it after; a killed CLI leaves
 --    NULL, "unfinished"), and it gains a nullable conversation_id for a
@@ -27,6 +29,10 @@
 PRAGMA foreign_keys = OFF;
 -- +goose StatementBegin
 BEGIN IMMEDIATE;
+
+UPDATE owner_asks SET status = 'withdrawn', withdrawn_reason = 'agent',
+    withdrawn_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+    WHERE status = 'open' AND id IN (SELECT ask_id FROM browser_grants WHERE ended_at IS NULL);
 
 CREATE TABLE browser_grants_new (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
