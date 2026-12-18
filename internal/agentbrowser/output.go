@@ -1,17 +1,21 @@
 package agentbrowser
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"strings"
 	"syscall"
 	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"watchtower/internal/db"
 )
 
 // inlineLimit is the most page text (in chars) a result carries inline;
@@ -154,4 +158,30 @@ func readChildFile(path string, limit int64) ([]byte, int64, error) {
 		return nil, 0, fmt.Errorf("reading the browser's file: %w", withoutPath(err))
 	}
 	return data, max(info.Size(), int64(len(data))), nil
+}
+
+// withoutPath is err's cause without the path a *fs.PathError carries.
+func withoutPath(err error) error {
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		return pe.Err
+	}
+	return err
+}
+
+// errKind is a store error for the log without its text (which may name a
+// domain or quote an ask): busy, too many open asks, or its type.
+func errKind(err error) string {
+	switch {
+	case db.IsBusy(err):
+		return "database busy"
+	case errors.Is(err, db.ErrTooManyOpenAsks):
+		return "too many open asks"
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return "cancelled"
+	}
+	if u := errors.Unwrap(err); u != nil {
+		err = u
+	}
+	return fmt.Sprintf("%T", err)
 }

@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"watchtower/internal/chatdir"
 	"watchtower/internal/claude"
 	"watchtower/internal/fsutil"
 	"watchtower/internal/logredact"
@@ -1345,16 +1346,7 @@ func (e *WorkDirError) Error() string {
 // since the session started). Unlike a *WorkDirError it is never Watchtower's
 // to delete: the owner restores access or reopens the chat. The session maps
 // it to "workbench_folder_unavailable" (retryable once access is back).
-type WorkbenchFolderError struct {
-	Dir string
-	Err error
-}
-
-func (e *WorkbenchFolderError) Error() string {
-	return fmt.Sprintf("The workbench folder %s is unavailable (%v): restore access to it, or reopen the chat.", e.Dir, e.Err)
-}
-
-func (e *WorkbenchFolderError) Unwrap() error { return e.Err }
+type WorkbenchFolderError = chatdir.FolderError
 
 // workDirErrorEvent maps a *WorkDirError or a *WorkbenchFolderError to the
 // protocol error event.

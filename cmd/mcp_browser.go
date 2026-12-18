@@ -8,9 +8,7 @@ import (
 	"io"
 	"log"
 	"os"
-	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
@@ -20,7 +18,6 @@ import (
 
 	"watchtower/internal/agentbrowser"
 	"watchtower/internal/db"
-	"watchtower/internal/devpack"
 	"watchtower/internal/fsutil"
 )
 
@@ -59,73 +56,6 @@ func checkMCPBrowserFlags(changed []string) error {
 	return nil
 }
 
-// browserSession is the terminal session the environment names and its
-// workbench, trusted only when cwd (the server's working directory) lies
-// inside one of that workbench's live folders, or at the same place
-// (devpack.BrowserPlace: a linked worktree's main checkout). The session id
-// is an environment variable: a workspace switched after registration, two
-// workspaces at one checkout, or a nested claude started in another
-// workbench's checkout would otherwise act for the wrong session. Unset,
-// garbage, a gone row, a session with no workbench, a gone workbench or a
-// cwd elsewhere is 0, 0 with no error. A failed read is the error.
-func browserSession(ctx context.Context, d *db.DB, getenv func(string) string, cwd string) (sessionID, workbenchID int64, err error) {
-	id, perr := strconv.ParseInt(strings.TrimSpace(getenv(terminalSessionEnv)), 10, 64)
-	if perr != nil || id <= 0 {
-		return 0, 0, nil //nolint:nilerr // garbage in the environment names no session
-	}
-	s, err := d.GetTerminalSession(id)
-	if errors.Is(err, db.ErrTerminalSessionNotFound) {
-		return 0, 0, nil
-	}
-	if err != nil {
-		return 0, 0, err
-	}
-	if !s.WorkbenchID.Valid || s.WorkbenchID.Int64 <= 0 {
-		return 0, 0, nil
-	}
-	w, err := d.GetWorkbench(s.WorkbenchID.Int64)
-	if errors.Is(err, db.ErrWorkbenchNotFound) {
-		return 0, 0, nil
-	} else if err != nil {
-		return 0, 0, err
-	}
-	// The home folder stands in only for a workbench with no folder rows
-	// at all; rows that are all removed leave no folder to run in.
-	rows, err := d.WorkbenchFolders(ctx, w.ID, true)
-	if err != nil {
-		return 0, 0, err
-	}
-	folders := []string{w.FolderPath}
-	if len(rows) > 0 {
-		folders = folders[:0]
-		for _, r := range rows {
-			if !r.RemovedAt.Valid {
-				folders = append(folders, r.FolderPath)
-			}
-		}
-	}
-	if cwd == "" {
-		return 0, 0, nil
-	}
-	cwdKey, placeKey := folderKey(cwd), folderKey(devpack.BrowserPlace(cwd))
-	for _, f := range folders {
-		if pathWithin(cwdKey, folderKey(f)) || pathWithin(placeKey, folderKey(devpack.BrowserPlace(f))) {
-			return id, w.ID, nil
-		}
-	}
-	return 0, 0, nil
-}
-
-// folderKey is a path for a containment check: symlinks resolved, compared
-// exactly. A path spelled in another case than the folder row is no match
-// (fail closed), even on a case-insensitive volume.
-func folderKey(p string) string {
-	if r, err := filepath.EvalSymlinks(p); err == nil {
-		p = r
-	}
-	return filepath.Clean(p)
-}
-
 // mcpBrowserShutdown is the serve context's signal hook: SIGINT/SIGTERM
 // end it, so the server is closed (grant ended, browser stopped, sign-in
 // ask withdrawn) on a host's stop as on the client leaving. A test seam.
@@ -158,7 +88,7 @@ func serveMCPBrowser(ctx context.Context, database *db.DB, getenv func(string) s
 	ctx, stop := mcpBrowserShutdown(ctx)
 	defer stop()
 	// No session: the server still starts; every tool refuses without one.
-	sessionID, workbenchID, err := browserSession(ctx, database, getenv, cwd)
+	sessionID, workbenchID, err := agentbrowser.TerminalSession(ctx, database, getenv, cwd)
 	switch {
 	case err != nil:
 		fmt.Fprintf(stderr, "watchtower: reading terminal session %s: %v; the browser will not open\n",

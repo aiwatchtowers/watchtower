@@ -81,8 +81,10 @@ func SocketPath(dbPath string) string {
 }
 
 // GrantDir is the folder of one grant's large results and screenshots,
-// <db dir>/browser/grant-<id> (mode 0700). The Desktop creates, writes and
-// removes it; the CLI only reads the paths a response names.
+// <db dir>/browser/grant-<id> (mode 0700). The Desktop writes
+// screenshots and results over MaxLine there, the CLI the large results that
+// came inline; either creates it when missing. The Desktop removes it with
+// the grant, and a result the CLI finishes after that end it removes itself.
 func GrantDir(dbPath string, grantID int64) string {
 	return filepath.Join(filepath.Dir(dbPath), "browser", fmt.Sprintf("grant-%d", grantID))
 }

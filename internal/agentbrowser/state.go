@@ -110,15 +110,6 @@ func removeLeftovers(dir, prefix, keep string) error {
 	return nil
 }
 
-// withoutPath is err's cause without the path a *fs.PathError carries.
-func withoutPath(err error) error {
-	var pe *fs.PathError
-	if errors.As(err, &pe) {
-		return pe.Err
-	}
-	return err
-}
-
 // readExport reads the exported state at path (a regular file only) and
 // removes it; the state must be JSON.
 func readExport(path string) ([]byte, error) {
