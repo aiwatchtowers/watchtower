@@ -1170,6 +1170,7 @@ var Tables = map[string]TableSpec{
 	"browser_logins":            {Class: Never}, // agent browser saved cookies: private
 	"browser_sign_ins":          {Class: Never}, // agent browser sign-in asks
 	"browser_audit":             {Class: Never}, // agent browser ledger
+	"agent_browser_settings":    {Class: Never}, // agent browser in chats: the browser and its chats stay on the Mac
 	"session_messages":          {Class: Never}, // workbench sessions
 	"session_outside_touches":   {Class: Never}, // workbench sessions
 	"project_comments":          {Class: Never}, // board-only projects (PROJ-01)

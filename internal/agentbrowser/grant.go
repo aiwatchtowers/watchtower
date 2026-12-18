@@ -171,14 +171,19 @@ func (s *Server) fileAsk(in asks.Input, grantDomains []string) (int64, error) {
 		if grantDomains == nil {
 			return s.cfg.DB.InsertBrowserSigninTx(tx, id, s.now())
 		}
-		return s.cfg.DB.InsertBrowserGrantTx(tx, db.BrowserGrant{AskID: id, SessionID: s.cfg.SessionID,
-			ServerInstance: s.instance, Domains: grantDomains, CreatedAt: s.now()})
+		_, err = s.cfg.DB.InsertBrowserGrantTx(tx, db.BrowserGrant{AskID: id, InstanceKey: s.instanceKey(),
+			InstanceID: s.instance, Domains: grantDomains, CreatedAt: db.BrowserStamp(s.now())})
+		return err
 	})
 	if err != nil {
 		return 0, err
 	}
 	return id, nil
 }
+
+// instanceKey is this server's browser_grants.instance_key: its terminal
+// session's.
+func (s *Server) instanceKey() string { return fmt.Sprintf("session:%d", s.cfg.SessionID) }
 
 // endGrant marks the grant of askID ended. A failed write is remembered,
 // so this server never honours the grant again, and logged by id.
@@ -189,7 +194,7 @@ func (s *Server) endGrant(askID int64) {
 	// A fresh context: Close ends grants after its caller's may be gone.
 	ctx, cancel := context.WithTimeout(context.Background(), dbWriteTimeout)
 	defer cancel()
-	if err := s.cfg.DB.EndBrowserGrant(ctx, askID, s.now()); err != nil {
+	if err := s.cfg.DB.EndBrowserGrantOfAsk(ctx, askID, s.now()); err != nil {
 		s.logf("ending the grant of ask #%d: %v", askID, err)
 	}
 }
@@ -201,7 +206,7 @@ const dbWriteTimeout = 30 * time.Second
 // pendingGrant is this server's newest grant not ended, skipping one
 // whose end did not reach the database.
 func (s *Server) pendingGrant(ctx context.Context) (db.BrowserGrant, bool, error) {
-	g, ok, err := s.cfg.DB.PendingBrowserGrant(ctx, s.instance)
+	g, ok, err := s.cfg.DB.PendingBrowserGrant(ctx, s.instanceKey(), s.instance)
 	if err != nil || !ok {
 		return g, false, err
 	}

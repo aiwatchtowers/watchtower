@@ -3,7 +3,9 @@ package db
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -21,10 +23,19 @@ func newBrowserAsk(t *testing.T, d *DB) (wb, session, ask int64) {
 	return wb, session, ask
 }
 
-func insertTestGrant(t *testing.T, d *DB, g BrowserGrant) {
+func insertTestGrant(t *testing.T, d *DB, g BrowserGrant) int64 {
 	t.Helper()
-	require.NoError(t, d.WithTx(func(tx *sql.Tx) error { return d.InsertBrowserGrantTx(tx, g) }))
+	var id int64
+	require.NoError(t, d.WithTx(func(tx *sql.Tx) error {
+		var err error
+		id, err = d.InsertBrowserGrantTx(tx, g)
+		return err
+	}))
+	return id
 }
+
+// sessionKey is a workbench session's browser instance key.
+func sessionKey(session int64) string { return fmt.Sprintf("session:%d", session) }
 
 // The newer updated_at wins a domain's row; an older write changes nothing.
 func TestBrowserLogins_LastWriteWins(t *testing.T) {
@@ -98,8 +109,8 @@ func TestBrowserLogins_DomainCaseInsensitive(t *testing.T) {
 	require.Len(t, got, 1)
 
 	_, session, ask := newBrowserAsk(t, d)
-	insertTestGrant(t, d, BrowserGrant{AskID: ask, SessionID: session, ServerInstance: "inst-a", Domains: []string{"Example.ORG."}, CreatedAt: t0})
-	g, ok, err := d.PendingBrowserGrant(ctx, "inst-a")
+	insertTestGrant(t, d, BrowserGrant{AskID: ask, InstanceKey: sessionKey(session), InstanceID: "inst-a", Domains: []string{"Example.ORG."}, CreatedAt: BrowserStamp(t0)})
+	g, ok, err := d.PendingBrowserGrant(ctx, sessionKey(session), "inst-a")
 	require.NoError(t, err)
 	require.True(t, ok)
 	assert.Equal(t, []string{"example.org"}, g.Domains)
@@ -149,10 +160,11 @@ func TestBrowserLogins_IDNADomains(t *testing.T) {
 
 	_, session, ask := newBrowserAsk(t, d)
 	assert.Error(t, d.WithTx(func(tx *sql.Tx) error {
-		return d.InsertBrowserGrantTx(tx, BrowserGrant{AskID: ask, SessionID: session, ServerInstance: "inst-a", Domains: []string{"example.com", bad}, CreatedAt: now})
+		_, err := d.InsertBrowserGrantTx(tx, BrowserGrant{AskID: ask, InstanceKey: sessionKey(session), InstanceID: "inst-a", Domains: []string{"example.com", bad}, CreatedAt: BrowserStamp(now)})
+		return err
 	}), "a grant with an invalid domain is refused")
-	insertTestGrant(t, d, BrowserGrant{AskID: ask, SessionID: session, ServerInstance: "inst-a", Domains: []string{"\u0130.example"}, CreatedAt: now})
-	g, ok, err := d.PendingBrowserGrant(ctx, "inst-a")
+	insertTestGrant(t, d, BrowserGrant{AskID: ask, InstanceKey: sessionKey(session), InstanceID: "inst-a", Domains: []string{"\u0130.example"}, CreatedAt: BrowserStamp(now)})
+	g, ok, err := d.PendingBrowserGrant(ctx, sessionKey(session), "inst-a")
 	require.NoError(t, err)
 	require.True(t, ok)
 	assert.Equal(t, []string{"xn--i-9bb.example"}, g.Domains)
@@ -165,27 +177,27 @@ func TestBrowserGrants_PendingIsThisInstancesOpenRow(t *testing.T) {
 	wb, session, mine := newBrowserAsk(t, d)
 	theirs := mustInsertAsk(t, d, OwnerAsk{WorkbenchID: wb, SessionID: nullID(session), Kind: asks.KindQuestion, Title: "Another"})
 	at := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
-	insertTestGrant(t, d, BrowserGrant{AskID: mine, SessionID: session, ServerInstance: "inst-a", Domains: []string{"example.com", "example.org"}, CreatedAt: at})
-	insertTestGrant(t, d, BrowserGrant{AskID: theirs, SessionID: session, ServerInstance: "inst-b", Domains: []string{"example.net"}, CreatedAt: at})
+	mineID := insertTestGrant(t, d, BrowserGrant{AskID: mine, InstanceKey: sessionKey(session), InstanceID: "inst-a", Domains: []string{"example.com", "example.org"}, CreatedAt: BrowserStamp(at)})
+	insertTestGrant(t, d, BrowserGrant{AskID: theirs, InstanceKey: sessionKey(session), InstanceID: "inst-b", Domains: []string{"example.net"}, CreatedAt: BrowserStamp(at)})
 
-	g, ok, err := d.PendingBrowserGrant(ctx, "inst-a")
+	g, ok, err := d.PendingBrowserGrant(ctx, sessionKey(session), "inst-a")
 	require.NoError(t, err)
 	require.True(t, ok)
 	assert.Equal(t, mine, g.AskID)
-	assert.Equal(t, session, g.SessionID)
+	assert.Equal(t, sessionKey(session), g.InstanceKey)
 	assert.Equal(t, []string{"example.com", "example.org"}, g.Domains)
-	assert.True(t, g.CreatedAt.Equal(at))
-	assert.True(t, g.EndedAt.IsZero())
+	assert.Equal(t, BrowserStamp(at), g.CreatedAt)
+	assert.False(t, g.EndedAt.Valid)
 
-	_, ok, err = d.PendingBrowserGrant(ctx, "inst-c")
+	_, ok, err = d.PendingBrowserGrant(ctx, sessionKey(session), "inst-c")
 	require.NoError(t, err)
 	assert.False(t, ok, "no grant of another instance")
 
-	require.NoError(t, d.EndBrowserGrant(ctx, mine, at.Add(time.Hour)))
-	_, ok, err = d.PendingBrowserGrant(ctx, "inst-a")
+	require.NoError(t, d.EndBrowserGrant(ctx, mineID, at.Add(time.Hour)))
+	_, ok, err = d.PendingBrowserGrant(ctx, sessionKey(session), "inst-a")
 	require.NoError(t, err)
 	assert.False(t, ok, "an ended grant is not pending")
-	g, ok, err = d.PendingBrowserGrant(ctx, "inst-b")
+	g, ok, err = d.PendingBrowserGrant(ctx, sessionKey(session), "inst-b")
 	require.NoError(t, err)
 	require.True(t, ok)
 	assert.Equal(t, theirs, g.AskID)
@@ -201,7 +213,7 @@ func TestEndBrowserGrantWithdrawingAsk(t *testing.T) {
 	failing := mustInsertAsk(t, d, OwnerAsk{WorkbenchID: wb, SessionID: nullID(session), Kind: asks.KindQuestion, Title: "Failing"})
 	at := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
 	for _, id := range []int64{open, answered, failing} {
-		insertTestGrant(t, d, BrowserGrant{AskID: id, SessionID: session, ServerInstance: "inst-a", Domains: []string{"example.com"}, CreatedAt: at})
+		insertTestGrant(t, d, BrowserGrant{AskID: id, InstanceKey: sessionKey(session), InstanceID: "inst-a", Domains: []string{"example.com"}, CreatedAt: BrowserStamp(at)})
 	}
 	_, err := d.Exec(`UPDATE owner_asks SET status = 'answered', answer = 'Allow, no cookies' WHERE id = ?`, answered)
 	require.NoError(t, err)
@@ -239,9 +251,9 @@ func TestBrowserAudit_PerSession(t *testing.T) {
 	ctx := context.Background()
 	_, session, ask := newBrowserAsk(t, d)
 	at := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
-	require.NoError(t, d.InsertBrowserAudit(ctx, BrowserAuditRow{SessionID: session, AskID: ask, Tool: "browser_open", Host: "example.com", BytesOut: 120, OK: true, CreatedAt: at}))
-	require.NoError(t, d.InsertBrowserAudit(ctx, BrowserAuditRow{SessionID: session, Tool: "browser_read", OK: false, CreatedAt: at.Add(time.Second)}))
-	require.NoError(t, d.InsertBrowserAudit(ctx, BrowserAuditRow{SessionID: session + 1, Tool: "browser_open", OK: true, CreatedAt: at}))
+	require.NoError(t, d.InsertBrowserAudit(ctx, BrowserAuditRow{SessionID: session, AskID: ask, Tool: "browser_open", Host: "example.com", BytesOut: 120, OK: new(true), CreatedAt: at}))
+	require.NoError(t, d.InsertBrowserAudit(ctx, BrowserAuditRow{SessionID: session, Tool: "browser_read", OK: new(false), CreatedAt: at.Add(time.Second)}))
+	require.NoError(t, d.InsertBrowserAudit(ctx, BrowserAuditRow{SessionID: session + 1, Tool: "browser_open", OK: new(true), CreatedAt: at}))
 
 	rows, err := d.BrowserAudit(ctx, session)
 	require.NoError(t, err)
@@ -250,11 +262,11 @@ func TestBrowserAudit_PerSession(t *testing.T) {
 	assert.Equal(t, ask, rows[0].AskID)
 	assert.Equal(t, "example.com", rows[0].Host)
 	assert.Equal(t, int64(120), rows[0].BytesOut)
-	assert.True(t, rows[0].OK)
+	assert.Equal(t, new(true), rows[0].OK)
 	assert.True(t, rows[0].CreatedAt.Equal(at))
 	assert.Equal(t, "browser_read", rows[1].Tool)
 	assert.Zero(t, rows[1].AskID)
-	assert.False(t, rows[1].OK)
+	assert.Equal(t, new(false), rows[1].OK)
 }
 
 // An ask is a grant ask only with a browser_grants row; deleting the ask
@@ -264,7 +276,7 @@ func TestIsBrowserGrantAsk(t *testing.T) {
 	ctx := context.Background()
 	wb, session, grant := newBrowserAsk(t, d)
 	plain := mustInsertAsk(t, d, OwnerAsk{WorkbenchID: wb, SessionID: nullID(session), Kind: asks.KindQuestion, Title: "Plain"})
-	insertTestGrant(t, d, BrowserGrant{AskID: grant, SessionID: session, ServerInstance: "inst-a", Domains: []string{"example.com"}, CreatedAt: time.Now()})
+	insertTestGrant(t, d, BrowserGrant{AskID: grant, InstanceKey: sessionKey(session), InstanceID: "inst-a", Domains: []string{"example.com"}, CreatedAt: BrowserStamp(time.Now())})
 
 	signin := mustInsertAsk(t, d, OwnerAsk{WorkbenchID: wb, SessionID: nullID(session), Kind: asks.KindQuestion, Title: "Sign in"})
 	require.NoError(t, d.WithTx(func(tx *sql.Tx) error { return d.InsertBrowserSigninTx(tx, signin, time.Now()) }))
@@ -308,12 +320,13 @@ func TestBrowserStore_BusyWriteReturnsError(t *testing.T) {
 		"delete login": func() error { return writer.DeleteBrowserLogin(ctx, "example.com") },
 		"insert grant": func() error {
 			return writer.WithTx(func(tx *sql.Tx) error {
-				return writer.InsertBrowserGrantTx(tx, BrowserGrant{AskID: ask, SessionID: session, ServerInstance: "i", Domains: []string{"example.com"}, CreatedAt: now})
+				_, err := writer.InsertBrowserGrantTx(tx, BrowserGrant{AskID: ask, InstanceKey: sessionKey(session), InstanceID: "i", Domains: []string{"example.com"}, CreatedAt: BrowserStamp(now)})
+				return err
 			})
 		},
-		"end grant": func() error { return writer.EndBrowserGrant(ctx, ask, now) },
+		"end grant": func() error { return writer.EndBrowserGrant(ctx, 1, now) },
 		"insert audit": func() error {
-			return writer.InsertBrowserAudit(ctx, BrowserAuditRow{SessionID: session, Tool: "browser_open", OK: true, CreatedAt: now})
+			return writer.InsertBrowserAudit(ctx, BrowserAuditRow{SessionID: session, Tool: "browser_open", OK: new(true), CreatedAt: now})
 		},
 	}
 	for name, write := range writes {
@@ -397,4 +410,299 @@ func TestBrowserLogins_BatchAllOrNone(t *testing.T) {
 	}))
 	assert.Equal(t, 2, count())
 	require.NoError(t, d.UpsertBrowserLogins(ctx, nil))
+}
+
+func newBrowserCard(t *testing.T, d *DB) int64 {
+	t.Helper()
+	id, err := d.InsertAgentAction(AgentAction{Tool: "browser_grant", ArgsJSON: `{}`, ConversationID: 5})
+	require.NoError(t, err)
+	return id
+}
+
+// A grant belongs to an ask or a card, exactly one (00245's CHECK).
+func TestBrowserGrantsV2_ExactlyOneOfAskOrAction(t *testing.T) {
+	d := openTestDB(t)
+	_, session, ask := newBrowserAsk(t, d)
+	card := newBrowserCard(t, d)
+	now := BrowserStamp(time.Now())
+	insert := func(g BrowserGrant) error {
+		g.InstanceID, g.Domains, g.CreatedAt = "inst-a", []string{"example.com"}, now
+		return d.WithTx(func(tx *sql.Tx) error { _, err := d.InsertBrowserGrantTx(tx, g); return err })
+	}
+	require.Error(t, insert(BrowserGrant{AskID: ask, ActionID: card, InstanceKey: sessionKey(session)}), "both")
+	require.Error(t, insert(BrowserGrant{InstanceKey: sessionKey(session)}), "neither")
+	require.Error(t, insert(BrowserGrant{AskID: ask, InstanceKey: "workbench:1"}), "an instance key of no known kind")
+	require.NoError(t, insert(BrowserGrant{AskID: ask, InstanceKey: sessionKey(session)}))
+	require.NoError(t, insert(BrowserGrant{ActionID: card, InstanceKey: "chat:5"}))
+	wantRowCount(t, d, "browser_grants", 2)
+
+	g, ok, err := d.PendingBrowserGrant(context.Background(), "chat:5", "inst-a")
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.Equal(t, card, g.ActionID)
+	assert.Zero(t, g.AskID)
+	assert.Empty(t, g.GrantedDomains)
+	assert.Empty(t, g.CookieSource)
+	assert.Empty(t, g.GrantedAt)
+
+	_, err = d.Exec(`DELETE FROM agent_actions WHERE id = ?`, card)
+	require.NoError(t, err)
+	wantRowCount(t, d, "browser_grants", 1) // the card's grant cascades with it
+}
+
+// The upgrade keeps every old grant and audit row: a grant becomes its
+// session's key with its server instance as the instance id, keeps its ask
+// and is ended (no live instance survives); an ended one keeps its end.
+func TestBrowserGrantsV2_UpgradeEndsOldRows(t *testing.T) {
+	raw := openRawDBAtVersion(t, 244)
+	_, err := raw.Exec(`PRAGMA foreign_keys = OFF`) // the seeded grants' asks are not seeded
+	require.NoError(t, err)
+	_, err = raw.Exec(`INSERT INTO browser_grants (ask_id, session_id, server_instance, domains, created_at, ended_at) VALUES
+		(41, 7, 'x', '["example.com"]', '2026-12-12T10:00:00.000000000Z', NULL),
+		(42, 8, 'y', '["example.org"]', '2026-12-12T10:00:00.000000000Z', '2026-12-12T11:00:00.000000000Z')`)
+	require.NoError(t, err)
+	_, err = raw.Exec(`INSERT INTO browser_audit (id, session_id, ask_id, tool, host, bytes_out, ok, created_at)
+		VALUES (3, 7, 41, 'browser_open', 'example.com', 10, 1, '2026-12-12T10:00:00.000000000Z')`)
+	require.NoError(t, err)
+	_, err = raw.Exec(`PRAGMA foreign_keys = ON`)
+	require.NoError(t, err)
+
+	applyNextMigration(t, raw)
+
+	type row struct {
+		ask              int64
+		key, inst, ended string
+		action           sql.NullInt64
+	}
+	read := func(ask int64) row {
+		r := row{ask: ask}
+		require.NoError(t, raw.QueryRow(`SELECT instance_key, instance_id, ended_at, action_id FROM browser_grants WHERE ask_id = ?`, ask).
+			Scan(&r.key, &r.inst, &r.ended, &r.action))
+		return r
+	}
+	a := read(41)
+	assert.Equal(t, "session:7", a.key)
+	assert.Equal(t, "x", a.inst)
+	assert.NotEmpty(t, a.ended, "an open grant is ended by the upgrade")
+	assert.Len(t, a.ended, len(browserTimeLayout), "the end is a browser stamp")
+	assert.False(t, a.action.Valid)
+	b := read(42)
+	assert.Equal(t, "session:8", b.key)
+	assert.Equal(t, "2026-12-12T11:00:00.000000000Z", b.ended, "an ended grant keeps its end")
+
+	var ok sql.NullInt64
+	var conv sql.NullInt64
+	var host string
+	require.NoError(t, raw.QueryRow(`SELECT ok, conversation_id, host FROM browser_audit WHERE id = 3`).Scan(&ok, &conv, &host))
+	assert.Equal(t, sql.NullInt64{Int64: 1, Valid: true}, ok)
+	assert.False(t, conv.Valid)
+	assert.Equal(t, "example.com", host)
+}
+
+// Only the first reader of the answer writes the decision; an ended grant
+// never becomes granted (spec §15: end wins).
+func TestBrowserGrants_FirstReaderWins(t *testing.T) {
+	d := openTestDB(t)
+	ctx := context.Background()
+	wb, session, ask := newBrowserAsk(t, d)
+	at := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	id := insertTestGrant(t, d, BrowserGrant{AskID: ask, InstanceKey: sessionKey(session), InstanceID: "inst-a",
+		Domains: []string{"example.com", "example.org"}, CreatedAt: BrowserStamp(at)})
+
+	_, err := d.SetBrowserGrantDecision(ctx, id, []string{"example.com"}, "cookies", at)
+	require.Error(t, err, "an unknown cookie source")
+	_, err = d.SetBrowserGrantDecision(ctx, id, []string{"bad..example"}, "none", at)
+	require.Error(t, err, "an invalid granted domain")
+
+	var wg sync.WaitGroup
+	wins := make([]bool, 2)
+	for i, src := range []string{"logins", "chrome"} {
+		wg.Go(func() {
+			won, err := d.SetBrowserGrantDecision(ctx, id, []string{"Example.COM"}, src, at.Add(time.Minute))
+			assert.NoError(t, err)
+			wins[i] = won
+		})
+	}
+	wg.Wait()
+	assert.NotEqual(t, wins[0], wins[1], "exactly one reader writes the decision")
+	g, ok, err := d.PendingBrowserGrant(ctx, sessionKey(session), "inst-a")
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.Equal(t, []string{"example.com"}, g.GrantedDomains)
+	assert.Equal(t, map[bool]string{true: "logins", false: "chrome"}[wins[0]], g.CookieSource)
+	assert.Equal(t, BrowserStamp(at.Add(time.Minute)), g.GrantedAt)
+
+	other := mustInsertAsk(t, d, OwnerAsk{WorkbenchID: wb, SessionID: nullID(session), Kind: asks.KindQuestion, Title: "Again"})
+	ended := insertTestGrant(t, d, BrowserGrant{AskID: other, InstanceKey: sessionKey(session), InstanceID: "inst-a",
+		Domains: []string{"example.com"}, CreatedAt: BrowserStamp(at)})
+	require.NoError(t, d.EndBrowserGrant(ctx, ended, at.Add(time.Hour)))
+	won, err := d.SetBrowserGrantDecision(ctx, ended, []string{"example.com"}, "none", at.Add(2*time.Hour))
+	require.NoError(t, err)
+	assert.False(t, won, "an ended grant never becomes granted")
+	var grantedAt, endedAt string
+	require.NoError(t, d.QueryRow(`SELECT granted_at, ended_at FROM browser_grants WHERE id = ?`, ended).Scan(&grantedAt, &endedAt))
+	assert.Empty(t, grantedAt)
+	assert.Equal(t, BrowserStamp(at.Add(time.Hour)), endedAt)
+
+	require.NoError(t, d.EndBrowserGrant(ctx, ended, at.Add(3*time.Hour)))
+	require.NoError(t, d.QueryRow(`SELECT ended_at FROM browser_grants WHERE id = ?`, ended).Scan(&endedAt))
+	assert.Equal(t, BrowserStamp(at.Add(time.Hour)), endedAt, "an ended grant keeps its first end")
+}
+
+// Ending a chat's grant settles its card while it is pending, in one
+// transaction; an answered card keeps its status.
+func TestEndBrowserGrantWithdrawingAction(t *testing.T) {
+	d := openTestDB(t)
+	at := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	pending, answered := newBrowserCard(t, d), newBrowserCard(t, d)
+	for _, card := range []int64{pending, answered} {
+		insertTestGrant(t, d, BrowserGrant{ActionID: card, InstanceKey: "chat:5", InstanceID: "inst-a",
+			Domains: []string{"example.com"}, CreatedAt: BrowserStamp(at)})
+	}
+	_, err := d.Exec(`UPDATE agent_actions SET status = 'approved' WHERE id = ?`, answered)
+	require.NoError(t, err)
+	ended := func(card int64) bool {
+		var e sql.NullString
+		require.NoError(t, d.QueryRow(`SELECT ended_at FROM browser_grants WHERE action_id = ?`, card).Scan(&e))
+		return e.Valid
+	}
+
+	require.NoError(t, d.EndBrowserGrantWithdrawingAction(pending, at.Add(time.Hour)))
+	a, err := d.GetAgentAction(pending)
+	require.NoError(t, err)
+	assert.Equal(t, "failed", a.Status)
+	assert.Equal(t, BrowserGrantCardWithdrawn, a.Error)
+	assert.NotEmpty(t, a.DismissedAt, "a withdrawn card waits on nobody")
+	assert.True(t, ended(pending))
+
+	require.NoError(t, d.EndBrowserGrantWithdrawingAction(answered, at.Add(time.Hour)))
+	a, err = d.GetAgentAction(answered)
+	require.NoError(t, err)
+	assert.Equal(t, "approved", a.Status, "the owner's answer stays")
+	assert.True(t, ended(answered))
+}
+
+// The workbench switch is on for a workbench made before 00246 too, and
+// follows SetAgentBrowser.
+func TestProjectsAgentBrowser_DefaultOnForExisting(t *testing.T) {
+	raw := openRawDBAtVersion(t, 245)
+	_, err := raw.Exec(`INSERT INTO projects (id, name, folder_path) VALUES (9, 'acme', '/tmp/acme-wb')`)
+	require.NoError(t, err)
+	applyNextMigration(t, raw)
+	var on int
+	require.NoError(t, raw.QueryRow(`SELECT agent_browser FROM projects WHERE id = 9`).Scan(&on))
+	assert.Equal(t, 1, on)
+	_, err = raw.Exec(`UPDATE projects SET agent_browser = 2 WHERE id = 9`)
+	assert.Error(t, err, "the switch is 0 or 1")
+
+	d := openTestDB(t)
+	ctx := context.Background()
+	wb := newTestWorkbench(t, d)
+	got, err := d.AgentBrowserEnabled(ctx, wb)
+	require.NoError(t, err)
+	assert.True(t, got)
+	require.NoError(t, d.SetAgentBrowser(ctx, wb, false))
+	got, err = d.AgentBrowserEnabled(ctx, wb)
+	require.NoError(t, err)
+	assert.False(t, got)
+	require.NoError(t, d.SetAgentBrowser(ctx, wb, true))
+	got, err = d.AgentBrowserEnabled(ctx, wb)
+	require.NoError(t, err)
+	assert.True(t, got)
+
+	_, err = d.AgentBrowserEnabled(ctx, wb+100)
+	require.ErrorIs(t, err, ErrWorkbenchNotFound)
+	require.ErrorIs(t, d.SetAgentBrowser(ctx, wb+100, true), ErrWorkbenchNotFound)
+}
+
+// No row is on; the switch is one upserted row.
+func TestAgentBrowserInChats_DefaultOnAndToggle(t *testing.T) {
+	d := openTestDB(t)
+	ctx := context.Background()
+	on, err := d.AgentBrowserInChats(ctx)
+	require.NoError(t, err)
+	assert.True(t, on)
+	for range 2 {
+		require.NoError(t, d.SetAgentBrowserInChats(ctx, false))
+	}
+	on, err = d.AgentBrowserInChats(ctx)
+	require.NoError(t, err)
+	assert.False(t, on)
+	wantRowCount(t, d, "agent_browser_settings", 1)
+	require.NoError(t, d.SetAgentBrowserInChats(ctx, true))
+	on, err = d.AgentBrowserInChats(ctx)
+	require.NoError(t, err)
+	assert.True(t, on)
+	_, err = d.Exec(`INSERT INTO agent_browser_settings (id, chats) VALUES (2, 1)`)
+	assert.Error(t, err, "one row at most")
+}
+
+// A bound chat follows its workbench's switch only; an unbound chat follows
+// the chat switch (S6: one switch decides, never two).
+func TestChatSwitchFor_BoundFollowsWorkbenchOnly(t *testing.T) {
+	d := openTestDB(t)
+	ctx := context.Background()
+	wb, _, ask := newBrowserAsk(t, d)
+	chat := func(contextType, contextID any) int64 {
+		res, err := d.Exec(`INSERT INTO chat_conversations (context_type, context_id, created_at, updated_at) VALUES (?, ?, 1, 1)`,
+			contextType, contextID)
+		require.NoError(t, err)
+		id, err := res.LastInsertId()
+		require.NoError(t, err)
+		return id
+	}
+	bound := chat(chatContextAskExplain, fmt.Sprintf("%d:%d", wb, ask))
+	unbound := chat(nil, nil)
+	gone := chat(chatContextReviewer, fmt.Sprintf("%d:main", wb+100)) // its workbench was deleted
+	for _, tc := range []struct{ workbench, chats bool }{{true, false}, {false, true}, {true, true}, {false, false}} {
+		require.NoError(t, d.SetAgentBrowser(ctx, wb, tc.workbench))
+		require.NoError(t, d.SetAgentBrowserInChats(ctx, tc.chats))
+		for id, want := range map[int64]bool{bound: tc.workbench, unbound: tc.chats, gone: tc.chats} {
+			on, err := d.ChatSwitchFor(ctx, id)
+			require.NoError(t, err)
+			assert.Equal(t, want, on, "chat %d with %+v", id, tc)
+		}
+	}
+	on, err := d.ChatSwitchFor(ctx, unbound+100)
+	require.Error(t, err, "a chat that does not exist")
+	assert.False(t, on)
+}
+
+// A chat's audit row carries its conversation; a row inserted before the
+// call ends reads as unfinished (OK nil).
+func TestBrowserAudit_ConversationAndUnfinished(t *testing.T) {
+	d := openTestDB(t)
+	ctx := context.Background()
+	at := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	require.NoError(t, d.InsertBrowserAudit(ctx, BrowserAuditRow{ConversationID: 5, Tool: "open", Host: "example.com", CreatedAt: at}))
+	rows, err := d.BrowserAudit(ctx, 0)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.Nil(t, rows[0].OK)
+	assert.Equal(t, int64(5), rows[0].ConversationID)
+	assert.Zero(t, rows[0].AskID)
+	assert.Equal(t, "example.com", rows[0].Host)
+}
+
+// The Down goes back to the 00230 shapes and keeps what fits them: a
+// session's grant and audit row, an unfinished call as failed.
+func TestBrowserGrantsV2_Down(t *testing.T) {
+	d := openTestDB(t)
+	ctx := context.Background()
+	_, session, ask := newBrowserAsk(t, d)
+	at := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	insertTestGrant(t, d, BrowserGrant{AskID: ask, InstanceKey: sessionKey(session), InstanceID: "inst-a", Domains: []string{"example.com"}, CreatedAt: BrowserStamp(at)})
+	insertTestGrant(t, d, BrowserGrant{ActionID: newBrowserCard(t, d), InstanceKey: "chat:5", InstanceID: "inst-b", Domains: []string{"example.com"}, CreatedAt: BrowserStamp(at)})
+	require.NoError(t, d.InsertBrowserAudit(ctx, BrowserAuditRow{SessionID: session, Tool: "open", CreatedAt: at}))
+	require.NoError(t, d.InsertBrowserAudit(ctx, BrowserAuditRow{ConversationID: 5, Tool: "open", CreatedAt: at}))
+
+	require.NoError(t, gooseDownTo(d.DB, "migrations", 244))
+	var gotAsk, gotSession, ok int64
+	var instance string
+	require.NoError(t, d.QueryRow(`SELECT ask_id, session_id, server_instance FROM browser_grants`).Scan(&gotAsk, &gotSession, &instance))
+	assert.Equal(t, []any{ask, session, "inst-a"}, []any{gotAsk, gotSession, instance})
+	require.NoError(t, d.QueryRow(`SELECT session_id, ok FROM browser_audit`).Scan(&gotSession, &ok))
+	assert.Equal(t, []int64{session, 0}, []int64{gotSession, ok})
+	wantRowCount(t, d, "browser_grants", 1)
+	wantRowCount(t, d, "browser_audit", 1)
 }

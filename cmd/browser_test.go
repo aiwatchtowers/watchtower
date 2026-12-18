@@ -226,10 +226,10 @@ func TestBrowserLogPrintsAuditRowsOnly(t *testing.T) {
 	ctx := context.Background()
 	at := time.Date(2026, 12, 12, 10, 0, 0, 0, time.Local)
 	require.NoError(t, database.InsertBrowserAudit(ctx, db.BrowserAuditRow{SessionID: 42, AskID: 7001, Tool: "browser_read",
-		Host: "docs.example.com", BytesOut: 1234, OK: true, CreatedAt: at}))
+		Host: "docs.example.com", BytesOut: 1234, OK: new(true), CreatedAt: at}))
 	require.NoError(t, database.InsertBrowserAudit(ctx, db.BrowserAuditRow{SessionID: 42, AskID: 7001, Tool: "browser_navigate",
-		Host: "example.com", BytesOut: 0, OK: false, CreatedAt: at.Add(time.Second)}))
-	require.NoError(t, database.InsertBrowserAudit(ctx, db.BrowserAuditRow{SessionID: 43, Tool: "browser_open", Host: "acme.example.com", OK: true, CreatedAt: at}))
+		Host: "example.com", BytesOut: 0, OK: new(false), CreatedAt: at.Add(time.Second)}))
+	require.NoError(t, database.InsertBrowserAudit(ctx, db.BrowserAuditRow{SessionID: 43, Tool: "browser_open", Host: "acme.example.com", OK: new(true), CreatedAt: at}))
 
 	out, err := runBrowserCmd(t, "log", "--session", "42")
 	require.NoError(t, err, out)
@@ -239,6 +239,18 @@ func TestBrowserLogPrintsAuditRowsOnly(t *testing.T) {
 	assert.Equal(t, []string{"2026-12-12", "10:00:01", "browser_navigate", "example.com", "0", "failed"}, strings.Fields(lines[1]))
 	assert.NotContains(t, out, "7001", "the ask id is not printed")
 	assert.NotContains(t, out, "acme.example.com", "another session's rows are not printed")
+}
+
+// A call whose CLI died before it finished (ok NULL) prints as unfinished,
+// not as failed.
+func TestBrowserLogPrintsUnfinished(t *testing.T) {
+	database, _, _, _ := browserCLIFixture(t)
+	at := time.Date(2026, 12, 18, 10, 0, 0, 0, time.Local)
+	require.NoError(t, database.InsertBrowserAudit(context.Background(), db.BrowserAuditRow{SessionID: 42, Tool: "open",
+		Host: "example.com", CreatedAt: at}))
+	out, err := runBrowserCmd(t, "log", "--session", "42")
+	require.NoError(t, err, out)
+	assert.Equal(t, []string{"2026-12-18", "10:00:00", "open", "example.com", "0", "unfinished"}, strings.Fields(out))
 }
 
 func TestBrowserLogUnknownSession(t *testing.T) {

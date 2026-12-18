@@ -195,7 +195,7 @@ func TestOpenFilesOneAskBoundToTheSession(t *testing.T) {
 	assert.Equal(t, ts.ts, session)
 	assert.Equal(t, "question", kind)
 	assert.Equal(t, "agent", origin)
-	g, ok, err := ts.d.PendingBrowserGrant(context.Background(), ts.instance)
+	g, ok, err := ts.d.PendingBrowserGrant(context.Background(), ts.instanceKey(), ts.instance)
 	require.NoError(t, err)
 	require.True(t, ok)
 	assert.Equal(t, id, g.AskID)
@@ -431,7 +431,7 @@ func TestBROWSER01_GrantEndsWithTheBrowser(t *testing.T) {
 		ts.Close()
 		ts.st.waitAllGone(t)
 		assert.True(t, ts.ended(t, running))
-		_, ok, err := ts.d.PendingBrowserGrant(context.Background(), ts.instance)
+		_, ok, err := ts.d.PendingBrowserGrant(context.Background(), ts.instanceKey(), ts.instance)
 		require.NoError(t, err)
 		assert.False(t, ok)
 		assertNoOutputFiles(t, ts.cfg.OutputDir)
@@ -538,7 +538,7 @@ func TestBROWSER02_NavigateOutsideIsRefused(t *testing.T) {
 	last := rows[len(rows)-1]
 	assert.Equal(t, NavigateTool, last.Tool)
 	assert.Equal(t, "notexample.com", last.Host)
-	assert.False(t, last.OK)
+	assert.Equal(t, new(false), last.OK)
 }
 
 // BROWSER-02 / carry 3: a redirect off the grant sends the tab to
@@ -562,7 +562,7 @@ func TestBROWSER02_RedirectOutsideIsBlanked(t *testing.T) {
 	rows, err := ts.d.BrowserAudit(context.Background(), ts.ts)
 	require.NoError(t, err)
 	last := rows[len(rows)-1]
-	assert.False(t, last.OK)
+	assert.Equal(t, new(false), last.OK)
 	for _, r := range rows {
 		assert.NotContains(t, r.Host, "zqsecret")
 	}
@@ -608,9 +608,9 @@ func TestBROWSER03_OneAuditRowPerCallNoContent(t *testing.T) {
 		assert.Equal(t, ts.ts, r.SessionID)
 	}
 	assert.Equal(t, "example.com", rows[2].Host)
-	assert.True(t, rows[3].OK)
+	assert.Equal(t, new(true), rows[3].OK)
 	assert.Positive(t, rows[3].BytesOut)
-	assert.False(t, rows[4].OK)
+	assert.Equal(t, new(false), rows[4].OK)
 	var text int
 	require.NoError(t, ts.d.QueryRow(`SELECT COUNT(*) FROM browser_audit WHERE tool LIKE '%' || ? || '%' OR host LIKE '%' || ? || '%'`,
 		logcanary.Marker, logcanary.Marker).Scan(&text))
@@ -1219,7 +1219,7 @@ func TestSigninFailedSaveIsAnError(t *testing.T) {
 	require.NoError(t, err)
 	last := rows[len(rows)-1]
 	assert.Equal(t, toolLogin, last.Tool)
-	assert.False(t, last.OK)
+	assert.Equal(t, new(false), last.OK)
 }
 
 // Item 12: overlapping saved rows merge by age, the newest last, whatever
@@ -1285,7 +1285,7 @@ func TestCloseWaitsForTheCallInFlight(t *testing.T) {
 	require.NoError(t, err)
 	last := rows[len(rows)-1]
 	assert.Equal(t, "browser_read", last.Tool)
-	assert.False(t, last.OK)
+	assert.Equal(t, new(false), last.OK)
 	assertNoOutputFiles(t, ts.cfg.OutputDir)
 	assert.True(t, ts.ended(t, id))
 	assert.True(t, (<-done).IsError) // finished already, by contract
@@ -1305,7 +1305,7 @@ func TestAuditAfterCloseAndUnknownTool(t *testing.T) {
 	require.Len(t, rows, 2)
 	assert.Equal(t, "unknown", rows[0].Tool)
 	assert.Equal(t, "browser_read", rows[1].Tool)
-	assert.False(t, rows[1].OK)
+	assert.Equal(t, new(false), rows[1].OK)
 	ts.sink.AssertClean(t)
 }
 
@@ -1397,7 +1397,7 @@ func TestSigninFailureFailsTheNextCall(t *testing.T) {
 	require.NoError(t, err)
 	last := rows[len(rows)-1]
 	assert.Equal(t, "browser_read", last.Tool)
-	assert.False(t, last.OK)
+	assert.Equal(t, new(false), last.OK)
 
 	res = ts.call(t, "browser_read", nil)
 	require.False(t, res.IsError, "reported once: %s", resultText(res))
@@ -1425,7 +1425,7 @@ func TestCallQueuedAtCloseIsRefused(t *testing.T) {
 	require.NoError(t, err)
 	last := rows[len(rows)-1]
 	assert.Equal(t, "browser_click", last.Tool)
-	assert.False(t, last.OK)
+	assert.Equal(t, new(false), last.OK)
 	assert.Contains(t, resultText(<-second), "shutting down")
 	<-first
 	for _, c := range fc.callList() {
@@ -1518,7 +1518,7 @@ func TestCloseAfterSigninFailureStillCloses(t *testing.T) {
 	require.NoError(t, err)
 	last := rows[len(rows)-1]
 	assert.Equal(t, toolClose, last.Tool)
-	assert.False(t, last.OK)
+	assert.Equal(t, new(false), last.OK)
 
 	res = ts.call(t, toolClose, nil)
 	assert.NotContains(t, resultText(res), "not saved", "reported once")

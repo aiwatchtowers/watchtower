@@ -200,67 +200,158 @@ func (db *DB) DeleteBrowserLogin(ctx context.Context, domain string) error {
 	return nil
 }
 
-// BrowserGrant is a session's browser grant: the owner ask that asks for it,
-// filed by one browser server process (ServerInstance), which alone honours
-// it. EndedAt is zero while the grant lives.
+// BrowserStamp is t as browser rows store it (browserTimeLayout): fixed
+// width UTC, so stamps compare as text. Callers that fill a BrowserGrant's
+// CreatedAt use it.
+func BrowserStamp(t time.Time) string { return browserStamp(t) }
+
+// BrowserGrant is a browser grant (migration 00245): an owner ask of a
+// workbench session (AskID) or an agent_actions card of a chat (ActionID),
+// exactly one of them (0 = NULL), filed for one Desktop browser instance
+// (InstanceKey "session:N" / "chat:N", InstanceID its UUID), which alone
+// honours it. GrantedDomains, CookieSource and GrantedAt are the owner's
+// decision, set once by its first reader (SetBrowserGrantDecision);
+// SigninDomains are the hosts the owner allowed from the panel. Stamps are
+// BrowserStamp text; GrantedAt is "" until decided. EndedAt is NULL while
+// the grant lives.
 type BrowserGrant struct {
-	AskID          int64
-	SessionID      int64
-	ServerInstance string
-	Domains        []string
-	CreatedAt      time.Time
-	EndedAt        time.Time
+	ID, AskID, ActionID                    int64
+	InstanceKey, InstanceID                string
+	Domains, GrantedDomains, SigninDomains []string
+	CookieSource                           string
+	CreatedAt, GrantedAt                   string
+	EndedAt                                sql.NullString
 }
 
-// InsertBrowserGrantTx records g inside tx, the transaction that inserts its
-// ask, so the ask is never visible without its grant row (the Watchman
-// refusals key off that row). Its domains are stored as browserDomain; an
-// invalid one refuses the grant.
-func (db *DB) InsertBrowserGrantTx(tx *sql.Tx, g BrowserGrant) error {
-	keys := make([]string, len(g.Domains))
-	for i, d := range g.Domains {
+// BrowserCookieSources are the values of browser_grants.cookie_source a
+// decision may set ("" is the undecided row's).
+var BrowserCookieSources = []string{"logins", "chrome", "firefox", "none"}
+
+// browserDomainList is ds keyed as browserDomain, as stored JSON; what
+// names the list in an error.
+func browserDomainList(what string, ds []string) (string, error) {
+	keys := make([]string, len(ds))
+	for i, d := range ds {
 		k, err := browserDomain(d)
 		if err != nil {
-			return fmt.Errorf("inserting browser grant for ask #%d: %w", g.AskID, err)
+			return "", fmt.Errorf("%s: %w", what, err)
 		}
 		keys[i] = k
 	}
-	domains, err := json.Marshal(keys)
+	b, err := json.Marshal(keys)
 	if err != nil {
-		return fmt.Errorf("encoding grant domains: %w", err)
+		return "", fmt.Errorf("encoding %s: %w", what, err)
 	}
-	if _, err := tx.Exec(`INSERT INTO browser_grants (ask_id, session_id, server_instance, domains, created_at)
-		VALUES (?, ?, ?, ?, ?)`, g.AskID, g.SessionID, g.ServerInstance, string(domains), browserStamp(g.CreatedAt)); err != nil {
-		return fmt.Errorf("inserting browser grant for ask #%d: %w", g.AskID, err)
-	}
-	return nil
+	return string(b), nil
 }
 
-// PendingBrowserGrant is the newest grant of serverInstance that has not
-// ended; ok is false when there is none.
-func (db *DB) PendingBrowserGrant(ctx context.Context, serverInstance string) (g BrowserGrant, ok bool, err error) {
-	var domains, created string
-	err = db.QueryRowContext(ctx, `SELECT ask_id, session_id, server_instance, domains, created_at FROM browser_grants
-		WHERE server_instance = ? AND ended_at IS NULL ORDER BY ask_id DESC LIMIT 1`, serverInstance).
-		Scan(&g.AskID, &g.SessionID, &g.ServerInstance, &domains, &created)
+// InsertBrowserGrantTx records g inside tx, the transaction that inserts its
+// ask or card, so neither is ever visible without its grant row (the
+// Watchman refusals key off that row), and returns the grant's id. Its
+// domains are stored as browserDomain; an invalid one refuses the grant. A
+// grant with both or neither of AskID and ActionID is refused by the
+// table's CHECK.
+func (db *DB) InsertBrowserGrantTx(tx *sql.Tx, g BrowserGrant) (int64, error) {
+	domains, err := browserDomainList("grant domains", g.Domains)
+	if err != nil {
+		return 0, fmt.Errorf("inserting browser grant for %s: %w", g.InstanceKey, err)
+	}
+	ask := sql.NullInt64{Int64: g.AskID, Valid: g.AskID != 0}
+	action := sql.NullInt64{Int64: g.ActionID, Valid: g.ActionID != 0}
+	res, err := tx.Exec(`INSERT INTO browser_grants (ask_id, action_id, instance_key, instance_id, domains, created_at)
+		VALUES (?, ?, ?, ?, ?, ?)`, ask, action, g.InstanceKey, g.InstanceID, domains, g.CreatedAt)
+	if err != nil {
+		return 0, fmt.Errorf("inserting browser grant for %s: %w", g.InstanceKey, err)
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return 0, fmt.Errorf("inserting browser grant for %s: %w", g.InstanceKey, err)
+	}
+	return id, nil
+}
+
+const browserGrantColumns = `id, ask_id, action_id, instance_key, instance_id, domains, granted_domains,
+	signin_domains, cookie_source, created_at, granted_at, ended_at`
+
+func scanBrowserGrant(row interface{ Scan(dest ...any) error }) (BrowserGrant, error) {
+	var g BrowserGrant
+	var ask, action sql.NullInt64
+	var domains, granted, signin string
+	if err := row.Scan(&g.ID, &ask, &action, &g.InstanceKey, &g.InstanceID, &domains, &granted, &signin,
+		&g.CookieSource, &g.CreatedAt, &g.GrantedAt, &g.EndedAt); err != nil {
+		return BrowserGrant{}, err
+	}
+	g.AskID, g.ActionID = ask.Int64, action.Int64
+	for _, f := range []struct {
+		name string
+		raw  string
+		dst  *[]string
+	}{{"domains", domains, &g.Domains}, {"granted_domains", granted, &g.GrantedDomains}, {"signin_domains", signin, &g.SigninDomains}} {
+		if f.raw == "" {
+			continue
+		}
+		if err := json.Unmarshal([]byte(f.raw), f.dst); err != nil {
+			return BrowserGrant{}, fmt.Errorf("browser grant #%d: %s: %w", g.ID, f.name, err)
+		}
+	}
+	return g, nil
+}
+
+// PendingBrowserGrant is the newest grant of the instance (instanceKey and
+// instanceID) that has not ended; ok is false when there is none.
+func (db *DB) PendingBrowserGrant(ctx context.Context, instanceKey, instanceID string) (g BrowserGrant, ok bool, err error) {
+	g, err = scanBrowserGrant(db.QueryRowContext(ctx, `SELECT `+browserGrantColumns+` FROM browser_grants
+		WHERE instance_key = ? AND instance_id = ? AND ended_at IS NULL ORDER BY id DESC LIMIT 1`, instanceKey, instanceID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return BrowserGrant{}, false, nil
 	}
 	if err != nil {
 		return BrowserGrant{}, false, fmt.Errorf("reading pending browser grant: %w", err)
 	}
-	if err := json.Unmarshal([]byte(domains), &g.Domains); err != nil {
-		return BrowserGrant{}, false, fmt.Errorf("browser grant of ask #%d: domains: %w", g.AskID, err)
-	}
-	if g.CreatedAt, err = parseBrowserStamp(created); err != nil {
-		return BrowserGrant{}, false, err
-	}
 	return g, true, nil
 }
 
-// EndBrowserGrant marks the grant of askID ended at at; an ended grant keeps
-// its first end.
-func (db *DB) EndBrowserGrant(ctx context.Context, askID int64, at time.Time) error {
+// SetBrowserGrantDecision writes the owner's decision on grant id: the
+// domains allowed (stored as browserDomain; an invalid one refuses the
+// write), the cookie source (one of BrowserCookieSources) and when. Only the
+// first reader writes it: the update needs an empty granted_at and a NULL
+// ended_at, so false means another reader decided first or the grant ended (an
+// ended grant never becomes granted; spec §15), and the caller re-reads.
+func (db *DB) SetBrowserGrantDecision(ctx context.Context, id int64, granted []string, cookieSource string, at time.Time) (bool, error) {
+	if !slices.Contains(BrowserCookieSources, cookieSource) {
+		return false, fmt.Errorf("deciding browser grant #%d: cookie source %q", id, cookieSource)
+	}
+	domains, err := browserDomainList("granted domains", granted)
+	if err != nil {
+		return false, fmt.Errorf("deciding browser grant #%d: %w", id, err)
+	}
+	res, err := db.ExecContext(ctx, `UPDATE browser_grants SET granted_domains = ?, cookie_source = ?, granted_at = ?
+		WHERE id = ? AND granted_at = '' AND ended_at IS NULL`, domains, cookieSource, browserStamp(at), id)
+	if err != nil {
+		return false, fmt.Errorf("deciding browser grant #%d: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("deciding browser grant #%d: %w", id, err)
+	}
+	return n == 1, nil
+}
+
+// EndBrowserGrant marks grant id ended at at; an ended grant keeps its first
+// end.
+func (db *DB) EndBrowserGrant(ctx context.Context, id int64, at time.Time) error {
+	if _, err := db.ExecContext(ctx, `UPDATE browser_grants SET ended_at = ? WHERE id = ? AND ended_at IS NULL`,
+		browserStamp(at), id); err != nil {
+		return fmt.Errorf("ending browser grant #%d: %w", id, err)
+	}
+	return nil
+}
+
+// EndBrowserGrantOfAsk marks the grant of askID ended at at, as
+// EndBrowserGrant does by the grant's id. It serves the Chrome engine
+// (internal/agentbrowser), which keys its grants by ask, until that engine
+// goes.
+func (db *DB) EndBrowserGrantOfAsk(ctx context.Context, askID int64, at time.Time) error {
 	if _, err := db.ExecContext(ctx, `UPDATE browser_grants SET ended_at = ? WHERE ask_id = ? AND ended_at IS NULL`,
 		browserStamp(at), askID); err != nil {
 		return fmt.Errorf("ending browser grant of ask #%d: %w", askID, err)
@@ -285,6 +376,94 @@ func (db *DB) EndBrowserGrantWithdrawingAsk(workbenchID, askID int64, at time.Ti
 		}
 		return nil
 	})
+}
+
+// BrowserGrantCardWithdrawn is the error a chat's grant card carries once
+// its grant ended before the owner answered it.
+const BrowserGrantCardWithdrawn = "withdrawn: the browser grant ended before it was answered"
+
+// EndBrowserGrantWithdrawingAction is EndBrowserGrantWithdrawingAsk for a
+// chat's grant card: it ends actionID's grant and, in the same transaction,
+// settles the card while it is still pending (SettleAgentActionsTx, with
+// BrowserGrantCardWithdrawn), so it never waits on the owner for nothing; a
+// failure leaves both as they were. A card the owner already answered keeps
+// its status. The approval hook runs once the transaction committed.
+func (db *DB) EndBrowserGrantWithdrawingAction(actionID int64, at time.Time) error {
+	notify := func() {}
+	err := db.WithTx(func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`UPDATE browser_grants SET ended_at = ? WHERE action_id = ? AND ended_at IS NULL`,
+			browserStamp(at), actionID); err != nil {
+			return fmt.Errorf("ending browser grant of card #%d: %w", actionID, err)
+		}
+		_, n, err := db.SettleAgentActionsTx(tx, []int64{actionID}, []string{"pending"}, BrowserGrantCardWithdrawn)
+		if err != nil {
+			return fmt.Errorf("withdrawing card #%d: %w", actionID, err)
+		}
+		notify = n
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	notify()
+	return nil
+}
+
+// AgentBrowserEnabled reports workbench workbenchID's agent browser switch
+// (projects.agent_browser, on by default). A workbench that does not exist
+// is ErrWorkbenchNotFound: callers treat any error as off.
+func (db *DB) AgentBrowserEnabled(ctx context.Context, workbenchID int64) (bool, error) {
+	var on bool
+	err := db.QueryRowContext(ctx, `SELECT agent_browser FROM projects WHERE id = ?`, workbenchID).Scan(&on)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, fmt.Errorf("reading the agent browser switch of workbench #%d: %w", workbenchID, ErrWorkbenchNotFound)
+	}
+	if err != nil {
+		return false, fmt.Errorf("reading the agent browser switch of workbench #%d: %w", workbenchID, err)
+	}
+	return on, nil
+}
+
+// SetAgentBrowser turns workbench workbenchID's agent browser on or off. A
+// workbench that does not exist is ErrWorkbenchNotFound.
+func (db *DB) SetAgentBrowser(ctx context.Context, workbenchID int64, on bool) error {
+	res, err := db.ExecContext(ctx, `UPDATE projects SET agent_browser = ? WHERE id = ?`, on, workbenchID)
+	if err != nil {
+		return fmt.Errorf("setting the agent browser switch of workbench #%d: %w", workbenchID, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("setting the agent browser switch of workbench #%d: %w", workbenchID, err)
+	}
+	if n == 0 {
+		return fmt.Errorf("setting the agent browser switch of workbench #%d: %w", workbenchID, ErrWorkbenchNotFound)
+	}
+	return nil
+}
+
+// AgentBrowserInChats reports the workspace's "Agent browser in chats"
+// switch (agent_browser_settings.chats) for chats bound to no workbench; no
+// row is on.
+func (db *DB) AgentBrowserInChats(ctx context.Context) (bool, error) {
+	var on bool
+	err := db.QueryRowContext(ctx, `SELECT chats FROM agent_browser_settings WHERE id = 1`).Scan(&on)
+	if errors.Is(err, sql.ErrNoRows) {
+		return true, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("reading the agent browser in chats switch: %w", err)
+	}
+	return on, nil
+}
+
+// SetAgentBrowserInChats writes the "Agent browser in chats" switch (one row,
+// upserted). Last write wins.
+func (db *DB) SetAgentBrowserInChats(ctx context.Context, on bool) error {
+	if _, err := db.ExecContext(ctx, `INSERT INTO agent_browser_settings (id, chats) VALUES (1, ?)
+		ON CONFLICT(id) DO UPDATE SET chats = excluded.chats`, on); err != nil {
+		return fmt.Errorf("setting the agent browser in chats switch: %w", err)
+	}
+	return nil
 }
 
 // InsertBrowserSigninTx records askID, a browser_login sign-in ask, inside
@@ -334,24 +513,33 @@ func (db *DB) AskAnsweredByWatchman(ctx context.Context, askID int64) (bool, err
 	return yes, nil
 }
 
-// BrowserAuditRow is one agent browser tool call: ids and sizes only, never
-// page text or a URL's query string. AskID is 0 for a call outside a grant.
+// BrowserAuditRow is one agent browser call: ids and sizes only, never page
+// text or a URL's query string. AskID is 0 for a call outside a grant;
+// ConversationID is a chat's call (0 = NULL, a workbench session's). OK is
+// nil while the call runs: a CLI killed mid-call leaves it nil
+// ("unfinished").
 type BrowserAuditRow struct {
-	ID        int64
-	SessionID int64
-	AskID     int64
-	Tool      string
-	Host      string
-	BytesOut  int64
-	OK        bool
-	CreatedAt time.Time
+	ID             int64
+	SessionID      int64
+	ConversationID int64
+	AskID          int64
+	Tool           string
+	Host           string
+	BytesOut       int64
+	OK             *bool
+	CreatedAt      time.Time
 }
 
 // InsertBrowserAudit appends r in one statement.
 func (db *DB) InsertBrowserAudit(ctx context.Context, r BrowserAuditRow) error {
 	ask := sql.NullInt64{Int64: r.AskID, Valid: r.AskID != 0}
-	if _, err := db.ExecContext(ctx, `INSERT INTO browser_audit (session_id, ask_id, tool, host, bytes_out, ok, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?)`, r.SessionID, ask, r.Tool, r.Host, r.BytesOut, r.OK, browserStamp(r.CreatedAt)); err != nil {
+	conv := sql.NullInt64{Int64: r.ConversationID, Valid: r.ConversationID != 0}
+	var ok sql.NullBool
+	if r.OK != nil {
+		ok = sql.NullBool{Bool: *r.OK, Valid: true}
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO browser_audit (session_id, conversation_id, ask_id, tool, host, bytes_out, ok, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, r.SessionID, conv, ask, r.Tool, r.Host, r.BytesOut, ok, browserStamp(r.CreatedAt)); err != nil {
 		return fmt.Errorf("writing browser audit for session %d: %w", r.SessionID, err)
 	}
 	return nil
@@ -359,7 +547,7 @@ func (db *DB) InsertBrowserAudit(ctx context.Context, r BrowserAuditRow) error {
 
 // BrowserAudit returns the session's audit rows, oldest first.
 func (db *DB) BrowserAudit(ctx context.Context, sessionID int64) ([]BrowserAuditRow, error) {
-	rows, err := db.QueryContext(ctx, `SELECT id, session_id, ask_id, tool, host, bytes_out, ok, created_at
+	rows, err := db.QueryContext(ctx, `SELECT id, session_id, conversation_id, ask_id, tool, host, bytes_out, ok, created_at
 		FROM browser_audit WHERE session_id = ? ORDER BY id`, sessionID)
 	if err != nil {
 		return nil, fmt.Errorf("reading browser audit: %w", err)
@@ -368,12 +556,16 @@ func (db *DB) BrowserAudit(ctx context.Context, sessionID int64) ([]BrowserAudit
 	var out []BrowserAuditRow
 	for rows.Next() {
 		var r BrowserAuditRow
-		var ask sql.NullInt64
+		var ask, conv sql.NullInt64
+		var ok sql.NullBool
 		var at string
-		if err := rows.Scan(&r.ID, &r.SessionID, &ask, &r.Tool, &r.Host, &r.BytesOut, &r.OK, &at); err != nil {
+		if err := rows.Scan(&r.ID, &r.SessionID, &conv, &ask, &r.Tool, &r.Host, &r.BytesOut, &ok, &at); err != nil {
 			return nil, fmt.Errorf("scanning browser audit: %w", err)
 		}
-		r.AskID = ask.Int64
+		r.AskID, r.ConversationID = ask.Int64, conv.Int64
+		if ok.Valid {
+			r.OK = new(ok.Bool)
+		}
 		if r.CreatedAt, err = parseBrowserStamp(at); err != nil {
 			return nil, err
 		}
