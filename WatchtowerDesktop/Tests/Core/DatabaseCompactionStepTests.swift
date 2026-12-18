@@ -285,7 +285,7 @@ final class DatabaseCompactionStepTests: XCTestCase {
                 calls.append("stopDaemon")
                 await box.step?.terminateForQuit()
             },
-            sleep: { _ in },
+            sleep: { await LaunchStepSleeper.instant($0) },
             log: { _ in }
         )
         box.step = step

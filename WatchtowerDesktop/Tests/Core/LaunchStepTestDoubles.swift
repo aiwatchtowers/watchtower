@@ -142,4 +142,13 @@ final class LaunchStepSleeper: @unchecked Sendable {
         let all = lock.withLock { defer { pending = [] }; return pending }
         all.forEach { $0.resume() }
     }
+
+    /// A sleep that takes no time but still suspends. The steps' tickers
+    /// loop on `sleep` while the child runs; a sleep that returns without
+    /// suspending can run inline on the main actor, so the ticker never
+    /// gives the main actor back to the run that would cancel it (a
+    /// livelock).
+    static func instant(_: Duration) async {
+        await Task.yield()
+    }
 }

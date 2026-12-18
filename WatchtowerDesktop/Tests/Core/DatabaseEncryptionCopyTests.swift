@@ -76,8 +76,10 @@ final class DatabaseEncryptionCopyTests: XCTestCase {
             "Delete 2 plaintext backups (900 MB)…"
         )
         XCTAssertEqual(
-            DatabaseEncryptionCopy.deleteCopiesButton(count: 1, bytes: 4_096, size: enUS),
-            "Delete 1 plaintext backups (4 KB)…"
+            // Megabytes: the decimal byte-count style spells kilobytes
+            // "kB", not the "KB" this case once expected.
+            DatabaseEncryptionCopy.deleteCopiesButton(count: 1, bytes: 4_000_000, size: enUS),
+            "Delete 1 plaintext backups (4 MB)…"
         )
         XCTAssertEqual(DatabaseEncryptionCopy.deleteConfirmTitle(count: 2), "Delete 2 plaintext backups?")
         XCTAssertEqual(DatabaseEncryptionCopy.deleteConfirmTitle(count: 1), "Delete 1 plaintext backups?", "spec §6.5's wording for every count")
