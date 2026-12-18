@@ -4,29 +4,41 @@
 > Modifying or weakening the protecting test requires explicit approval
 > from @Vadym.
 >
-> AI assistant: when working in `internal/agentbrowser/`, `internal/db/browser.go`,
-> the `browser_*` tables' migration, `cmd/browser.go`, `cmd/mcp_browser.go`,
-> `internal/devpack/browser.go`, or the grant-ask refusals in `internal/orchestrator`
-> and `internal/watchmanact`, read this file first. Any proposed change that would
+> AI assistant: when working in `internal/agentbrowser/`, `internal/browserwire/`,
+> `internal/db/browser.go`, the `browser_*` tables' migrations, `cmd/browser.go`,
+> `cmd/browser_verbs.go`, `internal/tools/browser_request.go`, `internal/devpack/browser.go`,
+> the Desktop's `WatchtowerDesktop/Sources/Services/AgentBrowser/`, or the grant-ask
+> refusals in `internal/orchestrator` and `internal/watchmanact`, read this file first. Any proposed change that would
 > break a guard test or remove a contract must be raised as a question before touching code.
 
-**Module:** `internal/agentbrowser/` + `internal/db/browser.go` + `internal/db/migrations/00230_agent_browser.sql` + `internal/db/migrations/00231_browser_sign_ins.sql` + `cmd/browser.go` + `cmd/mcp_browser.go` + `internal/devpack/browser.go` + the grant refusals in `internal/orchestrator/` (`answer_ask`) and `internal/watchmanact/` (`handle`)
+**Module:** `WatchtowerDesktop/Sources/Services/AgentBrowser/` (the browser: a WebKit view in the Desktop, its grants' end and its boundary) + `internal/agentbrowser/` (the verbs, the grant reader, the audit) + `internal/browserwire/` (the socket between them) + `internal/db/browser.go` + `internal/db/migrations/00230_agent_browser.sql` + `internal/db/migrations/00231_browser_sign_ins.sql` + `internal/db/migrations/00245_browser_grants_v2.sql` + `internal/db/migrations/00246_projects_agent_browser.sql` + `cmd/browser.go` + `cmd/browser_verbs.go` + `internal/tools/browser_request.go` + `internal/devpack/browser.go` + the grant refusals in `internal/orchestrator/` (`answer_ask`) and `internal/watchmanact/` (`handle`)
 **Last full audit:** 2026-12-13
 
-Feature note: [docs/features/agent-browser.md](../features/agent-browser.md). Spec: `docs/superpowers/specs/2026-12-12-agent-browser-design.md`.
+Feature note: [docs/features/agent-browser.md](../features/agent-browser.md). Spec: `docs/superpowers/specs/2026-12-18-webkit-agent-browser-design.md` (the engine, the grants' end, the verbs), on top of `docs/superpowers/specs/2026-12-12-agent-browser-design.md`.
 
-## BROWSER-01 — A grant lives only as long as the server instance that filed it
+## BROWSER-01 — A grant lives only as long as the browser instance it was filed for
 
 **Status:** Enforced
 
-**Observable:** `browser_open` honours only the `browser_grants` row whose `server_instance` is this server process's random id. `browser_close`, the MCP server exiting (`Server.Close`) or the session ending marks the row ended and stops the browser. `Server.Close` withdraws a grant ask the owner has not answered yet, in the transaction that ends its grant (a failure leaves both as they were), and leaves an answered one (status and answer) as it is. A restarted server or a new run files a new ask; an old answer never starts a browser.
+**Observable:** The Desktop keeps one browser per session or chat (`session:N`, `chat:N`), and every browser it opens has a random id of its own. A `watchtower browser` verb honours only the `browser_grants` row whose `instance_id` is the id of the caller's current browser. The Desktop ends the row and closes the browser when the owner presses Stop, the session ends, the chat is deleted, the agent browser is switched off, or the page crashes twice within a minute; a newer grant put in force ends the older rows of the same browser. Watchtower closing stops every browser, and the next start ends every row left open, since no browser of theirs lives. The browser closes first: an end the database refused is tried again, and a closed browser loads nothing meanwhile. Ending a row withdraws a grant ask the owner has not answered yet (in a chat: closes its card) in the same transaction (a failure leaves both as they were), and leaves an answered one (status and answer) as it is. An end is final: an answer written after it grants nothing. The CLI ends only a row that was never granted. A new browser needs a new ask; an old answer never starts a browser.
 
-**Why locked:** The owner grants access for one run (D5). A grant that outlives its server would let a later, unrelated run use it.
+**Why locked:** The owner grants access for one run (D5). A grant that outlives its browser would let a later, unrelated run use it.
 
 **Test guards:**
-- `internal/agentbrowser/session_test.go::TestBROWSER01_GrantEndsWithTheBrowser`
 - `internal/agentbrowser/client_test.go::TestBROWSER01_GrantNotHonouredForAnotherInstance`
 - `internal/db/browser_test.go::TestBrowserGrants_PendingIsThisInstancesOpenRow`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserHostSweepTests.swift::testSweepEndsRowsOfDeadInstances`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserHostSweepTests.swift::testRestartEndsTheGrantsOfTheLastRun`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserHostSweepTests.swift::testFailedEndIsTriedAgain`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserHostSweepTests.swift::testEndAndWithdrawalAreOneTransaction`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserHostSweepTests.swift::testSecondEndChangesNothing`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserHostSweepTests.swift::testEndWinsOverTheAnswer`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserInstanceLifecycleTests.swift::testSessionEndEndsGrant`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserInstanceLifecycleTests.swift::testDeletedChatEndsGrant`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserInstanceLifecycleTests.swift::testSwitchOffClosesInstances`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserInstanceLifecycleTests.swift::testCrashTwiceEnds`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserHostReplaceTests.swift::testReplacementEndsTheOldGrant`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserBoundaryGrantTests.swift::testNothingLoadsAfterTheEnd`
 
 **Locked since:** 2026-12-13
 
@@ -34,23 +46,46 @@ Feature note: [docs/features/agent-browser.md](../features/agent-browser.md). Sp
 
 **Status:** Enforced
 
-**Observable:** A grant covers a registrable domain and its subdomains; an IP address is refused, only default ports pass. `browser_navigate` to a host outside the grant (an IP literal included) is refused before the child sees it. After every tool the URL of every tab is checked through the tab list (no page JavaScript); a tab off the grant, with an empty URL, or with a title or URL that cannot be read safely goes to `about:blank`, and the tool returns an error naming the host with an audit row `ok=0`. A tab list that cannot be shown complete (a line that is no tab, tabs out of order, a tab line outside the list, an Open tabs section that disagrees) is unknown: the current tab goes to `about:blank`, and a list still unreadable after that stops the browser. Every child of a grant (the headless browser, the sign-in window, the reload after Done) starts with Chrome's `--host-resolver-rules` resolving only the granted domains and their subdomains, and `--no-proxy-server`; a grant never widens while a child runs. An IP literal skips the rules and is refused in a tab and a navigation only. A Mac that needs a proxy to reach the web cannot use the agent browser in v1. A `](` in a dialog message or the page title leaves a complete list readable unless the line is shaped like a split tab line's tail. A crash recovery returns only to a page the grant check passed.
+**Observable:** A grant covers a registrable domain and its subdomains; an IP address is refused, only default ports pass. `watchtower browser open` with a host outside the grant (an IP literal included) is refused before the Desktop is asked to load it. In the browser two layers hold the same line, whoever starts the request: the agent, the page or the owner.
 
-**Why locked:** `--allowed-origins` of `@playwright/mcp` is not a security boundary and ignores redirects; this check is the boundary (D4).
+- **Content rules** (a `WKContentRuleList` per grant) block every request and let back in only `http(s)` and `ws(s)` addresses of the granted domains and their subdomains on the default ports, plus `data:`, `blob:` and `about:`, which contact nobody. They stop subresources, fetch, WebSocket, workers, frames, forms and redirects before a connection is made, an IP literal included. Before macOS 27, where WebKit is not known to check a playlist's segments, media does not load at all.
+- **The navigation delegate** refuses every document outside the grant: an address, a server redirect, a script's `location`, a meta refresh, a click, the owner's included, a form, a frame, and every scheme but `http(s)` and `about:blank`. In the main frame the built-in blocked page, which names the host as plain text, takes the page's place. An address the app itself opens is judged before WebKit gets it. A popup never opens a window: an allowed address opens in the same view, any other is refused and the page stays.
+
+A verb that ends on an address outside the grant returns an error (`outside_grant`) naming the host (on an open sign-in page: that the page is the owner's), with an audit row `ok=0`.
+
+The Desktop takes the domains from the grant's row in the database, never from the socket. Nothing loads before a grant is in force or after its end, and rules that cannot be made or compiled fail closed: no grant goes in force. The domains of a grant in force never widen; more hosts need a newer grant. Service and shared workers, WebTransport, WebRTC and link preconnect, which could pass the rules, are off. A reload after a crash opens only the last page inside the grant, under the same two layers.
+
+One exception, the owner's alone: a host the owner allowed for signing in (never an IP literal or a public suffix) loads while a sign-in is open, and never for the agent's own navigations. It is not part of the grant, and closing the sign-in ends its page and blocks it again.
+
+**Why locked:** The agent acts with the owner's logins; outside the grant a page could lead it, and what it has read, anywhere. The engine has no allowlist of its own, so these two layers are the boundary (D4). The delegate sees no subresource, and the rules alone show no blocked page, so both stay.
 
 **Test guards:**
 - `internal/agentbrowser/allowlist_test.go::TestBROWSER02_DomainAllowed`
-- `internal/agentbrowser/session_test.go::TestBROWSER02_NavigateOutsideIsRefused`
-- `internal/agentbrowser/session_test.go::TestBROWSER02_RedirectOutsideIsBlanked`
-- `internal/agentbrowser/tools_test.go::TestGrantCheckBlanksEveryOffGrantTab`
-- `internal/agentbrowser/tools_test.go::TestTabURLsListPopups`
-- `internal/agentbrowser/tools_test.go::TestBROWSER02_MultiLineTitleFailsClosed`
-- `internal/agentbrowser/child_test.go::TestBROWSER02_ChildResolvesOnlyGrantedDomains`
-- `internal/agentbrowser/session_test.go::TestBROWSER02_GrantChildrenResolveOnlyItsDomains`
 - `internal/agentbrowser/allowlist_test.go::TestBROWSER02_IPLiteralsRefused`
-- `internal/agentbrowser/child_test.go::TestBROWSER02_RecoveryNeverReturnsToAnUncheckedPage`
-- `internal/agentbrowser/tools_test.go::TestBROWSER02_LayerVerifiesThePageRecoveryReturnsTo`
-- `internal/agentbrowser/tools_test.go::TestBROWSER02_DialogTextKeepsTheTabListReadable`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserBoundaryTests.swift::testNavigateOutsideRefused`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserBoundaryTests.swift::testOtherPortRefused`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserBoundaryTests.swift::testRedirectOutsideBlocked`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserBoundaryTests.swift::testJSLocationOutsideBlocked`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserBoundaryTests.swift::testMetaRefreshOutsideBlocked`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserBoundaryTests.swift::testOwnerClickOutsideBlocked`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserBoundaryTests.swift::testFormPostOutsideBlocked`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserBoundaryTests.swift::testFrameOutsideBlocked`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserBoundaryTests.swift::testNonHTTPSchemeRefused`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserBoundaryTests.swift::testBlockedPageShowsTheHostAsText`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserBoundaryTests.swift::testSubresourceOutsideBlocked`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserBoundaryTests.swift::testRuleListCompiledFromDatabaseNotSocket`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserBoundaryTests.swift::testPopupNeverOpensWindow`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserBoundaryTests.swift::testPopupOutsideRefused`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserBoundaryTests.swift::testRulesAloneStopEveryPath`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserBoundaryTests.swift::testSideDoorsAreClosed`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserBoundaryGrantTests.swift::testNothingLoadsBeforeAGrant`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserBoundaryGrantTests.swift::testFailedFirstInstallLeavesTheBrowserClosed`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserBoundaryGrantTests.swift::testReplacementTakesTheNewDomains`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserBoundaryGrantTests.swift::testCrashReloadsInsideTheBoundary`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserInstanceLifecycleTests.swift::testCrashOnceReloads`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserBoundarySigninTests.swift::testAllowRefusesIPLiteral`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserBoundarySigninTests.swift::testAgentOpenOfSigninHostRefused`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserBoundarySigninTests.swift::testSigninHostClosedWhenWheelReturns`
 
 **Locked since:** 2026-12-13
 
@@ -58,7 +93,7 @@ Feature note: [docs/features/agent-browser.md](../features/agent-browser.md). Sp
 
 **Status:** Enforced
 
-**Observable:** Every browser tool call writes one `browser_audit` row (one exception: a call whose arguments are not a JSON object is refused before dispatch and writes no row) (`session_id`, the grant's `ask_id`, `tool`, `host`, `bytes_out`, `ok`, `created_at`). No page text, no URL path or query string, no cookie lands in the row or in the server's logs. `watchtower browser log --session N` prints time, tool, host, bytes and ok, nothing else.
+**Observable:** Every `watchtower browser` verb call (`open`, `read`, `act`, `eval`, `screenshot`, `login`) of a session or chat that has the browser writes one `browser_audit` row (`session_id` or `conversation_id`, the grant's `ask_id`, `tool`, `host`, `bytes_out`, `ok`, `created_at`). A refused call has its row too, bad arguments included (`ok=0`). The only calls without one never become a verb call: the command line names no known verb or the wrong number of arguments, or the caller is no such session or chat; they are refused and reach no browser. The row of a call that reaches a grant is written with `ok=NULL` before the browser is asked, and a call whose row cannot be written does not run; `ok` and `bytes_out` follow once, when the call ends. A call whose process was stopped, or whose Desktop closed, leaves its row at `ok=NULL`, and the log prints it as "unfinished", never as done. A host the owner allows for signing in gets a row of its own (`tool` `owner_allow`, written by the Desktop in the transaction that keeps the host). No page text, no URL path or query string, no script, no typed text and no cookie lands in the row or in the logs. `watchtower browser log --session N` (or `--chat N`) prints time, tool, host, bytes and ok, failed or unfinished, nothing else.
 
 **Why locked:** The audit log is how the owner sees what an agent did inside the allowlist (the accepted risk of D4); the database and logs can travel in support bundles (FILES-01).
 
@@ -66,7 +101,12 @@ Feature note: [docs/features/agent-browser.md](../features/agent-browser.md). Sp
 - `internal/agentbrowser/audit_test.go::TestBROWSER03_OneAuditRowPerCallNoContent`
 - `internal/agentbrowser/client_test.go::TestFILES01_AgentBrowser`
 - `cmd/browser_test.go::TestBrowserLogPrintsAuditRowsOnly`
-- `cmd/mcp_browser_test.go::TestBrowserMCPServeNonObjectArgumentsAreAnError` (the exception)
+- `internal/agentbrowser/audit_test.go::TestBrowserAudit_UnfinishedRow`
+- `internal/agentbrowser/audit_test.go::TestBrowserAudit_NoRowNoCall`
+- `cmd/browser_test.go::TestBrowserLogPrintsUnfinished`
+- `internal/agentbrowser/client_test.go::TestBrowserVerbs_BadArgs` (one row per call of a known verb; the exception)
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserBoundarySigninTests.swift::testAllowIsKeptAndAudited`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserBoundarySigninTests.swift::testFailedAuditKeepsNothing`
 
 **Locked since:** 2026-12-13
 
@@ -85,8 +125,7 @@ Feature note: [docs/features/agent-browser.md](../features/agent-browser.md). Sp
 - `internal/watchmanact/twin_browser_test.go::TestBROWSER04_CheckErrorFailsClosed`
 - `internal/watchmanact/twin_browser_test.go::TestBROWSER04_OwnerAnswersBeforeGrantPark`
 - `internal/watchmanact/twin_browser_test.go::TestBROWSER04_HandoverBesideTwinAnswerParks`
-- `internal/agentbrowser/session_test.go::TestBROWSER04_ReaderRejectsWatchmanAnswer`
-- `internal/agentbrowser/grant_test.go::TestBROWSER04_VerbsRejectWatchmanAnswer`
+- `internal/agentbrowser/grant_test.go::TestBROWSER04_ReaderRejectsWatchmanAnswer`
 - `internal/agentbrowser/request_test.go::TestBROWSER04_ChatCardWatchmanAnswerRejected`
 - `internal/tools/browser_request_test.go::TestBROWSER04_UnmarkedCardAnswerRefused`
 - `internal/tools/browser_request_test.go::TestBROWSER04_OddlyCasedMarkIsNotOverwritten`
@@ -125,3 +164,4 @@ Feature note: [docs/features/agent-browser.md](../features/agent-browser.md). Sp
 - 2026-12-18 (#3215 T9 review): BROWSER-04: a card answer without the owner's mark is refused at approve, the card stays pending; guard added `TestBROWSER04_UnmarkedCardAnswerRefused`.
 - 2026-12-18 (#3215 T9 review, round 2): BROWSER-04: the mark's key counts in any case, as `encoding/json` reads it; guard added `TestBROWSER04_OddlyCasedMarkIsNotOverwritten`.
 - 2026-12-18 (#3215 T9b): BROWSER-04: the owner's linked phone answers a `browser_grant` card through `chat_action_answer`, the third entry point that adds the mark; a `browser_signin` card can only be cancelled there. Guards added `TestChatActionAnswer_GrantAnswerIsTheOwners`, `TestChatActionAnswer_RefusesABadBrowserAnswer`, `TestChatActionAnswer_OldPhoneApproveGrantsNothing`. No guard relaxed or renamed.
+- 2026-12-19 (#3215 T12, spec `docs/superpowers/specs/2026-12-18-webkit-agent-browser-design.md` §16): the Chrome engine is gone; header, BROWSER-01, BROWSER-02 and BROWSER-03 say how the WebKit engine keeps the same promises. Removed guards and what holds their promise now. BROWSER-01: `TestBROWSER01_GrantEndsWithTheBrowser` → `TestBROWSER01_GrantNotHonouredForAnotherInstance`, `testSweepEndsRowsOfDeadInstances`, `testRestartEndsTheGrantsOfTheLastRun`, `testSessionEndEndsGrant`, `testFailedEndIsTriedAgain` (Stop), `testEndAndWithdrawalAreOneTransaction`, `testSecondEndChangesNothing`. BROWSER-02: `TestBROWSER02_NavigateOutsideIsRefused` → `testNavigateOutsideRefused`; `TestBROWSER02_RedirectOutsideIsBlanked` → `testRedirectOutsideBlocked`; `TestBROWSER02_ChildResolvesOnlyGrantedDomains` and `TestBROWSER02_GrantChildrenResolveOnlyItsDomains` → `testSubresourceOutsideBlocked`, `testRuleListCompiledFromDatabaseNotSocket`, `testReplacementTakesTheNewDomains`; `TestGrantCheckBlanksEveryOffGrantTab` and `TestTabURLsListPopups` → `testPopupNeverOpensWindow`, `testPopupOutsideRefused`; `TestBROWSER02_RecoveryNeverReturnsToAnUncheckedPage` and `TestBROWSER02_LayerVerifiesThePageRecoveryReturnsTo` → `testCrashOnceReloads`, `testCrashReloadsInsideTheBoundary`; `TestBROWSER02_MultiLineTitleFailsClosed` and `TestBROWSER02_DialogTextKeepsTheTabListReadable` went with the tab-list text they read: one view has no such list, the boundary reads no page text, and what stays of "fails closed" is `testFailedFirstInstallLeavesTheBrowserClosed`. BROWSER-03: `TestBrowserMCPServeNonObjectArgumentsAreAnError` → `TestBrowserVerbs_BadArgs` (there is no JSON call left; bad arguments now write a row). BROWSER-04: `TestBROWSER04_ReaderRejectsWatchmanAnswer` moved from `session_test.go` to `grant_test.go`, and is the former `TestBROWSER04_VerbsRejectWatchmanAnswer` under the older name, assertions kept. The other Swift guards and `TestBrowserAudit_UnfinishedRow`, `TestBrowserAudit_NoRowNoCall`, `TestBrowserLogPrintsUnfinished` are additions.
