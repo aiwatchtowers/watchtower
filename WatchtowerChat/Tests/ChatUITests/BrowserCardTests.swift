@@ -115,6 +115,27 @@ final class BrowserCardTests: XCTestCase {
                              height(action, sites: Self.hosts(40).joined(separator: ", ")))
     }
 
+    /// While the editor is open its list, the one Allow sends, is the only one on the card; closing it brings the asked
+    /// sites back whole. Where the editor is not offered, or the card has settled, an unsent edit hides nothing.
+    func testOpenEditorIsTheOnlyListOnTheCard() throws {
+        let hosts = Self.hosts(40)
+        let asked = AgentActionCard.BuiltinLine(.plain, hosts.joined(separator: ", "))
+        let reason = AgentActionCard.BuiltinLine(.secondary, "“check the invoice export”")
+        let action = try grant(hosts: hosts)
+        XCTAssertEqual(shownLines(action, sites: "example.net"), [reason], "open")
+        XCTAssertEqual(shownLines(action, sites: ""), [reason], "open and emptied")
+        XCTAssertEqual(shownLines(action, sites: nil), [asked, reason], "closed")
+        var noted = mac()
+        noted.state = { _ in ChatApprovalState(showsButtons: true, canAnswer: true, line: nil, approveNote: "Not from here") }
+        XCTAssertEqual(shownLines(action, sites: "example.net", noted), [asked, reason], "no editor offered")
+
+        let allowed = ChatAgentAction(
+            id: 5, tool: "browser_grant",
+            argsJSON: #"{"hosts":["app.example.com"],"answer":{"answers":[{"labels":["x"],"other":"example.net"}]}}"#,
+            status: "applied")
+        XCTAssertEqual(shownLines(allowed, sites: "example.org").first, .init(.plain, "example.net"), "the sites allowed")
+    }
+
     /// The cookie options also give the saved logins; the card says so itself, since a phone has no tooltip.
     func testCardSaysWhatTheCookieOptionsGive() throws {
         let note = "Cookies from Chrome or Firefox come on top of your saved logins."
@@ -143,6 +164,14 @@ final class BrowserCardTests: XCTestCase {
     }
 
     private static func hosts(_ count: Int) -> [String] { (1...count).map { "host\($0).example.com" } }
+
+    private func shownLines(
+        _ action: ChatAgentAction, sites: String?, _ services: ChatApprovalServices? = nil
+    ) -> [AgentActionCard.BuiltinLine] {
+        let drafts = AgentActionCard.CardDrafts(key: AgentActionCard.draftKey(action), sites: sites)
+        return AgentActionCard(action: action, services: services ?? mac(), fallbackTitle: nil, drafts: drafts)
+            .shownBrowserLines(BrowserCardProposal(action: action))
+    }
 
     /// The card's drawn height at the Mac chat's width.
     private func height(_ action: ChatAgentAction, sites: String? = nil) -> CGFloat {

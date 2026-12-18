@@ -83,14 +83,25 @@ extension AgentActionCard {
         BrowserCardProposal.headline(for: action).hasSuffix(sites)
     }
 
+    /// The facts as the card draws them now: the sites asked for give way to the open editor, so the only list on the
+    /// card is the one Allow sends.
+    func shownBrowserLines(_ proposal: BrowserCardProposal?) -> [BuiltinLine] {
+        let lines = Self.browserLines(for: action, proposal: proposal)
+        guard let proposal, drafts.sites != nil, offersSitesEditor(proposal) else { return lines }
+        return lines.filter { $0.kind != .plain }
+    }
+
+    /// The options can be pressed here, so the sites can be edited first.
+    private func offersSitesEditor(_ proposal: BrowserCardProposal) -> Bool {
+        Self.browserButtons(for: action, proposal: proposal, services: services).contains(.allow(.noCookies))
+            && Self.availability(state) != .hidden && state?.approveNote == nil
+    }
+
     @ViewBuilder
     func browserContent(_ proposal: BrowserCardProposal?) -> some View {
-        let lines = Self.browserLines(for: action, proposal: proposal)
+        let lines = shownBrowserLines(proposal)
         if !lines.isEmpty { BrowserCardLines(lines: lines) }
-        if let proposal, Self.browserButtons(for: action, proposal: proposal, services: services).contains(.allow(.noCookies)),
-           Self.availability(state) != .hidden, state?.approveNote == nil {
-            sitesEditor(proposal)
-        }
+        if let proposal, offersSitesEditor(proposal) { sitesEditor(proposal) }
         if let hint = Self.browserHint(for: action, services: services, hostText: hostText) {
             Text(hint)
                 .font(.callout)
