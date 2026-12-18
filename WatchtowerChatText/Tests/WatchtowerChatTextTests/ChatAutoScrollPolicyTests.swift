@@ -173,6 +173,79 @@ final class ChatAutoScrollPolicyTests: XCTestCase {
         XCTAssertTrue(tracker.following)
     }
 
+    /// #2543: the rows or the width changed under a following view (Workchat's window slid as an answer arrived, the
+    /// pane widened as an ask's drawer closed) and the content moved down under a still scroll, off the bottom. Until
+    /// the layout settles it is not the reader's scroll: the view keeps following and is pulled down.
+    func testAReflowKeepsFollowingAndPullsDown() {
+        var tracker = tracker(seen: atBottom)
+        tracker.reflowStarted()
+        XCTAssertTrue(tracker.observeMeasurement(Metrics(contentTop: -900, contentHeight: 1700, viewportHeight: 500)))
+        XCTAssertTrue(tracker.following)
+        XCTAssertFalse(tracker.observeMeasurement(Metrics(contentTop: -1200, contentHeight: 1700, viewportHeight: 500)))
+        // Seen live in a hosted feed: after landing at the bottom the settling stack moved the content down again.
+        XCTAssertTrue(tracker.observeMeasurement(Metrics(contentTop: -1068, contentHeight: 1700, viewportHeight: 500)))
+        XCTAssertTrue(tracker.following)
+    }
+
+    /// After the reflow the usual rules are back: an upward move is the reader's.
+    func testAfterAReflowAnUpwardMoveIsTheReaders() {
+        var tracker = tracker(seen: atBottom)
+        tracker.reflowStarted()
+        _ = tracker.observeMeasurement(Metrics(contentTop: -1200, contentHeight: 1700, viewportHeight: 500))
+        tracker.reflowEnded()
+        XCTAssertFalse(tracker.observeMeasurement(Metrics(contentTop: -1100, contentHeight: 1700, viewportHeight: 500)))
+        XCTAssertFalse(tracker.following)
+    }
+
+    /// A reflow that keeps the view off the bottom pulls `maxReflowPulls` times (no pull on every layout pass), and
+    /// still keeps following until it ends.
+    func testAReflowPullsAtMostItsBudget() {
+        var tracker = tracker(seen: atBottom)
+        tracker.reflowStarted()
+        var pulls: [Bool] = []
+        for step in 0..<(ChatFollowTracker.maxReflowPulls + 2) {
+            let top = -900 - CGFloat(step) * 10
+            pulls.append(tracker.observeMeasurement(Metrics(contentTop: top, contentHeight: 2000, viewportHeight: 500)))
+        }
+        XCTAssertEqual(pulls, Array(repeating: true, count: ChatFollowTracker.maxReflowPulls) + [false, false])
+        XCTAssertTrue(tracker.following)
+        XCTAssertTrue(tracker.reflowEnded(), "settled off the bottom: one more pull")
+        XCTAssertFalse(tracker.reflowEnded(), "no reflow left to end")
+    }
+
+    /// A reflow that settled at the bottom, or a view the reader left, needs no pull at its end.
+    func testAReflowEndingAtTheBottomPullsNothing() {
+        var tracker = tracker(seen: atBottom)
+        tracker.reflowStarted()
+        _ = tracker.observeMeasurement(Metrics(contentTop: -1200, contentHeight: 1700, viewportHeight: 500))
+        XCTAssertFalse(tracker.reflowEnded())
+
+        var left = self.tracker(seen: atBottom)
+        _ = left.observeMeasurement(Metrics(contentTop: -900, contentHeight: 2000, viewportHeight: 500))
+        left.reflowStarted()
+        XCTAssertFalse(left.reflowEnded())
+    }
+
+    /// A view the reader left stays where they left it: a reflow neither pulls nor repins it.
+    func testAReflowLeavesAViewTheReaderLeft() {
+        var tracker = tracker(seen: atBottom)
+        _ = tracker.observeMeasurement(Metrics(contentTop: -900, contentHeight: 2000, viewportHeight: 500))
+        XCTAssertFalse(tracker.following)
+        tracker.reflowStarted()
+        XCTAssertFalse(tracker.observeMeasurement(Metrics(contentTop: -700, contentHeight: 1800, viewportHeight: 500)))
+        XCTAssertFalse(tracker.following)
+    }
+
+    /// A switch drops a reflow still under way: the new conversation starts on the usual rules.
+    func testASwitchEndsAReflow() {
+        var tracker = tracker(seen: atBottom)
+        tracker.reflowStarted()
+        tracker.restartTracking(following: true)
+        _ = tracker.observeMeasurement(atBottom)
+        XCTAssertFalse(tracker.observeMeasurement(Metrics(contentTop: -900, contentHeight: 2000, viewportHeight: 500)))
+        XCTAssertFalse(tracker.following)
+    }
+
     /// Degenerate: content shorter than the viewport is always at the bottom
     /// and never pulls.
     func testShortContentAlwaysFollowsWithoutPulling() {

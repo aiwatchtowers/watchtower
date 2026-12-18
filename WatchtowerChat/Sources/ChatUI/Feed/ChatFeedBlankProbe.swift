@@ -1,4 +1,5 @@
 import SwiftUI
+import WatchtowerChatText
 
 /// Catches a feed that shows none of its content (#2543: a chat opened, switched to or come back to sometimes stays
 /// blank until the reader scrolls up). A moment after each of those it compares the frames of what the feed laid out
@@ -15,6 +16,8 @@ struct ChatFeedBlankProbe: ViewModifier {
         var viewport: CGRect
         /// The items SwiftUI has laid out (a lazy stack lays out only those near the visible part).
         var items: [CGRect]
+        /// The follow tracker's last measurement, for `unfollowed`.
+        var scroll: ChatAutoScrollPolicy.Metrics?
 
         var isBlank: Bool { ChatFeedBlankProbe.isBlank(viewport: viewport, items: items) }
 
@@ -25,7 +28,13 @@ struct ChatFeedBlankProbe: ViewModifier {
             return "event=\(event.rawValue) blank=\(isBlank) follows=\(follows) anchors=\(anchorsBottom) "
                 + "compact=\(compact) messages=\(messageCount) items=\(items.count) "
                 + "viewport=\(Int(viewport.minY))…\(Int(viewport.maxY))x\(Int(viewport.width)) laidOut=\(laidOut)"
+                + (scroll.map {
+                    " top=\(Int($0.contentTop)) height=\(Int($0.contentHeight)) distance=\(Int($0.distanceFromBottom))"
+                } ?? "")
         }
+
+        /// Stored by default: a blank, or the feed letting the bottom go.
+        var isNotice: Bool { isBlank || event == .unfollowed }
     }
 
     enum Event: String {
@@ -40,6 +49,12 @@ struct ChatFeedBlankProbe: ViewModifier {
         /// A following feed stayed blank and jumped to the bottom again (`ChatFollowingScroll`); the line shows what
         /// it saw before the jump.
         case repaired
+        /// A following feed stayed blank with nothing laid out and its scroll was built again (`ChatFollowingScroll`);
+        /// the line shows what it saw before.
+        case rebuilt
+        /// A following feed let the bottom go (`ChatFollowingScroll`): the reader scrolled up, a jump to a message, or
+        /// content that moved under the scroll and read as one.
+        case unfollowed
     }
 
     struct Trigger: Hashable {
@@ -160,6 +175,8 @@ extension View {
 struct ChatFeedBlankHooks {
     var delay: Duration
     var sink: (ChatFeedBlankProbe.Report) -> Void
+    /// Replaces `ChatFollowingScroll.reflowSettle`.
+    var reflowSettle: Duration?
 }
 
 private struct ChatFeedBlankHooksKey: EnvironmentKey {

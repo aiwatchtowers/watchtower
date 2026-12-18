@@ -126,6 +126,13 @@ public struct ChatFollowTracker: Equatable, Sendable {
     /// `contentTop` at the last real move (or reset); small moves are
     /// measured against it, not against the previous sample.
     private var baselineTop: CGFloat?
+    /// Between `reflowStarted` and `reflowEnded`: content moves are layout, not the reader.
+    private var reflowing = false
+    /// Pulls left in the current reflow.
+    private var reflowPulls = 0
+
+    /// Most pulls one reflow makes (no `scrollTo` on every layout pass while a lazy stack re-measures).
+    public static let maxReflowPulls = 3
 
     public init(following: Bool = true) {
         self.following = following
@@ -136,8 +143,35 @@ public struct ChatFollowTracker: Equatable, Sendable {
     /// measurement starts a fresh baseline.
     public mutating func restartTracking(following: Bool) {
         self.following = following
+        reflowing = false
+        reflowPulls = 0
         lastMetrics = nil
         baselineTop = nil
+    }
+
+    /// The rows changed (Workchat's window drops its first entry as a new one arrives — the answer to an ask, say) or
+    /// the viewport changed width (the ask's drawer closed and the pane widened): the content moves under a still
+    /// scroll, which the rules below would read as the reader scrolling up (#2543: Workchat blank behind
+    /// "Jump to latest"). Until `reflowEnded` (the caller's settle time) a following view keeps following and a
+    /// measurement off the bottom pulls it down, at most `maxReflowPulls` times. A view the reader left is left alone.
+    /// True when a reflow started (the view follows); the caller then ends it after its settle time.
+    @discardableResult
+    public mutating func reflowStarted() -> Bool {
+        guard following else { return false }
+        reflowing = true
+        reflowPulls = Self.maxReflowPulls
+        return true
+    }
+
+    /// The layout settled: moves are read by the usual rules again. True when a following view settled off the
+    /// bottom (its pulls spent): the caller pulls it down once more.
+    @discardableResult
+    public mutating func reflowEnded() -> Bool {
+        let wasReflowing = reflowing
+        reflowing = false
+        reflowPulls = 0
+        guard wasReflowing, following, let last = lastMetrics else { return false }
+        return last.distanceFromBottom > ChatAutoScrollPolicy.scrollEpsilon
     }
 
     /// A send or "Jump to latest": follow again from wherever the view is.
@@ -156,6 +190,12 @@ public struct ChatFollowTracker: Equatable, Sendable {
             baselineTop = current.contentTop
             if distance <= eps { following = true }
             return following && distance > eps
+        }
+        if reflowing {
+            baselineTop = current.contentTop
+            guard distance > eps, reflowPulls > 0 else { return false }
+            reflowPulls -= 1
+            return true
         }
         let topMove = current.contentTop - baseline
         if topMove > eps && distance > eps {
