@@ -329,8 +329,6 @@ struct MainNavigationView: View {
     private static let menuWidth: CGFloat = 180
     private static let railWidth: CGFloat = 52
 
-    /// The fold/unfold toggle at the top of the menu column — leading in the
-    /// full menu, centred as the rail's first item.
     /// The notice slot's view: the done notice with its buttons, any other
     /// with ✕ alone.
     @ViewBuilder
@@ -353,6 +351,8 @@ struct MainNavigationView: View {
         }
     }
 
+    /// The fold/unfold toggle at the top of the menu column — leading in the
+    /// full menu, centred as the rail's first item.
     private var sidebarToggleRow: some View {
         HStack(spacing: 8) {
             if !showMenu { Spacer(minLength: 0) }
