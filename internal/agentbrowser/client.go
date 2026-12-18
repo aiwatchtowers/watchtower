@@ -1,3 +1,8 @@
+// Package agentbrowser is the Go side of the agent browser: the owner's
+// grants, the cookies one starts with, the audit rows and the verbs of
+// `watchtower browser`, which the Desktop's WKWebView runs over a socket
+// (internal/browserwire). See
+// docs/superpowers/specs/2026-12-18-webkit-agent-browser-design.md.
 package agentbrowser
 
 import (

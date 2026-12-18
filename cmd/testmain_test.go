@@ -77,9 +77,6 @@ func TestMain(m *testing.M) {
 	// install/removal runner: a test that needs them sets its own fake;
 	// one that forgets gets this error instead of the machine's CLI.
 	workbenchCommandRunner = refuseAgentCLIRunner
-	// The browser server's SIGPIPE ignore is the process's; in-process
-	// tests keep the default disposition (a test records the call).
-	mcpBrowserIgnoreSIGPIPE = func() {}
 	// The `ai session --listen` stand-in (sync stop's chat tests).
 	if os.Getenv(listenstub.Env) == "1" {
 		listenstub.Main()

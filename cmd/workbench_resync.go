@@ -391,18 +391,11 @@ func printResyncReport(w io.Writer, p *db.Workbench, res workbenchResyncJSON) {
 	}
 }
 
-// resyncOldBrowserEntry is the removal of the browser MCP entry the old
-// engine registered; a var so a test can count the calls.
-var resyncOldBrowserEntry = devpack.UnregisterBrowserMCP
-
 // resyncOldBrowserEntries takes the old `watchtower-browser` MCP entry out
 // of every live folder of the workbench, once per folder (the home folder
-// and each other one): the agent browser is a skill and an allow line now
-// (agent browser §12), so a registration left by the old engine would only
-// refuse its tools. A failure is a warning on stderr, never a failed resync:
-// the entry only refuses its tools, and the install steps are already done.
-// No claude CLI is no failure either, the install reported it. The old code
-// itself goes with the next task.
+// and each other one; removeOldBrowserEntry). A failure is a warning on
+// stderr, never a failed resync: the entry can only fail to start, and the
+// install steps are already done.
 func resyncOldBrowserEntries(ctx context.Context, database *db.DB, p *db.Workbench) {
 	paths := []string{p.FolderPath}
 	folders, err := database.WorkbenchFolders(ctx, p.ID, false)
@@ -415,17 +408,10 @@ func resyncOldBrowserEntries(ctx context.Context, database *db.DB, p *db.Workben
 		}
 	}
 	for _, path := range paths {
-		if !isExistingDir(path) {
-			continue
-		}
 		in := *p
 		in.FolderPath = path
-		o, err := browserOptions("", &in)
-		if err == nil {
-			_, _, err = resyncOldBrowserEntry(ctx, o)
-		}
-		if err != nil && !errors.Is(err, devpack.ErrClaudeNotFound) {
-			fmt.Fprintf(os.Stderr, "warning: removing the old agent browser registration for %s failed: %v\n", path, err)
+		if err := removeOldBrowserEntry(ctx, &in); err != nil {
+			fmt.Fprintf(os.Stderr, "warning: removing the old agent browser from %s failed: %v\n", path, err)
 		}
 	}
 }

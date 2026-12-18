@@ -64,10 +64,8 @@ func TestParseGrantAnswer(t *testing.T) {
 // stored answer, or the twin's claim) is refused on every call and never
 // becomes a grant, and no cookie or command reaches the browser; the same
 // holds for a sign-in answer. The refused grant's row ends with the first
-// refusal, so a later call finds no grant and asks the owner anew. The same
-// promise for the Chrome engine is TestBROWSER04_ReaderRejectsWatchmanAnswer
-// (session_test.go).
-func TestBROWSER04_VerbsRejectWatchmanAnswer(t *testing.T) {
+// refusal, so a later call finds no grant and asks the owner anew.
+func TestBROWSER04_ReaderRejectsWatchmanAnswer(t *testing.T) {
 	watchman := map[string]func(t *testing.T, f *cli, id int64){
 		"orchestrator answer": func(t *testing.T, f *cli, id int64) {
 			require.NoError(t, f.d.WithTx(func(tx *sql.Tx) error { return db.RecordOrchestratorAnswerTx(tx, id, 1, "2026-12-12T00:00:00Z") }))

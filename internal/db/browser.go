@@ -425,18 +425,6 @@ func (db *DB) EndUngrantedBrowserGrant(ctx context.Context, id int64, at time.Ti
 	return nil
 }
 
-// EndBrowserGrantOfAsk marks the grant of askID ended at at, as
-// EndBrowserGrant does by the grant's id. It serves the Chrome engine
-// (internal/agentbrowser), which keys its grants by ask, until that engine
-// goes.
-func (db *DB) EndBrowserGrantOfAsk(ctx context.Context, askID int64, at time.Time) error {
-	if _, err := db.ExecContext(ctx, `UPDATE browser_grants SET ended_at = ? WHERE ask_id = ? AND ended_at IS NULL`,
-		browserStamp(at), askID); err != nil {
-		return fmt.Errorf("ending browser grant of ask #%d: %w", askID, err)
-	}
-	return nil
-}
-
 // EndBrowserGrantWithdrawingAsk ends askID's grant and, in the same
 // transaction, withdraws the ask (WithdrawnByAgent) while it is still open
 // in workbench workbenchID: an ended grant never leaves an ask waiting for
