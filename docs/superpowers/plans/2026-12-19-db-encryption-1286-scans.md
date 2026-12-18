@@ -342,6 +342,12 @@ Depends on: Task 1, Task 2, Task 4, Task 5. Controller only; needs nothing from 
   same command with `-db <scratch copy> -user <raw id on the command line>`; read-only, the bench works
   on its own copies. If the owner defers it, the synthetic result decides, and "re-measure on a copy of
   a real install" goes on the board as a release check for the umbrella PR.
+- **If that release check misses the bar after the umbrella is in main:** the miss blocks the release
+  that would ship the Stage 3 launch step (spec, "Ordering constraint (hard): #1286"), not the code
+  already merged. Nothing is reverted: main reaches users only through a release the owner cuts.
+  #1286 reopens with the missed row; the D3 fallback (trigger-maintained aggregate) is planned with the
+  owner and lands in main before that release. The release-check target says this in its intent, so
+  whoever cuts the release sees it.
 - The raw tables go to board target #1286 as a comment; the repo gets only pass/miss in Task 7.
 - On a miss: stop, report the row; the contingency (D3) is planned with the owner, not improvised.
 
