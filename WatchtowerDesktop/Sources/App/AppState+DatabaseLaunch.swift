@@ -13,20 +13,53 @@ extension DatabaseCompactionStep {
     }
 }
 
+extension DatabaseEncryptionStep {
+    /// The step over the real CLI and daemon. The sleep suspends: a sleep
+    /// that returns at once would spin the ticker on the main actor.
+    static func production() -> DatabaseEncryptionStep {
+        DatabaseEncryptionStep(
+            cli: ProcessEncryptionCLI(),
+            stopDaemon: { await DaemonManager.stopDaemonBounded() },
+            sleep: { try? await Task.sleep(for: $0) },
+            log: { NSLog("[Watchtower] %@", $0) }
+        )
+    }
+}
+
 extension AppState {
-    /// The launch's database steps (#850, spec D5): migrate, then the
-    /// compaction step (it needs the schema current and the pool not yet
-    /// open; it never fails the launch), then open. Off the concurrency
-    /// pool: the migrate child may run for up to 30 s (see ProcessPipes).
-    /// Daemon starts are gated from before the migration to the open.
+    /// The launch's database steps (#850, spec D5; db encryption spec §6.1):
+    /// migrate, then the one-time encryption step, then the compaction step
+    /// (both need the schema current and the pool not yet open; neither
+    /// fails the launch), then open. Off the concurrency pool: the migrate
+    /// child may run for up to 30 s (see ProcessPipes). Daemon starts are
+    /// gated from before the migration to the open. Try Again runs it
+    /// again: the encryption step is a fresh one (`renewDatabaseEncryption`),
+    /// compaction runs once per launch.
     func migrateCompactOpen() async -> Result<DatabaseManager, any Error> {
         launchDatabaseStepsRunning = true
         defer { launchDatabaseStepsRunning = false }
+        renewDatabaseEncryption()
         await ProcessPipes.offPool { [migrateDatabase] in migrateDatabase() }
-        if !quitDuringCompaction {
-            await databaseCompaction.run(resolveDBPath: compactionDBPathOverride ?? Self.resolveCompactionDBPath)
+        let resolveDBPath = launchStepsDBPathOverride ?? Self.resolveLaunchStepsDBPath
+        if !quitDuringLaunchDatabaseSteps {
+            await databaseEncryption.run(resolveDBPath: resolveDBPath)
+        }
+        if !quitDuringLaunchDatabaseSteps {
+            await databaseCompaction.run(resolveDBPath: resolveDBPath)
         }
         return await ProcessPipes.offPool { [openDatabase] in Result { try openDatabase() } }
+    }
+
+    /// A finished encryption step is replaced by a fresh one, so a re-run of
+    /// the launch's steps runs `db encrypt` again; the notice it still shows
+    /// carries over, and whether it stopped the daemon is remembered.
+    func renewDatabaseEncryption() {
+        guard databaseEncryption.phase == .finished else { return }
+        let next = makeDatabaseEncryption()
+        next.carryOverNotice(from: databaseEncryption)
+        earlierEncryptionStoppedDaemon = earlierEncryptionStoppedDaemon || databaseEncryption.stoppedDaemon
+        wireLaunchStepDaemonStop(next)
+        databaseEncryption = next
     }
 
     /// Opens the database for onboarding's Connect step, whose account
@@ -86,24 +119,37 @@ extension AppState {
         linearAccountsViewModel = .started { [weak self] in await self?.accountsChanged() }
     }
 
-    /// The live database path for the compaction step. No database yet (a
-    /// fresh install) is silent; any other resolve error is logged before
-    /// the step skips.
-    nonisolated static func resolveCompactionDBPath() throws -> String {
+    /// The live database path for the encryption and compaction steps. No
+    /// database yet (a fresh install) is silent; any other resolve error is
+    /// logged before the step skips.
+    nonisolated static func resolveLaunchStepsDBPath() throws -> String {
         do {
             return try DatabaseManager.resolveDBPath()
         } catch WatchtowerDatabaseError.databaseNotFound {
             throw WatchtowerDatabaseError.databaseNotFound
         } catch {
-            NSLog("[Watchtower] DB compaction skipped: %@", error.localizedDescription)
+            NSLog("[Watchtower] the launch's database step skipped: %@", error.localizedDescription)
             throw error
         }
     }
 
-    /// The compaction step's daemon stop runs on the start queue, after any
-    /// start already running (#850).
+    /// The launch steps' daemon stops run on the start queue, after any
+    /// start already running (#850); the restore's reopen is Try Again's.
     func wireDatabaseCompaction() {
-        databaseCompaction.serializeDaemonStop = { [weak self] stop in
+        wireLaunchStepDaemonStop(databaseCompaction)
+        wireLaunchStepDaemonStop(databaseEncryption)
+        databaseRestore.reopen = { [weak self] in await self?.retryDatabaseKeyOpen() }
+    }
+
+    func wireLaunchStepDaemonStop(_ step: DatabaseCompactionStep) {
+        step.serializeDaemonStop = { [weak self] stop in
+            guard let self else { return await stop() }
+            await self.enqueueDaemonStart { await stop() }.value
+        }
+    }
+
+    func wireLaunchStepDaemonStop(_ step: DatabaseEncryptionStep) {
+        step.serializeDaemonStop = { [weak self] stop in
             guard let self else { return await stop() }
             await self.enqueueDaemonStart { await stop() }.value
         }
@@ -143,7 +189,8 @@ extension AppState {
 
     /// A launch that does not reach `ensureDaemonRunning` (the database did
     /// not open) brings the daemon back when onboarding was already complete
-    /// and either the compaction step stopped it or a restart was refused
+    /// and either the encryption or the compaction step stopped it (this
+    /// launch's or one Try Again replaced) or a restart was refused
     /// during the steps. A refused restart restarts here, so the daemon reads
     /// the config saved meanwhile; a stop alone only starts. Not after a quit.
     /// A launch that lands in onboarding with a database never had onboarding
@@ -152,16 +199,19 @@ extension AppState {
     func restoreDaemonStoppedForCompaction() {
         let deferredRestart = deferredRestartDuringLaunch
         deferredRestartDuringLaunch = false
-        guard databaseCompaction.stoppedDaemon || deferredRestart,
-              !needsOnboarding, !quitDuringCompaction else { return }
+        let stepStoppedDaemon = databaseCompaction.stoppedDaemon || databaseEncryption.stoppedDaemon
+            || earlierEncryptionStoppedDaemon
+        guard stepStoppedDaemon || deferredRestart,
+              !needsOnboarding, !quitDuringLaunchDatabaseSteps else { return }
         NSLog("[Watchtower] bringing back the daemon the launch's database steps held off")
         bringUpDaemonInBackground(startOnly: !deferredRestart)
     }
 
     /// While the launch's database steps run — from before the migration to
-    /// the open, the compaction step included (#850, spec D5) — every daemon
-    /// start, restart and stop-then-start is a no-op: the step may stop the
-    /// daemon for `VACUUM`, and the launch's own `ensureDaemonRunning` starts
+    /// the open, the encryption and compaction steps included (#850, spec
+    /// D5; db encryption spec §6.1) — every daemon start, restart and
+    /// stop-then-start is a no-op: a step may stop the daemon for
+    /// `db encrypt` or `VACUUM`, and the launch's own `ensureDaemonRunning` starts
     /// it once the steps end. A refused restart (`restartOnChain`,
     /// `bringUpDaemonInBackground`) is remembered for the restore after a
     /// failed open. A quit that landed before or during the step keeps them
@@ -179,7 +229,8 @@ extension AppState {
             NSLog("[Watchtower] %@ skipped: the database's key did not open it", caller)
             return true
         }
-        guard launchDatabaseStepsRunning || databaseCompactionInProgress || quitDuringCompaction else { return false }
+        guard launchDatabaseStepsRunning || databaseEncryptionInProgress || databaseCompactionInProgress
+            || quitDuringLaunchDatabaseSteps else { return false }
         NSLog("[Watchtower] %@ skipped: the launch's database steps are running", caller)
         if caller == "restartOnChain" || caller == "bringUpDaemonInBackground" {
             deferredRestartDuringLaunch = true
@@ -187,21 +238,23 @@ extension AppState {
         return true
     }
 
-    /// The quit sequence's compaction hook, before it stops the daemon: a
-    /// running `--check` or `db compact` child gets SIGTERM (SIGKILL if it
-    /// has not exited after `DatabaseCompactionStep.quitGrace`) so it does
-    /// not outlive the app, and the launch neither runs the step nor starts
-    /// the daemon afterwards. A no-op once the step has finished.
-    func terminateDatabaseCompactionForQuit() async {
-        guard databaseCompaction.phase != .finished else { return }
-        quitDuringCompaction = true
+    /// The quit sequence's launch-steps hook, before it stops the daemon: a
+    /// running `--check`, `db encrypt` or `db compact` child gets SIGTERM
+    /// (SIGKILL if it has not exited after the step's `quitGrace`) so it does
+    /// not outlive the app, and the launch neither runs the rest of the steps
+    /// nor starts the daemon afterwards. A no-op once both steps have
+    /// finished.
+    func terminateLaunchDatabaseStepsForQuit() async {
+        guard databaseEncryption.phase != .finished || databaseCompaction.phase != .finished else { return }
+        quitDuringLaunchDatabaseSteps = true
+        await databaseEncryption.terminateForQuit()
         await databaseCompaction.terminateForQuit()
     }
 }
 
 extension AppState {
-    /// The launch's database steps, then the daemon (after the compaction
-    /// step; `--no-sync` until onboarding finishes). A fresh install has no
+    /// The launch's database steps, then the daemon (after the encryption
+    /// and compaction steps; `--no-sync` until onboarding finishes). A fresh install has no
     /// workspace yet: `openDatabaseForOnboarding` starts it.
     func openDatabaseAndStartDaemon() async {
         do {

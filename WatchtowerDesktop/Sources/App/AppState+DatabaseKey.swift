@@ -69,8 +69,18 @@ extension AppState {
     var databaseRecoveryCenter: DatabaseRecoveryCenter { databaseKeyRecovery.settingsCenter }
 
     /// Shows the key screen for `failure`, met by the `source` open, and
-    /// reads the recovery file that picks its variant.
+    /// reads the recovery file that picks its variant. An unfinished
+    /// encryption (R9) offers Restore Unencrypted Copy… only in the swapped
+    /// state and only when the launch's `--check` reported `restore_offered`
+    /// (spec §6.5); the key screen, not the encryption's failed notice,
+    /// answers that state (spec §6.6), so the notice goes.
     func showDatabaseKeyScreen(_ failure: DatabaseKeyFailure, source: DatabaseKeyFailureSource) {
+        var failure = failure
+        if case .encryptionUnfinished(let swapped, _) = failure {
+            let offered = swapped && databaseEncryption.lastCheck?.restoreOffered == true
+            failure = .encryptionUnfinished(swapped: swapped, restoreOffered: offered)
+            databaseEncryption.dismissNotice()
+        }
         NSLog("[Watchtower] the database's key did not open it (%@): %@", "\(source)", "\(failure)")
         databaseKeyFailure = failure
         databaseKeyFailureSource = source
@@ -157,6 +167,7 @@ extension AppState {
         isDatabaseKeyActionRunning = true
         defer { isDatabaseKeyActionRunning = false }
         startFreshError = nil
+        databaseRestore.clearError()
         switch databaseKeyFailureSource {
         case .launch:
             await openDatabaseAndStartDaemon()
@@ -209,10 +220,16 @@ extension AppState {
         }
     }
 
-    /// The tray's Sync Now: a no-op while the key screen shows.
+    /// The tray's Sync Now: a no-op while the key screen shows, and while
+    /// the launch's encryption step runs (the CLI would open the database
+    /// the step is swapping).
     func syncNowFromTray() async {
         guard databaseKeyFailure == nil else {
             NSLog("[Watchtower] Sync Now skipped: the database's key did not open it")
+            return
+        }
+        guard !databaseEncryptionInProgress else {
+            NSLog("[Watchtower] Sync Now skipped: the launch's database encryption is running")
             return
         }
         await traySyncNow()

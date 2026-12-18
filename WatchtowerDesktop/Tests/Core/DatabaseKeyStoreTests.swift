@@ -213,12 +213,89 @@ final class DatabaseKeyStoreTests: XCTestCase {
                        DatabaseKeyStatus(kind: .mac, failure: .keyMissing))
     }
 
+    // MARK: - An unfinished encryption (Stage 3, spec §6.3, §6.5, R9)
+
+    /// The sidecar commit did not happen: an encrypted file, no `dbkey.json`,
+    /// a `dbkey.json.pending`. Never key loss; nothing asks the Keychain.
+    func testPendingSidecarBesideEncryptedFileIsUnfinished() throws {
+        let keychain = FakeDatabaseKeychain()
+        try writeEncryptedDatabase()
+        try Data("{}".utf8).write(to: directory.appendingPathComponent("dbkey.json.pending"))
+
+        XCTAssertThrowsError(try DatabaseKeyStore(keychain: keychain).key(forDatabaseAt: dbPath)) { error in
+            XCTAssertEqual(error as? DatabaseKeyFailure, .encryptionUnfinished(swapped: false))
+        }
+        XCTAssertEqual(keychain.calls, [])
+        XCTAssertEqual(DatabaseKeyStore(keychain: keychain).status(forDatabaseAt: dbPath).failure,
+                       .encryptionUnfinished(swapped: false), "Settings reports it as a failure too")
+    }
+
+    /// A swap not yet retired (a plaintext `watchtower.db.encrypting` beside
+    /// the encrypted file): every key failure is R9, the missing sidecar,
+    /// a missing item and a locked Keychain alike.
+    func testSwappedPlaintextBesideIsUnfinishedEvenWhenKeyMissing() throws {
+        try writeEncryptedDatabase()
+        try writePlaintextDatabase(at: dbPath + ".encrypting")
+
+        XCTAssertThrowsError(try DatabaseKeyStore(keychain: FakeDatabaseKeychain()).key(forDatabaseAt: dbPath)) {
+            XCTAssertEqual($0 as? DatabaseKeyFailure, .encryptionUnfinished(swapped: true), "no sidecar")
+        }
+        try writeSidecar(kind: "mac")
+        XCTAssertThrowsError(try DatabaseKeyStore(keychain: FakeDatabaseKeychain()).key(forDatabaseAt: dbPath)) {
+            XCTAssertEqual($0 as? DatabaseKeyFailure, .encryptionUnfinished(swapped: true), "no Keychain item")
+        }
+        let locked = FakeDatabaseKeychain()
+        locked.wrappedResult = .failure(.locked)
+        locked.keyID = Self.keyID
+        XCTAssertThrowsError(try DatabaseKeyStore(keychain: locked).key(forDatabaseAt: dbPath)) {
+            XCTAssertEqual($0 as? DatabaseKeyFailure, .encryptionUnfinished(swapped: true), "locked")
+        }
+        // The other database of the workspace swapped counts too.
+        try FileManager.default.removeItem(atPath: dbPath + ".encrypting")
+        let agentlog = directory.appendingPathComponent("agentlog.db").path
+        var bytes = Self.randomBytes(4096)
+        bytes[0] = 0x72
+        try bytes.write(to: URL(fileURLWithPath: agentlog))
+        try writePlaintextDatabase(at: agentlog + ".encrypting")
+        XCTAssertTrue(DatabaseKeyStore.encryptionSwapped(besideDatabaseAt: dbPath))
+        XCTAssertThrowsError(try DatabaseKeyStore(keychain: FakeDatabaseKeychain()).key(forDatabaseAt: dbPath)) {
+            XCTAssertEqual($0 as? DatabaseKeyFailure, .encryptionUnfinished(swapped: true), "agentlog.db swapped")
+        }
+    }
+
+    /// F6: in the swapped state a key that loads opens the file as usual;
+    /// the next launch's step retires the swap.
+    func testSwappedStateWithWorkingKeyOpens() throws {
+        let dbKey = Self.randomBytes(32)
+        let keychain = try FakeDatabaseKeychain.holding(dbKey: dbKey, keyID: Self.keyID)
+        try writeEncryptedDatabase()
+        try writePlaintextDatabase(at: dbPath + ".encrypting")
+        try writeSidecar(kind: "mac")
+
+        XCTAssertEqual(try DatabaseKeyStore(keychain: keychain).key(forDatabaseAt: dbPath), dbKey)
+    }
+
+    /// Unchanged: no sidecar and no pending file, with no swap, is key loss.
+    /// A `.encrypting` that is not plaintext (the retired, zeroed file) is no
+    /// swap.
+    func testNoSidecarNoPendingIsKeyMissing() throws {
+        try writeEncryptedDatabase()
+        XCTAssertThrowsError(try DatabaseKeyStore(keychain: FakeDatabaseKeychain()).key(forDatabaseAt: dbPath)) {
+            XCTAssertEqual($0 as? DatabaseKeyFailure, .keyMissing)
+        }
+        try Data(count: 4096).write(to: URL(fileURLWithPath: dbPath + ".encrypting"))
+        XCTAssertFalse(DatabaseKeyStore.encryptionSwapped(besideDatabaseAt: dbPath))
+        XCTAssertThrowsError(try DatabaseKeyStore(keychain: FakeDatabaseKeychain()).key(forDatabaseAt: dbPath)) {
+            XCTAssertEqual($0 as? DatabaseKeyFailure, .keyMissing)
+        }
+    }
+
     // MARK: - Files
 
     private var devKeyURL: URL { directory.appendingPathComponent("dbkey.dev") }
 
-    private func writePlaintextDatabase() throws {
-        try (Data("SQLite format 3\0".utf8) + Data(count: 4080)).write(to: URL(fileURLWithPath: dbPath))
+    private func writePlaintextDatabase(at path: String? = nil) throws {
+        try (Data("SQLite format 3\0".utf8) + Data(count: 4080)).write(to: URL(fileURLWithPath: path ?? dbPath))
     }
 
     private func writeEncryptedDatabase() throws {

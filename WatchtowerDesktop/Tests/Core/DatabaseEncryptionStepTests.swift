@@ -223,6 +223,35 @@ final class DatabaseEncryptionStepTests: XCTestCase {
         }
     }
 
+    /// Try Again's fresh step keeps the notice the previous one still
+    /// shows; its own run's notice replaces it.
+    func testCarryOverNoticeKeepsTheUnansweredOne() async throws {
+        let previous = try await runExit(1, golden: "gave_up.json")
+        let notDue = makeStep(check: .success(try goldenCheck("check_gave_up.json")))
+        notDue.carryOverNotice(from: previous)
+        await notDue.run { "/db" }
+        XCTAssertEqual(notDue.notice, DatabaseEncryptionCopy.gaveUpNotice, "a silent check keeps it")
+
+        let failing = try await runExit(1, golden: "failed.json")
+        let replaced = DatabaseEncryptionStep(
+            cli: FakeEncryptionCLI(calls: LaunchStepRecorder(), result: .success(.fixture()), child: {
+                let child = LaunchStepChild()
+                child.exit(status: 5, stdout: #"{"encrypted":false,"skipped":"in_use"}"#)
+                return child
+            }()),
+            stopDaemon: {}, sleep: { await LaunchStepSleeper.instant($0) }, log: { _ in }
+        )
+        replaced.carryOverNotice(from: failing)
+        XCTAssertEqual(replaced.notice, DatabaseEncryptionCopy.failedNotice)
+        await replaced.run { "/db" }
+        XCTAssertEqual(replaced.notice, DatabaseEncryptionCopy.inUseNotice, "the run's own notice wins")
+
+        previous.dismissNotice()
+        let afterDismiss = makeStep(check: .success(try goldenCheck("check_not_due.json")))
+        afterDismiss.carryOverNotice(from: previous)
+        XCTAssertNil(afterDismiss.notice, "a dismissed notice is not carried")
+    }
+
     func testExit1WithoutResultLineShowsFailedNotice() async {
         let step = makeStep(check: .success(.fixture()))
         let run = await startEncrypting(step)

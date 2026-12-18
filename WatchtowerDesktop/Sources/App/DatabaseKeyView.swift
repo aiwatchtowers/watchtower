@@ -6,13 +6,20 @@ import WatchtowerCore
 /// Shown in the main window in place of the app when the database's key did
 /// not open it (spec §8, §8.1), where `AmbiguousWorkspaceView` shows: the app
 /// icon above the title, the variant's text and its buttons, the default one
-/// prominent. Start fresh asks first, with Cancel as the default.
+/// prominent. Start fresh and Restore Unencrypted Copy… ask first, with
+/// Cancel as the default.
 struct DatabaseKeyView: View {
     let model: DatabaseKeyScreenModel
     /// A re-open or Start fresh runs: the buttons are off.
     let isWorking: Bool
     /// Why the last Start fresh did not go through.
     let startFreshError: String?
+    /// Restore Unencrypted Copy…'s center (R13): its confirm, its working
+    /// state ("Restoring…", the buttons off) and its refusal under the
+    /// buttons. Nil where no restore can show.
+    var restore: DatabaseRestoreCenter?
+    /// Every button but Restore Unencrypted Copy…, whose confirm the view
+    /// runs through `restore`.
     let onAction: (DatabaseKeyScreenModel.Action) -> Void
 
     @State private var confirmingStartFresh = false
@@ -44,12 +51,21 @@ struct DatabaseKeyView: View {
                     button(action)
                 }
             }
-            .disabled(isWorking)
-            if isWorking {
+            // Four buttons (R9 with Restore) are wider than the text column:
+            // the row keeps every title whole rather than squeeze one.
+            .fixedSize()
+            .disabled(isWorking || isRestoring)
+            if isRestoring {
+                HStack(spacing: Spacing.compact) {
+                    ProgressView().controlSize(.small)
+                    Text(DatabaseEncryptionCopy.restoringLine)
+                        .foregroundStyle(.secondary)
+                }
+            } else if isWorking {
                 ProgressView().controlSize(.small)
             }
-            if let startFreshError {
-                Text(startFreshError)
+            if let errorLine = startFreshError ?? restore?.errorLine {
+                Text(errorLine)
                     .font(.callout)
                     .foregroundStyle(Tone.status("red"))
                     .textSelection(.enabled)
@@ -67,9 +83,20 @@ struct DatabaseKeyView: View {
         } message: {
             Text(Self.confirm.message)
         }
+        // Only the buttons end the confirm: Escape presses Cancel.
+        .alert(Self.restoreConfirm.title, isPresented: Binding(get: { restore?.isConfirming ?? false }, set: { _ in })) {
+            Button(Self.restoreConfirm.confirmTitle) { restore?.confirmRestore() }
+            Button(Self.restoreConfirm.cancelTitle, role: .cancel) { restore?.cancelConfirm() }
+                .keyboardShortcut(.defaultAction)
+        } message: {
+            Text(Self.restoreConfirm.message)
+        }
     }
 
     private static let confirm = DatabaseKeyScreenModel.startFreshConfirm
+    private static let restoreConfirm = DatabaseKeyScreenModel.restoreConfirm
+
+    private var isRestoring: Bool { restore?.isRestoring ?? false }
 
     @ViewBuilder
     private func button(_ action: DatabaseKeyScreenModel.Action) -> some View {
@@ -84,10 +111,10 @@ struct DatabaseKeyView: View {
     }
 
     private func tapped(_ action: DatabaseKeyScreenModel.Action) {
-        if action == .startFresh {
-            confirmingStartFresh = true
-        } else {
-            onAction(action)
+        switch action {
+        case .startFresh: confirmingStartFresh = true
+        case .restoreUnencryptedCopy: restore?.askToRestore()
+        default: onAction(action)
         }
     }
 }

@@ -34,8 +34,10 @@ final class DatabaseManager: Sendable {
             dbPool = try DatabasePool(path: path, configuration: config)
             try Self.validateSchema(dbPool)
         } catch let error as DatabaseError where keyed && error.resultCode == .SQLITE_NOTADB {
-            // The first read of a keyed file: the key does not open it.
+            // The first read of a keyed file: the key does not open it. Beside
+            // an unretired swap that is R9, never key loss (spec §6.3).
             throw DatabaseKeyFailure.wrongKey
+                .duringEncryption(swapped: DatabaseKeyStore.encryptionSwapped(besideDatabaseAt: path))
         }
     }
 

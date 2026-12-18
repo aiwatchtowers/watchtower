@@ -21,6 +21,17 @@ final class DatabaseEncryptionCopyTests: XCTestCase {
         XCTAssertEqual(DatabaseEncryptionCopy.subtitle, "This happens once, after this update.")
     }
 
+    /// A run that only finishes an earlier one (a leftover or a swapped
+    /// check says `db_bytes` 0) never shows "Zero KB": the size is left out.
+    func testSplashWithNoBytesLeavesTheSizeOut() {
+        XCTAssertEqual(DatabaseEncryptionCopy.progressLine(bytes: 0, elapsedSeconds: 4), "Encrypting your database — 0:04")
+    }
+
+    func testRestoreText() {
+        XCTAssertEqual(DatabaseEncryptionCopy.restoreButton, "Restore Unencrypted Copy…")
+        XCTAssertEqual(DatabaseEncryptionCopy.restoringLine, "Restoring…")
+    }
+
     func testNotices() {
         XCTAssertEqual(
             DatabaseEncryptionCopy.diskNotice(needs: 2_800_000_000, available: 1_100_000_000, size: enUS),
