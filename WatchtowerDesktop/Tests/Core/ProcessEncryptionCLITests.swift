@@ -5,9 +5,13 @@ import XCTest
 
 /// `ProcessEncryptionCLI` over a real child: a `/bin/sh` stub stands in for
 /// the `watchtower` binary (`ProcessCompactionCLITests`' pattern). Stubs that
-/// run on write their pid into the `pidFile` FIFO once their traps are set;
-/// tearDown kills and reaps whatever is left, the stub's process group
-/// included.
+/// run on write their pid into the `pidFile` FIFO once their traps are set
+/// (read with a deadline, so a stub that dies first fails the test). A stub
+/// that starts a background job runs it in its own process group
+/// (`set -m`). tearDown, on every path a test can leave (a failed
+/// assertion, a cancel, a timeout), kills the stub's child handle and waits
+/// for it, SIGKILLs the stub's pid, kills each background job's whole
+/// process group, and waits until every one of them is gone.
 final class ProcessEncryptionCLITests: XCTestCase {
     private var directory: URL?
     private var child: (any CompactionChild)?
@@ -18,15 +22,27 @@ final class ProcessEncryptionCLITests: XCTestCase {
             child.kill()
             _ = await child.waitForExit()
         }
-        if let pid = startedPID, Darwin.kill(pid, 0) == 0 {
+        if let pid = startedPID {
             Darwin.kill(pid, SIGKILL)
+            Self.waitUntilGone { Darwin.kill(pid, 0) }
         }
-        // A background sleep a stub's trap did not end, by its recorded pid.
+        // A background job's process group (`set -m` makes its pid the group
+        // id) that the stub's trap did not end.
         if let text = try? String(contentsOfFile: sleepPIDFilePath, encoding: .utf8),
-           let pid = pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines)), Darwin.kill(pid, 0) == 0 {
-            Darwin.kill(pid, SIGKILL)
+           let group = pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines)) {
+            killpg(group, SIGKILL)
+            Self.waitUntilGone { killpg(group, 0) }
         }
         if let directory { try? FileManager.default.removeItem(at: directory) }
+    }
+
+    /// Waits, at most 5 s, until `probe` (a signal-0 send) says the target is
+    /// gone. A zombie still answers until its parent reaps it; the bound
+    /// keeps tearDown from hanging on one.
+    private static func waitUntilGone(_ probe: () -> Int32) {
+        for _ in 0..<500 where probe() == 0 {
+            usleep(10_000)
+        }
     }
 
     // MARK: - startEncrypt
@@ -98,6 +114,7 @@ final class ProcessEncryptionCLITests: XCTestCase {
     func testTerminateEndsEncryptWithItsTrapStatus() async throws {
         let stub = try makeStub("""
         #!/bin/sh
+        set -m
         interrupted() { kill $! 2>/dev/null; echo '{"encrypted":false,"skipped":"interrupted"}'; exit 4; }
         trap interrupted TERM
         sleep 3600 </dev/null >/dev/null 2>&1 &
@@ -221,6 +238,30 @@ final class ProcessEncryptionCLITests: XCTestCase {
         }
     }
 
+    /// A quit cancels the restore: SIGTERM, and a child that ignores it is
+    /// SIGKILLed after the grace; the call returns once the child is gone
+    /// and throws the cancellation (the next launch resumes from the marker).
+    func testCancelledRestoreTerminatesThenKillsItsChild() async throws {
+        let stub = try makeStub("""
+        #!/bin/sh
+        trap '' TERM
+        echo $$ > "\(pidFilePath)"
+        exec sleep 3600
+        """)
+        let cli = ProcessEncryptionCLI(executablePath: stub, restoreKillGrace: .milliseconds(200))
+        let restore = Task { try await cli.restorePlaintext() }
+        let pid = try await waitForStubPID()
+
+        restore.cancel()
+        do {
+            _ = try await restore.value
+            XCTFail("a cancelled restore must throw")
+        } catch is CancellationError {
+            // expected
+        }
+        XCTAssertNotEqual(Darwin.kill(pid, 0), 0, "the restore's child is gone")
+    }
+
     func testMissingCLIThrows() async {
         do {
             _ = try await ProcessEncryptionCLI(executablePath: "/nonexistent/watchtower").restorePlaintext()
@@ -244,12 +285,31 @@ final class ProcessEncryptionCLITests: XCTestCase {
         directory?.appendingPathComponent("go").path ?? "/dev/null"
     }
 
+    /// Reads the stub's pid out of the `pidFilePath` FIFO. The read blocks
+    /// until the stub writes it; if it has not within 30 s (the stub died
+    /// first), a writer opened here ends the read with nothing and the test
+    /// fails instead of hanging.
     @discardableResult
     private func waitForStubPID() async throws -> pid_t {
         let path = pidFilePath
-        let data = await Task.detached { FileHandle(forReadingAtPath: path)?.readDataToEndOfFile() }.value
+        let reader = Task.detached { FileHandle(forReadingAtPath: path)?.readDataToEndOfFile() }
+        let deadline = Task.detached {
+            try await Task.sleep(for: .seconds(30))
+            // The reader waits in open(2) for a writer: give it one, retrying
+            // while the reader has not reached open yet (ENXIO).
+            for _ in 0..<1_000 {
+                let fd = open(path, O_WRONLY | O_NONBLOCK)
+                if fd >= 0 {
+                    close(fd)
+                    return
+                }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+        }
+        let data = await reader.value
+        deadline.cancel()
         let text = String(bytes: data ?? Data(), encoding: .utf8) ?? ""
-        let pid = try XCTUnwrap(pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines)), "the stub's pid")
+        let pid = try XCTUnwrap(pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines)), "the stub's pid within 30 s")
         startedPID = pid
         return pid
     }

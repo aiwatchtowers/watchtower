@@ -18,8 +18,8 @@ struct DatabaseKeyView: View {
     /// state ("Restoring…", the buttons off) and its refusal under the
     /// buttons. Nil where no restore can show.
     var restore: DatabaseRestoreCenter?
-    /// Every button but Restore Unencrypted Copy…, whose confirm the view
-    /// runs through `restore`.
+    /// Every button but Start fresh, whose confirm the view runs itself
+    /// (Restore Unencrypted Copy…'s confirm shows from `restore`'s phase).
     let onAction: (DatabaseKeyScreenModel.Action) -> Void
 
     @State private var confirmingStartFresh = false
@@ -54,7 +54,6 @@ struct DatabaseKeyView: View {
             // Four buttons (R9 with Restore) are wider than the text column:
             // the row keeps every title whole rather than squeeze one.
             .fixedSize()
-            .disabled(isWorking || isRestoring)
             if isRestoring {
                 HStack(spacing: Spacing.compact) {
                     ProgressView().controlSize(.small)
@@ -100,7 +99,10 @@ struct DatabaseKeyView: View {
 
     @ViewBuilder
     private func button(_ action: DatabaseKeyScreenModel.Action) -> some View {
+        // A restore that runs keeps Quit: the quit ends its child
+        // (`terminateLaunchDatabaseStepsForQuit`), resumed next launch.
         let label = Button(action.title) { tapped(action) }
+            .disabled(isWorking || (isRestoring && action != .quit))
         if action == model.defaultAction {
             label
                 .buttonStyle(.kitPrimary)
@@ -111,10 +113,10 @@ struct DatabaseKeyView: View {
     }
 
     private func tapped(_ action: DatabaseKeyScreenModel.Action) {
-        switch action {
-        case .startFresh: confirmingStartFresh = true
-        case .restoreUnencryptedCopy: restore?.askToRestore()
-        default: onAction(action)
+        if action == .startFresh {
+            confirmingStartFresh = true
+        } else {
+            onAction(action)
         }
     }
 }

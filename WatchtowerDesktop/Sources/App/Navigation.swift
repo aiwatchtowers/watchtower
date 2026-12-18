@@ -12,14 +12,19 @@ struct NavigationRoot: View {
     /// everything but the splash: a lost key must never fall into onboarding,
     /// whose Goals would run `workspace init` over the old workspace. The
     /// ambiguous-workspace screen wins over onboarding: with no workspace
-    /// picked there is no database to onboard into.
+    /// picked there is no database to onboard into. While the encryption
+    /// step's child runs (`encrypting`; Try Again and the restore's reopen
+    /// re-run it from the key screen) the splash shows, with its progress
+    /// and Skip (db encryption spec §6.1); the key screen returns once it
+    /// ends, if the open still fails.
     static func screen(
         isLoading: Bool,
         ambiguousWorkspaces: [String],
         databaseKeyFailure: DatabaseKeyFailure?,
-        needsOnboarding: Bool
+        needsOnboarding: Bool,
+        encrypting: Bool = false
     ) -> Screen {
-        if isLoading { return .splash }
+        if isLoading || encrypting { return .splash }
         if databaseKeyFailure != nil { return .databaseKey }
         if !ambiguousWorkspaces.isEmpty { return .ambiguousWorkspace }
         return needsOnboarding ? .onboarding : .main
@@ -39,7 +44,8 @@ struct NavigationRoot: View {
             isLoading: appState.isLoading,
             ambiguousWorkspaces: appState.ambiguousWorkspaces,
             databaseKeyFailure: appState.databaseKeyFailure,
-            needsOnboarding: appState.needsOnboarding
+            needsOnboarding: appState.needsOnboarding,
+            encrypting: appState.databaseEncryption.isEncrypting
         ) {
         case .splash:
             SplashView(compaction: appState.databaseCompaction, encryption: appState.databaseEncryption)

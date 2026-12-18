@@ -36,6 +36,10 @@ package final class DatabaseRestoreCenter {
     /// Re-runs the launch's database steps (`retryDatabaseKeyOpen`).
     @ObservationIgnored package var reopen: @MainActor () async -> Void = {}
 
+    /// The app is quitting: a restore that ends now reopens nothing.
+    @ObservationIgnored private var quitRequested = false
+    /// The CLI call while it runs; the quit cancels it.
+    @ObservationIgnored private var cliCall: Task<RestoreAnswer, any Error>?
     @ObservationIgnored private let cli: any DatabaseRestoreCLI
     @ObservationIgnored private let log: @Sendable (String) -> Void
 
@@ -76,6 +80,17 @@ package final class DatabaseRestoreCenter {
         running = Task { [weak self] in await self?.restore() }
     }
 
+    /// The quit hook: cancels a running CLI call, whose child ends (SIGTERM,
+    /// then SIGKILL; resumed from its marker at the next launch), and
+    /// returns once it has. Nothing reopens afterwards; a reopen already
+    /// running is the launch steps', which the quit hook ends itself.
+    package func terminateForQuit() async {
+        quitRequested = true
+        guard let cliCall else { return }
+        cliCall.cancel()
+        _ = try? await cliCall.value
+    }
+
     /// Try Again and a screen that went away drop the old sentence.
     package func clearError() {
         errorLine = nil
@@ -87,11 +102,22 @@ package final class DatabaseRestoreCenter {
             running = nil
         }
         let answer: RestoreAnswer
+        guard !quitRequested else { return }
+        let call = Task { [cli] in try await cli.restorePlaintext() }
+        cliCall = call
+        defer { cliCall = nil }
         do {
-            answer = try await cli.restorePlaintext()
+            answer = try await call.value
+        } catch where quitRequested {
+            log("DB restore of the unencrypted copy stopped by quit; the next launch resumes it")
+            return
         } catch {
             log("DB restore of the unencrypted copy did not run: \(error.localizedDescription)")
             errorLine = error.localizedDescription
+            return
+        }
+        guard !quitRequested else {
+            log("DB restore ended during quit (restored: \(answer.restored)); nothing reopens")
             return
         }
         if answer.restored {

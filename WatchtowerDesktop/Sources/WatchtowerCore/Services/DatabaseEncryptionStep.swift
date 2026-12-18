@@ -76,6 +76,10 @@ package final class DatabaseEncryptionStep {
         return elapsedSeconds >= Self.skipAfterSeconds && skipRequestedAt == nil
     }
 
+    /// The `db encrypt --if-due` child runs: the splash shows its line and
+    /// Skip, over the key screen too (Try Again re-runs the step).
+    package var isEncrypting: Bool { childIsRunning }
+
     private var childIsRunning: Bool {
         if case .encrypting = phase { return true }
         return false

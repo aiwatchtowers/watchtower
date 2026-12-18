@@ -155,6 +155,7 @@ final class DatabaseRestoreCenterTests: XCTestCase {
             XCTAssertNoThrow(try view.inspect().find(text: "Restoring…"))
             XCTAssertTrue(try view.inspect().find(button: "Try Again").isDisabled())
             XCTAssertTrue(try view.inspect().find(button: "Restore Unencrypted Copy…").isDisabled())
+            XCTAssertFalse(try view.inspect().find(button: "Quit").isDisabled(), "Quit ends the restore")
         }
         XCTAssertTrue(center.isRestoring)
 
@@ -162,6 +163,27 @@ final class DatabaseRestoreCenterTests: XCTestCase {
         await center.running?.value
         XCTAssertEqual(center.phase, .idle)
         XCTAssertNotNil(center.errorLine)
+    }
+
+    /// ⌘Q (or Quit) while restoring: the quit hook ends the restore's child
+    /// before the daemon stop, the quit completes, and nothing reopens (the
+    /// next launch resumes the restore from its marker).
+    func testQuitWhileRestoringEndsTheChildAndReopensNothing() async throws {
+        let made = try makeAppState(answers: [.parked])
+        await made.appState.openDatabaseAndStartDaemon()
+        let center = made.appState.databaseRestore
+        center.askToRestore()
+        center.confirmRestore()
+        await untilTurn { made.cli.restores == 1 }
+        calls.clear()
+
+        var terminatedBeforeStop = false
+        await TrayAppDelegate.stopDaemonForQuit(made.appState) { terminatedBeforeStop = made.cli.terminated }
+        XCTAssertTrue(terminatedBeforeStop, "the restore's child goes before the daemon stop")
+        await center.running?.value
+        XCTAssertEqual(center.phase, .idle)
+        XCTAssertFalse(calls.items.contains("open"), "nothing reopens after a quit")
+        XCTAssertNil(center.errorLine)
     }
 
     /// Try Again drops the last refusal's sentence.
@@ -243,12 +265,19 @@ final class RestoreFakeCLI: DatabaseRestoreCLI, @unchecked Sendable {
         case answer(String)
         case launchFailure
         case parked
+        /// A parked call cancelled (the quit): its child was terminated.
+        case terminated
     }
 
     private let lock = NSLock()
     private var replies: [Reply]
     private var count = 0
     private var parked: CheckedContinuation<Reply, Never>?
+    private var cancelled = false
+    private var wasTerminated = false
+
+    /// A parked call was cancelled: the real CLI SIGTERMs its child then.
+    var terminated: Bool { lock.withLock { wasTerminated } }
 
     init(replies: [Reply]) {
         self.replies = replies
@@ -266,11 +295,24 @@ final class RestoreFakeCLI: DatabaseRestoreCLI, @unchecked Sendable {
         if case .parked = reply {
             // Counted once parked, so a test that waits for the count can
             // release it.
-            reply = await withCheckedContinuation { continuation in
-                lock.withLock {
-                    parked = continuation
-                    count += 1
+            reply = await withTaskCancellationHandler {
+                await withCheckedContinuation { continuation in
+                    let cancelledFirst = lock.withLock {
+                        count += 1
+                        if cancelled { return true }
+                        parked = continuation
+                        return false
+                    }
+                    if cancelledFirst { continuation.resume(returning: .terminated) }
                 }
+            } onCancel: {
+                let waiter = lock.withLock {
+                    cancelled = true
+                    wasTerminated = true
+                    defer { parked = nil }
+                    return parked
+                }
+                waiter?.resume(returning: .terminated)
             }
         } else {
             lock.withLock { count += 1 }
@@ -279,6 +321,8 @@ final class RestoreFakeCLI: DatabaseRestoreCLI, @unchecked Sendable {
         case .answer(let golden):
             let text = try DatabaseRestoreCenterTests.goldenText(golden)
             return try JSONDecoder().decode(RestoreAnswer.self, from: Data(text.utf8))
+        case .terminated:
+            throw CancellationError()
         case .launchFailure, .parked:
             throw ProcessEncryptionCLI.Failure.cliNotFound
         }

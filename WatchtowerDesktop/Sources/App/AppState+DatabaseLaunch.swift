@@ -233,12 +233,14 @@ extension AppState {
     }
 
     /// The quit sequence's launch-steps hook, before it stops the daemon: a
-    /// running `--check`, `db encrypt` or `db compact` child gets SIGTERM
-    /// (SIGKILL if it has not exited after the step's `quitGrace`) so it does
-    /// not outlive the app, and the launch neither runs the rest of the steps
-    /// nor starts the daemon afterwards. A no-op once both steps have
-    /// finished.
+    /// running `--check`, `db encrypt`, `db compact` or the key screen's
+    /// `db encrypt --restore-plaintext` child gets SIGTERM (SIGKILL if it
+    /// has not exited after its grace) so it does not outlive the app, and
+    /// the launch neither runs the rest of the steps nor starts the daemon
+    /// afterwards. A cut-short restore resumes from its marker at the next
+    /// launch. The steps' part is a no-op once both have finished.
     func terminateLaunchDatabaseStepsForQuit() async {
+        await databaseRestore.terminateForQuit()
         guard databaseEncryption.phase != .finished || databaseCompaction.phase != .finished else { return }
         quitDuringLaunchDatabaseSteps = true
         await databaseEncryption.terminateForQuit()

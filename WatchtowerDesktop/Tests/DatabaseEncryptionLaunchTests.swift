@@ -15,10 +15,12 @@ final class DatabaseEncryptionLaunchTests: XCTestCase {
     private let calls = LaunchLog()
     private let sleeper = LaunchFakeSleeper()
     private var children: [LaunchFakeChild] = []
+    private var clis: [EncryptFakeCLI] = []
 
     override func tearDown() async throws {
         // A child the test left running exits, so no launch stays parked.
         children.forEach { $0.exit(status: 0) }
+        clis.forEach { $0.child.exit(status: 0) }
         sleeper.releaseAll()
     }
 
@@ -129,6 +131,50 @@ final class DatabaseEncryptionLaunchTests: XCTestCase {
         XCTAssertEqual(opens.count, 2)
     }
 
+    /// Try Again re-runs `db encrypt --if-due` with the splash in front of
+    /// the key screen: its line, and Skip from 15 s, which ends the child;
+    /// then the key screen comes back (the open still fails).
+    func testTryAgainShowsTheSplashWithSkipWhileEncrypting() async throws {
+        let opens = KeyOpenScript([.failure(DatabaseKeyFailure.encryptionUnfinished(swapped: false))])
+        let made = makeAppState(
+            open: { try opens.open() }, childExitsAtOnce: true, childStatus: 1, childLine: try Self.goldenText("key_missing.json")
+        )
+        await made.appState.openDatabaseAndStartDaemon()
+        XCTAssertEqual(screen(made.appState), .databaseKey)
+        // The first run's ticker may wait on a sleep: let it see its cancel.
+        sleeper.releaseAll()
+        made.cli.exitsAtOnce = nil
+
+        let retry = Task { await made.appState.retryDatabaseKeyOpen() }
+        await untilTurn { made.appState.databaseEncryption.isEncrypting && self.sleeper.pendingCount == 1 }
+        XCTAssertEqual(screen(made.appState), .splash, "the splash, not the key screen's spinner")
+        let step = made.appState.databaseEncryption
+        let splash = SplashView(compaction: made.appState.databaseCompaction, encryption: step)
+        XCTAssertNoThrow(try splash.inspect().find(text: DatabaseEncryptionCopy.progressLine(bytes: 1_000, elapsedSeconds: 0)))
+        XCTAssertThrowsError(try splash.inspect().find(button: "Skip for now"))
+        for elapsed in 1...15 {
+            sleeper.releaseOne()
+            await untilTurn { step.elapsedSeconds == elapsed && self.sleeper.pendingCount == 1 }
+        }
+        try splash.inspect().find(button: "Skip for now").tap()
+        XCTAssertEqual(made.cli.child.terminateCount, 1)
+
+        made.cli.child.exit(status: 4, stdout: #"{"encrypted":false,"skipped":"interrupted"}"#)
+        await retry.value
+        XCTAssertEqual(screen(made.appState), .databaseKey)
+        XCTAssertEqual(opens.count, 2)
+    }
+
+    private func screen(_ appState: AppState) -> NavigationRoot.Screen {
+        NavigationRoot.screen(
+            isLoading: appState.isLoading,
+            ambiguousWorkspaces: appState.ambiguousWorkspaces,
+            databaseKeyFailure: appState.databaseKeyFailure,
+            needsOnboarding: appState.needsOnboarding,
+            encrypting: appState.databaseEncryption.isEncrypting
+        )
+    }
+
     // MARK: - The key screen
 
     /// The swapped state whose run ended on the key error: the key screen
@@ -182,7 +228,7 @@ final class DatabaseEncryptionLaunchTests: XCTestCase {
 
     /// The daemon banner hides both; the encryption notice wins over
     /// compaction's, whose notice shows once the encryption one is dismissed.
-    func testNoticePrecedence() async {
+    func testNoticePrecedence() async throws {
         XCTAssertNil(LaunchDatabaseNotice.current(daemonBannerShown: true, encryption: "e", compaction: "c"))
         XCTAssertEqual(LaunchDatabaseNotice.current(daemonBannerShown: false, encryption: "e", compaction: "c"), .encryption("e"))
         XCTAssertEqual(LaunchDatabaseNotice.current(daemonBannerShown: false, encryption: nil, compaction: "c"), .compaction("c"))
@@ -196,16 +242,16 @@ final class DatabaseEncryptionLaunchTests: XCTestCase {
         _ = await made.appState.migrateCompactOpen()
         let encryption = made.appState.databaseEncryption
         let compaction = made.appState.databaseCompaction
-        let encryptionText = try? XCTUnwrap(encryption.notice)
-        XCTAssertNotNil(compaction.notice)
+        let encryptionText = try XCTUnwrap(encryption.notice)
+        let compactionText = try XCTUnwrap(compaction.notice)
         XCTAssertEqual(
             LaunchDatabaseNotice.current(daemonBannerShown: false, encryption: encryption.notice, compaction: compaction.notice),
-            encryptionText.map(LaunchDatabaseNotice.encryption)
+            .encryption(encryptionText)
         )
         encryption.dismissNotice()
         XCTAssertEqual(
             LaunchDatabaseNotice.current(daemonBannerShown: false, encryption: encryption.notice, compaction: compaction.notice),
-            compaction.notice.map(LaunchDatabaseNotice.compaction)
+            .compaction(compactionText)
         )
     }
 
@@ -285,6 +331,7 @@ final class DatabaseEncryptionLaunchTests: XCTestCase {
         appState.daemonStartWaitBound = .milliseconds(50)
         appState.daemonStartPollInterval = .milliseconds(5)
         children.append(cli.child)
+        clis.append(cli)
         return Made(appState: appState, daemon: daemon, cli: cli)
     }
 }
@@ -298,6 +345,7 @@ final class EncryptFakeCLI: EncryptionCLI, @unchecked Sendable {
     private let calls: LaunchLog
     private var checks: [EncryptionCheck]
     private var current = LaunchFakeChild(interruptedLine: #"{"encrypted":false,"skipped":"interrupted"}"#)
+    private var started = false
     private var exitAtOnce: (Int32, String)?
 
     /// The checks in order; the last repeats.
@@ -327,9 +375,12 @@ final class EncryptFakeCLI: EncryptionCLI, @unchecked Sendable {
     func startEncrypt(onPhase: @escaping @Sendable () -> Void) throws -> any CompactionChild {
         calls.append("encrypt run")
         let (child, exitNow): (LaunchFakeChild, (Int32, String)?) = lock.withLock {
-            if exitAtOnce != nil {
+            // The first run takes the child a test set up; each later run a
+            // fresh one.
+            if started {
                 current = LaunchFakeChild(interruptedLine: #"{"encrypted":false,"skipped":"interrupted"}"#)
             }
+            started = true
             return (current, exitAtOnce)
         }
         child.calls = calls

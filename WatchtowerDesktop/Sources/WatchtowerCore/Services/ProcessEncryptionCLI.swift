@@ -23,9 +23,13 @@ package struct ProcessEncryptionCLI: EncryptionCLI, DatabaseRestoreCLI {
     /// The `watchtower` binary; nil looks it up (`Constants.findCLIPath`) on
     /// every call. Tests pass a stub script.
     private let executablePath: String?
+    /// How long a cancelled restore (a quit) has to exit on SIGTERM before
+    /// SIGKILL.
+    private let restoreKillGrace: Duration
 
-    package init(executablePath: String? = nil) {
+    package init(executablePath: String? = nil, restoreKillGrace: Duration = DatabaseCompactionStep.quitGrace) {
         self.executablePath = executablePath
+        self.restoreKillGrace = restoreKillGrace
     }
 
     /// Cancelling the calling task terminates the child (a quit during the
@@ -65,14 +69,30 @@ package struct ProcessEncryptionCLI: EncryptionCLI, DatabaseRestoreCLI {
     }
 
     /// `db encrypt --restore-plaintext --json`, with no timeout: the restore
-    /// reads the whole copy (`quick_check`), and a crash part-way is resumed
-    /// from its marker, so it is never cut short. Every outcome prints its
+    /// reads the whole copy (`quick_check`), so it is never cut short by a
+    /// clock. Cancelling the calling task (a quit) sends SIGTERM, then
+    /// SIGKILL after `restoreKillGrace`, and returns once the child is gone:
+    /// a restore cut short is resumed from its marker at the next launch
+    /// (spec §6.3.1), and the cancellation throws. Every outcome prints its
     /// line (exit 0 restored; 1, 3, 5 and 6 a refusal); with no line the
     /// exit and stderr throw.
     package func restorePlaintext() async throws -> RestoreAnswer {
         let process = try makeProcess(["db", "encrypt", "--restore-plaintext", "--json"])
         process.environment = await Constants.resolvedEnvironmentAsync()
-        let output = await ProcessPipes.run(process)
+        try Task.checkCancellation()
+        let grace = restoreKillGrace
+        let output = await withTaskCancellationHandler {
+            await ProcessPipes.run(process)
+        } onCancel: {
+            guard process.isRunning else { return }
+            process.terminate()
+            let pid = process.processIdentifier
+            Task.detached {
+                try? await Task.sleep(for: grace)
+                if process.isRunning { Darwin.kill(pid, SIGKILL) }
+            }
+        }
+        try Task.checkCancellation()
         do {
             return try decodeLastJSONLine(RestoreAnswer.self, from: Data(output.stdout.utf8))
         } catch {
