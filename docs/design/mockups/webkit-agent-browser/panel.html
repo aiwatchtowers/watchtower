@@ -78,11 +78,11 @@
     </div>
     <div class="term">
       <div class="strip"><b>Fix invoice export</b><span class="chip">🌐 browser</span></div>
-      <div class="tty">› browser_open https://app.example.com/invoices
+      <div class="tty">› watchtower browser open https://app.example.com/invoices
   Invoices · app.example.com/invoices?month=11
-› browser_read tables
+› watchtower browser read tables
   table 1: 42 rows × 5 (first 10 shown, offset to page)
-› browser_act e12 click   "Export CSV"
+› watchtower browser act e12 click   "Export CSV"
   ok · page unchanged · download started</div>
     </div>
     <div class="drawer">
@@ -113,7 +113,7 @@
     </div>
     <div class="term">
       <div class="strip"><b>Fix invoice export</b><span class="chip">🌐 browser · you</span></div>
-      <div class="tty">› browser_act e14 click
+      <div class="tty">› watchtower browser act e14 click
   waiting: the owner is using the browser…</div>
     </div>
     <div class="drawer">
@@ -141,7 +141,7 @@
     </div>
     <div class="term">
       <div class="strip"><b>Fix invoice export</b><span class="chip">🌐 sign-in</span></div>
-      <div class="tty">› browser_login example.com
+      <div class="tty">› watchtower browser login example.com
   waits for the owner, ask #N</div>
     </div>
     <div class="drawer">
@@ -169,7 +169,7 @@
 
 <div class="state">
   <h2>5 · The agent calls the browser while Watchtower is closed</h2>
-  <div class="err">› browser_open https://app.example.com/invoices "check the invoice export"
+  <div class="err">› watchtower browser open https://app.example.com/invoices "check the invoice export"
   error: the agent browser runs inside the Watchtower app. Open Watchtower and try again.</div>
 </div>
 <div class="state">
@@ -182,9 +182,9 @@
     </div>
     <div class="term" style="flex:1">
       <div class="strip"><b>Fix invoice export</b><span class="chip">🌐 browser · app.example.com — open</span></div>
-      <div class="tty">› browser_read outline
+      <div class="tty">› watchtower browser read outline
   Invoices — 14 items
-› browser_act e7 click   "November"</div>
+› watchtower browser act e7 click   "November"</div>
     </div>
   </div>
   <p class="note">The page keeps running while the panel is closed, the window is minimised or Watchtower is in the background. The chip on the session opens the panel on the same page.</p>

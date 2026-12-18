@@ -29,7 +29,7 @@ Owner decisions: replace Chrome completely, no fallback; when Watchtower is not 
 
 **1 · The agent works.** The first time a session's agent opens a page, the session's right panel opens on a **Browser** tab, next to the **Asks** tab already there. Top to bottom: back / forward / reload, the address, a line with what is allowed ("Allowed: example.com · cookies: saved logins"), a status line "The agent is using the browser" with **Take over** and **Stop**, then the live page. A marker shows where the agent last clicked. The terminal shows the agent's calls as one short line each.
 
-**2 · Take over.** **Take over** gives the page to you: the agent's next action waits ("the owner is using the browser") until you press **Give back to agent**. You click and type on the real page. A link outside the allowed domains stays blank, for you and for the agent.
+**2 · Take over.** Your first click or key on the page gives it to you (**Take over** does the same): the agent's next action waits ("the owner is using the browser") until you press **Give back to agent** or 2 minutes pass with no input from you. You click and type on the real page. A link outside the allowed domains stays blank, for you and for the agent.
 
 **3 · Sign-in.** When the agent needs an account, it asks; the panel shows "Sign in to example.com, then press Done" with **Cancel** / **Done**. You sign in in the panel itself — the separate sign-in window of today is gone. A matching ask also lands in Asks (dot on the tab) so you see it from the phone too.
 
@@ -45,15 +45,18 @@ Owner decisions: replace Chrome completely, no fallback; when Watchtower is not 
 
 ## What the agent sees
 
-Before any grant a session lists one tool, `browser_open(url, reason)` (≈100 tokens). Opening a page outside the grant files the grant ask; after Allow the rest appear (MCP `list_changed`, ask #2742):
+The agent drives the browser through the CLI, not through MCP tools (ask #2748): its Bash runs `watchtower browser …`, so the tools cost nothing in context. MCP keeps one tool only, the grant ask: `browser_request(hosts, reason)` files the ask "let the agent open these sites" and returns when the owner answers.
 
-- `browser_read(mode)` — one view per call: `outline` (headings and things to click, with refs), `aria` (Playwright's full snapshot), `text`, `tables`, `links`; paged, 4000 characters by default.
-- `browser_act(ref, click | type | press | select, text?)` — answers with the address and title after the page settles.
-- `browser_eval(js)` — targeted extraction, the cheapest read.
-- `browser_screenshot()` — only when layout matters.
-- `browser_login(host)` — the sign-in of state 3.
+- `watchtower browser open <url>` — answers with the address and title.
+- `watchtower browser read [--mode outline|aria|text|tables|links] [--find TEXT] [--offset N] [--max-chars 4000]` — one view per call; `outline` (headings and things to click, with refs) by default.
+- `watchtower browser act <ref> click|type|press|select [TEXT]` — answers with the address and title after the page settles.
+- `watchtower browser eval <js>` — targeted extraction, the cheapest read.
+- `watchtower browser screenshot` — writes a PNG and prints its path; only when layout matters.
+- `watchtower browser login <host>` — the sign-in of state 3.
 
-Six tools ≈600 tokens after a grant, against ≈1.4k today.
+The agent learns them from one line in its instructions (≈60 tokens) and `watchtower browser --help`. A command for a host outside the grant fails with "not allowed: call browser_request first". The CLI finds its session the way the workbench tools do, from the session's environment; a command run outside a session, or by another session, is refused.
+
+**In the main chat** Bash is open for these commands: a chat allows `watchtower browser …` without the per-call Allow card (ask #2748). Other Bash commands keep their card.
 
 ## Kept from today
 
@@ -61,8 +64,8 @@ Grants per session and domain, owner-only answers, the audit log and the cookie 
 
 ## Who is at the wheel
 
-Every agent command is carried out by Desktop, so Desktop keeps one flag per browser: the agent or the owner is at the wheel. The agent's clicks and keys are sent by Watchtower itself, so any other mouse or key event on the page is the owner's. While the owner is at the wheel, the agent's actions (`browser_act`, `browser_open`, `browser_login`) wait up to 60 s, then answer "the owner is using the browser, try again later"; reads and screenshots still work. How the owner takes the wheel (first click or only the button) is ask #2748.
+Every agent command is carried out by Desktop, so Desktop keeps one flag per browser: the agent or the owner is at the wheel. The agent's clicks and keys are sent by Watchtower itself, so any other mouse or key event on the page is the owner's. While the owner is at the wheel, the agent's actions (`open`, `act`, `login`) wait up to 60 s, then answer "the owner is using the browser, try again later"; reads and screenshots still work. The owner takes the wheel with the first click or key on the page (ask #2748); the status line turns into "You have the wheel" with **Give back to agent**. The wheel goes back by that button, or by itself after 2 minutes with no input from the owner.
 
 ## Left to the spec
 
-The Desktop socket and its failure paths (app quits mid-call, the session ends, two sessions), how cookies from saved logins and Chrome/Firefox reach the web view's store, MCP or a CLI for the agent (ask #2748), how the main chat hosts a browser and its panel, cross-origin iframes, waiting after client-side navigation, a locked screen, a Space switch, display sleep, what happens to today's `watchtower browser` CLI verbs, and the docs and guide pages.
+The Desktop socket and its failure paths (app quits mid-call, the session ends, two sessions), how cookies from saved logins and Chrome/Firefox reach the web view's store, what happens to today's MCP browser tools and `mcp --browser`, how the main chat hosts a browser and its panel, cross-origin iframes, waiting after client-side navigation, a locked screen, a Space switch, display sleep, how today's `watchtower browser enable|disable|status|log` verbs sit beside the new ones, and the docs and guide pages.
