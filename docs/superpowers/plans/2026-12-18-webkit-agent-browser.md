@@ -14,7 +14,7 @@
 
 - macOS 14+, Swift 5.10 language mode; no new SwiftPM dependency. Go: no new module dependency.
 - Socket: `<workspace db dir>/browser.sock`, mode 0600, JSON lines, 1 MiB per line, protocol `v = 1`.
-- Timeouts (spec §3): hello 5 s; `open` 30 s, `act` 15 s, `read`/`eval`/`screenshot` 15 s; client deadline = call budget + 5 s. Settle (§6.3): navigation done, URL change, or 500 ms DOM quiet, capped at 10 s; URL change waited up to 2 s.
+- Timeouts (spec §3): hello 5 s; `open` 30 s, `act` 15 s, `read`/`eval`/`screenshot` 15 s; client deadline = call budget + 5 s, plus the 60 s wheel wait for `open`/`act`/`login_open`. Settle (§6.3): navigation done, URL change, or 500 ms DOM quiet, capped at 10 s; URL change waited up to 2 s.
 - Wheel (§8): agent `open`/`act`/`login` wait up to 60 s for the wheel; auto-return after 2 min without owner input, never while a sign-in is open or the main frame is on a sign-in host. Owner-initiated = typed address, or owner mouse-down/key-down within 1 s.
 - Chat grant card waits up to 15 min (`GateApprovalTimeout`); workbench `browser_request` waits up to 2 min.
 - CLI exit codes: 0 ok, 2 fixable refusal (`no_grant`, `outside_grant`, `owner_wheel`), 3 Watchtower not running, 1 other.
@@ -108,7 +108,7 @@ Go lane (T1→T2→T8→T9/T10/T11→T12) and Swift lane (T3→T4/T5→T6→T7) 
   - `type Error struct { Code, Message string }` implementing `error`; codes as consts `CodeNoDesktop = "no_desktop"` … `CodeFailed = "failed"` (list in Global Constraints)
   - Commands (consts, exact): `ensure`, `install_grant`, `open`, `read`, `act`, `eval`, `screenshot`, `login_open`, `login_state`, `cookies`, `status`
   - `func Dial(ctx context.Context, sock string, h Hello) (*Client, error)` — verifies the peer is the signed Watchtower app, sends hello; dial failure → `*Error{CodeNoDesktop}`; `EPERM` → message F12
-  - `func (c *Client) Call(ctx context.Context, cmd string, args, out any) error` — deadline = `Budget(cmd) + 5s`; EOF mid-call → `*Error{CodeClosed, F2 copy}`
+  - `func (c *Client) Call(ctx context.Context, cmd string, args, out any) error` — deadline = `Budget(cmd) + 5s`, plus `WheelWait` (60 s) for `open`/`act`/`login_open`; EOF mid-call → `*Error{CodeClosed, F2 copy}`
   - `func Budget(cmd string) time.Duration` (`open` 30 s, others 15 s)
   - `var verifyPeer = ownerconfirm.VerifyDesktopPeer` (test seam)
 
@@ -243,6 +243,7 @@ Go lane (T1→T2→T8→T9/T10/T11→T12) and Swift lane (T3→T4/T5→T6→T7) 
 - [ ] **Step 1: Failing tests** (test clock, no sleeps):
   - `testOwnerClickTakesWheel`, `testAgentInputDoesNotTakeWheel` (`injecting == true`).
   - `testAgentActWaitsThenOwnerWheel` — owner holds → `act` answers `owner_wheel` after 60 s of test clock; `read` answers at once.
+  - `testWaitingActDroppedWhenClientLeaves` — owner holds, `act` waits, the client disconnects, the wheel returns → the action never runs.
   - `testAutoReturnAfterTwoMinutes` — no owner input for 120 s → holder agent.
   - `testNoAutoReturnOnSigninHost`, `testNoAutoReturnWhileSigninOpen`, `testTimerRestartsBackOnGrantedHost` (F6).
   - `testGiveBackClosesSigninHost` — on a sign-in host, `giveBack()` → page is `blocked.html`.
