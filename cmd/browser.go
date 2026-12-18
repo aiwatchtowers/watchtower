@@ -192,7 +192,7 @@ func openBrowserFolders(cmd *cobra.Command) (*db.DB, []devpack.BrowserOptions, e
 func refuseBrowserUnderAgent(verb string) error {
 	for _, name := range agentEnvMarkers {
 		if os.Getenv(name) != "" {
-			return fmt.Errorf("refusing to %s the agent browser under an AI agent (%s is set): the owner flips the switch — run `watchtower browser %s` from a plain Terminal", verb, name, verb)
+			return fmt.Errorf("refusing to %s the agent browser under an AI agent (%s is set): the owner flips the switch — run `watchtower browser %s` from a plain Terminal, with the same flags", verb, name, verb)
 		}
 	}
 	return nil
