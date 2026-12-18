@@ -1,10 +1,16 @@
 package db
 
 import (
+	"bytes"
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
+
+	"watchtower/internal/dbfile"
+	"watchtower/internal/sqlcipher"
 )
 
 // corruptPageOne overwrites the start of path's first page, keeping its
@@ -134,33 +140,126 @@ func TestWrongKeyError_RealWrongKeyStays(t *testing.T) {
 	}
 }
 
-// Two damaged siblings: the sibling probe never applies the damaged rule, so
-// a call ends. A file damaged by its size is ErrDatabaseDamaged; a
-// page-aligned one whose sibling is damaged too has no proof and stays
-// ErrWrongKey (a damaged-looking sibling is never proof).
+// Two damaged siblings (preflight F2): the sibling probe never applies the
+// damaged rule, so every call ends. With both files page-aligned and page 1
+// damaged on both, each open probes the other, which would recurse without
+// end were the probe to apply the rule; neither sibling is proof, so both
+// stay ErrWrongKey (ruling M4). A file cut short is ErrDatabaseDamaged by
+// its size alone.
 func TestWrongKeyError_TwoDamagedSiblingsEnd(t *testing.T) {
-	dir := t.TempDir()
-	main := filepath.Join(dir, "watchtower.db")
-	agentlog := filepath.Join(dir, "agentlog.db")
-	encryptedFixture(t, main, testDBKey)
-	encryptedFixture(t, agentlog, testDBKey)
-	corruptPageOne(t, main)
-	corruptPageOne(t, agentlog)
-	truncateTo(t, agentlog, 2*cipherPageSize+1)
-	src := newFakeKeySource(nil)
-	src.setKey(dir, testDBKey)
-	useKeySource(t, src)
+	setup := func(t *testing.T, cutAgentlog bool) (main, agentlog string) {
+		dir := t.TempDir()
+		main = filepath.Join(dir, "watchtower.db")
+		agentlog = filepath.Join(dir, "agentlog.db")
+		encryptedFixture(t, main, testDBKey)
+		encryptedFixture(t, agentlog, testDBKey)
+		corruptPageOne(t, main)
+		corruptPageOne(t, agentlog)
+		if cutAgentlog {
+			truncateTo(t, agentlog, 2*cipherPageSize+1)
+		}
+		src := newFakeKeySource(nil)
+		src.setKey(dir, testDBKey)
+		useKeySource(t, src)
+		return main, agentlog
+	}
 
-	for opener, err := range openErrors(t, agentlog) {
-		if !errors.Is(err, ErrDatabaseDamaged) {
-			t.Errorf("agentlog.db %s: want ErrDatabaseDamaged, got %v", opener, err)
+	t.Run("both page-aligned", func(t *testing.T) {
+		main, agentlog := setup(t, false)
+		for _, path := range []string{main, agentlog} {
+			for opener, err := range openErrorsWithin(t, path, time.Minute) {
+				if !errors.Is(err, ErrWrongKey) || errors.Is(err, ErrDatabaseDamaged) {
+					t.Errorf("%s %s: want ErrWrongKey alone, got %v", filepath.Base(path), opener, err)
+				}
+			}
 		}
+	})
+	t.Run("one cut short", func(t *testing.T) {
+		main, agentlog := setup(t, true)
+		for opener, err := range openErrorsWithin(t, agentlog, time.Minute) {
+			if !errors.Is(err, ErrDatabaseDamaged) {
+				t.Errorf("agentlog.db %s: want ErrDatabaseDamaged, got %v", opener, err)
+			}
+		}
+		for opener, err := range openErrorsWithin(t, main, time.Minute) {
+			if !errors.Is(err, ErrWrongKey) || errors.Is(err, ErrDatabaseDamaged) {
+				t.Errorf("watchtower.db %s: want ErrWrongKey alone, got %v", opener, err)
+			}
+		}
+	})
+}
+
+// openErrorsWithin is openErrors, failing the test (instead of hanging it)
+// when the opens do not end within limit.
+func openErrorsWithin(t *testing.T, path string, limit time.Duration) map[string]error {
+	t.Helper()
+	done := make(chan map[string]error, 1)
+	go func() { done <- openErrors(t, path) }()
+	select {
+	case errs := <-done:
+		return errs
+	case <-time.After(limit):
+		t.Fatalf("opening %s did not end within %v", filepath.Base(path), limit)
+		return nil
 	}
-	for opener, err := range openErrors(t, main) {
+}
+
+// The probe's fail-safe branches: a sibling whose header cannot be read, or
+// a key that fails to load for the probe, is no proof; the open stays
+// ErrWrongKey and never reads as damaged.
+func TestWrongKeyError_ProbeFailuresAreNoProof(t *testing.T) {
+	t.Run("sibling unreadable", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "watchtower.db")
+		encryptedFixture(t, path, testDBKey)
+		corruptPageOne(t, path)
+		// A directory in the sibling's place: its header read fails.
+		if err := os.Mkdir(filepath.Join(dir, "agentlog.db"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := dbfile.Classify(filepath.Join(dir, "agentlog.db")); err == nil {
+			t.Fatal("the sibling's classify must fail for this test")
+		}
+		err := connectKeyed(t, path, func() ([]byte, error) { return bytes.Clone(testDBKey), nil })
 		if !errors.Is(err, ErrWrongKey) || errors.Is(err, ErrDatabaseDamaged) {
-			t.Errorf("watchtower.db %s: want ErrWrongKey alone, got %v", opener, err)
+			t.Fatalf("want ErrWrongKey alone, got %v", err)
 		}
+	})
+	t.Run("probe key fails", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "watchtower.db")
+		encryptedFixture(t, path, testDBKey)
+		// A sibling the key opens: proof, had the key loaded for the probe.
+		encryptedFixture(t, filepath.Join(dir, "agentlog.db"), testDBKey)
+		corruptPageOne(t, path)
+		calls := 0
+		key := func() ([]byte, error) {
+			calls++
+			if calls > 1 {
+				return nil, errors.New("keychain went away")
+			}
+			return bytes.Clone(testDBKey), nil
+		}
+		err := connectKeyed(t, path, key)
+		if !errors.Is(err, ErrWrongKey) || errors.Is(err, ErrDatabaseDamaged) {
+			t.Fatalf("want ErrWrongKey alone, got %v", err)
+		}
+		if calls != 2 {
+			t.Fatalf("key asked %d times, want 2 (the open, then the probe)", calls)
+		}
+	})
+}
+
+// connectKeyed opens one keyed connection to path through keyedConnector
+// and returns its error.
+func connectKeyed(t *testing.T, path string, key func() ([]byte, error)) error {
+	t.Helper()
+	conn, err := withKey(&sqlcipher.Connector{Path: path}, path, key).Connect(context.Background())
+	if err == nil {
+		_ = conn.Close()
+		t.Fatal("the keyed connection opened")
 	}
+	return err
 }
 
 // VerifyKey never applies the damaged rule: a damaged file is plain

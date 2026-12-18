@@ -112,8 +112,8 @@ func printStartFresh(out io.Writer, names []string) error {
 }
 
 // startFresh runs the refusals in order (agent, daemon, a database this
-// Mac can open or that failed for any reason but a missing or wrong key)
-// and then sets the files aside. It returns the new names.
+// Mac can open or that failed for any reason but a missing or wrong key or
+// a damaged file (O15)) and then sets the files aside. It returns the new names.
 func startFresh() ([]string, error) {
 	if err := refuseUnderAgent("start fresh"); err != nil {
 		return nil, &startFreshError{code: "refused_under_agent", msg: err.Error()}
@@ -161,12 +161,12 @@ var startFreshLockedHook = func() {}
 var startFreshLock = func(s *dbkey.Store, dir string) (func(), error) { return s.Lock(dir) }
 
 // needsStartFresh is nil only when the workspace database fails to open
-// with a missing or wrong key. An unfinished encryption (a database encrypted
-// beside its plaintext original) is encryption_unfinished, whatever the key
-// does: the data is one restore away. A database that opens (or is plaintext
-// or absent) is not_needed; any other failure keeps its own code, so a good,
-// locked or wrong-build database is never set aside. It opens read-only and
-// never creates.
+// with a missing or wrong key, or as a damaged file (O15). An unfinished
+// encryption (a database encrypted beside its plaintext original) is
+// encryption_unfinished, whatever the key does: the data is one restore
+// away. A database that opens (or is plaintext or absent) is not_needed; any
+// other failure keeps its own code, so a good, locked or wrong-build
+// database is never set aside. It opens read-only and never creates.
 func needsStartFresh(path string) error {
 	if err := refuseUnfinishedEncryption(filepath.Dir(path)); err != nil {
 		return err

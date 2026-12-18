@@ -14,12 +14,12 @@ package enum DatabaseKeyFailure: Error, Equatable {
     case keyMissing
     /// The key loaded but does not open the file (Go's `db.ErrWrongKey`).
     case wrongKey
-    /// The key loaded, does not open the file, and the file cannot be a
-    /// SQLCipher database: its size is not a whole number of pages (Go's
-    /// `db.ErrDatabaseDamaged`, spec §8.1 O15). Go also calls a file damaged
-    /// when the same key opens its sibling; the Desktop cannot try that
-    /// without the key's open, and when the launch's Go steps ran first
-    /// their `damaged` error is what the owner sees anyway.
+    /// The key loaded and does not open the file, and the file cannot be the
+    /// key's database: its size is not a whole number of pages, or the same
+    /// key opens its sibling (`agentlog.db` for `watchtower.db`, and back)
+    /// (Go's `db.ErrDatabaseDamaged`, spec §8.1 O15). The size rule is
+    /// `keyDoesNotOpen(fileSize:)`; the Desktop's open
+    /// (`DatabaseManager.keyDoesNotOpen(path:key:)`) adds the sibling probe.
     case damaged
     /// This build has no Keychain access group, so it never opens a database
     /// bound to the signed app (Go's `ErrNoEntitlement`, spec §5.4).

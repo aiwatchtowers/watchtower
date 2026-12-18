@@ -13,6 +13,7 @@ import WatchtowerTestSupport
 final class DatabaseManagerKeyedTests: XCTestCase {
     private var directory: URL!
     private var dbPath: String { directory.appendingPathComponent("watchtower.db").path }
+    private var agentlogPath: String { directory.appendingPathComponent("agentlog.db").path }
 
     override static func tearDown() {
         GoInteropHelper.live.reapAll()
@@ -68,6 +69,43 @@ final class DatabaseManagerKeyedTests: XCTestCase {
         }
     }
 
+    /// Go's sibling rule (spec §8.1, O15): a page-aligned file the key does
+    /// not open is damaged when the same key opens agentlog.db beside it.
+    func testSiblingThatOpensMakesItDamaged() throws {
+        try makeDevWorkspace()
+        try makeDevWorkspace(at: agentlogPath)
+        try corruptPageOne(dbPath)
+        let sibling = try Data(contentsOf: URL(fileURLWithPath: agentlogPath))
+
+        XCTAssertThrowsError(try DatabaseManager(path: dbPath, keyStore: Self.unentitledStore())) { error in
+            XCTAssertEqual(error as? DatabaseKeyFailure, .damaged)
+        }
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: agentlogPath)), sibling, "the probe writes nothing")
+    }
+
+    /// No sibling: no proof, the wrong-key variant.
+    func testMissingSiblingStaysWrongKey() throws {
+        try makeDevWorkspace()
+        try corruptPageOne(dbPath)
+
+        XCTAssertThrowsError(try DatabaseManager(path: dbPath, keyStore: Self.unentitledStore())) { error in
+            XCTAssertEqual(error as? DatabaseKeyFailure, .wrongKey)
+        }
+    }
+
+    /// A sibling the key does not open either: no proof, the wrong-key
+    /// variant.
+    func testUnreadableSiblingStaysWrongKey() throws {
+        try makeDevWorkspace()
+        try makeDevWorkspace(at: agentlogPath)
+        try corruptPageOne(dbPath)
+        try corruptPageOne(agentlogPath)
+
+        XCTAssertThrowsError(try DatabaseManager(path: dbPath, keyStore: Self.unentitledStore())) { error in
+            XCTAssertEqual(error as? DatabaseKeyFailure, .wrongKey)
+        }
+    }
+
     /// The key runs before `DBLockInstrumentation`'s statements on every
     /// connection: the reader's busy timeout and the writer's traced write
     /// both succeed on the keyed file.
@@ -86,16 +124,31 @@ final class DatabaseManagerKeyedTests: XCTestCase {
 
     // MARK: - Helpers
 
+    /// Overwrites the start of `path`'s first page, keeping its size, and
+    /// drops its `-wal`/`-shm`: the key's check of page 1 fails
+    /// (`SQLITE_NOTADB`), as with a wrong key.
+    private func corruptPageOne(_ path: String) throws {
+        for suffix in ["-wal", "-shm"] { try? FileManager.default.removeItem(atPath: path + suffix) }
+        let handle = try XCTUnwrap(FileHandle(forWritingAtPath: path))
+        try handle.write(contentsOf: Data((0..<1024).map { UInt8(truncatingIfNeeded: $0 &* 7 &+ 3) }))
+        try handle.close()
+    }
+
     private func makeDevWorkspace() throws {
+        try makeDevWorkspace(at: dbPath)
+    }
+
+    /// A dev-keyed database at `path` (the workspace's one dev key).
+    private func makeDevWorkspace(at path: String) throws {
         let created: [String: Any]
         do {
-            created = try GoInteropHelper.json(["dev-workspace", "--path", dbPath], cwd: directory)
+            created = try GoInteropHelper.json(["dev-workspace", "--path", path], cwd: directory)
         } catch let unavailable as GoInteropHelper.Unavailable {
             throw XCTSkip(unavailable.description)
         }
         XCTAssertEqual(created["keyed"] as? Bool, true)
         XCTAssertEqual(created["kind"] as? String, "dev")
-        XCTAssertEqual(try DatabaseFileState.classify(path: dbPath), .encrypted)
+        XCTAssertEqual(try DatabaseFileState.classify(path: path), .encrypted)
     }
 
     /// A store for a build without the entitlement: a dev workspace never
