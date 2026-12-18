@@ -753,16 +753,30 @@ func (a *asker) approveSignin(t *testing.T, patch string) {
 
 func TestBrowserLogin_ChatCard(t *testing.T) {
 	ctx := context.Background()
-	t.Run("hangs on the running turn", func(t *testing.T) {
-		a, _ := signinChat(t)
+	lease := func(t *testing.T, a *asker, conv int64) {
+		t.Helper()
 		require.NoError(t, a.d.WithTx(func(tx *sql.Tx) error {
-			_, err := db.ClaimChatLeaseTx(tx, db.ChatLease{ConversationID: a.conv, Owner: db.ChatLeaseDesktop, OwnerID: "d",
+			_, err := db.ClaimChatLeaseTx(tx, db.ChatLease{ConversationID: conv, Owner: db.ChatLeaseDesktop, OwnerID: "d",
 				TurnID: "T-7", StartedAtMS: 1, HeartbeatAtMS: 1}, 1)
 			return err
 		}))
+	}
+	t.Run("hangs on the running turn", func(t *testing.T) {
+		a, _ := signinChat(t)
+		lease(t, a, a.conv)
 		_, err := a.login(ctx)
 		require.NoError(t, err)
-		assert.Equal(t, "T-7", a.signinCard(t).TurnID, "a card of no turn shows on no phone")
+		card := a.signinCard(t)
+		assert.Equal(t, "T-7", card.TurnID, "a card of no turn shows on no phone")
+		assert.Equal(t, "main", card.Surface, "the big chat's card")
+		assert.Empty(t, card.ContextType)
+	})
+	t.Run("another chat's turn is not its own", func(t *testing.T) {
+		a, _ := signinChat(t)
+		lease(t, a, newChat(t, a.d, nil, nil))
+		_, err := a.login(ctx)
+		require.NoError(t, err)
+		assert.Empty(t, a.signinCard(t).TurnID)
 	})
 	t.Run("done", func(t *testing.T) {
 		a, _ := signinChat(t)

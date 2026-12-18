@@ -50,8 +50,13 @@ final class BrowserCardTests: XCTestCase {
         XCTAssertEqual(buttons(signin, mac { _ in }), [.openPanel, .done, .reject])
         XCTAssertEqual(buttons(signin, mac()), [.done, .reject], "no button that does nothing")
         XCTAssertEqual(buttons(signin, ChatApprovalServices()), [.reject], "the phone only cancels")
-        XCTAssertEqual(AgentActionCard.browserHint(for: signin, services: ChatApprovalServices(), hostText: .plain),
-                       "Sign in on your Mac")
+    }
+
+    /// Where to sign in instead is the app's own line; the shared default names no Mac.
+    func testSigninHintElsewhereNamesNoMac() throws {
+        let hint = try XCTUnwrap(AgentActionCard.browserHint(for: signin, services: ChatApprovalServices(), hostText: .plain))
+        XCTAssertFalse(hint.isEmpty)
+        XCTAssertFalse(hint.contains("Mac"), hint)
     }
 
     /// Never a plain Approve, anywhere: Go refuses one without an option.
@@ -105,14 +110,6 @@ final class BrowserCardTests: XCTestCase {
         XCTAssertEqual(lines[0], .init(.plain, hosts.joined(separator: ", ")))
         XCTAssertNil(AgentActionCard.browserClip(lines[0], shownWhole: []), "the sites are never clipped")
         XCTAssertEqual(AgentActionCard.browserClip(lines[1], shownWhole: [])?.lineLimit, 3)
-        XCTAssertGreaterThan(height(try grant(hosts: Self.hosts(60))), height(try grant(hosts: hosts)), "the drawn card grows with the list")
-    }
-
-    /// The editor grows with the list typed in it: no site scrolls out of view while Allow is live.
-    func testSitesEditorShowsTheWholeList() throws {
-        let action = try grant()
-        XCTAssertGreaterThan(height(action, sites: Self.hosts(60).joined(separator: ", ")),
-                             height(action, sites: Self.hosts(40).joined(separator: ", ")))
     }
 
     /// While the editor is open its list, the one Allow sends, is the only one on the card; closing it brings the asked
@@ -173,12 +170,25 @@ final class BrowserCardTests: XCTestCase {
             .shownBrowserLines(BrowserCardProposal(action: action))
     }
 
+    #if os(macOS)
     /// The card's drawn height at the Mac chat's width.
     private func height(_ action: ChatAgentAction, sites: String? = nil) -> CGFloat {
         let drafts = AgentActionCard.CardDrafts(key: AgentActionCard.draftKey(action), sites: sites)
         let card = AgentActionCard(action: action, services: mac(), fallbackTitle: nil, drafts: drafts)
         return NSHostingView(rootView: card.frame(width: 560)).fittingSize.height
     }
+
+    func testDrawnCardGrowsWithTheSites() throws {
+        XCTAssertGreaterThan(height(try grant(hosts: Self.hosts(60))), height(try grant(hosts: Self.hosts(40))))
+    }
+
+    /// The editor grows with the list typed in it: no site scrolls out of view while Allow is live.
+    func testSitesEditorShowsTheWholeList() throws {
+        let action = try grant()
+        XCTAssertGreaterThan(height(action, sites: Self.hosts(60).joined(separator: ", ")),
+                             height(action, sites: Self.hosts(40).joined(separator: ", ")))
+    }
+    #endif
 
     /// Approve all never answers a card that needs an option or a sign-in.
     func testApproveAllLeavesBrowserCards() throws {

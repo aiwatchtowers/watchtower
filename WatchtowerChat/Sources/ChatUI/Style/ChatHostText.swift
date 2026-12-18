@@ -14,6 +14,8 @@ public struct ChatHostText: Equatable, Sendable {
     public var proposalCut: String
     /// A `browser_grant` card on a screen that sends no answer: where to allow it.
     public var browserGrantElsewhere: String
+    /// A `browser_signin` card on a screen without the browser panel: where to sign in.
+    public var browserSigninElsewhere: String
 
     public init(
         messageCut: String,
@@ -21,7 +23,8 @@ public struct ChatHostText: Equatable, Sendable {
         chooseSlackWorkspace: String,
         builtinCallCut: String = "This call is too long to show in full here — answer it where it is shown whole.",
         proposalCut: String = "This proposal is too long to show in full here — answer it where it is shown whole.",
-        browserGrantElsewhere: String = "Answer in the agent's chat to allow."
+        browserGrantElsewhere: String = "Answer in the agent's chat to allow.",
+        browserSigninElsewhere: String = "Sign in where the agent's browser is open."
     ) {
         self.messageCut = messageCut
         self.artifactCut = artifactCut
@@ -29,6 +32,7 @@ public struct ChatHostText: Equatable, Sendable {
         self.builtinCallCut = builtinCallCut
         self.proposalCut = proposalCut
         self.browserGrantElsewhere = browserGrantElsewhere
+        self.browserSigninElsewhere = browserSigninElsewhere
     }
 
     /// The lines with the machine's name in a sentence ("Acme Mac", "your tower").

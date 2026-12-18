@@ -48,7 +48,7 @@ extension AgentActionCard {
         if action.tool == BrowserCardProposal.signinTool {
             return services.finishesBrowserSignin
                 ? "Sign in in the Browser panel of this chat, then press Done. Your password never reaches the agent."
-                : "Sign in on your Mac"
+                : hostText.browserSigninElsewhere
         }
         guard BrowserCardProposal(action: action) != nil else { return hostText.proposalCut }
         return services.answersBrowserGrant

@@ -77,7 +77,7 @@ final class BrowserCardTests: XCTestCase {
     func testSigninCardPhoneCancelOnly() async throws {
         let signin = shown("browser_signin")
         XCTAssertEqual(buttons(signin, services), [.reject])
-        XCTAssertEqual(AgentActionCard.browserHint(for: signin, services: services, hostText: .phone("mac")), "Sign in on your Mac")
+        XCTAssertEqual(AgentActionCard.browserHint(for: signin, services: services, hostText: .phone("Acme")), "Sign in on your Mac")
         XCTAssertFalse(RelayChatClient.mayAnswer(signin, .answer(.signinDone), retryDismiss: true))
         XCTAssertFalse(RelayChatClient.mayAnswer(signin, .approve, retryDismiss: true))
         XCTAssertTrue(RelayChatClient.mayAnswer(signin, .reject, retryDismiss: true))
