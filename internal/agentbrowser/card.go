@@ -189,8 +189,16 @@ func ChatSigninCard(d *db.DB) SigninFiler {
 		if chat == nil {
 			return "", false, fmt.Errorf("chat #%d: %w", id, db.ErrChatNotFound)
 		}
-		// The verb runs in a shell, which knows no turn.
+		// The verb runs in a shell, which knows no turn: the card hangs on the
+		// one the chat runs now, since the phone's feed shows no card without.
 		at := CardChat{Surface: "main", ContextType: chat.ContextType, ContextID: chat.ContextID}
+		lease, err := d.GetChatLease(id)
+		if err != nil {
+			return "", false, err
+		}
+		if lease != nil {
+			at.TurnID = lease.TurnID
+		}
 		if chat.ContextType == "target" {
 			at.Surface = "target"
 		}

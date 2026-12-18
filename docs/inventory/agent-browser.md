@@ -74,7 +74,7 @@ Feature note: [docs/features/agent-browser.md](../features/agent-browser.md). Sp
 
 **Status:** Enforced
 
-**Observable:** A grant ask (an ask with a `browser_grants` row) and a sign-in window's ask (`browser_login`, a `browser_sign_ins` row) — both matched by `db.IsBrowserGrantAsk` — are never answered by Watchman. The goal's Watchman chat (`answer_ask`) refuses it with nothing written; the twin on an armed session parks it before any model call ("a browser grant is the owner's alone"). Both fail closed on a database error. The browser layer checks once more: an answer `orchestrator_answers` or the twin's journal attributes to Watchman is refused, the row ended, and the agent told to ask again. A chat's grant or sign-in card (`agent_actions` tools `browser_grant`, `browser_signin`) takes an answer only with the owner's mark, which the owner's entry points add (`actions approve` and the Inbox's approve, `Registry.OwnerPatch`; a mark already there, in any case of its key, is never overwritten, and two marks are refused): a patch without the mark or with another's is refused and the card stays pending, and a stored answer without it is refused by the browser layer the same way. No surface lists these card tools and no chat can propose one.
+**Observable:** A grant ask (an ask with a `browser_grants` row) and a sign-in window's ask (`browser_login`, a `browser_sign_ins` row) — both matched by `db.IsBrowserGrantAsk` — are never answered by Watchman. The goal's Watchman chat (`answer_ask`) refuses it with nothing written; the twin on an armed session parks it before any model call ("a browser grant is the owner's alone"). Both fail closed on a database error. The browser layer checks once more: an answer `orchestrator_answers` or the twin's journal attributes to Watchman is refused, the row ended, and the agent told to ask again. A chat's grant or sign-in card (`agent_actions` tools `browser_grant`, `browser_signin`) takes an answer only with the owner's mark, which the owner's entry points add (`actions approve`, the Inbox's approve and the linked phone's `chat_action_answer`, `Registry.OwnerPatch`; the phone's answer is rebuilt from known fields, and one that carries a mark is refused; a mark already there, in any case of its key, is never overwritten, and two marks are refused): a patch without the mark or with another's is refused and the card stays pending, and a stored answer without it is refused by the browser layer the same way. No surface lists these card tools and no chat can propose one.
 
 **Why locked:** Access to the owner's sites and cookies is the owner's decision alone (D4, D5); the grant's only writer is the owner's answer.
 
@@ -90,6 +90,9 @@ Feature note: [docs/features/agent-browser.md](../features/agent-browser.md). Sp
 - `internal/agentbrowser/request_test.go::TestBROWSER04_ChatCardWatchmanAnswerRejected`
 - `internal/tools/browser_request_test.go::TestBROWSER04_UnmarkedCardAnswerRefused`
 - `internal/tools/browser_request_test.go::TestBROWSER04_OddlyCasedMarkIsNotOverwritten`
+- `internal/hub/actions/handlers/chat_action_browser_test.go::TestChatActionAnswer_GrantAnswerIsTheOwners`
+- `internal/hub/actions/handlers/chat_action_browser_test.go::TestChatActionAnswer_RefusesABadBrowserAnswer`
+- `internal/hub/actions/handlers/chat_action_browser_test.go::TestChatActionAnswer_OldPhoneApproveGrantsNothing`
 - `internal/orchestrator/tools_browser_test.go::TestBROWSER04_WatchmanChatRefusesSignin`
 - `internal/watchmanact/twin_browser_test.go::TestBROWSER04_TwinParksSignin`
 - `internal/watchmanact/twin_browser_test.go::TestBROWSER04_SigninCheckErrorFailsClosed`
@@ -121,3 +124,4 @@ Feature note: [docs/features/agent-browser.md](../features/agent-browser.md). Sp
 - 2026-12-18 (#3215 T9, spec `docs/superpowers/specs/2026-12-18-webkit-agent-browser-design.md` §16): BROWSER-04 widened to the chat cards; guard added `TestBROWSER04_ChatCardWatchmanAnswerRejected`.
 - 2026-12-18 (#3215 T9 review): BROWSER-04: a card answer without the owner's mark is refused at approve, the card stays pending; guard added `TestBROWSER04_UnmarkedCardAnswerRefused`.
 - 2026-12-18 (#3215 T9 review, round 2): BROWSER-04: the mark's key counts in any case, as `encoding/json` reads it; guard added `TestBROWSER04_OddlyCasedMarkIsNotOverwritten`.
+- 2026-12-18 (#3215 T9b): BROWSER-04: the owner's linked phone answers a `browser_grant` card through `chat_action_answer`, the third entry point that adds the mark; a `browser_signin` card can only be cancelled there. Guards added `TestChatActionAnswer_GrantAnswerIsTheOwners`, `TestChatActionAnswer_RefusesABadBrowserAnswer`, `TestChatActionAnswer_OldPhoneApproveGrantsNothing`. No guard relaxed or renamed.

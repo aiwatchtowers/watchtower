@@ -2,6 +2,7 @@ package agentbrowser
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -752,6 +753,17 @@ func (a *asker) approveSignin(t *testing.T, patch string) {
 
 func TestBrowserLogin_ChatCard(t *testing.T) {
 	ctx := context.Background()
+	t.Run("hangs on the running turn", func(t *testing.T) {
+		a, _ := signinChat(t)
+		require.NoError(t, a.d.WithTx(func(tx *sql.Tx) error {
+			_, err := db.ClaimChatLeaseTx(tx, db.ChatLease{ConversationID: a.conv, Owner: db.ChatLeaseDesktop, OwnerID: "d",
+				TurnID: "T-7", StartedAtMS: 1, HeartbeatAtMS: 1}, 1)
+			return err
+		}))
+		_, err := a.login(ctx)
+		require.NoError(t, err)
+		assert.Equal(t, "T-7", a.signinCard(t).TurnID, "a card of no turn shows on no phone")
+	})
 	t.Run("done", func(t *testing.T) {
 		a, _ := signinChat(t)
 		a.desk.Answer(browserwire.CmdCookies, []Cookie{{Name: "sid", Value: "x", Domain: ".example.com", Path: "/"}})

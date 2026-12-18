@@ -102,6 +102,25 @@ private enum InboxApprovalShots {
                 card(failedJira(id: 42), label: "Couldn't send",
                      chat(failedFeedAction(), failure: ChatActionFailure(reason: nil, message: "")))
             )),
+            ("chat-browser-grant", chatPage(
+                card(browser("browser_grant", grantArgs), label: "The agent asks to open sites", nil, answers: true)
+            )),
+            ("chat-browser-grant-long", chatPage(
+                card(browser("browser_grant", longGrantArgs), label: "Many sites and a long reason", nil, answers: true)
+            )),
+            ("chat-browser-signin", chatPage(
+                card(browser("browser_signin", signinArgs), label: "The agent needs a sign-in", nil, answers: true)
+            )),
+            ("chat-browser-closed", chatPage(
+                card(browser("browser_grant", grantArgs, status: "applied"), label: "Answered on the Mac", nil, answers: true),
+                card(browser("browser_grant", grantArgs, status: "failed",
+                             error: "not answered within 15 minutes; ask again when needed"),
+                     label: "Nobody answered", nil, answers: true)
+            )),
+            ("inbox-browser-cards", page(
+                card(browser("browser_grant", grantArgs), label: "In the Inbox: Deny alone", nil),
+                card(browser("browser_signin", signinArgs), label: "A sign-in", nil)
+            )),
             ("chat-approval-header-today", header(stacked: false)),
             ("chat-approval-header-stacked", header(stacked: true)),
             ("chat-approval-unconfirmed", chatPage(
@@ -143,6 +162,20 @@ private enum InboxApprovalShots {
     static func jira(id: Int64 = 41, status: String = "pending", result: String = "") -> ChatAgentAction {
         ChatAgentAction(id: id, tool: "create_jira_issue", external: true, argsJSON: jiraArgs, argsStored: false, argsSHA256: "b2",
                         argsComplete: true, reason: "From the release thread", status: status, resultJSON: result)
+    }
+
+    static let grantArgs = #"{"hosts": ["app.example.com", "example.net"], "instance_key": "chat:7", "reason": "check the invoice export"}"#
+    static let signinArgs = #"{"hosts": ["app.example.com"], "instance_key": "chat:7", "reason": "the export needs an account"}"#
+    static var longGrantArgs: String {
+        let hosts = (1...24).map { "\"team-\($0).reports.example.com\"" }.joined(separator: ", ")
+        let reason = String(repeating: "Compare **each** report with [the plan](https://example.com) and note what differs. ", count: 12)
+        return "{\"hosts\": [\(hosts)], \"instance_key\": \"chat:7\", \"reason\": \"\(reason)\"}"
+    }
+
+    /// A browser card; a `failed` one was closed by its own call, so it is dismissed too.
+    static func browser(_ tool: String, _ args: String, status: String = "pending", error: String = "") -> ChatAgentAction {
+        ChatAgentAction(id: 71, tool: tool, argsJSON: args, argsStored: false, argsSHA256: "c7", argsComplete: true,
+                        status: status, error: error, dismissedAt: status == "failed" ? "2026-12-18T09:00:00Z" : "")
     }
 
     static func failedJira(id: Int64 = 41) -> ChatAgentAction {
@@ -238,10 +271,11 @@ private enum InboxApprovalShots {
         _ state: ChatApprovalState?,
         title: String? = nil,
         summary: String? = nil,
-        override: AnyView? = nil
+        override: AnyView? = nil,
+        answers: Bool = false
     ) -> AnyView {
         let noop: (ChatAgentAction) -> Void = { _ in }
-        let services = ChatApprovalServices(
+        var services = ChatApprovalServices(
             state: { _ in state },
             retry: noop,
             dismiss: noop,
@@ -250,6 +284,7 @@ private enum InboxApprovalShots {
             decisionOverride: { _ in override },
             resend: noop
         )
+        services.answersBrowserGrant = answers
         return AnyView(VStack(alignment: .leading, spacing: Spacing.small) {
             Text(label).font(TypeScale.meta).foregroundStyle(.secondary)
             AgentActionCard(action: action, services: services, contextLabel: source)
