@@ -29,6 +29,10 @@ import (
 // Builtin keeps the claude.ai-only table: every built-in but the publish-dir
 // file tools and Artifact is denied.
 type BuiltinContext struct {
+	// ConversationID is the chat the child's environment names (the warm
+	// session's agentbrowser.ChatEnv). 0 = none, as for a one-shot run, which
+	// inherits its environment: the browser verbs then keep their card.
+	ConversationID int64
 	// Cwd is the chat's folder: reads inside it need no card. "" places no
 	// relative path (a relative path is then refused).
 	Cwd string
@@ -73,8 +77,9 @@ const SkillCardWarning = "This skill can run its own allowed tools without askin
 // the card. subcommandPrograms are ruled per subcommand ("git log"),
 // plainPrograms as a whole ("ls"), hostPrograms per host ("curl
 // example.com", hostRule). Everything else — interpreters,
-// Watchtower's own CLI (it could approve its own cards), cd and the like,
-// a program named by a path — gets the card every time. The spec's list
+// Watchtower's own CLI (it could approve its own cards; its browser verbs
+// alone pass before the rules, browserCall), cd and the like, a
+// program named by a path — gets the card every time. The spec's list
 // named watchtower; review round 1 (R2) took it out. rm, rmdir, mv, cp,
 // chmod, ln (delete or overwrite), tar, zip (run code: --to-command, -TT)
 // and unzip (writes where its archive says) are on no list (D5, #2874 T3).
@@ -1204,6 +1209,19 @@ func (b *BuiltinContext) decideBash(c Call) Decision {
 	line, ok, err := in.str("command")
 	if err != nil || !ok || strings.TrimSpace(line) == "" {
 		return deny("Bash has no command")
+	}
+	run, secret, ok := b.browserCall(line)
+	if secret {
+		return credentialsReason("the command")
+	}
+	if ok {
+		d := Decision{Verdict: Allow, Reason: "drives the chat's own browser, under the owner's browser grant"}
+		if run != line {
+			if d.UpdatedInput, err = withCommand(in, run); err != nil {
+				return deny("Bash input: %v", err)
+			}
+		}
+		return d
 	}
 	if b.overCandidateBudget(line) {
 		if b.mentionsSecret(line) {

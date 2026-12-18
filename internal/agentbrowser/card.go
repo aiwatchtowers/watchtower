@@ -161,7 +161,7 @@ func readGrantCard(d *db.DB, logf func(string, ...any), g db.BrowserGrant, again
 // CardChat is where a chat's card shows: the agent_actions columns that tie
 // it to the conversation's turn.
 type CardChat struct {
-	Surface, ContextType, ContextID, TurnID string
+	Surface, TurnID string
 }
 
 func (c CardChat) card(conversationID int64, key string, hosts []string, reason string) (db.AgentAction, error) {
@@ -170,7 +170,7 @@ func (c CardChat) card(conversationID int64, key string, hosts []string, reason 
 		return db.AgentAction{}, err
 	}
 	return db.AgentAction{ArgsJSON: string(args), Reason: reason, Surface: c.Surface, ConversationID: conversationID,
-		ContextType: c.ContextType, ContextID: c.ContextID, TurnID: c.TurnID}, nil
+		TurnID: c.TurnID}, nil
 }
 
 // ChatSigninCard files a chat's sign-in card in d. A card of the same chat
@@ -189,18 +189,16 @@ func ChatSigninCard(d *db.DB) SigninFiler {
 		if chat == nil {
 			return "", false, fmt.Errorf("chat #%d: %w", id, db.ErrChatNotFound)
 		}
-		// The verb runs in a shell, which knows no turn: the card hangs on the
-		// one the chat runs now, since the phone's feed shows no card without.
-		at := CardChat{Surface: "main", ContextType: chat.ContextType, ContextID: chat.ContextID}
+		// The big chat (ChatKey). The verb runs in a shell, which knows no turn:
+		// the card hangs on the one the chat runs now, since the phone's feed
+		// shows no card without.
+		at := CardChat{Surface: "main"}
 		lease, err := d.GetChatLease(id)
 		if err != nil {
 			return "", false, err
 		}
 		if lease != nil {
 			at.TurnID = lease.TurnID
-		}
-		if chat.ContextType == "target" {
-			at.Surface = "target"
 		}
 		card, err := at.card(id, key, []string{host}, "The agent's browser is open on "+host+
 			" for you to sign in. Done saves the login; Cancel saves nothing.")

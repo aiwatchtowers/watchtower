@@ -25,8 +25,9 @@ type BrowserDeps struct {
 	// ChatWait is how long a chat's card waits for the owner
 	// (chat.GateApprovalTimeout); zero expires it at once.
 	ChatWait time.Duration
-	// Chats offers the tool on the main and target chats too. Only a Claude
-	// chat has the shell the browser's verbs run in.
+	// Chats offers the tool on main too. The caller sets it for the big chat
+	// only (agentbrowser.BigChat), and only for a Claude one, which has the
+	// shell the browser's verbs run in.
 	Chats bool
 
 	clock func(ctx context.Context, d time.Duration) error // tests
@@ -43,7 +44,7 @@ type browserRequestArgs struct {
 func NewBrowserRequest(deps BrowserDeps) *Tool {
 	surfaces := []string{WorkbenchSurface}
 	if deps.Chats {
-		surfaces = append(surfaces, "main", "target")
+		surfaces = append(surfaces, "main")
 	}
 	return &Tool{
 		Name: BrowserRequestTool,
@@ -59,6 +60,9 @@ func NewBrowserRequest(deps BrowserDeps) *Tool {
 			b := call.Binding
 			if !slices.Contains(surfaces, b.Surface) {
 				return nil, &ValidationError{Msg: fmt.Sprintf("%s is not available on the %s surface", BrowserRequestTool, b.Surface)}
+			}
+			if b.Surface != WorkbenchSurface && !agentbrowser.BigChat(b.Surface, b.ContextType) {
+				return nil, &ValidationError{Msg: agentbrowser.MsgBigChatOnly}
 			}
 			var a browserRequestArgs
 			if err := decodeStrict(call.Args, &a); err != nil {
@@ -90,7 +94,7 @@ func requestBrowser(ctx context.Context, d *db.DB, deps BrowserDeps, b Binding, 
 		Deps:     agentbrowser.Deps{DB: d, Dial: deps.Dial, Cwd: cwd, PID: os.Getpid()},
 		Clock:    deps.clock,
 		ChatWait: deps.ChatWait,
-		Chat:     agentbrowser.CardChat{Surface: b.Surface, ContextType: b.ContextType, ContextID: b.ContextID, TurnID: b.turnID()},
+		Chat:     agentbrowser.CardChat{Surface: b.Surface, TurnID: b.turnID()},
 	}, key, a.Hosts, a.Reason)
 }
 
@@ -111,7 +115,7 @@ func browserKey(ctx context.Context, d *db.DB, b Binding, cwd string) (string, e
 	if b.ConversationID <= 0 {
 		return "", &ValidationError{Msg: agentbrowser.MsgNoIdentity}
 	}
-	return fmt.Sprintf("chat:%d", b.ConversationID), nil
+	return agentbrowser.ChatKey(d, b.ConversationID)
 }
 
 type browserCardArgs struct {
@@ -141,7 +145,7 @@ func browserCard(name, description string) *Tool {
 		Access:      AccessWrite,
 		AlwaysAsk:   true,
 		OwnerCard:   true,
-		Surfaces:    []string{"main", "target"},
+		Surfaces:    []string{"main"},
 		Validate: func(context.Context, *db.DB, json.RawMessage) error {
 			return &ValidationError{Msg: name + " is filed by Watchtower only"}
 		},

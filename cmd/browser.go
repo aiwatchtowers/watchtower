@@ -24,8 +24,8 @@ var browserCmd = &cobra.Command{
 	Use:   "browser",
 	Short: "The agent browser: open, read and act on the pages the owner granted",
 	Long: `The agent browser is a browser inside the Watchtower app, on the domains the
-owner grants. An agent in a workbench session or a chat asks for it with the
-browser_request tool and drives it with these commands; Watchtower must be open.
+owner grants. An agent in a workbench session or the main AI Chat asks for it
+with the browser_request tool and drives it with these commands; Watchtower must be open.
 
   open <url>         open a page of the granted domains
   read               show it as an outline with refs, text, tables or links

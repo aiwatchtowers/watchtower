@@ -45,6 +45,17 @@ func TestReview_R2_WatchtowerNeverRuled(t *testing.T) {
 	for _, line := range []string{"watchtower actions approve 5 --always", "watchtower actions list", "watchtower chat-rules list"} {
 		wantCardNoAlways(t, line, p.Decide(bash(line)))
 	}
+	// #3215 spec §9.2: the browser verbs are the one exception (the owner's
+	// grant is their guard): no card, and still no rule.
+	bin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range []string{"watchtower browser read", "'" + bin + "' browser act o3 click"} {
+		if d := p.Decide(bash(line)); d.Verdict != Allow || d.AlwaysKey != "" || d.AlwaysKeys != nil {
+			t.Errorf("%q = %+v; want Allow with no rule", line, d)
+		}
+	}
 }
 
 // R3: an edit rule never covers files that make code run.
