@@ -72,6 +72,7 @@ func TestExplainKeyError_EachSentinel(t *testing.T) {
 		{"sidecar unreadable", "ErrSidecarCorrupt", "sidecar_corrupt", unreadable, ""},
 		{"create busy", "ErrCreateBusy", "create_busy", dbkey.ErrCreateBusy, ""},
 		{"no key source", "ErrNoKeySource", "no_key_source", db.ErrNoKeySource, ""},
+		{"damaged", "ErrDatabaseDamaged", "damaged", fmt.Errorf("%w (%w)", db.ErrDatabaseDamaged, errors.New("file is not a database")), ""},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

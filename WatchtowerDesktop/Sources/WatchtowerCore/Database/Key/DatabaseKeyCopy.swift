@@ -5,7 +5,7 @@
 package enum DatabaseKeyCopy {
     // MARK: - Key screen titles
 
-    /// `.keyMissing`, `.wrongKey`.
+    /// `.keyMissing`, `.wrongKey`, `.damaged`.
     package static let keyLostTitle = "Watchtower can't unlock its database on this Mac."
     /// `.notThisBuild`: the spec §5.4 sentence, in place of the title (Go's
     /// `dbkey.ErrNoEntitlement`).
@@ -42,6 +42,10 @@ package enum DatabaseKeyCopy {
     /// copied recovery file cannot help (Go's `ErrWrongKey` sentence).
     package static let wrongKeyBody = "The key on this Mac doesn't open this database, and a recovery phrase "
         + "can't help. Start fresh, or send a report with Report a Problem… so we can look into it."
+    /// `.damaged`: the file cannot be the key's database (spec §8.1 Stage 3
+    /// additions, O15; Go's `damaged` sentence).
+    package static let damagedBody = "This database file is damaged and can't be opened. Start fresh, or send "
+        + "a report with Report a Problem… so we can look into it."
 
     // MARK: - Key screen buttons
 

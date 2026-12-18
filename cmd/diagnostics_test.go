@@ -1236,6 +1236,7 @@ func TestDiagnostics_KeyErrorClass(t *testing.T) {
 		{"sidecar_unreadable", &fs.PathError{Op: "open", Path: "/x/" + dbkey.SidecarFile, Err: fs.ErrPermission}, diagnostics.DatabaseKeySidecar},
 		{"keychain_status", &dbkey.OSStatusError{Op: "read", Status: -25300}, diagnostics.DatabaseKeyKeychain},
 		{"keychain", dbkey.ErrKeychain, diagnostics.DatabaseKeyKeychain},
+		{"damaged", db.ErrDatabaseDamaged, diagnostics.DatabaseKeyDamaged},
 		{"not_a_database", sqlcipher.Error{Code: sqlcipher.ErrNotADB}, diagnostics.DatabaseUnreadableNotADB},
 		{"other", errors.New(canary), diagnostics.DatabaseUnreadableOther},
 	}
@@ -1255,13 +1256,51 @@ func TestDiagnostics_KeyErrorClass(t *testing.T) {
 		})
 	}
 	// Every code classifyKeyError can give has its own part.
-	for _, c := range cases[:11] {
+	for _, c := range cases[:12] {
 		ke, ok := classifyKeyError(c.err)
 		if !ok {
 			t.Fatalf("%s: not a key error", c.name)
 		}
 		if _, known := diagnostics.KeyErrorText(ke.code); !known {
 			t.Errorf("code %q has no diagnostics part", ke.code)
+		}
+	}
+}
+
+// TestDiagnostics_KeyDamagedCode: an encrypted database the workspace's key
+// cannot open and whose size is not a whole number of pages (spec §8.1, O15)
+// is reported as the key error code `damaged`, in the existing
+// `key (<code>)` shape, with no path or error text.
+func TestDiagnostics_KeyDamagedCode(t *testing.T) {
+	in := newDiagInstall(t)
+	diagSeams(t)
+	for _, name := range []string{"watchtower.db", "watchtower.db-wal", "watchtower.db-shm"} {
+		if err := os.Remove(filepath.Join(in.ws, name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			t.Fatal(err)
+		}
+	}
+	store := devKeyStore()
+	writeEncryptedIn(t, in.ws, store, "watchtower.db")
+	for _, name := range []string{"watchtower.db-wal", "watchtower.db-shm"} {
+		if err := os.Remove(filepath.Join(in.ws, name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Truncate(in.dbPath, 2000); err != nil {
+		t.Fatal(err)
+	}
+	withTestKeyStore(t, store)
+
+	out, code := runDiag(t, diagArgs(in.cfgPath, "")...)
+	if code != 0 {
+		t.Fatalf("exit %d\n%s", code, out)
+	}
+	if l := lineWith(t, out, diagnostics.LabelSources); l != "Sources: "+diagnostics.DatabaseKeyDamaged {
+		t.Errorf("sources %q", l)
+	}
+	for _, leak := range []string{"/Users/", "/tmp/", "/var/", "dbkey", "is damaged", diagWorkspace} {
+		if strings.Contains(out, leak) {
+			t.Errorf("printed %q:\n%s", leak, out)
 		}
 	}
 }

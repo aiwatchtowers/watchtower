@@ -122,8 +122,8 @@ func keyMissingWorkspace(t *testing.T) keyWorkspace {
 	return w
 }
 
-// TestStartFresh_SetsAsideOnKeyMissing: with the key missing, or a key that
-// does not open the file, every database file and key file present is
+// TestStartFresh_SetsAsideOnKeyMissing: with the key missing, a key that
+// does not open the file, or a damaged file, every database file and key file present is
 // renamed to <name>.unreadable-<stamp>; the result line names them, no
 // paths.
 func TestStartFresh_SetsAsideOnKeyMissing(t *testing.T) {
@@ -165,6 +165,24 @@ func TestStartFresh_SetsAsideOnKeyMissing(t *testing.T) {
 		data, err := os.ReadFile(filepath.Join(otherDir, "watchtower.db"))
 		require.NoError(t, err)
 		require.NoError(t, os.WriteFile(w.dbPath, data, 0o600))
+		withTestKeyStore(t, dbkey.NewStore(kc))
+		startFreshSeams(t, false)
+
+		code, stdout, stderr := runStartFresh(t, false)
+		require.Equal(t, 0, code, stderr)
+		assert.Contains(t, stdout, "watchtower.db.unreadable-"+startFreshStamp)
+		assert.FileExists(t, filepath.Join(w.dir, "watchtower.db.unreadable-"+startFreshStamp))
+		assert.NoFileExists(t, w.dbPath)
+	})
+	t.Run("damaged", func(t *testing.T) {
+		// The workspace's own key, over a file cut short of one page (spec
+		// §8.1, O15): the key screen offers Start fresh for it.
+		w := newKeyWorkspace(t)
+		kc := w.macWorkspace(t)
+		for _, name := range []string{"watchtower.db-wal", "watchtower.db-shm"} {
+			require.NoError(t, os.RemoveAll(filepath.Join(w.dir, name)))
+		}
+		require.NoError(t, os.Truncate(w.dbPath, 2000))
 		withTestKeyStore(t, dbkey.NewStore(kc))
 		startFreshSeams(t, false)
 

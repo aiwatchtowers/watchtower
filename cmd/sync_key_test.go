@@ -294,6 +294,7 @@ func TestDaemonOpenFailed_Codes(t *testing.T) {
 	}{
 		{"key missing", dbkey.ErrKeyMissing, true},
 		{"wrong key", db.ErrWrongKey, true},
+		{"damaged", db.ErrDatabaseDamaged, true},
 		{"no entitlement", dbkey.ErrNoEntitlement, true},
 		{"no key source", db.ErrNoKeySource, true},
 		{"keychain", &dbkey.OSStatusError{Op: "get", Status: -26276}, false},

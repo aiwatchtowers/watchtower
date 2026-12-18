@@ -287,6 +287,7 @@ var keyErrorTexts = map[string]string{
 	"create_busy":     DatabaseKeyCreateBusy,
 	"sidecar_corrupt": DatabaseKeySidecar,
 	"keychain":        DatabaseKeyKeychain,
+	"damaged":         DatabaseKeyDamaged,
 }
 
 // KeyErrorText is the printed part for a key error code, ok false for a code

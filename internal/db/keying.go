@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
 	"path/filepath"
 	"sync"
 
@@ -54,6 +55,18 @@ func currentKeySource() KeySource {
 // the file is plaintext.
 var ErrWrongKey = errors.New("the database key does not open this database")
 
+// ErrDatabaseDamaged is a file the workspace's key does not open
+// (SQLITE_NOTADB) and that cannot be the key's database either: its size is
+// not a whole number of pages (under one page included), or the same key
+// opens its sibling file (agentlog.db for watchtower.db, and back). It is
+// never ErrWrongKey: a damaged file does not read as key loss (spec §8.1,
+// O15).
+var ErrDatabaseDamaged = errors.New("the database file is damaged")
+
+// cipherPageSize is SQLCipher's page size: an encrypted database's size is a
+// whole number of these pages.
+const cipherPageSize = 4096
+
 // ErrNoKeySource is an encrypted file met by a process that installed no key
 // source (a cmd path that skipped the wiring, or a tool built on
 // internal/db alone). It wraps no other error: it is not a missing key, so
@@ -63,6 +76,10 @@ var ErrNoKeySource = errors.New("this build cannot open encrypted databases")
 // mainDBFile is the workspace's main database, which decides whether a new
 // keyed sidecar beside it is encrypted.
 const mainDBFile = "watchtower.db"
+
+// agentlogDBFile is the workspace's other main database, mainDBFile's
+// sibling for the damaged rule.
+const agentlogDBFile = "agentlog.db"
 
 // keyFor resolves how dbPath opens, by its header (dbfile.Classify): nil for
 // :memory:, a plaintext file, or a new file (create) that ForNew gives no
@@ -167,7 +184,7 @@ func headerConnector(c *sqlcipher.Connector, path string, create bool) driver.Co
 		}
 		return ks.Existing(dir)
 	}
-	return &fileHeaderConnector{plain: &plain, keyed: keyedConnector{base: &keyed}, path: path, create: create}
+	return &fileHeaderConnector{plain: &plain, keyed: keyedConnector{base: &keyed, path: path}, path: path, create: create}
 }
 
 type fileHeaderConnector struct {
@@ -213,38 +230,92 @@ func (h *fileHeaderConnector) connectKeyed(ctx context.Context) (driver.Conn, er
 
 func (h *fileHeaderConnector) Driver() driver.Driver { return h.plain.Driver() }
 
-// withKey keys c with key; nil key returns c unchanged (plaintext).
-func withKey(c *sqlcipher.Connector, key func() ([]byte, error)) driver.Connector {
+// withKey keys c with key; nil key returns c unchanged (plaintext). path is
+// the database file c opens, for the damaged rule (wrongKeyError).
+func withKey(c *sqlcipher.Connector, path string, key func() ([]byte, error)) driver.Connector {
 	if key == nil {
 		return c
 	}
 	c.Key = key
-	return keyedConnector{base: c}
+	return keyedConnector{base: c, path: path}
 }
 
 // keyedConnector marks SQLITE_NOTADB at a keyed connection's open as
-// ErrWrongKey. The engine's open always runs PRAGMAs that read page 1
-// (locking_mode, synchronous), so a key that does not open the file fails
-// there, never on a later statement (TestKeyedConnector_WrongKeyFailsAtConnect).
-type keyedConnector struct{ base driver.Connector }
+// ErrWrongKey, or ErrDatabaseDamaged when the file cannot be the key's
+// database (wrongKeyError). The engine's open always runs PRAGMAs that read
+// page 1 (locking_mode, synchronous), so a key that does not open the file
+// fails there, never on a later statement
+// (TestKeyedConnector_WrongKeyFailsAtConnect).
+type keyedConnector struct {
+	base *sqlcipher.Connector
+	path string
+}
 
 func (c keyedConnector) Connect(ctx context.Context) (driver.Conn, error) {
 	conn, err := c.base.Connect(ctx)
 	if err != nil {
-		return nil, wrongKeyError(err)
+		return nil, wrongKeyError(c.path, err, c.base.Key)
 	}
 	return conn, nil
 }
 
 func (c keyedConnector) Driver() driver.Driver { return c.base.Driver() }
 
-// wrongKeyError marks SQLITE_NOTADB from a keyed connection as ErrWrongKey.
-func wrongKeyError(err error) error {
+// wrongKeyError marks SQLITE_NOTADB from a keyed open of path as
+// ErrDatabaseDamaged when the file cannot be the key's database
+// (damagedFile), else as ErrWrongKey; any other error passes through. An
+// empty path applies no damaged rule.
+func wrongKeyError(path string, err error, key func() ([]byte, error)) error {
 	var se sqlcipher.Error
-	if errors.As(err, &se) && se.Code == sqlcipher.ErrNotADB {
-		return fmt.Errorf("%w (%w)", ErrWrongKey, err)
+	if !errors.As(err, &se) || se.Code != sqlcipher.ErrNotADB {
+		return err
 	}
-	return err
+	if path != "" && damagedFile(path, key) {
+		return fmt.Errorf("%w (%w)", ErrDatabaseDamaged, err)
+	}
+	return fmt.Errorf("%w (%w)", ErrWrongKey, err)
+}
+
+// damagedFile reports whether path, which key did not open, cannot be the
+// key's database: its size is not a whole number of cipher pages (under one
+// page included), or key opens its encrypted sibling (siblingDB). The
+// sibling is probed through verifyKeyRaw, which never applies this rule, so
+// two damaged siblings cannot send the probe back and forth. Anything it
+// cannot read (a stat, the sibling's header, the key) is no proof: false.
+func damagedFile(path string, key func() ([]byte, error)) bool {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	if size := fi.Size(); size < cipherPageSize || size%cipherPageSize != 0 {
+		return true
+	}
+	sibling := siblingDB(path)
+	if sibling == "" || key == nil {
+		return false
+	}
+	if state, err := dbfile.Classify(sibling); err != nil || state != dbfile.Encrypted {
+		return false
+	}
+	k, err := key()
+	if err != nil {
+		return false
+	}
+	defer clear(k)
+	return verifyKeyRaw(sibling, k) == nil
+}
+
+// siblingDB is the workspace's other main database beside path: agentlog.db
+// for watchtower.db and back; "" for any other file.
+func siblingDB(path string) string {
+	dir := filepath.Dir(path)
+	switch filepath.Base(path) {
+	case mainDBFile:
+		return filepath.Join(dir, agentlogDBFile)
+	case agentlogDBFile:
+		return filepath.Join(dir, mainDBFile)
+	}
+	return ""
 }
 
 // Keyed reports whether the handle opened its file keyed, or one of its
@@ -257,22 +328,31 @@ func (db *DB) Keyed() bool { return db.connector != nil && db.connector.keyed.Lo
 
 // VerifyKey reports whether key opens the database at path: it opens the
 // file read-only with key on a private connection, reads sqlite_master and
-// closes, writing nothing. A key that does not open it (another key, or a
-// plaintext file) is ErrWrongKey.
+// closes, writing nothing. A key that does not open it (another key, a
+// plaintext file, or a damaged file: VerifyKey applies no damaged rule, so a
+// damaged-looking file is never proof of a key) is ErrWrongKey.
 func VerifyKey(path string, key []byte) error {
+	if err := verifyKeyRaw(path, key); err != nil {
+		return fmt.Errorf("verifying the key of %s: %w", path, wrongKeyError("", err, nil))
+	}
+	return nil
+}
+
+// verifyKeyRaw is VerifyKey's open and read with the engine's own error: it
+// keys the engine's connector directly, outside keyedConnector, so the
+// damaged rule's sibling probe never re-enters the rule.
+func verifyKeyRaw(path string, key []byte) error {
 	c := &sqlcipher.Connector{
 		Path:                "file:" + (&url.URL{Path: path}).EscapedPath(),
 		Params:              "mode=ro",
 		NoCheckpointOnClose: true,
+		Key:                 func() ([]byte, error) { return bytes.Clone(key), nil },
 	}
-	d := sql.OpenDB(withKey(c, func() ([]byte, error) { return bytes.Clone(key), nil }))
+	d := sql.OpenDB(c)
 	defer d.Close()
 	d.SetMaxOpenConns(1)
 	var n int
-	if err := d.QueryRow(`SELECT count(*) FROM sqlite_master`).Scan(&n); err != nil {
-		return fmt.Errorf("verifying the key of %s: %w", path, wrongKeyError(err))
-	}
-	return nil
+	return d.QueryRow(`SELECT count(*) FROM sqlite_master`).Scan(&n)
 }
 
 // pingKeyed marks a handle opened with key as keyed and opens its first

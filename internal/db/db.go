@@ -128,8 +128,8 @@ func engineConnector(dsn string) *sqlcipher.Connector {
 
 // metricsConnector is dsn's engine connector, keyed with key (nil: none),
 // wrapped by the lock metrics: every watchtower.db handle opens through it.
-func metricsConnector(dsn string, key func() ([]byte, error)) driver.Connector {
-	return lockmetrics.Wrap(withKey(engineConnector(dsn), key), dsn)
+func metricsConnector(dsn, path string, key func() ([]byte, error)) driver.Connector {
+	return lockmetrics.Wrap(withKey(engineConnector(dsn), path, key), dsn)
 }
 
 // openPoolWith opens base as a one-connection pool through pragmaConnector.
@@ -267,7 +267,7 @@ func Open(dbPath string) (*DB, error) {
 	dsn := sqliteDSN(dbPath, openDSN)
 	var db *DB
 	if dbPath == ":memory:" {
-		db = openPoolWith(metricsConnector(dsn, nil))
+		db = openPoolWith(metricsConnector(dsn, dbPath, nil))
 	} else {
 		db = openPoolWith(lockmetrics.Wrap(headerConnector(engineConnector(dsn), dbPath, key != nil), dsn))
 		db.connector.path = dbPath
