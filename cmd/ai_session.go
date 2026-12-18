@@ -271,6 +271,7 @@ func claudeSessionOptions(w sessionWiring, ext []ai.ExternalMCPServer) chat.Clau
 		Binary:          claude.FindBinary(w.cfg.ClaudePath),
 		Model:           w.model,
 		SystemPrompt:    ai.WithExternalDataRule(w.prompt, ext),
+		ConversationID:  w.conv.ID,
 		MCPConfig:       ai.ChatMCPConfig(cmp.Or(w.mcpDBPath, w.dbPath), mcpArgs, ext),
 		Tools:           builtins.Tools,
 		AllowedTools:    ai.AllowedTools(ext) + "," + builtins.PreAllowed,
