@@ -61,8 +61,16 @@ func TestBrowserWire_DeadlineIsBudgetPlus5s(t *testing.T) {
 	for _, c := range []string{CmdRead, CmdEval, CmdScreenshot, CmdStatus, "unknown"} {
 		assert.Equal(t, 15*time.Second, Budget(c), c)
 	}
-	assert.Equal(t, 35*time.Second, callTimeout(CmdOpen))
-	assert.Equal(t, 20*time.Second, callTimeout(CmdAct))
+	assert.Equal(t, 60*time.Second, WheelWait)
+	for cmd, want := range map[string]time.Duration{
+		// These wait for the wheel first (spec §8).
+		CmdOpen: 95 * time.Second, CmdAct: 80 * time.Second, CmdLoginOpen: 80 * time.Second,
+		CmdEnsure: 20 * time.Second, CmdInstallGrant: 20 * time.Second, CmdRead: 20 * time.Second,
+		CmdEval: 20 * time.Second, CmdScreenshot: 20 * time.Second, CmdLoginState: 20 * time.Second,
+		CmdCookies: 20 * time.Second, CmdStatus: 20 * time.Second,
+	} {
+		assert.Equal(t, want, callTimeout(cmd), cmd)
+	}
 }
 
 func TestBrowserWire_Paths(t *testing.T) {

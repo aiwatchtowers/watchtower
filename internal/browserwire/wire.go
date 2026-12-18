@@ -20,12 +20,18 @@ import (
 const Version = 1
 
 // MaxLine caps one JSON line in either direction, its newline not counted
-// (connectwire's limit). A result larger than this is written by the
+// (connectwire's limit). A line counts only with its newline: a tail cut by the
+// end of the connection is dropped. A result larger than this is written by the
 // Desktop into GrantDir and the line carries its path.
 const MaxLine = 1 << 20
 
 // HelloTimeout bounds the hello's write and its reply.
 const HelloTimeout = 5 * time.Second
+
+// WheelWait is how long the Desktop holds a command that needs the wheel
+// while the owner has it, before it answers owner_wheel (spec §8). It comes
+// on top of the command's Budget.
+const WheelWait = 60 * time.Second
 
 // callSlack is what the client waits past a call's budget: the Desktop
 // answers within the budget, the slack covers the socket and the parsing.
@@ -47,7 +53,8 @@ const (
 )
 
 // Budget is how long the Desktop may take to answer cmd (spec §3): `open`
-// 30 s, every other command 15 s (`act` includes the settle).
+// 30 s, every other command 15 s (`act` includes the settle). The wait for
+// the wheel is not part of it (WheelWait).
 func Budget(cmd string) time.Duration {
 	if cmd == CmdOpen {
 		return 30 * time.Second
@@ -55,9 +62,16 @@ func Budget(cmd string) time.Duration {
 	return 15 * time.Second
 }
 
-// callTimeout is the client's deadline for one call: its budget plus 5 s.
+// callTimeout is the client's deadline for one call: its budget plus 5 s,
+// and WheelWait before that for the commands that take the wheel, so the
+// Desktop's owner_wheel answer arrives before the client gives up.
 func callTimeout(cmd string) time.Duration {
-	return Budget(cmd) + callSlack
+	d := Budget(cmd) + callSlack
+	switch cmd {
+	case CmdOpen, CmdAct, CmdLoginOpen:
+		d += WheelWait
+	}
+	return d
 }
 
 // SocketPath is the Desktop's browser socket of the workspace whose

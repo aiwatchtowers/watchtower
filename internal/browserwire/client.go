@@ -2,6 +2,7 @@ package browserwire
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -46,50 +47,91 @@ type Client struct {
 	ended *Error
 }
 
+// idleConnWindow is how long a connection may stay silent while its peer is
+// checked before Dial asks on a new one: the Desktop closes a connection
+// with no hello after HelloTimeout.
+const idleConnWindow = 4 * time.Second
+
 // Dial connects to the browser socket at sock, checks that the program
-// serving it is the Watchtower app, and sends the hello. Every failure is
-// an *Error: no_desktop when the dial or the peer check fails (nothing is
-// written to a peer that is not the Watchtower app), the reply's own error
-// when the Desktop refuses the hello, timeout or closed otherwise. A
-// cancelled ctx returns its error.
+// serving it is the Watchtower app, and sends the hello. A check slower
+// than idleConnWindow is followed by a second connection, which must be
+// served by the same process, by its audit token (as ownerconfirm.Ask
+// does). Every failure is an *Error: no_desktop when the dial or the peer
+// check fails (nothing is written to a peer that is not the Watchtower
+// app), the reply's own error when the Desktop refuses the hello, timeout
+// or closed otherwise. A cancelled ctx returns its error.
 func Dial(ctx context.Context, sock string, h Hello) (*Client, error) {
-	conn, err := dialSocket(ctx, sock)
+	dialed := time.Now() // the Desktop's hello clock starts at the connect
+	conn, tok, err := dialPeer(ctx, sock)
 	if err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		if errors.Is(err, syscall.EPERM) {
-			return nil, &Error{Code: CodeNoDesktop, Message: MsgCodexSandbox}
-		}
-		return nil, &Error{Code: CodeNoDesktop, Message: MsgNoDesktop}
-	}
-	if err := checkPeer(ctx, conn); err != nil {
-		_ = conn.Close()
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
 		return nil, err
+	}
+	if err := checkPeer(ctx, tok); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	if time.Since(dialed) > idleConnWindow {
+		_ = conn.Close()
+		var again ownerconfirm.PeerToken
+		conn, again, err = dialPeer(ctx, sock)
+		if err != nil {
+			return nil, err
+		}
+		if again != tok {
+			_ = conn.Close()
+			return nil, &Error{Code: CodeNoDesktop, Message: "the program serving the browser socket changed while it was checked, so nothing was sent; try again"}
+		}
 	}
 	return handshake(ctx, conn, h)
 }
 
-// checkPeer refuses a socket whose other side is not the signed Watchtower
-// app.
-func checkPeer(ctx context.Context, conn net.Conn) error {
+// dialPeer connects to sock and reads the audit token of the process
+// serving it.
+func dialPeer(ctx context.Context, sock string) (net.Conn, ownerconfirm.PeerToken, error) {
+	var none ownerconfirm.PeerToken
+	conn, err := dialSocket(ctx, sock)
+	switch {
+	case err == nil:
+	case ctx.Err() != nil:
+		return nil, none, ctx.Err()
+	case errors.Is(err, syscall.EPERM):
+		return nil, none, &Error{Code: CodeNoDesktop, Message: MsgCodexSandbox}
+	default:
+		return nil, none, &Error{Code: CodeNoDesktop, Message: MsgNoDesktop}
+	}
 	tok, err := readPeerToken(conn)
 	if err != nil {
-		return &Error{Code: CodeNoDesktop, Message: fmt.Sprintf(
+		_ = conn.Close()
+		return nil, none, &Error{Code: CodeNoDesktop, Message: fmt.Sprintf(
 			"could not tell which program serves the browser socket, so nothing was sent: %v", err)}
 	}
-	if err := verifyPeer(ctx, tok); err != nil {
-		if errors.Is(err, ownerconfirm.ErrDevBuild) || errors.Is(err, ownerconfirm.ErrCheckDidNotFinish) {
-			// Nothing is known about the peer; the reason is the message.
-			return &Error{Code: CodeNoDesktop, Message: err.Error()}
-		}
-		return &Error{Code: CodeNoDesktop, Message: fmt.Sprintf(
-			"the program serving the browser socket is not the Watchtower app, so nothing was sent (%v)", err)}
+	return conn, tok, nil
+}
+
+// checkPeer refuses a process that is not the signed Watchtower app.
+func checkPeer(ctx context.Context, tok ownerconfirm.PeerToken) error {
+	err := verifyPeer(ctx, tok)
+	switch {
+	case err == nil:
+		return nil
+	case ctx.Err() != nil:
+		return ctx.Err()
+	case errors.Is(err, ownerconfirm.ErrDevBuild), errors.Is(err, ownerconfirm.ErrCheckDidNotFinish):
+		// Nothing is known about the peer; the reason is the message.
+		return &Error{Code: CodeNoDesktop, Message: err.Error()}
 	}
-	return nil
+	return &Error{Code: CodeNoDesktop, Message: fmt.Sprintf(
+		"the program serving the browser socket is not the Watchtower app, so nothing was sent (%v)", err)}
+}
+
+// scanLine is bufio.ScanLines without the last, unterminated line: a tail
+// the end of the connection cut is dropped, even when its JSON is complete,
+// so the scan ends as at a clean EOF.
+func scanLine(data []byte, _ bool) (advance int, token []byte, err error) {
+	if i := bytes.IndexByte(data, '\n'); i >= 0 {
+		return i + 1, data[:i], nil
+	}
+	return 0, nil, nil
 }
 
 // handshake sends the hello on conn and reads its reply within
@@ -117,6 +159,7 @@ func handshake(ctx context.Context, conn net.Conn, h Hello) (*Client, error) {
 		return fail(&Error{Code: CodeBadArgs, Message: "the hello could not be encoded"})
 	}
 	sc := bufio.NewScanner(conn)
+	sc.Split(scanLine)
 	// The newline is not counted: a line of MaxLine bytes still fits.
 	sc.Buffer(make([]byte, 0, 64<<10), MaxLine+1)
 	if _, err := conn.Write(append(line, '\n')); err == nil && sc.Scan() {
@@ -140,7 +183,7 @@ func handshake(ctx context.Context, conn net.Conn, h Hello) (*Client, error) {
 		if errors.Is(err, bufio.ErrTooLong) {
 			return fail(&Error{Code: CodeFailed, Message: "Watchtower answered the hello with a line over 1 MiB"})
 		}
-		return fail(&Error{Code: CodeClosed, Message: "Watchtower closed the connection before answering the hello"})
+		return fail(&Error{Code: CodeClosed, Message: MsgClosed})
 	}
 	if !stop() || conn.SetDeadline(time.Time{}) != nil {
 		return fail(&Error{Code: CodeClosed, Message: "the connection to Watchtower broke after the hello"})
@@ -189,8 +232,9 @@ func (c *Client) read(sc *bufio.Scanner) {
 	c.mu.Unlock()
 }
 
-// Call sends cmd with args (nil sends {}) and waits up to Budget(cmd) + 5 s
-// for its response, decoding the result into out when out is not nil. A
+// Call sends cmd with args (nil sends {}) and waits for its response
+// up to Budget(cmd) + 5 s (plus WheelWait for open, act and login_open),
+// decoding the result into out when out is not nil. A
 // refused or failed call comes back as *Error; a cancelled ctx returns its
 // error.
 func (c *Client) Call(ctx context.Context, cmd string, args, out any) error {

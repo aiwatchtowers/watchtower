@@ -303,10 +303,13 @@ func pipeDesktop(t *testing.T, serve func(c net.Conn)) {
 	t.Cleanup(func() { dialSocket = old })
 }
 
-// The call's deadline is its budget plus 5 s: a Desktop that never answers
-// `open` gets the client's timeout after 35 s, `act` after 20 s.
+// The call's deadline is its budget plus 5 s, and the wheel wait for the
+// commands that take the wheel: a Desktop that never answers `read` gets the
+// client's timeout after 20 s, `open` after 95 s, `act` after 80 s.
 func TestBrowserWire_CallTimesOutAtBudgetPlus5s(t *testing.T) {
-	for cmd, want := range map[string]time.Duration{CmdOpen: 35 * time.Second, CmdAct: 20 * time.Second} {
+	for cmd, want := range map[string]time.Duration{
+		CmdRead: 20 * time.Second, CmdOpen: 95 * time.Second, CmdAct: 80 * time.Second,
+	} {
 		t.Run(cmd, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				stubPeer(t, nil)
@@ -382,7 +385,7 @@ func TestBrowserWire_StalledWrite(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			c := stalled(t)
 			start := time.Now()
-			requireCode(t, c.Call(context.Background(), CmdAct, nil, nil), CodeTimeout)
+			requireCode(t, c.Call(context.Background(), CmdRead, nil, nil), CodeTimeout)
 			assert.Equal(t, 20*time.Second, time.Since(start))
 		})
 	})
@@ -392,8 +395,131 @@ func TestBrowserWire_StalledWrite(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			time.AfterFunc(time.Second, cancel)
 			start := time.Now()
-			require.ErrorIs(t, c.Call(ctx, CmdAct, nil, nil), context.Canceled)
+			require.ErrorIs(t, c.Call(ctx, CmdRead, nil, nil), context.Canceled)
 			assert.Equal(t, time.Second, time.Since(start))
 		})
+	})
+}
+
+// The Desktop waits 60 s for the wheel before it answers owner_wheel; the
+// client is still there to take that answer.
+func TestBrowserWire_OwnerWheelAnswerAfterWheelWait(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		stubPeer(t, nil)
+		pipeDesktop(t, func(c net.Conn) {
+			r := acceptHello(t, c)
+			_, _ = r.ReadBytes('\n')
+			time.Sleep(60 * time.Second) // fake clock
+			_, _ = c.Write([]byte(`{"error":{"code":"owner_wheel","message":"the owner is using the browser, try again later"},"id":1}` + "\n"))
+		})
+		c, err := Dial(context.Background(), "/w/browser.sock", testHello)
+		require.NoError(t, err)
+		defer func() { _ = c.Close() }()
+		requireCode(t, c.Call(context.Background(), CmdAct, nil, nil), CodeOwnerWheel)
+	})
+}
+
+// A line without its newline was cut by Watchtower quitting: it is never
+// taken, even when the JSON happens to be complete.
+func TestBrowserWire_CutResponseIsClosed(t *testing.T) {
+	for name, tail := range map[string]string{
+		"partial":                  `{"id":1,"result":{"text":"abc`,
+		"complete without newline": `{"id":1,"result":{"text":"abc"}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			stubPeer(t, nil)
+			sock := shortSocketPath(t)
+			fakeDesktop(t, sock, func(c net.Conn) {
+				r := acceptHello(t, c)
+				_, _ = r.ReadBytes('\n')
+				_, _ = c.Write([]byte(tail))
+			})
+			c, err := Dial(context.Background(), sock, testHello)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = c.Close() })
+			assert.Equal(t, MsgClosed, requireCode(t, c.Call(context.Background(), CmdRead, nil, nil), CodeClosed))
+		})
+	}
+}
+
+func TestBrowserWire_CutHelloReplyIsClosed(t *testing.T) {
+	for name, tail := range map[string]string{
+		"partial":                  `{"ok":tr`,
+		"complete without newline": `{"ok":true}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			stubPeer(t, nil)
+			sock := shortSocketPath(t)
+			fakeDesktop(t, sock, func(c net.Conn) {
+				_, _ = bufio.NewReader(c).ReadBytes('\n')
+				_, _ = c.Write([]byte(tail))
+			})
+			c, err := Dial(context.Background(), sock, testHello)
+			if c != nil {
+				_ = c.Close()
+			}
+			assert.Equal(t, MsgClosed, requireCode(t, err, CodeClosed))
+		})
+	}
+}
+
+// slowPeerCheck stubs the peer check with one that takes d; the i-th dial
+// is served by tokens[i]. It returns the number of dials.
+func slowPeerCheck(t *testing.T, d time.Duration, tokens ...ownerconfirm.PeerToken) *int {
+	t.Helper()
+	stubPeer(t, nil)
+	dials := new(int)
+	readPeerToken = func(net.Conn) (ownerconfirm.PeerToken, error) {
+		*dials++
+		return tokens[*dials-1], nil
+	}
+	verifyPeer = func(context.Context, ownerconfirm.PeerToken) error {
+		time.Sleep(d) // fake clock
+		return nil
+	}
+	return dials
+}
+
+// The Desktop drops a connection with no hello for 5 s; a signature check
+// slower than that is followed by a second connection to the same process.
+func TestBrowserWire_SlowPeerCheckRedials(t *testing.T) {
+	for _, tc := range []struct {
+		check time.Duration
+		dials int
+	}{{time.Second, 1}, {4500 * time.Millisecond, 2}, {20 * time.Second, 2}} {
+		t.Run(tc.check.String(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				same := ownerconfirm.PeerToken{1}
+				dials := slowPeerCheck(t, tc.check, same, same)
+				pipeDesktop(t, func(c net.Conn) {
+					_ = c.SetReadDeadline(time.Now().Add(HelloTimeout))
+					r := acceptHello(t, c)
+					_, _ = r.ReadBytes('\n') // until the client closes
+				})
+				c, err := Dial(context.Background(), "/w/browser.sock", testHello)
+				require.NoError(t, err)
+				_ = c.Close()
+				assert.Equal(t, tc.dials, *dials)
+			})
+		})
+	}
+}
+
+func TestBrowserWire_PeerChangedOnRedialRefused(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		dials := slowPeerCheck(t, 6*time.Second, ownerconfirm.PeerToken{1}, ownerconfirm.PeerToken{2})
+		got := make(chan []byte, 2)
+		pipeDesktop(t, func(c net.Conn) {
+			b, _ := io.ReadAll(c) // until the client closes
+			got <- b
+		})
+		c, err := Dial(context.Background(), "/w/browser.sock", testHello)
+		if c != nil {
+			_ = c.Close()
+		}
+		assert.Contains(t, requireCode(t, err, CodeNoDesktop), "changed")
+		assert.Equal(t, 2, *dials)
+		assert.Empty(t, <-got)
+		assert.Empty(t, <-got, "nothing is written to a process that was not checked")
 	})
 }
