@@ -333,8 +333,40 @@ final class BrowserBoundaryTests: XCTestCase {
         XCTAssertTrue(BrowserRules.json([], blockMedia: true)?.contains(#""resource-type":["media"]"#) ?? false)
     }
 
-    /// No list of a grant stays on disk, nor one a crash left there.
+    /// No list of a grant stays on disk: not after an install, nor an opening.
     func testNoRuleListStaysOnDisk() async throws {
+        let store = try XCTUnwrap(WKContentRuleListStore.default())
+        page.end()
+        var compiled: [String] = []
+        page = try await BoundaryFixture { id, _ in compiled.append(id) }
+        XCTAssertEqual(compiled.count, 1)
+        let afterInstall = await store.availableIdentifiers() ?? []
+        XCTAssertEqual(afterInstall.filter(compiled.contains), [])
+        try await page.boundary.allowSignin(host: "login.example.net")
+        try await page.boundary.setSigninOpen(true)
+        XCTAssertEqual(compiled.count, 2)
+        let afterOpening = await store.availableIdentifiers() ?? []
+        XCTAssertEqual(afterOpening.filter(compiled.contains), [])
+    }
+
+    /// The scheme's own port, written out, is the default port; another is not.
+    func testWrittenDefaultPortOpens() async throws {
+        page.proxy.serve("allowed.example.com/port", .html("port"))
+        try page.go("http://allowed.example.com:80/port")
+        await page.shown("http://allowed.example.com/port")
+        try page.go("https://allowed.example.com:443/port")
+        XCTAssertNil(try page.boundary.blockedURL)
+        for (url, name) in [("http://allowed.example.com:443/", "allowed.example.com:443"),
+                            ("https://allowed.example.com:80/", "allowed.example.com:80"),
+                            ("https://other.example.net:443/", "other.example.net")] {
+            try page.go(url)
+            XCTAssertNotNil(try page.boundary.blockedURL, url)
+            try await page.assertBlocked(name)
+        }
+    }
+
+    /// What a crash between compiling and removing left there goes at the next start.
+    func testLeftoverRuleListIsRemoved() async throws {
         let store = try XCTUnwrap(WKContentRuleListStore.default())
         let json = try XCTUnwrap(BrowserRules.json(["allowed.example.com"], blockMedia: false))
         _ = try await store.compileContentRuleList(forIdentifier: "grant-0-left", encodedContentRuleList: json)

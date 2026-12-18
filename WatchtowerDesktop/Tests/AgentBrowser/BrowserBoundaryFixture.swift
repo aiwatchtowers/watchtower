@@ -18,12 +18,15 @@ final class BoundaryFixture {
     static let other = "other.example.net"
 
     /// With a grant on `domains`; none when empty. `compile` stands before the
-    /// rules of the boundary.
+    /// rules of the boundary, `kept` between the write of an allowed host and what
+    /// follows it; `redirect` takes the place of WebKit's own word.
     init(
         _ domains: [String] = [allowed],
         chat: Bool = false,
         cookies: String = "",
-        compile: (@MainActor (String, [String]) async throws -> Void)? = nil
+        compile: (@MainActor (String, [String]) async throws -> Void)? = nil,
+        kept: (@MainActor (String) async -> Void)? = nil,
+        redirect: ((WKNavigationAction) -> BrowserBoundary.Redirect)? = nil
     ) async throws {
         space = try BrowserWorkspace()
         proxy = try BrowserProxy()
@@ -31,13 +34,16 @@ final class BoundaryFixture {
         let space = space, proxy = proxy
         host = space.host {
             $0.makeDataStore = { proxy.dataStore() }
-            if let compile {
-                $0.makeBoundary = { instance in
-                    BrowserBoundary(instance: instance, store: space.store, clock: { space.now }, compile: { id, domains in
-                        try await compile(id, domains)
-                        return try await BrowserRules.compile(id, domains)
-                    })
-                }
+            guard compile != nil || kept != nil || redirect != nil else { return }
+            $0.makeBoundary = { instance in
+                BrowserBoundary(instance: instance, store: space.store, clock: { space.now }, compile: { id, domains in
+                    try await compile?(id, domains)
+                    return try await BrowserRules.compile(id, domains)
+                }, keep: { host, grant, key, now in
+                    let hosts = try space.store.allowSignin(host, grantID: grant, key: key, at: now)
+                    await kept?(host)
+                    return hosts
+                }, redirect: redirect ?? { $0.redirect })
             }
         }
         try host.start()
@@ -129,6 +135,12 @@ final class BoundaryFixture {
     /// Runs statements in the page and does not wait for what they cause.
     func run(_ script: String) async throws {
         _ = try await view.evaluateJavaScript("{ \(script) }; 0")
+    }
+
+    /// Follows a link to a new window. (`window.open` from a script of the app does
+    /// not get as far as the boundary.)
+    func popup(_ url: String) async throws {
+        try await run("const a = document.createElement('a'); a.target = '_blank'; a.href = '\(url)'; document.body.append(a); a.click()")
     }
 
     /// What the page asked for has had its time: a later request of the same page

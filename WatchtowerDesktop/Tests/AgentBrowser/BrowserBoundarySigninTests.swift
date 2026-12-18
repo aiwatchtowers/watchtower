@@ -24,7 +24,7 @@ final class BrowserBoundarySigninTests: XCTestCase {
         page?.end()
         offers = []
         page = try await BoundaryFixture(chat: chat) { [weak self] id, _ in
-            guard id.hasSuffix("-signin") else { return }
+            guard id.contains("-signin") else { return }
             await self?.gate?.pass()
             if let error = self?.compileError { throw error }
         }
@@ -77,12 +77,16 @@ final class BrowserBoundarySigninTests: XCTestCase {
         try await page.boundary.setSigninOpen(true)
         page.proxy.serve("allowed.example.com/r", .redirect(login + "/"))
         for gesture in [nil, page.space.now - 1.01, page.space.now + 5] {
-            for script in ["location.href='\(login)/'", "location.href='/r'", "window.open('\(login)/')"] {
+            for script in ["location.href='\(login)/'", "location.href='/r'"] {
                 try await page.show("/start")
                 try page.boundary.ownerGestureAt = gesture
                 try await page.run(script)
-                try await page.settle()
+                try await page.assertBlocked("login.example.net")
             }
+            try await page.show("/start")
+            try page.boundary.ownerGestureAt = gesture
+            try await page.popup(login + "/")
+            try await page.settle()
         }
         XCTAssertEqual(offers, [])
         page.assertNotContacted("login.example.net")

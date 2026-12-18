@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Network
 import WebKit
@@ -21,6 +22,8 @@ final class BrowserProxy: @unchecked Sendable {
     private let listener: NWListener
     private let queue = DispatchQueue(label: "browser-proxy")
     private var replies: [String: Reply] = [:]
+    private var sockets: Set<String> = []
+    private var held: [String] = []
     private var entries: [String] = []
     private var waiting: [() -> Void] = []
     private var open: [NWConnection] = []
@@ -57,6 +60,11 @@ final class BrowserProxy: @unchecked Sendable {
         }
         return store
     }
+
+    /// Addresses that take a WebSocket; the ones open now.
+    func serveSocket(_ url: String) { queue.sync { _ = sockets.insert(url) } }
+
+    var openSockets: [String] { queue.sync { held } }
 
     /// `url` without the scheme, `allowed.example.com/page`; the rest get an empty page.
     func serve(_ url: String, _ reply: Reply) { queue.sync { replies[url] = reply } }
@@ -103,6 +111,9 @@ final class BrowserProxy: @unchecked Sendable {
         }
         let host = lines.first { $0.lowercased().hasPrefix("host:") }?.dropFirst(5).trimmingCharacters(in: .whitespaces) ?? ""
         entries.append("\(words[0]) \(host)\(words[1])")
+        if let key = lines.first(where: { $0.lowercased().hasPrefix("sec-websocket-key:") }), sockets.contains(host + words[1]) {
+            return openSocket(host + words[1], key.dropFirst(18).trimmingCharacters(in: .whitespaces), on: connection)
+        }
         let reply = replies[host + words[1]] ?? .html("")
         var text = "HTTP/1.1 \(reply.status) X\r\nContent-Type: \(reply.type)\r\nConnection: close\r\n"
         for (name, value) in reply.headers { text += "\(name): \(value)\r\n" }
@@ -113,5 +124,22 @@ final class BrowserProxy: @unchecked Sendable {
             )
         }
         if reply.held { waiting.append(send) } else { send() }
+    }
+
+    /// Answers as a server of sockets and stays until the other side goes.
+    private func openSocket(_ url: String, _ key: String, on connection: NWConnection) {
+        let accept = Data(Insecure.SHA1.hash(data: Data((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").utf8))).base64EncodedString()
+        let head = "HTTP/1.1 101 X\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: \(accept)\r\n\r\n"
+        held.append(url)
+        connection.send(content: Data(head.utf8), completion: .contentProcessed { _ in })
+        waitForEnd(of: connection, url)
+    }
+
+    private func waitForEnd(of connection: NWConnection, _ url: String) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [weak self] _, _, isComplete, error in
+            guard isComplete || error != nil else { self?.waitForEnd(of: connection, url); return }
+            connection.cancel()
+            if let at = self?.held.firstIndex(of: url) { self?.held.remove(at: at) }
+        }
     }
 }
