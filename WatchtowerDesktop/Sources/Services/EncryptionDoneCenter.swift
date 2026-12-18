@@ -21,10 +21,12 @@ final class EncryptionDoneCenter {
     /// `DatabaseEncryptionCopy.commandFailedLine` when it gave none (the
     /// details are logged, never shown; ask #1303).
     private(set) var deleteError: String?
-    /// The running delete, kept so tests can await it.
-    /// The last list of the copies did not run (ask #1303): the notice shows
-    /// `DatabaseEncryptionCopy.commandFailedLine`; the details are logged.
+    /// The last list of the copies failed, with or without a CLI `message`
+    /// (ask #1303): the notice shows `DatabaseEncryptionCopy.commandFailedLine`;
+    /// the details, the message included, are logged only. A new delete
+    /// clears it, so the sentence never shows twice.
     private(set) var listFailed = false
+    /// The running delete, kept so tests can await it.
     @ObservationIgnored private(set) var running: Task<Void, Never>?
     private(set) var isDeleting = false
 
@@ -101,6 +103,7 @@ final class EncryptionDoneCenter {
         guard running == nil, notice != nil, !copies.isEmpty else { return }
         let names = copies.map(\.name)
         deleteError = nil
+        listFailed = false
         isDeleting = true
         running = Task { [weak self] in await self?.delete(names) }
     }

@@ -5,15 +5,16 @@ import Foundation
 /// names, kept across launches until Prepare to move… or ✕. With plaintext
 /// copies beside the database (spec §9) it gains their line and the delete
 /// button; a refused or failed delete keeps the line with the CLI's
-/// sentence under it. A list the CLI could not give (`listFailed`) shows
-/// `DatabaseEncryptionCopy.commandFailedLine` where the copies line goes
-/// (ask #1303).
+/// sentence under it. A list that failed (`listFailed`, with or without a
+/// CLI `message`) shows `DatabaseEncryptionCopy.commandFailedLine` under the
+/// notice text, below the copies line when copies remain (ask #1303).
 package struct EncryptionDoneNotice: Equatable {
     package let text: String
     package let copiesLine: String?
     package let deleteButton: String?
     package let deleteError: String?
-    /// The failed list's sentence, in the copies line's place.
+    /// The failed list's sentence, under the notice text (below the copies
+    /// line when copies remain).
     package let listError: String?
 
     package static let prepareButton = DatabaseEncryptionCopy.prepareButton

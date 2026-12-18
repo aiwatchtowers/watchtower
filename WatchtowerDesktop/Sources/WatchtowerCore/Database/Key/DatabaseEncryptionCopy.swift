@@ -74,8 +74,10 @@ package enum DatabaseEncryptionCopy {
 
     /// On screen when the restore or the plaintext backups' delete gets no
     /// sentence from the CLI (it was not found, timed out, crashed, or
-    /// exited without an answer line, or refused without a `message`). The
-    /// details (exit code, stderr, the error) go to the log only.
+    /// exited without an answer line, or refused without a `message`), and
+    /// whenever the plaintext backups' list fails (its `message`, a raw Go
+    /// error that may carry a path, is logged only). The details (exit code,
+    /// stderr, the error) go to the log only.
     package static let commandFailedLine =
         "Watchtower couldn't run the database command. The details are in the log."
 
