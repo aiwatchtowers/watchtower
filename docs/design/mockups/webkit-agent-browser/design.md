@@ -1,6 +1,7 @@
 # Agent browser in the session panel — design (board #3215)
 
 Mockup: [panel.html](panel.html) (open it in a browser; six states, neutral example.com data).
+Start page: [start.html](start.html) — what a session's browser shows before the agent opens anything (review of ask #2747).
 Spike behind it: [docs/research/2026-12-18-webkit-agent-browser-spike.md](../../../research/2026-12-18-webkit-agent-browser-spike.md).
 
 ## Why
@@ -11,7 +12,7 @@ Today the workbench agent browser (#2816) is headless Chrome behind `@playwright
 2. On by default, with an on/off switch.
 3. The tools registered for every session at the lowest token cost.
 
-One browser per session.
+One browser per session. The same browser works in the main chat too (review of ask #2747): a chat with tools gets its own browser, shown in a panel on the right of the chat, with the same grants and tools.
 
 ## Approaches
 
@@ -38,6 +39,8 @@ Owner decisions: replace Chrome completely, no fallback; when Watchtower is not 
 
 **6 · Panel closed.** Closing the panel, minimising the window, ⌘H or switching to another app does not stop the agent: the page keeps running out of sight. The session's header chip shows "🌐 browser · app.example.com — open"; it reopens the panel on the same page.
 
+**Start page.** Before the agent opens anything, the browser shows a short built-in page ([start.html](start.html)): what this browser is, that the agent only opens sites you allow, that clicking takes the wheel, that sign-in happens on the page, and a small practice box. It is bundled with the app, loads with no network and follows light/dark mode.
+
 **Stop** ends the agent's browsing for this session: the page closes and the grant ends, as revoking does today.
 
 ## What the agent sees
@@ -56,6 +59,10 @@ Six tools ≈600 tokens after a grant, against ≈1.4k today.
 
 Grants per session and domain, owner-only answers, the audit log and the cookie import (BROWSER-01..04). BROWSER-02 keeps its promise — nothing outside the grant loads — with a new mechanism: a navigation policy plus a content rule list in the web view instead of Chrome flags; its guard tests change, and the spec lists each.
 
+## Who is at the wheel
+
+Every agent command is carried out by Desktop, so Desktop keeps one flag per browser: the agent or the owner is at the wheel. The agent's clicks and keys are sent by Watchtower itself, so any other mouse or key event on the page is the owner's. While the owner is at the wheel, the agent's actions (`browser_act`, `browser_open`, `browser_login`) wait up to 60 s, then answer "the owner is using the browser, try again later"; reads and screenshots still work. How the owner takes the wheel (first click or only the button) is ask #2748.
+
 ## Left to the spec
 
-The Desktop socket and its failure paths (app quits mid-call, the session ends, two sessions), how cookies from saved logins and Chrome/Firefox reach the web view's store, cross-origin iframes, waiting after client-side navigation, a locked screen, a Space switch, display sleep, what happens to today's `watchtower browser` CLI verbs, and the docs and guide pages.
+The Desktop socket and its failure paths (app quits mid-call, the session ends, two sessions), how cookies from saved logins and Chrome/Firefox reach the web view's store, MCP or a CLI for the agent (ask #2748), how the main chat hosts a browser and its panel, cross-origin iframes, waiting after client-side navigation, a locked screen, a Space switch, display sleep, what happens to today's `watchtower browser` CLI verbs, and the docs and guide pages.
