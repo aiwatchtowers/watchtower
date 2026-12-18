@@ -3,9 +3,9 @@ import GRDB
 import WatchtowerCore
 
 /// Who may have a browser: the session or chat behind a key, the switch that
-/// governs it, and the folder the caller must stand in. The Swift twin of Go's
-/// `browserSession`, `ChatSwitchFor` and `ResolveChatWorkbench`; the CLI checks
-/// first, the app checks again.
+/// governs it, and the folder the caller must stand in. Of the chats only those of
+/// the main AI Chat have one. The Swift twin of Go's `browserSession` and `BigChat`;
+/// the CLI checks first, the app checks again.
 struct BrowserIdentity: Sendable {
     let pool: DatabasePool
     /// The workspace database's path (a chat's own folder is next to it).
@@ -16,6 +16,9 @@ struct BrowserIdentity: Sendable {
         case live
         /// The session or chat is gone, or its workbench is.
         case gone
+        /// A chat that belongs to something else (a target, an automation, an
+        /// explanation): it never has a browser.
+        case notBig
         case off
     }
 
@@ -27,7 +30,7 @@ struct BrowserIdentity: Sendable {
                 (try standing(of: key, db), try folders(of: key, db))
             }
             if let refusal = Self.refusal(standing, key) { return refusal }
-            guard try covers(folders, cwd: cwd) else {
+            guard covers(folders, cwd: cwd) else {
                 return .init(.unknownKey, "\(key.wire) does not work in this folder")
             }
             return nil
@@ -40,6 +43,8 @@ struct BrowserIdentity: Sendable {
         switch standing {
         case .live: nil
         case .gone: .init(.unknownKey, "\(key.wire) is not live")
+        case .notBig:
+            .init(.unknownKey, "the agent browser works only in the main AI Chat and in workbench sessions, not in this chat")
         case .off:
             switch key {
             case .session: .init(.off, "the agent browser is off for this workbench")
@@ -58,67 +63,16 @@ struct BrowserIdentity: Sendable {
             guard let workbench = try Int64.fetchOne(db, sql: """
                 SELECT project_id FROM terminal_sessions WHERE id = ? AND delete_requested_at IS NULL
                 """, arguments: [id]) else { return .gone }
-            return try workbenchStanding(workbench, db) ?? .gone
+            return try Bool.fetchOne(db, sql: "SELECT agent_browser FROM projects WHERE id = ?", arguments: [workbench])
+                .map { $0 ? .live : .off } ?? .gone
         case let .chat(id):
-            guard let chat = try chat(id, db) else { return .gone }
-            if let workbench = try workbench(of: chat, db) {
-                return try workbenchStanding(workbench, db) ?? .gone
-            }
+            guard let type = try String.fetchOne(
+                db, sql: "SELECT COALESCE(context_type, '') FROM chat_conversations WHERE id = ?", arguments: [id]
+            ) else { return .gone }
+            guard type.isEmpty else { return .notBig }
             let on = try Bool.fetchOne(db, sql: "SELECT chats FROM agent_browser_settings WHERE id = 1") ?? true
             return on ? .live : .off
         }
-    }
-
-    private func workbenchStanding(_ id: Int64, _ db: Database) throws -> Standing? {
-        try Bool.fetchOne(db, sql: "SELECT agent_browser FROM projects WHERE id = ?", arguments: [id])
-            .map { $0 ? .live : .off }
-    }
-
-    private struct Chat {
-        let type: String
-        let context: String
-    }
-
-    private func chat(_ id: Int64, _ db: Database) throws -> Chat? {
-        guard let row = try Row.fetchOne(
-            db, sql: "SELECT context_type, context_id FROM chat_conversations WHERE id = ?", arguments: [id]
-        ) else { return nil }
-        let type: String? = row["context_type"]
-        let context: String? = row["context_id"]
-        return Chat(type: type ?? "", context: (context ?? "").trimmingCharacters(in: .whitespacesAndNewlines))
-    }
-
-    /// The existing workbench a chat works on; nil for a chat with none. The
-    /// same rule as Go's `ResolveChatWorkbench` with `ChatSwitchFor`'s hint.
-    private func workbench(of chat: Chat, _ db: Database) throws -> Int64? {
-        let fields = chat.context.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
-        let named: Int64?
-        switch chat.type {
-        case "target", "watchman_goal":
-            named = try workbench(in: "targets", id: chat.context, db)
-        case "automation":
-            named = try workbench(in: "automations", id: chat.context, db)
-        case "spec_review_thread", "owner_ask_explain":
-            // "<workbench>:<ask>[:<item>]": the ask decides, not the leading id.
-            named = fields.count > 1 ? try workbench(in: "owner_asks", id: fields[1], db) : nil
-        case "review_reviewer":
-            named = fields.first.flatMap(Self.rowID)
-        case "automation_draft":
-            named = AutomationDraftRows.workbenchID(fromContextID: chat.context)
-        default:
-            named = nil
-        }
-        guard let named else { return nil }
-        return try Int64.fetchOne(db, sql: "SELECT id FROM projects WHERE id = ?", arguments: [named])
-    }
-
-    private func workbench(in table: String, id raw: String, _ db: Database) throws -> Int64? {
-        guard let id = Self.rowID(raw) else { return nil }
-        return try Int64.fetchOne(db, sql: "SELECT project_id FROM \(table) WHERE id = ?", arguments: [id])
-    }
-
-    private static func rowID(_ raw: String) -> Int64? {
-        Int64(raw.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0 > 0 ? $0 : nil }
     }
 
     // MARK: - Folder
@@ -127,8 +81,8 @@ struct BrowserIdentity: Sendable {
     private enum Folders {
         /// Anywhere under one of these, or at the same place in a worktree.
         case under([String])
-        /// Exactly the chat's folder: `home` while it is a folder on disk, else `own`.
-        case exactly(home: String?, own: String)
+        /// Exactly the chat's own folder.
+        case exactly(String)
     }
 
     private func folders(of key: BrowserKey, _ db: Database) throws -> Folders {
@@ -151,21 +105,11 @@ struct BrowserIdentity: Sendable {
             })
         case let .chat(id):
             let dir = dbPath as NSString
-            let own = [dir.deletingLastPathComponent, "chat-work", dir.lastPathComponent, String(id)].joined(separator: "/")
-            guard let chat = try chat(id, db), let workbench = try workbench(of: chat, db) else {
-                return .exactly(home: nil, own: own)
-            }
-            let home = try String.fetchOne(db, sql: """
-                SELECT f.folder_path FROM workbench_folders f JOIN projects p ON p.id = f.workbench_id
-                WHERE f.workbench_id = ?
-                ORDER BY (f.removed_at IS NULL AND f.folder_path = p.folder_path COLLATE NOCASE) DESC, f.position, f.id
-                LIMIT 1
-                """, arguments: [workbench])
-            return .exactly(home: home, own: own)
+            return .exactly([dir.deletingLastPathComponent, "chat-work", dir.lastPathComponent, String(id)].joined(separator: "/"))
         }
     }
 
-    private func covers(_ folders: Folders, cwd: String) throws -> Bool {
+    private func covers(_ folders: Folders, cwd: String) -> Bool {
         guard cwd.hasPrefix("/") else { return false }
         let here = BrowserPath.key(cwd)
         switch folders {
@@ -175,9 +119,8 @@ struct BrowserIdentity: Sendable {
                 BrowserPath.within(here, BrowserPath.key(root))
                     || BrowserPath.within(place, BrowserPath.key(BrowserPath.place(root, claudeConfigDir: claudeConfigDir)))
             }
-        case let .exactly(home, own):
-            if let home, try BrowserPath.isFolder(home) { return here == BrowserPath.key(home) }
-            return here == BrowserPath.key(own)
+        case let .exactly(folder):
+            return here == BrowserPath.key(folder)
         }
     }
 }
@@ -200,16 +143,6 @@ enum BrowserPath {
     static func place(_ folder: String, claudeConfigDir: String) -> String {
         guard claudeConfigDir.isEmpty || claudeConfigDir.hasPrefix("/") else { return folder }
         return mainCheckout(folder) ?? folder
-    }
-
-    /// Whether `path` is a folder on disk; a failed check that is not "absent" throws.
-    static func isFolder(_ path: String) throws -> Bool {
-        var info = stat()
-        guard stat(path, &info) == 0 else {
-            if errno == ENOENT || errno == ENOTDIR { return false }
-            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
-        }
-        return info.st_mode & S_IFMT == S_IFDIR
     }
 
     /// Go's `filepath.Clean` for an absolute path.

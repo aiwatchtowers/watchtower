@@ -69,7 +69,7 @@ final class BrowserWorkspace {
         try pool.write { try TestDatabase.insertWorkbenchTarget($0, projectID: workbench) }
     }
 
-    /// The folder a chat without a workbench works in.
+    /// The folder a big chat works in.
     func ownFolder(chat: Int64) -> String { dir + "/chat-work/w.db/\(chat)" }
 
     struct Grant {

@@ -244,7 +244,8 @@ final class BrowserHost {
                 switch standing {
                 case .live: break
                 case .gone: close(key, .init(.closed, "the session or chat of this browser has ended"))
-                case .off: close(key, BrowserIdentity.refusal(.off, key) ?? .init(.off, "the agent browser is off"))
+                case .notBig, .off:
+                    if let refusal = BrowserIdentity.refusal(standing, key) { close(key, refusal) }
                 }
             }
             // An id in `open` was given out before the read; one that is not open

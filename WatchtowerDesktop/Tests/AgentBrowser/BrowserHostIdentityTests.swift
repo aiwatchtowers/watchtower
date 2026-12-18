@@ -3,8 +3,8 @@ import WatchtowerTestSupport
 import XCTest
 @testable import WatchtowerDesktop
 
-/// The rules shared with Go: which switch governs a chat (`ChatSwitchFor`) and
-/// where an agent may stand (`browserSession`, `devpack.BrowserPlace`).
+/// The rules shared with Go: which chats have a browser (`BigChat`) and where an
+/// agent may stand (`browserSession`, `devpack.BrowserPlace`).
 @MainActor
 final class BrowserHostIdentityTests: XCTestCase {
     private var space: BrowserWorkspace!
@@ -24,8 +24,9 @@ final class BrowserHostIdentityTests: XCTestCase {
         try space.pool.read { try identity.standing(of: key, $0) }
     }
 
-    /// With the workbench on and the chats off, "live" names the chats that
-    /// follow a workbench.
+    /// Ask #2763: a chat that belongs to something else has no browser, whatever the
+    /// switches say and whether it has a workbench or not. A big chat follows only the
+    /// switch of the chats.
     func testEveryChatContextType() throws {
         let workbench = space.workbench
         let (target, loose, automation, personal, ask) = try space.pool.write { db in
@@ -39,33 +40,31 @@ final class BrowserHostIdentityTests: XCTestCase {
                 try TestDatabase.insertOwnerAsk(db, projectID: workbench)
             )
         }
-        try space.execute("INSERT INTO agent_browser_settings (id, chats) VALUES (1, 0)")
-        let cases: [(type: String?, context: String?, bound: Bool)] = [
-            ("target", "\(target)", true), ("target", " \(target) ", true), ("target", "\(loose)", false),
+        let cases: [(type: String?, context: String?, isBig: Bool)] = [
+            ("target", "\(target)", false), ("target", " \(target) ", false), ("target", "\(loose)", false),
             ("target", "999", false), ("target", "x", false), ("target", nil, false),
-            ("watchman_goal", "\(target)", true), ("watchman_goal", "\(loose)", false),
-            ("automation", "\(automation)", true), ("automation", "\(personal)", false),
-            ("automation_draft", "draft-1-wb\(workbench)", true), ("automation_draft", "draft-1", false),
+            ("watchman_goal", "\(target)", false), ("watchman_goal", "\(loose)", false),
+            ("automation", "\(automation)", false), ("automation", "\(personal)", false),
+            ("automation_draft", "draft-1-wb\(workbench)", false), ("automation_draft", "draft-1", false),
             ("automation_draft", "draft-1-wb999", false),
-            ("spec_review_thread", "999:\(ask):3", true), ("spec_review_thread", "\(workbench):999", false),
+            ("spec_review_thread", "999:\(ask):3", false), ("spec_review_thread", "\(workbench):999", false),
             ("spec_review_thread", "\(workbench)", false),
-            ("owner_ask_explain", "\(workbench):\(ask):q1", true),
-            ("review_reviewer", "\(workbench):feature/x", true), ("review_reviewer", "999:feature/x", false),
-            (nil, nil, false), ("", "\(workbench)", false), ("idea", "\(workbench)", false), ("track", "\(workbench)", false)
+            ("owner_ask_explain", "\(workbench):\(ask):q1", false),
+            ("review_reviewer", "\(workbench):feature/x", false), ("review_reviewer", "999:feature/x", false),
+            ("idea", "\(workbench)", false), ("track", "\(workbench)", false),
+            (nil, nil, true), ("", "\(workbench)", true)
         ]
-        for item in cases {
-            let chat = try space.chat(type: item.type, context: item.context)
-            XCTAssertEqual(
-                try standing(.chat(chat)), item.bound ? .live : .off, "\(item.type ?? "nil") \(item.context ?? "nil")"
-            )
-        }
-        try space.execute("UPDATE projects SET agent_browser = 0")
-        try space.execute("UPDATE agent_browser_settings SET chats = 1")
-        for item in cases {
-            let chat = try space.chat(type: item.type, context: item.context)
-            XCTAssertEqual(
-                try standing(.chat(chat)), item.bound ? .off : .live, "\(item.type ?? "nil") \(item.context ?? "nil")"
-            )
+        try space.execute("INSERT INTO agent_browser_settings (id, chats) VALUES (1, 0)")
+        for (workbenchOn, chatsOn) in [(1, 0), (0, 1), (1, 1)] {
+            try space.execute("UPDATE projects SET agent_browser = \(workbenchOn)")
+            try space.execute("UPDATE agent_browser_settings SET chats = \(chatsOn)")
+            for item in cases {
+                let chat = try space.chat(type: item.type, context: item.context)
+                XCTAssertEqual(
+                    try standing(.chat(chat)), item.isBig ? (chatsOn == 1 ? .live : .off) : .notBig,
+                    "\(item.type ?? "nil") \(item.context ?? "nil")"
+                )
+            }
         }
     }
 
@@ -132,12 +131,16 @@ final class BrowserHostIdentityTests: XCTestCase {
         XCTAssertTrue(stands(.chat(plain), space.ownFolder(chat: plain)))
         XCTAssertFalse(stands(.chat(plain), space.ownFolder(chat: plain + 1)))
         XCTAssertFalse(stands(.chat(plain), space.folder))
+        XCTAssertFalse(stands(.chat(plain), space.ownFolder(chat: plain) + "/sub"), "exactly the folder the chat runs in")
+        // One of a workbench has no browser, wherever it stands.
         let bound = try space.chat(type: "review_reviewer", context: "\(space.workbench):main")
-        XCTAssertTrue(stands(.chat(bound), space.folder))
-        XCTAssertFalse(stands(.chat(bound), space.folder + "/sub"), "exactly the folder the chat runs in")
-        // The workbench's folder is not on disk: the chat runs in its own.
-        try FileManager.default.removeItem(atPath: space.folder)
-        XCTAssertFalse(stands(.chat(bound), space.folder))
-        XCTAssertTrue(stands(.chat(bound), space.ownFolder(chat: bound)))
+        for folder in [space.folder, space.ownFolder(chat: bound)] {
+            let refusal = identity.refusal(of: .chat(bound), cwd: folder)
+            XCTAssertEqual(refusal?.code, .unknownKey)
+            XCTAssertEqual(
+                refusal?.message,
+                "the agent browser works only in the main AI Chat and in workbench sessions, not in this chat"
+            )
+        }
     }
 }
