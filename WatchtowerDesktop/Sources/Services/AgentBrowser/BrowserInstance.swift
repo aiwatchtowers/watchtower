@@ -127,11 +127,14 @@ final class BrowserInstance {
         Self.retire(old)
     }
 
+    /// The page's process ends with all that ran in it: a page too busy to leave
+    /// would keep its workers and their sockets for as long as the view lives.
     private static func retire(_ view: WKWebView) {
         // Weak in the view, and a view without a delegate loads anything.
         view.navigationDelegate = BrowserInstanceNavigation.refusing
         view.uiDelegate = nil
         view.stopLoading()
+        if view.responds(to: BrowserBoundary.endPage) { view.perform(BrowserBoundary.endPage) }
         view.loadHTMLString("", baseURL: nil)
         view.removeFromSuperview()
     }

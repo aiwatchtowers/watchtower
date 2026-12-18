@@ -18,6 +18,7 @@ enum BrowserLockdown {
         configuration.websiteDataStore = store
         // A failure shows again in `failure(in:)`, which no grant gets past.
         _ = failure(in: configuration.preferences)
+        setKeepsPages(false, in: configuration.preferences)
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
         configuration.allowsAirPlayForMediaPlayback = false
         configuration.userContentController.addUserScript(
@@ -25,6 +26,30 @@ enum BrowserLockdown {
         )
         return configuration
     }
+
+    // MARK: - Pages kept for going back
+
+    /// Not public. WebKit keeps a page that was left, with its frames, and lets it
+    /// run on when history goes back to it, without a request the rules could stop.
+    private static let setUsesPageCache = NSSelectorFromString("_setUsesPageCache:")
+    static let usesPageCache = NSSelectorFromString("_usesPageCache")
+
+    /// Whether that may happen; also when WebKit does not tell. No sign-in opens
+    /// then: its frames could come back after the close.
+    static func keepsPages(_ preferences: WKPreferences, getter: Selector = usesPageCache) -> Bool {
+        guard preferences.responds(to: getter) else { return true }
+        typealias Getter = @convention(c) (AnyObject, Selector) -> Bool
+        return unsafeBitCast(preferences.method(for: getter), to: Getter.self)(preferences, getter)
+    }
+
+    /// Nothing where WebKit has no such switch; `keepsPages` tells.
+    static func setKeepsPages(_ keeps: Bool, in preferences: WKPreferences) {
+        guard preferences.responds(to: setUsesPageCache) else { return }
+        typealias Setter = @convention(c) (AnyObject, Selector, Bool) -> Void
+        unsafeBitCast(preferences.method(for: setUsesPageCache), to: Setter.self)(preferences, setUsesPageCache, keeps)
+    }
+
+    // MARK: - Features
 
     /// Turns it all off; nil when it is off, else what is not.
     static func failure(in preferences: WKPreferences, features: [String] = features) -> String? {

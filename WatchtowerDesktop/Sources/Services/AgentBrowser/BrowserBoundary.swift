@@ -118,8 +118,9 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
     ///
     /// Closing takes effect before this returns or waits for anything: the hosts
     /// stop loading, and the page that lived under them ends with its frames and
-    /// sockets. One on a granted host loads again (what was typed into it is lost);
-    /// one on a sign-in host becomes the blocked page.
+    /// sockets, whatever its address. One on a granted host loads again (what was
+    /// typed into it is lost); one on a sign-in host becomes the blocked page; the
+    /// blocked page and the empty one are shown anew.
     ///
     /// Of two changes the last one called wins. An opening overtaken by a closing
     /// or a newer grant throws; one overtaken by another opening ends with the hosts
@@ -143,7 +144,7 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
     }
 
     private func openSignin(_ hosts: [String]) async throws {
-        guard canEndPage else {
+        guard canEndPage, let view = instance?.webView, !BrowserLockdown.keepsPages(view.configuration.preferences) else {
             throw BrowserWire.Failure(.failed, "this macOS does not let Watchtower close a sign-in again")
         }
         let mine = generation
@@ -189,17 +190,21 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
         replacePage(in: instance.webView)
     }
 
-    /// Ends the page that lived under a list just withdrawn, and shows it again
-    /// where its address still opens.
+    /// Ends the page that lived under a list just withdrawn, whatever its address:
+    /// a script can give an empty page a frame or a socket as well. The addresses
+    /// decide only what is shown next.
     private func replacePage(in view: WKWebView) {
         // The page on its way and the one shown.
         let pages = [view.url, shown].compactMap { $0 }.filter(Self.isWeb)
-        guard let page = pages.first else { return }
         let refused = pages.first { !allows($0, for: .page) } ?? (view.url.map(Self.isWeb) == true ? nil : blockedURL)
         view.stopLoading()
         endPage(of: view)
         (asked, shown, blockedURL, blocking) = (nil, nil, nil, nil)
-        if let refused { showBlocked(refused, in: view) } else { load(page, for: .page) }
+        if let refused {
+            showBlocked(refused, in: view)
+        } else if let page = pages.first ?? URL(string: "about:blank") {
+            load(page, for: .page)
+        }
     }
 
     // MARK: - The end of a page
@@ -321,13 +326,13 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
         }
         let starter = starter(of: action, now: clock())
         let from = redirect(action) == .yes ? lastMain?.url : shown
+        // A download leaves the page as it is, and the load that may be on its way.
+        if action.shouldPerformDownload { return false }
         if !isWindow {
             if asked?.url == url { asked = nil }
             lastMain = (url, starter)
             isLastMainShown = false
         }
-        // A download leaves the page as it is.
-        if action.shouldPerformDownload { return false }
         if allows(url, for: starter) { return true }
         refuse(url, startedBy: starter, from: from, in: isWindow ? nil : view)
         return false

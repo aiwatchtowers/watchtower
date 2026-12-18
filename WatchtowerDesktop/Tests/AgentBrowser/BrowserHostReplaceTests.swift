@@ -12,6 +12,8 @@ final class BrowserHostReplaceTests: XCTestCase {
     private var client: BrowserTestClient!
     private var instance: BrowserInstance!
 
+    private var invalidCookies: [Int] = []
+
     private let cookie = """
         {"name":"a","value":"v","domain":"allowed.example.com","path":"/","expires":-1,"httpOnly":true,"secure":true,"sameSite":"Lax"}
         """
@@ -20,7 +22,14 @@ final class BrowserHostReplaceTests: XCTestCase {
         space = try BrowserWorkspace()
         let boundary = FakeBoundary()
         self.boundary = boundary
-        host = space.host { $0.makeBoundary = { _ in boundary } }
+        host = space.host {
+            $0.makeBoundary = { _ in boundary }
+            let log = $0.onInvalidCookies
+            $0.onInvalidCookies = { [weak self] in
+                self?.invalidCookies.append($0)
+                log($0)
+            }
+        }
         try host.start()
         await host.started()
         client = try await space.client()
@@ -291,7 +300,9 @@ final class BrowserHostReplaceTests: XCTestCase {
         let log = try OSLogStore(scope: .currentProcessIdentifier)
         let ours = NSPredicate(format: "category == 'agent-browser'")
         let lines = try log.getEntries(at: log.position(date: start), matching: ours).map(\.composedMessage)
-        XCTAssertTrue(lines.contains("agent browser: cookies not installed, not valid: 2"), "\(lines)")
+        // Asked at the source: the system drops the lines of a process that logs as
+        // much as a long run of WebKit tests does.
+        XCTAssertEqual(invalidCookies, [2])
         XCTAssertFalse(lines.contains { $0.contains("sekret") })
     }
 

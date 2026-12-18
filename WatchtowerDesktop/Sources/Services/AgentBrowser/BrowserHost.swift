@@ -43,6 +43,8 @@ final class BrowserHost {
         var peerUID: @Sendable (Int32) -> uid_t? = BrowserSocketServer.peerUID
         var helloTimeout: TimeInterval = BrowserWire.helloTimeout
         var timing = Timing()
+        /// Gets the number of a grant's cookies that were not valid, never a name.
+        var onInvalidCookies: (Int) -> Void = { log.error("agent browser: cookies not installed, not valid: \($0)") }
     }
 
     let folders: BrowserGrantFolders
@@ -442,7 +444,7 @@ final class BrowserHost {
             do {
                 guard let boundary = instance.boundary else { throw BrowserWire.Failure(.failed, "the browser has no boundary") }
                 putInForce = try await boundary.prepare(grant, for: view)
-                await Self.installCookies(arguments.cookies ?? [], of: grant, in: view.configuration.websiteDataStore)
+                await self.installCookies(arguments.cookies ?? [], of: grant, in: view.configuration.websiteDataStore)
                 if let closed = instance.closed { throw closed }
             } catch {
                 Self.remove(id, folders)
@@ -461,13 +463,13 @@ final class BrowserHost {
     /// Puts the cookies of the granted hosts into the empty jar of a new view. The
     /// newer grant decides the logins: none of an earlier one is there, not even on
     /// a host both cover.
-    private static func installCookies(_ cookies: [BrowserCookie], of grant: LiveGrant, in data: WKWebsiteDataStore) async {
+    private func installCookies(_ cookies: [BrowserCookie], of grant: LiveGrant, in data: WKWebsiteDataStore) async {
         let jar = data.httpCookieStore
         var invalid = 0
         for cookie in cookies where grant.covers(host: BrowserCookie.host(cookie.domain)) {
             if let cookie = cookie.http { await jar.setCookie(cookie) } else { invalid += 1 }
         }
-        if invalid > 0 { log.error("agent browser: cookies not installed, not valid: \(invalid)") }
+        if invalid > 0 { parts.onInvalidCookies(invalid) }
     }
 
     nonisolated private static var log: Logger { BrowserSocketServer.log }
