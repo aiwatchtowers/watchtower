@@ -1210,7 +1210,11 @@ func (b *BuiltinContext) decideBash(c Call) Decision {
 	if err != nil || !ok || strings.TrimSpace(line) == "" {
 		return deny("Bash has no command")
 	}
-	if run, ok := b.browserCall(line); ok {
+	run, secret, ok := b.browserCall(line)
+	if secret {
+		return credentialsReason("the command")
+	}
+	if ok {
 		d := Decision{Verdict: Allow, Reason: "drives the chat's own browser, under the owner's browser grant"}
 		if run != line {
 			if d.UpdatedInput, err = withCommand(in, run); err != nil {

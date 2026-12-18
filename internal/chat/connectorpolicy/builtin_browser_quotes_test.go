@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -73,6 +74,10 @@ func TestBashRules_CompoundBrowserVerbQuotedCards(t *testing.T) {
 		"open https://example.com/?q=1", `eval "'a;b'"`, `eval "a 'b;c' d"`,
 		// What zsh expands bare with an option the owner may have set.
 		"eval a^b", "eval a==ls", "eval a=b:=ls",
+		// What any zsh expands: a "=" with nothing before it but empty quotes.
+		`eval ""=ls`, `eval """"=ls`, `act o3 type ""=ls`,
+		// More words than the gate places, each a path to a check.
+		"eval '" + strings.Repeat("a ", 1100) + "'",
 		// Control characters, line breaks, invalid and invisible text.
 		"eval 'a\nb'", "eval 'a\rb'", "eval 'a\x00b'", "eval 'a\tb'", "eval \"a\tb\"", "eval 'a\x1bb'", "eval 'a\x7fb'", "eval 'a\u0085b'",
 		"eval 'a\u2028b'", "eval 'a\u2029b'", "eval 'a\u202eb'", "eval 'a\u2066b'", "eval 'a\u200bb'", "eval 'a\u200db'", "eval 'a\ufeffb'",
@@ -115,6 +120,8 @@ func TestBashRules_CompoundBrowserVerbQuotedSecrets(t *testing.T) {
 	for _, args := range []string{
 		"open 'file://" + key + "?a&b'", "act o3 type '" + key + "'", "act o3 type '~/.ssh/id_rsa'",
 		"act o3 type '$HOME/.ssh/id_rsa'", "eval 'read(\"~/.ssh/id_rsa\"); x'", "act o3 type 'notes'", "act o3 type 'a b;c'",
+		// A "$" in single quotes is no variable: the name is placed as it stands.
+		"act o3 type 'a$b'",
 		"read --find '--find=notes'",
 	} {
 		line := "watchtower browser " + args
@@ -122,14 +129,27 @@ func TestBashRules_CompoundBrowserVerbQuotedSecrets(t *testing.T) {
 			t.Errorf("%q = %+v; want a credentials card", line, d)
 		}
 	}
-	// A "$" in single quotes is no variable: the name is placed as it stands.
-	line := "watchtower browser act o3 type 'a$b'"
-	wantNoKeys(t, line, p.Decide(bash(line)))
 }
 
-// browserShells are the shells Claude Code may run a command in, each plain
-// and with the options an rc file may have set that change how words read.
-var browserShells = [][]string{
+// browserShells are the shells on this machine that Claude Code may run a
+// command in, each plain and with the options an rc file may have set that
+// change how words read. Only zsh may be missing, and not on a Mac.
+func browserShells(t testing.TB) [][]string {
+	t.Helper()
+	return slices.DeleteFunc(slices.Clone(allBrowserShells), func(sh []string) bool {
+		_, err := os.Stat(sh[0])
+		if err == nil {
+			return false
+		}
+		if sh[0] != "/bin/zsh" || runtime.GOOS == "darwin" || !os.IsNotExist(err) {
+			t.Fatalf("%s is needed: %v", sh[0], err)
+		}
+		t.Logf("left out, not on this machine: %v", sh)
+		return true
+	})
+}
+
+var allBrowserShells = [][]string{
 	{"/bin/zsh", "-f", "-c"},
 	{
 		"/bin/zsh", "-f", "-o", "rcquotes", "-o", "extendedglob", "-o", "interactivecomments", "-o", "cshjunkiequotes",
@@ -141,12 +161,15 @@ var browserShells = [][]string{
 
 // browserShellLab runs lines in real shells: self prints its arguments, any
 // program on PATH leaves a mark, and the working folder must stay empty.
-type browserShellLab struct{ self, path, work string }
+type browserShellLab struct {
+	self, path, work string
+	shells           [][]string
+}
 
 func newBrowserShellLab(t testing.TB) browserShellLab {
 	t.Helper()
 	root := t.TempDir()
-	lab := browserShellLab{self: filepath.Join(root, "it's me", "watchtower"), path: filepath.Join(root, "path"), work: filepath.Join(root, "work")}
+	lab := browserShellLab{self: filepath.Join(root, "it's me", "watchtower"), path: filepath.Join(root, "path"), work: filepath.Join(root, "work"), shells: browserShells(t)}
 	for _, d := range []string{filepath.Dir(lab.self), lab.path, lab.work} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			t.Fatal(err)
@@ -169,7 +192,7 @@ func newBrowserShellLab(t testing.TB) browserShellLab {
 func (lab browserShellLab) check(t testing.TB, line string, words []string) {
 	t.Helper()
 	want := strings.Join(append([]string{strconv.Itoa(len(words))}, words...), "\x00") + "\x00"
-	for _, sh := range browserShells {
+	for _, sh := range lab.shells {
 		// As it stands, and through eval as Claude Code runs it.
 		for _, text := range []string{line, "eval " + shellQuoted(line)} {
 			if out, err := lab.run(sh, text); err != nil || out != want {
@@ -251,6 +274,9 @@ func FuzzBrowserWordsMatchShells(f *testing.F) {
 		{"--find", " '", "!!", "\u0451", "#", "'"},
 		{"a", "^", "b"},
 		{"a", "==ls"},
+		{"\"", "\"", "=ls"},
+		{"\"", "\"", "\"", "\"", "=ls"},
+		{"\"", "a", "\"", "=ls"},
 		{"a", "=", "b", ":=ls"},
 		{"'", "'", "'", "'"},
 		{"\"", "a", " '", ";", "' ", "\""},

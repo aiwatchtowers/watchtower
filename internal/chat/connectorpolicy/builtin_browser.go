@@ -34,28 +34,29 @@ var selfBinary = os.Executable
 // names no secret, and runs the running binary, which the chat could not
 // have written. Only in a chat whose child carries its conversation id:
 // another run would act as whatever its environment names. ok false leaves
-// the line to decideBash's usual course.
+// the line to decideBash's usual course, but for secret: a browser verb whose
+// words name a secret, which that course may not see (a "$" in quotes).
 //
 // run is what the shell is given: line, with a bare "watchtower" replaced by
 // the running binary's quoted path. The shell may know another program by
 // that name, unseen from here: Claude Code (2.1.352) keeps the aliases and
 // functions of the owner's rc files, and falls back to a login shell with
 // its own PATH when an rc file exits or hangs.
-func (b *BuiltinContext) browserCall(line string) (run string, ok bool) {
+func (b *BuiltinContext) browserCall(line string) (run string, secret, ok bool) {
 	if b.ConversationID <= 0 {
-		return "", false
+		return "", false, false
 	}
 	prog, rest, ok := cutProgram(line)
 	if !ok {
-		return "", false
+		return "", false, false
 	}
 	words, ok := browserWords(rest)
 	if !ok || !browserVerbLine(prog, words) {
-		return "", false
+		return "", false, false
 	}
 	self, err := selfBinary()
 	if err != nil {
-		return "", false
+		return "", false, false
 	}
 	run = line
 	if prog == "watchtower" {
@@ -64,16 +65,19 @@ func (b *BuiltinContext) browserCall(line string) (run string, ok bool) {
 		prog, run = self, lead+shellQuoted(self)+rest
 	}
 	if !b.isSelf(prog, self) {
-		return "", false
+		return "", false, false
 	}
 	// The program's own path is checked by now and may lie in the data
 	// folder, which is a secret place: only the words after it count.
 	plain := "watchtower" + rest
-	if b.overCandidateBudget(plain) || b.bashTouchesSecrets(plain) {
-		return "", false
+	if b.overCandidateBudget(plain) {
+		return "", false, false
 	}
 	// bashTouchesSecrets reads the line as any command's and skips a "$".
-	return run, !slices.ContainsFunc(words, b.wordTouchesSecrets)
+	if b.bashTouchesSecrets(plain) || slices.ContainsFunc(words, b.wordTouchesSecrets) {
+		return "", true, false
+	}
+	return run, false, true
 }
 
 // browserVerbLine reports a program word and the words after it as one plain
@@ -152,8 +156,10 @@ func browserWords(rest string) (words []string, ok bool) {
 
 // plainWordEnd is the end of the bare or double-quoted word at start, or -1
 // for one that holds single quotes as quotes, a control character in double
-// quotes, an open quote, or a "^" or second "=" outside quotes: zsh expands
-// those under EXTENDED_GLOB and MAGIC_EQUAL_SUBST, which an rc file may set.
+// quotes, an open quote, or a "=" zsh reads as a command's path: one after
+// nothing but empty quotes (""=ls), and a second one under
+// MAGIC_EQUAL_SUBST. A bare "^" globs under EXTENDED_GLOB; an rc file may set
+// both options.
 func plainWordEnd(line string, start int) int {
 	var inQuotes bool
 	equals := 0
@@ -170,7 +176,7 @@ func plainWordEnd(line string, start int) int {
 		case c == '\'' || c == '^':
 			return -1
 		case c == '=':
-			if equals++; equals > 1 {
+			if equals++; equals > 1 || strings.Trim(line[start:i], `"`) == "" {
 				return -1
 			}
 		}
