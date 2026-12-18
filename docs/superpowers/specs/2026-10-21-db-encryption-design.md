@@ -695,7 +695,8 @@ Mockups of every state below, of the O15 damaged variant and of the O16 lines, w
 the shot plan: [docs/design/mockups/db-encryption-stage3/index.html](../../design/mockups/db-encryption-stage3/index.html).
 
 - **Splash** (the launch splash, as compaction's): "Encrypting your database — <size>, <m:ss>" with
-  "This happens once, after this update." under it; **Skip for now** from 15 s.
+  "This happens once, after this update." under it; **Skip for now** from 15 s. With no size to report
+  (a resumed run, whose check says 0 bytes) the line is "Encrypting your database — <m:ss>" (ask #1303).
 - **Notices** (the main window's detail header, where compaction's notice shows; non-blocking, shown
   once per launch until dismissed):
   - disk: "Watchtower could not encrypt its database: it needs <N> free, <M> available."
@@ -719,7 +720,11 @@ the shot plan: [docs/design/mockups/db-encryption-stage3/index.html](../../desig
     "Delete N plaintext backups?", message "They hold your Watchtower data without encryption. They
     are deleted from this Mac for good."; **Delete** (destructive) and **Cancel** (default). Done, the
     copies line goes and the rest of the notice stays. A refusal or failure keeps the line and shows
-    the CLI's sentence under it.
+    the CLI's sentence under it. When the CLI gives no sentence (not found, the 60 s timeout, a crash
+    or a non-zero exit with no answer line, a refusal with no `message`), the line under it is
+    "Watchtower couldn't run the database command. The details are in the log."; the exit code,
+    stderr or error go to the log only (ask #1303). A list of the copies that fails always shows the
+    same sentence, under the notice text and below the copies line when copies remain (§9).
 - **One prominent button** (desktop style guide): in the done notice **Prepare to move to a new Mac…**
   is the prominent button and **Delete N plaintext backups (<size>)…** a plain one; on the R9 variant
   **Try Again** is prominent and **Restore Unencrypted Copy…** plain; in each confirm **Cancel** is the
@@ -741,7 +746,10 @@ the shot plan: [docs/design/mockups/db-encryption-stage3/index.html](../../desig
   app opens. `key_works`: the screen runs the launch's database steps again (Try Again's path), which
   finish the encryption. A refusal or failure keeps the screen with the CLI's sentence under the buttons
   (`copy_damaged`: "The unencrypted copy is damaged and can't be restored. Send a report with Report a
-  Problem… so we can look into it.").
+  Problem… so we can look into it."). When the CLI gives no sentence (it could not start, crashed or
+  exited with no answer line, or refused with no `message`), the line under the buttons is "Watchtower
+  couldn't run the database command. The details are in the log."; the exit code, stderr or error go
+  to the log only, and the buttons and Restore again work as after any refusal (ask #1303).
 - **Start fresh is refused in the swapped state** (any caller, the CLI included): `db start-fresh`
   answers `encryption_unfinished`, "Encryption of this database did not finish and its unencrypted copy
   is still beside it. Run `watchtower db encrypt --restore-plaintext` to go back to it, or open the
@@ -930,7 +938,14 @@ Owned by #603 (handled in Stage 3):
   `-wal`/`-shm`/`-journal`, after checking each again (still a plaintext copy by this rule; if any
   named file is not one, nothing is deleted: "<name> is not a plaintext copy of the database any more;
   nothing was deleted."). `--delete` is refused under an AI agent's markers, as `db start-fresh` is (§5.7).
-  The done notice (§6.5) offers the delete.
+  The done notice (§6.5) offers the delete. When `db plaintext-copies` gives no sentence of its own
+  (not found, timed out after 60 s, crashed or exited non-zero with no answer line, refused with no
+  `message`), the notice shows "Watchtower couldn't run the database command. The details are in the
+  log." and logs the details (ask #1303); a delete's own `message` still shows as is. A failed list (at
+  a relaunch, or after a delete) always shows that fixed sentence, whether or not the CLI gave a
+  `message`: the list's `message` is a raw Go error that may carry a path, so it goes to the log only,
+  with the other details. The sentence shows under the notice text, below the copies line when copies
+  remain; a new delete clears it. A list that runs and finds no copies shows nothing, as before.
 - **The step's own leftovers** (`.encrypting`, the swapped-out plaintext, `-wal`/`-shm`), handled by
   §6.3.
 - **`agentlog.db`**, encrypted with the same key in Stage 3. The emptied legacy 00116 tables sit inside
@@ -1250,4 +1265,6 @@ be read (§8.1 Stage 3 additions; m10 adds the `unreadable` value to `db key sta
 | R13: in the swapped state the owner can restore the unencrypted copy (`db encrypt --restore-plaintext`, refused under an agent and while the daemon runs, refused unless the key is proven to fail permanently under the lock right before the swap-back — `key_works`, `key_unavailable` — and no connection holds F (spec review of ask #1281); the encrypted file and the new key's sidecar set aside, never deleted; not retried until the next CLI version; crash-safe through a marker) and Start fresh is refused there (`encryption_unfinished`); the Desktop shows the R9 variant whatever the key error (§6.3, §6.3.1, §6.5) | spec review of ask #1278 (round 2), approved by the owner with the spec (ask #1282); the button is part of O11 |
 | O11–O16 (§12.2) | owner, ask #1282: each as recommended, (a) |
 | Q3 (a)'s one-time notice after Stage 3 is superseded by O11 (a): the done notice is kept across launches until the owner presses Prepare to move… or ✕ (§6.5) | owner, ask #1282 (O11 (a)) |
+| §6.5 splash with no size to report (a resumed run, 0 bytes): "Encrypting your database — <m:ss>" | owner, ask #1303 |
+| §6.5, §9: a restore or a plaintext-copies delete that gives no sentence of its own (not found, timeout, crash, non-zero exit with no answer line, a refusal with no `message`) shows one fixed sentence, "Watchtower couldn't run the database command. The details are in the log."; the details go to the log only; the restore's or the delete's CLI `message` still shows as is. A failed plaintext-copies list always shows the fixed sentence; its `message`, if any, goes to the log only (a raw Go error that may carry a path) | owner, ask #1303 |
 | Ordering consequence: the umbrella `feature/1275-db-encryption` PR into main carries Stage 2 and Stage 3 together (the owner chose one PR for both, "Сначала этап 3", ask #1266), so with the #1286 ordering it waits for #1286 to merge; no feature flag | owner, ask #1266; plan review of ask #1286 |

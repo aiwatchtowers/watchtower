@@ -258,7 +258,7 @@ final class DatabaseEncryptionLaunchTests: XCTestCase {
         XCTAssertNil(LaunchDatabaseNotice.current(daemonBannerShown: false, encryption: nil, compaction: nil))
         // The done notice is a Stage 3 notice: after this launch's
         // encryption notice, before compaction's.
-        let done = EncryptionDoneNotice(text: "d", copiesLine: nil, deleteButton: nil, deleteError: nil)
+        let done = EncryptionDoneNotice(text: "d", copiesLine: nil, deleteButton: nil, deleteError: nil, listError: nil)
         XCTAssertEqual(
             LaunchDatabaseNotice.current(daemonBannerShown: false, encryption: "e", done: done, compaction: "c"),
             .encryption("e")

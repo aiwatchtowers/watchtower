@@ -124,8 +124,37 @@ final class DatabaseRestoreCenterTests: XCTestCase {
         let failed = try makeAppState(answers: [.launchFailure])
         await failed.appState.openDatabaseAndStartDaemon()
         try await restore(failed.appState)
-        XCTAssertEqual(failed.appState.databaseRestore.errorLine, ProcessEncryptionCLI.Failure.cliNotFound.localizedDescription)
+        XCTAssertEqual(failed.appState.databaseRestore.errorLine, DatabaseEncryptionCopy.commandFailedLine)
         XCTAssertNotNil(failed.appState.databaseKeyFailure)
+    }
+
+    /// A CLI that gives no sentence of its own (not found, a crash or a
+    /// non-zero exit with no answer line, a refusal with no `message`) puts
+    /// one fixed sentence under the buttons; the details go to the log and
+    /// never on screen (ask #1303).
+    func testNoCLISentenceShowsTheFixedSentenceAndLogsTheDetails() async throws {
+        let cases: [(String, RestoreFakeCLI.Reply, String)] = [
+            ("not found", .launchFailure, "the watchtower CLI was not found"),
+            ("crash", .failure(ProcessEncryptionCLI.Failure.exited(2, detail: "panic: boom")), "db encrypt exited 2: panic: boom"),
+            ("refusal with no message", .json(#"{"restored":false,"error":"busy"}"#), "busy")
+        ]
+        for (name, reply, detail) in cases {
+            let logs = LaunchLog()
+            let center = DatabaseRestoreCenter(cli: RestoreFakeCLI(replies: [reply])) { logs.append($0) }
+            center.askToRestore()
+            center.confirmRestore()
+            await center.running?.value
+
+            XCTAssertEqual(center.errorLine, "Watchtower couldn't run the database command. The details are in the log.", name)
+            XCTAssertTrue(logs.items.contains { $0.contains(detail) }, "\(name): \(logs.items)")
+            let view = DatabaseKeyView(
+                model: DatabaseKeyScreenModel(failure: .encryptionUnfinished(swapped: true, restoreOffered: true)),
+                isWorking: false, startFreshError: nil, restore: center
+            ) { _ in }
+            XCTAssertNoThrow(try view.inspect().find(text: DatabaseEncryptionCopy.commandFailedLine), name)
+            XCTAssertThrowsError(try view.inspect().find(ViewType.Text.self) { try $0.string().contains(detail) }, name)
+            XCTAssertEqual(center.phase, .idle, "\(name): the buttons come back")
+        }
     }
 
     /// The copy_damaged sentence is spec §6.5's.
@@ -264,6 +293,10 @@ final class RestoreFakeCLI: DatabaseRestoreCLI, @unchecked Sendable {
     enum Reply {
         case answer(String)
         case launchFailure
+        /// The call throws this (a crash or an exit with no answer line).
+        case failure(any Error)
+        /// An answer line that is not a golden.
+        case json(String)
         case parked
         /// A parked call cancelled (the quit): its child was terminated.
         case terminated
@@ -321,6 +354,10 @@ final class RestoreFakeCLI: DatabaseRestoreCLI, @unchecked Sendable {
         case .answer(let golden):
             let text = try DatabaseRestoreCenterTests.goldenText(golden)
             return try JSONDecoder().decode(RestoreAnswer.self, from: Data(text.utf8))
+        case .json(let text):
+            return try JSONDecoder().decode(RestoreAnswer.self, from: Data(text.utf8))
+        case .failure(let error):
+            throw error
         case .terminated:
             throw CancellationError()
         case .launchFailure, .parked:

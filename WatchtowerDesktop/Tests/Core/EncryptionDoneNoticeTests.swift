@@ -68,6 +68,28 @@ final class EncryptionDoneNoticeTests: XCTestCase {
         XCTAssertNil(none.deleteError)
     }
 
+    /// A list that did not run shows the fixed sentence in the copies
+    /// line's place, with or without copies (ask #1303); a list that
+    /// succeeded shows none.
+    func testListFailedShowsTheFixedSentence() throws {
+        let sentence = "Watchtower couldn't run the database command. The details are in the log."
+        let empty = try XCTUnwrap(EncryptionDoneNotice.make(
+            pendingKeyID: "k1", sidecar: sidecar("k1"), copies: [], deleteError: nil, listFailed: true
+        ))
+        XCTAssertEqual(empty.listError, sentence)
+        XCTAssertNil(empty.copiesLine)
+        XCTAssertNil(empty.deleteButton)
+        let kept = try XCTUnwrap(EncryptionDoneNotice.make(
+            pendingKeyID: "k1", sidecar: sidecar("k1"), copies: copies, deleteError: nil, listFailed: true
+        ))
+        XCTAssertEqual(kept.listError, sentence)
+        XCTAssertNotNil(kept.copiesLine)
+        let listed = try XCTUnwrap(EncryptionDoneNotice.make(
+            pendingKeyID: "k1", sidecar: sidecar("k1"), copies: [], deleteError: nil
+        ))
+        XCTAssertNil(listed.listError)
+    }
+
     /// The view's alert: Cancel is the default (one Enter never deletes),
     /// Delete is destructive; the title counts the copies.
     func testDeleteConfirmDefaultIsCancel() {
