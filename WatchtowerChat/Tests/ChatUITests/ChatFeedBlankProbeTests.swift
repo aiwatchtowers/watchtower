@@ -147,6 +147,9 @@ final class ChatFeedBlankProbeWiringTests: XCTestCase {
     struct Harness: View {
         @ObservedObject var feed: Feed
         let follows: Bool
+        var started: ((ChatFeedBlankProbe.Event) -> Void)?
+        var checked: ((ChatFeedBlankProbe.Event) -> Void)?
+        var repairChecked: ((_ pending: Bool, _ canRepair: Bool) -> Void)?
         let sink: (ChatFeedBlankProbe.Report) -> Void
 
         var body: some View {
@@ -165,7 +168,9 @@ final class ChatFeedBlankProbeWiringTests: XCTestCase {
                 context.footer = AnyView(Text(footer).frame(height: 900))
             }
             return ChatFeedView(messages: feed.messages, context: context)
-                .environment(\.chatFeedBlankHooks, ChatFeedBlankHooks(delay: .zero, sink: sink))
+                .environment(\.chatFeedBlankHooks, ChatFeedBlankHooks(
+                    delay: .zero, sink: sink, started: started, checked: checked, repairChecked: repairChecked
+                ))
                 .frame(width: 520, height: 420)
         }
     }
@@ -198,9 +203,10 @@ final class ChatFeedBlankProbeWiringTests: XCTestCase {
         return hosting
     }
 
-    /// Lays the view out and runs pending main-actor work for a number of passes: for a check that nothing more
-    /// happens. A wait for something to happen goes by the clock (below): a report comes from a task whose sleep or
-    /// notification resumes off the main thread, which a loaded runner may not schedule within any pass count.
+    /// Lays the view out and runs pending main-actor work for a number of passes: for work that stays on the main
+    /// thread (a state change reaching the view, a `.task` starting). A wait for a report goes by the clock (below): it
+    /// comes from a task whose sleep or notification resumes off the main thread, which a loaded runner may not
+    /// schedule within any pass count.
     private func drain(_ view: NSView, passes: Int) {
         for _ in 0..<passes {
             view.layoutSubtreeIfNeeded()
@@ -254,9 +260,14 @@ final class ChatFeedBlankProbeWiringTests: XCTestCase {
     func testMessagesThatArriveAfterOpeningAreChecked() {
         for follows in [true, false] {
             var reports: [ChatFeedBlankProbe.Report] = []
+            var checked: [ChatFeedBlankProbe.Event] = []
             let feed = Feed()
-            let view = host(Harness(feed: feed, follows: follows) { reports.append($0) })
-            drain(view, passes: 20)
+            let view = host(Harness(
+                feed: feed, follows: follows, checked: { checked.append($0) }, sink: { reports.append($0) }
+            ))
+            // The open's check ran and wrote nothing.
+            drain(view, for: 10) { !checked.isEmpty }
+            XCTAssertEqual(checked, [.appear], "follows=\(follows)")
             XCTAssertEqual(reports, [], "an empty feed is not checked, follows=\(follows)")
             feed.messages = Self.messages(30)
             drain(view, for: 10) { !reports.isEmpty }
@@ -268,14 +279,21 @@ final class ChatFeedBlankProbeWiringTests: XCTestCase {
     func testAWindowThatSlidesIsNotASwitch() {
         for follows in [true, false] {
             var reports: [ChatFeedBlankProbe.Report] = []
+            var started: [ChatFeedBlankProbe.Event] = []
             let feed = Feed()
             feed.messages = Self.messages(40)
-            let view = host(Harness(feed: feed, follows: follows) { reports.append($0) })
+            let view = host(Harness(
+                feed: feed, follows: follows, started: { started.append($0) }, sink: { reports.append($0) }
+            ))
             drain(view, for: 10) { reports.count == 1 }
             // Workchat's window and the phone's snapshot drop their first entry as a new one arrives.
             feed.messages = Array(feed.messages.dropFirst()) + Self.messages(1, from: 41)
-            drain(view, passes: 40)
-            XCTAssertEqual(reports.map(\.event), [.appear], "follows=\(follows)")
+            drain(view, passes: 5)  // the change reaches the view: main-thread work only
+            // A fence: the app coming back starts a check of its own, after any check the slide started.
+            NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
+            drain(view, for: 10) { reports.count == 2 }
+            XCTAssertEqual(started, [.appear, .active], "follows=\(follows)")
+            XCTAssertEqual(reports.map(\.event), [.appear, .active], "follows=\(follows)")
         }
     }
 
@@ -316,11 +334,19 @@ final class ChatFeedBlankProbeWiringTests: XCTestCase {
         feed.messages = Self.messages(20).map {
             ChatUIFixtures.message($0.id, role: ChatMessageRow.systemRole, text: $0.text)
         }
-        let view = host(Harness(feed: feed, follows: true) { reports.append($0) })
         let repairs = { reports.filter { $0.event == .repaired }.count }
-        drain(view, for: 10) { repairs() >= ChatFollowingScroll.maxBlankRepairs }
-        drain(view, for: 0.3) // a while longer, to catch a fourth jump
-        XCTAssertEqual(repairs(), ChatFollowingScroll.maxBlankRepairs)
+        let cap = ChatFollowingScroll.maxBlankRepairs
+        var spentChecks: [(pending: Bool, canRepair: Bool)] = []
+        let view = host(Harness(feed: feed, follows: true, repairChecked: { pending, canRepair in
+            if repairs() >= cap { spentChecks.append((pending, canRepair)) }
+        }, sink: { reports.append($0) }))
+        drain(view, for: 10) { repairs() >= cap }
+        XCTAssertEqual(repairs(), cap)
+        // The check that ends the last jump's task (and any after it) finds the budget spent and leaves no jump
+        // pending: a fourth could come only from a new spell, rows on screen for `blankSpellSettle`, which rows with
+        // no height never give.
+        XCTAssertFalse(spentChecks.isEmpty, "no check after the last jump")
+        XCTAssertTrue(spentChecks.allSatisfy { !$0.pending && !$0.canRepair }, "\(spentChecks)")
     }
 
     /// The jump budget is per blank spell: rows showing again reset it, and so do another conversation and the app
