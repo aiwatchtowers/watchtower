@@ -10,6 +10,7 @@ import (
 // the read budget (READ-01). A new read tool must land in one of the two;
 // UndecidedReadTools is the guard.
 var unmarkedReadTools = map[string]string{
+	"browser_request":      "the owner's yes or no to the agent browser, no synced content",
 	"workbench_info":       "the owner's own board",
 	"workbench_board":      "the owner's own board",
 	"list_workbenches":     "the owner's own workbenches: names and folders",

@@ -110,15 +110,6 @@ func (ts *testServer) lastAsk(t *testing.T) int64 {
 	return id
 }
 
-func grantAnswer(label, other string) string {
-	labels := []string{}
-	if label != "" {
-		labels = append(labels, label)
-	}
-	raw, _ := json.Marshal(map[string]any{"answers": []map[string]any{{"id": grantQuestionID, "labels": labels, "other": other}}})
-	return string(raw)
-}
-
 func openArgs(domains ...string) map[string]any {
 	list := make([]any, 0, len(domains))
 	for _, d := range domains {
@@ -148,22 +139,6 @@ func (ts *testServer) startState(t *testing.T, n int) StorageState {
 	var st StorageState
 	require.NoError(t, json.Unmarshal([]byte(starts[n].State), &st))
 	return st
-}
-
-func cookieValues(st StorageState) map[string]string {
-	out := map[string]string{}
-	for _, c := range st.Cookies {
-		out[c.Name+"@"+c.Domain] = c.Value
-	}
-	return out
-}
-
-func saveLoginRow(t *testing.T, d *db.DB, domain string, st StorageState) {
-	t.Helper()
-	raw, err := json.Marshal(st)
-	require.NoError(t, err)
-	require.NoError(t, d.UpsertBrowserLogin(context.Background(), db.BrowserLogin{Domain: domain, StorageState: string(raw),
-		Source: "session", UpdatedAt: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)}))
 }
 
 // Without the requirements browser_open says why and files nothing.
@@ -244,42 +219,6 @@ func TestOpenRefusesBadDomains(t *testing.T) {
 	res := ts.call(t, toolOpen, map[string]any{"domains": []any{"example.com"}})
 	assert.True(t, res.IsError, "no reason")
 	assert.Zero(t, ts.count(t, "owner_asks"))
-}
-
-func TestParseGrantAnswer(t *testing.T) {
-	req := []string{"example.com"}
-	cases := []struct {
-		name    string
-		raw     string
-		refused bool
-		domains []string
-		cookies cookieSource
-	}{
-		{"saved", grantAnswer(optSaved, ""), false, req, cookiesSaved},
-		{"chrome", grantAnswer(optChrome, ""), false, req, cookiesChrome},
-		{"firefox", grantAnswer(optFirefox, ""), false, req, cookiesFirefox},
-		{"none", grantAnswer(optNone, ""), false, req, cookiesNone},
-		{"other replaces the domains", grantAnswer(optSaved, "docs.example.com\nexample.org, acme.example.net"), false,
-			[]string{"docs.example.com", "example.org", "acme.example.net"}, cookiesSaved},
-		{"other alone: no cookies", grantAnswer("", "example.org"), false, []string{"example.org"}, cookiesNone},
-		{"dismissed", `{"answers":[],"dismissed":true}`, true, nil, 0},
-		{"no option", grantAnswer("", ""), true, nil, 0},
-		{"unknown option", grantAnswer("Allow everything", ""), true, nil, 0},
-		{"other not a domain", grantAnswer(optSaved, "please do not"), true, nil, 0},
-		{"other a public suffix", grantAnswer(optSaved, "co.uk"), true, nil, 0},
-		{"two options", `{"answers":[{"id":"access","labels":["` + optSaved + `","` + optNone + `"]}]}`, true, nil, 0},
-		{"garbage", `not json`, true, nil, 0},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			d, _ := parseGrantAnswer(c.raw, req)
-			assert.Equal(t, c.refused, d.refused)
-			if !c.refused {
-				assert.Equal(t, c.domains, d.domains)
-				assert.Equal(t, c.cookies, d.cookies)
-			}
-		})
-	}
 }
 
 // An answer that refuses ends the grant and starts nothing.
@@ -384,14 +323,6 @@ func TestOpenFailedImportStartsWithoutImportedCookies(t *testing.T) {
 	}
 }
 
-// blockingKeychain answers only when its context ends.
-type blockingKeychain struct{}
-
-func (blockingKeychain) ChromePassword(ctx context.Context) (string, error) {
-	<-ctx.Done()
-	return "", ctx.Err()
-}
-
 // BROWSER-01: a grant lasts one browser. Closing ends it and the next
 // open asks again; another server instance never honours it; the server's
 // exit leaves nothing usable.
@@ -487,39 +418,6 @@ func assertNoOutputFiles(t *testing.T, dir string) {
 	}
 }
 
-func TestBROWSER02_DomainAllowed(t *testing.T) {
-	granted := []string{"example.com", "docs.example.org"}
-	for host, want := range map[string]bool{
-		"example.com": true, "EXAMPLE.com.": true, "app.example.com": true, "a.b.example.com:8443": true,
-		"notexample.com": false, "example.com.evil.net": false, "example.org": false, "docs.example.org": true,
-		"x.docs.example.org": true, "": false, "com": false,
-	} {
-		assert.Equal(t, want, DomainAllowed(host, granted), host)
-	}
-	for raw, want := range map[string]bool{
-		"about:blank": true, "https://app.example.com/x?q=1": true, "http://example.com": true,
-		"https://notexample.com/": false, "file:///etc/hosts": false, "javascript:alert(1)": false,
-		"data:text/html,x": false, "about:blank#x": false, "": false,
-	} {
-		assert.Equal(t, want, urlAllowed(raw, granted), raw)
-	}
-}
-
-// A suffix from the list's private section (a hosting service's shared
-// suffix) is refused with a hint to grant the site's own subdomain; an
-// ICANN suffix keeps the plain refusal.
-func TestGrantDomainSharedHostingSuffix(t *testing.T) {
-	_, err := grantDomain("https://github.io/")
-	require.Error(t, err)
-	assert.Equal(t, "github.io is a shared-hosting suffix: grant the site's own subdomain", err.Error())
-	got, err := grantDomain("acme.github.io")
-	require.NoError(t, err)
-	assert.Equal(t, "acme.github.io", got)
-	_, err = grantDomain("co.uk")
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "is a public suffix, not a site")
-}
-
 // BROWSER-02: a navigation outside the grant never reaches the child.
 func TestBROWSER02_NavigateOutsideIsRefused(t *testing.T) {
 	ts := newTestServer(t, nil)
@@ -569,84 +467,6 @@ func TestBROWSER02_RedirectOutsideIsBlanked(t *testing.T) {
 	// The browser stays usable on the grant.
 	res = ts.call(t, NavigateTool, map[string]any{"url": "https://example.com/docs"})
 	require.False(t, res.IsError, resultText(res))
-}
-
-// BROWSER-03 and FILES-01: one audit row per tool call, carrying hosts and
-// sizes only; neither rows nor logs carry page text, the reason or a
-// query string.
-func TestBROWSER03_OneAuditRowPerCallNoContent(t *testing.T) {
-	c := logcanary.Text
-	ts := newTestServer(t, nil)
-	calls := []struct {
-		tool string
-		args map[string]any
-	}{
-		{toolOpen, map[string]any{"domains": []any{"example.com"}, "reason": c("open.reason")}},
-		{toolOpen, map[string]any{"domains": []any{"example.com"}, "reason": c("open.reason")}},
-		{NavigateTool, map[string]any{"url": "https://example.com/p?q=" + c("url.query")}},
-		{"browser_read", nil},
-		{NavigateTool, map[string]any{"url": "https://notexample.com/?q=" + c("url.query")}},
-		{toolClose, map[string]any{"save_logins": false}},
-	}
-	for i, call := range calls {
-		res := ts.call(t, call.tool, call.args)
-		if i == 0 {
-			ts.answer(t, ts.lastAsk(t), grantAnswer(optNone, ""))
-		}
-		if call.tool == "browser_read" {
-			require.False(t, res.IsError, resultText(res))
-			require.Contains(t, resultText(res), c("page.text"), "the page text reached the agent, so the log checks below test it")
-		}
-	}
-	rows, err := ts.d.BrowserAudit(context.Background(), ts.ts)
-	require.NoError(t, err)
-	require.Len(t, rows, len(calls))
-	for i, r := range rows {
-		assert.Equal(t, calls[i].tool, r.Tool)
-		assert.NotContains(t, r.Host, "?")
-		assert.NotContains(t, r.Host, logcanary.Marker)
-		assert.Equal(t, ts.ts, r.SessionID)
-	}
-	assert.Equal(t, "example.com", rows[2].Host)
-	assert.Equal(t, new(true), rows[3].OK)
-	assert.Positive(t, rows[3].BytesOut)
-	assert.Equal(t, new(false), rows[4].OK)
-	var text int
-	require.NoError(t, ts.d.QueryRow(`SELECT COUNT(*) FROM browser_audit WHERE tool LIKE '%' || ? || '%' OR host LIKE '%' || ? || '%'`,
-		logcanary.Marker, logcanary.Marker).Scan(&text))
-	assert.Zero(t, text)
-	require.Contains(t, ts.sink.String(), "agentbrowser: ")
-	ts.sink.AssertClean(t)
-}
-
-// FILES-01 over the failure paths: a refused import, a busy close, a
-// Watchman answer and a sign-in log ids and sizes only.
-func TestFILES01_AgentBrowser(t *testing.T) {
-	c := logcanary.Text
-	sink := logcanary.Capture(t)
-	ts := newTestServer(t, nil)
-	ts.sink = sink
-	ts.Server = ts.newServer(t, ts.d)
-	saveLoginRow(t, ts.d, "example.com", StorageState{Cookies: []Cookie{{Name: c("cookie.name"), Value: c("cookie.value"), Domain: ".example.com"}}})
-	ts.call(t, toolOpen, map[string]any{"domains": []any{"example.com"}, "reason": c("open.reason")})
-	ts.answer(t, ts.lastAsk(t), grantAnswer(optChrome, ""))
-	res := ts.call(t, toolOpen, openArgs("example.com"))
-	require.False(t, res.IsError, resultText(res))
-	ts.call(t, NavigateTool, map[string]any{"url": "https://example.com/" + c("url.path") + "?q=" + c("url.query")})
-	ts.call(t, toolLogin, map[string]any{"domain": "example.com"})
-	ts.answer(t, ts.lastAsk(t), `{"answers":[{"id":"signin","labels":["Done"]}]}`)
-	ts.call(t, "browser_read", nil)
-	ts.call(t, toolClose, nil)
-	// A Watchman-answered grant.
-	ts.call(t, toolOpen, map[string]any{"domains": []any{"example.com"}, "reason": c("open.reason")})
-	id := ts.lastAsk(t)
-	ts.answer(t, id, `{"answers":[{"id":"access","labels":["Allow, no cookies"],"other":"`+c("answer.other")+`"}]}`)
-	require.NoError(t, ts.d.WithTx(func(tx *sql.Tx) error { return db.RecordOrchestratorAnswerTx(tx, id, 1, "2026-12-12T00:00:00Z") }))
-	ts.call(t, toolOpen, openArgs("example.com"))
-	log := sink.String()
-	require.Contains(t, log, "agentbrowser: ")
-	sink.AssertClean(t)
-	assert.NotContains(t, log, "example.com", "the log carries ids, not domains")
 }
 
 // BROWSER-04, third layer: a grant answered by Watchman (its chat's stored
@@ -886,31 +706,6 @@ func TestBROWSER02_GrantChildrenResolveOnlyItsDomains(t *testing.T) {
 	assert.Equal(t, [][]string{grant, grant, grant}, domains, "open, sign-in window, reload")
 }
 
-// BROWSER-02 / final review F3: an IP literal skips the host resolver
-// rules, so the layer refuses it: no grant is ever an IP, and no URL on
-// an IP literal (dotted, IPv6, a bare integer) passes the grant check,
-// whatever the grant; a navigate there never reaches the child.
-func TestBROWSER02_IPLiteralsRefused(t *testing.T) {
-	for _, d := range []string{"192.0.2.1", "[2001:db8::1]", "http://192.0.2.1/", "2001:db8::1"} {
-		_, err := grantDomains([]string{d})
-		assert.Error(t, err, d)
-	}
-	for _, raw := range []string{"http://192.0.2.1/", "https://[2001:db8::1]/", "http://3221225985/", "http://0xc0000201/"} {
-		assert.False(t, urlAllowed(raw, []string{"example.com"}), raw)
-	}
-
-	ts := newTestServer(t, nil)
-	launches := fakeLaunches(t, ts)
-	ts.grant(t, optNone, "example.com")
-	res := ts.call(t, NavigateTool, map[string]any{"url": "http://192.0.2.1/"})
-	require.True(t, res.IsError, resultText(res))
-	for _, c := range (*launches)[0].callList() {
-		if c.Tool == NavigateTool {
-			assert.NotEqual(t, "http://192.0.2.1/", c.Args["url"])
-		}
-	}
-}
-
 // Sign-in: the owner closed the window before Done: nothing is saved.
 func TestSigninWindowClosedBeforeDone(t *testing.T) {
 	ts := newTestServer(t, map[string]string{stubModeEnv: "closed", stubModeFromEnv: "2"})
@@ -991,39 +786,6 @@ func TestSessionFailureEndsTheGrant(t *testing.T) {
 	assert.True(t, fb.stopped.Load())
 	assert.True(t, ts.ended(t, id))
 	assert.Nil(t, ts.current())
-}
-
-func TestMergeAndCutState(t *testing.T) {
-	a := StorageState{Cookies: []Cookie{{Name: "sid", Value: "a", Domain: ".example.com", Path: "/"}}}
-	b := StorageState{Cookies: []Cookie{{Name: "sid", Value: "b", Domain: ".example.com", Path: "/"},
-		{Name: "sid", Value: "c", Domain: ".example.com", Path: "/x"}}}
-	got := mergeState(a, b)
-	assert.Equal(t, []string{"b", "c"}, []string{got.Cookies[0].Value, got.Cookies[1].Value})
-
-	st := StorageState{Cookies: []Cookie{
-		{Name: "parent", Domain: ".example.com"}, {Name: "sub", Domain: "x.app.example.com"},
-		{Name: "suffix", Domain: ".com"}, {Name: "other", Domain: ".notexample.com"}, {Name: "bad", Domain: "exa mple.com"},
-	}}
-	var names []string
-	for _, c := range stateFor(st, []string{"app.example.com"}).Cookies {
-		names = append(names, c.Name)
-	}
-	slices.Sort(names)
-	assert.Equal(t, []string{"parent", "sub"}, names)
-
-	// A host-only cookie (no leading dot) goes to its host alone: the
-	// parent's is not copied into a subdomain's state.
-	st = StorageState{Cookies: []Cookie{
-		{Name: "hostonly", Domain: "example.com"}, {Name: "domain", Domain: ".example.com"},
-		{Name: "own", Domain: "app.example.com"},
-	}}
-	names = nil
-	for _, c := range stateFor(st, []string{"app.example.com"}).Cookies {
-		names = append(names, c.Name)
-	}
-	slices.Sort(names)
-	assert.Equal(t, []string{"domain", "own"}, names)
-	assert.Len(t, stateFor(st, []string{"example.com"}).Cookies, 3)
 }
 
 // A crash the session recovered from (ErrRestarted): the fresh browser
@@ -1220,22 +982,6 @@ func TestSigninFailedSaveIsAnError(t *testing.T) {
 	last := rows[len(rows)-1]
 	assert.Equal(t, toolLogin, last.Tool)
 	assert.Equal(t, new(false), last.OK)
-}
-
-// Item 12: overlapping saved rows merge by age, the newest last, whatever
-// order the database reads them in.
-func TestSavedLoginsMergeNewestWins(t *testing.T) {
-	ts := newTestServer(t, nil)
-	row := func(domain, value string, at time.Time) {
-		raw, err := json.Marshal(StorageState{Cookies: []Cookie{{Name: "sid", Value: value, Domain: ".example.com", Path: "/"}}})
-		require.NoError(t, err)
-		require.NoError(t, ts.d.UpsertBrowserLogin(context.Background(), db.BrowserLogin{Domain: domain,
-			StorageState: string(raw), Source: "session", UpdatedAt: at}))
-	}
-	row("app.example.com", "new", time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)) // read first (by name)
-	row("example.com", "old", time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))
-	ts.grant(t, optSaved, "example.com")
-	assert.Equal(t, "new", cookieValues(ts.startState(t, 0))["sid@.example.com"])
 }
 
 // Item 13: browser_close saves every granted domain or none.

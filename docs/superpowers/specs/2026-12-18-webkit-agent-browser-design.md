@@ -21,6 +21,8 @@
 | D13 | `browser_request` returns when the owner answers. Spec bound: in a chat it waits up to 15 minutes (the chat card limit, §9.1); in a workbench session up to 2 minutes, then it returns "waits for the owner, ask #N" and the answer reaches the session as the usual answered-ask line | design (ask #2750) |
 | D14 | ask #2742's "only one tool before a grant" is superseded by D7: no browser tool is in context at all (CLI), and `browser_request` is the one MCP tool, always listed | ask #2748 |
 | D15 | The design said "running sessions change after a restart" for the switch; the spec makes it stronger: the switch acts at once on running sessions too (§11) | design (ask #2750), §11 |
+| D16 | In the big chat a browser verb with an argument in single quotes runs without a card, whatever printable text the quotes hold, except as §9.2 says | ask #2758 |
+| D17 | Of the chats only the big one has the browser: surface `main` and a conversation with no context type. The target chat and the chats embedded elsewhere (idea, track, meeting, ask explain, reviewer, …) do not; a workbench session does, in its chat mode too. In a workbench session `browser_request` writes no `agent_actions` row: the ask and its grant are the record | ask #2763 |
 
 Calls this spec makes and the review should check (not yet owner decisions): S1 a chat grant is a card in the chat, not a workbench ask (§9); S2 turning the switch off closes running browsers at once (§11); S3 the R2 exception for the browser verbs in the chat gate (§9.2); S4 the identity model (§4); S5 Codex chats get no browser (§9.3); S6 a chat-wide switch for chats outside a workbench, a chat in a workbench follows that workbench's switch (§11); S7 the owner's own clicks and typing in the panel are not audited, only the agent's commands and the hosts the owner allows from the panel (§10); S8 the owner may allow a sign-in host from the panel, open only while the owner drives, never to the agent (§7.2). S4 also changes what I said in the conversation (a secret token per session): §4 says why there is none.
 
@@ -68,10 +70,10 @@ The instance key is `session:<terminal_sessions.id>` or `chat:<conversation id>`
 
 The CLI resolves its key before dialing:
 - workbench session: `WATCHTOWER_TERMINAL_SESSION_ID`, trusted only when the cwd is inside a live folder of that session's workbench (today's `browserSession` rule, kept with its tests).
-- chat: new env `WATCHTOWER_CHAT_CONVERSATION_ID`, set in `claudeEnv` (`internal/chat/claude_backend.go`) from the `ai session --conversation` argument; trusted only when the cwd is that chat's `ChatCwd` (its `chat-work/<id>` folder, or the bound workbench's folder).
-- neither: refused ("run this from a Watchtower session or chat").
+- chat: new env `WATCHTOWER_CHAT_CONVERSATION_ID`, set in `claudeEnv` (`internal/chat/claude_backend.go`) from the `ai session --conversation` argument; trusted only when the cwd is that chat's `ChatCwd` (its own `chat-work/<id>` folder) and the conversation has no context type (D17). A chat with one, bound to a workbench or not, is refused ("the agent browser works only in the main AI Chat and in workbench sessions, not in this chat"). A chat that runs without this variable is nobody to the CLI and gets the refusal of the next line.
+- neither: refused ("run this from a Watchtower workbench session or the main AI Chat").
 
-Desktop re-checks the key on hello: the session row exists and is live (or the conversation exists), and the workbench's switch is on. The hello's `cwd` is checked again on the Desktop side with the same rule.
+Desktop re-checks the key on hello: the session row exists and is live (or the conversation exists and has no context type, D17), and the switch is on: the workbench's for a session, **Agent browser in chats** for a chat (§11). The hello's `cwd` is checked again on the Desktop side with the same rule.
 
 Threat model (S4): this stops an agent from using another session's browser by mistake and keeps every page inside its own grant. It does not stop a hostile process of the same macOS user: such a process can read other processes' environment and could also drive the owner's own browsers. The same holds for every `watchtower` command today. No token is added, because a token in the environment would be readable the same way.
 
@@ -167,10 +169,12 @@ A cross-origin iframe of a granted origin is read through its `WKFrameInfo` (col
 ## 9. The main chat (D9)
 
 ### 9.1 Grant as a chat card (S1)
+"A chat" here and in the rest of the spec is the big chat only: surface `main`, no context type (D17, ask #2763). Any other chat is not offered `browser_request`, and its `watchtower browser` calls are refused before any socket call or row.
+
 `owner_asks` needs a workbench, and an unbound chat has none, so in a chat `browser_request` makes an `agent_actions` card `browser_grant` with the same four options and the hosts and reason (mockup state 9). The call waits for the answer up to 15 minutes (D13), as a gated Bash call waits for its card (`GateApprovalTimeout`), so the chat goes on by itself when the owner answers; the tool's timeout in the chat's Claude config is raised to cover it. At 15 minutes the card expires, the row is ended, and the call answers "not answered within 15 minutes; ask again when needed". The chat stopping or the agent process exiting ends the wait and withdraws the card. The owner answers in the chat on the Mac or the iPhone: both render the two new card kinds (T9b). On the iPhone the sign-in card offers Cancel only, saying "Sign in on your Mac" (mockup state 10). `browser_grants.action_id` points at it. Sign-in in a chat is a `browser_signin` card. Watchman never answers these (it has no chat-card answering path); a test pins that an answer attributed to Watchman is rejected by the reader, as in BROWSER-04.
 
 ### 9.2 Bash without a card (D7, S3)
-`decideBash` gets one branch before the rules: the line is allowed when it is exactly one simple command (`shellread.Simple`, the `unplainChars` belt, no wrapper, no env prefix, no compound, no redirect) whose program is `watchtower` or the absolute path of the running binary (`os.Executable`, compared after resolving links) and whose first two words are `browser` and one of `open read act eval screenshot login`. Everything else keeps today's decision, and every other `watchtower` verb keeps its card with no Allow always (R2). Rationale: these verbs only act inside a grant the owner gave and cannot answer cards. `TestReview_R2_WatchtowerNeverRuled` is extended, not weakened: it gains the browser verbs as allowed and keeps every existing assertion (owner approval needed, §15).
+`decideBash` gets one branch before the rules: the line is allowed when it is exactly one simple command (`shellread.Simple`, the `unplainChars` belt, no wrapper, no env prefix, no compound, no redirect) whose program is `watchtower` or the absolute path of the running binary (`os.Executable`, compared after resolving links) and whose first two words are `browser` and one of `open read act eval screenshot login`. Everything else keeps today's decision, and every other `watchtower` verb keeps its card with no Allow always (R2). Rationale: these verbs only act inside a grant the owner gave and cannot answer cards. `TestReview_R2_WatchtowerNeverRuled` is extended, not weakened: it gains the browser verbs as allowed and keeps every existing assertion (owner approval needed, §15). An argument after the verb may be one whole word in single quotes holding any printable text, shell characters and non-ASCII letters included (D16): neither zsh nor bash reads anything inside them. A line break, a tab or other control character, an invisible or right-to-left character (an emoji built with a joiner or a variation selector holds one), quotes glued to other text, an open quote, or those characters bare or in double quotes still get the card; so do a bare `^`, a second bare `=` in one word and a bare `=` after nothing but empty double quotes, which zsh may expand, and the flag and secret checks read what the quotes hold.
 
 ### 9.3 Providers (S5)
 Claude chats only. Codex chats run with `shell_tool` disabled, so they have no Bash; the skill says so and `browser_request` is not listed for them.
@@ -186,7 +190,7 @@ One `browser_audit` row per verb call, written by the CLI (the only writer): ins
 
 - `projects.agent_browser`, default on. Workbench settings (`ProjectSetupScreen`) get a Toggle **Agent browser** written through the CLI (`browser enable|disable --workbench N --json`), as `ProjectSetupWorktreesSection` does (seq counter, re-read on error).
 - Off: the CLI refuses every verb and `browser_request` with `off`; Desktop observes the column and closes that workbench's instances, ending their grants; the skill and allow line stay installed (they do nothing while off). On again: works at once, no restart.
-- Chats (S6): a chat bound to a workbench follows that workbench's switch, nothing else. Chats outside any workbench follow one workspace setting **Agent browser in chats** (chat settings, default on, mockup state 11); off → the same refusals and closing for those chat keys. So one switch decides for any chat, never two.
+- Chats (S6): a chat bound to a workbench follows that workbench's switch, nothing else. (Since D17 such a chat has a context type and so no browser; the rule stays in the code and no chat reaches it.) Chats outside any workbench follow one workspace setting **Agent browser in chats** (chat settings, default on, mockup state 11); off → the same refusals and closing for those chat keys. So one switch decides for any chat, never two.
 
 ## 12. Install (D7, D10)
 
@@ -279,6 +283,7 @@ One `browser_audit` row per verb call, written by the CLI (the only writer): ins
 - `llmusage/leaves_test.go::TestLLMUSAGE01_LeavesRecord`: fails on the stale `systemRequirements`/`runCommand` entries; entries removed, the comment on `stdioTransport` updated.
 - `internal/chat/connectorpolicy/builtin_review_test.go::TestReview_R2_WatchtowerNeverRuled`: extended (§9.2), every old assertion kept. Owner approval needed.
 - `builtin_compound_test.go`: new cases that a compound line with a browser verb still gets the card.
+- `builtin_browser_quotes_test.go` (new, D16): allowed and refused lines, secrets inside quotes; every allowed line goes to real `/bin/zsh` and `/bin/bash` and must give the words the gate read, start nothing else and make no file (`TestBashRules_CompoundBrowserVerbShellsAgree`, `FuzzBrowserWordsMatchShells`).
 - Skill install: `TestInstallProjectInstallsSkillHookExcludeAndMCP`, `TestProj02_RemoveProjectLeavesNothingInstalled`, `…LeavesGitStatusClean`, `TestInstallCodex_SkillBytesEqualClaudeCopy`, `TestRemoveCodex_RemovesSkillExcludeAndNeverTrust`, `TestShippedCoreDigestsAreTheFixtures`: extended for the third skill; assertions kept.
 - Docs: `docs/guide/guide_test.go`, `cards_test.go` validate the rewritten guide page.
 
@@ -304,7 +309,7 @@ One `browser_audit` row per verb call, written by the CLI (the only writer): ins
 | CLI verbs, identity, audit | T8 Go agentbrowser + `cmd/browser*` | F7, F10, F11, F14, F15, F17, BROWSER-03 |
 | `browser_request` workbench + chat card, waits (D13), BROWSER-04 | T9 Go | F7, F21–F23, BROWSER-04 list |
 | Chat cards `browser_grant` / `browser_signin` on the Mac and the iPhone (the chat actions contract, both sides) | T9b Swift Desktop + Kit + iPhone | contract pin test (`actions_contract_pin_test.go` and its Swift twin), card view tests, `make mobile-test` filter |
-| Chat env and gate exception | T10 | R2 test, compound tests, `TestClaudeEnv_ChatConversationID` |
+| Chat env and gate exception | T10 | R2 test, compound tests, `TestClaudeEnv_ChatConversationID`, `TestBashRules_CompoundBrowserVerb*` |
 | Skill + allow line + resync | T11 devpack | install tests in §16 |
 | Removal of Chrome engine | T12 | the removed tests gone, `TestLLMUSAGE01_LeavesRecord` |
 | Docs and guide | T13 | guide tests |

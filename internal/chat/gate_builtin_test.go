@@ -64,6 +64,34 @@ func TestBuiltinGate_AsksWithABuiltinCard(t *testing.T) {
 	})
 }
 
+// A bare browser verb (#3215) runs without a card as the running binary: the
+// CLI is answered with its path. The step was shown before the CLI asked, so
+// it names the program as the model wrote it.
+func TestBuiltinGate_BrowserVerbRunsTheRunningBinary(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		self, err := os.Executable()
+		require.NoError(t, err)
+		fx := builtinGateFake(t, nil, canUseTool("r1", "tu1", "Bash", "", `{"command":"watchtower browser read --json","timeout":5}`))
+		fx.opts.Gate.Builtin.ConversationID = 7
+		h := startSession(t, NewClaudeBackend(fx.opts), nil)
+		h.next(EventSessionReady)
+		h.send(Command{Type: CommandTurn, TurnID: "t1", Text: "look"})
+		for _, ev := range h.until(EventTurnDone) {
+			assert.NotEqual(t, EventToolWait, ev.Type, "no card")
+			if ev.Type == EventToolStart {
+				assert.Contains(t, string(ev.Args), `"watchtower browser read --json"`)
+			}
+		}
+		require.NoError(t, h.finish())
+		answers := fx.controlAnswers(t)["r1"]
+		require.Len(t, answers, 1)
+		assert.Equal(t, "allow", behavior(t, answers[0]))
+		want, err := json.Marshal(map[string]any{"command": "'" + self + "' browser read --json", "timeout": 5})
+		require.NoError(t, err)
+		assert.JSONEq(t, string(want), string(answers[0]["updatedInput"]))
+	})
+}
+
 // A compound line's card carries every missing part's rule key, so one
 // Allow always press can save them all (#2874 T4).
 func TestBuiltinGate_CompoundCardCarriesEveryKey(t *testing.T) {

@@ -2,61 +2,74 @@ package agentbrowser
 
 import (
 	"context"
+	"errors"
 
-	"github.com/modelcontextprotocol/go-sdk/mcp"
-
+	"watchtower/internal/browserwire"
 	"watchtower/internal/db"
 )
 
-// The audit: one browser_audit row per tool call — the tool, the host it
-// worked on (never a path or query string), the size of what it returned
-// and whether it succeeded — ids and sizes only, never page text
-// (FILES-01). `watchtower browser log --session N` prints it.
+// The audit (BROWSER-03): one browser_audit row per verb, written here and
+// nowhere else in Go — the verb, the host it named (never a path or query
+// string), the size of what it returned and whether it succeeded; ids and
+// sizes only, never page text (FILES-01). The row of a call that reaches a
+// grant is written before the browser is asked, with no outcome, and
+// finished after; `watchtower browser log` prints one that never was as
+// "unfinished".
 
-// audit appends the row of one call. A failed write is logged by id and
-// the call's result still goes back: the audit must not take the browser
-// down with a busy database.
-func (s *Server) audit(tool string, args map[string]any, askID int64, res *mcp.CallToolResult) {
-	row := db.BrowserAuditRow{
-		SessionID: s.cfg.SessionID, AskID: askID, Tool: tool,
-		Host: s.auditHost(tool, args), BytesOut: int64(resultSize(res)), OK: new(!res.IsError), CreatedAt: s.now(),
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), dbWriteTimeout)
+// auditRow is the call's row without an outcome.
+func (c *call) auditRow(askID int64) db.BrowserAuditRow {
+	return db.BrowserAuditRow{SessionID: c.sessionID, ConversationID: c.conversationID, AskID: askID,
+		Tool: c.verb, Host: c.host, CreatedAt: c.deps.Now()}
+}
+
+// auditRefusal writes the whole row of a call refused before it reached a
+// grant. A failed write is logged: the refusal stands either way.
+func (c *call) auditRefusal(ctx context.Context, askID int64, refusal error) {
+	row := c.auditRow(askID)
+	row.OK, row.BytesOut = new(false), int64(len(refusal.Error()))
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dbWriteTimeout)
 	defer cancel()
-	if err := s.cfg.DB.InsertBrowserAudit(ctx, row); err != nil {
-		s.logf("audit row of %s (ask #%d) not written: %v", tool, askID, err)
+	if err := c.deps.DB.InsertBrowserAudit(ctx, row); err != nil {
+		c.deps.Logf("agentbrowser: audit row of %s (ask #%d) not written (%s)", c.verb, askID, errKind(err))
 	}
 }
 
-// auditHost is where a call worked: the requested host for a navigation
-// or a sign-in, else the page's host after the call ("" without one).
-func (s *Server) auditHost(tool string, args map[string]any) string {
-	switch tool {
-	case NavigateTool:
-		return hostOf(navigateURL(argString(args, "url")))
-	case toolLogin:
-		if d, err := grantDomain(argString(args, "domain")); err == nil {
-			return d
-		}
-		return ""
+// startAudit writes the row of a call about to run. A call that cannot be
+// audited does not run.
+func (c *call) startAudit(ctx context.Context, askID int64) (int64, error) {
+	ctx, cancel := context.WithTimeout(ctx, dbWriteTimeout)
+	defer cancel()
+	id, err := c.deps.DB.StartBrowserAudit(ctx, c.auditRow(askID))
+	if err != nil {
+		c.deps.Logf("agentbrowser: audit row of %s (ask #%d) not written (%s): the call did not run", c.verb, askID, errKind(err))
+		return 0, &browserwire.Error{Code: browserwire.CodeFailed, Message: "the call could not be written to the audit log, so it did not run; try again"}
 	}
-	if g := s.current(); g != nil {
-		return hostOf(g.l.PageURL())
+	return id, nil
+}
+
+// finishAudit writes the outcome of row id. A call whose process was
+// stopped or whose Desktop closed (F2) has none: its row stays unfinished.
+// A failed write is logged and leaves the row unfinished too.
+func (c *call) finishAudit(ctx context.Context, id int64, res Result, callErr error) {
+	if ctx.Err() != nil || codeOf(callErr) == browserwire.CodeClosed {
+		return
+	}
+	out := res.Text
+	if callErr != nil {
+		out = callErr.Error()
+	}
+	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dbWriteTimeout)
+	defer cancel()
+	if err := c.deps.DB.FinishBrowserAudit(wctx, id, callErr == nil, int64(len(out))); err != nil {
+		c.deps.Logf("agentbrowser: audit row #%d of %s not finished (%s)", id, c.verb, errKind(err))
+	}
+}
+
+// codeOf is the *browserwire.Error code in err, "" without one.
+func codeOf(err error) string {
+	var we *browserwire.Error
+	if errors.As(err, &we) {
+		return we.Code
 	}
 	return ""
-}
-
-// resultSize is the bytes of a result's content: its text, an image's
-// data.
-func resultSize(res *mcp.CallToolResult) int {
-	n := 0
-	for _, c := range res.Content {
-		switch c := c.(type) {
-		case *mcp.TextContent:
-			n += len(c.Text)
-		case *mcp.ImageContent:
-			n += len(c.Data)
-		}
-	}
-	return n
 }

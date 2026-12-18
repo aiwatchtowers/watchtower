@@ -13,6 +13,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"watchtower/internal/chatdir"
 	"watchtower/internal/db"
 )
 
@@ -59,7 +60,7 @@ import (
 
 // ChatWorkDirName is the folder beside the database file that holds the
 // chats' own folders, one subfolder per database file.
-const ChatWorkDirName = "chat-work"
+const ChatWorkDirName = chatdir.Name
 
 // Test seams for the delete's wait (RemoveChatWorkDir): its bound, its poll
 // and its clock.
@@ -96,35 +97,15 @@ const (
 )
 
 // chatWorkRoot is the folder holding the own folders of the database at
-// dbPath's conversations.
-func chatWorkRoot(dbPath string) string {
-	return filepath.Join(filepath.Dir(dbPath), ChatWorkDirName, filepath.Base(dbPath))
-}
+// dbPath's conversations (chatdir.Root).
+func chatWorkRoot(dbPath string) string { return chatdir.Root(dbPath) }
 
 // ChatWorkDir is conversation conv's own folder for the database at dbPath.
-func ChatWorkDir(dbPath string, conv int64) string {
-	return filepath.Join(chatWorkRoot(dbPath), strconv.FormatInt(conv, 10))
-}
+func ChatWorkDir(dbPath string, conv int64) string { return chatdir.Own(dbPath, conv) }
 
-// DatabaseFile is d's main database file, absolute: the file the handle
-// has open, whatever path (relative, through a link) it was opened by. ""
-// only for a database with no file (in memory); a failed read is an error,
-// never taken for one. The chat leases and folders live beside it, and the
-// chat's MCP servers are given it, since they run in another cwd.
-func DatabaseFile(d *db.DB) (string, error) {
-	var file string
-	if err := d.QueryRow(`SELECT file FROM pragma_database_list WHERE name = 'main'`).Scan(&file); err != nil {
-		return "", fmt.Errorf("reading the database's file: %w", err)
-	}
-	if file != "" && !filepath.IsAbs(file) {
-		abs, err := filepath.Abs(file)
-		if err != nil {
-			return "", fmt.Errorf("resolving the database's file: %w", err)
-		}
-		file = abs
-	}
-	return file, nil
-}
+// DatabaseFile is d's main database file, absolute; "" only for a database
+// with no file (chatdir.DatabaseFile, where the rule lives).
+func DatabaseFile(d *db.DB) (string, error) { return chatdir.DatabaseFile(d) } //nolint:wrapcheck // chatdir's message names the read
 
 // ownedDir checks dir is a real folder (never a link) of this user: the
 // chat-work levels are walked and removed in, so one planted elsewhere or
@@ -207,23 +188,15 @@ func EnsureChatWorkDir(dbPath string, conv int64) (string, error) {
 // home folder that is there but cannot be checked (no access, an I/O
 // error) fails the run (*WorkbenchFolderError): the chat never silently
 // moves out of the owner's repository.
+//
+// Which of the two it is (chatdir.Place) is also what the agent browser
+// checks a chat's calls against.
 func ChatCwd(d *db.DB, dbPath string, conv, workbenchID int64) (cwd string, own bool, err error) {
-	if workbenchID > 0 {
-		f, err := d.HomeFolder(context.Background(), workbenchID)
-		switch {
-		case err == nil:
-			info, serr := os.Stat(f.FolderPath)
-			switch {
-			case serr == nil && info.IsDir():
-				return f.FolderPath, false, nil
-			case serr != nil && !errors.Is(serr, fs.ErrNotExist) && !errors.Is(serr, syscall.ENOTDIR):
-				return "", false, &WorkbenchFolderError{Dir: f.FolderPath, Err: serr}
-			}
-		case !errors.Is(err, db.ErrWorkbenchNotFound):
-			return "", false, fmt.Errorf("reading the chat's workbench folder: %w", err)
-		}
+	dir, own, err := chatdir.Place(context.Background(), d, dbPath, conv, workbenchID)
+	if err != nil || !own {
+		return dir, false, err //nolint:wrapcheck // chatdir's message names the folder
 	}
-	dir, err := EnsureChatWorkDir(dbPath, conv)
+	dir, err = EnsureChatWorkDir(dbPath, conv)
 	return dir, err == nil, err
 }
 

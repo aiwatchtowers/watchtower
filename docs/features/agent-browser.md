@@ -33,6 +33,43 @@ Registrable domain plus subdomains; IP addresses refused; default ports only. A 
 
 `browser_logins` holds one row per registrable domain (storage state JSON) in the encrypted database. `browser_close(save_logins)` saves only a domain whose saved login the grant loaded (or a sign-in saved) and whose cookies the browser holds: a grant answered *Allow, no cookies* (or with Other alone) never overwrites a saved login, and a domain the browser holds nothing for keeps its row. The child gets the merged state through a 0600 `wt-browser-state-*` temp file, held while it runs, removed on stop, swept after a crash. Sign-in (`browser_login`) opens a visible window bound to its grant; Done saves the domain's row; a window the owner closed never overwrites a saved login, and Done after it keeps the saved one. Import from Chrome or Firefox runs only when the owner picked it, only from the owner's own profiles; the Keychain read asks only for `Chrome Safe Storage` (PLANUSAGE-01's one exemption). A failed import keeps the saved logins and goes on.
 
+## The WebKit browser's request (`browser_request`, #3215)
+
+The WebKit browser replaces the engine above; until that engine is removed both run side by side (`mcp --browser` is its own MCP server and has no tool of this name).
+
+`browser_request(hosts, reason)` (`internal/tools/browser_request.go`, flow in `internal/agentbrowser/request.go`) files the owner's question and waits for the answer. It is a read tool: what it files is the question itself, so there is no proposal before it and no trust to grant. It is in the registry next to the workbench tools, always on the workbench surface, and of the chats on the big one only (owner's ask #2763): surface `main` and a conversation with no context type (`agentbrowser.BigChat`), not the target chat and not the chats embedded elsewhere. A chat's server has it only when started with `mcp --chat --chat-browser` for such a chat; `claudeSessionOptions` passes the flag when the chat has its built-ins: a Codex chat has no shell for `watchtower browser`. The tool checks the binding and the stored conversation again at each call, and `watchtower browser` in a chat with a context type is refused (`unknown_key`, "the agent browser works only in the main AI Chat and in workbench sessions, not in this chat") before any socket call or row (`agentbrowser.ChatKey`). The chat's mcp-config gives the watchtower server a 20 min tool timeout, longer than the card.
+
+| Caller | Files | Waits | Nobody answered | Call stopped |
+|---|---|---|---|---|
+| workbench session | an owner ask | 2 min | "waits for the owner, ask #N"; the next call takes the ask over | the ask stays |
+| Claude's big chat | a `browser_grant` card | 15 min (`chat.GateApprovalTimeout`) | the card is closed, "not answered within 15 minutes; ask again when needed" | the card is withdrawn |
+
+- **Cards.** `browser_grant` and `browser_signin` (`watchtower browser login` in a chat) are `agent_actions` rows with args `{"hosts", "reason", "instance_key": "chat:N"}`. Only `internal/agentbrowser` files them (`Tool.OwnerCard`: no surface lists them, `Propose` refuses them, they can never be trusted). The owner answers with `watchtower actions approve <id> --patch '{"answer": <the asks.Answer JSON>}'`; an approve without an answer is refused and the row stays pending; Reject is the refusal. The stored answer names who gave it (`answered_by`), and the mark is not optional: the owner's entry points (`actions approve`, the Inbox's socket approve, the linked phone's `chat_action_answer`) add `owner` through `Registry.OwnerPatch`, and a patch that reaches the registry without it is refused with the card still pending. The same BROWSER-04 check runs on the reader's side.
+- **The cards on the Mac and the phone** are one view (`ChatUI` `AgentActionCard+Browser.swift` over `ChatWire.BrowserCardProposal`). The grant card shows every site (never clipped: Allow covers them all), the agent's reason as plain text (clipped behind **Show all** when long), an editor that grows with its list, says that a site includes its subdomains and, while open, stands in place of the sites asked for, a line that the cookie options come on top of the saved logins, the four options and **Deny**. The sign-in card on the Mac has **Done**, **Cancel** and, where the screen gives the card an open-panel closure (`ChatApprovalServices.openBrowserPanel`), **Open the panel**; with no closure there is no such button.
+
+  | Screen | Grant | Sign-in |
+  |---|---|---|
+  | Mac chat and standalone cards | options, sites, Deny | Open the panel (with a closure), Done, Cancel |
+  | iPhone chat | options, sites, Deny | Cancel, "Sign in on your Mac" |
+  | iPhone Inbox | Deny, and where to allow | Cancel |
+
+  The phone's option travels as `answer` in `chat_action_answer` (the shape of the Mac's patch). The hub takes it for `browser_grant` only, builds a fresh patch from known fields (`agentbrowser.PhoneGrantAnswer`: 8 KiB at most, one known option, no mark) and adds the owner's mark itself. An approve with no answer (an older phone) is refused and the card stays pending; an older hub ignores `answer` and refuses the same way, so a new phone shows that line and keeps the options.
+- **Who settles a card.** The Mac (`actions approve|reject`), the Inbox (`inbox.act`), the phone (`chat_action_answer`) and the waiting call (withdrawn, timed out, replaced by a newer sign-in) each move the row only from `pending`: the first wins, and the others are told the card is settled. A card its own call closed shows its reason and no buttons.
+- **One open question per instance.** The ask or card and its `browser_grants` row are one transaction. A request that finds this instance's unanswered row waits on that one. When that question does not cover the requested sites, the answer says which sites it is for. A row whose answer is dead (declined, withdrawn, Watchman's) is ended first. Only a session of the server's own workbench may ask.
+- **An older grant stays in force** until a newer one is answered. A refused newer one changes nothing; an allowed one replaces the older whole (highest id wins), so the agent lists every site it still needs. While an allowed one is being installed, a verb that names no site (`read`, `act`, `eval`, `screenshot`) answers that the browser is still being set up, so it never runs on the older grant's pages. Go never ends a granted row: the Desktop ends the replaced one once the newer is installed.
+- The workbench's switch is read at each call, so turning it on needs no new session.
+- **Watchtower closed or restarted, or the owner's Stop,** is noticed while the question waits, not only at the answer: the call asks every 10 s with `status`, which opens no browser, then ends with a message that says so and ends the question nobody can use any more (an answer that was already given stays). With no browser for the key the wire cannot tell a Stop from a restart, so one message names both. A signature check that did not finish says nothing about the Desktop and is repeated at the next check; no check lasts past the question's deadline.
+- **The agent's process ends the wait.** `mcp.Server.ServeStdio` cancels the calls that wait for the owner (`tools.Tool.WaitsForOwner`, only `browser_request` today) when its stdin ends and on SIGTERM or SIGINT: a chat's card is withdrawn, a session's ask stays. Every other call runs to its end when stdin ends, so a write in flight still lands and is recorded; after a signal it has 5 s for that, then its context ends and the server leaves 2 s later at most. Only SIGKILL skips this.
+
+| Race | Who wins |
+|---|---|
+| two requests of one instance | the first commit files; the other gets its row |
+| the card's expiry or a stop, and the owner's answer | whoever settles the pending card first; an answer that was first counts |
+| two calls waiting on one card | the newer call takes the card over (its row's `created_at` moves forward, which marks the owner); only its owner may expire or withdraw it, the older one just stops waiting |
+| two readers of one answer | one writes the decision (`SetBrowserGrantDecision`) and installs; the other reads it |
+| Watchtower closes or restarts during the wait | the call or the Desktop's sweep ends the unanswered row, whichever is first; the agent hears the closed or restarted message either way |
+| the chat's process is killed (SIGKILL) | the card and row stay; the next request takes them over |
+
 ## Writers and who wins
 
 | Data | Writers | Race |

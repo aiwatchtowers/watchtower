@@ -70,24 +70,45 @@ func scanAgentAction(row interface{ Scan(dest ...any) error }) (*AgentAction, er
 
 // InsertAgentAction records a proposal. Status defaults to pending and
 // trust_at_create to ask unless the caller sets them (the execute path
-// inserts as approved).
-func (db *DB) InsertAgentAction(a AgentAction) (int64, error) {
+// inserts as approved). with runs in the same transaction, after the insert:
+// its error leaves neither row, and the approval hook waits for the commit.
+func (db *DB) InsertAgentAction(a AgentAction, with ...func(tx *sql.Tx, id int64) error) (int64, error) {
 	if a.Status == "" {
 		a.Status = "pending"
 	}
 	if a.TrustAtCreate == "" {
 		a.TrustAtCreate = "ask"
 	}
-	res, err := db.execW(`INSERT INTO agent_actions
+	var id int64
+	insert := func(exec func(string, ...any) (sql.Result, error)) error {
+		res, err := exec(`INSERT INTO agent_actions
 		(tool, external, args_json, reason, surface, conversation_id, context_type, context_id,
 		 turn_id, status, trust_at_create, session_token)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		a.Tool, a.External, a.ArgsJSON, a.Reason, a.Surface, a.ConversationID, a.ContextType, a.ContextID,
-		a.TurnID, a.Status, a.TrustAtCreate, a.SessionToken)
-	if err != nil {
-		return 0, fmt.Errorf("inserting agent action: %w", err)
+			a.Tool, a.External, a.ArgsJSON, a.Reason, a.Surface, a.ConversationID, a.ContextType, a.ContextID,
+			a.TurnID, a.Status, a.TrustAtCreate, a.SessionToken)
+		if err != nil {
+			return err
+		}
+		id, err = res.LastInsertId()
+		return err
 	}
-	id, err := res.LastInsertId()
+	var err error
+	if len(with) == 0 {
+		err = insert(db.execW)
+	} else {
+		err = db.WithTx(func(tx *sql.Tx) error {
+			if err := insert(tx.Exec); err != nil {
+				return err
+			}
+			for _, fn := range with {
+				if err := fn(tx, id); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+	}
 	if err != nil {
 		return 0, fmt.Errorf("inserting agent action: %w", err)
 	}
