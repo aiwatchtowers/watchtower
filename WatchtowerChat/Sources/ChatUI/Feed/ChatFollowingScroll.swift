@@ -246,8 +246,13 @@ struct ChatFollowingScroll: View {
     /// Jumps to the bottom again when the feed stays blank for `blankRepairDelay`, at most `maxBlankRepairs` times a
     /// spell (`BlankRepairBudget`), and logs each jump (`event=repaired`).
     private func scheduleBlankCheck(proxy: ScrollViewProxy) {
-        defer { blankHooks?.repairChecked?(box.blankCheck != nil, box.blankBudget.canRepair) }
         let blank = isBlankWhileFollowing
+        defer {
+            blankHooks?.repairChecked?(.init(
+                following: box.tracker.following, viewport: box.viewport, items: box.items, blank: blank,
+                pending: box.blankCheck != nil, canRepair: box.blankBudget.canRepair
+            ))
+        }
         box.blankBudget.observe(blank: blank, at: .now)
         guard blank else {
             box.blankCheck?.cancel()

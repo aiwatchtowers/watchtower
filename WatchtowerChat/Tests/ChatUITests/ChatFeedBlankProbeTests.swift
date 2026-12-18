@@ -149,7 +149,9 @@ final class ChatFeedBlankProbeWiringTests: XCTestCase {
         let follows: Bool
         var started: ((ChatFeedBlankProbe.Event) -> Void)?
         var checked: ((ChatFeedBlankProbe.Event) -> Void)?
-        var repairChecked: ((_ pending: Bool, _ canRepair: Bool) -> Void)?
+        var repairChecked: ((ChatFeedBlankHooks.RepairCheck) -> Void)?
+        /// The feed was updated with another first message.
+        var slid: (() -> Void)?
         let sink: (ChatFeedBlankProbe.Report) -> Void
 
         var body: some View {
@@ -171,6 +173,7 @@ final class ChatFeedBlankProbeWiringTests: XCTestCase {
                 .environment(\.chatFeedBlankHooks, ChatFeedBlankHooks(
                     delay: .zero, sink: sink, started: started, checked: checked, repairChecked: repairChecked
                 ))
+                .onChange(of: feed.messages.first?.id) { slid?() }
                 .frame(width: 520, height: 420)
         }
     }
@@ -280,16 +283,20 @@ final class ChatFeedBlankProbeWiringTests: XCTestCase {
         for follows in [true, false] {
             var reports: [ChatFeedBlankProbe.Report] = []
             var started: [ChatFeedBlankProbe.Event] = []
+            var slid = false
             let feed = Feed()
             feed.messages = Self.messages(40)
             let view = host(Harness(
-                feed: feed, follows: follows, started: { started.append($0) }, sink: { reports.append($0) }
+                feed: feed, follows: follows, started: { started.append($0) }, slid: { slid = true },
+                sink: { reports.append($0) }
             ))
             drain(view, for: 10) { reports.count == 1 }
             // Workchat's window and the phone's snapshot drop their first entry as a new one arrives.
             feed.messages = Array(feed.messages.dropFirst()) + Self.messages(1, from: 41)
-            drain(view, passes: 5)  // the change reaches the view: main-thread work only
-            // A fence: the app coming back starts a check of its own, after any check the slide started.
+            // The feed has the slid window before the app comes back, so a check the slide started is not folded into
+            // the activation's. Then the fence: the activation starts a check of its own, after any of the slide's.
+            drain(view, for: 10) { slid }
+            XCTAssertTrue(slid, "follows=\(follows)")
             NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
             drain(view, for: 10) { reports.count == 2 }
             XCTAssertEqual(started, [.appear, .active], "follows=\(follows)")
@@ -336,9 +343,9 @@ final class ChatFeedBlankProbeWiringTests: XCTestCase {
         }
         let repairs = { reports.filter { $0.event == .repaired }.count }
         let cap = ChatFollowingScroll.maxBlankRepairs
-        var spentChecks: [(pending: Bool, canRepair: Bool)] = []
-        let view = host(Harness(feed: feed, follows: true, repairChecked: { pending, canRepair in
-            if repairs() >= cap { spentChecks.append((pending, canRepair)) }
+        var spentChecks: [ChatFeedBlankHooks.RepairCheck] = []
+        let view = host(Harness(feed: feed, follows: true, repairChecked: { check in
+            if repairs() >= cap { spentChecks.append(check) }
         }, sink: { reports.append($0) }))
         drain(view, for: 10) { repairs() >= cap }
         XCTAssertEqual(repairs(), cap)
@@ -361,35 +368,50 @@ final class ChatFeedBlankProbeWiringTests: XCTestCase {
         }
         feed.invisibleRows = true
         feed.messages = blankMessages(1)
-        let view = host(Harness(feed: feed, follows: true) { reports.append($0) })
         let repairs = { reports.filter { $0.event == .repaired }.count }
         let cap = ChatFollowingScroll.maxBlankRepairs
-        // The jumps one spell makes: they chain through tasks, so wait by the clock (a loaded runner needs more passes)
-        // for the cap, then a while longer to catch a fourth jump.
-        let spell = { (start: () -> Void) -> Int in
-            let before = repairs()
+        var checks: [ChatFeedBlankHooks.RepairCheck] = []
+        var spellStart = 0
+        var spentChecks: [ChatFeedBlankHooks.RepairCheck] = []
+        /// Since when every repair check found the feed clear.
+        var clearSince: ContinuousClock.Instant?
+        let view = host(Harness(feed: feed, follows: true, repairChecked: { check in
+            checks.append(check)
+            if repairs() - spellStart >= cap { spentChecks.append(check) }
+            clearSince = check.blank ? nil : clearSince ?? .now
+        }, sink: { reports.append($0) }))
+        // One spell makes `cap` jumps, and the check that ends the last one leaves none pending and no budget. A chain
+        // that stops early runs into the 10 s (#3234): the checks it made say what it saw.
+        let assertSpell = { (name: String, line: UInt, start: () -> Void) in
+            spellStart = repairs()
+            spentChecks = []
+            let firstCheck = checks.count
             start()
-            self.drain(view, for: 10) { repairs() - before >= cap }
-            self.drain(view, for: 0.3)
-            return repairs() - before
+            self.drain(view, for: 10) { !spentChecks.isEmpty }
+            let seen = "\(name); the last checks:\n"
+                + checks.suffix(8).map { "\($0)" }.joined(separator: "\n") + "\n\(checks.count - firstCheck) in this spell"
+            XCTAssertEqual(repairs() - spellStart, cap, seen, line: line)
+            XCTAssertFalse(spentChecks.isEmpty, "no check after the last jump: \(seen)", line: line)
+            XCTAssertTrue(spentChecks.allSatisfy { !$0.pending && !$0.canRepair }, seen, line: line)
         }
-        XCTAssertEqual(spell {}, cap)
+        assertSpell("the open", #line) {}
 
         // The rows show and stay past `blankSpellSettle`. A blank moment while they lay out is a blank like any other;
         // it is not part of the next spell, which must still get the whole budget.
         feed.invisibleRows = false
-        let settle = ChatFollowingScroll.blankSpellSettle.components
-        drain(view, for: 0.3 + Double(settle.seconds) + Double(settle.attoseconds) / 1e18)
-        XCTAssertEqual(spell { feed.invisibleRows = true }, cap, "rows showed: a new spell")
+        let settled = { clearSince.map { ContinuousClock.now - $0 >= ChatFollowingScroll.blankSpellSettle } ?? false }
+        drain(view, for: 10, until: settled)
+        XCTAssertTrue(settled(), "the rows did not stay on screen: \(checks.suffix(8))")
+        assertSpell("rows showed: a new spell", #line) { feed.invisibleRows = true }
 
-        XCTAssertEqual(spell {
+        assertSpell("another conversation: a new spell", #line) {
             feed.conversationID = 8
             feed.messages = blankMessages(500)
-        }, cap, "another conversation: a new spell")
+        }
 
-        XCTAssertEqual(spell {
+        assertSpell("the app came back: a new spell", #line) {
             NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
-        }, cap, "the app came back: a new spell")
+        }
     }
 
     func testAFooterOnScreenIsContent() {

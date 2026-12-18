@@ -166,9 +166,21 @@ struct ChatFeedBlankHooks {
     var started: ((ChatFeedBlankProbe.Event) -> Void)?
     /// A probe check's wait ended and it looked at the feed, whether or not it wrote a report.
     var checked: ((ChatFeedBlankProbe.Event) -> Void)?
-    /// A repair check (`ChatFollowingScroll`) ended: whether a repair is now pending, and whether the spell's budget
-    /// has a jump left.
-    var repairChecked: ((_ pending: Bool, _ canRepair: Bool) -> Void)?
+    /// A repair check (`ChatFollowingScroll`) ended.
+    var repairChecked: ((RepairCheck) -> Void)?
+
+    /// What a repair check saw and left behind.
+    struct RepairCheck {
+        var following: Bool
+        var viewport: CGRect
+        var items: [CGRect]
+        /// The feed is blank and follows: the spell goes on.
+        var blank: Bool
+        /// A repair is pending.
+        var pending: Bool
+        /// The spell's budget has a jump left.
+        var canRepair: Bool
+    }
 }
 
 private struct ChatFeedBlankHooksKey: EnvironmentKey {
