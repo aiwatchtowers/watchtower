@@ -186,8 +186,12 @@ final class BrowserBoundaryTests: XCTestCase {
         // As the page itself writes it.
         try await page.show("/links", "<a id=a href='http://B\u{DC}CHER.example.net./g'>x</a>")
         try await page.run("a.click()")
-        await eventually("the link opens") { page.view.url?.path() == "/g" }
-        XCTAssertEqual(page.proxy.requests.filter { !$0.contains("/img") }.count, 8)
+        // The view has the address before the request is on its way.
+        await eventually("the link opens") {
+            page.view.url?.path() == "/g" && !page.view.isLoading && page.proxy.requests.contains { $0.hasSuffix("/g") }
+        }
+        let requests = page.proxy.requests
+        XCTAssertEqual(requests.filter { !$0.contains("/img") }.count, 8, "\(requests)")
     }
 
     // MARK: - Where the rules come from
