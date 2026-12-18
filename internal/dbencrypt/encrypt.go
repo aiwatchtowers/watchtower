@@ -194,7 +194,9 @@ func Run(ctx context.Context, dir string, opts Options) (res Result, err error) 
 	}
 	defer unlock()
 	defer r.finish()
-	return res, r.run()
+	// run fills res through r.res: call it before res is read.
+	err = r.run()
+	return res, err
 }
 
 // run is one Run's state.

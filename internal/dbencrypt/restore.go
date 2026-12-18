@@ -102,7 +102,9 @@ func RestorePlaintext(ctx context.Context, dir string, opts Options) (RestoreRes
 	}
 	defer unlock()
 	rs := &restorer{ctx: ctx, dir: dir, opts: opts, res: &res}
-	return res, rs.run()
+	// run fills res through rs.res: call it before res is read.
+	err = rs.run()
+	return res, err
 }
 
 // resumeRestoreForRun is Run's resume (installed into resumeRestore): Run
