@@ -36,6 +36,7 @@ final class BrowserHost {
 
     /// The seams tests and later parts replace.
     struct Parts {
+        /// Nil: `commands`.
         var handler: BrowserCommandHandler?
         /// Nil: the real one.
         var makeBoundary: ((BrowserInstance) -> BrowserBoundaryApplying)?
@@ -48,6 +49,7 @@ final class BrowserHost {
     }
 
     let folders: BrowserGrantFolders
+    let commands = BrowserCommands()
 
     private let dbPath: String
     private let store: BrowserGrantStore
@@ -329,10 +331,7 @@ final class BrowserHost {
                 return .success(request.id, try await installGrant(request, on: try open(key)))
             default:
                 let instance = try open(key)
-                guard let handler = parts.handler else {
-                    throw BrowserWire.Failure(.badArgs, "unknown command \(request.cmd)")
-                }
-                return await handler.handle(request, on: instance)
+                return await (parts.handler ?? commands).handle(request, on: instance)
             }
         } catch {
             return .failure(request.id, Self.failure(error))
@@ -490,6 +489,27 @@ struct BrowserCookie: Codable, Equatable, Sendable {
     /// A cookie domain's host: without the dot that means "and subdomains".
     static func host(_ domain: String) -> String {
         domain.hasPrefix(".") ? String(domain.dropFirst()) : domain
+    }
+
+    init(
+        name: String, value: String, domain: String, path: String, expires: Double, httpOnly: Bool, secure: Bool, sameSite: String
+    ) {
+        (self.name, self.value, self.domain, self.path) = (name, value, domain, path)
+        (self.expires, self.httpOnly, self.secure, self.sameSite) = (expires, httpOnly, secure, sameSite)
+    }
+
+    /// A cookie of the browser's jar, the other way round.
+    init(_ cookie: HTTPCookie) {
+        let sameSite = switch cookie.sameSitePolicy {
+        case .some(.sameSiteStrict): "Strict"
+        case .some(.sameSiteLax): "Lax"
+        default: "None"
+        }
+        self.init(
+            name: cookie.name, value: cookie.value, domain: cookie.domain, path: cookie.path,
+            expires: cookie.isSessionOnly ? -1 : cookie.expiresDate?.timeIntervalSince1970 ?? -1,
+            httpOnly: cookie.isHTTPOnly, secure: cookie.isSecure, sameSite: sameSite
+        )
     }
 
     var http: HTTPCookie? {

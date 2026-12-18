@@ -206,7 +206,7 @@ let package = Package(
                 .product(name: "WatchtowerInterface", package: "WatchtowerInterface"),
             ],
             path: "Tests",
-            exclude: ["Core", "Support", "OCRHelperTests", "CloudBridge"]
+            exclude: ["Core", "Support", "OCRHelperTests", "CloudBridge", "AgentBrowser/Fixtures"]
         ),
         // The bridge's own tests: CloudBridgeCore only — no app, no ML stack,
         // so the linked-symbols check sees the bridge's code alone.

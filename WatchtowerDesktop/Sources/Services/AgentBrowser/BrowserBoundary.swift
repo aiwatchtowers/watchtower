@@ -44,6 +44,97 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
     /// What the blocked page stands for; nil when another page is shown.
     private(set) var blockedURL: URL?
 
+    /// The address of the page that is there; nil before the first.
+    private(set) var shown: URL?
+
+    /// Counts what happened to the main frame, for a command that waits for it.
+    struct Loads {
+        /// Navigations let through, pages that came and loads that failed.
+        var begun = 0
+        /// What takes the page away: counted where it is let through and again where it
+        /// starts. Not a move to another part of the same page.
+        var leaving = 0
+        /// One let through that is either, until what follows tells.
+        var unclear: (url: URL, since: ContinuousClock.Instant)?
+        var committed = 0
+        /// `committed` when the page `load` asked for started; nil until it does. What
+        /// comes before that is of an earlier load.
+        var beforeAsked: Int?
+        var failures = 0
+        var failure: Error?
+        /// How often the blocked page took the place of one.
+        var blocked = 0
+        /// Windows of other hosts, which leave the page as it is.
+        var refusedWindows = 0
+        var refusedWindow: URL?
+    }
+
+    private(set) var loads = Loads()
+
+    /// Whether the page may be about to leave. Nothing follows one the page gave up.
+    var mayLeave: Bool { loads.unclear.map { $0.since.duration(to: .now) < .seconds(1) } ?? false }
+
+    /// What `load` asked for last, until it starts or fails.
+    private var coming: Coming?
+
+    private struct Coming {
+        let page: WKNavigation
+        /// Asked for a second time already.
+        let isAgain: Bool
+        /// Nil until it is let through.
+        var course: Course?
+        /// The page before it started once more after that.
+        var isOvertaken = false
+    }
+
+    /// The navigation that started last.
+    private var started: WKNavigation?
+
+    /// Whether a page that `load` asked for has yet to start. WebKit may tell of no load
+    /// between the decision to let it through and its start.
+    var isComing: Bool { coming.map { [nil, .load].contains($0.course) } ?? false }
+
+    /// How often the end of a sign-in took the page away: that is no crash.
+    private(set) var replacements = 0
+
+    /// How often a sign-in opened its hosts, or ended the page that was there.
+    private(set) var signinOpenings = 0
+
+    /// Whether the page may load a host that is the owner's alone.
+    var isSigninInForce: Bool { signinOpen && !signinHosts.isEmpty }
+
+    /// The frames of the page that were let through, the oldest first. WebKit has
+    /// no list of them; one that is gone stays here until the next page.
+    private(set) var frames: [WKFrameInfo] = []
+    static let frameLimit = 50
+
+    /// A command of the agent acts on the page. What the page then opens is the
+    /// agent's, unless the owner just pressed something.
+    var agentActs = false
+
+    /// A script of the agent ran in the page. It may have left a timer or a link
+    /// behind, so whatever this document opens is the agent's, a click of the
+    /// owner's included, until another takes its place.
+    private(set) var isAgentTouched = false
+
+    /// The scripts of the agent that run now. WebKit may tell of a page after one
+    /// already runs in it: while there are any, a new page is touched too.
+    private var scripts = (running: 0, pages: 0)
+
+    /// Give what it returns to `scriptEnds`.
+    func scriptBegins() -> Int {
+        scripts.running += 1
+        isAgentTouched = true
+        return scripts.pages
+    }
+
+    func scriptEnds(_ pages: Int) {
+        // Those of a page that was ended are gone with it.
+        guard pages == scripts.pages else { return }
+        scripts.running -= 1
+        isAgentTouched = true
+    }
+
     private struct Force {
         let grantID: Int64
         let domains: [String]
@@ -65,15 +156,15 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
     /// The openings under way, and the hosts the last of them is for.
     private var opening: (running: Int, hosts: [String]) = (0, [])
     private var offer: (host: String, url: URL)?
-    private var asked: (url: URL, starter: Starter)?
+    private var asked: (url: URL, starter: Starter, page: URL?)?
     private var lastMain: (url: URL, starter: Starter)?
     /// Whether the page of `lastMain` is there, so that no redirect of it can come.
     private var isLastMainShown = false
-    private var shown: URL?
     /// The blocked page on its way, and the address it stands for.
     private var blocking: (page: WKNavigation?, url: URL)?
     /// `endPage` runs: the end of the page's process is no crash.
     private var isEndingPage = false
+    private var moves: NSKeyValueObservation?
 
     init(
         instance: BrowserInstance,
@@ -101,15 +192,24 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
             BrowserSocketServer.log.error("agent browser: the view cannot be locked down: \(failure, privacy: .public)")
             throw BrowserWire.Failure(.failed, "this macOS does not let Watchtower close the browser's side doors")
         }
+        guard let script = BrowserScripts.agent(for: grant.domains) else {
+            throw BrowserScripts.missing
+        }
         let rules = try await compile("grant-\(grant.id)-\(UUID().uuidString)", grant.domains)
         return { [self] in
             overtakeOpenings()
             force = Force(grantID: grant.id, domains: grant.domains, rules: rules)
             (signinHosts, signinOpen, ownerGestureAt) = ([], false, nil)
             (asked, lastMain, shown, blockedURL, blocking, offer) = (nil, nil, nil, nil, nil, nil)
+            (frames, agentActs, isAgentTouched, coming) = ([], false, false, nil)
+            scripts = (0, scripts.pages + 1)
             view.configuration.userContentController.add(rules)
+            view.configuration.userContentController.addUserScript(script)
             view.navigationDelegate = self
             view.uiDelegate = self
+            moves = view.observe(\.url) { [weak self] view, _ in
+                MainActor.assumeIsolated { self?.didMove(to: view.url) }
+            }
         }
     }
 
@@ -125,6 +225,10 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
     /// Of two changes the last one called wins. An opening overtaken by a closing
     /// or a newer grant throws; one overtaken by another opening ends with the hosts
     /// of that one.
+    ///
+    /// An opening ends a page a script of the agent ran in, before the hosts may
+    /// load: that page is loading anew when this returns, and what was typed into
+    /// it is lost.
     func apply(domains: [String], signin: [String], signinOpen open: Bool) async throws {
         guard let instance, instance.closed == nil, let force, force.domains == domains else {
             throw BrowserWire.Failure(.noGrant, "these are not the domains of the grant in force")
@@ -134,6 +238,7 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
         }
         if open, !signin.isEmpty { return try await openSignin(signin) }
         closeSignin()
+        if open { try endTouchedPage() }
         signinHosts = signin
         signinOpen = open
     }
@@ -160,6 +265,7 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
             guard generation == mine, instance?.closed == nil else { throw Self.overtaken }
         } while compiled.hosts != opening.hosts
         guard let instance, let now = force else { throw Self.overtaken }
+        try endTouchedPage()
         // The new list goes in before the old one comes out.
         let controller = instance.webView.configuration.userContentController
         controller.add(compiled.rules)
@@ -167,7 +273,18 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
         force?.wide = compiled
         signinHosts = compiled.hosts
         signinOpen = true
+        signinOpenings += 1
         if let old = now.wide, !Set(old.hosts).isSubset(of: compiled.hosts) { replacePage(in: instance.webView) }
+    }
+
+    /// What a script of the agent left behind, a timer say, must not be there when
+    /// the owner signs in.
+    private func endTouchedPage() throws {
+        guard isAgentTouched else { return }
+        guard restartPage() else {
+            throw BrowserWire.Failure(.failed, "this macOS does not let Watchtower close the page before a sign-in")
+        }
+        signinOpenings += 1
     }
 
     private static let overtaken = BrowserWire.Failure(.closed, "the sign-in was closed meanwhile")
@@ -194,6 +311,20 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
     /// a script can give an empty page a frame or a socket as well. The addresses
     /// decide only what is shown next.
     private func replacePage(in view: WKWebView) {
+        replacements += 1
+        reopenPage(in: view)
+    }
+
+    /// Ends the page and shows it anew, with all that ran in it gone: for one that
+    /// answers nothing, or that a script of the agent ran in. False where this
+    /// macOS cannot.
+    func restartPage() -> Bool {
+        guard canEndPage, let instance, instance.closed == nil else { return false }
+        reopenPage(in: instance.webView)
+        return true
+    }
+
+    private func reopenPage(in view: WKWebView) {
         // The page on its way and the one shown.
         let pages = [view.url, shown].compactMap { $0 }.filter(Self.isWeb)
         let refused = pages.first { !allows($0, for: .page) } ?? (view.url.map(Self.isWeb) == true ? nil : blockedURL)
@@ -221,6 +352,8 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
         isEndingPage = true
         defer { isEndingPage = false }
         view.perform(endPageSelector)
+        (frames, isAgentTouched) = ([], false)
+        scripts = (0, scripts.pages + 1)
     }
 
     // MARK: - Allow
@@ -275,16 +408,26 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
     /// The only way for the app to open an address. `WKWebView.load` connects to
     /// the host before it asks the delegate, and the content rules do not stop that;
     /// so the address is judged here first.
-    func load(_ url: URL, for starter: Starter) {
+    func load(_ url: URL, for starter: Starter) { load(url, for: starter, isAgain: false) }
+
+    /// Gives up what `load` asked for last.
+    func stopLoad() {
+        coming = nil
+        instance?.webView.stopLoading()
+    }
+
+    private func load(_ url: URL, for starter: Starter, isAgain: Bool) {
         guard let instance, instance.closed == nil, force != nil else { return }
         let view = instance.webView
         guard allows(url, for: starter) else {
             view.stopLoading()
             return refuse(url, startedBy: starter, from: shown, in: view)
         }
-        view.load(URLRequest(url: url))
+        let page = view.url
+        loads.beforeAsked = nil
+        coming = view.load(URLRequest(url: url)).map { Coming(page: $0, isAgain: isAgain) }
         // As WebKit spells it, which is how the delegate gets it.
-        asked = (view.url ?? url, starter)
+        asked = (view.url ?? url, starter, page)
     }
 
     func isOwnerInitiated(_ action: WKNavigationAction, now: Date) -> Bool { starter(of: action, now: now) == .owner }
@@ -293,13 +436,18 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
         let redirected = redirect(action)
         if redirected == .yes, let lastMain { return lastMain.starter }
         if let asked, action.navigationType == .other, action.request.url == asked.url { return asked.starter }
-        // WebKit does not tell. What may be a redirect of the agent's load is the
-        // agent's: it enters no sign-in host and is not offered.
-        if redirected == .unknown, let lastMain, lastMain.starter == .agent, !isLastMainShown,
-           action.navigationType == .other, action.targetFrame?.isMainFrame == true { return .agent }
-        guard let ownerGestureAt else { return .page }
-        return (0...Self.gestureWindow).contains(now.timeIntervalSince(ownerGestureAt)) ? .owner : .page
+        // WebKit does not tell. What may be a redirect of a load that was not the
+        // owner's is not the owner's either: it is not offered, and one of the
+        // agent's enters no sign-in host.
+        if redirected == .unknown, let lastMain, lastMain.starter != .owner, !isLastMainShown,
+           action.navigationType == .other, action.targetFrame?.isMainFrame == true { return lastMain.starter }
+        guard !isAgentTouched, let ownerGestureAt,
+              (0...Self.gestureWindow).contains(now.timeIntervalSince(ownerGestureAt)) else { return pageStarter }
+        return .owner
     }
+
+    /// Whom a navigation belongs to that nobody is seen to have started.
+    private var pageStarter: Starter { agentActs || isAgentTouched ? .agent : .page }
 
     private static func isWeb(_ url: URL) -> Bool { url.scheme == "https" || url.scheme == "http" }
 
@@ -322,24 +470,70 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
         guard view === instance?.webView, instance?.closed == nil else { return false }
         let isWindow = action.targetFrame == nil
         if let frame = action.targetFrame, !frame.isMainFrame {
-            return !action.shouldPerformDownload && allows(url, for: .page)
+            guard !action.shouldPerformDownload, allows(url, for: pageStarter) else { return false }
+            frames.append(frame)
+            if frames.count > Self.frameLimit { frames.removeFirst() }
+            return true
         }
         let starter = starter(of: action, now: clock())
         let from = redirect(action) == .yes ? lastMain?.url : shown
         // A download leaves the page as it is, and the load that may be on its way.
         if action.shouldPerformDownload { return false }
+        // The view has the address `load` asked for already.
+        let isAsked = !isWindow && asked?.url == url
+        let page = isAsked ? asked?.page : view.url
         if !isWindow {
-            if asked?.url == url { asked = nil }
+            if isAsked { asked = nil }
             lastMain = (url, starter)
             isLastMainShown = false
         }
-        if allows(url, for: starter) { return true }
+        if allows(url, for: starter) {
+            if !isWindow {
+                loads.begun += 1
+                let course = Self.course(action, from: page)
+                if isAsked { coming?.course = course }
+                switch course {
+                case .load: loads.leaving += 1
+                case .move: break
+                case .unclear: loads.unclear = (url, .now)
+                }
+            }
+            return true
+        }
         refuse(url, startedBy: starter, from: from, in: isWindow ? nil : view)
         return false
     }
 
+    private enum Course { case load, move, unclear }
+
+    /// Whether a navigation takes the page away or moves within it. With a "#" the
+    /// address may not tell: WebKit may give the page's own late when a script has just
+    /// changed it.
+    private static func course(_ action: WKNavigationAction, from page: URL?) -> Course {
+        guard let url = action.request.url, let page, url.fragment != nil, action.request.httpMethod ?? "GET" == "GET",
+              ![.reload, .backForward].contains(action.navigationType),
+              (url.scheme, url.host(), url.port) == (page.scheme, page.host(), page.port) else { return .load }
+        return isSamePage(url, page) ? .move : .unclear
+    }
+
+    /// Whether the two differ at most in the part after "#".
+    private static func isSamePage(_ one: URL, _ other: URL) -> Bool {
+        one.absoluteString.prefix { $0 != "#" } == other.absoluteString.prefix { $0 != "#" }
+    }
+
+    /// The page shows the address of the unclear one: it is a move, or a load, which
+    /// WebKit then says in the same breath.
+    private func didMove(to url: URL?) {
+        if let url, let unclear = loads.unclear, Self.isSamePage(url, unclear.url) { loads.unclear = nil }
+    }
+
     private func refuse(_ url: URL, startedBy starter: Starter, from: URL?, in view: WKWebView?) {
-        if let view { showBlocked(url, in: view) }
+        if let view {
+            showBlocked(url, in: view)
+        } else {
+            loads.refusedWindows += 1
+            loads.refusedWindow = url
+        }
         guard starter == .owner, Self.isWeb(url), !Self.hasOtherPort(url),
               let host = url.host(percentEncoded: true).flatMap(BrowserDomain.normalized) else { return }
         // The gesture is used up, also for what it let through and is still on its way.
@@ -353,6 +547,8 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
     // MARK: - The blocked page
 
     private func showBlocked(_ url: URL, in view: WKWebView) {
+        loads.blocked += 1
+        coming = nil
         blockedURL = url
         blocking = (view.loadHTMLString(Self.blockedPage(Self.name(url)), baseURL: nil), url)
     }
@@ -398,19 +594,64 @@ extension BrowserBoundary: WKNavigationDelegate {
         let response = navigationResponse.response
         let disposition = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Disposition") ?? ""
         let isFile = disposition.trimmingCharacters(in: .whitespaces).lowercased().hasPrefix("attachment")
-        let starter = navigationResponse.isForMainFrame ? lastMain?.starter ?? .page : .page
+        let starter = navigationResponse.isForMainFrame ? lastMain?.starter ?? .page : pageStarter
         let isAllowed = webView === instance?.webView && instance?.closed == nil
             && response.url.map { allows($0, for: starter) } ?? false
         decisionHandler(isAllowed && navigationResponse.canShowMIMEType && !isFile ? .allow : .cancel)
     }
 
+    /// Not called for a move within the page.
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation?) {
+        guard webView === instance?.webView else { return }
+        // Once it was let through, another that starts has taken its place; but WebKit
+        // may start the one before it a second time, when a new process takes over.
+        if let coming, coming.page === navigation || coming.course != nil {
+            if coming.page !== navigation, navigation === started {
+                self.coming?.isOvertaken = true
+            } else {
+                self.coming = nil
+                loads.beforeAsked = loads.committed
+            }
+        }
+        started = navigation
+        loads.leaving += 1
+        loads.unclear = nil
+    }
+
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation?) {
         guard webView === instance?.webView else { return }
+        loads.committed += 1
+        (frames, isAgentTouched) = ([], scripts.running > 0)
         shown = webView.url
         if shown != nil, shown == lastMain?.url { isLastMainShown = true }
         // The page before it may still commit after the blocked one was asked for.
         blockedURL = blocking.flatMap { navigation != nil && navigation === $0.page ? $0.url : nil }
         instance?.didShow(webView.url)
+        // When the page before it comes a second time, WebKit drops the one asked for
+        // and tells nobody.
+        if let coming, coming.isOvertaken, navigation === started, let lastMain {
+            self.coming = nil
+            if !coming.isAgain { load(lastMain.url, for: lastMain.starter, isAgain: true) }
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation?, withError error: Error) {
+        failed(webView, navigation, error)
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation?, withError error: Error) {
+        failed(webView, navigation, error)
+    }
+
+    private func failed(_ view: WKWebView, _ navigation: WKNavigation?, _ error: Error) {
+        guard view === instance?.webView else { return }
+        if let coming {
+            // An earlier one gave way to it.
+            guard coming.page === navigation else { return }
+            self.coming = nil
+        }
+        loads.failures += 1
+        loads.failure = error
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
@@ -434,8 +675,9 @@ extension BrowserBoundary: WKUIDelegate {
               let url = navigationAction.request.url, Self.isWeb(url) else { return nil }
         let starter = starter(of: navigationAction, now: clock())
         if allows(url, for: starter) {
+            let page = webView.url
             webView.load(navigationAction.request)
-            asked = (webView.url ?? url, starter)
+            asked = (webView.url ?? url, starter, page)
         } else {
             refuse(url, startedBy: starter, from: shown, in: nil)
         }
@@ -445,20 +687,20 @@ extension BrowserBoundary: WKUIDelegate {
     func webView(
         _ webView: WKWebView,
         runJavaScriptAlertPanelWithMessage message: String,
-        initiatedByFrame _: WKFrameInfo,
+        initiatedByFrame frame: WKFrameInfo,
         completionHandler: @escaping @MainActor () -> Void
     ) {
-        note(.alert, message, in: webView)
+        note(.alert, message, by: frame, in: webView)
         completionHandler()
     }
 
     func webView(
         _ webView: WKWebView,
         runJavaScriptConfirmPanelWithMessage message: String,
-        initiatedByFrame _: WKFrameInfo,
+        initiatedByFrame frame: WKFrameInfo,
         completionHandler: @escaping @MainActor (Bool) -> Void
     ) {
-        note(.confirm, message, in: webView)
+        note(.confirm, message, by: frame, in: webView)
         completionHandler(false)
     }
 
@@ -466,10 +708,10 @@ extension BrowserBoundary: WKUIDelegate {
         _ webView: WKWebView,
         runJavaScriptTextInputPanelWithPrompt prompt: String,
         defaultText _: String?,
-        initiatedByFrame _: WKFrameInfo,
+        initiatedByFrame frame: WKFrameInfo,
         completionHandler: @escaping @MainActor (String?) -> Void
     ) {
-        note(.prompt, prompt, in: webView)
+        note(.prompt, prompt, by: frame, in: webView)
         completionHandler(nil)
     }
 
@@ -479,10 +721,10 @@ extension BrowserBoundary: WKUIDelegate {
     func webView(
         _ webView: WKWebView,
         runBeforeUnloadConfirmPanelWithMessage message: String,
-        initiatedByFrame _: WKFrameInfo,
+        initiatedByFrame frame: WKFrameInfo,
         completionHandler: @escaping @MainActor (Bool) -> Void
     ) {
-        note(.beforeUnload, message, in: webView)
+        note(.beforeUnload, message, by: frame, in: webView)
         completionHandler(true)
     }
 
@@ -501,8 +743,13 @@ extension BrowserBoundary: WKUIDelegate {
         decisionHandler: @escaping @MainActor (WKPermissionDecision) -> Void
     ) { decisionHandler(.deny) }
 
-    private func note(_ kind: BrowserDialog.Kind, _ text: String, in view: WKWebView) {
+    /// The agent hears of those of the grant's own pages only.
+    private func note(_ kind: BrowserDialog.Kind, _ text: String, by frame: WKFrameInfo, in view: WKWebView) {
         guard view === instance?.webView else { return }
+        if isSigninInForce {
+            let hosts = [shown?.host(percentEncoded: true), frame.securityOrigin.host]
+            guard let force, hosts.allSatisfy({ BrowserDomain.allowed($0 ?? "", in: force.domains) }) else { return }
+        }
         instance?.didDismiss(BrowserDialog(kind: kind, text: text))
     }
 }
