@@ -1,3 +1,4 @@
+import OSLog
 import XCTest
 @testable import WatchtowerDesktop
 
@@ -114,10 +115,11 @@ final class BrowserHostReplaceTests: XCTestCase {
         let again = try await install(id)
         XCTAssertNil(again)
         await host.recheck()
-        // Also when the second try fails.
+        // Nothing is applied again, so nothing can fail.
         boundary.error = BrowserWire.Failure(.failed, "no rules")
-        let failed = try await install(id)
-        XCTAssertEqual(failed, .failed)
+        let third = try await install(id)
+        XCTAssertNil(third)
+        XCTAssertEqual(boundary.applied.count, 1)
         await host.recheck()
         XCTAssertNil(try space.endedAt(id))
         XCTAssertTrue(FileManager.default.fileExists(atPath: file))
@@ -164,6 +166,135 @@ final class BrowserHostReplaceTests: XCTestCase {
         XCTAssertEqual(instance.grant?.id, old, "a closed browser takes no grant")
     }
 
+    // MARK: - The higher id is the newer grant
+
+    /// Sends an install from a second `watchtower` process, and returns once the
+    /// host has it: requests of one client are taken up in order.
+    private func sendInstall(_ id: Int64) async throws -> BrowserTestClient {
+        let other = try await space.client()
+        try other.send(#"{"args":{"grant_id":\#(id),"cookies":[]},"cmd":"install_grant","id":7}"#)
+        let status = try await other.call("status", id: 8)
+        XCTAssertEqual(status.id, 8)
+        return other
+    }
+
+    private func installAnswer(_ client: BrowserTestClient) async throws -> BrowserWire.Response {
+        let line = await client.line()
+        return try BrowserWire.decode(BrowserWire.Response.self, from: Data(try XCTUnwrap(line).utf8))
+    }
+
+    private func assertInForce(_ id: Int64, over old: Int64, line: UInt = #line) async throws {
+        try await eventually("the older grant ended", line: line) { try space.endedAt(old) != nil && !hasFolder(old) }
+        XCTAssertNil(try space.endedAt(id), line: line)
+        XCTAssertTrue(hasFolder(id), line: line)
+        XCTAssertEqual(instance.grant?.id, id, line: line)
+    }
+
+    func testOlderGrantArrivingLastIsRefused() async throws {
+        let (old, new) = (try answered("allowed.example.com"), try answered("other.example.net"))
+        let gate = BrowserGate()
+        boundary.gate = gate
+        async let first = install(new)
+        await eventually("the newer install reached the boundary") { gate.arrived == 1 }
+        let other = try await sendInstall(old)
+        gate.open()
+        let refusal = try await first
+        XCTAssertNil(refusal)
+        let late = try await installAnswer(other)
+        XCTAssertEqual(late.error?.code, .noGrant)
+        XCTAssertEqual(boundary.applied, [["other.example.net"]])
+        try await assertInForce(new, over: old)
+    }
+
+    func testNewerGrantArrivingLastWins() async throws {
+        let (old, new) = (try answered("allowed.example.com"), try answered("other.example.net"))
+        let gate = BrowserGate()
+        boundary.gate = gate
+        async let first = install(old)
+        await eventually("the older install reached the boundary") { gate.arrived == 1 }
+        let other = try await sendInstall(new)
+        gate.open()
+        let refusal = try await first
+        XCTAssertNil(refusal)
+        let late = try await installAnswer(other)
+        XCTAssertNil(late.error)
+        try await assertInForce(new, over: old)
+    }
+
+    func testInstallEndsEveryOlderRowAndNoNewerOne() async throws {
+        let unanswered = try space.grant(key, instance: instance.id.uuidString)
+        let neverInstalled = try answered("allowed.example.com")
+        let foreign = try space.grant(.session(space.session), instance: "other").id
+        let id = try answered("allowed.example.com")
+        let newer = try space.grant(key, instance: instance.id.uuidString)
+
+        boundary.error = BrowserWire.Failure(.failed, "no rules")
+        let failed = try await install(id)
+        XCTAssertEqual(failed, .failed)
+        for old in [unanswered.id, neverInstalled] { XCTAssertNil(try space.endedAt(old), "a failed install ends nothing") }
+
+        boundary.error = nil
+        try space.execute("CREATE TRIGGER refuse BEFORE UPDATE ON browser_grants BEGIN SELECT RAISE(ABORT, 'no'); END")
+        let refusal = try await install(id)
+        XCTAssertNil(refusal)
+        let late = try await install(neverInstalled)
+        XCTAssertEqual(late, .noGrant, "older than the one in force, its row still open")
+        await host.recheck()
+        XCTAssertNil(try space.endedAt(neverInstalled))
+        try space.execute("DROP TRIGGER refuse")
+        await host.recheck()
+
+        for old in [unanswered.id, neverInstalled, foreign] { XCTAssertNotNil(try space.endedAt(old)) }
+        let ask = try XCTUnwrap(unanswered.ask), open = try XCTUnwrap(newer.ask)
+        XCTAssertEqual(try space.string("SELECT status FROM owner_asks WHERE id = \(ask)"), "withdrawn")
+        XCTAssertNil(try space.endedAt(id))
+        XCTAssertNil(try space.endedAt(newer.id))
+        XCTAssertEqual(try space.string("SELECT status FROM owner_asks WHERE id = \(open)"), "open")
+    }
+
+    // MARK: - Cookies
+
+    private func cookies() async -> [String] {
+        await instance.webView.configuration.websiteDataStore.httpCookieStore.allCookies().map { "\($0.name)=\($0.value)" }
+    }
+
+    func testNewerGrantWithoutLoginsClearsThoseOfASharedHost() async throws {
+        _ = try await installed("allowed.example.com", cookies: cookie)
+        _ = try await installed("allowed.example.com")
+        let left = await cookies()
+        XCTAssertEqual(left, [])
+    }
+
+    func testSameGrantKeepsACookieTheSiteChanged() async throws {
+        let id = try await installed("allowed.example.com", cookies: cookie)
+        let rotated = try XCTUnwrap(HTTPCookie(properties: [
+            .name: "a", .value: "rotated", .domain: "allowed.example.com", .path: "/", .secure: "TRUE",
+            HTTPCookiePropertyKey("HttpOnly"): "TRUE"
+        ]))
+        await instance.webView.configuration.websiteDataStore.httpCookieStore.setCookie(rotated)
+        let changed = await cookies()
+        XCTAssertEqual(changed, ["a=rotated"])
+        let again = try await install(id, cookies: cookie)
+        XCTAssertNil(again)
+        let left = await cookies()
+        XCTAssertEqual(left, ["a=rotated"])
+    }
+
+    func testRefusedCookiesAreCountedInTheLogWithoutNames() async throws {
+        let start = Date()
+        let refused = cookie
+            .replacingOccurrences(of: #""name":"a""#, with: #""name":"""#)
+            .replacingOccurrences(of: #""value":"v""#, with: #""value":"sekret""#)
+        _ = try await installed("allowed.example.com", cookies: "\(refused),\(refused),\(cookie)")
+        let left = await cookies()
+        XCTAssertEqual(left, ["a=v"])
+        let log = try OSLogStore(scope: .currentProcessIdentifier)
+        let ours = NSPredicate(format: "category == 'agent-browser'")
+        let lines = try log.getEntries(at: log.position(date: start), matching: ours).map(\.composedMessage)
+        XCTAssertTrue(lines.contains("agent browser: cookies not installed, not valid: 2"), "\(lines)")
+        XCTAssertFalse(lines.contains { $0.contains("sekret") })
+    }
+
     // MARK: - A folder the disk does not let go
 
     private func setLocked(_ locked: Bool, _ id: Int64) throws {
@@ -198,6 +329,19 @@ final class BrowserHostReplaceTests: XCTestCase {
         try setLocked(false, id)
         await host.recheck()
         XCTAssertFalse(hasFolder(id))
+    }
+
+    /// The same for a folder the last run left.
+    func testFailedFolderRemovalAtStartIsTriedAgain() async throws {
+        host.stop()
+        try lockedFolder(99)
+        host = space.host()
+        try host.start()
+        await host.started()
+        XCTAssertTrue(hasFolder(99))
+        try setLocked(false, 99)
+        await host.recheck()
+        XCTAssertFalse(hasFolder(99))
     }
 
     // MARK: - What the CLI relies on

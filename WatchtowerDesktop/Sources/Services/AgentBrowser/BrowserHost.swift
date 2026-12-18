@@ -52,10 +52,11 @@ final class BrowserHost {
     private let parts: Parts
     private var server: BrowserSocketServer?
     private var instances: [BrowserKey: BrowserInstance] = [:]
-    /// Instance ids of closed browsers whose rows are not ended yet.
-    private var owed: Set<String> = []
-    /// Grants that are over, of closed browsers or replaced by a newer one: their
-    /// row is still to be ended or their folder to be removed.
+    /// Rows still to be ended, by instance id: those of a grant id below the
+    /// value. All of them for a closed browser.
+    private var owed: [String: Int64] = [:]
+    /// Grants that are over: their row is still to be ended or their folder to
+    /// be removed.
     private var over: Set<Int64> = []
     private var calls: [UUID: [UUID: Task<Void, Never>]] = [:]
     private var listeners: [UUID: AsyncStream<Void>.Continuation] = [:]
@@ -87,8 +88,9 @@ final class BrowserHost {
         self.server = server
         let store = store, folders = folders, now = clock()
         starting = Task { [weak self] in
-            await Task.detached { Self.sweep(store, folders, at: now) }.value
+            let left = await Task.detached { Self.sweep(store, folders, at: now) }.value
             guard let self, self.server === server else { return }
+            over.formUnion(left)
             server.accept()
             watch()
             scheduleTick()
@@ -120,13 +122,17 @@ final class BrowserHost {
 
     /// Off the main thread. A failure is logged and does not keep clients out:
     /// no row of a dead browser can be used (its instance id is never reused),
-    /// and the next `recheck` ends what is left.
-    nonisolated private static func sweep(_ store: BrowserGrantStore, _ folders: BrowserGrantFolders, at date: Date) {
+    /// and the next `recheck` ends what is left. Returns the grants whose folder
+    /// could not be removed.
+    nonisolated private static func sweep(
+        _ store: BrowserGrantStore, _ folders: BrowserGrantFolders, at date: Date
+    ) -> Set<Int64> {
         do {
             try store.sweep(liveInstanceIDs: [], at: date)
-            for grant in try folders.existing().subtracting(store.openGrantIDs()) { remove(grant, folders) }
+            return try folders.existing().subtracting(store.openGrantIDs()).filter { !remove($0, folders) }
         } catch {
             log.error("agent browser: ending the grants of the last run failed: \(error.localizedDescription, privacy: .public)")
+            return []
         }
     }
 
@@ -158,20 +164,23 @@ final class BrowserHost {
     private func close(_ key: BrowserKey, _ reason: BrowserWire.Failure) {
         guard let instance = instances.removeValue(forKey: key) else { return }
         instance.close(reason)
-        owed.insert(instance.id.uuidString)
+        owed[instance.id.uuidString] = .max
         if let grant = instance.grant { over.insert(grant.id) }
         changed()
         scheduleTick()
     }
 
-    /// Ends the rows of closed browsers and of replaced grants, then removes their
+    /// Ends the rows of closed browsers and those a newer grant left behind, then removes their
     /// folders. What fails stays owed.
     private func settle() async {
         let store = store, folders = folders, now = clock()
-        for id in owed {
-            let ended = await Task.detached { Self.attempt { try store.endGrants(ofInstance: id, at: now) } }.value
+        for (id, bound) in owed {
+            let ended = await Task.detached {
+                Self.attempt { try store.endGrants(ofInstance: id, below: bound, at: now) }
+            }.value
             guard let ended else { continue }
-            owed.remove(id)
+            // Meanwhile the browser may have closed or got a still newer grant.
+            if owed[id] == bound { owed[id] = nil }
             over.formUnion(ended)
         }
         for id in over {
@@ -235,7 +244,7 @@ final class BrowserHost {
             // An id in `open` was given out before the read; one that is not open
             // now never will be again.
             let live = Set(instances.values.map(\.id.uuidString))
-            owed.formUnion(reading.open.subtracting(live))
+            for id in reading.open.subtracting(live) { owed[id] = .max }
         } catch {
             Self.log.error("agent browser: reading the sessions failed: \(error.localizedDescription, privacy: .public)")
         }
@@ -393,8 +402,12 @@ final class BrowserHost {
     }
 
     /// Puts an answered grant into force. The domains come from the database;
-    /// anything the caller says about them is ignored. The grant it replaces ends
-    /// once the new one is in force, and stays as it was when any step fails.
+    /// anything the caller says about them is ignored.
+    ///
+    /// The highest grant id is the owner's newest decision, whatever the order of
+    /// arrival: a lower one is refused, and once a grant is in force every older
+    /// row of the browser ends. When a step fails all stays as it was. The grant
+    /// already in force is only confirmed.
     private func installGrant(_ request: BrowserWire.Request, on instance: BrowserInstance) async throws -> BrowserWire.JSON {
         let arguments: InstallArguments
         do {
@@ -405,46 +418,52 @@ final class BrowserHost {
         let store = store, folders = folders
         return try await instance.enqueue {
             let id = arguments.grantID, owner = instance.id.uuidString
+            // Only calls of this queue change the grant, so this holds to the end. It
+            // needs no row: an older grant may or may not be ended yet.
+            let current = instance.grant?.id
+            if let current, id < current {
+                throw BrowserWire.Failure(.noGrant, "grant \(id) was replaced by the newer grant \(current)")
+            }
             let domains = try await Task.detached { try store.liveDomains(grantID: id, instanceID: owner) }.value
-            // A replaced grant is over even while its row could not be ended.
-            guard let domains, !domains.isEmpty, !self.over.contains(id) else {
+            guard let domains, !domains.isEmpty else {
                 throw BrowserWire.Failure(.noGrant, "grant \(id) is not a live, answered grant of this browser")
             }
             let grant = LiveGrant(id: id, domains: domains, folder: folders.path(id))
             if let closed = instance.closed { throw closed }
-            guard let boundary = instance.boundary else { throw BrowserWire.Failure(.failed, "the browser has no boundary") }
-            let previous = instance.grant?.id
-            // The steps that can fail come first, the cookies of the old grant go last.
+            // The CLI may write into it after every answer.
             try folders.create(id)
+            if id == current { return .object([:]) }
+            // The steps that can fail come first, the cookies of the old grant go last.
             do {
+                guard let boundary = instance.boundary else { throw BrowserWire.Failure(.failed, "the browser has no boundary") }
                 try await boundary.apply(domains: domains, signin: [], signinOpen: false)
                 if let closed = instance.closed { throw closed }
             } catch {
-                if id != previous { Self.remove(id, folders) }
+                Self.remove(id, folders)
                 throw error
             }
             await Self.installCookies(arguments.cookies ?? [], of: grant, in: instance.webView.configuration.websiteDataStore)
             if let closed = instance.closed { throw closed }
             instance.install(grant)
-            if let previous, previous != id {
-                self.over.insert(previous)
-                Task { await self.settle() }
-            }
+            self.owed[owner] = id
+            if let current { self.over.insert(current) }
+            Task { await self.settle() }
             self.changed()
             return .object([:])
         }
     }
 
-    /// Adds the cookies of the granted hosts, and takes out those an earlier,
-    /// other grant of the same browser left.
+    /// Empties the jar and puts in the cookies of the granted hosts. The newer
+    /// grant decides the logins: none of an earlier one stays, not even on a host
+    /// both cover.
     private static func installCookies(_ cookies: [BrowserCookie], of grant: LiveGrant, in data: WKWebsiteDataStore) async {
         let jar = data.httpCookieStore
-        for old in await jar.allCookies() where !grant.covers(host: BrowserCookie.host(old.domain)) {
-            await jar.deleteCookie(old)
-        }
+        for old in await jar.allCookies() { await jar.deleteCookie(old) }
+        var invalid = 0
         for cookie in cookies where grant.covers(host: BrowserCookie.host(cookie.domain)) {
-            if let cookie = cookie.http { await jar.setCookie(cookie) }
+            if let cookie = cookie.http { await jar.setCookie(cookie) } else { invalid += 1 }
         }
+        if invalid > 0 { log.error("agent browser: cookies not installed, not valid: \(invalid)") }
     }
 
     nonisolated private static var log: Logger { BrowserSocketServer.log }

@@ -36,10 +36,11 @@ struct BrowserGrantStore: Sendable {
         try pool.write { db in _ = try Self.end(id, at: date, db) }
     }
 
-    /// Ends every open grant of a browser, answered or not.
+    /// Ends the open grants of a browser, answered or not, with an id below
+    /// `bound`; without one, all of them.
     @discardableResult
-    func endGrants(ofInstance instanceID: String, at date: Date) throws -> [Int64] {
-        try endOpen(at: date) { $0 == instanceID }
+    func endGrants(ofInstance instanceID: String, below bound: Int64 = .max, at date: Date) throws -> [Int64] {
+        try endOpen(at: date) { $0.instanceID == instanceID && $0.id < bound }
     }
 
     /// Ends every open grant whose browser is not among `liveInstanceIDs`. Only
@@ -47,7 +48,7 @@ struct BrowserGrantStore: Sendable {
     /// after the set was taken is not in it.
     @discardableResult
     func sweep(liveInstanceIDs: Set<String>, at date: Date) throws -> [Int64] {
-        try endOpen(at: date) { !liveInstanceIDs.contains($0) }
+        try endOpen(at: date) { !liveInstanceIDs.contains($0.instanceID) }
     }
 
     /// The instances that still have an open grant.
@@ -79,9 +80,9 @@ struct BrowserGrantStore: Sendable {
 
     // MARK: - Rules shared with Go
 
-    private func endOpen(at date: Date, where dead: (String) -> Bool) throws -> [Int64] {
+    private func endOpen(at date: Date, where dead: ((id: Int64, instanceID: String)) -> Bool) throws -> [Int64] {
         // The write lock is taken only when there is something to end.
-        let open = try pool.read { db in try Self.open(db).filter { dead($0.instanceID) } }
+        let open = try pool.read { db in try Self.open(db).filter(dead) }
         guard !open.isEmpty else { return [] }
         return try pool.write { db in
             try open.map(\.id).filter { try Self.end($0, at: date, db) }

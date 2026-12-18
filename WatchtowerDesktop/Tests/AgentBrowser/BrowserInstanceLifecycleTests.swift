@@ -224,4 +224,34 @@ final class BrowserInstanceLifecycleTests: XCTestCase {
         let value = try await instance.enqueue { 7 }
         XCTAssertEqual(value, 7)
     }
+
+    // MARK: - The queue
+
+    /// The running call ends first and takes up the next one before the
+    /// cancelled caller is dropped from the queue.
+    func testCancelledCallNeverRunsWhenItsTurnComes() async throws {
+        let instance = BrowserInstance(key: key, clock: Date.init)
+        let gate = BrowserGate()
+        var ran: [Int] = []
+        let running = Task { try await instance.enqueue { await gate.pass(); ran.append(1) } }
+        await eventually("the first call runs") { gate.arrived == 1 }
+        let cancelled = Task { try await instance.enqueue { ran.append(2) } }
+        let next = Task { try await instance.enqueue { ran.append(3) } }
+        // Both tasks started before this one, so both calls are queued after it.
+        await Task { @MainActor in }.value
+
+        // No await in between: the end of the first call comes before the drop.
+        gate.open()
+        cancelled.cancel()
+        try await running.value
+        do {
+            try await cancelled.value
+            XCTFail("the cancelled caller got a result")
+        } catch {
+            XCTAssertTrue(error is CancellationError, "\(error)")
+        }
+        try await next.value
+        XCTAssertEqual(ran, [1, 3])
+    }
+
 }

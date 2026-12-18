@@ -1,4 +1,5 @@
 import Foundation
+import os
 import WebKit
 
 /// The grant a browser works under: what the owner allowed, read from the
@@ -86,6 +87,7 @@ final class BrowserInstance {
 
     private struct Call {
         let id: UUID
+        let isCancelled: @Sendable () -> Bool
         let run: @MainActor () async -> Void
         let fail: @MainActor (Error) -> Void
     }
@@ -98,17 +100,20 @@ final class BrowserInstance {
     /// another call and wait for it: that call waits for `op`.
     func enqueue<T>(_ op: @escaping @MainActor () async throws -> T) async throws -> T {
         let id = UUID()
+        let cancelled = OSAllocatedUnfairLock(initialState: false)
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 if Task.isCancelled { return continuation.resume(throwing: CancellationError()) }
                 if let closed { return continuation.resume(throwing: closed) }
                 let answer = OneAnswer(continuation)
-                waiting.append(Call(id: id, run: {
+                waiting.append(Call(id: id, isCancelled: { cancelled.withLock { $0 } }, run: {
                     do { answer.give(.success(try await op())) } catch { answer.give(.failure(error)) }
                 }, fail: { answer.give(.failure($0)) }))
                 runNext()
             }
         } onCancel: {
+            // At once: the call's turn may come before the drop does.
+            cancelled.withLock { $0 = true }
             Task { @MainActor in self.drop(id) }
         }
     }
@@ -123,7 +128,7 @@ final class BrowserInstance {
         let call = waiting.removeFirst()
         running = call
         Task { @MainActor in
-            await call.run()
+            if call.isCancelled() { call.fail(CancellationError()) } else { await call.run() }
             running = nil
             runNext()
         }
