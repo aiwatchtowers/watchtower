@@ -408,6 +408,86 @@ final class HostedRelayConnectionTests: XCTestCase {
         await connection.close()
     }
 
+    /// A zone `setZones` adds after the socket went live and before the connect's subscribes start is subscribed
+    /// once on that socket, and owed one marker: the connect's subscribes skip what `setZones` claimed.
+    func testAZoneAddedAsTheSocketGoesLiveIsSubscribedOnce() async throws {
+        let harness = try RelayClientHarness()
+        let socket = ScriptedRelaySocket()
+        harness.sockets.script([.held(socket)])
+        let connection = await harness.client.connect(zones: ["acme/a", "acme/c"])
+        let events = EventProbe(connection)
+        // In the window: start the add and wait until its subscribe is written (its answer is read only once the
+        // socket's reader runs, after the window).
+        connection.setAfterLive { [weak connection] in
+            guard let connection else { return }
+            Task { await connection.setZones(["acme/a", "acme/b", "acme/c"]) }
+            await spin { socket.subscribes.contains(["acme/b"]) }
+        }
+        await spin { harness.sockets.heldCount == 1 }
+        harness.sockets.releaseHeld()
+
+        // The connect subscribes in order: once acme/c is reported, it is past acme/b (a second acme/b marker would
+        // come before it). The add's own marker comes when its task resumes, in any order with the connect's.
+        let markers: [HostedRelayClientEvent] = [.zoneChanged(zone: "acme/b", seq: 0), .zoneChanged(zone: "acme/c", seq: 0)]
+        var seen: [HostedRelayClientEvent] = []
+        while !markers.allSatisfy(seen.contains), let event = await events.next() {
+            seen.append(event)
+        }
+        XCTAssertEqual(socket.subscribes.filter { $0 == ["acme/b"] }.count, 1, "\(socket.subscribes)")
+        XCTAssertEqual(socket.subscribes.count, 3, "\(socket.subscribes)")
+        XCTAssertEqual(seen.filter { $0 == .zoneChanged(zone: "acme/b", seq: 0) }.count, 1, "\(seen)")
+        connection.setAfterLive(nil)
+        await connection.close()
+    }
+
+    /// A zone removed and added back while the connect still waits on an earlier zone's subscribe is subscribed
+    /// once on that socket, by the `setZones` that added it back, and owed one marker.
+    func testAZoneRemovedAndAddedBackDuringTheConnectIsSubscribedOnce() async throws {
+        let harness = try RelayClientHarness()
+        let socket = ScriptedRelaySocket(subscribe: ["acme/a": .held])
+        harness.sockets.script([.socket(socket)])
+        let connection = await harness.client.connect(zones: ["acme/a", "acme/b", "acme/c"])
+        let events = EventProbe(connection)
+        let connected = await events.next()
+        XCTAssertEqual(connected, .connected)
+        await spin { socket.heldAnswers == 1 }  // the connect waits on acme/a
+
+        await connection.setZones(["acme/a", "acme/c"])
+        await connection.setZones(["acme/a", "acme/b", "acme/c"])
+        let added = await events.next()
+        XCTAssertEqual(added, .zoneChanged(zone: "acme/b", seq: 0))
+        socket.releaseHeldAnswers()
+
+        var rest: [HostedRelayClientEvent] = []
+        while !rest.contains(.zoneChanged(zone: "acme/c", seq: 0)), let event = await events.next() {
+            rest.append(event)
+        }
+        XCTAssertEqual(rest, [.zoneChanged(zone: "acme/a", seq: 0), .zoneChanged(zone: "acme/c", seq: 0)])
+        XCTAssertEqual(socket.subscribes, [["acme/a"], ["acme/b"], ["acme/c"]])
+        await connection.close()
+    }
+
+    /// A zone added back once its subscription on the live socket stands is not subscribed again (there is no
+    /// unsubscribe, it stayed subscribed), but it is owed a marker: its events went unreported while it was removed.
+    func testAZoneAddedBackAfterItsSubscribeIsOwedAMarkerOnly() async throws {
+        let harness = try RelayClientHarness()
+        let connection = await harness.client.connect(zones: ["acme/a", "acme/b"])
+        let events = EventProbe(connection)
+        _ = await take(3, events)
+        let socket = try XCTUnwrap(harness.sockets.sockets.first)
+
+        await connection.setZones(["acme/a"])
+        socket.pushZoneChanged("acme/b", seq: 4)  // removed: not reported
+        socket.pushZoneChanged("acme/a", seq: 5)
+        let live = await events.next()
+        XCTAssertEqual(live, .zoneChanged(zone: "acme/a", seq: 5))
+        await connection.setZones(["acme/a", "acme/b"])
+        let back = await events.next()
+        XCTAssertEqual(back, .zoneChanged(zone: "acme/b", seq: 0))
+        XCTAssertEqual(socket.subscribes, [["acme/a"], ["acme/b"]])
+        await connection.close()
+    }
+
     func testSendIsAnsweredByID() async throws {
         let harness = try RelayClientHarness()
         let connection = await harness.client.connect(zones: [])
@@ -428,6 +508,26 @@ final class HostedRelayConnectionTests: XCTestCase {
     }
 
     // MARK: - Attestation inside the reconnect loop
+
+    /// The harness's own handshake: a sleep that ends while `waitForSleep` reads is not reported as waiting. Taken for
+    /// the next one, it left every later advance a step short, and the test waited for good.
+    func testWaitForSleepSkipsASleepThatEndsWhileItReads() async throws {
+        let clock = RecordingRelayClock()
+        let sleeper = Task {
+            try await clock.sleep(for: .seconds(1))
+            try await clock.sleep(for: .seconds(2))
+        }
+        await clock.waitForSleep(.seconds(1))
+        clock.betweenReads = {
+            clock.betweenReads = nil
+            clock.manual.advance(by: .seconds(1))
+            while clock.sleeps.count < 2 || clock.manual.sleeperCount < 1 { usleep(100) }
+        }
+        let delay = await clock.waitForSleep { _ in true }
+        XCTAssertEqual(delay, .seconds(2))
+        clock.manual.advance(by: .seconds(2))
+        try await sleeper.value
+    }
 
     func testAttestationRetryLaterSpacesTheRedials() async throws {
         let harness = try RelayClientHarness()

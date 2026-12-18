@@ -184,6 +184,8 @@ final class RecordingRelayClock: RelayClock, @unchecked Sendable {
     }
 
     let manual = ManualRelayClock()
+    /// Runs between `settledSleeps`' two reads (a test moves the clock there).
+    var betweenReads: (() -> Void)?
     private let recorded = OSAllocatedUnfairLock(initialState: State())
 
     var sleeps: [Duration] {
@@ -211,9 +213,8 @@ final class RecordingRelayClock: RelayClock, @unchecked Sendable {
     func waitForSleep(where match: @escaping (Duration) -> Bool) async -> Duration {
         var found: Duration?
         await spin {
-            let waiting = self.recorded.withLock { Array($0.waiting.values) }
-            found = waiting.first(where: match)
-            return found != nil && self.manual.sleeperCount >= waiting.count
+            found = self.settledSleeps()?.first(where: match)
+            return found != nil
         }
         return found ?? .zero
     }
@@ -230,9 +231,19 @@ final class RecordingRelayClock: RelayClock, @unchecked Sendable {
     /// Suspends until exactly `count` sleeps of `duration` wait, each registered on the manual clock.
     func waitForSleeps(_ duration: Duration, count: Int) async {
         await spin {
-            let waiting = self.recorded.withLock { Array($0.waiting.values) }
-            return waiting.filter { $0 == duration }.count == count && self.manual.sleeperCount >= waiting.count
+            self.settledSleeps()?.filter { $0 == duration }.count == count
         }
+    }
+
+    /// The sleeps that wait, when each is registered on the manual clock; nil while one is beginning or ending.
+    /// The list and the manual clock's count are read under two locks: between them a resumed sleep can end and the
+    /// next one register, and the count would then vouch for the ended sleep. So the list must not have changed.
+    private func settledSleeps() -> [Duration]? {
+        let before = recorded.withLock { $0 }
+        betweenReads?()
+        let registered = manual.sleeperCount
+        let unchanged = recorded.withLock { $0.nextID == before.nextID && $0.waiting.count == before.waiting.count }
+        return unchanged && registered >= before.waiting.count ? Array(before.waiting.values) : nil
     }
 }
 

@@ -19,6 +19,8 @@ final class ScriptedRelaySocket: RelaySocket, @unchecked Sendable {
         case ok
         case error(Relay_V1_ErrorCode)
         case silent
+        /// `Ok`, once `releaseHeldAnswers()` is called.
+        case held
     }
 
     struct ClosedByClient: Error {}
@@ -37,6 +39,8 @@ final class ScriptedRelaySocket: RelaySocket, @unchecked Sendable {
         /// The request write held by `stuckWrites` (the first one only): only `releaseStuck()` ends it.
         var stuck: [CheckedContinuation<Void, Never>] = []
         var stuckClaimed = false
+        /// Answers withheld by `.held`, sent by `releaseHeldAnswers()`.
+        var heldAnswers: [Relay_V1_Frame] = []
 
         mutating func claimStuck() -> Bool {
             defer { stuckClaimed = true }
@@ -193,6 +197,20 @@ final class ScriptedRelaySocket: RelaySocket, @unchecked Sendable {
         }
     }
 
+    /// Answers withheld now (`.held`).
+    var heldAnswers: Int {
+        state.withLock { $0.heldAnswers.count }
+    }
+
+    /// Sends every withheld answer, in the order the requests came.
+    func releaseHeldAnswers() {
+        let frames = state.withLock { state in
+            defer { state.heldAnswers = [] }
+            return state.heldAnswers
+        }
+        for frame in frames { push(frame) }
+    }
+
     /// Request writes stuck now (`stuckWrites`).
     var stuckCount: Int {
         state.withLock { $0.stuck.count }
@@ -298,7 +316,7 @@ final class ScriptedRelaySocket: RelaySocket, @unchecked Sendable {
             answer = scripted
         }
         switch answer {
-        case .ok:
+        case .ok, .held:
             response.ok = Relay_V1_Ok()
         case .error(let code):
             var error = Relay_V1_Error()
@@ -309,6 +327,10 @@ final class ScriptedRelaySocket: RelaySocket, @unchecked Sendable {
         }
         var frame = Relay_V1_Frame()
         frame.response = response
+        if case .held = answer {
+            state.withLock { $0.heldAnswers.append(frame) }
+            return
+        }
         push(frame)
     }
 
