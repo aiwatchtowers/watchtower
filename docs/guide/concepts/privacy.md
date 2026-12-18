@@ -4,7 +4,7 @@ Watchtower has no account, no cloud service and no analytics of its own. Three t
 
 ## What stays on your Mac
 
-- **All synced data and AI results.** The database lives in `~/.local/share/watchtower/<workspace>/watchtower.db`, encrypted on a new install ([below](#your-database-is-locked-to-this-mac)), next to Memory's notes and the search index. Meeting recordings are in `~/Library/Application Support/Watchtower/recordings`.
+- **All synced data and AI results.** The database lives in `~/.local/share/watchtower/<workspace>/watchtower.db`, encrypted ([below](#your-database-is-locked-to-this-mac)), next to Memory's notes and the search index. Meeting recordings are in `~/Library/Application Support/Watchtower/recordings`.
 - **Sign-ins.** OAuth tokens for Slack, Google, Jira and Linear, and Atlassian API tokens, are stored as separate files in that folder, readable only by your user. Quick Connection secrets are the same, and so are [company setups](../start/company-setup.md) (folder `company/`), which hold your company's app ids and the Google and Atlassian app secrets but no one's sign-in.
 - **Meeting transcription.** Audio is captured and transcribed on the Mac. The speech models are downloaded once, on first use, then run locally. Recording audio is deleted after 30 days (**Settings → Meetings → Delete audio after N days**); transcript text is kept.
 - **Knowledge search.** The index is local; only its image descriptions use AI (below).
@@ -20,18 +20,40 @@ Reset All Data leaves your meeting recordings in `~/Library/Application Support/
 <!-- learn
 id: privacy-database-encrypted
 title: Your database is locked to this Mac
-text: A new Watchtower database is encrypted with a key that stays in this Mac's Keychain, so a copied folder shows nothing.
+text: Watchtower's database is encrypted with a key that stays in this Mac's Keychain, so a copied folder shows nothing.
 area: setup
 level: next
 kind: feature
 since: next
 -->
 
-A database this version creates is encrypted, `watchtower.db` and `agentlog.db` alike. The key lives in this Mac's Keychain, wrapped by the Mac's Secure Enclave: it never leaves the Mac, is not in iCloud, and Watchtower keeps no copy. **Settings → System → Database** says **Encrypted · the key stays on this Mac**.
+Your database is encrypted, `watchtower.db` and `agentlog.db` alike: a new one from the start, one from an earlier version once, at the first launch after the update ([below](#your-existing-database-is-encrypted-once)). The key lives in this Mac's Keychain, wrapped by the Mac's Secure Enclave: it never leaves the Mac, is not in iCloud, and Watchtower keeps no copy. **Settings → System → Database** says **Encrypted · the key stays on this Mac**.
 
 - **What a copy shows.** A copy of the folder on a USB stick, in a synced folder, in a support bundle or made by an agent is ciphertext; `sqlite3` cannot open it either. To look inside on this Mac, use `watchtower db shell` ([Command line](../reference/cli.md#database-and-its-key)).
-- **What it does not cover.** A database created before this version stays unencrypted (**Not encrypted yet.**). Files beside the database, such as logs, recordings and Memory's notes, are as [below](#what-watchtower-keeps-outside-its-database), and copies made earlier, such as backups or folders you copied, keep what they held.
+- **What it does not cover.** Until that first launch, a database from an earlier version stays unencrypted (**Not encrypted yet.**). Files beside the database, such as logs, recordings and Memory's notes, are as [below](#what-watchtower-keeps-outside-its-database), and copies made earlier, such as backups or folders you copied, keep what they held.
 - **Getting it back.** The only way to open the database on another Mac is a **recovery phrase**, and only if you made one. There is no escrow, no iCloud copy and no key file Watchtower writes on its own. A copy of the folder **with** the phrase is readable, so keep the phrase like a password. Without one, a lost key (a new Mac, an erased macOS, a deleted Keychain item) means starting fresh: see [Watchtower can't unlock its database](../troubleshooting/database-cannot-be-unlocked.md).
+
+### Your existing database is encrypted once
+<!-- learn
+id: privacy-existing-database-encrypted
+title: Your existing database gets encrypted
+text: After the update Watchtower encrypts your database once at launch; then delete the unencrypted backups it lists.
+area: setup
+level: next
+kind: feature
+since: next
+-->
+
+The first time the app opens after this update, it encrypts a database an earlier version made. The splash says **Encrypting your database — <size>, <m:ss>** and **This happens once, after this update.** Watchtower writes an encrypted copy, checks it, and swaps it in; the unencrypted file is made unreadable and deleted only after the copy opens with its key.
+
+**Skip for now** appears after 15 seconds: Watchtower opens unencrypted and tries again at the next launch. Once the database is encrypted, older versions of Watchtower can't read it.
+
+When it is done, a notice at the top of the window says **Your database is now encrypted, and its key stays on this Mac. Before you replace this Mac, prepare to move to the new one.** **Prepare to move to a new Mac…** opens the recovery phrase sheet ([Move Watchtower to a new Mac](#move-watchtower-to-a-new-mac)). The notice comes back at each launch until you choose it or close it with ✕.
+
+- **Plaintext backups.** Older unencrypted copies of the database in its folder, such as a `watchtower.db.bak-…` you made, stay readable. The notice lists them (**Older unencrypted copies of your database are still in its folder: …**) and offers **Delete N plaintext backups (<size>)…**, which asks first (**Cancel** is the default) and deletes them from this Mac for good. In a terminal: `watchtower db plaintext-copies` lists them, `watchtower db plaintext-copies --delete <name>` deletes one.
+- **History is not scrubbed.** Time Machine backups made earlier, APFS local snapshots, freed disk blocks and copies of the folder you made keep the unencrypted data they held. To delete Time Machine's copies, see [Watchtower stays out of Time Machine](#watchtower-stays-out-of-time-machine).
+- **When it can't finish**, the app opens unencrypted and a notice says why: not enough free disk space (**… it needs <N> free, <M> available.**), **Some Claude Code sessions started before this update keep the database open; restart them to finish encryption.**, a disk that **can't swap files safely**, or a failure, which it tries again at the next launch (after 3 failed attempts, after the next update).
+- **On a Mac without the app**, run `watchtower db encrypt` once yourself: see [Headless host](../features/headless-host.md#on-a-mac-without-the-app). A Linux host stays unencrypted.
 
 ### The recovery phrase card on Home
 <!-- learn: none -->

@@ -621,7 +621,8 @@ A crash at any point is resumed from the files and the marker (`Inspect`): a `re
 `--restore-plaintext` and `--if-due` both finish the restore before anything else — steps 2–3 again
 while the swap is not done, steps 6–8 after it — and never read the encrypted file at `F.encrypting` as a
 leftover to delete. The exits: 0 `restored`; 1 `not_needed`, `key_works`, `key_unavailable`,
-`copy_damaged`, `refused_under_agent`, `failed`; 3 `daemon_running`; 5 `in_use`; 6 `busy`.
+`copy_damaged`, `orphan_temp` (a plaintext `.encrypting` with no database beside it: the only copy, nothing
+touched), `restore_unfinished`, `refused_under_agent`, `failed`; 3 `daemon_running`; 5 `in_use`; 6 `busy`.
 
 **Why no write is lost.** Restoring sets F aside, so a write into F after the swap would be lost with
 it. Writing F needs its key: SQLCipher refuses every page without it. Step 2 runs under
@@ -647,8 +648,9 @@ The plaintext original exists until the verified encrypted file has taken its na
 data.
 
 - **Rollback:** a binary from before Stage 2 cannot open an encrypted file. Problems in Stage 3 are fixed
-  forward, never by a downgrade. Stage 1 and 2 binaries already carry the SQLCipher engine, so a
-  downgrade to them still opens the file once they have the key. The release notes of the Stage 3
+  forward, never by a downgrade. *Corrected (Stage 3 docs):* a Stage 1 binary carries the SQLCipher
+  engine but no key code, so it cannot open an encrypted file either; older versions of Watchtower
+  cannot read the database once Stage 3 has encrypted it. The release notes of the Stage 3
   version say that older versions cannot read the database. *Refined:* within a run, "rollback" also
   names the swap back of the table above, the only case where the step undoes a swap.
 
