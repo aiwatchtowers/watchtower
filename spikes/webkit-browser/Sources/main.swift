@@ -25,6 +25,8 @@ final class Spike: NSObject, WKNavigationDelegate, WKUIDelegate {
     var navStarted = false
     var navDone = 0
     var dialogs: [String] = []
+    var covers: [NSWindow] = []
+    var direct = false
 
     init(injected: String?) {
         if let src = injected {
@@ -123,7 +125,7 @@ final class Spike: NSObject, WKNavigationDelegate, WKUIDelegate {
         for t in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
             if let e = NSEvent.mouseEvent(with: t, location: p, modifierFlags: [], timestamp: ts,
                                           windowNumber: n, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) {
-                window.sendEvent(e)
+                if direct { if t == .leftMouseDown { web.mouseDown(with: e) } else { web.mouseUp(with: e) } } else { window.sendEvent(e) }
             }
         }
     }
@@ -134,7 +136,7 @@ final class Spike: NSObject, WKNavigationDelegate, WKUIDelegate {
             if let e = NSEvent.keyEvent(with: t, location: .zero, modifierFlags: [], timestamp: ts,
                                         windowNumber: window.windowNumber, context: nil, characters: chars,
                                         charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code) {
-                window.sendEvent(e)
+                if direct { if t == .keyDown { web.keyDown(with: e) } else { web.keyUp(with: e) } } else { window.sendEvent(e) }
             }
         }
     }
@@ -177,10 +179,24 @@ final class Spike: NSObject, WKNavigationDelegate, WKUIDelegate {
             switch c.cmd {
             case "navigate":
                 web.load(URLRequest(url: URL(string: c.url ?? "about:blank")!))
-                let err = await waitNav(timeout: 30)
+                var err: String? = "timeout"
+                for _ in 0..<300 {
+                    try? await Task.sleep(for: .milliseconds(100))
+                    if !web.isLoading {
+                        let rs = try? await web.evaluateJavaScript("document.readyState") as? String
+                        if rs == "complete" { err = nil; break }
+                    }
+                }
                 res = ["url": web.url?.absoluteString ?? "", "title": web.title ?? "", "error": err ?? ""]
             case "snapshot":
                 res = try await js("return __pw.ariaSnapshot(document.body, {mode: 'ai'});")
+            case "probe":
+                res = try await js("""
+                    const t0 = performance.now(); let n = 0;
+                    await new Promise(r => { const f = () => { n++; if (performance.now() - t0 < 1000) requestAnimationFrame(f); else r(); }; requestAnimationFrame(f); setTimeout(r, 1500); });
+                    const t1 = performance.now(); await new Promise(r => setTimeout(r, 100));
+                    return {raf: n, vis: document.visibilityState, t100: Math.round(performance.now() - t1)};
+                    """)
             case "outline":
                 res = try await js("""
                     const vis = el => { const b = el.getBoundingClientRect(); if (b.width < 1 || b.height < 1) return false;
@@ -259,8 +275,34 @@ final class Spike: NSObject, WKNavigationDelegate, WKUIDelegate {
                 res = ["visible": window.isVisible]
             case "offscreen":
                 window.setFrameOrigin(NSPoint(x: -20000, y: -20000))
+                window.canHide = false
                 window.orderFront(nil)
                 res = ["visible": window.isVisible, "onScreen": window.occlusionState.contains(.visible)]
+            case "minimize":
+                window.miniaturize(nil)
+                try? await Task.sleep(for: .milliseconds(2500))
+                res = ["mini": window.isMiniaturized, "occl": window.occlusionState.contains(.visible)]
+            case "apphide":
+                NSApp.hide(nil)
+                try? await Task.sleep(for: .milliseconds(800))
+                res = ["hidden": NSApp.isHidden, "occl": window.occlusionState.contains(.visible)]
+            case "cover":
+                let w = NSWindow(contentRect: window.frame.insetBy(dx: -40, dy: -40), styleMask: [.borderless], backing: .buffered, defer: false)
+                w.backgroundColor = .black
+                w.isOpaque = true
+                w.level = .screenSaver
+                w.orderFrontRegardless()
+                covers.append(w)
+                try? await Task.sleep(for: .milliseconds(2500))
+                res = ["occl": window.occlusionState.contains(.visible)]
+            case "direct":
+                direct = true
+                res = ["direct": true]
+            case "deactivate":
+                let fin = NSWorkspace.shared.runningApplications.first { $0.bundleIdentifier == "com.apple.finder" }
+                fin?.activate()
+                try? await Task.sleep(for: .milliseconds(1500))
+                res = ["active": NSApp.isActive, "key": window.isKeyWindow]
             case "show":
                 window.makeKeyAndOrderFront(nil)
                 res = ["visible": window.isVisible]
