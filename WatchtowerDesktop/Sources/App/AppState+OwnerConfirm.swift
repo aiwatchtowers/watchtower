@@ -1,4 +1,5 @@
 import AppKit
+import GRDB
 import WatchtowerCore
 
 /// The process's one owner-confirm server (AGENT-07, board #568).
@@ -8,12 +9,42 @@ private enum OwnerConfirmHost {
     static var server: OwnerConfirmServer?
 }
 
+/// The process's agent browsers; nil while another app serves them.
+@MainActor
+enum AgentBrowserHome {
+    fileprivate static var attempted = false
+    fileprivate(set) static var host: BrowserHost?
+}
+
 extension AppState {
-    /// The owner-confirm socket, then the session host — both before the
-    /// workbenches: their reattach waits for the session host.
-    func startHostServices(databasePath: String) {
-        startOwnerConfirm(databasePath: databasePath)
+    /// The owner-confirm socket, the agent browser's, then the session host —
+    /// all before the workbenches: their reattach waits for the session host.
+    func startHostServices(dbPool: DatabasePool) {
+        startOwnerConfirm(databasePath: dbPool.path)
+        startAgentBrowser(dbPool: dbPool)
         startSessionHost()
+    }
+
+    /// Serves the agent browser to `watchtower browser`. A second app of the
+    /// same workspace runs none: the commands keep reaching the first. Once per
+    /// process.
+    func startAgentBrowser(dbPool: DatabasePool) {
+        guard !AgentBrowserHome.attempted else { return }
+        AgentBrowserHome.attempted = true
+        let host = BrowserHost(dbPath: dbPool.path, store: BrowserGrantStore(pool: dbPool))
+        do {
+            try host.start()
+            AgentBrowserHome.host = host
+            _ = NotificationCenter.default.addObserver(
+                forName: NSApplication.willTerminateNotification, object: nil, queue: .main
+            ) { _ in
+                MainActor.assumeIsolated { host.stop() }
+            }
+        } catch BrowserSocketServer.ServerError.alreadyServed {
+            BrowserSocketServer.log.notice("agent browser: another Watchtower serves this workspace, this one runs none")
+        } catch {
+            BrowserSocketServer.log.error("agent browser: not started: \(String(describing: error), privacy: .public)")
+        }
     }
 
     /// Serves the workspace's owner-confirm socket (AGENT-07, board #568): an
