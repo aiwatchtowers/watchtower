@@ -149,15 +149,38 @@ final class EncryptionDoneCenterTests: XCTestCase {
         }
     }
 
-    /// No answer line at all: the thrown error's text, the line kept.
-    func testDeleteThatDoesNotRunKeepsTheLineWithTheError() async throws {
-        let cli = FakeCopiesCLI(deletes: [.failure(ProcessEncryptionCLI.Failure.copiesFailed("db plaintext-copies exited 2: boom"))])
-        let center = makeCenter(cli)
-        center.record(EncryptionDone(keyID: "k1", copies: Self.copies))
-        center.deleteCopies()
-        await center.running?.value
-        XCTAssertEqual(center.notice?.deleteError, "db plaintext-copies exited 2: boom")
-        XCTAssertNotNil(center.notice?.copiesLine)
+    /// No sentence from the CLI (not found, a 60 s timeout, a crash or a
+    /// non-zero exit with no answer line, a refusal with no `message`): one
+    /// fixed sentence under the line, the details in the log only, the line
+    /// and its button kept (ask #1303).
+    func testDeleteWithNoCLISentenceShowsTheFixedSentenceAndLogsTheDetails() async throws {
+        let refusal = try JSONDecoder().decode(
+            PlaintextCopiesDeleteAnswer.self, from: Data(#"{"ok":false,"error":"failed"}"#.utf8)
+        )
+        let cases: [(String, Result<PlaintextCopiesDeleteAnswer, any Error>, String)] = [
+            ("not found", .failure(ProcessEncryptionCLI.Failure.cliNotFound), "the watchtower CLI was not found"),
+            ("timeout", .failure(ProcessEncryptionCLI.Failure.copiesFailed("db plaintext-copies timed out after 60 s")),
+             "timed out after 60 s"),
+            ("crash", .failure(ProcessEncryptionCLI.Failure.copiesFailed("db plaintext-copies exited 2: boom")),
+             "exited 2: boom"),
+            ("refusal with no message", .success(refusal), "failed")
+        ]
+        for (name, reply, detail) in cases {
+            logs.clear()
+            let center = makeCenter(FakeCopiesCLI(deletes: [reply]))
+            center.record(EncryptionDone(keyID: "k1", copies: Self.copies))
+            center.deleteCopies()
+            await center.running?.value
+
+            let notice = try XCTUnwrap(center.notice, name)
+            XCTAssertEqual(
+                notice.deleteError, "Watchtower couldn't run the database command. The details are in the log.", name
+            )
+            XCTAssertNotNil(notice.copiesLine, name)
+            XCTAssertNotNil(notice.deleteButton, name)
+            XCTAssertFalse(notice.text.contains(detail) || (notice.copiesLine ?? "").contains(detail), name)
+            XCTAssertTrue(logs.items.contains { $0.contains(detail) }, "\(name): \(logs.items)")
+        }
     }
 
     /// A second Delete while one runs starts nothing.

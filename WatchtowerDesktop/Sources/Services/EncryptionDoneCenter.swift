@@ -17,7 +17,9 @@ final class EncryptionDoneCenter {
     /// The workspace's `dbkey.json`, read at `record` and `refreshCopies`.
     private(set) var sidecar: DatabaseKeySidecar?
     private(set) var copies: [PlaintextCopy] = []
-    /// The last refused or failed delete's sentence.
+    /// The last refused or failed delete's sentence: the CLI's `message`, or
+    /// `DatabaseEncryptionCopy.commandFailedLine` when it gave none (the
+    /// details are logged, never shown; ask #1303).
     private(set) var deleteError: String?
     /// The running delete, kept so tests can await it.
     @ObservationIgnored private(set) var running: Task<Void, Never>?
@@ -106,14 +108,14 @@ final class EncryptionDoneCenter {
             answer = try await cli.deleteCopies(names)
         } catch {
             log("DB plaintext copies not deleted: \(error.localizedDescription)")
-            if pendingKeyID != nil { deleteError = error.localizedDescription }
+            if pendingKeyID != nil { deleteError = DatabaseEncryptionCopy.commandFailedLine }
             return
         }
         guard answer.ok else {
             let code = answer.error ?? .unknown
             log("DB plaintext copies delete refused (\(code.rawValue)): \(answer.message ?? "no message")")
             if pendingKeyID != nil {
-                deleteError = answer.message ?? "db plaintext-copies --delete refused: \(code.rawValue)"
+                deleteError = answer.message ?? DatabaseEncryptionCopy.commandFailedLine
             }
             return
         }

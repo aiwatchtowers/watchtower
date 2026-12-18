@@ -70,6 +70,15 @@ package enum DatabaseEncryptionCopy {
     package static let restoreConfirmButton = "Restore"
     package static let restoringLine = "Restoring…"
 
+    // MARK: - A database command that did not run (ask #1303)
+
+    /// On screen when the restore or the plaintext backups' delete gets no
+    /// sentence from the CLI (it was not found, timed out, crashed, or
+    /// exited without an answer line, or refused without a `message`). The
+    /// details (exit code, stderr, the error) go to the log only.
+    package static let commandFailedLine =
+        "Watchtower couldn't run the database command. The details are in the log."
+
     /// Sizes in the owner's locale, file style (1000-based, as Finder shows),
     /// as compaction's.
     package static func byteText(_ bytes: Int64) -> String {
