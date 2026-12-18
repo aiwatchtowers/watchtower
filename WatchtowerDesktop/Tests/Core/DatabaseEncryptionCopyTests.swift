@@ -30,6 +30,10 @@ final class DatabaseEncryptionCopyTests: XCTestCase {
     func testRestoreText() {
         XCTAssertEqual(DatabaseEncryptionCopy.restoreButton, "Restore Unencrypted Copy…")
         XCTAssertEqual(DatabaseEncryptionCopy.restoringLine, "Restoring…")
+        XCTAssertEqual(
+            DatabaseEncryptionCopy.commandFailedLine,
+            "Watchtower couldn't run the database command. The details are in the log."
+        )
     }
 
     func testNotices() {

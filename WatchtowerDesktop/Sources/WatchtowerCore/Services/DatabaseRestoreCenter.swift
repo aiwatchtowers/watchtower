@@ -14,7 +14,9 @@ package protocol DatabaseRestoreCLI: Sendable {
 /// running survives the screen (AppState owns the center). Done, or the key
 /// opens the file after all (`key_works`), the launch's database steps run
 /// again (`reopen`, Try Again's path); any other refusal or failure keeps
-/// the screen with the CLI's sentence under the buttons. Nothing here
+/// the screen with the CLI's sentence under the buttons, or, when the CLI
+/// gave none, `DatabaseEncryptionCopy.commandFailedLine` (the details are
+/// logged, never shown; ask #1303). Nothing here
 /// writes a file: only Go does.
 @MainActor @Observable
 package final class DatabaseRestoreCenter {
@@ -113,7 +115,7 @@ package final class DatabaseRestoreCenter {
             return
         } catch {
             log("DB restore of the unencrypted copy did not run: \(error.localizedDescription)")
-            errorLine = error.localizedDescription
+            errorLine = DatabaseEncryptionCopy.commandFailedLine
             return
         }
         guard !quitRequested else {
@@ -133,6 +135,6 @@ package final class DatabaseRestoreCenter {
             await reopen()
             return
         }
-        errorLine = answer.message ?? "db encrypt --restore-plaintext refused: \(code.rawValue)"
+        errorLine = answer.message ?? DatabaseEncryptionCopy.commandFailedLine
     }
 }

@@ -17,8 +17,15 @@ final class EncryptionDoneCenter {
     /// The workspace's `dbkey.json`, read at `record` and `refreshCopies`.
     private(set) var sidecar: DatabaseKeySidecar?
     private(set) var copies: [PlaintextCopy] = []
-    /// The last refused or failed delete's sentence.
+    /// The last refused or failed delete's sentence: the CLI's `message`, or
+    /// `DatabaseEncryptionCopy.commandFailedLine` when it gave none (the
+    /// details are logged, never shown; ask #1303).
     private(set) var deleteError: String?
+    /// The last list of the copies failed, with or without a CLI `message`
+    /// (ask #1303): the notice shows `DatabaseEncryptionCopy.commandFailedLine`;
+    /// the details, the message included, are logged only. A new delete
+    /// clears it, so the sentence never shows twice.
+    private(set) var listFailed = false
     /// The running delete, kept so tests can await it.
     @ObservationIgnored private(set) var running: Task<Void, Never>?
     private(set) var isDeleting = false
@@ -48,7 +55,9 @@ final class EncryptionDoneCenter {
     }
 
     var notice: EncryptionDoneNotice? {
-        EncryptionDoneNotice.make(pendingKeyID: pendingKeyID, sidecar: sidecar, copies: copies, deleteError: deleteError)
+        EncryptionDoneNotice.make(
+            pendingKeyID: pendingKeyID, sidecar: sidecar, copies: copies, deleteError: deleteError, listFailed: listFailed
+        )
     }
 
     /// The launch step's `done` (a run that encrypted `watchtower.db`): its
@@ -58,6 +67,7 @@ final class EncryptionDoneCenter {
         defaults.set(done.keyID, forKey: Self.keyIDDefaultsKey)
         setCopies(done.copies)
         deleteError = nil
+        listFailed = false
         sidecar = readSidecar()
         log("DB encryption done: the notice waits for key \(done.keyID) (\(done.copies.count) plaintext copies)")
     }
@@ -84,6 +94,7 @@ final class EncryptionDoneCenter {
         defaults.removeObject(forKey: Self.keyIDDefaultsKey)
         setCopies([])
         deleteError = nil
+        listFailed = false
     }
 
     /// The confirm's Delete: `db plaintext-copies --delete` over the copies
@@ -92,6 +103,7 @@ final class EncryptionDoneCenter {
         guard running == nil, notice != nil, !copies.isEmpty else { return }
         let names = copies.map(\.name)
         deleteError = nil
+        listFailed = false
         isDeleting = true
         running = Task { [weak self] in await self?.delete(names) }
     }
@@ -106,14 +118,14 @@ final class EncryptionDoneCenter {
             answer = try await cli.deleteCopies(names)
         } catch {
             log("DB plaintext copies not deleted: \(error.localizedDescription)")
-            if pendingKeyID != nil { deleteError = error.localizedDescription }
+            if pendingKeyID != nil { deleteError = DatabaseEncryptionCopy.commandFailedLine }
             return
         }
         guard answer.ok else {
             let code = answer.error ?? .unknown
             log("DB plaintext copies delete refused (\(code.rawValue)): \(answer.message ?? "no message")")
             if pendingKeyID != nil {
-                deleteError = answer.message ?? "db plaintext-copies --delete refused: \(code.rawValue)"
+                deleteError = answer.message ?? DatabaseEncryptionCopy.commandFailedLine
             }
             return
         }
@@ -129,8 +141,11 @@ final class EncryptionDoneCenter {
             let listed = try await cli.listCopies()
             guard generation == copiesGeneration, pendingKeyID != nil else { return }
             setCopies(listed)
+            listFailed = false
         } catch {
             log("DB plaintext copies not listed: \(error.localizedDescription)")
+            guard generation == copiesGeneration, pendingKeyID != nil else { return }
+            listFailed = true
         }
     }
 

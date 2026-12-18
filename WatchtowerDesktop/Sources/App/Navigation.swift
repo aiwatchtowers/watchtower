@@ -256,6 +256,12 @@ struct EncryptionDoneNoticeView: View {
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                if let listError = notice.listError {
+                    Text(listError)
+                        .font(.caption)
+                        .foregroundStyle(Tone.error)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 if let deleteError = notice.deleteError {
                     Text(deleteError)
                         .font(.caption)

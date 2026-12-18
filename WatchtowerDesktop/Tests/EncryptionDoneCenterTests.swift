@@ -58,6 +58,44 @@ final class EncryptionDoneCenterTests: XCTestCase {
         XCTAssertEqual(cli.listCalls, 1)
     }
 
+    /// A relaunch whose list fails (not found, the 60 s timeout, a crash or a
+    /// non-zero exit with no answer line, or a refusal line carrying the
+    /// CLI's `message`): the notice shows the fixed sentence, the details,
+    /// the CLI's message included, only in the log (ask #1303). A list that then succeeds, even with no copies,
+    /// drops it; an empty list says nothing.
+    func testListThatDoesNotRunShowsTheFixedSentenceAndLogsTheDetails() async throws {
+        let cases: [(String, any Error, String)] = [
+            ("not found", ProcessEncryptionCLI.Failure.cliNotFound, "the watchtower CLI was not found"),
+            ("timeout", ProcessEncryptionCLI.Failure.copiesFailed("db plaintext-copies timed out after 60 s"),
+             "timed out after 60 s"),
+            ("crash", ProcessEncryptionCLI.Failure.copiesFailed("db plaintext-copies exited 2: boom"), "exited 2: boom"),
+            // `listCopies` turns a refusal line's `message` into this error.
+            ("refusal with a message",
+             ProcessEncryptionCLI.Failure.copiesFailed("read the workspace folder: permission denied"),
+             "permission denied")
+        ]
+        for (name, error, detail) in cases {
+            logs.clear()
+            defaults.set("k1", forKey: EncryptionDoneCenter.keyIDDefaultsKey)
+            let cli = FakeCopiesCLI(lists: [.failure(error), .success([])])
+            let center = makeCenter(cli)
+            await center.refreshCopies()
+
+            let notice = try XCTUnwrap(center.notice, name)
+            XCTAssertEqual(
+                notice.listError, "Watchtower couldn't run the database command. The details are in the log.", name
+            )
+            XCTAssertNil(notice.copiesLine, name)
+            XCTAssertNil(notice.deleteError, name)
+            XCTAssertFalse([notice.text, notice.listError ?? ""].contains { $0.contains(detail) }, name)
+            XCTAssertTrue(logs.items.contains { $0.contains(detail) }, "\(name): \(logs.items)")
+
+            await center.refreshCopies()
+            XCTAssertNil(center.notice?.listError, "\(name): an empty list says nothing")
+            XCTAssertNil(center.notice?.copiesLine, name)
+        }
+    }
+
     /// No stored key, no CLI: an ordinary launch spawns nothing.
     func testRefreshWithNoStoredKeyRunsNothing() async {
         let cli = FakeCopiesCLI(lists: [.success(Self.copies)])
@@ -149,15 +187,70 @@ final class EncryptionDoneCenterTests: XCTestCase {
         }
     }
 
-    /// No answer line at all: the thrown error's text, the line kept.
-    func testDeleteThatDoesNotRunKeepsTheLineWithTheError() async throws {
-        let cli = FakeCopiesCLI(deletes: [.failure(ProcessEncryptionCLI.Failure.copiesFailed("db plaintext-copies exited 2: boom"))])
+    /// No sentence from the CLI (not found, a 60 s timeout, a crash or a
+    /// non-zero exit with no answer line, a refusal with no `message`): one
+    /// fixed sentence under the line, the details in the log only, the line
+    /// and its button kept (ask #1303).
+    func testDeleteWithNoCLISentenceShowsTheFixedSentenceAndLogsTheDetails() async throws {
+        let refusal = try JSONDecoder().decode(
+            PlaintextCopiesDeleteAnswer.self, from: Data(#"{"ok":false,"error":"failed"}"#.utf8)
+        )
+        let cases: [(String, Result<PlaintextCopiesDeleteAnswer, any Error>, String)] = [
+            ("not found", .failure(ProcessEncryptionCLI.Failure.cliNotFound), "the watchtower CLI was not found"),
+            ("timeout", .failure(ProcessEncryptionCLI.Failure.copiesFailed("db plaintext-copies timed out after 60 s")),
+             "timed out after 60 s"),
+            ("crash", .failure(ProcessEncryptionCLI.Failure.copiesFailed("db plaintext-copies exited 2: boom")),
+             "exited 2: boom"),
+            ("refusal with no message", .success(refusal), "failed")
+        ]
+        for (name, reply, detail) in cases {
+            logs.clear()
+            let center = makeCenter(FakeCopiesCLI(deletes: [reply]))
+            center.record(EncryptionDone(keyID: "k1", copies: Self.copies))
+            center.deleteCopies()
+            await center.running?.value
+
+            let notice = try XCTUnwrap(center.notice, name)
+            XCTAssertEqual(
+                notice.deleteError, "Watchtower couldn't run the database command. The details are in the log.", name
+            )
+            XCTAssertNotNil(notice.copiesLine, name)
+            XCTAssertNotNil(notice.deleteButton, name)
+            XCTAssertFalse(notice.text.contains(detail) || (notice.copiesLine ?? "").contains(detail), name)
+            XCTAssertTrue(logs.items.contains { $0.contains(detail) }, "\(name): \(logs.items)")
+        }
+    }
+
+    /// A delete whose follow-up list fails leaves copies and the list's
+    /// sentence; a new delete drops that sentence when it starts, so a
+    /// second failure shows the fixed sentence once, not twice (ask #1303).
+    func testNewDeleteClearsTheListSentence() async throws {
+        let partial = try JSONDecoder().decode(
+            PlaintextCopiesDeleteAnswer.self, from: Data(#"{"ok":true,"deleted":["watchtower.db.bak-20260101"]}"#.utf8)
+        )
+        let refusal = try JSONDecoder().decode(
+            PlaintextCopiesDeleteAnswer.self, from: Data(#"{"ok":false,"error":"failed"}"#.utf8)
+        )
+        let cli = FakeCopiesCLI(
+            deletes: [.success(partial), .success(refusal)],
+            lists: [.failure(ProcessEncryptionCLI.Failure.cliNotFound)]
+        )
         let center = makeCenter(cli)
         center.record(EncryptionDone(keyID: "k1", copies: Self.copies))
+
         center.deleteCopies()
         await center.running?.value
-        XCTAssertEqual(center.notice?.deleteError, "db plaintext-copies exited 2: boom")
-        XCTAssertNotNil(center.notice?.copiesLine)
+        let afterList = try XCTUnwrap(center.notice)
+        XCTAssertEqual(afterList.copiesLine, DatabaseEncryptionCopy.copiesLine(names: ["watchtower.db.old"]))
+        XCTAssertEqual(afterList.listError, DatabaseEncryptionCopy.commandFailedLine)
+
+        center.deleteCopies()
+        XCTAssertNil(center.notice?.listError, "a new delete drops the list's sentence")
+        await center.running?.value
+        let notice = try XCTUnwrap(center.notice)
+        XCTAssertNil(notice.listError)
+        XCTAssertEqual(notice.deleteError, DatabaseEncryptionCopy.commandFailedLine)
+        XCTAssertNotNil(notice.copiesLine)
     }
 
     /// A second Delete while one runs starts nothing.
