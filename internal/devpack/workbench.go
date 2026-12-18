@@ -33,6 +33,10 @@ const (
 	// WorkbenchSkillName is the skill's directory name inside the workbench
 	// folder's .claude/skills and the frontmatter name it carries.
 	WorkbenchSkillName = "watchtower-workbench"
+	// BrowserSkillName is the agent browser's skill (agent browser §12): a
+	// third skill beside the core and the preset, installed whatever the
+	// preset is, with the allow line that lets the agent run its CLI.
+	BrowserSkillName = "watchtower-browser"
 	// WorkbenchMCPServerName is the name the workbench's MCP server is
 	// registered under in Claude Code's local scope for the folder.
 	WorkbenchMCPServerName = "watchtower-workbench"
@@ -60,6 +64,7 @@ var (
 var workbenchExcludeLines = []string{
 	".claude/skills/" + WorkbenchSkillName + "/",
 	flowExcludeLine,
+	".claude/skills/" + BrowserSkillName + "/",
 	".claude/settings.local.json",
 }
 
@@ -121,6 +126,12 @@ type WorkbenchInstallReport struct {
 	Flow             SkillStatus
 	SingleFileLayout bool
 
+	// Browser is what became of the watchtower-browser skill: installed,
+	// updated, unchanged, or drifted/foreign (the owner's, kept).
+	// BrowserPermissionChanged: its allow line was added or repaired.
+	Browser                  SkillStatus
+	BrowserPermissionChanged bool
+
 	HookChanged bool
 	// CleanupPermissionChanged: the cleanup allow rule (PROJ-04, session
 	// cleanup §10) was added or repaired; reported apart from the hooks.
@@ -158,6 +169,10 @@ type WorkbenchStatus struct {
 	// CleanupPermission: the permissions.allow rule letting the agent run
 	// `watchtower workbench cleanup` (PROJ-04, session cleanup §10).
 	CleanupPermission bool
+	// Browser is the watchtower-browser skill's state; BrowserPermission
+	// says its allow line is in settings.local.json.
+	Browser           SkillStatus
+	BrowserPermission bool
 	MCP               bool // CurrentMCP || LegacyMCP
 	ClaudeFound       bool
 
@@ -197,6 +212,25 @@ func WorkbenchGuide() []byte { return workbenchGuide }
 // the pack.
 func workbenchSkill() Skill {
 	name, body := WorkbenchSkill()
+	sum := sha256.Sum256(body)
+	return Skill{Name: name, Content: string(body), SHA256: hex.EncodeToString(sum[:])}
+}
+
+// BrowserSkill returns the embedded watchtower-browser skill. The chat copy
+// (internal/skills/shipped/watchtower-browser/SKILL.md) holds the same bytes.
+func BrowserSkill() (name string, body []byte) {
+	b, err := workbenchSkillFS.ReadFile(path.Join("workbenchskill", BrowserSkillName, "SKILL.md"))
+	if err != nil {
+		// An embed failure is a build-time defect, not a runtime condition.
+		panic("devpack: reading embedded browser skill: " + err.Error())
+	}
+	return BrowserSkillName, b
+}
+
+// browserSkill wraps BrowserSkill in the pack's Skill shape: the same DEV-04
+// decision and PROJ-04 ownership rules as the other two skills, no overlay.
+func browserSkill() Skill {
+	name, body := BrowserSkill()
 	sum := sha256.Sum256(body)
 	return Skill{Name: name, Content: string(body), SHA256: hex.EncodeToString(sum[:])}
 }
@@ -324,12 +358,15 @@ func InstallWorkbench(ctx context.Context, o WorkbenchInstallOptions) (Workbench
 func installWorkbenchFiles(ctx context.Context, o WorkbenchInstallOptions, rep *WorkbenchInstallReport, hadLegacyHooks bool) []error {
 	var errs []error
 	var err error
-	if err = skillDirsInside(o.Folder, o.skillsDir(), o.coreSkill(), o.flowSkill(), legacySkill()); err != nil {
+	if err = skillDirsInside(o.Folder, o.skillsDir(), o.coreSkill(), o.flowSkill(), browserSkill(), legacySkill()); err != nil {
 		errs = append(errs, err)
 	} else {
 		var pairErrs []error
 		rep.Skill, rep.Flow, rep.SingleFileLayout, pairErrs = installSkillPair(o.skillsDir(), o)
 		errs = append(errs, pairErrs...)
+		if rep.Browser, err = installSkill(o.skillsDir(), browserSkill()); err != nil {
+			errs = append(errs, err)
+		}
 		if rep.LegacySkill, err = removeSkill(o.skillsDir(), legacySkill()); err != nil {
 			errs = append(errs, err)
 		}
@@ -340,6 +377,11 @@ func installWorkbenchFiles(ctx context.Context, o WorkbenchInstallOptions, rep *
 	var hookErr error
 	if rep.HookChanged, rep.CleanupPermissionChanged, hookErr = installWorkbenchHooks(o); hookErr != nil {
 		errs = append(errs, hookErr)
+	}
+	// The allow line goes in whatever became of the skill; a malformed file
+	// is already reported by the hook step.
+	if rep.BrowserPermissionChanged, err = InstallBrowserPermission(o.Folder, o.Bin); err != nil && !bothMalformed(hookErr, err) {
+		errs = append(errs, err)
 	}
 	if hadLegacyHooks {
 		stillLegacy, err := HasLegacyHooks(o.Folder, o.WorkbenchID)
@@ -402,6 +444,9 @@ func removeWorkbenchSettings(o WorkbenchInstallOptions) []error {
 	if _, err := RemoveCleanupPermission(o.Folder); err != nil && !bothMalformed(startErr, err) && !refusedFileReported(errs, err) {
 		errs = append(errs, err)
 	}
+	if _, err := RemoveBrowserPermission(o.Folder); err != nil && !bothMalformed(startErr, err) && !refusedFileReported(errs, err) {
+		errs = append(errs, err)
+	}
 	return errs
 }
 
@@ -424,11 +469,11 @@ func refusedFileReported(reported []error, err error) bool {
 // and the pre-rename one —, unless the skills directory leads outside the
 // folder: then nothing is removed and that refusal is returned (PROJ-04).
 func removeWorkbenchSkills(o WorkbenchInstallOptions) error {
-	if err := skillDirsInside(o.Folder, o.skillsDir(), o.coreSkill(), o.flowSkill(), legacySkill()); err != nil {
+	if err := skillDirsInside(o.Folder, o.skillsDir(), o.coreSkill(), o.flowSkill(), browserSkill(), legacySkill()); err != nil {
 		return err
 	}
 	var errs []error
-	for _, s := range []Skill{o.coreSkill(), o.flowSkill(), legacySkill()} {
+	for _, s := range []Skill{o.coreSkill(), o.flowSkill(), browserSkill(), legacySkill()} {
 		if _, err := removeSkill(o.skillsDir(), s); err != nil {
 			errs = append(errs, err)
 		}
@@ -452,6 +497,9 @@ func StatusWorkbench(ctx context.Context, o WorkbenchInstallOptions) (WorkbenchS
 		errs = append(errs, err)
 	} else if o.OverlaysUnread {
 		ps.Skill = keptState(ps.Skill)
+	}
+	if ps.Browser, err = statusSkill(o.skillsDir(), browserSkill()); err != nil {
+		errs = append(errs, err)
 	}
 	if ps.LegacySkill, err = statusLegacySkill(o.skillsDir()); err != nil {
 		errs = append(errs, err)
@@ -526,6 +574,9 @@ func statusHooks(o WorkbenchInstallOptions, ps *WorkbenchStatus) []error {
 		errs = append(errs, err)
 	}
 	if ps.CleanupPermission, err = HasCleanupPermission(o.Folder); err != nil && !bothMalformed(startErr, err) {
+		errs = append(errs, err)
+	}
+	if ps.BrowserPermission, err = HasBrowserPermission(o.Folder); err != nil && !bothMalformed(startErr, err) {
 		errs = append(errs, err)
 	}
 	// Its only possible failure is the malformed file already reported above.
