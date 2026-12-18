@@ -291,19 +291,24 @@ final class BrowserHostReplaceTests: XCTestCase {
 
     func testRefusedCookiesAreCountedInTheLogWithoutNames() async throws {
         let start = Date()
+        // A line break in the value makes it invalid; it has a name all the same.
         let refused = cookie
-            .replacingOccurrences(of: #""name":"a""#, with: #""name":"""#)
-            .replacingOccurrences(of: #""value":"v""#, with: #""value":"sekret""#)
+            .replacingOccurrences(of: #""name":"a""#, with: #""name":"login-id""#)
+            .replacingOccurrences(of: #""value":"v""#, with: #""value":"sekret\nrest""#)
         _ = try await installed("allowed.example.com", cookies: "\(refused),\(refused),\(cookie)")
         let left = await cookies()
         XCTAssertEqual(left, ["a=v"])
+        XCTAssertEqual(invalidCookies, [2])
         let log = try OSLogStore(scope: .currentProcessIdentifier)
         let ours = NSPredicate(format: "category == 'agent-browser'")
         let lines = try log.getEntries(at: log.position(date: start), matching: ours).map(\.composedMessage)
-        // Asked at the source: the system drops the lines of a process that logs as
-        // much as a long run of WebKit tests does.
-        XCTAssertEqual(invalidCookies, [2])
-        XCTAssertFalse(lines.contains { $0.contains("sekret") })
+        // The system drops every line of a process that logs as much as a long run of
+        // WebKit tests does.
+        try XCTSkipIf(lines.isEmpty, "the count is right; the system kept no log line to look at")
+        XCTAssertTrue(lines.contains("agent browser: cookies not installed, not valid: 2"), "\(lines)")
+        for secret in ["login-id", "sekret"] {
+            XCTAssertFalse(lines.contains { $0.contains(secret) }, "\(secret) is in the log")
+        }
     }
 
     // MARK: - A folder the disk does not let go

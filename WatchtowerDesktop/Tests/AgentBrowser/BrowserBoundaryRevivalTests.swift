@@ -124,21 +124,44 @@ final class BrowserBoundaryRevivalTests: XCTestCase {
         }
     }
 
-    func testGoingForwardRevivesNoFrame() async throws {
+    /// The page shown is loaded again as a new entry, so WebKit drops those after
+    /// it: no step forward is left to the framed page.
+    func testCloseLeavesNoForwardEntryToTheFramedPage() async throws {
         try await openSignin()
         try await page.show("/first", counter)
         try await page.show("/start", framed)
         await socketOpens()
         page.view.goBack()
         await page.shown("http://allowed.example.com/first")
+        XCTAssertEqual(page.view.backForwardList.forwardItem?.url.absoluteString, start, "there is one before the close")
         try await page.boundary.setSigninOpen(false)
         await page.shown("http://allowed.example.com/first")
+        XCTAssertFalse(page.view.canGoForward)
+        XCTAssertEqual(page.view.backForwardList.forwardList.map(\.url), [])
+        try await assertFrameIsDead(requests: frameRequests())
+    }
+
+    /// The framed page was left for another before the close; its entry is reached
+    /// by a step forward, from the page before it.
+    func testGoingForwardToTheFramedPageRevivesNoFrame() async throws {
+        try await openSignin()
+        try await page.show("/first", counter)
+        try await page.show("/start", framed)
+        await socketOpens()
+        let framedEntry = try XCTUnwrap(page.view.backForwardList.currentItem)
+        try await page.show("/next", counter)
+        try await page.boundary.setSigninOpen(false)
+        await page.shown("http://allowed.example.com/next")
         let before = frameRequests()
-        // The page that was loaded again is a new entry, and those after it went.
-        if page.view.canGoForward {
-            page.view.goForward()
-            await page.shown(start)
-        }
+
+        let first = try XCTUnwrap(page.view.backForwardList.backList.first { $0.url.path() == "/first" })
+        page.view.go(to: first)
+        await page.shown("http://allowed.example.com/first")
+        XCTAssertTrue(page.view.canGoForward)
+        XCTAssertTrue(page.view.backForwardList.forwardItem === framedEntry, "the next step is the framed page as it was left")
+        page.view.goForward()
+        await page.shown(start)
+        XCTAssertTrue(page.view.backForwardList.currentItem === framedEntry)
         try await assertFrameIsDead(requests: before)
     }
 
@@ -173,8 +196,9 @@ final class BrowserBoundaryRevivalTests: XCTestCase {
             await eventually("it is on its way") { page.proxy.requests.contains("GET " + next) }
             try await page.boundary.setSigninOpen(false)
             await socketEnds()
-            page.proxy.release()
+            // First: a request after the release must not be held.
             page.proxy.serve(next, .html(counter))
+            page.proxy.release()
             await eventually("a page is there") { !page.view.isLoading }
             XCTAssertEqual(page.proxy.openSockets, [])
         }
@@ -212,24 +236,28 @@ final class BrowserBoundaryRevivalTests: XCTestCase {
 
     /// A page too busy to leave does not keep its worker.
     func testBusyPageEndsHoweverTheSigninDoes() async throws {
+        // Once the socket is open the page asks for /busy and waits for the answer,
+        // then loops, all in one turn: from that request on it handles nothing.
         let busy = """
-            <script>new Worker(URL.createObjectURL(new Blob(["new WebSocket('ws://login.example.net/socket')"])))
-            setTimeout(() => { for (;;) {} }, 1000)</script>
+            <script>const w = new Worker(URL.createObjectURL(new Blob([
+                "new WebSocket('ws://login.example.net/socket').onopen = () => postMessage(1)"])))
+            w.onmessage = () => { const x = new XMLHttpRequest(); x.open('GET', '/busy', false); x.send(); for (;;) {} }</script>
             """
         for ends in ["wheel", "grant", "close"] {
             try await openSignin()
             page.proxy.serve("allowed.example.com/start", .html(busy))
+            let asked = page.proxy.requests.count
             try page.go(start)
+            await eventually("the page is busy") { page.proxy.requests.dropFirst(asked).contains("GET allowed.example.com/busy") }
             await socketOpens()
             let old = page.view
-            try await Task.sleep(for: .milliseconds(1200))
             page.proxy.serve("allowed.example.com/start", .html("start"))
             switch ends {
             case "wheel": try await page.boundary.setSigninOpen(false)
             case "grant": try await page.install([BoundaryFixture.allowed])
             default: page.instance.close(.init(.closed, "stop"))
             }
-            await socketEnds()
+            await eventually("the socket is gone after \(ends)") { page.proxy.openSockets.isEmpty }
             withExtendedLifetime(old) {}
         }
     }
