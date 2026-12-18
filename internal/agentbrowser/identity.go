@@ -28,6 +28,18 @@ const (
 // MsgNoIdentity is the refusal of a call from anywhere else.
 const MsgNoIdentity = "run this from a Watchtower session or chat"
 
+// BigChat reports whether a chat on surface with contextType ("" = none) is
+// the big chat, the only chat with the browser (owner's ask #2763). The
+// target chat and the chats embedded elsewhere, which run on main with a
+// context type, have none.
+func BigChat(surface, contextType string) bool {
+	return surface == "main" && contextType == ""
+}
+
+// MsgBigChatOnly is the refusal of a call from a chat that has no browser
+// (BigChat).
+const MsgBigChatOnly = "the agent browser works only in the main AI Chat and in workbench sessions, not in this chat"
+
 // The instance key prefixes (browser_grants.instance_key).
 const (
 	sessionKeyPrefix = "session:"
@@ -49,9 +61,10 @@ func parseKey(key string) (sessionID, conversationID int64, err error) {
 
 // ResolveKey is the caller's browser key, "session:N" (the terminal session
 // SessionEnv names, TerminalSession's rule) or "chat:N" (the conversation
-// ChatEnv names, chatCaller's rule), and its workbench (0 for a chat on
-// none). No trusted caller is an *browserwire.Error (unknown_key,
-// MsgNoIdentity); a failed read is its own error.
+// ChatEnv names, chatCaller's rule), and its workbench (0 for a chat). No
+// trusted caller is an *browserwire.Error (unknown_key, MsgNoIdentity), and
+// so is a chat without the browser (ChatKey); a failed read is its own
+// error.
 func ResolveKey(ctx context.Context, d *db.DB, getenv func(string) string, cwd string) (key string, workbenchID int64, err error) {
 	session, wb, err := TerminalSession(ctx, d, getenv, cwd)
 	if err != nil {
@@ -65,9 +78,29 @@ func ResolveKey(ctx context.Context, d *db.DB, getenv func(string) string, cwd s
 		return "", 0, fmt.Errorf("reading the calling chat: %w", err)
 	}
 	if conv > 0 {
-		return chatKeyPrefix + strconv.FormatInt(conv, 10), wb, nil
+		if key, err = ChatKey(d, conv); err != nil {
+			return "", 0, err
+		}
+		return key, wb, nil
 	}
 	return "", 0, &browserwire.Error{Code: browserwire.CodeUnknownKey, Message: MsgNoIdentity}
+}
+
+// ChatKey is conversation id's browser key. By its stored row a conversation
+// with a context type has none (BigChat; MsgBigChatOnly), nor has one that
+// is gone (MsgNoIdentity): both unknown_key.
+func ChatKey(d *db.DB, id int64) (string, error) {
+	chat, err := d.GetChatConversation(id)
+	if err != nil {
+		return "", err
+	}
+	if chat == nil {
+		return "", &browserwire.Error{Code: browserwire.CodeUnknownKey, Message: MsgNoIdentity}
+	}
+	if !BigChat("main", chat.ContextType) {
+		return "", &browserwire.Error{Code: browserwire.CodeUnknownKey, Message: MsgBigChatOnly}
+	}
+	return chatKeyPrefix + strconv.FormatInt(id, 10), nil
 }
 
 // chatCaller is the conversation ChatEnv names and its workbench (0 =

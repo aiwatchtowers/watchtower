@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -23,11 +24,14 @@ import (
 )
 
 // claudeChatServer is the watchtower entry of the mcp-config a Claude chat
-// on surface starts with.
-func claudeChatServer(t *testing.T, surface string) (args []string, timeout time.Duration) {
+// of conv on surface starts with.
+func claudeChatServer(t *testing.T, surface string, conv db.ChatConversation) (args []string, timeout time.Duration) {
 	t.Helper()
-	opts := claudeSessionOptions(sessionWiring{cfg: &config.Config{}, dbPath: "/tmp/wt.db", conv: &db.ChatConversation{},
-		mcpArgs: []string{"--chat", "--surface", surface}}, nil)
+	prev := aiSessionFlagSurface
+	aiSessionFlagSurface = surface
+	t.Cleanup(func() { aiSessionFlagSurface = prev })
+	opts := claudeSessionOptions(sessionWiring{cfg: &config.Config{}, dbPath: "/tmp/wt.db", conv: &conv,
+		mcpArgs: sessionMCPArgs(surface, &conv, "/tmp/turn", 0)}, nil)
 	var got struct {
 		Servers map[string]struct {
 			Args    []string `json:"args"`
@@ -39,9 +43,10 @@ func claudeChatServer(t *testing.T, surface string) (args []string, timeout time
 	return s.Args, time.Duration(s.Timeout) * time.Millisecond
 }
 
-// A Claude chat on main or target is offered browser_request; a Codex chat,
-// which has no shell for `watchtower browser`, and the other surfaces are
-// not.
+// Owner's ask #2763: of the chats only the big one (surface main, no context
+// type) is offered browser_request, and only when it is Claude's: a Codex
+// chat has no shell for `watchtower browser`. The server refuses the flag's
+// offer to any other chat on its own too.
 func TestBrowserRequestListedForClaudeChatsOnly(t *testing.T) {
 	listed := func(t *testing.T, args []string) bool {
 		t.Helper()
@@ -55,6 +60,10 @@ func TestBrowserRequestListedForClaudeChatsOnly(t *testing.T) {
 				mcpFlagChatBrowser = true
 			case "--surface":
 				mcpFlagSurface = args[i+1]
+			case "--context-type":
+				mcpFlagContextType = args[i+1]
+			case "--context-id":
+				mcpFlagContextID = args[i+1]
 			}
 		}
 		database := openMCPTestDB(t)
@@ -64,15 +73,35 @@ func TestBrowserRequestListedForClaudeChatsOnly(t *testing.T) {
 		assert.False(t, names[db.BrowserGrantCardTool], "a card is no tool of the chat")
 		return names[tools.BrowserRequestTool]
 	}
-	for surface, want := range map[string]bool{"main": true, "target": true, tools.AutomationEditorSurface: false} {
-		t.Run("claude "+surface, func(t *testing.T) {
-			args, _ := claudeChatServer(t, surface)
-			assert.Equal(t, want, listed(t, args))
+	for _, tc := range []struct {
+		surface, contextType string
+		want                 bool
+	}{
+		{"main", "", true},
+		{"main", "idea", false},
+		{"main", "owner_ask_explain", false},
+		{"main", "code_question", false},
+		{"target", "target", false},
+		{"target", "", false},
+		{tools.AutomationEditorSurface, "automation", false},
+		{tools.AutomationEditorSurface, "", false},
+	} {
+		conv := db.ChatConversation{ContextType: tc.contextType}
+		if tc.contextType != "" {
+			conv.ContextID = "7"
+		}
+		t.Run("claude "+tc.surface+" "+tc.contextType, func(t *testing.T) {
+			args, _ := claudeChatServer(t, tc.surface, conv)
+			assert.Equal(t, tc.want, slices.Contains(args, "--chat-browser"), args)
+			assert.Equal(t, tc.want, listed(t, args))
+		})
+		t.Run("server told --chat-browser "+tc.surface+" "+tc.contextType, func(t *testing.T) {
+			assert.Equal(t, tc.want, listed(t, append(sessionMCPArgs(tc.surface, &conv, "/tmp/turn", 0), "--chat-browser")))
 		})
 	}
 	t.Run("claude without the chat built-ins", func(t *testing.T) {
 		ai.SetChatBuiltinsForTest(t, false)
-		args, _ := claudeChatServer(t, "main")
+		args, _ := claudeChatServer(t, "main", db.ChatConversation{})
 		assert.False(t, listed(t, args), "no shell, no browser")
 	})
 	t.Run("codex", func(t *testing.T) {
@@ -95,7 +124,7 @@ func TestBrowserRequestListedForClaudeChatsOnly(t *testing.T) {
 // Claude Code must not give the call up before the owner's card does.
 func TestChatMCPConfig_OutlivesTheOwnersCard(t *testing.T) {
 	assert.Equal(t, chat.GateApprovalTimeout, browserRequestDeps(true).ChatWait)
-	_, timeout := claudeChatServer(t, "main")
+	_, timeout := claudeChatServer(t, "main", db.ChatConversation{})
 	assert.Greater(t, timeout, chat.GateApprovalTimeout)
 }
 
@@ -141,6 +170,55 @@ func TestBrowserVerbs_ChatLoginFilesACard(t *testing.T) {
 	assert.Equal(t, db.BrowserSigninCardTool, tool)
 	assert.Contains(t, args, key)
 	assert.Equal(t, "pending", status)
+}
+
+// Owner's ask #2763: a chat with a context type has no browser. Its verbs are
+// refused before the Desktop hears of them and leave no row, though a grant
+// for that chat is on file, and the words say where the browser works.
+func TestBrowserVerbs_ChatWithAContextIsRefused(t *testing.T) {
+	for _, contextType := range []string{"target", "idea", "code_question"} {
+		t.Run(contextType, func(t *testing.T) {
+			database, _, _, desk := browserVerbFixture(t)
+			ctx := context.Background()
+			res, err := database.Exec(`INSERT INTO chat_conversations (title, context_type, context_id, created_at, updated_at) VALUES ('c', ?, '7', 1, 1)`, contextType)
+			require.NoError(t, err)
+			conv, err := res.LastInsertId()
+			require.NoError(t, err)
+			t.Setenv(agentbrowser.SessionEnv, "")
+			t.Setenv(agentbrowser.ChatEnv, strconv.FormatInt(conv, 10))
+			file, err := chatdir.DatabaseFile(database)
+			require.NoError(t, err)
+			wb, err := database.ChatWorkbenchFor(conv)
+			require.NoError(t, err)
+			place, _, err := chatdir.Place(ctx, database, file, conv, wb)
+			require.NoError(t, err)
+			require.NoError(t, os.MkdirAll(place, 0o700))
+			t.Chdir(place)
+			g, _, err := database.FileBrowserGrantCard(db.AgentAction{Surface: "main", ConversationID: conv, ArgsJSON: "{}"},
+				db.BrowserGrant{InstanceKey: "chat:" + strconv.FormatInt(conv, 10), InstanceID: "inst-a", Domains: []string{"example.com"}, CreatedAt: db.BrowserStamp(time.Now())})
+			require.NoError(t, err)
+			won, err := database.SetBrowserGrantDecision(ctx, g.ID, []string{"example.com"}, "none", time.Now().Add(-time.Hour))
+			require.NoError(t, err)
+			require.True(t, won)
+			desk.Answer(browserwire.CmdOpen, map[string]any{"url": "https://example.com/", "title": "Example Domain"})
+			desk.Answer(browserwire.CmdLoginState, map[string]string{"state": "none"})
+			desk.On(browserwire.CmdLoginOpen, func(raw json.RawMessage) (any, *browserwire.Error) { return raw, nil })
+			rows := func() (n int) {
+				require.NoError(t, database.QueryRow(`SELECT (SELECT COUNT(*) FROM browser_grants) + (SELECT COUNT(*) FROM agent_actions)
+					+ (SELECT COUNT(*) FROM browser_audit)`).Scan(&n))
+				return n
+			}
+			before := rows()
+			for _, verb := range [][]string{{"open", "https://example.com/"}, {"login", "example.com"}, {"read"}} {
+				out, err := runBrowserCmd(t, verb...)
+				require.ErrorContains(t, err, "only in the main AI Chat and in workbench sessions", "%v %s", verb, out)
+				assert.NotContains(t, err.Error(), tools.BrowserRequestTool, verb)
+				assert.Equal(t, 1, exitCodeOf(err), "nothing for the agent to fix: %v", verb)
+			}
+			assert.Zero(t, desk.Dials())
+			assert.Equal(t, before, rows())
+		})
+	}
 }
 
 // BROWSER-04: the owner's `watchtower actions approve` marks the answer to a

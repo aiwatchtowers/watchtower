@@ -74,7 +74,7 @@ func TestBrowserRequestTool_Surfaces(t *testing.T) {
 		assert.Equal(t, AccessRead, tool.Access)
 		assert.False(t, tool.AcceptsWorkbenchArg)
 		for _, s := range append(AllChatSurfaces(), WorkbenchSurface, AutomationSurface, SurfaceWatchman, SurfaceInboxTuning) {
-			want := s == WorkbenchSurface || chats && (s == "main" || s == "target")
+			want := s == WorkbenchSurface || chats && s == "main"
 			names := map[string]bool{}
 			for _, l := range reg.List(s) {
 				names[l.Name] = true
@@ -163,7 +163,8 @@ func TestBrowserRequestTool_ChatFilesTheCard(t *testing.T) {
 }
 
 // Wrong arguments, a chat the registry does not offer the tool to, a chat
-// without a conversation and a process in no session file nothing.
+// without a conversation, a chat with a context type (ask #2763: by its
+// binding or by its stored row) and a process in no session file nothing.
 func TestBrowserRequestTool_Refusals(t *testing.T) {
 	for name, tc := range map[string]struct {
 		chats bool
@@ -171,18 +172,25 @@ func TestBrowserRequestTool_Refusals(t *testing.T) {
 		b     Binding
 		want  string
 	}{
-		"no hosts":           {true, `{"hosts":[],"reason":"r"}`, Binding{Surface: "main", ConversationID: 1}, "hosts is required"},
-		"no reason":          {true, `{"hosts":["example.com"],"reason":" "}`, Binding{Surface: "main", ConversationID: 1}, "reason is required"},
-		"codex chat":         {false, browserArgs, Binding{Surface: "main", ConversationID: 1}, "not available on the main surface"},
-		"automation":         {true, browserArgs, Binding{Surface: AutomationSurface}, "not available"},
-		"no chat id":         {true, browserArgs, Binding{Surface: "main"}, agentbrowser.MsgNoIdentity},
-		"outside Watchtower": {false, browserArgs, Binding{Surface: WorkbenchSurface}, agentbrowser.MsgNoIdentity},
+		"no hosts":            {true, `{"hosts":[],"reason":"r"}`, Binding{Surface: "main", ConversationID: 1}, "hosts is required"},
+		"no reason":           {true, `{"hosts":["example.com"],"reason":" "}`, Binding{Surface: "main", ConversationID: 1}, "reason is required"},
+		"codex chat":          {false, browserArgs, Binding{Surface: "main", ConversationID: 1}, "not available on the main surface"},
+		"target chat":         {true, browserArgs, Binding{Surface: "target", ConversationID: 1, ContextType: "target", ContextID: "7"}, "not available on the target surface"},
+		"idea chat":           {true, browserArgs, Binding{Surface: "main", ConversationID: 1, ContextType: "idea", ContextID: "7"}, agentbrowser.MsgBigChatOnly},
+		"stored idea chat":    {true, browserArgs, Binding{Surface: "main", ConversationID: 2}, agentbrowser.MsgBigChatOnly},
+		"a chat that is gone": {true, browserArgs, Binding{Surface: "main", ConversationID: 99}, agentbrowser.MsgNoIdentity},
+		"automation":          {true, browserArgs, Binding{Surface: AutomationSurface}, "not available"},
+		"no chat id":          {true, browserArgs, Binding{Surface: "main"}, agentbrowser.MsgNoIdentity},
+		"outside Watchtower":  {false, browserArgs, Binding{Surface: WorkbenchSurface}, agentbrowser.MsgNoIdentity},
 	} {
 		t.Run(name, func(t *testing.T) {
 			reg, d, desk := browserRegistry(t, tc.chats)
+			require.EqualValues(t, 1, browserChat(t, d))
+			_, err := d.Exec(`INSERT INTO chat_conversations (id, title, context_type, context_id, created_at, updated_at) VALUES (2, 'i', 'idea', '7', 1, 1)`)
+			require.NoError(t, err)
 			t.Setenv(agentbrowser.SessionEnv, "")
 			t.Setenv(agentbrowser.ChatEnv, "")
-			_, err := reg.CallRead(context.Background(), BrowserRequestTool, json.RawMessage(tc.args), tc.b)
+			_, err = reg.CallRead(context.Background(), BrowserRequestTool, json.RawMessage(tc.args), tc.b)
 			require.ErrorContains(t, err, tc.want)
 			assert.Zero(t, desk.Dials())
 			var n int

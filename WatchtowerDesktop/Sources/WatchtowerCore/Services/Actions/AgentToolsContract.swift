@@ -128,8 +128,8 @@ package enum AgentToolsContract {
 
     private static let mainTools = mainWriteTools + [saveAutomationTool, browserRequestTool]
 
-    /// browser_request's line on main and target. The block is the same for every provider, and only a Claude chat
-    /// has the tool.
+    /// browser_request's line on main and target. The block is the same for every provider and every chat on the
+    /// surface, and only Claude's big chat has the tool: "when you have it".
     private static let browserRequestTool = "- browser_request, when you have it: ask the owner to let you "
         + "browse sites with `watchtower browser`. It is no proposal: it waits for the owner's answer on its card, "
         + "then says what is allowed."

@@ -21,6 +21,7 @@
 | D13 | `browser_request` returns when the owner answers. Spec bound: in a chat it waits up to 15 minutes (the chat card limit, §9.1); in a workbench session up to 2 minutes, then it returns "waits for the owner, ask #N" and the answer reaches the session as the usual answered-ask line | design (ask #2750) |
 | D14 | ask #2742's "only one tool before a grant" is superseded by D7: no browser tool is in context at all (CLI), and `browser_request` is the one MCP tool, always listed | ask #2748 |
 | D15 | The design said "running sessions change after a restart" for the switch; the spec makes it stronger: the switch acts at once on running sessions too (§11) | design (ask #2750), §11 |
+| D16 | Of the chats only the big one has the browser: surface `main` and a conversation with no context type. The target chat and the chats embedded elsewhere (idea, track, meeting, ask explain, reviewer, …) do not; a workbench session does, in its chat mode too. In a workbench session `browser_request` writes no `agent_actions` row: the ask and its grant are the record | ask #2763 |
 
 Calls this spec makes and the review should check (not yet owner decisions): S1 a chat grant is a card in the chat, not a workbench ask (§9); S2 turning the switch off closes running browsers at once (§11); S3 the R2 exception for the browser verbs in the chat gate (§9.2); S4 the identity model (§4); S5 Codex chats get no browser (§9.3); S6 a chat-wide switch for chats outside a workbench, a chat in a workbench follows that workbench's switch (§11); S7 the owner's own clicks and typing in the panel are not audited, only the agent's commands and the hosts the owner allows from the panel (§10); S8 the owner may allow a sign-in host from the panel, open only while the owner drives, never to the agent (§7.2). S4 also changes what I said in the conversation (a secret token per session): §4 says why there is none.
 
@@ -167,6 +168,8 @@ A cross-origin iframe of a granted origin is read through its `WKFrameInfo` (col
 ## 9. The main chat (D9)
 
 ### 9.1 Grant as a chat card (S1)
+"A chat" here and in the rest of the spec is the big chat only: surface `main`, no context type (D16, ask #2763). Any other chat is not offered `browser_request`, and its `watchtower browser` calls are refused before any socket call or row.
+
 `owner_asks` needs a workbench, and an unbound chat has none, so in a chat `browser_request` makes an `agent_actions` card `browser_grant` with the same four options and the hosts and reason (mockup state 9). The call waits for the answer up to 15 minutes (D13), as a gated Bash call waits for its card (`GateApprovalTimeout`), so the chat goes on by itself when the owner answers; the tool's timeout in the chat's Claude config is raised to cover it. At 15 minutes the card expires, the row is ended, and the call answers "not answered within 15 minutes; ask again when needed". The chat stopping or the agent process exiting ends the wait and withdraws the card. The owner answers in the chat on the Mac or the iPhone: both render the two new card kinds (T9b). On the iPhone the sign-in card offers Cancel only, saying "Sign in on your Mac" (mockup state 10). `browser_grants.action_id` points at it. Sign-in in a chat is a `browser_signin` card. Watchman never answers these (it has no chat-card answering path); a test pins that an answer attributed to Watchman is rejected by the reader, as in BROWSER-04.
 
 ### 9.2 Bash without a card (D7, S3)
@@ -186,7 +189,7 @@ One `browser_audit` row per verb call, written by the CLI (the only writer): ins
 
 - `projects.agent_browser`, default on. Workbench settings (`ProjectSetupScreen`) get a Toggle **Agent browser** written through the CLI (`browser enable|disable --workbench N --json`), as `ProjectSetupWorktreesSection` does (seq counter, re-read on error).
 - Off: the CLI refuses every verb and `browser_request` with `off`; Desktop observes the column and closes that workbench's instances, ending their grants; the skill and allow line stay installed (they do nothing while off). On again: works at once, no restart.
-- Chats (S6): a chat bound to a workbench follows that workbench's switch, nothing else. Chats outside any workbench follow one workspace setting **Agent browser in chats** (chat settings, default on, mockup state 11); off → the same refusals and closing for those chat keys. So one switch decides for any chat, never two.
+- Chats (S6): a chat bound to a workbench follows that workbench's switch, nothing else. (Since D16 such a chat has a context type and so no browser; the rule stays in the code and no chat reaches it.) Chats outside any workbench follow one workspace setting **Agent browser in chats** (chat settings, default on, mockup state 11); off → the same refusals and closing for those chat keys. So one switch decides for any chat, never two.
 
 ## 12. Install (D7, D10)
 

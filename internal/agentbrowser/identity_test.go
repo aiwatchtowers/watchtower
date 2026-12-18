@@ -229,7 +229,7 @@ func TestBrowserSession_CwdSpacesSubdirAndPrefix(t *testing.T) {
 }
 
 // A chat's env id is honoured only from the folder that chat works in: its
-// own folder, or the bound workbench's. Another chat's folder, a subfolder,
+// own folder. Another chat's folder, a subfolder,
 // an unknown chat or garbage is no identity.
 func TestBrowserSession_ChatCwdOnly(t *testing.T) {
 	d, path := openCLITestDB(t)
@@ -251,10 +251,16 @@ func TestBrowserSession_ChatCwdOnly(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "chat:"+str(chat), key)
 	assert.Zero(t, gotWB)
-	key, gotWB, err = resolve(str(bound), folder)
-	require.NoError(t, err)
-	assert.Equal(t, "chat:"+str(bound), key)
-	assert.Equal(t, wb, gotWB)
+	// Ask #2763: a chat with a context type has no browser, bound or not.
+	idea := newChat(t, d, "idea", "7")
+	require.NoError(t, os.MkdirAll(chatdir.Own(path, idea), 0o700))
+	for id, cwd := range map[int64]string{bound: folder, idea: chatdir.Own(path, idea)} {
+		key, gotWB, err = resolve(str(id), cwd)
+		requireWireCode(t, err, browserwire.CodeUnknownKey, cwd)
+		assert.Equal(t, MsgBigChatOnly, err.(*browserwire.Error).Message) //nolint:errorlint // requireWireCode checked the type
+		assert.Empty(t, key)
+		assert.Zero(t, gotWB)
+	}
 
 	for name, tc := range map[string][2]string{
 		"another chat's folder":     {str(chat), chatdir.Own(path, other)},

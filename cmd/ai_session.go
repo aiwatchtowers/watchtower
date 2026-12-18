@@ -13,6 +13,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"watchtower/internal/agentbrowser"
 	"watchtower/internal/ai"
 	"watchtower/internal/chat"
 	"watchtower/internal/claude"
@@ -261,7 +262,8 @@ func sessionToolBinding(w sessionWiring) tools.Binding {
 func claudeSessionOptions(w sessionWiring, ext []ai.ExternalMCPServer) chat.ClaudeOptions {
 	builtins := ai.SessionBuiltins(false)
 	mcpArgs := w.mcpArgs
-	if ai.ChatBuiltinsOn() { // the browser's verbs run in the chat's shell
+	// The big chat only, and the browser's verbs run in the chat's shell.
+	if ai.ChatBuiltinsOn() && agentbrowser.BigChat(aiSessionFlagSurface, w.conv.ContextType) {
 		// A copy: a Codex chat's server gets w.mcpArgs too.
 		mcpArgs = append(slices.Clone(mcpArgs), "--chat-browser")
 	}
