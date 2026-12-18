@@ -209,6 +209,7 @@ func TestBrowserEnableRefusedUnderAnAgent(t *testing.T) {
 	_, err := runBrowserCmd(t, "enable", "--workbench", strconv.FormatInt(wb, 10))
 	assert.ErrorContains(t, err, "refusing to enable the agent browser under an AI agent")
 	assert.ErrorContains(t, err, "from a plain Terminal")
+	assert.ErrorContains(t, err, "with the same flags")
 	assert.NotContains(t, err.Error(), "Watchtower Desktop", "the Desktop has no browser switch")
 	on, err := database.AgentBrowserEnabled(context.Background(), wb)
 	require.NoError(t, err)
@@ -231,6 +232,7 @@ func TestBrowserDisableRefusedUnderAnAgent(t *testing.T) {
 		_, err := runBrowserCmd(t, args...)
 		assert.ErrorContains(t, err, "refusing to disable the agent browser under an AI agent", args)
 		assert.ErrorContains(t, err, "from a plain Terminal", args)
+		assert.ErrorContains(t, err, "with the same flags", args)
 	}
 	on, err := database.AgentBrowserEnabled(ctx, wb)
 	require.NoError(t, err)
