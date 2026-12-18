@@ -319,7 +319,7 @@ func TestBrowserCLI_PendingNamesAsk(t *testing.T) {
 	_, err = f.run(t, VerbRead, VerbArgs{})
 	requireWireCode(t, err, browserwire.CodeNoGrant)
 	assert.Contains(t, err.Error(), fmt.Sprintf("the owner refused ask #%d", id))
-	assert.False(t, f.grantOf(t, id).EndedAt.Valid, "ended_at is the Desktop's")
+	assert.True(t, f.grantOf(t, id).EndedAt.Valid, "a refused grant never was one: its row ends")
 	assert.NotContains(t, f.desk.Cmds(), browserwire.CmdInstallGrant)
 }
 

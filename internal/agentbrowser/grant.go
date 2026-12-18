@@ -205,8 +205,8 @@ const (
 )
 
 // readGrant reads the answer of g's ask: the owner's decision, or what to
-// tell the agent. again is the call that asks the owner anew. It writes
-// nothing: who ends the grant of a dead answer is the caller's business.
+// tell the agent. again is the call that asks the owner anew. It only
+// reads: the caller ends the grant of a dead answer.
 func readGrant(ctx context.Context, d *db.DB, logf func(string, ...any), g db.BrowserGrant, again string) (decision, string, answerState) {
 	ask, err := d.GetOwnerAskByID(g.AskID)
 	switch {

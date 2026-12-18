@@ -905,3 +905,28 @@ func TestChatWorkbenchFor_MissingChatIsAnError(t *testing.T) {
 	require.ErrorIs(t, err, ErrChatNotFound)
 	assert.False(t, on)
 }
+
+// The reader's end of a dead answer touches only a grant that was never
+// given and has not ended: the first end stays, and a granted row stays live.
+func TestEndUngrantedBrowserGrant(t *testing.T) {
+	d := openTestDB(t)
+	ctx := context.Background()
+	at := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	insert := func(key string) int64 {
+		return insertTestGrant(t, d, BrowserGrant{ActionID: newBrowserCard(t, d), InstanceKey: key, InstanceID: "inst-a", Domains: []string{"example.com"}, CreatedAt: BrowserStamp(at)})
+	}
+	refused, granted := insert("chat:1"), insert("chat:2")
+	won, err := d.SetBrowserGrantDecision(ctx, granted, []string{"example.com"}, "none", at)
+	require.NoError(t, err)
+	require.True(t, won)
+	for _, when := range []time.Time{at, at.Add(time.Hour)} {
+		require.NoError(t, d.EndUngrantedBrowserGrant(ctx, refused, when))
+		require.NoError(t, d.EndUngrantedBrowserGrant(ctx, granted, when))
+	}
+	g, _, err := d.LatestBrowserGrant(ctx, "chat:1")
+	require.NoError(t, err)
+	assert.Equal(t, BrowserStamp(at), g.EndedAt.String)
+	g, _, err = d.LatestBrowserGrant(ctx, "chat:2")
+	require.NoError(t, err)
+	assert.False(t, g.EndedAt.Valid)
+}

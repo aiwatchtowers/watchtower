@@ -385,6 +385,18 @@ func (db *DB) EndBrowserGrant(ctx context.Context, id int64, at time.Time) error
 	return nil
 }
 
+// EndUngrantedBrowserGrant ends grant id, as of at, when it was never
+// granted and has not ended: the CLI's end of a grant whose answer is dead
+// (refused, withdrawn, not the owner's; BROWSER-04). It leaves a granted row
+// to the Desktop and keeps a first end, so it races with neither.
+func (db *DB) EndUngrantedBrowserGrant(ctx context.Context, id int64, at time.Time) error {
+	if _, err := db.ExecContext(ctx, `UPDATE browser_grants SET ended_at = ?
+		WHERE id = ? AND granted_at = '' AND ended_at IS NULL`, browserStamp(at), id); err != nil {
+		return fmt.Errorf("ending ungranted browser grant #%d: %w", id, err)
+	}
+	return nil
+}
+
 // EndBrowserGrantOfAsk marks the grant of askID ended at at, as
 // EndBrowserGrant does by the grant's id. It serves the Chrome engine
 // (internal/agentbrowser), which keys its grants by ask, until that engine

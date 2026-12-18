@@ -390,13 +390,21 @@ func (c *call) granted(ctx context.Context, g db.BrowserGrant, run func(context.
 	return res, nil
 }
 
-// ownersAnswer is the owner's decision on g's ask, or the refusal.
+// ownersAnswer is the owner's decision on g's ask, or the refusal. A dead
+// answer also ends g, which was never granted; a granted row is the
+// Desktop's alone to end.
 func (c *call) ownersAnswer(ctx context.Context, g db.BrowserGrant) (decision, error) {
 	if g.AskID == 0 {
 		return decision{}, noGrant("still waits for the owner, card #%d in the chat", g.ActionID)
 	}
 	dec, msg, state := readGrant(ctx, c.deps.DB, func(format string, args ...any) { c.deps.Logf("agentbrowser: "+format, args...) },
 		g, "browser_request")
+	if state == answerDead {
+		// Not written: refused all the same, and the next call is here again.
+		if err := c.deps.DB.EndUngrantedBrowserGrant(ctx, g.ID, c.deps.Now()); err != nil {
+			c.deps.Logf("agentbrowser: ending refused grant #%d failed (%s)", g.ID, errKind(err))
+		}
+	}
 	if state != answerGrants {
 		return decision{}, noGrant("%s", msg)
 	}
