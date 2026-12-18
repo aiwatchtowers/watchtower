@@ -359,13 +359,15 @@ final class DatabaseEncryptionStepTests: XCTestCase {
     }
 
     /// Every `skipped` value a result golden carries, at its Go exit
-    /// (`encryptExitCodes` in cmd/db_encrypt.go), is one the exit table
-    /// handles: a new Go skip lands in the catch-all and fails here.
+    /// (`encryptExitCodes` in cmd/db_encrypt.go, written to
+    /// `cmd/testdata/db_encrypt_exit_codes.json` by Go's
+    /// `TestEncryptExitCodes_Golden`), is one the exit table handles: a new
+    /// Go skip, or a skip moved to another exit, lands in the catch-all and
+    /// fails here.
     func testEveryGoldenSkipIsHandled() async throws {
-        let exits: [String: Int32] = [
-            "not_due": 0, "no_keychain": 0, "restored": 0, "gave_up": 1, "disk": 2,
-            "daemon_running": 3, "interrupted": 4, "in_use": 5, "busy": 6, "unsupported_fs": 7
-        ]
+        let exitsFile = Self.goldens.deletingLastPathComponent().appendingPathComponent("db_encrypt_exit_codes.json")
+        let exits = try JSONDecoder().decode([String: Int32].self, from: Data(contentsOf: exitsFile))
+        XCTAssertFalse(exits.isEmpty, "no exits in \(exitsFile.lastPathComponent)")
         let names = try FileManager.default.contentsOfDirectory(atPath: Self.goldens.path).filter { $0.hasSuffix(".json") }
         var seen: Set<String> = []
         for name in names.sorted() {

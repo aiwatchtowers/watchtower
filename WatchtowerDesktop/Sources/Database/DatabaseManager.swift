@@ -55,9 +55,10 @@ final class DatabaseManager: Sendable {
     }
 
     /// Whether `key` opens the sibling of the database at `path`: a
-    /// read-only keyed open that reads `sqlite_master` and closes, writing
-    /// nothing to either file. A missing sibling, a plaintext one, or any
-    /// open or read failure is no proof: false.
+    /// read-only keyed open that reads `sqlite_master` and closes. It changes
+    /// neither database's content; beside a WAL sibling SQLite may still
+    /// create an empty `-wal` and `-shm`. A missing sibling, a plaintext one,
+    /// or any open or read failure is no proof: false.
     static func siblingOpens(besideDatabaseAt path: String, key: Data) -> Bool {
         let url = URL(fileURLWithPath: path)
         let siblingName: String
