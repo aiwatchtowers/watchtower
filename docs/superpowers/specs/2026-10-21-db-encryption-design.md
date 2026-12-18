@@ -723,8 +723,8 @@ the shot plan: [docs/design/mockups/db-encryption-stage3/index.html](../../desig
     the CLI's sentence under it. When the CLI gives no sentence (not found, the 60 s timeout, a crash
     or a non-zero exit with no answer line, a refusal with no `message`), the line under it is
     "Watchtower couldn't run the database command. The details are in the log."; the exit code,
-    stderr or error go to the log only (ask #1303). A list of the copies that does not run shows the
-    same sentence where the copies line goes (§9).
+    stderr or error go to the log only (ask #1303). A list of the copies that fails always shows the
+    same sentence, under the notice text and below the copies line when copies remain (§9).
 - **One prominent button** (desktop style guide): in the done notice **Prepare to move to a new Mac…**
   is the prominent button and **Delete N plaintext backups (<size>)…** a plain one; on the R9 variant
   **Try Again** is prominent and **Restore Unencrypted Copy…** plain; in each confirm **Cancel** is the
@@ -941,9 +941,11 @@ Owned by #603 (handled in Stage 3):
   The done notice (§6.5) offers the delete. When `db plaintext-copies` gives no sentence of its own
   (not found, timed out after 60 s, crashed or exited non-zero with no answer line, refused with no
   `message`), the notice shows "Watchtower couldn't run the database command. The details are in the
-  log." and logs the details (ask #1303). The same holds for the list (at a relaunch, or after a
-  delete): one that does not run shows the sentence where the copies line goes, with the details in the
-  log; a list that runs and finds no copies shows nothing, as before.
+  log." and logs the details (ask #1303); a delete's own `message` still shows as is. A failed list (at
+  a relaunch, or after a delete) always shows that fixed sentence, whether or not the CLI gave a
+  `message`: the list's `message` is a raw Go error that may carry a path, so it goes to the log only,
+  with the other details. The sentence shows under the notice text, below the copies line when copies
+  remain; a new delete clears it. A list that runs and finds no copies shows nothing, as before.
 - **The step's own leftovers** (`.encrypting`, the swapped-out plaintext, `-wal`/`-shm`), handled by
   §6.3.
 - **`agentlog.db`**, encrypted with the same key in Stage 3. The emptied legacy 00116 tables sit inside
@@ -1264,5 +1266,5 @@ be read (§8.1 Stage 3 additions; m10 adds the `unreadable` value to `db key sta
 | O11–O16 (§12.2) | owner, ask #1282: each as recommended, (a) |
 | Q3 (a)'s one-time notice after Stage 3 is superseded by O11 (a): the done notice is kept across launches until the owner presses Prepare to move… or ✕ (§6.5) | owner, ask #1282 (O11 (a)) |
 | §6.5 splash with no size to report (a resumed run, 0 bytes): "Encrypting your database — <m:ss>" | owner, ask #1303 |
-| §6.5, §9: a restore or plaintext-copies command (list or delete) that gives no sentence of its own (not found, timeout, crash, non-zero exit with no answer line, a refusal with no `message`) shows one fixed sentence, "Watchtower couldn't run the database command. The details are in the log."; the details go to the log only; a CLI `message` still shows as is | owner, ask #1303 |
+| §6.5, §9: a restore or a plaintext-copies delete that gives no sentence of its own (not found, timeout, crash, non-zero exit with no answer line, a refusal with no `message`) shows one fixed sentence, "Watchtower couldn't run the database command. The details are in the log."; the details go to the log only; the restore's or the delete's CLI `message` still shows as is. A failed plaintext-copies list always shows the fixed sentence; its `message`, if any, goes to the log only (a raw Go error that may carry a path) | owner, ask #1303 |
 | Ordering consequence: the umbrella `feature/1275-db-encryption` PR into main carries Stage 2 and Stage 3 together (the owner chose one PR for both, "Сначала этап 3", ask #1266), so with the #1286 ordering it waits for #1286 to merge; no feature flag | owner, ask #1266; plan review of ask #1286 |
