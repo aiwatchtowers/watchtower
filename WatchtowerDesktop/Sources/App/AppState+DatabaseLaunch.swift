@@ -58,7 +58,7 @@ extension AppState {
         let next = makeDatabaseEncryption()
         next.carryOverNotice(from: databaseEncryption)
         earlierEncryptionStoppedDaemon = earlierEncryptionStoppedDaemon || databaseEncryption.stoppedDaemon
-        wireLaunchStepDaemonStop(next)
+        next.serializeDaemonStop = queuedDaemonStop
         databaseEncryption = next
     }
 
@@ -136,20 +136,14 @@ extension AppState {
     /// The launch steps' daemon stops run on the start queue, after any
     /// start already running (#850); the restore's reopen is Try Again's.
     func wireDatabaseCompaction() {
-        wireLaunchStepDaemonStop(databaseCompaction)
-        wireLaunchStepDaemonStop(databaseEncryption)
+        databaseCompaction.serializeDaemonStop = queuedDaemonStop
+        databaseEncryption.serializeDaemonStop = queuedDaemonStop
         databaseRestore.reopen = { [weak self] in await self?.retryDatabaseKeyOpen() }
     }
 
-    func wireLaunchStepDaemonStop(_ step: DatabaseCompactionStep) {
-        step.serializeDaemonStop = { [weak self] stop in
-            guard let self else { return await stop() }
-            await self.enqueueDaemonStart { await stop() }.value
-        }
-    }
-
-    func wireLaunchStepDaemonStop(_ step: DatabaseEncryptionStep) {
-        step.serializeDaemonStop = { [weak self] stop in
+    /// A launch step's daemon stop, queued behind any start already running.
+    var queuedDaemonStop: @MainActor (_ stop: @escaping @Sendable () async -> Void) async -> Void {
+        { [weak self] stop in
             guard let self else { return await stop() }
             await self.enqueueDaemonStart { await stop() }.value
         }
