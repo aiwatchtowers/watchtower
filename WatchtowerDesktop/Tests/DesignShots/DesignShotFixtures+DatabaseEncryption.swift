@@ -72,13 +72,19 @@ enum DatabaseEncryptionShotFixtures {
             },
             DesignShot(name: "encrypt-done-copies-refused", size: noticeSize) {
                 doneSlot(copies: doneCopies, deleteError: refusal)
+            },
+            // ask #1303: the list did not run at a relaunch.
+            DesignShot(name: "encrypt-done-list-failed", size: noticeSize) {
+                doneSlot(copies: [], listFailed: true)
             }
         ]
     }
 
-    private static func doneSlot(copies: [PlaintextCopy], deleteError: String? = nil) -> AnyView {
+    private static func doneSlot(copies: [PlaintextCopy], deleteError: String? = nil, listFailed: Bool = false) -> AnyView {
         let sidecar = DatabaseKeySidecar(format: 1, keyID: "k1", kind: .mac, createdAt: "2026-12-14T10:00:00Z", restoredAt: nil)
-        let notice = EncryptionDoneNotice.make(pendingKeyID: "k1", sidecar: sidecar, copies: copies, deleteError: deleteError)
+        let notice = EncryptionDoneNotice.make(
+            pendingKeyID: "k1", sidecar: sidecar, copies: copies, deleteError: deleteError, listFailed: listFailed
+        )
         return AnyView(VStack(spacing: 0) {
             if let notice { EncryptionDoneNoticeView(notice: notice, copiesCount: copies.count) }
             Spacer(minLength: 0)

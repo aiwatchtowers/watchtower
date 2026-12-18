@@ -5,12 +5,16 @@ import Foundation
 /// names, kept across launches until Prepare to move… or ✕. With plaintext
 /// copies beside the database (spec §9) it gains their line and the delete
 /// button; a refused or failed delete keeps the line with the CLI's
-/// sentence under it.
+/// sentence under it. A list the CLI could not give (`listFailed`) shows
+/// `DatabaseEncryptionCopy.commandFailedLine` where the copies line goes
+/// (ask #1303).
 package struct EncryptionDoneNotice: Equatable {
     package let text: String
     package let copiesLine: String?
     package let deleteButton: String?
     package let deleteError: String?
+    /// The failed list's sentence, in the copies line's place.
+    package let listError: String?
 
     package static let prepareButton = DatabaseEncryptionCopy.prepareButton
 
@@ -20,11 +24,16 @@ package struct EncryptionDoneNotice: Equatable {
         pendingKeyID: String?,
         sidecar: DatabaseKeySidecar?,
         copies: [PlaintextCopy],
-        deleteError: String?
+        deleteError: String?,
+        listFailed: Bool = false
     ) -> Self? {
         guard let pendingKeyID, !pendingKeyID.isEmpty, sidecar?.keyID == pendingKeyID else { return nil }
+        let listError = listFailed ? DatabaseEncryptionCopy.commandFailedLine : nil
         guard !copies.isEmpty else {
-            return Self(text: DatabaseEncryptionCopy.doneText, copiesLine: nil, deleteButton: nil, deleteError: nil)
+            return Self(
+                text: DatabaseEncryptionCopy.doneText, copiesLine: nil, deleteButton: nil, deleteError: nil,
+                listError: listError
+            )
         }
         return Self(
             text: DatabaseEncryptionCopy.doneText,
@@ -32,7 +41,8 @@ package struct EncryptionDoneNotice: Equatable {
             deleteButton: DatabaseEncryptionCopy.deleteCopiesButton(
                 count: copies.count, bytes: copies.reduce(0) { $0 + $1.bytes }
             ),
-            deleteError: deleteError
+            deleteError: deleteError,
+            listError: listError
         )
     }
 

@@ -22,6 +22,9 @@ final class EncryptionDoneCenter {
     /// details are logged, never shown; ask #1303).
     private(set) var deleteError: String?
     /// The running delete, kept so tests can await it.
+    /// The last list of the copies did not run (ask #1303): the notice shows
+    /// `DatabaseEncryptionCopy.commandFailedLine`; the details are logged.
+    private(set) var listFailed = false
     @ObservationIgnored private(set) var running: Task<Void, Never>?
     private(set) var isDeleting = false
 
@@ -50,7 +53,9 @@ final class EncryptionDoneCenter {
     }
 
     var notice: EncryptionDoneNotice? {
-        EncryptionDoneNotice.make(pendingKeyID: pendingKeyID, sidecar: sidecar, copies: copies, deleteError: deleteError)
+        EncryptionDoneNotice.make(
+            pendingKeyID: pendingKeyID, sidecar: sidecar, copies: copies, deleteError: deleteError, listFailed: listFailed
+        )
     }
 
     /// The launch step's `done` (a run that encrypted `watchtower.db`): its
@@ -60,6 +65,7 @@ final class EncryptionDoneCenter {
         defaults.set(done.keyID, forKey: Self.keyIDDefaultsKey)
         setCopies(done.copies)
         deleteError = nil
+        listFailed = false
         sidecar = readSidecar()
         log("DB encryption done: the notice waits for key \(done.keyID) (\(done.copies.count) plaintext copies)")
     }
@@ -86,6 +92,7 @@ final class EncryptionDoneCenter {
         defaults.removeObject(forKey: Self.keyIDDefaultsKey)
         setCopies([])
         deleteError = nil
+        listFailed = false
     }
 
     /// The confirm's Delete: `db plaintext-copies --delete` over the copies
@@ -131,8 +138,11 @@ final class EncryptionDoneCenter {
             let listed = try await cli.listCopies()
             guard generation == copiesGeneration, pendingKeyID != nil else { return }
             setCopies(listed)
+            listFailed = false
         } catch {
             log("DB plaintext copies not listed: \(error.localizedDescription)")
+            guard generation == copiesGeneration, pendingKeyID != nil else { return }
+            listFailed = true
         }
     }
 

@@ -58,6 +58,40 @@ final class EncryptionDoneCenterTests: XCTestCase {
         XCTAssertEqual(cli.listCalls, 1)
     }
 
+    /// A relaunch whose list does not run (not found, the 60 s timeout, a
+    /// crash or a non-zero exit with no answer line): the notice shows the
+    /// fixed sentence where the copies line goes, the details only in the
+    /// log (ask #1303). A list that then succeeds, even with no copies,
+    /// drops it; an empty list says nothing.
+    func testListThatDoesNotRunShowsTheFixedSentenceAndLogsTheDetails() async throws {
+        let cases: [(String, any Error, String)] = [
+            ("not found", ProcessEncryptionCLI.Failure.cliNotFound, "the watchtower CLI was not found"),
+            ("timeout", ProcessEncryptionCLI.Failure.copiesFailed("db plaintext-copies timed out after 60 s"),
+             "timed out after 60 s"),
+            ("crash", ProcessEncryptionCLI.Failure.copiesFailed("db plaintext-copies exited 2: boom"), "exited 2: boom")
+        ]
+        for (name, error, detail) in cases {
+            logs.clear()
+            defaults.set("k1", forKey: EncryptionDoneCenter.keyIDDefaultsKey)
+            let cli = FakeCopiesCLI(lists: [.failure(error), .success([])])
+            let center = makeCenter(cli)
+            await center.refreshCopies()
+
+            let notice = try XCTUnwrap(center.notice, name)
+            XCTAssertEqual(
+                notice.listError, "Watchtower couldn't run the database command. The details are in the log.", name
+            )
+            XCTAssertNil(notice.copiesLine, name)
+            XCTAssertNil(notice.deleteError, name)
+            XCTAssertFalse([notice.text, notice.listError ?? ""].contains { $0.contains(detail) }, name)
+            XCTAssertTrue(logs.items.contains { $0.contains(detail) }, "\(name): \(logs.items)")
+
+            await center.refreshCopies()
+            XCTAssertNil(center.notice?.listError, "\(name): an empty list says nothing")
+            XCTAssertNil(center.notice?.copiesLine, name)
+        }
+    }
+
     /// No stored key, no CLI: an ordinary launch spawns nothing.
     func testRefreshWithNoStoredKeyRunsNothing() async {
         let cli = FakeCopiesCLI(lists: [.success(Self.copies)])
