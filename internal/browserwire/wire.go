@@ -1,0 +1,105 @@
+// Package browserwire is the socket protocol between the `watchtower
+// browser` CLI and the Watchtower app's WebKit agent browser (agent browser
+// spec §3): JSON lines over the Unix socket <workspace db dir>/browser.sock,
+// a hello line first, then one request and one response per verb.
+//
+// The Swift BrowserWire implements the same contract; the lines in
+// testdata/*.jsonl pin every shape and both sides decode them. Every struct
+// keeps its fields in sorted JSON-key order, so Go's output equals Swift's
+// JSONEncoder with .sortedKeys (and .withoutEscapingSlashes) byte for byte.
+package browserwire
+
+import (
+	"encoding/json"
+	"fmt"
+	"path/filepath"
+	"time"
+)
+
+// Version is Hello.V.
+const Version = 1
+
+// MaxLine caps one JSON line in either direction, its newline not counted
+// (connectwire's limit). A result larger than this is written by the
+// Desktop into GrantDir and the line carries its path.
+const MaxLine = 1 << 20
+
+// HelloTimeout bounds the hello's write and its reply.
+const HelloTimeout = 5 * time.Second
+
+// callSlack is what the client waits past a call's budget: the Desktop
+// answers within the budget, the slack covers the socket and the parsing.
+const callSlack = 5 * time.Second
+
+// Commands (Request.Cmd).
+const (
+	CmdEnsure       = "ensure"
+	CmdInstallGrant = "install_grant"
+	CmdOpen         = "open"
+	CmdRead         = "read"
+	CmdAct          = "act"
+	CmdEval         = "eval"
+	CmdScreenshot   = "screenshot"
+	CmdLoginOpen    = "login_open"
+	CmdLoginState   = "login_state"
+	CmdCookies      = "cookies"
+	CmdStatus       = "status"
+)
+
+// Budget is how long the Desktop may take to answer cmd (spec §3): `open`
+// 30 s, every other command 15 s (`act` includes the settle).
+func Budget(cmd string) time.Duration {
+	if cmd == CmdOpen {
+		return 30 * time.Second
+	}
+	return 15 * time.Second
+}
+
+// callTimeout is the client's deadline for one call: its budget plus 5 s.
+func callTimeout(cmd string) time.Duration {
+	return Budget(cmd) + callSlack
+}
+
+// SocketPath is the Desktop's browser socket of the workspace whose
+// database is dbPath.
+func SocketPath(dbPath string) string {
+	return filepath.Join(filepath.Dir(dbPath), "browser.sock")
+}
+
+// GrantDir is the folder of one grant's large results and screenshots,
+// <db dir>/browser/grant-<id> (mode 0700). The Desktop creates, writes and
+// removes it; the CLI only reads the paths a response names.
+func GrantDir(dbPath string, grantID int64) string {
+	return filepath.Join(filepath.Dir(dbPath), "browser", fmt.Sprintf("grant-%d", grantID))
+}
+
+// Hello is the connection's first line, from the CLI: the protocol
+// version, the caller's key (`session:<id>` or `chat:<id>`), its working
+// folder (the Desktop repeats the identity check) and its pid.
+type Hello struct {
+	Cwd string `json:"cwd"`
+	Key string `json:"key"`
+	PID int    `json:"pid"`
+	V   int    `json:"v"`
+}
+
+// HelloReply answers a Hello: {"ok":true}, or {"ok":false,"error":{…}}
+// (bad_hello, unknown_key, off).
+type HelloReply struct {
+	Error *Error `json:"error,omitempty"`
+	OK    bool   `json:"ok"`
+}
+
+// Request is one verb.
+type Request struct {
+	Args json.RawMessage `json:"args"`
+	Cmd  string          `json:"cmd"`
+	ID   int64           `json:"id"`
+}
+
+// Response answers the Request with the same ID: a Result or an Error.
+type Response struct {
+	Error  *Error          `json:"error,omitempty"`
+	ID     int64           `json:"id"`
+	Result json.RawMessage `json:"result,omitempty"`
+}
