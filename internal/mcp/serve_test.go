@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"strings"
@@ -25,7 +26,7 @@ func TestReadEndReaderFrames(t *testing.T) {
 	ended := 0
 	in := io.NopCloser(strings.NewReader(
 		`{"jsonrpc":"2.0","method":"ping","id":1}{"jsonrpc":"2.0","method":"ping","id":2}` + " oops"))
-	r := NewReadEndReader(in, func() { ended++ })
+	r := NewReadEndReader(in, func(error) { ended++ })
 	var got bytes.Buffer
 	_, err := io.Copy(&got, r)
 	require.Error(t, err)
@@ -35,107 +36,259 @@ func TestReadEndReaderFrames(t *testing.T) {
 	assert.Equal(t, err, err2)
 	assert.Equal(t, 1, ended)
 
-	r = NewReadEndReader(io.NopCloser(strings.NewReader("")), func() { ended++ })
+	r = NewReadEndReader(io.NopCloser(strings.NewReader("")), func(error) { ended++ })
 	_, err = r.Read(make([]byte, 8))
 	assert.ErrorIs(t, err, io.EOF)
 	assert.Equal(t, 2, ended)
 }
 
-// blocked is a served tool whose call is in flight.
-type blocked struct {
-	stdin   io.Closer
+// serving is a server with two tools whose calls stay in flight: "waits"
+// waits for the owner, "writes" is a write the owner lets run unasked.
+type serving struct {
+	t       *testing.T
+	d       *db.DB
+	stdin   io.WriteCloser
 	stop    context.CancelFunc
-	release chan struct{} // lets the call return
-	ended   chan error    // its ctx's error, once that ended
+	entered chan string
+	release chan struct{} // lets the write land
+	ended   chan error    // the waiting call's ctx error
+	cut     chan error    // the write's
 	served  chan error
 	replies *bufio.Scanner
+	calls   int
 }
 
-func serveBlocked(t *testing.T, heedsCtx bool) *blocked {
+func serveTools(t *testing.T, protocol string, writeHeedsCtx bool) *serving {
 	t.Helper()
-	b := &blocked{release: make(chan struct{}), ended: make(chan error, 1), served: make(chan error, 1)}
-	entered := make(chan struct{})
-	database := seedDB(t)
-	reg := tools.New(database)
-	require.NoError(t, reg.Register(&tools.Tool{Name: "blocks", Description: "d", Access: tools.AccessRead,
-		Surfaces: []string{"main"}, InputSchema: &jsonschema.Schema{Type: "object"},
+	s := &serving{t: t, d: seedDB(t), entered: make(chan string, 4), release: make(chan struct{}),
+		ended: make(chan error, 4), cut: make(chan error, 4), served: make(chan error, 1), calls: 1}
+	reg := tools.New(s.d)
+	require.NoError(t, reg.Register(&tools.Tool{Name: "waits", Description: "d", Access: tools.AccessRead,
+		Surfaces: []string{"main"}, InputSchema: &jsonschema.Schema{Type: "object"}, WaitsForOwner: true,
 		Execute: func(ctx context.Context, _ *db.DB, _ tools.Call) (any, error) {
-			close(entered)
+			s.entered <- "waits"
+			<-ctx.Done()
+			s.ended <- ctx.Err()
+			return nil, ctx.Err()
+		}}))
+	require.NoError(t, reg.Register(&tools.Tool{Name: "writes", Description: "d", Access: tools.AccessWrite,
+		Surfaces: []string{"main"}, InputSchema: &jsonschema.Schema{Type: "object"},
+		Validate: func(context.Context, *db.DB, json.RawMessage) error { return nil },
+		Execute: func(ctx context.Context, _ *db.DB, _ tools.Call) (any, error) {
+			s.entered <- "writes"
 			ended := ctx.Done()
-			if !heedsCtx {
+			if !writeHeedsCtx {
 				ended = nil
 			}
 			select {
 			case <-ended:
-				b.ended <- ctx.Err()
+				s.cut <- ctx.Err()
 				return nil, ctx.Err()
-			case <-b.release:
-				return "answered", nil
+			case <-s.release:
+				return "landed", nil
 			}
 		}}))
-	srv := NewServer(database, WithRegistry(reg, tools.Binding{Surface: "main"}))
+	require.NoError(t, reg.SetTrust("writes", "main", tools.TrustExecute))
+	srv := NewServer(s.d, WithRegistry(reg, tools.Binding{Surface: "main"}))
 	in, stdin := io.Pipe()
 	stdout, out := io.Pipe()
 	ctx, stop := context.WithCancel(context.Background())
-	b.stdin, b.stop, b.replies = stdin, stop, bufio.NewScanner(stdout)
-	go func() { b.served <- srv.serve(ctx, in, out); _ = out.Close() }()
+	s.stdin, s.stop, s.replies = stdin, stop, bufio.NewScanner(stdout)
+	go func() { s.served <- srv.serve(ctx, in, out); _ = out.Close() }()
 	t.Cleanup(func() { stop(); _ = stdout.Close(); _ = stdin.Close() })
-	send := func(line string) {
-		_, err := fmt.Fprintln(stdin, line)
-		require.NoError(t, err)
-	}
-	send(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}`)
-	require.True(t, b.replies.Scan())
-	send(`{"jsonrpc":"2.0","method":"notifications/initialized"}`)
-	send(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"blocks","arguments":{}}}`)
-	<-entered
-	return b
+	s.send(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"` + protocol +
+		`","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}`)
+	require.True(t, s.replies.Scan())
+	s.send(`{"jsonrpc":"2.0","method":"notifications/initialized"}`)
+	return s
+}
+
+func (s *serving) send(line string) {
+	s.t.Helper()
+	_, err := fmt.Fprintln(s.stdin, line)
+	require.NoError(s.t, err)
+}
+
+// call starts tool and returns once it runs.
+func (s *serving) call(tool string) {
+	s.t.Helper()
+	s.calls++
+	s.send(fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"tools/call","params":{"name":%q,"arguments":{"reason":"r"}}}`, s.calls, tool))
+	assert.Equal(s.t, tool, recv(s.t, s.entered))
+}
+
+// row is the status of the write's action.
+func (s *serving) row() (status string) {
+	s.t.Helper()
+	require.NoError(s.t, s.d.QueryRow(`SELECT status FROM agent_actions WHERE tool = 'writes'`).Scan(&status))
+	return status
 }
 
 // discardReplies keeps a reply nobody looks at from blocking the server.
-func (b *blocked) discardReplies() {
+func (s *serving) discardReplies() {
 	go func() {
-		for b.replies.Scan() {
+		for s.replies.Scan() {
 		}
 	}()
 }
 
-func recv(t *testing.T, c <-chan error) error {
+func recv[T any](t *testing.T, c <-chan T) T {
 	t.Helper()
 	select {
-	case err := <-c:
-		return err
+	case v := <-c:
+		return v
 	case <-time.After(20 * time.Second):
 		t.Fatal("nothing happened")
-		return nil
+		panic("unreachable")
 	}
 }
 
-// The client gone: its calls end, and the server returns without an error.
-func TestServe_StdinEndEndsTheCalls(t *testing.T) {
-	b := serveBlocked(t, true)
-	b.discardReplies()
-	require.NoError(t, b.stdin.Close())
-	assert.ErrorIs(t, recv(t, b.ended), context.Canceled)
-	require.NoError(t, recv(t, b.served))
+func setGrace(t *testing.T, stop, end time.Duration) {
+	prevStop, prevEnd := stopGrace, endGrace
+	stopGrace, endGrace = stop, end
+	t.Cleanup(func() { stopGrace, endGrace = prevStop, prevEnd })
 }
 
-// The process told to stop: every call ends.
-func TestServe_StopEndsEveryCall(t *testing.T) {
-	b := serveBlocked(t, true)
-	b.discardReplies()
-	b.stop()
-	assert.ErrorIs(t, recv(t, b.ended), context.Canceled)
-	assert.ErrorIs(t, recv(t, b.served), context.Canceled)
+// The client gone: what waits for the owner ends at once, and a write beside
+// it, whose reply can reach nobody, still lands and is recorded.
+func TestServe_StdinEnd(t *testing.T) {
+	s := serveTools(t, "2025-06-18", true)
+	s.discardReplies()
+	s.call("writes")
+	s.call("waits")
+	require.NoError(t, s.stdin.Close())
+	assert.ErrorIs(t, recv(t, s.ended), context.Canceled)
+	select {
+	case err := <-s.served:
+		t.Fatalf("the server left its write: %v", err)
+	case err := <-s.cut:
+		t.Errorf("the write was cancelled: %v", err)
+	case <-time.After(300 * time.Millisecond): // the waiting call's reply failed meanwhile
+	}
+	close(s.release)
+	require.NoError(t, recv(t, s.served))
+	assert.Equal(t, "applied", s.row())
+}
+
+// The process told to stop: the same, with the write inside the grace.
+func TestServe_Stop(t *testing.T) {
+	s := serveTools(t, "2025-06-18", true)
+	s.discardReplies()
+	s.call("writes")
+	s.call("waits")
+	s.stop()
+	assert.ErrorIs(t, recv(t, s.ended), context.Canceled)
+	select {
+	case err := <-s.cut:
+		t.Errorf("the write was cancelled: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	close(s.release)
+	assert.ErrorIs(t, recv(t, s.served), context.Canceled)
+	assert.Equal(t, "applied", s.row())
+}
+
+// The signal after the client left bounds a write that did not finish.
+func TestServe_StopAfterStdinEnd(t *testing.T) {
+	setGrace(t, 10*time.Millisecond, 20*time.Second)
+	s := serveTools(t, "2025-06-18", true)
+	s.discardReplies()
+	s.call("writes")
+	require.NoError(t, s.stdin.Close())
+	select {
+	case err := <-s.cut:
+		t.Fatalf("the write was cancelled: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	s.stop()
+	assert.ErrorIs(t, recv(t, s.cut), context.Canceled)
+	_ = recv(t, s.served)
+	assert.Equal(t, "failed", s.row())
+}
+
+// A write that outlives the grace is cancelled, and its failure recorded
+// before the server returns.
+func TestServe_StopCancelsAfterTheGrace(t *testing.T) {
+	setGrace(t, 10*time.Millisecond, 20*time.Second)
+	s := serveTools(t, "2025-06-18", true)
+	s.discardReplies()
+	s.call("writes")
+	s.stop()
+	assert.ErrorIs(t, recv(t, s.cut), context.Canceled)
+	assert.ErrorIs(t, recv(t, s.served), context.Canceled)
+	assert.Equal(t, "failed", s.row())
 }
 
 // A call that does not heed its ctx cannot keep a stopped server.
 func TestServe_StopDoesNotWaitForever(t *testing.T) {
-	prev := stopGrace
-	stopGrace = 10 * time.Millisecond
-	t.Cleanup(func() { stopGrace = prev })
-	b := serveBlocked(t, false)
-	t.Cleanup(func() { close(b.release) })
-	b.stop()
-	assert.ErrorIs(t, recv(t, b.served), context.Canceled)
+	setGrace(t, 10*time.Millisecond, 10*time.Millisecond)
+	s := serveTools(t, "2025-06-18", false)
+	s.call("writes")
+	s.stop()
+	assert.ErrorIs(t, recv(t, s.served), context.Canceled)
+	close(s.release)
+	assert.Eventually(t, func() bool { return s.row() != "executing" }, 20*time.Second, 5*time.Millisecond)
+}
+
+// The client's own cancel still reaches a call.
+func TestServe_ClientCancelsAWrite(t *testing.T) {
+	s := serveTools(t, "2025-06-18", true)
+	s.discardReplies()
+	s.call("writes")
+	s.send(fmt.Sprintf(`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":%d}}`, s.calls))
+	assert.ErrorIs(t, recv(t, s.cut), context.Canceled)
+	require.NoError(t, s.stdin.Close())
+	require.NoError(t, recv(t, s.served))
+}
+
+// JSON-RPC batches are part of the protocols before 2025-06-18, and the main
+// server takes them there.
+func TestServe_Batch(t *testing.T) {
+	const batch = `[{"jsonrpc":"2.0","id":7,"method":"ping"},{"jsonrpc":"2.0","id":8,"method":"ping"}]`
+	t.Run("2025-03-26", func(t *testing.T) {
+		s := serveTools(t, "2025-03-26", true)
+		s.send(batch)
+		require.True(t, s.replies.Scan(), "the server ended: %v", s.replies.Err())
+		var got []struct{ ID int }
+		require.NoError(t, json.Unmarshal(s.replies.Bytes(), &got), s.replies.Text())
+		assert.Len(t, got, 2)
+	})
+	for name, tc := range map[string]struct{ protocol, line string }{
+		"a later protocol": {"2025-06-18", batch},
+		"empty":            {"2025-03-26", `[]`},
+		"a bad message":    {"2025-03-26", `[{"jsonrpc":"2.0","id":7,"method":"ping"},{"id":8}]`},
+		"one id twice":     {"2025-03-26", `[{"jsonrpc":"2.0","id":7,"method":"ping"},{"jsonrpc":"2.0","id":7,"method":"ping"}]`},
+	} {
+		// The SDK stops reading here, so the calls must hear it.
+		t.Run(name, func(t *testing.T) {
+			s := serveTools(t, tc.protocol, true)
+			s.discardReplies()
+			s.call("waits")
+			s.send(tc.line)
+			assert.ErrorIs(t, recv(t, s.ended), context.Canceled)
+			require.Error(t, recv(t, s.served))
+		})
+	}
+}
+
+type brokenPipe struct{ after int }
+
+func (w *brokenPipe) Write(p []byte) (int, error) {
+	if w.after--; w.after < 0 {
+		return 0, io.ErrClosedPipe
+	}
+	return len(p), nil
+}
+func (*brokenPipe) Close() error { return nil }
+
+// stdout gone with stdin still open: the server returns while its reader is
+// being closed (run with -race).
+func TestServe_StdoutGone(t *testing.T) {
+	in, stdin := io.Pipe()
+	defer func() { _ = stdin.Close() }()
+	served := make(chan error, 1)
+	go func() { served <- NewServer(seedDB(t)).serve(context.Background(), in, &brokenPipe{}) }()
+	_, err := fmt.Fprintln(stdin, `{"jsonrpc":"2.0","id":1,"method":"ping"}`)
+	require.NoError(t, err)
+	require.Error(t, recv(t, served))
 }

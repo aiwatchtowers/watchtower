@@ -384,6 +384,10 @@ type Tool struct {
 	// (browser_grant, browser_signin): never listed and refused by Propose,
 	// so no model files one; the owner's approve and reject run as usual.
 	OwnerCard bool
+	// WaitsForOwner marks a tool whose call blocks until the owner answers
+	// (browser_request): mcp.Server.ServeStdio ends such a call as soon as its
+	// client leaves, while every other call runs to its end.
+	WaitsForOwner bool
 
 	// resolved is InputSchema prepared for validation. Unexported: a tool
 	// author declares the schema, the registry prepares it once in Register

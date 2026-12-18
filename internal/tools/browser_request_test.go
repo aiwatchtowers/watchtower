@@ -293,6 +293,35 @@ func TestBROWSER04_UnmarkedCardAnswerRefused(t *testing.T) {
 	}
 }
 
+// BROWSER-04: encoding/json reads a key in any case, so a mark in another
+// case is a mark already there, and an answer with two marks is refused.
+func TestBROWSER04_OddlyCasedMarkIsNotOverwritten(t *testing.T) {
+	reg, d, _ := browserRegistry(t, true)
+	conv := browserChat(t, d)
+	args := fmt.Sprintf(`{"hosts":["example.com"],"reason":"r","instance_key":"chat:%d"}`, conv)
+	for name, mark := range map[string]string{
+		"capital":     `"Answered_By":"watchman"`,
+		"long s":      `"an\u017fwered_by":"watchman"`,
+		"empty":       `"ANSWERED_BY":""`,
+		"beside ours": `"answered_by":"watchman","Answered_By":"owner"`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			id, err := d.InsertAgentAction(db.AgentAction{Tool: db.BrowserGrantCardTool, Surface: "main", ConversationID: conv, ArgsJSON: args})
+			require.NoError(t, err)
+			patch := json.RawMessage(`{"answer":` + browserAllow + `,` + mark + `}`)
+			sent, err := reg.OwnerPatch(id, patch)
+			require.NoError(t, err)
+			assert.Equal(t, string(patch), string(sent), "no second mark")
+			if _, err := reg.ApproveSeen(context.Background(), id, sent, ""); err != nil {
+				return // refused
+			}
+			row, err := d.GetAgentAction(id)
+			require.NoError(t, err)
+			assert.Contains(t, row.ArgsJSON, `"answered_by":"watchman"`, "never the owner's")
+		})
+	}
+}
+
 // DEV-06 rule 1: a server of workbench A in a session of workbench B (or of
 // none) files nothing.
 func TestBrowserRequestTool_OtherWorkbenchsSessionRefused(t *testing.T) {

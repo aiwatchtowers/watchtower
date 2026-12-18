@@ -33,7 +33,12 @@ const (
 type Error struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
+	// Cause is why the client itself failed, where a caller tells causes
+	// apart: ownerconfirm.ErrCheckDidNotFinish says nothing about the peer.
+	Cause error `json:"-"`
 }
+
+func (e *Error) Unwrap() error { return e.Cause }
 
 func (e *Error) Error() string {
 	if e.Message == "" {

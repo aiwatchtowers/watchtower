@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"watchtower/internal/db"
 )
@@ -52,6 +53,9 @@ func AnswerCard(tool string, stored, patch json.RawMessage) (json.RawMessage, er
 	if err := dec.Decode(&p); err != nil {
 		return nil, fmt.Errorf("a browser card takes only an answer: %w", err)
 	}
+	if marks, err := countKeys(patch, "answered_by"); err != nil || marks > 1 {
+		return nil, errors.New("the answer says more than once who gave it")
+	}
 	switch p.AnsweredBy {
 	case "": // never taken for the owner's (BROWSER-04)
 		return nil, errors.New("the answer does not say who gave it")
@@ -64,6 +68,29 @@ func AnswerCard(tool string, stored, patch json.RawMessage) (json.RawMessage, er
 		return nil, err
 	}
 	return json.Marshal(a)
+}
+
+// countKeys is how many keys of the JSON object raw encoding/json reads as
+// name: it ignores their case and takes the last one.
+func countKeys(raw json.RawMessage, name string) (n int, err error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if _, err := dec.Token(); err != nil { // {
+		return 0, err
+	}
+	for dec.More() {
+		key, err := dec.Token()
+		if err != nil {
+			return 0, err
+		}
+		if k, ok := key.(string); ok && strings.EqualFold(k, name) {
+			n++
+		}
+		var value json.RawMessage
+		if err := dec.Decode(&value); err != nil {
+			return 0, err
+		}
+	}
+	return n, nil
 }
 
 // CardAnswered reports whether a card of tool holds an answer to act on: a

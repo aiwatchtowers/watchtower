@@ -11,6 +11,7 @@ import (
 
 	"watchtower/internal/browserwire"
 	"watchtower/internal/db"
+	"watchtower/internal/ownerconfirm"
 )
 
 // RequestDeps are what Request runs on: the verbs' Deps, the waits, and
@@ -45,6 +46,14 @@ const (
 	// MsgCardExpired is F21's copy, also the expired card's error.
 	MsgCardExpired = "not answered within 15 minutes; ask again when needed"
 )
+
+// errNoBrowser ends a wait whose browser is gone with Watchtower running: the
+// owner's Stop, a page that crashed twice, or a restart.
+var errNoBrowser = noGrant("the question was withdrawn: its browser was stopped or Watchtower restarted; " +
+	"call browser_request again if you still need it")
+
+// errRestarted ends one whose browser another one took the place of.
+var errRestarted = noGrant(msgRestarted)
 
 const grantCardWithdrawn = "withdrawn: the chat stopped waiting for it"
 
@@ -108,6 +117,8 @@ type request struct {
 	hosts  []string
 	reason string
 	filed  bool // this call filed the question it waits on
+	// granted is what the owner allowed, once this call's wait read it.
+	granted db.BrowserGrant
 }
 
 func (r *request) run(ctx context.Context) (string, error) {
@@ -141,13 +152,21 @@ func (r *request) run(ctx context.Context) (string, error) {
 	return text + r.othersNote(g, text), nil
 }
 
-// othersNote says which sites g's question is for, to a call that also needs
-// others: it waited on the question that was open, so nobody asked for them.
+// othersNote says which sites g's question is for, or its answer allowed, to
+// a call that needs others: it waited on the question that was open, so
+// nobody asked for them.
 func (r *request) othersNote(g db.BrowserGrant, text string) string {
+	const again = "call browser_request again with every site you need."
 	if !slices.ContainsFunc(r.hosts, func(h string) bool { return !DomainAllowed(h, g.Domains) }) {
-		return ""
+		return "" // it asked for them all, so the answer is the owner's word on each
 	}
-	sites, again := strings.Join(g.Domains, ", "), "call browser_request again with every site you need."
+	if isGranted(r.granted) {
+		if r.covers(r.granted) {
+			return ""
+		}
+		return fmt.Sprintf("\nThat grant is for %s only; %s", strings.Join(r.granted.GrantedDomains, ", "), again)
+	}
+	sites := strings.Join(g.Domains, ", ")
 	if strings.HasPrefix(text, waitsForOwner) {
 		return fmt.Sprintf("\nThat question is for %s only; once it is answered, %s", sites, again)
 	}
@@ -168,10 +187,13 @@ func (r *request) checkSwitch(ctx context.Context) error {
 	return nil
 }
 
-// connected runs f on a connection of its own, so none stays open while the
-// owner thinks.
-func (r *request) connected(ctx context.Context, f func(instance string) error) error {
-	instance, err := r.connect(ctx)
+// connected runs f with the instance cmd names (connectFor), on a connection
+// of its own, so none stays open while the owner thinks.
+func (r *request) connected(ctx context.Context, cmd string, f func(instance string) error) error {
+	instance, err := r.connectFor(ctx, cmd)
+	if err == nil && instance == "" {
+		err = errNoBrowser
+	}
 	if r.client != nil {
 		defer func() { _ = r.client.Close(); r.client = nil }()
 	}
@@ -185,7 +207,7 @@ func (r *request) connected(ctx context.Context, f func(instance string) error) 
 // when a grant in force covers the hosts, else the row to wait on, filed
 // now unless one already waits.
 func (r *request) start(ctx context.Context) (g db.BrowserGrant, text string, err error) {
-	err = r.connected(ctx, func(instance string) error {
+	err = r.connected(ctx, browserwire.CmdEnsure, func(instance string) error {
 		gs, err := r.grants(ctx, instance)
 		if err != nil {
 			return err
@@ -311,9 +333,13 @@ func (r *request) wait(ctx context.Context, g db.BrowserGrant, deadline time.Tim
 		}
 		if now := r.deps.Now(); now.Sub(checked) >= desktopCheck {
 			checked = now
-			if err := r.desktopGone(ctx, g); err != nil {
+			err := r.desktopGone(ctx, g, deadline.Sub(now))
+			if err != nil {
 				r.endUnanswered(g)
 				return "", err
+			}
+			if !r.deps.Now().Before(deadline) {
+				continue
 			}
 		}
 		if r.deps.Clock(ctx, requestPoll) != nil {
@@ -336,26 +362,32 @@ func (r *request) takenOver(ctx context.Context, g db.BrowserGrant) bool {
 }
 
 // desktopGone is how a call ends once the browser g's question is for no
-// longer runs, nil while it does. A Desktop that only fails to answer is
-// asked again later.
-func (r *request) desktopGone(ctx context.Context, g db.BrowserGrant) error {
-	restarted := false
-	err := r.connected(ctx, func(instance string) error {
-		restarted = instance != g.InstanceID
+// longer runs, nil while it does. It opens no browser in its place. A Desktop
+// that only fails to answer within that time, or whose signature check did not
+// finish, is asked again later.
+func (r *request) desktopGone(ctx context.Context, g db.BrowserGrant, within time.Duration) error {
+	checkCtx, cancel := context.WithTimeout(ctx, within)
+	defer cancel()
+	err := r.connected(checkCtx, browserwire.CmdStatus, func(instance string) error {
+		if instance != g.InstanceID {
+			return errRestarted
+		}
 		return nil
 	})
 	switch {
 	case ctx.Err() != nil:
-		return nil //nolint:nilerr // the wait itself ends as stopped
-	case restarted:
-		return noGrant(msgRestarted)
-	case codeOf(err) == browserwire.CodeNoDesktop:
+		return nil // the wait itself ends as stopped
+	case errors.Is(err, errRestarted), errors.Is(err, errNoBrowser),
+		codeOf(err) == browserwire.CodeNoDesktop && !unfinishedCheck(err):
 		return err
 	case err != nil:
 		r.deps.Logf("agentbrowser: checking on the Desktop failed (%s)", errKind(err))
 	}
 	return nil
 }
+
+// unfinishedCheck reports a dial that says nothing about the Desktop.
+func unfinishedCheck(err error) bool { return errors.Is(err, ownerconfirm.ErrCheckDidNotFinish) }
 
 // endUnanswered ends g with the question nobody can act on any more. One the
 // owner answered at this moment stays, and the next call reads the answer.
@@ -395,6 +427,7 @@ func (r *request) look(ctx context.Context, g db.BrowserGrant) (text string, don
 	}
 	i := slices.IndexFunc(gs, func(o db.BrowserGrant) bool { return o.ID == g.ID })
 	if i >= 0 && isGranted(gs[i]) { // a verb read the answer first
+		r.granted = gs[i]
 		return allowed(gs[i], nil), true, nil
 	}
 	dec, msg, state := readGrant(ctx, r.deps.DB, r.logf, g, "browser_request")
@@ -411,34 +444,41 @@ func (r *request) look(ctx context.Context, g db.BrowserGrant) (text string, don
 		if err := r.checkSwitch(ctx); codeOf(err) == browserwire.CodeOff {
 			return "", true, err // turning it off withdrew the question
 		}
-		if err := r.desktopGone(ctx, g); err != nil {
-			return "", true, err // its exit or the next start withdrew it
+		// Its exit or the next start withdrew it; with no browser, msg says what
+		// became of the question.
+		if err := r.desktopGone(ctx, g, desktopCheck); err != nil && !errors.Is(err, errNoBrowser) {
+			return "", true, err
 		}
 		return "", true, noGrant("%s", msg)
 	case i < 0:
 		if err := r.checkSwitch(ctx); err != nil {
 			return "", true, err
 		}
-		if err := r.desktopGone(ctx, g); err != nil {
+		if err := r.desktopGone(ctx, g, desktopCheck); err != nil {
 			return "", true, err
 		}
 		return "", true, noGrant(msgEnded)
 	case state != answerGrants:
 		return "", false, nil
 	}
-	err = r.connected(ctx, func(instance string) error {
+	err = r.connected(ctx, browserwire.CmdStatus, func(instance string) error {
 		if instance != g.InstanceID { // Watchtower restarted under the question
-			if err := r.deps.DB.EndUngrantedBrowserGrant(ctx, g.ID, r.deps.Now()); err != nil {
-				r.deps.Logf("agentbrowser: ending grant #%d failed (%s)", g.ID, errKind(err))
-			}
-			return noGrant(msgRestarted)
+			return errRestarted
 		}
 		granted, notes, err := r.decide(ctx, g)
 		if err != nil {
 			return withNotes(notes, err)
 		}
-		text = allowed(granted, notes)
+		r.granted, text = granted, allowed(granted, notes)
 		return nil
 	})
+	switch {
+	case unfinishedCheck(err):
+		return "", false, nil // the next look may reach it
+	case errors.Is(err, errRestarted), errors.Is(err, errNoBrowser):
+		if err := r.deps.DB.EndUngrantedBrowserGrant(ctx, g.ID, r.deps.Now()); err != nil {
+			r.deps.Logf("agentbrowser: ending grant #%d failed (%s)", g.ID, errKind(err))
+		}
+	}
 	return text, true, err
 }

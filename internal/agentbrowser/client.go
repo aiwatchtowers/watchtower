@@ -207,8 +207,18 @@ func (c *call) reach(ctx context.Context) (db.BrowserGrant, error) {
 }
 
 // connect opens the connection to the Desktop, which the caller closes
-// (c.client), and names the browser instance the Desktop has for the key.
+// (c.client), and names the browser instance the Desktop has for the key,
+// which it opens when there is none.
 func (c *call) connect(ctx context.Context) (instance string, err error) {
+	if instance, err = c.connectFor(ctx, browserwire.CmdEnsure); err == nil && instance == "" {
+		err = failed("Watchtower named no browser for this caller")
+	}
+	return instance, err
+}
+
+// connectFor is connect with cmd naming the instance: ensure, or status,
+// which opens none and answers "" when there is none.
+func (c *call) connectFor(ctx context.Context, cmd string) (instance string, err error) {
 	if c.dbPath, err = chatdir.DatabaseFile(c.deps.DB); err != nil {
 		return "", failed("the workspace's folder could not be read: %v", err)
 	}
@@ -221,13 +231,8 @@ func (c *call) connect(ctx context.Context) (instance string, err error) {
 	var in struct {
 		InstanceID string `json:"instance_id"`
 	}
-	if err := c.client.Call(ctx, browserwire.CmdEnsure, nil, &in); err != nil {
-		return "", err
-	}
-	if in.InstanceID == "" {
-		return "", failed("Watchtower named no browser for this caller")
-	}
-	return in.InstanceID, nil
+	err = c.client.Call(ctx, cmd, nil, &in)
+	return in.InstanceID, err
 }
 
 // check reads the verb's arguments; what it finds wrong reaches no browser.

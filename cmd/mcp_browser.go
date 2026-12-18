@@ -143,7 +143,7 @@ func serveMCPBrowser(ctx context.Context, database *db.DB, getenv func(string) s
 			return srv.Call(hctx, name, args), nil
 		})
 	}
-	return s.Run(ctx, &mcpsdk.IOTransport{Reader: internalmcp.NewReadEndReader(in, endCalls), Writer: out})
+	return s.Run(ctx, &mcpsdk.IOTransport{Reader: internalmcp.NewReadEndReader(in, func(error) { endCalls() }), Writer: out})
 }
 
 // stdoutCloser is stdout for the transport: closing the connection leaves

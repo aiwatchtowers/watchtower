@@ -17,6 +17,7 @@ import (
 
 	"watchtower/internal/browserwire"
 	"watchtower/internal/db"
+	"watchtower/internal/ownerconfirm"
 )
 
 // asker is a cli fixture whose caller files requests under a fake clock.
@@ -374,6 +375,7 @@ func TestBrowserRequest_GrantEndedEndsTheWait(t *testing.T) {
 				if off {
 					require.NoError(t, a.d.SetAgentBrowser(ctx, a.wb, false))
 				}
+				a.desk.Stop() // both close the browser, then end its rows
 				require.NoError(t, a.d.EndBrowserGrantWithdrawingAsk(a.wb, a.lastAsk(t), a.deps.Now()))
 			}
 			text, err := a.ask(ctx, "example.com")
@@ -385,6 +387,119 @@ func TestBrowserRequest_GrantEndedEndsTheWait(t *testing.T) {
 				assert.Contains(t, err.Error(), "withdrawn")
 			}
 			assert.Equal(t, time.Second, a.deps.Now().Sub(a.from), "at the next look")
+			assert.Equal(t, 1, a.ensures(), "no new browser")
+		})
+	}
+}
+
+// ensures is how often the Desktop was asked to open a browser.
+func (a *asker) ensures() (n int) {
+	for _, cmd := range a.desk.Cmds() {
+		if cmd == browserwire.CmdEnsure {
+			n++
+		}
+	}
+	return n
+}
+
+// The owner's Stop removes the browser first and ends its rows after, which
+// may fail: the check meanwhile, or the answer given just before, opens no
+// new one, and the question ends as withdrawn.
+func TestBrowserRequest_StopBeforeItsRowsEnd(t *testing.T) {
+	for name, newOne := range map[string]func(*testing.T) *asker{"session": newAsker, "chat": newChatAsker} {
+		for _, answered := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s answered=%v", name, answered), func(t *testing.T) {
+				a := newOne(t)
+				a.tick = func(elapsed time.Duration) {
+					if elapsed > 0 {
+						return
+					}
+					switch {
+					case !answered:
+					case a.conv > 0:
+						a.approve(t, `{"answer":`+grantAnswer(optNone, "")+`}`)
+					default:
+						a.answer(t, a.lastAsk(t), grantAnswer(optNone, ""))
+					}
+					a.desk.Stop()
+				}
+				_, err := a.ask(context.Background(), "example.com")
+				requireWireCode(t, err, browserwire.CodeNoGrant)
+				assert.Contains(t, err.Error(), "the question was withdrawn")
+				assert.Equal(t, 1, a.ensures(), "no new browser")
+				assert.True(t, a.latest(t).EndedAt.Valid)
+				assert.Zero(t, a.installs())
+				if a.conv > 0 && !answered {
+					assert.Equal(t, "failed", a.card(t).Status)
+				}
+			})
+		}
+	}
+}
+
+// A signature check a loaded machine could not finish says nothing about the
+// Desktop: the question stays, and the next check or look asks again.
+func TestBrowserRequest_UnfinishedPeerCheckIsNoClosedDesktop(t *testing.T) {
+	for _, answered := range []bool{false, true} {
+		t.Run(fmt.Sprintf("answered=%v", answered), func(t *testing.T) {
+			a := newAsker(t)
+			dial, calls := a.deps.Dial, 0
+			a.deps.Dial = func(ctx context.Context, sock string, h browserwire.Hello) (*browserwire.Client, error) {
+				if calls++; calls == 2 {
+					return nil, &browserwire.Error{Code: browserwire.CodeNoDesktop,
+						Message: ownerconfirm.ErrCheckDidNotFinish.Error(), Cause: ownerconfirm.ErrCheckDidNotFinish}
+				}
+				return dial(ctx, sock, h)
+			}
+			at := 12 * time.Second
+			if answered {
+				at = 0
+			}
+			a.tick = func(elapsed time.Duration) {
+				if elapsed == at {
+					a.answer(t, a.lastAsk(t), grantAnswer(optNone, ""))
+				}
+			}
+			text, err := a.ask(context.Background(), "example.com")
+			require.NoError(t, err)
+			assert.Equal(t, "allowed: example.com", text)
+		})
+	}
+}
+
+// A check that hangs cannot hold the call, or leave a card approvable, past
+// the question's deadline.
+func TestBrowserRequest_SlowCheckEndsWithTheDeadline(t *testing.T) {
+	for name, newOne := range map[string]func(*testing.T) *asker{"session": newAsker, "chat": newChatAsker} {
+		t.Run(name, func(t *testing.T) {
+			a := newOne(t)
+			const wait = desktopCheck + 50*time.Millisecond
+			a.rd.WorkbenchWait, a.rd.ChatWait = wait, wait
+			dial, calls := a.deps.Dial, 0
+			a.deps.Dial = func(ctx context.Context, sock string, h browserwire.Hello) (*browserwire.Client, error) {
+				if calls++; calls == 1 {
+					return dial(ctx, sock, h)
+				}
+				end, bounded := ctx.Deadline()
+				if !assert.True(t, bounded, "the check has no bound") {
+					return dial(ctx, sock, h)
+				}
+				assert.LessOrEqual(t, time.Until(end), 50*time.Millisecond)
+				<-ctx.Done()
+				a.mu.Lock()
+				a.now = a.from.Add(wait)
+				a.mu.Unlock()
+				return nil, ctx.Err()
+			}
+			text, err := a.ask(context.Background(), "example.com")
+			require.NoError(t, err)
+			assert.Equal(t, wait, a.deps.Now().Sub(a.from), "no look after the deadline")
+			if a.conv > 0 {
+				assert.Equal(t, MsgCardExpired, text)
+				assert.Equal(t, "failed", a.card(t).Status)
+			} else {
+				assert.Equal(t, fmt.Sprintf("waits for the owner, ask #%d", a.lastAsk(t)), text)
+			}
 		})
 	}
 }
@@ -582,6 +697,15 @@ func TestAnswerCard(t *testing.T) {
 			require.ErrorContains(t, err, tc.says)
 		})
 	}
+	// Keys are read in any case: two marks leave open who answered.
+	for _, marks := range []string{
+		`"Answered_By":"watchman","answered_by":"owner"`,
+		`"answered_by":"watchman","an\u017fwered_by":"owner"`,
+		`"answered_by":"watchman","answered_by":"owner"`,
+	} {
+		_, err := AnswerCard(db.BrowserGrantCardTool, stored, json.RawMessage(`{"answer":`+grantAnswer(optNone, "")+`,`+marks+`}`))
+		require.ErrorContains(t, err, "more than once", marks)
+	}
 	for tool, answer := range map[string]string{db.BrowserGrantCardTool: grantAnswer("", "example.net"), db.BrowserSigninCardTool: doneAnswer} {
 		got, err := AnswerCard(tool, stored, byOwner(t, `{"answer":`+answer+`}`))
 		require.NoError(t, err)
@@ -709,6 +833,7 @@ func TestBrowserRequest_OtherHostsHearWhatTheQuestionIsFor(t *testing.T) {
 	const again = "call browser_request again with every site you need."
 	const waits, note = "\nThat question is for example.com only; once it is answered, " + again,
 		"\nThat question was for example.com only; " + again
+	const granted = "\nThat grant is for example.com only; " + again
 	ctx := context.Background()
 	for name, tc := range map[string]struct {
 		do   func(t *testing.T, a *asker)
@@ -716,7 +841,10 @@ func TestBrowserRequest_OtherHostsHearWhatTheQuestionIsFor(t *testing.T) {
 	}{
 		"waits":   {func(*testing.T, *asker) {}, "waits for the owner, ask #%d" + waits},
 		"refused": {func(t *testing.T, a *asker) { a.answer(t, a.lastAsk(t), `{"answers":[],"dismissed":true}`) }, "refused" + note},
-		"allowed": {func(t *testing.T, a *asker) { a.answer(t, a.lastAsk(t), grantAnswer(optNone, "")) }, "allowed: example.com" + note},
+		"allowed": {func(t *testing.T, a *asker) { a.answer(t, a.lastAsk(t), grantAnswer(optNone, "")) }, "allowed: example.com" + granted},
+		// The owner added the other site: nothing is left to ask for.
+		"allowed with more": {func(t *testing.T, a *asker) { a.answer(t, a.lastAsk(t), grantAnswer("", "example.com, example.net")) },
+			"allowed: example.com, example.net"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			a := newAsker(t)

@@ -750,8 +750,8 @@ func runMCP(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	// Told to stop (chat.stopProc's SIGTERM, Claude Code's SIGINT and then
-	// SIGTERM), the server ends its calls and lets them finish: one that
-	// waits for the owner withdraws its card. A second signal changes
+	// SIGTERM), the server ends the calls that wait for the owner, which
+	// withdraw their card, and gives the others a few seconds. A second signal changes
 	// nothing, so it cannot cut that off; only SIGKILL does.
 	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

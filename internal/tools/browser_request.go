@@ -53,6 +53,8 @@ func NewBrowserRequest(deps BrowserDeps) *Tool {
 		InputSchema: mustSchema[browserRequestArgs](BrowserRequestTool),
 		Access:      AccessRead,
 		Surfaces:    surfaces,
+
+		WaitsForOwner: true,
 		Execute: func(ctx context.Context, d *db.DB, call Call) (any, error) {
 			b := call.Binding
 			if !slices.Contains(surfaces, b.Surface) {
