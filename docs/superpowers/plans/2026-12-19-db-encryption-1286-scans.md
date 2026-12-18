@@ -55,8 +55,13 @@ past the restored file's `MAX(rowid)` restarts the backfill (today's rule).
    `is_deleted = 0`), grouped by channel (`COUNT(*)`, `MAX(ts_unix)`). Same rows as today; only the
    candidates' text is read.
    **Fallback** to today's `LIKE`-over-every-row subquery when the search index cannot be trusted as a
-   superset: `db_maintenance.fts_rebuild_pending` is set (the 00147 fill is copying), `messages_fts` is
-   absent, or the raw owner id is not `[A-Za-z0-9]+`.
+   superset. Readiness is the existing check, not a new one: Go's `messagesSearchPending`
+   (`internal/db/fts_rebuild.go`; pending = `db_maintenance.fts_rebuild_pending` set **or** a
+   not-yet-dropped `messages_fts_legacy` table), which `compact.go` and the fill already use. The Desktop
+   has no implementation of it today (it only decodes `fts_rebuild_pending` from `db compact --check`
+   JSON in `WatchtowerCore/Services/DatabaseCompactionStep.swift`), so Task 5 adds its Swift port,
+   pinned to Go by shared cases. The only extra condition, composed with it, is that the raw owner id
+   is `[A-Za-z0-9]+` (else the token argument does not hold).
 
 The two parts join `channels` as today (`channel_settings`, `watch_list`, and on the Desktop the
 digests subqueries unchanged); `ORDER BY` unchanged. Why not a maintained aggregate table: it needs
@@ -73,8 +78,9 @@ output. It stays the contingency if Task 6 misses the bar (Decision D3).
 - **Inner loop only, per task** (CLAUDE.md "Agent-driven runs"): `go test ./internal/<pkg>` for the
   touched packages, `make test-swift FILTER=<Class>`, `make lint-diff`. The full gate runs once, in
   Task 7, by the controller.
-- **Never the live install.** Tests use `t.TempDir()` databases and fixtures. Task 6 runs on a copy
-  the owner makes with the app quit; the bench opens its `-db` read-only and works on its own copy.
+- **Never the live install.** Tests use `t.TempDir()` databases and fixtures. Task 6's deciding run is
+  on a synthetic database the controller generates; an optional confirmation on a copy the owner makes
+  is read-only and the bench works on its own copy.
   Raw timings go to board target #1286, never the repo; the repo gets the verdict only.
 - **Migrations per CLAUDE.md "Database & Migrations"** (Task 3): goose SQL file, `schema.sql` mirror,
   golden snapshot and the generated Swift test schema regenerated with
@@ -83,8 +89,14 @@ output. It stays the contingency if Task 6 misses the bar (Decision D3).
   relies on rowid keying; nothing writes the index differently), `docs/inventory/inbox-pulse.md`
   (INBOX-09, the stored-time watermark: unchanged), `docs/inventory/source-deletions.md` (SRCDEL:
   tombstones; unchanged). No guard test is weakened; new tests are supporting tests.
+- **The Desktop query is the one that counts.** `ChannelStatsQueries.fetchAll` (with its `ds` and
+  `pending` digest subqueries) is the hot path; its SQL text lives once, in
+  `internal/db/testdata/channel_stats_desktop.sql` and `channel_stats_desktop_fallback.sql`, which a
+  Swift golden test compares with the strings the app runs and the bench embeds — the app, the tests
+  and the bench cannot drift apart.
 - **Go ↔ Swift dual path.** `GetChannelStats` and `ChannelStatsQueries.fetchAll` stay twins, pinned
-  by one shared fixture (Task 4 writes it, Task 5 reads it), like
+  by one shared fixture (Task 4 writes it, Task 5 reads it), and `messagesSearchPending` and its Swift
+  port by shared cases, like
   `internal/db/testdata/channel_recommendation_cases.json`.
 - **Hygiene.** Placeholder ids (`U0OWNER`, `1:U0OWNER`), `example.com`/`acme` hosts. The bench's
   `-user` flag takes a real id on the command line only; it is never written into the repo.
@@ -102,35 +114,63 @@ Files:
 
 - `internal/db/cmd/cachebench/main.go` (`//go:build ignore`, run by file name).
 - `internal/db/scanshapes_testing.go` (new, non-test file in the `rowidtables_testing.go` style,
-  TEST-ONLY doc): exports the production SQL the bench must run.
+  TEST-ONLY doc): exports the production SQL the bench must run, and embeds (`//go:embed`) the two
+  Desktop channel-stats files from `internal/db/testdata/` (created in Task 5; until then the bench
+  skips those rows with "not built yet").
+- `internal/db/benchgen_testing.go` (new, same style): the synthetic database generator. No generator
+  exists today (the seeded fixtures in `channel_stats_test.go`/`inbox_ingest_test.go` are a few rows),
+  so this is new.
 - `internal/doclinks/linkscan/shapes_testing.go` (new, same style).
 
 Interfaces:
 
 - `db.PendingMentionsStoredSQLForBench`, `db.ChannelStatsSQLForBench(ftsPrefilter bool) string` — the
-  very constants/builders production uses (no copies).
+  very constants/builders production uses (no copies); `db.DesktopChannelStatsSQLForBench(ftsPrefilter
+  bool) string` — the embedded Desktop files, bound with the Desktop's argument order.
+- `type BenchParams struct { Seed int64; Accounts, Channels, Users, Messages int; BotShare,
+  MentionRate, LinkRate, TombstoneShare, ThreadShare float64; LongTextShare float64 }` and
+  `func GenerateBenchDB(ctx context.Context, path string, p BenchParams) (ownerRawID string, err error)`:
+  creates a plaintext database at `path` on the current schema (the plaintext route `internal/*` tests
+  use: no key source installed), then inserts seeded rows through the normal tables so the FTS and
+  `kb_dirty` triggers fire as in sync: namespaced channels/users over the accounts, a bot share with
+  `is_bot` and some `is_bot_override` both ways, text from a seeded word list with a long tail (a share
+  of multi-KB messages so rows spill to overflow pages, as real ones do), both mention forms of the
+  owner and of prefix-colliding ids, Confluence-shaped links on an `example.com`/`acme` host, threads,
+  tombstones, `synced_at` stamps rising with insertion, channel digests for the `ds`/`pending`
+  subqueries, and one enabled Confluence source plus a site host so linkscan runs. Defaults make the
+  `messages` table several times the 64 MiB cache, the size class in which Stage 2 missed the bar; every
+  size is a flag, nothing is copied from an install.
 - `linkscan.SlackScanQueryForBench` — `slackScanQuery`.
-- Bench flags: `-user <raw id>` (default a placeholder; a real id makes the FTS prefilter realistic),
-  `-new <n>` (default 2000: rows a steady-state cycle sees).
+- Bench flags: `-synth` (generate with `GenerateBenchDB` into the work directory instead of `-db`; the
+  generator's flags `-seed`, `-messages`, … pass through), `-user <raw id>` (with `-synth` the
+  generator's owner; with `-db` given on the command line only), `-new <n>` (default 2000: rows a
+  steady-state cycle sees). The rest is unchanged: a plaintext copy and its encrypted export
+  (`db.ExportEncrypted` + `db.VerifyCopy`) of the same data, measured by the same build.
 - New rows, measured plaintext and encrypted at each budget like the rest:
   - `mentions-cycle`: `pendingMentionsStoredSQL` with the watermark set to the stored time of the
     `n`-th newest row (`idx_messages_synced_at` order);
   - `mentions-first`: the same at now − `DefaultLookbackDays` (a fresh install's first cycle);
   - `linkscan-cycle`: `slackScanQuery` from cursor `MAX(rowid) − n`, batches of 1000 until short;
-  - `stats-new`: the rewritten channel stats (Task 4's builder, prefilter on);
+  - `stats-desktop`: the Desktop `fetchAll` SQL exactly as the app runs it (prefilter form), `ds` and
+    `pending` subqueries included; `stats-desktop-fallback`: its fallback form (informational);
+  - `stats-go`: the rewritten `GetChannelStats` (Task 4's builder, prefilter on);
   - the Stage 1 rows stay, relabelled "reference (Stage 1 shape, not run in production)".
 - The verdict column: encrypted ÷ plaintext of the same row at `CacheCommand`, `≤ 1.2` passes, for
-  `mentions-cycle`, `linkscan-cycle` and `stats-new` (Decision D2). The `modernc` map is kept as an
-  informational column.
+  `mentions-cycle`, `linkscan-cycle`, `stats-desktop` and `stats-go` (Decision D2). The `modernc` map
+  is kept as an informational column.
 
 Tests:
 
 - `TestScanShapesForBench_AreProductionSQL` (`internal/db`): the exported strings are identical to the
   ones `FindPendingMentions`/`GetChannelStats` execute (compared through the builders, not retyped).
 - `TestSlackScanQueryForBench_IsProductionSQL` (`internal/doclinks/linkscan`).
-- Smoke: a test-built fixture database (`openTestDB` + seed, written to a temp path) run through
-  `go run ./internal/db/cmd/cachebench/main.go -db <tmp> -new 10` exits 0 and prints every new row.
-  Manual, once, at the end of the task; not a CI test.
+- `TestGenerateBenchDB_Deterministic`: two small runs with one seed give identical row counts and
+  `messages` checksums; a different seed differs.
+- `TestGenerateBenchDB_Shape`: a small run has every feature the scans depend on — both mention forms,
+  a colliding id, tombstones, bots with overrides, links, digests, `messages_fts` row count equals the
+  live non-empty messages, no `fts_rebuild_pending`, `quick_check` ok — and the file is plaintext.
+- Smoke: `go run ./internal/db/cmd/cachebench/main.go -synth -messages 5000 -new 10` exits 0 and prints
+  every new row. Manual, once, at the end of the task; not a CI test.
 
 Commands: `go test ./internal/db -run ScanShapes`, `go test ./internal/doclinks/linkscan -run ForBench`,
 `make lint-diff`.
@@ -209,8 +249,10 @@ Interfaces:
 - `func (db *DB) GetChannelStats(currentUserID string) ([]ChannelStatRow, error)` — unchanged.
 - `func channelStatsSQL(ftsPrefilter bool) string` — the query; the mention subquery is the FTS form or
   today's `LIKE` form.
-- `func mentionPrefilterUsable(q Queryer, rawID string) (bool, error)` — false when the raw id is not
-  `[A-Za-z0-9]+`, `messages_fts` is missing, or `db_maintenance` holds `fts_rebuild_pending`.
+- `func mentionPrefilterOK(q queryRower, rawID string) (bool, error)` — `rawIDIsToken(rawID) && !pending`,
+  where `pending` comes from the existing `messagesSearchPending(q)` (no copy of its logic). A missing
+  `messages_fts` is not a separate case: the migrations always create it.
+- `func rawIDIsToken(rawID string) bool` — `[A-Za-z0-9]+`.
 - The FTS term is built from the raw id only (never user text), quoted as an FTS5 string.
 
 Tests:
@@ -222,7 +264,10 @@ Tests:
   the old query (kept verbatim in the test file as `referenceChannelStatsSQL`) row for row, compared
   after sorting by channel id.
 - `TestGetChannelStats_FallbackWhenFTSPending`: `fts_rebuild_pending = '1'` and `messages_fts` emptied —
-  still equals the reference.
+  the fallback query runs (asserted through a query seam or the plan) and the counts equal the reference.
+- `TestGetChannelStats_FallbackWhenLegacyTablePresent`: no pending key, but a `messages_fts_legacy`
+  table exists (the fill not finished) and `messages_fts` holds only part of the rows — the fallback
+  runs and the counts equal the reference.
 - `TestGetChannelStats_FallbackForNonAlnumID`.
 - `TestGetChannelStats_BotOverrideTakesEffectAtOnce`: flip `users.is_bot_override`, next call reflects
   it (no cached state).
@@ -241,15 +286,23 @@ Contracts: `channel_stats_cases.json` (Task 5).
 Depends on: Task 3, Task 4.
 
 Files: `WatchtowerDesktop/Sources/Database/Queries/ChannelStatsQueries.swift`,
-`WatchtowerDesktop/Tests/ChannelStatsTests.swift` (or a new `ChannelStatsRewriteTests.swift`).
+`WatchtowerDesktop/Sources/WatchtowerCore/Database/Queries/MessagesSearchState.swift` (new, the port),
+`WatchtowerDesktop/Tests/ChannelStatsTests.swift` (or a new `ChannelStatsRewriteTests.swift`),
+`WatchtowerDesktop/Tests/Core/MessagesSearchStateTests.swift`,
+`internal/db/testdata/channel_stats_desktop.sql`, `channel_stats_desktop_fallback.sql` (new, written by
+the Swift golden test's update mode), `internal/db/testdata/messages_search_pending_cases.json` (new,
+written by a Go test with `-update`), `internal/db/fts_rebuild_test.go`.
 
 Interfaces:
 
 - `static func fetchAll(_ db: Database, currentUserID: String) throws -> [ChannelStat]` — unchanged
   signature and columns; the `ms` subquery replaced as in Task 4; the `ds` and `pending` digest
   subqueries unchanged.
-- `private static func mentionPrefilterUsable(_ db: Database, rawUserID: String) throws -> Bool` — the
-  same three conditions as Go.
+- `static let sqlPrefilter: String`, `static let sqlFallback: String` (internal, so the golden test can
+  read them) — the two forms; `fetchAll` picks one.
+- `enum MessagesSearchState { static func pending(_ db: Database) throws -> Bool }` in `WatchtowerCore`
+  — the Swift port of `messagesSearchPending`: the `fts_rebuild_pending` key **or** a
+  `messages_fts_legacy` table. The prefilter runs when `!pending && rawIDIsToken(raw)`.
 
 Tests:
 
@@ -257,25 +310,39 @@ Tests:
   SQL (kept verbatim in the test) row for row.
 - `testFetchAllMatchesGoFixture`: reads `internal/db/testdata/channel_stats_cases.json` and checks the
   expected rows (the dual-path pin).
-- `testFetchAllFallsBackWhenFTSPending`, `testFetchAllFallsBackForNonAlnumID`.
+- `testFetchAllFallsBackWhenFTSPending`, `testFetchAllFallsBackWhenLegacyTablePresent` (legacy table,
+  partial index → fallback, counts equal the reference), `testFetchAllFallsBackForNonAlnumID`.
+- `testFetchAllSQLMatchesSharedFiles`: `sqlPrefilter`/`sqlFallback` equal the two `.sql` files byte for
+  byte (an env var rewrites the files, like the other goldens); fails on any drift between the app and
+  what the bench measures.
+- `TestDesktopChannelStatsSQL_RunsOnSchema` (Go, `internal/db`): the embedded files prepare on the
+  current schema and their `ms` columns equal `GetChannelStats` on the Task 4 fixture.
+- `TestMessagesSearchPendingCases` (Go, writes the cases: no key/no legacy, key, legacy, both) and
+  `testMessagesSearchStateMatchesGoCases` (Swift, reads them).
 - `testFetchAllUsesCoveringIndex`: `EXPLAIN QUERY PLAN` as in Task 4; the `pending` subquery is a
   `SEARCH` on `idx_messages_channel_ts_unix`, not a `SCAN`.
 - Existing `ChannelStatsTests`, `ChannelStatsTests+StopSyncing`, `SidebarCountsViewModelTests` pass.
 
-Commands: `make test-swift FILTER='ChannelStats|SidebarCountsViewModel'`, `make lint-swift`.
+Commands: `make test-swift FILTER='ChannelStats|SidebarCountsViewModel|MessagesSearchState'`,
+`go test ./internal/db -run 'DesktopChannelStats|MessagesSearchPending'`, `make lint-swift`,
+`make lint-diff`.
 Contracts: none.
 
-## Task 6: re-measure on an encrypted copy
+## Task 6: re-measure on a synthetic encrypted database
 
-Depends on: Task 1, Task 2, Task 4, Task 5. Controller; the owner makes the copy with the app quit.
+Depends on: Task 1, Task 2, Task 4, Task 5. Controller only; needs nothing from the owner.
 
-- `go run ./internal/db/cmd/cachebench/main.go -db <scratch copy> -user <owner raw id>` on the branch
-  build (copy made read-only, the bench works on its own copies; neither the live file nor the live
-  workspace is opened).
-- Bar: `mentions-cycle`, `linkscan-cycle`, `stats-new` encrypted ÷ plaintext ≤ 1.2 at `CacheCommand`.
-  Also note `stats-new` at `CacheDaemon` and the Desktop's sidebar refresh by eye on Stage 2's signed
-  scratch build with the encrypted copy (Stage 2 plan Task 18's scratch workspace route).
-- The raw table goes to board target #1286 as a comment; the repo gets only pass/miss in Task 7.
+- **Deciding run:** `go run ./internal/db/cmd/cachebench/main.go -synth -seed 1286` with the default
+  (large) sizes, on the branch build. The bench generates the plaintext database, takes its encrypted
+  export of the same data, and times both with the same build at `CacheCommand` (64 MiB). Run it twice
+  (seeds 1286 and 1287); both must pass.
+- **Bar:** `mentions-cycle`, `linkscan-cycle`, `stats-desktop`, `stats-go` encrypted ÷ plaintext ≤ 1.2
+  at `CacheCommand`. `CacheDaemon` and the reference rows are recorded, not gated.
+- **Optional confirmation on a real copy:** if the owner offers a copy (made with the app quit), the
+  same command with `-db <scratch copy> -user <raw id on the command line>`; read-only, the bench works
+  on its own copies. If the owner defers it, the synthetic result decides, and "re-measure on a copy of
+  a real install" goes on the board as a release check for the umbrella PR.
+- The raw tables go to board target #1286 as a comment; the repo gets only pass/miss in Task 7.
 - On a miss: stop, report the row; the contingency (D3) is planned with the owner, not improvised.
 
 ## Task 7: docs and the gate
@@ -296,12 +363,16 @@ Gate (controller): `make test`, `make test-swift`, `make lint-all`, `go test ./c
 
 - **D1. Mentions and linkscan get no new watermark.** They already read only rows past a persisted
   watermark; the plan re-measures their production shapes and pins equivalence. *If refused* (the
-  owner wants the Stage 1 full-scan shapes under 1.2×): not reachable without raising `cache_size`,
-  which §5.5 forbids; the owner would have to choose between raising the cache and dropping those rows
-  from the bar.
+  owner wants the Stage 1 full-scan shapes themselves under 1.2×): this plan cannot meet that, because
+  a whole-table `LIKE` over text that does not fit the cache stays slower encrypted and §5.5 forbids
+  raising `cache_size`. The plan stops after Task 5 and the owner picks one: allow a larger cache for
+  those handles (a spec change), or drop the Stage 1 shapes from the bar (= accept D1). Tasks 3–5 stand
+  either way.
 - **D2. The 1.2× reference is the same build's plaintext copy at 64 MiB** (the target's wording), not
-  Stage 1's modernc column (§5.5's wording). *If refused:* the verdict compares to the modernc column;
-  the rewrite still applies, but a pass is less likely and Task 6 may need the contingency.
+  Stage 1's modernc column (§5.5's wording). *If refused:* Task 6 compares the encrypted rows to the
+  modernc column, which was taken on a real install, so the synthetic run cannot decide: the deciding
+  run then needs the owner's real copy (Task 6's optional step becomes required), and a miss there
+  leads to D3's contingency. The code tasks are unchanged.
 - **D3. Channel stats: covering index plus a search-index prefilter, no maintained aggregate.**
   *If refused,* or if Task 6 misses the bar: a per-`(channel_id, user_id)` aggregate table kept by
   triggers on `messages` plus a mention table, with a migration that fills it — more write cost and a
