@@ -22,7 +22,7 @@
 | D14 | ask #2742's "only one tool before a grant" is superseded by D7: no browser tool is in context at all (CLI), and `browser_request` is the one MCP tool, always listed | ask #2748 |
 | D15 | The design said "running sessions change after a restart" for the switch; the spec makes it stronger: the switch acts at once on running sessions too (§11) | design (ask #2750), §11 |
 
-Calls this spec makes and the review should check (not yet owner decisions): S1 a chat grant is a card in the chat, not a workbench ask (§9); S2 turning the switch off closes running browsers at once (§11); S3 the R2 exception for the browser verbs in the chat gate (§9.2); S4 the identity model (§4); S5 Codex chats get no browser (§9.3); S6 a chat-wide switch for chats outside a workbench, a chat in a workbench follows that workbench's switch (§11); S7 the owner's own clicks and typing in the panel are not audited, only the agent's commands and the hosts the owner allows from the panel (§10); S8 the owner may allow a sign-in host from the panel (§7.2). S4 also changes what I said in the conversation (a secret token per session): §4 says why there is none.
+Calls this spec makes and the review should check (not yet owner decisions): S1 a chat grant is a card in the chat, not a workbench ask (§9); S2 turning the switch off closes running browsers at once (§11); S3 the R2 exception for the browser verbs in the chat gate (§9.2); S4 the identity model (§4); S5 Codex chats get no browser (§9.3); S6 a chat-wide switch for chats outside a workbench, a chat in a workbench follows that workbench's switch (§11); S7 the owner's own clicks and typing in the panel are not audited, only the agent's commands and the hosts the owner allows from the panel (§10); S8 the owner may allow a sign-in host from the panel, open only while the owner drives, never to the agent (§7.2). S4 also changes what I said in the conversation (a secret token per session): §4 says why there is none.
 
 ## 1. Scope
 
@@ -90,6 +90,7 @@ Migration `00245_browser_grants_v2.sql` rebuilds `browser_grants` (one transacti
 | `instance_id` TEXT | the Desktop instance's UUID (replaces `server_instance`) |
 | `domains` TEXT | requested |
 | `granted_domains` TEXT DEFAULT '' | what the owner allowed (Other replaces), set once |
+| `signin_domains` TEXT DEFAULT '' | sign-in hosts the owner allowed from the panel (§7.2); loaded only while the owner has the wheel or a sign-in is open |
 | `cookie_source` TEXT DEFAULT '' CHECK IN ('', 'logins','chrome','firefox','none') | set once with `granted_domains` |
 | `created_at`, `granted_at`, `ended_at` | |
 
@@ -146,7 +147,9 @@ Promise kept: **nothing outside the granted domains loads in the agent's browser
 7. No instance has a page before a grant except the start page and the blocked page (bundled, no network).
 
 ### 7.2 Owner navigation
-The address bar and owner clicks go through the same delegate. A host outside the grant is blocked for the owner too, with one exception for sign-in (S8): when the off-grant navigation is the owner's (their click or typed address, or a redirect while the owner has the wheel or a sign-in is open), the panel shows "The sign-in moves to <host>, which this browser is not allowed to open" with **Allow <host> for this browser** / **Not now** (mockup state 7). Allow adds the host to the live grant: Desktop appends it to `granted_domains` (only on a row with `granted_at` set and `ended_at` empty), recompiles the rule list and repeats the navigation, and writes an audit row `tool = owner_allow` with the host. The agent's own navigations are never offered this way; it asks with `browser_request`. IP literals and public suffixes cannot be allowed this way either.
+The address bar and owner clicks go through the same delegate. A host outside the grant is blocked for the owner too, with one exception for sign-in (S8): when the off-grant navigation was started by the owner, the panel shows "<page host> sends the sign-in to <host>, which this browser is not allowed to open" with **Allow <host> for sign-in** / **Not now** (mockup state 7). Started by the owner means: the owner typed the address, or the navigation (or a server redirect of it) follows an owner mouse-down or key-down on the page within 1 s, recorded by Desktop's own event handling (`injecting == false`). A navigation the page starts by itself (script, timer, meta refresh), even while the owner has the wheel, is only blocked, never offered, so a page cannot make the panel ask for an arbitrary host.
+
+A host allowed this way is a **sign-in host**, not part of the agent's grant: Desktop keeps it in `signin_domains` on the grant row (only on a row with `granted_at` set and `ended_at` empty) and writes an audit row `tool = owner_allow` with the host. Sign-in hosts load only while the owner has the wheel or a sign-in is open: the rule list includes them only then, and the navigation delegate refuses them for the agent's commands. When the wheel goes back to the agent, the rule list drops them, and a page still on a sign-in host is replaced by the blocked page. So the agent never browses the identity provider with the owner's cookies; it keeps only what the sign-in produced on the granted site. The agent's own navigations are never offered this way; it asks with `browser_request`. IP literals and public suffixes cannot be allowed this way either.
 
 ### 7.3 Frames
 A cross-origin iframe of a granted origin is read through its `WKFrameInfo` (collected from `decidePolicyFor` navigation actions); a frame of another origin is blocked by 1–2 and appears in `read` as "[blocked frame: host]".
@@ -224,7 +227,7 @@ One `browser_audit` row per verb call, written by the CLI (the only writer): ins
 | F17 | Result too large | head inline, rest in `grant-<id>/`; folder removed when the grant ends (Desktop) and by the existing temp sweep | Go: kept output tests |
 | F18 | Page tries to navigate off grant (JS, meta refresh, redirect, popup) | cancelled, blocked page | Swift: `BrowserBoundaryTests` (one per case, against a local test server with two host names) |
 | F19 | Hello from an unknown or dead session / wrong cwd | `unknown_key`, nothing created | Swift: `testHelloUnknownKey`; Go: kept `TestBrowserSession*` |
-| F20 | Sign-in redirects to an off-grant IdP | owner-driven: the panel offers Allow (§7.2); agent-driven: blocked page | Swift: `BrowserBoundaryTests.testOwnerRedirectOffersAllow`, `testAgentRedirectNeverOffers`, `testAllowRefusesIPLiteral` |
+| F20 | Sign-in redirects to an off-grant IdP | owner-driven: the panel offers Allow (§7.2); agent-driven: blocked page | Swift: `BrowserBoundaryTests.testOwnerRedirectOffersAllow`, `testAgentRedirectNeverOffers`, `testScriptNavigationUnderOwnerWheelNeverOffers`, `testAllowRefusesIPLiteral`, `testSigninHostClosedWhenWheelReturns`, `testAgentOpenOfSigninHostRefused` |
 | F21 | Chat card not answered in 15 minutes / chat stopped while waiting | card expires or is withdrawn, grant row ended, the call answers so | Go: `TestBrowserRequest_ChatCardExpires`, `TestBrowserRequest_ChatStopWithdraws` |
 | F22 | Workbench answer after the 2-minute wait | the session gets the answered line; the next verb reads the grant | Go: `TestBrowserRequest_WorkbenchWaitThenPending` |
 | F23 | Switch turned on while a session runs | `browser_request` (always listed) works at once | Go: `TestBrowserRequest_SwitchOnWorksWithoutRestart` |
@@ -235,7 +238,7 @@ One `browser_audit` row per verb call, written by the CLI (the only writer): ins
 |---|---|---|
 | `browser_grants` insert | Go `browser_request` (one tx with the ask/card) | two `browser_request` at once for one instance: the tx checks for a pending row first under `BEGIN IMMEDIATE`; the second gets the first's ask |
 | `granted_domains`/`cookie_source`/`granted_at` | Go, first reader of the answer | guarded `UPDATE … WHERE granted_at='' AND ended_at IS NULL`; the loser re-reads |
-| `granted_domains` widened | Desktop only, owner's Allow in the panel (§7.2) | only on a granted, live row; the Go first-reader update cannot run on it (its guard needs `granted_at=''`); Stop vs Allow: both on the main actor, in order |
+| `signin_domains` | Desktop only, owner's Allow in the panel (§7.2) | only on a granted, live row; the Go first-reader update cannot run on it (its guard needs `granted_at=''`); Stop vs Allow: both on the main actor, in order |
 | `ended_at` | Desktop only | end vs grant-set: the guard above makes an ended row never become granted; end wins |
 | owner answer | owner (Desktop, phone) | existing ask/card rules |
 | `browser_audit` | Go CLI only | none (own rows) |

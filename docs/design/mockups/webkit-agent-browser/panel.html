@@ -216,12 +216,12 @@
       <div class="bar"><div class="nav">‹</div><div class="nav">›</div><div class="nav">↻</div><div class="url"><span class="host">app.example.com</span><span class="path">/signin</span></div></div>
       <div class="grant">Allowed: app.example.com</div>
       <div class="who signin">🔑 Sign in to app.example.com, then press Done<span class="sp"></span><span class="btn">Cancel</span><span class="btn pri">Done</span></div>
-      <div class="idp">The sign-in moves to <b>sso.example.net</b>, which this browser is not allowed to open.
-        <div class="acts"><span class="btn pri">Allow sso.example.net for this browser</span><span class="btn">Not now</span></div></div>
+      <div class="idp">app.example.com sends the sign-in to <b>sso.example.net</b>, which this browser is not allowed to open.
+        <div class="acts"><span class="btn pri">Allow sso.example.net for sign-in</span><span class="btn">Not now</span></div></div>
       <div class="page"><div class="form"><div class="f"></div><div class="b"></div></div></div>
     </div>
   </div>
-  <p class="note">Shown only for your own clicks and for redirects while you have the wheel or a sign-in is open. A site the agent opens by itself outside the grant is never offered here: the agent asks with browser_request.</p>
+  <p class="note">Shown only when your own click or typed address started the move; a page that redirects by itself is only blocked. The sign-in host opens only while you drive; the agent never gets it. A site the agent opens by itself outside the grant is never offered here: the agent asks with browser_request.</p>
 </div>
 
 <div class="state">
