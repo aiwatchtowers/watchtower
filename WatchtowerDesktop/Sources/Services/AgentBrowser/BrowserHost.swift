@@ -52,8 +52,11 @@ final class BrowserHost {
     private let parts: Parts
     private var server: BrowserSocketServer?
     private var instances: [BrowserKey: BrowserInstance] = [:]
-    /// Closed browsers whose rows are not ended yet, with the folders to remove.
-    private var owed: [String: Set<Int64>] = [:]
+    /// Instance ids of closed browsers whose rows are not ended yet.
+    private var owed: Set<String> = []
+    /// Grants that are over, of closed browsers or replaced by a newer one: their
+    /// row is still to be ended or their folder to be removed.
+    private var over: Set<Int64> = []
     private var calls: [UUID: [UUID: Task<Void, Never>]] = [:]
     private var listeners: [UUID: AsyncStream<Void>.Continuation] = [:]
     private var starting: Task<Void, Never>?
@@ -108,8 +111,9 @@ final class BrowserHost {
         server.stop()
         for instance in instances.values {
             instance.close(.init(.closed, "Watchtower is quitting"))
-            if let grant = instance.grant { Self.remove([grant.id], folders) }
+            if let grant = instance.grant { over.insert(grant.id) }
         }
+        for grant in over { Self.remove(grant, folders) }
         instances = [:]
         changed()
     }
@@ -120,7 +124,7 @@ final class BrowserHost {
     nonisolated private static func sweep(_ store: BrowserGrantStore, _ folders: BrowserGrantFolders, at date: Date) {
         do {
             try store.sweep(liveInstanceIDs: [], at: date)
-            remove(try folders.existing().subtracting(store.openGrantIDs()), folders)
+            for grant in try folders.existing().subtracting(store.openGrantIDs()) { remove(grant, folders) }
         } catch {
             log.error("agent browser: ending the grants of the last run failed: \(error.localizedDescription, privacy: .public)")
         }
@@ -154,41 +158,49 @@ final class BrowserHost {
     private func close(_ key: BrowserKey, _ reason: BrowserWire.Failure) {
         guard let instance = instances.removeValue(forKey: key) else { return }
         instance.close(reason)
-        owed[instance.id.uuidString, default: []].formUnion(instance.grant.map { [$0.id] } ?? [])
+        owed.insert(instance.id.uuidString)
+        if let grant = instance.grant { over.insert(grant.id) }
         changed()
         scheduleTick()
     }
 
-    /// Ends the rows of closed browsers, then removes their folders. What fails
-    /// stays owed.
+    /// Ends the rows of closed browsers and of replaced grants, then removes their
+    /// folders. What fails stays owed.
     private func settle() async {
         let store = store, folders = folders, now = clock()
-        for (id, known) in owed {
+        for id in owed {
+            let ended = await Task.detached { Self.attempt { try store.endGrants(ofInstance: id, at: now) } }.value
+            guard let ended else { continue }
+            owed.remove(id)
+            over.formUnion(ended)
+        }
+        for id in over {
             let done = await Task.detached {
-                do {
-                    let ended = try store.endGrants(ofInstance: id, at: now)
-                    return Self.remove(known.union(ended), folders)
-                } catch {
-                    Self.log.error("agent browser: ending a grant failed, will retry: \(error.localizedDescription, privacy: .public)")
-                    return false
-                }
+                Self.attempt { try store.endGrant(id: id, at: now) } != nil && Self.remove(id, folders)
             }.value
-            if done { owed[id] = nil }
+            if done { over.remove(id) }
+        }
+    }
+
+    /// The result of ending rows; nil, logged, when the database refused.
+    nonisolated private static func attempt<T>(_ end: () throws -> T) -> T? {
+        do {
+            return try end()
+        } catch {
+            log.error("agent browser: ending a grant failed, will retry: \(error.localizedDescription, privacy: .public)")
+            return nil
         }
     }
 
     @discardableResult
-    nonisolated private static func remove(_ grants: Set<Int64>, _ folders: BrowserGrantFolders) -> Bool {
-        var all = true
-        for grant in grants {
-            do {
-                try folders.remove(grant)
-            } catch {
-                all = false
-                log.error("agent browser: removing a grant's folder failed: \((error as NSError).code)")
-            }
+    nonisolated private static func remove(_ grant: Int64, _ folders: BrowserGrantFolders) -> Bool {
+        do {
+            try folders.remove(grant)
+            return true
+        } catch {
+            log.error("agent browser: removing a grant's folder failed: \((error as NSError).code)")
+            return false
         }
-        return all
     }
 
     // MARK: - Watching the database
@@ -223,7 +235,7 @@ final class BrowserHost {
             // An id in `open` was given out before the read; one that is not open
             // now never will be again.
             let live = Set(instances.values.map(\.id.uuidString))
-            for id in reading.open.subtracting(live) { owed[id, default: []] = owed[id] ?? [] }
+            owed.formUnion(reading.open.subtracting(live))
         } catch {
             Self.log.error("agent browser: reading the sessions failed: \(error.localizedDescription, privacy: .public)")
         }
@@ -260,7 +272,7 @@ final class BrowserHost {
     }
 
     private var pace: Duration {
-        instances.isEmpty && owed.isEmpty ? parts.timing.idle : parts.timing.busy
+        instances.isEmpty && owed.isEmpty && over.isEmpty ? parts.timing.idle : parts.timing.busy
     }
 
     // MARK: - Commands
@@ -381,7 +393,8 @@ final class BrowserHost {
     }
 
     /// Puts an answered grant into force. The domains come from the database;
-    /// anything the caller says about them is ignored.
+    /// anything the caller says about them is ignored. The grant it replaces ends
+    /// once the new one is in force, and stays as it was when any step fails.
     private func installGrant(_ request: BrowserWire.Request, on instance: BrowserInstance) async throws -> BrowserWire.JSON {
         let arguments: InstallArguments
         do {
@@ -393,18 +406,30 @@ final class BrowserHost {
         return try await instance.enqueue {
             let id = arguments.grantID, owner = instance.id.uuidString
             let domains = try await Task.detached { try store.liveDomains(grantID: id, instanceID: owner) }.value
-            guard let domains, !domains.isEmpty else {
+            // A replaced grant is over even while its row could not be ended.
+            guard let domains, !domains.isEmpty, !self.over.contains(id) else {
                 throw BrowserWire.Failure(.noGrant, "grant \(id) is not a live, answered grant of this browser")
             }
             let grant = LiveGrant(id: id, domains: domains, folder: folders.path(id))
             if let closed = instance.closed { throw closed }
             guard let boundary = instance.boundary else { throw BrowserWire.Failure(.failed, "the browser has no boundary") }
-            try await boundary.apply(domains: domains, signin: [], signinOpen: false)
-            await Self.installCookies(arguments.cookies ?? [], of: grant, in: instance.webView.configuration.websiteDataStore)
-            // Closed meanwhile: its folder is being removed, so none is created.
-            if let closed = instance.closed { throw closed }
+            let previous = instance.grant?.id
+            // The steps that can fail come first, the cookies of the old grant go last.
             try folders.create(id)
+            do {
+                try await boundary.apply(domains: domains, signin: [], signinOpen: false)
+                if let closed = instance.closed { throw closed }
+            } catch {
+                if id != previous { Self.remove(id, folders) }
+                throw error
+            }
+            await Self.installCookies(arguments.cookies ?? [], of: grant, in: instance.webView.configuration.websiteDataStore)
+            if let closed = instance.closed { throw closed }
             instance.install(grant)
+            if let previous, previous != id {
+                self.over.insert(previous)
+                Task { await self.settle() }
+            }
             self.changed()
             return .object([:])
         }
