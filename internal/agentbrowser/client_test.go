@@ -1244,10 +1244,10 @@ func TestBrowserLogin_Chat(t *testing.T) {
 	_, err := Run(ctx, f.deps, key, VerbLogin, VerbArgs{Host: "example.com"})
 	requireWireCode(t, err, browserwire.CodeFailed)
 	assert.Contains(t, err.Error(), "sign-in in a chat comes with browser_request")
-	f.deps.SigninCard = func(_ context.Context, k, host string) (string, error) {
+	f.deps.SigninCard = func(_ context.Context, k, host string) (string, bool, error) {
 		assert.Equal(t, key, k)
 		assert.Equal(t, "example.com", host)
-		return "action:12", nil
+		return "action:12", true, nil
 	}
 	res, err := Run(ctx, f.deps, key, VerbLogin, VerbArgs{Host: "example.com"})
 	require.NoError(t, err)

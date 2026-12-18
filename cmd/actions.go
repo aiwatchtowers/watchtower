@@ -568,18 +568,21 @@ func decide(reg *tools.Registry, id int64, to string, warn io.Writer) (bool, err
 		return reg.RejectPending(id)
 	}
 	var ok bool
-	var err error
+	patch, err := reg.OwnerPatch(id, json.RawMessage(actionsFlagPatch))
+	if err != nil {
+		return false, err
+	}
 	if actionsFlagAlways {
 		// Allow always (#2595): the approve lands first, the rule with it in
 		// one transaction; a refused approve saves no rule, and a rule that
 		// cannot be saved still allows the call once (exit 0).
 		var ruleErr error
-		ok, ruleErr, err = reg.ApproveSeenAlways(context.Background(), id, json.RawMessage(actionsFlagPatch), actionsFlagArgsSHA256)
+		ok, ruleErr, err = reg.ApproveSeenAlways(context.Background(), id, patch, actionsFlagArgsSHA256)
 		if ruleErr != nil {
 			fmt.Fprintf(warn, "rule not saved: %v\n", ruleErr)
 		}
 	} else {
-		ok, err = reg.ApproveSeen(context.Background(), id, json.RawMessage(actionsFlagPatch), actionsFlagArgsSHA256)
+		ok, err = reg.ApproveSeen(context.Background(), id, patch, actionsFlagArgsSHA256)
 	}
 	if errors.Is(err, tools.ErrNotFound) {
 		return false, nil // reported below as "no action #N", like any other miss

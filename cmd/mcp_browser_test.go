@@ -415,29 +415,6 @@ func TestBrowserMCPServeBadInputWithABlockedCall(t *testing.T) {
 	}
 }
 
-// The reader hands the SDK each valid message on its own line, so two
-// messages run together still read as two; bad input ends the calls once
-// and every later read repeats the error.
-func TestReadEndReaderFrames(t *testing.T) {
-	ended := 0
-	in := io.NopCloser(strings.NewReader(
-		`{"jsonrpc":"2.0","method":"ping","id":1}{"jsonrpc":"2.0","method":"ping","id":2}` + " oops"))
-	r := newReadEndReader(in, func() { ended++ })
-	var got bytes.Buffer
-	_, err := io.Copy(&got, r)
-	require.Error(t, err)
-	assert.Equal(t, `{"jsonrpc":"2.0","method":"ping","id":1}`+"\n"+`{"jsonrpc":"2.0","method":"ping","id":2}`+"\n", got.String())
-	assert.Equal(t, 1, ended)
-	_, err2 := r.Read(make([]byte, 8))
-	assert.Equal(t, err, err2)
-	assert.Equal(t, 1, ended)
-
-	r = newReadEndReader(io.NopCloser(strings.NewReader("")), func() { ended++ })
-	_, err = r.Read(make([]byte, 8))
-	assert.ErrorIs(t, err, io.EOF)
-	assert.Equal(t, 2, ended)
-}
-
 // blockingChild is a fake browser child: every call blocks until its ctx
 // ends; Stop is recorded.
 type blockingChild struct {

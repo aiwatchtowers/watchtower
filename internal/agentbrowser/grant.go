@@ -138,14 +138,14 @@ func parseGrantAnswer(raw string, requested []string) (decision, error) {
 	return d, nil
 }
 
-// grantAsk is the ask browser_open files for domains.
+// grantAsk is the ask browser_request files for domains.
 func grantAsk(domains []string, reason string) asks.Input {
 	return asks.Input{
 		Kind:  asks.KindQuestion,
 		Title: "Let the agent use a browser on " + strings.Join(domains, ", "),
 		Summary: "Reason: " + reason + "\n\nDomains (and their subdomains): " + strings.Join(domains, ", ") +
 			"\n\nPick how the browser signs in. To change the domains, write them in Other, one per line. " +
-			"Dismiss this ask to refuse. The grant ends when the agent closes the browser.",
+			"Dismiss this ask to refuse. The grant ends with the session, when you stop the browser, or when Watchtower closes.",
 		Questions: []asks.Question{{
 			ID:       grantQuestionID,
 			Question: "Open a browser for the agent on these domains?",
@@ -206,8 +206,12 @@ const (
 
 // readGrant reads the answer of g's ask: the owner's decision, or what to
 // tell the agent. again is the call that asks the owner anew. It only
-// reads: the caller ends the grant of a dead answer.
+// reads: the caller ends the grant of a dead answer. The decision of a dead
+// answer is refused when the owner plainly said no.
 func readGrant(ctx context.Context, d *db.DB, logf func(string, ...any), g db.BrowserGrant, again string) (decision, string, answerState) {
+	if g.AskID == 0 {
+		return readGrantCard(d, logf, g, again)
+	}
 	ask, err := d.GetOwnerAskByID(g.AskID)
 	switch {
 	case errors.Is(err, db.ErrAskNotFound):
@@ -241,7 +245,7 @@ func readGrant(ctx context.Context, d *db.DB, logf func(string, ...any), g db.Br
 			logf("grant ask #%d: the answer is not a grant (%d bytes)", g.AskID, len(ask.Answer))
 			return decision{}, fmt.Sprintf("the owner's answer to ask #%d is not a grant (%v); nothing runs", g.AskID, perr), answerDead
 		}
-		return decision{}, fmt.Sprintf("the owner refused ask #%d; nothing runs", g.AskID), answerDead
+		return decision{refused: true}, fmt.Sprintf("the owner refused ask #%d; nothing runs", g.AskID), answerDead
 	}
 	return dec, "", answerGrants
 }

@@ -118,7 +118,7 @@ func checkPeer(ctx context.Context, tok ownerconfirm.PeerToken) error {
 		return ctx.Err()
 	case errors.Is(err, ownerconfirm.ErrDevBuild), errors.Is(err, ownerconfirm.ErrCheckDidNotFinish):
 		// Nothing is known about the peer; the reason is the message.
-		return &Error{Code: CodeNoDesktop, Message: err.Error()}
+		return &Error{Code: CodeNoDesktop, Message: err.Error(), Cause: err}
 	}
 	return &Error{Code: CodeNoDesktop, Message: fmt.Sprintf(
 		"the program serving the browser socket is not the Watchtower app, so nothing was sent (%v)", err)}
