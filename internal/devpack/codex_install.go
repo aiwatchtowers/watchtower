@@ -24,7 +24,7 @@ import (
 
 // codexExcludeLines are the folder-relative paths the codex install makes
 // git-invisible: the skill copies, nothing else.
-var codexExcludeLines = []string{".agents/skills/" + WorkbenchSkillName + "/", codexFlowExcludeLine}
+var codexExcludeLines = []string{".agents/skills/" + WorkbenchSkillName + "/", codexFlowExcludeLine, ".agents/skills/" + BrowserSkillName + "/"}
 
 // ErrCodexHooksNotEditable means a folder's .codex/config.toml holds our
 // imported hooks in a shape the installer does not rewrite in place (an
@@ -147,7 +147,7 @@ func InstallCodex(ctx context.Context, o WorkbenchInstallOptions, srv func() (co
 		errs = append(errs, err)
 	}
 	var sk SkillStatus
-	if err := skillDirsInside(o.Folder, o.codexSkillsDir(), o.coreSkill(), o.flowSkill()); err != nil {
+	if err := skillDirsInside(o.Folder, o.codexSkillsDir(), o.coreSkill(), o.flowSkill(), browserSkill()); err != nil {
 		errs = append(errs, err)
 	} else {
 		var flow SkillStatus
@@ -155,6 +155,9 @@ func InstallCodex(ctx context.Context, o WorkbenchInstallOptions, srv func() (co
 		sk, flow, st.SingleFileLayout, pairErrs = installSkillPair(o.codexSkillsDir(), o)
 		st.FlowState = flow.State
 		errs = append(errs, pairErrs...)
+		if _, err := installSkill(o.codexSkillsDir(), browserSkill()); err != nil {
+			errs = append(errs, err)
+		}
 	}
 	st.SkillState, st.Skill = sk.State, sk.Path != "" // the core copy went in, whatever became of the preset
 	var err error
@@ -184,12 +187,15 @@ func RemoveCodex(ctx context.Context, o WorkbenchInstallOptions) (SkillStatus, e
 	}
 	var errs []error
 	var sk SkillStatus
-	err := skillDirsInside(o.Folder, o.codexSkillsDir(), o.coreSkill(), o.flowSkill())
+	err := skillDirsInside(o.Folder, o.codexSkillsDir(), o.coreSkill(), o.flowSkill(), browserSkill())
 	if err == nil {
 		if sk, err = removeSkill(o.codexSkillsDir(), o.coreSkill()); err != nil {
 			errs = append(errs, err)
 		}
 		if _, err := removeSkill(o.codexSkillsDir(), o.flowSkill()); err != nil {
+			errs = append(errs, err)
+		}
+		if _, err := removeSkill(o.codexSkillsDir(), browserSkill()); err != nil {
 			errs = append(errs, err)
 		}
 		removeIfEmpty(o.codexSkillsDir())
