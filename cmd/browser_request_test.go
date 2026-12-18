@@ -124,7 +124,7 @@ func TestBrowserVerbs_ChatLoginFilesACard(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, os.MkdirAll(place, 0o700))
 	t.Chdir(place)
-	g, err := database.FileBrowserGrantCard(db.AgentAction{Surface: "main", ConversationID: conv, ArgsJSON: "{}"},
+	g, _, err := database.FileBrowserGrantCard(db.AgentAction{Surface: "main", ConversationID: conv, ArgsJSON: "{}"},
 		db.BrowserGrant{InstanceKey: key, InstanceID: "inst-a", Domains: []string{"example.com"}, CreatedAt: db.BrowserStamp(time.Now())})
 	require.NoError(t, err)
 	won, err := database.SetBrowserGrantDecision(ctx, g.ID, []string{"example.com"}, "none", time.Now().Add(-time.Hour))
@@ -141,4 +141,25 @@ func TestBrowserVerbs_ChatLoginFilesACard(t *testing.T) {
 	assert.Equal(t, db.BrowserSigninCardTool, tool)
 	assert.Contains(t, args, key)
 	assert.Equal(t, "pending", status)
+}
+
+// BROWSER-04: the owner's `watchtower actions approve` marks the answer to a
+// browser card as the owner's.
+func TestActions_ApproveMarksABrowserAnswerAsTheOwners(t *testing.T) {
+	database := writeActionsConfig(t)
+	for tool, answer := range map[string]string{
+		db.BrowserGrantCardTool:  `{"answers":[{"id":"access","labels":["Allow, no cookies"],"other":""}]}`,
+		db.BrowserSigninCardTool: `{"answers":[{"id":"signin","labels":["Done"],"other":""}]}`,
+	} {
+		t.Run(tool, func(t *testing.T) {
+			id, err := database.InsertAgentAction(db.AgentAction{Tool: tool, Surface: "main",
+				ArgsJSON: `{"hosts":["example.com"],"reason":"r","instance_key":"chat:1"}`})
+			require.NoError(t, err)
+			out, err := runActions(t, "approve", strconv.FormatInt(id, 10), "--patch", `{"answer":`+answer+`}`, "--json")
+			require.NoError(t, err, out)
+			row, err := database.GetAgentAction(id)
+			require.NoError(t, err)
+			assert.Contains(t, row.ArgsJSON, `"answered_by":"owner"`)
+		})
+	}
 }

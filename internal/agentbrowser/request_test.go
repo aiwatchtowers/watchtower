@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -82,11 +84,25 @@ func (a *asker) card(t *testing.T) *db.AgentAction {
 	return card
 }
 
+// byOwner is patch as the owner's entry points send it, marked unless the
+// test says who answered.
+func byOwner(t *testing.T, patch string) json.RawMessage {
+	t.Helper()
+	var p map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal([]byte(patch), &p))
+	if p["answered_by"] == nil {
+		p["answered_by"] = json.RawMessage(`"owner"`)
+	}
+	raw, err := json.Marshal(p)
+	require.NoError(t, err)
+	return raw
+}
+
 // approve stores answer on the latest card as the Mac app's approve does.
 func (a *asker) approve(t *testing.T, patch string) {
 	t.Helper()
 	card := a.card(t)
-	args, err := AnswerCard(card.Tool, json.RawMessage(card.ArgsJSON), json.RawMessage(patch))
+	args, err := AnswerCard(card.Tool, json.RawMessage(card.ArgsJSON), byOwner(t, patch))
 	require.NoError(t, err)
 	ok, err := a.d.ApproveAgentActionWithArgs(card.ID, card.ArgsJSON, string(args))
 	require.NoError(t, err)
@@ -131,10 +147,13 @@ func TestBrowserRequest_PendingReturnsSameAsk(t *testing.T) {
 	a := newAsker(t)
 	// Both calls are past the switch before either reads the grants.
 	var both sync.WaitGroup
+	var dials atomic.Int32
 	both.Add(2)
 	a.desk.On(browserwire.CmdEnsure, func(json.RawMessage) (any, *browserwire.Error) {
-		both.Done()
-		both.Wait()
+		if dials.Add(1) <= 2 { // the later ones check on the Desktop
+			both.Done()
+			both.Wait()
+		}
 		return map[string]string{"instance_id": testInstance}, nil
 	})
 	a.rd.Deps = a.deps
@@ -550,15 +569,21 @@ func TestAnswerCard(t *testing.T) {
 		"dismissed":         {db.BrowserGrantCardTool, `{"answer":{"answers":[],"dismissed":true}}`, "reject the card"},
 		"unknown option":    {db.BrowserGrantCardTool, `{"answer":` + grantAnswer("Maybe", "") + `}`, "unknown option"},
 		"unknown answerer":  {db.BrowserGrantCardTool, `{"answer":` + grantAnswer(optNone, "") + `,"answered_by":"nobody"}`, "unknown"},
+		"unmarked grant":    {db.BrowserGrantCardTool, `{"answer":` + grantAnswer(optNone, "") + `}`, "does not say who"},
+		"unmarked sign-in":  {db.BrowserSigninCardTool, `{"answer":` + doneAnswer + `}`, "does not say who"},
 		"sign-in cancelled": {db.BrowserSigninCardTool, `{"answer":` + cancelAnswer + `}`, "reject the card"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := AnswerCard(tc.tool, stored, json.RawMessage(tc.patch))
+			patch := json.RawMessage(tc.patch)
+			if !strings.HasPrefix(name, "unmarked") {
+				patch = byOwner(t, tc.patch)
+			}
+			_, err := AnswerCard(tc.tool, stored, patch)
 			require.ErrorContains(t, err, tc.says)
 		})
 	}
 	for tool, answer := range map[string]string{db.BrowserGrantCardTool: grantAnswer("", "example.net"), db.BrowserSigninCardTool: doneAnswer} {
-		got, err := AnswerCard(tool, stored, json.RawMessage(`{"answer":`+answer+`}`))
+		got, err := AnswerCard(tool, stored, byOwner(t, `{"answer":`+answer+`}`))
 		require.NoError(t, err)
 		assert.JSONEq(t, `{"hosts":["example.com"],"reason":"x","instance_key":"chat:1","answered_by":"owner","answer":`+answer+`}`, string(got))
 		require.NoError(t, CardAnswered(tool, got))
@@ -594,7 +619,7 @@ func (a *asker) signinCard(t *testing.T) *db.AgentAction {
 func (a *asker) approveSignin(t *testing.T, patch string) {
 	t.Helper()
 	card := a.signinCard(t)
-	args, err := AnswerCard(card.Tool, json.RawMessage(card.ArgsJSON), json.RawMessage(patch))
+	args, err := AnswerCard(card.Tool, json.RawMessage(card.ArgsJSON), byOwner(t, patch))
 	require.NoError(t, err)
 	ok, err := a.d.ApproveAgentActionWithArgs(card.ID, card.ArgsJSON, string(args))
 	require.NoError(t, err)
@@ -676,4 +701,241 @@ func TestBrowserLogin_ChatCard(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, fmt.Sprintf("action:%d", left), res.Ref)
 	})
+}
+
+// F7 with other hosts: the call waits on the question that is open, and its
+// answer says which sites that question is for.
+func TestBrowserRequest_OtherHostsHearWhatTheQuestionIsFor(t *testing.T) {
+	const again = "call browser_request again with every site you need."
+	const waits, note = "\nThat question is for example.com only; once it is answered, " + again,
+		"\nThat question was for example.com only; " + again
+	ctx := context.Background()
+	for name, tc := range map[string]struct {
+		do   func(t *testing.T, a *asker)
+		want string
+	}{
+		"waits":   {func(*testing.T, *asker) {}, "waits for the owner, ask #%d" + waits},
+		"refused": {func(t *testing.T, a *asker) { a.answer(t, a.lastAsk(t), `{"answers":[],"dismissed":true}`) }, "refused" + note},
+		"allowed": {func(t *testing.T, a *asker) { a.answer(t, a.lastAsk(t), grantAnswer(optNone, "")) }, "allowed: example.com" + note},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newAsker(t)
+			id := a.file(t, "example.com")
+			a.tick = func(elapsed time.Duration) {
+				if elapsed == 0 {
+					tc.do(t, a)
+				}
+			}
+			text, err := a.ask(ctx, "docs.example.com", "example.net")
+			require.NoError(t, err)
+			want := tc.want
+			if strings.Contains(want, "%d") {
+				want = fmt.Sprintf(want, id)
+			}
+			assert.Equal(t, want, text)
+			assert.Equal(t, id, a.lastAsk(t), "one question")
+		})
+	}
+	t.Run("card expired", func(t *testing.T) {
+		a := newChatAsker(t)
+		leftCard(t, a)
+		text, err := a.ask(ctx, "example.net")
+		require.NoError(t, err)
+		assert.Equal(t, MsgCardExpired+note, text)
+	})
+	t.Run("covered by the question", func(t *testing.T) {
+		a := newAsker(t)
+		id := a.file(t, "example.com")
+		text, err := a.ask(ctx, "docs.example.com")
+		require.NoError(t, err)
+		assert.Equal(t, fmt.Sprintf("waits for the owner, ask #%d", id), text)
+	})
+}
+
+// leftCard is the card for example.com of a chat process that was killed.
+func leftCard(t *testing.T, a *asker) db.BrowserGrant {
+	t.Helper()
+	a.rd.Deps = a.deps
+	r := &request{call: &call{deps: a.deps, key: a.caller(), conversationID: a.conv}, deps: a.rd, hosts: []string{"example.com"}, reason: "x"}
+	g, err := r.file(testInstance)
+	require.NoError(t, err)
+	return g
+}
+
+type answered struct {
+	text string
+	err  error
+}
+
+// second starts another call on the card a's caller waits on and returns
+// once that call waits too; resume lets it look on.
+func (a *asker) second(t *testing.T) (resume func(), result <-chan answered) {
+	t.Helper()
+	rd, clock := a.rd, a.rd.Clock
+	waits, release := make(chan struct{}), make(chan struct{})
+	var once, let sync.Once
+	rd.Clock = func(ctx context.Context, d time.Duration) error {
+		once.Do(func() { close(waits) })
+		<-release
+		return clock(ctx, d)
+	}
+	out := make(chan answered, 1)
+	go func() {
+		text, err := Request(context.Background(), rd, a.caller(), []string{"example.com"}, "read the acme docs")
+		out <- answered{text, err}
+	}()
+	resume = func() { let.Do(func() { close(release) }) }
+	t.Cleanup(resume)
+	select {
+	case <-waits:
+	case got := <-out:
+		t.Errorf("the second call ended at once: %q, %v", got.text, got.err)
+		out <- got
+	}
+	return resume, out
+}
+
+// The call that took a card over owns it: neither the stop nor the deadline
+// of the call before it closes the card, and the new owner's own does.
+func TestBrowserRequest_TakeoverMovesTheCard(t *testing.T) {
+	t.Run("the old call stops", func(t *testing.T) {
+		a := newChatAsker(t)
+		ctx, stop := context.WithCancel(context.Background())
+		defer stop()
+		var resume func()
+		var result <-chan answered
+		a.tick = func(time.Duration) {
+			a.tick = nil
+			resume, result = a.second(t)
+			stop()
+		}
+		_, err := a.ask(ctx, "example.com")
+		require.ErrorIs(t, err, context.Canceled)
+		assert.Equal(t, "pending", a.card(t).Status)
+		assert.False(t, a.latest(t).EndedAt.Valid)
+		a.approve(t, `{"answer":`+grantAnswer(optNone, "")+`}`)
+		resume()
+		got := <-result
+		require.NoError(t, got.err)
+		assert.Equal(t, "allowed: example.com", got.text)
+		assert.Equal(t, 1, a.count(t, "agent_actions"))
+	})
+	t.Run("the old call's deadline", func(t *testing.T) {
+		a := newChatAsker(t)
+		var resume func()
+		var result <-chan answered
+		a.tick = func(elapsed time.Duration) {
+			if elapsed == 14*time.Minute {
+				resume, result = a.second(t)
+			}
+		}
+		text, err := a.ask(context.Background(), "example.com")
+		require.NoError(t, err)
+		id := a.card(t).ID
+		assert.Equal(t, fmt.Sprintf("waits for the owner, card #%d", id), text)
+		assert.Equal(t, "pending", a.card(t).Status)
+		a.tick = nil
+		resume()
+		got := <-result
+		require.NoError(t, got.err)
+		assert.Equal(t, MsgCardExpired, got.text)
+		assert.Equal(t, 29*time.Minute, a.deps.Now().Sub(a.from), "fifteen minutes of its own")
+		assert.Equal(t, "failed", a.card(t).Status)
+		assert.True(t, a.latest(t).EndedAt.Valid)
+	})
+	t.Run("the new call stops", func(t *testing.T) {
+		a := newChatAsker(t)
+		leftCard(t, a)
+		ctx, stop := context.WithCancel(context.Background())
+		a.tick = func(time.Duration) { stop() }
+		_, err := a.ask(ctx, "example.com")
+		require.ErrorIs(t, err, context.Canceled)
+		assert.Equal(t, "failed", a.card(t).Status)
+		assert.True(t, a.latest(t).EndedAt.Valid)
+	})
+}
+
+// Watchtower closes or restarts while nobody has answered: the call ends
+// with F1's or F10's copy, and the question of the dead browser goes with
+// its row.
+func TestBrowserRequest_DesktopGoneWhileUnanswered(t *testing.T) {
+	closed := func(_ *testing.T, a *asker) {
+		a.desk.RefuseHello(&browserwire.Error{Code: browserwire.CodeNoDesktop, Message: browserwire.MsgNoDesktop})
+	}
+	restarted := func(_ *testing.T, a *asker) { a.desk.Restart("inst-b") }
+	sweep := func(t *testing.T, a *asker) {
+		if a.conv > 0 {
+			require.NoError(t, a.d.EndBrowserGrantWithdrawingAction(a.card(t).ID, a.deps.Now()))
+		} else {
+			require.NoError(t, a.d.EndBrowserGrantWithdrawingAsk(a.wb, a.lastAsk(t), a.deps.Now()))
+		}
+	}
+	for name, newOne := range map[string]func(*testing.T) *asker{"session": newAsker, "chat": newChatAsker} {
+		for what, do := range map[string]func(*testing.T, *asker){
+			"closed": closed, "restarted": restarted,
+			// The new Desktop's sweep ended the question before the next look.
+			"closed and swept": func(t *testing.T, a *asker) {
+				closed(t, a)
+				sweep(t, a)
+			},
+			"restarted and swept": func(t *testing.T, a *asker) {
+				restarted(t, a)
+				sweep(t, a)
+			},
+		} {
+			t.Run(name+" "+what, func(t *testing.T) {
+				a := newOne(t)
+				a.tick = func(elapsed time.Duration) {
+					if elapsed == 0 {
+						do(t, a)
+					}
+				}
+				text, err := a.ask(context.Background(), "example.com")
+				if strings.HasPrefix(what, "closed") {
+					require.NoError(t, err)
+					assert.Equal(t, "The agent browser runs inside the Watchtower app. Open Watchtower and try again.", text)
+				} else {
+					requireWireCode(t, err, browserwire.CodeNoGrant)
+					assert.Contains(t, err.Error(), "the browser restarted; call browser_request again")
+				}
+				assert.LessOrEqual(t, a.deps.Now().Sub(a.from), 10*time.Second)
+				assert.True(t, a.latest(t).EndedAt.Valid)
+				if a.conv > 0 {
+					assert.Equal(t, "failed", a.card(t).Status)
+				} else {
+					assert.Equal(t, "withdrawn", a.askStatus(t, a.lastAsk(t)))
+				}
+			})
+		}
+	}
+}
+
+// The owner answers between the last look and the one that finds Watchtower
+// closed: the answer is not withdrawn, and the next call reads it.
+func TestBrowserRequest_AnswerBeatsTheDesktopGone(t *testing.T) {
+	a := newAsker(t)
+	dial, calls := a.deps.Dial, 0
+	a.deps.Dial = func(ctx context.Context, sock string, h browserwire.Hello) (*browserwire.Client, error) {
+		if calls++; calls == 2 {
+			a.answer(t, a.lastAsk(t), grantAnswer(optNone, ""))
+			return nil, &browserwire.Error{Code: browserwire.CodeNoDesktop, Message: browserwire.MsgNoDesktop}
+		}
+		return dial(ctx, sock, h)
+	}
+	text, err := a.ask(context.Background(), "example.com")
+	require.NoError(t, err)
+	assert.Equal(t, browserwire.MsgNoDesktop, text)
+	assert.Equal(t, "answered", a.askStatus(t, a.lastAsk(t)))
+	assert.False(t, a.latest(t).EndedAt.Valid)
+	text, err = a.ask(context.Background(), "example.com")
+	require.NoError(t, err)
+	assert.Equal(t, "allowed: example.com", text)
+}
+
+// The Desktop is asked now and then, not at every look.
+func TestBrowserRequest_DesktopIsCheckedModestly(t *testing.T) {
+	a := newAsker(t)
+	_, err := a.ask(context.Background(), "example.com")
+	require.NoError(t, err)
+	assert.LessOrEqual(t, a.desk.Dials(), 13, "two minutes of looks, one a second")
 }

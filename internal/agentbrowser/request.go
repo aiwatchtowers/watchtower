@@ -32,12 +32,16 @@ type RequestDeps struct {
 const (
 	defaultWorkbenchWait = 2 * time.Minute
 	requestPoll          = time.Second
+	// desktopCheck is how often a wait asks whether Watchtower still runs the
+	// browser the question is for.
+	desktopCheck = 10 * time.Second
 )
 
 // Answers of Request beside "allowed: …" and "waits for the owner, ask #N".
 const (
 	requestOff     = "off"
 	requestRefused = "refused"
+	waitsForOwner  = "waits for the owner, "
 	// MsgCardExpired is F21's copy, also the expired card's error.
 	MsgCardExpired = "not answered within 15 minutes; ask again when needed"
 )
@@ -51,7 +55,9 @@ var errGrantWaits = errors.New("a request already waits for the owner")
 // browse hosts and waits for the answer (spec §5.1, §9.1). A live grant
 // covering hosts answers at once; a request that still waits is taken over,
 // so one browser instance never has two. A session's ask outlives the wait
-// and the call; a chat's card is closed with either.
+// and the call; a chat's card is closed with either, by the call that filed
+// it or took it over last. A wait also ends when Watchtower closes or
+// restarts: the browser the question is for is gone.
 func Request(ctx context.Context, deps RequestDeps, key string, hosts []string, reason string) (string, error) {
 	deps.Deps = deps.Deps.withDefaults()
 	if deps.Clock == nil {
@@ -101,6 +107,7 @@ type request struct {
 	deps   RequestDeps
 	hosts  []string
 	reason string
+	filed  bool // this call filed the question it waits on
 }
 
 func (r *request) run(ctx context.Context) (string, error) {
@@ -115,7 +122,36 @@ func (r *request) run(ctx context.Context) (string, error) {
 	if err != nil || text != "" {
 		return text, err
 	}
-	return r.wait(ctx, g, deadline)
+	if g.ActionID != 0 && !r.filed {
+		// From here on only this call expires or withdraws the card. Not
+		// taken: the owner or its call closed it first, which look reads.
+		asked, took, err := r.deps.DB.TakeBrowserGrantCard(g.ActionID, r.deps.Now())
+		if err != nil {
+			r.deps.Logf("agentbrowser: taking over grant card #%d failed (%s)", g.ActionID, errKind(err))
+			return "", failed("card #%d could not be taken over; try again", g.ActionID)
+		}
+		if took {
+			g.CreatedAt = asked // the mark of the card's owner
+		}
+	}
+	text, err = r.wait(ctx, g, deadline)
+	if err != nil || text == "" {
+		return text, err
+	}
+	return text + r.othersNote(g, text), nil
+}
+
+// othersNote says which sites g's question is for, to a call that also needs
+// others: it waited on the question that was open, so nobody asked for them.
+func (r *request) othersNote(g db.BrowserGrant, text string) string {
+	if !slices.ContainsFunc(r.hosts, func(h string) bool { return !DomainAllowed(h, g.Domains) }) {
+		return ""
+	}
+	sites, again := strings.Join(g.Domains, ", "), "call browser_request again with every site you need."
+	if strings.HasPrefix(text, waitsForOwner) {
+		return fmt.Sprintf("\nThat question is for %s only; once it is answered, %s", sites, again)
+	}
+	return fmt.Sprintf("\nThat question was for %s only; %s", sites, again)
 }
 
 // checkSwitch is switchOn with an unreadable switch told from one that is
@@ -217,7 +253,8 @@ func (r *request) file(instance string) (db.BrowserGrant, error) {
 		if err != nil {
 			return g, err
 		}
-		return r.deps.DB.FileBrowserGrantCard(card, g)
+		g, r.filed, err = r.deps.DB.FileBrowserGrantCard(card, g)
+		return g, err
 	}
 	_, err := insertAsk(r.deps.DB, r.workbenchID, r.sessionID, grantAsk(r.hosts, r.reason), func(tx *sql.Tx, askID int64) error {
 		waiting, ok, err := r.deps.DB.UngrantedBrowserGrantTx(tx, r.key, instance)
@@ -238,9 +275,10 @@ func (r *request) file(instance string) (db.BrowserGrant, error) {
 	return g, nil
 }
 
-// wait looks at g's answer until there is one, the deadline passes or the
-// caller stops.
+// wait looks at g's answer until there is one, the deadline passes, the
+// caller stops or the Desktop's browser is gone.
 func (r *request) wait(ctx context.Context, g db.BrowserGrant, deadline time.Time) (string, error) {
+	checked := r.deps.Now() // start was connected to it
 	for {
 		text, done, err := r.look(ctx, g)
 		if ctx.Err() != nil {
@@ -251,15 +289,18 @@ func (r *request) wait(ctx context.Context, g db.BrowserGrant, deadline time.Tim
 		}
 		if !r.deps.Now().Before(deadline) {
 			if g.ActionID == 0 {
-				return fmt.Sprintf("waits for the owner, ask #%d", g.AskID), nil
+				return fmt.Sprintf(waitsForOwner+"ask #%d", g.AskID), nil
 			}
-			closed, err := r.deps.DB.CloseBrowserGrantCard(g.ActionID, MsgCardExpired, r.deps.Now())
+			closed, err := r.deps.DB.CloseBrowserGrantCard(g.ActionID, g.CreatedAt, MsgCardExpired, r.deps.Now())
 			if err != nil {
 				r.deps.Logf("agentbrowser: expiring grant card #%d failed (%s)", g.ActionID, errKind(err))
 				return "", failed("card #%d could not be closed; call browser_request again", g.ActionID)
 			}
 			if closed {
 				return MsgCardExpired, nil
+			}
+			if r.takenOver(ctx, g) {
+				return fmt.Sprintf(waitsForOwner+"card #%d", g.ActionID), nil
 			}
 			// The owner was first: the answer counts.
 			text, done, err := r.look(ctx, g)
@@ -268,17 +309,74 @@ func (r *request) wait(ctx context.Context, g db.BrowserGrant, deadline time.Tim
 			}
 			return text, err
 		}
+		if now := r.deps.Now(); now.Sub(checked) >= desktopCheck {
+			checked = now
+			if err := r.desktopGone(ctx, g); err != nil {
+				r.endUnanswered(g)
+				return "", err
+			}
+		}
 		if r.deps.Clock(ctx, requestPoll) != nil {
 			return "", r.stopped(ctx, g)
 		}
 	}
 }
 
+// takenOver reports whether another call of the same chat owns g's card now:
+// that one waits for the answer, and ends the card if none comes.
+func (r *request) takenOver(ctx context.Context, g db.BrowserGrant) bool {
+	card, err := r.deps.DB.GetAgentAction(g.ActionID)
+	if err != nil || card == nil || card.Status != "pending" {
+		return false
+	}
+	gs, err := r.deps.DB.InstanceBrowserGrants(ctx, g.InstanceKey, g.InstanceID)
+	return err == nil && slices.ContainsFunc(gs, func(o db.BrowserGrant) bool {
+		return o.ID == g.ID && o.CreatedAt != g.CreatedAt
+	})
+}
+
+// desktopGone is how a call ends once the browser g's question is for no
+// longer runs, nil while it does. A Desktop that only fails to answer is
+// asked again later.
+func (r *request) desktopGone(ctx context.Context, g db.BrowserGrant) error {
+	restarted := false
+	err := r.connected(ctx, func(instance string) error {
+		restarted = instance != g.InstanceID
+		return nil
+	})
+	switch {
+	case ctx.Err() != nil:
+		return nil //nolint:nilerr // the wait itself ends as stopped
+	case restarted:
+		return noGrant(msgRestarted)
+	case codeOf(err) == browserwire.CodeNoDesktop:
+		return err
+	case err != nil:
+		r.deps.Logf("agentbrowser: checking on the Desktop failed (%s)", errKind(err))
+	}
+	return nil
+}
+
+// endUnanswered ends g with the question nobody can act on any more. One the
+// owner answered at this moment stays, and the next call reads the answer.
+func (r *request) endUnanswered(g db.BrowserGrant) {
+	var err error
+	if g.ActionID != 0 {
+		_, err = r.deps.DB.CloseBrowserGrantCard(g.ActionID, g.CreatedAt, db.BrowserGrantCardWithdrawn, r.deps.Now())
+	} else {
+		_, err = r.deps.DB.CloseBrowserGrantAsk(r.workbenchID, g.AskID, r.deps.Now())
+	}
+	if err != nil { // the next Desktop's start ends it
+		r.deps.Logf("agentbrowser: ending grant #%d of a closed Desktop failed (%s)", g.ID, errKind(err))
+	}
+}
+
 // stopped ends a wait whose chat or session stopped. A chat's card goes with
-// it; a session's ask stays, and the next request takes it over.
+// it, unless a newer call took it over; a session's ask stays, and the next
+// request takes it over.
 func (r *request) stopped(ctx context.Context, g db.BrowserGrant) error {
 	if g.ActionID != 0 {
-		if _, err := r.deps.DB.CloseBrowserGrantCard(g.ActionID, grantCardWithdrawn, r.deps.Now()); err != nil {
+		if _, err := r.deps.DB.CloseBrowserGrantCard(g.ActionID, g.CreatedAt, grantCardWithdrawn, r.deps.Now()); err != nil {
 			r.deps.Logf("agentbrowser: withdrawing grant card #%d failed (%s)", g.ActionID, errKind(err))
 		}
 	}
@@ -313,9 +411,15 @@ func (r *request) look(ctx context.Context, g db.BrowserGrant) (text string, don
 		if err := r.checkSwitch(ctx); codeOf(err) == browserwire.CodeOff {
 			return "", true, err // turning it off withdrew the question
 		}
+		if err := r.desktopGone(ctx, g); err != nil {
+			return "", true, err // its exit or the next start withdrew it
+		}
 		return "", true, noGrant("%s", msg)
 	case i < 0:
 		if err := r.checkSwitch(ctx); err != nil {
+			return "", true, err
+		}
+		if err := r.desktopGone(ctx, g); err != nil {
 			return "", true, err
 		}
 		return "", true, noGrant(msgEnded)

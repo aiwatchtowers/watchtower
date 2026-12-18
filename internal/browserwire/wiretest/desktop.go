@@ -111,8 +111,17 @@ func (d *Desktop) Dial(ctx context.Context, _ string, h browserwire.Hello) (*bro
 	d.mu.Lock()
 	d.dials++
 	d.mu.Unlock()
+	return DialSock(ctx, d.sock, h)
+}
+
+// Sock is the socket this Desktop serves, for a test's own subprocess
+// (DialSock there).
+func (d *Desktop) Sock() string { return d.sock }
+
+// DialSock is Dial from another process than the Desktop's.
+func DialSock(ctx context.Context, sock string, h browserwire.Hello) (*browserwire.Client, error) {
 	var nd net.Dialer
-	conn, err := nd.DialContext(ctx, "unix", d.sock)
+	conn, err := nd.DialContext(ctx, "unix", sock)
 	if err != nil {
 		return nil, err
 	}

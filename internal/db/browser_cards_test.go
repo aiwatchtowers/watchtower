@@ -26,7 +26,7 @@ func TestFileBrowserGrantCard(t *testing.T) {
 
 	bad := grant
 	bad.Domains = []string{"not a host"}
-	_, err := d.FileBrowserGrantCard(card, bad)
+	_, _, err := d.FileBrowserGrantCard(card, bad)
 	require.Error(t, err)
 	count := func() (n int) {
 		require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM agent_actions`).Scan(&n))
@@ -35,8 +35,9 @@ func TestFileBrowserGrantCard(t *testing.T) {
 	assert.Zero(t, count(), "no card without its grant")
 	assert.Empty(t, refs)
 
-	got, err := d.FileBrowserGrantCard(card, grant)
+	got, filed, err := d.FileBrowserGrantCard(card, grant)
 	require.NoError(t, err)
+	assert.True(t, filed)
 	assert.Equal(t, []string{ActionRef(got.ActionID)}, refs)
 	a, err := d.GetAgentAction(got.ActionID)
 	require.NoError(t, err)
@@ -44,8 +45,9 @@ func TestFileBrowserGrantCard(t *testing.T) {
 	assert.Equal(t, "pending", a.Status)
 
 	grant.Domains = []string{"example.net"}
-	again, err := d.FileBrowserGrantCard(card, grant)
+	again, filed, err := d.FileBrowserGrantCard(card, grant)
 	require.NoError(t, err)
+	assert.False(t, filed)
 	assert.Equal(t, got.ID, again.ID)
 	assert.Equal(t, got.ActionID, again.ActionID)
 	assert.Equal(t, []string{"example.com"}, again.Domains)
@@ -71,7 +73,27 @@ func TestCloseBrowserGrantCard(t *testing.T) {
 	_, err := d.Exec(`UPDATE agent_actions SET status = 'approved' WHERE id = ?`, answered)
 	require.NoError(t, err)
 
-	closed, err := d.CloseBrowserGrantCard(pending, "not answered", at)
+	_, took, err := d.TakeBrowserGrantCard(answered, at)
+	require.NoError(t, err)
+	assert.False(t, took, "only a card that waits changes hands")
+	first := BrowserStamp(at)
+	// At the same instant, and with a clock that went back.
+	second, took, err := d.TakeBrowserGrantCard(pending, at)
+	require.NoError(t, err)
+	assert.True(t, took)
+	third, took, err := d.TakeBrowserGrantCard(pending, at.Add(-time.Hour))
+	require.NoError(t, err)
+	assert.True(t, took)
+	assert.Less(t, first, second)
+	assert.Less(t, second, third)
+	for _, asked := range []string{"", first, second} {
+		closed, err := d.CloseBrowserGrantCard(pending, asked, "not answered", at)
+		require.NoError(t, err)
+		assert.False(t, closed, "another call owns the card")
+	}
+	assert.False(t, ended(pending))
+
+	closed, err := d.CloseBrowserGrantCard(pending, third, "not answered", at)
 	require.NoError(t, err)
 	assert.True(t, closed)
 	assert.True(t, ended(pending))
@@ -81,13 +103,53 @@ func TestCloseBrowserGrantCard(t *testing.T) {
 	assert.Equal(t, "not answered", a.Error)
 	assert.NotEmpty(t, a.DismissedAt, "an expired card waits on nobody")
 
-	closed, err = d.CloseBrowserGrantCard(answered, "not answered", at)
+	closed, err = d.CloseBrowserGrantCard(answered, first, "not answered", at)
 	require.NoError(t, err)
 	assert.False(t, closed, "the owner's answer landed first")
 	assert.False(t, ended(answered))
 	a, err = d.GetAgentAction(answered)
 	require.NoError(t, err)
 	assert.Equal(t, "approved", a.Status)
+}
+
+// The question of a browser that is gone is withdrawn with its row; an
+// answer that landed first, and a granted row, stay.
+func TestCloseBrowserGrantAsk(t *testing.T) {
+	d := openTestDB(t)
+	at := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	res, err := d.Exec(`INSERT INTO projects (name, folder_path) VALUES ('wb', '/tmp/wb')`)
+	require.NoError(t, err)
+	wb, err := res.LastInsertId()
+	require.NoError(t, err)
+	for name, tc := range map[string]struct {
+		workbench int64
+		status    string
+		answer    string
+		closed    bool
+	}{
+		"open":               {wb, "open", "", true},
+		"answered":           {wb, "answered", "{}", false},
+		"another workbenchs": {wb + 1, "open", "", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			res, err := d.Exec(`INSERT INTO owner_asks (project_id, kind, title, status, answer, answered_at)
+				VALUES (?, 'question', 'q', ?, ?, ?)`, wb, tc.status, tc.answer, tc.answer)
+			require.NoError(t, err)
+			ask, err := res.LastInsertId()
+			require.NoError(t, err)
+			insertTestGrant(t, d, BrowserGrant{AskID: ask, InstanceKey: "session:5", InstanceID: "inst-a",
+				Domains: []string{"example.com"}, CreatedAt: BrowserStamp(at)})
+			closed, err := d.CloseBrowserGrantAsk(tc.workbench, ask, at)
+			require.NoError(t, err)
+			assert.Equal(t, tc.closed, closed)
+			var status string
+			var ended sql.NullString
+			require.NoError(t, d.QueryRow(`SELECT a.status, g.ended_at FROM owner_asks a JOIN browser_grants g ON g.ask_id = a.id
+				WHERE a.id = ?`, ask).Scan(&status, &ended))
+			assert.Equal(t, tc.closed, ended.Valid)
+			assert.Equal(t, map[bool]string{true: "withdrawn", false: tc.status}[tc.closed], status)
+		})
+	}
 }
 
 func TestInstanceBrowserGrants_NewestFirstOfOneInstance(t *testing.T) {

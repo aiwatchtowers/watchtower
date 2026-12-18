@@ -224,7 +224,7 @@ func TestBrowserGrantCard_ApproveCarriesTheAnswer(t *testing.T) {
 	conv := browserChat(t, d)
 	ctx := context.Background()
 	file := func() int64 {
-		g, err := d.FileBrowserGrantCard(db.AgentAction{Surface: "main", ConversationID: conv,
+		g, _, err := d.FileBrowserGrantCard(db.AgentAction{Surface: "main", ConversationID: conv,
 			ArgsJSON: fmt.Sprintf(`{"hosts":["example.com"],"reason":"r","instance_key":"chat:%d"}`, conv)},
 			db.BrowserGrant{InstanceKey: fmt.Sprintf("chat:%d", conv), InstanceID: "inst-a", Domains: []string{"example.com"},
 				CreatedAt: db.BrowserStamp(time.Now())})
@@ -238,7 +238,9 @@ func TestBrowserGrantCard_ApproveCarriesTheAnswer(t *testing.T) {
 		`{"answer":{"answers":[]}}`:     "names no option",
 		`{"answer":{"dismissed":true}}`: "reject the card",
 	} {
-		ok, err := reg.Approve(ctx, id, json.RawMessage(patch))
+		sent, err := reg.OwnerPatch(id, json.RawMessage(patch))
+		require.NoError(t, err)
+		ok, err := reg.Approve(ctx, id, sent)
 		var verr *ValidationError
 		require.ErrorAs(t, err, &verr, patch)
 		assert.False(t, ok)
@@ -246,7 +248,9 @@ func TestBrowserGrantCard_ApproveCarriesTheAnswer(t *testing.T) {
 		status, _ := rowStatus(t, d, id)
 		assert.Equal(t, "pending", status, patch)
 	}
-	ok, err := reg.Approve(ctx, id, json.RawMessage(`{"answer":`+browserAllow+`}`))
+	patch, err := reg.OwnerPatch(id, json.RawMessage(`{"answer":`+browserAllow+`}`))
+	require.NoError(t, err)
+	ok, err := reg.Approve(ctx, id, patch)
 	require.NoError(t, err)
 	require.True(t, ok)
 	row, err := reg.Apply(ctx, id)
@@ -259,4 +263,56 @@ func TestBrowserGrantCard_ApproveCarriesTheAnswer(t *testing.T) {
 	ok, err = reg.Reject(second)
 	require.NoError(t, err)
 	assert.True(t, ok)
+}
+
+// BROWSER-04: a patch that does not say who answered is refused, whatever
+// approves the card, and the card stays with the owner.
+func TestBROWSER04_UnmarkedCardAnswerRefused(t *testing.T) {
+	reg, d, _ := browserRegistry(t, true)
+	conv := browserChat(t, d)
+	args := fmt.Sprintf(`{"hosts":["example.com"],"reason":"r","instance_key":"chat:%d"}`, conv)
+	answers := map[string]string{db.BrowserGrantCardTool: browserAllow,
+		db.BrowserSigninCardTool: `{"answers":[{"id":"signin","labels":["Done"],"other":""}]}`}
+	for tool, answer := range answers {
+		t.Run(tool, func(t *testing.T) {
+			id, err := d.InsertAgentAction(db.AgentAction{Tool: tool, Surface: "main", ConversationID: conv, ArgsJSON: args})
+			require.NoError(t, err)
+			patch := json.RawMessage(`{"answer":` + answer + `}`)
+			ok, err := reg.ApproveSeen(context.Background(), id, patch, "")
+			require.ErrorContains(t, err, "does not say who")
+			assert.False(t, ok)
+			status, _ := rowStatus(t, d, id)
+			assert.Equal(t, "pending", status)
+
+			patch, err = reg.OwnerPatch(id, patch)
+			require.NoError(t, err)
+			ok, err = reg.ApproveSeen(context.Background(), id, patch, "")
+			require.NoError(t, err)
+			assert.True(t, ok)
+		})
+	}
+}
+
+// DEV-06 rule 1: a server of workbench A in a session of workbench B (or of
+// none) files nothing.
+func TestBrowserRequestTool_OtherWorkbenchsSessionRefused(t *testing.T) {
+	reg, d, desk := browserRegistry(t, false)
+	_, _ = browserSession(t, d)
+	res, err := d.Exec(`INSERT INTO projects (name, folder_path) VALUES ('other', ?)`, t.TempDir())
+	require.NoError(t, err)
+	other, err := res.LastInsertId()
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second) // a call that files would wait for minutes
+	defer cancel()
+	for _, bound := range []int64{other, 0} {
+		_, err := reg.CallRead(ctx, BrowserRequestTool, json.RawMessage(browserArgs),
+			Binding{Surface: WorkbenchSurface, WorkbenchID: bound})
+		var verr *ValidationError
+		require.ErrorAs(t, err, &verr)
+		assert.Contains(t, verr.Msg, "works only inside a session of this workbench")
+	}
+	assert.Zero(t, desk.Dials())
+	var n int
+	require.NoError(t, d.QueryRow(`SELECT (SELECT COUNT(*) FROM browser_grants) + (SELECT COUNT(*) FROM owner_asks)`).Scan(&n))
+	assert.Zero(t, n)
 }

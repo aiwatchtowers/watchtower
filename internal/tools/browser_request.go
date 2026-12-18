@@ -97,8 +97,14 @@ func requestBrowser(ctx context.Context, d *db.DB, deps BrowserDeps, b Binding, 
 // session this server runs in.
 func browserKey(ctx context.Context, d *db.DB, b Binding, cwd string) (string, error) {
 	if b.Surface == WorkbenchSurface {
-		key, _, err := agentbrowser.ResolveKey(ctx, d, os.Getenv, cwd)
-		return key, err
+		key, workbench, err := agentbrowser.ResolveKey(ctx, d, os.Getenv, cwd)
+		if err != nil {
+			return "", err
+		}
+		if b.WorkbenchID == 0 || workbench != b.WorkbenchID { // DEV-06: never another workbench's ask
+			return "", &ValidationError{Msg: BrowserRequestTool + " works only inside a session of this workbench"}
+		}
+		return key, nil
 	}
 	if b.ConversationID <= 0 {
 		return "", &ValidationError{Msg: agentbrowser.MsgNoIdentity}

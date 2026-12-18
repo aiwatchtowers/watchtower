@@ -150,6 +150,7 @@ type call struct {
 	host                      string // the audit row's
 	dbPath                    string
 	client                    *browserwire.Client
+	installed                 int64 // the grant this call installed itself
 }
 
 // Run runs verb for the caller key ("session:N" or "chat:N", ResolveKey):
@@ -418,13 +419,18 @@ func (c *call) granted(ctx context.Context, g db.BrowserGrant, run func(context.
 		if g, notes, err = c.decide(ctx, g); err != nil {
 			return Result{}, withNotes(notes, err)
 		}
-		replaces = c.replaces(ctx, g) // the winner still installs it
+		replaces = c.replaces(ctx, g) && c.installed != g.ID // the winner still installs it
 	} else if replaces = c.replaces(ctx, g); replaces {
 		// The call that decided g is still installing it, or never did.
 		notes, err = c.installAgain(ctx, g)
 		if err != nil && !isSettingUp(err) {
 			return Result{}, withNotes(notes, err)
 		}
+		replaces = c.installed != g.ID
+	}
+	if replaces && !c.namesHost() {
+		// It would act on a page of the older grant, and no answer could say so.
+		return Result{}, withNotes(notes, noGrant(msgSettingUp))
 	}
 	res, err := run(ctx, g)
 	if replaces && codeOf(err) == browserwire.CodeOutsideGrant && c.covered(g) {
@@ -479,6 +485,10 @@ func (c *call) replaces(ctx context.Context, g db.BrowserGrant) bool {
 	gs, err := c.grants(ctx, g.InstanceID)
 	return err == nil && slices.ContainsFunc(gs, func(o db.BrowserGrant) bool { return o.ID < g.ID && isGranted(o) })
 }
+
+// namesHost reports whether the verb says which host it is about; the
+// others act on the page that is open.
+func (c *call) namesHost() bool { return c.verb == VerbOpen || c.verb == VerbLogin }
 
 // covered reports whether g covers the host the verb names.
 func (c *call) covered(g db.BrowserGrant) bool {
@@ -563,6 +573,7 @@ func (c *call) install(ctx context.Context, id int64, dec decision) ([]string, e
 	if err != nil {
 		return nil, err
 	}
+	c.installed = id
 	c.deps.Logf("agentbrowser: grant #%d installed with %d cookies", id, len(st.Cookies))
 	return notes, nil
 }

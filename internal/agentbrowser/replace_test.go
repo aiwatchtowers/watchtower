@@ -122,3 +122,45 @@ func TestBrowserGrant_NewerNeverInstalled(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 2, f.installs())
 }
+
+// A verb that names no host cannot tell which grant it acts under: it waits
+// for a newer grant the owner decided, and runs on the older one while the
+// newer only waits for the owner.
+func TestBrowserGrant_HostlessVerbWhileTheNewerIsSetUp(t *testing.T) {
+	verbs := map[string]VerbArgs{VerbRead: {}, VerbAct: {Ref: "o1", Action: "click"}, VerbEval: {JS: "1"}, VerbScreenshot: {}}
+	for verb, args := range verbs {
+		for name, decided := range map[string]bool{"newer waits": false, "newer decided": true} {
+			t.Run(verb+" "+name, func(t *testing.T) {
+				f := newCLI(t)
+				f.granted(t, optNone, "example.com")
+				newer := f.file(t, "example.net")
+				if decided {
+					_, err := f.d.SetBrowserGrantDecision(context.Background(), f.grantOf(t, newer).ID, []string{"example.net"}, "none", time.Now())
+					require.NoError(t, err)
+				}
+				before := len(f.desk.Cmds())
+				_, err := f.run(t, verb, args)
+				sent := f.desk.Cmds()[before:]
+				if decided {
+					requireWireCode(t, err, browserwire.CodeNoGrant)
+					assert.Contains(t, err.Error(), "the grant is still being set up; try again in a minute")
+					assert.Equal(t, []string{browserwire.CmdEnsure}, sent, "nothing reached the page")
+					return
+				}
+				assert.Len(t, sent, 2, "the verb reached the page: %v", sent)
+			})
+		}
+	}
+}
+
+// The call that installed the newer grant itself goes on, though the Desktop
+// has not ended the older row yet.
+func TestBrowserGrant_HostlessVerbInstallsTheNewer(t *testing.T) {
+	f := newCLI(t)
+	f.granted(t, optNone, "example.com")
+	f.desk.Answer(browserwire.CmdEval, map[string]string{"json": "1"})
+	f.answer(t, f.file(t, "example.net"), grantAnswer(optNone, ""))
+	_, err := f.run(t, VerbEval, VerbArgs{JS: "1"})
+	require.NoError(t, err)
+	assert.Equal(t, 2, f.installs())
+}

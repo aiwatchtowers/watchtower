@@ -33,7 +33,9 @@ const (
 )
 
 // AnswerCard is the stored args of a card of tool with the answer of patch
-// ({"answer": <asks.Answer>}) in them. The hosts and the reason cannot be
+// ({"answer": <asks.Answer>, "answered_by": "owner"}) in them. The mark is
+// set by the owner's entry points (tools.Registry.OwnerPatch), and an answer
+// without one is refused. The hosts and the reason cannot be
 // edited; an answer that allows nothing is refused, since rejecting the card
 // is how the owner says no.
 func AnswerCard(tool string, stored, patch json.RawMessage) (json.RawMessage, error) {
@@ -51,8 +53,8 @@ func AnswerCard(tool string, stored, patch json.RawMessage) (json.RawMessage, er
 		return nil, fmt.Errorf("a browser card takes only an answer: %w", err)
 	}
 	switch p.AnsweredBy {
-	case "":
-		p.AnsweredBy = answeredByOwner
+	case "": // never taken for the owner's (BROWSER-04)
+		return nil, errors.New("the answer does not say who gave it")
 	case answeredByOwner, answeredByWatchman:
 	default:
 		return nil, fmt.Errorf("answered_by %q is unknown", p.AnsweredBy)

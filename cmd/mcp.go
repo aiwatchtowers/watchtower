@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -747,7 +749,17 @@ func runMCP(cmd *cobra.Command, args []string) error {
 	if err := writeAutomationReadyFile(); err != nil {
 		return err
 	}
-	return srv.ServeStdio(cmd.Context())
+	// Told to stop (chat.stopProc's SIGTERM, Claude Code's SIGINT and then
+	// SIGTERM), the server ends its calls and lets them finish: one that
+	// waits for the owner withdraws its card. A second signal changes
+	// nothing, so it cannot cut that off; only SIGKILL does.
+	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	err = srv.ServeStdio(ctx)
+	if ctx.Err() != nil && cmd.Context().Err() == nil {
+		return nil // stopped as asked
+	}
+	return err
 }
 
 // writeAutomationReadyFile writes --automation-ready-file, when given, once

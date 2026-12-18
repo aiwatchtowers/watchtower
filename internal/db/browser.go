@@ -468,12 +468,21 @@ const (
 
 // CloseBrowserGrantCard closes a chat's grant card nobody answered (it
 // expired, or the chat stopped) with reason, and ends its grant in the same
-// transaction. False: the owner answered or closed the card first, and
-// nothing was written.
-func (db *DB) CloseBrowserGrantCard(actionID int64, reason string, at time.Time) (bool, error) {
+// transaction. Only the call that owns the card may (asked: its row's created_at
+// as this call filed it, or TakeBrowserGrantCard's). False: the owner answered or closed
+// the card first, or another call owns it, and nothing was written.
+func (db *DB) CloseBrowserGrantCard(actionID int64, asked, reason string, at time.Time) (bool, error) {
 	var closed []int64
 	notify := func() {}
 	err := db.WithTx(func(tx *sql.Tx) (err error) {
+		var owns bool
+		if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM browser_grants WHERE action_id = ? AND created_at = ?)`,
+			actionID, asked).Scan(&owns); err != nil {
+			return fmt.Errorf("reading browser grant card #%d: %w", actionID, err)
+		}
+		if !owns {
+			return nil
+		}
 		closed, notify, err = db.SettleAgentActionsTx(tx, []int64{actionID}, []string{"pending"}, reason)
 		if err != nil || len(closed) == 0 {
 			return err
@@ -491,13 +500,70 @@ func (db *DB) CloseBrowserGrantCard(actionID int64, reason string, at time.Time)
 	return len(closed) > 0, nil
 }
 
+// TakeBrowserGrantCard makes the caller the owner of a grant card that still
+// waits, by stamping its row as asked anew: the returned created_at is later
+// than any before it, so CloseBrowserGrantCard refuses the call that had the
+// card. False: the card no longer waits.
+func (db *DB) TakeBrowserGrantCard(actionID int64, at time.Time) (asked string, took bool, err error) {
+	err = db.WithTx(func(tx *sql.Tx) error {
+		var last string
+		err := tx.QueryRow(`SELECT g.created_at FROM browser_grants g JOIN agent_actions a ON a.id = g.action_id
+			WHERE a.id = ? AND a.tool = ? AND a.status = 'pending'`, actionID, BrowserGrantCardTool).Scan(&last)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		before, err := parseBrowserStamp(last)
+		if err != nil {
+			return err
+		}
+		if !at.After(before) {
+			at = before.Add(time.Nanosecond)
+		}
+		asked, took = browserStamp(at), true
+		_, err = tx.Exec(`UPDATE browser_grants SET created_at = ? WHERE action_id = ?`, asked, actionID)
+		return err
+	})
+	if err != nil {
+		return "", false, fmt.Errorf("taking over browser grant card #%d: %w", actionID, err)
+	}
+	return asked, took, nil
+}
+
+// CloseBrowserGrantAsk withdraws ask askID of workbench workbenchID while it
+// is still open and ends its never-granted row in the same transaction.
+// False: the ask was answered or closed first, and nothing was written.
+func (db *DB) CloseBrowserGrantAsk(workbenchID, askID int64, at time.Time) (closed bool, err error) {
+	err = db.WithTx(func(tx *sql.Tx) error {
+		res, err := tx.Exec(`UPDATE owner_asks SET status = 'withdrawn', withdrawn_reason = ?, withdrawn_at = `+askNowSQL+`
+			WHERE id = ? AND project_id = ? AND status = 'open'`, WithdrawnByAgent, askID, workbenchID)
+		if err != nil {
+			return fmt.Errorf("withdrawing ask #%d: %w", askID, err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil || n == 0 {
+			return err
+		}
+		if _, err := tx.Exec(`UPDATE browser_grants SET ended_at = ?
+			WHERE ask_id = ? AND granted_at = '' AND ended_at IS NULL`, browserStamp(at), askID); err != nil {
+			return fmt.Errorf("ending browser grant of ask #%d: %w", askID, err)
+		}
+		closed = true
+		return nil
+	})
+	return closed && err == nil, err
+}
+
 // FileBrowserGrantCard files a chat's grant card with its grant row g in one
 // transaction and returns the row. An instance whose earlier grant still
-// waits for the owner gets that one back, and nothing is written.
-func (db *DB) FileBrowserGrantCard(card AgentAction, g BrowserGrant) (BrowserGrant, error) {
+// waits for the owner gets that one back (filed false), and nothing is
+// written.
+func (db *DB) FileBrowserGrantCard(card AgentAction, g BrowserGrant) (_ BrowserGrant, filed bool, err error) {
 	card.Tool = BrowserGrantCardTool
 	var waiting BrowserGrant
-	_, err := db.InsertAgentAction(card, func(tx *sql.Tx, id int64) error {
+	_, err = db.InsertAgentAction(card, func(tx *sql.Tx, id int64) error {
 		w, ok, err := db.UngrantedBrowserGrantTx(tx, g.InstanceKey, g.InstanceID)
 		if err != nil {
 			return err
@@ -511,12 +577,12 @@ func (db *DB) FileBrowserGrantCard(card AgentAction, g BrowserGrant) (BrowserGra
 		return err
 	})
 	if errors.Is(err, errBrowserCardWaits) {
-		return waiting, nil
+		return waiting, false, nil
 	}
 	if err != nil {
-		return BrowserGrant{}, fmt.Errorf("filing a browser grant card: %w", err)
+		return BrowserGrant{}, false, fmt.Errorf("filing a browser grant card: %w", err)
 	}
-	return g, nil
+	return g, true, nil
 }
 
 // errBrowserCardWaits rolls back a card whose question already waits.

@@ -44,18 +44,21 @@ The WebKit browser replaces the engine above; until that engine is removed both 
 | workbench session | an owner ask | 2 min | "waits for the owner, ask #N"; the next call takes the ask over | the ask stays |
 | Claude chat | a `browser_grant` card | 15 min (`chat.GateApprovalTimeout`) | the card is closed, "not answered within 15 minutes; ask again when needed" | the card is withdrawn |
 
-- **Cards.** `browser_grant` and `browser_signin` (`watchtower browser login` in a chat) are `agent_actions` rows with args `{"hosts", "reason", "instance_key": "chat:N"}`. Only `internal/agentbrowser` files them (`Tool.OwnerCard`: no surface lists them, `Propose` refuses them, they can never be trusted). The owner answers with `watchtower actions approve <id> --patch '{"answer": <the asks.Answer JSON>}'`; an approve without an answer is refused and the row stays pending; Reject is the refusal. The same BROWSER-04 check runs on the reader's side: an answer not marked as the owner's is refused.
-- **One open question per instance.** The ask or card and its `browser_grants` row are one transaction. A request that finds this instance's unanswered row waits on that one. A row whose answer is dead (declined, withdrawn, Watchman's) is ended first.
-- **An older grant stays in force** until a newer one is answered. A refused newer one changes nothing; an allowed one replaces the older whole (highest id wins), so the agent lists every site it still needs. Go never ends a granted row: the Desktop ends the replaced one once the newer is installed.
+- **Cards.** `browser_grant` and `browser_signin` (`watchtower browser login` in a chat) are `agent_actions` rows with args `{"hosts", "reason", "instance_key": "chat:N"}`. Only `internal/agentbrowser` files them (`Tool.OwnerCard`: no surface lists them, `Propose` refuses them, they can never be trusted). The owner answers with `watchtower actions approve <id> --patch '{"answer": <the asks.Answer JSON>}'`; an approve without an answer is refused and the row stays pending; Reject is the refusal. The stored answer names who gave it (`answered_by`), and the mark is not optional: the owner's entry points (`actions approve`, the Inbox's socket approve) add `owner` through `Registry.OwnerPatch`, and a patch that reaches the registry without it is refused with the card still pending. The same BROWSER-04 check runs on the reader's side.
+- **One open question per instance.** The ask or card and its `browser_grants` row are one transaction. A request that finds this instance's unanswered row waits on that one. When that question does not cover the requested sites, the answer says which sites it is for. A row whose answer is dead (declined, withdrawn, Watchman's) is ended first. Only a session of the server's own workbench may ask.
+- **An older grant stays in force** until a newer one is answered. A refused newer one changes nothing; an allowed one replaces the older whole (highest id wins), so the agent lists every site it still needs. While an allowed one is being installed, a verb that names no site (`read`, `act`, `eval`, `screenshot`) answers that the browser is still being set up, so it never runs on the older grant's pages. Go never ends a granted row: the Desktop ends the replaced one once the newer is installed.
 - The workbench's switch is read at each call, so turning it on needs no new session.
+- **Watchtower closed or restarted** is noticed while the question waits, not only at the answer: the call checks every 10 s, then ends with the closed or restarted message and ends the question nobody can use any more (an answer that was already given stays).
+- **The agent's process ends the wait.** `mcp.Server.ServeStdio` ends every call in flight when its stdin ends and on SIGTERM or SIGINT, and returns once they finished (5 s at most after a signal): a chat's card is withdrawn, a session's ask stays. Only SIGKILL skips this.
 
 | Race | Who wins |
 |---|---|
 | two requests of one instance | the first commit files; the other gets its row |
 | the card's expiry or a stop, and the owner's answer | whoever settles the pending card first; an answer that was first counts |
+| two calls waiting on one card | the newer call takes the card over (its row's `created_at` moves forward, which marks the owner); only its owner may expire or withdraw it, the older one just stops waiting |
 | two readers of one answer | one writes the decision (`SetBrowserGrantDecision`) and installs; the other reads it |
-| Watchtower closes or restarts during the wait | the call ends with the closed or restarted message; the Desktop's sweep ends the rows of the old instance |
-| the chat's process is killed | the card and row stay; the next request takes them over |
+| Watchtower closes or restarts during the wait | the call or the Desktop's sweep ends the unanswered row, whichever is first; the agent hears the closed or restarted message either way |
+| the chat's process is killed (SIGKILL) | the card and row stay; the next request takes them over |
 
 ## Writers and who wins
 
