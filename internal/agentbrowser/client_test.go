@@ -13,6 +13,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -1074,6 +1075,7 @@ func TestBrowserGrant_AnotherGrantFiledMeanwhile(t *testing.T) {
 
 // A reply over one line is the Desktop's file whatever the verb: the ones
 // whose reply is read, not shown, read it from there, and the file goes.
+// Cookies are the exception: TestBrowserLogin_CookiesTooLarge.
 func TestBrowserReplyInAFile(t *testing.T) {
 	start := func(t *testing.T) (*cli, func(cmd string, reply any) string) {
 		f := newCLI(t)
@@ -1110,23 +1112,6 @@ func TestBrowserReplyInAFile(t *testing.T) {
 		assertWrapped(t, res.Text, "Address: https://example.com/docs")
 		assert.NoFileExists(t, path)
 	})
-	t.Run("cookies", func(t *testing.T) {
-		f, file := start(t)
-		f.signinPanel(t)
-		_, err := f.run(t, VerbLogin, VerbArgs{Host: "example.com"})
-		require.NoError(t, err)
-		f.answer(t, f.lastAsk(t), doneAnswer)
-		path := file(browserwire.CmdCookies, []Cookie{{Name: "sid", Value: "v", Domain: ".example.com", Path: "/"},
-			{Name: "big", Value: long, Domain: ".example.net", Path: "/"}})
-		res, err := f.run(t, VerbLogin, VerbArgs{Host: "example.com"})
-		require.NoError(t, err)
-		assert.Equal(t, LoginDone, res.State)
-		rows, err := f.d.BrowserLoginsFor(context.Background(), []string{"example.com"})
-		require.NoError(t, err)
-		require.Len(t, rows, 1)
-		assert.Contains(t, rows[0].StorageState, `"sid"`)
-		assert.NoFileExists(t, path, "cookies do not stay in a folder the agent reads")
-	})
 	t.Run("outside the grant's folder", func(t *testing.T) {
 		f, _ := start(t)
 		outside := filepath.Join(t.TempDir(), "secret.json")
@@ -1137,6 +1122,109 @@ func TestBrowserReplyInAFile(t *testing.T) {
 		assert.NotContains(t, err.Error(), "secret")
 		assert.FileExists(t, outside)
 	})
+}
+
+// A long address or title is cut, and the answer says so outside the page's
+// own text: a cut signed link must not pass for the real one.
+func TestBrowserPlace_CutIsSaid(t *testing.T) {
+	url := "https://example.com/" + strings.Repeat("a", 2980) // 3000 chars
+	for name, title := range map[string]string{
+		"inline":      strings.Repeat("я", 2500),
+		"file-backed": strings.Repeat("я", browserwire.MaxLine),
+	} {
+		for verb, cmd := range map[string]string{VerbOpen: browserwire.CmdOpen, VerbAct: browserwire.CmdAct} {
+			t.Run(verb+" "+name, func(t *testing.T) {
+				f := newCLI(t)
+				id := f.granted(t, optNone, "example.com")
+				reply := map[string]any{"url": url, "title": title, "changed": true}
+				f.desk.Answer(cmd, reply)
+				if name == "file-backed" {
+					dir := browserwire.GrantDir(f.dbPath, f.grantOf(t, id).ID)
+					require.NoError(t, os.MkdirAll(dir, 0o700))
+					raw, err := json.Marshal(reply)
+					require.NoError(t, err)
+					path := filepath.Join(dir, cmd+"-1.json")
+					require.NoError(t, os.WriteFile(path, raw, 0o600))
+					f.desk.Answer(cmd, map[string]any{"path": path, "total_chars": len(raw)})
+				}
+				res, err := f.run(t, verb, VerbArgs{URL: "https://example.com/", Ref: "o7", Action: "click"})
+				require.NoError(t, err)
+				assertWrapped(t, res.Text, "Address: "+head(url)+"\nTitle: "+head(title)+"\n")
+				_, after, ok := strings.Cut(res.Text, "--- end page content")
+				require.True(t, ok)
+				assert.Contains(t, after, "The address is cut: the first 2000 of its 3000 chars are shown.")
+				assert.Contains(t, after, fmt.Sprintf("The title is cut: the first 2000 of its %d chars are shown.", utf8.RuneCountInString(title)))
+			})
+		}
+	}
+	short := place{Title: "Docs", URL: "https://example.com/docs"}.String()
+	assert.NotContains(t, short, "is cut")
+}
+
+// Cookies never travel through a file, and a set no install could carry is
+// not saved: the login saved before stays, and the sign-in is over, so the
+// next login is a new one instead of the same failure.
+func TestBrowserLogin_CookiesTooLarge(t *testing.T) {
+	long := strings.Repeat("x", browserwire.MaxLine)
+	sid := Cookie{Name: "sid", Value: "v", Domain: ".example.com", Path: "/"}
+	answerFile := func(t *testing.T, f *cli, dir string) string {
+		require.NoError(t, os.MkdirAll(dir, 0o700))
+		raw, err := json.Marshal([]Cookie{sid, {Name: "big", Value: long, Domain: ".example.net", Path: "/"}})
+		require.NoError(t, err)
+		path := filepath.Join(dir, "cookies-1.json")
+		require.NoError(t, os.WriteFile(path, raw, 0o600))
+		f.desk.Answer(browserwire.CmdCookies, map[string]any{"path": path, "total_chars": len(raw)})
+		return path
+	}
+	for name, set := range map[string]func(t *testing.T, f *cli, grantDir string) (check func()){
+		"file": func(t *testing.T, f *cli, grantDir string) func() {
+			path := answerFile(t, f, grantDir)
+			return func() { assert.NoFileExists(t, path) }
+		},
+		"file outside the grant's folder": func(t *testing.T, f *cli, _ string) func() {
+			path := answerFile(t, f, t.TempDir())
+			return func() { assert.FileExists(t, path) }
+		},
+		"inline, too large to install": func(_ *testing.T, f *cli, _ string) func() {
+			// The reply fits one line, an install_grant of it does not.
+			big := Cookie{Name: "big", Domain: ".example.com", Path: "/"}
+			empty, err := json.Marshal([]Cookie{big})
+			assert.NoError(t, err)
+			big.Value = long[:browserwire.MaxLine-500-len(empty)]
+			f.desk.Answer(browserwire.CmdCookies, []Cookie{big})
+			return func() {}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newCLI(t)
+			saveLoginRow(t, f.d, "example.com", StorageState{Cookies: []Cookie{{Name: "keep", Value: "saved", Domain: ".example.com", Path: "/"}}})
+			saved := func() db.BrowserLogin {
+				rows, err := f.d.BrowserLoginsFor(context.Background(), []string{"example.com"})
+				require.NoError(t, err)
+				require.Len(t, rows, 1)
+				return rows[0]
+			}
+			before := saved()
+			id := f.granted(t, optNone, "example.com")
+			p := f.signinPanel(t)
+			_, err := f.run(t, VerbLogin, VerbArgs{Host: "example.com"})
+			require.NoError(t, err)
+			f.answer(t, f.lastAsk(t), doneAnswer)
+			check := set(t, f, browserwire.GrantDir(f.dbPath, f.grantOf(t, id).ID))
+			_, err = f.run(t, VerbLogin, VerbArgs{Host: "example.com"})
+			requireWireCode(t, err, browserwire.CodeFailed)
+			assert.Contains(t, err.Error(), "nothing saved: the cookies of example.com are too large to save")
+			assert.Contains(t, err.Error(), "this sign-in is closed")
+			assert.Equal(t, before, saved())
+			check()
+			state, _, _ := p.get()
+			assert.Equal(t, "none", state)
+
+			res, err := f.run(t, VerbLogin, VerbArgs{Host: "example.com"})
+			require.NoError(t, err)
+			assert.Equal(t, LoginPending, res.State, "a new sign-in, not the same failure")
+		})
+	}
 }
 
 // A chat files its sign-in through the caller's filer (the chat card); with

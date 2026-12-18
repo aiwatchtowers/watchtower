@@ -463,8 +463,8 @@ func (c *call) install(ctx context.Context, id int64, dec decision) ([]string, e
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if raw, err := json.Marshal(st.Cookies); err != nil || len(raw) > browserwire.MaxLine-1024 {
-		c.deps.Logf("agentbrowser: grant #%d: %d cookies (%d bytes) do not fit one message", id, len(st.Cookies), len(raw))
+	if size, fit := cookiesFit(st.Cookies); !fit {
+		c.deps.Logf("agentbrowser: grant #%d: %d cookies (%d bytes) do not fit one message", id, len(st.Cookies), size)
 		st.Cookies = []Cookie{}
 		notes = append(notes, "The cookies are too large to hand to the browser; it starts without them.")
 	}
@@ -477,6 +477,13 @@ func (c *call) install(ctx context.Context, id int64, dec decision) ([]string, e
 	}
 	c.deps.Logf("agentbrowser: grant #%d installed with %d cookies", id, len(st.Cookies))
 	return notes, nil
+}
+
+// cookiesFit reports whether one install_grant can carry cookies, and their
+// size in it.
+func cookiesFit(cookies []Cookie) (size int, fit bool) {
+	raw, err := json.Marshal(cookies)
+	return len(raw), err == nil && len(raw) <= browserwire.MaxLine-1024
 }
 
 // output is the part of a result that may be a file instead: the Desktop
@@ -531,7 +538,8 @@ type place struct {
 }
 
 func (p place) String() string {
-	return wrapPage(newNonce(), "Address: "+head(p.URL)+"\nTitle: "+head(p.Title))
+	return wrapPage(newNonce(), "Address: "+head(p.URL)+"\nTitle: "+head(p.Title)) +
+		cutNote("address", p.URL) + cutNote("title", p.Title)
 }
 
 func (c *call) open(ctx context.Context, g db.BrowserGrant) (Result, error) {
@@ -642,6 +650,16 @@ func head(s string) string {
 		return s
 	}
 	return string([]rune(s)[:inlineLimit])
+}
+
+// cutNote says that head cut s, named what; "" when it did not. It goes
+// outside the page's text: these are Watchtower's words.
+func cutNote(what, s string) string {
+	n := utf8.RuneCountInString(s)
+	if n <= inlineLimit {
+		return ""
+	}
+	return fmt.Sprintf("\nThe %s is cut: the first %d of its %d chars are shown.", what, inlineLimit, n)
 }
 
 // fileText names a result's file, with its first chars inline.

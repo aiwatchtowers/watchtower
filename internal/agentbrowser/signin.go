@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 
 	"watchtower/internal/asks"
@@ -178,12 +179,24 @@ func (c *call) signinOutcome(ctx context.Context, s signin) (string, error) {
 }
 
 // saveSignin writes the host's cookies as its saved login. A failed export
-// or write keeps the sign-in, so the same call tries again.
+// or write keeps the sign-in, so the same call tries again; cookies too
+// large to save end it, as they would be the next time too.
+//
+// Cookies never travel through a file: the agent reads the grant's folder.
+// A reply that names one is refused unread, and the file removed.
 func (c *call) saveSignin(ctx context.Context, g db.BrowserGrant, s signin) (Result, error) {
 	var cookies []Cookie
-	err := c.replyInto(ctx, g, browserwire.CmdCookies, struct {
+	file, err := c.reply(ctx, g, browserwire.CmdCookies, struct {
 		Host string `json:"host"`
 	}{s.Host}, &cookies)
+	if file.Path != "" {
+		if err == nil { // in the grant's folder
+			if rerr := os.Remove(file.Path); rerr != nil {
+				c.deps.Logf("agentbrowser: removing the cookie file of %s failed (%s)", s.question(), errKind(rerr))
+			}
+		}
+		return Result{}, c.cookiesTooLarge(ctx, s)
+	}
 	if err != nil {
 		var we *browserwire.Error
 		if errors.As(err, &we) && we.Code != browserwire.CodeClosed {
@@ -195,6 +208,9 @@ func (c *call) saveSignin(ctx context.Context, g db.BrowserGrant, s signin) (Res
 	if len(st.Cookies) == 0 {
 		c.forgetSignin(ctx, s)
 		return Result{}, failed("nothing saved: the browser holds no cookies of %s after the sign-in", s.Host)
+	}
+	if _, fit := cookiesFit(st.Cookies); !fit {
+		return Result{}, c.cookiesTooLarge(ctx, s)
 	}
 	row, err := loginRow(s.Host, st, "signin", c.deps.Now())
 	if err == nil {
@@ -209,6 +225,13 @@ func (c *call) saveSignin(ctx context.Context, g db.BrowserGrant, s signin) (Res
 	}
 	c.forgetSignin(ctx, s)
 	return Result{State: LoginDone, Text: fmt.Sprintf("signed in, login saved for %s", s.Host)}, nil
+}
+
+// cookiesTooLarge ends s, whose cookies no install_grant could carry.
+func (c *call) cookiesTooLarge(ctx context.Context, s signin) error {
+	c.forgetSignin(ctx, s)
+	return failed("nothing saved: the cookies of %s are too large to save; a login saved earlier stays as it was. "+
+		"The browser keeps what it is signed in to until the grant ends; this sign-in is closed, and another one would end the same way", s.Host)
 }
 
 // forgetSignin tells the Desktop that s is settled. One it does not forget
