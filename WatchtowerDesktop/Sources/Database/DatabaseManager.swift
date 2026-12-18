@@ -14,7 +14,8 @@ final class DatabaseManager: Sendable {
 
     /// Opens the database at `path`. An encrypted file is keyed through
     /// `keyStore` (spec §5.1): its failures throw as `DatabaseKeyFailure`,
-    /// and a key that does not open the file is `.wrongKey`.
+    /// and a key that does not open the file is `.wrongKey`, or `.damaged`
+    /// when its size cannot be a SQLCipher database's.
     init(path: String, keyStore: DatabaseKeyStore = .shared) throws {
         var config = Configuration()
         config.label = "watchtower"
@@ -36,7 +37,10 @@ final class DatabaseManager: Sendable {
         } catch let error as DatabaseError where keyed && error.resultCode == .SQLITE_NOTADB {
             // The first read of a keyed file: the key does not open it. Beside
             // an unretired swap that is R9, never key loss (spec §6.3).
-            throw DatabaseKeyFailure.wrongKey
+            // A file whose size cannot be a SQLCipher database's is damaged,
+            // not a wrong key (spec §8.1, O15).
+            let size = (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? NSNumber)?.int64Value
+            throw DatabaseKeyFailure.keyDoesNotOpen(fileSize: size)
                 .duringEncryption(swapped: DatabaseKeyStore.encryptionSwapped(besideDatabaseAt: path))
         }
     }

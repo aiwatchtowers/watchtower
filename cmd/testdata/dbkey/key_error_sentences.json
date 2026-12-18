@@ -1,5 +1,6 @@
 {
   "ErrCreateBusy": "Another Watchtower process is changing the database key. Try again in a moment.",
+  "ErrDatabaseDamaged": "The database file is damaged and can't be opened.",
   "ErrKeyMissing": "Watchtower can't unlock its database on this Mac. Enter your recovery phrase or start fresh in Watchtower (watchtower db key recovery unlock / db start-fresh).",
   "ErrKeychain": "Watchtower couldn't read its database key. (OSStatus <n>)",
   "ErrLocked": "Watchtower's database key is not available until you log in once after a restart.",

@@ -187,7 +187,7 @@ func needsStartFresh(path string) error {
 	switch {
 	case !ok:
 		return fmt.Errorf("opening database: %w", err)
-	case ke.code == "key_missing", ke.code == "wrong_key":
+	case ke.code == "key_missing", ke.code == "wrong_key", ke.code == "damaged":
 		return nil
 	}
 	return &startFreshError{code: ke.code, msg: ke.msg, err: err}

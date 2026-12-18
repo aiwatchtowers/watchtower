@@ -810,7 +810,7 @@ func TestOpenExisting_AbsentFileNeverAsksForNew(t *testing.T) {
 func TestKeyedConnector_WrongKeyFailsAtConnect(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "watchtower.db")
 	encryptedFixture(t, path, testDBKey)
-	c := withKey(&sqlcipher.Connector{Path: path}, func() ([]byte, error) { return bytes.Clone(otherDBKey), nil })
+	c := withKey(&sqlcipher.Connector{Path: path}, path, func() ([]byte, error) { return bytes.Clone(otherDBKey), nil })
 	conn, err := c.Connect(context.Background())
 	if err == nil {
 		_ = conn.Close()

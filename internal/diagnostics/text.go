@@ -181,6 +181,7 @@ const (
 	DatabaseKeyCreateBusy    = "unknown (database unreadable: key (create_busy))"
 	DatabaseKeySidecar       = "unknown (database unreadable: key (sidecar_corrupt))"
 	DatabaseKeyKeychain      = "unknown (database unreadable: key (keychain))"
+	DatabaseKeyDamaged       = "unknown (database unreadable: key (damaged))"
 	DatabaseNoCkptGuard      = "unknown (database not opened: checkpoint guard unavailable)"
 )
 

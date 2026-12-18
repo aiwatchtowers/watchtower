@@ -896,10 +896,11 @@ func daemonKeyStopHint(goos string) string {
 
 // daemonOpenFailed is the daemon's answer to a failed open. A key failure's
 // sentence goes to the log first (a LaunchAgent's stderr goes nowhere). A
-// permanent one (key missing, wrong key, no entitlement, no key source) is a
-// clean exit with a hint, so launchd's KeepAlive (SuccessfulExit false)
-// stops relaunching a daemon that can only fail again; a retryable one
-// (a Keychain error, a damaged key file, a busy key) still exits 1.
+// permanent one (key missing, wrong key, a damaged database, no entitlement,
+// no key source) is a clean exit with a hint, so launchd's KeepAlive
+// (SuccessfulExit false) stops relaunching a daemon that can only fail
+// again; a retryable one (a Keychain error, a damaged key file, a busy key)
+// still exits 1.
 func daemonOpenFailed(logger *log.Logger, err error) error {
 	ke, ok := classifyKeyError(err)
 	if !ok {
@@ -907,7 +908,7 @@ func daemonOpenFailed(logger *log.Logger, err error) error {
 	}
 	logger.Println(ke.msg)
 	switch ke.code {
-	case "key_missing", "wrong_key", "no_entitlement", "no_key_source":
+	case "key_missing", "wrong_key", "damaged", "no_entitlement", "no_key_source":
 		logger.Println(daemonKeyStopHint(runtime.GOOS))
 		return nil
 	}

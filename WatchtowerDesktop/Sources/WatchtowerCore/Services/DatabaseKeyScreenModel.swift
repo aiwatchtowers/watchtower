@@ -81,8 +81,8 @@ package struct DatabaseKeyScreenModel: Equatable, Sendable {
 
     /// `recovery` is the workspace's `dbkey.recovery` (read once per screen
     /// appearance and on Check Again). It shapes only the `.keyMissing`
-    /// variant: a key that loads but does not open the file (`.wrongKey`) is
-    /// not helped by the phrase.
+    /// variant: a key that loads but does not open the file (`.wrongKey`,
+    /// `.damaged`) is not helped by the phrase.
     package init(failure: DatabaseKeyFailure, recovery: RecoveryFileState = .absent) {
         switch failure {
         case .keyMissing:
@@ -103,6 +103,14 @@ package struct DatabaseKeyScreenModel: Equatable, Sendable {
             // makes this key open the file.
             title = DatabaseKeyCopy.keyLostTitle
             body = DatabaseKeyCopy.wrongKeyBody
+            secondary = nil
+            actions = [.startFresh, .reportProblem, .quit]
+            defaultAction = .reportProblem
+        case .damaged:
+            // As for a wrong key: no phrase or copied-in file opens a
+            // damaged file, so no Check Again.
+            title = DatabaseKeyCopy.keyLostTitle
+            body = DatabaseKeyCopy.damagedBody
             secondary = nil
             actions = [.startFresh, .reportProblem, .quit]
             defaultAction = .reportProblem

@@ -50,6 +50,20 @@ final class DatabaseKeyCopySentenceTests: XCTestCase {
         XCTAssertFalse(cli.contains("recovery unlock"), "never points at the phrase")
     }
 
+    /// The damaged body opens with the CLI's `damaged` sentence (spec §8.1,
+    /// O15), and offers what the screen offers.
+    func testDamagedBodyStartsWithTheDamagedSentence() throws {
+        let cli = try XCTUnwrap(try sentences()["ErrDatabaseDamaged"])
+        let model = DatabaseKeyScreenModel(failure: .damaged)
+        let body = try XCTUnwrap(model.body)
+        XCTAssertEqual(cli, "The database file is damaged and can't be opened.")
+        XCTAssertTrue(body.hasPrefix(cli.replacingOccurrences(of: "The database file", with: "This database file")), body)
+        XCTAssertEqual(model.title, firstSentence(try XCTUnwrap(try sentences()["ErrKeyMissing"])))
+        for name in ["Start fresh", "Report a Problem"] {
+            XCTAssertTrue(body.contains(name), "body: \(name)")
+        }
+    }
+
     func testKeychainTitleIsTheKeychainFirstSentence() throws {
         let cli = try XCTUnwrap(try sentences()["ErrKeychain"])
         XCTAssertEqual(DatabaseKeyScreenModel(failure: .keychain(status: -25293)).title, firstSentence(cli))

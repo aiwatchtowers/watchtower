@@ -712,6 +712,7 @@ func TestOpenErrorText_KeyErrors(t *testing.T) {
 		"create_busy":     DatabaseKeyCreateBusy,
 		"sidecar_corrupt": DatabaseKeySidecar,
 		"keychain":        DatabaseKeyKeychain,
+		"damaged":         DatabaseKeyDamaged,
 	}
 	if len(cases) != len(keyErrorTexts) {
 		t.Fatalf("%d codes tested, %d known", len(cases), len(keyErrorTexts))

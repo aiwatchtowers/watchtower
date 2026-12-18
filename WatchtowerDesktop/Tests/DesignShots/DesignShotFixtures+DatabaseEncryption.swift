@@ -6,8 +6,9 @@ import WatchtowerCore
 
 /// The one-time encryption at launch (db encryption Stage 3, spec §6.5;
 /// mockups `docs/design/mockups/db-encryption-stage3/index.html` §1, §2, §4,
-/// §4b): the splash, the notices in the detail header's slot, and the key
-/// screen's R9 variants with Restore Unencrypted Copy…. Sample values only.
+/// §4b, §5): the splash, the notices in the detail header's slot, the key
+/// screen's R9 variants with Restore Unencrypted Copy…, and its damaged
+/// variant (O15). Sample values only.
 @MainActor
 enum DatabaseEncryptionShotFixtures {
     private static let splashSize = NSSize(width: 900, height: 560)
@@ -82,6 +83,10 @@ enum DatabaseEncryptionShotFixtures {
                 screen(offered, restore: center(
                     errorLine: "Watchtower can't read its database key right now. Unlock this Mac and try again."
                 ))
+            },
+            // O15 (mockup §5): a damaged database, not a wrong key.
+            DesignShot(name: "key-screen-damaged", size: keySize) {
+                screen(.damaged)
             }
         ]
     }

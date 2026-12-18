@@ -7,7 +7,7 @@ final class DatabaseKeyScreenModelTests: XCTestCase {
     private typealias Action = DatabaseKeyScreenModel.Action
 
     private static let allFailures: [DatabaseKeyFailure] = [
-        .keyMissing, .wrongKey, .notThisBuild, .locked, .keychain(status: -25293), .sidecarCorrupt,
+        .keyMissing, .wrongKey, .damaged, .notThisBuild, .locked, .keychain(status: -25293), .sidecarCorrupt,
         .encryptionUnfinished(swapped: false), .encryptionUnfinished(swapped: true),
         .encryptionUnfinished(swapped: true, restoreOffered: true)
     ]
@@ -16,6 +16,7 @@ final class DatabaseKeyScreenModelTests: XCTestCase {
         let expected: [(DatabaseKeyFailure, [Action])] = [
             (.keyMissing, [.startFresh, .checkAgain, .quit]),
             (.wrongKey, [.startFresh, .reportProblem, .quit]),
+            (.damaged, [.startFresh, .reportProblem, .quit]),
             (.notThisBuild, [.quit]),
             (.locked, [.tryAgain, .quit]),
             (.keychain(status: -25293), [.tryAgain, .reportProblem, .quit]),
@@ -33,7 +34,9 @@ final class DatabaseKeyScreenModelTests: XCTestCase {
     func testStartFreshOnlyWhenTheKeyIsLost() {
         for failure in Self.allFailures {
             let offers = DatabaseKeyScreenModel(failure: failure).actions.contains(.startFresh)
-            XCTAssertEqual(offers, failure == .keyMissing || failure == .wrongKey, "\(failure)")
+            XCTAssertEqual(
+                offers, failure == .keyMissing || failure == .wrongKey || failure == .damaged, "\(failure)"
+            )
         }
     }
 
@@ -42,7 +45,7 @@ final class DatabaseKeyScreenModelTests: XCTestCase {
     /// and couldn't read → Try Again.
     func testDefaultButtonPerVariant() {
         let expected: [(DatabaseKeyFailure, Action)] = [
-            (.keyMissing, .checkAgain), (.wrongKey, .reportProblem), (.notThisBuild, .quit),
+            (.keyMissing, .checkAgain), (.wrongKey, .reportProblem), (.damaged, .reportProblem), (.notThisBuild, .quit),
             (.locked, .tryAgain), (.keychain(status: -25293), .tryAgain), (.sidecarCorrupt, .tryAgain)
         ]
         for (failure, action) in expected {
@@ -103,6 +106,44 @@ final class DatabaseKeyScreenModelTests: XCTestCase {
         }
     }
 
+    // MARK: - A damaged database (Stage 3, O15)
+
+    /// Spec §8.1 Stage 3 additions: the key-loss title, the damaged body,
+    /// Start fresh, Report a Problem… (default) and Quit, whatever the
+    /// recovery file; never Check Again or Try Again.
+    func testDamagedVariantButtons() {
+        let damaged = DatabaseKeyScreenModel(failure: .damaged)
+        XCTAssertEqual(damaged.title, "Watchtower can't unlock its database on this Mac.")
+        XCTAssertEqual(
+            damaged.body,
+            "This database file is damaged and can't be opened. Start fresh, or send a report with "
+                + "Report a Problem… so we can look into it."
+        )
+        XCTAssertNil(damaged.secondary)
+        XCTAssertEqual(damaged.actions, [.startFresh, .reportProblem, .quit])
+        XCTAssertEqual(damaged.defaultAction, .reportProblem)
+        XCTAssertTrue(DatabaseKeyFailure.damaged.offersStartFresh)
+        XCTAssertFalse(DatabaseKeyFailure.damaged.offersRetry)
+        for recovery: RecoveryFileState in [.absent, .corrupt, .unreadable, .otherKey] {
+            XCTAssertEqual(DatabaseKeyScreenModel(failure: .damaged, recovery: recovery), damaged, "\(recovery)")
+        }
+        let ready = DatabaseKeyScreenModel(failure: .damaged, recovery: .ready(createdAt: "2026-01-01T00:00:00Z"))
+        XCTAssertEqual(ready, damaged, "a ready recovery file cannot open a damaged file")
+    }
+
+    /// The Swift twin of Go's size rule: a keyed file the loaded key does not
+    /// open is damaged when its size is under one page or not a whole number
+    /// of pages; otherwise (or with no size) a wrong key.
+    func testNotADatabaseBySize() {
+        let cases: [(Int64?, DatabaseKeyFailure)] = [
+            (0, .damaged), (2000, .damaged), (4095, .damaged), (3 * 4096 + 100, .damaged),
+            (4096, .wrongKey), (5 * 4096, .wrongKey), (nil, .wrongKey)
+        ]
+        for (size, want) in cases {
+            XCTAssertEqual(DatabaseKeyFailure.keyDoesNotOpen(fileSize: size), want, "\(String(describing: size))")
+        }
+    }
+
     // MARK: - An unfinished encryption (Stage 3, R9, R13)
 
     /// The "couldn't read its database key" variant with no OSStatus line,
@@ -141,7 +182,7 @@ final class DatabaseKeyScreenModelTests: XCTestCase {
     /// check offered it), never key loss, never Start fresh.
     func testSwappedStateAlwaysUnfinished() {
         let errors: [DatabaseKeyFailure] = [
-            .keyMissing, .locked, .keychain(status: -25293), .notThisBuild, .wrongKey, .sidecarCorrupt
+            .keyMissing, .locked, .keychain(status: -25293), .notThisBuild, .wrongKey, .damaged, .sidecarCorrupt
         ]
         for error in errors {
             let failure = error.duringEncryption(swapped: true)

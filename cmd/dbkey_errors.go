@@ -25,19 +25,21 @@ const (
 	keySentenceSidecarCorrupt = "Watchtower couldn't read its database key. Its key file (dbkey.json) is damaged."
 	keySentenceCreateBusy     = "Another Watchtower process is changing the database key. Try again in a moment."
 	keySentenceNoKeySource    = "This Watchtower build can't open encrypted databases. Use the installed app's watchtower command."
+	keySentenceDamaged        = "The database file is damaged and can't be opened."
 )
 
 // keyErrorSentences maps each sentinel's name to its sentence; a test pins it
 // against cmd/testdata/dbkey/key_error_sentences.json.
 var keyErrorSentences = map[string]string{
-	"ErrLocked":         keySentenceLocked,
-	"ErrKeyMissing":     keySentenceKeyMissing,
-	"ErrWrongKey":       keySentenceWrongKey,
-	"ErrNoEntitlement":  keySentenceNoEntitlement,
-	"ErrKeychain":       keySentenceKeychain,
-	"ErrSidecarCorrupt": keySentenceSidecarCorrupt,
-	"ErrCreateBusy":     keySentenceCreateBusy,
-	"ErrNoKeySource":    keySentenceNoKeySource,
+	"ErrLocked":          keySentenceLocked,
+	"ErrKeyMissing":      keySentenceKeyMissing,
+	"ErrWrongKey":        keySentenceWrongKey,
+	"ErrNoEntitlement":   keySentenceNoEntitlement,
+	"ErrKeychain":        keySentenceKeychain,
+	"ErrSidecarCorrupt":  keySentenceSidecarCorrupt,
+	"ErrCreateBusy":      keySentenceCreateBusy,
+	"ErrNoKeySource":     keySentenceNoKeySource,
+	"ErrDatabaseDamaged": keySentenceDamaged,
 }
 
 // keyError is a named key failure: its JSON code (db start-fresh's error
@@ -54,8 +56,9 @@ type keyError struct {
 // Start fresh: the owner moves dbkey.json aside, and the file then reads as
 // key missing, open to the recovery phrase (the troubleshooting guide).
 // ErrNoKeySource wraps nothing. Any other error is not a key failure (ok
-// false), and never reads as key missing: only ErrKeyMissing and ErrWrongKey
-// offer Start fresh.
+// false), and never reads as key missing: only ErrKeyMissing, ErrWrongKey
+// and ErrDatabaseDamaged (a file the key cannot open that cannot be its
+// database, spec §8.1 O15) offer Start fresh.
 func classifyKeyError(err error) (keyError, bool) {
 	var status *dbkey.OSStatusError
 	switch {
@@ -69,6 +72,8 @@ func classifyKeyError(err error) (keyError, bool) {
 		return keyError{"no_entitlement", keySentenceNoEntitlement}, true
 	case errors.Is(err, dbkey.ErrKeyMissing):
 		return keyError{"key_missing", keySentenceKeyMissing}, true
+	case errors.Is(err, db.ErrDatabaseDamaged):
+		return keyError{"damaged", keySentenceDamaged}, true
 	case errors.Is(err, db.ErrWrongKey):
 		return keyError{"wrong_key", keySentenceWrongKey}, true
 	case errors.Is(err, dbkey.ErrCreateBusy):

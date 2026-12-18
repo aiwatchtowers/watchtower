@@ -54,6 +54,20 @@ final class DatabaseManagerKeyedTests: XCTestCase {
         }
     }
 
+    /// A file cut short of one page that the workspace's own key does not
+    /// open is damaged, never a wrong key (spec §8.1, O15).
+    func testTruncatedFileIsDamaged() throws {
+        try makeDevWorkspace()
+        for suffix in ["-wal", "-shm"] { try? FileManager.default.removeItem(atPath: dbPath + suffix) }
+        let handle = try XCTUnwrap(FileHandle(forWritingAtPath: dbPath))
+        try handle.truncate(atOffset: 2000)
+        try handle.close()
+
+        XCTAssertThrowsError(try DatabaseManager(path: dbPath, keyStore: Self.unentitledStore())) { error in
+            XCTAssertEqual(error as? DatabaseKeyFailure, .damaged)
+        }
+    }
+
     /// The key runs before `DBLockInstrumentation`'s statements on every
     /// connection: the reader's busy timeout and the writer's traced write
     /// both succeed on the keyed file.
