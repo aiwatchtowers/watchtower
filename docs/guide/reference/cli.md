@@ -30,7 +30,7 @@ kind: tip
 since: next
 -->
 
-A new database is encrypted with a key bound to this Mac ([Privacy](../concepts/privacy.md#your-database-is-locked-to-this-mac)), so `sqlite3` cannot read it. These commands work on it.
+The database is encrypted with a key bound to this Mac ([Privacy](../concepts/privacy.md#your-database-is-locked-to-this-mac)), so `sqlite3` cannot read it. These commands work on it.
 
 | Command | What it does |
 |---|---|
@@ -39,9 +39,13 @@ A new database is encrypted with a key bound to this Mac ([Privacy](../concepts/
 | `watchtower db key recovery create [--json]` | Make a recovery phrase for moving to a new Mac and show it once. Creating again replaces it: the old phrase stops working with this file |
 | `watchtower db key recovery unlock [--phrase-stdin] [--json]` | On the new Mac, unlock the database with the phrase, typed without echo or read from one line of stdin, never taken as an argument. The recovery file stays: make a new phrase or forget it afterwards |
 | `watchtower db key recovery forget [--json]` | Delete the recovery file. Copies of the folder made earlier keep theirs and still open with the old phrase |
+| `watchtower db encrypt [--check \| --if-due] [--force] [--json]` | Encrypt a database an earlier version made, once; the app does it at its first launch after the update, so you need this only on a Mac without the app. Stop the background sync first (`watchtower sync stop`): it refuses while the sync runs. `--check` only says whether it is due, `--if-due` runs only then, `--force` runs anyway (while the sync runs, or after 3 failed attempts under this version). Exit codes: 0 done or nothing to do, 1 error, 2 not enough disk space, 3 the background sync is running, 4 interrupted, 5 another process has the database open, 6 another encryption is running, 7 the disk can't swap files safely |
+| `watchtower db encrypt --restore-plaintext [--json]` | Go back to the unencrypted copy when an encryption stopped half-way and its key is gone for good. The encrypted file is kept as `<name>.unreadable-<time>`, and encryption is not tried again until the next update. Refused while the background sync runs and while the key may still come back |
+| `watchtower db plaintext-copies [--json]` | List older unencrypted copies of the database in its folder, such as a `watchtower.db.bak-…`, with their sizes |
+| `watchtower db plaintext-copies --delete <name>… [--json]` | Delete the named copies with their `-wal`, `-shm` and `-journal` files. If any name is not a plaintext copy, nothing is deleted |
 | `watchtower db start-fresh [--json]` | Set aside a database this Mac can't unlock: its files are renamed `<name>.unreadable-<time>`, nothing is deleted, and Watchtower starts empty. Refused while the background sync runs, and for a database whose key isn't lost (one that opens, or waits for your login after a restart) |
 
-`db shell --write`, `db key recovery create|unlock|forget` and `db start-fresh` are yours alone: a coding agent's shell is refused. `db shell` without `--write` and `db key status` work there.
+`db shell --write`, `db key recovery create|unlock|forget`, `db start-fresh`, `db encrypt --restore-plaintext` and `db plaintext-copies --delete` are yours alone: a coding agent's shell is refused. `db shell` without `--write`, `db key status`, `db encrypt` and the `db plaintext-copies` list work there.
 
 ## Accounts and sources
 

@@ -621,7 +621,8 @@ A crash at any point is resumed from the files and the marker (`Inspect`): a `re
 `--restore-plaintext` and `--if-due` both finish the restore before anything else — steps 2–3 again
 while the swap is not done, steps 6–8 after it — and never read the encrypted file at `F.encrypting` as a
 leftover to delete. The exits: 0 `restored`; 1 `not_needed`, `key_works`, `key_unavailable`,
-`copy_damaged`, `refused_under_agent`, `failed`; 3 `daemon_running`; 5 `in_use`; 6 `busy`.
+`copy_damaged`, `orphan_temp` (a plaintext `.encrypting` with no database beside it: the only copy, nothing
+touched), `restore_unfinished`, `refused_under_agent`, `failed`; 3 `daemon_running`; 5 `in_use`; 6 `busy`.
 
 **Why no write is lost.** Restoring sets F aside, so a write into F after the swap would be lost with
 it. Writing F needs its key: SQLCipher refuses every page without it. Step 2 runs under
