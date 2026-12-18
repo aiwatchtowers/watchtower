@@ -75,7 +75,7 @@ type browser = Child
 // call and waits for it before its final sweep.
 type Server struct {
 	cfg      Config
-	instance string // a random id of this server process (browser_grants.server_instance)
+	instance string // a random id of this server process (browser_grants.instance_id)
 	logger   *log.Logger
 
 	// Seams (tests).

@@ -297,7 +297,10 @@ func runBrowserLog(cmd *cobra.Command, _ []string) error {
 	}
 	for _, r := range rows {
 		status := "ok"
-		if !r.OK {
+		switch {
+		case r.OK == nil:
+			status = "unfinished"
+		case !*r.OK:
 			status = "failed"
 		}
 		host := r.Host

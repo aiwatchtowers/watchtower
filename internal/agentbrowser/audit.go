@@ -19,7 +19,7 @@ import (
 func (s *Server) audit(tool string, args map[string]any, askID int64, res *mcp.CallToolResult) {
 	row := db.BrowserAuditRow{
 		SessionID: s.cfg.SessionID, AskID: askID, Tool: tool,
-		Host: s.auditHost(tool, args), BytesOut: int64(resultSize(res)), OK: !res.IsError, CreatedAt: s.now(),
+		Host: s.auditHost(tool, args), BytesOut: int64(resultSize(res)), OK: new(!res.IsError), CreatedAt: s.now(),
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), dbWriteTimeout)
 	defer cancel()
