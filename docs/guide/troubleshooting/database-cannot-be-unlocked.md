@@ -45,7 +45,7 @@ Watchtower's database is encrypted with a key that stays in this Mac's Keychain 
 9. No old Mac and no phrase: choose **Start fresh**, then **Start Fresh** in **Start fresh?**. **Cancel** is the default, so one Return never does it.
 10. **Restore Unencrypted Copy…** is there: the encryption after an update stopped half-way and its key is gone for good, so Try Again can't finish it. Choose it, then **Restore** in **Restore the unencrypted copy?** (**Cancel** is the default). Watchtower opens your database as it was before encryption, keeps the encrypted file as `watchtower.db.unreadable-<time>`, and tries encryption again only after the next update.
 11. On a Mac without the app, run `watchtower sync stop`, then `watchtower db encrypt --restore-plaintext`.
-12. A sentence under the buttons after Restore: **Watchtower can't read its database key right now. Unlock this Mac and try again.** or **Another process still has the database open. Quit it and try again.**: do that, then Restore again. **The unencrypted copy is damaged and can't be restored.**: use **Report a Problem…**.
+12. A sentence under the buttons after Restore: **Watchtower can't read its database key right now. Unlock this Mac and try again.** or **Another process still has the database open. Quit it and try again.**: do that, then Restore again. **The unencrypted copy is damaged and can't be restored.** or **Watchtower couldn't run the database command. The details are in the log.**: use **Report a Problem…**.
 13. **This database file is damaged**: a recovery phrase can't help. Use **Report a Problem…**, or choose **Start fresh** (step 9), which sets the damaged file aside without deleting it.
 
 ## What Start fresh keeps
