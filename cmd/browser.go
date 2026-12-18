@@ -187,12 +187,12 @@ func openBrowserFolders(cmd *cobra.Command) (*db.DB, []devpack.BrowserOptions, e
 }
 
 // refuseBrowserUnderAgent is refuseUnderAgent's check (AGENT-07's markers)
-// with the browser's own words: the opt-in is the owner's, made from a
-// plain Terminal.
-func refuseBrowserUnderAgent() error {
+// with the browser's own words: the switch is the owner's, turned on or off
+// from a plain Terminal (verb is "enable" or "disable").
+func refuseBrowserUnderAgent(verb string) error {
 	for _, name := range agentEnvMarkers {
 		if os.Getenv(name) != "" {
-			return fmt.Errorf("refusing to enable the agent browser under an AI agent (%s is set): the owner turns it on — run `watchtower browser enable` from a plain Terminal", name)
+			return fmt.Errorf("refusing to %s the agent browser under an AI agent (%s is set): the owner flips the switch — run `watchtower browser %s` from a plain Terminal", verb, name, verb)
 		}
 	}
 	return nil
@@ -247,9 +247,9 @@ func switchBrowser(cmd *cobra.Command, database *db.DB, on bool) (lines io.Write
 // tried; the failures come back joined, so a non-zero exit names each one.
 // A place already registered is re-registered (the last enable wins). The
 // opt-in is the owner's: refused under an AI agent, so a session cannot
-// give itself the browser. Disable stays open.
+// give itself the browser. Disable is refused the same way.
 func runBrowserEnable(cmd *cobra.Command, _ []string) error {
-	if err := refuseBrowserUnderAgent(); err != nil {
+	if err := refuseBrowserUnderAgent("enable"); err != nil {
 		return err
 	}
 	if flagBrowserChats {
@@ -280,7 +280,14 @@ func runBrowserEnable(cmd *cobra.Command, _ []string) error {
 // runBrowserDisable turns the workbench's switch off and removes the
 // registration from each folder's place — for every workbench whose
 // sessions run there; a place without one is reported, not an error.
+//
+// Refused under an AI agent before anything else: the browser allow line
+// covers every `watchtower browser` subcommand, and a session must not switch
+// off another workbench's browser or the chats' switch.
 func runBrowserDisable(cmd *cobra.Command, _ []string) error {
+	if err := refuseBrowserUnderAgent("disable"); err != nil {
+		return err
+	}
 	if flagBrowserChats {
 		return setBrowserInChats(cmd, false)
 	}

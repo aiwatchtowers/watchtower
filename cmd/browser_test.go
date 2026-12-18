@@ -270,6 +270,32 @@ func TestBrowserEnableRefusedUnderAnAgent(t *testing.T) {
 	assert.Empty(t, f.servers[folder], "nothing registered")
 }
 
+// L4 (task 11, fix round 1): disable is the owner's too. The allow line
+// covers every `watchtower browser` subcommand, so a session must not switch
+// off another workbench's browser or the chats' switch.
+func TestBrowserDisableRefusedUnderAnAgent(t *testing.T) {
+	database, wb, folder, f := browserCLIFixture(t)
+	ctx := context.Background()
+	id := strconv.FormatInt(wb, 10)
+	out, err := runBrowserCmd(t, "enable", "--workbench", id)
+	require.NoError(t, err, out)
+	require.NoError(t, database.SetAgentBrowserInChats(ctx, true))
+	t.Setenv("CLAUDECODE", "1")
+
+	for _, args := range [][]string{{"disable", "--workbench", id}, {"disable", "--chats"}} {
+		_, err := runBrowserCmd(t, args...)
+		assert.ErrorContains(t, err, "refusing to disable the agent browser under an AI agent", args)
+		assert.ErrorContains(t, err, "from a plain Terminal", args)
+	}
+	on, err := database.AgentBrowserEnabled(ctx, wb)
+	require.NoError(t, err)
+	assert.True(t, on, "the workbench switch is unchanged")
+	inChats, err := database.AgentBrowserInChats(ctx)
+	require.NoError(t, err)
+	assert.True(t, inChats, "the chats' switch is unchanged")
+	assert.Contains(t, f.servers[folder], devpack.BrowserMCPServerName, "the registration is untouched")
+}
+
 // The registration names no workbench: a second workbench in another
 // worktree of the same repo re-registers the one entry (the last enable
 // wins) and its disable turns the browser off for both (fix round 2,
@@ -406,10 +432,12 @@ func installBrowserEntry(t *testing.T, folder string, wb int64) {
 	require.True(t, skill && allow, "the install must put the skill and the allow line in %s", folder)
 }
 
-// The uninstall path removes the browser entry of the folder it uninstalls
-// (PROJ-02): its skill and its allow line, nothing in another folder, of the
-// same workbench or another one. The entry is per folder now, so a folder
-// removal never waits on a live place (spec §16, owner-approved change).
+// PROJ-02, the uninstall path: a folder's removal takes the browser entry of
+// that folder (its skill and its allow line) and nothing in another folder,
+// of the same workbench or another one; another live folder keeps its own
+// entry. The entry is per folder now, so a removal no longer waits on a live
+// place as the old shared MCP entry did (spec §16, owner-approved change).
+// The name is the guard's and stays.
 func TestPROJ02_UninstallKeepsTheBrowserEntryWhileAPlaceIsLive(t *testing.T) {
 	database, _, _, _ := browserCLIFixture(t)
 	ctx := context.Background()
@@ -450,6 +478,31 @@ func TestPROJ02_UninstallKeepsTheBrowserEntryWhileAPlaceIsLive(t *testing.T) {
 	gone(other)
 	// Removing again finds nothing and says nothing.
 	assertNoBrowserError(t, removeWorkbenchInstall(ctx, cfg, &db.Workbench{ID: otherWB, FolderPath: other}))
+}
+
+// The old MCP entry still exists until the next task removes the engine: it
+// is kept while another live folder of any workbench maps to the same place
+// (the entry names no workbench), and goes with the last one.
+func TestOldBrowserMCPEntryKeptWhileAnotherLiveFolderMapsToThePlace(t *testing.T) {
+	database, _, _, f := browserCLIFixture(t)
+	ctx := context.Background()
+	cfg, err := workspaceConfigFromFlags()
+	require.NoError(t, err)
+	repo := gitBranchRepo(t)
+	linked := gitWorktree(t, repo, "feature-m")
+	wb, err := database.CreateWorkbench("acme main", repo)
+	require.NoError(t, err)
+	other, err := database.CreateWorkbench("acme other", linked)
+	require.NoError(t, err)
+	f.servers[repo] = map[string][]string{devpack.BrowserMCPServerName: browserSaved()}
+
+	assertNoBrowserError(t, removeWorkbenchBrowser(ctx, cfg, &db.Workbench{ID: wb, FolderPath: repo}, false))
+	assert.Contains(t, f.servers[repo], devpack.BrowserMCPServerName, "another workbench's folder still maps there")
+
+	_, err = database.Exec(`UPDATE workbench_folders SET removed_at = CURRENT_TIMESTAMP WHERE workbench_id = ?`, wb)
+	require.NoError(t, err)
+	assertNoBrowserError(t, removeWorkbenchBrowser(ctx, cfg, &db.Workbench{ID: other, FolderPath: linked}, false))
+	assert.NotContains(t, f.servers[repo], devpack.BrowserMCPServerName, "the last live folder takes it")
 }
 
 // A workbench delete removes the entry of every folder of the workbench.
@@ -551,8 +604,27 @@ func TestResync_RemovesOldBrowserMCPEntry(t *testing.T) {
 	}
 
 	// Again: nothing left to remove, nothing fails, nothing is rewritten.
+	before := map[string]string{}
+	files := func(dir string) []string {
+		return []string{
+			filepath.Join(dir, ".claude", "settings.local.json"),
+			filepath.Join(dir, ".claude", "skills", devpack.BrowserSkillName, "SKILL.md"),
+		}
+	}
+	for _, dir := range []string{home, second} {
+		for _, file := range files(dir) {
+			b, err := os.ReadFile(file)
+			require.NoError(t, err)
+			before[file] = string(b)
+		}
+	}
 	_, errOut, err = runResync(t, strconv.FormatInt(wb, 10))
 	require.NoError(t, err, errOut)
+	for file, want := range before {
+		b, err := os.ReadFile(file)
+		require.NoError(t, err)
+		assert.Equal(t, want, string(b), "the second resync leaves %s as it was", file)
+	}
 }
 
 // A failed removal of the old entry (an unreadable registration, say) does

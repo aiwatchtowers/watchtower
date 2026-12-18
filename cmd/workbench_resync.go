@@ -405,11 +405,13 @@ var resyncOldBrowserEntry = devpack.UnregisterBrowserMCP
 // itself goes with the next task.
 func resyncOldBrowserEntries(ctx context.Context, database *db.DB, p *db.Workbench) {
 	paths := []string{p.FolderPath}
-	if folders, err := database.WorkbenchFolders(ctx, p.ID, false); err == nil {
-		for _, f := range folders {
-			if !strings.EqualFold(f.FolderPath, p.FolderPath) {
-				paths = append(paths, f.FolderPath)
-			}
+	folders, err := database.WorkbenchFolders(ctx, p.ID, false)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "warning: listing the folders of workbench %d to remove the old agent browser registration failed: %v\n", p.ID, err)
+	}
+	for _, f := range folders {
+		if !strings.EqualFold(f.FolderPath, p.FolderPath) {
+			paths = append(paths, f.FolderPath)
 		}
 	}
 	for _, path := range paths {

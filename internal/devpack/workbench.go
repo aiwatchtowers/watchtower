@@ -157,7 +157,9 @@ type WorkbenchInstallReport struct {
 // StateForeign. CurrentMCP and LegacyMCP say which registration MCP stands
 // for, so a report can name each one that is there.
 type WorkbenchStatus struct {
-	Skill          SkillStatus
+	Skill SkillStatus
+	// Flow is the watchtower-flow preset's state ("missing" without one).
+	Flow           SkillStatus
 	Hook           bool // the SessionStart hook (the brief)
 	StopHook       bool // the Stop hook (the board drift check, PROJ-07)
 	StateHooks     bool // every session state hook (stateHookSpecs: the core four, SubagentStop/Start, PreToolUse, PostToolUseFailure)
@@ -497,6 +499,11 @@ func StatusWorkbench(ctx context.Context, o WorkbenchInstallOptions) (WorkbenchS
 		errs = append(errs, err)
 	} else if o.OverlaysUnread {
 		ps.Skill = keptState(ps.Skill)
+	}
+	if ps.Flow, err = statusSkill(o.skillsDir(), o.flowSkill()); err != nil {
+		errs = append(errs, err)
+	} else if o.OverlaysUnread {
+		ps.Flow = keptState(ps.Flow)
 	}
 	if ps.Browser, err = statusSkill(o.skillsDir(), browserSkill()); err != nil {
 		errs = append(errs, err)
