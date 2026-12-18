@@ -129,6 +129,19 @@ func TestChatMCPConfig_OutlivesTheOwnersCard(t *testing.T) {
 	assert.Greater(t, timeout, chat.GateApprovalTimeout)
 }
 
+// The `allowed` answer names this binary, as the install's allow rule does; a
+// path that cannot be read is named nowhere.
+func TestBrowserRequestDeps_NameThisBinary(t *testing.T) {
+	saved := workbenchExecutable
+	t.Cleanup(func() { workbenchExecutable = saved })
+	const bin = "/tmp/acme bin/watchtower"
+	workbenchExecutable = func() (string, error) { return bin, nil }
+	assert.Equal(t, bin, browserRequestDeps(true).Bin)
+	assert.Equal(t, bin, browserRequestDeps(false).Bin)
+	workbenchExecutable = func() (string, error) { return "/half/a/path", os.ErrNotExist }
+	assert.Empty(t, browserRequestDeps(true).Bin)
+}
+
 func TestMCP_ChatBrowserRequiresChat(t *testing.T) {
 	resetMCPFlags(t)
 	mcpFlagChatBrowser = true

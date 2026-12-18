@@ -29,6 +29,8 @@ type BrowserDeps struct {
 	// only (agentbrowser.BigChat), and only for a Claude one, which has the
 	// shell the browser's verbs run in.
 	Chats bool
+	// Bin is the watchtower binary the `allowed` answer names; "" names none.
+	Bin string
 
 	clock func(ctx context.Context, d time.Duration) error // tests
 }
@@ -95,6 +97,7 @@ func requestBrowser(ctx context.Context, d *db.DB, deps BrowserDeps, b Binding, 
 		Clock:    deps.clock,
 		ChatWait: deps.ChatWait,
 		Chat:     agentbrowser.CardChat{Surface: b.Surface, TurnID: b.turnID()},
+		Bin:      deps.Bin,
 	}, key, a.Hosts, a.Reason)
 }
 

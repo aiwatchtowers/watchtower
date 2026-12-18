@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"log"
 	"time"
 
 	"watchtower/internal/automations/authoring"
@@ -193,9 +194,16 @@ func buildToolRegistry(cfg *config.Config, database *db.DB) *tools.Registry {
 }
 
 // browserRequestDeps is browser_request's wiring. A chat's card waits as long
-// as any other card of the chat's gate.
+// as any other card of the chat's gate. The command it names is this binary's:
+// the registered server and the chat's one are the binary the install wrote
+// the allow rule for. A path that cannot be read names no command.
 func browserRequestDeps(bigChat bool) tools.BrowserDeps {
-	return tools.BrowserDeps{Dial: browserDial, ChatWait: chat.GateApprovalTimeout, Chats: bigChat}
+	bin, err := workbenchExecutable()
+	if err != nil {
+		log.Printf("browser_request: this binary's path could not be read: %v", err)
+		bin = ""
+	}
+	return tools.BrowserDeps{Dial: browserDial, ChatWait: chat.GateApprovalTimeout, Chats: bigChat, Bin: bin}
 }
 
 // buildToolRegistryFor is buildToolRegistry; bigChat offers browser_request
