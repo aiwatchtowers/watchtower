@@ -407,6 +407,10 @@ func printWorkbenchInstallBody(w io.Writer, rep devpack.WorkbenchInstallReport, 
 	}
 	fmt.Fprintf(w, "  hook     %s\n", hookReportLine(rep.HookChanged, err))
 	fmt.Fprintf(w, "  cleanup  allow rule %s\n", hookReportLine(rep.CleanupPermissionChanged, err))
+	if rep.Browser.Path != "" {
+		fmt.Fprintf(w, "  browser  %s %s%s\n", devpack.BrowserSkillName, rep.Browser.State, skillStateNote(rep.Browser.State))
+	}
+	fmt.Fprintf(w, "  browser  allow rule %s\n", hookReportLine(rep.BrowserPermissionChanged, err))
 	fmt.Fprintf(w, "  exclude  %d line(s) added\n", len(rep.Excluded))
 	if rep.MCPRegistered {
 		fmt.Fprintf(w, "  mcp      registered (%s, local scope)\n", devpack.WorkbenchMCPServerName)
@@ -499,7 +503,7 @@ func runWorkbenchRemove(ctx context.Context, w io.Writer, p *db.Workbench) error
 // so it never claims that nothing is left.
 func printWorkbenchLeftovers(w io.Writer, st devpack.WorkbenchStatus) {
 	left := false
-	for _, s := range []devpack.SkillStatus{st.Skill, st.LegacySkill} {
+	for _, s := range []devpack.SkillStatus{st.Skill, st.Flow, st.Browser, st.LegacySkill} {
 		if s.State != devpack.StateMissing {
 			fmt.Fprintf(w, "  kept: skill %s %s%s (%s)\n", s.Name, s.State, skillStateNote(s.State), s.Path)
 			left = true
@@ -531,6 +535,10 @@ func printWorkbenchLeftovers(w io.Writer, st devpack.WorkbenchStatus) {
 	}
 	if st.CleanupPermission {
 		fmt.Fprintln(w, "  still present: cleanup permission")
+		left = true
+	}
+	if st.BrowserPermission {
+		fmt.Fprintln(w, "  still present: browser permission")
 		left = true
 	}
 	if st.CurrentMCP {
@@ -681,6 +689,10 @@ func runWorkbenchStatus(ctx context.Context, w io.Writer, p *db.Workbench, asJSO
 	fmt.Fprintf(w, "  asks     guard %v, AskUserQuestion block %v\n", st.AskGuard, st.AskToolBlock)
 	fmt.Fprintf(w, "  watchman guard %v\n", st.WatchmanGuard)
 	fmt.Fprintf(w, "  cleanup  allowed %v\n", st.CleanupPermission)
+	if st.Flow.State != devpack.StateMissing {
+		fmt.Fprintf(w, "  preset   %s%s\n", st.Flow.State, skillStateNote(st.Flow.State))
+	}
+	fmt.Fprintf(w, "  browser  skill %s%s, allowed %v\n", st.Browser.State, skillStateNote(st.Browser.State), st.BrowserPermission)
 	switch {
 	case !st.ClaudeFound:
 		fmt.Fprintln(w, "  mcp      unknown — claude CLI not found")

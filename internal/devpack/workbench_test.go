@@ -460,6 +460,9 @@ func TestInstallProjectInstallsSkillHookExcludeAndMCP(t *testing.T) {
 	if rep.Skill.State != StateInstalled || rep.Skill.Path != workbenchSkillFile(folder) {
 		t.Fatalf("skill: %+v", rep.Skill)
 	}
+	if rep.Browser.State != StateInstalled || rep.Browser.Path != browserSkillFile(folder) || !rep.BrowserPermissionChanged {
+		t.Fatalf("browser skill and allow line: %+v changed=%v", rep.Browser, rep.BrowserPermissionChanged)
+	}
 	_, body := WorkbenchSkill()
 	if readTestFile(t, workbenchSkillFile(folder)) != string(body) {
 		t.Fatalf("the installed skill differs from the embedded one")
@@ -470,8 +473,8 @@ func TestInstallProjectInstallsSkillHookExcludeAndMCP(t *testing.T) {
 	if ok, err := HasSessionStartHook(folder, 7); err != nil || !ok {
 		t.Fatalf("hook not installed: ok=%v err=%v", ok, err)
 	}
-	if len(rep.Excluded) != 3 {
-		t.Fatalf("expected the three exclude lines added, got %v", rep.Excluded)
+	if len(rep.Excluded) != 4 {
+		t.Fatalf("expected the four exclude lines added, got %v", rep.Excluded)
 	}
 	want := []string{"mcp", "add", "--scope", "local", "watchtower-workbench", "--", "/tmp/acme bin/watchtower", "mcp", "--workbench", "7"}
 	if got := f.registered[folder]; strings.Join(got, "\x00") != strings.Join(want, "\x00") {
@@ -570,6 +573,8 @@ func TestProj02_RemoveProjectLeavesNothingInstalled(t *testing.T) {
 	for _, p := range []string{
 		workbenchSkillFile(folder),
 		filepath.Join(folder, ".claude", "skills", WorkbenchSkillName, shippedDigestFile),
+		browserSkillFile(folder),
+		filepath.Join(folder, ".claude", "skills", BrowserSkillName, shippedDigestFile),
 		settingsFile(folder),
 		filepath.Join(folder, ".claude"),
 	} {
@@ -583,8 +588,8 @@ func TestProj02_RemoveProjectLeavesNothingInstalled(t *testing.T) {
 	if len(f.registered) != 0 {
 		t.Fatalf("PROJ-02: the MCP registration survived: %v", f.registered)
 	}
-	if st, err := StatusWorkbench(context.Background(), o); err != nil || st.CleanupPermission {
-		t.Fatalf("PROJ-02: the cleanup permission survived the removal: %+v err=%v", st, err)
+	if st, err := StatusWorkbench(context.Background(), o); err != nil || st.CleanupPermission || st.BrowserPermission {
+		t.Fatalf("PROJ-02: the cleanup or browser permission survived the removal: %+v err=%v", st, err)
 	}
 	if err := RemoveWorkbench(context.Background(), o); err != nil {
 		t.Fatalf("a second removal must be a clean no-op: %v", err)
@@ -600,6 +605,9 @@ func assertEverySettingInstalled(t *testing.T, o WorkbenchInstallOptions) {
 	}
 	if st, err := StatusWorkbench(context.Background(), o); err != nil || !st.CleanupPermission {
 		t.Fatalf("fixture: the cleanup permission must be installed before the removal: %+v err=%v", st, err)
+	}
+	if st, err := StatusWorkbench(context.Background(), o); err != nil || !st.BrowserPermission || st.Browser.State != StateUnchanged {
+		t.Fatalf("fixture: the browser skill and its allow line must be installed before the removal: %+v err=%v", st, err)
 	}
 }
 
