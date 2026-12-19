@@ -162,23 +162,23 @@ struct BrowserGrantStore: Sendable {
     private static func withdrawSignin(of rawKey: String, at date: Date, _ db: Database) throws {
         let parts = rawKey.split(separator: ":")
         guard parts.count == 2, let place = Int64(parts[1]) else { return }
-        let isOthers = """
-            EXISTS (SELECT 1 FROM browser_grants WHERE instance_key = :key AND granted_at <> '' AND ended_at IS NULL
-                AND granted_at <= question.created_at)
-            """
         switch parts[0] {
         case "session":
             try db.execute(sql: """
                 UPDATE owner_asks SET status = 'withdrawn', withdrawn_reason = 'agent',
                     withdrawn_at = strftime('%Y-%m-%dT%H:%M:%SZ','now')
                 WHERE status = 'open' AND (session_id = :place OR session_id IS NULL)
-                    AND id IN (SELECT ask_id FROM browser_sign_ins AS question WHERE NOT \(isOthers))
+                    AND id IN (SELECT ask_id FROM browser_sign_ins AS question WHERE NOT EXISTS (
+                        SELECT 1 FROM browser_grants WHERE instance_key = :key AND granted_at <> '' AND ended_at IS NULL
+                            AND granted_at <= question.created_at))
                 """, arguments: ["place": place, "key": rawKey])
         case "chat":
             try db.execute(sql: """
                 UPDATE agent_actions SET status = 'failed', result_json = '', error = :error, applied_at = :now, dismissed_at = :now
                 WHERE id IN (SELECT id FROM agent_actions AS question
-                    WHERE tool = 'browser_signin' AND status = 'pending' AND conversation_id = :place AND NOT \(isOthers))
+                    WHERE tool = 'browser_signin' AND status = 'pending' AND conversation_id = :place AND NOT EXISTS (
+                        SELECT 1 FROM browser_grants WHERE instance_key = :key AND granted_at <> '' AND ended_at IS NULL
+                            AND granted_at <= question.created_at))
                 """, arguments: ["error": withdrawnCard, "now": secondStamp(date), "place": place, "key": rawKey])
         default:
             break

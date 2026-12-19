@@ -91,6 +91,9 @@ final class BrowserPanelModel {
         let shows: Int
         /// The sign-in that was open then: the offer goes with it.
         let signin: BrowserSignin?
+
+        @MainActor
+        func isCurrent(in browser: BrowserInstance) -> Bool { signin == nil || signin == browser.signin }
     }
 
     init(key: BrowserKey, host: BrowserHost, opening: (@MainActor () -> Opening)? = nil) {
@@ -132,7 +135,7 @@ final class BrowserPanelModel {
     /// An offer stands while its page is there: the one it was made on, or the
     /// blocked page that came for it. One of a sign-in ends with that.
     private var standingOffer: Offer? {
-        guard let offer, let browser, let boundary, offer.signin == nil || offer.signin == browser.signin else { return nil }
+        guard let offer, let browser, let boundary, offer.isCurrent(in: browser) else { return nil }
         if offer.shows == browser.facts.shows { return offer }
         guard let blocked = boundary.blockedURL, boundary.offeredURL(offer.host) == blocked else { return nil }
         return offer
@@ -318,9 +321,10 @@ final class BrowserPanelModel {
                 isAllowing = false
                 let url = boundary.offeredURL(offer.host)
                 if self.offer == offer { self.offer = nil }
-                // He went elsewhere meanwhile, by the panel or in the page, or the agent has
-                // the wheel again: the host is allowed, and nothing loads by itself.
-                guard let url, self.moves == moves, boundary.ownerMoves == followed,
+                // He went elsewhere meanwhile, by the panel or in the page, the agent has the
+                // wheel again, or the sign-in of the offer is over, whoever has the wheel
+                // now: the host is allowed, and nothing loads by itself.
+                guard let url, offer.isCurrent(in: browser), self.moves == moves, boundary.ownerMoves == followed,
                       boundary.ownerHolds || boundary.signinOpen else { return }
                 // The engine may have gone on there by itself.
                 guard !boundary.isComing(to: url) else { return }
