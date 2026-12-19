@@ -56,8 +56,6 @@ final class BrowserCommandFailureTests: XCTestCase {
         XCTAssertEqual(browser.instance.crashes, 0)
     }
 
-    /// WebKit ends a call whose promise nothing refers to when it collects garbage,
-    /// with the error code of a script that does not parse.
     /// What ran may have done its work: the answer does not say it did not.
     func testLateCommandThatRanDoesNotSayItDidNotRun() async throws {
         let browser = try await fixture()
@@ -68,6 +66,8 @@ final class BrowserCommandFailureTests: XCTestCase {
         XCTAssertNil(answer.error?.notRun)
     }
 
+    /// WebKit ends a call whose promise nothing refers to when it collects garbage,
+    /// with the error code of a script that does not parse.
     func testScriptWithoutEndRunsOnceThoughThePageCollectsGarbage() async throws {
         let browser = try await fixture()
         browser.host.commands.budget = { $0 == "eval" ? .seconds(3) : .seconds(15) }

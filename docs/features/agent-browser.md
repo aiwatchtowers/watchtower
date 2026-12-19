@@ -140,4 +140,4 @@ Every call of a known verb has one `browser_audit` row, no content. A call refus
 - Only the default ports (80 for http, 443 for https); `example.com:8443` is blocked.
 - A frame loads only `http(s)` pages of the grant and `about:blank`: `data:`, `blob:` and `about:srcdoc` frames stay empty.
 - A page's `confirm` is always answered no and its `prompt` gets no text, also while the owner has the wheel; `beforeunload` never holds a page.
-- While a sign-in is open, `read` cannot tell a widget that draws typed digits in plain elements from other text, so such digits show.
+- While a sign-in is open, `read` cannot tell a widget that draws typed digits in plain elements from other text, so such digits show; so do values a page copies into labels, titles or link addresses.

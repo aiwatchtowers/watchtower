@@ -515,7 +515,7 @@ final class BrowserCommands: BrowserCommandHandler {
 
     /// Asked right before each event, with nothing to wait for in between: an event
     /// goes to the page its place was worked out on, and within the command's time.
-    /// Before the first one the page has noticed nothing of the command.
+    /// Before the first one no click or key was sent, though the page may have scrolled.
     private func ready(_ run: BrowserRun, _ page: Int, isFirst: Bool = false) throws {
         beforeInput()
         if run.left <= .zero { throw Failure(.timeout, "the time was up before the command acted", notRun: isFirst ? true : nil) }
