@@ -194,6 +194,28 @@ final class ChatFeedReaderPlaceTests: XCTestCase {
 
     // MARK: - The reader's place
 
+    /// A reply that grew out of sight is met at its first line: each step of the scroll down moves the text by that step.
+    func testScrollingDownIntoAReplyThatGrewOutOfSightIsSmooth() throws {
+        for follows in [false, true] {
+            let base = Self.messages(1...59)
+            let hosted = try open(follows: follows, messages: base + [Self.reply(60, lines: 8)])
+            scroll(hosted, up: 1200)
+            hosted.source.messages = base + [Self.reply(60, lines: 60)]
+            settle()
+            var steps = 0
+            while hosted.fromEnd > 41, steps < 200 {
+                let before = hosted.frames.byID.filter { $0.value.minY > 50 && $0.value.minY < 590 }
+                scroll(hosted, up: -40)
+                for (id, frame) in before {
+                    XCTAssertEqual(hosted.top(id) ?? .infinity, frame.minY - 40, accuracy: 2,
+                                   "\(id) at step \(steps); follows: \(follows)")
+                }
+                steps += 1
+            }
+            XCTAssertGreaterThan(steps, 50, "the whole reply was scrolled through; follows: \(follows)")
+        }
+    }
+
     /// Every change at the newest end, with the reader further up: the row being read does not move.
     func testChangesAtTheNewestEndLeaveTheReaderInPlace() throws {
         let base = Self.messages(1...59)
