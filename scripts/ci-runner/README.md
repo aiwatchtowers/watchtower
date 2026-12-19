@@ -311,6 +311,31 @@ One-time steps for the owner, in order:
    A token that can read neither list keeps CI in the cloud; one that cannot
    read the runner group leaves the organization runners out.
 
+   **Renewing RUNNER_STATUS_TOKEN.** A fine-grained token expires (30 days
+   by default, at most a year). An expired or revoked one makes every
+   runner listing fail, and the picker then sends every job to the
+   cloud, silently as far as the jobs go. The picker says so on the run's
+   summary page (the `gate` job's *pick* step, and `release.yml`'s
+   `pick-runner`) as a warning annotation, and the log line names the
+   status:
+   - *Runner picker cannot list the runners*: no runner list could be read
+     with a token set. HTTP 401 means expired or revoked, 403 a missing
+     permission, organization SSO authorization or the rate limit, 404 a
+     repository or organization the token cannot see; "no answer" is a
+     timeout, a network error or an unexpected response. The picker's
+     decision does not change and the job does not fail.
+   - *RUNNER_STATUS_TOKEN expires soon* (or *has expired*): GitHub sends
+     the token's expiry in the `github-authentication-token-expiration`
+     response header, and the picker warns when it is less than 14 days
+     away. A token without an expiry sends none and never warns.
+
+   To renew, create the token again with the same two permissions as
+   above (or regenerate it under *Settings → Developer settings → Personal
+   access tokens → Fine-grained tokens*) and run both `gh secret set`
+   commands. No warning appears for a fork, a fork PR, no token set, a
+   Mac that is busy or offline, or one of the two lists failing while the
+   other is read.
+
 6. **Log `ci` out and in** (*One-time setup*, step 3): the moved runners'
    LaunchAgents were stopped and installed again under new names, and only
    `ci`'s login starts them (the script's closing message names them).

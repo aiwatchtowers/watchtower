@@ -6,8 +6,11 @@
 # STUB_RUNNERS_P2), the organization's runner group list STUB_GROUPS (page
 # 2: STUB_GROUPS_P2), group 1's runners STUB_ORG_RUNNERS, group 2's
 # STUB_ORG_RUNNERS2, group 1's repositories STUB_GROUP_REPOS, the repository
-# STUB_REPO (any of them FAIL → exits 1, HANG → sleeps past PICK_TIMEOUT,
-# NOBODY → succeeds printing nothing).
+# STUB_REPO (any of them FAIL → exits 1 with no output, HTTP401/HTTP403/
+# HTTP404 → exits 1 printing that status's headers and a body as `gh api -i`
+# does, HANG → sleeps past PICK_TIMEOUT, NOBODY → succeeds printing headers
+# and no body). Every answer starts with response headers, plus the token
+# expiry header when STUB_EXPIRY is set.
 # The fixtures carry only the fields GitHub's REST reference documents for
 # these responses ("List self-hosted runners …", "List self-hosted runner
 # groups for an organization", "List repository access to a self-hosted
@@ -40,6 +43,12 @@
 #     next, which is never made; a second page of the repository list and of
 #     the group list is read; a later page that fails, is HTML, empty,
 #     blank or no list object fails the whole listing → cloud
+#   - the run's summary page: a `::warning` annotation when a token is set
+#     and no runner list could be read (HTTP 401, 403, 404, no answer, junk),
+#     naming the status and the remedy; when the token's expiry header is
+#     within 14 days or past; none for the expected fallbacks (no token, fork,
+#     busy/offline Mac, one list failing, far, missing or malformed expiry);
+#     the outputs unchanged in each; the token never printed
 #   - the token reaches gh as GH_TOKEN; the script always exits 0
 set -euo pipefail
 
@@ -67,8 +76,8 @@ mkdir -p "$TMP/bin"
 cat > "$TMP/bin/gh" <<'EOF'
 #!/bin/bash
 echo "gh $* token=$GH_TOKEN" >> "$STUB_LOG"
-[ "$1" = api ] || exit 2
-case "$2" in
+[ "$1" = api ] && [ "$2" = -i ] || exit 2
+case "$3" in
 repos/acme/repo/actions/runners\?*page=2) body=${STUB_RUNNERS_P2:-'{"runners":[]}'} ;;
 repos/acme/repo/actions/runners\?*) body=$STUB_RUNNERS ;;
 orgs/acme/actions/runner-groups\?*page=2) body=${STUB_GROUPS_P2:-'{"total_count":0,"runner_groups":[]}'} ;;
@@ -79,11 +88,19 @@ orgs/acme/actions/runner-groups/1/repositories\?*) body=$STUB_GROUP_REPOS ;;
 repos/acme/repo) body=$STUB_REPO ;;
 *) exit 2 ;;
 esac
+headers() { # status line
+    printf 'HTTP/2.0 %s\r\nContent-Type: application/json; charset=utf-8\r\n' "$1"
+    [ -z "${STUB_EXPIRY:-}" ] || printf 'Github-Authentication-Token-Expiration: %s\r\n' "$STUB_EXPIRY"
+    printf '\r\n'
+}
 case "$body" in
 FAIL) exit 1 ;;
 HANG) exec sleep 5 ;;
-NOBODY) ;;
-*) echo "$body" ;;
+HTTP401) headers "401 Unauthorized"; echo '{"message":"Bad credentials"}'; echo "gh: Bad credentials (HTTP 401)" >&2; exit 1 ;;
+HTTP403) headers "403 Forbidden"; echo '{"message":"Resource not accessible by personal access token"}'; echo "gh: forbidden (HTTP 403)" >&2; exit 1 ;;
+HTTP404) headers "404 Not Found"; echo '{"message":"Not Found"}'; echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
+NOBODY) headers "200 OK" ;;
+*) headers "200 OK"; echo "$body" ;;
 esac
 EOF
 chmod +x "$TMP/bin/gh"
@@ -166,15 +183,23 @@ REPO_JSON='{"visibility":"public"}'
 VIS=public
 RUNNERS_P2=""
 ORG_READ=1
+EXPIRY=""
+WARN=""
+WARN2=""
+LEAK=ghp_SECRET_VALUE_9
+PICK_NOW=1797681600 # 2026-12-19 12:00:00 UTC
 pick() {
     local label=$1 out="$TMP/out" log="$TMP/log" stdout rc=0
     : > "$out"
     : > "$log"
-    stdout=$(EVENT=$2 HEAD_REPO=$3 RUNNER_STATUS_TOKEN=$4 STUB_RUNNERS=$5 STUB_ORG_RUNNERS=$ORG_RUNNERS STUB_LOG=$log \
+    stdout=$(EVENT=$2 HEAD_REPO=$3 RUNNER_STATUS_TOKEN=$4 STUB_RUNNERS=$5 STUB_ORG_RUNNERS=$ORG_RUNNERS STUB_LOG=$log STUB_EXPIRY=$EXPIRY PICK_NOW=$PICK_NOW \
         STUB_GROUPS=$ORG_GROUPS STUB_GROUPS_P2=$GROUPS_P2 STUB_ORG_RUNNERS2=$ORG_RUNNERS2 STUB_GROUP_REPOS=$GROUP_REPOS STUB_REPO=$REPO_JSON STUB_RUNNERS_P2=$RUNNERS_P2 \
         REPO_VISIBILITY=$VIS GITHUB_OUTPUT=$out GITHUB_REPOSITORY=acme/repo PICK_TIMEOUT=2 \
         PATH="$TMP/bin:$PATH" bash "$PICK" 2>&1) || rc=$?
-    local want got calls
+    local want got calls warns wantwarn=$WARN
+    # No runner list readable with a token set is itself the warning case.
+    [ -n "$wantwarn" ] || [[ "$stdout" != *"no runner list could be read"* ]] || wantwarn="cannot list the runners"
+    warns=$(printf '%s\n' "$stdout" | grep -c '^::warning title=' || true)
     want=$(printf 'linux=%s\nmacos=%s\nswifttest=%s' "$6" "$7" "$8")
     got=$(cat "$out")
     calls=$(grep -c '^gh ' "$log" || true)
@@ -186,8 +211,16 @@ pick() {
         note_fail "$label: $calls gh calls, want $9"
     elif [ "$calls" -gt 0 ] && ! grep -q "token=$4\$" "$log"; then
         note_fail "$label: gh did not get the token as GH_TOKEN ($(cat "$log"))"
-    elif [ "$calls" -gt 0 ] && [ "$ORG_READ" -eq 1 ] && ! grep -q '^gh api orgs/acme/actions/runner-groups?' "$log"; then
+    elif [ "$calls" -gt 0 ] && [ "$ORG_READ" -eq 1 ] && ! grep -q '^gh api -i orgs/acme/actions/runner-groups?' "$log"; then
         note_fail "$label: the organization's runner groups were not read from orgs/acme ($(cat "$log"))"
+    elif [ -z "$wantwarn" ] && [ "$warns" -ne 0 ]; then
+        note_fail "$label: unexpected warning ($stdout)"
+    elif [ -n "$wantwarn" ] && ! printf '%s\n' "$stdout" | grep -F '::warning title=' | grep -qF "$wantwarn"; then
+        note_fail "$label: no warning with '$wantwarn' ($stdout)"
+    elif [ "$warns" -gt 1 ] && [ -z "$WARN2" ]; then
+        note_fail "$label: $warns warnings, want at most one ($stdout)"
+    elif [ "${#4}" -gt 8 ] && [[ "$stdout" == *"$4"* ]]; then
+        note_fail "$label: the token was printed"
     elif [ -n "${10:-}" ] && [[ "$stdout" != *"${10}"* ]]; then
         note_fail "$label: log '$stdout' lacks '${10}'"
     else
@@ -347,6 +380,77 @@ for bad in FAIL "<html>oops</html>" NOBODY "   " '[]' '{"runner_groups":"x"}' '{
     pick "group list page 2 is '$bad'" push "" tok "$EMPTY" "$LINUX_CLOUD" "$MACOS_CLOUD" "$MACOS_CLOUD" 3
 done
 GROUPS_P2=""
+ORG_GROUPS=FAIL
+
+# The run's summary page: a failed listing and the token's expiry.
+# warn_case <label> <runners> <org groups> <want linux> <want macos> <want swift>
+warn_case() {
+    ORG_GROUPS=$3
+    pick "$1" push "" "$LEAK" "$2" "$4" "$5" "$6" "${7:-2}" "${8:-}"
+}
+ORG_GROUPS=FAIL
+ORG_READ=0
+for st in 401 403 404; do
+    ORG_READ=1
+    WARN="HTTP $st"
+    warn_case "both lists answer $st" HTTP$st HTTP$st "$LINUX_CLOUD" "$MACOS_CLOUD" "$MACOS_CLOUD"
+done
+WARN="renew the secret"
+WARN="Renew the secret RUNNER_STATUS_TOKEN (scripts/ci-runner/README.md, section Renewing RUNNER_STATUS_TOKEN)"
+warn_case "401 names the remedy" HTTP401 HTTP401 "$LINUX_CLOUD" "$MACOS_CLOUD" "$MACOS_CLOUD"
+WARN="expired or revoked"
+warn_case "401 says expired" HTTP401 FAIL "$LINUX_CLOUD" "$MACOS_CLOUD" "$MACOS_CLOUD"
+WARN="HTTP 404"
+warn_case "first failure names the status" HTTP404 HTTP401 "$LINUX_CLOUD" "$MACOS_CLOUD" "$MACOS_CLOUD"
+WARN="no answer"
+ORG_READ=0
+warn_case "timeout" HANG HANG "$LINUX_CLOUD" "$MACOS_CLOUD" "$MACOS_CLOUD" 1
+ORG_READ=1
+WARN="no usable answer"
+warn_case "no answer at all" FAIL FAIL "$LINUX_CLOUD" "$MACOS_CLOUD" "$MACOS_CLOUD"
+warn_case "200 with junk on both lists" "<html>x</html>" "<html>x</html>" "$LINUX_CLOUD" "$MACOS_CLOUD" "$MACOS_CLOUD"
+WARN=""
+# Expected fallbacks stay silent: one list failing, nothing online, no token.
+warn_case "repo list 401, org list read" HTTP401 "$GROUPS_ALL" "$GENERAL" "$GENERAL" "$SWIFT" 3
+ORG_RUNNERS=$BOTH
+warn_case "org list 403, repo list read" "$BOTH" HTTP403 "$GENERAL" "$GENERAL" "$SWIFT"
+warn_case "all runners offline" "$ALL_OFFLINE" FAIL "$LINUX_CLOUD" "$MACOS_CLOUD" "$MACOS_CLOUD"
+pick "no token, no warning" push "" "" HTTP401 "$LINUX_CLOUD" "$MACOS_CLOUD" "$MACOS_CLOUD" 0
+pick "fork PR, no warning" pull_request someone/repo "$LEAK" HTTP401 "$LINUX_CLOUD" "$MACOS_CLOUD" "$MACOS_CLOUD" 0
+
+# Token expiry (now is 2026-12-19 12:00:00 UTC).
+WARN="expires soon"
+EXPIRY="2026-12-30 12:00:00 UTC"
+warn_case "expiry in 11 days" "$BOTH" FAIL "$GENERAL" "$GENERAL" "$SWIFT" 2 "in 11 days"
+EXPIRY="2027-01-01 12:00:00 UTC"
+warn_case "expiry in 13 days" "$BOTH" FAIL "$GENERAL" "$GENERAL" "$SWIFT" 2 "in 13 days"
+EXPIRY="2026-12-20 00:00:00 UTC"
+warn_case "expiry in 12 hours" "$BOTH" FAIL "$GENERAL" "$GENERAL" "$SWIFT" 2 "in 0 days"
+EXPIRY="2026-12-30 12:00:00 UTC"
+WARN="expires soon"
+warn_case "expiry soon, nobody online" "$ALL_OFFLINE" FAIL "$LINUX_CLOUD" "$MACOS_CLOUD" "$MACOS_CLOUD"
+WARN="has expired"
+EXPIRY="2026-12-10 00:00:00 UTC"
+warn_case "expired" "$BOTH" FAIL "$GENERAL" "$GENERAL" "$SWIFT"
+WARN=""
+for far in "2027-01-02 12:00:00 UTC" "2027-03-01 00:00:00 UTC" "2028-02-29 23:59:59 UTC"; do
+    EXPIRY=$far
+    warn_case "expiry far ($far)" "$BOTH" FAIL "$GENERAL" "$GENERAL" "$SWIFT"
+done
+EXPIRY=""
+warn_case "no expiry header" "$BOTH" FAIL "$GENERAL" "$GENERAL" "$SWIFT"
+for bad in "next tuesday" "2026-13-40 99:99:99 UTC" "2026-12-30" "2026-12-30 12:00:00" "Dec 30 2026"; do
+    EXPIRY=$bad
+    warn_case "malformed expiry ($bad)" "$BOTH" FAIL "$GENERAL" "$GENERAL" "$SWIFT" 2 "could not be read"
+done
+# A failed listing and a near expiry together: two warnings.
+EXPIRY="2026-12-30 12:00:00 UTC"
+WARN="cannot list the runners"
+WARN2=1
+warn_case "401 with the expiry header" HTTP401 HTTP401 "$LINUX_CLOUD" "$MACOS_CLOUD" "$MACOS_CLOUD"
+WARN2=""
+WARN=""
+EXPIRY=""
 ORG_GROUPS=FAIL
 
 if [ "$FAILURES" -gt 0 ]; then
