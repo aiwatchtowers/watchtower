@@ -147,7 +147,9 @@ assistant a "secretary", is the tell. [5/6]
 
 - A chat over a lazy stack uses `BottomUpScroll` from ChatUI: items listed newest first, each with `.bottomUpItem()`,
   the newest end reached with `scrollTo(endID, anchor: .top)`. With rows in reading order the bottom is a sum of
-  guessed heights, and a jump there can show an empty chat until the reader scrolls up. (#3251)
+  guessed heights, and a jump there can show an empty chat until the reader scrolls up. A row that grows
+  while it is on screen makes the stack guess every old row again, so `ChatFeedView` keeps its newest rows outside the
+  stack (`NewestRows`); a row moves between the two only off screen, since the move builds it anew. (#3251)
 - Any other scroll view that opens at its bottom (an eager stack) uses `.bottomAnchoredScroll()` from ChatUI, never
   `.defaultScrollAnchor(.bottom)`: the plain anchor's initial-offset role stays live after the open and makes each
   scroll step of a lazy stack about four times dearer (`ChatFeedScrollCostTests`). A `ForEach` in a lazy stack yields
