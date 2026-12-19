@@ -451,6 +451,11 @@ step (the Desktop wiring that runs `db encrypt` at launch) ships in no release b
 owner chose one PR for both, "Сначала этап 3", ask #1266), so that PR waits for #1286, and Stage 2's
 new-install encryption waits with it. There is no feature flag. #1286 has its own plan.
 
+*2026-12-19:* #1286 is merged into the umbrella (plan `docs/superpowers/plans/2026-12-19-db-encryption-1286-scans.md`;
+mentions and linkscan judged on their incremental production shapes, channel stats rewritten on a
+covering index plus a search-index prefilter). No rule above changes. Its re-measurement against the
+bar (feature note, `cache_size`): met.
+
 ### 6.1 Where it runs
 
 The step goes into the Desktop launch sequence, next to compaction:

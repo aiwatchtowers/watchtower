@@ -257,6 +257,19 @@ final class ChannelStatsRewriteTests: XCTestCase {
         try assertPrefilterWouldMiss(db, owner: fixture.owner, want: got)
     }
 
+    /// A database without `messages_fts` at all (nothing pending) takes the
+    /// fallback, with the same rows as the reference.
+    func testFetchAllFallsBackWhenFTSMissing() throws {
+        let (db, fixture) = try Self.seededDB()
+        try db.write { db in
+            try db.execute(sql: "DROP TABLE messages_fts")
+        }
+        XCTAssertFalse(try db.read { try MessagesSearchState.pending($0) })
+        XCTAssertFalse(try db.read { try ChannelStatsQueries.mentionPrefilterOK($0, rawUserID: "U0OWNER") })
+        let got = try assertMatchesReference(db, owner: fixture.owner)
+        XCTAssertGreaterThan(Self.mentions(got), 0)
+    }
+
     /// The fallback matters: the prefilter form over the incomplete index
     /// counts fewer mentions than the reference.
     private func assertPrefilterWouldMiss(_ db: DatabaseQueue, owner: String, want: [ChannelStat]) throws {
