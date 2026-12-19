@@ -117,6 +117,9 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
         coming.map { !$0.hasStarted && !$0.isOvertaken && $0.course != .move } ?? false
     }
 
+    /// Whether `url` is what `load` asked for last and it is not there yet.
+    func isComing(to url: URL) -> Bool { coming?.url == url }
+
     /// Whether what `load` asked for is only another part of the page that is there:
     /// nothing tells when WebKit has gone to it.
     var isMove: Bool { coming.map { !$0.hasStarted && !$0.isOvertaken && $0.course == .move } ?? false }
@@ -126,6 +129,10 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
         coming = nil
         loads.asked.fate = fate
     }
+
+    /// How often the owner went to another page in this one: a link or a new window right
+    /// after he pressed something. Not a redirect, nor a move within the page.
+    private(set) var ownerMoves = 0
 
     /// How often the end of a sign-in took the page away: that is no crash.
     private(set) var replacements = 0
@@ -511,9 +518,11 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
         // agent's enters no sign-in host.
         if redirected == .unknown, let lastMain, lastMain.starter != .owner, !isLastMainShown,
            action.navigationType == .other, action.targetFrame?.isMainFrame == true { return lastMain.starter }
-        guard !isAgentTouched, let ownerGestureAt,
-              (0...Self.gestureWindow).contains(now.timeIntervalSince(ownerGestureAt)) else { return pageStarter }
-        return .owner
+        return !isAgentTouched && isAfterGesture(now) ? .owner : pageStarter
+    }
+
+    private func isAfterGesture(_ now: Date) -> Bool {
+        ownerGestureAt.map { (0...Self.gestureWindow).contains(now.timeIntervalSince($0)) } ?? false
     }
 
     /// Whom a navigation belongs to that nobody is seen to have started.
@@ -561,6 +570,7 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
             if !isWindow {
                 loads.begun += 1
                 let course = Self.course(action, from: page)
+                countOwnerMove(action, course, isAsked: isAsked)
                 if isAsked, coming?.course == nil {
                     coming?.course = course
                 } else if coming?.course != nil, course != .move, redirect(action) != .yes {
@@ -577,6 +587,11 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
         }
         refuse(url, startedBy: starter, from: from, in: isWindow ? nil : view)
         return false
+    }
+
+    /// His also where an agent's script ran: nobody else pressed anything.
+    private func countOwnerMove(_ action: WKNavigationAction, _ course: Course, isAsked: Bool) {
+        if !isAsked, course != .move, redirect(action) != .yes, isAfterGesture(clock()) { ownerMoves += 1 }
     }
 
     private enum Course { case load, move, unclear }
@@ -692,6 +707,7 @@ extension BrowserBoundary: WKNavigationDelegate {
         }
         loads.leaving += 1
         loads.unclear = nil
+        instance?.facts.didStart()
     }
 
     /// Whether a start at `url` is the page of the part that `load` asked for. WebKit loads
@@ -738,6 +754,7 @@ extension BrowserBoundary: WKNavigationDelegate {
         }
         loads.failures += 1
         loads.failure = error
+        instance?.facts.didFail(error)
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
@@ -762,6 +779,7 @@ extension BrowserBoundary: WKUIDelegate {
         let starter = starter(of: navigationAction, now: clock())
         if allows(url, for: starter) {
             let page = webView.url
+            if isAfterGesture(clock()) { ownerMoves += 1 }
             ends(.lost)
             webView.load(navigationAction.request)
             asked = (webView.url ?? url, starter, page)

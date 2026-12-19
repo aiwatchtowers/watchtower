@@ -175,6 +175,17 @@ final class BrowserHost {
         await settle()
     }
 
+    /// How the grant got its cookies, as the CLI wrote it; nil when it cannot be read.
+    func cookieSource(of grant: Int64) async -> String? {
+        let store = store
+        do {
+            return try await store.cookieSource(grantID: grant)
+        } catch {
+            Self.log.error("agent browser: reading a grant failed: \(error.localizedDescription, privacy: .public)")
+            return nil
+        }
+    }
+
     private func close(_ key: BrowserKey, _ reason: BrowserWire.Failure) {
         guard let instance = instances.removeValue(forKey: key) else { return }
         instance.close(reason)

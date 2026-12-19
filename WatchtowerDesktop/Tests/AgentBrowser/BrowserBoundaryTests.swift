@@ -31,6 +31,17 @@ final class BrowserBoundaryTests: XCTestCase {
         XCTAssertEqual(page.proxy.requests, Array(repeating: "GET allowed.example.com/start", count: 4))
     }
 
+    /// An address in numbers inside a page: no request of it leaves.
+    func testNumericAddressInsideThePageIsBlocked() async throws {
+        try await page.show("/start", """
+            <img src='http://192.0.2.1/i'><script src='http://192.0.2.1/s'></script><iframe src='http://192.0.2.1/f'></iframe>
+            <script>fetch('http://192.0.2.1/x').catch(() => 0); fetch('http://[2001:db8::1]/y').catch(() => 0)</script>
+            """)
+        try await page.settle()
+        page.assertNotContacted("192.0.2.1")
+        page.assertNotContacted("2001:db8")
+    }
+
     /// The same host on another port is another service.
     func testOtherPortRefused() async throws {
         for url in [allowed + ":8080/", "https://allowed.example.com:80/"] {

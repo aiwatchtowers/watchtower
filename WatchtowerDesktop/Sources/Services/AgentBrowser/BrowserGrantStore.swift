@@ -32,6 +32,13 @@ struct BrowserGrantStore: Sendable {
         return try Self.domains(raw)
     }
 
+    /// `logins`, `chrome`, `firefox` or `none`; empty before the answer.
+    func cookieSource(grantID: Int64) async throws -> String? {
+        try await pool.read { db in
+            try String.fetchOne(db, sql: "SELECT cookie_source FROM browser_grants WHERE id = ?", arguments: [grantID])
+        }
+    }
+
     /// Ends one grant (a no-op on an ended one) and, in the same transaction,
     /// withdraws its unanswered ask or chat card.
     func endGrant(id: Int64, at date: Date) async throws {

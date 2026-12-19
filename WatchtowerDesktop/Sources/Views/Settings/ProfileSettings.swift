@@ -48,6 +48,7 @@ struct ProfileSettings: View {
                     .id(SettingsAnchor.instructions)
                 AssistantToolsSettingsSection()
                 ChatToolRulesSection()
+                if let pool = appState.databaseManager?.dbPool { ChatBrowserSettingsSection(pool: pool) }
                 ClaudeAIConnectorsSection(
                     model: appState.claudeAIConnectors, lockedOff: !appState.managedPolicy.policy.claudeAIToolsAllowed
                 )

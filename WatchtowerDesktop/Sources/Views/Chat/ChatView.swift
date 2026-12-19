@@ -165,6 +165,7 @@ struct ChatSplitView: View {
                 }
                 .help("Double-click to rename")
             Spacer()
+            if let browser = chatVM.browserPanel { BrowserChip(model: browser) }
             Button { showSearch = true } label: { Image(systemName: "magnifyingglass") }
                 .keyboardShortcut("k", modifiers: .command)
                 .help("Search Chats (⌘K)")

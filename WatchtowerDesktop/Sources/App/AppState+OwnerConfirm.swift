@@ -13,7 +13,10 @@ private enum OwnerConfirmHost {
 @MainActor
 enum AgentBrowserHome {
     fileprivate static var attempted = false
-    fileprivate(set) static var host: BrowserHost?
+    fileprivate(set) static var host: BrowserHost? {
+        didSet { panels.host = host }
+    }
+    static let panels = BrowserPanelCenter()
 }
 
 extension AppState {

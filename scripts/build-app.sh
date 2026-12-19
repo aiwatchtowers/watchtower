@@ -628,6 +628,10 @@ cat > "$APP_BUNDLE/Contents/Info.plist" << PLIST
     <dict>
         <key>NSAllowsArbitraryLoads</key>
         <false/>
+        <!-- Pages only, for the agent browser: the owner can allow a site that has no https (#3215).
+             The app's other web views load nothing from the network by their own rules. -->
+        <key>NSAllowsArbitraryLoadsInWebContent</key>
+        <true/>
     </dict>
     <!-- The in-process type an Inbox folder is dragged as (InboxFolderMenu.swift's
          UTType.inboxFolder); declared so LaunchServices knows the exported type. -->

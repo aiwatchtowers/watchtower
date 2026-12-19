@@ -80,7 +80,7 @@ final class ChatViewModel {
     var projectNameFocusRequest: Int64?
     /// The shell's own error line (a failed project write, an attachment that could not be staged).
     var errorMessage: String? {
-        didSet { if errorMessage != nil { isInspectorExpanded = false } }
+        didSet { if errorMessage != nil { wantsExpandedInspector = false } }
     }
 
     // MARK: Routing
@@ -103,7 +103,12 @@ final class ChatViewModel {
         didSet { collapseInspectorIfClosed() }
     }
     var preferredInspectorMode: ChatInspectorMode = .artifacts
-    private(set) var isInspectorExpanded = false
+    /// The open panel takes the conversation's place. Never without a panel: the browser's closes with its
+    /// browser too, and another chat has its own.
+    var isInspectorExpanded: Bool { wantsExpandedInspector && inspectorMode != nil }
+    private var wantsExpandedInspector = false
+    /// The agent browser's panels (#3215); a chat's is its own, so it is as it was after another chat.
+    @ObservationIgnored var browserPanels = AgentBrowserHome.panels
     private(set) var gmailConnected = false
     private(set) var slackLinks: SlackLinkResolver?
     /// Keys the owner closed the panel for during the current turn: a streaming turn does not reopen them.
@@ -158,7 +163,7 @@ final class ChatViewModel {
     /// The turn ids of the chat's stored messages: a proposal whose turn has none is from an interrupted turn.
     private(set) var messageTurnIDs: Set<String> = []
 
-    @ObservationIgnored private let dbPool: DatabasePool
+    @ObservationIgnored let dbPool: DatabasePool
     @ObservationIgnored private let cliRunner: CLIRunnerProtocol?
     @ObservationIgnored private let uiClock: any ChatUIClock
     /// Retry / Start on the state line: the app's start chain.
@@ -607,7 +612,7 @@ final class ChatViewModel {
     /// Opens (or re-focuses) the panel for `key` in the chat on screen.
     func openArtifact(key: String) {
         guard let conversationID else { return }
-        preferredInspectorMode = .artifacts
+        showInspector(.artifacts)
         guard artifactPanel?.key != key else { return }
         artifactPanel = ArtifactPanelModel(db: dbPool, writer: artifactWriter, conversationID: conversationID, key: key)
         // Opened mid-write (the card, or the auto-open): the panel shows the draft at once, not at the next update.
@@ -637,7 +642,7 @@ final class ChatViewModel {
     /// marks exactly those sent with the owner row. A refused send leaves them unsent.
     func sendArtifactComments() async {
         guard let comments = artifactPanel?.comments, let outgoing = comments.outgoing() else { return }
-        isInspectorExpanded = false
+        wantsExpandedInspector = false
         guard !isBusy else {
             errorMessage = "Wait for the current answer to finish, then send the comments."
             return
@@ -648,14 +653,50 @@ final class ChatViewModel {
     // MARK: - Inspector
 
     var inspectorMode: ChatInspectorMode? {
-        ChatInspectorPolicy.visibleMode(preferred: preferredInspectorMode, artifactOpen: artifactPanel != nil,
-                                        sourcesOpen: sourcesPanel != nil)
+        let browser = browserPanel
+        return ChatInspectorPolicy.visibleMode(
+            preferred: browser?.isInFront == true ? .browser : preferredInspectorMode,
+            artifactOpen: artifactPanel != nil, sourcesOpen: sourcesPanel != nil, browserOpen: browser?.isOpen == true
+        )
     }
+
+    var openInspectorModes: [ChatInspectorMode] {
+        ChatInspectorPolicy.openModes(artifactOpen: artifactPanel != nil, sourcesOpen: sourcesPanel != nil,
+                                      browserOpen: browserPanel?.isOpen == true)
+    }
+
+    /// Brings a panel in front of the others that are open.
+    func showInspector(_ mode: ChatInspectorMode) {
+        if mode == .browser {
+            browserPanel?.bringToFront()
+        } else {
+            browserPanel?.showBehind()
+            preferredInspectorMode = mode
+        }
+    }
+
+    /// The agent browser of the chat on screen; nil on the landing and on a project's page.
+    var browserPanel: BrowserPanelModel? {
+        guard !isOnLanding, openProjectID == nil, let conversationID else { return nil }
+        let panel = browserPanels.model(for: .chat(conversationID))
+        panel?.answer = { [weak self] ref, end in
+            guard let self else { return "the chat was closed" }
+            return await answerSignin(ref, end, chat: conversationID)
+        }
+        // Closed by its host as well: the next panel must not come expanded.
+        panel?.onClose = { [weak self] in self?.collapseInspectorIfClosed() }
+        return panel
+    }
+
+    /// What the browser's start page calls this chat.
+    var browserTitle: String { title.flatMap { $0.isEmpty ? nil : $0 } ?? "New Chat" }
+
+    func closeBrowserPanel() { browserPanel?.close() }
 
     func openSources(messageID: Int64, sources: [ChatSource]) {
         guard !sources.isEmpty else { return }
         sourcesPanel = ChatSourcesSelection(messageID: messageID, sources: sources)
-        preferredInspectorMode = .sources
+        showInspector(.sources)
     }
 
     func closeSourcesPanel() {
@@ -665,10 +706,11 @@ final class ChatViewModel {
     func closeInspector() {
         closeArtifactPanel()
         closeSourcesPanel()
+        closeBrowserPanel()
     }
 
     func toggleInspectorExpanded() {
-        isInspectorExpanded = inspectorMode != nil && !isInspectorExpanded
+        wantsExpandedInspector = inspectorMode != nil && !isInspectorExpanded
     }
 
     var showsInspectorColumn: Bool { inspectorMode != nil && !isInspectorExpanded }
@@ -679,7 +721,7 @@ final class ChatViewModel {
     }
 
     private func collapseInspectorIfClosed() {
-        if inspectorMode == nil { isInspectorExpanded = false }
+        if inspectorMode == nil { wantsExpandedInspector = false }
     }
 
     /// The feed changed: a streaming reply's artifact opens the panel and feeds it its draft; a reply that ended
@@ -822,7 +864,7 @@ final class ChatViewModel {
         actionFeed.refresh()
         reviewedMessageID = messageID
         reviewedActionIDs = actionFeed.rows.filter { $0.turnID == turn }.map(\.id)
-        isInspectorExpanded = false
+        wantsExpandedInspector = false
         conversation.focusMessageID = messageID
     }
 

@@ -137,6 +137,7 @@ struct ProjectSetupScreen: View {
             if let error = vm.methodologyErrors[project.id] {
                 caption(error, color: Tone.error)
             }
+            ProjectSetupBrowserSection(model: vm.browserSwitch(projectID: project.id))
         }
         if let state = vm.methodology[project.id] {
             SettingsSection(

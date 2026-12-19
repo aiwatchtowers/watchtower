@@ -76,6 +76,8 @@ final class BrowserInstance {
     }
     /// Who uses the browser.
     let wheel: BrowserWheel
+    /// What the panel shows of the page.
+    let facts = BrowserPageFacts()
     /// Why the owner has the wheel and the sign-in hosts stay closed.
     private(set) var signinFailure: BrowserWire.Failure?
     /// Where the page is; nil leaves it without a window.
@@ -130,6 +132,7 @@ final class BrowserInstance {
         webView = view
         navigation.owner = self
         view.browser = self
+        facts.follow(view)
         wheel.isOnSigninHost = { [weak self] in (self?.boundary as? BrowserBoundary)?.isOnSigninHost ?? false }
         wheel.onInput = { [weak self] in (self?.boundary as? BrowserBoundary)?.ownerGestureAt = $0 }
         wheel.onTake = { [weak self] in self?.ownerTook() }
@@ -166,6 +169,7 @@ final class BrowserInstance {
         self.grant = grant
         (lastAllowedURL, dialogs, signin) = (nil, [], nil)
         webView = view
+        facts.follow(view)
         wheel.giveBack()
         // In this order: without any page the helper window would go and come back.
         placement?.attach(view, to: placement?.container(of: old))
@@ -339,6 +343,7 @@ final class BrowserInstance {
         calls.forEach { $0.fail(reason) }
         wheel.close()
         actions.close()
+        facts.end()
         placement?.release(webView)
         Self.retire(webView)
     }
@@ -361,6 +366,7 @@ final class BrowserInstance {
     /// A page is being shown. Must be passed on like the crash.
     func didShow(_ url: URL?) {
         if let url, isAllowed(url) { lastAllowedURL = url }
+        facts.didShow()
         wheel.pageChanged()
     }
 

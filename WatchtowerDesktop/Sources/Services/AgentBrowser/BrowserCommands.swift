@@ -343,6 +343,7 @@ final class BrowserCommands: BrowserCommandHandler {
             throw failure
         }
         try checkPage(run)
+        run.instance.facts.didOpen()
         return .fields(address(run))
     }
 
@@ -489,6 +490,10 @@ final class BrowserCommands: BrowserCommandHandler {
             mayMove = key.characters == "\r" || (key.characters == " " && !isPlain)
         case .select:
             break
+        }
+        // Not when the owner or the page itself went on meanwhile: the point is of the page before.
+        if run.boundary.loads.committed == page {
+            run.instance.facts.didAct("\(args.action.rawValue) \(args.ref)", at: point, in: view.bounds.size)
         }
         let changed = try await settle.rest(mayMove: mayMove)
         if run.boundary.blockedURL == nil, run.boundary.shown != nil, !run.isOnGrantedPage {
