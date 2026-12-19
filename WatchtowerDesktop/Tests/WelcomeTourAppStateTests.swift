@@ -90,7 +90,7 @@ final class WelcomeTourAppStateTests: XCTestCase {
         let state = try appState()
         state.openWelcomeTour()
         XCTAssertTrue(state.isWelcomeTourShown)
-        XCTAssertEqual(NavigationRoot.screen(isLoading: false, ambiguousWorkspaces: [], needsOnboarding: false), .main)
+        XCTAssertEqual(NavigationRoot.screen(isLoading: false, ambiguousWorkspaces: [], databaseKeyFailure: nil, needsOnboarding: false), .main)
     }
 
     func testCommandsOffWhileTourShown() throws {
