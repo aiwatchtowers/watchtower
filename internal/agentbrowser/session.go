@@ -3,6 +3,7 @@ package agentbrowser
 import (
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -12,15 +13,14 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"golang.org/x/net/publicsuffix"
 
+	"watchtower/internal/asks"
 	"watchtower/internal/db"
 )
 
@@ -53,11 +53,6 @@ type Config struct {
 	// layer as Start's (NewLayer: scratch files held).
 	Launch func(ctx context.Context, opts Options) (Child, error)
 }
-
-// keychainDeadline bounds a cookie import: the Keychain prompt waits for
-// the owner, and an import that outlives it continues without cookies,
-// like a refusal.
-const keychainDeadline = 60 * time.Second
 
 // Child is a running browser as the server drives it: *Session, or a
 // host test's fake (Config.Launch).
@@ -597,23 +592,6 @@ func (s *Server) closeTool(ctx context.Context, args map[string]any) (*mcp.CallT
 	return textResult(joinNotes(note, msg), false), g.askID
 }
 
-// errKind is a store error for the log without its text (which may name a
-// domain or quote an ask): busy, too many open asks, or its type.
-func errKind(err error) string {
-	switch {
-	case db.IsBusy(err):
-		return "database busy"
-	case errors.Is(err, db.ErrTooManyOpenAsks):
-		return "too many open asks"
-	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
-		return "cancelled"
-	}
-	if u := errors.Unwrap(err); u != nil {
-		err = u
-	}
-	return fmt.Sprintf("%T", err)
-}
-
 func joinNotes(a, b string) string {
 	if a == "" {
 		return b
@@ -657,7 +635,7 @@ func (s *Server) saveLogins(ctx context.Context, g *activeGrant) (savedLogins, e
 			n.empty++
 			continue
 		}
-		row, err := s.loginRow(d, st, "session")
+		row, err := loginRow(d, st, "session", s.now())
 		if err != nil {
 			return savedLogins{}, err
 		}
@@ -670,15 +648,6 @@ func (s *Server) saveLogins(ctx context.Context, g *activeGrant) (savedLogins, e
 	}
 	n.saved = len(rows)
 	return n, nil
-}
-
-// loginRow is domain's part of st as its browser_logins row.
-func (s *Server) loginRow(domain string, st StorageState, source string) (db.BrowserLogin, error) {
-	part, err := json.Marshal(stateFor(st, []string{domain}))
-	if err != nil {
-		return db.BrowserLogin{}, err
-	}
-	return db.BrowserLogin{Domain: domain, StorageState: string(part), Source: source, UpdatedAt: s.now()}, nil
 }
 
 // Close ends the server: the calls in flight are cancelled (the sign-in
@@ -743,160 +712,123 @@ func (s *Server) endPendingGrant(askID int64) {
 	}
 }
 
-// grantState is the storage state a grant starts with: the saved logins
-// of its domains (unless it asked for none), merged with the chosen
-// browser's cookies (an imported cookie wins over a saved one with the
-// same name, domain and path), filtered to the granted domains. A failed
-// read leaves its part out and says so; the browser still starts. loaded
-// are the granted domains whose saved login it read (activeGrant.loaded):
-// none for a grant with no cookies or a failed read; a domain whose row
-// does not parse is left out.
+// cookieReader is the server's reader of saved logins and the owner's
+// browsers.
+func (s *Server) cookieReader() *cookieReader {
+	return &cookieReader{db: s.cfg.DB, logf: s.logf, now: s.now, keychain: s.keychain,
+		importChrome: s.importChrome, importFirefox: s.importFirefox}
+}
+
 func (s *Server) grantState(ctx context.Context, d decision) (StorageState, map[string]bool, []string) {
-	st := emptyState()
-	if d.cookies == cookiesNone {
-		return st, nil, nil
-	}
-	var notes []string
-	loaded := map[string]bool{}
-	logins, err := s.cfg.DB.BrowserLoginsFor(ctx, d.domains)
-	if err != nil {
-		s.logf("reading saved logins: %v", err)
-		notes = append(notes, "The saved logins could not be read; the browser starts without them.")
-	} else {
-		for _, dom := range d.domains {
-			loaded[dom] = true
+	return s.cookieReader().grantState(ctx, d)
+}
+
+// fileAsk inserts an agent ask bound to the server's terminal session and
+// its owner-only row (insertAsk): a browser_grants row for a grant
+// (grantDomains), a browser_sign_ins row for a sign-in window's ask
+// (grantDomains nil).
+func (s *Server) fileAsk(in asks.Input, grantDomains []string) (int64, error) {
+	return insertAsk(s.cfg.DB, s.cfg.WorkbenchID, s.cfg.SessionID, in, func(tx *sql.Tx, id int64) error {
+		if grantDomains == nil {
+			return s.cfg.DB.InsertBrowserSigninTx(tx, id, s.now())
 		}
-	}
-	// Rows overlap (example.com's row holds .example.com cookies, and so
-	// does app.example.com's): merged oldest first, the newest row wins;
-	// on a tie the later domain in name order, so the result never
-	// depends on the read order.
-	slices.SortStableFunc(logins, func(a, b db.BrowserLogin) int {
-		if c := a.UpdatedAt.Compare(b.UpdatedAt); c != 0 {
-			return c
-		}
-		return strings.Compare(a.Domain, b.Domain)
+		_, err := s.cfg.DB.InsertBrowserGrantTx(tx, db.BrowserGrant{AskID: id, InstanceKey: s.instanceKey(),
+			InstanceID: s.instance, Domains: grantDomains, CreatedAt: db.BrowserStamp(s.now())})
+		return err
 	})
-	for _, l := range logins {
-		var part StorageState
-		if err := json.Unmarshal([]byte(l.StorageState), &part); err != nil {
-			s.logf("saved login row does not parse (%d bytes): skipped", len(l.StorageState))
-			delete(loaded, l.Domain)
-			continue
-		}
-		st = mergeState(st, part)
-	}
-	if d.cookies == cookiesChrome || d.cookies == cookiesFirefox {
-		imported, note := s.importCookies(ctx, d)
-		if note != "" {
-			notes = append(notes, note)
-		}
-		st = mergeState(st, imported)
-	}
-	return stateFor(st, d.domains), loaded, notes
 }
 
-// importCookies reads the chosen browser's cookies of d's domains under
-// keychainDeadline. A failure (a refused or unanswered Keychain, an
-// unknown cookie format, a profile that cannot be read) is an empty state
-// and a note naming the kind of failure only.
-func (s *Server) importCookies(ctx context.Context, d decision) (StorageState, string) {
-	ctx, cancel := context.WithDeadline(ctx, s.now().Add(keychainDeadline))
+// instanceKey is this server's browser_grants.instance_key: its terminal
+// session's.
+func (s *Server) instanceKey() string { return fmt.Sprintf("session:%d", s.cfg.SessionID) }
+
+// endGrant marks the grant of askID ended. A failed write is remembered,
+// so this server never honours the grant again, and logged by id.
+func (s *Server) endGrant(askID int64) {
+	s.mu.Lock()
+	s.ended[askID] = true
+	s.mu.Unlock()
+	// A fresh context: Close ends grants after its caller's may be gone.
+	ctx, cancel := context.WithTimeout(context.Background(), dbWriteTimeout)
 	defer cancel()
-	from := "Chrome"
-	var st StorageState
-	var err error
-	if d.cookies == cookiesChrome {
-		st, err = s.importChrome(ctx, s.keychain, d.domains)
-	} else {
-		from = "Firefox"
-		st, err = s.importFirefox(ctx, d.domains)
+	if err := s.cfg.DB.EndBrowserGrantOfAsk(ctx, askID, s.now()); err != nil {
+		s.logf("ending the grant of ask #%d: %v", askID, err)
 	}
-	if err == nil {
-		return st, ""
-	}
-	var why string
-	switch {
-	case errors.Is(err, ErrKeychainRefused), ctx.Err() != nil:
-		why = "the Keychain refused or did not answer in time"
-	case errors.Is(err, ErrChromeKeyMissing):
-		why = "Chrome's key is not in the Keychain"
-	case errors.Is(err, ErrUnknownCookieVersion):
-		why = "the cookies use a format this version does not read"
-	default:
-		why = "its profile could not be read"
-	}
-	s.logf("%s import failed: %s", from, why)
-	return emptyState(), fmt.Sprintf("Cookies from %s were not imported (%s); the browser starts without them.", from, why)
 }
 
-// mergeState is a with b's cookies and origins added; b wins a cookie
-// with the same name, domain and path, and an origin with the same URL.
-func mergeState(a, b StorageState) StorageState {
-	out := emptyState()
-	type key struct{ name, domain, path string }
-	at := map[key]int{}
-	for _, c := range append(append([]Cookie(nil), a.Cookies...), b.Cookies...) {
-		k := key{c.Name, c.Domain, c.Path}
-		if i, ok := at[k]; ok {
-			out.Cookies[i] = c
-			continue
-		}
-		at[k] = len(out.Cookies)
-		out.Cookies = append(out.Cookies, c)
+// pendingGrant is this server's newest grant not ended, skipping one
+// whose end did not reach the database.
+func (s *Server) pendingGrant(ctx context.Context) (db.BrowserGrant, bool, error) {
+	g, ok, err := s.cfg.DB.PendingBrowserGrant(ctx, s.instanceKey(), s.instance)
+	if err != nil || !ok {
+		return g, false, err
 	}
-	origin := map[string]int{}
-	for _, o := range append(append([]Origin(nil), a.Origins...), b.Origins...) {
-		if i, ok := origin[o.Origin]; ok {
-			out.Origins[i] = o
-			continue
-		}
-		origin[o.Origin] = len(out.Origins)
-		out.Origins = append(out.Origins, o)
+	s.mu.Lock()
+	ended := s.ended[g.AskID]
+	s.mu.Unlock()
+	if ended {
+		// Once more, with its ask if still open: an earlier end failed.
+		// It is never honoured either way.
+		s.endPendingGrant(g.AskID)
+		return g, false, nil
 	}
-	return out
+	return g, true, nil
 }
 
-// stateFor is st cut to domains: a cookie a page of one of them gets (its
-// domain is one of them or under one; or, for a domain cookie, a parent
-// of one that is not a public suffix) and an origin on one of them.
-func stateFor(st StorageState, domains []string) StorageState {
-	out := emptyState()
-	for _, c := range st.Cookies {
-		if cookieFor(c.Domain, domains) {
-			out.Cookies = append(out.Cookies, c)
-		}
+// readGrant is readGrant over the server's database: a dead answer ends the
+// grant, so it is never honoured.
+func (s *Server) readGrant(ctx context.Context, g db.BrowserGrant) (decision, string, bool) {
+	d, msg, state := readGrant(ctx, s.cfg.DB, s.logf, g, "browser_open")
+	if state == answerDead {
+		s.endGrant(g.AskID)
 	}
-	for _, o := range st.Origins {
-		if o.Origin != blankPage && urlAllowed(o.Origin, domains) {
-			out.Origins = append(out.Origins, o)
-		}
-	}
-	return out
+	return d, msg, state == answerGrants
 }
 
-// cookieFor keeps the host-only distinction of a storage state: a domain
-// without a leading dot is a host-only cookie, sent to that host alone,
-// never to its subdomains; a parent's goes only as a domain cookie.
-func cookieFor(cookieDomain string, domains []string) bool {
-	hostOnly := !strings.HasPrefix(cookieDomain, ".")
-	cd, err := db.BrowserDomain(strings.TrimPrefix(cookieDomain, "."))
-	if err != nil || cd == "" {
-		return false
+// audit appends the row of one call. A failed write is logged by id and
+// the call's result still goes back: the audit must not take the browser
+// down with a busy database.
+func (s *Server) audit(tool string, args map[string]any, askID int64, res *mcp.CallToolResult) {
+	row := db.BrowserAuditRow{
+		SessionID: s.cfg.SessionID, AskID: askID, Tool: tool,
+		Host: s.auditHost(tool, args), BytesOut: int64(resultSize(res)), OK: new(!res.IsError), CreatedAt: s.now(),
 	}
-	if DomainAllowed(cd, domains) {
-		return true
+	ctx, cancel := context.WithTimeout(context.Background(), dbWriteTimeout)
+	defer cancel()
+	if err := s.cfg.DB.InsertBrowserAudit(ctx, row); err != nil {
+		s.logf("audit row of %s (ask #%d) not written: %v", tool, askID, err)
 	}
-	if hostOnly {
-		return false
+}
+
+// auditHost is where a call worked: the requested host for a navigation
+// or a sign-in, else the page's host after the call ("" without one).
+func (s *Server) auditHost(tool string, args map[string]any) string {
+	switch tool {
+	case NavigateTool:
+		return hostOf(navigateURL(argString(args, "url")))
+	case toolLogin:
+		if d, err := grantDomain(argString(args, "domain")); err == nil {
+			return d
+		}
+		return ""
 	}
-	if ps, _ := publicsuffix.PublicSuffix(cd); ps == cd {
-		return false
+	if g := s.current(); g != nil {
+		return hostOf(g.l.PageURL())
 	}
-	for _, d := range domains {
-		if strings.HasSuffix(d, "."+cd) {
-			return true
+	return ""
+}
+
+// resultSize is the bytes of a result's content: its text, an image's
+// data.
+func resultSize(res *mcp.CallToolResult) int {
+	n := 0
+	for _, c := range res.Content {
+		switch c := c.(type) {
+		case *mcp.TextContent:
+			n += len(c.Text)
+		case *mcp.ImageContent:
+			n += len(c.Data)
 		}
 	}
-	return false
+	return n
 }

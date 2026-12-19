@@ -2,11 +2,13 @@ package handlers
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log"
-
+	"strings"
 	"time"
 
+	"watchtower/internal/agentbrowser"
 	"watchtower/internal/aoh/journal"
 	"watchtower/internal/db"
 	"watchtower/internal/hub/actions"
@@ -17,7 +19,7 @@ import (
 )
 
 // chatActionAnswer is `chat_action_answer` (params {action_id, decision
-// approve|reject|retry|dismiss, args_sha256, always}): the owner's decision on an action a chat
+// approve|reject|retry|dismiss, args_sha256, always, answer}): the owner's decision on an action a chat
 // proposed, from the phone. It needs the permissions grant as well as chat
 // (D9: never implied by chat). approve goes through the registry's
 // ApproveSeen bound to the args the phone showed: a hash that no longer
@@ -39,6 +41,13 @@ import (
 // once, its error on the row and in the result's rule_error. always on any
 // other decision, or on a row whose card offers no rule, is refused before
 // anything is written.
+// answer goes only with approve of a browser_grant card: the option (and the
+// edited sites) the owner picked, checked by agentbrowser.PhoneGrantAnswer
+// and marked as the owner's here (tools.Registry.OwnerPatch, BROWSER-04) —
+// the sender is the owner's linked phone with the permissions grant. A mark
+// from the phone is refused. Without an answer (a phone from before it) the
+// card refuses the approve and stays pending; browser_signin takes no answer,
+// so a phone can only cancel it.
 // Non-idempotent. Result {status} (plus already, rule_error).
 func (h *Handlers) chatActionAnswer(ctx context.Context, r actions.Request) actions.Outcome {
 	return h.chatAction(ctx, "chat_action_answer", r, true, func(ctx context.Context, c *ChatDeps) actions.Outcome {
@@ -54,6 +63,15 @@ func (h *Handlers) chatActionAnswer(ctx context.Context, r actions.Request) acti
 		}
 		if decision == "approve" && seen == "" {
 			return failed(reasonInvalidParams, "approve needs the args_sha256 the phone showed")
+		}
+		for name := range r.Action.Params {
+			if strings.EqualFold(name, "answered_by") {
+				return failed(reasonInvalidParams, "the phone does not say who answered")
+			}
+		}
+		answer, hasAnswer := r.Action.Params["answer"]
+		if hasAnswer && (decision != "approve" || always) {
+			return failed(reasonInvalidParams, "an answer goes only with a plain approve")
 		}
 		row, err := h.d.DB.GetAgentAction(id)
 		if err != nil {
@@ -72,6 +90,15 @@ func (h *Handlers) chatActionAnswer(ctx context.Context, r actions.Request) acti
 		}
 		if !main {
 			return failed(reasonNotFound, chatActionGoneMessage)
+		}
+		var patch json.RawMessage
+		if hasAnswer {
+			if row.Tool != db.BrowserGrantCardTool {
+				return failed(reasonInvalidParams, "this card takes no answer from the phone")
+			}
+			if patch, err = agentbrowser.PhoneGrantAnswer(answer); err != nil {
+				return failed(reasonInvalidParams, err.Error())
+			}
 		}
 		reg := c.Tools
 		if reg == nil {
@@ -123,12 +150,16 @@ func (h *Handlers) chatActionAnswer(ctx context.Context, r actions.Request) acti
 			}
 			return applied(map[string]any{"status": "rejected"})
 		}
+		if patch, err = reg.OwnerPatch(id, patch); err != nil {
+			log.Printf("hub chat: marking the answer to action %d failed (%s)", id, errClass(err))
+			return failed(reasonWriteFailed, chatWriteFailedMessage)
+		}
 		var ok bool
 		var ruleErr error
 		if always {
 			ok, ruleErr, err = reg.ApproveSeenAlways(ctx, id, nil, seen)
 		} else {
-			ok, err = reg.ApproveSeen(ctx, id, nil, seen)
+			ok, err = reg.ApproveSeen(ctx, id, patch, seen)
 		}
 		switch {
 		case errors.Is(err, tools.ErrNoAlwaysRule):

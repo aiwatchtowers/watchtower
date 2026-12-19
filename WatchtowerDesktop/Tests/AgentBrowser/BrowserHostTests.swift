@@ -150,6 +150,16 @@ final class BrowserHostTests: XCTestCase {
         XCTAssertEqual(try code(chat), .unknownKey)
     }
 
+    /// A session the owner is deleting is gone already, in its own folder too.
+    func testHelloOfASessionBeingDeletedRefused() async throws {
+        _ = try await started()
+        _ = try await space.client()
+        try space.execute("UPDATE terminal_sessions SET delete_requested_at = '2026-12-18T10:00:00Z'")
+        let reply = try await BrowserTestClient(space.socket).hello(.session(space.session), cwd: space.folder)
+        let refusal = try BrowserWire.decode(BrowserWire.HelloReply.self, from: Data(XCTUnwrap(reply).utf8)).error
+        XCTAssertEqual(refusal, BrowserIdentity.refusal(.gone, .session(space.session)))
+    }
+
     func testHelloFromAnotherFolderRefused() async throws {
         _ = try await started()
         let key = BrowserKey.session(space.session)
@@ -276,7 +286,7 @@ final class BrowserHostTests: XCTestCase {
         let foreign = try space.grant(key, instance: UUID().uuidString, granted: ["allowed.example.com"])
         let empty = try space.grant(key, instance: instance, granted: [])
         let ended = try space.grant(key, instance: instance, granted: ["allowed.example.com"])
-        try space.store.endGrant(id: ended.id, at: space.now)
+        try await space.store.endGrant(id: ended.id, at: space.now)
         for id in [pending.id, foreign.id, empty.id, ended.id, 999] {
             let response = try await client.call("install_grant", args: #"{"grant_id":\#(id),"cookies":[]}"#)
             XCTAssertEqual(response.error?.code, .noGrant, "\(id)")

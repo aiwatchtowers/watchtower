@@ -301,7 +301,7 @@ func surfaceToolNames(reg *tools.Registry, surface string) map[string]bool {
 func pinProjectSurface(t *testing.T, reg *tools.Registry, main, target, reaction map[string]bool) map[string]bool {
 	t.Helper()
 	// The workbench surface (`mcp --workbench N`, DEV-06): exactly the workbench
-	// tools, the Slack pair and the surface-less read tools — no other write
+	// tools, the Slack pair, browser_request and the surface-less read tools — no other write
 	// tool, nothing External but the propose-only Slack send — and no
 	// workbench tool leaks onto another surface.
 	workbenchTools := []string{
@@ -359,7 +359,19 @@ func pinProjectSurface(t *testing.T, reg *tools.Registry, main, target, reaction
 	for _, rt := range tools.ReadTools() {
 		assert.NotEqual(t, "get_writing_style", rt.Name, "dev-mode MCP is unchanged (DEV-01)")
 	}
-	assert.Len(t, project, len(workbenchTools)+len(slackTools)+len(tools.ReadTools()), "nothing else on the project surface")
+	// The agent browser's request (#3215, owner decision ask #2760): a read that
+	// files the owner's question and waits, on no chat but a Claude one
+	// (TestBrowserRequestListedForClaudeChatsOnly).
+	browserTools := []string{"browser_request"}
+	for _, b := range browserTools {
+		assert.True(t, project[b], "%s missing on the project surface", b)
+		assert.False(t, main[b] || target[b] || reaction[b], "%s is on the project surface only", b)
+		tool, ok := reg.Get(b)
+		require.True(t, ok, b)
+		assert.Equal(t, tools.AccessRead, tool.Access, b)
+		assert.Equal(t, []string{tools.WorkbenchSurface}, tool.Surfaces, b)
+	}
+	assert.Len(t, project, len(workbenchTools)+len(slackTools)+len(browserTools)+len(tools.ReadTools()), "nothing else on the project surface")
 	for _, tool := range reg.List("project") {
 		if tool.Name == "send_slack_message" {
 			assert.True(t, tool.External, "a Slack send leaves the machine (AGENT-03)")

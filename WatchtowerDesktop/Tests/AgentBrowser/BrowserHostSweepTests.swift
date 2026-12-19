@@ -53,11 +53,12 @@ final class BrowserHostSweepTests: XCTestCase {
         XCTAssertNotNil(try space.endedAt(late.id))
     }
 
-    func testStoreSweepKeepsLiveInstances() throws {
+    func testStoreSweepKeepsLiveInstances() async throws {
         let key = BrowserKey.session(space.session)
         let live = try space.grant(key, instance: "live")
         let dead = try space.grant(key, instance: "dead")
-        XCTAssertEqual(try space.store.sweep(liveInstanceIDs: ["live"], at: space.now), [dead.id])
+        let swept = try await space.store.sweep(liveInstanceIDs: ["live"], at: space.now)
+        XCTAssertEqual(swept, [dead.id])
         XCTAssertNil(try space.endedAt(live.id))
         XCTAssertEqual(try space.string("SELECT status FROM owner_asks WHERE id = \(XCTUnwrap(live.ask))"), "open")
     }
@@ -95,10 +96,13 @@ final class BrowserHostSweepTests: XCTestCase {
     }
 
     /// Withdrawing the ask failed: the grant is not ended either.
-    func testEndAndWithdrawalAreOneTransaction() throws {
+    func testEndAndWithdrawalAreOneTransaction() async throws {
         let grant = try space.grant(.session(space.session), instance: "x")
         try space.execute("CREATE TRIGGER refuse BEFORE UPDATE ON owner_asks BEGIN SELECT RAISE(ABORT, 'no'); END")
-        XCTAssertThrowsError(try space.store.endGrant(id: grant.id, at: space.now))
+        do {
+            try await space.store.endGrant(id: grant.id, at: space.now)
+            XCTFail("it was ended")
+        } catch {}
         XCTAssertNil(try space.endedAt(grant.id))
     }
 
@@ -117,9 +121,9 @@ final class BrowserHostSweepTests: XCTestCase {
     // MARK: - Who wins
 
     /// The CLI's answer and the app's end meet on one row: the end wins in both orders.
-    func testEndWinsOverTheAnswer() throws {
+    func testEndWinsOverTheAnswer() async throws {
         let grant = try space.grant(.session(space.session), instance: "x")
-        try space.store.endGrant(id: grant.id, at: space.now)
+        try await space.store.endGrant(id: grant.id, at: space.now)
         // The CLI's write (Go's SetBrowserGrantDecision).
         try space.execute("""
             UPDATE browser_grants SET granted_domains = '["allowed.example.com"]', granted_at = 'now'
@@ -128,41 +132,44 @@ final class BrowserHostSweepTests: XCTestCase {
         XCTAssertNil(try space.store.liveDomains(grantID: grant.id, instanceID: "x"))
         let answered = try space.grant(.session(space.session), instance: "x", granted: ["allowed.example.com"])
         XCTAssertEqual(try space.store.liveDomains(grantID: answered.id, instanceID: "x"), ["allowed.example.com"])
-        try space.store.endGrant(id: answered.id, at: space.now)
+        try await space.store.endGrant(id: answered.id, at: space.now)
         XCTAssertNil(try space.store.liveDomains(grantID: answered.id, instanceID: "x"))
     }
 
     /// The first end stays, and an ask the owner answered is not withdrawn.
-    func testSecondEndChangesNothing() throws {
+    func testSecondEndChangesNothing() async throws {
         let grant = try space.grant(.session(space.session), instance: "x", granted: ["allowed.example.com"])
-        try space.store.endGrant(id: grant.id, at: space.now)
+        try await space.store.endGrant(id: grant.id, at: space.now)
         let first = try space.endedAt(grant.id)
-        try space.store.endGrant(id: grant.id, at: space.now.addingTimeInterval(60))
+        try await space.store.endGrant(id: grant.id, at: space.now.addingTimeInterval(60))
         XCTAssertEqual(try space.endedAt(grant.id), first)
         XCTAssertEqual(try space.string("SELECT status FROM owner_asks WHERE id = \(XCTUnwrap(grant.ask))"), "answered")
     }
 
     /// A card the owner is already applying keeps its own outcome.
-    func testEndLeavesAnExecutingCard() throws {
+    func testEndLeavesAnExecutingCard() async throws {
         let chat = try space.chat()
         let grant = try space.grant(.chat(chat), instance: "x")
         try space.execute("UPDATE agent_actions SET status = 'executing'")
-        try space.store.endGrant(id: grant.id, at: space.now)
+        try await space.store.endGrant(id: grant.id, at: space.now)
         XCTAssertNotNil(try space.endedAt(grant.id))
         XCTAssertEqual(try space.string("SELECT status FROM agent_actions WHERE id = \(XCTUnwrap(grant.action))"), "executing")
     }
 
-    func testSigninDomainsOnlyOnAGrantedLiveRow() throws {
+    func testSigninDomainsOnlyOnAGrantedLiveRow() async throws {
         let key = BrowserKey.session(space.session)
         let granted = try space.grant(key, instance: "x", granted: ["allowed.example.com"])
         let pending = try space.grant(key, instance: "x")
-        try space.store.allowSignin("login.example.net", grantID: granted.id, key: key, at: space.now)
+        try await space.store.allowSignin("login.example.net", grantID: granted.id, key: key, at: space.now)
         let column = "SELECT signin_domains FROM browser_grants WHERE id = "
         XCTAssertEqual(try space.string(column + "\(granted.id)"), #"["login.example.net"]"#)
-        try space.store.endGrant(id: granted.id, at: space.now)
+        try await space.store.endGrant(id: granted.id, at: space.now)
         for id in [granted.id, pending.id, 999] {
-            XCTAssertThrowsError(try space.store.allowSignin("other.example.net", grantID: id, key: key, at: space.now)) {
-                XCTAssertEqual($0 as? BrowserGrantStore.StoreError, .notLive)
+            do {
+                try await space.store.allowSignin("other.example.net", grantID: id, key: key, at: space.now)
+                XCTFail("\(id) took a host")
+            } catch {
+                XCTAssertEqual(error as? BrowserGrantStore.StoreError, .notLive)
             }
         }
         XCTAssertEqual(try space.string(column + "\(granted.id)"), #"["login.example.net"]"#)
