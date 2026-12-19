@@ -44,16 +44,15 @@ every other `mcp` flag and exits unless the run's socket and token are in
 its environment. AGENT-01's connect-mode note covers it; `integrate`
 never registers it, and plain `watchtower mcp` is unchanged.
 
-**Browser mode (note, agent browser board #2816, spec `docs/superpowers/specs/2026-12-12-agent-browser-design.md`):**
-`watchtower mcp --browser --workbench N` is not this surface either. It is
-a second MCP server, registered per folder as `watchtower-browser` only by
-`watchtower browser enable` (`internal/devpack/browser.go`; `integrate` and
-`InstallWorkbench` never register it). It mounts only the `browser_*` tools
-of `internal/agentbrowser`, none of the data or workbench tools, refuses
-every other `mcp` flag, and writes only its own tables (`browser_grants`,
-`browser_logins`, `browser_audit`, `browser_sign_ins`) plus the grant and sign-in asks. Its
-contracts are BROWSER-01..04 (`agent-browser.md`); plain `watchtower mcp`
-and `--workbench` are unchanged.
+**Browser note (agent browser, board #3215, spec `docs/superpowers/specs/2026-12-18-webkit-agent-browser-design.md`):**
+there is no `watchtower mcp --browser` any more (the Chrome engine's second MCP
+server is gone). The browser's one MCP tool, the read `browser_request`
+(`internal/tools/browser_request.go`), is in this registry on the workbench
+surface and, for the main chat only, on `main`; the verbs are the CLI
+`watchtower browser <verb>` over `browser.sock` (`internal/browserwire`), not
+MCP. They write only `browser_grants`, `browser_logins` and `browser_audit`
+plus the grant and sign-in asks and cards. Its contracts are BROWSER-01..04
+(`agent-browser.md`); plain `watchtower mcp` and `--workbench` are unchanged.
 
 **Observable:** Every tool on the plain `watchtower mcp` surface is a read. The real enforcement is
 connection-level: `cmd/mcp.go` calls `database.SetReadOnly()` before serving,
@@ -551,3 +550,4 @@ unreviewed write path into the owner's whole app — or off the machine.
   `watchtower integrate` control-layer command.
 - 2026-10-24 (board #964, Branch review polish, ask #559): marker bump only — the workbench skill is pack **v14** (Review rounds: an approved round means finish the branch, `get_review` `outcome`); the v13 text joins the DEV-04 fixtures (`watchtower-workbench-v13.md`) and the adopt-by-digest list. No guard relaxed.
 - 2026-12-13 (agent bus channels, #2965, spec `docs/superpowers/specs/2026-12-13-agent-bus-design.md` §4.2/§8): DEV-06's workbench tool set grows from twenty-six to **twenty-eight** — `post_to_channel` (write; applied directly, audited, mandatory `reason`, scoped to the calling session's workbench) and `read_channel` (read; moves the reader's channel cursors, listed in READ-01's `unmarkedReadTools`), both on the workbench surface only (`internal/tools/workbench_channels.go`). `TestWorkbenchMode_ListsTwentySixTools…` renamed in place to `…ListsTwentyEightTools…` (it also names both tools) and `TestCanonicalToolName_MapsTheRenamedWorkbenchTools` counts twenty-eight, only the counts changed; the workbench-surface block of `TestBuildToolRegistry_PinsWriteToolsReadToolsAndSurfaces` lists both and keeps them off the automation surface. No guard relaxed.
+- 2026-12-19 (agent browser on WebKit, #3215 T13): no contract change — DEV-01's scope note on `mcp --browser --workbench N` is replaced by a note that the flag is gone and the browser is the CLI `watchtower browser <verb>` plus the read tool `browser_request` (DEV-06 counts it among its seventy-three tools, see the 2026-12-18 entry). `integrate`, `InstallWorkbench` and `registerWorkbenchMCP` register no browser server.
