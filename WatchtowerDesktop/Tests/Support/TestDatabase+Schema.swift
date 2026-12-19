@@ -3510,6 +3510,7 @@ CREATE INDEX IF NOT EXISTS idx_browser_audit_session ON browser_audit(session_id
 CREATE INDEX IF NOT EXISTS idx_channel_posts_channel ON channel_posts(workbench_id, channel, id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_session_wakes_one_waking ON session_wakes(session_id) WHERE state = 'waking';
 CREATE INDEX IF NOT EXISTS idx_session_wakes_day ON session_wakes(workbench_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_messages_channel_user_live ON messages(channel_id, user_id, ts) WHERE is_deleted = 0;
 CREATE INDEX IF NOT EXISTS idx_handback_log_shipped_seq ON handback_log(shipped_seq);
 CREATE INDEX IF NOT EXISTS idx_handback_log_account ON handback_log(account_source, account_id);
 CREATE INDEX IF NOT EXISTS idx_handback_log_key ON handback_log(tbl, nkey, id);

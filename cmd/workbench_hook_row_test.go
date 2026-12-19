@@ -162,7 +162,9 @@ func TestCodexHook_OnItsRowWithoutAnIDWritesNothing(t *testing.T) {
 		for _, in := range inputs {
 			out, errOut := runCodexHook(t, in, hook.args...)
 			assert.Empty(t, out, hook.name)
-			if in == "not json" {
+			// The PreToolUse ask guard says nothing on stderr either, even
+			// for input it cannot read (PROJ-13).
+			if in == "not json" && hook.name != "ask-guard pre-tool-use" {
 				assert.Equal(t, 1, strings.Count(errOut, "\n"), "%s: one line: %q", hook.name, errOut)
 				assert.Contains(t, errOut, "reading the hook input", hook.name)
 			} else {
