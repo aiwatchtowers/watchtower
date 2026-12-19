@@ -59,7 +59,11 @@ Down drops the trigger, the trust row and the columns. `schema.sql`, the goldens
 
 **Why the trigger.** `agent_actions` rows are never deleted, and the arguments of an edit are chat text, possibly from a Live Slack answer (LIVE-01). While the row is pending the card needs them. Once it settles, the row keeps the key, the base version and the number of edits. A trigger covers every writer of `status` (apply, reject, dismiss, the 7-day close, `--force`) in that writer's own transaction. The row's result holds numbers only (§3).
 
-**A row left behind.** If a process dies while it runs the edit, its row stays `approved` or `executing`, which neither the trigger nor the 7-day close touches. `db.CloseStrandedArtifactEdits(now)` settles such `artifact_edit` rows 10 minutes after `decided_at` (or `created_at` when nobody had to decide): failed, dismissed, "the app stopped while this edit ran; check the artifact's current version". The trigger then removes the text. `phaseApprovalSweep` in the daemon calls it every cycle, beside `CloseStaleAgentActions`. An edit takes well under a second, so a live one is not caught; if it were, its version would stand and only the row would say failed.
+**A row left behind.** If a process dies while it runs the edit, its row stays `approved` or `executing`, which neither the trigger nor the 7-day close touches. AGENT-05 says that only `actions apply <id> --force` reclaims an `executing` row, and that stays so: nothing here changes a status. `db.ScrubStrandedArtifactEdits(now)` only reduces the arguments of such `artifact_edit` rows, to the same three fields as the trigger, 10 minutes after `decided_at` (or `created_at` when nobody had to decide). `phaseApprovalSweep` in the daemon calls it every cycle, beside `CloseStaleAgentActions`.
+
+- The sweep does not change the result of a live edit: `Apply` has read the arguments before `Execute`.
+- An `approved` row applied by hand after the sweep has no edits left; the tool refuses it ("the text of this edit is gone; ask the chat again") and writes nothing.
+- The card in the chat shows such a row as "Interrupted. Check the artifact's current version." from the same 10 minutes, worked out on read, not stored.
 
 **Deleting a chat with a pending edit.** Today a deleted chat leaves its pending row to the 7-day close. For `artifact_edit` the approve fails ("the chat was deleted") and settles the row; otherwise the 7-day close does. Either way the trigger removes the text.
 
@@ -80,7 +84,7 @@ One implementation, in `internal/db/chat_artifacts.go`, because `internal/tools`
 | `CurrentChatArtifact(ctx, q, conv, key) (*ChatArtifact, error)` | the same rule for one key, with content |
 | `CanReplaceChatArtifact(ctx, q, a, answerID) (bool, error)` | the in-place rule below |
 
-`q` is a `*sql.Tx` or the database. Both reuse the branch SQL in `internal/db/chat.go`. Callers after this change: `list_chat_artifacts`, `get_chat_artifact` without a version, the replay note, `chatFeedArtifactsTx`, `ReadList`'s count, `artifact_edit`, `saveArtifactVersionTx`, and `commentMessage` in `internal/chatstore/comments.go`, which tells the model the title and version the owner's comments are about. `get_chat_artifact` with a version still reads any branch. `internal/kb/source_chat_artifact.go` reads the kept version by number and does not change.
+`q` is a `*sql.Tx` or the database. Both reuse the branch SQL in `internal/db/chat.go`. Callers after this change: `list_chat_artifacts`, `get_chat_artifact` without a version, the replay note, `chatFeedArtifactsTx`, `ReadList`'s count, `artifact_edit`, `saveArtifactVersionTx`, and `artifactCommentsTextTx` in `internal/chatstore/comments.go`, which tells the model the title and version the owner's comments are about. `get_chat_artifact` with a version still reads any branch. `internal/kb/source_chat_artifact.go` reads the kept version by number and does not change.
 
 **The Mac's artifact panel moves to the same rule in this part**, not in L. Today `ChatArtifactQueries.versions` returns every version of every branch and the panel takes the last as the latest: after Regenerate it would show the sibling's version, and an owner's edit of it would land on the hidden branch, where the model never sees it.
 
@@ -88,6 +92,13 @@ One implementation, in `internal/db/chat_artifacts.go`, because `internal/tools`
 - `ChatArtifactQueries.highestVersion` gives the highest number of the key on any branch, for the "vN is being written" label.
 - `editArtifactTx` (the owner's save) refuses no text: the new version takes the base's `message_id` if that message is still on the visible branch, else the current version's, else the base's. So an owner's save is always on the branch they see, also when the branch changed while they typed.
 - Go and Swift share one fixture of trees, `internal/db/testdata/current_artifacts_cases.json`.
+
+**Comments stay with their branch.** The panel re-anchors comments on the last version it lists: a found quote moves the comment to that version, a lost one makes it `outdated` for good. With a list that follows the branch, a look at another answer would spoil the comments of the first one. So a comment takes part only while the version it names (`artifact_version`) is on the visible branch:
+
+- `ArtifactCommentQueries.comments` returns only those. Comments of a hidden branch are not shown, moved or marked, and are back unchanged when the owner returns to their branch.
+- The engine checks the same in its transaction, because the branch may switch between the panel's read and its write. `ArtifactCommentReanchor` does nothing when its target version is not on the visible branch, and skips each comment whose own version is not. `artifactCommentsTextTx` refuses to send a comment of a hidden branch (`ErrInvalid`); it stays open.
+- Within one branch nothing changes: a new version without the quote still makes the comment outdated.
+- A comment made on a version that two answers share moves to the newer version of the branch where it was re-anchored, and from then on is shown there only.
 
 **In-place rule.** A write replaces version V instead of adding one only if all hold: V is the highest version of the key in the whole conversation; V belongs to the answer being written; `edited = 0`; no `chat_artifact_comments` row names V; `chat_knowledge_artifacts` does not name V. Otherwise the write is `MAX(version) + 1` over the whole conversation, so numbers stay unique and a branch may skip some.
 
@@ -147,7 +158,7 @@ Another attribute name is refused and the error lists the allowed ones. An empty
 
 With trust `ask` the row waits. `Registry.Apply` rebuilds the binding from the row, including conversation and turn, so `Execute` runs unchanged. By then the lease is gone or belongs to another turn, so step 8 makes a new version under the original answer. Step 5 refuses if a later answer or the owner changed the artifact.
 
-The approval may run in another process, so the engine is not told. While a subscribed conversation has an `artifact_edit` row in `pending`, `approved` or `executing`, the engine reads the status of those rows once a second and calls `changed(conv)` when one settles. No such row, no reads; a row left behind ends this at the sweep (§2).
+The approval may run in another process, so the engine is not told. While a subscribed conversation has an `artifact_edit` row in `pending`, `approved` or `executing`, the engine reads the status of those rows once a second and calls `changed(conv)` when one settles. No such row, no reads; and a row older than the 10 minutes of §2 is no longer read.
 
 ### Prompt
 
@@ -188,7 +199,7 @@ The owner's typed text is never dropped without Cancel.
 | A comment or Keep lands between two edits of one answer | The commented or kept version stays; next version | A-T6 `TestArtifactEdit_CommentedOrKeptIsNotReplaced` |
 | Regenerated answer | Its current version ignores the sibling's edit | A-T7 `TestCurrentChatArtifact_Branches` (feed, list, tools, replay share the fixture) |
 | Chat or answer deleted | Refused, nothing written | A-T8 `TestArtifactEdit_DeletedConversation` |
-| Process dies before commit | Old version intact; the sweep settles the row after 10 minutes and its text goes | A-T9 `TestArtifactEdit_CrashBeforeCommit`, `TestCloseStrandedArtifactEdits` (9 and 10 minutes, `approved` and `executing`, other tools untouched) |
+| Process dies before commit | Old version intact; the sweep removes the row's text after 10 minutes and leaves its status; the card says "Interrupted"; the 1-second read ends | A-T9 `TestArtifactEdit_CrashBeforeCommit`, `TestAgent05_ScrubStrandedArtifactEditKeepsStatus` (9 and 10 minutes, `approved` and `executing`, other tools untouched, a later apply or `--force` writes nothing) |
 | Process dies after commit, before the model hears | Version stays; the same call again refuses at step 4 | A-T10 `TestArtifactEdit_RepeatAfterCommit` (replacement and insertion, new version and in place) |
 | Answer stopped or failed | Edits stay; card says so | A-T11 `TestFeed_EditedArtifactOfStoppedAnswer` |
 | Approved late | New version under the same answer, or refused if the base moved or the answer left the branch | A-T12 `TestArtifactEdit_LateApproval` (three cases) |
@@ -199,6 +210,7 @@ The owner's typed text is never dropped without Cancel.
 | The tool refuses: no match, moved base, bad result | The row is settled; the Inbox count and the panel's Waiting do not change | A-T17 `TestApproval01_RefusedArtifactEditNeverWaits` |
 | Owner comments on an artifact whose newest version is on another branch | The message names the visible version | A-T18 `TestCommentMessage_CurrentVersionOnBranch` |
 | Branch switched while the owner edits, then Save | The text is the next version on the visible branch | A-T19 `TestEditArtifact_BaseLeftTheBranch`, Swift `ArtifactPanelModelTests.testVersionsFollowTheBranch` |
+| The owner looks at another answer and comes back | Open and sent comments are as they were | A-T20 `TestArtifactCommentReanchor_HiddenBranchUntouched` (also: the branch switched before the write landed; sending a hidden comment is refused), Swift `ArtifactCommentsModelTests.testCommentsComeBackWithTheirBranch` |
 
 ## 5. Part H — stream
 
@@ -410,8 +422,9 @@ Starts from `main` with #3215 in it. If what merged differs from its §9, this s
 | CHAT-05 | Kept. `ArtifactChat05ScanTests` reads the artifact views; the new list and diff views are added to its scan |
 | CHAT-06 | Kept: no new part kind; `parts.json` unchanged |
 | LIVE-01 | Extended: helper steps mark the chat; settled edit rows hold no text. `TestLIVE01_ReaderList` fails for each new function that names the chat tables, so each joins a list with its reason. Its pattern gains `chat_turn_helper`, which makes it stricter. The new reads are display or the chat's own tool; none feeds a store |
-| AGENT-01, 03, 05, 06, 07 | Kept. `artifact_edit` is local, one row per call. The approve's `--args-sha256` is checked before the row settles, so the trigger does not affect it. `get_chat_artifact` stays read-only |
-| APPROVAL-01 (`inbox-folders.md`) | Kept, predicates unchanged. A pending edit waits like any approval. A refused one is settled, so it never waits: guard A-T17. The sweep settles only rows that did not wait on the owner |
+| AGENT-05 | Kept, not extended. `--force` is still the only way out of `executing`; the sweep changes `args_json` only, never `status`. The entry gets one sentence about it, and the guard `TestAgent05_ScrubStrandedArtifactEditKeepsStatus` |
+| AGENT-01, 03, 06, 07 | Kept. `artifact_edit` is local, one row per call. The approve's `--args-sha256` is checked before the row settles, so the trigger does not affect it. `get_chat_artifact` stays read-only |
+| APPROVAL-01 (`inbox-folders.md`) | Kept, predicates unchanged. A pending edit waits like any approval. A refused one is settled, so it never waits: guard A-T17. The sweep changes no status |
 | `ChatTablesWriteGuardTests` | New tables added; no Swift write |
 | `TestAllTablesExist`, schema goldens, `TestDatabase+Schema`, revoke-purge coverage | Updated for the new tables, columns and trigger |
 | `artifacts_contract_test.go`, `system_prompt_main.golden`, `actions_contract_main.txt` and its pin test | Change on purpose (§3). The target, automation and tuning contracts must not change |
@@ -430,6 +443,8 @@ Each is mine and can be rejected without changing the rest.
 
 - An edit's result gives line ranges, not the changed text, so that a permanent action row holds no chat text.
 - A settled `artifact_edit` action keeps only the key, base version and number of edits. The text of an applied edit is in the artifact's versions. The text of a rejected, failed or expired edit is gone for good; to see it again the owner asks the chat.
+- An edit interrupted by a crash keeps its status and loses its text after 10 minutes, so that AGENT-05 does not change.
+- Comments of another answer's versions are hidden until the owner returns to that answer, without a counter that says so.
 - The existing end-of-answer write also respects comments and Keep. This makes a second version in one answer only if the owner commented on or kept the first while the answer was still running. Without it, the text under the owner's comment, or the text they kept, would change silently.
 - A check that the old version already fails does not block an edit.
 - A failed edit card has no Retry; the owner asks again in the chat.
@@ -442,11 +457,11 @@ Each promise above is in one task with its tests. The plan splits them further i
 
 | Task | Content | Depends on | Tests |
 |---|---|---|---|
-| 1 | Migration A, current version functions, in-place rule, every reader moved to it in Go and Swift, sweep of rows left behind (§2) | none | A-T6, A-T7, A-T9 (sweep), A-T16 (trigger), A-T18, A-T19, P-T5's fixture |
+| 1 | Migration A, current version functions, in-place rule, every reader moved to it in Go and Swift, comments by branch, sweep of rows left behind (§2) | none | A-T6, A-T7, A-T9 (sweep), A-T16 (trigger), A-T18…A-T20, P-T5's fixture |
 | 2 | `internal/chatartifact` and the tool (§3) | 1 | A-T1, A-T2, A-T5, A-T8…A-T10, A-T12, A-T15, A-T17 |
 | 3 | End of answer, `StepArgs`, late-approval wake, feed field (§3) | 2 | A-T4, A-T11, A-T13, A-T14, A-T16 (chat step) |
 | 4 | Prompt, read tools' texts, replay lines (§3) | 2 | contract, golden and replay tests |
-| 5 | Feed card and editor warning (§3) | 3 | A-T2, A-T3 (Swift) |
+| 5 | Feed card, "Interrupted" state and editor warning (§2, §3) | 3 | A-T2, A-T3, A-T9 (card) (Swift) |
 | 6 | Migration B and the store's helper writes (§6) | 3 (`StepArgs`) | H-T3, H-T4, H-T6…H-T9, H-T11, H-T14, A-T16 (helper step) |
 | 7 | Process options, translator, limits (§5) | 6 | H-T1, H-T2, H-T10, H-T12 |
 | 8 | Gate label, feed field, `chat_helper`, phone filter, replay after restart (§6) | 7 | H-T5, H-T13, H-T15 |
