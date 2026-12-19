@@ -301,7 +301,10 @@ final class BrowserHostReplaceTests: XCTestCase {
         XCTAssertEqual(invalidCookies, [2])
         let log = try OSLogStore(scope: .currentProcessIdentifier)
         let ours = NSPredicate(format: "category == 'agent-browser'")
-        let lines = try log.getEntries(at: log.position(date: start), matching: ours).map(\.composedMessage)
+        // The position is not exact: lines of the tests before come as well.
+        let lines = try log.getEntries(at: log.position(date: start), matching: ours)
+            .filter { $0.date >= start }
+            .map(\.composedMessage)
         // The system drops every line of a process that logs as much as a long run of
         // WebKit tests does.
         try XCTSkipIf(lines.isEmpty, "the count is right; the system kept no log line to look at")

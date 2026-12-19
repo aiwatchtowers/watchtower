@@ -53,6 +53,8 @@ final class BrowserWorkspace {
         var parts = BrowserHost.Parts()
         // Tests ask for a check themselves.
         parts.timing = .init(busy: .seconds(3600), idle: .seconds(3600))
+        // No window of a test goes to the owner's screen.
+        parts.placement = nil
         change(&parts)
         return BrowserHost(dbPath: dbPath, store: store, clock: { [weak self] in self?.now ?? Date() }, parts: parts)
     }
@@ -69,7 +71,7 @@ final class BrowserWorkspace {
         try pool.write { try TestDatabase.insertWorkbenchTarget($0, projectID: workbench) }
     }
 
-    /// The folder a chat without a workbench works in.
+    /// The folder a big chat works in.
     func ownFolder(chat: Int64) -> String { dir + "/chat-work/w.db/\(chat)" }
 
     struct Grant {
@@ -149,21 +151,21 @@ final class BrowserTestClient: @unchecked Sendable {
         try UnixSocket.sendAll(fd, Data((line + "\n").utf8), deadline: Date().addingTimeInterval(5))
     }
 
-    /// The next line; nil when the server closed the connection or 10 s passed.
-    func line() async -> String? {
+    /// The next line; nil when the server closed the connection or the time passed.
+    func line(within seconds: Int32 = 10) async -> String? {
         await withCheckedContinuation { continuation in
-            Thread.detachNewThread { [self] in continuation.resume(returning: blockingLine()) }
+            Thread.detachNewThread { [self] in continuation.resume(returning: blockingLine(seconds)) }
         }
     }
 
-    private func blockingLine() -> String? {
+    private func blockingLine(_ seconds: Int32) -> String? {
         while true {
             if let end = buffer.firstIndex(of: 10) {
                 defer { buffer = Data(buffer[(end + 1)...]) }
                 return String(data: buffer[..<end], encoding: .utf8)
             }
             var target = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
-            guard poll(&target, 1, 10_000) > 0 else { return nil }
+            guard poll(&target, 1, seconds * 1000) > 0 else { return nil }
             var chunk = [UInt8](repeating: 0, count: 65_536)
             let count = read(fd, &chunk, chunk.count)
             guard count > 0 else { return nil }
@@ -178,9 +180,11 @@ final class BrowserTestClient: @unchecked Sendable {
         return await line()
     }
 
-    func call(_ cmd: String, args: String = "null", id: Int64 = 1) async throws -> BrowserWire.Response {
+    func call(
+        _ cmd: String, args: String = "null", id: Int64 = 1, within seconds: Int32 = 10
+    ) async throws -> BrowserWire.Response {
         try send(#"{"args":\#(args),"cmd":"\#(cmd)","id":\#(id)}"#)
-        let reply = await line()
+        let reply = await line(within: seconds)
         return try BrowserWire.decode(BrowserWire.Response.self, from: Data(try XCTUnwrap(reply).utf8))
     }
 
@@ -241,6 +245,18 @@ final class FakeHandler: BrowserCommandHandler {
     func handle(_ req: BrowserWire.Request, on instance: BrowserInstance) async -> BrowserWire.Response {
         await body(req, instance)
     }
+}
+
+/// Waits for `op` and fails after the time of `eventually`, also when `op` never ends.
+@MainActor
+func ending(_ what: String, file: StaticString = #filePath, line: UInt = #line, _ op: @escaping @MainActor () async -> Void) async throws {
+    var hasEnded = false
+    Task {
+        await op()
+        hasEnded = true
+    }
+    await eventually("\(what) ended", file: file, line: line) { hasEnded }
+    if !hasEnded { throw BrowserWire.Failure(.failed, "\(what) did not end") }
 }
 
 /// Waits for a condition another thread or process brings about.

@@ -180,33 +180,58 @@ final class BrowserHostTests: XCTestCase {
         XCTAssertEqual(try code(reply), .failed)
     }
 
+    /// The hello, the folder and the switch of a big chat; a workbench's switch is none of its.
     func testHelloRefusedWhenChatSwitchOff() async throws {
         _ = try await started()
-        let unbound = try space.chat()
-        let target = try space.target()
-        let bound = try space.chat(type: "target", context: "\(target)")
-        func hello(_ chat: Int64, _ cwd: String) async throws -> BrowserWire.Code? {
-            try code(try await BrowserTestClient(space.socket).hello(.chat(chat), cwd: cwd))
+        let chat = try space.chat()
+        func hello(_ key: BrowserKey, _ cwd: String) async throws -> BrowserWire.Code? {
+            try code(try await BrowserTestClient(space.socket).hello(key, cwd: cwd))
         }
         // No settings row: on.
-        var answer = try await hello(unbound, space.ownFolder(chat: unbound))
+        var answer = try await hello(.chat(chat), space.ownFolder(chat: chat))
         XCTAssertNil(answer)
 
         try space.execute("INSERT INTO agent_browser_settings (id, chats) VALUES (1, 0)")
-        answer = try await hello(unbound, space.ownFolder(chat: unbound))
+        answer = try await hello(.chat(chat), space.ownFolder(chat: chat))
         XCTAssertEqual(answer, .off)
-        // A chat of a workbench follows only the workbench.
-        answer = try await hello(bound, space.folder)
+        answer = try await hello(.session(space.session), space.folder)
         XCTAssertNil(answer)
 
         try space.execute("UPDATE agent_browser_settings SET chats = 1")
         try space.execute("UPDATE projects SET agent_browser = 0")
-        answer = try await hello(bound, space.folder)
-        XCTAssertEqual(answer, .off)
-        answer = try await hello(unbound, space.ownFolder(chat: unbound))
+        answer = try await hello(.chat(chat), space.ownFolder(chat: chat))
         XCTAssertNil(answer)
-        let session = try await BrowserTestClient(space.socket).hello(.session(space.session), cwd: space.folder)
-        XCTAssertEqual(try code(session), .off)
+        answer = try await hello(.session(space.session), space.folder)
+        XCTAssertEqual(answer, .off)
+    }
+
+    /// Ask #2763: the chats of a target, an automation and an explanation have no
+    /// browser, in the workbench's folder or their own.
+    func testHelloOfAnotherChatIsRefused() async throws {
+        _ = try await started()
+        let target = try space.target()
+        for (type, context) in [("target", "\(target)"), ("automation", "1"), ("owner_ask_explain", "\(space.workbench):1:q1")] {
+            let chat = try space.chat(type: type, context: context)
+            for folder in [space.folder, space.ownFolder(chat: chat)] {
+                let reply = try await BrowserTestClient(space.socket).hello(.chat(chat), cwd: folder)
+                XCTAssertEqual(try code(reply), .unknownKey, type)
+                XCTAssertTrue((reply ?? "").contains("works only in the main AI Chat and in workbench sessions, not in this chat"), reply ?? "")
+            }
+        }
+    }
+
+    /// A big chat that becomes one of something else loses its browser.
+    func testBrowserOfAChatThatIsNoLongerBigCloses() async throws {
+        let host = try await started()
+        let chat = try space.chat()
+        let client = try BrowserTestClient(space.socket)
+        _ = try await client.hello(.chat(chat), cwd: space.ownFolder(chat: chat))
+        _ = try await client.ensure()
+        let instance = try XCTUnwrap(host.instance(for: .chat(chat)))
+        try space.execute("UPDATE chat_conversations SET context_type = 'target', context_id = '1' WHERE id = \(chat)")
+        await host.recheck()
+        XCTAssertEqual(instance.closed?.code, .unknownKey)
+        XCTAssertNil(host.instance(for: .chat(chat)))
     }
 
     // MARK: - install_grant

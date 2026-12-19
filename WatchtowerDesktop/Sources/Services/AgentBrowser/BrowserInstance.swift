@@ -70,6 +70,30 @@ final class BrowserInstance {
     /// The last page of the grant that was shown: what a reload after a crash opens.
     @ObservationIgnored private(set) var lastAllowedURL: URL?
 
+    /// The owner's sign-in in this browser, until the CLI has taken its result.
+    var signin: BrowserSignin? {
+        didSet { wheel.signinOpen = signin?.state == .open }
+    }
+    /// Who uses the browser.
+    let wheel: BrowserWheel
+    /// Why the owner has the wheel and the sign-in hosts stay closed.
+    private(set) var signinFailure: BrowserWire.Failure?
+    /// Where the page is; nil leaves it without a window.
+    @ObservationIgnored var placement: BrowserPlacement? {
+        didSet { placement?.attach(webView, to: nil) }
+    }
+    /// An event of the agent's is being given to the web view. All others it gets
+    /// are the owner's.
+    @ObservationIgnored private(set) var injecting = false
+    /// How often the page's process died.
+    @ObservationIgnored private(set) var crashes = 0
+
+    /// The actions of the agent that wait for the owner's wheel or their turn.
+    @ObservationIgnored let actions = BrowserActionLine()
+    /// Refs are never given out twice, whatever page they are on: how many there
+    /// were of either kind, and the page (`Loads.committed`) they were last read on.
+    @ObservationIgnored var refs = (page: -1, outline: 0, aria: 0)
+
     @ObservationIgnored var boundary: BrowserBoundaryApplying?
     /// The second crash within `crashWindow`.
     @ObservationIgnored var onCrashedAgain: (() -> Void)?
@@ -88,42 +112,64 @@ final class BrowserInstance {
     @ObservationIgnored private var lastCrash: Date?
     @ObservationIgnored private var dialogs: [BrowserDialog] = []
     @ObservationIgnored private var waiting: [Call] = []
+    /// How many calls wait for their turn.
+    var waitingCalls: Int { waiting.count }
     @ObservationIgnored private var running: Call?
 
     init(
         key: BrowserKey,
         clock: @escaping () -> Date,
+        wheelClock: any Clock<Duration> = ContinuousClock(),
         makeDataStore: @escaping () -> WKWebsiteDataStore = { .nonPersistent() }
     ) {
         self.key = key
         self.clock = clock
         self.makeDataStore = makeDataStore
-        webView = Self.view(makeDataStore(), navigation)
+        wheel = BrowserWheel(clock: wheelClock)
+        let view = Self.view(makeDataStore(), navigation)
+        webView = view
         navigation.owner = self
+        view.browser = self
+        wheel.isOnSigninHost = { [weak self] in (self?.boundary as? BrowserBoundary)?.isOnSigninHost ?? false }
+        wheel.onInput = { [weak self] in (self?.boundary as? BrowserBoundary)?.ownerGestureAt = $0 }
+        wheel.onTake = { [weak self] in self?.ownerTook() }
+        wheel.onReturn = { [weak self] in self?.ownerGaveBack() }
     }
 
     /// A view for a new grant: an empty store, nothing shown, and every page
     /// refused until a boundary takes it over.
-    func makeView() -> WKWebView { Self.view(makeDataStore(), navigation) }
+    func makeView() -> WKWebView {
+        let view = Self.view(makeDataStore(), navigation)
+        view.browser = self
+        return view
+    }
 
-    private static func view(_ store: WKWebsiteDataStore, _ navigation: BrowserInstanceNavigation) -> WKWebView {
-        let view = WKWebView(
+    private static func view(_ store: WKWebsiteDataStore, _ navigation: BrowserInstanceNavigation) -> BrowserWebView {
+        let view = BrowserWebView(
             frame: CGRect(x: 0, y: 0, width: 1280, height: 800), configuration: BrowserLockdown.configuration(store)
         )
         view.allowsLinkPreview = false
+        view.mayTakeKeyboard = false
+        view.stopsWhenCovered(false)
         view.navigationDelegate = navigation
         if let blank = URL(string: "about:blank") { view.load(URLRequest(url: blank)) }
         return view
     }
 
-    /// Puts a grant into force in the view made for it. The old view stops, is
-    /// emptied and is dropped with its store.
+    /// Puts a grant into force in the view made for it, which takes the old one's
+    /// place in the panel. The old view stops, is emptied and is dropped with its
+    /// store; the wheel goes to the agent, for the
+    /// page the owner used is gone.
     func install(_ grant: LiveGrant, in view: WKWebView) {
         guard closed == nil else { return }
         let old = webView
         self.grant = grant
-        (lastAllowedURL, dialogs) = (nil, [])
+        (lastAllowedURL, dialogs, signin) = (nil, [], nil)
         webView = view
+        wheel.giveBack()
+        // In this order: without any page the helper window would go and come back.
+        placement?.attach(view, to: placement?.container(of: old))
+        placement?.release(old)
         Self.retire(old)
     }
 
@@ -137,6 +183,55 @@ final class BrowserInstance {
         if view.responds(to: BrowserBoundary.endPage) { view.perform(BrowserBoundary.endPage) }
         view.loadHTMLString("", baseURL: nil)
         view.removeFromSuperview()
+    }
+
+    /// Gives the web view an event of the agent's.
+    func inject(_ send: () throws -> Void) rethrows {
+        injecting = true
+        defer { injecting = false }
+        try send()
+    }
+
+    // MARK: - The wheel
+
+    /// A press in the page that is not the agent's.
+    func ownerPressed() { wheel.ownerInput(at: clock()) }
+
+    private func ownerTook() {
+        (webView as? BrowserWebView)?.mayTakeKeyboard = true
+        guard let boundary = boundary as? BrowserBoundary else { return }
+        boundary.ownerHolds = true
+        guard !boundary.signinHosts.isEmpty, !boundary.signinOpen else { return }
+        // It may take the page away, so not from under an action that runs.
+        next { [weak self] in await self?.openOwnersHosts() }
+    }
+
+    /// The owner keeps the wheel when the hosts cannot be opened.
+    private func openOwnersHosts() async {
+        guard closed == nil, wheel.holder == .owner, let boundary = boundary as? BrowserBoundary, !boundary.signinOpen else { return }
+        do {
+            try await boundary.setSigninOpen(true)
+            boundary.openOffered()
+        } catch {
+            let failure = BrowserHost.failure(error)
+            // The wheel went back meanwhile; if the owner took it again, another opening waits.
+            guard failure != BrowserBoundary.overtaken else { return }
+            guard closed == nil, wheel.holder == .owner, !boundary.signinOpen else { return }
+            signinFailure = failure
+            BrowserSocketServer.log.error("agent browser: opening the sign-in hosts failed: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    /// Whoever opened them: what went wrong before no longer holds.
+    func signinHostsOpened() { signinFailure = nil }
+
+    private func ownerGaveBack() {
+        (webView as? BrowserWebView)?.mayTakeKeyboard = false
+        signinFailure = nil
+        guard let boundary = boundary as? BrowserBoundary else { return }
+        boundary.ownerHolds = false
+        boundary.ownerGestureAt = nil
+        if signin?.state != .open { boundary.closeSigninHosts() }
     }
 
     // MARK: - Dialogs
@@ -169,7 +264,10 @@ final class BrowserInstance {
     /// the call never runs; one that already runs finishes. When the browser
     /// closes, every caller gets the reason at once. An `op` must not enqueue
     /// another call and wait for it: that call waits for `op`.
-    func enqueue<T>(_ op: @escaping @MainActor () async throws -> T) async throws -> T {
+    ///
+    /// A call whose turn has not come by `deadline` fails and never runs. One that
+    /// runs looks after its time itself.
+    func enqueue<T>(until deadline: ContinuousClock.Instant? = nil, _ op: @escaping @MainActor () async throws -> T) async throws -> T {
         let id = UUID()
         let cancelled = OSAllocatedUnfairLock(initialState: false)
         return try await withTaskCancellationHandler {
@@ -180,18 +278,42 @@ final class BrowserInstance {
                 waiting.append(Call(id: id, isCancelled: { cancelled.withLock { $0 } }, run: {
                     do { answer.give(.success(try await op())) } catch { answer.give(.failure(error)) }
                 }, fail: { answer.give(.failure($0)) }))
+                if let deadline {
+                    Task { [weak self] in
+                        try? await Task.sleep(until: deadline, clock: .continuous)
+                        self?.drop(id, BrowserWire.Failure(.timeout, "earlier commands took too long; this one did not run"))
+                    }
+                }
                 runNext()
             }
         } onCancel: {
             // At once: the call's turn may come before the drop does.
             cancelled.withLock { $0 = true }
-            Task { @MainActor in self.drop(id) }
+            Task { @MainActor in self.drop(id, CancellationError()) }
         }
     }
 
-    private func drop(_ id: UUID) {
+    /// `next` for a caller that waits for the end, also when it is cancelled. When the
+    /// browser closes it gets the reason at once. Not from within a call of the queue.
+    func nextTurn(_ op: @escaping @MainActor () async throws -> Void) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            if let closed { return continuation.resume(throwing: closed) }
+            let answer = OneAnswer(continuation)
+            next({
+                do { answer.give(.success(try await op())) } catch { answer.give(.failure(error)) }
+            }, fail: { answer.give(.failure($0)) })
+        }
+    }
+
+    /// Runs `op` before all that waits, after what runs now.
+    private func next(_ op: @escaping @MainActor () async -> Void, fail: @escaping @MainActor (Error) -> Void = { _ in }) {
+        waiting.insert(Call(id: UUID(), isCancelled: { false }, run: op, fail: fail), at: 0)
+        runNext()
+    }
+
+    private func drop(_ id: UUID, _ reason: Error) {
         guard let index = waiting.firstIndex(where: { $0.id == id }) else { return }
-        waiting.remove(at: index).fail(CancellationError())
+        waiting.remove(at: index).fail(reason)
     }
 
     private func runNext() {
@@ -215,6 +337,9 @@ final class BrowserInstance {
         waiting = []
         running?.fail(reason)
         calls.forEach { $0.fail(reason) }
+        wheel.close()
+        actions.close()
+        placement?.release(webView)
         Self.retire(webView)
     }
 
@@ -223,6 +348,7 @@ final class BrowserInstance {
     /// `webView.navigationDelegate` must pass this on.
     func webContentProcessDidTerminate() {
         guard closed == nil else { return }
+        crashes += 1
         let now = clock()
         if let lastCrash, now.timeIntervalSince(lastCrash) <= Self.crashWindow {
             onCrashedAgain?()
@@ -235,6 +361,7 @@ final class BrowserInstance {
     /// A page is being shown. Must be passed on like the crash.
     func didShow(_ url: URL?) {
         if let url, isAllowed(url) { lastAllowedURL = url }
+        wheel.pageChanged()
     }
 
     private func isAllowed(_ url: URL) -> Bool {
@@ -245,7 +372,7 @@ final class BrowserInstance {
 
 /// Resumes a continuation with the first answer and ignores the rest.
 @MainActor
-private final class OneAnswer<T> {
+final class OneAnswer<T> {
     private var continuation: CheckedContinuation<T, Error>?
 
     init(_ continuation: CheckedContinuation<T, Error>) { self.continuation = continuation }

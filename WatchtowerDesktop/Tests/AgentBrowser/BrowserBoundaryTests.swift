@@ -161,7 +161,18 @@ final class BrowserBoundaryTests: XCTestCase {
         // Media loads only in a window; it is never put on the screen.
         let window = page.window()
         defer { window.close() }
-        try await page.show("/video", "<video muted autoplay src='/out.m3u8'></video><video muted autoplay src='/in.m3u8'></video>")
+        page.proxy.serve("allowed.example.com/video", .html("""
+            <video muted autoplay src='/out.m3u8'></video><video muted autoplay src='/in.m3u8'></video>
+            """))
+        try page.go(allowed + "/video")
+        // The document, not the end of loading: that waits for the videos, whose own
+        // process may be slow to start.
+        var state = ""
+        for _ in 0..<1000 where !["/video interactive", "/video complete"].contains(state) {
+            state = try await page.text("location.pathname + ' ' + document.readyState")
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(["/video interactive", "/video complete"].contains(state), state)
         if BrowserRules.mediaIsChecked {
             await eventually("a granted segment loads") { page.proxy.contacted("/in.ts") && page.proxy.contacted("/out.m3u8") }
         }
@@ -186,8 +197,12 @@ final class BrowserBoundaryTests: XCTestCase {
         // As the page itself writes it.
         try await page.show("/links", "<a id=a href='http://B\u{DC}CHER.example.net./g'>x</a>")
         try await page.run("a.click()")
-        await eventually("the link opens") { page.view.url?.path() == "/g" }
-        XCTAssertEqual(page.proxy.requests.filter { !$0.contains("/img") }.count, 8)
+        // The view has the address before the request is on its way.
+        await eventually("the link opens") {
+            page.view.url?.path() == "/g" && !page.view.isLoading && page.proxy.requests.contains { $0.hasSuffix("/g") }
+        }
+        let requests = page.proxy.requests
+        XCTAssertEqual(requests.filter { !$0.contains("/img") }.count, 8, "\(requests)")
     }
 
     // MARK: - Where the rules come from

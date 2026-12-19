@@ -36,6 +36,7 @@ final class BrowserHost {
 
     /// The seams tests and later parts replace.
     struct Parts {
+        /// Nil: `commands`.
         var handler: BrowserCommandHandler?
         /// Nil: the real one.
         var makeBoundary: ((BrowserInstance) -> BrowserBoundaryApplying)?
@@ -43,11 +44,16 @@ final class BrowserHost {
         var peerUID: @Sendable (Int32) -> uid_t? = BrowserSocketServer.peerUID
         var helloTimeout: TimeInterval = BrowserWire.helloTimeout
         var timing = Timing()
+        /// Counts the owner's pause at the wheel and the agent's wait for it.
+        var wheelClock: any Clock<Duration> = ContinuousClock()
+        /// nil leaves the pages without a window.
+        var placement: BrowserPlacement? = .shared
         /// Gets the number of a grant's cookies that were not valid, never a name.
         var onInvalidCookies: (Int) -> Void = { log.error("agent browser: cookies not installed, not valid: \($0)") }
     }
 
     let folders: BrowserGrantFolders
+    let commands = BrowserCommands()
 
     private let dbPath: String
     private let store: BrowserGrantStore
@@ -250,7 +256,8 @@ final class BrowserHost {
                 switch standing {
                 case .live: break
                 case .gone: close(key, .init(.closed, "the session or chat of this browser has ended"))
-                case .off: close(key, BrowserIdentity.refusal(.off, key) ?? .init(.off, "the agent browser is off"))
+                case .notBig, .off:
+                    if let refusal = BrowserIdentity.refusal(standing, key) { close(key, refusal) }
                 }
             }
             // An id in `open` was given out before the read; one that is not open
@@ -337,10 +344,7 @@ final class BrowserHost {
                 return .success(request.id, try await installGrant(request, on: try open(key)))
             default:
                 let instance = try open(key)
-                guard let handler = parts.handler else {
-                    throw BrowserWire.Failure(.badArgs, "unknown command \(request.cmd)")
-                }
-                return await handler.handle(request, on: instance)
+                return await (parts.handler ?? commands).handle(request, on: instance)
             }
         } catch {
             return .failure(request.id, Self.failure(error))
@@ -372,8 +376,9 @@ final class BrowserHost {
         guard server != nil else { throw BrowserWire.Failure(.closed, "Watchtower is quitting") }
         try Task.checkCancellation()
         if let instance = instances[key] { return instance }
-        let instance = BrowserInstance(key: key, clock: clock, makeDataStore: parts.makeDataStore)
+        let instance = BrowserInstance(key: key, clock: clock, wheelClock: parts.wheelClock, makeDataStore: parts.makeDataStore)
         instance.boundary = parts.makeBoundary?(instance) ?? BrowserBoundary(instance: instance, store: store, clock: clock)
+        instance.placement = parts.placement
         let id = instance.id
         instance.onCrashedAgain = { [weak self] in self?.crashed(key, id) }
         instances[key] = instance
@@ -498,6 +503,27 @@ struct BrowserCookie: Codable, Equatable, Sendable {
     /// A cookie domain's host: without the dot that means "and subdomains".
     static func host(_ domain: String) -> String {
         domain.hasPrefix(".") ? String(domain.dropFirst()) : domain
+    }
+
+    init(
+        name: String, value: String, domain: String, path: String, expires: Double, httpOnly: Bool, secure: Bool, sameSite: String
+    ) {
+        (self.name, self.value, self.domain, self.path) = (name, value, domain, path)
+        (self.expires, self.httpOnly, self.secure, self.sameSite) = (expires, httpOnly, secure, sameSite)
+    }
+
+    /// A cookie of the browser's jar, the other way round.
+    init(_ cookie: HTTPCookie) {
+        let sameSite = switch cookie.sameSitePolicy {
+        case .some(.sameSiteStrict): "Strict"
+        case .some(.sameSiteLax): "Lax"
+        default: "None"
+        }
+        self.init(
+            name: cookie.name, value: cookie.value, domain: cookie.domain, path: cookie.path,
+            expires: cookie.isSessionOnly ? -1 : cookie.expiresDate?.timeIntervalSince1970 ?? -1,
+            httpOnly: cookie.isHTTPOnly, secure: cookie.isSecure, sameSite: sameSite
+        )
     }
 
     var http: HTTPCookie? {
