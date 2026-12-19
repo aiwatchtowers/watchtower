@@ -122,7 +122,7 @@ This keeps an agent that was talked into running such a command from going ahead
 | `watchtower mcp` | Run the MCP server over stdio |
 | `watchtower mcp --connect <service>` | The [connect assistant](../features/connect-with-an-agent.md)'s tools for one service; runs only inside a connect run the app started, and alone (no other `mcp` flag) |
 | `watchtower tools` | Call the read-only data tools from the console |
-| `watchtower agents enable\|disable\|scan\|stats\|report` | [Agent analytics](../features/agent-analytics.md) |
+| `watchtower agents enable\|disable\|scan\|stats\|history\|report` | [Agent analytics](../features/agent-analytics.md) |
 | `watchtower coach status\|proposals\|accept\|decline\|rollback\|run` | [Agent coach](../features/agent-coach.md) |
 | `watchtower code index\|search` | Symbol index and text search for a workbench folder |
 
@@ -148,6 +148,20 @@ Commands for a [headless host](../features/headless-host.md): a Linux box or a M
 | `watchtower config set hub.relay_origin <origin>` | Point the hub at another relay (`https://host[:port]`); empty goes back to the build's own |
 
 `service install|uninstall` and the `hub` commands that change something are yours alone: a coding agent's shell is refused, and the terminal is the confirmation. The Desktop's **Confirm in Watchtower** commands above stay refused on Linux, where there is no app to confirm them.
+
+## Always-on host
+
+Commands for an [always-on host](../start/always-on-host.md). Add `--json` to `status`, `accounts`, `accept`, `signin` and `unlink` for scripts.
+
+| Command | What it does |
+|---|---|
+| `watchtower aoh link` | On the Pi: install the service, pair a phone and print the link code; `--no-pair` skips the phone |
+| `watchtower aoh accept` | On the Mac: link the host whose code you type; `--resume` finishes an interrupted link |
+| `watchtower aoh status` | Who holds the work and why the host is stuck; works with the hub off |
+| `watchtower aoh accounts` | Each account and Quick Connection with its id and its state on the host |
+| `watchtower aoh signin --provider google --account <id>` | Sign a Google account in on the host from the Mac; `--connection <id>` for a Quick Connection, `--ics [--label <name>]` for a calendar feed, `--no-open` to open the URL yourself |
+| `watchtower aoh llm set-key --provider claude\|codex` | On the host: store an API key for its AI runs |
+| `watchtower aoh unlink` | Remove the host; `--gone-for-good` deletes its copy on the relay at once |
 
 ## AI and usage
 

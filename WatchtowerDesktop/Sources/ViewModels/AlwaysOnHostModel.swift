@@ -55,7 +55,7 @@ final class AlwaysOnHostModel {
         var url: URL {
             switch self {
             case .setUpPi, .update, .fixClock: GuideLinks.url(path: "start/always-on-host.md", anchor: nil)
-            case .addKey, .setUpAI: GuideLinks.url(path: "connect/always-on-host-ai.md", anchor: nil)
+            case .addKey, .setUpAI: GuideLinks.url(path: "start/always-on-host-ai.md", anchor: nil)
             }
         }
     }

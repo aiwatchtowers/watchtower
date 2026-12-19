@@ -20,7 +20,7 @@ A headless host does less than the Mac app:
 
 - **No recordings.** It cannot transcribe, so your recordings stay on the phone.
 - **No clipboard fallback.** A line the session cannot take right now fails with a message instead of going to a clipboard.
-- **Only the workbenches.** Slack, Gmail, Jira and the other sources, digests and briefings are off.
+- **Only the workbenches.** Slack, Gmail, Jira and the other sources, digests and briefings are off. For those, set up an [always-on host](../start/always-on-host.md).
 - **Unencrypted on Linux.** A Linux box's database is not encrypted: keep its disk to yourself.
 - **Always away on Linux.** Work alerts always go to the phone. A Mac without the app sends them only while you are away from it.
 

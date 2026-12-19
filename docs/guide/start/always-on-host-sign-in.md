@@ -1,5 +1,7 @@
 # Sign an account in on the always-on host
 
+Relay isn't in the current version of Watchtower for iPhone, and an always-on host works only over Relay.
+
 Your always-on host keeps its own sign-ins: the Mac's tokens never travel to it. You sign a Google account, a Quick Connection or a calendar feed in for the host from your Mac, in the Mac's browser. Link the host first: [Set up an always-on host on a Raspberry Pi](always-on-host.md).
 
 ## Why use it
@@ -26,6 +28,20 @@ Slack, Jira, Linear, Outlook, IMAP and CalDAV accounts cannot be signed in on th
 
 ## Using it
 <!-- learn: none -->
+
+### Sign in from Settings
+<!-- learn
+id: always-on-host-sign-in
+title: Sign accounts in on the always-on host
+text: In **Settings → Mobile**, press **Sign In on the Host…** to give the host its own Google or Quick Connection.
+area: setup
+level: power
+kind: feature
+since: 0.34.0
+action: hotkey:settings
+-->
+
+On the Mac, open Settings → Mobile → **Always-on host**. Under **Accounts on the host** or **Quick Connections on the host**, click **Sign In on the Host…** and finish in the browser. Calendar feeds are added only with the command below.
 
 ### See what the host has
 
@@ -57,7 +73,7 @@ Run `watchtower aoh signin --ics --label "Team"` and paste the feed URL at the *
 - **"Google did not bind the token to the always-on host's key (dpop_unsupported); the account is not stored there".** Google did not give the host a token bound to it, so the host stored nothing. Run the sign-in again; if it fails the same way, that account works on the Mac only.
 - **"the server does not let the always-on host register its own client (registration_unsupported)".** That Quick Connection's server cannot give the host its own sign-in. It stays on the Mac only.
 - **"google account <id> syncs neither Calendar nor Gmail".** Turn on Gmail or Calendar for that account on the Mac first.
-- **An Inbox card "<connection> is not signed in on the always-on host".** An automation ran on the host and could not reach that connection. On the Mac, **Sign In on the Always-on Host** on the card opens Settings → Mobile; sign the account or Quick Connection in as above, then mark the card **Done**. On the iPhone the button is off: do it on the Mac. Each automation keeps one such card per connection, updated in place when it fails again. If the connection fails again after you mark it **Done**, the same card comes back unread.
+- **An Inbox card "<connection> is not signed in on the always-on host".** An automation ran on the host and could not reach that connection. On the Mac, **Sign In on the Always-on Host** on the card opens Settings → Mobile; click **Sign In on the Host…** next to the account or Quick Connection, then mark the card **Done**. On the iPhone the button is off: do it on the Mac. Each automation keeps one such card per connection, updated in place when it fails again. If the connection fails again after you mark it **Done**, the same card comes back unread.
 - **"provider "<name>" is not signed in on the always-on host yet".** Only Google, Quick Connections and calendar feeds can be signed in on the host.
 - **An account shows `revoked` in `aoh accounts`.** The host lost its grant. Run `aoh signin` for it again; the Mac's own sign-in is untouched.
 

@@ -1,6 +1,6 @@
 # Privacy
 
-Watchtower has no account, no cloud service and no analytics of its own. Three things leave your Mac: requests to the sources you connect (never to the pages their links point to), the text sent to your AI provider, and, only if you turn it on, encrypted data for your iPhone through your own iCloud. This page answers each in turn.
+Watchtower has no account, no cloud service and no analytics of its own. Three things leave your Mac: requests to the sources you connect (never to the pages their links point to), the text sent to your AI provider, and, only if you turn it on, encrypted data for your iPhone through your own iCloud. If you link an [always-on host](../start/always-on-host.md), your workspace also goes to that machine, end-to-end encrypted on the way. This page answers each in turn.
 
 ## What stays on your Mac
 
@@ -223,6 +223,7 @@ A [headless host](../features/headless-host.md) keeps the same promise: everythi
 - **No database encryption on Linux.** The database is a plain file: keep the box's disk to yourself.
 - **No organization policy on Linux.** A configuration profile exists only on macOS, so nothing is managed on a Linux host.
 - **The service holds no secret.** Its logs carry ids, counts and errors, as Watchtower's logs do on the Mac.
+- **An always-on host holds a copy of your workspace.** An [always-on host](../start/always-on-host.md) keeps its own sign-ins; no token is copied from the Mac. Watchtower does not encrypt its database with a key of its own, so keep the machine somewhere you trust, or encrypt its disk. Removing it erases its keys and sign-ins, not the data it synced.
 
 ## Related
 
