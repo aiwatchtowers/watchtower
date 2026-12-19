@@ -418,8 +418,8 @@ final class InboxCenter {
     /// `isResend`: this is another hub's `not_holder` press sent here (`resendNotHolder`): a second refusal settles
     /// here, never sent on again (one resend per press).
     /// Returns false when nothing was sent (the row busy, unknown or not delivered), and for a resend also when it
-    /// never reached the outbox (a local write failure), so a resend that found the holder's row so settles the
-    /// refusal on the hub that refused instead of dropping the press.
+    /// never reached the outbox (a local write failure) or was refused `not_holder` here too, so the refusal settles
+    /// on the hub that refused first instead of dropping the press.
     @discardableResult
     func press(_ request: @escaping @Sendable (String) -> ActRequest, isResend: Bool = false) async -> Bool {
         let probe = request("")
