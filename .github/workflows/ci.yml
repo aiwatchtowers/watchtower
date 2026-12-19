@@ -837,6 +837,24 @@ jobs:
           path: WatchtowerDesktop/.build
           key: ${{ steps.spm-key.outputs.key }}
 
+      # Two tests build Go programs from this checkout (CodeNavRealCLITests:
+      # `go build .`; SQLCipherInteropTests: `./internal/sqlcipher/cmd/interop`
+      # with CGO_ENABLED=1). Cold, they compile the CLI and the SQLCipher
+      # amalgamation inside the test shard: 108-173 s and 55-62 s on the
+      # cloud runner, enough to push shard 1 past its watchdog (#3235).
+      # Same packages, directory and cgo setting as the tests, so Go's build
+      # cache is warm when they run; the binaries are thrown away. On the Mac
+      # GOCACHE persists and this is nearly free.
+      - name: Warm Go build cache
+        timeout-minutes: 10
+        working-directory: .
+        env:
+          CGO_ENABLED: "1"
+        run: |
+          go build -o "$RUNNER_TEMP/warm-watchtower" .
+          go build -o "$RUNNER_TEMP/warm-interop" ./internal/sqlcipher/cmd/interop
+          rm -f "$RUNNER_TEMP/warm-watchtower" "$RUNNER_TEMP/warm-interop"
+
       # Three concurrent xctest processes (six on the Mac's 16 cores) over
       # round-robin slices of the test classes (see the script): serially the
       # suite took ~5 min (2026-10-13).

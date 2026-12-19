@@ -15,8 +15,9 @@
 # --skip-build, and concurrent ones fail on its lock ("no tests found").
 #
 # Every process runs under a watchdog (LANE_TIMEOUT seconds, default 600): a
-# hung one has its log printed — its last "started" line names the test — and
-# its process group killed, instead of the CI step timing out with no log.
+# lane still running then has its log printed, the summary names the test the
+# log shows unfinished (if any), and its process group is killed, instead of
+# the CI step timing out with no log.
 #
 # Usage: scripts/swift-test-sharded.sh [SHARDS]   (default 3; build first with
 # `swift build --build-tests`). Each process's log is printed in full
@@ -173,6 +174,30 @@ supervise() {
     done
 }
 
+# unfinished_tests <log>: the "started" lines of the tests (XCTest Test Case,
+# Swift Testing ◇ Test) that have no later passed/failed line, in start order.
+unfinished_tests() {
+    awk '
+        /^Test Case .* started/ {
+            k = $0; sub(/^Test Case \x27/, "", k); sub(/\x27 started.*/, "", k)
+            open[k] = NR; text[k] = $0
+        }
+        /^Test Case .* (passed|failed) \(/ {
+            k = $0; sub(/^Test Case \x27/, "", k); sub(/\x27 (passed|failed) \(.*/, "", k)
+            delete open[k]
+        }
+        /◇ Test .* started/ && !/◇ Test run started/ {
+            k = $0; sub(/^.*◇ Test /, "", k); sub(/ started.*/, "", k)
+            open[k] = NR; text[k] = $0
+        }
+        /(✔|✘) Test .* (passed|failed) after/ {
+            k = $0; sub(/^.*(✔|✘) Test /, "", k); sub(/ (passed|failed) after.*/, "", k)
+            delete open[k]
+        }
+        END { for (k in open) printf "%d\t%s\n", open[k], text[k] }
+    ' "$1" | sort -n | cut -f2-
+}
+
 # Appends what failed in lane $1 (exit $2) to the end-of-run summary: its
 # failing test lines, how it ended (the watchdog, a signal), and the last test
 # it started — or, when it never started one, its last lines. The CI log shows
@@ -180,27 +205,39 @@ supervise() {
 # stdout, after every log. scripts/tests/test-swift-test-sharded-summary.sh
 # runs it on fixture logs.
 summarize_failure() {
-    local log="$WORK/log$1" rc="$2" failed last
+    local log="$WORK/log$1" rc="$2" failed last open count
     echo "${names[$1]} (exit $rc):"
     # XCTest's assertion and "failed (" lines; Swift Testing's ✘ lines.
     failed="$(grep -aE ": error: -\[|^Test Case '.*' failed \(|✘ " "$log" || true)"
     if [[ -n $failed ]]; then
         printf '%s\n' "$failed" | sed 's/^/  /'
     fi
-    if [[ -e "$WORK/killed$1" ]]; then
-        echo "  hung past ${LANE_TIMEOUT}s, killed by the watchdog"
-    elif ((rc > 128)); then
-        echo "  killed by signal $((rc - 128))"
-    fi
     # XCTest's "Test Case/Suite … started", Swift Testing's "◇ Test … started"
     # (not its "◇ Test run started." banner, which names no test).
     last="$(grep -aE "^Test Case '.*' started|^Test Suite '.*' started|◇ Test .* started" "$log" |
         grep -av '◇ Test run started' | tail -n 1 || true)"
-    if [[ -n $last ]]; then
-        echo "  last started: $last"
-    else
+    if [[ -e "$WORK/killed$1" ]]; then
+        echo "  still running after ${LANE_TIMEOUT}s, killed by the watchdog"
+        # Tests the log shows started and not finished. Swift Testing runs
+        # tests concurrently, so more than one can be.
+        open="$(unfinished_tests "$log")"
+        count=0
+        if [[ -n $open ]]; then count="$(printf '%s\n' "$open" | wc -l | tr -d ' ')"; fi
+        if [[ $count -eq 0 && -n $last ]]; then
+            echo "  no test was running (the lane ran over budget or the process did not exit); last test finished: $(printf '%s\n' "$last" | tail -n 1)"
+        elif [[ $count -eq 1 ]]; then
+            echo "  running when killed: $open"
+        elif [[ $count -gt 1 ]]; then
+            echo "  running when killed ($count tests unfinished in the log), the latest started: $(printf '%s\n' "$open" | tail -n 1)"
+        fi
+    elif ((rc > 128)); then
+        echo "  killed by signal $((rc - 128))"
+    fi
+    if [[ -z $last ]]; then
         echo "  no test started; the lane's last lines:"
         tail -n 10 "$log" | sed 's/^/    /' || true
+    elif [[ ! -e "$WORK/killed$1" ]]; then
+        echo "  last started: $last"
     fi
 }
 
