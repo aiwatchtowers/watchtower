@@ -721,6 +721,9 @@ func (b *claudeBackend) spawnLocked() (*claudeProc, error) {
 	}()
 	go b.read(p, child.stdout)
 	b.proc = p
+	if p.forwards {
+		go b.replaceRefusing(p)
+	}
 	if b.catalog != nil {
 		b.watchers.Add(1)
 		go b.watchConnectors(p)
@@ -925,6 +928,11 @@ func (b *claudeBackend) Turn(ctx context.Context, c Command, emit func(Event)) e
 	b.tr.SetTurnContext(ctx)
 	b.curTurn.Store(c.TurnID)
 	b.tr.startTurn()
+	// A Stop of the last turn may still be letting its calls go: it must not
+	// stop this turn's.
+	if err := b.awaitInterrupt(ctx); err != nil {
+		return err
+	}
 	b.gate.resume()
 	b.active.Store(true)
 	defer b.active.Store(false)
@@ -1234,9 +1242,6 @@ func (b *claudeBackend) replayText(turnID string, current []Attachment) (string,
 // Turn has reached the child: the recorded flag then stops the message from
 // being sent at all (see send).
 func (b *claudeBackend) Cancel() error {
-	// A call waiting for the owner is denied and its row rejected (or
-	// expired, when approved but not yet claimed) before the interrupt.
-	b.gate.halt(false)
 	turn, _ := b.curTurn.Load().(string)
 	req, err := json.Marshal(map[string]any{
 		"type": "control_request", "request_id": "interrupt-" + turn,
@@ -1259,12 +1264,19 @@ func (b *claudeBackend) Cancel() error {
 		prev = p.interruptDone
 		done = make(chan struct{})
 		p.interruptDone = done
+		// Before the gate lets the waiting calls go: the CLI may report a
+		// denied call's helper, or the whole turn, as failed before the
+		// interrupt reaches it. Under b.mu, while the message is in flight:
+		// the mark never outlives this turn (startTurn clears it).
+		b.tr.MarkInterrupted()
 	}
 	b.mu.Unlock()
+	// A call waiting for the owner is denied and its row rejected (or
+	// expired, when approved but not yet claimed) before the interrupt.
+	b.gate.halt(false)
 	if done == nil {
 		return nil // nothing reached the child yet: send will not send it
 	}
-	b.tr.MarkInterrupted()
 	// The interrupt queues behind the message on writeLock, which may be stuck
 	// on a child that stopped reading, so it is written asynchronously; the
 	// grace timer below kills such a child, which also fails the writes. The

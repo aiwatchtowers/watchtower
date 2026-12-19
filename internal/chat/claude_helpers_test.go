@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
@@ -219,22 +220,30 @@ func TestClaudeTranslator_HelperKeysWithoutUUID(t *testing.T) {
 	assert.True(t, keys["u9:1"], "the block's own index: %v", keys)
 }
 
+// handBack is an Agent call's result as the CLI frames it.
+const handBack = "  <tools-used-before-summary>Read</tools-used-before-summary>\n  \n[Subagent hand-back] The text below is " +
+	"the final report of a subagent. The report follows:\n  Three lids.\n    One is red.\n\n  agentId: none\n" +
+	"agentId: atask01\n<usage>subagent_tokens: 100\ntool_uses: 1\nduration_ms: 100</usage>"
+
 func TestClaudeTranslator_HelperResultFallback(t *testing.T) {
 	said := helperLine("a1", "u1", "assistant", textBlock("Three lids."))
 	for name, tc := range map[string]struct {
 		lines             []string
 		status, res, errs string
 	}{
-		"summary":             {[]string{said, taskEnded("a1", "completed", "Final."), agentResultLine("a1", "raw", false)}, HelperDone, "Final.", ""},
-		"last text":           {[]string{said, taskEnded("a1", "completed", ""), agentResultLine("a1", "raw", false)}, HelperDone, "Three lids.", ""},
-		"the call's result":   {[]string{taskEnded("a1", "completed", ""), agentResultLine("a1", "raw", false)}, HelperDone, "raw", ""},
-		"no result at all":    {[]string{taskEnded("a1", "completed", ""), lnResultOK}, HelperDone, "", ""},
-		"no notification":     {[]string{said, agentResultLine("a1", "raw", false)}, HelperDone, "Three lids.", ""},
-		"the call failed":     {[]string{said, agentResultLine("a1", "API error", true)}, HelperFailed, "Three lids.", "API error"},
-		"the helper failed":   {[]string{said, taskEnded("a1", "failed", "API error")}, HelperFailed, "Three lids.", "API error"},
-		"failed, no reason":   {[]string{taskEnded("a1", "failed", "")}, HelperFailed, "", "the helper failed"},
-		"stopped by the chat": {[]string{said, taskEnded("a1", "stopped", "")}, HelperStopped, "Three lids.", ""},
-		"unknown status":      {[]string{taskEnded("a1", "exploded", "")}, HelperFailed, "", "the helper failed"},
+		"summary":                     {[]string{said, taskEnded("a1", "completed", "Final."), agentResultLine("a1", "raw", false)}, HelperDone, "Final.", ""},
+		"last text":                   {[]string{said, taskEnded("a1", "completed", ""), agentResultLine("a1", "raw", false)}, HelperDone, "Three lids.", ""},
+		"the call's result":           {[]string{taskEnded("a1", "completed", ""), agentResultLine("a1", "raw", false)}, HelperDone, "raw", ""},
+		"no result at all":            {[]string{taskEnded("a1", "completed", ""), lnResultOK}, HelperDone, "", ""},
+		"no notification":             {[]string{said, agentResultLine("a1", "raw", false)}, HelperDone, "Three lids.", ""},
+		"the call failed":             {[]string{said, agentResultLine("a1", "API error", true)}, HelperFailed, "Three lids.", "API error"},
+		"the helper failed":           {[]string{said, taskEnded("a1", "failed", "API error")}, HelperFailed, "Three lids.", "API error"},
+		"failed, no reason":           {[]string{taskEnded("a1", "failed", "")}, HelperFailed, "", "the helper failed"},
+		"stopped by the chat":         {[]string{said, taskEnded("a1", "stopped", "")}, HelperStopped, "Three lids.", ""},
+		"the call's report":           {[]string{taskEnded("a1", "completed", ""), agentResultLine("a1", handBack, false)}, HelperDone, "Three lids.\n  One is red.\n\nagentId: none", ""},
+		"a report cut to its trailer": {[]string{agentResultLine("a1", "Three lids.\nagentId: atask01\n<usage>subagent_tokens: 100\ntool_uses: 1</usage>", false)}, HelperDone, "Three lids.", ""},
+		"a report that says usage":    {[]string{agentResultLine("a1", "Write <usage> first", false)}, HelperDone, "Write <usage> first", ""},
+		"unknown status":              {[]string{taskEnded("a1", "exploded", "")}, HelperFailed, "", "the helper failed"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			lines := append(append(agentStartLines("a1", "x"), taskStarted("a1", "x")), tc.lines...)
@@ -249,12 +258,19 @@ func TestClaudeTranslator_HelperResultFallback(t *testing.T) {
 // its call's result, not its own.
 func TestClaudeTranslator_BackgroundHelperOutlivesItsCall(t *testing.T) {
 	started := taskLine("task_started", "a1", map[string]any{"task_type": "local_agent", "is_backgrounded": true})
-	lines := append(agentStartLines("a1", "x"), started, agentResultLine("a1", "Async agent launched", false))
-	tr := NewClaudeTranslator(fixedTurn("t1"))
-	assert.Empty(t, ofType(feedAll(t, tr, lines...), EventHelperEnd, ""))
-	evs := feedAll(t, tr, taskEnded("a1", "completed", "Found."))
-	require.Equal(t, []string{EventHelperEnd}, types(evs))
-	assert.Equal(t, "Found.", evs[0].Summary)
+	unmarked := taskLine("task_started", "a1", map[string]any{"task_type": "local_agent"})
+	for name, lines := range map[string][]string{
+		"marked":   {started, agentResultLine("a1", "Async agent launched", false)},
+		"unmarked": {unmarked, agentResultLine("a1", "\n  Async agent launched successfully.", false)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tr := NewClaudeTranslator(fixedTurn("t1"))
+			assert.Empty(t, ofType(feedAll(t, tr, append(agentStartLines("a1", "x"), lines...)...), EventHelperEnd, ""))
+			evs := feedAll(t, tr, taskEnded("a1", "completed", "Found."))
+			require.Equal(t, []string{EventHelperEnd}, types(evs))
+			assert.Equal(t, "Found.", evs[0].Summary)
+		})
+	}
 }
 
 // A turn that ended by itself fails a helper without an end; an interrupted
@@ -281,6 +297,16 @@ func TestClaudeTranslator_TurnEndClosesHelpers(t *testing.T) {
 		evs := feedAll(t, tr, taskEnded("a1", "stopped", ""), agentResultLine("a1", "interrupted by the user", true), interrupted)
 		assert.Empty(t, ofType(evs, EventHelperEnd, ""))
 		assert.Equal(t, StatusInterrupted, evs[len(evs)-1].Status)
+	})
+	t.Run("interrupted, with texts dropped since the last event", func(t *testing.T) {
+		tr := NewClaudeTranslator(fixedTurn("t1"))
+		feedAll(t, tr, taskStarted("a1", "x"), helperLine("a1", "u1", "assistant", textBlock(strings.Repeat("a", maxHelperText))),
+			helperLine("a1", "u2", "assistant", textBlock("b")), helperLine("a1", "u3", "assistant", textBlock("c")))
+		tr.MarkInterrupted()
+		evs := feedAll(t, tr, interrupted)
+		require.Equal(t, []string{EventHelperStart, EventUsage, EventTurnDone}, types(evs), "the start again: the store keeps the highest count")
+		assert.Equal(t, 2, evs[0].Dropped)
+		assert.Equal(t, "Explore", evs[0].HelperType)
 	})
 	t.Run("a finished helper of an interrupted turn", func(t *testing.T) {
 		tr := NewClaudeTranslator(fixedTurn("t1"))
@@ -434,7 +460,8 @@ func TestClaudeTranslator_HelperLimits(t *testing.T) {
 		tr := begin(t)
 		require.Len(t, say(t, tr, 1, strings.Repeat("a", maxHelperText-2)), 1)
 		require.Len(t, say(t, tr, 2, "bb"), 1, "exactly the limit passes")
-		assert.Zero(t, end(t, tr, "ok").Dropped)
+		overLimitTool(t, tr, 1) // nothing is left for a call's arguments
+		assert.Equal(t, 1, end(t, tr, "ok").Dropped)
 	})
 	t.Run("text cut before a letter", func(t *testing.T) {
 		tr := begin(t)
@@ -454,5 +481,110 @@ func TestClaudeTranslator_HelperLimits(t *testing.T) {
 			assert.Len(t, s, maxHelperTask-1)
 			assert.True(t, utf8.ValidString(s))
 		}
+	})
+}
+
+// helperGateFake is a chat whose helper's call waits for the owner.
+func helperGateFake(t *testing.T) *gateFixture {
+	fx := gateFake(t, gmailSend("r1", "tu1"))
+	fx.opts.Env = append(fx.opts.Env, "FAKE_GATE_HELPER=yes")
+	return fx
+}
+
+// The owner's Stop denies the helper's waiting call first, and the CLI
+// reports the helper failed before the interrupt reaches it: still no
+// helper_end, the store ends the helper. The next turn is its own.
+func TestClaudeBackend_StopWhileAHelperWaits(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		fx := helperGateFake(t)
+		b := NewClaudeBackend(fx.opts).(*claudeBackend)
+		// The CLI answers the deny while the Stop still waits for the calls.
+		b.gate.haltedHook = synctest.Wait
+		written := make(chan struct{})
+		b.writeInterrupt = func(p *claudeProc, line []byte) error {
+			defer close(written)
+			return p.write(line)
+		}
+		_, err := b.Start(t.Context())
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = b.Close() })
+		waiting := make(chan struct{})
+		turn := func(id string) <-chan []Event {
+			out := make(chan []Event, 1)
+			go func() {
+				var evs []Event
+				assert.NoError(t, b.Turn(t.Context(), Command{TurnID: id, Text: "send"}, func(e Event) {
+					if evs = append(evs, e); e.Type == EventToolWait {
+						close(waiting)
+					}
+				}))
+				out <- evs
+			}()
+			return out
+		}
+		first := turn("t1")
+		<-waiting
+		synctest.Wait()
+		require.NoError(t, b.Cancel())
+		evs := <-first
+		assert.Len(t, ofType(evs, EventHelperStart, "a1"), 1)
+		assert.Empty(t, ofType(evs, EventHelperEnd, ""))
+		assert.Equal(t, StatusInterrupted, evs[len(evs)-1].Status)
+
+		evs = <-turn("t2")
+		assert.Equal(t, EventError, evs[len(evs)-1].Type, "t2 failed by itself")
+		<-written
+		stdin := readStdin(t, fx)
+		deny, interrupt := strings.Index(stdin, `"behavior":"deny"`), strings.Index(stdin, `"subtype":"interrupt"`)
+		assert.True(t, deny >= 0 && interrupt > deny, "the interrupt is written after the deny")
+	})
+}
+
+// A Stop that lands when the turn has just ended by itself marks nothing in
+// the next turn.
+func TestClaudeBackend_StopAtTheTurnsEndStaysInIt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		opts, _ := fakeClaude(t, "error_always")
+		b := NewClaudeBackend(opts).(*claudeBackend)
+		_, err := b.Start(t.Context())
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = b.Close() })
+		turn := func(id string, stop bool) (last Event) {
+			require.NoError(t, b.Turn(t.Context(), Command{TurnID: id, Text: "x"}, func(e Event) {
+				if last = e; stop && isTerminal(e) {
+					require.NoError(t, b.Cancel())
+					assert.True(t, b.tr.interrupted, "the Stop came in time to be marked")
+				}
+			}))
+			return last
+		}
+		assert.Equal(t, EventError, turn("t1", true).Type)
+		assert.Equal(t, EventError, turn("t2", false).Type)
+
+		require.NoError(t, b.Cancel())
+		assert.False(t, b.tr.interrupted, "no turn at the child, nothing to mark")
+	})
+}
+
+// A Stop still letting the waiting calls go holds the next turn back: it
+// must not stop that turn's calls.
+func TestClaudeBackend_LateHaltStaysInItsTurn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		fx := gateFake(t)
+		b := NewClaudeBackend(fx.opts).(*claudeBackend)
+		_, err := b.Start(t.Context())
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = b.Close() })
+		written := make(chan struct{})
+		b.proc.interruptDone = written // a Stop of the last turn, still at work
+		done := make(chan error, 1)
+		go func() { done <- b.Turn(t.Context(), Command{TurnID: "t2", Text: "x"}, func(Event) {}) }()
+		synctest.Wait()
+		b.gate.halt(false)
+		close(written)
+		require.NoError(t, <-done)
+		b.gate.mu.Lock()
+		defer b.gate.mu.Unlock()
+		assert.False(t, b.gate.halted)
 	})
 }

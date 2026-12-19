@@ -144,7 +144,65 @@ func TestClaudeBackend_NoForwardFlag(t *testing.T) {
 		})
 	})
 	t.Run("without the option the refusal is never read", func(t *testing.T) {
-		assert.False(t, forwardRejected(&claudeProc{}))
+		for _, forwards := range []bool{false, true} {
+			p := &claudeProc{forwards: forwards, binary: cliBinary{path: filepath.Join(t.TempDir(), "claude")},
+				errDone: make(chan struct{}), stderr: &boundedBuffer{limit: 1 << 10}}
+			close(p.errDone)
+			_, err := p.stderr.Write([]byte("error: unknown option '" + forwardFlag + "'"))
+			require.NoError(t, err)
+			assert.Equal(t, forwards, forwardRejected(p))
+			assert.Equal(t, forwards, noForwardFlag.has(p.binary))
+		}
+	})
+}
+
+// The idle child that refuses the flag is replaced at once, so the warm
+// start and the connector list do not wait for the first message.
+func TestClaudeBackend_NoForwardFlagIdle(t *testing.T) {
+	start := func(t *testing.T) (*claudeBackend, fakeFiles) {
+		opts, f := fakeClaude(t, "no_forward_flag")
+		opts.ForwardHelpers = true
+		b := NewClaudeBackend(opts).(*claudeBackend)
+		_, err := b.Start(t.Context())
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = b.Close() })
+		return b, f
+	}
+	t.Run("restarted before any message", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			b, f := start(t)
+			synctest.Wait()
+			assert.Equal(t, []bool{true, false}, forwardRuns(t, f))
+			assert.True(t, f.cli.last().alive())
+			var last Event
+			require.NoError(t, b.Turn(t.Context(), Command{TurnID: "t1", Text: "x"}, func(e Event) { last = e }))
+			assert.Equal(t, StatusComplete, last.Status)
+			assert.Len(t, f.cli.children(), 2, "the turn runs on the warm child")
+		})
+	})
+	t.Run("not after Close", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			b, f := start(t)
+			b.mu.Lock()
+			b.closed = true // Close came first
+			b.mu.Unlock()
+			synctest.Wait()
+			assert.False(t, f.cli.last().alive())
+			assert.Len(t, f.cli.children(), 1)
+		})
+	})
+	t.Run("another early exit is left to the turn", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			opts, f := fakeClaude(t, "normal")
+			opts.ForwardHelpers = true
+			b := NewClaudeBackend(opts).(*claudeBackend)
+			_, err := b.Start(t.Context())
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = b.Close() })
+			f.cli.last().kill()
+			synctest.Wait()
+			assert.Len(t, f.cli.children(), 1)
+		})
 	})
 }
 

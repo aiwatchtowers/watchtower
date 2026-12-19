@@ -366,6 +366,42 @@ func (k *fakeChild) gateTurn() bool {
 	return true
 }
 
+// helperGateTurn is a gate turn ($FAKE_GATE_HELPER, Go only) whose waiting
+// call is a helper's: on its deny the helper, its Agent call and the turn
+// fail. Every later turn fails by itself.
+func (k *fakeChild) helperGateTurn(n int) {
+	failed := strings.Replace(fakeResultInterrupted, `"session_id"`, `"errors":["tool denied"],"session_id"`, 1)
+	if n > 1 {
+		k.out(failed)
+		return
+	}
+	data, _ := os.ReadFile(k.env["FAKE_CLAUDE_GATE_REQUESTS"])
+	req := strings.TrimSpace(string(data))
+	call := fakeField(req, "tool_use_id")
+	for _, line := range append(agentStartLines("a1", "Send a note"), taskStarted("a1", "Send a note"),
+		helperLine("a1", "u1", "assistant", useBlock(call, fakeField(req, "tool_name"), map[string]any{})), req) {
+		k.out(line)
+	}
+	for {
+		line, ok := k.readLine()
+		switch {
+		case !ok:
+			return
+		case strings.Contains(line, `"subtype":"mcp_status"`):
+			k.mcpStatusAnswer(line) // the gate may read the connectors first
+		case strings.Contains(line, `"subtype":"interrupt"`):
+			k.out(fakeResultInterrupted)
+			return
+		case strings.Contains(line, `"behavior":"deny"`):
+			k.out(helperLine("a1", "u2", "user", resultBlock(call, "denied", true)))
+			k.out(taskEnded("a1", "failed", "tool denied"))
+			k.out(agentResultLine("a1", "tool denied", true))
+			k.out(failed)
+			return
+		}
+	}
+}
+
 func (k *fakeChild) reply(text string) {
 	k.out(`{"type":"stream_event","event":{"type":"message_start","message":{"model":"fake-model"}}}`)
 	if k.mode == "internal_tool" {
@@ -502,6 +538,10 @@ func (k *fakeChild) userTurn(n int, open *bool) {
 		k.out(`{"type":"result","subtype":"error_during_execution","is_error":true,"result":"quota exhausted","error":{"type":"usage_limit_reached"},"usage":{` + tokens + `}}`)
 		return
 	case "gate":
+		if k.env["FAKE_GATE_HELPER"] != "" {
+			k.helperGateTurn(n)
+			return
+		}
 		if k.gateTurn() {
 			k.reply("turn " + strconv.Itoa(n))
 		}

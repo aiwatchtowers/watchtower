@@ -39,10 +39,11 @@ type helper struct {
 	named bool
 	// background marks a helper that outlives its Agent call.
 	background bool
-	// events and textBytes are what was passed on; full is set once a text
-	// met the limit; dropped counts what was not passed on.
-	events, textBytes, dropped int
-	full                       bool
+	// events and textBytes are what was passed on; full is set once its
+	// texts reached the limit; dropped counts what was not passed on, told
+	// is the count its last event carried.
+	events, textBytes, dropped, told int
+	full                             bool
 	// lastText is its latest text (kept or not): the fallback result.
 	lastText string
 	open     map[string]helperStep // by tool_use id
@@ -160,6 +161,7 @@ func (t *ClaudeTranslator) nameAgent(h *helper, agentID string) {
 // every one.
 func (t *ClaudeTranslator) helperEvent(h *helper, e Event) Event {
 	e.TurnID, e.HelperID, e.Dropped = t.turnID(), h.id, h.dropped
+	h.told = h.dropped
 	return e
 }
 
@@ -244,22 +246,52 @@ func (t *ClaudeTranslator) helperNotified(in claudeHelperLine) []Event {
 // helper that had no notice of its own. Nil for any other call.
 func (t *ClaudeTranslator) helperCallResult(id, text string, isError bool) []Event {
 	h := t.helpers[id]
-	switch {
-	case h == nil || h.ended:
+	if h == nil || h.ended {
 		return nil
+	}
+	launched := strings.HasPrefix(strings.TrimSpace(text), backgroundLaunchPrefix)
+	text = handBackReport(text)
+	switch {
 	case isError && t.interrupted:
 		return nil // the store decides (see endHelpers)
 	case isError:
 		return []Event{t.failHelper(h, text)}
 	case h.resultPending:
 		return []Event{t.endHelper(h, HelperDone, text, "")}
-	case h.background || strings.HasPrefix(text, backgroundLaunchPrefix):
+	case h.background || launched:
 		return nil
 	case h.lastText != "":
 		return []Event{t.endHelper(h, HelperDone, h.lastText, "")}
 	default:
 		return []Event{t.endHelper(h, HelperDone, text, "")}
 	}
+}
+
+// handBackReport is the helper's own report in the result of its Agent call:
+// the CLI frames it (a "[Subagent hand-back]" line, the report indented by
+// two spaces) and adds the agent's id and a <usage> block for the model. A
+// text without the frame loses only that trailer.
+func handBackReport(text string) string {
+	lines := strings.Split(text, "\n")
+	if i := slices.IndexFunc(lines, func(l string) bool { return strings.HasPrefix(l, "[Subagent hand-back]") }); i >= 0 {
+		var report []string
+		for _, l := range lines[i+1:] {
+			body, indented := strings.CutPrefix(l, "  ")
+			if !indented && strings.TrimSpace(l) != "" {
+				break // the trailer: every line of the report is indented
+			}
+			report = append(report, body)
+		}
+		return strings.TrimSpace(strings.Join(report, "\n"))
+	}
+	text = strings.TrimSpace(text)
+	if i := strings.LastIndex("\n"+text, "\n<usage>"); i >= 0 && strings.HasSuffix(text, "</usage>") {
+		text = strings.TrimSpace(text[:i])
+	}
+	if i := strings.LastIndex("\n"+text, "\nagentId: "); i >= 0 && !strings.Contains(text[i:], "\n") {
+		text = strings.TrimSpace(text[:i])
+	}
+	return text
 }
 
 func (t *ClaudeTranslator) failHelper(h *helper, reason string) Event {
@@ -278,7 +310,8 @@ func (t *ClaudeTranslator) endHelper(h *helper, status, result, reason string) E
 // endHelpers ends the helpers the turn's end left without one, and forgets
 // them all. An interrupted turn announces none of them: the owner's Stop and
 // a closing session interrupt the CLI alike, and only the store knows which
-// it was (it ends them `stopped` or `failed` with the turn).
+// it was (it ends them `stopped` or `failed` with the turn). One whose last
+// event came before its last dropped text is started again, for the count.
 func (t *ClaudeTranslator) endHelpers(interrupted bool) []Event {
 	var events []Event
 	for _, id := range slices.Sorted(maps.Keys(t.helpers)) {
@@ -288,6 +321,8 @@ func (t *ClaudeTranslator) endHelpers(interrupted bool) []Event {
 			events = append(events, t.endHelper(h, HelperDone, "", ""))
 		case !interrupted:
 			events = append(events, t.endHelper(h, HelperFailed, h.lastText, helperDidNotFinish))
+		case h.dropped > h.told:
+			events = append(events, t.announce(h))
 		}
 	}
 	t.forgetHelpers()
@@ -392,6 +427,7 @@ func (t *ClaudeTranslator) helperText(h *helper, key, text string) []Event {
 	}
 	h.events++
 	h.textBytes += len(text)
+	h.full = h.full || h.textBytes >= maxHelperText
 	return []Event{t.helperEvent(h, Event{Type: EventHelperText, EventKey: key, Text: text})}
 }
 

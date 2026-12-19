@@ -519,8 +519,9 @@ func readToolResult(c claudeContent, call toolCall, name string) (Event, toolRes
 	return Event{Type: EventToolEnd, ID: c.ToolUseID, OK: &ok, Summary: summary, Sources: sources}, res
 }
 
-// result ends the turn: the helpers still running, its usage event (the split from tokens, the ledger
-// call's numbers, when the line carries usage), then turn_done or error.
+// result ends the turn: the helpers still running, its usage event (the
+// split from tokens, the ledger call's numbers, when the line carries usage),
+// then turn_done or error.
 func (t *ClaudeTranslator) result(l claudeLine, tokens llmusage.Tokens) []Event {
 	turnID := t.turnID()
 	interrupted := t.interrupted

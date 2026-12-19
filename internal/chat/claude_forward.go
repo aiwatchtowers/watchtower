@@ -1,6 +1,7 @@
 package chat
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"strings"
@@ -71,4 +72,24 @@ func forwardRejected(p *claudeProc) bool {
 	}
 	noForwardFlag.add(p.binary)
 	return true
+}
+
+// replaceRefusing waits for p's end and, when p refused forwardHelpersFlag
+// with no message sent to it, starts its replacement at once: the warm start
+// and the connector list do not wait for the first message. A turn that got
+// to p first starts its own (attemptTurn).
+func (b *claudeBackend) replaceRefusing(p *claudeProc) {
+	<-p.exited
+	sweep(p)
+	waitClosed(p.outDone, exitedOutputWait) // its first line, if any, is read
+	waitClosed(p.errDone, 500*time.Millisecond)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed || b.proc != p || p.served || !forwardRejected(p) {
+		return
+	}
+	if _, err := b.spawnLocked(); err != nil {
+		// The next message tries again and reports it.
+		fmt.Fprintf(b.warn(), "chat: restarting claude without %s: %v\n", forwardHelpersFlag, err)
+	}
 }
