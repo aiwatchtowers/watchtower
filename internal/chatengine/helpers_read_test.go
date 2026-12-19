@@ -253,11 +253,12 @@ func TestChatHelper_Pages(t *testing.T) {
 	other := newConversation(t, d)
 	embedded, answer := editAnswer(t, d, "complete")
 	mustExec(t, d, `UPDATE chat_conversations SET context_type = 'meeting', context_id = '7' WHERE id = ?`, embedded)
+	embeddedHelper := addHelper(t, d, answer, 0, "done")
 	for name, bad := range map[string]map[string]any{
 		"another chat's helper": {"conversation_id": other, "helper_id": helper},
-		"an unknown helper":     {"conversation_id": conv, "helper_id": helper + 1},
+		"an unknown helper":     {"conversation_id": conv, "helper_id": helper + 1000},
 		"an unknown chat":       {"conversation_id": embedded + 1, "helper_id": helper},
-		"an embedded chat's":    {"conversation_id": embedded, "helper_id": addHelper(t, d, answer, 0, "done")},
+		"an embedded chat's":    {"conversation_id": embedded, "helper_id": embeddedHelper},
 	} {
 		_, err := call(bad)
 		require.Error(t, err, name)

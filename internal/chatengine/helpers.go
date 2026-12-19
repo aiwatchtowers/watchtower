@@ -207,12 +207,23 @@ func chatFeedHelperSourcesTx(ctx context.Context, tx *sql.Tx, in string, args []
 }
 
 // DropHelperSources takes the helpers' sources out of m's sources part (the
-// hub's fit: they go before anything else does); false with none.
+// hub's fit: a source never costs a message its place); false with none.
 func (m *FeedMessage) DropHelperSources() bool {
 	if len(m.helperSources) == 0 {
 		return false
 	}
 	m.helperSources = nil
+	m.RefitParts()
+	return true
+}
+
+// TakeHelperSources puts the helpers' sources of whole, the same message
+// before a cut, back into m's sources part; false with none.
+func (m *FeedMessage) TakeHelperSources(whole FeedMessage) bool {
+	if len(whole.helperSources) == 0 {
+		return false
+	}
+	m.helperSources = whole.helperSources
 	m.RefitParts()
 	return true
 }
@@ -238,7 +249,9 @@ func WithoutHelpers(msgs []FeedMessage) []FeedMessage {
 // next_seq of its last page), and replaces its events by seq. So it gets
 // every event that is new and every one that has changed since. It asks when
 // the helper's rev changes: a helper that ended with steps that never got a
-// result keeps its rev, and is not read again. Without after_seq, or with -1,
+// result keeps its rev, and is not read again. That rule is for a new read
+// after rev changes: while has_more is true, the client continues from
+// next_seq. Without after_seq, or with -1,
 // the page starts at the first event, whose seq is 0.
 func (e *Engine) opHelper(ctx context.Context, params json.RawMessage, _ Client) (any, error) {
 	var p struct {
