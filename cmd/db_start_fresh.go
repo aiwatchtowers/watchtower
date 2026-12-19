@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -33,7 +34,7 @@ dbkey.recovery, dbkey.dev) are renamed to <name>.unreadable-<UTC time> in the sa
 (a -wal/-shm file to <main>.unreadable-<UTC time>-wal/-shm, so it stays with its database).
 Nothing is deleted: the set-aside database still opens later with its key or
 its recovery phrase. Watchtower then starts empty. A run stopped part-way
-is finished by running it again.
+is finished by running it again, under the stopped run's time.
 
 Refused under an AI agent, while the background sync runs, and for a
 database that opens, is locked until the first login, or belongs to the
@@ -149,7 +150,96 @@ func startFresh() ([]string, error) {
 		return nil, err
 	}
 	startFreshLockedHook()
-	return setAsideWorkspace(dir, startFreshNow().UTC().Format(dbkey.SetAsideStampLayout))
+	stamp, err := startFreshSetAsideStamp(dir)
+	if err != nil {
+		return nil, setAsideFailed(nil, err)
+	}
+	return setAsideWorkspace(dir, stamp)
+}
+
+// startFreshSetAsideStamp is the stamp this run sets files aside under. A
+// run stopped part-way left some startFreshFiles under its stamp S and
+// watchtower.db (renamed last) in place, so there is no
+// watchtower.db.unreadable-S; the re-run reuses that S, so watchtower.db
+// lands beside its -wal/-shm and the key files that open it (SQLite pairs a
+// WAL with its main file by name). The newest such S wins; one under which
+// a file still to rename would meet an existing name (another set-aside
+// that happens to share the stamp) is skipped. With none, the stamp is now.
+func startFreshSetAsideStamp(dir string) (string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return "", err
+	}
+	seen := map[string]bool{}
+	for _, e := range entries {
+		for _, name := range startFreshFiles {
+			if s, ok := setAsideStampOf(name, e.Name()); ok {
+				seen[s] = true
+			}
+		}
+	}
+	stamps := make([]string, 0, len(seen))
+	for s := range seen {
+		stamps = append(stamps, s)
+	}
+	sort.Sort(sort.Reverse(sort.StringSlice(stamps)))
+	for _, s := range stamps {
+		ok, err := unfinishedStamp(dir, s)
+		if err != nil {
+			return "", err
+		}
+		if ok {
+			return s, nil
+		}
+	}
+	return startFreshNow().UTC().Format(dbkey.SetAsideStampLayout), nil
+}
+
+// setAsideStampOf is the stamp of entry when entry is name's set-aside name.
+func setAsideStampOf(name, entry string) (string, bool) {
+	prefix, suffix, _ := strings.Cut(dbkey.SetAsideName(name, "\x00"), "\x00")
+	rest, ok := strings.CutPrefix(entry, prefix)
+	if !ok {
+		return "", false
+	}
+	stamp, ok := strings.CutSuffix(rest, suffix)
+	if !ok {
+		return "", false
+	}
+	if _, err := time.Parse(dbkey.SetAsideStampLayout, stamp); err != nil {
+		return "", false
+	}
+	return stamp, true
+}
+
+// unfinishedStamp reports whether a run under stamp stopped part-way
+// (watchtower.db not set aside under it) and every file still in place can
+// take its set-aside name under it.
+func unfinishedStamp(dir, stamp string) (bool, error) {
+	for _, name := range startFreshFiles {
+		taken, err := lstatExists(filepath.Join(dir, dbkey.SetAsideName(name, stamp)))
+		if err != nil || (taken && name == "watchtower.db") {
+			return false, err
+		}
+		if !taken {
+			continue
+		}
+		live, err := lstatExists(filepath.Join(dir, name))
+		if err != nil || live {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+// lstatExists reports whether path exists; an error other than not-exist is
+// returned.
+func lstatExists(path string) (bool, error) {
+	_, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // startFreshLockedHook runs with the lock held, before the renames; a seam
