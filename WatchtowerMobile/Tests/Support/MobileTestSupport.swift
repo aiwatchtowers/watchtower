@@ -141,6 +141,17 @@ extension XCTestCase {
         }
     }
 
+    /// Ends `session` before a test opens another one on the same replica,
+    /// in the order of `AppRoot.performRouteMove`. `stop()` alone leaves its
+    /// background writes running, and the replica has no busy timeout: a
+    /// write of the new session then fails with "database is locked".
+    @MainActor
+    func endBeforeReopening(_ session: HubSession) async {
+        await session.waitForFetches()
+        await session.shutDown()
+        session.closeDatabases()
+    }
+
     /// `reader` was closed (#216): a read fails as on a closed connection,
     /// not with the disk I/O error of one left open on deleted files.
     func assertClosed(_ reader: (any DatabaseReader)?, file: StaticString = #filePath, line: UInt = #line) {

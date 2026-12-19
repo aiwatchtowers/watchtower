@@ -881,13 +881,9 @@ final class SettingsWiringTests: XCTestCase {
         )
         await root.env.noteNotificationPermission(.authorized)
         await spyX.untilSaves(1)
-        // The fresh session opens the same files: the old one ends its work and closes them first, as a route move does
-        // (`AppRoot.performRouteMove`). Still writing, it fails the fresh one's record with "database is locked", and
-        // only a return to the foreground writes that again.
-        let old = try XCTUnwrap(root.env.session(TestHub.home))
-        await old.waitForFetches()
-        await old.shutDown()
-        old.closeDatabases()
+        // The fresh session opens the same files. A record write that fails on a lock held by the old session is
+        // tried again only on a return to the foreground, which never comes here.
+        await endBeforeReopening(try XCTUnwrap(root.env.session(TestHub.home)))
         root.env.dropSession(TestHub.home)
         await root.env.noteNotificationPermission(.denied)
         let other = try XCTUnwrap(root.env.session(TestHub.acme))
