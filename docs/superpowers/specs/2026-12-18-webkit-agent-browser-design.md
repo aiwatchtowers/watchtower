@@ -77,7 +77,7 @@ Desktop re-checks the key on hello: the session row exists and is live (or the c
 
 Threat model (S4): this stops an agent from using another session's browser by mistake and keeps every page inside its own grant. It does not stop a hostile process of the same macOS user: such a process can read other processes' environment and could also drive the owner's own browsers. The same holds for every `watchtower` command today. No token is added, because a token in the environment would be readable the same way.
 
-> **Amended during implementation (#3215, Task 13):** `ResolveKey` takes the terminal session first and the chat second. A session id counts only when the cwd lies in a live folder of that session's workbench; a chat id counts only when the cwd is that chat's own folder (or its workbench's). So a chat run that also has a session id in its environment resolves to the chat when the cwd is the chat's folder, and an agent in a session folder gets the session. A chat with a context type has no browser. The browser works in workbench sessions (terminal and chat mode) and in the main chat only.
+> **Amended during implementation (#3215, Task 13):** `ResolveKey` takes the terminal session first and the chat second. A session id counts only when the cwd lies in a live folder of that session's workbench; a chat id counts only when the cwd is that chat's own folder (or its workbench's). So the session wins whenever its id passes that folder check, also for a chat that runs in the workbench's own folder; the chat key is used only when the session id is missing or fails the check. A chat with a context type has no browser. The browser works in workbench sessions (terminal and chat mode) and in the main chat only.
 
 ## 5. Grants (BROWSER-01, BROWSER-04)
 

@@ -41,9 +41,9 @@ replaces: [agent-browser]
 3. To step in, click in the page or press **Take over**. The line turns to "You are using the browser · the agent waits". Press **Give back to agent** when done; after two minutes without your input the agent gets it back by itself.
 4. **Stop** closes the page and ends the agent's access at once. The next run asks again.
 
-When a site needs a sign-in, the agent asks for it, and the panel says "Sign in to example.com, then press Done". During a sign-in the panel has no **Take over** and no **Stop**: sign in in the panel, then press **Done**, or press **Cancel** to give up. The small arrow button in the status row (its tip reads "Open <site> again") loads the sign-in page anew. Both answer the agent's question. **Done** only tells the assistant you are through: it saves the login for later runs when it carries on with its sign-in step, so tell it to go on if it waits. If the sign-in sends you to another site, or you type an address that is not granted, the panel offers **Allow <site> for sign-in** or **Not now**. Allow opens that site only for the sign-in.
+When a site needs a sign-in, the agent asks for it, and the panel says "Sign in to example.com, then press Done". During a sign-in the panel has no **Take over** and no **Stop**: sign in in the panel, then press **Done**, or press **Cancel** to give up. The small arrow button in the status row (its tip reads "Open <site> again") loads the sign-in page anew. **Done** and **Cancel** both answer the agent's question. **Done** only tells the assistant you are through: it saves the login for later runs when it carries on with its sign-in step, so tell it to go on if it waits. If the sign-in sends you to another site, or you type an address that is not granted, the panel offers **Allow <site> for sign-in** or **Not now**. Allow opens that site only for the sign-in.
 
-To see what the agent did, ask it to run `watchtower browser log` for the session, or for the chat with `--chat`. The agent knows its own number; it lists each call: time, site, bytes, whether it worked. It never shows page text.
+To see what the agent did, ask it to show its browser log. The agent runs `watchtower browser log --session N` (a terminal session) or `--chat N` (a chat) with its own number; the command needs one of the two, and the app shows no such number. It lists each call: time, site, bytes, whether it worked. It never shows page text.
 
 The switches: in the workbench's header, the ⋯ menu, **Project Setup…**, group **Agent**, row **Agent browser**; and in Settings, **Profile**, the row **Agent browser in chats**. Off closes the open browsers at once. Workbench sessions follow their workbench's switch, not the chats one.
 
@@ -52,11 +52,11 @@ The switches: in the workbench's header, the ⋯ menu, **Project Setup…**, gro
 - **"Open Watchtower and try again".** The app is closed. Open it; the agent can run the step again.
 - **"Watchtower closed during the call; the page is gone."** The app quit during the call. Open it and ask again. After **Stop** the agent hears "the owner stopped the browser" instead.
 - **The agent says "the agent browser is off".** The switch is off. Turn it on: for a session in the workbench header's ⋯ menu, **Project Setup…**, group **Agent**; for the main chat in Settings, **Profile**.
-- **The agent has no browser skill or command in an old folder.** Press **Re-run Setup** in that folder's header ⋯ menu, once, in each folder that had the earlier Chrome browser. It works on that folder only.
+- **The agent has no browser skill or command in an old folder.** Press **Re-run Setup** in the header ⋯ menu, once per workbench. One press covers all the workbench's folders.
 - **"the agent browser works only in the main AI Chat and in workbench sessions".** Other chats, such as a target's chat, have no browser.
 - **The agent waits.** You have the wheel, or a sign-in is open. Press **Give back to agent** or **Done**.
 - **"The page did not open: …".** The panel names the reason. Open the address again, or **Stop** and ask anew.
-- **The agent says "the page crashed twice in a minute and the browser was closed".** The grant ended with it. The agent has to ask for the sites again.
+- **The panel says "The page crashed twice in a minute, so the browser was closed."** The grant ended with it. The agent sees "the page crashed twice in a minute and the browser was closed; call browser_request again". The agent has to ask for the sites again.
 - **A site shows a login page after a cookie import.** Some sites refuse copied cookies. Sign in in the panel.
 - **Every page fails behind a corporate proxy.** A proxy has not been tried with it.
 - **Codex.** Codex chats have no browser. A Codex session may be blocked from reaching the app by its sandbox.

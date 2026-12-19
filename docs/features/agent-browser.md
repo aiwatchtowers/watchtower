@@ -23,7 +23,7 @@ agent ── Bash ──▶ watchtower browser <verb>   (cmd/browser_verbs.go, i
 
 - a workbench session: `WATCHTOWER_TERMINAL_SESSION_ID`, trusted only when the cwd lies inside a live folder of that session's workbench (terminal and chat mode alike). The key is `session:N`.
 - the main chat: `WATCHTOWER_CHAT_CONVERSATION_ID` (set in `claudeEnv`), trusted only when the cwd is that chat's own folder (`chatdir.Place`: its own `chat-work/<id>` folder, or its workbench's) and the conversation has no context type (`agentbrowser.BigChat`, `ChatKey`). A chat with a context type is refused: "the agent browser works only in the main AI Chat and in workbench sessions, not in this chat". The key is `chat:N`.
-- `ResolveKey` tries the session first, then the chat: when both ids are in the environment and both are trusted for the cwd, the session wins. A session id is trusted only in a folder of its workbench, so a chat run from its own folder resolves to the chat (`TestBrowserSession_SessionBeforeChat`). It is a precedence with a folder check, not a refusal.
+- `ResolveKey` tries the session first, then the chat: the session wins whenever its id passes the folder check (the cwd lies in a live folder of its workbench), also for a chat that runs in the workbench's own folder. The chat key is used only when the session id is missing or fails that check (`TestBrowserSession_SessionBeforeChat`). It is a precedence with a folder check, not a refusal.
 - neither: "run this from a Watchtower workbench session or the main AI Chat".
 
 This keeps an agent off another session's browser by mistake. A hostile process of the same macOS user can read other processes' environment; no token is added, as every `watchtower` command has the same limit.
@@ -90,11 +90,11 @@ The switches: `projects.agent_browser` per workbench (default on, migration 0024
 | `ended_at` | Desktop for a granted row; Go only for a never-granted row whose answer is dead | the guard makes an ended row never become granted: the end wins |
 | `browser_logins` | Go (`login` Done, save) | last write wins, single-row upsert |
 | `browser_audit` | Go CLI inserts a row (`ok=NULL`) and updates `ok` and `bytes_out` when the call ends; the Desktop inserts `owner_allow` rows (`BrowserGrantStore.allowSignin`) | different rows; one writer per row |
-| `browser_sign_ins` | Go (`InsertBrowserSigninTx`, with the sign-in's ask or card) | one row per ask, once |
+| `browser_sign_ins` | Go (`InsertBrowserSigninTx`, with the sign-in's ask; a chat card writes none) | one row per ask, once |
 | `agent_actions` card (`browser_grant`, `browser_signin`) | Go files it; the owner, the waiting call and the sweep settle it; when a grant ends the Desktop fails the cards still pending (`BrowserGrantStore.end`: "withdrawn: the browser grant ended before it was answered") | the first move from `pending` wins |
 | `owner_asks` row | Go files it, and withdraws a sign-in's ask; the owner answers; Done and Cancel in the panel answer a sign-in's ask; when a grant ends the Desktop withdraws the asks still open (`BrowserGrantStore.end`) | the first answer wins |
 | `projects.agent_browser`, `agent_browser_settings` | `browser enable|disable`, the Settings switch | last write wins; Desktop re-reads after its write |
-| skill files, allow line | devpack install and **Re-run Setup** (`workbench resync`), per folder | the digest rules; an edited copy is never overwritten |
+| skill files, allow line | devpack install and **Re-run Setup** (`workbench resync`; one press covers every folder of the workbench) | the digest rules; an edited copy is never overwritten |
 
 ## Install
 
@@ -128,7 +128,7 @@ Every call of a known verb has one `browser_audit` row, no content. A call refus
 - A write in a chat has only 2 s after SIGTERM (`chat.stopProc`).
 - The owner's Stop and a restarted Watchtower look the same to Go, so one message names both.
 - An old `mcp --browser` process still alive across the update keeps its Chrome until its session ends (by reading the code, not verified).
-- A folder that had the old browser keeps the old MCP entry, and gets the skill and the allow line, only on a manual **Re-run Setup** in that folder (the header's ⋯ menu; `workbench resync`).
+- A folder that had the old browser keeps the old MCP entry, and gets the skill and the allow line, only on a manual **Re-run Setup** (the header's ⋯ menu; `workbench resync`), once per workbench: it covers all its folders.
 - The suggested command in an answer (`run it as: …`) does not carry `--workspace` or `--config`.
 - Codex chats have no browser. A Codex workbench session has the CLI, but its sandbox may block the socket.
 - Not on the phone. No Safari import. No MDM key forbids it.
