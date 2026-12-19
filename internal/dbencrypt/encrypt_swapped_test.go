@@ -2,10 +2,14 @@ package dbencrypt
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"os"
+	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
+	"time"
 
 	"watchtower/internal/db"
 	"watchtower/internal/dbfile"
@@ -84,11 +88,13 @@ func swappedRows() []swappedRow {
 	}
 }
 
+// setVerifyKey replaces both key proofs: db.VerifyKey's and the
+// rollback's immutable one under the -shm lock.
 func setVerifyKey(t *testing.T, fn func(string, []byte) error) {
 	t.Helper()
-	prev := verifyKey
-	verifyKey = fn
-	t.Cleanup(func() { verifyKey = prev })
+	prev, prevSwapped := verifyKey, verifySwapped
+	verifyKey, verifySwapped = fn, fn
+	t.Cleanup(func() { verifyKey, verifySwapped = prev, prevSwapped })
 }
 
 // stageLog records the stages a run passes; leftoverRetires counts the
@@ -325,7 +331,7 @@ func TestRun_RollbackPendingOutcomes(t *testing.T) {
 			if err != nil {
 				t.Errorf("the other opener: %v", err)
 			}
-			return db.VerifyKey(path, key)
+			return verifyKeyImmutable(path, key)
 		})
 		res, err := w.run()
 		if err != nil {
@@ -338,7 +344,7 @@ func TestRun_RollbackPendingOutcomes(t *testing.T) {
 			w.assertState(f, dbfile.Encrypted)
 		}
 		w.assertNoLeftovers()
-		verifyKey = db.VerifyKey
+		verifyKey, verifySwapped = db.VerifyKey, verifyKeyImmutable
 		w.restart()
 		w.assertRowsIntact()
 	})
@@ -381,11 +387,11 @@ func TestRun_RollbackRemovesTheEncryptedWAL(t *testing.T) {
 	setHook(t, func(at stage, name string) error {
 		if at == stageExported && name == Files[0] {
 			// The fresh run after the rollback: no foreign WAL beside the
-			// plaintext it exported from.
-			for _, c := range []string{"-wal", "-shm"} {
-				if data, err := os.ReadFile(w.path(Files[0] + c)); err == nil && string(data) == "encrypted frames" {
-					t.Errorf("the encrypted file's %s met the plaintext", c)
-				}
+			// plaintext it exported from. The -shm stays (the rollback
+			// held its dead-man byte, as the restore's swap back does);
+			// the first connection reinitialises it.
+			if data, err := os.ReadFile(w.path(Files[0] + "-wal")); err == nil && string(data) == "encrypted frames" {
+				t.Error("the encrypted file's -wal met the plaintext")
 			}
 		}
 		return nil
@@ -439,4 +445,197 @@ func TestRun_LeftoverRetireFailureIsCounted(t *testing.T) {
 	if s, err := dbfile.Classify(w.path(Files[0] + SuffixEncrypting)); err != nil || s != dbfile.Plaintext {
 		t.Errorf("the plaintext at the temp: %v, %v", s, err)
 	}
+}
+
+func setBetweenKeyFileStats(t *testing.T, fn func(dir string)) {
+	t.Helper()
+	prev := betweenKeyFileStats
+	betweenKeyFileStats = fn
+	t.Cleanup(func() { betweenKeyFileStats = prev })
+}
+
+// TestKeyFiles_PromotionBetweenTheReads: an opener promoting the pending
+// key (one rename, pending → dbkey.json) between keyFiles' two reads never
+// makes both read absent.
+func TestKeyFiles_PromotionBetweenTheReads(t *testing.T) {
+	dir := t.TempDir()
+	writeSidecar(t, dir, dbkey.PendingFile, "00112233445566778899aabbccddeeff", dbkey.KindMac)
+	setBetweenKeyFileStats(t, func(dir string) {
+		if err := os.Rename(filepath.Join(dir, dbkey.PendingFile), filepath.Join(dir, dbkey.SidecarFile)); err != nil {
+			t.Errorf("promote: %v", err)
+		}
+	})
+	sidecar, pending, err := keyFiles(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sidecar && !pending {
+		t.Error("neither key file read as present across a promotion")
+	}
+}
+
+// TestRun_NoKeyFilesProofWaitsForAPromotion: "neither key file" is read
+// again under dbkey.lock before it rolls a swapped file back, so a
+// promotion under way (both names empty for a moment, under that lock) is
+// waited for, and the key it commits retires the plaintext: no rollback,
+// no export again.
+func TestRun_NoKeyFilesProofWaitsForAPromotion(t *testing.T) {
+	w, id := swappedWorkspace(t, Files[0])
+	promoter := dbkey.NewStore(w.kc)
+	unlock, err := promoter.Lock(w.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	// Mid-promotion: the pending file is out of its name, dbkey.json not
+	// yet in.
+	pending, err := os.ReadFile(w.path(dbkey.PendingFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(w.path(dbkey.PendingFile)); err != nil {
+		t.Fatal(err)
+	}
+	reading := make(chan struct{})
+	var once sync.Once
+	setBetweenKeyFileStats(t, func(string) { once.Do(func() { close(reading) }) })
+	var log stageLog
+	log.record(t)
+	done := make(chan error, 1)
+	go func() {
+		_, err := w.run()
+		done <- err
+	}()
+	<-reading
+	// Long enough for a run that reads without the lock to find neither
+	// file and roll back.
+	time.Sleep(300 * time.Millisecond)
+	writeFile(t, w.path(dbkey.SidecarFile), string(pending))
+	unlock()
+	if err := <-done; err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	hook = nil
+	for _, e := range log {
+		if e.at == stageExported && e.name == Files[0] {
+			t.Fatalf("watchtower.db exported again: it was rolled back (%v)", log)
+		}
+	}
+	if n := log.leftoverRetires(); n != 1 {
+		t.Errorf("%d retires of the crashed run's plaintext, want 1 (%v)", n, log)
+	}
+	if got := w.sidecar().KeyID; got != id {
+		t.Errorf("key %s, want %s", got, id)
+	}
+	if n := w.seCreated(); n != 1 {
+		t.Errorf("%d SE keys, want 1", n)
+	}
+	for _, f := range Files {
+		w.assertState(f, dbfile.Encrypted)
+	}
+	w.assertNoLeftovers()
+	w.assertRowsIntact()
+}
+
+// TestRun_RollbackRefusedWhileTheFileIsOpen: a process that keyed the
+// encrypted file before its key went (a hook, an MCP server, a --force
+// daemon caching the key) still has it open, so the rollback's -shm lock
+// is held: in_use, nothing changed, nothing counted. Once it exits the
+// rollback runs, and the plaintext comes back.
+func TestRun_RollbackRefusedWhileTheFileIsOpen(t *testing.T) {
+	w, _ := swappedWorkspace(t, Files[0])
+	key, err := w.store.LoadPending(w.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(helperKeyEnv, hex.EncodeToString(key))
+	clear(key)
+	h := startHelper(t, "keyed-holder", w.path(Files[0]))
+	if line := h.waitLine(t); line != "ready" {
+		t.Fatalf("helper: %q", line)
+	}
+	// The key is gone: no key file names it.
+	if err := os.Remove(w.path(dbkey.PendingFile)); err != nil {
+		t.Fatal(err)
+	}
+	w.restart()
+	before := snapshot(t, w.dir)
+	res, err := w.run()
+	if !errors.Is(err, ErrInUse) || res.Skipped != "in_use" {
+		t.Fatalf("Run = %+v, %v; want in_use", res, err)
+	}
+	assertSnapshot(t, w.dir, before)
+	w.assertState(Files[0], dbfile.Encrypted)
+	w.assertState(Files[0]+SuffixEncrypting, dbfile.Plaintext)
+	if w.failures() != 0 {
+		t.Error("counted")
+	}
+
+	_ = h.stdin.Close()
+	if err := h.wait(t, 10*time.Second); err != nil {
+		t.Fatalf("helper: %v (stderr %q)", err, h.stderr.String())
+	}
+	w.mustRun()
+	for _, f := range Files {
+		w.assertState(f, dbfile.Encrypted)
+	}
+	w.assertNoLeftovers()
+	w.assertRowsIntact()
+}
+
+// TestRun_RollbackHoldsTheSHMLockThroughTheProof: the rollback's -shm lock
+// is taken before its proof and released once the swap back is done.
+func TestRun_RollbackHoldsTheSHMLockThroughTheProof(t *testing.T) {
+	w, _ := swappedWorkspace(t, Files[0])
+	if err := os.Remove(w.path(dbkey.PendingFile)); err != nil {
+		t.Fatal(err)
+	}
+	shm := w.path(Files[0] + "-shm")
+	probe := func() string {
+		h := startHelper(t, "shm-probe", shm)
+		line := h.waitLine(t)
+		if err := h.wait(t, 10*time.Second); err != nil {
+			t.Fatalf("probe: %v (stderr %q)", err, h.stderr.String())
+		}
+		return line
+	}
+	seen := map[stage]string{}
+	setHook(t, func(at stage, name string) error {
+		if name != Files[0] {
+			return nil
+		}
+		if _, ok := seen[at]; !ok && (at == stageRollbackProve || at == stageDeleteMode) {
+			seen[at] = probe()
+		}
+		return nil
+	})
+	w.mustRun()
+	if seen[stageRollbackProve] != "held" || seen[stageDeleteMode] != "free" {
+		t.Errorf("lock at the proof, then at the fresh run: %v; want held, then free", seen)
+	}
+}
+
+// TestRun_RetireNotBlockedByAnOpener: the -shm lock is the rollback's
+// alone. With a key that opens the swapped file, a process holding it open
+// (an opener that promoted the pending key) does not stop the retire.
+func TestRun_RetireNotBlockedByAnOpener(t *testing.T) {
+	w, id := swappedWorkspace(t, Files[0])
+	key, err := w.store.LoadPending(w.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(helperKeyEnv, hex.EncodeToString(key))
+	clear(key)
+	h := startHelper(t, "keyed-holder", w.path(Files[0]))
+	if line := h.waitLine(t); line != "ready" {
+		t.Fatalf("helper: %q", line)
+	}
+	w.mustRun()
+	if got := w.sidecar().KeyID; got != id {
+		t.Errorf("key %s, want %s", got, id)
+	}
+	for _, f := range Files {
+		w.assertState(f, dbfile.Encrypted)
+	}
+	w.assertNoLeftovers()
 }

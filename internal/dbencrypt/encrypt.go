@@ -112,6 +112,9 @@ var (
 	swapFiles = fsutil.SwapFiles
 	// verifyKey proves a key opens a file.
 	verifyKey = db.VerifyKey
+	// verifySwapped is a rollback's proof under F's -shm lock: immutable,
+	// so it never opens (and, closing, unlocks) the -shm.
+	verifySwapped = verifyKeyImmutable
 	// statFile reads a name's inode after a failed swap.
 	statFile = os.Stat
 	// resumeRestore finishes a restore of the unencrypted copy that a
@@ -147,6 +150,9 @@ const (
 	stageZeroed stage = "zeroed"
 	// stageUnlinked: the plaintext is gone.
 	stageUnlinked stage = "unlinked"
+	// stageRollbackProve: a swapped file's -shm lock is held, before the
+	// rollback's proof under it.
+	stageRollbackProve stage = "rollback_prove"
 )
 
 func runHook(at stage, name string) error {
@@ -328,13 +334,34 @@ func (r *run) repair(states []FileState) error {
 	return nil
 }
 
-// keyFiles reports whether dbkey.json and dbkey.json.pending exist.
+// betweenKeyFileStats runs between keyFiles' two reads; a test seam.
+var betweenKeyFileStats = func(string) {}
+
+// keyFiles reports whether dbkey.json and dbkey.json.pending exist. It
+// takes no lock. The pending file is read first: a promotion
+// (Pending.Commit) only renames it to dbkey.json, so one landing between
+// the two reads makes the second find dbkey.json, never both read absent.
+// A mint or a Start fresh still moves key files under dbkey.lock, so
+// "neither" read here is no proof on its own (swappedKey reads it again
+// under the lock).
 func keyFiles(dir string) (sidecar, pending bool, err error) {
-	if sidecar, err = exists(filepath.Join(dir, dbkey.SidecarFile)); err != nil {
+	if pending, err = exists(filepath.Join(dir, dbkey.PendingFile)); err != nil {
 		return false, false, err
 	}
-	pending, err = exists(filepath.Join(dir, dbkey.PendingFile))
+	betweenKeyFileStats(dir)
+	sidecar, err = exists(filepath.Join(dir, dbkey.SidecarFile))
 	return sidecar, pending, err
+}
+
+// keyFilesLocked is keyFiles under dbkey.lock, where no promotion, mint or
+// Start fresh runs. A lock that cannot be had in time is ErrCreateBusy.
+func keyFilesLocked(dir string, store *dbkey.Store) (sidecar, pending bool, err error) {
+	unlock, err := store.Lock(dir)
+	if err != nil {
+		return false, false, err
+	}
+	defer unlock()
+	return keyFiles(dir)
 }
 
 func exists(path string) (bool, error) {

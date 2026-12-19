@@ -365,7 +365,7 @@ Read from the files under `dbencrypt.lock` (`dbencrypt.Inspect`), per file F:
 | F plaintext + `F.encrypting` (any content) | delete the temp and its `-wal`/`-shm`, run the steps; the key is resumed, never minted twice |
 | `dbkey.json.pending`, plaintext `watchtower.db`, no temp | run the steps with the pending key |
 | F encrypted + plaintext `F.encrypting`, key loads and `VerifyKey(F)` passes | the retire |
-| the same, and **positive proof** the key is gone (a loaded key fails `VerifyKey` with `ErrWrongKey`, or neither `dbkey.json` nor `dbkey.json.pending` exists) | **rollback:** swap back, delete the encrypted file now at the temp; for `watchtower.db` drop a pending key that names it (`DropPending`); due again |
+| the same, and **positive proof** the key is gone (a loaded key fails `VerifyKey` with `ErrWrongKey`, or neither `dbkey.json` nor `dbkey.json.pending` exists, read again under `dbkey.lock`) | **rollback**, as the restore does it: the exclusive `fcntl` lock on the dead-man byte of F's `-shm` first (held → `in_use`, nothing changed), the proof again under it (immutable verify), then remove F's `-wal`, swap back, delete the encrypted file now at the temp with its companions (F's `-shm` stays), release; for `watchtower.db` drop a pending key that names it (`DropPending`); due again. The retire row takes no such lock |
 | the same, but the key fails to **load** (any error) | nothing written; the run ends with the key error, due again next launch; the Desktop shows the R9 variant |
 | F encrypted + a temp that is not plaintext (the zeroed file) | delete the temp and its companions |
 | encrypted `watchtower.db`, only `dbkey.json.pending` whose key loads | `Pending.Commit` (every opener does the same) |
