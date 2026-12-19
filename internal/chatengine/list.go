@@ -175,7 +175,7 @@ artifact_counts(conversation_id, n) AS (
     SELECT conversation_id, COUNT(DISTINCT artifact_key) FROM (
         SELECT chat_artifacts.conversation_id, chat_artifacts.artifact_key FROM listed c
         CROSS JOIN chat_artifacts ON chat_artifacts.conversation_id = c.id
-        WHERE (chat_artifacts.conversation_id, chat_artifacts.message_id) IN (SELECT conversation_id, message_id FROM path)
+        WHERE c.active_leaf_message_id IS NOT NULL AND (chat_artifacts.conversation_id, chat_artifacts.message_id) IN (SELECT conversation_id, message_id FROM path)
         UNION ALL
         SELECT chat_artifacts.conversation_id, chat_artifacts.artifact_key FROM listed c
         JOIN chat_artifacts ON chat_artifacts.conversation_id = c.id
@@ -193,12 +193,20 @@ helper_counts(conversation_id, n) AS (
     WHERE l.heartbeat_at_ms >= ?2
     GROUP BY l.conversation_id
 ),
+-- The oldest pending action of each listed chat. The pending rows are few and
+-- idx_agent_actions_status reaches them without walking the settled ones;
+-- the grouped key is only created_at and id (never args_json), and the row's
+-- text is read by id afterwards. INDEXED BY keeps the planner off
+-- idx_agent_actions_conversation, which has no status.
+oldest_key(conversation_id, key) AS (
+    SELECT conversation_id, MIN(created_at || '|' || printf('%020d', id))
+    FROM agent_actions INDEXED BY idx_agent_actions_status
+    WHERE status = 'pending' AND conversation_id IN (SELECT id FROM listed)
+    GROUP BY conversation_id
+),
 oldest_pending(conversation_id, tool, args_json, created_at) AS (
-    SELECT x.conversation_id, x.tool, x.args_json, x.created_at FROM listed c
-    CROSS JOIN agent_actions x ON x.id = (
-        SELECT y.id FROM agent_actions y
-        WHERE y.conversation_id = c.id AND y.status = 'pending'
-        ORDER BY y.created_at, y.id LIMIT 1)
+    SELECT x.conversation_id, x.tool, x.args_json, x.created_at FROM oldest_key k
+    CROSS JOIN agent_actions x ON x.id = CAST(substr(k.key, instr(k.key, '|') + 1) AS INTEGER)
 )
 SELECT c.id, c.title, c.pinned, c.updated_at, c.project_id, p.name, c.read_at,
        answer.created_at, substr(answer.text, 1, 2000),

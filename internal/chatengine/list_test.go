@@ -208,11 +208,12 @@ func TestReadList_NoScanOfArtifacts(t *testing.T) {
 				}
 			}
 		}
-		// The oldest pending action comes from idx_agent_actions_conversation (conversation_id, created_at),
-		// in order: no status-index sweep, no window, no sort carrying the arguments.
-		assert.NotContains(t, st.detail, "idx_agent_actions_status")
+		// The pending rows come through idx_agent_actions_status, never through the
+		// per-chat index (it has no status: a chat of settled approvals would be
+		// walked), and no window carries the arguments.
+		assert.NotContains(t, st.detail, "idx_agent_actions_conversation")
 		assert.NotContains(t, st.detail, "WINDOW")
-		if strings.Contains(st.detail, "idx_agent_actions_conversation") {
+		if strings.Contains(st.detail, "idx_agent_actions_status") {
 			actionSearches++
 		}
 	}
@@ -221,4 +222,26 @@ func TestReadList_NoScanOfArtifacts(t *testing.T) {
 	for _, st := range plan {
 		t.Log(st.detail)
 	}
+}
+
+// The oldest pending action of each listed chat wins by created_at, then id;
+// another chat's rows, an unlisted chat's and a row with no chat never show.
+func TestReadList_OldestPendingPerChat(t *testing.T) {
+	d := openDB(t)
+	now := time.Unix(1_000_000, 0)
+	a, b := newConversation(t, d), newConversation(t, d)
+	archived := newConversation(t, d)
+	mustExec(t, d, `UPDATE chat_conversations SET archived_at = 1 WHERE id = ?`, archived)
+	add := func(conv int64, tool, status, at string) {
+		mustExec(t, d, `INSERT INTO agent_actions (tool, args_json, conversation_id, status, created_at) VALUES (?, '{}', ?, ?, ?)`, tool, conv, status, at)
+	}
+	add(a, "create_jira_issue", "pending", "2026-12-19T10:05:00Z")
+	add(a, "send_slack_message", "pending", "2026-12-19T10:00:00Z") // oldest by time
+	add(a, "remind_me", "pending", "2026-12-19T10:00:00Z")          // same time, later id
+	add(a, "create_target", "applied", "2026-12-19T09:00:00Z")      // settled
+	add(b, "create_target", "pending", "2026-12-19T11:00:00Z")
+	add(archived, "remind_me", "pending", "2026-12-19T08:00:00Z")
+	add(0, "remind_me", "pending", "2026-12-19T07:00:00Z")
+	assert.Equal(t, "send_slack_message", listRow(t, d, a, now).PendingTool)
+	assert.Equal(t, "create_target", listRow(t, d, b, now).PendingTool)
 }
