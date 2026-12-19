@@ -2,6 +2,7 @@ package chat
 
 import (
 	"database/sql"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -326,4 +327,104 @@ func TestTurnBackend_ResentFileReachesTheProviderOnce(t *testing.T) {
 	sent, err := os.ReadFile(stdin)
 	require.NoError(t, err)
 	assert.Equal(t, 1, strings.Count(string(sent), `<file name="a.csv">`), string(sent))
+}
+
+func head(key string, version int) db.ChatArtifactHead {
+	return db.ChatArtifactHead{Key: key, Version: version}
+}
+
+func TestBuildReplay_ArtifactVersionLines(t *testing.T) {
+	path := []db.ChatMessage{msg(1, "user", "q", "t1"), msg(2, "assistant", "here it is", "t1")}
+	build := func(current []db.ChatArtifactHead, shown map[int64]map[string]int, p []db.ChatMessage, cap int) string {
+		return buildReplay(p, nil, nil, replayArtifacts{current: current, byMsg: shown}, cap)
+	}
+	const line = `artifact "q4" is now at v5; read it with get_chat_artifact` + "\n"
+
+	t.Run("the history shows v4, v5 is current", func(t *testing.T) {
+		out := build([]db.ChatArtifactHead{head("q4", 5)}, map[int64]map[string]int{2: {"q4": 4}}, path, ReplayCapChars)
+		assert.Contains(t, out, "Assistant: here it is\n"+line+replayFooter, "the line closes the transcript")
+	})
+	t.Run("the history shows v5", func(t *testing.T) {
+		out := build([]db.ChatArtifactHead{head("q4", 5)}, map[int64]map[string]int{2: {"q4": 5}}, path, ReplayCapChars)
+		assert.NotContains(t, out, "is now at")
+	})
+	t.Run("an artifact the history does not show has no line", func(t *testing.T) {
+		out := build([]db.ChatArtifactHead{head("other", 3)}, map[int64]map[string]int{2: {"q4": 5}}, path, ReplayCapChars)
+		assert.NotContains(t, out, "is now at")
+	})
+	t.Run("the newest shown version of a key counts", func(t *testing.T) {
+		p := []db.ChatMessage{msg(1, "user", "q", "t1"), msg(2, "assistant", "a", "t1"), msg(3, "assistant", "b", "t2")}
+		out := build([]db.ChatArtifactHead{head("q4", 5)}, map[int64]map[string]int{2: {"q4": 2}, 3: {"q4": 5}}, p, ReplayCapChars)
+		assert.NotContains(t, out, "is now at")
+	})
+	t.Run("a message the cap dropped shows nothing", func(t *testing.T) {
+		p := []db.ChatMessage{msg(1, "assistant", "old "+strings.Repeat("x", 200), "t1"), msg(2, "user", strings.Repeat("y", 200), "t2")}
+		out := build([]db.ChatArtifactHead{head("q4", 5)}, map[int64]map[string]int{1: {"q4": 4}}, p, 300)
+		assert.Contains(t, out, "earlier messages omitted")
+		assert.NotContains(t, out, "is now at")
+	})
+	t.Run("25 keys: the 20 newest, inside the cap", func(t *testing.T) {
+		var current []db.ChatArtifactHead
+		shown := map[string]int{}
+		byMsg := map[int64]map[string]int{2: {}}
+		for i := range 25 {
+			k := fmt.Sprintf("k%02d", i) // newest first, as CurrentChatArtifacts returns them
+			current = append(current, head(k, 2))
+			byMsg[2][k] = 1
+			shown[k] = 1
+		}
+		assert.Len(t, artifactVersionLines(current, shown), 20)
+		p := []db.ChatMessage{msg(1, "user", strings.Repeat("z", ReplayCapChars), "t1"), msg(2, "assistant", "a", "t1")}
+		out := build(current, byMsg, p, ReplayCapChars)
+		assert.Contains(t, out, `artifact "k00" is now at v2`)
+		assert.Contains(t, out, `artifact "k19" is now at v2`)
+		assert.NotContains(t, out, `artifact "k20"`)
+		body := strings.TrimSuffix(strings.TrimPrefix(out, replayHeader+"\n"), replayFooter+"\n\n")
+		assert.LessOrEqual(t, utf8.RuneCountInString(body), ReplayCapChars)
+	})
+}
+
+func TestArtifactVersionLines_KeyStaysOnOneLine(t *testing.T) {
+	got := artifactVersionLines([]db.ChatArtifactHead{head("a\"b\nc", 3)}, map[string]int{"a\"b\nc": 1})
+	require.Len(t, got, 1)
+	assert.NotContains(t, got[0], "\n")
+	assert.Equal(t, `artifact "a'b c" is now at v3; read it with get_chat_artifact`, got[0])
+}
+
+// The number comes from the visible branch: v5 on another branch is not the
+// current version, and an owner's edit of the shown answer is.
+func TestReplayFromDB_VersionOnBranch(t *testing.T) {
+	d := db.OpenTestDB(t)
+	res, err := d.Exec(`INSERT INTO chat_conversations (title, created_at, updated_at) VALUES ('', 1, 1)`)
+	require.NoError(t, err)
+	conv, _ := res.LastInsertId()
+	insert := func(parent any, role, text, turn string) int64 {
+		r, err := d.Exec(`INSERT INTO chat_messages (conversation_id, parent_id, role, text, turn_id, created_at)
+			VALUES (?, ?, ?, ?, ?, 1)`, conv, parent, role, text, turn)
+		require.NoError(t, err)
+		id, _ := r.LastInsertId()
+		return id
+	}
+	art := func(msgID int64, version int, edited bool) {
+		_, err := d.Exec(`INSERT INTO chat_artifacts (conversation_id, message_id, artifact_key, version, kind, content, edited, created_at)
+			VALUES (?, ?, 'q4', ?, 'document', 'x', ?, ?)`, conv, msgID, version, edited, version)
+		require.NoError(t, err)
+	}
+	u1 := insert(nil, "user", "write q4", "t1")
+	a2 := insert(u1, "assistant", "done", "t1")
+	art(a2, 4, false)
+	insert(a2, "user", "again", "t2") // the running turn
+	a4 := insert(u1, "assistant", "another take", "t1b")
+	art(a4, 5, false) // v5 sits on a branch the owner does not see
+	_, err = d.Exec(`UPDATE chat_conversations SET active_leaf_message_id = (SELECT MAX(id) FROM chat_messages WHERE role = 'user' AND parent_id = ?) WHERE id = ?`, a2, conv)
+	require.NoError(t, err)
+
+	out, err := ReplayFromDB(d, conv, "t2", nil)
+	require.NoError(t, err)
+	assert.NotContains(t, out, "is now at", "v5 is on another branch: v4 is current here")
+
+	art(a2, 6, true) // the owner's edit of v4's answer makes v6 here
+	out, err = ReplayFromDB(d, conv, "t2", nil)
+	require.NoError(t, err)
+	assert.Contains(t, out, `artifact "q4" is now at v6; read it with get_chat_artifact`)
 }

@@ -1,6 +1,7 @@
 package chat
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
@@ -67,29 +68,40 @@ func BuildReplay(path []db.ChatMessage, capChars int) string {
 // reply the Desktop writes under a legacy unanswered question. Empty path
 // (or nothing left to say) → "".
 func BuildReplaySteps(path []db.ChatMessage, steps map[int64][]string, capChars int) string {
-	return buildReplay(path, steps, nil, capChars)
+	return buildReplay(path, steps, nil, replayArtifacts{}, capChars)
 }
 
 // buildReplay is BuildReplaySteps that also names each owner message's files
 // (one "attached" line each; keyed by message id like steps).
-func buildReplay(path []db.ChatMessage, steps map[int64][]string, files map[int64][]db.ChatProjectFile, capChars int) string {
+func buildReplay(path []db.ChatMessage, steps map[int64][]string, files map[int64][]db.ChatProjectFile, art replayArtifacts, capChars int) string {
 	entries := make([]string, 0, len(path))
+	ids := make([]int64, 0, len(path)) // the message of each entry
 	for _, m := range path {
 		if m.Role == "assistant" && strings.TrimSpace(m.Text) == "" && len(steps[m.ID]) == 0 {
 			continue
 		}
 		entries = append(entries, replayEntry(m, steps[m.ID], files[m.ID]))
+		ids = append(ids, m.ID)
 	}
 	if len(entries) == 0 {
 		return ""
 	}
 
+	// The version lines close the transcript and are paid for first: the
+	// widest set (every entry kept) bounds them, so the entries that fit
+	// beside them still leave the whole inside capChars.
+	reserve := utf8.RuneCountInString(strings.Join(art.lines(ids), ""))
+	if reserve >= capChars {
+		reserve = 0
+	}
+	entryCap := capChars - reserve
+
 	start, used := len(entries), 0
 	for i := len(entries) - 1; i >= 0; i-- {
 		n := utf8.RuneCountInString(entries[i])
-		if used+n > capChars {
+		if used+n > entryCap {
 			if start == len(entries) { // the newest alone is over the cap
-				entries[i] = truncateRunes(entries[i], capChars-1) + "\n"
+				entries[i] = truncateRunes(entries[i], entryCap-1) + "\n"
 				start = i
 			}
 			break
@@ -105,6 +117,9 @@ func buildReplay(path []db.ChatMessage, steps map[int64][]string, files map[int6
 	}
 	for _, e := range entries[start:] {
 		b.WriteString(e)
+	}
+	for _, l := range art.lines(ids[start:]) {
+		b.WriteString(l)
 	}
 	b.WriteString(replayFooter + "\n\n")
 	return b.String()
@@ -168,7 +183,11 @@ func ReplayFromDB(d *db.DB, conversationID int64, turnID string, current []Attac
 	if err != nil {
 		return "", fmt.Errorf("reading attached files: %w", err)
 	}
-	transcript := buildReplay(hist, steps, files, ReplayCapChars)
+	art, err := replayArtifactsOf(d, conversationID, ids)
+	if err != nil {
+		return "", err
+	}
+	transcript := buildReplay(hist, steps, files, art, ReplayCapChars)
 	if transcript == "" {
 		return "", nil
 	}
@@ -305,4 +324,99 @@ func addActionReceipts(d *db.DB, conversationID int64, hist []db.ChatMessage, st
 		steps[id] = append(steps[id], line)
 	}
 	return nil
+}
+
+// maxArtifactVersionLines bounds the lines that close a replay (spec
+// 2026-12-19-chat-finish §3).
+const maxArtifactVersionLines = 20
+
+// replayArtifacts is what a replay needs to say which artifacts moved on:
+// the current version of each artifact of the conversation (newest first)
+// and, per message, the version of each key the message shows.
+type replayArtifacts struct {
+	current []db.ChatArtifactHead
+	byMsg   map[int64]map[string]int
+}
+
+// lines is the version lines for the entries of messages ids.
+func (a replayArtifacts) lines(ids []int64) []string {
+	shown := map[string]int{}
+	for _, id := range ids {
+		for key, v := range a.byMsg[id] {
+			shown[key] = max(shown[key], v)
+		}
+	}
+	out := artifactVersionLines(a.current, shown)
+	for i := range out {
+		out[i] += "\n"
+	}
+	return out
+}
+
+// artifactVersionLines is one line for each artifact the history shows at an
+// older version than the current one, in the order of current (newest
+// first), at most maxArtifactVersionLines. shown maps a key to the newest
+// version the history shows; a key the history does not show has no line.
+func artifactVersionLines(current []db.ChatArtifactHead, shown map[string]int) []string {
+	var out []string
+	for _, h := range current {
+		v, ok := shown[h.Key]
+		if !ok || v >= h.Version {
+			continue
+		}
+		out = append(out, fmt.Sprintf("artifact \"%s\" is now at v%d; read it with get_chat_artifact", artifactKeyForLine(h.Key), h.Version))
+		if len(out) == maxArtifactVersionLines {
+			break
+		}
+	}
+	return out
+}
+
+// artifactKeyForLine keeps a key on one line without a quote: a key is a
+// short id, but a stored one is data.
+func artifactKeyForLine(key string) string {
+	return truncateRunes(strings.ReplaceAll(collapseSpace(key), `"`, "'"), 80)
+}
+
+// replayArtifactsOf reads the current artifacts of conv and the versions the
+// messages ids show. A version made by the owner's edit is not shown by its
+// message: its text is the earlier one. A conversation with no artifact costs
+// one read.
+func replayArtifactsOf(d *db.DB, conv int64, ids []int64) (replayArtifacts, error) {
+	current, err := db.CurrentChatArtifacts(context.Background(), d, conv)
+	if err != nil {
+		return replayArtifacts{}, fmt.Errorf("reading artifact versions: %w", err)
+	}
+	if len(current) == 0 || len(ids) == 0 {
+		return replayArtifacts{}, nil
+	}
+	ph := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+	args := make([]any, 0, len(ids)+1)
+	args = append(args, conv)
+	for _, id := range ids {
+		args = append(args, id)
+	}
+	rows, err := d.Query(`SELECT message_id, artifact_key, MAX(version) FROM chat_artifacts
+		WHERE conversation_id = ? AND edited = 0 AND message_id IN (`+ph+`) GROUP BY message_id, artifact_key`, args...)
+	if err != nil {
+		return replayArtifacts{}, fmt.Errorf("reading the artifacts the history shows: %w", err)
+	}
+	defer rows.Close()
+	byMsg := map[int64]map[string]int{}
+	for rows.Next() {
+		var id int64
+		var key string
+		var v int
+		if err := rows.Scan(&id, &key, &v); err != nil {
+			return replayArtifacts{}, fmt.Errorf("scanning shown artifact: %w", err)
+		}
+		if byMsg[id] == nil {
+			byMsg[id] = map[string]int{}
+		}
+		byMsg[id][key] = v
+	}
+	if err := rows.Err(); err != nil {
+		return replayArtifacts{}, fmt.Errorf("reading the artifacts the history shows: %w", err)
+	}
+	return replayArtifacts{current: current, byMsg: byMsg}, nil
 }
