@@ -1,6 +1,10 @@
 import XCTest
 @testable import ChatUI
 
+private extension NewestRows {
+    func count(of ids: [String], isNear: (String) -> Bool) -> Int { count(of: ids) { isNear($0) ? 0 : 1.5 } }
+}
+
 @MainActor
 final class NewestRowsTests: XCTestCase {
     private func ids(_ range: ClosedRange<Int>) -> [String] { range.map { "m\($0)" } }
@@ -37,5 +41,22 @@ final class NewestRowsTests: XCTestCase {
         _ = rows.count(of: ids(1...5)) { _ in true }
         XCTAssertEqual(rows.count(of: ids(1...5 + NewestRows.most)) { _ in true }, 1)
         XCTAssertEqual(rows.count(of: ["x1", "x2"]) { _ in true }, 1)
+    }
+
+    func testFarFromTheReaderNoRowStandsOutside() {
+        let rows = NewestRows()
+        XCTAssertEqual(rows.count(of: ids(1...5)) { _ in nil }, 1)
+        XCTAssertEqual(rows.count(of: ids(1...5)) { _ in 2.1 }, 0)
+        XCTAssertEqual(rows.count(of: ids(1...6)) { _ in nil }, 0, "not laid out: still far")
+        XCTAssertEqual(rows.count(of: ids(1...6)) { _ in 0.5 }, 0, "near, but not in view yet")
+        XCTAssertEqual(rows.count(of: ids(1...6)) { _ in 0 }, 1)
+    }
+
+    func testAnotherChatStartsWithItsNewestRowOutside() {
+        let rows = NewestRows()
+        _ = rows.count(of: ids(1...5)) { _ in nil }
+        _ = rows.count(of: ids(1...5)) { _ in 2.1 }
+        XCTAssertEqual(rows.count(of: ["x1", "x2"]) { _ in nil }, 1)
+        XCTAssertEqual(rows.count(of: []) { _ in nil }, 0)
     }
 }

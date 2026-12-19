@@ -12,6 +12,8 @@ final class ChatFeedReaderPlaceTests: XCTestCase {
         var messages: [ChatFeed.Message] = []
         var footer: [Line]?
         var headerLines: [Line]?
+        var focus: Int64?
+        var conversation: Int64 = 1
     }
 
     struct Line: Identifiable {
@@ -22,6 +24,8 @@ final class ChatFeedReaderPlaceTests: XCTestCase {
     /// Frames in the window, y down.
     final class Frames {
         var byID: [String: CGRect] = [:]
+        /// The view each frame is from: a row that moves is drawn anew before the old view goes.
+        var owners: [String: UUID] = [:]
         /// How many times each row was built from scratch: a rebuilt row has lost its state.
         var built: [String: Int] = [:]
     }
@@ -44,11 +48,15 @@ final class ChatFeedReaderPlaceTests: XCTestCase {
         let id: String
         let frames: Frames
         @ViewBuilder let content: () -> Content
+        @State private var owner = UUID()
         var body: some View {
             content().background(GeometryReader { geo in
-                Color.clear.onChange(of: geo.frame(in: .global), initial: true) { _, frame in frames.byID[id] = frame }
+                Color.clear.onChange(of: geo.frame(in: .global), initial: true) { _, frame in
+                    frames.byID[id] = frame
+                    frames.owners[id] = owner
+                }
             })
-            .onDisappear { frames.byID[id] = nil }
+            .onDisappear { if frames.owners[id] == owner { frames.byID[id] = nil } }
         }
     }
 
@@ -65,14 +73,15 @@ final class ChatFeedReaderPlaceTests: XCTestCase {
 
         var body: some View {
             var context = ChatFeedContext()
-            context.conversationID = 1
+            context.conversationID = source.conversation
             if follows {
-                var follow = ChatFeedFollow(conversationID: 1)
+                var follow = ChatFeedFollow(conversationID: source.conversation)
                 follow.anchorsBottom = true
                 context.follow = follow
             }
             if let footer = source.footer { context.footer = lines(footer) }
             if let header = source.headerLines { context.header = lines(header) }
+            context.focusMessageID = source.focus
             context.messageHeader = { [frames] message in
                 AnyView(Marked(id: "m\(message.id)", frames: frames) { Built(id: "m\(message.id)", frames: frames) })
             }
@@ -134,6 +143,14 @@ final class ChatFeedReaderPlaceTests: XCTestCase {
             hosted.scroll.reflectScrolledClipView(clip)
             settle()
         }
+    }
+
+    /// One scroll event.
+    private func step(_ hosted: Hosted, up points: CGFloat) {
+        let clip = hosted.scroll.contentView
+        clip.scroll(to: NSPoint(x: 0, y: max(0, clip.bounds.origin.y + points)))
+        hosted.scroll.reflectScrolledClipView(clip)
+        for _ in 0..<6 { hosted.window.contentView?.layoutSubtreeIfNeeded(); RunLoop.main.run(until: Date()) }
     }
 
     private static func messages(_ ids: ClosedRange<Int64>) -> [ChatFeed.Message] {
@@ -223,7 +240,7 @@ final class ChatFeedReaderPlaceTests: XCTestCase {
             var steps = 0
             while hosted.fromEnd > 41, steps < 200 {
                 let before = hosted.frames.byID.filter { $0.value.minY > 50 && $0.value.minY < 590 }
-                scroll(hosted, up: -40)
+                step(hosted, up: -40)
                 for (id, frame) in before {
                     XCTAssertEqual(hosted.top(id) ?? .infinity, frame.minY - 40, accuracy: 2,
                                    "\(id) at step \(steps); follows: \(follows)")
@@ -234,7 +251,6 @@ final class ChatFeedReaderPlaceTests: XCTestCase {
         }
     }
 
-    /// Every change at the newest end, with the reader further up: the row being read does not move.
     /// A row's state is the owner's: a half-typed card edit, picked answers, opened steps. A new message must not
     /// take it from a row on screen.
     func testANewMessageKeepsTheStateOfTheRowsOnScreen() throws {
@@ -272,6 +288,106 @@ final class ChatFeedReaderPlaceTests: XCTestCase {
         }
     }
 
+    /// Far from the reader the newest rows are not drawn again at each step, as a lazy stack would not draw them.
+    func testAReplyGrowingFarFromTheReaderIsNotLaidOut() throws {
+        for follows in [false, true] {
+            let base = Self.messages(1...199)
+            let feed = try open(follows: follows, messages: base + [Self.reply(200, lines: 8)])
+            scroll(feed, up: 4_000)
+            let read = feed.frames.byID.filter { $0.value.minY > 50 && $0.value.minY < 550 }
+            XCTAssertFalse(read.isEmpty)
+            for lines in [9, 15, 30] {
+                feed.source.messages = base + [Self.reply(200, lines: lines)]
+                settle()
+                XCTAssertNil(feed.top("m200"), "follows \(follows), \(lines) lines: not laid out")
+                for (id, frame) in read {
+                    XCTAssertEqual(feed.top(id) ?? .infinity, frame.minY, accuracy: 1, "follows \(follows), \(id)")
+                }
+            }
+        }
+    }
+
+    /// Coming back, the reader meets everything that came while they were away, and the text does not jump.
+    func testWhatCameWhileTheReaderWasFarIsThereWhenTheyComeBack() throws {
+        let base = Self.messages(1...199)
+        let feed = try open(follows: true, messages: base + [Self.reply(200, lines: 8)])
+        scroll(feed, up: 4_000)
+        feed.source.messages = base + [Self.reply(200, lines: 30)] + Self.messages(201...230)
+        settle()
+        var steps = 0
+        while feed.fromEnd > 41, steps < 300 {
+            let before = feed.frames.byID.filter { $0.value.minY > 50 && $0.value.minY < 590 }
+            step(feed, up: -40)
+            for (id, frame) in before {
+                XCTAssertEqual(feed.top(id) ?? .infinity, frame.minY - 40, accuracy: 2, "\(id) at step \(steps)")
+            }
+            steps += 1
+        }
+        let seen = feed.frames.byID.filter { $0.value.minY > 0 && $0.value.minY < 600 }.keys
+        XCTAssertTrue(seen.contains("m230"), "\(seen.sorted())")
+    }
+
+    /// Back at the newest row, the reader may open a block in it at once: nothing later builds that row anew.
+    func testTheNewestRowKeepsItsStateOnceTheReaderIsBack() throws {
+        for follows in [false, true] {
+            let base = Self.messages(1...199)
+            let feed = try open(follows: follows, messages: base + [Self.reply(200, lines: 8)])
+            scroll(feed, up: 4_000)
+            feed.source.messages = base + [Self.reply(200, lines: 9)]
+            settle()
+            XCTAssertNil(feed.top("m200"), "follows \(follows): far")
+            for _ in 0..<5 where feed.fromEnd > 0 { step(feed, up: -feed.fromEnd) }
+            settle()
+            let built = try XCTUnwrap(feed.frames.built["m200"])
+            feed.source.messages = base + [Self.reply(200, lines: 10)]
+            settle()
+            feed.source.messages = base + [Self.reply(200, lines: 10)] + Self.messages(201...201)
+            settle()
+            XCTAssertEqual(feed.frames.built["m200"], built, "follows \(follows)")
+        }
+    }
+
+    func testAJumpToTheEndFromFarShowsTheNewestRow() throws {
+        let base = Self.messages(1...199)
+        let feed = try open(follows: true, messages: base + [Self.reply(200, lines: 8)])
+        scroll(feed, up: 4_000)
+        feed.source.messages = base + [Self.reply(200, lines: 8)] + Self.messages(201...203)
+        settle()
+        for _ in 0..<5 where feed.fromEnd > 0 { step(feed, up: -feed.fromEnd) }
+        settle()
+        XCTAssertEqual(feed.fromEnd, 0, accuracy: 1)
+        let end = try XCTUnwrap(feed.top("m203"), "the newest row is drawn")
+        XCTAssertTrue((300...600).contains(end), "at \(end)")
+    }
+
+    /// A focused message that came while the reader was far is one to jump to.
+    func testAFocusOnAMessageThatCameWhileTheReaderWasFar() throws {
+        for follows in [false, true] {
+            let base = Self.messages(1...199)
+            let feed = try open(follows: follows, messages: base + [Self.reply(200, lines: 8)])
+            scroll(feed, up: 4_000)
+            feed.source.focus = 220
+            feed.source.messages = base + [Self.reply(200, lines: 8)] + Self.messages(201...240)
+            settle()
+            let top = try XCTUnwrap(feed.top("m220"), "follows \(follows): drawn")
+            XCTAssertTrue((0...600).contains(top), "follows \(follows): at \(top)")
+        }
+    }
+
+    /// The same view shows another chat: nothing of the first one stays, however far up the reader was in it.
+    func testAnotherChatReplacesOneReadFarUp() throws {
+        for follows in [false, true] {
+            let feed = try open(follows: follows, messages: Self.messages(1...200))
+            scroll(feed, up: 4_000)
+            feed.source.conversation = 2
+            feed.source.messages = Self.messages(1_001...1_100)
+            settle()
+            XCTAssertEqual(feed.frames.byID.keys.filter { $0.count < 5 }, [], "follows \(follows)")
+            XCTAssertNotNil(feed.top("m1100"), "follows \(follows)")
+        }
+    }
+
+    /// Every change at the newest end, with the reader further up: the row being read does not move.
     func testChangesAtTheNewestEndLeaveTheReaderInPlace() throws {
         let base = Self.messages(1...59)
         let tall = [Line(id: "p1", height: 120), Line(id: "p2", height: 60)]

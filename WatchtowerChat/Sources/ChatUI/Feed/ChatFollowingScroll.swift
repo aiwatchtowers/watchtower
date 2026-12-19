@@ -110,7 +110,7 @@ struct ChatFollowingScroll: View {
     }
 
     var body: some View {
-        let newest = box.newest.count(of: rows.map(\.id), isOnScreen: box.place.isOnScreen)
+        let newest = box.newest.count(of: rows.map(\.id), at: box.place)
         ScrollViewReader { proxy in
             GeometryReader { viewport in
                 BottomUpScroll(endID: Self.bottomID, shortAtBottom: follow.anchorsBottom, scrollSpace: Self.scrollSpace,

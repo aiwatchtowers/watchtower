@@ -96,6 +96,27 @@ final class BottomUpPlace {
     private var isJumping = false
     private var afterPass: (() -> Void)?
 
+    /// What a view may watch: it changes when the awaited item comes into view, not with every scroll.
+    @Observable
+    final class Returns {
+        fileprivate(set) var count = 0
+    }
+
+    let returns = Returns()
+    private var awaited: String?
+
+    /// Counts a return once the named item is in view; nil waits for none.
+    func awaitReturn(to name: String?) {
+        awaited = name
+    }
+
+    private func checkReturn() {
+        guard let name = awaited, screensAway(name) == 0 else { return }
+        awaited = nil
+        // Not in the middle of a layout.
+        DispatchQueue.main.async { [returns] in returns.count += 1 }
+    }
+
     #if os(macOS)
     weak var scroll: NSScrollView? {
         didSet { if scroll !== oldValue { observe() } }
@@ -135,6 +156,7 @@ final class BottomUpPlace {
     func itemAppeared(_ id: ObjectIdentifier, frame: CGRect, name: String? = nil) {
         if frames[id] == nil { frames[id] = frame }
         if let name { named[name] = id }
+        checkReturn()
     }
 
     func itemDisappeared(_ id: ObjectIdentifier, name: String? = nil) {
@@ -142,15 +164,16 @@ final class BottomUpPlace {
         if let name, named[name] == id { named[name] = nil }
     }
 
-    /// Whether any of the named item is in view. An item that has not been laid out yet counts: it may be about to be.
-    func isOnScreen(_ name: String) -> Bool {
-        guard let offset, let frame = named[name].flatMap({ frames[$0] }) else { return true }
-        return frame.maxY > offset && frame.minY < offset + viewHeight
+    /// How far the named item is from what is in view, in view heights: 0 in view, nil when it is not laid out.
+    func screensAway(_ name: String) -> CGFloat? {
+        guard viewHeight > 0, let offset, let frame = named[name].flatMap({ frames[$0] }) else { return nil }
+        return max(0, offset - frame.maxY, frame.minY - offset - viewHeight) / viewHeight
     }
 
     func itemMoved(_ id: ObjectIdentifier, to frame: CGRect) {
         if pass == nil { openPass() }
         frames[id] = frame
+        checkReturn()
         guard let pass, id == pass.anchor, let old = pass.before[id], pass.offset > 1 else { return }
         setTarget(max(0, pass.offset + frame.maxY - old.maxY))
     }
@@ -211,6 +234,7 @@ final class BottomUpPlace {
 
     /// A move inside a pass is the lazy stack's: the reader's scrolling comes in a later turn, and a jump is announced.
     private func offsetChanged() {
+        defer { checkReturn() }
         guard !isMoving, let pass, let offset, abs(offset - pass.target) > 0.5 else { return }
         move(to: pass.target)
     }
@@ -338,7 +362,7 @@ extension View {
         bottomUpItem(flipped, name: nil)
     }
 
-    /// `name` is what `BottomUpPlace.isOnScreen` knows the item by.
+    /// `name` is what `BottomUpPlace.screensAway` knows the item by.
     @ViewBuilder
     func bottomUpItem(_ flipped: Bool, name: String?) -> some View {
         if flipped { modifier(BottomUpItem(name: name)) } else { self }

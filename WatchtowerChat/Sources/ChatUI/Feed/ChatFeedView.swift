@@ -213,7 +213,7 @@ public struct ChatFeedView: View {
     private static let bottomID = "chat-feed-plain-bottom"
 
     private func plainScroll(_ rows: [ChatFeedLayout.Row]) -> some View {
-        let newest = plainNewest.count(of: rows.map(\.id), isOnScreen: plainPlace.isOnScreen)
+        let newest = plainNewest.count(of: rows.map(\.id), at: plainPlace)
         return ScrollViewReader { proxy in
             BottomUpScroll(endID: Self.bottomID, shortAtBottom: true, scrollSpace: "chat-feed-plain-scroll", place: plainPlace) {
                 ChatFeedColumn(context: context, hasOlder: rows.count > newest) {
