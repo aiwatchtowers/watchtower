@@ -109,6 +109,11 @@ type Turn struct {
 	// A Slack connector step started, of the answer or of a helper: set before
 	// the step's write, so a write that fails still marks the chat at finalize.
 	usedLiveSlack bool
+	// helperCalls are the tool ids known as a helper's, the ones past its
+	// limit included; moved is how many steps left for a helper (takeWaitTx),
+	// so a later step keeps a higher seq.
+	helperCalls map[string]bool
+	moved       int
 }
 
 // Turn begins tracking st's turn (its assistant row already exists).
@@ -370,7 +375,8 @@ func (t *Turn) recordActual(ev chat.Event) error {
 }
 
 // stepStarted is LiveTurn.startStep + ChatStepQueries.upsertStart +
-// LiveSlackMark.markIfSlackStep: the step's seq is its place in the turn.
+// LiveSlackMark.markIfSlackStep: the step's seq is its place in the turn,
+// counting the steps that left it for a helper.
 func (t *Turn) stepStarted(id, name, args string) error {
 	now := t.s.now()
 	t.usedLiveSlack = t.usedLiveSlack || isSlackConnectorStep(name)
@@ -389,6 +395,7 @@ func (t *Turn) stepStarted(id, name, args string) error {
 		t.steps = append(t.steps, Step{ToolID: id, Name: name, ArgsJSON: args, State: StepRunning, StartedAt: now})
 		seq = len(t.steps) - 1
 	}
+	seq += t.moved
 	t.mu.Unlock()
 	return t.write(func(tx *sql.Tx) error {
 		if err := upsertStepStartTx(tx, t.messageID, seq, id, name, args, seconds(now)); err != nil {
@@ -480,7 +487,9 @@ func (t *Turn) stepFinished(ev chat.Event) error {
 }
 
 // stepWaiting: a wait whose tool_start never came persists a nameless start
-// first (CHAT-02); the wait itself is live only.
+// first (CHAT-02); the wait itself is live only. A wait that does not say it
+// is a helper's goes to the helper whose call it is, when that is known; when
+// the call's line comes later, applyHelper moves the step.
 func (t *Turn) stepWaiting(ev chat.Event) error {
 	t.mu.Lock()
 	idx := -1
@@ -491,6 +500,9 @@ func (t *Turn) stepWaiting(ev chat.Event) error {
 		}
 	}
 	t.mu.Unlock()
+	if idx < 0 && t.helperCalls[ev.ID] {
+		return t.write(func(tx *sql.Tx) error { return waitHelperStepTx(tx, t.messageID, ev.ID) })
+	}
 	if idx < 0 {
 		if err := t.stepStarted(ev.ID, "", "{}"); err != nil {
 			return err

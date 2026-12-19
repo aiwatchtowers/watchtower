@@ -247,7 +247,7 @@ Translator rules (`internal/chat/claude_translate.go`):
 - The helper's first `user` text is its prompt and is not repeated in the feed. `thinking` blocks and the CLI's internal tools are skipped. `output_file` is a local path and is never read into an event.
 - The result is `task_notification.summary`, else the helper's last text, else the `Agent` call's tool result.
 - `closeLost`, used after an unreadable line, also ends the helpers' open steps.
-- When the turn ends, a helper without an end gets `helper_end`: `stopped` if the turn was interrupted, else `failed` with "the helper did not finish".
+- When the turn ends by itself, a helper without an end gets `helper_end` `failed` with "the helper did not finish"; an interrupted turn sends no `helper_end`, and `finalize` closes the helper: `stopped` after the owner's Stop, else `failed` with "the chat stopped before it finished".
 - A helper started by a helper is listed beside it, flat, under the same answer.
 
 **Limits**, applied in the translator so that the replay buffer is bounded too: 500 events and 256 KB of text per helper. The text that crosses the limit is cut there. After a limit, texts are dropped; tool events are still sent but marked `dropped` and without arguments. They keep their name, because a Slack step must still mark the chat, and their sources, for the answer's Sources. `task` and the result are cut at 64 KB each.

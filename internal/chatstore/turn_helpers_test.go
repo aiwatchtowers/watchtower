@@ -552,3 +552,108 @@ func TestTurn_HelperWaitPastLimit(t *testing.T) {
 	}
 	assert.Equal(t, map[string]bool{"open": true, "ended": false}, waiting)
 }
+
+// TestTurn_WaitOfAHelpersCallLeavesNoStep: a plain wait whose call turns out
+// to be a helper's is that helper's waiting step, in either order, and the
+// answer keeps no step of it — live, stored, or after a replay of the turn.
+func TestTurn_WaitOfAHelpersCallLeavesNoStep(t *testing.T) {
+	over := func(e chat.Event) chat.Event {
+		e.DroppedStep = true
+		return e
+	}
+	waiting := []helperEventRow{{Key: "w", Kind: "tool", Name: "Gmail:send", Waiting: true}}
+	for name, tc := range map[string]struct {
+		events func(turn string) []chat.Event
+		want   []helperEventRow
+	}{
+		"the wait, then the call": {func(turn string) []chat.Event {
+			return []chat.Event{toolWait(turn, "w", 41), helperTool(turn, "h1", "w", "Gmail:send")}
+		}, waiting},
+		"the call, then the wait": {func(turn string) []chat.Event {
+			return []chat.Event{helperTool(turn, "h1", "w", "Gmail:send"), toolWait(turn, "w", 41)}
+		}, waiting},
+		"both waits": {func(turn string) []chat.Event {
+			return []chat.Event{toolWait(turn, "w", 41), helperWait(turn, "h1", "w"), helperTool(turn, "h1", "w", "Gmail:send")}
+		}, waiting},
+		"the wait, then a call past the limit": {func(turn string) []chat.Event {
+			return []chat.Event{toolWait(turn, "w", 41), over(helperTool(turn, "h1", "w", "Gmail:send"))}
+		}, nil},
+		"a call past the limit, then the wait": {func(turn string) []chat.Event {
+			return []chat.Event{over(helperTool(turn, "h1", "w", "Gmail:send")), toolWait(turn, "w", 41)}
+		}, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, s, _ := newStore(t)
+			st := send(t, s, newConversation(t, d), "q")
+			events := append([]chat.Event{toolStart(st.TurnID, "own", "search_knowledge")}, tc.events(st.TurnID)...)
+			events = append(events, toolStart(st.TurnID, "later", "list_targets"))
+			for _, run := range []string{"the first run", "a replay"} {
+				turn := s.Turn(st)
+				applyAll(t, turn, events...)
+				var live, stored []string
+				for _, step := range turn.Steps() {
+					live = append(live, step.ToolID)
+				}
+				for _, r := range stepRows(t, s, st.AssistantMessageID) {
+					stored = append(stored, r.ToolID)
+				}
+				assert.Equal(t, []string{"own", "later"}, live, run)
+				assert.Equal(t, []string{"own", "later"}, stored, run)
+				assert.Equal(t, tc.want, readHelperEvents(t, d, st.AssistantMessageID, "h1"), run)
+			}
+		})
+	}
+}
+
+// TestTurn_DroppedStartNamesItsWait: a wait under the limit stores the row;
+// when the call's own line comes past the limit, the row still gets its name,
+// and no second one is made.
+func TestTurn_DroppedStartNamesItsWait(t *testing.T) {
+	d, s, _ := newStore(t)
+	st := send(t, s, newConversation(t, d), "q")
+	past := helperTool(st.TurnID, "h1", "w", "Gmail:send")
+	past.DroppedStep, past.Dropped, past.Args = true, 1, nil
+	for _, run := range []string{"the first run", "a replay"} {
+		applyAll(t, s.Turn(st), helperWait(st.TurnID, "h1", "w"), past)
+		assert.Equal(t, []helperEventRow{{Key: "w", Kind: "tool", Name: "Gmail:send", Waiting: true}},
+			readHelperEvents(t, d, st.AssistantMessageID, "h1"), run)
+	}
+}
+
+// TestTurn_HelpersCallTakesNoNamedStep: only the nameless step of an early
+// wait moves; a step of the answer, and an ended one, stay.
+func TestTurn_HelpersCallTakesNoNamedStep(t *testing.T) {
+	d, s, _ := newStore(t)
+	st := send(t, s, newConversation(t, d), "q")
+	turn := s.Turn(st)
+	applyAll(t, turn, toolStart(st.TurnID, "named", "search_knowledge"), toolWait(st.TurnID, "named", 41),
+		toolEnd(st.TurnID, "ended", true, "3 hits"),
+		helperTool(st.TurnID, "h1", "named", "x"), helperTool(st.TurnID, "h1", "ended", "x"))
+	assert.Len(t, stepRows(t, s, st.AssistantMessageID), 2)
+	live := turn.Steps()
+	require.Len(t, live, 2)
+	assert.Equal(t, StepWaiting, live[0].State)
+}
+
+// TestTurn_FailedMoveKeepsTheWait: the write that moves a wait to its helper
+// fails: the answer still shows it, and the next event of the call moves it.
+func TestTurn_FailedMoveKeepsTheWait(t *testing.T) {
+	d, s, _ := newStore(t)
+	st := send(t, s, newConversation(t, d), "q")
+	turn := s.Turn(st)
+	applyAll(t, turn, toolWait(st.TurnID, "w", 41))
+	busy := errors.New("database is locked")
+	s.failWrite = func() error { return busy }
+	require.ErrorIs(t, turn.Apply(helperTool(st.TurnID, "h1", "w", "Gmail:send")), busy)
+	s.failWrite = nil
+	require.Len(t, turn.Steps(), 1)
+	assert.Equal(t, StepWaiting, turn.Steps()[0].State)
+	require.Len(t, stepRows(t, s, st.AssistantMessageID), 1)
+	applyAll(t, turn, helperToolEnd(st.TurnID, "h1", "w", true, "sent"))
+	assert.Empty(t, turn.Steps())
+	assert.Empty(t, stepRows(t, s, st.AssistantMessageID))
+	steps := readHelperEvents(t, d, st.AssistantMessageID, "h1")
+	require.Len(t, steps, 1)
+	assert.Equal(t, "sent", steps[0].Summary)
+	assert.False(t, steps[0].Waiting)
+}

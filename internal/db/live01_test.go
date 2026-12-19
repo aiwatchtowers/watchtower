@@ -214,15 +214,16 @@ var displayOnlyReadersAt = map[string]string{
 	"chatstore/turn.go:titleIfNeeded":       "a count of complete answers, no text",
 	"chatstore/turn.go:usedSlackConnector":  "the LIVE-01 check at an answer's end: whether one of its helpers used the Slack connector; no text",
 	// internal/chatstore/turn_helpers.go: the writes of an answer's helpers.
-	"chatstore/turn_helpers.go:upsertHelperTx": "writes a helper's row of the running answer; reads its id and status",
-	"chatstore/turn_helpers.go:describe":       "writes a helper's type, description and task",
-	"chatstore/turn_helpers.go:insertEvent":    "inserts a text or a step of a helper",
-	"chatstore/turn_helpers.go:startStep":      "writes a helper step's name and reduced arguments",
-	"chatstore/turn_helpers.go:waitStep":       "a helper step's waiting flag",
-	"chatstore/turn_helpers.go:endStep":        "writes a helper step's result; reads whether the step is stored",
-	"chatstore/turn_helpers.go:addSources":     "reads and writes a helper's own list of sources, shown with its answer",
-	"chatstore/turn_helpers.go:markLiveSlack":  "writes the LIVE-01 marks, the helper's and the chat's",
-	"chatstore/turn_helpers.go:end":            "writes a helper's end",
+	"chatstore/turn_helpers.go:upsertHelperTx":   "writes a helper's row of the running answer; reads its id and status",
+	"chatstore/turn_helpers.go:describe":         "writes a helper's type, description and task",
+	"chatstore/turn_helpers.go:insertEvent":      "inserts a text or a step of a helper",
+	"chatstore/turn_helpers.go:startStep":        "writes a helper step's name and reduced arguments",
+	"chatstore/turn_helpers.go:waitStep":         "a helper step's waiting flag",
+	"chatstore/turn_helpers.go:waitHelperStepTx": "a helper step's waiting flag, found by its call's id",
+	"chatstore/turn_helpers.go:endStep":          "writes a helper step's result; reads whether the step is stored",
+	"chatstore/turn_helpers.go:addSources":       "reads and writes a helper's own list of sources, shown with its answer",
+	"chatstore/turn_helpers.go:markLiveSlack":    "writes the LIVE-01 marks, the helper's and the chat's",
+	"chatstore/turn_helpers.go:end":              "writes a helper's end",
 	// internal/chatstore/embedded.go: an embedded chat's own `ai query
 	// --persist` turn (the DatabaseEmbeddedChatStore twin). It writes that
 	// turn's rows and reads no chat text; embedded chats never carry Slack

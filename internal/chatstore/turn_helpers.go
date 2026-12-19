@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 
 	"watchtower/internal/chat"
 	"watchtower/internal/db"
@@ -27,10 +28,21 @@ func (t *Turn) applyHelper(ev chat.Event) error {
 	if ev.Type == chat.EventHelperToolStart {
 		t.usedLiveSlack = t.usedLiveSlack || isSlackConnectorStep(ev.Name)
 	}
+	isStep := false
+	switch ev.Type {
+	case chat.EventHelperToolStart, chat.EventHelperToolWait, chat.EventHelperToolEnd:
+		isStep = ev.ID != ""
+	}
 	err := t.write(func(tx *sql.Tx) error {
 		h, err := upsertHelperTx(tx, t.messageID, ev, at)
 		if err != nil {
 			return err
+		}
+		waited := false
+		if isStep {
+			if waited, err = takeWaitTx(tx, t.messageID, ev.ID); err != nil {
+				return err
+			}
 		}
 		switch ev.Type {
 		case chat.EventHelperStart:
@@ -43,10 +55,10 @@ func (t *Turn) applyHelper(ev chat.Event) error {
 					return err
 				}
 			}
-			if ev.DroppedStep {
-				return nil
+			if err := h.startStep(tx, ev, at); err != nil || !waited {
+				return err
 			}
-			return h.startStep(tx, ev, at)
+			return waitHelperStepTx(tx, t.messageID, ev.ID)
 		case chat.EventHelperToolWait:
 			// As for the chat's own wait: a field missing is a broken line.
 			if ev.ID == "" || ev.Message == "" || ev.ActionID <= 0 {
@@ -63,6 +75,46 @@ func (t *Turn) applyHelper(ev chat.Event) error {
 	if err != nil && !errors.Is(err, ErrConversationGone) {
 		return fmt.Errorf("storing %s: %w", ev.Type, err)
 	}
+	if err == nil && isStep {
+		t.giveToHelper(ev.ID)
+	}
+	return err
+}
+
+// takeWaitTx removes the answer's nameless open step toolID: the trace of a
+// wait that came before anything said its call is a helper's (the gate and
+// the reader of the session's lines race). False when there is none; a step
+// with a name or an end is the answer's own and stays.
+func takeWaitTx(tx *sql.Tx, messageID int64, toolID string) (bool, error) {
+	res, err := tx.Exec(`DELETE FROM chat_turn_steps
+		WHERE message_id = ? AND tool_id = ? AND name = '' AND ended_at IS NULL`, messageID, toolID)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+// giveToHelper remembers that the call toolID is a helper's and does to the
+// live steps what takeWaitTx did to the rows.
+func (t *Turn) giveToHelper(toolID string) {
+	if t.helperCalls == nil {
+		t.helperCalls = map[string]bool{}
+	}
+	t.helperCalls[toolID] = true
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	kept := slices.DeleteFunc(t.steps, func(s Step) bool { return s.ToolID == toolID && s.Name == "" && s.EndedAt == nil })
+	t.moved += len(t.steps) - len(kept)
+	t.steps = kept
+}
+
+// waitHelperStepTx shows the open step toolID of one of the message's helpers
+// as waiting.
+func waitHelperStepTx(tx *sql.Tx, messageID int64, toolID string) error {
+	_, err := tx.Exec(`UPDATE chat_turn_helper_events SET waiting = 1
+		WHERE helper_id IN (SELECT id FROM chat_turn_helpers WHERE message_id = ?) AND event_key = ?
+		AND kind = 'tool' AND ended_at IS NULL`, messageID, toolID)
 	return err
 }
 
@@ -105,9 +157,12 @@ func (h storedHelper) insertEvent(tx *sql.Tx, key, kind, text string, at float64
 }
 
 // startStep stores a step, or names one its wait or its end stored first.
+// Past the limit it only names.
 func (h storedHelper) startStep(tx *sql.Tx, ev chat.Event, at float64) error {
-	if err := h.insertEvent(tx, ev.ID, "tool", "", at); err != nil {
-		return err
+	if !ev.DroppedStep {
+		if err := h.insertEvent(tx, ev.ID, "tool", "", at); err != nil {
+			return err
+		}
 	}
 	_, err := tx.Exec(`UPDATE chat_turn_helper_events SET name = ?, args_json = ?
 		WHERE helper_id = ? AND event_key = ? AND kind = 'tool' AND name = ''`, ev.Name, stepArgsJSON(ev.Name, ev.Args), h.id, ev.ID)
