@@ -44,7 +44,12 @@ enum ChannelStatsQueries {
     /// Go's `mentionPrefilterOK`: the mention count may read `messages_fts` as
     /// its candidate set when the raw id is one token and the search index is
     /// not pending (`MessagesSearchState.pending`). A database without
-    /// `messages_fts` at all takes the fallback too.
+    /// `messages_fts` at all takes the fallback too. That last gate is
+    /// Swift's alone: Go reaches the database only through `db.Open`, which
+    /// applies every migration, so `messages_fts` (migration 1) always exists
+    /// there; the Desktop never migrates and can read a file, or a test
+    /// fixture, that lacks the table, where the prefilter's MATCH would throw
+    /// and zero the badge instead of counting through the fallback.
     static func mentionPrefilterOK(_ db: Database, rawUserID: String) throws -> Bool {
         guard rawIDIsToken(rawUserID) else { return false }
         return try !MessagesSearchState.pending(db) && db.tableExists("messages_fts")
