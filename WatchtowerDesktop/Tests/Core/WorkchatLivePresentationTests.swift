@@ -9,12 +9,12 @@ final class WorkchatLivePresentationTests: XCTestCase {
         agents: [SessionLiveAgent] = [],
         state: String = "known",
         active: Bool = true
-    ) -> SessionFeedLive {
-        SessionFeedLive(observedAt: now, turnAt: now - 60, turnActive: active, current: current, latest: latest,
+    ) -> LiveWorkSnapshot {
+        LiveWorkSnapshot(observedAt: now, startedAt: now - 60, active: active, current: current, latest: latest,
                         agents: agents, agentsState: state)
     }
     private func row(
-        _ live: SessionFeedLive?,
+        _ live: LiveWorkSnapshot?,
         error: String? = nil,
         loaded: Bool = true,
         working: Bool = true,
@@ -93,7 +93,7 @@ final class WorkchatLivePresentationTests: XCTestCase {
         XCTAssertEqual(WorkchatLivePresentation.elapsed(from: now + 100, now: now), "0:00")
     }
     func testUnknownPickerTitleNeverClaimsZeroRunningAgents() {
-        let unknown = SessionFeedLive(observedAt: now, agentsState: "unknown")
+        let unknown = LiveWorkSnapshot(observedAt: now, agentsState: "unknown")
         XCTAssertEqual(WorkchatLivePresentation.agentsTitle(snapshot: unknown), "Running agents · unknown")
         XCTAssertEqual(row(unknown)?.agentsBadge, "?")
         XCTAssertEqual(WorkchatLivePresentation.agentsTitle(snapshot: snapshot()), "Running agents · 0")

@@ -133,7 +133,7 @@ struct WorkchatLiveProposalShot: View {
         let parts = text.split(separator: ":").compactMap { Double($0) }
         return parts.count == 2 ? parts[0] * 60 + parts[1] : 0
     }
-    private var actualSnapshot: SessionFeedLive? {
+    private var actualSnapshot: LiveWorkSnapshot? {
         if model.isEmpty || model.isLoading || model == .error { return nil }
         let agents = model.agents.map {
             SessionLiveAgent(ref: SessionFeedSubagent(toolUseID: $0.id, type: "Codex", description: $0.task, status: "running"),
@@ -141,8 +141,8 @@ struct WorkchatLiveProposalShot: View {
         }
         let current = model == .busy || model == .overflow
             ? SessionLiveAction(tool: "Bash", summary: model.text, startedAt: fixtureNow - 12) : nil
-        return SessionFeedLive(observedAt: model == .stale ? fixtureNow - 18 : fixtureNow,
-                               turnAt: fixtureNow - 18,
+        return LiveWorkSnapshot(observedAt: model == .stale ? fixtureNow - 18 : fixtureNow,
+                               startedAt: fixtureNow - 18,
                                current: current,
                                latest: model == .thinking ? SessionLiveAction(tool: "Read", summary: "Read SessionFeed.swift") : nil,
                                agents: agents, agentsState: model.agentsBadge == "?" ? "unknown" : "known")
@@ -174,7 +174,7 @@ struct WorkchatLiveProposalShot: View {
             if agentsOpen {
                 Group {
                     if usesLiveImplementation {
-                        WorkchatAgentsPopover(
+                        LiveAgentsList(
                             list: WorkchatLivePresentation.agentsList(snapshot: actualSnapshot, error: nil, feedLoaded: true,
                                                                       feedError: nil, done: [], idle: false, now: fixtureNow),
                             agentsMore: actualSnapshot?.agentsMore ?? 0, paneKey: "shot", memory: WorkchatPaneMemory()
@@ -193,7 +193,7 @@ struct WorkchatLiveProposalShot: View {
 
     @ViewBuilder private var statusLine: some View {
         if usesLiveImplementation {
-            WorkchatLiveLine(snapshot: actualSnapshot, error: model == .error ? "Activity unavailable" : nil,
+            LiveWorkLine(snapshot: actualSnapshot, error: model == .error ? "Activity unavailable" : nil,
                              loaded: !model.isLoading, working: !model.isEmpty, stateAt: fixtureNow - 2,
                              paneKey: "shot", memory: WorkchatPaneMemory(),
                              onRetry: {}, onOpenAgent: { _ in }, referenceDate: fixtureNow)

@@ -362,7 +362,7 @@ struct SessionChatView: View {
         let view = self, store = store, memory = vm.paneMemory, pane = paneKey
         return {
             Self.toggleSteps(memory: memory, pane: pane) {
-                WorkchatLivePresentation.stepsSlot(snapshot: view.activityHidden ? nil : store.live, error: store.liveError,
+                WorkchatLivePresentation.stepsSlot(snapshot: view.activityHidden ? nil : store.live.map(LiveWorkSnapshot.init), error: store.liveError,
                                                    working: view.busy, now: .now)
             }
         }
@@ -383,7 +383,7 @@ struct SessionChatView: View {
     /// The caption row over the composer (or under the ended line): the agent's
     /// step and the 👥 list.
     private func liveLine(working: Bool) -> some View {
-        WorkchatLiveLine(snapshot: store.live, error: store.liveError,
+        LiveWorkLine(snapshot: store.live.map(LiveWorkSnapshot.init), error: store.liveError,
                          loaded: store.liveLoaded, working: working,
                          // An approval (its card, or the state before the card is read) hides the step only.
                          activityHidden: activityHidden,
@@ -427,11 +427,7 @@ struct SessionChatView: View {
             .id(path.stack.map(\.toolUseID))
             .overlay(alignment: .top) { copiedLine }
             Divider()
-            Text("Subagents are read-only. Write to the agent in the main Workchat.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity)
-                .padding(Spacing.cozy)
+            AgentFeedFooter(text: "Subagents are read-only. Write to the agent in the main Workchat.")
         }
         // Esc and ⌘[ pop one level while the pane has focus; it takes focus when
         // a subagent opens, so Esc works without another click.
