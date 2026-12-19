@@ -96,7 +96,8 @@ CREATE INDEX IF NOT EXISTS idx_messages_thread ON messages(channel_id, thread_ts
 CREATE INDEX IF NOT EXISTS idx_messages_ts_unix ON messages(ts_unix);
 CREATE INDEX IF NOT EXISTS idx_messages_channel_ts_unix ON messages(channel_id, ts_unix);
 -- Channel stats read it: live-message counts and latest times per channel and author, without the text (see 00245).
-CREATE INDEX IF NOT EXISTS idx_messages_channel_user_live ON messages(channel_id, user_id, ts_unix) WHERE is_deleted = 0;
+-- ts, not ts_unix: a query reading a generated column never uses a covering index.
+CREATE INDEX IF NOT EXISTS idx_messages_channel_user_live ON messages(channel_id, user_id, ts) WHERE is_deleted = 0;
 -- Slack inbox detection reads synced_at, an unstamped 0 as the post time (see 00190).
 CREATE INDEX IF NOT EXISTS idx_messages_synced_at ON messages(CASE WHEN synced_at = 0 THEN ts_unix ELSE synced_at END);
 

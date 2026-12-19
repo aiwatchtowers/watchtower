@@ -1,15 +1,21 @@
 package db
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"math/rand/v2"
 	"os"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	watchtowerslack "watchtower/internal/slack"
 )
 
 func setupStatsTestData(t *testing.T, db *DB) {
@@ -715,4 +721,544 @@ func TestGetChannelStats_SyncFields(t *testing.T) {
 	assert.Zero(t, byID["C3"].MutedAt)
 	assert.Equal(t, 1700000000.0+11, byID["C1"].LastMention, "the newest message mentioning U1")
 	assert.Zero(t, byID["C2"].LastMention)
+}
+
+// referenceChannelStatsSQL is GetChannelStats's query before #1286, kept
+// verbatim as the reference the rewrite must equal row for row.
+const referenceChannelStatsSQL = `
+		SELECT
+			c.id,
+			c.name,
+			c.type,
+			c.is_archived,
+			c.is_member,
+			c.num_members,
+			COALESCE(ms.total_msgs, 0),
+			COALESCE(ms.user_msgs, 0),
+			COALESCE(ms.bot_msgs, 0),
+			COALESCE(ms.mention_count, 0),
+			ms.last_activity,
+			ms.last_user_activity,
+			ms.last_mention,
+			COALESCE(cs.is_muted_for_llm, 0),
+			CAST(strftime('%s', NULLIF(cs.muted_at, '')) AS REAL),
+			COALESCE(cs.is_favorite, 0),
+			CASE WHEN w.entity_id IS NOT NULL THEN 1 ELSE 0 END,
+			COALESCE(cs.sync_excluded, 0),
+			cs.catchup_from IS NOT NULL
+		FROM channels c
+		LEFT JOIN (
+			SELECT
+				m.channel_id,
+				COUNT(*) AS total_msgs,
+				SUM(CASE WHEN m.user_id = ? THEN 1 ELSE 0 END) AS user_msgs,
+				SUM(CASE WHEN m.user_id = '' OR COALESCE(u.is_bot_override, u.is_bot) = 1 THEN 1 ELSE 0 END) AS bot_msgs,
+				SUM(CASE WHEN m.channel_id LIKE ? || '%' AND (m.text LIKE ? OR m.text LIKE ?) THEN 1 ELSE 0 END) AS mention_count,
+				MAX(m.ts_unix) AS last_activity,
+				MAX(CASE WHEN m.user_id = ? THEN m.ts_unix END) AS last_user_activity,
+				MAX(CASE WHEN m.channel_id LIKE ? || '%' AND (m.text LIKE ? OR m.text LIKE ?) THEN m.ts_unix END) AS last_mention
+			FROM messages m
+			LEFT JOIN users u ON u.id = m.user_id
+			WHERE m.is_deleted = 0
+			GROUP BY m.channel_id
+		) ms ON ms.channel_id = c.id
+		LEFT JOIN channel_settings cs ON cs.channel_id = c.id
+		LEFT JOIN watch_list w ON w.entity_type = 'channel' AND w.entity_id = c.id
+		ORDER BY COALESCE(ms.total_msgs, 0) DESC, c.name`
+
+// referenceChannelStats runs referenceChannelStatsSQL with its own
+// (pre-#1286) bindings, sorted by channel id.
+func referenceChannelStats(t *testing.T, d *DB, owner string) []ChannelStatRow {
+	t.Helper()
+	strict, pipe := watchtowerslack.MentionPatterns(owner)
+	prefix := accountPrefixOf(owner)
+	rows, err := d.Query(referenceChannelStatsSQL, owner, prefix, strict, pipe, owner, prefix, strict, pipe)
+	require.NoError(t, err)
+	defer rows.Close()
+	got, err := scanChannelStats(rows)
+	require.NoError(t, err)
+	return sortedStats(got)
+}
+
+func sortedStats(rows []ChannelStatRow) []ChannelStatRow {
+	out := slices.Clone(rows)
+	slices.SortFunc(out, func(a, b ChannelStatRow) int { return strings.Compare(a.ChannelID, b.ChannelID) })
+	return out
+}
+
+// channelStatsFixture is testdata/channel_stats_cases.json: the database
+// (users, channels, messages inserted in order, then updates applied in
+// order so the search-index triggers run on edits, tombstones and heals) and
+// the rows the reference query returns for owner. The Swift twin
+// (ChannelStatsQueries.fetchAll) reads the same file.
+type channelStatsFixture struct {
+	Owner    string                `json:"owner"`
+	Users    []channelStatsUser    `json:"users"`
+	Channels []channelStatsChannel `json:"channels"`
+	Messages []channelStatsMessage `json:"messages"`
+	Updates  []channelStatsMessage `json:"updates"`
+	Want     []channelStatsWant    `json:"want"`
+}
+
+type channelStatsUser struct {
+	ID            string `json:"id"`
+	IsBot         int    `json:"is_bot"`
+	IsBotOverride *int   `json:"is_bot_override"`
+}
+
+type channelStatsChannel struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Type string `json:"type"`
+}
+
+// channelStatsMessage is a message row; as an update it sets text and
+// is_deleted on the row with the same channel_id and ts (user_id unused).
+type channelStatsMessage struct {
+	ChannelID string `json:"channel_id"`
+	TS        string `json:"ts"`
+	UserID    string `json:"user_id,omitempty"`
+	Text      string `json:"text"`
+	IsDeleted int    `json:"is_deleted"`
+}
+
+// channelStatsWant is one expected row, by channel id; a time of 0 is none
+// (SQL NULL).
+type channelStatsWant struct {
+	ChannelID        string  `json:"channel_id"`
+	TotalMessages    int     `json:"total_messages"`
+	UserMessages     int     `json:"user_messages"`
+	BotMessages      int     `json:"bot_messages"`
+	MentionCount     int     `json:"mention_count"`
+	LastActivity     float64 `json:"last_activity"`
+	LastUserActivity float64 `json:"last_user_activity"`
+	LastMention      float64 `json:"last_mention"`
+}
+
+func wantFromStats(rows []ChannelStatRow) []channelStatsWant {
+	out := make([]channelStatsWant, 0, len(rows))
+	for _, s := range sortedStats(rows) {
+		out = append(out, channelStatsWant{
+			ChannelID: s.ChannelID, TotalMessages: s.TotalMsgs, UserMessages: s.UserMsgs,
+			BotMessages: s.BotMsgs, MentionCount: s.Mentions, LastActivity: s.LastActivity,
+			LastUserActivity: s.LastUserActivity, LastMention: s.LastMention,
+		})
+	}
+	return out
+}
+
+// generateChannelStatsFixture builds a seeded random database: 30 channels
+// over two accounts (one with no messages), Slack bots and humans with the
+// override both ways, authors not in users and the empty author,
+// tombstones, both mention forms, a lowercase mention, a prefix-colliding
+// id, the owner's raw id as plain text, the raw id mentioned in the other
+// account's channels, messages in a channel not in channels, and updates: an
+// edit removing a mention, an edit adding one, a tombstone and a healed
+// tombstone.
+func generateChannelStatsFixture(seed uint64) channelStatsFixture {
+	rng := rand.New(rand.NewPCG(seed, seed))
+	one, two := 1, 0
+	f := channelStatsFixture{
+		Owner: "1:U0OWNER",
+		Users: []channelStatsUser{
+			{ID: "1:U0OWNER"},
+			{ID: "1:U0OWNERX"},
+			{ID: "1:UHUMAN1"},
+			{ID: "1:UHUMAN2", IsBotOverride: &two},
+			{ID: "1:UBOT1", IsBot: 1},
+			{ID: "1:UBOT2", IsBot: 1, IsBotOverride: &two},
+			{ID: "1:UHUMAN3", IsBotOverride: &one},
+			{ID: "2:U0OWNER"},
+			{ID: "2:UBOT3", IsBot: 1},
+		},
+	}
+	types := []string{"public", "private", "dm", "group_dm"}
+	for i := range 30 {
+		acct := 1
+		if i >= 20 {
+			acct = 2
+		}
+		f.Channels = append(f.Channels, channelStatsChannel{
+			ID: fmt.Sprintf("%d:C%02d", acct, i), Name: fmt.Sprintf("chan-%02d", i), Type: types[i%len(types)],
+		})
+	}
+	authors := map[int][]string{
+		1: {"1:U0OWNER", "1:U0OWNER", "1:U0OWNERX", "1:UHUMAN1", "1:UHUMAN2", "1:UBOT1", "1:UBOT2", "1:UHUMAN3", "1:UGHOST", ""},
+		2: {"2:U0OWNER", "2:UBOT3", "2:UGHOST", ""},
+	}
+	texts := []string{
+		"plain chatter",
+		"hey <@U0OWNER> look at this",
+		"cc <@U0OWNER|owner> thanks",
+		"<@U0OWNERX> not the owner",
+		"lowercase <@u0owner> still counts",
+		"ping <@U0OWNER2|x> another id",
+		"<@UHUMAN1> hi",
+		"",
+		"U0OWNER written as plain text",
+		"mail U0OWNER@example.com",
+		"<@U0OWNER>",
+	}
+	for n := range 600 {
+		var ch string
+		switch {
+		case n%97 == 0:
+			ch = "1:C99" // not in channels
+		default:
+			ch = f.Channels[rng.IntN(29)].ID // C29 (account 2) never gets a message
+		}
+		acct := 1
+		if strings.HasPrefix(ch, "2:") {
+			acct = 2
+		}
+		m := channelStatsMessage{
+			ChannelID: ch,
+			TS:        fmt.Sprintf("%d.%06d", 1700000000+rng.IntN(3_000_000), n),
+			UserID:    authors[acct][rng.IntN(len(authors[acct]))],
+			Text:      texts[rng.IntN(len(texts))],
+		}
+		switch r := rng.IntN(100); {
+		case r < 5:
+			m.IsDeleted, m.Text = 1, "" // a tombstone
+		case r < 7:
+			m.IsDeleted = 1 // a deleted row whose text was not blanked
+		}
+		f.Messages = append(f.Messages, m)
+	}
+	// Updates, by position so the choice is deterministic.
+	var editedOut, editedIn, tombstoned, healed bool
+	for _, m := range f.Messages {
+		if m.IsDeleted != 0 || !strings.HasPrefix(m.ChannelID, "1:") {
+			continue
+		}
+		switch {
+		case !editedOut && strings.Contains(m.Text, "<@U0OWNER>"):
+			editedOut = true
+			f.Updates = append(f.Updates, channelStatsMessage{ChannelID: m.ChannelID, TS: m.TS, Text: "edited, the mention removed"})
+		case !editedIn && m.Text == "plain chatter":
+			editedIn = true
+			f.Updates = append(f.Updates, channelStatsMessage{ChannelID: m.ChannelID, TS: m.TS, Text: "edited to add <@U0OWNER>"})
+		case !tombstoned && strings.Contains(m.Text, "<@U0OWNER|"):
+			tombstoned = true
+			f.Updates = append(f.Updates, channelStatsMessage{ChannelID: m.ChannelID, TS: m.TS, Text: "", IsDeleted: 1})
+		case !healed && m.Text == "<@UHUMAN1> hi":
+			healed = true
+			f.Updates = append(f.Updates,
+				channelStatsMessage{ChannelID: m.ChannelID, TS: m.TS, Text: "", IsDeleted: 1},
+				channelStatsMessage{ChannelID: m.ChannelID, TS: m.TS, Text: "healed, <@U0OWNER|owner> back"})
+		}
+	}
+	return f
+}
+
+// seed writes the fixture's database into d.
+func (f channelStatsFixture) seed(t *testing.T, d *DB) {
+	t.Helper()
+	for _, u := range f.Users {
+		_, err := d.Exec(`INSERT INTO users (id, name, is_bot, is_bot_override) VALUES (?, ?, ?, ?)`,
+			u.ID, u.ID, u.IsBot, u.IsBotOverride)
+		require.NoError(t, err)
+	}
+	for _, c := range f.Channels {
+		_, err := d.Exec(`INSERT INTO channels (id, name, type) VALUES (?, ?, ?)`, c.ID, c.Name, c.Type)
+		require.NoError(t, err)
+	}
+	for _, m := range f.Messages {
+		_, err := d.Exec(`INSERT INTO messages (channel_id, ts, user_id, text, is_deleted) VALUES (?, ?, ?, ?, ?)`,
+			m.ChannelID, m.TS, m.UserID, m.Text, m.IsDeleted)
+		require.NoError(t, err)
+	}
+	for _, u := range f.Updates {
+		res, err := d.Exec(`UPDATE messages SET text = ?, is_deleted = ? WHERE channel_id = ? AND ts = ?`,
+			u.Text, u.IsDeleted, u.ChannelID, u.TS)
+		require.NoError(t, err)
+		n, err := res.RowsAffected()
+		require.NoError(t, err)
+		require.EqualValues(t, 1, n, "update %s/%s", u.ChannelID, u.TS)
+	}
+}
+
+func seededStatsDB(t *testing.T) (*DB, channelStatsFixture) {
+	t.Helper()
+	d := openTestDB(t)
+	f := generateChannelStatsFixture(1286)
+	f.seed(t, d)
+	return d, f
+}
+
+// requireStatsMatchReference runs channelStats and checks it against the
+// reference row for row, and that it took the wanted mention path.
+func requireStatsMatchReference(t *testing.T, d *DB, owner string, wantPrefilter bool) []ChannelStatRow {
+	t.Helper()
+	got, prefilter, err := d.channelStats(owner)
+	require.NoError(t, err)
+	assert.Equal(t, wantPrefilter, prefilter, "mention path (true = search-index prefilter)")
+	want := referenceChannelStats(t, d, owner)
+	require.Equal(t, want, sortedStats(got))
+	return want
+}
+
+func TestGetChannelStats_RewriteEqualsReference(t *testing.T) {
+	d, f := seededStatsDB(t)
+	want := requireStatsMatchReference(t, d, f.Owner, true)
+
+	// The fixture must exercise what it claims to.
+	require.Len(t, want, 30)
+	var mentions, bots, own int
+	var noMessages bool
+	for _, s := range want {
+		mentions += s.Mentions
+		bots += s.BotMsgs
+		own += s.UserMsgs
+		if s.ChannelID == "2:C29" {
+			noMessages = s.TotalMsgs == 0
+		}
+		if strings.HasPrefix(s.ChannelID, "2:") {
+			assert.Zero(t, s.Mentions, "another account's channel counts no mention")
+		}
+	}
+	assert.Positive(t, mentions)
+	assert.Positive(t, bots)
+	assert.Positive(t, own)
+	assert.True(t, noMessages, "a channel with no messages")
+
+	// A bare owner id (no account) is unscoped, as before.
+	requireStatsMatchReference(t, d, "U0OWNER", true)
+}
+
+func TestGetChannelStats_FallbackWhenFTSPending(t *testing.T) {
+	d, f := seededStatsDB(t)
+	_, err := d.Exec(`INSERT INTO db_maintenance (key, value) VALUES (?, '1')`, maintFTSRebuildPending)
+	require.NoError(t, err)
+	_, err = d.Exec(`DELETE FROM messages_fts`)
+	require.NoError(t, err)
+
+	want := requireStatsMatchReference(t, d, f.Owner, false)
+	assertPrefilterWouldMiss(t, d, f.Owner, want)
+}
+
+func TestGetChannelStats_FallbackWhenLegacyTablePresent(t *testing.T) {
+	d, f := seededStatsDB(t)
+	// The fill is not finished: the legacy table is still there and the
+	// index holds only part of the rows.
+	_, err := d.Exec(`CREATE TABLE messages_fts_legacy (x)`)
+	require.NoError(t, err)
+	_, err = d.Exec(`DELETE FROM messages_fts WHERE rowid % 2 = 0`)
+	require.NoError(t, err)
+
+	want := requireStatsMatchReference(t, d, f.Owner, false)
+	assertPrefilterWouldMiss(t, d, f.Owner, want)
+}
+
+// assertPrefilterWouldMiss shows the fallback matters: the prefilter form
+// over the incomplete index counts fewer mentions than the reference.
+func assertPrefilterWouldMiss(t *testing.T, d *DB, owner string, want []ChannelStatRow) {
+	t.Helper()
+	rows, err := d.Query(channelStatsSQL(true), channelStatsArgs(owner, true)...)
+	require.NoError(t, err)
+	defer rows.Close()
+	got, err := scanChannelStats(rows)
+	require.NoError(t, err)
+	var gotN, wantN int
+	for _, s := range got {
+		gotN += s.Mentions
+	}
+	for _, s := range want {
+		wantN += s.Mentions
+	}
+	assert.Less(t, gotN, wantN, "the prefilter over the incomplete index misses mentions")
+}
+
+func TestGetChannelStats_FallbackForNonAlnumID(t *testing.T) {
+	d := openTestDB(t)
+	owner := "1:U0.OWNER"
+	require.NoError(t, d.UpsertChannel(Channel{ID: "1:C1", Name: "general", Type: "public"}))
+	for i, text := range []string{"hey <@U0.OWNER> look", "cc <@U0.OWNER|me>", "<@U0> not me", "plain"} {
+		_, err := d.Exec(`INSERT INTO messages (channel_id, ts, user_id, text) VALUES ('1:C1', ?, '1:U2', ?)`,
+			fmt.Sprintf("1700000000.%06d", i), text)
+		require.NoError(t, err)
+	}
+	assert.False(t, rawIDIsToken("U0.OWNER"))
+	want := requireStatsMatchReference(t, d, owner, false)
+	require.Len(t, want, 1)
+	assert.Equal(t, 2, want[0].Mentions)
+
+	// An empty raw id is no token either.
+	ok, err := mentionPrefilterOK(d, "")
+	require.NoError(t, err)
+	assert.False(t, ok)
+}
+
+func TestGetChannelStats_BotOverrideTakesEffectAtOnce(t *testing.T) {
+	d := openTestDB(t)
+	setupStatsTestData(t, d)
+	botMsgs := func() int {
+		stats, err := d.GetChannelStats("U1")
+		require.NoError(t, err)
+		for _, s := range stats {
+			if s.ChannelID == "C2" {
+				return s.BotMsgs
+			}
+		}
+		t.Fatal("C2 missing")
+		return 0
+	}
+	require.Equal(t, 60, botMsgs())
+	_, err := d.Exec(`UPDATE users SET is_bot_override = 0 WHERE id = 'UBOT'`)
+	require.NoError(t, err)
+	assert.Zero(t, botMsgs())
+	_, err = d.Exec(`UPDATE users SET is_bot_override = 1 WHERE id = 'U2'`)
+	require.NoError(t, err)
+	assert.Equal(t, 15, func() int {
+		stats, err := d.GetChannelStats("U1")
+		require.NoError(t, err)
+		for _, s := range stats {
+			if s.ChannelID == "C1" {
+				return s.BotMsgs
+			}
+		}
+		return -1
+	}())
+}
+
+// TestGetChannelStats_ReadsIndexNotTable pins the plan: counts from the
+// partial covering index, mentions from messages_fts then messages by rowid,
+// never a scan of the messages table.
+func TestGetChannelStats_ReadsIndexNotTable(t *testing.T) {
+	d, f := seededStatsDB(t)
+	rows, err := d.Query(`EXPLAIN QUERY PLAN `+channelStatsSQL(true), channelStatsArgs(f.Owner, true)...)
+	require.NoError(t, err)
+	defer rows.Close()
+	var details []string
+	for rows.Next() {
+		var id, parent, notused int
+		var detail string
+		require.NoError(t, rows.Scan(&id, &parent, &notused, &detail))
+		details = append(details, detail)
+	}
+	require.NoError(t, rows.Err())
+	plan := strings.Join(details, "\n")
+
+	assert.Contains(t, plan, "SCAN messages USING COVERING INDEX idx_messages_channel_user_live", plan)
+	assert.Regexp(t, `SCAN messages_fts VIRTUAL TABLE INDEX \d+:M`, plan)
+	assert.Contains(t, plan, "SEARCH m USING INTEGER PRIMARY KEY", plan)
+	for _, line := range details {
+		if strings.HasPrefix(line, "SCAN m") && !strings.HasPrefix(line, "SCAN messages_fts") &&
+			line != "SCAN messages USING COVERING INDEX idx_messages_channel_user_live" {
+			t.Errorf("the plan scans the messages table: %q\n%s", line, plan)
+		}
+	}
+}
+
+// TestChannelStats_TSUnixExprIsTheDDL pins tsUnixExpr to the generated
+// column's definition, so the latest time read over ts is ts_unix.
+func TestChannelStats_TSUnixExprIsTheDDL(t *testing.T) {
+	d := openTestDB(t)
+	var ddl string
+	require.NoError(t, d.QueryRow(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'messages'`).Scan(&ddl))
+	assert.Contains(t, ddl, "ts_unix      REAL GENERATED ALWAYS AS ("+tsUnixExpr+") STORED")
+}
+
+// TestGetChannelStats_OddTimestamps: ts strings of different digit lengths,
+// with and without a fractional part, where the text order differs from the
+// numeric one; the latest times equal MAX(ts_unix).
+func TestGetChannelStats_OddTimestamps(t *testing.T) {
+	d := openTestDB(t)
+	owner := "1:U0OWNER"
+	require.NoError(t, d.UpsertChannel(Channel{ID: "1:C1", Name: "odd", Type: "public"}))
+	require.NoError(t, d.UpsertChannel(Channel{ID: "1:C2", Name: "odd-2", Type: "public"}))
+	for _, m := range []struct{ ch, ts, user, text string }{
+		{"1:C1", "999.999999", owner, "<@U0OWNER> nine"},
+		{"1:C1", "1000", owner, "plain"},
+		{"1:C1", "100.5", "1:U2", "<@U0OWNER|me> early"},
+		{"1:C1", "99", "1:U2", "plain"},
+		{"1:C2", "5", owner, "<@U0OWNER>"},
+		{"1:C2", "10.000001", owner, "plain"},
+		{"1:C2", "9.9", "1:U2", "<@U0OWNER> nine"},
+		{"1:C2", "0010.2", "1:U2", "plain"},
+	} {
+		_, err := d.Exec(`INSERT INTO messages (channel_id, ts, user_id, text) VALUES (?, ?, ?, ?)`, m.ch, m.ts, m.user, m.text)
+		require.NoError(t, err)
+	}
+	want := requireStatsMatchReference(t, d, owner, true)
+	require.Len(t, want, 2)
+	assert.Equal(t, 1000.0, want[0].LastActivity)
+	assert.Equal(t, 1000.0, want[0].LastUserActivity)
+	assert.Equal(t, 999.0, want[0].LastMention)
+	assert.Equal(t, 10.0, want[1].LastActivity)
+	assert.Equal(t, 10.0, want[1].LastUserActivity)
+	assert.Equal(t, 9.0, want[1].LastMention)
+}
+
+func TestRawIDIsToken(t *testing.T) {
+	for id, want := range map[string]bool{
+		"U0OWNER": true, "u0owner": true, "123": true,
+		"": false, "U0.OWNER": false, "U0 OWNER": false, `U0"X`: false, "Ü0": false, "U0_X": false,
+	} {
+		assert.Equal(t, want, rawIDIsToken(id), id)
+	}
+	assert.Equal(t, `text:"U0OWNER"`, mentionMatchTerm("U0OWNER"))
+}
+
+// TestChannelStatsCases_Golden pins channel_stats_cases.json (the shared
+// fixture the Swift twin reads) against GetChannelStats on both mention
+// paths; -update rewrites it from the reference query.
+func TestChannelStatsCases_Golden(t *testing.T) {
+	const path = "testdata/channel_stats_cases.json"
+	if *updateGolden {
+		f := generateChannelStatsFixture(1286)
+		d := openTestDB(t)
+		f.seed(t, d)
+		f.Want = wantFromStats(referenceChannelStats(t, d, f.Owner))
+		require.NoError(t, os.WriteFile(path, marshalChannelStatsFixture(t, f), 0o644))
+	}
+	raw, err := os.ReadFile(path)
+	require.NoError(t, err)
+	var f channelStatsFixture
+	require.NoError(t, json.Unmarshal(raw, &f))
+	require.NotEmpty(t, f.Want)
+
+	d := openTestDB(t)
+	f.seed(t, d)
+	got, prefilter, err := d.channelStats(f.Owner)
+	require.NoError(t, err)
+	require.True(t, prefilter)
+	assert.Equal(t, f.Want, wantFromStats(got), "search-index path")
+
+	_, err = d.Exec(`INSERT INTO db_maintenance (key, value) VALUES (?, '1')`, maintFTSRebuildPending)
+	require.NoError(t, err)
+	got, prefilter, err = d.channelStats(f.Owner)
+	require.NoError(t, err)
+	require.False(t, prefilter)
+	assert.Equal(t, f.Want, wantFromStats(got), "fallback path")
+}
+
+// marshalChannelStatsFixture writes the fixture one array element per line,
+// so a diff of the file reads row by row.
+func marshalChannelStatsFixture(t *testing.T, f channelStatsFixture) []byte {
+	t.Helper()
+	var b bytes.Buffer
+	line := func(v any) string {
+		j, err := json.Marshal(v)
+		require.NoError(t, err)
+		return string(j)
+	}
+	b.WriteString("{\n  \"owner\": " + line(f.Owner))
+	section := func(name string, n int, at func(int) any) {
+		b.WriteString(",\n  \"" + name + "\": [")
+		for i := range n {
+			if i > 0 {
+				b.WriteString(",")
+			}
+			b.WriteString("\n    " + line(at(i)))
+		}
+		b.WriteString("\n  ]")
+	}
+	section("users", len(f.Users), func(i int) any { return f.Users[i] })
+	section("channels", len(f.Channels), func(i int) any { return f.Channels[i] })
+	section("messages", len(f.Messages), func(i int) any { return f.Messages[i] })
+	section("updates", len(f.Updates), func(i int) any { return f.Updates[i] })
+	section("want", len(f.Want), func(i int) any { return f.Want[i] })
+	b.WriteString("\n}\n")
+	return b.Bytes()
 }

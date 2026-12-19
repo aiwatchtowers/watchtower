@@ -24,22 +24,16 @@ func PendingMentionsArgsForBench(accountID int64, currentUserID string, sinceTS 
 }
 
 // ChannelStatsSQLForBench is GetChannelStats's query: the search-index
-// prefilter form when ftsPrefilter is set, the full-scan form otherwise. ""
-// = that form does not exist yet (the bench reports the row as not built).
+// prefilter form when ftsPrefilter is set, the full-scan fallback form
+// otherwise.
 func ChannelStatsSQLForBench(ftsPrefilter bool) string {
-	if ftsPrefilter {
-		return ""
-	}
-	return channelStatsSQL
+	return channelStatsSQL(ftsPrefilter)
 }
 
 // ChannelStatsArgsForBench binds ChannelStatsSQLForBench(ftsPrefilter) as
 // GetChannelStats does.
 func ChannelStatsArgsForBench(currentUserID string, ftsPrefilter bool) []any {
-	if ftsPrefilter {
-		return nil
-	}
-	return channelStatsArgs(currentUserID)
+	return channelStatsArgs(currentUserID, ftsPrefilter)
 }
 
 // The Desktop's ChannelStatsQueries.fetchAll SQL, kept once in testdata:
