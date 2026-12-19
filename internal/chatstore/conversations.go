@@ -64,8 +64,7 @@ func (s *Store) ConversationExists(ctx context.Context, conv int64) (bool, error
 }
 
 // ConversationAttachable says whether conv is there and takes files
-// (attachableConversation): a main chat or a Watchman chat (a goal chat, the
-// project console).
+// (attachableConversation): a main chat or a Watchman goal chat.
 func (s *Store) ConversationAttachable(ctx context.Context, conv int64) (bool, error) {
 	var n int
 	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM chat_conversations WHERE id = ? AND `+attachableConversation, conv).Scan(&n); err != nil {

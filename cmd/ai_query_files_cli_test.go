@@ -218,37 +218,6 @@ func TestAIQuery_ClaudeAttachmentBlocksAndArgv(t *testing.T) {
 	assert.Contains(t, content[2]["text"], text)
 }
 
-// TestAIQuery_ConsoleAttachmentBlocksAndArgv: a project console turn binds
-// its --attachment files to the owner row and hands them to claude as blocks
-// of the stream-json input line, the way a goal turn does (#3014 A1);
-// nothing of the message or its files rides argv (CHAT-04).
-func TestAIQuery_ConsoleAttachmentBlocksAndArgv(t *testing.T) {
-	e := newOrchestratorComposeEnv(t, "")
-	e.useProvider(t, "claude", filesClaudeStub(t, e.capture))
-	img, imgPath := e.pendingFile(t, "shot.png", chatstore.AttachmentKind{Class: "image", Mime: "image/png"}, onePixelPNG)
-	pdf, pdfPath := e.pendingFile(t, "plan.pdf", chatstore.AttachmentKind{Class: "pdf", Mime: "application/pdf"}, onePagePDF)
-
-	text := "what is on these"
-	args := e.orchestratorArgs("mac-k1", "--attachment", fmt.Sprint(img), "--attachment", fmt.Sprint(pdf))
-	evs := runQuery(t, query(t, text, ptr(text), ""), args...)
-	started, ok := firstOf(evs, chat.EventStarted)
-	require.True(t, ok, "%+v", evs)
-	assert.Zero(t, e.pendingCount(t))
-	var linked int
-	require.NoError(t, e.d.QueryRow(`SELECT COUNT(*) FROM chat_attachments WHERE message_id = ?`, started.OwnerMessageID).Scan(&linked))
-	assert.Equal(t, 2, linked)
-
-	argv := e.captured(t, "argv")
-	assert.Contains(t, argv, "--input-format\nstream-json")
-	for _, leak := range []string{text, imgPath, pdfPath, "shot.png", base64.StdEncoding.EncodeToString(onePixelPNG)[:16]} {
-		assert.NotContains(t, argv, leak, "CHAT-04: nothing of the message or its files on argv")
-	}
-	content := streamUserContent(t, e.captured(t, "message"))
-	require.Len(t, content, 3)
-	assert.Equal(t, []string{"image", "document", "text"}, []string{content[0]["type"].(string), content[1]["type"].(string), content[2]["type"].(string)})
-	assert.Contains(t, content[2]["text"], text)
-}
-
 // TestAIQuery_CodexAttachmentImages: codex gets the owner's image as an
 // --image temp copy (not the stored file), removed after the turn, and a
 // text file inlined ahead of the prompt; neither the stored path nor the
@@ -353,13 +322,13 @@ func TestAIQuery_FilesOnlyTurnClaudeAndCodex(t *testing.T) {
 	})
 
 	t.Run("codex image and text file", func(t *testing.T) {
-		e := newOrchestratorComposeEnv(t, "")
+		e, target := newGoalComposeEnv(t)
 		t.Setenv("CODEX_HOME", t.TempDir())
 		e.useProvider(t, "codex", filesCodexStub(t, e.capture))
 		img, _ := e.pendingFile(t, "shot.png", png, onePixelPNG)
 		note, _ := e.pendingFile(t, "notes.md", md, []byte("# hello notes"))
-		evs := runQuery(t, query(t, "", ptr(""), ""), e.orchestratorArgs("mac-k1",
-			"--attachment", fmt.Sprint(img), "--attachment", fmt.Sprint(note))...)
+		evs := runQuery(t, query(t, "", ptr(""), ""), e.goalArgs("hub-k1", "--context-type", "watchman_goal",
+			"--context-id", target, "--attachment", fmt.Sprint(img), "--attachment", fmt.Sprint(note))...)
 		started, ok := firstOf(evs, chat.EventStarted)
 		require.True(t, ok, "%+v", evs)
 		text, files := ownerRow(t, e, started.OwnerMessageID)
@@ -399,10 +368,6 @@ func TestQueryCompose_RetryOfAFileOnlyTurnResendsTheFiles(t *testing.T) {
 				return e.goalArgs(key, append([]string{"--context-type", "watchman_goal", "--context-id", target}, extra...)...)
 			}
 		},
-		"console": func(t *testing.T) (*composeEnv, func(string, ...string) []string) {
-			e := newOrchestratorComposeEnv(t, "")
-			return e, e.orchestratorArgs
-		},
 	}
 	for name, setup := range kinds {
 		t.Run(name, func(t *testing.T) {
@@ -422,7 +387,7 @@ func TestQueryCompose_RetryOfAFileOnlyTurnResendsTheFiles(t *testing.T) {
 			assert.Equal(t, "image", content[0]["type"], "the file is sent again")
 
 			// refusedRetry: a Retry with no text of the newest turn is refused
-			// with want, writes nothing and copies no console turn row.
+			// with want, writes nothing and records no turn row.
 			refusedRetry := func(key string, reply int64, want string) {
 				t.Helper()
 				rows := rowCount(t, e.d, e.conv)

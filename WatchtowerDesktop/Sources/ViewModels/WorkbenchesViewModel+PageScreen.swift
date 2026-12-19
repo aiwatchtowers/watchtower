@@ -53,9 +53,10 @@ extension WorkbenchesViewModel {
         pageScreen(projectID: projectID) != nil
     }
 
-    /// The ⋯ menus' Project Setup…, the Watchman strip's gear and the
-    /// Board's Columns…: the screen covers the workspace, in place of
-    /// another page screen; `section` is where it scrolls to.
+    /// The ⋯ menus' Project Setup…, the Watchman's Project links (a
+    /// `.watchman` route too) and the Board's Columns…: the screen covers
+    /// the workspace, in place of another page screen; `section` is where
+    /// it scrolls to.
     func openProjectSetup(projectID: Int64, section: ProjectSetupSection? = nil) {
         closeCleanupScreen(projectID: projectID)
         decisionsScreens.remove(projectID)
@@ -66,16 +67,6 @@ extension WorkbenchesViewModel {
     /// The section Project setup was opened at, once.
     func takeProjectSetupSection(projectID: Int64) -> ProjectSetupSection? {
         projectSetupSections.removeValue(forKey: projectID)
-    }
-
-    /// Project setup's ✕ Back to the feed: the screen closes onto the
-    /// Watchman tab.
-    func backToTheFeed(projectID: Int64) {
-        closePageScreen(projectID: projectID)
-        var updated = layout(projectID: projectID)
-        updated.showWorkbenchView(.console)
-        beginSwitch(projectID: projectID)
-        setLayout(updated, projectID: projectID)
     }
 
     /// The sessions panel's Decisions: the workbench-wide list covers the

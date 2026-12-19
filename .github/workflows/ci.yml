@@ -154,6 +154,8 @@ jobs:
               - 'internal/{agentreport,aiconsent,asks,automations,automations/blocks,automations/builtin,chat,chatengine,chatstore,coach,codewalk,codex,companybundle,config,connectwire,db,ideas,inbox,inboxfeed,instructions,jira,orchestrator,planusage,policy,purge,reviewdiff,sessionhost,sessionstart,sessionstate,skills,slackapp,slackconnect,slackmode,specreview,tools,watchman,watchmangoal}/testdata/**'
               - 'internal/hub/{identity,secure,slices/sources,transport/cloudkit}/testdata/**'
               - 'internal/tower/api/testdata/**'
+              - 'internal/tower/api/envelope.go'
+              - 'internal/aoh/{lease,peer}/testdata/**'
               - 'internal/db/schema.sql'
               - 'internal/chat/{artifacts_examples,questions_contract}.md'
               - 'internal/features/registry.go'
@@ -504,8 +506,17 @@ jobs:
       - name: Build
         run: go build ./...
 
-      - name: Test (hub, session host)
-        run: go test ./internal/hub/... ./internal/sessionhost/... ./internal/sessionstart/...
+      # The always-on hub runs the daemon on linux/arm64 (a Raspberry Pi):
+      # its host runner, the gated pipelines (Inbox, automations) and the
+      # source syncs are tested here next to the hub and the session host.
+      - name: Test (hub, session host, always-on hub pipelines)
+        run: >-
+          go test
+          ./internal/hub/... ./internal/sessionhost/... ./internal/sessionstart/...
+          ./internal/aoh/... ./internal/daemon/... ./internal/inbox/... ./internal/automations/...
+          ./internal/sync/... ./internal/slack/... ./internal/gmail/... ./internal/calendar/...
+          ./internal/caldav/... ./internal/imap/... ./internal/jira/... ./internal/linear/...
+          ./internal/extsync/... ./internal/historybackfill/...
 
       # The headless hub smoke test, live mode on linux/arm64.
       - name: Hub smoke test

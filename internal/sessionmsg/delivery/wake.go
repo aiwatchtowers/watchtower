@@ -167,6 +167,8 @@ const WakeStopGrace = 30 * time.Second
 // nothing, so every session it ran counts as stopped now.
 func (d *Deliverer) noteStops(runs map[int64]time.Time) {
 	now := d.now()
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	for id := range d.prevLive {
 		if _, running := runs[id]; !running {
 			d.stoppedAt[id] = now
@@ -192,7 +194,9 @@ func (d *Deliverer) stoppedRecently(id int64) bool {
 	if now.Sub(d.started) < WakeStopGrace {
 		return true
 	}
+	d.mu.Lock()
 	at, ok := d.stoppedAt[id]
+	d.mu.Unlock()
 	return ok && now.Sub(at) < WakeStopGrace
 }
 

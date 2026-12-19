@@ -76,7 +76,7 @@ func TestEmbeddedTurn_CheckinKeyedOnce(t *testing.T) {
 	conv, _ := goalChatWithFile(t, d)
 	s := New(d, db.ChatLeaseDesktop, "", WithCheckin(db.CheckinTriggerKey(7, checkinSlot)))
 	access := db.OrchestratorTurnAccess{Origin: "watchman"}
-	run, err := s.BeginOrchestratorTurn(ctx, conv, nil, "c1", "claude", access, 0)
+	run, err := s.BeginOrchestratorTurn(ctx, conv, nil, "c1", "claude", access)
 	require.NoError(t, err)
 	rec, found, err := db.OrchestratorTurn(d, conv, "c1")
 	require.NoError(t, err)
@@ -85,7 +85,7 @@ func TestEmbeddedTurn_CheckinKeyedOnce(t *testing.T) {
 	assert.Equal(t, "watchman", rec.Access.Origin)
 	require.NoError(t, run.Finalize("error", &Failure{Code: "internal", Message: "boom"}))
 
-	again, err := s.BeginOrchestratorTurn(ctx, conv, nil, "c1", "claude", access, 0)
+	again, err := s.BeginOrchestratorTurn(ctx, conv, nil, "c1", "claude", access)
 	require.NoError(t, err, "the rerun keeps the first run's key")
 	require.NoError(t, again.Finalize("complete", nil))
 	var keys int
@@ -110,8 +110,9 @@ func TestEmbeddedTurn_CheckinRefusals(t *testing.T) {
 	_, err = New(d, db.ChatLeaseDesktop, "", WithCheckin(key), WithTurnForm(TurnForm{RegenerateOf: 5}, 0)).
 		BeginEmbedded(ctx, conv, nil, "c1", "claude")
 	require.ErrorIs(t, err, ErrInvalid)
-	_, err = New(d, db.ChatLeaseDesktop, "", WithCheckin(key)).BeginOrchestratorTurnWithFiles(ctx, newConsole(t, d), nil, "c1", "claude",
-		consoleAccess, 0, nil)
+	// Another embedded chat takes no check-in (the console that did is
+	// gone, #3058).
+	_, err = New(d, db.ChatLeaseDesktop, "", WithCheckin(key)).BeginEmbedded(ctx, newEmbeddedConversation(t, d), nil, "c1", "claude")
 	require.ErrorIs(t, err, ErrInvalid)
 	assert.Zero(t, chatRows(t, d, conv))
 
@@ -206,7 +207,7 @@ func TestEmbeddedTurn_OwnerRerunsOfACheckinReply(t *testing.T) {
 	assert.Empty(t, got, "a reply is no trigger")
 
 	// Retry of the failed check-in reply, with no text.
-	owner, err := RetryOwner(ctx, d, conv, 0)
+	owner, err := RetryOwner(ctx, d, conv)
 	require.NoError(t, err)
 	assert.Equal(t, trigger, owner)
 	retry, err := New(d, db.ChatLeaseDesktop, "", WithRetryWithoutText()).BeginEmbedded(ctx, conv, nil, "r1", "claude")
@@ -356,7 +357,7 @@ func TestEmbeddedTurn_OwnerRerunOfAnOldCheckinReplyIsStale(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, run2.Finalize("error", &Failure{Code: "internal", Message: "boom"}))
 	writeNote(t, d, conv2, db.WatchmanChatKeyPrefix+"decision:2")
-	retryOwner, err := RetryOwner(ctx, d, conv2, 0)
+	retryOwner, err := RetryOwner(ctx, d, conv2)
 	require.NoError(t, err)
 	require.Equal(t, run2.OwnerID, retryOwner, "the Retry reruns the check-in")
 	assert.ErrorIs(t, CheckinRerunStale(ctx, d, conv2, retryOwner, run2.MessageID), ErrCheckinStale, "the compose's check")

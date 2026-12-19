@@ -729,6 +729,15 @@ type Request struct {
 	//	*Request_SubmitTransaction
 	//	*Request_GetAccountState
 	//	*Request_VouchHub
+	//	*Request_CreatePeerZone
+	//	*Request_InvitePeerHost
+	//	*Request_JoinPeerZone
+	//	*Request_RemovePeerHost
+	//	*Request_DemotePeerHost
+	//	*Request_AddPeerReader
+	//	*Request_RemovePeerReader
+	//	*Request_DeletePeerZone
+	//	*Request_DeleteByTag
 	Op            isRequest_Op `protobuf_oneof:"op"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -958,6 +967,87 @@ func (x *Request) GetVouchHub() *VouchHub {
 	return nil
 }
 
+func (x *Request) GetCreatePeerZone() *CreatePeerZone {
+	if x != nil {
+		if x, ok := x.Op.(*Request_CreatePeerZone); ok {
+			return x.CreatePeerZone
+		}
+	}
+	return nil
+}
+
+func (x *Request) GetInvitePeerHost() *InvitePeerHost {
+	if x != nil {
+		if x, ok := x.Op.(*Request_InvitePeerHost); ok {
+			return x.InvitePeerHost
+		}
+	}
+	return nil
+}
+
+func (x *Request) GetJoinPeerZone() *JoinPeerZone {
+	if x != nil {
+		if x, ok := x.Op.(*Request_JoinPeerZone); ok {
+			return x.JoinPeerZone
+		}
+	}
+	return nil
+}
+
+func (x *Request) GetRemovePeerHost() *RemovePeerHost {
+	if x != nil {
+		if x, ok := x.Op.(*Request_RemovePeerHost); ok {
+			return x.RemovePeerHost
+		}
+	}
+	return nil
+}
+
+func (x *Request) GetDemotePeerHost() *DemotePeerHost {
+	if x != nil {
+		if x, ok := x.Op.(*Request_DemotePeerHost); ok {
+			return x.DemotePeerHost
+		}
+	}
+	return nil
+}
+
+func (x *Request) GetAddPeerReader() *AddPeerReader {
+	if x != nil {
+		if x, ok := x.Op.(*Request_AddPeerReader); ok {
+			return x.AddPeerReader
+		}
+	}
+	return nil
+}
+
+func (x *Request) GetRemovePeerReader() *RemovePeerReader {
+	if x != nil {
+		if x, ok := x.Op.(*Request_RemovePeerReader); ok {
+			return x.RemovePeerReader
+		}
+	}
+	return nil
+}
+
+func (x *Request) GetDeletePeerZone() *DeletePeerZone {
+	if x != nil {
+		if x, ok := x.Op.(*Request_DeletePeerZone); ok {
+			return x.DeletePeerZone
+		}
+	}
+	return nil
+}
+
+func (x *Request) GetDeleteByTag() *DeleteByTag {
+	if x != nil {
+		if x, ok := x.Op.(*Request_DeleteByTag); ok {
+			return x.DeleteByTag
+		}
+	}
+	return nil
+}
+
 type isRequest_Op interface {
 	isRequest_Op()
 }
@@ -1042,6 +1132,43 @@ type Request_VouchHub struct {
 	VouchHub *VouchHub `protobuf:"bytes,21,opt,name=vouch_hub,json=vouchHub,proto3,oneof"`
 }
 
+type Request_CreatePeerZone struct {
+	// peer/<workspace_link_id> zones (see "Peer zones" in proto/README.md).
+	CreatePeerZone *CreatePeerZone `protobuf:"bytes,22,opt,name=create_peer_zone,json=createPeerZone,proto3,oneof"`
+}
+
+type Request_InvitePeerHost struct {
+	InvitePeerHost *InvitePeerHost `protobuf:"bytes,23,opt,name=invite_peer_host,json=invitePeerHost,proto3,oneof"`
+}
+
+type Request_JoinPeerZone struct {
+	JoinPeerZone *JoinPeerZone `protobuf:"bytes,24,opt,name=join_peer_zone,json=joinPeerZone,proto3,oneof"`
+}
+
+type Request_RemovePeerHost struct {
+	RemovePeerHost *RemovePeerHost `protobuf:"bytes,25,opt,name=remove_peer_host,json=removePeerHost,proto3,oneof"`
+}
+
+type Request_DemotePeerHost struct {
+	DemotePeerHost *DemotePeerHost `protobuf:"bytes,26,opt,name=demote_peer_host,json=demotePeerHost,proto3,oneof"`
+}
+
+type Request_AddPeerReader struct {
+	AddPeerReader *AddPeerReader `protobuf:"bytes,27,opt,name=add_peer_reader,json=addPeerReader,proto3,oneof"`
+}
+
+type Request_RemovePeerReader struct {
+	RemovePeerReader *RemovePeerReader `protobuf:"bytes,28,opt,name=remove_peer_reader,json=removePeerReader,proto3,oneof"`
+}
+
+type Request_DeletePeerZone struct {
+	DeletePeerZone *DeletePeerZone `protobuf:"bytes,29,opt,name=delete_peer_zone,json=deletePeerZone,proto3,oneof"`
+}
+
+type Request_DeleteByTag struct {
+	DeleteByTag *DeleteByTag `protobuf:"bytes,30,opt,name=delete_by_tag,json=deleteByTag,proto3,oneof"`
+}
+
 func (*Request_Register) isRequest_Op() {}
 
 func (*Request_Challenge) isRequest_Op() {}
@@ -1082,6 +1209,24 @@ func (*Request_GetAccountState) isRequest_Op() {}
 
 func (*Request_VouchHub) isRequest_Op() {}
 
+func (*Request_CreatePeerZone) isRequest_Op() {}
+
+func (*Request_InvitePeerHost) isRequest_Op() {}
+
+func (*Request_JoinPeerZone) isRequest_Op() {}
+
+func (*Request_RemovePeerHost) isRequest_Op() {}
+
+func (*Request_DemotePeerHost) isRequest_Op() {}
+
+func (*Request_AddPeerReader) isRequest_Op() {}
+
+func (*Request_RemovePeerReader) isRequest_Op() {}
+
+func (*Request_DeletePeerZone) isRequest_Op() {}
+
+func (*Request_DeleteByTag) isRequest_Op() {}
+
 type Response struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	Id    uint64                 `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
@@ -1100,7 +1245,12 @@ type Response struct {
 	//	*Response_Error
 	//	*Response_Delete
 	//	*Response_AccountState
-	Result        isResponse_Result `protobuf_oneof:"result"`
+	//	*Response_PeerInvite
+	//	*Response_DeleteByTag
+	Result isResponse_Result `protobuf_oneof:"result"`
+	// The relay's clock when it answered, Unix ms; set on every answer, errors included. Clients
+	// measure their skew against it (a record's age is relay_now_ms - server_saved_at_ms).
+	RelayNowMs    int64 `protobuf:"varint,16,opt,name=relay_now_ms,json=relayNowMs,proto3" json:"relay_now_ms,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1266,6 +1416,31 @@ func (x *Response) GetAccountState() *AccountState {
 	return nil
 }
 
+func (x *Response) GetPeerInvite() *PeerInvite {
+	if x != nil {
+		if x, ok := x.Result.(*Response_PeerInvite); ok {
+			return x.PeerInvite
+		}
+	}
+	return nil
+}
+
+func (x *Response) GetDeleteByTag() *DeleteByTagResult {
+	if x != nil {
+		if x, ok := x.Result.(*Response_DeleteByTag); ok {
+			return x.DeleteByTag
+		}
+	}
+	return nil
+}
+
+func (x *Response) GetRelayNowMs() int64 {
+	if x != nil {
+		return x.RelayNowMs
+	}
+	return 0
+}
+
 type isResponse_Result interface {
 	isResponse_Result()
 }
@@ -1322,6 +1497,14 @@ type Response_AccountState struct {
 	AccountState *AccountState `protobuf:"bytes,14,opt,name=account_state,json=accountState,proto3,oneof"`
 }
 
+type Response_PeerInvite struct {
+	PeerInvite *PeerInvite `protobuf:"bytes,15,opt,name=peer_invite,json=peerInvite,proto3,oneof"`
+}
+
+type Response_DeleteByTag struct {
+	DeleteByTag *DeleteByTagResult `protobuf:"bytes,17,opt,name=delete_by_tag,json=deleteByTag,proto3,oneof"`
+}
+
 func (*Response_Ok) isResponse_Result() {}
 
 func (*Response_Registered) isResponse_Result() {}
@@ -1347,6 +1530,10 @@ func (*Response_Error) isResponse_Result() {}
 func (*Response_Delete) isResponse_Result() {}
 
 func (*Response_AccountState) isResponse_Result() {}
+
+func (*Response_PeerInvite) isResponse_Result() {}
+
+func (*Response_DeleteByTag) isResponse_Result() {}
 
 // Ok is the result of operations that return no data.
 type Ok struct {
@@ -1393,10 +1580,13 @@ type Record struct {
 	ClientModifiedAtMs int64                  `protobuf:"varint,4,opt,name=client_modified_at_ms,json=clientModifiedAtMs,proto3" json:"client_modified_at_ms,omitempty"`
 	RecordSeq          uint64                 `protobuf:"varint,5,opt,name=record_seq,json=recordSeq,proto3" json:"record_seq,omitempty"`
 	// An attachment belongs to exactly one live record; to move it, upload again.
-	AttachmentId  string `protobuf:"bytes,6,opt,name=attachment_id,json=attachmentId,proto3" json:"attachment_id,omitempty"`
-	Deleted       bool   `protobuf:"varint,7,opt,name=deleted,proto3" json:"deleted,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	AttachmentId string `protobuf:"bytes,6,opt,name=attachment_id,json=attachmentId,proto3" json:"attachment_id,omitempty"`
+	Deleted      bool   `protobuf:"varint,7,opt,name=deleted,proto3" json:"deleted,omitempty"`
+	// The relay's clock when the record was last written, Unix ms; set by the relay, ignored on input.
+	// Unlike client_modified_at_ms it does not depend on the writer's clock.
+	ServerSavedAtMs int64 `protobuf:"varint,8,opt,name=server_saved_at_ms,json=serverSavedAtMs,proto3" json:"server_saved_at_ms,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *Record) Reset() {
@@ -1476,6 +1666,13 @@ func (x *Record) GetDeleted() bool {
 		return x.Deleted
 	}
 	return false
+}
+
+func (x *Record) GetServerSavedAtMs() int64 {
+	if x != nil {
+		return x.ServerSavedAtMs
+	}
+	return 0
 }
 
 // Save writes items independently. After an error response the batch may be partially written: the
@@ -1619,8 +1816,8 @@ func (*SaveItem_MustNotExist) isSaveItem_Expect() {}
 type SaveResult struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Stored records with server-assigned record_seq, in request order. They carry metadata only
-	// (zone, name, client_modified_at_ms, record_seq, attachment_id, deleted): envelope is always
-	// empty, the client already has the bytes it sent.
+	// (zone, name, client_modified_at_ms, record_seq, attachment_id, deleted, server_saved_at_ms):
+	// envelope is always empty, the client already has the bytes it sent.
 	Saved []*Record `protobuf:"bytes,1,rep,name=saved,proto3" json:"saved,omitempty"`
 	// Items whose precondition failed; the other items of the batch were still written.
 	Conflicts     []*SaveConflict `protobuf:"bytes,2,rep,name=conflicts,proto3" json:"conflicts,omitempty"`
@@ -2162,7 +2359,7 @@ type ZoneChanged struct {
 	// (a record-less catch-up). A device can skip its own writes by comparing it with its id.
 	Writer string `protobuf:"bytes,4,opt,name=writer,proto3" json:"writer,omitempty"`
 	// The records of the writes up to seq, oldest first, when they fit the frame budget: the sum over
-	// the records of envelope + name + zone + attachment id bytes + 32 is at most 256 KiB. A larger
+	// the records of envelope + name + zone + attachment id bytes + 40 is at most 256 KiB. A larger
 	// save comes as several events, split by record. Empty when they do not fit, for a deletion, or
 	// over a phone's traffic budget. The records are contiguous and the last one is at seq: a client
 	// whose cursor is seq minus their count applies them without a `changes` read; any other client
@@ -3924,6 +4121,568 @@ func (x *SlotHolder) GetPushFailureAt() int64 {
 	return 0
 }
 
+// create_peer_zone (hub): creates the zone with the caller as its creator and first host member.
+// Idempotent for the creator; FORBIDDEN when another hub created it or it was deleted.
+type CreatePeerZone struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Zone          string                 `protobuf:"bytes,1,opt,name=zone,proto3" json:"zone,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CreatePeerZone) Reset() {
+	*x = CreatePeerZone{}
+	mi := &file_relay_v1_relay_proto_msgTypes[51]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CreatePeerZone) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CreatePeerZone) ProtoMessage() {}
+
+func (x *CreatePeerZone) ProtoReflect() protoreflect.Message {
+	mi := &file_relay_v1_relay_proto_msgTypes[51]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CreatePeerZone.ProtoReflect.Descriptor instead.
+func (*CreatePeerZone) Descriptor() ([]byte, []int) {
+	return file_relay_v1_relay_proto_rawDescGZIP(), []int{51}
+}
+
+func (x *CreatePeerZone) GetZone() string {
+	if x != nil {
+		return x.Zone
+	}
+	return ""
+}
+
+// invite_peer_host (creator): a one-time token another hub presents to join_peer_zone within 15 min.
+type InvitePeerHost struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Zone          string                 `protobuf:"bytes,1,opt,name=zone,proto3" json:"zone,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *InvitePeerHost) Reset() {
+	*x = InvitePeerHost{}
+	mi := &file_relay_v1_relay_proto_msgTypes[52]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *InvitePeerHost) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*InvitePeerHost) ProtoMessage() {}
+
+func (x *InvitePeerHost) ProtoReflect() protoreflect.Message {
+	mi := &file_relay_v1_relay_proto_msgTypes[52]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use InvitePeerHost.ProtoReflect.Descriptor instead.
+func (*InvitePeerHost) Descriptor() ([]byte, []int) {
+	return file_relay_v1_relay_proto_rawDescGZIP(), []int{52}
+}
+
+func (x *InvitePeerHost) GetZone() string {
+	if x != nil {
+		return x.Zone
+	}
+	return ""
+}
+
+type PeerInvite struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Token         string                 `protobuf:"bytes,1,opt,name=token,proto3" json:"token,omitempty"`
+	ExpiresAtMs   int64                  `protobuf:"varint,2,opt,name=expires_at_ms,json=expiresAtMs,proto3" json:"expires_at_ms,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PeerInvite) Reset() {
+	*x = PeerInvite{}
+	mi := &file_relay_v1_relay_proto_msgTypes[53]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PeerInvite) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PeerInvite) ProtoMessage() {}
+
+func (x *PeerInvite) ProtoReflect() protoreflect.Message {
+	mi := &file_relay_v1_relay_proto_msgTypes[53]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PeerInvite.ProtoReflect.Descriptor instead.
+func (*PeerInvite) Descriptor() ([]byte, []int) {
+	return file_relay_v1_relay_proto_rawDescGZIP(), []int{53}
+}
+
+func (x *PeerInvite) GetToken() string {
+	if x != nil {
+		return x.Token
+	}
+	return ""
+}
+
+func (x *PeerInvite) GetExpiresAtMs() int64 {
+	if x != nil {
+		return x.ExpiresAtMs
+	}
+	return 0
+}
+
+// join_peer_zone (hub): the caller becomes a host member; the token is consumed. FORBIDDEN for a
+// used, expired or unknown token.
+type JoinPeerZone struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Zone          string                 `protobuf:"bytes,1,opt,name=zone,proto3" json:"zone,omitempty"`
+	Token         string                 `protobuf:"bytes,2,opt,name=token,proto3" json:"token,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *JoinPeerZone) Reset() {
+	*x = JoinPeerZone{}
+	mi := &file_relay_v1_relay_proto_msgTypes[54]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *JoinPeerZone) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*JoinPeerZone) ProtoMessage() {}
+
+func (x *JoinPeerZone) ProtoReflect() protoreflect.Message {
+	mi := &file_relay_v1_relay_proto_msgTypes[54]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use JoinPeerZone.ProtoReflect.Descriptor instead.
+func (*JoinPeerZone) Descriptor() ([]byte, []int) {
+	return file_relay_v1_relay_proto_rawDescGZIP(), []int{54}
+}
+
+func (x *JoinPeerZone) GetZone() string {
+	if x != nil {
+		return x.Zone
+	}
+	return ""
+}
+
+func (x *JoinPeerZone) GetToken() string {
+	if x != nil {
+		return x.Token
+	}
+	return ""
+}
+
+// remove_peer_host (creator): the hub is no longer a member (host member or demoted reader). The
+// creator cannot remove itself (delete the zone instead). Ok when it is not a member.
+type RemovePeerHost struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Zone          string                 `protobuf:"bytes,1,opt,name=zone,proto3" json:"zone,omitempty"`
+	HubDeviceId   string                 `protobuf:"bytes,2,opt,name=hub_device_id,json=hubDeviceId,proto3" json:"hub_device_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RemovePeerHost) Reset() {
+	*x = RemovePeerHost{}
+	mi := &file_relay_v1_relay_proto_msgTypes[55]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RemovePeerHost) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RemovePeerHost) ProtoMessage() {}
+
+func (x *RemovePeerHost) ProtoReflect() protoreflect.Message {
+	mi := &file_relay_v1_relay_proto_msgTypes[55]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RemovePeerHost.ProtoReflect.Descriptor instead.
+func (*RemovePeerHost) Descriptor() ([]byte, []int) {
+	return file_relay_v1_relay_proto_rawDescGZIP(), []int{55}
+}
+
+func (x *RemovePeerHost) GetZone() string {
+	if x != nil {
+		return x.Zone
+	}
+	return ""
+}
+
+func (x *RemovePeerHost) GetHubDeviceId() string {
+	if x != nil {
+		return x.HubDeviceId
+	}
+	return ""
+}
+
+// demote_peer_host (creator): the host member becomes a reader: its saves and deletes are refused,
+// it still reads. Ok when it already is a reader; NOT_FOUND when it is no member.
+type DemotePeerHost struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Zone          string                 `protobuf:"bytes,1,opt,name=zone,proto3" json:"zone,omitempty"`
+	HubDeviceId   string                 `protobuf:"bytes,2,opt,name=hub_device_id,json=hubDeviceId,proto3" json:"hub_device_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DemotePeerHost) Reset() {
+	*x = DemotePeerHost{}
+	mi := &file_relay_v1_relay_proto_msgTypes[56]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DemotePeerHost) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DemotePeerHost) ProtoMessage() {}
+
+func (x *DemotePeerHost) ProtoReflect() protoreflect.Message {
+	mi := &file_relay_v1_relay_proto_msgTypes[56]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DemotePeerHost.ProtoReflect.Descriptor instead.
+func (*DemotePeerHost) Descriptor() ([]byte, []int) {
+	return file_relay_v1_relay_proto_rawDescGZIP(), []int{56}
+}
+
+func (x *DemotePeerHost) GetZone() string {
+	if x != nil {
+		return x.Zone
+	}
+	return ""
+}
+
+func (x *DemotePeerHost) GetHubDeviceId() string {
+	if x != nil {
+		return x.HubDeviceId
+	}
+	return ""
+}
+
+// add_peer_reader (host member): a registered phone becomes a reader. Ok when it already is one.
+type AddPeerReader struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Zone          string                 `protobuf:"bytes,1,opt,name=zone,proto3" json:"zone,omitempty"`
+	PhoneDeviceId string                 `protobuf:"bytes,2,opt,name=phone_device_id,json=phoneDeviceId,proto3" json:"phone_device_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AddPeerReader) Reset() {
+	*x = AddPeerReader{}
+	mi := &file_relay_v1_relay_proto_msgTypes[57]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AddPeerReader) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AddPeerReader) ProtoMessage() {}
+
+func (x *AddPeerReader) ProtoReflect() protoreflect.Message {
+	mi := &file_relay_v1_relay_proto_msgTypes[57]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AddPeerReader.ProtoReflect.Descriptor instead.
+func (*AddPeerReader) Descriptor() ([]byte, []int) {
+	return file_relay_v1_relay_proto_rawDescGZIP(), []int{57}
+}
+
+func (x *AddPeerReader) GetZone() string {
+	if x != nil {
+		return x.Zone
+	}
+	return ""
+}
+
+func (x *AddPeerReader) GetPhoneDeviceId() string {
+	if x != nil {
+		return x.PhoneDeviceId
+	}
+	return ""
+}
+
+// remove_peer_reader (host member): the phone is no longer a reader; its next read is FORBIDDEN and
+// it gets no further ZoneChanged. Ok when it is not a member.
+type RemovePeerReader struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Zone          string                 `protobuf:"bytes,1,opt,name=zone,proto3" json:"zone,omitempty"`
+	PhoneDeviceId string                 `protobuf:"bytes,2,opt,name=phone_device_id,json=phoneDeviceId,proto3" json:"phone_device_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RemovePeerReader) Reset() {
+	*x = RemovePeerReader{}
+	mi := &file_relay_v1_relay_proto_msgTypes[58]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RemovePeerReader) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RemovePeerReader) ProtoMessage() {}
+
+func (x *RemovePeerReader) ProtoReflect() protoreflect.Message {
+	mi := &file_relay_v1_relay_proto_msgTypes[58]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RemovePeerReader.ProtoReflect.Descriptor instead.
+func (*RemovePeerReader) Descriptor() ([]byte, []int) {
+	return file_relay_v1_relay_proto_rawDescGZIP(), []int{58}
+}
+
+func (x *RemovePeerReader) GetZone() string {
+	if x != nil {
+		return x.Zone
+	}
+	return ""
+}
+
+func (x *RemovePeerReader) GetPhoneDeviceId() string {
+	if x != nil {
+		return x.PhoneDeviceId
+	}
+	return ""
+}
+
+// delete_peer_zone (creator): every member loses access at once and the zone's records are dropped;
+// the zone name can never be created again. Idempotent for the creator.
+type DeletePeerZone struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Zone          string                 `protobuf:"bytes,1,opt,name=zone,proto3" json:"zone,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeletePeerZone) Reset() {
+	*x = DeletePeerZone{}
+	mi := &file_relay_v1_relay_proto_msgTypes[59]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeletePeerZone) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeletePeerZone) ProtoMessage() {}
+
+func (x *DeletePeerZone) ProtoReflect() protoreflect.Message {
+	mi := &file_relay_v1_relay_proto_msgTypes[59]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeletePeerZone.ProtoReflect.Descriptor instead.
+func (*DeletePeerZone) Descriptor() ([]byte, []int) {
+	return file_relay_v1_relay_proto_rawDescGZIP(), []int{59}
+}
+
+func (x *DeletePeerZone) GetZone() string {
+	if x != nil {
+		return x.Zone
+	}
+	return ""
+}
+
+// delete_by_tag (host member of a peer zone): every live record whose name ends in "/" + tag becomes
+// a tombstone, whoever wrote it, but the link's own (lease, config, applied/..., kb/...); members see
+// the deletions as after delete. The tag is non-empty, at most 256 bytes and holds no "/" or control
+// character (UNSPECIFIED otherwise); the match is exact, case-sensitive and byte-wise ("x" does not
+// match ".../xy"). Batches of 1000 commit one by one: a call cut off part way is sent again and
+// removes the rest. Readers and outsiders get FORBIDDEN; a hub not paying ENTITLEMENT_INACTIVE, one
+// not vouched HUB_NOT_VOUCHED.
+type DeleteByTag struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Zone          string                 `protobuf:"bytes,1,opt,name=zone,proto3" json:"zone,omitempty"`
+	Tag           string                 `protobuf:"bytes,2,opt,name=tag,proto3" json:"tag,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeleteByTag) Reset() {
+	*x = DeleteByTag{}
+	mi := &file_relay_v1_relay_proto_msgTypes[60]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeleteByTag) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeleteByTag) ProtoMessage() {}
+
+func (x *DeleteByTag) ProtoReflect() protoreflect.Message {
+	mi := &file_relay_v1_relay_proto_msgTypes[60]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeleteByTag.ProtoReflect.Descriptor instead.
+func (*DeleteByTag) Descriptor() ([]byte, []int) {
+	return file_relay_v1_relay_proto_rawDescGZIP(), []int{60}
+}
+
+func (x *DeleteByTag) GetZone() string {
+	if x != nil {
+		return x.Zone
+	}
+	return ""
+}
+
+func (x *DeleteByTag) GetTag() string {
+	if x != nil {
+		return x.Tag
+	}
+	return ""
+}
+
+// The answer to delete_by_tag: how many live records became tombstones.
+type DeleteByTagResult struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Removed       uint32                 `protobuf:"varint,1,opt,name=removed,proto3" json:"removed,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeleteByTagResult) Reset() {
+	*x = DeleteByTagResult{}
+	mi := &file_relay_v1_relay_proto_msgTypes[61]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeleteByTagResult) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeleteByTagResult) ProtoMessage() {}
+
+func (x *DeleteByTagResult) ProtoReflect() protoreflect.Message {
+	mi := &file_relay_v1_relay_proto_msgTypes[61]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeleteByTagResult.ProtoReflect.Descriptor instead.
+func (*DeleteByTagResult) Descriptor() ([]byte, []int) {
+	return file_relay_v1_relay_proto_rawDescGZIP(), []int{61}
+}
+
+func (x *DeleteByTagResult) GetRemoved() uint32 {
+	if x != nil {
+		return x.Removed
+	}
+	return 0
+}
+
 var File_relay_v1_relay_proto protoreflect.FileDescriptor
 
 const file_relay_v1_relay_proto_rawDesc = "" +
@@ -3944,7 +4703,7 @@ const file_relay_v1_relay_proto_rawDesc = "" +
 	"\aHelloOk\x12#\n" +
 	"\rconnection_id\x18\x01 \x01(\tR\fconnectionId\x12\"\n" +
 	"\fcapabilities\x18\x02 \x03(\tR\fcapabilities\"\v\n" +
-	"\tGoingAway\"\xa7\t\n" +
+	"\tGoingAway\"\x91\x0e\n" +
 	"\aRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x126\n" +
 	"\bregister\x18\x02 \x01(\v2\x18.relay.v1.RegisterDeviceH\x00R\bregister\x126\n" +
@@ -3969,8 +4728,17 @@ const file_relay_v1_relay_proto_rawDesc = "" +
 	"send_alert\x18\x12 \x01(\v2\x13.relay.v1.SendAlertH\x00R\tsendAlert\x12L\n" +
 	"\x12submit_transaction\x18\x13 \x01(\v2\x1b.relay.v1.SubmitTransactionH\x00R\x11submitTransaction\x12G\n" +
 	"\x11get_account_state\x18\x14 \x01(\v2\x19.relay.v1.GetAccountStateH\x00R\x0fgetAccountState\x121\n" +
-	"\tvouch_hub\x18\x15 \x01(\v2\x12.relay.v1.VouchHubH\x00R\bvouchHubB\x04\n" +
-	"\x02op\"\xbb\x05\n" +
+	"\tvouch_hub\x18\x15 \x01(\v2\x12.relay.v1.VouchHubH\x00R\bvouchHub\x12D\n" +
+	"\x10create_peer_zone\x18\x16 \x01(\v2\x18.relay.v1.CreatePeerZoneH\x00R\x0ecreatePeerZone\x12D\n" +
+	"\x10invite_peer_host\x18\x17 \x01(\v2\x18.relay.v1.InvitePeerHostH\x00R\x0einvitePeerHost\x12>\n" +
+	"\x0ejoin_peer_zone\x18\x18 \x01(\v2\x16.relay.v1.JoinPeerZoneH\x00R\fjoinPeerZone\x12D\n" +
+	"\x10remove_peer_host\x18\x19 \x01(\v2\x18.relay.v1.RemovePeerHostH\x00R\x0eremovePeerHost\x12D\n" +
+	"\x10demote_peer_host\x18\x1a \x01(\v2\x18.relay.v1.DemotePeerHostH\x00R\x0edemotePeerHost\x12A\n" +
+	"\x0fadd_peer_reader\x18\x1b \x01(\v2\x17.relay.v1.AddPeerReaderH\x00R\raddPeerReader\x12J\n" +
+	"\x12remove_peer_reader\x18\x1c \x01(\v2\x1a.relay.v1.RemovePeerReaderH\x00R\x10removePeerReader\x12D\n" +
+	"\x10delete_peer_zone\x18\x1d \x01(\v2\x18.relay.v1.DeletePeerZoneH\x00R\x0edeletePeerZone\x12;\n" +
+	"\rdelete_by_tag\x18\x1e \x01(\v2\x15.relay.v1.DeleteByTagH\x00R\vdeleteByTagB\x04\n" +
+	"\x02op\"\xd9\x06\n" +
 	"\bResponse\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12\x1e\n" +
 	"\x02ok\x18\x02 \x01(\v2\f.relay.v1.OkH\x00R\x02ok\x12<\n" +
@@ -3988,9 +4756,14 @@ const file_relay_v1_relay_proto_rawDesc = "" +
 	"\ventitlement\x18\v \x01(\v2\x1a.relay.v1.EntitlementStateH\x00R\ventitlement\x12'\n" +
 	"\x05error\x18\f \x01(\v2\x0f.relay.v1.ErrorH\x00R\x05error\x120\n" +
 	"\x06delete\x18\r \x01(\v2\x16.relay.v1.DeleteResultH\x00R\x06delete\x12=\n" +
-	"\raccount_state\x18\x0e \x01(\v2\x16.relay.v1.AccountStateH\x00R\faccountStateB\b\n" +
+	"\raccount_state\x18\x0e \x01(\v2\x16.relay.v1.AccountStateH\x00R\faccountState\x127\n" +
+	"\vpeer_invite\x18\x0f \x01(\v2\x14.relay.v1.PeerInviteH\x00R\n" +
+	"peerInvite\x12A\n" +
+	"\rdelete_by_tag\x18\x11 \x01(\v2\x1b.relay.v1.DeleteByTagResultH\x00R\vdeleteByTag\x12 \n" +
+	"\frelay_now_ms\x18\x10 \x01(\x03R\n" +
+	"relayNowMsB\b\n" +
 	"\x06result\"\x04\n" +
-	"\x02Ok\"\xdd\x01\n" +
+	"\x02Ok\"\x8a\x02\n" +
 	"\x06Record\x12\x12\n" +
 	"\x04zone\x18\x01 \x01(\tR\x04zone\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x1a\n" +
@@ -3999,7 +4772,8 @@ const file_relay_v1_relay_proto_rawDesc = "" +
 	"\n" +
 	"record_seq\x18\x05 \x01(\x04R\trecordSeq\x12#\n" +
 	"\rattachment_id\x18\x06 \x01(\tR\fattachmentId\x12\x18\n" +
-	"\adeleted\x18\a \x01(\bR\adeleted\"0\n" +
+	"\adeleted\x18\a \x01(\bR\adeleted\x12+\n" +
+	"\x12server_saved_at_ms\x18\b \x01(\x03R\x0fserverSavedAtMs\"0\n" +
 	"\x04Save\x12(\n" +
 	"\x05items\x18\x01 \x03(\v2\x12.relay.v1.SaveItemR\x05items\"\x8b\x01\n" +
 	"\bSaveItem\x12(\n" +
@@ -4157,7 +4931,37 @@ const file_relay_v1_relay_proto_rawDesc = "" +
 	"\x0fphone_device_id\x18\x01 \x01(\tR\rphoneDeviceId\x12\x16\n" +
 	"\x06paying\x18\x02 \x01(\bR\x06paying\x12!\n" +
 	"\fpush_failure\x18\x03 \x01(\tR\vpushFailure\x12&\n" +
-	"\x0fpush_failure_at\x18\x04 \x01(\x03R\rpushFailureAt*\x9b\x02\n" +
+	"\x0fpush_failure_at\x18\x04 \x01(\x03R\rpushFailureAt\"$\n" +
+	"\x0eCreatePeerZone\x12\x12\n" +
+	"\x04zone\x18\x01 \x01(\tR\x04zone\"$\n" +
+	"\x0eInvitePeerHost\x12\x12\n" +
+	"\x04zone\x18\x01 \x01(\tR\x04zone\"F\n" +
+	"\n" +
+	"PeerInvite\x12\x14\n" +
+	"\x05token\x18\x01 \x01(\tR\x05token\x12\"\n" +
+	"\rexpires_at_ms\x18\x02 \x01(\x03R\vexpiresAtMs\"8\n" +
+	"\fJoinPeerZone\x12\x12\n" +
+	"\x04zone\x18\x01 \x01(\tR\x04zone\x12\x14\n" +
+	"\x05token\x18\x02 \x01(\tR\x05token\"H\n" +
+	"\x0eRemovePeerHost\x12\x12\n" +
+	"\x04zone\x18\x01 \x01(\tR\x04zone\x12\"\n" +
+	"\rhub_device_id\x18\x02 \x01(\tR\vhubDeviceId\"H\n" +
+	"\x0eDemotePeerHost\x12\x12\n" +
+	"\x04zone\x18\x01 \x01(\tR\x04zone\x12\"\n" +
+	"\rhub_device_id\x18\x02 \x01(\tR\vhubDeviceId\"K\n" +
+	"\rAddPeerReader\x12\x12\n" +
+	"\x04zone\x18\x01 \x01(\tR\x04zone\x12&\n" +
+	"\x0fphone_device_id\x18\x02 \x01(\tR\rphoneDeviceId\"N\n" +
+	"\x10RemovePeerReader\x12\x12\n" +
+	"\x04zone\x18\x01 \x01(\tR\x04zone\x12&\n" +
+	"\x0fphone_device_id\x18\x02 \x01(\tR\rphoneDeviceId\"$\n" +
+	"\x0eDeletePeerZone\x12\x12\n" +
+	"\x04zone\x18\x01 \x01(\tR\x04zone\"3\n" +
+	"\vDeleteByTag\x12\x12\n" +
+	"\x04zone\x18\x01 \x01(\tR\x04zone\x12\x10\n" +
+	"\x03tag\x18\x02 \x01(\tR\x03tag\"-\n" +
+	"\x11DeleteByTagResult\x12\x18\n" +
+	"\aremoved\x18\x01 \x01(\rR\aremoved*\x9b\x02\n" +
 	"\vControlKind\x12\x1c\n" +
 	"\x18CONTROL_KIND_UNSPECIFIED\x10\x00\x12$\n" +
 	" CONTROL_KIND_ENTITLEMENT_EXPIRED\x10\x01\x12#\n" +
@@ -4227,7 +5031,7 @@ func file_relay_v1_relay_proto_rawDescGZIP() []byte {
 }
 
 var file_relay_v1_relay_proto_enumTypes = make([]protoimpl.EnumInfo, 6)
-var file_relay_v1_relay_proto_msgTypes = make([]protoimpl.MessageInfo, 52)
+var file_relay_v1_relay_proto_msgTypes = make([]protoimpl.MessageInfo, 63)
 var file_relay_v1_relay_proto_goTypes = []any{
 	(ControlKind)(0),           // 0: relay.v1.ControlKind
 	(ErrorCode)(0),             // 1: relay.v1.ErrorCode
@@ -4286,7 +5090,18 @@ var file_relay_v1_relay_proto_goTypes = []any{
 	(*GetAccountState)(nil),    // 54: relay.v1.GetAccountState
 	(*AccountState)(nil),       // 55: relay.v1.AccountState
 	(*SlotHolder)(nil),         // 56: relay.v1.SlotHolder
-	nil,                        // 57: relay.v1.Upload.HeadersEntry
+	(*CreatePeerZone)(nil),     // 57: relay.v1.CreatePeerZone
+	(*InvitePeerHost)(nil),     // 58: relay.v1.InvitePeerHost
+	(*PeerInvite)(nil),         // 59: relay.v1.PeerInvite
+	(*JoinPeerZone)(nil),       // 60: relay.v1.JoinPeerZone
+	(*RemovePeerHost)(nil),     // 61: relay.v1.RemovePeerHost
+	(*DemotePeerHost)(nil),     // 62: relay.v1.DemotePeerHost
+	(*AddPeerReader)(nil),      // 63: relay.v1.AddPeerReader
+	(*RemovePeerReader)(nil),   // 64: relay.v1.RemovePeerReader
+	(*DeletePeerZone)(nil),     // 65: relay.v1.DeletePeerZone
+	(*DeleteByTag)(nil),        // 66: relay.v1.DeleteByTag
+	(*DeleteByTagResult)(nil),  // 67: relay.v1.DeleteByTagResult
+	nil,                        // 68: relay.v1.Upload.HeadersEntry
 }
 var file_relay_v1_relay_proto_depIdxs = []int32{
 	7,  // 0: relay.v1.Frame.hello:type_name -> relay.v1.Hello
@@ -4315,51 +5130,62 @@ var file_relay_v1_relay_proto_depIdxs = []int32{
 	52, // 23: relay.v1.Request.submit_transaction:type_name -> relay.v1.SubmitTransaction
 	54, // 24: relay.v1.Request.get_account_state:type_name -> relay.v1.GetAccountState
 	33, // 25: relay.v1.Request.vouch_hub:type_name -> relay.v1.VouchHub
-	12, // 26: relay.v1.Response.ok:type_name -> relay.v1.Ok
-	32, // 27: relay.v1.Response.registered:type_name -> relay.v1.DeviceRegistered
-	35, // 28: relay.v1.Response.challenge:type_name -> relay.v1.Challenge
-	37, // 29: relay.v1.Response.session:type_name -> relay.v1.Session
-	16, // 30: relay.v1.Response.save:type_name -> relay.v1.SaveResult
-	23, // 31: relay.v1.Response.changes:type_name -> relay.v1.ChangesResult
-	42, // 32: relay.v1.Response.pairing_slot:type_name -> relay.v1.PairingSlot
-	47, // 33: relay.v1.Response.upload:type_name -> relay.v1.Upload
-	49, // 34: relay.v1.Response.download:type_name -> relay.v1.Download
-	53, // 35: relay.v1.Response.entitlement:type_name -> relay.v1.EntitlementState
-	27, // 36: relay.v1.Response.error:type_name -> relay.v1.Error
-	20, // 37: relay.v1.Response.delete:type_name -> relay.v1.DeleteResult
-	55, // 38: relay.v1.Response.account_state:type_name -> relay.v1.AccountState
-	15, // 39: relay.v1.Save.items:type_name -> relay.v1.SaveItem
-	13, // 40: relay.v1.SaveItem.record:type_name -> relay.v1.Record
-	13, // 41: relay.v1.SaveResult.saved:type_name -> relay.v1.Record
-	17, // 42: relay.v1.SaveResult.conflicts:type_name -> relay.v1.SaveConflict
-	13, // 43: relay.v1.SaveConflict.current:type_name -> relay.v1.Record
-	19, // 44: relay.v1.Delete.items:type_name -> relay.v1.DeleteItem
-	21, // 45: relay.v1.DeleteResult.conflicts:type_name -> relay.v1.DeleteConflict
-	13, // 46: relay.v1.DeleteConflict.current:type_name -> relay.v1.Record
-	13, // 47: relay.v1.ChangesResult.changed:type_name -> relay.v1.Record
-	25, // 48: relay.v1.Event.zone_changed:type_name -> relay.v1.ZoneChanged
-	26, // 49: relay.v1.Event.control:type_name -> relay.v1.Control
-	13, // 50: relay.v1.ZoneChanged.record:type_name -> relay.v1.Record
-	13, // 51: relay.v1.ZoneChanged.records:type_name -> relay.v1.Record
-	0,  // 52: relay.v1.Control.kind:type_name -> relay.v1.ControlKind
-	1,  // 53: relay.v1.Error.code:type_name -> relay.v1.ErrorCode
-	29, // 54: relay.v1.Attestation.app_attest:type_name -> relay.v1.AppAttest
-	30, // 55: relay.v1.Attestation.app_attest_assertion:type_name -> relay.v1.AppAttestAssertion
-	2,  // 56: relay.v1.RegisterDevice.device_kind:type_name -> relay.v1.DeviceKind
-	28, // 57: relay.v1.RegisterDevice.attestation:type_name -> relay.v1.Attestation
-	28, // 58: relay.v1.VouchHub.attestation:type_name -> relay.v1.Attestation
-	3,  // 59: relay.v1.GetChallenge.purpose:type_name -> relay.v1.ChallengePurpose
-	28, // 60: relay.v1.Login.attestation:type_name -> relay.v1.Attestation
-	57, // 61: relay.v1.Upload.headers:type_name -> relay.v1.Upload.HeadersEntry
-	4,  // 62: relay.v1.RegisterPushToken.env:type_name -> relay.v1.PushEnv
-	5,  // 63: relay.v1.EntitlementState.state:type_name -> relay.v1.EntitlementKind
-	53, // 64: relay.v1.AccountState.entitlement:type_name -> relay.v1.EntitlementState
-	56, // 65: relay.v1.AccountState.phones:type_name -> relay.v1.SlotHolder
-	66, // [66:66] is the sub-list for method output_type
-	66, // [66:66] is the sub-list for method input_type
-	66, // [66:66] is the sub-list for extension type_name
-	66, // [66:66] is the sub-list for extension extendee
-	0,  // [0:66] is the sub-list for field type_name
+	57, // 26: relay.v1.Request.create_peer_zone:type_name -> relay.v1.CreatePeerZone
+	58, // 27: relay.v1.Request.invite_peer_host:type_name -> relay.v1.InvitePeerHost
+	60, // 28: relay.v1.Request.join_peer_zone:type_name -> relay.v1.JoinPeerZone
+	61, // 29: relay.v1.Request.remove_peer_host:type_name -> relay.v1.RemovePeerHost
+	62, // 30: relay.v1.Request.demote_peer_host:type_name -> relay.v1.DemotePeerHost
+	63, // 31: relay.v1.Request.add_peer_reader:type_name -> relay.v1.AddPeerReader
+	64, // 32: relay.v1.Request.remove_peer_reader:type_name -> relay.v1.RemovePeerReader
+	65, // 33: relay.v1.Request.delete_peer_zone:type_name -> relay.v1.DeletePeerZone
+	66, // 34: relay.v1.Request.delete_by_tag:type_name -> relay.v1.DeleteByTag
+	12, // 35: relay.v1.Response.ok:type_name -> relay.v1.Ok
+	32, // 36: relay.v1.Response.registered:type_name -> relay.v1.DeviceRegistered
+	35, // 37: relay.v1.Response.challenge:type_name -> relay.v1.Challenge
+	37, // 38: relay.v1.Response.session:type_name -> relay.v1.Session
+	16, // 39: relay.v1.Response.save:type_name -> relay.v1.SaveResult
+	23, // 40: relay.v1.Response.changes:type_name -> relay.v1.ChangesResult
+	42, // 41: relay.v1.Response.pairing_slot:type_name -> relay.v1.PairingSlot
+	47, // 42: relay.v1.Response.upload:type_name -> relay.v1.Upload
+	49, // 43: relay.v1.Response.download:type_name -> relay.v1.Download
+	53, // 44: relay.v1.Response.entitlement:type_name -> relay.v1.EntitlementState
+	27, // 45: relay.v1.Response.error:type_name -> relay.v1.Error
+	20, // 46: relay.v1.Response.delete:type_name -> relay.v1.DeleteResult
+	55, // 47: relay.v1.Response.account_state:type_name -> relay.v1.AccountState
+	59, // 48: relay.v1.Response.peer_invite:type_name -> relay.v1.PeerInvite
+	67, // 49: relay.v1.Response.delete_by_tag:type_name -> relay.v1.DeleteByTagResult
+	15, // 50: relay.v1.Save.items:type_name -> relay.v1.SaveItem
+	13, // 51: relay.v1.SaveItem.record:type_name -> relay.v1.Record
+	13, // 52: relay.v1.SaveResult.saved:type_name -> relay.v1.Record
+	17, // 53: relay.v1.SaveResult.conflicts:type_name -> relay.v1.SaveConflict
+	13, // 54: relay.v1.SaveConflict.current:type_name -> relay.v1.Record
+	19, // 55: relay.v1.Delete.items:type_name -> relay.v1.DeleteItem
+	21, // 56: relay.v1.DeleteResult.conflicts:type_name -> relay.v1.DeleteConflict
+	13, // 57: relay.v1.DeleteConflict.current:type_name -> relay.v1.Record
+	13, // 58: relay.v1.ChangesResult.changed:type_name -> relay.v1.Record
+	25, // 59: relay.v1.Event.zone_changed:type_name -> relay.v1.ZoneChanged
+	26, // 60: relay.v1.Event.control:type_name -> relay.v1.Control
+	13, // 61: relay.v1.ZoneChanged.record:type_name -> relay.v1.Record
+	13, // 62: relay.v1.ZoneChanged.records:type_name -> relay.v1.Record
+	0,  // 63: relay.v1.Control.kind:type_name -> relay.v1.ControlKind
+	1,  // 64: relay.v1.Error.code:type_name -> relay.v1.ErrorCode
+	29, // 65: relay.v1.Attestation.app_attest:type_name -> relay.v1.AppAttest
+	30, // 66: relay.v1.Attestation.app_attest_assertion:type_name -> relay.v1.AppAttestAssertion
+	2,  // 67: relay.v1.RegisterDevice.device_kind:type_name -> relay.v1.DeviceKind
+	28, // 68: relay.v1.RegisterDevice.attestation:type_name -> relay.v1.Attestation
+	28, // 69: relay.v1.VouchHub.attestation:type_name -> relay.v1.Attestation
+	3,  // 70: relay.v1.GetChallenge.purpose:type_name -> relay.v1.ChallengePurpose
+	28, // 71: relay.v1.Login.attestation:type_name -> relay.v1.Attestation
+	68, // 72: relay.v1.Upload.headers:type_name -> relay.v1.Upload.HeadersEntry
+	4,  // 73: relay.v1.RegisterPushToken.env:type_name -> relay.v1.PushEnv
+	5,  // 74: relay.v1.EntitlementState.state:type_name -> relay.v1.EntitlementKind
+	53, // 75: relay.v1.AccountState.entitlement:type_name -> relay.v1.EntitlementState
+	56, // 76: relay.v1.AccountState.phones:type_name -> relay.v1.SlotHolder
+	77, // [77:77] is the sub-list for method output_type
+	77, // [77:77] is the sub-list for method input_type
+	77, // [77:77] is the sub-list for extension type_name
+	77, // [77:77] is the sub-list for extension extendee
+	0,  // [0:77] is the sub-list for field type_name
 }
 
 func init() { file_relay_v1_relay_proto_init() }
@@ -4396,6 +5222,15 @@ func file_relay_v1_relay_proto_init() {
 		(*Request_SubmitTransaction)(nil),
 		(*Request_GetAccountState)(nil),
 		(*Request_VouchHub)(nil),
+		(*Request_CreatePeerZone)(nil),
+		(*Request_InvitePeerHost)(nil),
+		(*Request_JoinPeerZone)(nil),
+		(*Request_RemovePeerHost)(nil),
+		(*Request_DemotePeerHost)(nil),
+		(*Request_AddPeerReader)(nil),
+		(*Request_RemovePeerReader)(nil),
+		(*Request_DeletePeerZone)(nil),
+		(*Request_DeleteByTag)(nil),
 	}
 	file_relay_v1_relay_proto_msgTypes[5].OneofWrappers = []any{
 		(*Response_Ok)(nil),
@@ -4411,6 +5246,8 @@ func file_relay_v1_relay_proto_init() {
 		(*Response_Error)(nil),
 		(*Response_Delete)(nil),
 		(*Response_AccountState)(nil),
+		(*Response_PeerInvite)(nil),
+		(*Response_DeleteByTag)(nil),
 	}
 	file_relay_v1_relay_proto_msgTypes[9].OneofWrappers = []any{
 		(*SaveItem_ExpectedSeq)(nil),
@@ -4435,7 +5272,7 @@ func file_relay_v1_relay_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_relay_v1_relay_proto_rawDesc), len(file_relay_v1_relay_proto_rawDesc)),
 			NumEnums:      6,
-			NumMessages:   52,
+			NumMessages:   63,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

@@ -153,6 +153,7 @@ var cliNoContentCommands = map[string]bool{
 	"actions trust":                   true,
 	"agents disable":                  true,
 	"agents enable":                   true,
+	"agents history":                  true,
 	"agents report":                   true,
 	"agents scan":                     true,
 	"agents stats":                    true,
@@ -165,6 +166,13 @@ var cliNoContentCommands = map[string]bool{
 	"ai session":                      true,
 	"ai test":                         true,
 	"ai which":                        true,
+	"aoh accept":                      true, // Link codes, the SAS and phone names only.
+	"aoh accounts":                    true, // Account and connection names and states, like google accounts.
+	"aoh link":                        true, // Link codes, the SAS and phone names only.
+	"aoh llm set-key":                 true,
+	"aoh signin":                      true, // A sign-in flow's status, like connections oauth.
+	"aoh status":                      true, // The host's status block: states, reasons, host and account names, like hub status.
+	"aoh unlink":                      true, // The removal's steps and the removed host's name and time, like aoh status.
 	"auth check-cert":                 true,
 	"auth login":                      true,
 	"auth logout":                     true,

@@ -111,6 +111,7 @@ type Store struct {
 	checkinKey string
 	// expectReply: a Watchman Retry's reply (WithExpectReply).
 	expectReply int64
+	writer      func() bool
 
 	mu     sync.Mutex
 	titled map[int64]bool
@@ -182,6 +183,14 @@ func WithTurnForm(form TurnForm, from int64) Option {
 // rerun of the slot reuses the trigger's turn id and adds a new reply under
 // that row, never a second trigger (CheckinTrigger's refusals).
 func WithCheckin(key string) Option { return func(s *Store) { s.checkinKey = key } }
+
+// WithWriter is the always-on hub's writer lease probe (nil: always held);
+// it is asked inside the prefix's write transaction, so it must not touch
+// the database (the daemon's LeaseHolder, not AutomationsWriter). Without
+// the lease a knowledge prefix's idea is not inserted here — the holder
+// picks its id — but queued as an owner action (db.SaveChatIdea,
+// internal/aoh/actions); the turn's IdeaID is then 0.
+func WithWriter(writer func() bool) Option { return func(s *Store) { s.writer = writer } }
 
 // New returns the store of one lease owner (the hub and its id).
 func New(d *db.DB, owner db.ChatLeaseOwner, ownerID string, opts ...Option) *Store {

@@ -260,7 +260,7 @@ func TestFailure_KeepsTheWorkbenchFolderCode(t *testing.T) {
 }
 
 // TestBeginOrchestratorTurn_WatchmanGoal: a Watchman goal chat's turn is
-// keyed as the console's is (its key and access recorded with the owner's
+// keyed (its key and access recorded with the owner's
 // row), so its session tools read the turn's access; BeginEmbedded still
 // starts a goal chat turn with no key; any other chat stays refused.
 func TestBeginOrchestratorTurn_WatchmanGoal(t *testing.T) {
@@ -273,7 +273,7 @@ func TestBeginOrchestratorTurn_WatchmanGoal(t *testing.T) {
 	access := db.OrchestratorTurnAccess{Origin: "phone", Grants: "typing", SentAt: "2026-12-10T11:58:00Z"}
 
 	text := "stop the billing session"
-	et, err := s.BeginOrchestratorTurn(context.Background(), conv, &text, "hub-k1", "", access, 0)
+	et, err := s.BeginOrchestratorTurn(context.Background(), conv, &text, "hub-k1", "", access)
 	require.NoError(t, err)
 	rec, found, err := db.OrchestratorTurn(d, conv, "hub-k1")
 	require.NoError(t, err)
@@ -288,6 +288,6 @@ func TestBeginOrchestratorTurn_WatchmanGoal(t *testing.T) {
 	assert.False(t, found)
 
 	other := newEmbeddedConversation(t, d)
-	_, err = s.BeginOrchestratorTurn(context.Background(), other, &text, "hub-k2", "", access, 0)
+	_, err = s.BeginOrchestratorTurn(context.Background(), other, &text, "hub-k2", "", access)
 	require.ErrorIs(t, err, ErrNotConsole)
 }

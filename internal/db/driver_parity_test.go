@@ -26,7 +26,8 @@ func TestDriverValueParity(t *testing.T) {
 	t.Cleanup(func() { _ = d.Close() })
 	// No column here is declared DATETIME, TIMESTAMP or DATE: the engine
 	// (mattn) scans such a column as time.Time where modernc gave a string.
-	// The only one in the schema today is goose_db_version.tstamp.
+	// The only ones in the schema today are the tstamp columns of
+	// goose_db_version and aoh_goose_db_version.
 	if _, err := d.Exec(`CREATE TABLE parity (
 		name TEXT PRIMARY KEY,
 		c_none, c_text TEXT, c_int INTEGER, c_real REAL, c_blob BLOB)`); err != nil {

@@ -28,21 +28,29 @@ struct InboxInputs {
     var host: TowerHost = .mac
     /// The hub takes Allow always on a chat's built-in call (#2595, `builtin_always`); an older hub offers Allow only.
     var builtinAlways = false
+    /// The workspace's line at the Inbox top (AOH Task 31, UI spec §5.2): the host copying the workspace again or
+    /// waiting for its key; nil outside a workspace.
+    var workspaceLine: String?
 
+    /// In a workspace the tab reads the holder side's hub (`AppEnvironment.inboxSession`): its heartbeat says
+    /// whether the Inbox is on and when it was last heard; the name and the grant stay the hub on screen's, the
+    /// tower the owner linked.
     @MainActor
     static func current(_ env: AppEnvironment, now: Date) -> Self {
         let snapshot = env.workbenchReplica.snapshot
+        let source = env.inboxSession.workbenchReplica.snapshot.heartbeat
         let heartbeat = snapshot.heartbeat
         let grant = snapshot.grant(for: env.linkedDevice?.deviceID)
         return Self(
             // No heartbeat yet is the first fetch, not an older hub.
-            capability: heartbeat == nil ? InboxCapability.on : heartbeat?.capabilities?.inbox,
+            capability: source == nil ? InboxCapability.on : source?.capabilities?.inbox,
             hubName: env.activeSession.hubName ?? heartbeat?.macName ?? "",
-            macAway: env.macReachability(now: now).asOf,
+            macAway: MacReachability.of(heartbeat: source, linked: env.linkedDevice != nil, now: now).asOf,
             grants: Grants(permissions: grant?.permissionsAllowed == true, typing: grant?.typingAllowed == true),
             now: now,
             host: TowerHost(heartbeat, device: grant?.deviceID),
-            builtinAlways: heartbeat?.capabilities?.builtinAlwaysOn == true
+            builtinAlways: source?.capabilities?.builtinAlwaysOn == true,
+            workspaceLine: env.aohInboxStatusLine
         )
     }
 }
@@ -166,7 +174,7 @@ struct InboxDestination: View {
                     center: center, cardID: InboxBriefHistory.cardID(date), inputs: inputs, shot: shot, gone: InboxCardDetailView.goneLine(route)
                 )
             case .notDelivered:
-                NotDeliveredView().accessibilityIdentifier(ScreenID.notDelivered)
+                NotDeliveredView(hubID: env.inboxSession.hubID).accessibilityIdentifier(ScreenID.notDelivered)
             }
         }
     }

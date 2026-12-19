@@ -3,12 +3,10 @@ package cmd
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -51,14 +49,14 @@ func TestQueryCompose_EditRegenerateExpectReplyExclusive(t *testing.T) {
 	}{
 		{[]string{"--compose", "watchman_goal", "--edit", "5", "--regenerate", "6"}, "mutually exclusive"},
 		{[]string{"--compose", "watchman_goal", "--edit", "5", "--expect-reply", "6"}, "mutually exclusive"},
-		{[]string{"--compose", "orchestrator", "--regenerate", "5", "--expect-reply", "6"}, "mutually exclusive"},
+		{[]string{"--compose", "watchman_goal", "--regenerate", "5", "--expect-reply", "6"}, "mutually exclusive"},
 		{[]string{"--edit", "5"}, "need --compose"},
 		{[]string{"--regenerate", "5"}, "need --compose"},
-		{[]string{"--compose", "inbox_tuning", "--edit", "5"}, "need --compose watchman_goal or orchestrator"},
+		{[]string{"--compose", "inbox_tuning", "--edit", "5"}, "need --compose watchman_goal"},
 		{[]string{"--compose", "watchman_goal", "--edit", "0"}, "take a message id"},
 		{[]string{"--compose", "watchman_goal", "--regenerate", "-2"}, "take a message id"},
 		{[]string{"--compose", "watchman_goal", "--edit", "5"}, ""},
-		{[]string{"--compose", "orchestrator", "--regenerate", "5"}, ""},
+		{[]string{"--compose", "watchman_goal", "--regenerate", "5"}, ""},
 	}
 	for _, c := range cases {
 		t.Run(strings.Join(c.argv, " "), func(t *testing.T) {
@@ -255,41 +253,6 @@ func TestQueryCompose_EditKeepsItsRowsWhenTheProviderFails(t *testing.T) {
 	var status string
 	require.NoError(t, e.d.QueryRow(`SELECT status FROM chat_messages WHERE id = ?`, started.AssistantMessageID).Scan(&status))
 	assert.Equal(t, "error", status)
-}
-
-// TestOrchestratorQuery_EditRecordsItsOwnTurn: a console edit records a new
-// orchestrator_turns row for its new owner message with this turn's own
-// access (orchestratorTurnAccess), not the edited turn's.
-func TestOrchestratorQuery_EditRecordsItsOwnTurn(t *testing.T) {
-	e := newOrchestratorComposeEnv(t, "")
-	evs := runQuery(t, query(t, "Hi", ptr("Hi"), ""), e.orchestratorArgs("k1")...)
-	first, ok := firstOf(evs, chat.EventStarted)
-	require.True(t, ok, "%+v", evs)
-	require.NoError(t, os.Remove(filepath.Join(e.capture, "prompt.txt")))
-
-	sent := time.Now().UTC().Format(time.RFC3339)
-	evs = runQuery(t, query(t, "Hello", ptr("Hello"), ""), e.orchestratorArgs("k2", "--edit", fmt.Sprint(first.OwnerMessageID),
-		"--turn-origin", "phone", "--turn-grants", "none", "--turn-sent-at", sent)...)
-	edit, ok := firstOf(evs, chat.EventStarted)
-	require.True(t, ok, "%+v", evs)
-	assert.Zero(t, parentOf(t, e.d, edit.OwnerMessageID), "a root, as the edited message")
-	rec, found, err := db.OrchestratorTurn(e.d, e.conv, "k2")
-	require.NoError(t, err)
-	require.True(t, found)
-	assert.Equal(t, edit.OwnerMessageID, rec.OwnerMessageID)
-	assert.Equal(t, db.OrchestratorTurnAccess{Origin: "phone", Grants: "none", SentAt: sent}, rec.Access)
-
-	// A regenerate of the edit's reply copies the edit's turn key.
-	require.NoError(t, os.Remove(filepath.Join(e.capture, "prompt.txt")))
-	evs = runQuery(t, query(t, "Hello", nil, ""), e.orchestratorArgs("k3", "--regenerate", fmt.Sprint(edit.AssistantMessageID))...)
-	re, ok := firstOf(evs, chat.EventStarted)
-	require.True(t, ok, "%+v", evs)
-	assert.Equal(t, edit.OwnerMessageID, parentOf(t, e.d, re.AssistantMessageID))
-	rec, found, err = db.OrchestratorTurn(e.d, e.conv, "k3")
-	require.NoError(t, err)
-	require.True(t, found)
-	assert.Equal(t, edit.OwnerMessageID, rec.OwnerMessageID)
-	assert.Equal(t, "phone", rec.Access.Origin)
 }
 
 // TestQueryCompose_WatchmanGoalRegenerateOfAnOlderBranch: a regenerate of a

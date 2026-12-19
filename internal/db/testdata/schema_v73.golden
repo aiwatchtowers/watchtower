@@ -9,6 +9,9 @@ ON account_purges(source, account_id) WHERE state IN ('scheduled','running')
 index	idx_agent_actions_conversation
 CREATE INDEX idx_agent_actions_conversation ON agent_actions(conversation_id, created_at)
 
+index	idx_agent_actions_host_origin
+CREATE UNIQUE INDEX idx_agent_actions_host_origin ON agent_actions(host, origin_id)
+
 index	idx_agent_actions_open_context
 CREATE UNIQUE INDEX idx_agent_actions_open_context ON agent_actions(context_type, context_id) WHERE context_type = 'automation_output' AND status IN ('pending','approved','executing')
 
@@ -30,6 +33,9 @@ CREATE INDEX idx_automation_outputs_automation ON automation_outputs(automation_
 index	idx_automation_outputs_changed
 CREATE INDEX idx_automation_outputs_changed ON automation_outputs(kind, changed_at)
 
+index	idx_automation_outputs_host_origin
+CREATE UNIQUE INDEX idx_automation_outputs_host_origin ON automation_outputs(host, origin_id)
+
 index	idx_automation_outputs_key
 CREATE UNIQUE INDEX idx_automation_outputs_key ON automation_outputs(automation_id, output_key) WHERE output_key IS NOT NULL
 
@@ -45,6 +51,9 @@ CREATE INDEX idx_automation_runs_automation_status ON automation_runs(automation
 index	idx_automation_runs_event_cycle
 CREATE UNIQUE INDEX idx_automation_runs_event_cycle ON automation_runs(automation_id, event_cycle)
 WHERE event_cycle IS NOT NULL
+
+index	idx_automation_runs_host_origin
+CREATE UNIQUE INDEX idx_automation_runs_host_origin ON automation_runs(host, origin_id)
 
 index	idx_automation_runs_queued_trigger
 CREATE UNIQUE INDEX idx_automation_runs_queued_trigger ON automation_runs(automation_id, trigger)
@@ -191,6 +200,30 @@ CREATE INDEX idx_gmail_messages_synced ON gmail_messages(synced_at)
 
 index	idx_gmail_messages_thread
 CREATE INDEX idx_gmail_messages_thread ON gmail_messages(thread_id, account_id, internal_date)
+
+index	idx_handback_apply_skipped_account
+CREATE INDEX idx_handback_apply_skipped_account ON handback_apply_skipped(account_source, account_id)
+
+index	idx_handback_apply_skipped_key
+CREATE INDEX idx_handback_apply_skipped_key ON handback_apply_skipped(tbl, nkey, reason)
+
+index	idx_handback_batch_rows_account
+CREATE INDEX idx_handback_batch_rows_account ON handback_batch_rows(account_source, account_id)
+
+index	idx_handback_log_account
+CREATE INDEX idx_handback_log_account ON handback_log(account_source, account_id)
+
+index	idx_handback_log_key
+CREATE INDEX idx_handback_log_key ON handback_log(tbl, nkey, id)
+
+index	idx_handback_log_shipped_seq
+CREATE INDEX idx_handback_log_shipped_seq ON handback_log(shipped_seq)
+
+index	idx_handback_skipped_account
+CREATE INDEX idx_handback_skipped_account ON handback_skipped(account_source, account_id)
+
+index	idx_handback_skipped_key
+CREATE INDEX idx_handback_skipped_key ON handback_skipped(tbl, nkey, reason)
 
 index	idx_idea_mentions_idea
 CREATE INDEX idx_idea_mentions_idea ON idea_mentions(idea_id)
@@ -477,11 +510,17 @@ CREATE INDEX idx_period_summaries_period ON period_summaries(period_from, period
 index	idx_permission_requests_session
 CREATE INDEX idx_permission_requests_session ON permission_requests(terminal_session_id, status)
 
+index	idx_pipeline_runs_host_origin
+CREATE UNIQUE INDEX idx_pipeline_runs_host_origin ON pipeline_runs(host, origin_id)
+
 index	idx_pipeline_runs_pipeline
 CREATE INDEX idx_pipeline_runs_pipeline ON pipeline_runs(pipeline)
 
 index	idx_pipeline_runs_started
 CREATE INDEX idx_pipeline_runs_started ON pipeline_runs(started_at DESC)
+
+index	idx_pipeline_steps_host_origin
+CREATE UNIQUE INDEX idx_pipeline_steps_host_origin ON pipeline_steps(host, origin_id)
 
 index	idx_pipeline_steps_run
 CREATE INDEX idx_pipeline_steps_run ON pipeline_steps(run_id)
@@ -564,6 +603,9 @@ CREATE INDEX idx_targets_due ON targets(due_date)
 index	idx_targets_due_unfired
 CREATE INDEX idx_targets_due_unfired ON targets(due_date)
 WHERE notified_at = '' AND due_date != ''
+
+index	idx_targets_host_origin
+CREATE UNIQUE INDEX idx_targets_host_origin ON targets(host, origin_id)
 
 index	idx_targets_level
 CREATE INDEX idx_targets_level ON targets(level)
@@ -770,7 +812,7 @@ error TEXT NOT NULL DEFAULT '',
 created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
 decided_at TEXT NOT NULL DEFAULT '',
 applied_at TEXT NOT NULL DEFAULT ''
-, session_token TEXT NOT NULL DEFAULT '', dismissed_at TEXT NOT NULL DEFAULT '')
+, session_token TEXT NOT NULL DEFAULT '', dismissed_at TEXT NOT NULL DEFAULT '', host TEXT NOT NULL DEFAULT '', origin_id INTEGER)
 
 table	agent_log_events
 CREATE TABLE agent_log_events (
@@ -864,7 +906,7 @@ priority TEXT NOT NULL DEFAULT 'medium' CHECK (priority IN ('high','medium','low
 created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
 read_at TEXT, -- Desktop-written
 dismissed_at TEXT -- Desktop-written
-, link TEXT NOT NULL DEFAULT '', actions_json TEXT NOT NULL DEFAULT '[]', done_at TEXT, pressed_action INTEGER, pressed_run_id INTEGER REFERENCES automation_runs(id) ON DELETE SET NULL, pressed_at TEXT, blocks_json TEXT NOT NULL DEFAULT '', output_key TEXT, content_hash TEXT NOT NULL DEFAULT '', written_at TEXT, changed_at TEXT, folder_id INTEGER REFERENCES inbox_folders(id) ON DELETE SET NULL)
+, link TEXT NOT NULL DEFAULT '', actions_json TEXT NOT NULL DEFAULT '[]', done_at TEXT, pressed_action INTEGER, pressed_run_id INTEGER REFERENCES automation_runs(id) ON DELETE SET NULL, pressed_at TEXT, blocks_json TEXT NOT NULL DEFAULT '', output_key TEXT, content_hash TEXT NOT NULL DEFAULT '', written_at TEXT, changed_at TEXT, folder_id INTEGER REFERENCES inbox_folders(id) ON DELETE SET NULL, host TEXT NOT NULL DEFAULT '', origin_id INTEGER)
 
 table	automation_run_replay
 CREATE TABLE automation_run_replay (
@@ -940,7 +982,7 @@ finished_at TEXT,
 resume_pending INTEGER NOT NULL DEFAULT 0 CHECK (resume_pending IN (0, 1)),
 not_resumable INTEGER NOT NULL DEFAULT 0 CHECK (not_resumable IN (0, 1)),
 random_seed INTEGER NOT NULL DEFAULT 0
-, live_slack INTEGER NOT NULL DEFAULT 0)
+, live_slack INTEGER NOT NULL DEFAULT 0, host TEXT NOT NULL DEFAULT '', origin_id INTEGER)
 
 table	automation_state
 CREATE TABLE automation_state (
@@ -1734,6 +1776,228 @@ created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
 updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
 , ideas_email_floor REAL NOT NULL DEFAULT 0, deletions_checked_at TEXT NOT NULL DEFAULT '', access_ok_at TEXT NOT NULL DEFAULT '', revoked_at TEXT NOT NULL DEFAULT '', company_slug TEXT NOT NULL DEFAULT '')
 
+table	handback_account_map
+CREATE TABLE handback_account_map (
+account_key TEXT PRIMARY KEY,
+account_source TEXT NOT NULL,
+account_id INTEGER NOT NULL,
+generation INTEGER NOT NULL DEFAULT 1,
+verified_at TEXT NOT NULL
+)
+
+table	handback_account_seen
+CREATE TABLE handback_account_seen (
+account_source TEXT NOT NULL,
+key_hash TEXT NOT NULL,
+PRIMARY KEY (account_source, key_hash)
+) WITHOUT ROWID
+
+table	handback_account_stall
+CREATE TABLE handback_account_stall (
+account_key TEXT PRIMARY KEY,
+account_source TEXT NOT NULL,
+writer_host TEXT NOT NULL,
+first_seen_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+last_seen_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+)
+
+table	handback_action_outbox
+CREATE TABLE handback_action_outbox (
+n INTEGER PRIMARY KEY AUTOINCREMENT,
+kind TEXT NOT NULL,
+payload TEXT NOT NULL,
+local TEXT NOT NULL DEFAULT '',
+saved INTEGER NOT NULL DEFAULT 0,
+saved_at TEXT NOT NULL DEFAULT '',
+done INTEGER NOT NULL DEFAULT 0,
+done_at TEXT NOT NULL DEFAULT '',
+result_id INTEGER NOT NULL DEFAULT 0,
+refusal TEXT NOT NULL DEFAULT '',
+created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+)
+
+table	handback_applied
+CREATE TABLE handback_applied (
+writer_host TEXT NOT NULL,
+baseline_id TEXT NOT NULL,
+applied_seq INTEGER NOT NULL,
+PRIMARY KEY (writer_host, baseline_id)
+)
+
+table	handback_apply_skipped
+CREATE TABLE handback_apply_skipped (
+id INTEGER PRIMARY KEY AUTOINCREMENT,
+writer_host TEXT NOT NULL,
+baseline_id TEXT NOT NULL,
+seq INTEGER NOT NULL,
+tbl TEXT NOT NULL,
+nkey TEXT NOT NULL,
+reason TEXT NOT NULL CHECK (reason IN ('row_error', 'orphan', 'task21')),
+detail TEXT NOT NULL DEFAULT '',
+account_id INTEGER,
+account_source TEXT NOT NULL DEFAULT '',
+created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+)
+
+table	handback_applying
+CREATE TABLE handback_applying (
+id INTEGER PRIMARY KEY CHECK (id = 1)
+)
+
+table	handback_batch_directory
+CREATE TABLE handback_batch_directory (
+baseline_id TEXT NOT NULL,
+seq INTEGER NOT NULL,
+accounts TEXT NOT NULL,
+PRIMARY KEY (baseline_id, seq)
+)
+
+table	handback_batch_rows
+CREATE TABLE handback_batch_rows (
+baseline_id TEXT NOT NULL,
+seq INTEGER NOT NULL,
+ord INTEGER NOT NULL,
+tbl TEXT NOT NULL,
+nkey TEXT NOT NULL,
+acct_tag TEXT NOT NULL,
+account_id INTEGER,
+account_source TEXT NOT NULL DEFAULT '',
+fenced INTEGER NOT NULL DEFAULT 0 CHECK (fenced IN (0, 1)),
+written_at TEXT NOT NULL,
+log_ids TEXT NOT NULL,
+row TEXT NOT NULL,
+PRIMARY KEY (baseline_id, seq, ord)
+)
+
+table	handback_batches
+CREATE TABLE handback_batches (
+baseline_id TEXT NOT NULL,
+seq INTEGER NOT NULL,
+epoch INTEGER NOT NULL,
+host TEXT NOT NULL,
+tags TEXT NOT NULL,
+shipped INTEGER NOT NULL DEFAULT 0 CHECK (shipped IN (0, 1)),
+created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+PRIMARY KEY (baseline_id, seq)
+)
+
+table	handback_host_secret
+CREATE TABLE handback_host_secret (
+id INTEGER PRIMARY KEY CHECK (id = 1),
+secret BLOB NOT NULL
+)
+
+table	handback_log
+CREATE TABLE handback_log (
+id INTEGER PRIMARY KEY AUTOINCREMENT,
+tbl TEXT NOT NULL,
+op TEXT NOT NULL CHECK (op IN ('upsert','delete')),
+nkey TEXT NOT NULL,
+account_id INTEGER,
+account_source TEXT NOT NULL DEFAULT '',
+baseline_id TEXT NOT NULL DEFAULT '',
+shipped_seq INTEGER,
+payload TEXT,
+created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+)
+
+table	handback_map_rekey
+CREATE TABLE handback_map_rekey (
+one INTEGER PRIMARY KEY CHECK (one = 1)
+)
+
+table	handback_purge_generation
+CREATE TABLE handback_purge_generation (
+account_source TEXT NOT NULL,
+key_hash TEXT NOT NULL,
+generation INTEGER NOT NULL,
+PRIMARY KEY (account_source, key_hash)
+) WITHOUT ROWID
+
+table	handback_purge_peer
+CREATE TABLE handback_purge_peer (
+name TEXT PRIMARY KEY,
+handled_at TEXT NOT NULL
+) WITHOUT ROWID
+
+table	handback_purge_pending
+CREATE TABLE handback_purge_pending (
+account_key TEXT NOT NULL,
+account_source TEXT NOT NULL,
+generation INTEGER NOT NULL,
+created_at TEXT NOT NULL,
+PRIMARY KEY (account_key, generation)
+) WITHOUT ROWID
+
+table	handback_purge_relay
+CREATE TABLE handback_purge_relay (
+tag TEXT PRIMARY KEY,
+origin TEXT NOT NULL CHECK (origin IN ('self', 'peer')),
+id_tag TEXT NOT NULL DEFAULT '',
+id_epoch INTEGER NOT NULL DEFAULT 0,
+generation INTEGER NOT NULL DEFAULT 0,
+record_saved INTEGER NOT NULL DEFAULT 0 CHECK (record_saved IN (0, 1)),
+deleted INTEGER NOT NULL DEFAULT 0 CHECK (deleted IN (0, 1)),
+created_at TEXT NOT NULL
+) WITHOUT ROWID
+
+table	handback_row_order
+CREATE TABLE handback_row_order (
+tbl TEXT NOT NULL,
+nkey TEXT NOT NULL,
+zone_seq INTEGER NOT NULL,
+pos INTEGER NOT NULL,
+PRIMARY KEY (tbl, nkey)
+)
+
+table	handback_ship_replace
+CREATE TABLE handback_ship_replace (
+baseline_id TEXT NOT NULL,
+seq INTEGER NOT NULL,
+tag TEXT NOT NULL,
+PRIMARY KEY (baseline_id, seq, tag)
+)
+
+table	handback_ship_saving
+CREATE TABLE handback_ship_saving (
+baseline_id TEXT NOT NULL,
+seq INTEGER NOT NULL,
+PRIMARY KEY (baseline_id, seq)
+)
+
+table	handback_ship_state
+CREATE TABLE handback_ship_state (
+baseline_id TEXT PRIMARY KEY,
+reserved_seq INTEGER NOT NULL DEFAULT 0,
+shipped_seq INTEGER NOT NULL DEFAULT 0
+)
+
+table	handback_skipped
+CREATE TABLE handback_skipped (
+id INTEGER PRIMARY KEY AUTOINCREMENT,
+tbl TEXT NOT NULL,
+nkey TEXT NOT NULL,
+reason TEXT NOT NULL CHECK (reason IN ('oversize', 'fenced_void', 'unresolved_account', 'unresolved_delete_dropped')),
+bytes INTEGER NOT NULL DEFAULT 0,
+account_id INTEGER,
+account_source TEXT NOT NULL DEFAULT '',
+log_id INTEGER NOT NULL DEFAULT 0,
+occurrence TEXT NOT NULL DEFAULT '',
+checked_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+)
+
+table	handback_watermarks
+CREATE TABLE handback_watermarks (
+tbl TEXT NOT NULL,
+nkey TEXT NOT NULL,
+account_id INTEGER,
+account_source TEXT NOT NULL DEFAULT '',
+safe TEXT NOT NULL DEFAULT '{}',
+voided_at TEXT NOT NULL DEFAULT '',
+PRIMARY KEY (tbl, nkey)
+)
+
 table	history_backfill
 CREATE TABLE history_backfill (
 id INTEGER PRIMARY KEY,
@@ -2427,7 +2691,14 @@ duration_ms INTEGER NOT NULL DEFAULT 0,
 ok INTEGER NOT NULL DEFAULT 1,
 automation_id INTEGER,
 automation_run_id INTEGER
-, operation_id TEXT NOT NULL DEFAULT '', attempt INTEGER NOT NULL DEFAULT 0, config_revision TEXT NOT NULL DEFAULT '')
+, operation_id TEXT NOT NULL DEFAULT '', attempt INTEGER NOT NULL DEFAULT 0, config_revision TEXT NOT NULL DEFAULT '', host TEXT NOT NULL DEFAULT '')
+
+table	llm_daily
+CREATE TABLE llm_daily (
+day TEXT NOT NULL, surface TEXT NOT NULL, purpose TEXT NOT NULL, calls INTEGER NOT NULL,
+input_tokens INTEGER NOT NULL, cache_read_tokens INTEGER NOT NULL, cache_write_tokens INTEGER NOT NULL,
+output_tokens INTEGER NOT NULL, cost_usd REAL NOT NULL, written_at TEXT NOT NULL,
+PRIMARY KEY (day, surface, purpose))
 
 table	media_items
 CREATE TABLE media_items (
@@ -2759,6 +3030,18 @@ after_json TEXT NOT NULL,
 undone_at TEXT
 )
 
+table	owner_actions
+CREATE TABLE owner_actions (
+sender TEXT NOT NULL,
+n INTEGER NOT NULL,
+kind TEXT NOT NULL,
+result_id INTEGER NOT NULL DEFAULT 0,
+refusal TEXT NOT NULL DEFAULT '',
+applied_by TEXT NOT NULL,
+applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+PRIMARY KEY (sender, n)
+)
+
 table	owner_asks
 CREATE TABLE "owner_asks" (
 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -2925,7 +3208,7 @@ period_to REAL,
 started_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
 finished_at TEXT,
 duration_seconds REAL NOT NULL DEFAULT 0
-, cache_read_tokens INTEGER NOT NULL DEFAULT 0, cache_creation_tokens INTEGER NOT NULL DEFAULT 0)
+, cache_read_tokens INTEGER NOT NULL DEFAULT 0, cache_creation_tokens INTEGER NOT NULL DEFAULT 0, host TEXT NOT NULL DEFAULT '', origin_id INTEGER)
 
 table	pipeline_steps
 CREATE TABLE pipeline_steps (
@@ -2945,7 +3228,7 @@ period_from REAL,
 period_to REAL,
 duration_seconds REAL NOT NULL DEFAULT 0,
 created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
-)
+, host TEXT NOT NULL DEFAULT '', origin_id INTEGER)
 
 table	plan_usage_samples
 CREATE TABLE plan_usage_samples (
@@ -3528,7 +3811,7 @@ next_step_attempts INTEGER NOT NULL DEFAULT 0,
 next_step_attempted_at TEXT NOT NULL DEFAULT '',
 project_id INTEGER REFERENCES projects(id) ON DELETE CASCADE,
 status_actor TEXT DEFAULT NULL
-CHECK(status_actor IS NULL OR status_actor IN ('agent','owner','system')), branch TEXT NOT NULL DEFAULT '', pr TEXT NOT NULL DEFAULT '', board_column_id INTEGER NULL REFERENCES workbench_board_columns(id) ON DELETE SET NULL, workbench_folder_id INTEGER REFERENCES workbench_folders(id) ON DELETE SET NULL,
+CHECK(status_actor IS NULL OR status_actor IN ('agent','owner','system')), branch TEXT NOT NULL DEFAULT '', pr TEXT NOT NULL DEFAULT '', board_column_id INTEGER NULL REFERENCES workbench_board_columns(id) ON DELETE SET NULL, workbench_folder_id INTEGER REFERENCES workbench_folders(id) ON DELETE SET NULL, host TEXT NOT NULL DEFAULT '', origin_id INTEGER,
 CHECK(status != 'in_review' OR project_id IS NOT NULL)
 )
 
@@ -4975,6 +5258,8 @@ GROUP BY up.ancestor
 16	applied_at	TEXT	notnull=1	dflt=''	pk=0
 17	session_token	TEXT	notnull=1	dflt=''	pk=0
 18	dismissed_at	TEXT	notnull=1	dflt=''	pk=0
+19	host	TEXT	notnull=1	dflt=''	pk=0
+20	origin_id	INTEGER	notnull=0	dflt=NULL	pk=0
 
 ## agent_log_events
 0	id	INTEGER	notnull=0	dflt=NULL	pk=1
@@ -5068,6 +5353,8 @@ GROUP BY up.ancestor
 19	written_at	TEXT	notnull=0	dflt=NULL	pk=0
 20	changed_at	TEXT	notnull=0	dflt=NULL	pk=0
 21	folder_id	INTEGER	notnull=0	dflt=NULL	pk=0
+22	host	TEXT	notnull=1	dflt=''	pk=0
+23	origin_id	INTEGER	notnull=0	dflt=NULL	pk=0
 
 ## automation_run_replay
 0	run_id	INTEGER	notnull=1	dflt=NULL	pk=1
@@ -5132,6 +5419,8 @@ GROUP BY up.ancestor
 25	not_resumable	INTEGER	notnull=1	dflt=0	pk=0
 26	random_seed	INTEGER	notnull=1	dflt=0	pk=0
 27	live_slack	INTEGER	notnull=1	dflt=0	pk=0
+28	host	TEXT	notnull=1	dflt=''	pk=0
+29	origin_id	INTEGER	notnull=0	dflt=NULL	pk=0
 
 ## automation_state
 0	automation_id	INTEGER	notnull=0	dflt=NULL	pk=1
@@ -5829,6 +6118,171 @@ GROUP BY up.ancestor
 15	revoked_at	TEXT	notnull=1	dflt=''	pk=0
 16	company_slug	TEXT	notnull=1	dflt=''	pk=0
 
+## handback_account_map
+0	account_key	TEXT	notnull=0	dflt=NULL	pk=1
+1	account_source	TEXT	notnull=1	dflt=NULL	pk=0
+2	account_id	INTEGER	notnull=1	dflt=NULL	pk=0
+3	generation	INTEGER	notnull=1	dflt=1	pk=0
+4	verified_at	TEXT	notnull=1	dflt=NULL	pk=0
+
+## handback_account_seen
+0	account_source	TEXT	notnull=1	dflt=NULL	pk=1
+1	key_hash	TEXT	notnull=1	dflt=NULL	pk=2
+
+## handback_account_stall
+0	account_key	TEXT	notnull=0	dflt=NULL	pk=1
+1	account_source	TEXT	notnull=1	dflt=NULL	pk=0
+2	writer_host	TEXT	notnull=1	dflt=NULL	pk=0
+3	first_seen_at	TEXT	notnull=1	dflt=strftime('%Y-%m-%dT%H:%M:%fZ','now')	pk=0
+4	last_seen_at	TEXT	notnull=1	dflt=strftime('%Y-%m-%dT%H:%M:%fZ','now')	pk=0
+
+## handback_action_outbox
+0	n	INTEGER	notnull=0	dflt=NULL	pk=1
+1	kind	TEXT	notnull=1	dflt=NULL	pk=0
+2	payload	TEXT	notnull=1	dflt=NULL	pk=0
+3	local	TEXT	notnull=1	dflt=''	pk=0
+4	saved	INTEGER	notnull=1	dflt=0	pk=0
+5	saved_at	TEXT	notnull=1	dflt=''	pk=0
+6	done	INTEGER	notnull=1	dflt=0	pk=0
+7	done_at	TEXT	notnull=1	dflt=''	pk=0
+8	result_id	INTEGER	notnull=1	dflt=0	pk=0
+9	refusal	TEXT	notnull=1	dflt=''	pk=0
+10	created_at	TEXT	notnull=1	dflt=strftime('%Y-%m-%dT%H:%M:%fZ','now')	pk=0
+
+## handback_applied
+0	writer_host	TEXT	notnull=1	dflt=NULL	pk=1
+1	baseline_id	TEXT	notnull=1	dflt=NULL	pk=2
+2	applied_seq	INTEGER	notnull=1	dflt=NULL	pk=0
+
+## handback_apply_skipped
+0	id	INTEGER	notnull=0	dflt=NULL	pk=1
+1	writer_host	TEXT	notnull=1	dflt=NULL	pk=0
+2	baseline_id	TEXT	notnull=1	dflt=NULL	pk=0
+3	seq	INTEGER	notnull=1	dflt=NULL	pk=0
+4	tbl	TEXT	notnull=1	dflt=NULL	pk=0
+5	nkey	TEXT	notnull=1	dflt=NULL	pk=0
+6	reason	TEXT	notnull=1	dflt=NULL	pk=0
+7	detail	TEXT	notnull=1	dflt=''	pk=0
+8	account_id	INTEGER	notnull=0	dflt=NULL	pk=0
+9	account_source	TEXT	notnull=1	dflt=''	pk=0
+10	created_at	TEXT	notnull=1	dflt=strftime('%Y-%m-%dT%H:%M:%fZ','now')	pk=0
+
+## handback_applying
+0	id	INTEGER	notnull=0	dflt=NULL	pk=1
+
+## handback_batch_directory
+0	baseline_id	TEXT	notnull=1	dflt=NULL	pk=1
+1	seq	INTEGER	notnull=1	dflt=NULL	pk=2
+2	accounts	TEXT	notnull=1	dflt=NULL	pk=0
+
+## handback_batch_rows
+0	baseline_id	TEXT	notnull=1	dflt=NULL	pk=1
+1	seq	INTEGER	notnull=1	dflt=NULL	pk=2
+2	ord	INTEGER	notnull=1	dflt=NULL	pk=3
+3	tbl	TEXT	notnull=1	dflt=NULL	pk=0
+4	nkey	TEXT	notnull=1	dflt=NULL	pk=0
+5	acct_tag	TEXT	notnull=1	dflt=NULL	pk=0
+6	account_id	INTEGER	notnull=0	dflt=NULL	pk=0
+7	account_source	TEXT	notnull=1	dflt=''	pk=0
+8	fenced	INTEGER	notnull=1	dflt=0	pk=0
+9	written_at	TEXT	notnull=1	dflt=NULL	pk=0
+10	log_ids	TEXT	notnull=1	dflt=NULL	pk=0
+11	row	TEXT	notnull=1	dflt=NULL	pk=0
+
+## handback_batches
+0	baseline_id	TEXT	notnull=1	dflt=NULL	pk=1
+1	seq	INTEGER	notnull=1	dflt=NULL	pk=2
+2	epoch	INTEGER	notnull=1	dflt=NULL	pk=0
+3	host	TEXT	notnull=1	dflt=NULL	pk=0
+4	tags	TEXT	notnull=1	dflt=NULL	pk=0
+5	shipped	INTEGER	notnull=1	dflt=0	pk=0
+6	created_at	TEXT	notnull=1	dflt=strftime('%Y-%m-%dT%H:%M:%fZ','now')	pk=0
+
+## handback_host_secret
+0	id	INTEGER	notnull=0	dflt=NULL	pk=1
+1	secret	BLOB	notnull=1	dflt=NULL	pk=0
+
+## handback_log
+0	id	INTEGER	notnull=0	dflt=NULL	pk=1
+1	tbl	TEXT	notnull=1	dflt=NULL	pk=0
+2	op	TEXT	notnull=1	dflt=NULL	pk=0
+3	nkey	TEXT	notnull=1	dflt=NULL	pk=0
+4	account_id	INTEGER	notnull=0	dflt=NULL	pk=0
+5	account_source	TEXT	notnull=1	dflt=''	pk=0
+6	baseline_id	TEXT	notnull=1	dflt=''	pk=0
+7	shipped_seq	INTEGER	notnull=0	dflt=NULL	pk=0
+8	payload	TEXT	notnull=0	dflt=NULL	pk=0
+9	created_at	TEXT	notnull=1	dflt=strftime('%Y-%m-%dT%H:%M:%fZ','now')	pk=0
+
+## handback_map_rekey
+0	one	INTEGER	notnull=0	dflt=NULL	pk=1
+
+## handback_purge_generation
+0	account_source	TEXT	notnull=1	dflt=NULL	pk=1
+1	key_hash	TEXT	notnull=1	dflt=NULL	pk=2
+2	generation	INTEGER	notnull=1	dflt=NULL	pk=0
+
+## handback_purge_peer
+0	name	TEXT	notnull=1	dflt=NULL	pk=1
+1	handled_at	TEXT	notnull=1	dflt=NULL	pk=0
+
+## handback_purge_pending
+0	account_key	TEXT	notnull=1	dflt=NULL	pk=1
+1	account_source	TEXT	notnull=1	dflt=NULL	pk=0
+2	generation	INTEGER	notnull=1	dflt=NULL	pk=2
+3	created_at	TEXT	notnull=1	dflt=NULL	pk=0
+
+## handback_purge_relay
+0	tag	TEXT	notnull=1	dflt=NULL	pk=1
+1	origin	TEXT	notnull=1	dflt=NULL	pk=0
+2	id_tag	TEXT	notnull=1	dflt=''	pk=0
+3	id_epoch	INTEGER	notnull=1	dflt=0	pk=0
+4	generation	INTEGER	notnull=1	dflt=0	pk=0
+5	record_saved	INTEGER	notnull=1	dflt=0	pk=0
+6	deleted	INTEGER	notnull=1	dflt=0	pk=0
+7	created_at	TEXT	notnull=1	dflt=NULL	pk=0
+
+## handback_row_order
+0	tbl	TEXT	notnull=1	dflt=NULL	pk=1
+1	nkey	TEXT	notnull=1	dflt=NULL	pk=2
+2	zone_seq	INTEGER	notnull=1	dflt=NULL	pk=0
+3	pos	INTEGER	notnull=1	dflt=NULL	pk=0
+
+## handback_ship_replace
+0	baseline_id	TEXT	notnull=1	dflt=NULL	pk=1
+1	seq	INTEGER	notnull=1	dflt=NULL	pk=2
+2	tag	TEXT	notnull=1	dflt=NULL	pk=3
+
+## handback_ship_saving
+0	baseline_id	TEXT	notnull=1	dflt=NULL	pk=1
+1	seq	INTEGER	notnull=1	dflt=NULL	pk=2
+
+## handback_ship_state
+0	baseline_id	TEXT	notnull=0	dflt=NULL	pk=1
+1	reserved_seq	INTEGER	notnull=1	dflt=0	pk=0
+2	shipped_seq	INTEGER	notnull=1	dflt=0	pk=0
+
+## handback_skipped
+0	id	INTEGER	notnull=0	dflt=NULL	pk=1
+1	tbl	TEXT	notnull=1	dflt=NULL	pk=0
+2	nkey	TEXT	notnull=1	dflt=NULL	pk=0
+3	reason	TEXT	notnull=1	dflt=NULL	pk=0
+4	bytes	INTEGER	notnull=1	dflt=0	pk=0
+5	account_id	INTEGER	notnull=0	dflt=NULL	pk=0
+6	account_source	TEXT	notnull=1	dflt=''	pk=0
+7	log_id	INTEGER	notnull=1	dflt=0	pk=0
+8	occurrence	TEXT	notnull=1	dflt=''	pk=0
+9	checked_at	TEXT	notnull=1	dflt=strftime('%Y-%m-%dT%H:%M:%fZ','now')	pk=0
+10	created_at	TEXT	notnull=1	dflt=strftime('%Y-%m-%dT%H:%M:%fZ','now')	pk=0
+
+## handback_watermarks
+0	tbl	TEXT	notnull=1	dflt=NULL	pk=1
+1	nkey	TEXT	notnull=1	dflt=NULL	pk=2
+2	account_id	INTEGER	notnull=0	dflt=NULL	pk=0
+3	account_source	TEXT	notnull=1	dflt=''	pk=0
+4	safe	TEXT	notnull=1	dflt='{}'	pk=0
+5	voided_at	TEXT	notnull=1	dflt=''	pk=0
+
 ## history_backfill
 0	id	INTEGER	notnull=0	dflt=NULL	pk=1
 1	source_kind	TEXT	notnull=1	dflt=NULL	pk=0
@@ -6444,6 +6898,19 @@ GROUP BY up.ancestor
 20	operation_id	TEXT	notnull=1	dflt=''	pk=0
 21	attempt	INTEGER	notnull=1	dflt=0	pk=0
 22	config_revision	TEXT	notnull=1	dflt=''	pk=0
+23	host	TEXT	notnull=1	dflt=''	pk=0
+
+## llm_daily
+0	day	TEXT	notnull=1	dflt=NULL	pk=1
+1	surface	TEXT	notnull=1	dflt=NULL	pk=2
+2	purpose	TEXT	notnull=1	dflt=NULL	pk=3
+3	calls	INTEGER	notnull=1	dflt=NULL	pk=0
+4	input_tokens	INTEGER	notnull=1	dflt=NULL	pk=0
+5	cache_read_tokens	INTEGER	notnull=1	dflt=NULL	pk=0
+6	cache_write_tokens	INTEGER	notnull=1	dflt=NULL	pk=0
+7	output_tokens	INTEGER	notnull=1	dflt=NULL	pk=0
+8	cost_usd	REAL	notnull=1	dflt=NULL	pk=0
+9	written_at	TEXT	notnull=1	dflt=NULL	pk=0
 
 ## media_items
 0	id	INTEGER	notnull=0	dflt=NULL	pk=1
@@ -6725,6 +7192,15 @@ GROUP BY up.ancestor
 3	after_json	TEXT	notnull=1	dflt=NULL	pk=0
 4	undone_at	TEXT	notnull=0	dflt=NULL	pk=0
 
+## owner_actions
+0	sender	TEXT	notnull=1	dflt=NULL	pk=1
+1	n	INTEGER	notnull=1	dflt=NULL	pk=2
+2	kind	TEXT	notnull=1	dflt=NULL	pk=0
+3	result_id	INTEGER	notnull=1	dflt=0	pk=0
+4	refusal	TEXT	notnull=1	dflt=''	pk=0
+5	applied_by	TEXT	notnull=1	dflt=NULL	pk=0
+6	applied_at	TEXT	notnull=1	dflt=strftime('%Y-%m-%dT%H:%M:%fZ','now')	pk=0
+
 ## owner_asks
 0	id	INTEGER	notnull=0	dflt=NULL	pk=1
 1	project_id	INTEGER	notnull=1	dflt=NULL	pk=0
@@ -6864,6 +7340,8 @@ GROUP BY up.ancestor
 15	duration_seconds	REAL	notnull=1	dflt=0	pk=0
 16	cache_read_tokens	INTEGER	notnull=1	dflt=0	pk=0
 17	cache_creation_tokens	INTEGER	notnull=1	dflt=0	pk=0
+18	host	TEXT	notnull=1	dflt=''	pk=0
+19	origin_id	INTEGER	notnull=0	dflt=NULL	pk=0
 
 ## pipeline_steps
 0	id	INTEGER	notnull=0	dflt=NULL	pk=1
@@ -6882,6 +7360,8 @@ GROUP BY up.ancestor
 13	period_to	REAL	notnull=0	dflt=NULL	pk=0
 14	duration_seconds	REAL	notnull=1	dflt=0	pk=0
 15	created_at	TEXT	notnull=1	dflt=strftime('%Y-%m-%dT%H:%M:%SZ', 'now')	pk=0
+16	host	TEXT	notnull=1	dflt=''	pk=0
+17	origin_id	INTEGER	notnull=0	dflt=NULL	pk=0
 
 ## plan_usage_samples
 0	taken_at	TEXT	notnull=1	dflt=NULL	pk=2
@@ -7392,6 +7872,8 @@ GROUP BY up.ancestor
 32	pr	TEXT	notnull=1	dflt=''	pk=0
 33	board_column_id	INTEGER	notnull=0	dflt=NULL	pk=0
 34	workbench_folder_id	INTEGER	notnull=0	dflt=NULL	pk=0
+35	host	TEXT	notnull=1	dflt=''	pk=0
+36	origin_id	INTEGER	notnull=0	dflt=NULL	pk=0
 
 ## terminal_session_agent_sessions
 0	terminal_session_id	INTEGER	notnull=1	dflt=NULL	pk=1

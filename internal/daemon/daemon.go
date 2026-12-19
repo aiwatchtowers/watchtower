@@ -44,7 +44,6 @@ import (
 	"watchtower/internal/automations/authoring"
 	"watchtower/internal/customtracks"
 	"watchtower/internal/logredact"
-	"watchtower/internal/orchestrator"
 	"watchtower/internal/reactioncmd"
 	"watchtower/internal/sessions"
 	"watchtower/internal/sync"
@@ -141,7 +140,6 @@ type Daemon struct {
 	watchmanLearnWake   chan struct{}                                  // the learner's wake, ticked with watchmanWakeCh (forwardWakes)
 	watchmanLearnCycle  chan struct{}                                  // each cycle's nudge to the learner (nudgeWatchmanLearner)
 	watchmanLearnFailed map[int64]bool                                 // workbenches whose learner pass failed, retried next cycle (learner goroutine only)
-	orchestratorNow     *orchestrator.NowRefresher                     // the Now paragraph's builds (SetOrchestratorNow); nil = not wired
 	orchestratorRetain  time.Time                                      // the last orchestrator retention run (cycle goroutine only)
 	automationScheduler AutomationRunner                               // nil = automations not wired
 	automationExecutor  AutomationRunner
@@ -206,12 +204,14 @@ type Daemon struct {
 	// briefNoDataAt, mbOwner, mbNow): a primitive runs on the script's
 	// goroutine, which can outlive the slot when the executor abandons it.
 	mbMu                gosync.Mutex
-	briefNoDataAt       time.Time       // when a sync brief last found no data (the no-data backoff)
-	builtinsSwept       bool            // sweepBuiltinRuns succeeded this process
-	builtins            *builtin.Runner // the built-ins' slot runner (SetBuiltins); nil = legacy phases
-	builtinActive       map[string]bool // by built-in id: false = its producers run as legacy phases
-	mbOwner             db.Owner        // phaseMorningBrief's owner for this cycle (day-plan gate)
-	mbNow               time.Time       // phaseMorningBrief's clock while its slot runs; zero = time.Now
+	briefNoDataAt       time.Time                        // when a sync brief last found no data (the no-data backoff)
+	builtinsSwept       atomic.Bool                      // sweepBuiltinRuns succeeded this process
+	builtinSweepMu      gosync.Mutex                     // serialises ensureBuiltinsSwept (a slot, the executor's lease check)
+	markBuiltinRuns     func(now time.Time) (int, error) // nil: db.MarkInterruptedBuiltinRuns (a test fails it)
+	builtins            *builtin.Runner                  // the built-ins' slot runner (SetBuiltins); nil = legacy phases
+	builtinActive       map[string]bool                  // by built-in id: false = its producers run as legacy phases
+	mbOwner             db.Owner                         // phaseMorningBrief's owner for this cycle (day-plan gate)
+	mbNow               time.Time                        // phaseMorningBrief's clock while its slot runs; zero = time.Now
 	lastJira            time.Time
 	linearSyncers       []linearAccountSyncer
 	purgeHold           map[purgeKey]bool // accounts purged or being purged; refreshed by phaseAccountPurge, read by the sync phases
@@ -234,6 +234,19 @@ type Daemon struct {
 	// run showed, waitingSeen the one its gate read this cycle (both ""
 	// until known); phaseWaitingForMe's goroutine only.
 	waitingShown, waitingSeen string
+
+	// llmRolledDay is the local YYYY-MM-DD of phaseLLMLedger's last
+	// successful llm_daily rollup; the ledger prune waits for today's.
+	// llmNow (nil = time.Now) and loc (nil = time.Local, the daemon's zone
+	// for local days) are seams for tests.
+	llmRolledDay string
+	llmNow       func() time.Time
+	loc          *time.Location
+	// rollupMu guards lastRollup, phaseAgentAnalytics' per-workbench state
+	// of the agent_log_daily rollup (in memory: a restart rolls up again,
+	// which rewrites only the days whose signature changed).
+	rollupMu   gosync.Mutex
+	lastRollup map[int64]rollupState
 
 	// ideasMu guards lastIdeas and lastIdeasLockSkip on every path: the Idea
 	// finder's gate reads them on the slot's goroutine and its primitive
@@ -329,6 +342,9 @@ type Daemon struct {
 	// syncPaused reports whether sync is paused (SetSyncPaused): the owner's
 	// pause or --no-sync. nil = never.
 	syncPaused func() bool
+
+	// aoh is the always-on hub's writer-lease gate (aoh_gate.go).
+	aoh aohGate
 }
 
 // New creates a Daemon. Slack orchestrators are attached separately via
@@ -672,9 +688,6 @@ func (d *Daemon) Run(ctx context.Context) error {
 	defer stopMessages()
 	stopSessionCleanup := d.startSessionCleanup(ctx)
 	defer stopSessionCleanup()
-	if r := d.orchestratorNow; r != nil {
-		defer r.Close() // a Refresh build in hand is cancelled and waited for
-	}
 
 	// Calendars first on startup: a calendar sync takes seconds, while the
 	// first cycle's Slack sync of a fresh install takes minutes and runSync
@@ -720,6 +733,7 @@ func (d *Daemon) triggerChannel() <-chan struct{} {
 // budgets, throttle stamps and pipeline_runs rows see a cancel only on
 // shutdown. It moves d.cycleSection along for runLoop.
 func (d *Daemon) runSync(ctx, fetchCtx context.Context) {
+	defer d.aohCycleEnd()
 	if d.routingJob != nil {
 		ctx, fetchCtx = d.routingJob(ctx, fetchCtx)
 	}
@@ -749,7 +763,12 @@ func (d *Daemon) runSync(ctx, fetchCtx context.Context) {
 	}
 	d.cycleEvents = d.beginAutomationEvents()
 	var syncErr, inboxSyncErr error
-	d.observePhase(fetchCtx, automations.SlackSource(d.db), func() { syncErr, inboxSyncErr = d.phaseSlackSync(fetchCtx) })
+	// The source syncs, the derive phases and the automations below are
+	// lease-gated (aoh_gate.go, leaseAllows): on a linked host each asks the
+	// writer lease afresh first.
+	if d.leaseAllows("slack") {
+		d.observePhase(fetchCtx, automations.SlackSource(d.db), func() { syncErr, inboxSyncErr = d.phaseSlackSync(fetchCtx) })
+	}
 	// From here a manual trigger waits for the cycle: no other fetch shows
 	// progress while it runs (manualRestartAfter).
 	d.setSection(sectionOtherFetch)
@@ -758,29 +777,44 @@ func (d *Daemon) runSync(ctx, fetchCtx context.Context) {
 	// Slack messages (thread context) and is what `Sync Now` is usually pressed
 	// for, so it runs before the other source syncs (Jira alone can take
 	// minutes) — never on a cancelled fetch ctx, like every pipeline.
-	if fetchCtx.Err() == nil {
+	if fetchCtx.Err() == nil && d.leaseAllows("reaction-commands") {
 		d.phaseReactionCommands(fetchCtx)
 	}
 	// One calendar snapshot spans both calendar phases.
-	d.observePhase(fetchCtx, automations.CalendarSource(d.db, automations.RealClock{}), func() {
-		d.phaseCalendarSync(fetchCtx)
-		d.markFetchProgress()
-		d.phaseCalDAVSync(fetchCtx)
-	})
+	if d.leaseAllows("calendar") {
+		d.observePhase(fetchCtx, automations.CalendarSource(d.db, automations.RealClock{}), func() {
+			d.phaseCalendarSync(fetchCtx)
+			d.markFetchProgress()
+			if d.leaseAllows("caldav") {
+				d.phaseCalDAVSync(fetchCtx)
+			}
+		})
+	}
 	d.markFetchProgress()
-	d.phaseGmailSync(fetchCtx)
+	if d.leaseAllows("gmail") {
+		d.phaseGmailSync(fetchCtx)
+	}
 	d.markFetchProgress()
-	d.phaseImapSync(fetchCtx)
+	if d.leaseAllows("imap") {
+		d.phaseImapSync(fetchCtx)
+	}
 	d.markFetchProgress()
-	d.observePhase(fetchCtx, automations.JiraSource(d.db), func() { d.phaseJiraSync(fetchCtx) })
+	if d.leaseAllows("jira") {
+		d.observePhase(fetchCtx, automations.JiraSource(d.db), func() { d.phaseJiraSync(fetchCtx) })
+	}
 	d.markFetchProgress()
-	d.phaseLinearSync(fetchCtx)
+	if d.leaseAllows("linear") {
+		d.phaseLinearSync(fetchCtx)
+	}
 	d.markFetchProgress()
+	d.aohPhaseEnd() // ungated: a hand-back need not wait on it
 	d.observePhase(fetchCtx, automations.ConfluenceSource(d.db), func() { d.phaseExternalSync(fetchCtx) })
 	d.markFetchProgress()
 	// After the Jira and Confluence syncs, so a profile they just re-wrote
 	// for a closed account is erased in the same cycle (#1887 §6).
-	d.phaseAtlassianPDR(fetchCtx)
+	if d.leaseAllows("atlassian-pdr") {
+		d.phaseAtlassianPDR(fetchCtx)
+	}
 	d.markFetchProgress()
 	// Lease purges are scheduled only now, after every source sync had its
 	// chance to prove access this cycle (#601).
@@ -804,17 +838,23 @@ func (d *Daemon) runSync(ctx, fetchCtx context.Context) {
 		d.logger.Printf("sync had errors, but running pipelines on existing data")
 	}
 
-	d.aiPhase(ctx, "digests", d.phaseChannelDigests)
-	d.phaseUnsnooze()
-	d.phaseApprovalSweep(ctx)
+	if d.leaseAllows("digests") {
+		d.aiPhase(ctx, "digests", d.phaseChannelDigests)
+	}
+	if d.leaseAllows("unsnooze") {
+		d.phaseUnsnooze()
+	}
+	if d.leaseAllows("approval-sweep") {
+		d.phaseApprovalSweep(ctx)
+	}
 	d.phaseTranscriptAudioCleanup()
 	// Before the index, so this cycle's descriptions are searchable now.
 	d.aiPhase(ctx, "media", d.phaseMediaDescribe)
 	d.phaseKnowledgeIndex(ctx)
 	// Watchman's learning, profiles and weekly backtest (background AI).
 	d.phaseWatchmanAI(ctx)
-	// The Watchman tab's Now paragraphs (background AI) and its chat's
-	// 14-day retention (mechanical).
+	// The old console chats' 14-day retention and the settle of interrupted
+	// goal chat actions (both mechanical).
 	d.orchestratorPhases(ctx, time.Now())
 	// After the knowledge index: the fill is mechanical (no AI) and needs no
 	// fresh sync — Slack sync's own writes already reach the new index
@@ -822,7 +862,9 @@ func (d *Daemon) runSync(ctx, fetchCtx context.Context) {
 	d.phaseMessagesSearchRebuild(ctx)
 
 	// The custom-track slot: before auto extraction so folds land.
-	d.phaseWatchSlot(ctx)
+	if d.leaseAllows("watch-slot") {
+		d.phaseWatchSlot(ctx)
+	}
 
 	// Phases 2-4 run in parallel where possible:
 	//   Group A: Track my threads → inject track context → Rollups
@@ -839,8 +881,11 @@ func (d *Daemon) runSync(ctx, fetchCtx context.Context) {
 	}
 	var phasesWg gosync.WaitGroup
 	rollupNow := time.Now()
-	phasesWg.Go(func() { d.phaseTrackMyThreads(tracksCtx, rollupNow, aiOK) })
-	if aiOK {
+	// The lease is asked here, before each goroutine starts.
+	if d.leaseAllows("tracks") {
+		phasesWg.Go(func() { d.phaseTrackMyThreads(tracksCtx, rollupNow, aiOK) })
+	}
+	if aiOK && d.leaseAllows("people") {
 		phasesWg.Go(func() { d.phasePeopleCards(peopleCtx) })
 	}
 	phasesWg.Wait()
@@ -848,18 +893,32 @@ func (d *Daemon) runSync(ctx, fetchCtx context.Context) {
 	// Auto-mark digests and tracks as read based on Slack read cursors.
 	// Runs once after all analysis phases so channel digests, rollups, and tracks
 	// are all available for marking.
-	d.autoMarkRead()
+	if d.leaseAllows("auto-mark-read") {
+		d.autoMarkRead()
+	}
 
 	if d.inboxPipe != nil {
 		d.inboxPipe.SetSyncResult(syncStart, inboxSyncErr)
 	}
-	d.phaseInbox(ctx)
-	d.phaseWaitingForMe(ctx)
-	d.aiPhase(ctx, "stream-digests", d.phaseStreamDigests)
-	d.phaseIdeaFinder(ctx)
+	if d.leaseAllows("inbox") {
+		d.phaseInbox(ctx)
+	}
+	if d.leaseAllows("waiting-for-me") {
+		d.phaseWaitingForMe(ctx)
+	}
+	if d.leaseAllows("stream-digests") {
+		d.aiPhase(ctx, "stream-digests", d.phaseStreamDigests)
+	}
+	if d.leaseAllows("ideas") {
+		d.phaseIdeaFinder(ctx)
+	}
 	d.aiPhase(ctx, "memory", d.phaseMemory)
-	d.aiPhase(ctx, "next-step", d.phaseNextStep)
-	d.phaseMorningBrief(ctx, time.Now())
+	if d.leaseAllows("next-step") {
+		d.aiPhase(ctx, "next-step", d.phaseNextStep)
+	}
+	if d.leaseAllows("morning-brief") {
+		d.phaseMorningBrief(ctx, time.Now())
+	}
 
 	// Last, and alone: it shares the digest pipeline and the ideas lock with
 	// the forward phases above, so it must stay out of any parallel group.
@@ -868,9 +927,12 @@ func (d *Daemon) runSync(ctx, fetchCtx context.Context) {
 	// Paused, it holds whole (D12): no fetch, no row change, no strike.
 	if fetchCtx.Err() == nil {
 		d.setSection(sectionBackfill)
-		d.aiPhase(fetchCtx, "history-backfill", d.phaseHistoryBackfill)
+		if d.leaseAllows("history-backfill") {
+			d.aiPhase(fetchCtx, "history-backfill", d.phaseHistoryBackfill)
+		}
 		d.setSection(sectionPipelines)
 	}
+	d.aohPhaseEnd() // the ungated tail: a hand-back need not wait on it
 	d.coachPhases(ctx)
 	d.phaseSpecReviewSweep(ctx)
 }
@@ -1238,12 +1300,17 @@ func (d *Daemon) startupCalendarSync(ctx context.Context) {
 		d.logger.Printf("dark wake (Power Nap, caps 0x%02x), skipping the startup calendar sync; the first full-wake cycle syncs calendars", caps)
 		return
 	}
+	defer d.aohCycleEnd()
 	start := time.Now()
 	d.cycleEvents = d.beginAutomationEvents()
-	d.observePhase(ctx, automations.CalendarSource(d.db, automations.RealClock{}), func() {
-		d.phaseCalendarSync(ctx)
-		d.phaseCalDAVSync(ctx)
-	})
+	if d.leaseAllows("calendar") {
+		d.observePhase(ctx, automations.CalendarSource(d.db, automations.RealClock{}), func() {
+			d.phaseCalendarSync(ctx)
+			if d.leaseAllows("caldav") {
+				d.phaseCalDAVSync(ctx)
+			}
+		})
+	}
 	d.flushAutomationEvents(start)
 }
 
@@ -1733,16 +1800,33 @@ const kbCycleBudget = 60 * time.Second
 // existing index stays readable (FEAT-01/02). The built-in user guide is not
 // owner data: it is indexed every cycle even when the switch is off, with no
 // pipeline_runs row (FEAT-01), and nothing tied to the switch deletes it.
+// On the always-on host the phase runs as with the switch off
+// (knowledgeOffOnAOH).
 func (d *Daemon) phaseKnowledgeIndex(ctx context.Context) {
 	if d.db == nil {
 		return
 	}
-	if !d.config.Knowledge.Enabled {
+	off := !d.config.Knowledge.Enabled
+	if !off {
+		if why := d.knowledgeOffOnAOH(); why != "" {
+			d.logger.Printf("knowledge index: owner data skipped: %s", why)
+			off = true
+		}
+	}
+	if off {
 		if ctx.Err() != nil {
 			return
 		}
 		if _, err := kb.Run(ctx, d.db, kb.Options{Budget: kbCycleBudget, Sources: []string{kb.GuideSource}}); err != nil && !isBenignShutdownErr(ctx, err) {
 			d.logger.Printf("knowledge index (guide): %v", err)
+		}
+		// With the switch off nothing drains kb_dirty; marks of a source
+		// never indexed here (an always-on host applying journals) are
+		// redundant, since a first index reads every row.
+		if n, err := kb.PruneUnindexedDirty(ctx, d.db); err != nil && !isBenignShutdownErr(ctx, err) {
+			d.logger.Printf("knowledge index (dirty prune): %v", err)
+		} else if n > 0 {
+			d.logger.Printf("knowledge index: pruned %d dirty marks of unindexed sources", n)
 		}
 		return
 	}
@@ -1780,6 +1864,10 @@ func (d *Daemon) phaseKnowledgeIndex(ctx context.Context) {
 // every cycle.
 func (d *Daemon) phaseExternalSync(ctx context.Context) {
 	if !d.config.Knowledge.Connectors.Enabled || d.externalSync == nil || d.db == nil {
+		return
+	}
+	if why := d.knowledgeOffOnAOH(); why != "" {
+		d.logger.Printf("external sync: skipping: %s", why)
 		return
 	}
 	if !d.sourceAllowed("jira") { // Confluence comes with the jira source
@@ -2465,6 +2553,10 @@ func (d *Daemon) memoryWaitsForBackfill() (bool, error) {
 func (d *Daemon) phaseMemory(ctx context.Context) {
 	if !d.config.Memory.Enabled {
 		d.logger.Printf("memory: disabled, skipping")
+		return
+	}
+	if why := d.memoryOffOnAOH(); why != "" {
+		d.logger.Printf("memory: skipping: %s", why)
 		return
 	}
 	if d.db != nil {

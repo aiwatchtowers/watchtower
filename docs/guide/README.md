@@ -11,6 +11,9 @@ Every page of the guide is listed below, once, grouped by what it helps with.
 - [Set up Watchtower](start/setup.md) — pick your goals, connect sources and get through the two setup screens, and run setup again later
 - [Set up Watchtower for your company](start/company-setup.md) — set your company's apps up once, connect colleagues with one link or code, and what to do when a company changes an app
 - [Join your company's Watchtower and invite colleagues](start/join-a-company.md) — where a colleague finds the company code, and how to send the invitation
+- [Set up an always-on host on a Raspberry Pi](start/always-on-host.md) — keep the briefing, the Inbox and your automations going on a Pi while the Mac is away, and update it
+- [Give the always-on host an AI key](start/always-on-host-ai.md) — an API key or a plan sign-in for the host's own AI runs, and why automations' agent() calls need the sign-in
+- [Sign an account in on the always-on host](start/always-on-host-sign-in.md) — give the host its own Google, Quick Connection and calendar feed sign-ins from your Mac
 
 ## How Watchtower works
 
@@ -98,7 +101,6 @@ Every page of the guide is listed below, once, grouped by what it helps with.
 - [Watchman](features/watchman.md) — learns how you decide in a workbench and tests, on your own past decisions, how often a stand-in would choose as you did, then answers for the sessions you hand it
 - [Watchman finishes the target](features/watchman-finish.md) — in a session or target you handed over, Watchman merges approved work (or leaves merging to you), closes tasks that main already covers, starts the next task and tells you when the target is finished
 - [The session's Watchman view](features/watchman-view.md) — in place of the terminal of a session handed over with a goal: a chat with Watchman, the goal's side panel with criteria, decisions and tasks, Progress, and the report when the goal is reached
-- [Watchman tab](features/watchman-tab.md) — a workbench's project console: where the project stands, Watchman's journal, the merge and coach cards, and a chat that starts, stops, hands over and sets up sessions when you tell it to, with undo; the same tab on the iPhone
 
 ## Automations & AI
 

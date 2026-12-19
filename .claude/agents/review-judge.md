@@ -1,6 +1,6 @@
 ---
 name: review-judge
-description: JUDGE persona for code review of the Watchtower repo. Did not participate in the review; synthesises the final verdict from the prosecutor's findings + independent codex findings + the pr-review-toolkit specialist outputs (pr-test-analyzer, silent-failure-hunter, pr-review-toolkit:code-reviewer), dismissing findings that do not hold up and surfacing what needs a human. May append ONE reflection block to docs/review/review-lessons.md (full runs only). Use as the final synthesis step of the debate-review skill.
+description: Judge of debate-review; merges prosecutor, codex and toolkit findings into the final verdict; call as its last step.
 tools: Read, Grep, Glob, Bash, Write, Edit
 ---
 

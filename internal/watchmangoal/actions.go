@@ -42,7 +42,7 @@ type ChatDeps struct {
 	// while the session is still handed to Watchman on that goal.
 	SendLine func(ctx context.Context, d *db.DB, wb, session, goal int64, text string) (messageID int64, err error)
 	// CheckText refuses a line that asks the session for a hard limit's act
-	// (the console's message_session check), when it is proposed. nil: none.
+	// (the check message_session runs), when it is proposed. nil: none.
 	CheckText func(text string) error
 	// ApplyLock is the conversation's apply lock (Tool.ApplyLock), held from
 	// a row's claim to its outcome, so the chat's writes run one after

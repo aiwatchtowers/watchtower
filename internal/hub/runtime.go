@@ -101,6 +101,7 @@ type hubRuntime struct {
 	// afterStatusRead is a test seam: run by notificationsOffChanged between
 	// reading the status and notifying.
 	afterStatusRead func()
+	aohLink         aohLinkState      // the workspace link read at start (aoh_link.go)
 	stuck           stuckRotationNote // the daily stuck-rotation log line
 	// readersFailLog keeps a readers sync that fails on every link upkeep
 	// to one line per logreason.RepeatEvery and reason (#1873).
@@ -601,7 +602,16 @@ func (h *hubRuntime) heartbeat(st *state.Store, name string) slices.HeartbeatFac
 		Chat:         h.chatAvailable,
 		Inbox:        h.inboxAvailable(),
 		InboxTune:    func() bool { return h.wiring != nil && h.wiring.tune != nil },
-		BackgroundAI: func() string { return backgroundAIValue(aiconsent.Current()) },
+		BackgroundAI: func() string { return BackgroundAIValue(aiconsent.Current()) },
+		AOHReason: func() string {
+			now := time.Now
+			if h.sup.o.Clock != nil {
+				now = h.sup.o.Clock
+			}
+			return aohHeartbeatReason(h.sup.o.Dir, now())
+		},
+		AOHLink: func() *wire.HeartbeatAOHLink { return aohHeartbeatLink(h.sup.o.Dir) },
+		AOHHost: func() bool { return isLinkedAOH(h.sup.o.Dir) },
 		Recordings: func() bool {
 			on, _, err := st.Recordings()
 			if err != nil {
@@ -622,10 +632,10 @@ func (h *hubRuntime) heartbeat(st *state.Store, name string) slices.HeartbeatFac
 	return f
 }
 
-// backgroundAIValue is the heartbeat's background_ai for a consent state:
+// BackgroundAIValue is the heartbeat's background_ai for a consent state:
 // allowed; paused by the organization; otherwise paused (the owner's answer
 // or none yet).
-func backgroundAIValue(s aiconsent.State) string {
+func BackgroundAIValue(s aiconsent.State) string {
 	switch {
 	case s.Allowed():
 		return wire.BackgroundAIAllowed
@@ -1401,11 +1411,17 @@ func (h *hubRuntime) housekeeping(ctx context.Context) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, opTimeout)
 	defer cancel()
-	if h.mode == policy.MobileWorkbenchOnly && !h.isHeld() {
-		// What the switch to workbench_only failed to delete: no source
-		// publishes those kinds now, so whatever is left is retried here
-		// (not while paused or unvouched: then the hub deletes nothing).
-		if left, err := publishedRecords(h.st, workbenchOnly); err != nil {
+	if !h.isHeld() {
+		// What the switch to workbench_only failed to delete, and under any
+		// policy a retired kind's records an earlier build published (#3058):
+		// no source publishes those kinds now, so whatever is left is
+		// retried here (not while paused or unvouched: then the hub deletes
+		// nothing). Under full only the retired kinds are read.
+		keep := keepAll
+		if h.mode == policy.MobileWorkbenchOnly {
+			keep = workbenchOnly
+		}
+		if left, err := publishedRecords(h.st, keep); err != nil {
 			log.Printf("hub: reading what was published failed (%s)", errClass(err))
 		} else {
 			wipe(ctx, h.st, h.tr, h.data, left)
@@ -1502,14 +1518,21 @@ func (h *hubRuntime) stop(keep func(slices.Kind) bool) {
 // wire name.
 type published struct{ record, wire string }
 
+// keepAll is the filter that deletes only the retired kinds.
+func keepAll(slices.Kind) bool { return true }
+
 // publishedRecords lists the pushed records (slice_state) whose kind keep
-// refuses.
+// refuses, and every record of a retired kind (slices.RetiredKinds), which
+// nothing keeps.
 func publishedRecords(st *state.Store, keep func(slices.Kind) bool) ([]published, error) {
 	var out []published
+	kinds := make([]slices.Kind, 0, len(slices.AllKinds)+len(slices.RetiredKinds))
 	for _, k := range slices.AllKinds {
-		if keep(k) {
-			continue
+		if !keep(k) {
+			kinds = append(kinds, k)
 		}
+	}
+	for _, k := range append(kinds, slices.RetiredKinds...) {
 		recs, err := st.SliceHashes(string(k))
 		if err != nil {
 			return nil, err
@@ -1562,7 +1585,8 @@ func wipe(ctx context.Context, st *state.Store, tr transport.Transport, zone str
 // devicesChanged tells Desktop's watch that the linked phones changed (a
 // link, an unlink from either side, a grant): kinds is what a link-center
 // change touched, and only device_grant counts. Desktop reads `hub status`
-// again (its phones count, Learn's "iPhone paired").
+// again (its phones count, Learn's "iPhone paired"); the always-on hub's
+// runner ticks at once.
 func (h *hubRuntime) devicesChanged(kinds []string) {
 	if h.sup == nil {
 		return
@@ -1570,6 +1594,7 @@ func (h *hubRuntime) devicesChanged(kinds []string) {
 	for _, k := range kinds {
 		if k == link.KindDeviceGrant {
 			h.sup.notifyDesktop(ControlAnswer{Event: EventDevicesChanged, OK: true})
+			h.sup.o.AOHRelay.phonesChanged() // the key keeper's reader add or remove (AOH Task 34)
 			return
 		}
 	}

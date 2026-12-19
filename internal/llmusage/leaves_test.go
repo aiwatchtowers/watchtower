@@ -39,6 +39,7 @@ var knownNonLLMExec = map[string]string{
 	"claude.loginShellWhich":             "login shell `which claude`",
 	"claude.readLoginShellEnvUntil":      "login shell `env -0`",
 	"claude.loginShellPATHUntil":         "login shell `echo $PATH` for the usage reader, bounded by the poll",
+	"claude.AuthRoute":                   "claude auth status --json: the CLI's own sign-in state for the always-on host's llm_route, no model call",
 	"claude.usageProcess":                "claude -p get_usage control request: Claude Code's own usage read, no turn, no model call",
 	"claudesession.SystemProcs.Start":    "ps -o lstart",
 	"cmd.runSubSessionStart":             "starts this binary's `workbench session start --parent` for a sub-session; the child agent's model calls record in its own process",

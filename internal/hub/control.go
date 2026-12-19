@@ -17,6 +17,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	aohlink "watchtower/internal/aoh/link"
+	"watchtower/internal/aoh/oauth"
 	"watchtower/internal/db"
 	"watchtower/internal/hub/actions/handlers"
 	"watchtower/internal/hub/adopt"
@@ -180,6 +182,10 @@ type ControlRequest struct {
 	// WorkbenchID and SessionID name a session_closed's row.
 	WorkbenchID int64 `json:"workbench_id,omitempty"`
 	SessionID   int64 `json:"session_id,omitempty"`
+	// OAuthStart (aoh_signin) is the flow's client record, OAuthCode
+	// (aoh_signin_code) the browser's callback (aoh_signin.go).
+	OAuthStart *oauth.ClientRecord `json:"oauth_start,omitempty"`
+	OAuthCode  *oauth.CodeRecord   `json:"oauth_code,omitempty"`
 }
 
 // ControlAnswer is one line from the hub: the answer to a request (Op set,
@@ -199,6 +205,9 @@ type ControlAnswer struct {
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
 	Code      string     `json:"code,omitempty"`
 	Reason    string     `json:"reason,omitempty"`
+	// NoKey (aoh_done) names the linked phones that got no workspace key,
+	// with the reason (aohlink.PhoneSkip).
+	NoKey []aohlink.PhoneSkip `json:"no_key,omitempty"`
 	// MovesToRelay (a sas event): confirming the phone moves the hub from
 	// iCloud to Relay and cuts off iCloud phones (hubRuntime.movesToRelay).
 	MovesToRelay bool `json:"moves_to_relay,omitempty"`
@@ -215,6 +224,10 @@ type ControlAnswer struct {
 	Status       string     `json:"status,omitempty"`
 	TranscriptID *int64     `json:"transcript_id,omitempty"`
 	AudioPath    string     `json:"audio_path,omitempty"`
+	// OAuthRequest (an aoh_signin step "authorize") is the AOH's request;
+	// AOHAccounts (aoh_accounts) the AOH's own sign-ins (aoh_signin.go).
+	OAuthRequest *oauth.RequestRecord `json:"oauth_request,omitempty"`
+	AOHAccounts  *oauth.HostList      `json:"aoh_accounts,omitempty"`
 	// EventID and StartedAt are the claimed job's origin (claim only): the
 	// calendar event it was recorded for and its start (Unix seconds).
 	EventID   string     `json:"event_id,omitempty"`
@@ -559,6 +572,8 @@ func (s *supervisor) serveConn(ctx context.Context, c net.Conn) {
 	var (
 		pl, wl  *pairListener // this connection's pairing and desktop_watch streams
 		pumping sync.WaitGroup
+		aoh     *aohSession       // this connection's workspace link (aoh_link.go)
+		signin  *aohSigninSession // this connection's always-on sign-in (aoh_signin.go)
 	)
 	// stream is a new stream of this connection (the caller registers it);
 	// its own goroutine writes its queue.
@@ -575,6 +590,8 @@ func (s *supervisor) serveConn(ctx context.Context, c net.Conn) {
 		return p
 	}
 	defer func() {
+		aoh.stop()
+		signin.stop()
 		if pl != nil && pl.ckNonce != "" {
 			nonce := pl.ckNonce
 			s.withHubDo(func(h *hubRuntime) { h.abandonCode(nonce) })
@@ -621,12 +638,24 @@ func (s *supervisor) serveConn(ctx context.Context, c net.Conn) {
 			s.statusMu.Unlock()
 			continue
 		}
-		a := s.handle(r, pl)
+		a, run, ok := s.aohControl(ctx, r, w, &aoh)
+		if !ok {
+			a, run, ok = s.aohSigninControl(ctx, r, w, &signin)
+		}
+		if !ok {
+			a = s.handle(r, pl)
+		}
 		a.Op = r.Op
 		if a.Error != "" {
 			log.Printf("hub: control %s refused (%s)", opClass(r.Op), a.Error)
 		}
-		if !w.write(a) {
+		wrote := w.write(a)
+		if run != nil {
+			// A workspace link's events follow its answer; on a gone
+			// connection it starts too, and the deferred stop ends it.
+			run()
+		}
+		if !wrote {
 			return
 		}
 	}
@@ -636,7 +665,8 @@ func (s *supervisor) serveConn(ctx context.Context, c net.Conn) {
 func opClass(op string) string {
 	for _, known := range []string{OpUnlink, OpAllow, OpName, OpEnable, OpDisable, OpPair, OpConfirm,
 		OpDesktopHeartbeat, OpRecordingClaim, OpRecordingFinish, OpRecordings,
-		OpDesktopView, OpRecordingProgress, OpDesktopWatch, OpConfirmDeleted, OpRecordingDiscard, OpSessionClosed} {
+		OpDesktopView, OpRecordingProgress, OpDesktopWatch, OpConfirmDeleted, OpRecordingDiscard, OpSessionClosed,
+		OpAOHLink, OpAOHAccept, OpAOHConfirm, OpAOHSignin, OpAOHSigninCode, OpAOHAccounts} {
 		if op == known {
 			return known
 		}

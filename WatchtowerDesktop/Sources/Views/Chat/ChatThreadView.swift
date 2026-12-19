@@ -64,7 +64,7 @@ struct ChatThreadView: View {
     }
 
     private var partActions: ChatPartActions {
-        ChatPartActions(
+        var actions = ChatPartActions(
             openURL: open,
             copy: { text in
                 NSPasteboard.general.clearContents()
@@ -78,6 +78,9 @@ struct ChatThreadView: View {
             reviewActions: { id in Task { await chatVM.reviewActions(messageID: id) } },
             approvals: approvals
         )
+        // The panel follows the draft as it is written, so a card still being written opens it.
+        actions.followsLiveArtifacts = true
+        return actions
     }
 
     /// A link in an answer: an in-app screen, else the system's handler for the schemes the chat allows.

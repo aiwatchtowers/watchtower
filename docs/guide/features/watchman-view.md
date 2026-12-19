@@ -15,9 +15,9 @@ text: Press **Edit** on your message or **Regenerate** on an answer in the goal 
 area: assistant
 level: next
 kind: feature
-since: next
+since: 0.33.0
 -->
-Talk to Watchman about the goal: ask how far it is, or ask it to change the goal, the criteria or its instruction. By default it acts right away, with no card to approve, and the chat shows what it did and what it replaced ("Was: …"). A tool you unchecked under **Watchman** in **Run without approval in:** (Settings → Profile → Assistant tools), or that was already set that way, still waits for **Approve**. Attach a screenshot, a PDF or a text file as in any chat: the paperclip, drag and drop, or paste on the Mac; the photo button or paste on the phone. A message can be files alone.
+Talk to Watchman about the goal: ask how far it is, or ask it to change the goal, the criteria or its instruction. By default it acts right away, with no card to approve, and the chat shows what it did and what it replaced ("Was: …"). A tool you unchecked under **Watchman** in **Run without approval in:** (Settings → Profile → Assistant tools), or that was already set that way, still waits for **Approve**. Attach a screenshot, a PDF or a text file as in any chat: the paperclip, drag and drop, or paste on the Mac; **+** (Photo Library, Camera, Files) or paste on the phone. A message can be files alone.
 
 The chat works like any chat: quote part of an answer into your next message, **Edit** a message of yours, **Regenerate** an answer, and flip between versions with the arrows. On the phone the same controls show once your Mac is updated; the phone shows the last 60 messages and says "Earlier messages are on your tower" above them, so an older message can be edited only on the Mac.
 
@@ -31,9 +31,9 @@ text: Ask the chat to stop, restart, start or close a session under the goal, or
 area: development
 level: power
 kind: feature
-since: next
+since: 0.33.0
 -->
-It sees the goal's sessions, including sub-sessions and finished ones, and can **stop**, **restart**, **start**, **close** and message them, and answer their questions. It touches only sessions under this goal, and it does not start a session handed to Watchman: ask the chat in the workbench's [Watchman tab](watchman-tab.md) for that. A line to an agent is typed into the session and sent when the session can take it. Taking the session back from Watchman before then drops the line, or leaves it typed but not sent if the take-back lands during the paste; taking the session back does not cancel a message to a session still under the goal. Such a message is not promised to arrive: it fails if the session is not running when its turn comes, or after 24 hours held, and it can end up typed in the prompt but not sent. The chat is not told: text left in the session's prompt was typed but not sent, while an empty prompt can still mean the line is waiting its turn. A restarted sub-session keeps its parent; one started without a target cannot be restarted, so ask for a new one.
+It sees the goal's sessions, including sub-sessions and finished ones, and can **stop**, **restart**, **start**, **close** and message them, and answer their questions. It touches only sessions under this goal, and it does not start a session handed to Watchman: hand it over from its own strip (see [Watchman](watchman.md#hand-a-session-to-watchman)). A line to an agent is typed into the session and sent when the session can take it. Taking the session back from Watchman before then drops the line, or leaves it typed but not sent if the take-back lands during the paste; taking the session back does not cancel a message to a session still under the goal. Such a message is not promised to arrive: it fails if the session is not running when its turn comes, or after 24 hours held, and it can end up typed in the prompt but not sent. The chat is not told: text left in the session's prompt was typed but not sent, while an empty prompt can still mean the line is waiting its turn. A restarted sub-session keeps its parent; one started without a target cannot be restarted, so ask for a new one.
 
 **Close** never loses unmerged work: a branch or worktree with unmerged work stays, and so does the session's row until you close it again. A session with sub-sessions keeps its row until they are gone, and a close is refused while one of them is running or still starting.
 

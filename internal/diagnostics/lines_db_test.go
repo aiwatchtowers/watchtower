@@ -684,3 +684,23 @@ func TestDiagnostics_ReadDBOpenPanicIsContained(t *testing.T) {
 		t.Errorf("got %+v", p)
 	}
 }
+
+// TestAOHSchemaLineReadsMainVersion: the always-on hub's own goose run
+// (aoh_goose_db_version, versions from 1) never shows in the schema line;
+// it stays main's newest version.
+func TestAOHSchemaLineReadsMainVersion(t *testing.T) {
+	path, d := newDBFile(t)
+	var mainVersion, aohVersion int64
+	if err := d.QueryRow(`SELECT max(version_id) FROM goose_db_version`).Scan(&mainVersion); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.QueryRow(`SELECT max(version_id) FROM aoh_goose_db_version`).Scan(&aohVersion); err != nil {
+		t.Fatalf("the AOH run did not record its version: %v", err)
+	}
+	if aohVersion >= mainVersion {
+		t.Fatalf("aoh version %d, main %d: the test cannot tell them apart", aohVersion, mainVersion)
+	}
+	if got, want := readParts(t, path).Schema, fmt.Sprintf("schema %d", mainVersion); got != want {
+		t.Errorf("Schema = %q, want %q", got, want)
+	}
+}

@@ -20,8 +20,8 @@ const (
 
 // renderTree is the tree's lines for the data block, in the tree's order,
 // and the note to show beside them. The state is the database's, overlaid
-// with what the session host runs as the console's brief does: a session not
-// running there is stopped unless it is finished or failed. A failed host
+// with what the session host runs: a session not running there is stopped
+// unless it is finished or failed. A failed host
 // read keeps the database's state and returns the note. The lines go into
 // the JSON data block, which escapes < and >, so a title cannot close it.
 func renderTree(tree []db.GoalTreeSession, running map[int64]bool, liveErr error, now time.Time) (lines []string, note string) {

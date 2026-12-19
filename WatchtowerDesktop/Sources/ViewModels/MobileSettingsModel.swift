@@ -166,6 +166,8 @@ final class MobileSettingsModel {
     var renameText = ""
     /// The pairing sheet while it is up.
     private(set) var pairing: MobilePairingModel?
+    /// The Always-on host section (AOH Task 29); it reads with this screen's refresh.
+    let alwaysOnHost: AlwaysOnHostModel?
 
     @ObservationIgnored private let cli: MobileHubCLI
     @ObservationIgnored private weak var adoption: (any MobileAdoptionSource)?
@@ -188,9 +190,11 @@ final class MobileSettingsModel {
         defaults: UserDefaults = .standard,
         openInFinder: @escaping @MainActor (URL) -> Void = { NSWorkspace.shared.open($0) },
         now: @escaping () -> Date = { Date() },
-        sleep: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
+        sleep: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) },
+        alwaysOnHost: AlwaysOnHostModel? = nil
     ) {
         self.cli = MobileHubCLI(runner: cli)
+        self.alwaysOnHost = alwaysOnHost
         self.adoption = adoption
         self.pairStreamer = pairStreamer
         self.retryInQueue = retryRecording
@@ -229,12 +233,14 @@ final class MobileSettingsModel {
         if let adopting = adoption?.adoptionState, adopting.isShown {
             state = .adoption(adopting)
             canLink = false
+            alwaysOnHost?.hide()
             return
         }
         do {
             let status = try await cli.status()
             guard status.state != "off" else {
                 present(status: status, phones: [], jobs: nil)
+                await alwaysOnHost?.load(hubOn: false, iCloud: status.transport == "cloudkit")
                 return
             }
             let phones = try await cli.phones()
@@ -242,6 +248,7 @@ final class MobileSettingsModel {
             // failed recordings and changes nothing else.
             let jobs = try? await cli.recordingJobs()
             present(status: status, phones: phones, jobs: jobs)
+            await alwaysOnHost?.load(hubOn: true, iCloud: status.transport == "cloudkit")
         } catch is CancellationError {
             // The tab went away mid-read: what it shows stays.
         } catch {

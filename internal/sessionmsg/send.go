@@ -80,7 +80,9 @@ const (
 
 // Goal ties a line a Watchman goal chat queues to its goal: the deliverer
 // types it only while the receiver is still the goal's (db.SessionInGoalScope).
-// The zero Goal is the console's and the twin's: no such check.
+// The zero Goal names no goal and has no such check: every chat that queues
+// today names its goal (the project console, which named none, was removed,
+// #3058).
 type Goal struct {
 	TargetID int64
 	// Armed: the scope is the goal's handed-over sessions
@@ -268,14 +270,14 @@ func Send(ctx context.Context, d *db.DB, runs RunsFunc, from, to int64, text str
 	return res, nil
 }
 
-// SendFromOwnerChat queues text from the project's Watchman chat to session
+// SendFromOwnerChat queues text from a goal's Watchman chat to session
 // to of workbench wb: the row has no sender (from_session_id NULL), so a
 // failed delivery tells nobody — the chat's line said it was queued, and the
 // feed shows the row's state. Its body is OwnerChatHeader and the text, with
 // no reply line (the chat is not a session). The target must be a live
 // agent session of wb; one of another workbench is "not found". Every
 // refusal is a *workbenchfolders.Refusal and writes nothing. A goal chat's
-// row names its goal (Goal); the zero Goal is the console's.
+// row names its goal (Goal).
 func SendFromOwnerChat(ctx context.Context, d *db.DB, live LiveFunc, wb, to int64, text string, goal Goal) (id int64, state string, err error) {
 	return sendOwner(ctx, d, live, wb, to, text, OwnerChatHeader+"\n", goal)
 }

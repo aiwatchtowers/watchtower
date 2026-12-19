@@ -35,6 +35,21 @@ type Spec struct {
 	// Check, when set, refuses a request its decoded type cannot tell apart
 	// from a valid one (a JSON null in a map of strings), before any work.
 	Check func(params json.RawMessage) error
+	// Replicated marks a write of journalled data the phone may send to
+	// either host of an always-on hub link: from the hub it runs only while
+	// Options.Holder says this host holds the writer lease, else it is
+	// refused not_holder (AOH spec P1) and the phone resends it to the
+	// holder. The Mac's own calls over the socket are not checked: its
+	// edits of owner state are local and merged by relay order (P17).
+	Replicated bool
+	// LocalFor, on a Replicated command, reports whether one call from the
+	// hub writes only rows the always-on hub never journals (an approval of
+	// the Mac's own chat or workbench proposal, owner ask #2728): no peer
+	// holds them and only this host writes them, so such a call runs
+	// whatever the writer lease, as the Mac's own socket edits do. Asked
+	// once per call, before any ledger row; an error fails the call. nil:
+	// every call is checked.
+	LocalFor func(ctx context.Context, c *Ctx, params json.RawMessage) (bool, error)
 }
 
 // HandlerFunc runs one command.
@@ -131,6 +146,11 @@ type Ctx struct {
 	spec      Spec
 	requestID string // "" for a read
 	guarded   bool
+	// local: Spec.LocalFor said this hub call writes only rows that are
+	// never journalled, so the lease is not asked.
+	local bool
+	// wrote: a Write of this call committed.
+	wrote bool
 	// stored is a guarded call's done result: the one its Write committed,
 	// or the one a concurrent duplicate committed first.
 	stored json.RawMessage

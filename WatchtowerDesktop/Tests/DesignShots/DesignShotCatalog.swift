@@ -44,7 +44,7 @@ struct DesignShot {
 /// rendered over a transparent, white-looking page.
 enum DesignShotCatalog {
     @MainActor static var all: [DesignShot] {
-        PlansShotFixtures.shots + OrchestratorConsoleShotFixtures.shots + WorktreeCleanupShotFixtures.shots + [
+        PlansShotFixtures.shots + WorktreeCleanupShotFixtures.shots + [
             DesignShot(name: "workbench-header", size: NSSize(width: 760, height: 44)) {
                 AnyView(DesignShotFixtures.workbenchHeader().padding(8).shotFrame().detailBackground())
             },
@@ -638,16 +638,36 @@ enum DesignShotCatalog {
             DesignShot(name: "workbench-project-setup", size: NSSize(width: 1040, height: 2700)) {
                 AgentSettingsShotFixtures.screen()
             },
-            // The project's Watchman tab (#2731 §4.2), its strip and the setup card.
-            DesignShot(name: "workbench-watchman-tab", size: NSSize(width: 1040, height: 520)) {
-                ConsoleShotFixtures.tab()
-            },
             // The coach on the Analytics pane (#1120, Plan 2).
             DesignShot(name: "analytics-coach", size: NSSize(width: 900, height: 1700)) {
                 CoachShotFixtures.screen(.sections)
             },
-            DesignShot(name: "analytics-statistics", size: NSSize(width: 900, height: 1340)) {
+            DesignShot(name: "analytics-statistics", size: NSSize(width: 900, height: 2000)) {
                 StatisticsShotFixtures.screen()
+            },
+            // The agent token report on the Analytics pane (#3124).
+            DesignShot(name: "analytics-spend", size: NSSize(width: 900, height: 340)) {
+                StatisticsShotFixtures.spend()
+            },
+            DesignShot(name: "analytics-spend-narrow", size: NSSize(width: 560, height: 600)) {
+                StatisticsShotFixtures.spend()
+            },
+            DesignShot(name: "analytics-watchtower-cost", size: NSSize(width: 900, height: 200)) {
+                StatisticsShotFixtures.watchtowerCost()
+            },
+            DesignShot(name: "analytics-context-cost", size: NSSize(width: 900, height: 480)) {
+                StatisticsShotFixtures.contextCost()
+            },
+            // The History screen (#3124 Task 8): every workbench, then one.
+            DesignShot(name: "analytics-history-all", size: NSSize(width: 900, height: 1200)) {
+                StatisticsShotFixtures.historyAll()
+            },
+            DesignShot(name: "analytics-history-workbench", size: NSSize(width: 900, height: 1200)) {
+                StatisticsShotFixtures.historyWorkbench()
+            },
+            // A narrow split: the pickers wrap instead of clipping.
+            DesignShot(name: "analytics-history-narrow", size: NSSize(width: 520, height: 1400)) {
+                StatisticsShotFixtures.historyWorkbench()
             },
             // Codex sessions on the Analytics pane (U4, board #975).
             DesignShot(name: "analytics-codex-blocks", size: NSSize(width: 900, height: 1340)) {
@@ -766,7 +786,9 @@ enum DesignShotCatalog {
         } + MobileDiagnosticsShotFixtures.Frame.allCases.map { frame in
             // Settings → Mobile → Diagnostics (go hub phase 4 Task 9), mockup §22–§23.
             DesignShot(name: frame.name, size: frame.size) { MobileDiagnosticsShotFixtures.screen(frame) }
-        } + CleanupShotFixtures.Frame.allCases.map { frame in
+        } + AOHPhase1MockShotFixtures.shots // Always-on host Phase 1 UI spec (#2903), design only.
+        + AlwaysOnHostShotFixtures.shots // The production Always-on host section (AOH Task 29).
+        + CleanupShotFixtures.Frame.allCases.map { frame in
             // The Clean Up screen (#1107), mockup frames A–G; leftovers (#2404) H–N.
             DesignShot(name: "workbench-cleanup-\(frame.rawValue)", size: NSSize(width: 1040, height: frame.height)) {
                 CleanupShotFixtures.screen(frame)
@@ -867,8 +889,6 @@ enum DesignShotFixtures {
         AutoCleanupShotFixtures.cleanUp()
         AgentSettingsShotFixtures.cleanUp()
         WorktreeCleanupShotFixtures.cleanUp()
-        ConsoleShotFixtures.cleanUp()
-        OrchestratorConsoleShotFixtures.cleanUp()
         CoachShotFixtures.cleanUp()
         CoachRepoPRsShotFixtures.cleanUp()
         CoachSignalsShotFixtures.cleanUp()

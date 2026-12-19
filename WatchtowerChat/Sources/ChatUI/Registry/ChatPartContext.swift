@@ -31,6 +31,9 @@ public struct ChatPartActions {
     public var offersContinue = true
     /// Whether a reply shows its sources pill; off for a chat with no sources list to open (embedded chats).
     public var showsSources = true
+    /// Whether `openArtifact` shows a viewer that follows the artifact as it is written (the Mac main chat's panel):
+    /// only then does a card still being written open. Everywhere else the viewer is a snapshot, so the card waits.
+    public var followsLiveArtifacts = false
 
     public init(
         sendFixedText: @escaping (String) -> Void = { _ in },

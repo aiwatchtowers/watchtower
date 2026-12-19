@@ -273,6 +273,7 @@ package final class ActionStripViewModel {
             rebuildSections()
             keepSelectionListed(was: before)
             keepEntryListed(was: entriesBefore)
+            settleWatchmanRoute()
             autoSelect()
             settleHomeOpen()
         } catch {
@@ -360,6 +361,7 @@ package final class ActionStripViewModel {
         rebuildSections()
         keepSelectionListed(was: before)
         keepEntryListed(was: entriesBefore)
+        settleWatchmanRoute()
         keepListFilterShown(feed)
         dropLeftThreadFolds(feed)
         autoSelect()
@@ -529,7 +531,7 @@ package final class ActionStripViewModel {
     }
 
     /// The entry the reading pane shows (`InboxFolderEntry.id`); nil = none.
-    package private(set) var entrySelection: String?
+    package internal(set) var entrySelection: String?
 
     /// The legacy list opened from the root (Track my threads, Idea finder,
     /// Messages): today's list for it, with its own reading pane.
@@ -551,6 +553,7 @@ package final class ActionStripViewModel {
     /// Opens an entry: an artifact or a day writes its read mark on opening
     /// (`select`); a legacy list opens today's list for it.
     package func selectEntry(_ id: String?) async {
+        dropWatchmanRoute()
         if let openDay, id != "day:\(openDay)" { self.openDay = nil }
         guard let opening = showEntry(id) else { return }
         await select(opening)
@@ -639,6 +642,9 @@ package final class ActionStripViewModel {
     /// A route (`open(folder:select:)`) is under way: the reads it makes
     /// select nothing by themselves.
     @ObservationIgnored private var routing = false
+    /// A Watchman route waits for a read listing the entry; drops bump `watchmanRoutes` (`dropWatchmanRoute`).
+    @ObservationIgnored var watchmanPending = false
+    @ObservationIgnored var watchmanRoutes = 0
     /// Earlier's fold ("Earlier ▸ N"), remembered; folded by default.
     package var earlierFolded: Bool {
         didSet { defaults.set(earlierFolded, forKey: Self.earlierFoldedKey) }
@@ -1124,7 +1130,7 @@ package final class ActionStripViewModel {
 
     /// A route (`open(folder:select:)`) ends in the list: its folder as the
     /// filter (not remembered) and the row of the card it opened.
-    private func showRouteInList() {
+    func showRouteInList() {
         listFilter = listFilter(forFolder: folderMenu.selectedFolderID)
         let target = entrySelection ?? legacyList.map { InboxFolderEntry.legacy($0).id }
         guard let target, let towerFeed else {
@@ -1260,6 +1266,8 @@ package final class ActionStripViewModel {
     package func open(folder: Int64?, select entry: InboxRoute.Entry?) async {
         routing = true
         defer { routing = false }
+        dropWatchmanRoute()
+        let route = watchmanRoutes
         await refresh()
         closeLegacy()
         entrySelection = nil
@@ -1271,8 +1279,10 @@ package final class ActionStripViewModel {
             showLegacy(list)
         case .watchman:
             folderMenu.select(folderMenu.tree.root.id)
-            let id = InboxFolderEntry.watchman.id
-            entrySelection = folderEntries.contains { $0.id == id } ? id : nil
+            let listed = folderEntries.contains { $0.id == InboxFolderEntry.watchman.id }
+            entrySelection = listed ? InboxFolderEntry.watchman.id : nil
+            // Not listed yet: the first read that lists it selects it, unless dropped meanwhile.
+            watchmanPending = !listed && route == watchmanRoutes
         case let .card(item):
             await openCard(item, keepFolder: folder != nil)
         }
@@ -1397,7 +1407,10 @@ package final class ActionStripViewModel {
     /// screen after a skipped tick, one refresh at once. On screen starts the
     /// 30 s poll the first time.
     package func setOnScreen(_ onScreen: Bool) {
-        if !onScreen { refoldEarlier() }
+        if !onScreen {
+            refoldEarlier()
+            dropWatchmanRoute()
+        }
         if !onScreen, inboxShown { cancelHomeOpen() }
         if refreshGate.setOnScreen(onScreen) { onScreenRefresh = Task { await refresh() } }
         if onScreen { startPolling() }
