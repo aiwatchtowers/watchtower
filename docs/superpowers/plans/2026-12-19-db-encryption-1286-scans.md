@@ -40,9 +40,12 @@ past the restored file's `MAX(rowid)` restarts the backfill (today's rule).
 **Channel stats: a narrower query, no maintained state.** Two parts, same output:
 
 1. *Counts and times without the text.* A new partial covering index
-   `idx_messages_channel_user_live ON messages(channel_id, user_id, ts_unix) WHERE is_deleted = 0`.
+   `idx_messages_channel_user_live ON messages(channel_id, user_id, ts) WHERE is_deleted = 0`.
+   It holds `ts`, not `ts_unix`: `ts_unix` is a generated column, and SQLite treats a query that reads
+   a generated column as reading every column, so an index containing it can never be covering; the
+   query takes `MAX` of the generated column's expression over `ts` instead.
    The inner aggregate groups by `(channel_id, user_id)` on that index only (`COUNT(*)`,
-   `MAX(ts_unix)`), then joins `users` once per pair (not per message) and folds to one row per
+   `MAX(<ts_unix expression over ts>)`), then joins `users` once per pair (not per message) and folds to one row per
    channel: `total = SUM(n)`, `user_msgs = SUM(n) WHERE user_id = owner`, `bot_msgs = SUM(n) WHERE
    user_id = '' OR COALESCE(is_bot_override, is_bot) = 1`, `last_activity = MAX(last)`,
    `last_user_activity = MAX(last) WHERE user_id = owner`. Index pages are a small fraction of the
@@ -216,13 +219,15 @@ Contracts: none.
 
 Depends on: none.
 
-Files: `internal/db/migrations/00234_messages_channel_user_live.sql` (the next free number at merge
-time), `internal/db/schema.sql` (next to the other `messages` indexes, with a one-line comment: channel
+Files: `internal/db/migrations/00245_messages_channel_user_live.sql` (the next free number at merge
+time; first planned as 00234), `internal/db/schema.sql` (next to the other `messages` indexes, with a one-line comment: channel
 stats reads it), the regenerated golden and `WatchtowerDesktop/Tests/Support/TestDatabase+Schema.swift`.
 
 Interfaces:
 
-- Up: `CREATE INDEX IF NOT EXISTS idx_messages_channel_user_live ON messages(channel_id, user_id, ts_unix) WHERE is_deleted = 0;`
+- Up: `CREATE INDEX IF NOT EXISTS idx_messages_channel_user_live ON messages(channel_id, user_id, ts) WHERE is_deleted = 0;`
+  (`ts`, not the generated `ts_unix`: an index containing a generated column cannot be covering; see
+  Design, channel stats part 1.)
 - Down: `DROP INDEX IF EXISTS idx_messages_channel_user_live;`
 - No table rebuild, no data change; `messages` rowids untouched (SEARCHIDX-01, `RowidTablesForTest`).
 
@@ -383,7 +388,8 @@ Gate (controller): `make test`, `make test-swift`, `make lint-all`, `go test ./c
   *If refused,* or if Task 6 misses the bar: a per-`(channel_id, user_id)` aggregate table kept by
   triggers on `messages` plus a mention table, with a migration that fills it — more write cost and a
   reset path; planned as a follow-up with the owner.
-- **D4. One new index on `messages`** (`idx_messages_channel_user_live`): one more index entry per
+- **D4. One new index on `messages`** (`idx_messages_channel_user_live` on `(channel_id, user_id, ts)`
+  over the live rows; `ts`, not the generated `ts_unix`, which would keep it from being covering): one more index entry per
   stored message, the file grows by a small fraction. *If refused:* the counts part keeps reading the
   table and channel stats will likely miss the bar; D3's contingency is then the only route.
 - **D5. Today's edit limits are pinned, not fixed:** an edit that adds a mention or a Confluence link
