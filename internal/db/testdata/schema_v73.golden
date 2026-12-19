@@ -441,6 +441,9 @@ CREATE INDEX idx_memory_retrieve_shadow_surface ON memory_retrieve_shadow(surfac
 index	idx_messages_channel_ts_unix
 CREATE INDEX idx_messages_channel_ts_unix ON messages(channel_id, ts_unix)
 
+index	idx_messages_channel_user_live
+CREATE INDEX idx_messages_channel_user_live ON messages(channel_id, user_id, ts_unix) WHERE is_deleted = 0
+
 index	idx_messages_synced_at
 CREATE INDEX idx_messages_synced_at ON messages(CASE WHEN synced_at = 0 THEN ts_unix ELSE synced_at END)
 
