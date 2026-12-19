@@ -144,6 +144,14 @@ func writeReapedMockClaude(t *testing.T, script string) string {
 	pidFile := filepath.Join(dir, "pid")
 	path := filepath.Join(dir, "claude")
 	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\necho $$ > '"+pidFile+"'\n"+script), 0o755))
+	reapGroup(t, pidFile)
+	return path
+}
+
+// reapGroup kills the process group whose id a stub writes to pidFile when
+// the test ends, with a bounded wait for it to go.
+func reapGroup(t *testing.T, pidFile string) {
+	t.Helper()
 	t.Cleanup(func() {
 		raw, err := os.ReadFile(pidFile)
 		if err != nil {
@@ -162,7 +170,6 @@ func writeReapedMockClaude(t *testing.T, script string) string {
 		}
 		t.Errorf("stub process group %d survived its test", pid)
 	})
-	return path
 }
 
 // runGatedQuery runs cl.Query to its end under a deadline (a hung stub
@@ -222,6 +229,148 @@ sleep 60
 	text, err := runGatedQuery(t, cl, "hi")
 	require.NoError(t, err)
 	assert.Contains(t, text, "done")
+}
+
+// heldOutputStub is a stream-json CLI that prints lines and exits on the
+// cut's SIGINT, while a descendant in a process group of its own holds its
+// stdout and stderr: killing the CLI's group never ends the output, so what
+// ends the read is always os/exec closing the pipe, WaitDelay after the
+// cancel. The descendant is in its group, its id recorded, before the first
+// line is printed.
+func heldOutputStub(t *testing.T, lines ...string) string {
+	t.Helper()
+	pidFile := filepath.Join(t.TempDir(), "holder")
+	reapGroup(t, pidFile)
+	return writeReapedMockClaude(t, `read -r msg
+python3 -c 'import os, time
+pid = os.fork()
+if pid == 0:
+    time.sleep(60)
+    os._exit(0)
+os.setpgid(pid, pid)
+with open("`+pidFile+`", "w") as f:
+    f.write(str(pid))' || exit 3
+printf '%s\n' '`+strings.Join(lines, "' '")+`'
+exec sleep 60
+`)
+}
+
+const (
+	stubDoneText    = `{"type":"assistant","message":{"content":[{"type":"text","text":"done"}]}}`
+	stubDoneResult  = `{"type":"result","subtype":"success","result":"done","session_id":"s1"}`
+	stubErrorResult = `{"type":"result","subtype":"error_during_execution","is_error":true,"result":"it broke","session_id":"s1"}`
+)
+
+// setStreamDrainGrace replaces the drain bound for one test.
+func setStreamDrainGrace(t *testing.T, d time.Duration) {
+	t.Helper()
+	prev := streamDrainGrace
+	streamDrainGrace = d
+	t.Cleanup(func() { streamDrainGrace = prev })
+}
+
+// The drain bound's cut can end the output by os/exec closing the pipe
+// under the read instead of by EOF: the result read before it stands, on
+// both gated paths.
+func TestQuery_GatedResultSurvivesTheCutClosingThePipe(t *testing.T) {
+	setStreamDrainGrace(t, 10*time.Millisecond)
+	setGroupKillGrace(t, 50*time.Millisecond)
+	cl := gatedChatClient(t, "")
+	cl.SetStreamJSONHooks(StreamJSONHooks{Gate: &recordingGate{}, Wrap: unwrapped})
+	cl.claudeCmd = heldOutputStub(t, stubDoneText, stubDoneResult)
+	text, err := runGatedQuery(t, cl, "hi")
+	require.NoError(t, err)
+	assert.Contains(t, text, "done")
+}
+
+func TestQuerySync_GatedResultSurvivesTheCutClosingThePipe(t *testing.T) {
+	setStreamDrainGrace(t, 10*time.Millisecond)
+	setGroupKillGrace(t, 50*time.Millisecond)
+	cl := gatedChatClient(t, "")
+	cl.SetStreamJSONHooks(StreamJSONHooks{Gate: &recordingGate{}, Wrap: unwrapped})
+	cl.claudeCmd = heldOutputStub(t, stubDoneText, stubDoneResult)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	text, _, err := cl.QuerySync(ctx, "sys", "hi", "")
+	require.NoError(t, err)
+	assert.Equal(t, "done", text)
+}
+
+// A result that is itself an error, cut the same way, fails with claude's
+// own message.
+func TestQuery_GatedErrorResultSurvivesTheCutClosingThePipe(t *testing.T) {
+	setStreamDrainGrace(t, 10*time.Millisecond)
+	setGroupKillGrace(t, 50*time.Millisecond)
+	cl := gatedChatClient(t, "")
+	cl.SetStreamJSONHooks(StreamJSONHooks{Gate: &recordingGate{}, Wrap: unwrapped})
+	cl.claudeCmd = heldOutputStub(t, stubErrorResult)
+	_, err := runGatedQuery(t, cl, "hi")
+	require.ErrorContains(t, err, "claude returned error (subtype=error_during_execution)")
+	assert.NotErrorIs(t, err, os.ErrClosed)
+}
+
+// A pipe closed under the read still fails the run when it is the caller's
+// cancel that ended it: before any result, after a result the drain bound
+// has not cut yet, and when that bound fires after the cancel.
+func TestQuery_GatedClosedPipeAfterACancelStillFails(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		lines []string
+		drain time.Duration
+	}{
+		{"no result", []string{stubDoneText}, time.Hour},
+		{"result, not cut", []string{stubDoneText, stubDoneResult}, time.Hour},
+		{"result, cancelled and then cut", []string{stubDoneText, stubDoneResult}, 50 * time.Millisecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setStreamDrainGrace(t, tc.drain)
+			setGroupKillGrace(t, time.Second) // the close comes well after the 50 ms cut
+			cl := gatedChatClient(t, "")
+			cl.SetStreamJSONHooks(StreamJSONHooks{Gate: &recordingGate{}, Wrap: unwrapped})
+			cl.claudeCmd = heldOutputStub(t, tc.lines...)
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			textCh, errCh, sidCh := cl.Query(ctx, "sys", "hi", "")
+			<-textCh
+			if len(tc.lines) > 1 {
+				<-sidCh // the result was read
+			}
+			cancel()
+			for range textCh {
+			}
+			err := <-errCh
+			require.ErrorIs(t, err, context.Canceled)
+			assert.ErrorIs(t, err, os.ErrClosed, "the read ended by the closed pipe")
+		})
+	}
+}
+
+// closedByCut needs all of it: a result, the drain bound's cut, a live
+// caller and the closed pipe's own error.
+func TestTurnEnd_ClosedByCutIsNarrow(t *testing.T) {
+	closed := &os.PathError{Op: "read", Path: "|0", Err: os.ErrClosed}
+	result := &streamEvent{Type: "result"}
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	for _, tc := range []struct {
+		name string
+		ctx  context.Context
+		cut  bool
+		err  error
+		last *streamEvent
+		want bool
+	}{
+		{"cut after its result", context.Background(), true, closed, result, true},
+		{"no result", context.Background(), true, closed, nil, false},
+		{"not cut", context.Background(), false, closed, result, false},
+		{"cancelled by the caller", cancelled, true, closed, result, false},
+		{"another read error", context.Background(), true, syscall.EIO, result, false},
+		{"no error", context.Background(), true, nil, result, false},
+	} {
+		end := &turnEnd{}
+		end.cut.Store(tc.cut)
+		assert.Equal(t, tc.want, end.closedByCut(tc.ctx, tc.err, tc.last), tc.name)
+	}
 }
 
 // The same on the synchronous gated path (QuerySync's stream-json run).
