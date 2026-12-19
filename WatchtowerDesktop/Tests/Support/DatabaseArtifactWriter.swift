@@ -11,7 +11,7 @@ package final class DatabaseArtifactWriter: ChatArtifactWriting {
     private let db: any DatabaseWriter
     package private(set) var calls: [String] = []
     /// Runs before a write reaches the database, and after it landed but before the caller hears of it.
-    package var beforeWrite: (@MainActor () async -> Void)?
+    package var beforeWrite: (@MainActor () async throws -> Void)?
     package var afterWrite: (@MainActor () async throws -> Void)?
 
     package init(db: any DatabaseWriter) {
@@ -34,7 +34,7 @@ package final class DatabaseArtifactWriter: ChatArtifactWriting {
 
     package func edit(conversationID: Int64, key: String, version: Int, content: String) async throws -> Int {
         calls.append("edit \(key) v\(version)")
-        await beforeWrite?()
+        try await beforeWrite?()
         let stored = try await db.write { db -> Int in
             guard let base = try ChatArtifact.fetchOne(db, sql: """
                 SELECT * FROM chat_artifacts WHERE conversation_id = ? AND artifact_key = ? AND version = ?
@@ -44,6 +44,8 @@ package final class DatabaseArtifactWriter: ChatArtifactWriting {
             // As `editMessageTx`: on the base's message while it is on the visible branch, else on the message of the
             // version the owner sees now.
             let visible = try ChatArtifactQueries.versions(db, conversationID: conversationID, key: key)
+            // As `editArtifactTx`: the base's own text is a new version unless the base is the latest one shown.
+            if content == base.content, visible.last?.id == base.id { return base.version }
             let message = visible.contains { $0.id == base.id } ? base.messageID : visible.last?.messageID ?? base.messageID
             var draft = base.asDraft
             draft.content = content
@@ -66,7 +68,7 @@ package final class DatabaseArtifactWriter: ChatArtifactWriting {
 
     package func deleteComment(conversationID: Int64, id: Int64) async throws {
         calls.append("comment_delete \(id)")
-        await beforeWrite?()
+        try await beforeWrite?()
         _ = try await db.write { try ArtifactCommentQueries.deleteUnsent($0, id: id) }
     }
 

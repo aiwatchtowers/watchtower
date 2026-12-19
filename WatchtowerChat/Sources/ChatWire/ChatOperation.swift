@@ -29,6 +29,11 @@ public enum ChatOperation: Sendable, Equatable {
     case warm(conversationID: Int64, routing: ChatRouting?)
     /// Mac only: retire every session so the next turn starts a fresh one (a claude.ai connector switch).
     case retireSessions
+    /// Mac only: a page of one helper's events. A tool step can change until it is settled (it has an `ok` and a
+    /// name), so `afterSeq` is the lowest `seq` held as not settled, less one; with every step settled, the last page's
+    /// `nextSeq`; nil = from the first event. Ask when the helper's `rev` changes. That rule is for a new read after a
+    /// `rev` change: while `hasMore` is true, continue from `nextSeq`.
+    case chatHelper(conversationID: Int64, helperID: Int64, afterSeq: Int64?)
 }
 
 /// Why `wireParams()` cannot encode an operation.
@@ -58,6 +63,7 @@ extension ChatOperation {
         case .shutdown: "chat_shutdown"
         case .warm: "chat_warm"
         case .retireSessions: "chat_sessions_retire"
+        case .chatHelper: "chat_helper"
         }
     }
 
@@ -93,15 +99,21 @@ extension ChatOperation {
             return try encoder.encode(AttachDiscardParams(conversationID: conversationID, attachmentID: attachmentID))
         case let .entitySearch(query, kinds):
             return try encoder.encode(ChatEntitySearchParams(query: query, kinds: kinds))
-        case .skillsList, .shutdown, .retireSessions, .warm:
+        case .skillsList, .shutdown, .retireSessions, .warm, .chatHelper:
             return try macParams(encoder)
         }
     }
 
     /// The params of the Mac-only operations without a public params type.
     private func macParams(_ encoder: JSONEncoder) throws -> Data {
-        guard case let .warm(conversationID, routing) = self else { return Data("{}".utf8) }
-        return try encoder.encode(WarmParams(conversationID: conversationID, routing: routing))
+        switch self {
+        case let .warm(conversationID, routing):
+            try encoder.encode(WarmParams(conversationID: conversationID, routing: routing))
+        case let .chatHelper(conversationID, helperID, afterSeq):
+            try encoder.encode(ChatHelperParams(conversationID: conversationID, helperID: helperID, afterSeq: afterSeq))
+        default:
+            Data("{}".utf8)
+        }
     }
 
     /// Reads the `result` of this operation's applied echo.
@@ -124,6 +136,8 @@ extension ChatOperation {
             return .entities(try decoder.decode(HitsResult.self, from: data).hits ?? [])
         case .skillsList:
             return .skills(try decoder.decode(SkillsResult.self, from: data).skills ?? [])
+        case .chatHelper:
+            return .helper(try decoder.decode(ChatHelperPage.self, from: data))
         case .cancel, .read, .branchSelect, .manage, .attachDiscard, .shutdown, .warm, .retireSessions:
             return .none
         }
@@ -146,6 +160,7 @@ public enum ChatEchoResult: Sendable, Equatable {
     /// `entity_search`: at most 20 hits.
     case entities([ChatEntityHit])
     case skills([ChatSkill])
+    case helper(ChatHelperPage)
 }
 
 /// `chat_turn`'s result.

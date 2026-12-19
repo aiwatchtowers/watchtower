@@ -313,3 +313,16 @@ public struct ChatSealedUpload: Sendable, Hashable {
         self.file = file
     }
 }
+
+/// `chat_helper`'s params (Mac only).
+struct ChatHelperParams: Encodable {
+    let conversationID: Int64
+    let helperID: Int64
+    let afterSeq: Int64?
+
+    enum CodingKeys: String, CodingKey {
+        case conversationID = "conversationId"
+        case helperID = "helperId"
+        case afterSeq
+    }
+}

@@ -132,15 +132,23 @@ func (e *Engine) artifactWriteTx(ctx context.Context, tx *sql.Tx, r ArtifactRequ
 
 // editArtifactTx is ArtifactPanelModel.saveEdit: the owner's text of a
 // version stored as a new edited version (MAX(version)+1) with the base's
-// kind, title and meta, on the branch the owner sees (editMessageTx); the
-// same text writes nothing.
+// kind, title and meta, on the branch the owner sees (editMessageTx). The
+// base's own text writes nothing while the base is the latest version on that
+// branch; over a newer version, or with the base off the branch, the owner
+// chose that text and it becomes the next version.
 func editArtifactTx(ctx context.Context, tx *sql.Tx, r ArtifactRequest, now float64) (int64, error) {
 	base, err := artifactVersionTx(tx, r.Conversation, r.Key, r.Version)
 	if err != nil {
 		return 0, err
 	}
 	if r.Content == base.content {
-		return int64(r.Version), nil
+		current, err := db.CurrentChatArtifact(ctx, tx, r.Conversation, r.Key)
+		if err != nil {
+			return 0, wrapArtifact(err)
+		}
+		if current != nil && current.Version == r.Version {
+			return int64(r.Version), nil
+		}
 	}
 	message, err := editMessageTx(ctx, tx, r, base)
 	if err != nil {

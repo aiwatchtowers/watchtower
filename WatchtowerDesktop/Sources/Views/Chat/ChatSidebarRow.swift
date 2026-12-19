@@ -4,15 +4,17 @@ import SwiftUI
 import WatchtowerCore
 
 /// One chat in the Chats panel as it looked before the unified chat (spec 2026-10-26 §5.1; unified chat spec §2 "a
-/// move, not a redesign", final review I5), drawn for ChatUI's list row through `DesignKitChatStyle.listRow`: a 16 pt
-/// state dot column, then the title (semibold while an answer is unread, whatever the state) and the second line
-/// (waiting with the tool's title, answering, or the project, the last answer and its age). The panel adds the tab, the click, the menu and the hover ✕.
+/// move, not a redesign", final review I5), drawn by `ChatSidebarView` directly: a 16 pt state dot column, then the
+/// title (semibold while an answer is unread, whatever the state) with the counts at its end, and the second line
+/// (waiting with the tool's title, answering, or the project, the last answer and its age).
+/// The panel adds the tab, the click, the menu and the hover ✕.
 struct ChatSidebarRow: View {
     static let untitled = "New Chat"
     static let waitingLine = "Waiting for approval"
     static let answeringLine = "Answering…"
 
     let content: ChatListRowContent
+    var counts = ChatRowCounts()
 
     /// The panel's words for a conversation: its age as the panel counts it ("just now", "2h", "4d"), from the last
     /// answer (the chat's last change before any), and the project only at All chats (one project's chats are all
@@ -49,10 +51,14 @@ struct ChatSidebarRow: View {
                 // A waiting or answering second line reads the state out.
                 .accessibilityHidden(state.secondLineNamesState)
             VStack(alignment: .leading, spacing: 0) {
-                Text(content.hasTitle ? content.title : Self.untitled)
-                    .fontWeight(content.unread ? .semibold : .regular)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+                HStack(alignment: .firstTextBaseline, spacing: Spacing.compact) {
+                    Text(content.hasTitle ? content.title : Self.untitled)
+                        .fontWeight(content.unread ? .semibold : .regular)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Spacer(minLength: 0)
+                    ChatRowCountsView(counts: counts)
+                }
                 // A long preview is cut; its age after it never is.
                 HStack(spacing: Spacing.small) {
                     if !line.text.isEmpty {
@@ -75,6 +81,57 @@ struct ChatSidebarRow: View {
         }
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// What runs and what there is in a chat: its helpers while it answers (a turn that was given up can leave their
+/// number behind), then its artifacts. Zero is not drawn; an older engine sends none.
+struct ChatRowCounts: Equatable {
+    var helpers = 0
+    var artifacts = 0
+
+    init() {}
+
+    init(_ conversation: ChatList.Conversation) {
+        helpers = conversation.state == .answering ? max(conversation.agentsRunning, 0) : 0
+        artifacts = max(conversation.artifactCount, 0)
+    }
+
+    var helpersLabel: String? {
+        helpers == 0 ? nil : "\(helpers) \(helpers == 1 ? "helper" : "helpers") working"
+    }
+
+    var artifactsLabel: String? {
+        artifacts == 0 ? nil : "\(artifacts) \(artifacts == 1 ? "artifact" : "artifacts")"
+    }
+
+    var labels: [String] { [helpersLabel, artifactsLabel].compactMap { $0 } }
+}
+
+/// The counts at the end of the title's line, an icon and a number each; a narrow panel cuts the title, never them.
+private struct ChatRowCountsView: View {
+    let counts: ChatRowCounts
+
+    var body: some View {
+        if !counts.labels.isEmpty {
+            HStack(spacing: Spacing.compact) {
+                if let label = counts.helpersLabel { count(counts.helpers, symbol: "person.2.fill", label: label) }
+                if let label = counts.artifactsLabel { count(counts.artifacts, symbol: "doc.richtext", label: label) }
+            }
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+            .fixedSize()
+        }
+    }
+
+    private func count(_ number: Int, symbol: String, label: String) -> some View {
+        HStack(spacing: Spacing.tight) {
+            Image(systemName: symbol)
+            Text("\(number)").monospacedDigit()
+        }
+        .help(label)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(label)
     }
 }
 

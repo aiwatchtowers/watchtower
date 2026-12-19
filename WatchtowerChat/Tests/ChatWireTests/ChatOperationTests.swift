@@ -57,7 +57,8 @@ final class ChatOperationTests: XCTestCase {
             (.attachDiscard(conversationID: 1, attachmentID: 3), "attach_discard"),
             (.entitySearch(query: "a", kinds: []), "entity_search"),
             (.skillsList, "skills_list"),
-            (.shutdown, "chat_shutdown")
+            (.shutdown, "chat_shutdown"),
+            (.chatHelper(conversationID: 1, helperID: 2, afterSeq: nil), "chat_helper")
         ]
         for (op, name) in cases {
             XCTAssertEqual(op.wireOp, name)
@@ -92,6 +93,10 @@ final class ChatOperationTests: XCTestCase {
         XCTAssertEqual(try params(.entitySearch(query: "pay", kinds: ["jira"])), ["query": "pay", "kinds": ["jira"]])
         XCTAssertEqual(try params(.skillsList), [:])
         XCTAssertEqual(try params(.shutdown), [:])
+        XCTAssertEqual(try params(.chatHelper(conversationID: 1, helperID: 2, afterSeq: 6)),
+                       ["conversation_id": 1, "helper_id": 2, "after_seq": 6])
+        XCTAssertEqual(try params(.chatHelper(conversationID: 1, helperID: 2, afterSeq: nil)),
+                       ["conversation_id": 1, "helper_id": 2], "from the first event")
     }
 
     /// A sealed upload goes through the hub (`chat_attachment`), never chat.sock.
@@ -130,5 +135,28 @@ final class ChatOperationTests: XCTestCase {
         guard case .page(let older) = page else { return XCTFail("not a page: \(page)") }
         XCTAssertEqual(older.messages.map(\.id), [4])
         XCTAssertTrue(older.hasMore)
+    }
+
+    func testHelperResult() throws {
+        let op = ChatOperation.chatHelper(conversationID: 1, helperID: 2, afterSeq: nil)
+        let json = #"""
+        {"task":"Read the notes","status":"running","dropped":3,"next_seq":1,"has_more":true,"events":[
+        {"seq":0,"kind":"text","text":"Looking.","started_at":7},
+        {"seq":1,"kind":"tool","name":"Read","args":{"file_path":"a.go","maxLines":4},"ok":false,"summary":"no such file",
+        "sources":[{"kind":"slack","title":"S","ref":"r"}],"started_at":8,"ended_at":9}]}
+        """#
+        XCTAssertEqual(try op.decodeResult(Data(json.utf8)), .helper(ChatHelperPage(
+            task: "Read the notes", status: "running", dropped: 3,
+            events: [
+                .init(seq: 0, kind: "text", text: "Looking.", startedAt: Date(timeIntervalSince1970: 7)),
+                .init(seq: 1, kind: "tool", name: "Read", argsJSON: #"{"file_path":"a.go","maxLines":4}"#, ok: false,
+                      summary: "no such file", sources: [.init(kind: "slack", title: "S", ref: "r")],
+                      startedAt: Date(timeIntervalSince1970: 8), endedAt: Date(timeIntervalSince1970: 9))
+            ],
+            nextSeq: 1, hasMore: true
+        )))
+        let empty = #"{"task":"","status":"done","result":"found it","events":[],"next_seq":-1,"has_more":false}"#
+        XCTAssertEqual(try op.decodeResult(Data(empty.utf8)),
+                       .helper(ChatHelperPage(task: "", status: "done", result: "found it", nextSeq: -1)))
     }
 }

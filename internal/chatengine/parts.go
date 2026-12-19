@@ -98,8 +98,12 @@ func FilterParts(parts []Part, c Client) []Part {
 	return out
 }
 
-// FilterFeed is f with every part filtered for c.
+// FilterFeed is f with every part filtered for c, and without the helpers
+// for the phone.
 func FilterFeed(f Feed, c Client) Feed {
+	if c.Kind == clientPhone {
+		f.Messages = WithoutHelpers(f.Messages)
+	}
 	if c.PartKinds == nil {
 		return f
 	}
@@ -132,9 +136,9 @@ func BuildParts(m FeedMessage, conv FeedConversation, actions []FeedAction) []Pa
 	}
 	if len(m.Steps) > 0 {
 		parts = append(parts, stepsPart(m.Steps))
-		if src := sourcesPart(m.Steps); src != nil {
-			parts = append(parts, *src)
-		}
+	}
+	if src := sourcesPart(m.Steps, m.helperSources); src != nil {
+		parts = append(parts, *src)
 	}
 	for _, a := range actions {
 		if a.TurnID == m.turnID && m.turnID != "" {
@@ -259,18 +263,27 @@ func stepsPart(steps []FeedStep) Part {
 }
 
 // sourcesPart is the message's sources, once per source (a published page is
-// a published_link, not listed here); nil when there are none.
-func sourcesPart(steps []FeedStep) *Part {
+// a published_link, not listed here), then those only its helpers read, once
+// per link; nil when there are none.
+func sourcesPart(steps []FeedStep, helpers []chat.Source) *Part {
 	var list []chat.Source
-	seen := map[string]bool{}
+	seen, links := map[string]bool{}, map[string]bool{}
+	add := func(src chat.Source) {
+		key := src.Kind + "\x00" + src.Ref + "\x00" + src.URL
+		if src.Kind == chat.SourceKindPublished || seen[key] {
+			return
+		}
+		seen[key], links[src.URL] = true, true
+		list = append(list, src)
+	}
 	for _, s := range steps {
 		for _, src := range s.Sources {
-			key := src.Kind + "\x00" + src.Ref + "\x00" + src.URL
-			if src.Kind == chat.SourceKindPublished || seen[key] {
-				continue
-			}
-			seen[key] = true
-			list = append(list, src)
+			add(src)
+		}
+	}
+	for _, src := range helpers {
+		if src.URL == "" || !links[src.URL] {
+			add(src)
 		}
 	}
 	if len(list) == 0 {

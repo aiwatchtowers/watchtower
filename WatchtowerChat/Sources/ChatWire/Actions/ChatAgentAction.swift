@@ -37,6 +37,9 @@ public struct ChatAgentAction: Identifiable, Equatable, Sendable {
     /// When the owner dismissed a session call whose outcome is unknown
     /// (`ConnectorCallProposal.awaitsDismissal`); "" = not dismissed.
     public let dismissedAt: String
+    /// The server's word (`ChatApprovalPayload.interrupted`): an artifact edit left unfinished too long. Only the feed
+    /// carries it, never a row; `isInterrupted` is what a card reads.
+    public let interrupted: Bool
 
     public init(
         id: Int64,
@@ -59,7 +62,8 @@ public struct ChatAgentAction: Identifiable, Equatable, Sendable {
         createdAt: String = "",
         decidedAt: String = "",
         appliedAt: String = "",
-        dismissedAt: String = ""
+        dismissedAt: String = "",
+        interrupted: Bool = false
     ) {
         self.id = id
         self.tool = tool
@@ -82,6 +86,7 @@ public struct ChatAgentAction: Identifiable, Equatable, Sendable {
         self.decidedAt = decidedAt
         self.appliedAt = appliedAt
         self.dismissedAt = dismissedAt
+        self.interrupted = interrupted
     }
 
     /// The phone, and a Mac card whose row is not loaded yet: what the payload carries. The row columns it does not
@@ -101,7 +106,20 @@ public struct ChatAgentAction: Identifiable, Equatable, Sendable {
             status: payload.status,
             resultJSON: Self.json(payload.result),
             error: payload.error,
-            dismissedAt: payload.dismissedAt
+            dismissedAt: payload.dismissedAt,
+            interrupted: payload.interrupted
+        )
+    }
+
+    /// A row this device read itself, with what only the feed knows about it (`interrupted`). The rest stays the row's.
+    public func withServerFlags(of payload: ChatApprovalPayload) -> Self {
+        guard payload.interrupted != interrupted else { return self }
+        return Self(
+            id: id, tool: tool, external: external, argsJSON: argsJSON, argsStored: argsStored, argsSHA256: argsSHA256,
+            argsComplete: argsComplete, reason: reason, surface: surface, conversationID: conversationID,
+            contextType: contextType, contextID: contextID, turnID: turnID, status: status, trustAtCreate: trustAtCreate,
+            resultJSON: resultJSON, error: error, createdAt: createdAt, decidedAt: decidedAt, appliedAt: appliedAt,
+            dismissedAt: dismissedAt, interrupted: payload.interrupted
         )
     }
 
@@ -130,7 +148,10 @@ public struct ChatAgentAction: Identifiable, Equatable, Sendable {
     public var isTerminal: Bool { status == "applied" || status == "rejected" }
     /// `Registry.Apply`'s claim: the tool is running right now, in some other
     /// process. Nothing on the card may act on the row while it holds.
-    public var isExecuting: Bool { status == "executing" }
+    public var isExecuting: Bool { status == "executing" && !interrupted }
+    /// Nobody finishes it and its end is not known: it may have changed the artifact or not. A row that ended since is
+    /// not interrupted, whatever an older page said.
+    public var isInterrupted: Bool { interrupted && (status == "approved" || status == "executing") }
     /// `Registry.Apply` accepts `approved` as well as `failed`, so an approve
     /// whose CLI process died before the claim is retriable, not a dead end —
     /// except a session-applied call, which Apply refuses outright (only the
@@ -138,7 +159,7 @@ public struct ChatAgentAction: Identifiable, Equatable, Sendable {
     /// nor a dismissed failed row: it is settled (Go `TransitionAgentAction` never moves one), e.g. a chat proposal a
     /// workbench merge closed (`db.SettleAgentActionsTx`).
     public var canRetry: Bool {
-        guard !isSessionApplied else { return false }
+        guard !isSessionApplied, !isInterrupted else { return false }
         return status == "approved"
             || (status == "failed" && dismissedAt.isEmpty && !Self.noRetryTools.contains(tool))
     }

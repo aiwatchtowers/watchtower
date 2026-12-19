@@ -41,6 +41,23 @@ final class ChatAgentActionTests: XCTestCase {
         XCTAssertTrue(fromOld.isPending)
     }
 
+    /// The server's word on an artifact edit nobody finishes; a row the device read itself takes it from the payload,
+    /// and a row that has since ended is not interrupted whatever an older page said.
+    func testInterruptedComesFromThePayload() {
+        func payload(_ status: String, _ interrupted: Bool) -> ChatApprovalPayload {
+            ChatApprovalPayload(id: 9, tool: "artifact_edit", title: "", argsDisplay: "{}", argsSHA256: "a", status: status,
+                                interrupted: interrupted)
+        }
+        XCTAssertTrue(ChatAgentAction(payload: payload("executing", true)).isInterrupted)
+        XCTAssertFalse(ChatAgentAction(payload: payload("executing", false)).isInterrupted)
+        func row(_ status: String) -> ChatAgentAction { ChatAgentAction(id: 9, tool: "artifact_edit", argsJSON: "{}", status: status) }
+        XCTAssertTrue(row("executing").withServerFlags(of: payload("executing", true)).isInterrupted)
+        XCTAssertTrue(row("approved").withServerFlags(of: payload("approved", true)).isInterrupted)
+        XCTAssertFalse(row("executing").withServerFlags(of: payload("executing", false)).isInterrupted)
+        XCTAssertFalse(row("applied").withServerFlags(of: payload("executing", true)).isInterrupted, "it landed after all")
+        XCTAssertEqual(row("executing").withServerFlags(of: payload("executing", false)), row("executing"))
+    }
+
     /// The chat feed's `dismissed_at` (mobile Inbox spec §12.9): a dismissed session call stops awaiting dismissal; a
     /// payload or feed action without the field (an older engine) reads as not dismissed.
     func testDismissedAtDecodesWithAndWithoutTheField() throws {
