@@ -12,7 +12,8 @@ final class BottomUpScrollInputTests: XCTestCase {
     private var window: NSWindow!
     private var scroll: NSScrollView!
 
-    override func setUp() async throws {
+    /// Not `async`: that one runs on the main queue, and a feed's layout pass, which ends there, would stay open.
+    override func setUpWithError() throws {
         let messages = (1...Int64(80)).map { id in
             ChatUIFixtures.message(id, role: id.isMultiple(of: 2) ? "user" : "assistant",
                                    text: "Answer \(id)\n\n" + String(repeating: "word ", count: 150))
@@ -26,7 +27,7 @@ final class BottomUpScrollInputTests: XCTestCase {
         put(at: 1000)
     }
 
-    override func tearDown() async throws {
+    override func tearDownWithError() throws {
         window.close()
         window = nil
         scroll = nil

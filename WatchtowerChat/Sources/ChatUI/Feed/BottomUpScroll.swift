@@ -55,6 +55,7 @@ public struct BottomUpScroll<Content: View>: View {
                 .coordinateSpace(name: BottomUpPlace.contentSpace)
                 .environment(\.bottomUpPlace, place)
                 .frame(minHeight: shortAtBottom ? nil : geo.size.height + insets.top + insets.bottom, alignment: .bottom)
+                .modifier(ScrollBarStrip(width: geo.size.width))
             }
             .coordinateSpace(name: scrollSpace)
             .contentMargins(.top, insets.bottom, for: .scrollIndicators)
@@ -63,6 +64,34 @@ public struct BottomUpScroll<Content: View>: View {
             .scaleEffect(y: -1)
         }
     }
+}
+
+/// Leaves a scroll bar that is always shown (a mouse is connected, or the system setting says so) its strip of the view
+/// even while the content fits and there is no bar: the rows then keep one width. Otherwise the bar changes it, and on
+/// macOS 26 a chat exactly as tall as its view went back and forth between the two widths without end.
+private struct ScrollBarStrip: ViewModifier {
+    /// The scroll view's.
+    let width: CGFloat
+
+    #if os(macOS)
+    @State private var bar = Self.systemBar
+
+    private static var systemBar: CGFloat {
+        guard NSScroller.preferredScrollerStyle == .legacy else { return 0 }
+        return NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy)
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .frame(width: max(0, width - bar))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .onReceive(NotificationCenter.default.publisher(for: NSScroller.preferredScrollerStyleDidChangeNotification)) { _ in
+                bar = Self.systemBar
+            }
+    }
+    #else
+    func body(content: Content) -> some View { content }
+    #endif
 }
 
 /// Keeps the reader's place in a `BottomUpScroll`: the topmost item on screen stays where it is, whatever arrives,

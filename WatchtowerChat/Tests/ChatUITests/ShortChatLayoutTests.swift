@@ -275,6 +275,39 @@ final class ShortChatLayoutTests: XCTestCase {
         }
     }
 
+    /// A scroll bar that is always shown (a mouse, the runner) takes a strip of the view once the chat overflows. The
+    /// rows keep one width with and without it: on macOS 26 a chat exactly as tall as its view changed between the two
+    /// widths without end, hundreds of layouts in one run loop turn (#3251).
+    func testRowsKeepTheirWidthWhenTheScrollBarComes() throws {
+        let style = try XCTUnwrap(class_getClassMethod(NSScroller.self, #selector(getter: NSScroller.preferredScrollerStyle)))
+        let shown: @convention(block) (AnyObject) -> Int = { _ in NSScroller.Style.legacy.rawValue }
+        let system = method_setImplementation(style, imp_implementationWithBlock(shown))
+        defer { method_setImplementation(style, system) }
+        for kind in [Kind.following, .plain] {
+            for count in [5, 7] {
+                let source = Source()
+                source.messages = Self.dialog(60)
+                let feed = try open(kind, source)
+                source.conversationID += 1
+                source.messages = Self.messages(count, from: 500)
+                pumpUntilQuiet(feed)
+                XCTAssertEqual(feed.scroll.scrollerStyle, .legacy)
+                let content = try XCTUnwrap(feed.scroll.documentView).frame.height
+                let first = try XCTUnwrap(feed.rows.first)
+                for height in stride(from: content + 3, through: content - 3, by: -1) {
+                    let name = "\(kind) \(count) rows \(content) in \(height)"
+                    assertSettles(name, feed) { source.viewHeight = height }
+                    XCTAssertEqual(feed.scroll.documentView?.frame.height ?? 0, content, accuracy: 0.5, name)
+                    XCTAssertEqual(feed.bottomOffset, max(0, content - height), accuracy: 0.5, name)
+                    for row in feed.rows {
+                        XCTAssertEqual(row.width, first.width, accuracy: 0.5, name)
+                        XCTAssertEqual(row.minX, first.minX, accuracy: 0.5, name)
+                    }
+                }
+            }
+        }
+    }
+
     func testAShortChatSitsAtTheBottom() throws {
         for kind in Kind.allCases {
             let source = Source()

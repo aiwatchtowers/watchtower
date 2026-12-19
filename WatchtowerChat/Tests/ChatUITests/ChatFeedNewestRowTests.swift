@@ -51,11 +51,11 @@ final class ChatFeedNewestRowTests: XCTestCase {
             window.isReleasedWhenClosed = false
             window.contentView = NSHostingView(rootView: Feed(source: source, follows: follows, frames: frames))
             defer { window.close() }
-            settle(window)
+            settle(window, frames)
             for added in [0, 1, 3, 10, 2, 25] as [Int64] {
                 let last = (source.messages.last?.id ?? start) + added
                 source.messages = Self.messages(start...last)
-                settle(window)
+                settle(window, frames)
                 let shown = frames.items.filter { $0.height > 1 && $0.maxY > 0 && $0.minY < height }
                 XCTAssertFalse(shown.isEmpty, "blank after +\(added) at \(last)", file: file, line: line)
                 let end = frames.items.map(\.maxY).max() ?? .infinity
@@ -80,20 +80,20 @@ final class ChatFeedNewestRowTests: XCTestCase {
             let host = NSHostingView(rootView: Feed(source: source, follows: follows, frames: frames))
             window.contentView = host
             defer { window.close() }
-            settle(window)
+            settle(window, frames)
             let scroll = try XCTUnwrap(Self.scrollView(in: host))
             for _ in 0..<10 {
                 scroll.contentView.scroll(to: NSPoint(x: 0, y: scroll.contentView.bounds.origin.y + 40))
                 scroll.reflectScrolledClipView(scroll.contentView)
-                settle(window, 5)
+                settle(window, frames)
             }
-            settle(window)
+            settle(window, frames)
             let tallest = { frames.items.max { $0.height < $1.height } ?? .zero }
             let before = tallest()
             XCTAssertGreaterThan(before.maxY, 900, "the reader is up inside the reply; follows: \(follows)")
             for lines in [81, 84, 95] {
                 source.messages = Self.messages(150...199) + [reply(lines)]
-                settle(window)
+                settle(window, frames)
                 XCTAssertGreaterThan(tallest().height, before.height, "the reply grew; follows: \(follows)")
                 XCTAssertEqual(tallest().minY, before.minY, accuracy: 2, "at \(lines) lines; follows: \(follows)")
             }
@@ -105,13 +105,23 @@ final class ChatFeedNewestRowTests: XCTestCase {
         return view.subviews.lazy.compactMap(scrollView(in:)).first
     }
 
-    /// Lays the window out without showing it.
-    private func settle(_ window: NSWindow, _ turns: Int = 40) {
-        for _ in 0..<turns {
+    /// Lays the window out, without showing it, until nothing has moved for ten turns. No clock: these tests have many
+    /// steps, which would take minutes on a runner.
+    private func settle(_ window: NSWindow, _ frames: Frames) {
+        let scroll = window.contentView.flatMap(Self.scrollView(in:))
+        func look() -> [CGRect] {
+            [scroll?.contentView.bounds ?? .zero, scroll?.documentView?.frame ?? .zero] + frames.items
+        }
+        var last = look(), still = 0
+        for _ in 0..<500 where still < 10 {
             window.contentView?.layoutSubtreeIfNeeded()
             window.displayIfNeeded()
-            RunLoop.main.run(until: Date().addingTimeInterval(0.005))
+            RunLoop.main.run(until: Date())
+            let now = look()
+            still = now == last ? still + 1 : 0
+            last = now
         }
+        XCTAssertEqual(still, 10, "the feed never comes to rest")
     }
 
     /// Replies of very different heights: the lazy stack's guess is wrong for most of them.

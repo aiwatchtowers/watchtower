@@ -142,12 +142,31 @@ final class ChatFeedReaderPlaceTests: XCTestCase {
         }
     }
 
+    /// Lays the windows out until nothing has moved for ten turns, with no clock: a test of many steps would take minutes
+    /// on a runner. Not for a feed on its way to its end, which rests by the clock.
+    private func settleUntilStill(_ hosted: Hosted) {
+        func look() -> [String: CGRect] {
+            let more = ["offset": hosted.scroll.contentView.bounds, "content": hosted.scroll.documentView?.frame ?? .zero]
+            return hosted.frames.byID.merging(more) { $1 }
+        }
+        var last = look(), still = 0
+        for _ in 0..<500 where still < 10 {
+            hosted.window.contentView?.layoutSubtreeIfNeeded()
+            hosted.window.displayIfNeeded()
+            RunLoop.main.run(until: Date())
+            let now = look()
+            still = now == last ? still + 1 : 0
+            last = now
+        }
+        XCTAssertEqual(still, 10, "the feed never comes to rest")
+    }
+
     private func scroll(_ hosted: Hosted, up points: CGFloat) {
         let clip = hosted.scroll.contentView
         for _ in 0..<5 {
             clip.scroll(to: NSPoint(x: 0, y: clip.bounds.origin.y + points / 5))
             hosted.scroll.reflectScrolledClipView(clip)
-            settle()
+            if points > 0 { settleUntilStill(hosted) } else { settle() }
         }
     }
 
@@ -287,7 +306,7 @@ final class ChatFeedReaderPlaceTests: XCTestCase {
             let steps = 21...60
             for lines in steps {
                 feed.source.messages = older + [Self.reply(5, lines: lines)]
-                settle()
+                settleUntilStill(feed)
             }
             XCTAssertGreaterThanOrEqual(changes, steps.count, "follows \(follows): the reply grew")
             XCTAssertLessThanOrEqual(changes, steps.count * 2, "follows \(follows): the height changed \(changes) times")
@@ -504,7 +523,7 @@ final class ChatFeedReaderPlaceTests: XCTestCase {
                     let read = try XCTUnwrap(hosted.frames.byID.filter { $0.key.hasPrefix("m") && $0.value.minY > 20 }
                         .min { $0.value.minY < $1.value.minY })
                     change(hosted.source)
-                    settle()
+                    settleUntilStill(hosted)
                     // Less is left below the reader than went: the end is as far down as the feed goes.
                     if hosted.fromEnd < 1, let top = hosted.top(read.key), top >= read.value.minY { continue }
                     let label = "\(name); \(Int(up)) pt up; follows: \(follows); row \(read.key)"
