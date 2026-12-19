@@ -63,6 +63,7 @@ final class BottomUpScrollInputTests: XCTestCase {
     }
 
     func testTheWheelTurnedUpShowsOlderMessages() throws {
+        guard CGSessionCopyCurrentDictionary() != nil else { throw XCTSkip("a wheel event needs a login session") }
         let wheel = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: 50,
                                           wheel2: 0, wheel3: 0))
         scroll.scrollWheel(with: try XCTUnwrap(NSEvent(cgEvent: wheel)))

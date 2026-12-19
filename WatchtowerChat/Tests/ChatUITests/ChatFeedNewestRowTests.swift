@@ -47,18 +47,15 @@ final class ChatFeedNewestRowTests: XCTestCase {
             let source = Source(), frames = Frames()
             source.messages = Self.messages(start...(start + 50))
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: height), styleMask: [.titled],
-                                  backing: .buffered, defer: false)
+                                  backing: .buffered, defer: true)
             window.isReleasedWhenClosed = false
             window.contentView = NSHostingView(rootView: Feed(source: source, follows: follows, frames: frames))
-            window.alphaValue = 0.01
-            window.ignoresMouseEvents = true
-            window.orderBack(nil)
             defer { window.close() }
-            settle(0.8)
+            settle(window)
             for added in [0, 1, 3, 10, 2, 25] as [Int64] {
                 let last = (source.messages.last?.id ?? start) + added
                 source.messages = Self.messages(start...last)
-                settle(1.2)
+                settle(window)
                 let shown = frames.items.filter { $0.height > 1 && $0.maxY > 0 && $0.minY < height }
                 XCTAssertFalse(shown.isEmpty, "blank after +\(added) at \(last)", file: file, line: line)
                 let end = frames.items.map(\.maxY).max() ?? .infinity
@@ -78,27 +75,25 @@ final class ChatFeedNewestRowTests: XCTestCase {
             }
             source.messages = Self.messages(150...199) + [reply(80)]
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 700), styleMask: [.titled],
-                                  backing: .buffered, defer: false)
+                                  backing: .buffered, defer: true)
             window.isReleasedWhenClosed = false
             let host = NSHostingView(rootView: Feed(source: source, follows: follows, frames: frames))
             window.contentView = host
-            window.alphaValue = 0.01
-            window.ignoresMouseEvents = true
-            window.orderBack(nil)
             defer { window.close() }
-            settle(0.8)
+            settle(window)
             let scroll = try XCTUnwrap(Self.scrollView(in: host))
             for _ in 0..<10 {
-                try Self.wheelUp(40, in: scroll)
-                settle(0.05)
+                scroll.contentView.scroll(to: NSPoint(x: 0, y: scroll.contentView.bounds.origin.y + 40))
+                scroll.reflectScrolledClipView(scroll.contentView)
+                settle(window, 5)
             }
-            settle(0.3)
+            settle(window)
             let tallest = { frames.items.max { $0.height < $1.height } ?? .zero }
             let before = tallest()
             XCTAssertGreaterThan(before.maxY, 900, "the reader is up inside the reply; follows: \(follows)")
             for lines in [81, 84, 95] {
                 source.messages = Self.messages(150...199) + [reply(lines)]
-                settle(0.5)
+                settle(window)
                 XCTAssertGreaterThan(tallest().height, before.height, "the reply grew; follows: \(follows)")
                 XCTAssertEqual(tallest().minY, before.minY, accuracy: 2, "at \(lines) lines; follows: \(follows)")
             }
@@ -110,13 +105,14 @@ final class ChatFeedNewestRowTests: XCTestCase {
         return view.subviews.lazy.compactMap(scrollView(in:)).first
     }
 
-    private static func wheelUp(_ points: Int32, in scroll: NSScrollView) throws {
-        let event = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: points,
-                                          wheel2: 0, wheel3: 0))
-        scroll.scrollWheel(with: try XCTUnwrap(NSEvent(cgEvent: event)))
+    /// Lays the window out without showing it.
+    private func settle(_ window: NSWindow, _ turns: Int = 40) {
+        for _ in 0..<turns {
+            window.contentView?.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.005))
+        }
     }
-
-    private func settle(_ seconds: TimeInterval) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
 
     /// Replies of very different heights: the lazy stack's guess is wrong for most of them.
     private static func messages(_ ids: ClosedRange<Int64>) -> [ChatFeed.Message] {

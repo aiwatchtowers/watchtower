@@ -12,6 +12,8 @@ import XCTest
 final class BottomAnchoredScrollPhoneTests: XCTestCase {
     @Observable final class Source {
         var ids: [Int] = []
+        /// Rows drawn with another number of words than their id gives.
+        var words: [Int: Int] = [:]
         /// A bar over the feed's top and a composer over its bottom, as safe area insets.
         var barHeight: CGFloat = 0
         var composerHeight: CGFloat = 0
@@ -24,7 +26,7 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
         var body: some View {
             BubbleFeed {
                 ForEach(source.ids.reversed(), id: \.self) { id in
-                    Text("Row \(id) " + String(repeating: "word ", count: (id % 9) * 8))
+                    Text("Row \(id) " + String(repeating: "word ", count: source.words[id] ?? (id % 9) * 8))
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { source.frames[id] = $0 }
                         .bottomUpItem()
@@ -156,6 +158,38 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
         turn()
         for (id, frame) in before {
             XCTAssertEqual(try XCTUnwrap(source.frames[id]).minY, frame.minY, accuracy: 1, "row \(id)")
+        }
+    }
+
+    /// Whatever else changes at the newest end, the rows being read stay: a reply grows or shrinks, the newest row goes,
+    /// is replaced, or is followed by another while it grows.
+    func testChangesAtTheNewestEndLeaveAReaderFurtherUpInPlace() throws {
+        let base = Array(1...199)
+        let changes: [(String, (Source) -> Void)] = [
+            ("grows", { $0.words[200] = 300 }),
+            ("shrinks", { $0.words[200] = 60 }),
+            ("goes", { $0.ids = base }),
+            ("is replaced", { $0.words[201] = 300; $0.ids = base + [201] }),
+            ("grows and a row arrives", { $0.words[200] = 300; $0.ids = base + [200, 201] })
+        ]
+        for (name, change) in changes {
+            let source = Source()
+            source.ids = base + [200]
+            source.words[200] = 150
+            let scroll = try open(source)
+            for _ in 0..<15 {
+                scroll.contentOffset.y += Self.towardOlder * 60
+                turn(5)
+            }
+            turn()
+            let area = try visible(source, scroll)
+            let before = source.frames.filter { $0.value.minY > area.minY && $0.value.maxY < area.maxY && $0.key < 199 }
+            XCTAssertGreaterThan(before.count, 3, name)
+            change(source)
+            turn()
+            for (id, frame) in before {
+                XCTAssertEqual(try XCTUnwrap(source.frames[id]).minY, frame.minY, accuracy: 1, "\(name): row \(id)")
+            }
         }
     }
 

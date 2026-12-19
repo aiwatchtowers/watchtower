@@ -11,7 +11,7 @@ import XCTest
 @MainActor
 final class ShortChatLayoutTests: XCTestCase {
     /// Which feed a case lays out: the following one (Workchat), the plain one (the main chat), and bare lazy rows
-    /// under the modifier (the phone's session screens).
+    /// under `bottomAnchoredScroll` (no screen has these since #3251; they keep the modifier itself honest).
     enum Kind: CaseIterable { case following, plain, bare }
 
     @Observable final class Source {
