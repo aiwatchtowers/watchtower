@@ -86,7 +86,7 @@ public struct ChatMessageRow: View {
     /// while its turn runs; a stopped empty reply shows nothing. Never an owner's message. Pure.
     static func showsThinking(status: String, parts: [ChatPart], isTurnRunning: Bool, role: String = "assistant") -> Bool {
         guard role != "user", parts.isEmpty else { return false }
-        return status == ChatMessageStatus.pending || (status == ChatMessageStatus.partial && isTurnRunning)
+        return ChatConversationModel.isBeingWritten(status: status, isTurnRunning: isTurnRunning)
     }
 
     /// The artifacts this reply changed in passages, each a card after its parts. Never on an owner's message. Pure.

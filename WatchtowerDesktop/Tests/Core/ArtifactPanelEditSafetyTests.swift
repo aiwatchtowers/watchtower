@@ -173,6 +173,36 @@ final class ArtifactPanelEditSafetyTests: XCTestCase {
         XCTAssertEqual(try contents(), ["one", "mine"])
     }
 
+    /// A version that came after the failed save is first seen by the read before the retry: Save stops with the warning
+    /// and writes nothing until it is pressed again.
+    func testARetryStopsAtAVersionItSeesFirst() async throws {
+        let model = try editing("mine", over: "one")
+        writer.beforeWrite = { throw Lost() }
+        await model.saveEdit()
+        writer.beforeWrite = nil
+        try store("two", answer: 1)
+        await model.saveEdit()
+        XCTAssertEqual(try contents(), ["one", "two"], "nothing written over a version not seen")
+        XCTAssertEqual(model.editConflict, .newVersion(2))
+        XCTAssertEqual(model.editText, "mine")
+        XCTAssertNil(model.errorMessage, "the warning is what it says now")
+        await model.saveEdit()
+        XCTAssertEqual(try contents(), ["one", "two", "mine"], "the owner's choice")
+        XCTAssertFalse(model.isEditing)
+    }
+
+    /// A warning the owner has already seen does not stop the retry of Save mine.
+    func testARetryOverAKnownVersionWrites() async throws {
+        let model = try editing("mine", over: "one")
+        try store("two", answer: 1)
+        model.reload()
+        writer.beforeWrite = { throw Lost() }
+        await model.saveEdit()
+        writer.beforeWrite = nil
+        await model.saveEdit()
+        XCTAssertEqual(try contents(), ["one", "two", "mine"])
+    }
+
     /// The fake keeps the engine's rule (`TestEditArtifact_SameText`).
     func testTheBasesOwnTextIsAVersionOnlyOverANewerOne() async throws {
         try store("one", answer: 0)

@@ -52,6 +52,27 @@ package final class ArtifactPanelModel {
     /// The owner's last save that ended in an error, until a read tells whether it was stored after all.
     @ObservationIgnored private var unconfirmedSave: UnconfirmedSave?
     package private(set) var errorMessage: String?
+    /// Why the open edit's last save failed: said after every read until the next Save or the edit's end, also when the
+    /// panel left the screen and came back.
+    @ObservationIgnored private var saveError: String?
+    /// The save of an edit still open ended in an error (`KeptArtifactEdits`).
+    @ObservationIgnored var onSaveFailed: (() -> Void)?
+    /// The turn that last ended here, until another draft is streamed or the panel leaves the screen.
+    @ObservationIgnored private var endedTurn: EndedTurn?
+    package var endedMessageID: Int64? { endedTurn?.messageID }
+
+    private struct EndedTurn {
+        let messageID: Int64?
+        var outcome: ArtifactTurnOutcome
+        let title: String
+        let before: Int?
+        let shown: Int?
+    }
+
+    /// The artifact's title as last stored.
+    var title: String {
+        versions.last.flatMap { $0.title.isEmpty ? nil : $0.title } ?? key
+    }
     /// The comments on this key, found on the versions of the visible branch.
     package let comments: ArtifactCommentsModel
     /// The version of this key pinned as knowledge, `nil` when it is not kept.
@@ -94,7 +115,7 @@ package final class ArtifactPanelModel {
             updateEditConflict()
             // Another version than the note speaks of (an edit saved, another turn or answer) makes it stale.
             if let note = turnNote, (versions.last?.version ?? 0) != note.latestVersion { turnNote = nil }
-            errorMessage = nil
+            errorMessage = saveError
         } catch {
             errorMessage = "Could not load the artifact: \(error.localizedDescription)"
         }
@@ -133,6 +154,7 @@ package final class ArtifactPanelModel {
             return
         }
         unconfirmedSave = nil
+        saveError = nil
         selectedVersion = nil
         if editText == save.content {
             cancelEdit()
@@ -208,6 +230,7 @@ package final class ArtifactPanelModel {
         liveMessageID = messageID
         self.liveTextCut = liveTextCut && !draft.isComplete
         turnNote = nil
+        endedTurn = nil
         // Once per turn, from its first draft seen here, finished or not (a panel opened after the block closed).
         if writingOverVersion == nil, let highestVersion {
             writingOverVersion = highestVersion
@@ -220,13 +243,29 @@ package final class ArtifactPanelModel {
     /// answer's stored version, or a failure that stored nothing. A panel pinned to a chosen version keeps it and
     /// says nothing.
     package func turnFinished(_ outcome: ArtifactTurnOutcome = .complete) {
-        let (before, shown) = (writingOverVersion, shownWhileWriting)
-        let wrote = liveDraft
+        endedTurn = liveDraft.map {
+            EndedTurn(messageID: liveMessageID, outcome: outcome, title: $0.title.isEmpty ? key : $0.title,
+                      before: writingOverVersion, shown: shownWhileWriting)
+        }
         dropLiveDraft()
+        noteEnd()
+    }
+
+    /// The final status of the turn that ended here came after its end was told: told anew. False with nothing to correct.
+    package func correctEnd(_ outcome: ArtifactTurnOutcome) -> Bool {
+        guard let ended = endedTurn, ended.outcome != outcome else { return false }
+        endedTurn?.outcome = outcome
+        turnNote = nil
+        noteEnd()
+        return true
+    }
+
+    private func noteEnd() {
         reload()
-        guard selectedVersion == nil, let wrote else { return }
+        guard selectedVersion == nil, let ended = endedTurn else { return }
+        let (before, shown) = (ended.before, ended.shown)
         let after = versions.last?.version
-        switch outcome {
+        switch ended.outcome {
         case .complete:
             if let before, shown != nil, let after, after > before { turnNote = .updated(version: after) }
         case .stopped:
@@ -235,7 +274,7 @@ package final class ArtifactPanelModel {
             if let before, let shown {
                 turnNote = .failedOver(kept: shown, next: before + 1)
             } else if versions.isEmpty {
-                turnNote = .failedFirst(title: wrote.title.isEmpty ? key : wrote.title)
+                turnNote = .failedFirst(title: ended.title)
             }
         }
     }
@@ -253,6 +292,7 @@ package final class ArtifactPanelModel {
     func leaveScreen() {
         dropLiveDraft()
         turnNote = nil
+        endedTurn = nil
         isViewingOverDraft = false
     }
 
@@ -315,6 +355,7 @@ package final class ArtifactPanelModel {
         editBase = nil
         editConflict = nil
         unconfirmedSave = nil
+        saveError = nil
     }
 
     /// "See v5": the new version in place of the editor; the owner's text waits (`backToEdit`).
@@ -335,12 +376,15 @@ package final class ArtifactPanelModel {
     /// over the new version with that text, also when that version is on an
     /// answer no longer shown (`savedElsewhere`). A save that ended in an
     /// error may be stored (`adoptUnconfirmedSave`): it is read for before
-    /// anything is written again.
+    /// anything is written again, and a change that read is the first to find
+    /// stops the save with its warning.
     package func saveEdit() async {
         guard isEditing, !isSavingEdit else { return }
+        saveError = nil
         if unconfirmedSave != nil {
+            let known = editConflict
             reload()
-            guard errorMessage == nil, isEditing else { return }
+            guard errorMessage == nil, isEditing, editConflict == nil || editConflict == known else { return }
         }
         guard let base = editBase else { return }
         let text = editText
@@ -370,6 +414,9 @@ package final class ArtifactPanelModel {
             reload()
             guard unconfirmedSave != nil else { return }
             errorMessage = "Could not save the edit: \(error.localizedDescription)"
+            guard isEditing else { return }
+            saveError = errorMessage
+            onSaveFailed?()
         }
     }
 

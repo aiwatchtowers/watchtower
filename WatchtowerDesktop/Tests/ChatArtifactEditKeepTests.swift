@@ -54,8 +54,12 @@ final class ChatArtifactEditKeepTests: XCTestCase {
         panel.editText = text
     }
 
+    /// One read of the feed, as the engine gives it: the turn's lease is there exactly while a reply runs.
     private func show(_ messages: [ChatFeed.Message]) {
-        vm.conversation.store.apply(.snapshot(ChatFeed(conversation: ChatFeed.Conversation(id: chat, title: ""), messages: messages)))
+        let running = messages.contains { $0.status == ChatMessageStatus.partial }
+        let conversation = ChatFeed.Conversation(id: chat, title: "",
+                                                 lease: running ? ChatFeed.Lease(owner: "hub", turnID: "t1") : nil)
+        vm.conversation.store.apply(.snapshot(ChatFeed(conversation: conversation, messages: messages)))
         vm.feedChanged()
     }
 
@@ -63,7 +67,7 @@ final class ChatArtifactEditKeepTests: XCTestCase {
         _ reply: Int, _ text: String = "On it", running: Bool = false, edits: [ChatFeed.EditedArtifact] = []
     ) -> ChatFeed.Message {
         ChatFeed.Message(id: replies[reply], role: "assistant", text: text,
-                         status: running ? ChatMessageStatus.pending : ChatMessageStatus.complete, createdAt: .distantPast,
+                         status: running ? ChatMessageStatus.partial : ChatMessageStatus.complete, createdAt: .distantPast,
                          editedArtifacts: edits)
     }
 
@@ -193,6 +197,61 @@ final class ChatArtifactEditKeepTests: XCTestCase {
             XCTAssertEqual(vm.artifactPanel?.editText, refused ? "mine" : "")
             vm.closeArtifactPanel()
         }
+    }
+
+    /// The owner left while the save ran and it failed: the chat says so, and the artifact opened again says why, also
+    /// after the feed had the panel read its rows again.
+    func testASaveThatFailsAfterTheExitIsTold() async throws {
+        try await saveRefused { $0.closeArtifactPanel() }
+        XCTAssertEqual(vm.errorMessage, "Couldn't save your edit of “plan”. Open the artifact to try again.")
+        vm.openArtifact(key: "plan")
+        let panel = try XCTUnwrap(vm.artifactPanel)
+        XCTAssertEqual(panel.editText, "mine")
+        let told = try XCTUnwrap(panel.errorMessage)
+        XCTAssertTrue(told.hasPrefix("Could not save the edit"), told)
+        show([message(1)])
+        XCTAssertEqual(panel.errorMessage, told, "until the next Save or Cancel")
+        client.answer = { _ in .applied(.id(2)) }
+        await panel.saveEdit()
+        XCTAssertNil(panel.errorMessage)
+        XCTAssertFalse(panel.isEditing)
+    }
+
+    /// Another chat, or a page without the chat, is not told of it; the kept edit still is.
+    func testAFailedSaveOfAChatNotOnScreenIsToldInItsPanelOnly() async throws {
+        let exits: [@MainActor (ChatViewModel) -> Void] = [
+            { [other] in $0.select(conversationID: other) }, { $0.showLanding() }, { $0.openProject(3) }
+        ]
+        for exit in exits {
+            try await saveRefused(whileLeavingBy: exit)
+            XCTAssertNil(vm.errorMessage)
+            vm.select(conversationID: chat)
+            vm.openArtifact(key: "plan")
+            XCTAssertNotNil(vm.artifactPanel?.errorMessage)
+            vm.artifactPanel?.cancelEdit()
+            vm.artifactPanel?.reload()
+            XCTAssertNil(vm.artifactPanel?.errorMessage, "gone with the edit")
+            vm.closeArtifactPanel()
+        }
+    }
+
+    /// Opened again before the save failed: the panel on screen says it, not the chat.
+    func testAFailedSaveOfAReopenedPanelIsToldThere() async throws {
+        try await saveRefused {
+            $0.closeArtifactPanel()
+            $0.openArtifact(key: "plan")
+        }
+        XCTAssertNil(vm.errorMessage)
+        XCTAssertNotNil(vm.artifactPanel?.errorMessage)
+    }
+
+    private func saveRefused(whileLeavingBy exit: @escaping @MainActor (ChatViewModel) -> Void) async throws {
+        client.answer = { _ in .refused(code: "closed", message: "") }
+        try edit("mine")
+        let panel = try XCTUnwrap(vm.artifactPanel)
+        client.beforeAnswer = { [vm] _ in await MainActor.run { vm.map(exit) } }
+        await panel.saveEdit()
+        client.beforeAnswer = { _ in }
     }
 
     func testDeletingTheChatDropsTheEdit() async throws {

@@ -127,6 +127,8 @@ final class ChatViewModel {
     /// The whole text of a reply the feed cut at its 40 000-character cap (`textCut`): the Mac shows whole answers,
     /// as before the engine. Read from the database once the reply is final.
     private(set) var fullTexts: [Int64: String] = [:]
+    /// The reply as it was when its whole text was asked for.
+    @ObservationIgnored private var fullTextSources: [Int64: ChatFeed.Message] = [:]
     /// The last read of cut replies' whole texts (tests await it).
     @ObservationIgnored private(set) var fullTextLoad: Task<Void, Never>?
     /// The drafts of the chats left with something in the composer, whole (text, quotes, files, mentions, skill;
@@ -212,6 +214,7 @@ final class ChatViewModel {
         routing.catalog = routingCatalog(status: nil, statusError: nil)
         wire(conversation)
         list.onDeleted = { [weak self] id in self?.dropEdits(conversationID: id) }
+        keptEdits.onSaveFailed = { [weak self] id, title in self?.saveFailedOffScreen(conversationID: id, title: title) }
     }
 
     // MARK: - Derived state
@@ -629,7 +632,7 @@ final class ChatViewModel {
             artifactPanel = keptEdits.take(conversationID: conversationID, key: key)
                 ?? ArtifactPanelModel(db: dbPool, writer: artifactWriter, conversationID: conversationID, key: key)
             // Opened mid-write (the card, or the auto-open): the panel shows the draft at once, not at the next update.
-            if let reply = pendingReply() { streamToPanel(reply) }
+            if let reply = runningReply() { streamToPanel(reply) }
         }
         if let version { artifactPanel?.show(version: version) }
     }
@@ -638,6 +641,12 @@ final class ChatViewModel {
     private func dropEdits(conversationID id: Int64) {
         if artifactPanel?.conversationID == id { artifactPanel?.cancelEdit() }
         keptEdits.forget(conversationID: id)
+    }
+
+    /// A save failed after its panel left the screen: said in its chat while that is on screen; the kept edit says why.
+    private func saveFailedOffScreen(conversationID id: Int64, title: String) {
+        guard conversationID == id else { return }
+        errorMessage = "Couldn't save your edit of “\(title)”. Open the artifact to try again."
     }
 
     private struct PanelEdit: Equatable {
@@ -655,10 +664,8 @@ final class ChatViewModel {
     }
 
     /// The reply being written in the chat on screen, with its artifact drafts so far.
-    private func pendingReply() -> (message: ChatFeed.Message, drafts: [ArtifactDraft])? {
-        guard let live = conversation.messages.last(where: {
-            $0.role == "assistant" && $0.status == ChatMessageStatus.pending
-        }) else { return nil }
+    private func runningReply() -> (message: ChatFeed.Message, drafts: [ArtifactDraft])? {
+        guard let live = conversation.runningReply else { return nil }
         return (live, ArtifactParser.parse(live.text, final: false).artifacts)
     }
 
@@ -726,7 +733,7 @@ final class ChatViewModel {
     /// shows the stored version; a cut reply's whole text is read; the sources panel follows the active branch.
     func feedChanged() {
         let messages = conversation.messages
-        let reply = pendingReply()
+        let reply = runningReply()
         let endedTurn = endArtifactTurnIfOver(reply, messages: messages)
         // A new reply may stand on another branch (Regenerate): the panel's rows are read once for it, not per update.
         let isNewReply = panelReplyID != reply?.message.id
@@ -755,14 +762,22 @@ final class ChatViewModel {
     }
 
     /// Ends the panel's turn when its draft's reply is no longer the one being written (it finished, or a new turn
-    /// started, or the pending reply no longer writes the key), with that reply's final status. True when it did.
+    /// started, or the running reply no longer writes the key), with that reply's status. True when it did. The lease
+    /// may go before the final status is here (the reply then looks stopped): that status corrects the end.
     private func endArtifactTurnIfOver(_ reply: (message: ChatFeed.Message, drafts: [ArtifactDraft])?,
                                        messages: [ChatFeed.Message]) -> Bool {
-        guard let panel = artifactPanel,
-              panel.draftOutlivedItsTurn(pendingMessageID: reply?.message.id, drafts: reply?.drafts ?? []) else { return false }
-        let finished = panel.liveMessageID.flatMap { id in messages.first { $0.id == id } }
-        panel.turnFinished(Self.artifactOutcome(status: finished?.status))
-        return true
+        guard let panel = artifactPanel else { return false }
+        // A reply that writes on is not stopped, whatever its status says.
+        func outcome(of id: Int64?) -> ArtifactTurnOutcome {
+            let status = messages.first { $0.id == id }?.status
+            return id != nil && id == reply?.message.id ? .complete : Self.artifactOutcome(status: status)
+        }
+        if panel.draftOutlivedItsTurn(pendingMessageID: reply?.message.id, drafts: reply?.drafts ?? []) {
+            panel.turnFinished(outcome(of: panel.liveMessageID))
+            return true
+        }
+        guard let ended = panel.endedMessageID, messages.contains(where: { $0.id == ended }) else { return false }
+        return panel.correctEnd(outcome(of: ended))
     }
 
     /// How the reply that wrote an artifact ended, from its message status (partial: stopped; error: nothing stored).
@@ -774,9 +789,17 @@ final class ChatViewModel {
         }
     }
 
+    /// Once per reply as it is now: a reply being written is not read, and what was read of it before the feed told it
+    /// was running goes; one that changed since (its final status came) is read again.
     private func loadFullTexts(_ messages: [ChatFeed.Message]) {
-        let cut = messages.filter { $0.textCut && $0.status != ChatMessageStatus.pending && fullTexts[$0.id] == nil }
+        let running = conversation.runningReply?.id
+        if let running {
+            fullTexts[running] = nil
+            fullTextSources[running] = nil
+        }
+        let cut = messages.filter { $0.textCut && $0.id != running && fullTextSources[$0.id] != $0 }
         guard !cut.isEmpty else { return }
+        for message in cut { fullTextSources[message.id] = message }
         let ids = cut.map(\.id)
         let pool = dbPool
         fullTextLoad = Task { [weak self] in
@@ -784,8 +807,14 @@ final class ChatViewModel {
                 try Row.fetchAll(db, sql: "SELECT id, text FROM chat_messages WHERE id IN (\(ids.map { _ in "?" }.joined(separator: ",")))",
                                  arguments: StatementArguments(ids))
             }
-            guard let self, let rows else { return }
-            for row in rows { self.fullTexts[row["id"]] = row["text"] }
+            guard let self else { return }
+            // Not for a reply that changed, or went on running, while this read was on its way.
+            let current = Set(cut.filter { self.fullTextSources[$0.id] == $0 }.map(\.id))
+            guard let rows else {
+                for id in current { self.fullTextSources[id] = nil }
+                return
+            }
+            for row in rows where current.contains(row["id"]) { self.fullTexts[row["id"]] = row["text"] }
         }
     }
 
@@ -855,6 +884,7 @@ final class ChatViewModel {
         dismissedArtifactKeys = []
         errorMessage = nil
         fullTexts = [:]
+        fullTextSources = [:]
         reviewedMessageID = nil
         reviewedActionIDs = []
         messageTurnIDs = []
@@ -902,6 +932,8 @@ final class ChatViewModel {
 
     private func wire(_ model: ChatConversationModel) {
         model.onStartDaemon = onStartDaemon
+        // The thread view reports changed messages; a lease that comes or goes alone changes none of them.
+        model.onRunningReplyChanged = { [weak self] in self?.feedChanged() }
         model.onConversationCreated = { [weak self] id in
             guard let self else { return }
             self.actionFeed.start(conversationID: id)

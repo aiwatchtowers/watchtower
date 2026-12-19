@@ -12,6 +12,9 @@ package final class KeptArtifactEdits {
 
     private var panels: [Place: ArtifactPanelModel] = [:]
 
+    /// A kept edit's save ended in an error: its chat and the artifact's title.
+    package var onSaveFailed: ((_ conversationID: Int64, _ title: String) -> Void)?
+
     package init() {}
 
     /// Keeps the edit open in a panel that leaves the screen; a panel without one is let go.
@@ -19,7 +22,13 @@ package final class KeptArtifactEdits {
         panels = panels.filter { $0.value.isEditing }
         guard panel.isEditing else { return }
         panel.leaveScreen()
-        panels[Place(conversationID: panel.conversationID, key: panel.key)] = panel
+        let place = Place(conversationID: panel.conversationID, key: panel.key)
+        panels[place] = panel
+        panel.onSaveFailed = { [weak self, weak panel] in
+            // Not for one opened again (it says so itself) or whose chat was deleted.
+            guard let self, let panel, self.panels[place] === panel else { return }
+            self.onSaveFailed?(place.conversationID, panel.title)
+        }
     }
 
     /// The panel kept for an artifact, its edit open over what is stored now; nil when nothing was left open.
