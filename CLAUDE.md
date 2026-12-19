@@ -1,7 +1,7 @@
 # Watchtower — Developer Notes
 
 **Project:** `watchtower` (Go module: `watchtower`)
-**Backend:** Go 1.26, SQLite via an in-repo SQLCipher build of `mattn/go-sqlite3` (`internal/sqlcipher`, cgo; `database/sql`), see `go.mod` and `internal/sqlcipher/VERSION`
+**Backend:** Go 1.26, SQLite via an in-repo SQLCipher build of `mattn/go-sqlite3` (`internal/sqlcipher`, cgo; `database/sql`), see `go.mod` and `internal/sqlcipher/VERSION`; new macOS workspaces are encrypted with a key bound to the Mac (`internal/dbkey`, `docs/features/db-encryption.md`)
 **Desktop:** SwiftUI macOS app (Swift 5.10 language mode, macOS 14+; building requires a Swift 6+ toolchain / Xcode 16+ — the FluidAudio dependency's manifest declares swift-tools 6.0), GRDB.swift through our SQLCipher fork (`aiwatchtowers/GRDB.swift`, pinned exactly; the Kit and the phone use the same pin), see `WatchtowerDesktop/Package.swift`
 **Mobile (POC):** shared Swift package `WatchtowerKit/` (`WatchtowerSync` + `WatchtowerKit`, macOS 14 / iOS 17) and the iPhone app `WatchtowerMobile/` (SwiftUI, iOS 17+, xcodegen `project.yml` with the generated `.xcodeproj` committed), see `docs/features/mobile-companion.md`; the chat text helpers both apps share (artifact parser, Markdown runs, quote reply) live in the Kit-free package `WatchtowerChatText/` (swift-markdown only) (`make chattext-test`)
 
@@ -140,6 +140,8 @@ The user-facing guide lives in `docs/guide/` (start at `docs/guide/README.md`). 
 - **Parallel lanes only when the plan says so.** Plans list each task's dependencies (`Depends on: Task N` or `none`). Independent tasks may run in parallel lanes, each in its own worktree/branch that the controller merges — never two implementers in one working tree. Swift tasks may run in parallel lanes too — the dev machine has the headroom.
 
 ## Database & Migrations
+
+Inspect a database with `watchtower db shell` (read-only by default); `sqlite3` cannot read an encrypted file, and a repo-built CLI is refused on the installed app's database.
 
 Schema changes use **goose** migrations — numbered SQL files in `internal/db/migrations/` (`0000N_<name>.sql`, each with `-- +goose Up` / `-- +goose Down`), auto-discovered via `//go:embed` and applied on `db.Open` — under a cross-process flock on `<db>.migrate.lock` when any is pending (a waiter past 2 min gets the retryable `db.ErrMigrationInProgress`; a current file takes no lock). There is **no** hand-edited "schema version" int and PRAGMA `user_version` is legacy (Swift uses it only as a floor check). `CurrentSchemaFormat` in `internal/db/migrations.go` is the migration-engine version, not your schema version — do not bump it for ordinary changes.
 

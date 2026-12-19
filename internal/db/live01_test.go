@@ -295,7 +295,9 @@ var displayOnlyReadersAt = map[string]string{
 	"chatstore/commands.go:emptyCodeQuestionsTx":          "ids of code questions with no message, no text",
 	"db/meeting_transcripts.go:DeleteMeetingTranscriptTx": "deletes a recording's meeting chat (meetings.delete), no text read",
 	"db/workbenches.go:workbenchChatsTx":                  "ids of the workbench's chats it deletes, no text read",
-	"db/targets.go:DeleteTargetChats":                     "ids of the target's Watchman chats its delete takes, no text read",
+	// The encrypted copy's check (database encryption, Stage 3 seam).
+	"db/export.go:verifyCountTables":  "VerifyCopy compares count(*) of a copy and its source, no text read",
+	"db/targets.go:DeleteTargetChats": "ids of the target's Watchman chats its delete takes, no text read",
 	// The orchestrator chat's retention and its workbench delete/merge (#2731): deletes and
 	// existence checks on conversation rows, no text read.
 	"db/orchestrator.go:DeleteOrchestratorHistoryBefore": "retention: deletes old messages of orchestrator chats, no text read",

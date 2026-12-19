@@ -428,7 +428,9 @@ rulings asks #827, #881, #883). The hub leaves the test workspace for real data 
   publishes `capabilities.recordings: "off"` (`hub desktop heartbeat` is refused off darwin).
 - **Builds**: `.github/workflows/linux-build.yml` on native `ubuntu-22.04` / `ubuntu-22.04-arm` (glibc floor 2.35,
   `scripts/check-glibc.sh`, `libcrypto.so.3`) → `watchtower-<v>-linux-<arch>.tar.gz` + `.sha256`; `build-app.sh` adds
-  `Watchtower-CLI-<v>-arm64.zip` after notarization. Supported Linux: 64-bit, glibc ≥ 2.35, `libssl3`.
+  `Watchtower-CLI-<v>-arm64.zip` after notarization. Since database encryption Stage 2 that zip holds the stapled
+  helper bundle `Watchtower CLI.app` (the CLI needs its embedded profile for the Keychain access group): the owner links
+  `Watchtower CLI.app/Contents/MacOS/watchtower` onto `PATH`. A Linux host stays plaintext (no key kind off darwin, O1 (a)). Supported Linux: 64-bit, glibc ≥ 2.35, `libssl3`.
 - **Short link retry after pairing** (`internal/hub/runtime.go`): a link change (a phone linked or unlinked) opens a
   window in which the link check runs every 2 s (`linkSoonEvery`) for at most 2 min (`linkSoonFor`) until every linked
   phone holds the hub in a slot — `SLOT_ADDED` is best effort, so otherwise a missed one waited for the next
@@ -462,7 +464,9 @@ decisions asks #843, #851, #956; the plan's Global Constraints are the contract)
   Swift hub state and the owner turned Mobile on. A `MobileHub/` that appears after `adopted_at` is logged and never
   read, imported or deleted.
 - **CloudKit bridge.** `WatchtowerCloudBridge.app` (an `LSUIElement` helper the daemon launches directly and restarts
-  with backoff 1 s → 60 s) carries sealed envelopes and metadata over `<hub dir>/bridge.sock` (0600, peer UID
+  with backoff 1 s → 60 s; `findBridge` in `internal/hub/desktop.go` looks in the outermost `.app` on the daemon's
+  executable path first, so a CLI in the nested helper `Watchtower.app/Contents/Helpers/Watchtower CLI.app` finds its
+  own app's bridge, then in `/Applications` and `~/Applications`) carries sealed envelopes and metadata over `<hub dir>/bridge.sock` (0600, peer UID
   checked, u32 BE length ‖ protobuf, 4 MiB max); assets travel as file paths only. It holds no hub key and opens no
   envelope. Its CloudKit state is `<hub dir>/cloudkit/`. It keeps running while the hub is on the relay, to poll the
   CloudKit mailboxes for a switch back (decision 4). One frame's saves or deletes reach CloudKit in modify requests of

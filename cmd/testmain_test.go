@@ -21,6 +21,7 @@ import (
 	"watchtower/internal/chat/listenstub"
 	"watchtower/internal/codex"
 	"watchtower/internal/db"
+	"watchtower/internal/dbkey"
 	"watchtower/internal/devpack"
 	"watchtower/internal/externalmcp"
 	"watchtower/internal/extract"
@@ -71,6 +72,10 @@ func TestMain(m *testing.M) {
 	auditlog.SetSinkForTest(func(string) {})
 	// Background AI reads allowed unless a test injects a consent reader.
 	aiconsenttest.AllowByDefault()
+	// No cmd test (nor the test binary run as the CLI) reaches the real
+	// Keychain: no key source unless a test installs a fake store
+	// (withTestKeyStore), so every file a test creates stays plaintext.
+	keyStore = func() *dbkey.Store { return nil }
 	// No cmd test runs the real claude or codex through the workbench
 	// install/removal runner: a test that needs them sets its own fake;
 	// one that forgets gets this error instead of the machine's CLI.
@@ -145,6 +150,14 @@ func TestMain(m *testing.M) {
 					os.Exit(1)
 				}
 			}
+		}
+		// The waiting-daemon test's CLI: a Keychain that stays locked
+		// (test binary only).
+		if os.Getenv(lockedKeychainEnv) == "1" {
+			kc := newFakeKeychain()
+			kc.Fail("GetWrapped", dbkey.ErrLocked)
+			s := dbkey.NewStore(kc)
+			keyStore = func() *dbkey.Store { return s }
 		}
 		// The chat's leaf moved after compose, before the start commit.
 		if leaf := os.Getenv(composeLeafBeforeStartEnv); leaf != "" {

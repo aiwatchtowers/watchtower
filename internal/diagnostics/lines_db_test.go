@@ -315,8 +315,11 @@ func TestDiagnostics_DBInputFailures(t *testing.T) {
 		{
 			name: "db_not_a_database",
 			setup: func(t *testing.T) string {
+				// A plaintext header over a broken body: a file without one
+				// reads as encrypted and fails on the key instead.
 				b := make([]byte, 16384)
 				_, _ = rand.Read(b)
+				copy(b, "SQLite format 3\x00")
 				p := filepath.Join(t.TempDir(), "watchtower.db")
 				writeFile(t, p, string(b))
 				return p
@@ -355,6 +358,18 @@ func TestDiagnostics_DBInputFailures(t *testing.T) {
 			name:    "db_other",
 			setup:   existingFile,
 			open:    failingOpener(errors.New("canary failure at /Users/someone/x")),
+			unknown: DatabaseUnreadableOther,
+		},
+		{
+			name:    "db_key_locked",
+			setup:   existingFile,
+			open:    failingOpener(fmt.Errorf("open: %w", KeyError{Code: "locked"})),
+			unknown: DatabaseKeyLocked,
+		},
+		{
+			name:    "db_key_unknown_code",
+			setup:   existingFile,
+			open:    failingOpener(KeyError{Code: "canary at /Users/someone/x"}),
 			unknown: DatabaseUnreadableOther,
 		},
 		{
@@ -682,6 +697,33 @@ func TestDiagnostics_ReadDBOpenPanicIsContained(t *testing.T) {
 	want := FailedParts(UnknownInternal)
 	if p.Sources != want.Sources || p.PipelineRuns != want.PipelineRuns || p.Schema != want.Schema || p.QuickConnections != "" {
 		t.Errorf("got %+v", p)
+	}
+}
+
+// TestOpenErrorText_KeyErrors: every key error code has its own pinned part,
+// and the part names the code and nothing else.
+func TestOpenErrorText_KeyErrors(t *testing.T) {
+	cases := map[string]string{
+		"no_key_source":   DatabaseKeyNoKeySource,
+		"locked":          DatabaseKeyLocked,
+		"no_entitlement":  DatabaseKeyNoEntitlement,
+		"key_missing":     DatabaseKeyMissing,
+		"wrong_key":       DatabaseKeyWrong,
+		"create_busy":     DatabaseKeyCreateBusy,
+		"sidecar_corrupt": DatabaseKeySidecar,
+		"keychain":        DatabaseKeyKeychain,
+		"damaged":         DatabaseKeyDamaged,
+	}
+	if len(cases) != len(keyErrorTexts) {
+		t.Fatalf("%d codes tested, %d known", len(cases), len(keyErrorTexts))
+	}
+	for code, want := range cases {
+		if got := OpenErrorText(fmt.Errorf("opening: %w", KeyError{Code: code})); got != want {
+			t.Errorf("%s: got %q, want %q", code, got, want)
+		}
+		if want != "unknown (database unreadable: key ("+code+"))" {
+			t.Errorf("%s: part %q does not name its code", code, want)
+		}
 	}
 }
 

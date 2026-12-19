@@ -178,6 +178,22 @@ final class ChatFeedBlankProbeWiringTests: XCTestCase {
         }
     }
 
+    /// The probe over one row on screen that keeps the tag of conversation 7, whichever the feed shows.
+    struct KeptRowHarness: View {
+        @ObservedObject var feed: Feed
+        let sink: (ChatFeedBlankProbe.Report) -> Void
+
+        var body: some View {
+            Color.clear
+                .frame(height: 200)
+                .chatFeedItemFrame(of: 7)
+                .modifier(ChatFeedBlankProbe(conversation: feed.conversationID, itemsConversation: feed.conversationID,
+                                             messageCount: 1, follows: true, anchorsBottom: true, compact: false))
+                .environment(\.chatFeedBlankHooks, ChatFeedBlankHooks(delay: .zero, sink: sink))
+                .frame(width: 520, height: 420)
+        }
+    }
+
     private var windows: [NSWindow] = []
 
     override func tearDown() {
@@ -313,6 +329,29 @@ final class ChatFeedBlankProbeWiringTests: XCTestCase {
         NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
         drain(view, for: 10) { reports.count == 2 }
         XCTAssertEqual(reports.map(\.event), [.appear, .active])
+    }
+
+    /// Rows of the last conversation that the lazy stack still keeps do not count for the one shown.
+    func testOnlyTheItemsOfTheShownConversationCount() {
+        let shown = CGRect(x: 0, y: 10, width: 100, height: 20)
+        let items = [ChatFeedItem(conversation: 7, frame: CGRect(x: 0, y: 40, width: 100, height: 200)),
+                     ChatFeedItem(conversation: 8, frame: shown)]
+        XCTAssertEqual(items.frames(of: 8), [shown])
+        XCTAssertEqual(items.frames(of: nil), [])
+    }
+
+    /// A switch that leaves the published items as they were (the new conversation laid nothing out, the stack kept
+    /// rows of the last one) does not go on counting them.
+    func testASwitchThatPublishesNothingNewIsBlank() {
+        var reports: [ChatFeedBlankProbe.Report] = []
+        let feed = Feed()
+        feed.conversationID = 7
+        let view = host(KeptRowHarness(feed: feed) { reports.append($0) })
+        drain(view, for: 10) { reports.count == 1 }
+        feed.conversationID = 8
+        drain(view, for: 10) { reports.count == 2 }
+        XCTAssertEqual(reports.map(\.event), [.appear, .switched])
+        XCTAssertEqual(reports.map(\.isBlank), [false, true])
     }
 
     func testAPopulatedFeedWithNothingOnScreenIsReportedBlank() {

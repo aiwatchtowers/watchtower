@@ -5,10 +5,11 @@
 #
 #   scripts/hub-keychain-check.sh
 #
-# It builds two `watchtower` binaries of different versions, signs both the
-# way scripts/build-app.sh signs Contents/MacOS/watchtower (the same
-# identity selection, identifier `watchtower`, hardened runtime, no
-# entitlements), and runs the hidden `hub keychain-probe` in two contexts,
+# It builds two bare `watchtower` binaries of different versions, signs both
+# the way scripts/build-app.sh signed the CLI before it became the
+# Watchtower CLI.app helper bundle (the same identity selection, identifier
+# `watchtower`, hardened runtime, no entitlements; the helper now carries a
+# profile and the keychain access group), and runs the hidden `hub keychain-probe` in two contexts,
 # Terminal (this shell) and a LaunchAgent (a temporary user agent in a temp
 # plist, removed afterwards):
 #

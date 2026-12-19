@@ -1,0 +1,13 @@
+{
+  "service": "com.watchtower.dbkey",
+  "se_tag_prefix": "com.watchtower.dbkey.se.",
+  "private_key_x963_hex": "04e88e9d2a51fc83b1ed4721162634e9e9e847a24256c9b06ab54c1426cef32b83743e1ccef50b373e787a63b81edc905a8e5eb385f3225600f07716fccac61a38de946754183488121dfb619923e0a97d91d936547afc7a409bb6689a73c38d47",
+  "wrapped_hex": "045e6379ee005fe3f31c864538a0e7225cd0f8accb3dc08a54b8fa05c224cc492cc9c3b37d310678bda3775ea9876419de031bf0a07f18838ae3d443c37148da259bff16737638e412f88f652cdd2550dbe832ec73e90620e5304a3eb3670a00cbbc391c0ab48f3668d28dd8dc37f8a1d0",
+  "db_key_hex": "90cbf31b8a754c7ffa5f11be9723d7a91042c0cda0d877ca011c330125486199",
+  "sidecar": {
+    "format": 1,
+    "key_id": "88a6e178de29dcb615efc78ec4e8bf0e",
+    "kind": "mac",
+    "created_at": "2026-12-12T20:27:06Z"
+  }
+}
