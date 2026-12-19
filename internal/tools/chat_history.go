@@ -290,7 +290,8 @@ func NewGetChatArtifact() *Tool {
 		Name: "get_chat_artifact",
 		Description: "Open an artifact made in this chat by its key (from list_chat_artifacts): the stored content and " +
 			"attributes (meta: recipients, subject, channel, times, language) of the current version, owner edits included, " +
-			"or of the version you name. To revise it, emit it again in full with the same key and these attributes. " +
+			"or of the version you name. To change a part of it, use artifact_edit if your artifact rules name it; its old_text must match this text exactly. " +
+			"Otherwise, or to rewrite nearly all of it, emit it again in full with the same key and these attributes. " +
 			"Page a long one with from_char = next_from_char.",
 		InputSchema: mustSchema[getChatArtifactArgs]("get_chat_artifact"),
 		Access:      AccessRead,
