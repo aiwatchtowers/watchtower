@@ -184,3 +184,54 @@ func TestApprovalSweep_LogNamesAtMostTwentyIDs(t *testing.T) {
 	assert.Equal(t, "approval sweep: closed 25 proposal(s), no answer in 7 days: "+
 		"ids [1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20] and 5 more\n", logs.String())
 }
+
+// insertStrandedArtifactEdit is an artifact_edit row its process left in
+// executing an hour ago.
+func insertStrandedArtifactEdit(t *testing.T, database *db.DB) int64 {
+	t.Helper()
+	id, err := database.InsertAgentAction(db.AgentAction{Tool: "artifact_edit",
+		ArgsJSON: `{"key":"plan","base_version":1,"edits":[{"old_text":"private words","new_text":"b"}]}`})
+	require.NoError(t, err)
+	_, err = database.Exec(`UPDATE agent_actions SET status = 'executing', created_at = ? WHERE id = ?`,
+		time.Now().Add(-time.Hour).UTC().Format("2006-01-02T15:04:05Z"), id)
+	require.NoError(t, err)
+	return id
+}
+
+// The sweep drops the text of an edit whose process died and leaves its
+// status alone.
+func TestApprovalSweep_ScrubsStrandedArtifactEdit(t *testing.T) {
+	d, database, _, logs, _ := newApprovalTestDaemon(t)
+	id := insertStrandedArtifactEdit(t, database)
+	d.phaseApprovalSweep(context.Background())
+	var args, status string
+	require.NoError(t, database.QueryRow(`SELECT args_json, status FROM agent_actions WHERE id = ?`, id).Scan(&args, &status))
+	assert.JSONEq(t, `{"key":"plan","base_version":1,"edit_count":1}`, args)
+	assert.Equal(t, "executing", status)
+	assert.NotContains(t, logs.String(), "private words")
+}
+
+// A scrub that fails is logged without the text, and the stale proposals are
+// still closed.
+func TestApprovalSweep_ScrubErrorDoesNotStopTheCloses(t *testing.T) {
+	d, database, _, logs, id := newApprovalTestDaemon(t)
+	insertStrandedArtifactEdit(t, database)
+	old, err := database.InsertAgentAction(db.AgentAction{Tool: "create_target", ArgsJSON: `{}`})
+	require.NoError(t, err)
+	_, err = database.Exec(`UPDATE agent_actions SET created_at = ? WHERE id = ?`,
+		time.Now().Add(-db.ApprovalMaxWait-time.Hour).UTC().Format("2006-01-02T15:04:05Z"), old)
+	require.NoError(t, err)
+	_, err = database.Exec(`CREATE TRIGGER refuse_scrub BEFORE UPDATE OF args_json ON agent_actions
+		BEGIN SELECT RAISE(ABORT, 'refused'); END`)
+	require.NoError(t, err)
+	_, err = database.InsertReminder(db.Reminder{Note: "ping acme", RemindAt: "2000-01-01T00:00:00Z"})
+	require.NoError(t, err)
+
+	d.phaseApprovalSweep(context.Background())
+	var status string
+	require.NoError(t, database.QueryRow(`SELECT status FROM agent_actions WHERE id = ?`, old).Scan(&status))
+	assert.Equal(t, "failed", status, "the stale proposal is closed")
+	assert.Contains(t, logs.String(), "approval sweep: clearing stranded artifact edits:")
+	assert.NotContains(t, logs.String(), "private words")
+	assert.Equal(t, 1, queuedRuns(t, database, id), "the redraw still runs")
+}

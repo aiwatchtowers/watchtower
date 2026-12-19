@@ -1819,7 +1819,7 @@ CREATE TABLE IF NOT EXISTS "chat_artifacts" (
     content         TEXT NOT NULL,
     meta_json       TEXT NOT NULL DEFAULT '{}',
     edited          INTEGER NOT NULL DEFAULT 0,
-    created_at      REAL NOT NULL,
+    created_at      REAL NOT NULL, edit_passages INTEGER, edit_request TEXT,
     UNIQUE(conversation_id, artifact_key, version)
 );
 CREATE TABLE IF NOT EXISTS permission_requests (
@@ -3958,6 +3958,16 @@ END;
 CREATE TRIGGER IF NOT EXISTS chat_conversations_detach_bd BEFORE DELETE ON chat_conversations
 BEGIN
     UPDATE chat_messages SET parent_id = NULL WHERE conversation_id = OLD.id AND parent_id IS NOT NULL;
+END;
+CREATE TRIGGER IF NOT EXISTS agent_actions_artifact_edit_settled
+AFTER UPDATE OF status ON agent_actions
+WHEN NEW.tool = 'artifact_edit' AND NEW.status IN ('applied','failed','rejected') AND json_valid(NEW.args_json)
+BEGIN
+    UPDATE agent_actions SET args_json = json_object(
+        'key', json_extract(NEW.args_json, '$.key'),
+        'base_version', json_extract(NEW.args_json, '$.base_version'),
+        'edit_count', COALESCE(json_array_length(NEW.args_json, '$.edits'), json_extract(NEW.args_json, '$.edit_count'), 0)
+    ) WHERE id = NEW.id;
 END;
 """#
 }

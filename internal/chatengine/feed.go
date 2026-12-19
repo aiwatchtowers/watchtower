@@ -1,7 +1,7 @@
 package chatengine
 
 // The feed: a conversation's last PageSize active-branch messages, the
-// latest version of each artifact and the actions of those turns (iPhone
+// current version of each artifact and the actions of those turns (iPhone
 // chat spec §4.6), read in one snapshot, with a running engine turn's live
 // text and steps over the last flush. The hub fits it to its record caps.
 
@@ -615,14 +615,24 @@ func applyLiveText(msgs []FeedMessage, turnID, text string, steps []chatstore.St
 
 func boolPtr(v bool) *bool { return &v }
 
-// chatFeedArtifactsTx is the latest version of each artifact key of conv,
-// in creation order; titles clipped at maxLabel graphemes, a key over it
-// left out.
+// chatFeedArtifactsTx is the current version of each artifact of conv (the
+// visible branch's, db.CurrentChatArtifacts), in creation order; titles
+// clipped at maxLabel graphemes, a key over it left out.
 func chatFeedArtifactsTx(ctx context.Context, tx *sql.Tx, conv int64) ([]FeedArtifact, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT a.artifact_key, a.kind, a.title, a.version, a.content FROM chat_artifacts a
-		WHERE a.conversation_id = ? AND a.version = (SELECT MAX(b.version) FROM chat_artifacts b
-			WHERE b.conversation_id = a.conversation_id AND b.artifact_key = a.artifact_key)
-		ORDER BY a.id`, conv)
+	heads, err := db.CurrentChatArtifacts(ctx, tx, conv)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]int64, len(heads))
+	for i, h := range heads {
+		ids[i] = h.ID
+	}
+	idList, err := json.Marshal(ids)
+	if err != nil {
+		return nil, fmt.Errorf("reading chat artifacts: %w", err)
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT artifact_key, kind, title, version, content FROM chat_artifacts
+		WHERE id IN (SELECT value FROM json_each(?)) ORDER BY id`, string(idList))
 	if err != nil {
 		return nil, fmt.Errorf("reading chat artifacts: %w", err)
 	}

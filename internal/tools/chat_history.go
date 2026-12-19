@@ -1,11 +1,13 @@
 package tools
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -71,7 +73,7 @@ type listChatArtifactsArgs struct {
 
 type getChatArtifactArgs struct {
 	Key      string `json:"key" jsonschema:"artifact key from list_chat_artifacts"`
-	Version  int    `json:"version,omitempty" jsonschema:"artifact version, 0 = the latest"`
+	Version  int    `json:"version,omitempty" jsonschema:"artifact version, 0 = the current one"`
 	FromChar int    `json:"from_char,omitempty" jsonschema:"start the content at this character (page through a long artifact); 0 = the start"`
 	MaxChars int    `json:"max_chars,omitempty" jsonschema:"max characters of content, 0 = default (20000), capped at 50000"`
 }
@@ -195,13 +197,13 @@ func pageChatHistory(path []db.ChatMessage, a getChatHistoryArgs) chatHistoryRes
 	return res
 }
 
-// NewListChatArtifacts lists the artifacts made in the bound conversation,
-// latest version of each.
+// NewListChatArtifacts lists the artifacts of the bound conversation's
+// visible branch, the current version of each (db.CurrentChatArtifacts).
 func NewListChatArtifacts() *Tool {
 	return &Tool{
 		Name: "list_chat_artifacts",
-		Description: "List the artifacts (documents, tables, code, pages, drafts) made in this chat — every branch of it — " +
-			"the latest version of each with its key, kind, title, version count, size and whether the owner edited it, " +
+		Description: "List the artifacts (documents, tables, code, pages, drafts) made in this chat, as the answers now " +
+			"shown have them: the current version of each with its key, kind, title, version count, size and whether the owner edited it, " +
 			"in the order they last changed (the most recent limit of them). Open one with get_chat_artifact.",
 		InputSchema: mustSchema[listChatArtifactsArgs]("list_chat_artifacts"),
 		Access:      AccessRead,
@@ -217,40 +219,68 @@ func NewListChatArtifacts() *Tool {
 				return nil, err
 			}
 			limit := clampInt(a.Limit, chatArtifactListLimit, MaxListLimit)
-			rows, err := d.QueryContext(ctx, `SELECT * FROM (
-  SELECT a.id, a.artifact_key, a.kind, a.title, a.version, a.message_id, a.edited,
-    length(a.content), a.created_at,
-    (SELECT COUNT(*) FROM chat_artifacts c WHERE c.conversation_id = a.conversation_id AND c.artifact_key = a.artifact_key)
-  FROM chat_artifacts a
-  WHERE a.conversation_id = ? AND a.version = (SELECT MAX(b.version) FROM chat_artifacts b
-    WHERE b.conversation_id = a.conversation_id AND b.artifact_key = a.artifact_key)
-  ORDER BY a.id DESC LIMIT ?) ORDER BY 1`, conv, limit+1)
+			out, more, err := listChatArtifacts(ctx, d, conv, limit)
 			if err != nil {
-				return nil, fmt.Errorf("listing chat artifacts: %w", err)
-			}
-			defer rows.Close()
-			out := []chatArtifactRow{}
-			for rows.Next() {
-				var r chatArtifactRow
-				var id int64
-				var created float64
-				if err := rows.Scan(&id, &r.Key, &r.Kind, &r.Title, &r.Version, &r.MessageID, &r.Edited,
-					&r.Chars, &created, &r.Versions); err != nil {
-					return nil, fmt.Errorf("scanning chat artifact: %w", err)
-				}
-				r.CreatedAt = chatTime(created)
-				out = append(out, r)
-			}
-			if err := rows.Err(); err != nil {
-				return nil, fmt.Errorf("listing chat artifacts: %w", err)
-			}
-			more := len(out) > limit
-			if more {
-				out = out[1:] // the oldest of limit+1
+				return nil, err
 			}
 			return map[string]any{"artifacts": out, "has_more": more}, nil
 		},
 	}
+}
+
+// listChatArtifacts is the current version of conv's limit most recently
+// changed artifacts, oldest change first, and whether older ones were left
+// out, from one snapshot.
+func listChatArtifacts(ctx context.Context, d *db.DB, conv int64, limit int) ([]chatArtifactRow, bool, error) {
+	tx, err := d.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, false, fmt.Errorf("listing chat artifacts: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }() // read only
+	heads, err := db.CurrentChatArtifacts(ctx, tx, conv)
+	if err != nil {
+		return nil, false, err
+	}
+	slices.SortFunc(heads, func(a, b db.ChatArtifactHead) int {
+		return cmp.Or(cmp.Compare(a.CreatedAt, b.CreatedAt), cmp.Compare(a.ID, b.ID))
+	})
+	more := len(heads) > limit
+	heads = heads[max(0, len(heads)-limit):]
+	out := make([]chatArtifactRow, len(heads))
+	ids := make([]int64, len(heads))
+	at := make(map[int64]int, len(heads))
+	for i, h := range heads {
+		out[i], ids[i], at[h.ID] = chatArtifactRowOf(h), h.ID, i
+	}
+	idList, err := json.Marshal(ids)
+	if err != nil {
+		return nil, false, fmt.Errorf("listing chat artifacts: %w", err)
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT a.id, length(a.content), (SELECT COUNT(*) FROM chat_artifacts c
+  WHERE c.conversation_id = a.conversation_id AND c.artifact_key = a.artifact_key)
+FROM chat_artifacts a WHERE a.id IN (SELECT value FROM json_each(?))`, string(idList))
+	if err != nil {
+		return nil, false, fmt.Errorf("listing chat artifacts: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var chars, versions int
+		if err := rows.Scan(&id, &chars, &versions); err != nil {
+			return nil, false, fmt.Errorf("scanning chat artifact: %w", err)
+		}
+		out[at[id]].Chars, out[at[id]].Versions = chars, versions
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false, fmt.Errorf("listing chat artifacts: %w", err)
+	}
+	return out, more, nil
+}
+
+// chatArtifactRowOf is h without its size and version count.
+func chatArtifactRowOf(h db.ChatArtifactHead) chatArtifactRow {
+	return chatArtifactRow{Key: h.Key, Kind: h.Kind, Title: h.Title, Version: h.Version, MessageID: h.MessageID,
+		Edited: h.Edited, CreatedAt: chatTime(h.CreatedAt)}
 }
 
 // NewGetChatArtifact returns one artifact of the bound conversation — the
@@ -259,7 +289,7 @@ func NewGetChatArtifact() *Tool {
 	return &Tool{
 		Name: "get_chat_artifact",
 		Description: "Open an artifact made in this chat by its key (from list_chat_artifacts): the stored content and " +
-			"attributes (meta: recipients, subject, channel, times, language) of the latest version, owner edits included, " +
+			"attributes (meta: recipients, subject, channel, times, language) of the current version, owner edits included, " +
 			"or of the version you name. To revise it, emit it again in full with the same key and these attributes. " +
 			"Page a long one with from_char = next_from_char.",
 		InputSchema: mustSchema[getChatArtifactArgs]("get_chat_artifact"),
@@ -299,8 +329,12 @@ func NewGetChatArtifact() *Tool {
 	}
 }
 
-// readChatArtifact reads one version (0 = the latest) of key in conv.
+// readChatArtifact reads one version of key in conv: 0 is the current one
+// (db.CurrentChatArtifact), a number opens that version on any branch.
 func readChatArtifact(ctx context.Context, d *db.DB, conv int64, key string, version int) (chatArtifactRow, string, json.RawMessage, error) {
+	if version == 0 {
+		return readCurrentChatArtifact(ctx, d, conv, key)
+	}
 	var r chatArtifactRow
 	var content, meta string
 	var created float64
@@ -308,8 +342,7 @@ func readChatArtifact(ctx context.Context, d *db.DB, conv int64, key string, ver
   a.content, a.meta_json, a.created_at,
   (SELECT COUNT(*) FROM chat_artifacts c WHERE c.conversation_id = a.conversation_id AND c.artifact_key = a.artifact_key)
 FROM chat_artifacts a
-WHERE a.conversation_id = ? AND a.artifact_key = ? AND (? = 0 OR a.version = ?)
-ORDER BY a.version DESC LIMIT 1`, conv, key, version, version).Scan(
+WHERE a.conversation_id = ? AND a.artifact_key = ? AND a.version = ?`, conv, key, version).Scan(
 		&r.Key, &r.Kind, &r.Title, &r.Version, &r.MessageID, &r.Edited, &content, &meta, &created, &r.Versions)
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, "", nil, missingArtifact(ctx, d, conv, key, version)
@@ -319,21 +352,55 @@ ORDER BY a.version DESC LIMIT 1`, conv, key, version, version).Scan(
 	}
 	r.CreatedAt = chatTime(created)
 	r.Chars = utf8.RuneCountInString(content)
-	if !json.Valid([]byte(meta)) {
-		meta = "{}"
-	}
-	return r, content, json.RawMessage(meta), nil
+	return r, content, artifactMeta(meta), nil
 }
 
-// missingArtifact says whether the key or only the version is missing.
-func missingArtifact(ctx context.Context, d *db.DB, conv int64, key string, version int) error {
+func readCurrentChatArtifact(ctx context.Context, d *db.DB, conv int64, key string) (chatArtifactRow, string, json.RawMessage, error) {
+	a, err := db.CurrentChatArtifact(ctx, d, conv, key)
+	if err != nil {
+		return chatArtifactRow{}, "", nil, err
+	}
+	if a == nil {
+		return chatArtifactRow{}, "", nil, missingArtifact(ctx, d, conv, key, 0)
+	}
+	r := chatArtifactRowOf(a.ChatArtifactHead)
+	r.Chars = utf8.RuneCountInString(a.Content)
+	if r.Versions, err = countArtifactVersions(ctx, d, conv, key); err != nil {
+		return r, "", nil, err
+	}
+	return r, a.Content, artifactMeta(a.MetaJSON), nil
+}
+
+func artifactMeta(stored string) json.RawMessage {
+	if !json.Valid([]byte(stored)) {
+		return json.RawMessage("{}")
+	}
+	return json.RawMessage(stored)
+}
+
+// countArtifactVersions counts key's versions on every branch of conv.
+func countArtifactVersions(ctx context.Context, d *db.DB, conv int64, key string) (int, error) {
 	var n int
 	if err := d.QueryRowContext(ctx, `SELECT COUNT(*) FROM chat_artifacts WHERE conversation_id = ? AND artifact_key = ?`,
 		conv, key).Scan(&n); err != nil {
-		return fmt.Errorf("reading chat artifact: %w", err)
+		return 0, fmt.Errorf("counting chat artifact versions: %w", err)
+	}
+	return n, nil
+}
+
+// missingArtifact says what is missing: the key, the version, or (version 0)
+// a version in the answers now shown.
+func missingArtifact(ctx context.Context, d *db.DB, conv int64, key string, version int) error {
+	n, err := countArtifactVersions(ctx, d, conv, key)
+	if err != nil {
+		return err
 	}
 	if n == 0 {
 		return &ValidationError{Msg: fmt.Sprintf("no artifact %q in this chat — see list_chat_artifacts", key)}
+	}
+	if version == 0 {
+		return &ValidationError{Msg: fmt.Sprintf("no current version of artifact %q: it was made in another answer, "+
+			"not one now shown — see list_chat_artifacts", key)}
 	}
 	return &ValidationError{Msg: fmt.Sprintf("artifact %q has no version %d (it has %d)", key, version, n)}
 }

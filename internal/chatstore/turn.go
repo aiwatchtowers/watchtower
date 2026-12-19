@@ -1,6 +1,7 @@
 package chatstore
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -565,24 +566,33 @@ func usedSlackConnector(tx *sql.Tx, messageID int64) (bool, error) {
 }
 
 // saveArtifactVersionTx is ChatArtifactQueries.saveVersion for a non-edit
-// save: the key's latest version is overwritten in place when this message
-// produced it and the owner never edited it; anything else is MAX(version)+1.
+// save: the key's highest version in the whole conversation is overwritten in
+// place while db.CanReplaceChatArtifact allows it for this message (its own,
+// not edited, commented on or kept); anything else is MAX(version)+1. The
+// highest, not the visible branch's current one: the owner may look at
+// another branch while the answer ends. The answer's full text replaces what
+// artifact_edit made of the version, so the edit's columns are cleared.
 func saveArtifactVersionTx(tx *sql.Tx, conv, messageID int64, a ParsedArtifact, createdAt float64) error {
 	meta, err := metaJSON(a.Meta)
 	if err != nil {
 		return err
 	}
-	var latestID, latestMessage int64
-	var edited bool
-	err = tx.QueryRow(`SELECT id, message_id, edited FROM chat_artifacts WHERE conversation_id = ? AND artifact_key = ?
-		ORDER BY version DESC LIMIT 1`, conv, a.Key).Scan(&latestID, &latestMessage, &edited)
-	switch {
-	case err == nil && latestMessage == messageID && !edited:
-		_, err = tx.Exec(`UPDATE chat_artifacts SET kind = ?, title = ?, content = ?, meta_json = ? WHERE id = ?`,
-			a.Kind, a.Title, a.Content, meta, latestID)
-		return err
-	case err != nil && !errors.Is(err, sql.ErrNoRows):
-		return err
+	var highest db.ChatArtifact
+	err = tx.QueryRow(`SELECT id FROM chat_artifacts WHERE conversation_id = ? AND artifact_key = ?
+		ORDER BY version DESC LIMIT 1`, conv, a.Key).Scan(&highest.ID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("reading the highest artifact version: %w", err)
+	}
+	if err == nil {
+		replace, err := db.CanReplaceChatArtifact(context.Background(), tx, &highest, messageID)
+		if err != nil {
+			return err
+		}
+		if replace {
+			_, err = tx.Exec(`UPDATE chat_artifacts SET kind = ?, title = ?, content = ?, meta_json = ?,
+				edit_passages = NULL, edit_request = NULL WHERE id = ?`, a.Kind, a.Title, a.Content, meta, highest.ID)
+			return err
+		}
 	}
 	_, err = tx.Exec(`INSERT INTO chat_artifacts
 		(conversation_id, message_id, artifact_key, version, kind, title, content, meta_json, edited, created_at)
