@@ -40,25 +40,8 @@ type ChannelValueSignals struct {
 	PendingInboxCount int
 }
 
-// GetChannelStats returns per-channel statistics for the current user.
-// Counts are over all synced messages (not windowed).
-func (db *DB) GetChannelStats(currentUserID string) ([]ChannelStatRow, error) {
-	if currentUserID == "" {
-		return nil, fmt.Errorf("currentUserID is required")
-	}
-
-	// currentUserID may be namespaced (e.g. "1:U123"); reduce to the raw form
-	// for the LIKE patterns since messages.text carries Slack's markup
-	// untouched — both the strict `<@U123>` and resolved `<@U123|Display>`
-	// forms must be counted, not just the strict one.
-	strictPattern, pipePattern := watchtowerslack.MentionPatterns(currentUserID)
-
-	// A raw mention is account-blind, so scope the mention count to channels in
-	// currentUserID's own account (accountPrefixOf, "" → unscoped as before) —
-	// otherwise another account's mention of a colliding raw id counts here.
-	accountPrefix := accountPrefixOf(currentUserID)
-
-	rows, err := db.Query(`
+// channelStatsSQL is GetChannelStats's query; channelStatsArgs binds it.
+const channelStatsSQL = `
 		SELECT
 			c.id,
 			c.name,
@@ -97,9 +80,32 @@ func (db *DB) GetChannelStats(currentUserID string) ([]ChannelStatRow, error) {
 		) ms ON ms.channel_id = c.id
 		LEFT JOIN channel_settings cs ON cs.channel_id = c.id
 		LEFT JOIN watch_list w ON w.entity_type = 'channel' AND w.entity_id = c.id
-		ORDER BY COALESCE(ms.total_msgs, 0) DESC, c.name`,
-		currentUserID, accountPrefix, strictPattern, pipePattern, currentUserID,
-		accountPrefix, strictPattern, pipePattern)
+		ORDER BY COALESCE(ms.total_msgs, 0) DESC, c.name`
+
+// channelStatsArgs binds channelStatsSQL for currentUserID.
+func channelStatsArgs(currentUserID string) []any {
+	// currentUserID may be namespaced (e.g. "1:U123"); reduce to the raw form
+	// for the LIKE patterns since messages.text carries Slack's markup
+	// untouched — both the strict `<@U123>` and resolved `<@U123|Display>`
+	// forms must be counted, not just the strict one.
+	strictPattern, pipePattern := watchtowerslack.MentionPatterns(currentUserID)
+
+	// A raw mention is account-blind, so scope the mention count to channels in
+	// currentUserID's own account (accountPrefixOf, "" → unscoped as before) —
+	// otherwise another account's mention of a colliding raw id counts here.
+	accountPrefix := accountPrefixOf(currentUserID)
+	return []any{currentUserID, accountPrefix, strictPattern, pipePattern, currentUserID,
+		accountPrefix, strictPattern, pipePattern}
+}
+
+// GetChannelStats returns per-channel statistics for the current user.
+// Counts are over all synced messages (not windowed).
+func (db *DB) GetChannelStats(currentUserID string) ([]ChannelStatRow, error) {
+	if currentUserID == "" {
+		return nil, fmt.Errorf("currentUserID is required")
+	}
+
+	rows, err := db.Query(channelStatsSQL, channelStatsArgs(currentUserID)...)
 	if err != nil {
 		return nil, fmt.Errorf("querying channel stats: %w", err)
 	}

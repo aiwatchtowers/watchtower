@@ -530,10 +530,7 @@ const (
 )
 
 func (db *DB) findPendingMentions(accountID int64, currentUserID, query string, sinceTS float64) ([]InboxCandidate, error) {
-	strictPattern, pipePattern := watchtowerslack.MentionPatterns(currentUserID)
-	prefix := strconv.FormatInt(accountID, 10)
-	rows, err := db.Query(query,
-		strictPattern, pipePattern, prefix, currentUserID, sinceTS)
+	rows, err := db.Query(query, pendingMentionsArgs(accountID, currentUserID, sinceTS)...)
 	if err != nil {
 		return nil, fmt.Errorf("finding pending mentions: %w", err)
 	}
@@ -549,6 +546,12 @@ func (db *DB) findPendingMentions(accountID int64, currentUserID, query string, 
 		candidates = append(candidates, c)
 	}
 	return candidates, rows.Err()
+}
+
+// pendingMentionsArgs binds pendingMentionsStoredSQL/pendingMentionsPostedSQL.
+func pendingMentionsArgs(accountID int64, currentUserID string, sinceTS float64) []any {
+	strictPattern, pipePattern := watchtowerslack.MentionPatterns(currentUserID)
+	return []any{strictPattern, pipePattern, strconv.FormatInt(accountID, 10), currentUserID, sinceTS}
 }
 
 // FindPendingDMs finds DM messages from others where the user hasn't replied after.
