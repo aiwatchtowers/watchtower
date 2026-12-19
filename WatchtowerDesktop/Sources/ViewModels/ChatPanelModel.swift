@@ -5,15 +5,19 @@ import Observation
 import WatchtowerCore
 
 /// The Chats panel's window state (spec 2026-10-26 §4–§6) over the engine's list (`ChatListModel`): the level (All
-/// chats or one project, remembered per workspace), the Pinned / Recent / older sections, the selection, the
-/// keyboard cursor, and the quick delete's Undo bar. The list, its writes (pin, rename, move, archive, delete with
+/// chats or one project, remembered per workspace), the Waiting for you / Pinned / Recent / older sections, the
+/// selection, the keyboard cursor, and the quick delete's Undo bar. While the pointer is over the panel the rows keep
+/// their order and sections (`pointerInside`). The list, its writes (pin, rename, move, archive, delete with
 /// Undo) and search are the shared model's.
 @MainActor
 @Observable
 final class ChatPanelModel {
     let list: ChatListModel
     /// The chat on screen (nil: the landing or a project page).
-    var selectedConversationID: Int64?
+    var selectedConversationID: Int64? {
+        // The owner's own new chat is selected as it is made: it shows at once in a frozen panel, and stays.
+        didSet { if let selectedConversationID { frozen?.admit(selectedConversationID) } }
+    }
     private(set) var level: ChatPanelLevel
     /// The "▸ N older" group is open; remembered per level and workspace.
     var olderExpanded: Bool {
@@ -27,6 +31,21 @@ final class ChatPanelModel {
     @ObservationIgnored var now: () -> Date = Date.init
     /// The level changed: the chat's landing leaves a project the panel no longer shows.
     @ObservationIgnored var onLevelChanged: (ChatPanelLevel) -> Void = { _ in }
+
+    /// The pointer is over the panel of the key window (set by the view on every move): the rows hold still under it.
+    /// Text, counts and a chat's disappearance still apply, and so do the owner's own writes; everything else waits
+    /// for the pointer to leave or for `releaseFreeze()`. A list that has not come yet is not frozen: the first move
+    /// after it came does that.
+    @ObservationIgnored var pointerInside = false {
+        didSet {
+            if !pointerInside {
+                if frozen != nil { frozen = nil }
+            } else if frozen == nil, let list = list.store.list {
+                frozen = FrozenRows(list.conversations.filter(Self.isWritten), at: now())
+            }
+        }
+    }
+    private var frozen: FrozenRows?
 
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let workspace: String
@@ -70,12 +89,32 @@ final class ChatPanelModel {
         let level = resolvedLevel
         return list.conversations.filter { conv in
             level.lists(projectID: conv.project?.id)
-                && (!conv.title.isEmpty || !conv.lastLine.isEmpty || conv.id == selectedConversationID)
+                && (Self.isWritten(conv) || conv.id == selectedConversationID)
         }
     }
 
+    private static func isWritten(_ conv: ChatList.Conversation) -> Bool {
+        !conv.title.isEmpty || !conv.lastLine.isEmpty
+    }
+
+    /// The rows by section, in the order shown: the live one, or the frozen one with live contents.
     var sections: [ChatHistorySection] {
-        ChatHistoryGrouping.group(rows, now: now(), calendar: .current)
+        guard let frozen else { return ChatHistoryGrouping.group(rows, now: now(), calendar: .current) }
+        return ChatHistoryGrouping.group(
+            rows.filter(frozen.shows), now: frozen.at, calendar: .current, placement: frozen.placement
+        )
+    }
+
+    /// The order and the sections are live again, with no pointer exit: the window resigned key, closed or hid, or
+    /// the panel was hidden. The next move over the panel freezes it anew.
+    func releaseFreeze() {
+        pointerInside = false
+    }
+
+    /// The card under the pointer whose approval was answered elsewhere: it says so until the pointer leaves.
+    func isAnswered(_ id: Int64) -> Bool {
+        guard frozen?.places[id]?.waits == true, let row = row(id) else { return false }
+        return row.state != .waiting
     }
 
     /// The folded older group's one row: the chat on screen, when it is there.
@@ -103,6 +142,12 @@ final class ChatPanelModel {
     }
 
     // MARK: - Writes
+
+    /// Pins or unpins; the row moves once the engine's list says so, under the pointer too.
+    func pin(_ id: Int64) async {
+        frozen?.ownPins.insert(id)
+        await list.pin(id)
+    }
 
     /// The ✕ / ⌘⌫ quick delete, with Undo: not while the chat answers or waits for an approval (false: the caller
     /// asks first).
@@ -175,5 +220,39 @@ final class ChatPanelModel {
         let visible = visibleRowIDs
         guard panelCursor == id, visible.contains(id) else { return }
         panelCursor = SessionPanelSections.panelNeighbour(of: id, in: visible)
+    }
+}
+
+/// Where each chat stood when the pointer came over the panel. Contents stay live; only the places are kept.
+private struct FrozenRows {
+    let places: [Int64: ChatHistoryGrouping.Placement]
+    let at: Date
+    /// Chats the owner pinned or unpinned since: their pin is the live one.
+    var ownPins: Set<Int64> = []
+    /// Chats the owner opened since that had no place, their new one above all.
+    private var admitted: Set<Int64> = []
+
+    init(_ conversations: [ChatList.Conversation], at: Date) {
+        places = Dictionary(conversations.map { ($0.id, ChatHistoryGrouping.Placement($0)) }) { first, _ in first }
+        self.at = at
+    }
+
+    mutating func admit(_ id: Int64) {
+        if places[id] == nil { admitted.insert(id) }
+    }
+
+    func shows(_ conv: ChatList.Conversation) -> Bool {
+        places[conv.id] != nil || admitted.contains(conv.id)
+    }
+
+    func placement(_ conv: ChatList.Conversation) -> ChatHistoryGrouping.Placement {
+        guard var place = places[conv.id] else {
+            // Its own approval must not move it into a section above the pointer.
+            var place = ChatHistoryGrouping.Placement(conv)
+            place.waits = false
+            return place
+        }
+        if ownPins.contains(conv.id) { place.pinned = conv.pinned }
+        return place
     }
 }
