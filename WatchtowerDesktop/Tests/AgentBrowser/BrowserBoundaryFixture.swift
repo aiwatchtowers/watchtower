@@ -24,6 +24,7 @@ final class BoundaryFixture {
         _ domains: [String] = [allowed],
         chat: Bool = false,
         wheelClock: any Clock<Duration> = ContinuousClock(),
+        placement: BrowserPlacement? = nil,
         cookies: String = "",
         compile: (@MainActor (String, [String]) async throws -> Void)? = nil,
         kept: (@MainActor (String) async -> Void)? = nil,
@@ -37,6 +38,7 @@ final class BoundaryFixture {
         host = space.host {
             $0.makeDataStore = { proxy.dataStore() }
             $0.wheelClock = wheelClock
+            $0.placement = placement
             guard compile != nil || kept != nil || redirect != nil else { return }
             $0.makeBoundary = { instance in
                 BrowserBoundary(instance: instance, store: space.store, clock: { space.now }, compile: { id, domains in

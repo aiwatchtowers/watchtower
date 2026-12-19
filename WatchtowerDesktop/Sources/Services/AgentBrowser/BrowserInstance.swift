@@ -78,6 +78,10 @@ final class BrowserInstance {
     let wheel: BrowserWheel
     /// Why the owner has the wheel and the sign-in hosts stay closed.
     private(set) var signinFailure: BrowserWire.Failure?
+    /// Where the page is; nil leaves it without a window.
+    @ObservationIgnored var placement: BrowserPlacement? {
+        didSet { placement?.attach(webView, to: nil) }
+    }
     /// An event of the agent's is being given to the web view. All others it gets
     /// are the owner's.
     @ObservationIgnored private(set) var injecting = false
@@ -146,13 +150,15 @@ final class BrowserInstance {
         )
         view.allowsLinkPreview = false
         view.mayTakeKeyboard = false
+        view.stopsWhenCovered(false)
         view.navigationDelegate = navigation
         if let blank = URL(string: "about:blank") { view.load(URLRequest(url: blank)) }
         return view
     }
 
-    /// Puts a grant into force in the view made for it. The old view stops, is
-    /// emptied and is dropped with its store; the wheel goes to the agent, for the
+    /// Puts a grant into force in the view made for it, which takes the old one's
+    /// place in the panel. The old view stops, is emptied and is dropped with its
+    /// store; the wheel goes to the agent, for the
     /// page the owner used is gone.
     func install(_ grant: LiveGrant, in view: WKWebView) {
         guard closed == nil else { return }
@@ -161,6 +167,9 @@ final class BrowserInstance {
         (lastAllowedURL, dialogs, signin) = (nil, [], nil)
         webView = view
         wheel.giveBack()
+        // In this order: without any page the helper window would go and come back.
+        placement?.attach(view, to: placement?.container(of: old))
+        placement?.release(old)
         Self.retire(old)
     }
 
@@ -313,6 +322,7 @@ final class BrowserInstance {
         calls.forEach { $0.fail(reason) }
         wheel.close()
         actions.close()
+        placement?.release(webView)
         Self.retire(webView)
     }
 

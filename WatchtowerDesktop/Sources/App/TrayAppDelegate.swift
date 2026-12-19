@@ -182,11 +182,24 @@ final class TrayAppDelegate: NSObject, NSApplicationDelegate {
     /// WindowGroup window.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         guard managesLifecycle else { return true }
-        if !flag {
+        switch Self.reopening(hasVisibleWindows: flag, windows: sender.windows) {
+        case .nothing: break
+        case .activate:
             endLoginLaunchClosing()
             ActivationPolicyDecision.becomeRegularAndActivate()
+        case .openMain: AppState.shared.bringMainWindowForward()
         }
         return true
+    }
+
+    enum Reopening { case nothing, activate, openMain }
+
+    /// To AppKit the agent browser's helper window is visible, though it is
+    /// transparent. With it alone AppKit opens no window, so we do.
+    static func reopening(hasVisibleWindows: Bool, windows: [NSWindow]) -> Reopening {
+        guard hasVisibleWindows else { return .activate }
+        let hasHelper = windows.contains { $0 is BrowserHelperWindow && $0.isVisible }
+        return hasHelper && !ActivationPolicyDecision.hasVisibleAppWindow(windows) ? .openMain : .nothing
     }
 
     /// The one quit entry point for the surfaces we own (Cmd+Q via the

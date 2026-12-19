@@ -53,6 +53,8 @@ final class BrowserWorkspace {
         var parts = BrowserHost.Parts()
         // Tests ask for a check themselves.
         parts.timing = .init(busy: .seconds(3600), idle: .seconds(3600))
+        // No window of a test goes to the owner's screen.
+        parts.placement = nil
         change(&parts)
         return BrowserHost(dbPath: dbPath, store: store, clock: { [weak self] in self?.now ?? Date() }, parts: parts)
     }

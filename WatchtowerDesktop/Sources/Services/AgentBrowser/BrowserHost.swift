@@ -46,6 +46,8 @@ final class BrowserHost {
         var timing = Timing()
         /// Counts the owner's pause at the wheel and the agent's wait for it.
         var wheelClock: any Clock<Duration> = ContinuousClock()
+        /// nil leaves the pages without a window.
+        var placement: BrowserPlacement? = .shared
         /// Gets the number of a grant's cookies that were not valid, never a name.
         var onInvalidCookies: (Int) -> Void = { log.error("agent browser: cookies not installed, not valid: \($0)") }
     }
@@ -368,6 +370,7 @@ final class BrowserHost {
         if let instance = instances[key] { return instance }
         let instance = BrowserInstance(key: key, clock: clock, wheelClock: parts.wheelClock, makeDataStore: parts.makeDataStore)
         instance.boundary = parts.makeBoundary?(instance) ?? BrowserBoundary(instance: instance, store: store, clock: clock)
+        instance.placement = parts.placement
         let id = instance.id
         instance.onCrashedAgain = { [weak self] in self?.crashed(key, id) }
         instances[key] = instance

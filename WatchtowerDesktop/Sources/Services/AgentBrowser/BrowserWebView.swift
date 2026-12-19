@@ -65,4 +65,25 @@ final class BrowserWebView: WKWebView {
             unsafeBitCast(method(for: Self.suppressFocus), to: Setter.self)(self, Self.suppressFocus, !mayTakeKeyboard)
         }
     }
+
+    private static let detectCover = NSSelectorFromString("_setWindowOcclusionDetectionEnabled:")
+    /// Once for the app, not for every page.
+    private static let tellOfSleep: Void = BrowserSocketServer.log.error(
+        "agent browser: WebKit has no switch for covered windows; pages out of sight sleep: no animation frames"
+    )
+
+    /// Whether the page sleeps while macOS counts its window as covered, as that of a
+    /// page nobody looks at is. Not public: without `setter` it always does. Timers and
+    /// input go on then, animation frames stop, and every command still ends in its
+    /// time. Says whether it could be set.
+    @discardableResult
+    func stopsWhenCovered(_ stops: Bool, by setter: Selector = BrowserWebView.detectCover) -> Bool {
+        guard responds(to: setter) else {
+            _ = Self.tellOfSleep
+            return false
+        }
+        typealias Setter = @convention(c) (AnyObject, Selector, Bool) -> Void
+        unsafeBitCast(method(for: setter), to: Setter.self)(self, setter, stops)
+        return true
+    }
 }
