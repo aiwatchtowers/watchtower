@@ -134,9 +134,9 @@ func TestArtifactEdit_NewVersionThenInPlace(t *testing.T) {
 	// The answer's own version is replaced while it runs.
 	got = e.applied(t, `{"key":"q4","base_version":4,"title":"Q4","edits":[{"old_text":"one","new_text":"1"},{"old_text":"three","new_text":"3"}],"reason":"r"}`)
 	assert.Equal(t, 4.0, got["version"])
-	assert.Equal(t, 3.0, got["passages"], "the version's passages, both calls")
+	assert.Equal(t, 2.0, got["passages"], "this call's passages")
 	got = e.applied(t, `{"key":"q4","base_version":4,"title":"Fourth","reason":"r"}`)
-	assert.Equal(t, 4.0, got["passages"], "a title alone counts as one")
+	assert.Equal(t, 1.0, got["passages"], "a title alone counts as one")
 	assert.Equal(t, []any{}, got["changed_lines"])
 	assert.Equal(t, []artifactEditVersion{
 		{3, e.earlier, 0, -1, "one\ntwo\nthree\n"},
@@ -246,14 +246,102 @@ func TestArtifactEdit_CommentedOrKeptIsNotReplaced(t *testing.T) {
 }
 
 func TestArtifactEdit_DeletedConversation(t *testing.T) {
+	const noAnswer, noChat = "the chat or the answer was deleted", "the chat was deleted"
+	for name, c := range map[string]struct{ del, reason string }{
+		"answer": {`DELETE FROM chat_messages WHERE conversation_id = ? AND role = 'assistant' AND turn_id = 'turn-a'`, noAnswer},
+		"chat":   {`DELETE FROM chat_conversations WHERE id = ?`, noChat},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newArtifactEditEnv(t, openDB(t))
+			id := e.approved(t, passageArgs(3, "two", "TWO"))
+			e.exec(t, c.del, e.conv)
+
+			// An edit already proposed is settled when it is applied.
+			row, err := e.reg.Apply(context.Background(), id)
+			require.NoError(t, err)
+			assert.Equal(t, "failed", row.Status)
+			assert.Equal(t, c.reason, row.Error)
+			assert.NotEmpty(t, row.DismissedAt)
+
+			// A new one leaves no card that can only fail.
+			_, err = e.reg.Propose(context.Background(), ArtifactEditTool, json.RawMessage(passageArgs(3, "two", "TWO")), e.binding())
+			var refused *ValidationError
+			if assert.ErrorAs(t, err, &refused) {
+				assert.Equal(t, c.reason, refused.Msg)
+			}
+			var rows, edits int
+			require.NoError(t, e.db.QueryRow(`SELECT (SELECT COUNT(*) FROM agent_actions),
+				(SELECT COUNT(*) FROM chat_artifacts WHERE edit_request IS NOT NULL)`).Scan(&rows, &edits))
+			assert.Equal(t, 1, rows)
+			assert.Zero(t, edits)
+		})
+	}
+}
+
+// What the owner approves is what Execute decodes: a repeated key, which the
+// card and Go's decoder read differently, leaves no row, and the stored
+// arguments hold one value for each field.
+func TestArtifactEdit_OneReadingOfTheArgs(t *testing.T) {
+	for name, args := range map[string]string{
+		"top level":         `{"key":"q4","base_version":3,"title":"SAFE","title":"EVIL","reason":"r"}`,
+		"in edits":          `{"key":"q4","base_version":3,"edits":[{"old_text":"two","new_text":"SAFE","new_text":"EVIL"}],"reason":"r"}`,
+		"in attributes":     `{"key":"q4","base_version":3,"title":"x","attributes":{"start":"SAFE","start":"EVIL"},"reason":"r"}`,
+		"escaped key":       `{"key":"q4","base_version":3,"edits":[{"old_text":"two","new_text":"SAFE","new\u005ftext":"EVIL"}],"reason":"r"}`,
+		"another case":      `{"key":"q4","base_version":3,"edits":[{"old_text":"two","new_text":"SAFE","NEW_TEXT":"EVIL"}],"reason":"r"}`,
+		"another case, top": `{"key":"q4","base_version":3,"title":"SAFE","TITLE":"EVIL","reason":"r"}`,
+	} {
+		for _, trust := range []Trust{TrustAsk, TrustExecute} {
+			t.Run(name+"/"+string(trust), func(t *testing.T) {
+				e := newArtifactEditEnv(t, openDB(t))
+				require.NoError(t, e.reg.SetTrust(ArtifactEditTool, "main", trust))
+				_, err := e.reg.Propose(context.Background(), ArtifactEditTool, json.RawMessage(args), e.binding())
+				var refused *ValidationError
+				assert.ErrorAs(t, err, &refused)
+				if err != nil {
+					assert.NotContains(t, err.Error(), "EVIL")
+				}
+				var rows int
+				require.NoError(t, e.db.QueryRow(`SELECT COUNT(*) FROM agent_actions`).Scan(&rows))
+				assert.Zero(t, rows)
+				assert.Len(t, e.versions(t), 1)
+			})
+		}
+	}
+	t.Run("stored canonical", func(t *testing.T) {
+		e := newArtifactEditEnv(t, openDB(t))
+		e.exec(t, `UPDATE tool_trust SET trust = 'ask' WHERE tool = 'artifact_edit'`)
+		rc := e.call(t, `{ "reason":"r", "attributes":{}, "edits":[{"new_text":"a & <b>","old_text":"two"}], "base_version":3, "key":"q4" }`)
+		row, err := e.db.GetAgentAction(rc.ActionID)
+		require.NoError(t, err)
+		assert.Equal(t, `{"key":"q4","base_version":3,"edits":[{"old_text":"two","new_text":"a & <b>"}],"reason":"r"}`, row.ArgsJSON)
+	})
+}
+
+// The count a settled row keeps is the one its result gave.
+func TestArtifactEdit_StoredCountIsTheResults(t *testing.T) {
 	e := newArtifactEditEnv(t, openDB(t))
-	e.exec(t, `DELETE FROM chat_messages WHERE id = ?`, e.answer)
-	e.refused(t, passageArgs(3, "two", "TWO"), "the chat or the answer was deleted")
-	e.exec(t, `DELETE FROM chat_conversations WHERE id = ?`, e.conv)
-	e.refused(t, passageArgs(3, "two", "TWO"), "the chat was deleted")
-	var n int
-	require.NoError(t, e.db.QueryRow(`SELECT COUNT(*) FROM chat_artifacts WHERE edit_request IS NOT NULL`).Scan(&n))
-	assert.Zero(t, n)
+	e.exec(t, `UPDATE chat_artifacts SET kind = 'event', meta_json = '{"start":"2026-09-30"}'`)
+	for i, c := range []struct {
+		change string
+		want   int
+	}{
+		{`"edits":[{"old_text":"one","new_text":"1"},{"old_text":"two","new_text":"2"}]`, 2},
+		{`"title":"New"`, 1},
+		{`"attributes":{"location":"Room 4"}`, 1},
+	} {
+		base := 3
+		if i > 0 {
+			base = 4
+		}
+		rc := e.call(t, fmt.Sprintf(`{"key":"q4","base_version":%d,%s,"reason":"r"}`, base, c.change))
+		require.Equal(t, "applied", rc.Status, rc.Error)
+		var stored, result int
+		require.NoError(t, e.db.QueryRow(`SELECT json_extract(args_json, '$.edit_count'), json_extract(result_json, '$.passages')
+			FROM agent_actions WHERE id = ?`, rc.ActionID).Scan(&stored, &result))
+		assert.Equal(t, c.want, stored, c.change)
+		assert.Equal(t, c.want, result, c.change)
+	}
+	assert.Equal(t, 4, e.versions(t)[1].Passages, "the version counts every call")
 }
 
 func TestArtifactEdit_NoSuchArtifact(t *testing.T) {
@@ -317,6 +405,23 @@ func TestArtifactEdit_RepeatAfterCommit(t *testing.T) {
 			assert.Equal(t, 2, got[1].Passages)
 		})
 	}
+}
+
+// An insertion keeps its old_text, so only the fingerprint stops the repeat:
+// a field that asks for nothing does not make it another call.
+func TestArtifactEdit_RepeatWithAnEmptyField(t *testing.T) {
+	t.Run("attributes", func(t *testing.T) {
+		e := newArtifactEditEnv(t, openDB(t))
+		e.applied(t, passageArgs(3, "two", "TWO"))
+		e.applied(t, passageArgs(4, "one", "one, 1"))
+		e.refused(t, `{"key":"q4","base_version":4,"edits":[{"old_text":"one","new_text":"one, 1"}],"attributes":{},"reason":"r"}`, "already applied as v4")
+		assert.Equal(t, "one, 1\nTWO\nthree\n", e.versions(t)[1].Content)
+	})
+	t.Run("edits", func(t *testing.T) {
+		e := newArtifactEditEnv(t, openDB(t))
+		e.applied(t, `{"key":"q4","base_version":3,"title":"New","reason":"r"}`)
+		e.refused(t, `{"key":"q4","base_version":3,"title":"New","edits":[],"reason":"r"}`, "already applied as v4")
+	})
 }
 
 func TestArtifactEdit_LateApproval(t *testing.T) {

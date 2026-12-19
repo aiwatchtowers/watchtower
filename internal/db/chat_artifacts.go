@@ -160,7 +160,7 @@ func ReadChatAnswer(ctx context.Context, q ChatQuerier, conv int64, turn string)
 // its arguments: no edit runs that long, so its process is gone.
 const StrandedArtifactEditAge = 10 * time.Minute
 
-// ScrubStrandedArtifactEdits reduces the arguments of artifact_edit rows left
+// ScrubStrandedArtifactEdits empties the reason and reduces the arguments of artifact_edit rows left
 // approved or executing for StrandedArtifactEditAge to what the trigger
 // agent_actions_artifact_edit_settled keeps of a settled row, and returns how
 // many. No status changes: an executing row is still reclaimed only by
@@ -172,10 +172,10 @@ const StrandedArtifactEditAge = 10 * time.Minute
 func (db *DB) ScrubStrandedArtifactEdits(now time.Time) (int64, error) {
 	// CASE, not AND: SQLite may read the JSON functions of an AND first, and
 	// they fail the statement on text that is not JSON.
-	rows, err := db.Query(`UPDATE agent_actions SET args_json = json_object(
+	rows, err := db.Query(`UPDATE agent_actions SET reason = '', args_json = json_object(
 			'key', json_extract(args_json, '$.key'),
 			'base_version', json_extract(args_json, '$.base_version'),
-			'edit_count', COALESCE(json_array_length(args_json, '$.edits'), json_extract(args_json, '$.edit_count'), 0))
+			'edit_count', max(COALESCE(json_array_length(args_json, '$.edits'), json_extract(args_json, '$.edit_count'), 0), 1))
 		WHERE tool = 'artifact_edit' AND conversation_id != 0 AND status IN ('approved','executing')
 		AND CASE WHEN decided_at != '' THEN decided_at ELSE created_at END <= ?
 		AND CASE WHEN json_valid(args_json) THEN COALESCE(json_type(args_json, '$.edits'),

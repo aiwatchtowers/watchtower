@@ -133,6 +133,47 @@ func TestPropose_InvalidJSONWritesNoRow(t *testing.T) {
 	assert.Empty(t, executed)
 }
 
+// Go reads the last of two equal keys, the app's card the first, and the row
+// stores the bytes as sent: such a call is refused for every tool and trust.
+func TestPropose_DuplicateKeyWritesNoRow(t *testing.T) {
+	for name, args := range map[string]string{
+		"top":       `{"text":"a","text":"b","reason":"r"}`,
+		"reason":    `{"text":"a","reason":"r","reason":"s"}`,
+		"escaped":   `{"text":"a","te\u0078t":"b","reason":"r"}`,
+		"in object": `{"text":"a","more":{"x":1,"y":{},"x":2},"reason":"r"}`,
+		"in array":  `{"text":"a","more":[[],{"x":[1],"x":2}],"reason":"r"}`,
+	} {
+		for _, trust := range []Trust{TrustAsk, TrustExecute} {
+			t.Run(name+"/"+string(trust), func(t *testing.T) {
+				database := openDB(t)
+				var executed []Call
+				tool := newEchoTool(t, false, &executed)
+				tool.InputSchema = &jsonschema.Schema{Type: "object"}
+				reg := New(database)
+				require.NoError(t, reg.Register(tool))
+				require.NoError(t, reg.SetTrust("echo", "main", trust))
+				_, err := reg.Propose(context.Background(), "echo", json.RawMessage(args), Binding{Surface: "main"})
+				var verr *ValidationError
+				assert.ErrorAs(t, err, &verr)
+				rows, err := database.ListAgentActions(db.AgentActionFilter{})
+				require.NoError(t, err)
+				assert.Empty(t, rows)
+				assert.Empty(t, executed)
+			})
+		}
+	}
+	// The same key in two objects, and a key equal to a value, are no repeat.
+	database := openDB(t)
+	var executed []Call
+	tool := newEchoTool(t, false, &executed)
+	tool.InputSchema = &jsonschema.Schema{Type: "object"}
+	reg := New(database)
+	require.NoError(t, reg.Register(tool))
+	_, err := reg.Propose(context.Background(), "echo",
+		json.RawMessage(`{"text":"reason","more":[{"x":"x"},{"x":{"x":["x","x"]}}],"reason":"r"}`), Binding{Surface: "main"})
+	require.NoError(t, err)
+}
+
 func TestPropose_MissingReasonWritesNoRow(t *testing.T) {
 	database := openDB(t)
 	var executed []Call

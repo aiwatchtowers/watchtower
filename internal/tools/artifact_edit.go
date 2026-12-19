@@ -27,7 +27,7 @@ type artifactEditArgs struct {
 	Edits       []chatartifact.Edit `json:"edits,omitempty" jsonschema:"up to 50 replacements, applied in order. Each old_text is copied exactly and must occur once in the text as the edits before it left it; new_text may be empty to delete the passage"`
 	Title       *string             `json:"title,omitempty" jsonschema:"new title; leave out to keep it"`
 	Attributes  map[string]string   `json:"attributes,omitempty" jsonschema:"attributes to set, an empty value removes one. event: start, end, attendees, location; email: to, cc, subject; slack: channel, thread_ts, permalink; code: language"`
-	Reason      string              `json:"reason" jsonschema:"one sentence for the owner"`
+	Reason      string              `json:"reason" jsonschema:"one sentence for the owner; say what changes and why, without quoting the artifact"`
 }
 
 // asksNothing: no edit, title or attribute. A call is never recorded like
@@ -58,7 +58,7 @@ func NewArtifactEdit() *Tool {
 		Description: "Change passages, the title or the attributes of an artifact already saved in this chat, without writing it " +
 			"again. Works only in a main chat: not in a chat about a target, idea, track or meeting, nor in an editor or " +
 			"tuning chat. Read it first with get_chat_artifact unless you have its current text, and pass that version as " +
-			"base_version. All edits apply or none. Answers the version the change is in and its changed lines. If it " +
+			"base_version. Do not quote the artifact's text in reason. All edits apply or none. Answers the version the change is in and its changed lines. If it " +
 			"says the artifact changed, read it again and repeat.",
 		InputSchema: mustSchema[artifactEditArgs](ArtifactEditTool),
 		Access:      AccessWrite,
@@ -83,10 +83,19 @@ func NewArtifactEdit() *Tool {
 			if err != nil {
 				return nil, err
 			}
-			if answer != nil && answer.ContextType != "" {
-				return nil, &ValidationError{Msg: artifactEditMainOnly}
+			if err := artifactEditAnswer(answer); err != nil {
+				return nil, &ValidationError{Msg: err.Error()}
 			}
 			return args, nil
+		},
+		// The row holds the change as Execute decodes it, so the card cannot
+		// show another reading of the same bytes.
+		Normalize: func(_ context.Context, _ *db.DB, raw json.RawMessage) (json.RawMessage, error) {
+			var a artifactEditArgs
+			if err := decodeStrict(raw, &a); err != nil {
+				return nil, err
+			}
+			return compactJSON(a)
 		},
 		Validate: func(_ context.Context, _ *db.DB, raw json.RawMessage) error {
 			var a artifactEditArgs
@@ -127,7 +136,7 @@ func executeArtifactEdit(ctx context.Context, d *db.DB, call Call) (*artifactEdi
 	if err := decodeStrict(call.Args, &a); err != nil || a.asksNothing() {
 		return nil, errors.New("the text of this edit is gone; ask the chat again")
 	}
-	request, err := artifactEditRequest(call.Args)
+	request, err := artifactEditRequest(a)
 	if err != nil {
 		return nil, err
 	}
@@ -146,21 +155,32 @@ func executeArtifactEdit(ctx context.Context, d *db.DB, call Call) (*artifactEdi
 	return result, nil
 }
 
-// artifactEditRequest is the sha256 of a call's arguments, keys sorted. The
-// reason is left out: it changes nothing, and a model that repeats a call
-// after a crash words it anew.
-func artifactEditRequest(raw json.RawMessage) (string, error) {
-	var args map[string]any
-	if err := json.Unmarshal(raw, &args); err != nil {
-		return "", fmt.Errorf("decoding artifact_edit args: %w", err)
-	}
-	delete(args, "reason")
-	canonical, err := json.Marshal(args)
+// artifactEditRequest is the sha256 of what a call asks for: a field that
+// asks for nothing is left out, attributes are sorted. The reason is left out
+// too: it changes nothing, and a model that repeats a call after a crash
+// words it anew.
+func artifactEditRequest(a artifactEditArgs) (string, error) {
+	a.Reason = ""
+	canonical, err := compactJSON(a)
 	if err != nil {
-		return "", fmt.Errorf("encoding artifact_edit args: %w", err)
+		return "", err
 	}
 	sum := sha256.Sum256(canonical)
 	return hex.EncodeToString(sum[:]), nil
+}
+
+// artifactEditAnswer refuses an answer that cannot hold an edit: one whose
+// chat or message is gone, or whose chat has a context.
+func artifactEditAnswer(answer *db.ChatAnswer) error {
+	switch {
+	case answer == nil:
+		return errors.New("the chat was deleted")
+	case answer.ContextType != "":
+		return errors.New(artifactEditMainOnly)
+	case answer.MessageID == 0:
+		return errors.New("the chat or the answer was deleted")
+	}
+	return nil
 }
 
 // editChatArtifact checks and writes one edit of turn's answer in tx; on an
@@ -170,13 +190,8 @@ func editChatArtifact(ctx context.Context, tx *sql.Tx, conv int64, turn string, 
 	if err != nil {
 		return nil, err
 	}
-	switch {
-	case answer == nil:
-		return nil, errors.New("the chat was deleted")
-	case answer.ContextType != "":
-		return nil, errors.New(artifactEditMainOnly)
-	case answer.MessageID == 0:
-		return nil, errors.New("the chat or the answer was deleted")
+	if err := artifactEditAnswer(answer); err != nil {
+		return nil, err
 	}
 	visible, err := db.MessageOnVisibleBranch(ctx, tx, conv, answer.MessageID)
 	if err != nil {
@@ -230,7 +245,9 @@ func editChatArtifact(ctx context.Context, tx *sql.Tx, conv int64, turn string, 
 }
 
 // saveArtifactEdit writes next over current, or as the key's next version in
-// the whole conversation, and sets the result's version and passages.
+// the whole conversation, and sets the result's version. The version counts
+// the passages of every call written into it; the result, like the count its
+// settled row keeps, this call's.
 func saveArtifactEdit(ctx context.Context, tx *sql.Tx, conv, answerID int64, current *db.ChatArtifact, next chatartifact.Artifact,
 	request string, inPlace bool, now time.Time, result *artifactEditResult) error {
 	meta, err := artifactMetaJSON(next.Attributes)
@@ -241,16 +258,16 @@ func saveArtifactEdit(ctx context.Context, tx *sql.Tx, conv, answerID int64, cur
 	var row *sql.Row
 	if inPlace {
 		row = tx.QueryRowContext(ctx, `UPDATE chat_artifacts SET title = ?, content = ?, meta_json = ?, created_at = ?,
-			edit_passages = COALESCE(edit_passages, 0) + ?, edit_request = ? WHERE id = ? RETURNING version, edit_passages`,
+			edit_passages = COALESCE(edit_passages, 0) + ?, edit_request = ? WHERE id = ? RETURNING version`,
 			next.Title, next.Text, meta, createdAt, result.Passages, request, current.ID)
 	} else {
 		row = tx.QueryRowContext(ctx, `INSERT INTO chat_artifacts
 			(conversation_id, message_id, artifact_key, version, kind, title, content, meta_json, edited, created_at, edit_passages, edit_request)
 			VALUES (?, ?, ?, (SELECT COALESCE(MAX(version), 0) + 1 FROM chat_artifacts WHERE conversation_id = ? AND artifact_key = ?),
-				?, ?, ?, ?, 0, ?, ?, ?) RETURNING version, edit_passages`,
+				?, ?, ?, ?, 0, ?, ?, ?) RETURNING version`,
 			conv, answerID, current.Key, conv, current.Key, next.Kind, next.Title, next.Text, meta, createdAt, result.Passages, request)
 	}
-	if err := row.Scan(&result.Version, &result.Passages); err != nil {
+	if err := row.Scan(&result.Version); err != nil {
 		return fmt.Errorf("writing artifact %q: %w", current.Key, err)
 	}
 	return nil
@@ -262,11 +279,20 @@ func artifactMetaJSON(attributes map[string]string) (string, error) {
 	if len(attributes) == 0 {
 		return "{}", nil
 	}
+	meta, err := compactJSON(attributes)
+	if err != nil {
+		return "", err
+	}
+	return string(meta), nil
+}
+
+// compactJSON is v with "&", "<" and ">" as they are.
+func compactJSON(v any) (json.RawMessage, error) {
 	var b bytes.Buffer
 	enc := json.NewEncoder(&b)
 	enc.SetEscapeHTML(false)
-	if err := enc.Encode(attributes); err != nil {
-		return "", fmt.Errorf("encoding artifact attributes: %w", err)
+	if err := enc.Encode(v); err != nil {
+		return nil, fmt.Errorf("encoding artifact_edit: %w", err)
 	}
-	return strings.TrimSuffix(b.String(), "\n"), nil
+	return bytes.TrimSuffix(b.Bytes(), []byte("\n")), nil
 }

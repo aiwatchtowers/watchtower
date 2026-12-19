@@ -1343,5 +1343,22 @@
       "recipe_text": "",
       "diff": []
     }
+  },
+  {
+    "name": "artifact_edit_title_only_settled",
+    "tool": "artifact_edit",
+    "args": "{\"key\": \"q4-plan\", \"base_version\": 3, \"edit_count\": 1}",
+    "result": "{\"key\":\"q4-plan\",\"kind\":\"document\",\"title\":\"Q4\",\"version\":4,\"passages\":1,\"changed_lines\":[]}",
+    "workbench_names": {},
+    "expect": {
+      "title": "Update artifact",
+      "summary": [
+        "q4-plan, from v3, 1 passage"
+      ],
+      "edit_on_mac": false,
+      "disclosure": "",
+      "recipe_text": "",
+      "diff": []
+    }
   }
 ]

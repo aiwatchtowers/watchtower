@@ -3961,13 +3961,13 @@ BEGIN
 END;
 CREATE TRIGGER IF NOT EXISTS agent_actions_artifact_edit_settled
 AFTER UPDATE OF status ON agent_actions
-WHEN NEW.tool = 'artifact_edit' AND NEW.status IN ('applied','failed','rejected') AND json_valid(NEW.args_json)
+WHEN NEW.tool = 'artifact_edit' AND NEW.status IN ('applied','failed','rejected')
 BEGIN
-    UPDATE agent_actions SET args_json = json_object(
+    UPDATE agent_actions SET reason = '', args_json = CASE WHEN json_valid(NEW.args_json) THEN json_object(
         'key', json_extract(NEW.args_json, '$.key'),
         'base_version', json_extract(NEW.args_json, '$.base_version'),
-        'edit_count', COALESCE(json_array_length(NEW.args_json, '$.edits'), json_extract(NEW.args_json, '$.edit_count'), 0)
-    ) WHERE id = NEW.id;
+        'edit_count', max(COALESCE(json_array_length(NEW.args_json, '$.edits'), json_extract(NEW.args_json, '$.edit_count'), 0), 1)
+    ) ELSE NEW.args_json END WHERE id = NEW.id;
 END;
 """#
 }

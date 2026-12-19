@@ -224,6 +224,15 @@ final class ChatAgentActionTests: XCTestCase {
         XCTAssertEqual(phone.askAgainNote, "Ask Watchman to do it again.")
     }
 
+    /// A failed artifact edit is asked of its own chat again (Go `inboxfeed.reasonNoRetryArtifact`), whatever the surface.
+    func testAskAgainNoteOfAnArtifactEditNamesTheChat() {
+        for surface in ["main", "", "watchman"] {
+            let edit = ChatAgentAction(id: 4, tool: "artifact_edit", surface: surface, status: "failed")
+            XCTAssertTrue(edit.awaitsNoRetryDismissal)
+            XCTAssertEqual(edit.askAgainNote, "Ask the chat to edit the artifact again.")
+        }
+    }
+
     /// The phone's payload carries the row's surface (Go `FeedAction.surface`): each surface's failed
     /// `message_session` names its own chat; a payload from an older engine falls back to the tool's name.
     func testPayloadSurfaceDecidesTheAskAgainNote() throws {

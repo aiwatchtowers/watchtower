@@ -13,8 +13,8 @@ extension AgentActionCard {
         /// A Slack send the owner can edit: Approve & send once a workspace is chosen and the text is sendable.
         case slack(SlackSendProposal)
         case plain
-        /// No Approve: an unreadable Confluence edit (F7), a card with no digest to pin (AGENT-07), or a Watchman
-        /// proposal cut on its way here (`watchmanCut`).
+        /// No Approve: an unreadable Confluence edit (F7), a card with no digest to pin (AGENT-07), or one approved
+        /// word for word and cut on its way here (`wholeTextCut`).
         case none
     }
 
@@ -40,7 +40,7 @@ extension AgentActionCard {
         if action.tool == ConnectorCallProposal.tool { return .session }
         // AGENT-07: an approve pins the digest of the args the owner saw. A card with none (a payload from a daemon
         // that sends no digest) offers no Approve rather than hash its display text.
-        guard action.approveDigest != nil, !watchmanCut(action) else { return .none }
+        guard action.approveDigest != nil, !wholeTextCut(action) else { return .none }
         // A Slack send still waiting for its workspace on a screen that cannot pick: Go would refuse the approve.
         if slackNeedsPick(action, editsSlack: editsSlack) { return .none }
         if editsSlack, let slack = SlackSendProposal(action: action) { return .slack(slack) }
@@ -49,7 +49,7 @@ extension AgentActionCard {
 
     /// A proposal approved word for word (Watchman's, an artifact edit) whose args did not reach this device
     /// whole: the digest would pin words the owner never saw.
-    static func watchmanCut(_ action: ChatAgentAction) -> Bool {
+    static func wholeTextCut(_ action: ChatAgentAction) -> Bool {
         ChatAgentAction.wholeTextTools.contains(action.tool) && !action.argsStored && !action.argsComplete
     }
 
@@ -286,7 +286,7 @@ extension AgentActionCard {
             }
             .accessibilityIdentifier("chat.approval.approve")
         case .none:
-            if Self.watchmanCut(action) { approveNoteText(hostText.proposalCut) }
+            if Self.wholeTextCut(action) { approveNoteText(hostText.proposalCut) }
         }
     }
 

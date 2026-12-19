@@ -185,14 +185,14 @@ final class AgentActionCardDecisionTests: XCTestCase {
             XCTAssertNil(AgentActionCard.bodyLineLimit(for: whole), tool)
             XCTAssertEqual(AgentActionCard.pendingApproval(for: whole, editsSlack: false), .plain, tool)
             XCTAssertEqual(AgentActionCard.pendingApproval(for: proposal(tool, complete: false), editsSlack: false), .none, tool)
-            XCTAssertTrue(AgentActionCard.watchmanCut(proposal(tool, complete: false)), "the card says why")
+            XCTAssertTrue(AgentActionCard.wholeTextCut(proposal(tool, complete: false)), "the card says why")
             let row = proposal(tool, stored: true, complete: true)
             XCTAssertEqual(AgentActionCard.pendingApproval(for: row, editsSlack: false), .plain, tool)
         }
         let jira = proposal("create_jira_issue", complete: false)
         XCTAssertEqual(AgentActionCard.bodyLineLimit(for: jira), AgentActionCard.payloadLineLimit)
         XCTAssertEqual(AgentActionCard.pendingApproval(for: jira, editsSlack: false), .plain)
-        XCTAssertFalse(AgentActionCard.watchmanCut(jira))
+        XCTAssertFalse(AgentActionCard.wholeTextCut(jira))
     }
 
     /// An artifact edit changes the owner's document: its card follows the same rule, every passage whole or no Approve.
@@ -202,7 +202,7 @@ final class AgentActionCardDecisionTests: XCTestCase {
         XCTAssertEqual(AgentActionCard.pendingApproval(for: whole, editsSlack: false), .plain)
         let cut = proposal("artifact_edit", complete: false)
         XCTAssertEqual(AgentActionCard.pendingApproval(for: cut, editsSlack: false), .none)
-        XCTAssertTrue(AgentActionCard.watchmanCut(cut), "the card says why")
+        XCTAssertTrue(AgentActionCard.wholeTextCut(cut), "the card says why")
         let row = proposal("artifact_edit", stored: true, complete: true)
         XCTAssertEqual(AgentActionCard.pendingApproval(for: row, editsSlack: false), .plain)
     }

@@ -182,13 +182,15 @@ public struct ChatAgentAction: Identifiable, Equatable, Sendable {
 
     /// Beside Dismiss on a failed no-retry row: the chat that does it again (Go `inboxfeed.noRetryReason`). The row's
     /// surface decides (a goal chat's `message_session` is Watchman's, the console's is not); a payload from an older
-    /// tower carries none, and then the three `watchman_*` tools name Watchman.
+    /// tower carries none, and then the three `watchman_*` tools name Watchman. An artifact edit always names its chat.
     public var askAgainNote: String {
-        (surface.isEmpty ? Self.watchmanTools.contains(tool) : surface == Self.watchmanSurface)
+        if tool == "artifact_edit" { return Self.askArtifactAgainNote }
+        return (surface.isEmpty ? Self.watchmanTools.contains(tool) : surface == Self.watchmanSurface)
             ? Self.askWatchmanAgainNote : Self.askAgainNote
     }
     public static let askAgainNote = "Ask Tune to propose it again."
     public static let askWatchmanAgainNote = "Ask Watchman to do it again."
+    public static let askArtifactAgainNote = "Ask the chat to edit the artifact again."
 
     /// Go `Tool.AppliedBySession`: approve stops at `approved`, `actions
     /// apply` is refused, and once failed it waits on nobody — except an

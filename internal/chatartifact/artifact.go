@@ -14,9 +14,12 @@ import (
 const (
 	// MaxEdits is the most edits one call may hold.
 	MaxEdits = 50
-	// MaxBytes is the longest text an edit may leave, in UTF-8 bytes.
+	// MaxBytes is the longest text an edit may leave, in UTF-8 bytes: the
+	// last one and each before it.
 	MaxBytes = 1 << 20
 )
+
+var errTooLarge = errors.New("the artifact would be larger than 1 MB")
 
 // Artifact is one version of a chat artifact.
 type Artifact struct {
@@ -59,6 +62,14 @@ func Apply(base Artifact, change Change) (Artifact, []LineRange, error) {
 		if n != 1 {
 			return Artifact{}, nil, fmt.Errorf("edit %d: old_text matches %d times, must match exactly once; nothing was changed", i+1, n)
 		}
+		// Checked before the text is built: 50 edits that grow it must not
+		// cost far more than the limit. A longer base may still shrink.
+		if size := len(next.Text) - len(e.OldText) + len(e.NewText); size > max(MaxBytes, len(next.Text)) {
+			if i == len(change.Edits)-1 {
+				return Artifact{}, nil, errTooLarge
+			}
+			return Artifact{}, nil, fmt.Errorf("edit %d: the text would be larger than 1 MB at that step; nothing was changed", i+1)
+		}
 		next.Text = next.Text[:at] + e.NewText + next.Text[at+len(e.OldText):]
 		for j := range spans {
 			spans[j] = spans[j].moved(at, len(e.OldText), len(e.NewText))
@@ -76,7 +87,7 @@ func Apply(base Artifact, change Change) (Artifact, []LineRange, error) {
 		return Artifact{}, nil, err
 	}
 	if len(next.Text) > MaxBytes {
-		return Artifact{}, nil, errors.New("the artifact would be larger than 1 MB")
+		return Artifact{}, nil, errTooLarge
 	}
 	if next.Text == base.Text && next.Title == base.Title && maps.Equal(next.Attributes, base.Attributes) {
 		return Artifact{}, nil, errors.New("nothing to change")

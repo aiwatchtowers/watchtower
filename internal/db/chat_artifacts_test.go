@@ -229,14 +229,16 @@ func TestCanReplaceChatArtifact(t *testing.T) {
 }
 
 const (
+	// editReason is a reason that quotes the artifact.
+	editReason   = "secret a is out of date"
 	editArgs     = `{"key":"q4","base_version":3,"edits":[{"old_text":"secret a","new_text":"b"},{"old_text":"c","new_text":"d"}],"title":"T","attributes":{"to":"x"}}`
 	editArgsDone = `{"key":"q4","base_version":3,"edit_count":2}`
 )
 
 func insertActionRow(t *testing.T, d *DB, tool, args, status, createdAt, decidedAt string) int64 {
 	t.Helper()
-	res, err := d.Exec(`INSERT INTO agent_actions (tool, args_json, status, created_at, decided_at, conversation_id) VALUES (?, ?, ?, ?, ?, 1)`,
-		tool, args, status, createdAt, decidedAt)
+	res, err := d.Exec(`INSERT INTO agent_actions (tool, args_json, reason, status, created_at, decided_at, conversation_id) VALUES (?, ?, ?, ?, ?, ?, 1)`,
+		tool, args, editReason, status, createdAt, decidedAt)
 	require.NoError(t, err)
 	id, err := res.LastInsertId()
 	require.NoError(t, err)
@@ -247,6 +249,13 @@ func actionRow(t *testing.T, d *DB, id int64) (args, status string) {
 	t.Helper()
 	require.NoError(t, d.QueryRow(`SELECT args_json, status FROM agent_actions WHERE id = ?`, id).Scan(&args, &status))
 	return args, status
+}
+
+func actionReason(t *testing.T, d *DB, id int64) string {
+	t.Helper()
+	var reason string
+	require.NoError(t, d.QueryRow(`SELECT reason FROM agent_actions WHERE id = ?`, id).Scan(&reason))
+	return reason
 }
 
 // The trigger drops the edit's text from the action row once the row is
@@ -267,15 +276,21 @@ func TestArtifactEditTrigger(t *testing.T) {
 		return id, got
 	}
 	for _, status := range []string{"applied", "failed", "rejected"} {
-		_, got := settle("artifact_edit", editArgs, status)
+		id, got := settle("artifact_edit", editArgs, status)
 		assert.JSONEq(t, editArgsDone, got, status)
+		assert.Empty(t, actionReason(t, d, id), "a reason may quote the artifact")
 	}
-	_, got := settle("artifact_edit", editArgs, "approved")
+	unsettled, got := settle("artifact_edit", editArgs, "approved")
 	assert.Equal(t, editArgs, got, "the arguments are still needed")
-	_, got = settle("create_target", editArgs, "applied")
+	assert.Equal(t, editReason, actionReason(t, d, unsettled))
+	other, got := settle("create_target", editArgs, "applied")
 	assert.Equal(t, editArgs, got, "another tool's row")
-	_, got = settle("artifact_edit", `{"key":`, "failed")
+	assert.Equal(t, editReason, actionReason(t, d, other))
+	invalid, got := settle("artifact_edit", `{"key":`, "failed")
 	assert.Equal(t, `{"key":`, got, "invalid JSON does not fail the update")
+	assert.Empty(t, actionReason(t, d, invalid))
+	_, got = settle("artifact_edit", `{"key":"q4","base_version":3,"title":"secret title"}`, "applied")
+	assert.JSONEq(t, `{"key":"q4","base_version":3,"edit_count":1}`, got, "a title alone is one change, as in the result")
 
 	id, _ := settle("artifact_edit", editArgs, "failed")
 	_, err := d.Exec(`UPDATE agent_actions SET status = 'applied' WHERE id = ?`, id)
@@ -320,7 +335,7 @@ func TestAgent05_ScrubStrandedArtifactEditKeepsStatus(t *testing.T) {
 		{insertActionRow(t, d, "artifact_edit", editArgs, "approved", day, at(StrandedArtifactEditAge)), "approved", editArgsDone},
 		{insertActionRow(t, d, "artifact_edit", editArgs, "executing", day, at(StrandedArtifactEditAge)), "executing", editArgsDone},
 		{insertActionRow(t, d, "artifact_edit", editArgs, "executing", at(StrandedArtifactEditAge), ""), "executing", editArgsDone},
-		{insertActionRow(t, d, "artifact_edit", titleOnly, "executing", day, day), "executing", `{"key":"q4","base_version":3,"edit_count":0}`},
+		{insertActionRow(t, d, "artifact_edit", titleOnly, "executing", day, day), "executing", `{"key":"q4","base_version":3,"edit_count":1}`},
 	}
 
 	h := recordHook(t, d)
@@ -333,6 +348,7 @@ func TestAgent05_ScrubStrandedArtifactEditKeepsStatus(t *testing.T) {
 		args, status := actionRow(t, d, r.id)
 		assert.JSONEq(t, r.want, args)
 		assert.Equal(t, r.status, status)
+		assert.Empty(t, actionReason(t, d, r.id))
 	}
 	assert.ElementsMatch(t, refs, h.take(), "each changed row reports once")
 	for _, inUse := range h.inUseAtCall {
@@ -341,6 +357,7 @@ func TestAgent05_ScrubStrandedArtifactEditKeepsStatus(t *testing.T) {
 	for name, id := range kept {
 		args, status := actionRow(t, d, id)
 		assert.Equal(t, before[name], [2]string{args, status}, name)
+		assert.Equal(t, editReason, actionReason(t, d, id), name)
 	}
 
 	n, err = d.ScrubStrandedArtifactEdits(now)

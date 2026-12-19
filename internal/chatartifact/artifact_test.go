@@ -101,6 +101,21 @@ func TestApply_Limits(t *testing.T) {
 		t.Errorf("over 1 MB: err = %v", err)
 	}
 
+	// Each step is held to the limit: many edits cannot grow the text far
+	// past it on the way, even when the last one would make it small again.
+	big := strings.Repeat("b", MaxBytes)
+	_, _, err := Apply(doc("a1"), Change{Edits: []Edit{{"a", big}, {big, "c"}}})
+	if want := "edit 1: the text would be larger than 1 MB at that step; nothing was changed"; err == nil || err.Error() != want {
+		t.Errorf("over 1 MB on the way: err = %v, want %q", err, want)
+	}
+	if got, _, err := Apply(doc("a"), Change{Edits: []Edit{{"a", big}, {big, "c"}}}); err != nil || got.Text != "c" {
+		t.Errorf("exactly 1 MB on the way: %v", err)
+	}
+	// A base already over the limit may be made shorter in steps.
+	if _, _, err := Apply(doc(big+"123"), Change{Edits: []Edit{{"1", ""}, {"2", ""}, {"3", ""}}}); err != nil {
+		t.Errorf("shortening a text over 1 MB: %v", err)
+	}
+
 	same := "Plan"
 	for name, ch := range map[string]Change{
 		"empty":      {},
@@ -182,5 +197,34 @@ func TestApply_BaseAlreadyInvalid(t *testing.T) {
 	}
 	if _, _, err := Apply(local, Change{Attributes: map[string]string{"end": "2026-09-30T11:00:00Z"}}); err != nil {
 		t.Errorf("an event with a local start cannot be given an end: %v", err)
+	}
+}
+
+// The calendar link reads an end only in its start's format, so a day with a
+// time would be exported as a one-day event.
+func TestApply_EventFormats(t *testing.T) {
+	const day, at = "2026-09-30", "2026-09-30T10:00:00Z"
+	event := func(start, end string) Artifact {
+		return Artifact{Kind: "event", Attributes: map[string]string{"start": start, "end": end}}
+	}
+	set := func(name, value string) Change { return Change{Attributes: map[string]string{name: value}} }
+	for name, c := range map[string]struct {
+		base   Artifact
+		change Change
+		ok     bool
+	}{
+		"end becomes a time":           {event(day, day), set("end", "2026-10-02T10:00:00Z"), false},
+		"start becomes a day":          {event(at, "2026-09-30T11:00:00Z"), set("start", day), false},
+		"both become days":             {event(at, "2026-09-30T11:00:00Z"), Change{Attributes: map[string]string{"start": day, "end": "2026-10-02"}}, true},
+		"mixed before, another change": {event(day, "2026-10-02T10:00:00Z"), set("location", "Room 4"), true},
+		"mixed before, mended":         {event(day, "2026-10-02T10:00:00Z"), set("end", "2026-10-02"), true},
+	} {
+		_, _, err := Apply(c.base, c.change)
+		if (err == nil) != c.ok {
+			t.Errorf("%s: err = %v, want ok %v", name, err, c.ok)
+		}
+		if want := "event start and end must both be times or both be days"; !c.ok && (err == nil || err.Error() != want) {
+			t.Errorf("%s: err = %v, want %q", name, err, want)
+		}
 	}
 }
