@@ -311,6 +311,25 @@ One-time steps for the owner, in order:
    A token that can read neither list keeps CI in the cloud; one that cannot
    read the runner group leaves the organization runners out.
 
+   **Renewing RUNNER_STATUS_TOKEN.** A fine-grained token expires (30 days
+   by default, at most a year), and the jobs then run in the cloud without
+   failing. The picker reports trouble as a warning annotation on the run's
+   summary page:
+   - *Runner picker could not list all runners*: a runner listing failed and
+     at least one job class found no Mac. The annotation names the cause and
+     the classes; renew the token when it says so (HTTP 401, 403 or 404). On
+     a timeout, a 5xx or another bad answer, check the token only if the
+     warning repeats. A token with only one of the two permissions fails one
+     listing on every run, so it warns whenever a class falls back, even if
+     the Mac is just offline.
+   - *RUNNER_STATUS_TOKEN expires soon* (or *has expired*): fewer than 14
+     days are left. A token without an expiry never warns.
+
+   To renew, create the token again with the same two permissions as
+   above (or regenerate it under *Settings → Developer settings → Personal
+   access tokens → Fine-grained tokens*) and run both `gh secret set`
+   commands.
+
 6. **Log `ci` out and in** (*One-time setup*, step 3): the moved runners'
    LaunchAgents were stopped and installed again under new names, and only
    `ci`'s login starts them (the script's closing message names them).
