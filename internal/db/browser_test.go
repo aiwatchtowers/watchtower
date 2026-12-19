@@ -419,7 +419,7 @@ func newBrowserCard(t *testing.T, d *DB) int64 {
 	return id
 }
 
-// A grant belongs to an ask or a card, exactly one (00245's CHECK).
+// A grant belongs to an ask or a card, exactly one (00246's CHECK).
 func TestBrowserGrantsV2_ExactlyOneOfAskOrAction(t *testing.T) {
 	d := openTestDB(t)
 	_, session, ask := newBrowserAsk(t, d)
@@ -454,7 +454,7 @@ func TestBrowserGrantsV2_ExactlyOneOfAskOrAction(t *testing.T) {
 // session's key with its server instance as the instance id, keeps its ask
 // and is ended (no live instance survives); an ended one keeps its end.
 func TestBrowserGrantsV2_UpgradeEndsOldRows(t *testing.T) {
-	raw := openRawDBAtVersion(t, 244)
+	raw := openRawDBAtVersion(t, 245)
 	_, err := raw.Exec(`PRAGMA foreign_keys = OFF`) // the seeded grants' asks are not seeded
 	require.NoError(t, err)
 	_, err = raw.Exec(`INSERT INTO browser_grants (ask_id, session_id, server_instance, domains, created_at, ended_at) VALUES
@@ -582,10 +582,10 @@ func TestEndBrowserGrantWithdrawingAction(t *testing.T) {
 	assert.True(t, ended(answered))
 }
 
-// The workbench switch is on for a workbench made before 00246 too, and
+// The workbench switch is on for a workbench made before 00247 too, and
 // follows SetAgentBrowser.
 func TestProjectsAgentBrowser_DefaultOnForExisting(t *testing.T) {
-	raw := openRawDBAtVersion(t, 245)
+	raw := openRawDBAtVersion(t, 246)
 	_, err := raw.Exec(`INSERT INTO projects (id, name, folder_path) VALUES (9, 'acme', '/tmp/acme-wb')`)
 	require.NoError(t, err)
 	applyNextMigration(t, raw)
@@ -696,7 +696,7 @@ func TestBrowserGrantsV2_Down(t *testing.T) {
 	require.NoError(t, d.InsertBrowserAudit(ctx, BrowserAuditRow{SessionID: session, Tool: "open", CreatedAt: at}))
 	require.NoError(t, d.InsertBrowserAudit(ctx, BrowserAuditRow{ConversationID: 5, Tool: "open", CreatedAt: at}))
 
-	require.NoError(t, gooseDownTo(d.DB, "migrations", 244))
+	require.NoError(t, gooseDownTo(d.DB, "migrations", 245))
 	var gotAsk, gotSession, ok int64
 	var instance string
 	require.NoError(t, d.QueryRow(`SELECT ask_id, session_id, server_instance FROM browser_grants`).Scan(&gotAsk, &gotSession, &instance))
@@ -712,7 +712,7 @@ func TestBrowserGrantsV2_Down(t *testing.T) {
 // The open question of a sign-in goes with its browser. Every other ask stays as
 // it was.
 func TestBrowserGrantsV2_UpgradeWithdrawsOpenAsks(t *testing.T) {
-	raw := openRawDBAtVersion(t, 244)
+	raw := openRawDBAtVersion(t, 245)
 	_, err := raw.Exec(`INSERT INTO projects (id, name, folder_path) VALUES (1, 'wb', '/tmp/wb')`)
 	require.NoError(t, err)
 	_, err = raw.Exec(`INSERT INTO owner_asks (id, project_id, kind, title, status, answer, answered_at) VALUES

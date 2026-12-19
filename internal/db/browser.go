@@ -205,7 +205,7 @@ func (db *DB) DeleteBrowserLogin(ctx context.Context, domain string) error {
 // CreatedAt use it.
 func BrowserStamp(t time.Time) string { return browserStamp(t) }
 
-// BrowserGrant is a browser grant (migration 00245): an owner ask of a
+// BrowserGrant is a browser grant (migration 00246): an owner ask of a
 // workbench session (AskID) or an agent_actions card of a chat (ActionID),
 // exactly one of them (0 = NULL), filed for one Desktop browser instance
 // (InstanceKey "session:N" / "chat:N", InstanceID its UUID), which alone

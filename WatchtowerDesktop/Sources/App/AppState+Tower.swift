@@ -125,16 +125,20 @@ extension AppState {
         syncPaused = hello.syncPaused
     }
 
-    /// The tray's Pause Sync: `sync.pause` (the daemon keeps running).
+    /// The tray's Pause Sync: `sync.pause` (the daemon keeps running). A
+    /// no-op while the key screen shows.
     func pauseSync() async {
+        guard databaseKeyFailure == nil else { return }
         await setSyncPaused(true)
     }
 
     /// The tray's Resume Sync: `sync.resume`, then Sync Now, since a resumed
-    /// daemon otherwise waits for its next poll tick.
+    /// daemon otherwise waits for its next poll tick. A no-op while the key
+    /// screen shows.
     func resumeSync() async {
+        guard databaseKeyFailure == nil else { return }
         guard await setSyncPaused(false) else { return }
-        await daemonManager.syncNow()
+        await traySyncNow()
     }
 
     /// Sends `sync.pause` or `sync.resume`; true when the tower said ok. A

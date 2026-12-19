@@ -95,6 +95,9 @@ CREATE INDEX IF NOT EXISTS idx_messages_user_id ON messages(user_id);
 CREATE INDEX IF NOT EXISTS idx_messages_thread ON messages(channel_id, thread_ts);
 CREATE INDEX IF NOT EXISTS idx_messages_ts_unix ON messages(ts_unix);
 CREATE INDEX IF NOT EXISTS idx_messages_channel_ts_unix ON messages(channel_id, ts_unix);
+-- Channel stats read it: live-message counts and latest times per channel and author, without the text (see 00245).
+-- ts, not ts_unix: a query reading a generated column never uses a covering index.
+CREATE INDEX IF NOT EXISTS idx_messages_channel_user_live ON messages(channel_id, user_id, ts) WHERE is_deleted = 0;
 -- Slack inbox detection reads synced_at, an unstamped 0 as the post time (see 00190).
 CREATE INDEX IF NOT EXISTS idx_messages_synced_at ON messages(CASE WHEN synced_at = 0 THEN ts_unix ELSE synced_at END);
 
@@ -2684,7 +2687,7 @@ CREATE TABLE IF NOT EXISTS projects (
     session_instructions TEXT NULL, -- the owner's instructions for sessions in this workbench; NULL = none (00137)
     target_procedure TEXT NULL, -- the owner's procedure for working a target in this workbench; NULL = none (00137)
     worktree_cleanup TEXT NULL CHECK (worktree_cleanup IS NULL OR worktree_cleanup IN ('remove_merged','caches_only','leave')), -- what happens to a finished session's worktree: remove_merged (remove it once merged, prune caches), caches_only (prune caches, keep the worktree), leave (touch nothing); NULL = remove_merged (00235)
-    agent_browser INTEGER NOT NULL DEFAULT 1 CHECK (agent_browser IN (0,1)) -- the workbench's agent browser switch; 1 = on, the default for existing workbenches too (00246)
+    agent_browser INTEGER NOT NULL DEFAULT 1 CHECK (agent_browser IN (0,1)) -- the workbench's agent browser switch; 1 = on, the default for existing workbenches too (00247)
 );
 
 -- The cache folders of a workbench's worktree cleanup (00235, #2987). One row
@@ -4483,7 +4486,7 @@ CREATE TABLE IF NOT EXISTS orchestrator_answers (
 CREATE UNIQUE INDEX IF NOT EXISTS idx_chat_conversations_orchestrator
     ON chat_conversations(context_id) WHERE context_type = 'orchestrator';
 
--- Agent browser grants (00230, rebuilt by 00245). A grant belongs to an
+-- Agent browser grants (00230, rebuilt by 00246). A grant belongs to an
 -- owner ask (a workbench session) or an agent_actions card (a chat), exactly
 -- one, and to one Desktop browser instance: instance_key 'session:N' or
 -- 'chat:N', instance_id the instance's UUID. Only the owner's answer grants
@@ -4530,7 +4533,7 @@ CREATE TABLE IF NOT EXISTS browser_logins (
 );
 
 -- One row per agent browser call: ids and sizes only, never page text
--- (00230, rebuilt by 00245). ok is NULL while the call runs (a killed CLI
+-- (00230, rebuilt by 00246). ok is NULL while the call runs (a killed CLI
 -- leaves it NULL: "unfinished"); conversation_id is a chat's call, NULL for a
 -- workbench session's.
 CREATE TABLE IF NOT EXISTS browser_audit (
@@ -4547,7 +4550,7 @@ CREATE TABLE IF NOT EXISTS browser_audit (
 CREATE INDEX IF NOT EXISTS idx_browser_audit_session ON browser_audit(session_id);
 CREATE INDEX IF NOT EXISTS idx_browser_audit_conversation ON browser_audit(conversation_id) WHERE conversation_id IS NOT NULL;
 
--- Agent browser in chats (00246): the workspace switch for chats bound to no
+-- Agent browser in chats (00247): the workspace switch for chats bound to no
 -- workbench (a bound chat follows projects.agent_browser). At most one row;
 -- no row = on. Writer: the CLI (`watchtower browser enable|disable --chats`).
 CREATE TABLE IF NOT EXISTS agent_browser_settings (

@@ -20,7 +20,7 @@
 - CLI exit codes: 0 ok, 2 fixable refusal (`no_grant`, `outside_grant`, `owner_wheel`), 3 Watchtower not running, 1 other.
 - Error codes (exact strings): `no_desktop bad_hello unknown_key off no_grant outside_grant owner_wheel timeout crashed closed bad_args failed`.
 - Exact copy: F1 "The agent browser runs inside the Watchtower app. Open Watchtower and try again."; F2 "Watchtower closed during the call; the page is gone."; F10 "the browser restarted; call browser_request again"; F12 "the Codex sandbox blocked the connection to Watchtower"; F21 "not answered within 15 minutes; ask again when needed"; §4 "run this from a Watchtower session or chat"; wheel "the owner is using the browser, try again later".
-- Migrations `00245_browser_grants_v2.sql` and `00246_projects_agent_browser.sql` — if upstream took these numbers before T1 lands, use the next free pair and change every mention in this plan's later tasks' commits only (the spec's numbers are names, not contracts).
+- Migrations `00246_browser_grants_v2.sql` and `00247_projects_agent_browser.sql` — if upstream took these numbers before T1 lands, use the next free pair and change every mention in this plan's later tasks' commits only (the spec's numbers are names, not contracts).
 - Text from a page is always wrapped by `wrapPage` (kept). Audit stores host only, never paths or page text.
 - Guard tests: only the changes listed in spec §16 (owner-approved with the spec, ask #2754). Any other guard test that fails → stop and ask the owner.
 - Public repo: example.com / example.net hosts in tests and fixtures; `scripts/leak-check.sh` before each commit.
@@ -61,7 +61,7 @@ Go lane (T1→T2→T8→T9/T10/T11→T12) and Swift lane (T3→T4/T5→T6→T7) 
 ### Task 1: Grants v2 and the switch column
 
 **Files:**
-- Create: `internal/db/migrations/00245_browser_grants_v2.sql`, `internal/db/migrations/00246_projects_agent_browser.sql` (also creates `agent_browser_settings`, the chat switch)
+- Create: `internal/db/migrations/00246_browser_grants_v2.sql`, `internal/db/migrations/00247_projects_agent_browser.sql` (also creates `agent_browser_settings`, the chat switch)
 - Modify: `internal/db/browser.go` (`BrowserGrant`, queries), `internal/db/schema.sql`, `internal/db/db_test.go` (`TestAllTablesExist` stays green), golden + `WatchtowerDesktop/Tests/Support/TestDatabase+Schema.swift` (regenerated)
 - Test: `internal/db/browser_test.go`
 
@@ -80,15 +80,15 @@ Go lane (T1→T2→T8→T9/T10/T11→T12) and Swift lane (T3→T4/T5→T6→T7) 
 
 - [ ] **Step 1: Write failing tests** in `internal/db/browser_test.go`:
   - `TestBrowserGrantsV2_ExactlyOneOfAskOrAction` — insert with both set and with neither → error (CHECK); with one → ok.
-  - `TestBrowserGrantsV2_UpgradeEndsOldRows` — apply migrations up to 00244, insert a v1 row (`server_instance='x'`, `session_id=7`), migrate → row has `instance_key='session:7'`, `instance_id='x'`, `ended_at<>''`, `ask_id` kept.
+  - `TestBrowserGrantsV2_UpgradeEndsOldRows` — apply migrations up to 00245, insert a v1 row (`server_instance='x'`, `session_id=7`), migrate → row has `instance_key='session:7'`, `instance_id='x'`, `ended_at<>''`, `ask_id` kept.
   - `TestBrowserGrants_FirstReaderWins` — two `SetBrowserGrantDecision` on one row → exactly one returns true; after `EndBrowserGrant` a set returns false (end wins, spec §15).
   - `TestBrowserGrants_PendingIsThisInstancesOpenRow` — guard (BROWSER-01): only the column/args rename, every assertion kept.
-  - `TestProjectsAgentBrowser_DefaultOnForExisting` — a project row created before 00246 reads `AgentBrowserEnabled == true`; `SetAgentBrowser(false)` then reads false.
+  - `TestProjectsAgentBrowser_DefaultOnForExisting` — a project row created before 00247 reads `AgentBrowserEnabled == true`; `SetAgentBrowser(false)` then reads false.
   - `TestAgentBrowserInChats_DefaultOnAndToggle` — empty table → true; `SetAgentBrowserInChats(false)` → false; twice → one row.
   - `TestChatSwitchFor_BoundFollowsWorkbenchOnly` — bound chat with chat switch off and workbench on → true; unbound chat → chat switch.
   - `TestBrowserAudit_ConversationAndUnfinished` — insert with `OK=nil`, `ConversationID=5`; read back nil and 5.
 - [ ] **Step 2:** `go test ./internal/db -run 'BrowserGrant|ProjectsAgentBrowser|BrowserAudit'` → FAIL (no columns).
-- [ ] **Step 3:** Write the two migrations. 00245 is a table rebuild: `-- +goose NO TRANSACTION`, `PRAGMA foreign_keys = OFF;`, one `StatementBegin` block `BEGIN IMMEDIATE; CREATE TABLE browser_grants_new … ; INSERT … SELECT …; DROP; RENAME; indexes; ALTER TABLE browser_audit ADD COLUMN conversation_id INTEGER; COMMIT;`, `PRAGMA foreign_keys = ON;` (follow `00150_builtin_automations.sql` and the `add-migration` skill). CHECK `(ask_id IS NULL) <> (action_id IS NULL)`; `cookie_source CHECK IN ('','logins','chrome','firefox','none')`. Index `(instance_key, ended_at)`. 00246: `ALTER TABLE projects ADD COLUMN agent_browser INTEGER NOT NULL DEFAULT 1 CHECK (agent_browser IN (0,1))`. Mirror into `schema.sql`; update the Go queries.
+- [ ] **Step 3:** Write the two migrations. 00246 is a table rebuild: `-- +goose NO TRANSACTION`, `PRAGMA foreign_keys = OFF;`, one `StatementBegin` block `BEGIN IMMEDIATE; CREATE TABLE browser_grants_new … ; INSERT … SELECT …; DROP; RENAME; indexes; ALTER TABLE browser_audit ADD COLUMN conversation_id INTEGER; COMMIT;`, `PRAGMA foreign_keys = ON;` (follow `00150_builtin_automations.sql` and the `add-migration` skill). CHECK `(ask_id IS NULL) <> (action_id IS NULL)`; `cookie_source CHECK IN ('','logins','chrome','firefox','none')`. Index `(instance_key, ended_at)`. 00247: `ALTER TABLE projects ADD COLUMN agent_browser INTEGER NOT NULL DEFAULT 1 CHECK (agent_browser IN (0,1))`. Mirror into `schema.sql`; update the Go queries.
 - [ ] **Step 4:** `go test ./internal/db/ -run 'TestSchemaGolden|TestDesktopTestSchema' -update`, then `go test ./internal/db` → PASS.
 - [ ] **Step 5:** Commit `feat(db): browser grants v2 and projects.agent_browser (#3215)`.
 

@@ -7,6 +7,7 @@
 //	interop write --path P [--key-hex H]
 //	interop read --path P [--key-hex H] --expect-table T
 //	interop versions
+//	interop dev-workspace --path P
 package main
 
 import (
@@ -17,8 +18,12 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 
+	"watchtower/internal/db"
+	"watchtower/internal/dbkey"
+	"watchtower/internal/dbkey/dbkeytest"
 	"watchtower/internal/sqlcipher"
 )
 
@@ -47,7 +52,7 @@ func main() {
 
 func run(args []string) (map[string]any, error) {
 	if len(args) == 0 {
-		return nil, errors.New("usage: interop write|read|versions [flags]")
+		return nil, errors.New("usage: interop write|read|versions|dev-workspace [flags]")
 	}
 	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
@@ -70,6 +75,11 @@ func run(args []string) (map[string]any, error) {
 			return nil, errors.New("read needs --path and --expect-table")
 		}
 		return read(*path, *keyHex, *table)
+	case "dev-workspace":
+		if *path == "" {
+			return nil, errors.New("dev-workspace needs --path")
+		}
+		return devWorkspace(*path)
 	default:
 		return nil, fmt.Errorf("unknown subcommand %q", args[0])
 	}
@@ -210,6 +220,31 @@ func read(path, keyHex, table string) (map[string]any, error) {
 		return nil, fmt.Errorf("integrity_check: %w", err)
 	}
 	return map[string]any{"table": table, "rows": rows, "fts_hits": hits, "integrity": check}, nil
+}
+
+// devWorkspace creates a new database at path the way an unentitled build's
+// db.Open does: a dev key store mints dbkey.dev and dbkey.json beside it, and
+// the file is encrypted under that key and migrated to the current schema.
+// The Desktop's keyed pool then opens it (DatabaseManagerKeyedTests).
+func devWorkspace(path string) (map[string]any, error) {
+	switch _, err := os.Stat(path); {
+	case err == nil:
+		return nil, fmt.Errorf("dev-workspace wants a new path: %s exists", path)
+	case !errors.Is(err, os.ErrNotExist):
+		return nil, err
+	}
+	store := dbkey.NewStore(dbkeytest.NoEntitlement())
+	defer db.SetKeySource(db.SetKeySource(store))
+	d, err := db.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	keyed := d.Keyed()
+	if err := d.Close(); err != nil {
+		return nil, fmt.Errorf("close: %w", err)
+	}
+	status := store.Status(filepath.Dir(path))
+	return map[string]any{"keyed": keyed, "kind": status.Kind, "key_id": status.KeyID}, nil
 }
 
 func inTx(d *sql.DB, fn func(*sql.Tx) error) error {

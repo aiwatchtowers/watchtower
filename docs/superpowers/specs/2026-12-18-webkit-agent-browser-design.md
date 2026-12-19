@@ -83,7 +83,7 @@ Threat model (S4): this stops an agent from using another session's browser by m
 
 ### 5.1 Data
 
-Migration `00245_browser_grants_v2.sql` rebuilds `browser_grants` (one transaction, per the CLAUDE.md rebuild rule):
+Migration `00246_browser_grants_v2.sql` rebuilds `browser_grants` (one transaction, per the CLAUDE.md rebuild rule):
 
 | column | meaning |
 |---|---|
@@ -98,7 +98,7 @@ Migration `00245_browser_grants_v2.sql` rebuilds `browser_grants` (one transacti
 | `cookie_source` TEXT DEFAULT '' CHECK IN ('', 'logins','chrome','firefox','none') | set once with `granted_domains` |
 | `created_at`, `granted_at`, `ended_at` | |
 
-CHECK: exactly one of `ask_id`, `action_id`. Old rows are copied with `ask_id` kept, `instance_key = 'session:'||session_id`, `instance_id = server_instance`, `ended_at` set (no live instance survives the upgrade). Migration `00246_projects_agent_browser.sql`: `projects.agent_browser INTEGER NOT NULL DEFAULT 1 CHECK IN (0,1)` (D11: on for existing workbenches too). `browser_logins`, `browser_audit`, `browser_sign_ins` stay. Mirror into `schema.sql`, `TestAllTablesExist`, golden and the Swift test schema.
+CHECK: exactly one of `ask_id`, `action_id`. Old rows are copied with `ask_id` kept, `instance_key = 'session:'||session_id`, `instance_id = server_instance`, `ended_at` set (no live instance survives the upgrade). Migration `00247_projects_agent_browser.sql`: `projects.agent_browser INTEGER NOT NULL DEFAULT 1 CHECK IN (0,1)` (D11: on for existing workbenches too). `browser_logins`, `browser_audit`, `browser_sign_ins` stay. Mirror into `schema.sql`, `TestAllTablesExist`, golden and the Swift test schema.
 
 ### 5.2 Flow
 
@@ -194,7 +194,7 @@ The chat inspector (`ChatInspectorContent`) gets a third mode, **Browser**, next
 
 ## 10. Audit (BROWSER-03)
 
-One `browser_audit` row per verb call, written by the CLI (the only writer): inserted before the call with `ok = NULL`, updated with `ok` and `bytes_out` after. A CLI killed mid-call, a browser closed under the call and an answer that did not come in time leave `ok = NULL`; `log` prints it as "unfinished". Columns unchanged except a nullable `conversation_id` (in 00245); host only, no paths or page text (kept). The owner's own clicks and typing in the panel are not audited (S7): the audit records what the agent did. A host the owner allows from the panel (§7.2) is audited (`tool = owner_allow`, Desktop writes that row).
+One `browser_audit` row per verb call, written by the CLI (the only writer): inserted before the call with `ok = NULL`, updated with `ok` and `bytes_out` after. A CLI killed mid-call, a browser closed under the call and an answer that did not come in time leave `ok = NULL`; `log` prints it as "unfinished". Columns unchanged except a nullable `conversation_id` (in 00246); host only, no paths or page text (kept). The owner's own clicks and typing in the panel are not audited (S7): the audit records what the agent did. A host the owner allows from the panel (§7.2) is audited (`tool = owner_allow`, Desktop writes that row).
 
 ## 11. The switch (D11, S2)
 
@@ -257,7 +257,7 @@ One `browser_audit` row per verb call, written by the CLI (the only writer): ins
 | `signin_domains` | Desktop only, owner's Allow in the panel (§7.2) | only on a granted, live row; the Go first-reader update cannot run on it (its guard needs `granted_at=''`); Stop vs Allow: both on the main actor, in order |
 | `ended_at` | Desktop only | end vs grant-set: the guard above makes an ended row never become granted; end wins |
 | owner answer | owner (Desktop, phone) | existing ask/card rules |
-| a sign-in's ask or card, open → settled | the owner's answer, Done/Cancel in the panel, Go (`login`: replaced or failed sign-in), Desktop with the grant's end, migration 00245 | each moves it only from open/pending: the first wins; an answer already given stays |
+| a sign-in's ask or card, open → settled | the owner's answer, Done/Cancel in the panel, Go (`login`: replaced or failed sign-in), Desktop with the grant's end, migration 00246 | each moves it only from open/pending: the first wins; an answer already given stays |
 | `browser_audit` | Go CLI only | none (own rows) |
 | `browser_logins` | Go CLI only (`login` Done) | two sign-ins for one host: last Done wins (upsert), as today |
 | `projects.agent_browser` | CLI `enable/disable` (Desktop toggle calls it) | last write wins; Desktop re-reads after its write |
