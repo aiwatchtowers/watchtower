@@ -10,12 +10,14 @@ import SwiftUI
 /// it goes only once it is as far away as a lazy stack drops a row's state anyway (`kept`). Each row outside costs a
 /// little at every step, so rows do not stay there longer.
 ///
-/// Outside, a row is laid out however far away the reader is. So with the reader `far` from the newest row all rows
-/// are in the lazy stack, which skips it. It comes out again once it is in view: its height is known then, and the
-/// text being read does not move.
+/// Outside, a row is laid out however far away the reader is. So with the reader `far` from the newest row, and no row
+/// outside near them, all rows are in the lazy stack, which skips them. The newest comes out again once it is in view:
+/// its height is known then, and the text being read does not move.
 @MainActor
 final class NewestRows {
-    /// More rows than this at once are a loaded page or a catch-up, not a talk: only the newest one stays outside.
+    /// This many new rows at once are a loaded page or a catch-up, not a talk: laying them all out would hold the app
+    /// up, so only the newest one stays outside, even if a row on screen is built anew. Rows that come one by one stay
+    /// while they are near, however many.
     static let most = 24
 
     /// How far off screen a row keeps its state, in view heights: on the Mac a lazy stack drops it at the edge, on
@@ -32,6 +34,8 @@ final class NewestRows {
     /// The oldest row outside the lazy stack, and the newest row it was chosen for.
     private var first: String?
     private var last: String?
+    /// The oldest row of all then: with the two above, it tells another chat from a newest row that went.
+    private var oldest: String?
     /// All rows are in the lazy stack.
     private var isAway = false
 
@@ -39,7 +43,9 @@ final class NewestRows {
     /// later the reader may have opened something in it, and coming out of the lazy stack would close it.
     func count(of ids: [String], at place: BottomUpPlace) -> Int {
         _ = place.returns.count
+        let before = first
         let count = count(of: ids, screensAway: place.screensAway)
+        if first != before { place.rowsWillChangePlaces() }
         place.awaitReturn(to: isAway ? ids.last : nil)
         return count
     }
@@ -48,28 +54,26 @@ final class NewestRows {
     /// row that is not laid out. Rows go into the lazy stack only with a new newest row, or all at once.
     func count(of ids: [String], screensAway: (String) -> CGFloat?) -> Int {
         guard let newest = ids.last else {
-            (first, last, isAway) = (nil, nil, false)
+            (first, last, oldest, isAway) = (nil, nil, nil, false)
             return 0
         }
-        // None of the rows drawn last time is left: another chat.
-        if let last, !ids.contains(last) { (first, isAway) = (nil, false) }
+        defer { (last, oldest) = (newest, ids.first) }
+        if last != nil, ![first, last, oldest].contains(where: { $0.map(ids.contains) ?? false }) {
+            (first, isAway) = (nil, false)
+        }
         if isAway {
-            guard screensAway(newest) == 0 else {
-                last = newest
-                return 0
-            }
+            guard screensAway(newest) == 0 else { return 0 }
             isAway = false
-        } else if let last, let away = screensAway(last), away > Self.far {
-            (first, self.last, isAway) = (nil, newest, true)
+        } else if let first, let last, (screensAway(last) ?? 0) > Self.far, (screensAway(first) ?? .infinity) > Self.kept {
+            (self.first, isAway) = (nil, true)
             return 0
         }
         var start = first.flatMap { ids.lastIndex(of: $0) } ?? ids.count - 1
-        if ids.count - start > Self.most { start = ids.count - 1 }
+        if let known = last.flatMap({ ids.lastIndex(of: $0) }), ids.count - 1 - known >= Self.most { start = ids.count - 1 }
         if newest != last {
             while start < ids.count - 1, (screensAway(ids[start]) ?? 0) > Self.kept { start += 1 }
         }
         first = ids[start]
-        last = newest
         return ids.count - start
     }
 }

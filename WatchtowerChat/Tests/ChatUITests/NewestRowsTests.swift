@@ -36,6 +36,29 @@ final class NewestRowsTests: XCTestCase {
         XCTAssertEqual(rows.count(of: ids(-40...6)) { _ in false }, 2, "nor does a page of older rows")
     }
 
+    func testRowsThatCameOneByOneStayWhileOnScreen() {
+        let rows = NewestRows()
+        for last in 5...40 { _ = rows.count(of: ids(1...last)) { _ in true } }
+        XCTAssertEqual(rows.count(of: ids(1...40)) { _ in true }, 36)
+    }
+
+    func testARowBeingReadStaysHoweverFarTheNewestOneIs() {
+        let rows = NewestRows()
+        _ = rows.count(of: ids(1...5)) { _ in true }
+        _ = rows.count(of: ids(1...6)) { _ in true }
+        XCTAssertEqual(rows.count(of: ids(1...6)) { $0 == "m5" ? 0 : 3 }, 2)
+        XCTAssertEqual(rows.count(of: ids(1...6)) { $0 == "m5" ? NewestRows.kept + 0.1 : 3 }, 0)
+    }
+
+    func testTheNewestRowReplacedIsNotAnotherChat() {
+        let rows = NewestRows()
+        _ = rows.count(of: ids(1...5)) { _ in true }
+        _ = rows.count(of: ids(1...6)) { _ in true }
+        XCTAssertEqual(rows.count(of: ids(1...5) + ["m7"]) { _ in true }, 2, "m5 stays outside")
+        _ = rows.count(of: ids(1...5) + ["m7"]) { _ in 3 }
+        XCTAssertEqual(rows.count(of: ids(1...5) + ["m8"]) { _ in nil }, 0, "far, and still the same chat")
+    }
+
     func testALongCatchUpAndAnotherChatStartAgain() {
         let rows = NewestRows()
         _ = rows.count(of: ids(1...5)) { _ in true }

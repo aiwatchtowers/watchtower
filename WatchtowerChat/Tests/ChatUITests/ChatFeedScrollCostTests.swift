@@ -218,7 +218,8 @@ final class ChatFeedScrollCostTests: XCTestCase {
                 source.messages = Self.messages(60)
                 let hosted = try open(LateFeed(source: source, context: context))
                 // In steps: a lazy stack lays out on the way, as it does under a wheel.
-                while hosted.fromEnd < up - 1 { scroll(hosted, to: min(up, hosted.fromEnd + 100)) }
+                for _ in 0..<100 where hosted.fromEnd < up - 1 { scroll(hosted, to: min(up, hosted.fromEnd + 100)) }
+                XCTAssertEqual(hosted.fromEnd, up, accuracy: 1, name)
                 for _ in 0..<60 { pump(hosted.window, hosted.view) }
                 let before = tops.onScreen(hosted.view.bounds.height, except: 60)
                 XCTAssertFalse(before.isEmpty, name)

@@ -1,4 +1,5 @@
 @testable import ChatUI
+import ChatWire
 import QuartzCore
 import SwiftUI
 import UIKit
@@ -52,11 +53,13 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
     }
 
     /// A feed on screen in a window of its own, closed by the test's teardown.
-    private func open(_ source: Source) throws -> UIScrollView {
+    private func open(_ source: Source) throws -> UIScrollView { try open(Feed(source: source)) }
+
+    private func open(_ view: some View) throws -> UIScrollView {
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
         let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: UIScreen.main.bounds)
         if let scene { window.frame = scene.screen.bounds }
-        window.rootViewController = UIHostingController(rootView: Feed(source: source))
+        window.rootViewController = UIHostingController(rootView: view)
         window.makeKeyAndVisible()
         addTeardownBlock { @MainActor in
             window.isHidden = true
@@ -190,6 +193,78 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
             for (id, frame) in before {
                 XCTAssertEqual(try XCTUnwrap(source.frames[id]).minY, frame.minY, accuracy: 1, "\(name): row \(id)")
             }
+        }
+    }
+
+    @Observable final class ChatSource {
+        var messages: [ChatFeed.Message] = []
+        /// Where the messages were last laid out, in the window.
+        @ObservationIgnored var frames: [Int64: CGRect] = [:]
+    }
+
+    private struct Chat: View {
+        let source: ChatSource
+        var body: some View {
+            var context = ChatFeedContext()
+            var follow = ChatFeedFollow(conversationID: 1)
+            follow.anchorsBottom = true
+            context.follow = follow
+            context.messageHeader = { [source] message in
+                AnyView(Color.blue.frame(height: 4)
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { source.frames[message.id] = $0 }
+                    .onDisappear { source.frames[message.id] = nil })
+            }
+            return ChatFeedView(messages: source.messages, context: context)
+        }
+    }
+
+    private static func message(_ id: Int64, lines: Int = 1) -> ChatFeed.Message {
+        ChatFeed.Message(id: id, role: "assistant", text: (1...lines).map { "Line \($0) of \(id)." }.joined(separator: "\n\n"),
+                         status: "complete", errorCode: nil, createdAt: Date(timeIntervalSince1970: 0), steps: [], parts: nil)
+    }
+
+    /// The chat feed keeps its newest rows outside the lazy stack (`NewestRows`): near its end and far from it the text
+    /// being read stays, whatever the newest rows do, and the way back ends at the newest one.
+    func testAChatThatGoesOnLeavesAReaderFurtherUpInPlace() throws {
+        for screens in [0.5, 1.5, 4] as [CGFloat] {
+            let name = "\(screens) screens up"
+            let base = (Int64(1)...80).map { Self.message($0) }
+            let source = ChatSource()
+            source.messages = base
+            let scroll = try open(Chat(source: source))
+            source.messages = base + [Self.message(81, lines: 6)]
+            turn()
+            let height = scroll.bounds.height
+            while scroll.contentOffset.y < height * screens - 1 {
+                let before = scroll.contentOffset.y
+                scroll.contentOffset.y = min(height * screens, before + 60)
+                turn(5)
+                guard scroll.contentOffset.y > before else { break }
+            }
+            turn()
+            XCTAssertEqual(scroll.contentOffset.y, height * screens, accuracy: 2, name)
+            let before = source.frames.filter { $0.value.minY > 100 && $0.value.maxY < height - 100 && $0.key < 80 }
+            XCTAssertGreaterThan(before.count, 2, name)
+            let steps: [[ChatFeed.Message]] = [
+                [Self.message(81, lines: 20)],
+                [Self.message(81, lines: 20), Self.message(82, lines: 3)],
+                [Self.message(81, lines: 20), Self.message(82, lines: 40)],
+                [Self.message(81, lines: 20), Self.message(82, lines: 40), Self.message(83)]
+            ]
+            for (index, newest) in steps.enumerated() {
+                source.messages = base + newest
+                turn()
+                for (id, frame) in before {
+                    XCTAssertEqual(source.frames[id]?.minY ?? .infinity, frame.minY, accuracy: 1,
+                                   "\(name), step \(index): message \(id)")
+                }
+            }
+            for _ in 0..<400 where scroll.contentOffset.y > 0 {
+                scroll.contentOffset.y = max(0, scroll.contentOffset.y - 60)
+                turn(3)
+            }
+            turn()
+            XCTAssertNotNil(source.frames[83], "\(name): the newest message is drawn")
         }
     }
 

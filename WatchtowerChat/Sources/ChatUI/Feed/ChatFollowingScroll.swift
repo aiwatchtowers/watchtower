@@ -236,8 +236,8 @@ struct ChatFollowingScroll: View {
         }
     }
 
-    private func jumpToEnd(_ proxy: ScrollViewProxy) {
-        box.place.willJump()
+    private func jumpToEnd(_ proxy: ScrollViewProxy, lasting seconds: TimeInterval = 0) {
+        box.place.willJump(lasting: seconds)
         proxy.scrollTo(Self.bottomID, anchor: .top)
     }
 
@@ -325,7 +325,8 @@ struct ChatFollowingScroll: View {
             Button {
                 box.tracker.repinToLatest()
                 sync()
-                withAnimation(Motion.panel) { jumpToEnd(proxy) }
+                // A little longer than the animation.
+                withAnimation(Motion.panel) { jumpToEnd(proxy, lasting: 0.3) }
             } label: {
                 Label(Self.jumpLabel, systemImage: "arrow.down")
                     .font(.caption.weight(.medium))

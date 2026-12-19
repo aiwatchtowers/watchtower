@@ -78,11 +78,22 @@ final class BottomUpPlace {
     /// The content's own space: an item's frame there changes with the layout, not with scrolling.
     static let contentSpace = "bottom-up-content"
 
-    /// One layout pass: the offset and the topmost item on screen before it, and what each item moved by.
-    private struct Pass {
+    /// The offset and the items on screen before a layout, the best one to hold first: the topmost with a name (a
+    /// message), then the topmost of the others (a button, a card).
+    private struct Place {
+        struct Item {
+            let id: ObjectIdentifier
+            let name: String?
+            let frame: CGRect
+        }
+
         let offset: CGFloat
-        let anchor: ObjectIdentifier?
-        let before: [ObjectIdentifier: CGRect]
+        let onScreen: [Item]
+    }
+
+    /// One layout pass: the place before it, and the offset that holds it.
+    private struct Pass {
+        let before: Place
         var target: CGFloat
     }
 
@@ -94,6 +105,7 @@ final class BottomUpPlace {
     private var pass: Pass?
     private var isMoving = false
     private var isJumping = false
+    private var jumps = 0
     private var afterPass: (() -> Void)?
 
     /// What a view may watch: it changes when the awaited item comes into view, not with every scroll.
@@ -157,6 +169,8 @@ final class BottomUpPlace {
         if frames[id] == nil { frames[id] = frame }
         if let name { named[name] = id }
         checkReturn()
+        // The lazy stack may build the rows on screen anew in the middle of a pass.
+        follow(id)
     }
 
     func itemDisappeared(_ id: ObjectIdentifier, name: String? = nil) {
@@ -174,21 +188,51 @@ final class BottomUpPlace {
         if pass == nil { openPass() }
         frames[id] = frame
         checkReturn()
-        guard let pass, id == pass.anchor, let old = pass.before[id], pass.offset > 1 else { return }
-        setTarget(max(0, pass.offset + frame.maxY - old.maxY))
+        follow(id)
+    }
+
+    private func placeNow(at offset: CGFloat) -> Place {
+        let edge = offset + viewHeight
+        let names = Dictionary(named.map { ($0.value, $0.key) }, uniquingKeysWith: { first, _ in first })
+        let onScreen = frames.filter { $0.value.minY < edge && $0.value.maxY > offset }
+            .map { Place.Item(id: $0.key, name: names[$0.key], frame: $0.value) }
+            .sorted { ($0.name != nil ? 1 : 0, $0.frame.minY) > ($1.name != nil ? 1 : 0, $1.frame.minY) }
+        return Place(offset: offset, onScreen: onScreen)
+    }
+
+    /// The item to hold: the first one still laid out, by the view it has now, and how far it went.
+    private func anchor(of place: Place) -> (id: ObjectIdentifier, moved: CGFloat)? {
+        for item in place.onScreen {
+            let id = item.name.flatMap { named[$0] } ?? item.id
+            if let frame = frames[id] { return (id, frame.maxY - item.frame.maxY) }
+        }
+        return nil
+    }
+
+    /// Moves the place with the item held, if that is `id` (nil: whichever it is). At the newest end it stays there.
+    private func follow(_ id: ObjectIdentifier? = nil) {
+        guard let before = pass?.before, before.offset > 1, let anchor = anchor(of: before) else { return }
+        if let id, id != anchor.id { return }
+        setTarget(max(0, before.offset + anchor.moved))
+    }
+
+    /// Rows are about to go into the lazy stack or come out of it. The stack moves the offset for them before any item
+    /// reports a new frame, and often none does: the content is the same.
+    func rowsWillChangePlaces() {
+        if pass == nil { openPass() }
     }
 
     private func openPass() {
         guard !isJumping, let offset else { return }
-        let edge = offset + viewHeight
-        let anchor = frames.filter { $0.value.minY < edge && $0.value.maxY > offset }.max { $0.value.minY < $1.value.minY }
-        pass = Pass(offset: offset, anchor: anchor?.key, before: frames, target: offset)
+        pass = Pass(before: placeNow(at: offset), target: offset)
         // The pass is over once the run loop comes round: the next event may be the reader's.
         DispatchQueue.main.async { [weak self] in self?.closePass() }
     }
 
     private func closePass() {
-        let moved = pass.map { $0.target != $0.offset } ?? false
+        // The item held last may have gone since.
+        follow()
+        let moved = pass.map { $0.target != $0.before.offset } ?? false
         pass = nil
         if moved { showOffset() }
         let work = afterPass
@@ -198,8 +242,10 @@ final class BottomUpPlace {
 
     /// SwiftUI does not see a move made inside its own layout: it would go on laying rows out for the old offset until
     /// the next scroll. A layout one point away and the move back, both before anything is drawn, show it the place.
+    /// That layout may bring the next change with it: the place moves by it too.
     private func showOffset() {
         guard let offset else { return }
+        let before = placeNow(at: offset)
         let wasJumping = isJumping
         isJumping = true
         defer { isJumping = wasJumping }
@@ -209,7 +255,9 @@ final class BottomUpPlace {
         #else
         scroll?.window?.layoutIfNeeded()
         #endif
-        move(to: offset)
+        let target = offset > 1 ? max(0, offset + (anchor(of: before)?.moved ?? 0)) : offset
+        shifted += target - offset
+        move(to: target)
     }
 
     /// Runs `work` now, or after the layout pass under way: in the middle of one the offset may be a passing value.
@@ -225,11 +273,15 @@ final class BottomUpPlace {
         move(to: target)
     }
 
-    /// The caller is about to scroll somewhere on purpose: for this turn of the run loop the offset is its own.
-    func willJump() {
+    /// The caller is about to scroll somewhere on purpose: for this turn of the run loop, or as long as the scroll's
+    /// animation lasts, the offset is its own.
+    func willJump(lasting seconds: TimeInterval = 0) {
         pass = nil
         isJumping = true
-        DispatchQueue.main.async { [weak self] in self?.isJumping = false }
+        jumps += 1
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self, jumps] in
+            if self?.jumps == jumps { self?.isJumping = false }
+        }
     }
 
     /// A move inside a pass is the lazy stack's: the reader's scrolling comes in a later turn, and a jump is announced.

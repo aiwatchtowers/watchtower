@@ -14,6 +14,9 @@ final class ChatFeedReaderPlaceTests: XCTestCase {
         var headerLines: [Line]?
         var focus: Int64?
         var conversation: Int64 = 1
+        var live: Int64?
+        var hasEarlier = false
+        var provisional: ChatFeedProvisional?
     }
 
     struct Line: Identifiable {
@@ -77,11 +80,14 @@ final class ChatFeedReaderPlaceTests: XCTestCase {
             if follows {
                 var follow = ChatFeedFollow(conversationID: source.conversation)
                 follow.anchorsBottom = true
+                follow.liveMessageID = source.live
                 context.follow = follow
             }
             if let footer = source.footer { context.footer = lines(footer) }
             if let header = source.headerLines { context.header = lines(header) }
             context.focusMessageID = source.focus
+            context.hasEarlier = source.hasEarlier
+            context.provisional = source.provisional
             context.messageHeader = { [frames] message in
                 AnyView(Marked(id: "m\(message.id)", frames: frames) { Built(id: "m\(message.id)", frames: frames) })
             }
@@ -347,17 +353,79 @@ final class ChatFeedReaderPlaceTests: XCTestCase {
         }
     }
 
+    /// A turn's start takes a following feed to its end, a new row a plain one.
     func testAJumpToTheEndFromFarShowsTheNewestRow() throws {
-        let base = Self.messages(1...199)
-        let feed = try open(follows: true, messages: base + [Self.reply(200, lines: 8)])
-        scroll(feed, up: 4_000)
-        feed.source.messages = base + [Self.reply(200, lines: 8)] + Self.messages(201...203)
-        settle()
-        for _ in 0..<5 where feed.fromEnd > 0 { step(feed, up: -feed.fromEnd) }
-        settle()
-        XCTAssertEqual(feed.fromEnd, 0, accuracy: 1)
-        let end = try XCTUnwrap(feed.top("m203"), "the newest row is drawn")
-        XCTAssertTrue((300...600).contains(end), "at \(end)")
+        for follows in [false, true] {
+            let base = Self.messages(1...199)
+            let feed = try open(follows: follows, messages: base + [Self.reply(200, lines: 8)])
+            scroll(feed, up: 4_000)
+            XCTAssertGreaterThan(feed.fromEnd, 3_000)
+            feed.source.messages += Self.messages(201...203)
+            feed.source.live = 203
+            settle()
+            XCTAssertEqual(feed.fromEnd, 0, accuracy: 1, "follows \(follows)")
+            let end = try XCTUnwrap(feed.top("m203"), "follows \(follows): the newest row is drawn")
+            XCTAssertTrue((300...600).contains(end), "follows \(follows): at \(end)")
+        }
+    }
+
+    /// A long reply under the reader's eyes keeps its state and place while the next one grows far below it.
+    func testAReplyBeingReadStaysAsItIsWhileTheNextOneGrowsFarBelow() throws {
+        for follows in [false, true] {
+            let base = Self.messages(1...38) + [Self.reply(39, lines: 40)]
+            let feed = try open(follows: follows, messages: base)
+            feed.source.messages = base + [Self.reply(40, lines: 3)]
+            settle()
+            scroll(feed, up: 300)
+            let top = try XCTUnwrap(feed.top("m39"))
+            for lines in stride(from: 20, through: 120, by: 20) {
+                feed.source.messages = base + [Self.reply(40, lines: lines)]
+                settle()
+                XCTAssertEqual(feed.top("m39") ?? .infinity, top, accuracy: 2, "follows \(follows), \(lines) lines")
+            }
+            XCTAssertGreaterThan(feed.fromEnd, 1_500, "the newest reply is far below")
+            // A new row takes a plain feed to its end.
+            for id in Int64(41)...44 where follows {
+                feed.source.messages.append(Self.reply(id, lines: 3))
+                settle()
+                XCTAssertEqual(feed.top("m39") ?? .infinity, top, accuracy: 2, "message \(id)")
+            }
+            XCTAssertEqual(feed.frames.built["m39"], 1, "follows \(follows): the reply being read was rebuilt")
+        }
+    }
+
+    /// An older page goes above the rows: they stay, and the "Load earlier" button over them moves up.
+    func testAnOlderPageLeavesTheRowsUnderTheButtonInPlace() throws {
+        for follows in [false, true] {
+            let feed = try open(follows: follows, messages: Self.messages(41...80))
+            feed.source.hasEarlier = true
+            settle()
+            let top = try XCTUnwrap(feed.scroll.documentView).frame.height - feed.scroll.contentView.bounds.height
+            scroll(feed, up: top)
+            let before = feed.frames.byID.filter { $0.value.minY > 20 && $0.value.minY < 550 }
+            XCTAssertTrue(before.keys.contains("m42"), "\(before.keys.sorted())")
+            feed.source.messages = Self.messages(1...80)
+            settle()
+            for (id, frame) in before {
+                XCTAssertEqual(feed.top(id) ?? .infinity, frame.minY, accuracy: 2, "follows \(follows), \(id)")
+            }
+        }
+    }
+
+    /// The owner sees what they sent, however much stands under it.
+    func testASendIsInViewOverATallFooter() throws {
+        for (footer, height) in [([Line(id: "card", height: 900)], 900), (nil, 0)] as [([Line]?, CGFloat)] {
+            let feed = try open(follows: false, messages: Self.messages(1...60), footer: footer)
+            feed.source.provisional = ChatFeedProvisional(
+                turn: ChatProvisionalTurn(clientKey: "k", text: "Sent", ownerMessageFloor: nil), caption: "Sending…"
+            )
+            settle()
+            if footer == nil {
+                XCTAssertEqual(feed.fromEnd, 0, accuracy: 1)
+            } else {
+                XCTAssertEqual(try XCTUnwrap(feed.top("card")), 600, accuracy: 60, "\(height) pt card under the bubble")
+            }
+        }
     }
 
     /// A focused message that came while the reader was far is one to jump to.
