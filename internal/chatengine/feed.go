@@ -95,6 +95,9 @@ func ReadFeed(ctx context.Context, d *db.DB, conv, before int64, now time.Time, 
 				if err != nil {
 					return err
 				}
+				if err := chatFeedHelpersTx(ctx, tx, out.Messages, meta.liveTurn()); err != nil {
+					return err
+				}
 				fillParts(out.Messages, FeedConversation{LiveSlackSince: meta.LiveSlackSince}, pageActions)
 				out.HasMore = at > PageSize
 			}
@@ -124,11 +127,22 @@ func ReadFeed(ctx context.Context, d *db.DB, conv, before int64, now time.Time, 
 		if err != nil {
 			return err
 		}
+		if err := chatFeedHelpersTx(ctx, tx, msgs, meta.liveTurn()); err != nil {
+			return err
+		}
 		fillParts(msgs, meta, actions)
 		out = Feed{Conversation: meta, Messages: msgs, HasMore: len(window) < len(path.nodes), Artifacts: artifacts, Actions: actions, openEdits: openEdits}
 		return nil
 	})
 	return out, err
+}
+
+// liveTurn is the turn of the conversation's live lease; "" with none.
+func (c FeedConversation) liveTurn() string {
+	if c.Lease == nil {
+		return ""
+	}
+	return c.Lease.TurnID
 }
 
 // fillParts builds every message's parts, last, so the live text and
@@ -281,6 +295,11 @@ type FeedMessage struct {
 	// (artifact_edit), at most maxEditedArtifacts. Not a part; absent from
 	// an engine one version behind.
 	EditedArtifacts []FeedEditedArtifact `json:"edited_artifacts,omitempty"`
+	// Helpers are the helpers this answer started, oldest first, at most
+	// maxFeedHelpers; HelpersMore counts the rest. Not a part, and never
+	// sent to the phone (WithoutHelpers).
+	Helpers     []FeedHelper `json:"helpers,omitempty"`
+	HelpersMore int          `json:"helpers_more,omitempty"`
 
 	turnID string
 	// liveSince is the conversation's live_slack_since, kept so a refit
@@ -291,6 +310,8 @@ type FeedMessage struct {
 	// has no knowledge mark (an Inbox Tune chat, ReadTuneFeed).
 	recorded bool
 	remember string
+	// helperSources are the sources its helpers read, for the sources part.
+	helperSources []chat.Source
 }
 
 type FeedArtifact struct {

@@ -208,6 +208,7 @@ final class RelayChatClientTests: XCTestCase {
             .manage(conversationID: 7, op: .discard, title: nil, projectID: nil),
             .warm(conversationID: 7, routing: nil),
             .retireSessions,
+            .chatHelper(conversationID: 7, helperID: 2, afterSeq: nil),
             .turn(ChatTurnRequest(conversationID: 7, mode: .continue, messageID: 3, text: "", clientKey: "k")),
             .shutdown
         ]
@@ -250,6 +251,7 @@ final class RelayChatClientTests: XCTestCase {
             .attachDiscard(conversationID: 7, attachmentID: 4),
             .warm(conversationID: 7, routing: nil),
             .retireSessions,
+            .chatHelper(conversationID: 7, helperID: 2, afterSeq: nil),
             .shutdown
         ]
         XCTAssertEqual(Set(samples.map(\.wireOp)), Set(relay.keys).union(notOnRelay), "one sample per engine op")
