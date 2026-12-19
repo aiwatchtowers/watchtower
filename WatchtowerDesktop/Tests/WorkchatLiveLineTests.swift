@@ -10,7 +10,8 @@ final class WorkchatLiveLineTests: XCTestCase {
     func testTheExistingCaptionSlotHasOneStableHeightInEveryState() {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let agent = SessionLiveAgent(ref: SessionFeedSubagent(toolUseID: "a", status: "running"))
-        let busy = LiveWorkSnapshot(observedAt: now, current: SessionLiveAction(tool: "Bash", summary: "go test", startedAt: now - 2), agents: [agent])
+        let busy = LiveWorkSnapshot(observedAt: now, current: SessionLiveAction(tool: "Bash", summary: "go test", startedAt: now - 2),
+                                    agents: [agent])
         for (working, loaded, snapshot, error) in [
             (false, false, nil as LiveWorkSnapshot?, nil as String?),
             (true, false, nil, nil),
@@ -18,15 +19,15 @@ final class WorkchatLiveLineTests: XCTestCase {
             (true, true, busy, "Activity unavailable")
         ] {
             let line = LiveWorkLine(snapshot: snapshot, error: error, loaded: loaded, working: working,
-                                        stateAt: nil, paneKey: "session-1", memory: WorkchatPaneMemory(),
-                                        onRetry: {}, onOpenAgent: { _ in }, referenceDate: now)
+                                    stateAt: nil, paneKey: "session-1", memory: WorkchatPaneMemory(),
+                                    onRetry: {}, onOpenAgent: { _ in }, referenceDate: now)
             XCTAssertEqual(ViewRenderProbe.fittingHeight(line, width: 340), ListLayout.lineMinHeight)
         }
     }
     func testIdleAndEndedRowKeepsTheSlotHeightWithDone() {
         let done = [SessionFeedSubagent(toolUseID: "d1", type: "Explore", status: "finished")]
         let line = LiveWorkLine(snapshot: nil, error: nil, loaded: false, working: false, stateAt: nil, done: done,
-                                    paneKey: "session-1", memory: WorkchatPaneMemory(), onRetry: {}, onOpenAgent: { _ in })
+                                paneKey: "session-1", memory: WorkchatPaneMemory(), onRetry: {}, onOpenAgent: { _ in })
         XCTAssertEqual(ViewRenderProbe.fittingHeight(line, width: 340), ListLayout.lineMinHeight)
     }
 

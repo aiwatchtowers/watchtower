@@ -58,7 +58,7 @@ enum WorkchatAgentsShotFixtures {
         var current = steps.last
         current?.more = 7
         return LiveWorkSnapshot(observedAt: now - 1, conversation: "conversation-1", startedAt: now - 72, current: current,
-                               agents: agents, agentsState: unknown ? "unknown" : "known", steps: steps)
+                                agents: agents, agentsState: unknown ? "unknown" : "known", steps: steps)
     }
 
     private static func agent(_ mock: WorkchatAgentsMock.Agent) -> SessionLiveAgent {
@@ -214,8 +214,8 @@ struct WorkchatAgentsRealShot: View {
 
     private var liveLine: some View {
         LiveWorkLine(snapshot: snapshot, error: nil, loaded: true, working: working, stateAt: now - 72, done: done,
-                         paneKey: WorkchatAgentsShotFixtures.paneKey, memory: memory, feedLoaded: feedLoaded,
-                         feedError: feedError, onRetry: {}, onOpenAgent: { _ in }, referenceDate: now)
+                     paneKey: WorkchatAgentsShotFixtures.paneKey, memory: memory, feedLoaded: feedLoaded,
+                     feedError: feedError, onRetry: {}, onOpenAgent: { _ in }, referenceDate: now)
     }
 
     private var feed: some View {

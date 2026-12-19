@@ -101,8 +101,8 @@ enum WorkchatPolishRealShotFixtures {
                                      description: "Codex verify round 3 #2188", status: "running"),
             startedAt: now - 41, canOpen: true)
         return LiveWorkSnapshot(observedAt: now - 1, conversation: "conversation-1", startedAt: now - seconds(WorkchatPolishCopy.turnClock),
-                               current: steps.last, agents: [agent], steps: steps,
-                               stepsMore: 41 - WorkchatPolishCopy.steps.count)
+                                current: steps.last, agents: [agent], steps: steps,
+                                stepsMore: 41 - WorkchatPolishCopy.steps.count)
     }
 
     static var entries: [SessionFeedEntry] {
@@ -175,11 +175,11 @@ struct WorkchatPolishRealShot: View {
             case .error: SessionChatErrorBlock(detail: WorkchatPolishCopy.errorDetail) {}
             }
             LiveWorkLine(snapshot: working ? WorkchatPolishRealShotFixtures.snapshot : nil, error: nil,
-                             loaded: true, working: working,
-                             stateAt: now - 72, done: [], paneKey: WorkchatPolishRealShotFixtures.paneKey,
-                             memory: memory, feedLoaded: state.pane != .loading,
-                             feedError: state.pane == .error ? WorkchatPolishCopy.errorDetail : nil,
-                             onRetry: {}, onOpenAgent: { _ in }, referenceDate: now)
+                         loaded: true, working: working,
+                         stateAt: now - 72, done: [], paneKey: WorkchatPolishRealShotFixtures.paneKey,
+                         memory: memory, feedLoaded: state.pane != .loading,
+                         feedError: state.pane == .error ? WorkchatPolishCopy.errorDetail : nil,
+                         onRetry: {}, onOpenAgent: { _ in }, referenceDate: now)
             Divider()
             WorkchatComposer(model: model, working: working)
         }

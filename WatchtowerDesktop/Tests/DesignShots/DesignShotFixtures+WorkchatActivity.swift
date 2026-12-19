@@ -142,10 +142,10 @@ struct WorkchatLiveProposalShot: View {
         let current = model == .busy || model == .overflow
             ? SessionLiveAction(tool: "Bash", summary: model.text, startedAt: fixtureNow - 12) : nil
         return LiveWorkSnapshot(observedAt: model == .stale ? fixtureNow - 18 : fixtureNow,
-                               startedAt: fixtureNow - 18,
-                               current: current,
-                               latest: model == .thinking ? SessionLiveAction(tool: "Read", summary: "Read SessionFeed.swift") : nil,
-                               agents: agents, agentsState: model.agentsBadge == "?" ? "unknown" : "known")
+                                startedAt: fixtureNow - 18,
+                                current: current,
+                                latest: model == .thinking ? SessionLiveAction(tool: "Read", summary: "Read SessionFeed.swift") : nil,
+                                agents: agents, agentsState: model.agentsBadge == "?" ? "unknown" : "known")
     }
 
     var body: some View {
@@ -194,9 +194,9 @@ struct WorkchatLiveProposalShot: View {
     @ViewBuilder private var statusLine: some View {
         if usesLiveImplementation {
             LiveWorkLine(snapshot: actualSnapshot, error: model == .error ? "Activity unavailable" : nil,
-                             loaded: !model.isLoading, working: !model.isEmpty, stateAt: fixtureNow - 2,
-                             paneKey: "shot", memory: WorkchatPaneMemory(),
-                             onRetry: {}, onOpenAgent: { _ in }, referenceDate: fixtureNow)
+                         loaded: !model.isLoading, working: !model.isEmpty, stateAt: fixtureNow - 2,
+                         paneKey: "shot", memory: WorkchatPaneMemory(),
+                         onRetry: {}, onOpenAgent: { _ in }, referenceDate: fixtureNow)
         } else {
         HStack(spacing: Spacing.compact) {
             if !model.text.isEmpty {

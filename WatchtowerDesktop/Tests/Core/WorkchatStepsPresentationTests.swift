@@ -18,7 +18,7 @@ final class WorkchatStepsPresentationTests: XCTestCase {
         observed: Date? = nil
     ) -> LiveWorkSnapshot {
         LiveWorkSnapshot(observedAt: observed ?? now, conversation: conversation, startedAt: now - 60, active: turnActive,
-                        steps: steps, stepsMore: more)
+                         steps: steps, stepsMore: more)
     }
     private func slot(_ live: LiveWorkSnapshot?, error: String? = nil, working: Bool = true) -> WorkchatLivePresentation.StepsSlot? {
         WorkchatLivePresentation.stepsSlot(snapshot: live, error: error, working: working, now: now)

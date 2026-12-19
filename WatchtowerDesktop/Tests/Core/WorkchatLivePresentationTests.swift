@@ -11,7 +11,7 @@ final class WorkchatLivePresentationTests: XCTestCase {
         active: Bool = true
     ) -> LiveWorkSnapshot {
         LiveWorkSnapshot(observedAt: now, startedAt: now - 60, active: active, current: current, latest: latest,
-                        agents: agents, agentsState: state)
+                         agents: agents, agentsState: state)
     }
     private func row(
         _ live: LiveWorkSnapshot?,

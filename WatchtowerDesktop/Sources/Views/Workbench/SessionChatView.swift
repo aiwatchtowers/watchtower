@@ -362,8 +362,9 @@ struct SessionChatView: View {
         let view = self, store = store, memory = vm.paneMemory, pane = paneKey
         return {
             Self.toggleSteps(memory: memory, pane: pane) {
-                WorkchatLivePresentation.stepsSlot(snapshot: view.activityHidden ? nil : store.live.map(LiveWorkSnapshot.init), error: store.liveError,
-                                                   working: view.busy, now: .now)
+                WorkchatLivePresentation.stepsSlot(
+                    snapshot: view.activityHidden ? nil : store.live.map(LiveWorkSnapshot.init), error: store.liveError,
+                    working: view.busy, now: .now)
             }
         }
     }
@@ -384,15 +385,15 @@ struct SessionChatView: View {
     /// step and the 👥 list.
     private func liveLine(working: Bool) -> some View {
         LiveWorkLine(snapshot: store.live.map(LiveWorkSnapshot.init), error: store.liveError,
-                         loaded: store.liveLoaded, working: working,
+                     loaded: store.liveLoaded, working: working,
                          // An approval (its card, or the state before the card is read) hides the step only.
-                         activityHidden: activityHidden,
-                         stateAt: SessionFeedEntry.parseDate(vm.sessionStatuses[sessionID]?.at),
-                         done: done, paneKey: paneKey, memory: vm.paneMemory,
-                         feedLoaded: store.feedLoaded, feedError: store.error,
-                         onRetry: { Task { await store.poller.refresh() } },
-                         onRetryList: { Task { await store.poller.refresh() } },
-                         onOpenAgent: { path.push($0) })
+                     activityHidden: activityHidden,
+                     stateAt: SessionFeedEntry.parseDate(vm.sessionStatuses[sessionID]?.at),
+                     done: done, paneKey: paneKey, memory: vm.paneMemory,
+                     feedLoaded: store.feedLoaded, feedError: store.error,
+                     onRetry: { Task { await store.poller.refresh() } },
+                     onRetryList: { Task { await store.poller.refresh() } },
+                     onOpenAgent: { path.push($0) })
     }
 
     /// One subagent in place of the feed: the path bar, its run, and the

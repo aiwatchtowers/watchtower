@@ -55,11 +55,11 @@ struct SessionChatSubagentView: View {
             // Always the row, empty or not: the run does not jump.
             // Nested subagents never enter the run; they are this screen's 👥 list.
             LiveWorkLine(snapshot: live.map(LiveWorkSnapshot.init), error: liveError, loaded: liveLoaded,
-                             working: currentStatus != "finished" && isActive(), stateAt: nil,
-                             done: WorkchatLivePresentation.done(from: entries), paneKey: paneKey, memory: memory,
-                             feedLoaded: !loading, feedError: error,
-                             onRetry: { refreshID = UUID() }, onRetryList: { refreshID = UUID() },
-                             onOpenAgent: onOpenSubagent)
+                         working: currentStatus != "finished" && isActive(), stateAt: nil,
+                         done: WorkchatLivePresentation.done(from: entries), paneKey: paneKey, memory: memory,
+                         feedLoaded: !loading, feedError: error,
+                         onRetry: { refreshID = UUID() }, onRetryList: { refreshID = UUID() },
+                         onOpenAgent: onOpenSubagent)
         }
             .task(id: SessionSubagentFollowKey(follow: followKey, retry: refreshID, parentToolUseID: parentToolUseID)) {
                 await store.followSubagent(
