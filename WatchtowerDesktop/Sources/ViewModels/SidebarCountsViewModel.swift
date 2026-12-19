@@ -1,10 +1,12 @@
 import Foundation
 import GRDB
+import os
 import WatchtowerCore
 
 @MainActor
 @Observable
 final class SidebarCountsViewModel {
+    nonisolated private static let log = Logger(subsystem: Constants.bundleID, category: "sidebar-counts")
     /// The owner-gated track counts (OWNER-01's
     /// `testOwner01GoogleOnlyInstallCountsTracks`). No sidebar badge reads
     /// them since the Tracks tab moved into the Inbox (C1; the root's Track
@@ -324,7 +326,9 @@ final class SidebarCountsViewModel {
                         recCount = 0
                     }
                 } catch {
-                    print("SidebarCounts recommendations count failed: \(error)")
+                    // A failed read (a damaged `messages_fts` among them)
+                    // zeroes only this badge; the log keeps it visible.
+                    Self.log.error("recommendations count failed: \(error.localizedDescription, privacy: .public)")
                     recCount = 0
                 }
 
