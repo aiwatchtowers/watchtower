@@ -125,6 +125,8 @@ All verbs print plain text (or `--json`), exit 0 on success, 2 on a refusal the 
 | `status [--workbench N]` | the switch, Desktop running, live instances and grants (no Node/Chrome checks any more) | |
 | `log --session N` / `--chat N` | the audit rows | |
 
+> **Amended after the live run (#3215, Task 14):** `open`, and an `act` that changed the page, also name the hosts outside the grant that the page's own styles and scripts come from (`Blocked: styles or scripts from <hosts> are outside the grant`, inside the page marker, at most 5 and "N more"); nothing more is let through.
+
 ### 6.1 Reading
 The vendored script is `playwright-core` 1.66's injected script (Apache-2.0, NOTICE kept), shipped as a Desktop resource, loaded by a document-start user script into the `agent` world for every frame of a granted origin, constructed as in the spike. `outline` is the spike's own outline (52 tokens on a login page vs 309 for aria). Refs are valid until the next navigation; a stale ref answers "ref gone, read again".
 

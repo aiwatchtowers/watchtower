@@ -643,13 +643,32 @@ func (c *call) replyInto(ctx context.Context, g db.BrowserGrant, cmd string, arg
 
 // place is where the page is.
 type place struct {
-	Title string `json:"title"`
-	URL   string `json:"url"`
+	// Blocked are the hosts outside the grant that the page takes its styles
+	// and scripts from; none from a Desktop that does not look.
+	Blocked []string `json:"blocked"`
+	Title   string   `json:"title"`
+	URL     string   `json:"url"`
 }
 
 func (p place) String() string {
-	return wrapPage(newNonce(), "Address: "+head(p.URL)+"\nTitle: "+head(p.Title)) +
+	return wrapPage(newNonce(), "Address: "+head(p.URL)+"\nTitle: "+head(p.Title)+p.blockedLine()) +
 		cutNote("address", p.URL) + cutNote("title", p.Title)
+}
+
+// maxBlockedHosts is how many blocked hosts an answer names.
+const maxBlockedHosts = 5
+
+// blockedLine names the first of p's blocked hosts; "" without one, so an
+// ordinary answer costs nothing more.
+func (p place) blockedLine() string {
+	if len(p.Blocked) == 0 {
+		return ""
+	}
+	names := strings.Join(p.Blocked[:min(len(p.Blocked), maxBlockedHosts)], ", ")
+	if more := len(p.Blocked) - maxBlockedHosts; more > 0 {
+		names += fmt.Sprintf(" and %d more", more)
+	}
+	return "\nBlocked: styles or scripts from " + names + " are outside the grant"
 }
 
 func (c *call) open(ctx context.Context, g db.BrowserGrant) (Result, error) {

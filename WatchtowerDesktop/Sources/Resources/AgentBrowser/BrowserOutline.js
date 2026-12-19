@@ -536,6 +536,20 @@ const quiet = start => {
   return { id, count: activity.count, quiet: performance.now() - activity.last };
 };
 
+// Where the page's own tags take styles and scripts from: origins, in the order of the
+// page. A page may have any number of tags, so it stops early.
+const sources = () => {
+  const origins = new Set();
+  let left = 5000;
+  for (const element of call(document, 'querySelectorAll', 'link[rel~="stylesheet" i][href], script[src]')) {
+    if (left-- === 0 || origins.size === 200) break;
+    const address = get(element, get(element, 'localName') === 'link' ? 'href' : 'src');
+    if (typeof address !== 'string' || !/^https?:/i.test(address)) continue;
+    try { origins.add(new URL(address).origin); } catch { /* not an address */ }
+  }
+  return { origins: [...origins] };
+};
+
 // The scripts of the agent that run. WebKit ends a call whose promise nothing
 // refers to any more, whenever it next collects garbage.
 const held = new Set();
@@ -544,6 +558,6 @@ const release = running => { held.delete(running); };
 
 Object.defineProperty(globalThis, '__wt', {
   value: Object.freeze({
-    ready: true, host: ownHost, parts, read, locate, focus, listen, keys, caretToEnd, select, quiet, hold, release
+    ready: true, host: ownHost, parts, read, locate, focus, listen, keys, caretToEnd, select, quiet, hold, release, sources
   })
 });

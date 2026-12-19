@@ -344,7 +344,33 @@ final class BrowserCommands: BrowserCommandHandler {
         }
         try checkPage(run)
         run.instance.facts.didOpen()
-        return .fields(address(run))
+        return .fields(await withBlocked(address(run), run))
+    }
+
+    /// `fields` with the hosts outside the grant that the page takes styles and scripts
+    /// from, when there are any.
+    private func withBlocked(_ fields: Fields, _ run: BrowserRun) async -> Fields {
+        let hosts = await blockedHosts(run)
+        guard !hosts.isEmpty else { return fields }
+        return fields.merging(["blocked": .array(hosts.map { .string($0) })]) { $1 }
+    }
+
+    /// What was asked for is done, so this fails nothing: a page that is busy, leaves or
+    /// closes meanwhile has no hosts to name.
+    private func blockedHosts(_ run: BrowserRun) async -> [String] {
+        let limit = min(.seconds(1), run.left - BrowserSettle.margin)
+        let page = run.boundary.loads.committed
+        guard limit > .zero, let found = try? await call("sources", [], run, limit: limit),
+              run.boundary.loads.committed == page, run.isOnGrantedPage else { return [] }
+        var hosts: [String] = []
+        for case let origin as String in found["origins"] as? [Any] ?? [] {
+            guard let url = URL(string: origin), !run.boundary.isGranted(url),
+                  // An address that no grant can have is no help to the agent.
+                  let host = url.host(percentEncoded: true).flatMap(BrowserDomain.normalized), host.utf8.count <= 253 else { continue }
+            let name = BrowserBoundary.hasOtherPort(url) ? "\(host):\(url.port ?? 0)" : host
+            if !hosts.contains(name) { hosts.append(name) }
+        }
+        return hosts
     }
 
     /// Of the page shown, after `checkPage`. The view may already have the address
@@ -510,7 +536,7 @@ final class BrowserCommands: BrowserCommandHandler {
         var fields = address(run)
         fields["changed"] = .bool(changed)
         fields["point"] = .object(["x": .double(point.x.rounded()), "y": .double(point.y.rounded())])
-        return .fields(fields)
+        return .fields(changed ? await withBlocked(fields, run) : fields)
     }
 
     /// Asked right before each event, with nothing to wait for in between: an event

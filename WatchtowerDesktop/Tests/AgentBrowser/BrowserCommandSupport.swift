@@ -32,6 +32,9 @@ struct CommandAnswer {
         return ((try? self["dialogs"]?.decoded(as: [Dialog].self)) ?? []).map { "\($0.kind): \($0.text)" }
     }
 
+    /// The hosts outside the grant the page takes its styles and scripts from.
+    var blocked: [String] { (try? self["blocked"]?.decoded(as: [String].self)) ?? [] }
+
     /// The whole answer: what an agent could read of it.
     var line: String { (try? BrowserWire.line(response)).flatMap { String(data: $0, encoding: .utf8) } ?? "" }
 }

@@ -538,10 +538,13 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
 
     /// Whether `url` names a port that is not its scheme's own. WebKit drops that
     /// one from an address, but `load` gets it as it was written.
-    private static func hasOtherPort(_ url: URL) -> Bool {
+    static func hasOtherPort(_ url: URL) -> Bool {
         guard let port = url.port else { return false }
         return port != (url.scheme?.lowercased() == "https" ? 443 : 80)
     }
+
+    /// Whether the grant itself has `url`, without what a sign-in adds.
+    func isGranted(_ url: URL) -> Bool { allows(url, for: .agent) }
 
     private func allows(_ url: URL, for starter: Starter) -> Bool {
         if url.absoluteString == "about:blank" { return true }
