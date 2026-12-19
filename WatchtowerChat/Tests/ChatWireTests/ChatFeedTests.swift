@@ -45,14 +45,14 @@ final class ChatFeedTests: XCTestCase {
     func testMessageHelpers() throws {
         let message = try decode(ChatFeed.Message.self, #"""
         {"id":7,"role":"assistant","text":"Done.","created_at":1,"helpers_more":2,"helpers":[
-        {"id":3,"tool_id":"t1","type":"Explore","description":"Read the notes","status":"running","started_at":5,
+        {"id":3,"tool_id":"t1","step":0,"type":"Explore","description":"Read the notes","status":"running","started_at":5,
         "action":"Read","steps":4,"rev":"4.3.0.0.running"},
         {"id":4,"tool_id":"t2","type":"Helper","description":"","status":"failed","started_at":5,"ended_at":6,"steps":0,
         "rev":"-1.0.0.0.failed","error":"it stopped"}]}
         """#)
         XCTAssertEqual(message.helpersMore, 2)
         XCTAssertEqual(message.helpers, [
-            .init(id: 3, toolID: "t1", type: "Explore", description: "Read the notes", status: "running",
+            .init(id: 3, toolID: "t1", step: 0, type: "Explore", description: "Read the notes", status: "running",
                   startedAt: Date(timeIntervalSince1970: 5), action: "Read", steps: 4, rev: "4.3.0.0.running"),
             .init(id: 4, toolID: "t2", type: "Helper", status: "failed", startedAt: Date(timeIntervalSince1970: 5),
                   endedAt: Date(timeIntervalSince1970: 6), rev: "-1.0.0.0.failed", error: "it stopped")

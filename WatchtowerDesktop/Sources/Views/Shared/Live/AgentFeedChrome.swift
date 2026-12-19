@@ -11,11 +11,16 @@ struct AgentFeedHeader: View {
 
     var body: some View {
         HStack(spacing: Spacing.compact) {
-            Button("‹ \(backTitle)", action: onBack)
+            Button(action: onBack) {
+                Text("‹ \(backTitle)").lineLimit(1).truncationMode(.tail).foregroundStyle(Color.accentColor)
+            }
+            .buttonStyle(.kitQuiet)
+            .help("Back to \(backTitle)")
+            .accessibilityLabel("Back to \(backTitle)")
             Text(title).fontWeight(.semibold).lineLimit(1).truncationMode(.tail)
             Spacer(minLength: Spacing.small)
             if !status.isEmpty {
-                Text(status).font(.caption).foregroundStyle(.secondary)
+                Text(status).font(.caption.monospacedDigit()).foregroundStyle(.secondary).fixedSize()
             }
         }
         .font(.callout)

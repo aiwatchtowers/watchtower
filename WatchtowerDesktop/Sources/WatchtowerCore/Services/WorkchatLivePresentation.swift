@@ -79,10 +79,19 @@ package enum WorkchatLivePresentation {
         package var subtitle: String { heading == title ? action : "\(title) · \(action)" }
     }
     package struct DoneRow: Equatable, Identifiable, Sendable {
+        package enum Outcome: Equatable, Sendable { case done, failed, stopped }
         package var ref: SessionFeedSubagent
         package var title: String
         package var subtitle: String
         package var id: String
+        /// Workchat's feed says only that a subagent ended; the big chat's helpers say how, and how long they worked.
+        package var outcome = Outcome.done
+        package var time: String?
+    }
+    /// The big chat's finished helpers (`ChatLiveWork.finished`): the rows and the title in place of "Done · N".
+    package struct FinishedHelpers: Equatable, Sendable {
+        package var title: String
+        package var rows: [DoneRow]
     }
     package struct AgentsList: Equatable, Sendable {
         package enum State: Equatable, Sendable { case ready, loading, error }

@@ -813,6 +813,7 @@ enum DesignShotCatalog {
             + SlackAdaptiveSyncShotFixtures.shots // Adaptive Slack sync, Statistics → Channels (#1709).
             + JiraBoardSearchShotFixtures.shots // Jira board search and filters (spec 2026-12-01 §2).
             + EditedArtifactShotFixtures.shots // Artifacts changed in passages (spec 2026-12-19-chat-finish).
+            + ChatHelperShotFixtures.shots // The chat's live line and its helpers (spec 2026-12-19-chat-finish §6).
             + CompactActionCardsShotFixtures.shots // Chat action cards as compact rows (spec 2026-12-06).
             + SlackPolicyShotFixtures.shots // Slack Developer Policy hygiene (#1769): People frames real, the rest design only.
             + PlanLimitsNoTokenShotFixtures.shots // Plan limits without a token spec (#1885), design only.
@@ -901,6 +902,7 @@ enum DesignShotFixtures {
         ReportProblemShotFixtures.cleanUp()
         ClosedAsksShotFixtures.cleanUp()
         EditedArtifactShotFixtures.cleanUp()
+        ChatHelperShotFixtures.cleanUp()
         ReviewQuestionsShotFixtures.cleanUp()
         WatchmanArmingShotFixture.cleanUp()
         WatchmanSessionShotFixtures.cleanUp()

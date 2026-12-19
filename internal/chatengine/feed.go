@@ -274,6 +274,8 @@ type FeedStep struct {
 	OK      *bool         `json:"ok,omitempty"`
 	Summary string        `json:"summary"`
 	Sources []chat.Source `json:"sources"`
+	// toolID is the call's id (linkHelperSteps); not on the wire.
+	toolID string
 }
 
 type FeedMessage struct {
@@ -609,7 +611,7 @@ func chatFeedAttachmentsTx(ctx context.Context, tx *sql.Tx, in string, args []an
 
 func chatFeedStepsTx(ctx context.Context, tx *sql.Tx, in string, args []any, byID map[int64]*FeedMessage) error {
 	//nolint:gosec // G202: in is "?,?,…" placeholders only
-	rows, err := tx.QueryContext(ctx, `SELECT message_id, name, ok, summary, sources_json FROM chat_turn_steps
+	rows, err := tx.QueryContext(ctx, `SELECT message_id, tool_id, name, ok, summary, sources_json FROM chat_turn_steps
 		WHERE message_id IN (`+in+`) ORDER BY message_id, seq, id`, args...)
 	if err != nil {
 		return fmt.Errorf("reading chat steps: %w", err)
@@ -622,7 +624,7 @@ func chatFeedStepsTx(ctx context.Context, tx *sql.Tx, in string, args []any, byI
 			ok      sql.NullBool
 			sources string
 		)
-		if err := rows.Scan(&msg, &s.Name, &ok, &s.Summary, &sources); err != nil {
+		if err := rows.Scan(&msg, &s.toolID, &s.Name, &ok, &s.Summary, &sources); err != nil {
 			return fmt.Errorf("reading chat steps: %w", err)
 		}
 		if ok.Valid {
@@ -680,7 +682,7 @@ func applyLiveText(msgs []FeedMessage, turnID, text string, steps []chatstore.St
 		m.setText(text)
 		m.Steps = make([]FeedStep, 0, len(steps))
 		for _, st := range steps {
-			s := FeedStep{Name: st.Name, Summary: st.Summary, Sources: st.Sources}
+			s := FeedStep{Name: st.Name, Summary: st.Summary, Sources: st.Sources, toolID: st.ToolID}
 			switch st.State {
 			case chatstore.StepSucceeded:
 				s.OK = boolPtr(true)

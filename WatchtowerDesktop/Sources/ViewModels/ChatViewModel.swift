@@ -103,6 +103,14 @@ final class ChatViewModel {
     private var preferredProvider: AIProvider { preferredProviderSource?() ?? configuredPreferred }
     @ObservationIgnored private var readingRoutingStatus = false
 
+    // MARK: Helpers
+
+    /// The helper whose feed stands in place of the chat's (spec 2026-12-19-chat-finish §6). In memory only: the app
+    /// opens on the chat.
+    private(set) var openedHelper: OpenedHelper?
+    /// What the owner opened on the live line: the answer's steps, the list's finished part.
+    let livePanes = WorkchatPaneMemory()
+
     // MARK: Inspector
 
     /// The reply being written that the panel's rows were last read for; nil with none.
@@ -418,6 +426,7 @@ final class ChatViewModel {
     /// makes the chat.
     func showLanding(inProject projectID: Int64? = nil) {
         if let draft = landingDraftID, conversationID == draft, composer.projectID == projectID {
+            closeHelper()
             // The landing's own draft in this project stays its draft.
             openProjectID = nil
             isOnLanding = true
@@ -436,6 +445,7 @@ final class ChatViewModel {
 
     /// A project page; its composer is the landing's, in this project.
     func openProject(_ id: Int64) {
+        closeHelper()
         let keepsDraft = conversationID != nil && conversationID == landingDraftID && composer.projectID == id
         if !keepsDraft {
             discardLandingDraft()
@@ -497,6 +507,7 @@ final class ChatViewModel {
     /// `followFocus`, run by the thread view whenever the loaded messages change) pages back until it is loaded.
     func open(_ hit: ChatSearch.Hit) {
         select(conversationID: hit.conversationID)
+        closeHelper()
         conversation.focusMessageID = hit.messageID
     }
 
@@ -756,6 +767,7 @@ final class ChatViewModel {
     /// models call it (`wire`), whichever view is on screen; a second call for the same change does nothing.
     func feedChanged() {
         let messages = conversation.messages
+        followOpenHelper(in: messages)
         let feed = SeenFeed(messages: messages, replyID: conversation.runningReply?.id, rows: actionFeed.rows,
                             panelKey: artifactPanel?.key, isEditing: artifactPanel?.isEditing == true)
         guard feed != seenFeed else {
@@ -861,6 +873,88 @@ final class ChatViewModel {
         }
     }
 
+    // MARK: - Helpers and the live line
+
+    var openHelperID: Int64? { openedHelper?.helper.id }
+
+    /// Shows the feed of a helper the loaded messages hold, from its step or from the live line's list.
+    func openHelper(_ id: Int64) {
+        guard let conversationID, openHelperID != id, let (message, helper) = Self.helper(id, in: conversation.messages) else { return }
+        closeHelper()
+        // Show may bring the same message into view again: only a change of the focus scrolls.
+        if conversation.focusMessageID == message.id { conversation.focusMessageID = nil }
+        let client = client
+        let feed = ChatHelperFeedModel(conversationID: conversationID, helperID: id) { after in
+            let op = ChatOperation.chatHelper(conversationID: conversationID, helperID: id, afterSeq: after)
+            guard case .applied(.helper(let page)) = try await client.send(op) else { throw HelperReadRefused() }
+            return page
+        }
+        openedHelper = OpenedHelper(helper: helper, messageID: message.id, feed: feed)
+        Task { await feed.refresh(rev: helper.rev) }
+    }
+
+    func closeHelper() {
+        guard let openedHelper else { return }
+        openedHelper.feed.close()
+        self.openedHelper = nil
+    }
+
+    /// **Show** on a helper that waits for the owner: back to the chat, at the reply that holds its approval card.
+    func showHelperApproval() {
+        guard let messageID = openedHelper?.messageID else { return }
+        closeHelper()
+        conversation.focusMessageID = messageID
+        requestComposerFocus()
+    }
+
+    /// Esc and ‹: closes the open helper, else the steps above the live line. False when neither was open.
+    @discardableResult
+    func closeHelperOrSteps() -> Bool {
+        if openedHelper != nil {
+            closeHelper()
+            requestComposerFocus()
+            return true
+        }
+        guard showsLiveSteps else { return false }
+        livePanes.toggleSteps(livePaneKey)
+        return true
+    }
+
+    /// Opening a helper or the steps is this answer's: the next one starts closed.
+    var livePaneKey: String { "chat-\(conversationID ?? 0)-\(liveMessages.last?.id ?? 0)" }
+
+    var showsLiveSteps: Bool { conversation.isTurnRunning && livePanes.stepsOpen(livePaneKey) }
+
+    /// The messages the live line speaks for. A turn's lease arrives before its messages: the newest answer is then
+    /// the one before it, and is over.
+    var liveMessages: [ChatFeed.Message] {
+        conversation.isTurnRunning && conversation.runningReply == nil && ChatLiveWork.reply(in: conversation.messages) != nil
+            ? [] : conversation.messages
+    }
+
+    /// Follows the open helper in the feed: a new `rev` reads its events, and its feed closes with its answer (the chat
+    /// or the answer is gone, or the answer was written again). An answer that only left the loaded page keeps it.
+    private func followOpenHelper(in messages: [ChatFeed.Message]) {
+        guard let opened = openedHelper else { return }
+        if conversation.isGone { return closeHelper() }
+        guard conversation.feed != nil else { return }
+        guard let (message, helper) = Self.helper(opened.helper.id, in: messages) else {
+            let slidOff = conversation.hasEarlier && (messages.first?.id ?? 0) > opened.messageID
+            if !slidOff { closeHelper() }
+            return
+        }
+        guard helper != opened.helper else { return }
+        openedHelper = OpenedHelper(helper: helper, messageID: message.id, feed: opened.feed)
+        Task { await opened.feed.refresh(rev: helper.rev) }
+    }
+
+    private static func helper(_ id: Int64, in messages: [ChatFeed.Message]) -> (ChatFeed.Message, ChatFeed.Helper)? {
+        for message in messages.reversed() {
+            if let helper = message.helpers.first(where: { $0.id == id }) { return (message, helper) }
+        }
+        return nil
+    }
+
     // MARK: - Private
 
     /// A queued message of chat `id` that came back after the chat was left: into its field when it is on screen
@@ -911,6 +1005,7 @@ final class ChatViewModel {
         composer.routing = id == nil ? routing : nil
         wire(next)
         next.start()
+        closeHelper()
         artifactPanel = nil
         sourcesPanel = nil
         dismissedArtifactKeys = []
@@ -936,6 +1031,7 @@ final class ChatViewModel {
         reviewedMessageID = messageID
         reviewedActionIDs = actionFeed.rows.filter { $0.turnID == turn }.map(\.id)
         isInspectorExpanded = false
+        closeHelper()
         conversation.focusMessageID = messageID
     }
 
@@ -991,9 +1087,20 @@ final class ChatViewModel {
             id: message.id, role: message.role, text: text, textCut: false, status: message.status,
             errorCode: message.errorCode, errorMessage: message.errorMessage, createdAt: message.createdAt,
             siblings: message.siblings, attachments: message.attachments, steps: message.steps, parts: parts,
-            editedArtifacts: message.editedArtifacts
+            editedArtifacts: message.editedArtifacts, helpers: message.helpers, helpersMore: message.helpersMore
         )
     }
+}
+
+extension ChatViewModel {
+    /// A helper on screen: as the feed last gave it, the message it belongs to, and its own feed.
+    struct OpenedHelper {
+        let helper: ChatFeed.Helper
+        let messageID: Int64
+        let feed: ChatHelperFeedModel
+    }
+
+    private struct HelperReadRefused: Error {}
 }
 
 /// The routing model's way back to the chat's current composer and refresh, without a strong cycle.

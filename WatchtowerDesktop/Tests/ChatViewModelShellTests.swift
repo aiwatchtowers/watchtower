@@ -363,7 +363,9 @@ final class ChatViewModelShellTests: XCTestCase {
                 errorMessage: "Timed out", createdAt: Date(timeIntervalSince1970: 1),
                 siblings: ChatFeed.Siblings(index: 1, count: 2, ids: [7, 8]),
                 attachments: [ChatFeed.Attachment(id: 5, name: "a.txt", mime: "text/plain", size: 1)],
-                steps: [ChatFeed.Step(name: "artifact_edit", outcome: .succeeded, summary: "Edit")], editedArtifacts: [edited]
+                steps: [ChatFeed.Step(name: "artifact_edit", outcome: .succeeded, summary: "Edit")], editedArtifacts: [edited],
+                helpers: [ChatFeed.Helper(id: 3, toolID: "a", status: "done", startedAt: Date(timeIntervalSince1970: 1))],
+                helpersMore: 2
             )
         }
         XCTAssertEqual(ChatViewModel.replacingText(of: message("cu", cut: true), with: "cut no more"),

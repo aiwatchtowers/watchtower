@@ -37,6 +37,10 @@ public struct ChatPartActions {
     /// Whether `openArtifact` shows a viewer that follows the artifact as it is written (the Mac main chat's panel):
     /// only then does a card still being written open. Everywhere else the viewer is a snapshot, so the card waits.
     public var followsLiveArtifacts = false
+    /// Opens the feed of the helper with this id, from the step that started it (the Mac main chat); nil: no step opens.
+    public var openHelper: ((Int64) -> Void)?
+    /// Whether a reply's steps stand as they are, oldest first, with no "Worked · N steps" fold (a helper's feed).
+    public var showsStepsInFull = false
 
     public init(
         sendFixedText: @escaping (String) -> Void = { _ in },

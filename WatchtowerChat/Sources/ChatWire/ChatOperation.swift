@@ -32,7 +32,8 @@ public enum ChatOperation: Sendable, Equatable {
     /// Mac only: a page of one helper's events. A tool step can change until it is settled (it has an `ok` and a
     /// name), so `afterSeq` is the lowest `seq` held as not settled, less one; with every step settled, the last page's
     /// `nextSeq`; nil = from the first event. Ask when the helper's `rev` changes. That rule is for a new read after a
-    /// `rev` change: while `hasMore` is true, continue from `nextSeq`.
+    /// `rev` change: while `hasMore` is true, continue from `nextSeq`, otherwise an unsettled step on the first page
+    /// asks for that page forever.
     case chatHelper(conversationID: Int64, helperID: Int64, afterSeq: Int64?)
 }
 
