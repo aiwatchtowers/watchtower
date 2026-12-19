@@ -8,7 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// channelUserLiveIndexSQL is the stored definition 00234 creates; the channel
+// channelUserLiveIndexSQL is the stored definition 00245 creates; the channel
 // stats queries pin their plans on this index name.
 const channelUserLiveIndexSQL = "CREATE INDEX idx_messages_channel_user_live ON messages(channel_id, user_id, ts_unix) WHERE is_deleted = 0"
 
@@ -20,7 +20,7 @@ func messagesSchemaRows(t *testing.T, d *DB) []string {
 		FROM sqlite_master WHERE tbl_name = 'messages' ORDER BY type, name`)
 }
 
-// TestMigration_ChannelUserLiveIndex pins 00234: after Open the partial
+// TestMigration_ChannelUserLiveIndex pins 00245: after Open the partial
 // covering index exists with its column list and WHERE clause, its Down
 // removes only that index, and a down/up cycle leaves the messages schema as
 // a fresh Open has it.
@@ -43,8 +43,8 @@ func TestMigration_ChannelUserLiveIndex(t *testing.T) {
 	assert.Equal(t, 1, partial, "the index must be partial (WHERE is_deleted = 0)")
 
 	// Down drops the index and nothing else on messages.
-	raw := openRawDBAtVersion(t, 234)
-	require.NoError(t, gooseDownTo(raw, "migrations", 233))
+	raw := openRawDBAtVersion(t, 245)
+	require.NoError(t, gooseDownTo(raw, "migrations", 244))
 	down := &DB{DB: raw}
 	assert.Zero(t, mfCount(t, raw, `SELECT COUNT(*) FROM sqlite_master
 		WHERE name = 'idx_messages_channel_user_live'`))
@@ -52,7 +52,7 @@ func TestMigration_ChannelUserLiveIndex(t *testing.T) {
 	afterDown := messagesSchemaRows(t, down)
 	assert.Len(t, afterDown, len(withIndex)-1, "Down must remove exactly one messages entry")
 
-	cycled := openAfterMigrationCycle(t, 234)
+	cycled := openAfterMigrationCycle(t, 245)
 	assert.Equal(t, withIndex, messagesSchemaRows(t, cycled),
-		"messages schema after 00234 down/up must match a fresh Open")
+		"messages schema after 00245 down/up must match a fresh Open")
 }
