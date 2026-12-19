@@ -3,10 +3,11 @@ import QuartzCore
 import SwiftUI
 import UIKit
 import XCTest
+@testable import WatchtowerMobile
 
 /// The phone's Workchat open on a real UIScrollView (#3118): the feed shows a placeholder that fits, then the session's
 /// chat arrives in one update and overflows; it must end at its bottom, not at the oldest message. Animations stay on,
-/// as on a phone; the hold runs on a test clock with a long window, so a slow simulator's layouts all fall inside it.
+/// as on a phone.
 @MainActor
 final class BottomAnchoredScrollPhoneTests: XCTestCase {
     @Observable final class Source {
@@ -20,24 +21,18 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
 
     private struct Feed: View {
         let source: Source
-        let seam: BottomHoldSeam
         var body: some View {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 12) {
-                    if source.ids.isEmpty { Text("Asking your Mac…") }
-                    ForEach(source.ids, id: \.self) { id in
-                        Text("Row \(id) " + String(repeating: "word ", count: (id % 9) * 8))
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { source.frames[id] = $0 }
-                    }
+            BubbleFeed {
+                ForEach(source.ids.reversed(), id: \.self) { id in
+                    Text("Row \(id) " + String(repeating: "word ", count: (id % 9) * 8))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { source.frames[id] = $0 }
+                        .bottomUpItem()
                 }
-                .padding()
-                .bottomAlignedInScroll()
+                if source.ids.isEmpty { Text("Asking your Mac…").bottomUpItem() }
             }
-            .bottomAnchoredScroll()
             .safeAreaInset(edge: .top, spacing: 0) { Color.clear.frame(height: source.barHeight) }
             .safeAreaInset(edge: .bottom, spacing: 0) { Color.clear.frame(height: source.composerHeight) }
-            .environment(\.bottomHoldSeam, seam)
         }
     }
 
@@ -54,17 +49,12 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
         }
     }
 
-    private func distanceFromBottom(_ scroll: UIScrollView) -> CGFloat {
-        let bottom = scroll.contentSize.height + scroll.adjustedContentInset.bottom - scroll.bounds.height
-        return bottom - scroll.contentOffset.y
-    }
-
     /// A feed on screen in a window of its own, closed by the test's teardown.
-    private func open(_ source: Source, _ seam: BottomHoldSeam) throws -> UIScrollView {
+    private func open(_ source: Source) throws -> UIScrollView {
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
         let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: UIScreen.main.bounds)
         if let scene { window.frame = scene.screen.bounds }
-        window.rootViewController = UIHostingController(rootView: Feed(source: source, seam: seam))
+        window.rootViewController = UIHostingController(rootView: Feed(source: source))
         window.makeKeyAndVisible()
         addTeardownBlock { @MainActor in
             window.isHidden = true
@@ -82,32 +72,89 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
             let source = Source()
             source.barHeight = bar
             source.composerHeight = composer
-            let scroll = try open(source, BottomHoldSeam(window: 600))
+            let scroll = try open(source)
             source.ids = [1, 2, 3]
             turn()
-            let insets = scroll.adjustedContentInset
-            XCTAssertGreaterThanOrEqual(insets.top, bar, "\(name): the bar insets the feed")
-            XCTAssertGreaterThanOrEqual(insets.bottom, composer, "\(name): the composer insets the feed")
-            let visible = scroll.convert(scroll.bounds, to: nil).inset(by: insets)
             XCTAssertEqual(source.frames.count, 3, name)
-            let gap = visible.maxY - (source.frames[3]?.maxY ?? 0)
-            XCTAssertGreaterThanOrEqual(gap, 0, "\(name): above the composer")
-            XCTAssertLessThan(gap, 40, "\(name): at the bottom, the column's padding below")
-            XCTAssertLessThanOrEqual(scroll.contentSize.height, visible.height + 0.5, "\(name): nothing to scroll")
+            try assertNewestRowAtTheBottom(name, source, scroll)
+            let insets = scroll.adjustedContentInset
+            XCTAssertLessThanOrEqual(scroll.contentSize.height + insets.top + insets.bottom, scroll.bounds.height + 0.5,
+                                     "\(name): nothing to scroll")
             XCTAssertEqual(scroll.contentOffset.y, -insets.top, accuracy: 1, "\(name): at rest")
         }
     }
 
     func testFeedThatJumpsFromAPlaceholderToALongChatEndsAtBottom() throws {
         let source = Source()
-        let seam = BottomHoldSeam(window: 600)
-        let scroll = try open(source, seam)
+        let scroll = try open(source)
         source.ids = Array(1...300)
         turn()
         XCTAssertGreaterThan(scroll.contentSize.height, scroll.bounds.height)
-        if #available(iOS 18, *) {
-            XCTAssertTrue(seam.held, "the hold put it at the bottom")
-        }
-        XCTAssertEqual(distanceFromBottom(scroll), 0, accuracy: 1, "offset \(scroll.contentOffset.y) of \(scroll.contentSize.height)")
+        try assertNewestRowAtTheBottom("overflowed", source, scroll)
     }
+
+    /// The part of the window the bars leave visible.
+    private func visible(_ source: Source, _ scroll: UIScrollView) throws -> CGRect {
+        let window = try XCTUnwrap(scroll.window)
+        return window.bounds.inset(by: window.safeAreaInsets)
+            .inset(by: UIEdgeInsets(top: source.barHeight, left: 0, bottom: source.composerHeight, right: 0))
+    }
+
+    private func assertNewestRowAtTheBottom(_ name: String, _ source: Source, _ scroll: UIScrollView,
+                                            line: UInt = #line) throws {
+        let newest = try XCTUnwrap(source.ids.last)
+        let frame = try XCTUnwrap(source.frames[newest], "\(name): row \(newest) is not laid out", line: line)
+        let gap = try visible(source, scroll).maxY - frame.maxY
+        XCTAssertGreaterThanOrEqual(gap, 0, "\(name): above the composer", line: line)
+        XCTAssertLessThan(gap, 40, "\(name): at the bottom", line: line)
+    }
+
+    /// The chat is there when the screen opens (a kept copy): it opens at its newest row, and stays there as rows
+    /// arrive and as the composer grows with the keyboard.
+    func testALoadedChatOpensAtItsNewestRowAndStaysThere() throws {
+        for (bar, composer) in [(0, 0), (60, 90)] as [(CGFloat, CGFloat)] {
+            let name = "bar \(bar), composer \(composer)"
+            let source = Source()
+            source.barHeight = bar
+            source.composerHeight = composer
+            source.ids = Array(1...200)
+            let scroll = try open(source)
+            try assertNewestRowAtTheBottom("\(name), opened", source, scroll)
+            for count in 201...215 {
+                source.ids = Array(1...count)
+                turn(20)
+                try assertNewestRowAtTheBottom("\(name), \(count) rows", source, scroll)
+            }
+            source.composerHeight = composer + 300
+            turn()
+            try assertNewestRowAtTheBottom("\(name), keyboard", source, scroll)
+            source.composerHeight = composer
+            turn()
+            try assertNewestRowAtTheBottom("\(name), keyboard gone", source, scroll)
+        }
+    }
+
+    /// Rows that arrive while the reader is further up leave the text they read where it was.
+    func testNewRowsLeaveAReaderFurtherUpInPlace() throws {
+        let source = Source()
+        source.ids = Array(1...200)
+        let scroll = try open(source)
+        for _ in 0..<15 {
+            scroll.contentOffset.y += Self.towardOlder * 60
+            turn(5)
+        }
+        turn()
+        let area = try visible(source, scroll)
+        let before = source.frames.filter { $0.value.minY > area.minY && $0.value.maxY < area.maxY }
+        XCTAssertGreaterThan(before.count, 3)
+        XCTAssertFalse(before.keys.contains(200), "the reader left the newest row")
+        source.ids = Array(1...210)
+        turn()
+        for (id, frame) in before {
+            XCTAssertEqual(try XCTUnwrap(source.frames[id]).minY, frame.minY, accuracy: 1, "row \(id)")
+        }
+    }
+
+    /// Which way the offset grows toward older rows.
+    private static let towardOlder: CGFloat = 1
 }

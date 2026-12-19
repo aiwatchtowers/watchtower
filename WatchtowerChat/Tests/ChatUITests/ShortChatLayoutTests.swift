@@ -97,14 +97,37 @@ final class ShortChatLayoutTests: XCTestCase {
         let view: NSView
         let scroll: NSScrollView
         let log: Log
+        /// A `ChatFeedView` is laid out from its newest end (`BottomUpScroll`): offset 0 is the end there.
+        let bottomUp: Bool
+        /// How far the view is from the newest end.
+        var fromEnd: CGFloat { bottomUp ? offset : bottomOffset - offset }
         var offset: CGFloat { scroll.contentView.bounds.origin.y }
         var bottomOffset: CGFloat { max(0, (scroll.documentView?.frame.height ?? 0) - scroll.contentView.bounds.height) }
 
         /// The measured rows that are in the scrolled content. After a switch or a removal macOS 26 goes on publishing
         /// the last frames of rows its lazy stack has dropped; they lie past the content's end and are not drawn.
         var rows: [CGRect] {
+            if bottomUp {
+                let top = log.viewport.maxY + offset - (scroll.documentView?.frame.height ?? 0)
+                return log.items.filter { $0.maxY > top }
+            }
             let end = log.viewport.minY + (scroll.documentView?.frame.height ?? 0) - offset
             return log.items.filter { $0.minY < end }
+        }
+
+        /// Where the text on screen is drawn, from the layers: rows that arrive outside the view can leave the
+        /// published frames (`rows`) short of rows that are on screen.
+        var drawnRows: [CGFloat] {
+            guard let root = view.layer, let document = scroll.documentView?.layer else { return [] }
+            var found: [CGFloat] = []
+            func walk(_ layer: CALayer) {
+                if let children = layer.sublayers, !children.isEmpty { return children.forEach(walk) }
+                let frame = layer.convert(layer.bounds, to: root)
+                // A layer taller than the view is the content's backing, not a row.
+                if frame.height > 4, frame.height < root.bounds.height, frame.intersects(root.bounds) { found.append(frame.minY) }
+            }
+            walk(document)
+            return found.sorted()
         }
     }
 
@@ -173,7 +196,7 @@ final class ShortChatLayoutTests: XCTestCase {
         window.contentView = view
         windows.append(window)
         pump(view)
-        return Hosted(view: view, scroll: try XCTUnwrap(scrollView(in: view)), log: log)
+        return Hosted(view: view, scroll: try XCTUnwrap(scrollView(in: view)), log: log, bottomUp: kind != .bare)
     }
 
     /// Changes a feed and fails when its layout does not settle: the passes are counted, not the time.
@@ -202,7 +225,7 @@ final class ShortChatLayoutTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(gap, -1, "\(name): the newest row is whole", line: line)
         XCTAssertLessThan(gap, 40, "\(name): the newest row is at the bottom", line: line)
         if feed.bottomOffset > 0 {
-            XCTAssertEqual(feed.offset, feed.bottomOffset, accuracy: kind == .following ? 13 : 1 + lowered,
+            XCTAssertEqual(feed.fromEnd, 0, accuracy: kind == .bare ? 1 + lowered : 1,
                            "\(name): scrolled to its end", line: line)
             let extent = (items.map(\.maxY).max() ?? 0) - (items.map(\.minY).min() ?? 0)
             XCTAssertGreaterThan(extent + 40, viewport.height, "\(name): only a chat that fills its view scrolls", line: line)
@@ -289,11 +312,9 @@ final class ShortChatLayoutTests: XCTestCase {
                 source.messages = Self.messages(count)
                 pump(feed.view, for: 0.05)
             }
-            // The following feed jumps to a marker above its column's bottom margin.
-            let margin: CGFloat = kind == .following ? 13 : 1
             func assertAtBottom(_ name: String, line: UInt = #line) {
                 XCTAssertGreaterThan(feed.bottomOffset, 0, "\(kind) \(name) overflows", line: line)
-                XCTAssertEqual(feed.offset, feed.bottomOffset, accuracy: margin, "\(kind) \(name)", line: line)
+                XCTAssertEqual(feed.fromEnd, 0, accuracy: 1, "\(kind) \(name)", line: line)
             }
             assertAtBottom("row by row")
             source.messages = Self.messages(80)
@@ -307,13 +328,19 @@ final class ShortChatLayoutTests: XCTestCase {
         source.messages = Self.messages(60)
         let feed = try open(.following, source)
         let clip = feed.scroll.contentView
-        clip.scroll(to: NSPoint(x: 0, y: clip.bounds.origin.y - 400))
+        clip.scroll(to: NSPoint(x: 0, y: clip.bounds.origin.y + 400))
         feed.scroll.reflectScrolledClipView(clip)
         pump(feed.view)
-        let readerAt = clip.bounds.origin.y
+        let before = feed.drawnRows
+        XCTAssertGreaterThan(before.count, 2)
         source.messages = Self.messages(70)
         pump(feed.view)
-        XCTAssertEqual(clip.bounds.origin.y, readerAt, accuracy: 1)
+        XCTAssertGreaterThan(feed.fromEnd, 400, "the new rows are below the reader")
+        let after = feed.drawnRows
+        XCTAssertEqual(after.count, before.count)
+        for (old, new) in zip(before, after) {
+            XCTAssertEqual(new, old, accuracy: 1, "the rows being read stay put")
+        }
     }
 
     /// The follow tracker still measures the real content, not the box that fills the view: a short chat has no
