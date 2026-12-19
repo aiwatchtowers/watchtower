@@ -51,7 +51,7 @@ struct ChatFeedBlankProbe: ViewModifier {
     /// Feeds the check its geometry and the newest count without invalidating the view.
     final class Box {
         var viewport: CGRect = .zero
-        var items: [CGRect] = []
+        let shown = ChatFeedShownItems()
         var messageCount = 0
         /// The trigger of the last check while the feed stayed on screen; nil after it left.
         var lastTrigger: Trigger?
@@ -85,7 +85,7 @@ struct ChatFeedBlankProbe: ViewModifier {
                     .onAppear { box.viewport = geo.frame(in: .global) }
                     .onChange(of: geo.frame(in: .global)) { _, frame in box.viewport = frame }
             })
-            .onPreferenceChange(ChatFeedItemFramesKey.self) { items in box.items = items.frames(of: itemsConversation) }
+            .modifier(ChatFeedItemsReader(shown: box.shown, conversation: itemsConversation))
             .onChange(of: messageCount, initial: true) { _, count in box.messageCount = count }
             .onAppActivation { activations += 1 }
             .onDisappear { box.lastTrigger = nil }
@@ -118,7 +118,7 @@ struct ChatFeedBlankProbe: ViewModifier {
             return
         }
         let report = Report(event: event, messageCount: box.messageCount, follows: follows,
-                            anchorsBottom: anchorsBottom, compact: compact, viewport: box.viewport, items: box.items)
+                            anchorsBottom: anchorsBottom, compact: compact, viewport: box.viewport, items: box.shown.frames)
         (hooks?.sink ?? ChatFeedBlankLog.write)(report)
     }
 
@@ -142,6 +142,35 @@ extension [ChatFeedItem] {
     /// conversation in the lazy stack, hidden, and they go on publishing: a blank feed would pass for a full one.
     func frames(of conversation: Int64?) -> [CGRect] {
         compactMap { $0.conversation == conversation ? $0.frame : nil }
+    }
+}
+
+/// What a blank check reads: the items last published, and the conversation on screen. They are matched when the check
+/// looks: a switch to a conversation that lays nothing out may publish nothing new.
+final class ChatFeedShownItems {
+    fileprivate var published: [ChatFeedItem] = []
+    fileprivate var conversation: Int64?
+
+    var frames: [CGRect] { published.frames(of: conversation) }
+}
+
+/// Keeps `shown` up to date with the items inside; `changed` runs after each change.
+struct ChatFeedItemsReader: ViewModifier {
+    let shown: ChatFeedShownItems
+    let conversation: Int64?
+    var changed: () -> Void = {}
+
+    func body(content: Content) -> some View {
+        content
+            .onPreferenceChange(ChatFeedItemFramesKey.self) { items in
+                shown.published = items
+                shown.conversation = conversation
+                changed()
+            }
+            .onChange(of: conversation, initial: true) { _, conversation in
+                shown.conversation = conversation
+                changed()
+            }
     }
 }
 

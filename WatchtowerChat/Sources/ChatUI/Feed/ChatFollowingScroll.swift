@@ -76,7 +76,7 @@ struct ChatFollowingScroll: View {
         var tracker = ChatFollowTracker()
         /// What the blank check reads: the viewport's and the laid-out items' global frames, the message count.
         var viewport: CGRect = .zero
-        var items: [CGRect] = []
+        let shown = ChatFeedShownItems()
         var messageCount = 0
         var blankCheck: Task<Void, Never>?
         var blankBudget = BlankRepairBudget()
@@ -132,10 +132,9 @@ struct ChatFollowingScroll: View {
                     )
                 }
                 .environment(\.chatFeedMeasuresItems, true)
-                .onPreferenceChange(ChatFeedItemFramesKey.self) { items in
-                    box.items = items.frames(of: context.shownConversationID)
+                .modifier(ChatFeedItemsReader(shown: box.shown, conversation: context.shownConversationID) {
                     scheduleBlankCheck(proxy: proxy)
-                }
+                })
                 .onChange(of: viewport.frame(in: .global), initial: true) { _, frame in
                     box.viewport = frame
                     scheduleBlankCheck(proxy: proxy)
@@ -267,7 +266,7 @@ struct ChatFollowingScroll: View {
 
     private var isBlankWhileFollowing: Bool {
         Self.isBlankWhileFollowing(following: box.tracker.following, messageCount: box.messageCount,
-                                   viewport: box.viewport, items: box.items)
+                                   viewport: box.viewport, items: box.shown.frames)
     }
 
     /// A following feed whose viewport shows none of its laid-out rows: a lazy stack's jump to the bottom by guessed
@@ -289,7 +288,7 @@ struct ChatFollowingScroll: View {
         let blank = isBlankWhileFollowing
         defer {
             blankHooks?.repairChecked?(.init(
-                following: box.tracker.following, viewport: box.viewport, items: box.items, blank: blank,
+                following: box.tracker.following, viewport: box.viewport, items: box.shown.frames, blank: blank,
                 pending: box.blankCheck != nil, canRepair: box.blankBudget.canRepair
             ))
         }
@@ -311,7 +310,7 @@ struct ChatFollowingScroll: View {
             jumpToEnd(proxy)
             let report = ChatFeedBlankProbe.Report(
                 event: .repaired, messageCount: box.messageCount, follows: true, anchorsBottom: follow.anchorsBottom,
-                compact: context.compact, viewport: box.viewport, items: box.items
+                compact: context.compact, viewport: box.viewport, items: box.shown.frames
             )
             (hooks?.sink ?? ChatFeedBlankLog.write)(report)
             // A jump that lands blank again changes nothing the checks watch: look once more.
