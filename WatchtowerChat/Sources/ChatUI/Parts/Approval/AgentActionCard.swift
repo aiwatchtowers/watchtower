@@ -206,6 +206,7 @@ public struct AgentActionCard: View {
     var editsSlack: Bool { Self.editsSlack(action, services: services) }
 
     static func statusLabel(for action: ChatAgentAction, sessionHolds: Bool) -> String {
+        if action.isInterrupted { return "Interrupted" }
         if action.tool == ConnectorCallProposal.tool {
             return ConnectorCallProposal.statusLabel(for: action, sessionHolds: sessionHolds)
         }
@@ -228,6 +229,10 @@ public struct AgentActionCard: View {
         default: .neutral
         }
     }
+
+    /// An edit of an artifact whose end is not known (`ChatAgentAction.isInterrupted`): nothing here can settle it, so
+    /// the card offers no action.
+    public static let interruptedLine = "Interrupted. Check the artifact's current version."
 
     public var body: some View {
         // One args decode per render for a connector card and for a built-in call's card.
@@ -275,6 +280,12 @@ public struct AgentActionCard: View {
             // A built-in card words its reason itself (`builtinLines`).
             if !isBuiltin, Self.showsReasonLine(action, presentation: presentation) {
                 Text(action.reason).font(.caption).foregroundStyle(.secondary).italic()
+            }
+            if action.isInterrupted {
+                Text(Self.interruptedLine)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("agentAction.interrupted")
             }
             outcome
             links

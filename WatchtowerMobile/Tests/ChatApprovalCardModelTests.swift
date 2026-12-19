@@ -43,6 +43,23 @@ final class ChatApprovalCardModelTests: XCTestCase {
         XCTAssertNil(model.state.line)
     }
 
+    /// An artifact edit the server calls interrupted offers nothing and is not "running", from its page's part and when
+    /// the card is rebuilt from the action.
+    func testAnInterruptedEditIsNotRunningAndOffersNothing() {
+        let stuck = ChatFeed.Action(id: 43, tool: "artifact_edit", title: "Edit an artifact", argsDisplay: "{}",
+                                    argsSHA256: "e5", status: "executing", interrupted: true)
+        let model = card(stuck)
+        XCTAssertEqual(model.line, "Interrupted. Check the artifact's current version.")
+        XCTAssertEqual(model.settledOffer, .none)
+        XCTAssertEqual(row(model), .none)
+        XCTAssertNil(model.state.line, "the card itself says it once")
+        let action = ChatAgentAction(payload: ChatApprovalPayload(action: stuck))
+        XCTAssertTrue(action.isInterrupted)
+        let running = card(ChatFeed.Action(id: 43, tool: "artifact_edit", title: "", argsDisplay: "{}", argsSHA256: "e5",
+                                           status: "executing"))
+        XCTAssertEqual(running.line, "Approved — running")
+    }
+
     func testWithoutTheGrantOrTheCapabilityTheCardSaysWhere() {
         XCTAssertEqual(row(card(Self.failed, permissions: false)), .note("Retry on the Mac"))
         XCTAssertEqual(row(card(Self.failed, retryDismiss: false)), .note("Retry on the Mac"), "an older hub")
@@ -172,6 +189,16 @@ final class ChatConversationApprovalTests: XCTestCase {
         XCTAssertNil(model.refusal)
         XCTAssertNil(model.state.gestureError)
         XCTAssertNil(model.state.line)
+    }
+
+    /// The card's state is rebuilt from the action it shows: the server's "interrupted" goes with it.
+    func testTheRebuiltCardKeepsInterrupted() {
+        let stuck = ChatAgentAction(payload: ChatApprovalPayload(
+            id: 43, tool: "artifact_edit", title: "", argsDisplay: "{}", argsSHA256: "e5", status: "approved", interrupted: true))
+        let model = center.client.approvalCard(stuck, permissions: true, host: .mac, retryDismiss: true)
+        XCTAssertTrue(model.payload.interrupted)
+        XCTAssertEqual(model.line, AgentActionCard.interruptedLine)
+        XCTAssertEqual(model.settledOffer, .none)
     }
 
     /// "Didn't confirm" holds until the feed moves: the same action as when the answer went keeps the button off; a

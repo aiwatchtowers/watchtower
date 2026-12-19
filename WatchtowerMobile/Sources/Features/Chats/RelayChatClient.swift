@@ -575,7 +575,7 @@ final class RelayChatClient: ChatClient {
         approvalCard(ChatApprovalPayload(id: action.id, tool: action.tool, title: "", argsDisplay: action.argsJSON,
                                          argsSHA256: action.argsSHA256, status: action.status, error: action.error,
                                          turnID: action.turnID, argsComplete: action.argsComplete,
-                                         dismissedAt: action.dismissedAt),
+                                         dismissedAt: action.dismissedAt, interrupted: action.isInterrupted),
                      permissions: permissions, host: host, retryDismiss: retryDismiss)
     }
 

@@ -529,6 +529,222 @@ final class ArtifactPanelModelTests: XCTestCase {
         XCTAssertNil(model.turnNote, "v3 is not on this branch")
     }
 
+    // MARK: - The artifact changed under the open editor
+
+    /// v1…v3 of the first answer's key by older messages, v4 by `m1`: the edit's base.
+    private func storeFourVersions() throws {
+        for content in ["one", "two", "three"] { try store(content, message: m1, edited: true) }
+        try store("four", message: m1)
+        XCTAssertEqual(try versionRows().map(\.version), [1, 2, 3, 4])
+    }
+
+    private func versionRows() throws -> [ChatArtifact] {
+        try dbQueue.read { try ChatArtifactQueries.versions($0, conversationID: conversationID, key: "q3") }
+    }
+
+    func testSaveMineAfterNewVersion() async throws {
+        try storeFourVersions()
+        let writer = DatabaseArtifactWriter(db: dbQueue)
+        let model = makeModel(writer: writer)
+        model.beginEdit()
+        model.editText = "four, mine"
+        try store("five", message: m2)
+        model.reload()
+        XCTAssertEqual(model.editConflict, .newVersion(5))
+        XCTAssertEqual(model.editConflict?.message, "v5 appeared while you were editing")
+        XCTAssertEqual(model.editConflict?.version, 5)
+        XCTAssertEqual(model.editText, "four, mine")
+        await model.saveEdit()
+        XCTAssertEqual(writer.calls, ["edit q3 v4"], "written over the version the edit began from")
+        XCTAssertFalse(model.isEditing)
+        XCTAssertNil(model.editConflict)
+        XCTAssertEqual(try versionRows().map(\.content), ["one", "two", "three", "four", "five", "four, mine"], "both are kept")
+        XCTAssertEqual(model.displayed?.content, "four, mine")
+    }
+
+    /// The owner kept the old text as it was: Save mine still writes it, as it says.
+    func testSaveMineWritesAnUntouchedText() async throws {
+        try storeFourVersions()
+        let model = ArtifactPanelModel(db: dbQueue, writer: DatabaseArtifactWriter(db: dbQueue), conversationID: conversationID, key: "q3")
+        model.beginEdit()
+        try store("five", message: m2)
+        model.reload()
+        await model.saveEdit()
+        XCTAssertFalse(model.isEditing)
+        XCTAssertEqual(model.displayed?.content, "four")
+        XCTAssertEqual(model.versions.last?.version, 6)
+    }
+
+    func testInPlaceChangeWhileEditingWarns() throws {
+        try storeFourVersions()
+        try store("five", message: m2)
+        let model = makeModel()
+        let base = try XCTUnwrap(model.versions.last)
+        model.beginEdit()
+        model.editText = "five, mine"
+        try store("five, changed", message: m2)
+        model.reload()
+        XCTAssertEqual(model.versions.last?.id, base.id, "the same row, another text")
+        XCTAssertEqual(model.editConflict, .changedInPlace(5))
+        XCTAssertEqual(model.editConflict?.message, "v5 was changed while you were editing")
+        XCTAssertEqual(model.editText, "five, mine")
+    }
+
+    /// Changed in place and then followed by a version: the line names the newest, which See opens.
+    func testANewVersionAfterAnInPlaceChangeIsTheOneNamed() throws {
+        try store("one", message: m1)
+        let model = makeModel()
+        model.beginEdit()
+        try store("one, changed", message: m1)
+        try store("two", message: m2)
+        model.reload()
+        XCTAssertEqual(model.editConflict, .newVersion(2))
+    }
+
+    func testSeeNewVersionKeepsDraft() throws {
+        try storeFourVersions()
+        let model = makeModel()
+        model.beginEdit()
+        let typed = "four, mine \u{00e9} e\u{0301}\r\n\t тест  \n"
+        model.editText = typed
+        try store("five", message: m2)
+        model.reload()
+        model.viewNewVersion()
+        XCTAssertTrue(model.isViewingOverDraft)
+        XCTAssertTrue(model.isEditing, "the edit is still open")
+        XCTAssertEqual(model.displayed?.content, "five")
+        XCTAssertEqual(model.versionLabel, "v5")
+        XCTAssertTrue(model.canComment, "the comments work on the version shown")
+        XCTAssertEqual(model.escapeAction, .ignore, "a stray key neither closes the panel nor drops the text")
+        model.beginEdit()
+        model.reload()
+        XCTAssertEqual(Array(model.editText.utf8), Array(typed.utf8))
+        model.backToEdit()
+        XCTAssertFalse(model.isViewingOverDraft)
+        XCTAssertTrue(model.isEditing)
+        XCTAssertEqual(Array(model.editText.utf8), Array(typed.utf8), "byte for byte")
+        XCTAssertEqual(model.editConflict, .newVersion(5), "the line stays until the owner decides")
+        XCTAssertFalse(model.canComment)
+    }
+
+    func testCancelWhileViewingNewVersion() throws {
+        try storeFourVersions()
+        let model = makeModel()
+        model.selectedVersion = 4
+        model.beginEdit()
+        model.editText = "four, mine"
+        try store("five", message: m2)
+        model.reload()
+        model.viewNewVersion()
+        model.cancelEdit()
+        XCTAssertFalse(model.isEditing)
+        XCTAssertFalse(model.isViewingOverDraft)
+        XCTAssertNil(model.editConflict)
+        XCTAssertEqual(model.editText, "")
+        XCTAssertEqual(model.displayed?.content, "five", "the new version, not the edit's old base")
+        XCTAssertEqual(model.escapeAction, .close)
+    }
+
+    func testNoWarningWithoutChange() throws {
+        try storeFourVersions()
+        let model = makeModel()
+        model.beginEdit()
+        model.editText = "mine"
+        model.reload()
+        XCTAssertNil(model.editConflict)
+        model.viewNewVersion()
+        XCTAssertFalse(model.isViewingOverDraft, "nothing new to see")
+    }
+
+    /// An edit begun on an older version does not warn about the newer ones the owner saw when they began.
+    func testAnEditOfAnOlderVersionWarnsOnlyOfWhatCameLater() throws {
+        try storeFourVersions()
+        let model = makeModel()
+        model.selectedVersion = 2
+        model.beginEdit()
+        model.reload()
+        XCTAssertNil(model.editConflict)
+        try store("five", message: m2)
+        model.reload()
+        XCTAssertEqual(model.editConflict, .newVersion(5))
+        model.viewNewVersion()
+        XCTAssertEqual(model.displayed?.content, "five", "not the chosen v2")
+    }
+
+    /// A version that changes again while the owner looks at it: the line and the view follow, the text stays.
+    func testAnotherChangeWhileViewingKeepsTheDraft() throws {
+        try storeFourVersions()
+        let model = makeModel()
+        model.beginEdit()
+        model.editText = "mine"
+        try store("five", message: m2)
+        model.reload()
+        model.viewNewVersion()
+        model.applyStreaming([doc("six, half", complete: false)])
+        XCTAssertEqual(model.displayed?.content, "five")
+        try store("six", message: m2, edited: true)
+        model.turnFinished()
+        XCTAssertEqual(model.editConflict, .newVersion(6))
+        XCTAssertEqual(model.displayed?.content, "six")
+        XCTAssertTrue(model.isViewingOverDraft)
+        model.backToEdit()
+        XCTAssertEqual(model.editText, "mine")
+    }
+
+    /// The owner's own save never warns, also when they typed on while it was written; a version that landed first does
+    /// not vanish, and one that lands later still warns.
+    func testTheOwnersOwnSaveIsNoConflict() async throws {
+        try store("one", message: m1)
+        let writer = DatabaseArtifactWriter(db: dbQueue)
+        let model = makeModel(writer: writer)
+        model.beginEdit()
+        model.editText = "mine"
+        writer.beforeWrite = { model.editText = "mine, and more" }
+        await model.saveEdit()
+        XCTAssertTrue(model.isEditing)
+        XCTAssertNil(model.editConflict)
+        model.reload()
+        XCTAssertNil(model.editConflict)
+        XCTAssertEqual(model.editText, "mine, and more")
+        try store("three", message: m2)
+        model.reload()
+        XCTAssertEqual(model.editConflict, .newVersion(3))
+    }
+
+    /// A failed save keeps the line and the text.
+    func testAFailedSaveMineKeepsTheWarningAndTheText() async throws {
+        try storeFourVersions()
+        let writer = DatabaseArtifactWriter(db: dbQueue)
+        let model = makeModel(writer: writer)
+        model.beginEdit()
+        model.editText = "mine"
+        try store("five", message: m2)
+        model.reload()
+        try await dbQueue.write { try $0.execute(sql: "ALTER TABLE chat_artifacts RENAME TO gone") }
+        await model.saveEdit()
+        XCTAssertEqual(model.editText, "mine")
+        XCTAssertTrue(model.isEditing)
+        XCTAssertEqual(model.editConflict, .newVersion(5))
+        XCTAssertNotNil(model.errorMessage)
+    }
+
+    /// Another answer shown meanwhile does not hold the base: nothing changed under the edit, and the warning of the
+    /// first answer comes back with it.
+    func testAnotherAnswerIsNoConflict() async throws {
+        let (first, second) = try await storeTwoAnswers()
+        let model = makeModel()
+        model.beginEdit()
+        model.editText = "mine"
+        XCTAssertNil(model.editConflict)
+        try show(first)
+        model.reload()
+        XCTAssertNil(model.editConflict, "v1 is older than the base, not a change of it")
+        try show(second)
+        model.reload()
+        XCTAssertNil(model.editConflict)
+        XCTAssertEqual(model.editText, "mine")
+    }
+
     func testKeyToAutoOpen() {
         let writing = doc("x", complete: false)
         XCTAssertEqual(ArtifactPanelModel.keyToAutoOpen(drafts: [writing], currentKey: nil, dismissedKeys: []), "q3")

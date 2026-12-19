@@ -97,8 +97,10 @@ final class ChatViewModelShellTests: XCTestCase {
         TestDatabase.cleanup(path: path)
     }
 
-    private func feed(_ id: Int64, messages: [ChatFeed.Message] = []) -> ChatFeed {
-        ChatFeed(conversation: ChatFeed.Conversation(id: id, title: "Plan"), messages: messages)
+    /// `running`: a turn holds the conversation's lease.
+    private func feed(_ id: Int64, messages: [ChatFeed.Message] = [], running: Bool = false) -> ChatFeed {
+        let lease = running ? ChatFeed.Lease(owner: "hub", turnID: "t1") : nil
+        return ChatFeed(conversation: ChatFeed.Conversation(id: id, title: "Plan", lease: lease), messages: messages)
     }
 
     /// ⌘/: the turn carries the current-screen block, and the stored text is the typed text alone.
@@ -374,17 +376,17 @@ final class ChatViewModelShellTests: XCTestCase {
         vm.select(conversationID: 4)
         func writing(_ body: String, cut: Bool = false) -> ChatFeed.Message {
             ChatFeed.Message(id: 7, role: "assistant", text: ":::artifact key=\"page\" kind=\"html\" title=\"Page\"\n\(body)",
-                             textCut: cut, status: ChatMessageStatus.pending, createdAt: Date())
+                             textCut: cut, status: ChatMessageStatus.partial, createdAt: Date())
         }
-        vm.conversation.store.apply(.snapshot(feed(4, messages: [writing("<html>")])))
+        vm.conversation.store.apply(.snapshot(feed(4, messages: [writing("<html>")], running: true)))
         vm.feedChanged()
         XCTAssertEqual(vm.artifactPanel?.key, "page")
         XCTAssertEqual(vm.artifactPanel?.writing?.placeholderTitle, "Writing Page…")
-        vm.conversation.store.apply(.snapshot(feed(4, messages: [writing("<html><body>", cut: true)])))
+        vm.conversation.store.apply(.snapshot(feed(4, messages: [writing("<html><body>", cut: true)], running: true)))
         vm.feedChanged()
         XCTAssertEqual(vm.artifactPanel?.liveTextCut, true, "the message's textCut reaches the panel")
         vm.closeArtifactPanel()
-        vm.conversation.store.apply(.snapshot(feed(4, messages: [writing("<html><body><p>more", cut: true)])))
+        vm.conversation.store.apply(.snapshot(feed(4, messages: [writing("<html><body><p>more", cut: true)], running: true)))
         vm.feedChanged()
         XCTAssertNil(vm.artifactPanel, "closed during the turn: the next update does not reopen it")
         vm.openArtifact(key: "page")
@@ -397,13 +399,13 @@ final class ChatViewModelShellTests: XCTestCase {
     func testANewTurnEndsThePanelsOldTurnFirst() throws {
         vm.select(conversationID: 4)
         let open = ":::artifact key=\"page\" kind=\"html\" title=\"Page\"\n<html>"
-        let first = ChatFeed.Message(id: 7, role: "assistant", text: open, status: ChatMessageStatus.pending, createdAt: Date())
-        vm.conversation.store.apply(.snapshot(feed(4, messages: [first])))
+        let first = ChatFeed.Message(id: 7, role: "assistant", text: open, status: ChatMessageStatus.partial, createdAt: Date())
+        vm.conversation.store.apply(.snapshot(feed(4, messages: [first], running: true)))
         vm.feedChanged()
         XCTAssertEqual(vm.artifactPanel?.liveMessageID, 7)
         let failed = ChatFeed.Message(id: 7, role: "assistant", text: open, status: ChatMessageStatus.error, createdAt: Date())
-        let next = ChatFeed.Message(id: 9, role: "assistant", text: "Thinking", status: ChatMessageStatus.pending, createdAt: Date())
-        vm.conversation.store.apply(.snapshot(feed(4, messages: [failed, next])))
+        let next = ChatFeed.Message(id: 9, role: "assistant", text: "Thinking", status: ChatMessageStatus.partial, createdAt: Date())
+        vm.conversation.store.apply(.snapshot(feed(4, messages: [failed, next], running: true)))
         vm.feedChanged()
         XCTAssertNil(vm.artifactPanel?.liveDraft, "the old turn's draft is gone")
         XCTAssertEqual(vm.artifactPanel?.turnNote, .failedFirst(title: "Page"), "ended with the old reply's status")
@@ -436,8 +438,8 @@ final class ChatViewModelShellTests: XCTestCase {
             return second
         }
         func stream(_ text: String) {
-            let reply = ChatFeed.Message(id: second, role: "assistant", text: text, status: ChatMessageStatus.pending, createdAt: Date())
-            vm.conversation.store.apply(.snapshot(feed(chat, messages: [reply])))
+            let reply = ChatFeed.Message(id: second, role: "assistant", text: text, status: ChatMessageStatus.partial, createdAt: Date())
+            vm.conversation.store.apply(.snapshot(feed(chat, messages: [reply], running: true)))
             vm.feedChanged()
         }
         stream("Thinking")
@@ -446,6 +448,61 @@ final class ChatViewModelShellTests: XCTestCase {
         try pool.write { try ChatTreeQueries.setActiveLeaf($0, conversationID: chat, messageID: ids[1]) }
         stream("Thinking on")
         XCTAssertEqual(vm.artifactPanel?.displayed?.content, "shared", "the same reply's next update reads nothing")
+    }
+
+    /// `artifact_edit` writes mid-answer, with no block in the text: the open panel reads the rows when the running reply
+    /// shows another edit of its key, so Open on the card shows that version and an open editor warns before the end.
+    /// It never opens the panel.
+    func testAnEditOfTheRunningReplyRefreshesTheOpenPanel() throws {
+        func draft(_ content: String) -> ArtifactDraft {
+            ArtifactDraft(key: "plan", kind: "document", title: "Plan", meta: [:], content: content, isComplete: true)
+        }
+        let (chat, reply) = try pool.write { db -> (Int64, Int64) in
+            let chat = try TestDatabase.insertChatConversation(db)
+            let old = try TestDatabase.insertChatMessage(db, conversationID: chat, role: "assistant", text: "")
+            let reply = try TestDatabase.insertChatMessage(db, conversationID: chat, role: "assistant", text: "",
+                                                           status: ChatMessageStatus.partial)
+            _ = try ChatArtifactQueries.saveVersion(db, conversationID: chat, messageID: old, draft: draft("one"), edited: false)
+            return (chat, reply)
+        }
+        func save(_ content: String) throws {
+            try pool.write {
+                _ = try ChatArtifactQueries.saveVersion($0, conversationID: chat, messageID: reply, draft: draft(content), edited: false)
+            }
+        }
+        func stream(_ edits: [ChatFeed.EditedArtifact]) {
+            let message = ChatFeed.Message(id: reply, role: "assistant", text: "On it", status: ChatMessageStatus.partial,
+                                           createdAt: Date(), editedArtifacts: edits)
+            vm.conversation.store.apply(.snapshot(feed(chat, messages: [message], running: true)))
+            vm.feedChanged()
+        }
+        func edit(_ passages: Int) -> ChatFeed.EditedArtifact {
+            ChatFeed.EditedArtifact(key: "plan", kind: "document", title: "Plan", version: 2, passages: passages)
+        }
+        vm.select(conversationID: chat)
+        stream([])
+        try save("two")
+        stream([edit(1)])
+        XCTAssertNil(vm.artifactPanel, "an edit never opens the panel")
+        vm.openArtifact(key: "plan")
+        let panel = try XCTUnwrap(vm.artifactPanel)
+        XCTAssertEqual(panel.displayed?.content, "two")
+        panel.beginEdit()
+        panel.editText = "mine"
+        try save("two, again")
+        stream([edit(2)])
+        XCTAssertEqual(panel.editConflict, .changedInPlace(2))
+        XCTAssertEqual(panel.editText, "mine")
+    }
+
+    /// A client may also give the running reply as `pending`, with no lease.
+    func testAPendingReplyOpensThePanelToo() {
+        vm.select(conversationID: 4)
+        let reply = ChatFeed.Message(id: 7, role: "assistant", text: ":::artifact key=\"page\" kind=\"html\" title=\"Page\"\n<html>",
+                                     status: ChatMessageStatus.pending, createdAt: Date())
+        vm.conversation.store.apply(.snapshot(feed(4, messages: [reply])))
+        vm.feedChanged()
+        XCTAssertEqual(vm.artifactPanel?.writing?.placeholderTitle, "Writing Page…")
     }
 
     func testArtifactOutcomeFollowsTheReplyStatus() {

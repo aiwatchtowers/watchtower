@@ -79,8 +79,17 @@ final class ChatViewModel {
     /// A project New Project… just made: its page opens with the name field focused.
     var projectNameFocusRequest: Int64?
     /// The shell's own error line (a failed project write, an attachment that could not be staged).
+    private(set) var shellError: String? {
+        didSet { if shellError != nil { isInspectorExpanded = false } }
+    }
+    /// What the chat's error strip says: the shell's own error, and that an edit out of sight is not saved. Setting it
+    /// sets the shell's error; the other follows from the edits.
     var errorMessage: String? {
-        didSet { if errorMessage != nil { isInspectorExpanded = false } }
+        get {
+            let lines = [shellError, unsavedEditLine].compactMap { $0 }
+            return lines.isEmpty ? nil : lines.joined(separator: "\n")
+        }
+        set { shellError = newValue }
     }
 
     // MARK: Routing
@@ -98,9 +107,23 @@ final class ChatViewModel {
 
     /// The reply being written that the panel's rows were last read for; nil with none.
     @ObservationIgnored private var panelReplyID: Int64?
+    /// The passage edits (`artifact_edit`) of the panel's artifact its rows were last read for, of every reply.
+    @ObservationIgnored private var panelEdits: [PanelEdit] = []
+    /// What `feedChanged()` last worked from; nil after a chat switch.
+    @ObservationIgnored private var seenFeed: SeenFeed?
+    /// The edits left open in panels no longer shown.
+    @ObservationIgnored private let keptEdits = KeptArtifactEdits()
 
+    /// Every way out of the panel sets this, and the rule lives here: an edit left open is kept for its chat and
+    /// artifact, and `openArtifact` brings it back.
     private(set) var artifactPanel: ArtifactPanelModel? {
-        didSet { collapseInspectorIfClosed() }
+        didSet {
+            if oldValue !== artifactPanel {
+                if let oldValue { keptEdits.keep(oldValue) }
+                panelEdits = editsOfPanel()
+            }
+            collapseInspectorIfClosed()
+        }
     }
     private(set) var sourcesPanel: ChatSourcesSelection? {
         didSet { collapseInspectorIfClosed() }
@@ -115,6 +138,8 @@ final class ChatViewModel {
     /// The whole text of a reply the feed cut at its 40 000-character cap (`textCut`): the Mac shows whole answers,
     /// as before the engine. Read from the database once the reply is final.
     private(set) var fullTexts: [Int64: String] = [:]
+    /// The reply as it was when its whole text was asked for.
+    @ObservationIgnored private var fullTextSources: [Int64: ChatFeed.Message] = [:]
     /// The last read of cut replies' whole texts (tests await it).
     @ObservationIgnored private(set) var fullTextLoad: Task<Void, Never>?
     /// The drafts of the chats left with something in the composer, whole (text, quotes, files, mentions, skill;
@@ -199,6 +224,8 @@ final class ChatViewModel {
         routing.configuredPreferred = preferredProvider.rawValue
         routing.catalog = routingCatalog(status: nil, statusError: nil)
         wire(conversation)
+        list.onDeleted = { [weak self] id in self?.dropEdits(conversationID: id) }
+        actionFeed.onRowsChanged = { [weak self] in self?.feedChanged() }
     }
 
     // MARK: - Derived state
@@ -607,21 +634,60 @@ final class ChatViewModel {
 
     // MARK: - Artifacts
 
-    /// Opens (or re-focuses) the panel for `key` in the chat on screen.
-    func openArtifact(key: String) {
+    /// Opens (or re-focuses) the panel for `key` in the chat on screen: with the edit the owner left open there, else
+    /// following the latest version, or on `version` (an edit card's). An open edit is only brought forward.
+    func openArtifact(key: String, version: Int? = nil) {
         guard let conversationID else { return }
         preferredInspectorMode = .artifacts
-        guard artifactPanel?.key != key else { return }
-        artifactPanel = ArtifactPanelModel(db: dbPool, writer: artifactWriter, conversationID: conversationID, key: key)
-        // Opened mid-write (the card, or the auto-open): the panel shows the draft at once, not at the next update.
-        if let reply = pendingReply() { streamToPanel(reply) }
+        if artifactPanel?.key != key {
+            artifactPanel = keptEdits.take(conversationID: conversationID, key: key)
+                ?? ArtifactPanelModel(db: dbPool, writer: artifactWriter, conversationID: conversationID, key: key)
+            // Opened mid-write (the card, or the auto-open): the panel shows the draft at once, not at the next update.
+            if let reply = runningReply() { streamToPanel(reply) }
+        }
+        if let version { artifactPanel?.show(version: version) }
+    }
+
+    /// The chat was deleted: an edit of its artifacts goes with it, on screen or kept.
+    private func dropEdits(conversationID id: Int64) {
+        if artifactPanel?.conversationID == id { artifactPanel?.cancelEdit() }
+        keptEdits.forget(conversationID: id)
+    }
+
+    /// An edit of the chat on screen whose save failed, in a panel the owner does not see (left, or behind the sources):
+    /// one line however many there are; the panel itself says why.
+    private var unsavedEditLine: String? {
+        guard let id = conversationID else { return nil }
+        let hidden = inspectorMode == .artifacts ? nil : artifactPanel.flatMap { $0.hasFailedSave ? $0 : nil }
+        guard let panel = hidden ?? keptEdits.failedSave(conversationID: id) else { return nil }
+        return "Couldn't save your edit of “\(panel.title)”. Open the artifact to try again."
+    }
+
+    private struct SeenFeed: Equatable {
+        let messages: [ChatFeed.Message]
+        let replyID: Int64?
+        let rows: [AgentAction]
+        let panelKey: String?
+        let isEditing: Bool
+    }
+
+    private struct PanelEdit: Equatable {
+        let messageID: Int64
+        let artifact: ChatFeed.EditedArtifact
+    }
+
+    /// The passage edits of the panel's artifact in the loaded replies: an earlier reply's edit may run long after it
+    /// ended (the owner approves its card), also while a new reply is being written.
+    private func editsOfPanel() -> [PanelEdit] {
+        guard let key = artifactPanel?.key else { return [] }
+        return conversation.messages.flatMap { message in
+            message.editedArtifacts.filter { $0.key == key }.map { PanelEdit(messageID: message.id, artifact: $0) }
+        }
     }
 
     /// The reply being written in the chat on screen, with its artifact drafts so far.
-    private func pendingReply() -> (message: ChatFeed.Message, drafts: [ArtifactDraft])? {
-        guard let live = conversation.messages.last(where: {
-            $0.role == "assistant" && $0.status == ChatMessageStatus.pending
-        }) else { return nil }
+    private func runningReply() -> (message: ChatFeed.Message, drafts: [ArtifactDraft])? {
+        guard let live = conversation.runningReply else { return nil }
         return (live, ArtifactParser.parse(live.text, final: false).artifacts)
     }
 
@@ -686,23 +752,39 @@ final class ChatViewModel {
     }
 
     /// The feed changed: a streaming reply's artifact opens the panel and feeds it its draft; a reply that ended
-    /// shows the stored version; a cut reply's whole text is read; the sources panel follows the active branch.
+    /// shows the stored version; a cut reply's whole text is read; the sources panel follows the active branch. The
+    /// models call it (`wire`), whichever view is on screen; a second call for the same change does nothing.
     func feedChanged() {
         let messages = conversation.messages
-        let reply = pendingReply()
+        let feed = SeenFeed(messages: messages, replyID: conversation.runningReply?.id, rows: actionFeed.rows,
+                            panelKey: artifactPanel?.key, isEditing: artifactPanel?.isEditing == true)
+        guard feed != seenFeed else {
+            // Only a read that failed is tried again.
+            loadFullTexts(messages)
+            return
+        }
+        let hasNewRows = seenFeed.map { $0.rows != feed.rows } ?? false
+        seenFeed = feed
+        let reply = runningReply()
         let endedTurn = endArtifactTurnIfOver(reply, messages: messages)
         // A new reply may stand on another branch (Regenerate): the panel's rows are read once for it, not per update.
         let isNewReply = panelReplyID != reply?.message.id
         panelReplyID = reply?.message.id
+        // A passage edit stores its version mid-answer, with no draft in the text to stream.
+        let edits = editsOfPanel()
+        let hasNewEdits = edits != panelEdits
+        panelEdits = edits
+        let readsRows = reply == nil || isNewReply || hasNewEdits || hasNewRows
+        if readsRows, !endedTurn { artifactPanel?.reload() }
+        if readsRows, let id = conversationID { keptEdits.recheckFailedSaves(conversationID: id) }
         if let reply {
-            if isNewReply, !endedTurn { artifactPanel?.reload() }
-            if let key = ArtifactPanelModel.keyToAutoOpen(drafts: reply.drafts, currentKey: artifactPanel?.key,
+            // Never over an open edit, also one behind "See v5": the owner is at work in that panel.
+            if artifactPanel?.isEditing != true,
+               let key = ArtifactPanelModel.keyToAutoOpen(drafts: reply.drafts, currentKey: artifactPanel?.key,
                                                           dismissedKeys: dismissedArtifactKeys) {
                 openArtifact(key: key)
             }
             streamToPanel(reply)
-        } else if !endedTurn {
-            artifactPanel?.reload()
         }
         if let selection = sourcesPanel, !messages.contains(where: { $0.id == selection.messageID }) {
             sourcesPanel = nil
@@ -712,14 +794,22 @@ final class ChatViewModel {
     }
 
     /// Ends the panel's turn when its draft's reply is no longer the one being written (it finished, or a new turn
-    /// started, or the pending reply no longer writes the key), with that reply's final status. True when it did.
+    /// started, or the running reply no longer writes the key), with that reply's status. True when it did. The lease
+    /// may go before the final status is here (the reply then looks stopped): that status corrects the end.
     private func endArtifactTurnIfOver(_ reply: (message: ChatFeed.Message, drafts: [ArtifactDraft])?,
                                        messages: [ChatFeed.Message]) -> Bool {
-        guard let panel = artifactPanel,
-              panel.draftOutlivedItsTurn(pendingMessageID: reply?.message.id, drafts: reply?.drafts ?? []) else { return false }
-        let finished = panel.liveMessageID.flatMap { id in messages.first { $0.id == id } }
-        panel.turnFinished(Self.artifactOutcome(status: finished?.status))
-        return true
+        guard let panel = artifactPanel else { return false }
+        // A reply that writes on is not stopped, whatever its status says.
+        func outcome(of id: Int64?) -> ArtifactTurnOutcome {
+            let status = messages.first { $0.id == id }?.status
+            return id != nil && id == reply?.message.id ? .complete : Self.artifactOutcome(status: status)
+        }
+        if panel.draftOutlivedItsTurn(pendingMessageID: reply?.message.id, drafts: reply?.drafts ?? []) {
+            panel.turnFinished(outcome(of: panel.liveMessageID))
+            return true
+        }
+        guard let ended = panel.endedMessageID, messages.contains(where: { $0.id == ended }) else { return false }
+        return panel.correctEnd(outcome(of: ended))
     }
 
     /// How the reply that wrote an artifact ended, from its message status (partial: stopped; error: nothing stored).
@@ -731,9 +821,17 @@ final class ChatViewModel {
         }
     }
 
+    /// Once per reply as it is now: a reply being written is not read, and what was read of it before the feed told it
+    /// was running goes; one that changed since (its final status came) is read again.
     private func loadFullTexts(_ messages: [ChatFeed.Message]) {
-        let cut = messages.filter { $0.textCut && $0.status != ChatMessageStatus.pending && fullTexts[$0.id] == nil }
+        let running = conversation.runningReply?.id
+        if let running {
+            fullTexts[running] = nil
+            fullTextSources[running] = nil
+        }
+        let cut = messages.filter { $0.textCut && $0.id != running && fullTextSources[$0.id] != $0 }
         guard !cut.isEmpty else { return }
+        for message in cut { fullTextSources[message.id] = message }
         let ids = cut.map(\.id)
         let pool = dbPool
         fullTextLoad = Task { [weak self] in
@@ -741,8 +839,14 @@ final class ChatViewModel {
                 try Row.fetchAll(db, sql: "SELECT id, text FROM chat_messages WHERE id IN (\(ids.map { _ in "?" }.joined(separator: ",")))",
                                  arguments: StatementArguments(ids))
             }
-            guard let self, let rows else { return }
-            for row in rows { self.fullTexts[row["id"]] = row["text"] }
+            guard let self else { return }
+            // Not for a reply that changed, or went on running, while this read was on its way.
+            let current = Set(cut.filter { self.fullTextSources[$0.id] == $0 }.map(\.id))
+            guard let rows else {
+                for id in current { self.fullTextSources[id] = nil }
+                return
+            }
+            for row in rows where current.contains(row["id"]) { self.fullTexts[row["id"]] = row["text"] }
         }
     }
 
@@ -812,10 +916,12 @@ final class ChatViewModel {
         dismissedArtifactKeys = []
         errorMessage = nil
         fullTexts = [:]
+        fullTextSources = [:]
         reviewedMessageID = nil
         reviewedActionIDs = []
         messageTurnIDs = []
-        if let id { actionFeed.start(conversationID: id) }
+        seenFeed = nil
+        if let id { actionFeed.start(conversationID: id) } else { actionFeed.stop() }
     }
 
     // MARK: - Agent actions (the Mac's cards, D12)
@@ -859,6 +965,14 @@ final class ChatViewModel {
 
     private func wire(_ model: ChatConversationModel) {
         model.onStartDaemon = onStartDaemon
+        // Not from the thread view: the expanded inspector takes it away. A lease that comes or goes alone changes no
+        // message. A chat left behind tells nothing more.
+        let changed: () -> Void = { [weak self, weak model] in
+            guard let self, let model, self.conversation === model else { return }
+            self.feedChanged()
+        }
+        model.onRunningReplyChanged = changed
+        model.onMessagesChanged = changed
         model.onConversationCreated = { [weak self] id in
             guard let self else { return }
             self.actionFeed.start(conversationID: id)

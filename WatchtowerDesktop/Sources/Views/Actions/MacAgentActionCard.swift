@@ -264,7 +264,8 @@ extension ChatApprovalServices {
         sessionHolds: @escaping (AgentAction) -> Bool
     ) -> ChatApprovalServices {
         ChatApprovalServices(
-            resolve: { payload in feed.rows.first { $0.id == payload.id } },
+            // The row is what the owner acts on; only the feed knows that the engine calls an edit interrupted.
+            resolve: { payload in feed.rows.first { $0.id == payload.id }?.withServerFlags(of: payload) },
             decide: { action, answer in
                 switch answer {
                 case .approve(let patch):

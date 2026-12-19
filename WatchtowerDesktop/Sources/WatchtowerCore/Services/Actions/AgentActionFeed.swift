@@ -20,7 +20,11 @@ import os
 @MainActor
 @Observable
 package final class AgentActionFeed {
-    package private(set) var rows: [AgentAction] = []
+    package private(set) var rows: [AgentAction] = [] {
+        didSet { if rows != oldValue { onRowsChanged?() } }
+    }
+    /// The rows changed, whatever view draws them.
+    @ObservationIgnored package var onRowsChanged: (() -> Void)?
     package private(set) var inFlight: Set<Int64> = []
     /// The observation delivered its first rows since `start` (a test seam).
     package private(set) var hasObserved = false
