@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -119,7 +120,7 @@ func runBrowserCmd(t *testing.T, args ...string) (string, error) {
 }
 
 // browserSaved is the `mcp add` command line an install with the first
-// engine used (up to v0.33).
+// engine used (up to v0.34).
 func browserSaved() []string {
 	return []string{"mcp", "add", "--scope", "local", devpack.BrowserMCPServerName, "--",
 		"/tmp/acme bin/watchtower", "mcp", "--browser", "--config", flagConfig}
@@ -388,11 +389,13 @@ func TestWorkbenchRemoveTakesTheOldBrowserMCPEntry(t *testing.T) {
 	unregisterOldBrowser = func(context.Context, devpack.WorkbenchInstallOptions) (string, bool, error) {
 		return "", false, devpack.ErrClaudeNotFound
 	}
-	assert.NoError(t, removeOldBrowserEntry(ctx, p))
+	_, err := removeOldBrowserEntry(ctx, p)
+	assert.NoError(t, err)
 	gone := &db.Workbench{ID: wb, FolderPath: filepath.Join(folder, "gone")}
 	unregisterOldBrowser = prev
 	runs := f.runs
-	assert.NoError(t, removeOldBrowserEntry(ctx, gone))
+	_, err = removeOldBrowserEntry(ctx, gone)
+	assert.NoError(t, err)
 	assert.Equal(t, runs, f.runs, "a folder gone from disk runs nothing")
 }
 
@@ -465,8 +468,8 @@ func TestResync_RemovesOldBrowserMCPEntry(t *testing.T) {
 }
 
 // A failed removal of the old entry (an unreadable registration, say) does
-// not stop the resync: the skill and the allow line are in, the failure is a
-// warning on stderr, and the resync still succeeds.
+// not stop the resync: the skill and the allow line are in, the report and the
+// JSON the Desktop reads name the failure, and the resync still succeeds.
 func TestResync_OldBrowserMCPEntryFailureStillInstalls(t *testing.T) {
 	database, _, _, _ := browserCLIFixture(t)
 	home := resyncFolder(t)
@@ -485,4 +488,51 @@ func TestResync_OldBrowserMCPEntryFailureStillInstalls(t *testing.T) {
 	assert.Equal(t, []string{home}, calls)
 	skill, allow := browserEntry(t, home)
 	assert.True(t, skill && allow, "the install still ran")
+	assert.Contains(t, out, "Old agent browser: not removed — "+home+": the old agent browser registration: claude mcp get")
+
+	out, errOut, err = runResync(t, strconv.FormatInt(wb, 10), "--json")
+	require.NoError(t, err, out+errOut)
+	var res map[string]any
+	require.NoError(t, json.Unmarshal([]byte(out), &res), out)
+	assert.Equal(t, false, res["old_browser_removed"])
+	assert.Contains(t, res["old_browser_error"], "config file is not valid JSON")
+	assert.Equal(t, true, res["integration_ok"])
+}
+
+// One folder's failure does not hide that the entry went from another.
+func TestResync_OldBrowserMCPEntryInTheJSON(t *testing.T) {
+	database, _, _, f := browserCLIFixture(t)
+	home, second := resyncFolder(t), resyncFolder(t)
+	wb, err := database.CreateWorkbench("acme resync", home)
+	require.NoError(t, err)
+	_, err = database.Exec(`INSERT INTO workbench_folders (workbench_id, folder_path, position, added_by, name)
+		VALUES (?, ?, 1, 'owner', 'second')`, wb, second)
+	require.NoError(t, err)
+	f.servers[home] = map[string][]string{devpack.BrowserMCPServerName: browserSaved()}
+	prev := unregisterOldBrowser
+	t.Cleanup(func() { unregisterOldBrowser = prev })
+	fails := true
+	unregisterOldBrowser = func(ctx context.Context, o devpack.WorkbenchInstallOptions) (string, bool, error) {
+		if fails && o.Folder == second {
+			return o.Folder, false, errors.New("locked")
+		}
+		return prev(ctx, o)
+	}
+	run := func() (res struct {
+		Removed bool   `json:"old_browser_removed"`
+		Error   string `json:"old_browser_error"`
+	}) {
+		t.Helper()
+		out, errOut, err := runResync(t, strconv.FormatInt(wb, 10), "--json")
+		require.NoError(t, err, out+errOut)
+		require.NoError(t, json.Unmarshal([]byte(out), &res), out)
+		return res
+	}
+	res := run()
+	assert.True(t, res.Removed)
+	assert.Equal(t, second+": the old agent browser registration: locked", res.Error)
+	fails = false
+	res = run()
+	assert.False(t, res.Removed, "there is none any more")
+	assert.Empty(t, res.Error)
 }

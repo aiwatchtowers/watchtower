@@ -3,6 +3,7 @@ package agentbrowser
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"slices"
 	"testing"
 	"time"
@@ -83,4 +84,23 @@ func TestMergeAndCutState(t *testing.T) {
 	slices.Sort(names)
 	assert.Equal(t, []string{"domain", "own"}, names)
 	assert.Len(t, stateFor(st, []string{"example.com"}).Cookies, 3)
+}
+
+// testdata/cookie_domains.json is the one rule for which cookies a grant gets:
+// the Desktop's BrowserDomain.takesCookie is checked with the same cases, so a
+// cookie the CLI sends is never one the Desktop drops.
+func TestCookieFor_SharedFixture(t *testing.T) {
+	raw, err := os.ReadFile("testdata/cookie_domains.json")
+	require.NoError(t, err)
+	var cases []struct {
+		Case         string   `json:"case"`
+		CookieDomain string   `json:"cookie_domain"`
+		Granted      []string `json:"granted"`
+		Sent         bool     `json:"sent"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &cases))
+	require.Len(t, cases, 20)
+	for _, c := range cases {
+		assert.Equal(t, c.Sent, cookieFor(c.CookieDomain, c.Granted), c.Case)
+	}
 }

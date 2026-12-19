@@ -48,10 +48,11 @@ func (c *call) startAudit(ctx context.Context, askID int64) (int64, error) {
 }
 
 // finishAudit writes the outcome of row id. A call whose process was
-// stopped or whose Desktop closed (F2) has none: its row stays unfinished.
-// A failed write is logged and leaves the row unfinished too.
+// stopped, whose Desktop closed (F2) or that got no answer in time has none:
+// its row stays unfinished. A timeout before the command ran has one. A
+// failed write is logged and leaves the row unfinished too.
 func (c *call) finishAudit(ctx context.Context, id int64, res Result, callErr error) {
-	if ctx.Err() != nil || codeOf(callErr) == browserwire.CodeClosed {
+	if ctx.Err() != nil || outcomeUnknown(callErr) {
 		return
 	}
 	out := res.Text
@@ -63,6 +64,15 @@ func (c *call) finishAudit(ctx context.Context, id int64, res Result, callErr er
 	if err := c.deps.DB.FinishBrowserAudit(wctx, id, callErr == nil, int64(len(out))); err != nil {
 		c.deps.Logf("agentbrowser: audit row #%d of %s not finished (%s)", id, c.verb, errKind(err))
 	}
+}
+
+// outcomeUnknown reports a call that may or may not have done its work.
+func outcomeUnknown(err error) bool {
+	var we *browserwire.Error
+	if !errors.As(err, &we) {
+		return false
+	}
+	return we.Code == browserwire.CodeClosed || (we.Code == browserwire.CodeTimeout && !we.NotRun)
 }
 
 // codeOf is the *browserwire.Error code in err, "" without one.

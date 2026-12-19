@@ -11,7 +11,7 @@ import (
 
 // BrowserMCPServerName is the name the agent browser's first engine
 // registered its MCP server under (`watchtower mcp --browser`, up to
-// v0.33). Nothing registers it any more: the agent browser is a skill and an
+// v0.34). Nothing registers it any more: the agent browser is a skill and an
 // allow line (browser_permission.go), and the entry an older install left can
 // only fail to start, so it is taken out (UnregisterBrowserMCP).
 const BrowserMCPServerName = "watchtower-browser"

@@ -709,7 +709,8 @@ func TestBrowserGrantsV2_Down(t *testing.T) {
 
 // The upgrade withdraws the open ask of a grant it ends, as
 // EndBrowserGrantWithdrawingAsk does: an answer to it could open nothing.
-// Every other ask stays as it was.
+// The open question of a sign-in goes with its browser. Every other ask stays as
+// it was.
 func TestBrowserGrantsV2_UpgradeWithdrawsOpenAsks(t *testing.T) {
 	raw := openRawDBAtVersion(t, 244)
 	_, err := raw.Exec(`INSERT INTO projects (id, name, folder_path) VALUES (1, 'wb', '/tmp/wb')`)
@@ -719,7 +720,9 @@ func TestBrowserGrantsV2_UpgradeWithdrawsOpenAsks(t *testing.T) {
 		(42, 1, 'question', 'open grant, answered ask', 'answered', '{}', '2026-12-12T10:30:00Z'),
 		(43, 1, 'question', 'open grant, delivered ask', 'delivered', '{}', '2026-12-12T10:30:00Z'),
 		(44, 1, 'question', 'ended grant, open ask', 'open', '', ''),
-		(45, 1, 'question', 'no grant', 'open', '', '')`)
+		(45, 1, 'question', 'no grant', 'open', '', ''),
+		(46, 1, 'question', 'open sign-in', 'open', '', ''),
+		(47, 1, 'question', 'answered sign-in', 'answered', '{}', '2026-12-12T10:30:00Z')`)
 	require.NoError(t, err)
 	_, err = raw.Exec(`INSERT INTO browser_grants (ask_id, session_id, server_instance, domains, created_at, ended_at) VALUES
 		(41, 7, 'x', '["example.com"]', '2026-12-12T10:00:00.000000000Z', NULL),
@@ -727,11 +730,15 @@ func TestBrowserGrantsV2_UpgradeWithdrawsOpenAsks(t *testing.T) {
 		(43, 7, 'x', '["example.com"]', '2026-12-12T10:00:00.000000000Z', NULL),
 		(44, 7, 'x', '["example.com"]', '2026-12-12T10:00:00.000000000Z', '2026-12-12T11:00:00.000000000Z')`)
 	require.NoError(t, err)
+	_, err = raw.Exec(`INSERT INTO browser_sign_ins (ask_id, created_at) VALUES
+		(46, '2026-12-12T10:10:00.000000000Z'), (47, '2026-12-12T10:10:00.000000000Z')`)
+	require.NoError(t, err)
 
 	applyNextMigration(t, raw)
 
 	for id, want := range map[int64][2]string{
 		41: {"withdrawn", WithdrawnByAgent}, 42: {"answered", ""}, 43: {"delivered", ""}, 44: {"open", ""}, 45: {"open", ""},
+		46: {"withdrawn", WithdrawnByAgent}, 47: {"answered", ""},
 	} {
 		var status, reason, at string
 		require.NoError(t, raw.QueryRow(`SELECT status, withdrawn_reason, withdrawn_at FROM owner_asks WHERE id = ?`, id).Scan(&status, &reason, &at))

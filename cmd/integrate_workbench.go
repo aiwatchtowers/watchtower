@@ -133,7 +133,8 @@ func removeWorkbenchInstall(ctx context.Context, _ *config.Config, p *db.Workben
 		return err
 	}
 	_, codexErr := devpack.RemoveCodex(ctx, o)
-	return errors.Join(err, codexErr, removeOldBrowserEntry(ctx, p))
+	_, browserErr := removeOldBrowserEntry(ctx, p)
+	return errors.Join(err, codexErr, browserErr)
 }
 
 // unregisterOldBrowser is devpack.UnregisterBrowserMCP; a var so a test can
@@ -141,23 +142,25 @@ func removeWorkbenchInstall(ctx context.Context, _ *config.Config, p *db.Workben
 var unregisterOldBrowser = devpack.UnregisterBrowserMCP
 
 // removeOldBrowserEntry takes the `watchtower-browser` MCP entry the agent
-// browser's first engine registered (up to v0.33) out of p's folder. Nothing
+// browser's first engine registered (up to v0.34) out of p's folder. Nothing
 // can use the entry any more, so it goes even when another folder maps to
 // the same place. A folder gone from disk is skipped: its place (a linked
 // worktree's main checkout) cannot be read any more. No claude CLI is no
-// failure either: the install or removal around this one reports it.
-func removeOldBrowserEntry(ctx context.Context, p *db.Workbench) error {
+// failure either: the install or removal around this one reports it. removed
+// is false when there was none.
+func removeOldBrowserEntry(ctx context.Context, p *db.Workbench) (removed bool, err error) {
 	if !isExistingDir(p.FolderPath) {
-		return nil
+		return false, nil
 	}
 	o, err := workbenchInstallOptions(p)
 	if err != nil {
-		return err
+		return false, err
 	}
-	if _, _, err = unregisterOldBrowser(ctx, o); err != nil && !errors.Is(err, devpack.ErrClaudeNotFound) {
-		return fmt.Errorf("the old agent browser registration: %w", err)
+	_, removed, err = unregisterOldBrowser(ctx, o)
+	if err != nil && !errors.Is(err, devpack.ErrClaudeNotFound) {
+		return removed, fmt.Errorf("the old agent browser registration: %w", err)
 	}
-	return nil
+	return removed, nil
 }
 
 func isExistingDir(p string) bool {

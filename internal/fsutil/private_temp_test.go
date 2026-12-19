@@ -417,7 +417,7 @@ func TestSweepStaleTemp_RemovesBrowserCookieCopies(t *testing.T) {
 	}
 }
 
-// A browser server of a version up to v0.33 that was killed leaves its
+// A browser server of a version up to v0.34 that was killed leaves its
 // cookies, its launch config and its output dir (page text) behind: the sweep
 // removes them once stale. One that outlives the update holds its own, which
 // then stay however old they are.

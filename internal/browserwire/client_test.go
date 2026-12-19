@@ -385,7 +385,10 @@ func TestBrowserWire_StalledWrite(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			c := stalled(t)
 			start := time.Now()
-			requireCode(t, c.Call(context.Background(), CmdRead, nil, nil), CodeTimeout)
+			var e *Error
+			require.ErrorAs(t, c.Call(context.Background(), CmdRead, nil, nil), &e)
+			assert.Equal(t, CodeTimeout, e.Code)
+			assert.False(t, e.NotRun, "a part of it may have been read")
 			assert.Equal(t, 20*time.Second, time.Since(start))
 		})
 	})
@@ -397,6 +400,21 @@ func TestBrowserWire_StalledWrite(t *testing.T) {
 			start := time.Now()
 			require.ErrorIs(t, c.Call(ctx, CmdRead, nil, nil), context.Canceled)
 			assert.Equal(t, time.Second, time.Since(start))
+		})
+	})
+	t.Run("a call behind it was never sent", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			c := stalled(t)
+			ctx, cancel := context.WithCancel(context.Background())
+			first := make(chan error, 1)
+			go func() { first <- c.Call(ctx, CmdOpen, nil, nil) }()
+			synctest.Wait() // it holds the write
+			var late *Error
+			require.ErrorAs(t, c.Call(context.Background(), CmdRead, nil, nil), &late)
+			assert.Equal(t, CodeTimeout, late.Code)
+			assert.True(t, late.NotRun, "the Desktop never saw it")
+			cancel()
+			require.ErrorIs(t, <-first, context.Canceled)
 		})
 	})
 }

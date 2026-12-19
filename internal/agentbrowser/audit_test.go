@@ -97,6 +97,35 @@ func TestBrowserAudit_UnfinishedRow(t *testing.T) {
 	}
 }
 
+// A call that got no answer in time has no known outcome: the page may have
+// done it. One the Desktop says it never ran has one.
+func TestBrowserAudit_TimeoutHasNoOutcome(t *testing.T) {
+	for name, tc := range map[string]struct {
+		refusal browserwire.Error
+		known   bool
+	}{
+		"the outcome is unknown": {browserwire.Error{Code: browserwire.CodeTimeout, Message: "the page did not answer in time"}, false},
+		"it never ran":           {browserwire.Error{Code: browserwire.CodeTimeout, Message: "this one did not run", NotRun: true}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newCLI(t)
+			f.granted(t, optNone, "example.com")
+			f.desk.On(browserwire.CmdAct, func(json.RawMessage) (any, *browserwire.Error) { return nil, &tc.refusal })
+			_, err := f.run(t, VerbAct, VerbArgs{Ref: "o1", Action: "click"})
+			requireWireCode(t, err, browserwire.CodeTimeout)
+			rows := f.audit(t)
+			require.Len(t, rows, 1)
+			if !tc.known {
+				assert.Nil(t, rows[0].OK)
+				return
+			}
+			if assert.NotNil(t, rows[0].OK) {
+				assert.False(t, *rows[0].OK)
+			}
+		})
+	}
+}
+
 // A call whose row cannot be written does not run.
 func TestBrowserAudit_NoRowNoCall(t *testing.T) {
 	f := newCLI(t)

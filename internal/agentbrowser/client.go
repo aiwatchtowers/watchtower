@@ -519,7 +519,7 @@ func withNotes(notes []string, err error) error {
 	if len(notes) == 0 || !errors.As(err, &we) {
 		return err
 	}
-	return &browserwire.Error{Code: we.Code, Message: strings.Join(notes, "\n") + "\n" + we.Message}
+	return we.WithMessage(strings.Join(notes, "\n") + "\n" + we.Message)
 }
 
 // ownersAnswer is the owner's decision on g's ask or card, or the refusal.
@@ -724,7 +724,7 @@ func (c *call) eval(ctx context.Context, g db.BrowserGrant) (Result, error) {
 	var we *browserwire.Error
 	if errors.As(err, &we) && we.Code == browserwire.CodeFailed {
 		// What the script threw: the page's words.
-		return Result{}, &browserwire.Error{Code: we.Code, Message: wrapPage(newNonce(), head(we.Message))}
+		return Result{}, we.WithMessage(wrapPage(newNonce(), head(we.Message)))
 	}
 	if err != nil {
 		return Result{}, err

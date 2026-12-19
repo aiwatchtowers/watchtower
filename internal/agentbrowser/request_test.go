@@ -291,6 +291,24 @@ func TestBrowserRequest_ChatCard(t *testing.T) {
 	require.NoError(t, err)
 }
 
+// What the owner's question says it waited is what it waited.
+func TestCardExpired_NamesTheWait(t *testing.T) {
+	for wait, want := range map[time.Duration]string{
+		15 * time.Minute: "not answered within 15 minutes; ask again when needed",
+		time.Minute:      "not answered within 1 minute; ask again when needed",
+		90 * time.Second: "not answered within 1m30s; ask again when needed",
+		0:                "not answered in time; ask again when needed",
+	} {
+		assert.Equal(t, want, CardExpired(wait))
+	}
+	a := newChatAsker(t)
+	a.rd.ChatWait = 20 * time.Minute
+	text, err := a.ask(context.Background(), "example.com")
+	require.NoError(t, err)
+	assert.Equal(t, "not answered within 20 minutes; ask again when needed", text)
+	assert.Equal(t, text, a.card(t).Error)
+}
+
 // F21: the card and its row go together.
 func TestBrowserRequest_ChatCardExpires(t *testing.T) {
 	a := newChatAsker(t)
@@ -496,7 +514,7 @@ func TestBrowserRequest_SlowCheckEndsWithTheDeadline(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, wait, a.deps.Now().Sub(a.from), "no look after the deadline")
 			if a.conv > 0 {
-				assert.Equal(t, MsgCardExpired, text)
+				assert.Equal(t, CardExpired(wait), text)
 				assert.Equal(t, "failed", a.card(t).Status)
 			} else {
 				assert.Equal(t, fmt.Sprintf("waits for the owner, ask #%d", a.lastAsk(t)), text)
@@ -895,7 +913,7 @@ func TestBrowserRequest_OtherHostsHearWhatTheQuestionIsFor(t *testing.T) {
 		leftCard(t, a)
 		text, err := a.ask(ctx, "example.net")
 		require.NoError(t, err)
-		assert.Equal(t, MsgCardExpired+note, text)
+		assert.Equal(t, CardExpired(a.rd.ChatWait)+note, text)
 	})
 	t.Run("covered by the question", func(t *testing.T) {
 		a := newAsker(t)
@@ -992,7 +1010,7 @@ func TestBrowserRequest_TakeoverMovesTheCard(t *testing.T) {
 		resume()
 		got := <-result
 		require.NoError(t, got.err)
-		assert.Equal(t, MsgCardExpired, got.text)
+		assert.Equal(t, CardExpired(a.rd.ChatWait), got.text)
 		assert.Equal(t, 29*time.Minute, a.deps.Now().Sub(a.from), "fifteen minutes of its own")
 		assert.Equal(t, "failed", a.card(t).Status)
 		assert.True(t, a.latest(t).EndedAt.Valid)

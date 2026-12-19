@@ -33,9 +33,20 @@ const (
 type Error struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
+	// NotRun: the command never started, so nothing changed. It tells a
+	// timeout with a known outcome from the others (BROWSER-03); the Desktop
+	// sets it on its own timeouts, Call on a line it never sent.
+	NotRun bool `json:"not_run,omitempty"`
 	// Cause is why the client itself failed, where a caller tells causes
 	// apart: ownerconfirm.ErrCheckDidNotFinish says nothing about the peer.
 	Cause error `json:"-"`
+}
+
+// WithMessage is e saying msg instead; everything else stays.
+func (e *Error) WithMessage(msg string) *Error {
+	o := *e
+	o.Message = msg
+	return &o
 }
 
 func (e *Error) Unwrap() error { return e.Cause }

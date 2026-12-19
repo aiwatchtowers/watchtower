@@ -108,7 +108,7 @@ const PRBodyTempPrefix = "watchman-pr-body-"
 // this version's and older versions' (wt-chat-prompt-, wt-chat-mcp- and
 // wt-mcp-*.json came before the pipes of #604; wt-browser-state- and
 // wt-browser-config- are the cookies and the launch config of the browser
-// server of versions up to v0.33), as filepath.Match patterns.
+// server of versions up to v0.34), as filepath.Match patterns.
 // A live call removes its own within ten minutes or holds it with a flock
 // (HoldTempFile, which the sweep skips), so SweepStaleTemp may remove every
 // older unheld one. staleTempKept are never swept: wt-chat-turn- files hold
@@ -139,7 +139,7 @@ const BrowserCookieCopyPrefix = "wt-browser-cookies-"
 // reviewer's), which holds the run's rollout — prompts, tool results,
 // answers — the agent browser's copy of a browser cookie database
 // (BrowserCookieCopyPrefix, agentbrowser's cookie import) and the output
-// dir, with page text, of the browser server of versions up to v0.33
+// dir, with page text, of the browser server of versions up to v0.34
 // (wt-browser-out-). Each owner removes its own after the run. A live codex
 // run, a live cookie copy and an old browser server that outlived the update
 // hold theirs (HoldTempHome), so SweepStaleTemp removes only a killed

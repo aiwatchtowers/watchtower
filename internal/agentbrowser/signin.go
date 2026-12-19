@@ -203,7 +203,7 @@ func (c *call) saveSignin(ctx context.Context, g db.BrowserGrant, s signin) (Res
 	if err != nil {
 		var we *browserwire.Error
 		if errors.As(err, &we) && we.Code != browserwire.CodeClosed {
-			return Result{}, &browserwire.Error{Code: we.Code, Message: "nothing saved: " + we.Message}
+			return Result{}, we.WithMessage("nothing saved: " + we.Message)
 		}
 		return Result{}, err
 	}
@@ -340,9 +340,10 @@ type signinAsk struct {
 	others []int64 // the session's other open sign-in asks
 }
 
-// signinAsk is the session's open sign-in ask for host: the one left by a
-// Desktop that restarted under it, or of another call at this moment, else a
-// new one. The others have no panel once this one's sign-in is open.
+// signinAsk is the session's open sign-in ask for host: the one an earlier call
+// left or another files at this moment, else a new one. (An ask whose browser
+// ended is withdrawn by the Desktop with the grant.) The others have no panel
+// once this one's sign-in is open.
 func (c *call) signinAsk(ctx context.Context, host string) (signinAsk, error) {
 	open, err := c.deps.DB.OpenBrowserSignins(ctx, c.sessionID)
 	if err != nil {

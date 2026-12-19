@@ -24,6 +24,9 @@ var goldenFixtures = map[string]any{
 	"response_error": Response{ID: 2, Error: &Error{
 		Code: CodeOutsideGrant, Message: "example.net is outside the grant",
 	}},
+	"response_not_run": Response{ID: 3, Error: &Error{
+		Code: CodeTimeout, Message: "earlier commands took too long; this one did not run", NotRun: true,
+	}},
 }
 
 func TestBrowserWire_GoldenLines(t *testing.T) {

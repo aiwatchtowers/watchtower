@@ -285,7 +285,7 @@ func (c *Client) Call(ctx context.Context, cmd string, args, out any) error {
 			return &Error{Code: CodeClosed, Message: MsgClosed}
 		}
 		// Nothing was sent; the connection and the other calls are fine.
-		return &Error{Code: CodeTimeout, Message: fmt.Sprintf(
+		return &Error{Code: CodeTimeout, NotRun: true, Message: fmt.Sprintf(
 			"%s was not sent: the connection stayed busy for %s; nothing changed, call it again", cmd, callTimeout(cmd))}
 	}
 	select {

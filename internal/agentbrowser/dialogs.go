@@ -78,7 +78,7 @@ func (c *call) withDialogs(res Result, err error) (Result, error) {
 	}
 	var we *browserwire.Error
 	if errors.As(err, &we) {
-		err = &browserwire.Error{Code: we.Code, Message: we.Message + "\n" + said}
+		err = we.WithMessage(we.Message + "\n" + said)
 	}
 	return res, err
 }

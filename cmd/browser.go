@@ -248,8 +248,8 @@ func runBrowserStatus(cmd *cobra.Command, _ []string) error {
 
 // runBrowserLog prints the audit rows of a session or a chat, oldest
 // first: time, tool, host, bytes out, ok — the whole row the audit keeps but
-// its ids. A call that never finished (its process was stopped, or
-// Watchtower closed) is "unfinished".
+// its ids. A call whose outcome is not known (its process was stopped,
+// Watchtower closed, or no answer came in time) is "unfinished".
 func runBrowserLog(cmd *cobra.Command, _ []string) error {
 	switch {
 	case flagBrowserSession > 0 && flagBrowserChat > 0:

@@ -49,9 +49,22 @@ const (
 	requestOff     = "off"
 	requestRefused = "refused"
 	waitsForOwner  = "waits for the owner, "
-	// MsgCardExpired is F21's copy, also the expired card's error.
-	MsgCardExpired = "not answered within 15 minutes; ask again when needed"
 )
+
+// CardExpired is F21's copy for a card that waited wait (ChatWait) unanswered,
+// also the expired card's error.
+func CardExpired(wait time.Duration) string {
+	within := "within " + wait.String()
+	switch {
+	case wait <= 0:
+		within = "in time"
+	case wait == time.Minute:
+		within = "within 1 minute"
+	case wait%time.Minute == 0:
+		within = fmt.Sprintf("within %d minutes", wait/time.Minute)
+	}
+	return "not answered " + within + "; ask again when needed"
+}
 
 // errNoBrowser ends a wait whose browser is gone with Watchtower running: the
 // owner's Stop, a page that crashed twice, or a restart.
@@ -326,13 +339,13 @@ func (r *request) wait(ctx context.Context, g db.BrowserGrant, deadline time.Tim
 			if g.ActionID == 0 {
 				return fmt.Sprintf(waitsForOwner+"ask #%d", g.AskID), nil
 			}
-			closed, err := r.deps.DB.CloseBrowserGrantCard(g.ActionID, g.CreatedAt, MsgCardExpired, r.deps.Now())
+			closed, err := r.deps.DB.CloseBrowserGrantCard(g.ActionID, g.CreatedAt, CardExpired(r.deps.ChatWait), r.deps.Now())
 			if err != nil {
 				r.deps.Logf("agentbrowser: expiring grant card #%d failed (%s)", g.ActionID, errKind(err))
 				return "", failed("card #%d could not be closed; call browser_request again", g.ActionID)
 			}
 			if closed {
-				return MsgCardExpired, nil
+				return CardExpired(r.deps.ChatWait), nil
 			}
 			if r.takenOver(ctx, g) {
 				return fmt.Sprintf(waitsForOwner+"card #%d", g.ActionID), nil

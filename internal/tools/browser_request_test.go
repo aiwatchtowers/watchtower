@@ -184,7 +184,7 @@ func TestBrowserRequestTool_ChatFilesTheCard(t *testing.T) {
 	text, err := reg.CallRead(context.Background(), BrowserRequestTool, json.RawMessage(browserArgs),
 		Binding{Surface: "main", ConversationID: conv, TurnIDFunc: func() string { return "turn-7" }})
 	require.NoError(t, err)
-	assert.Equal(t, agentbrowser.MsgCardExpired, text, "ChatWait is zero here")
+	assert.Equal(t, agentbrowser.CardExpired(0), text, "ChatWait is zero here")
 	g, ok, err := d.LatestBrowserGrant(context.Background(), fmt.Sprintf("chat:%d", conv))
 	require.NoError(t, err)
 	require.True(t, ok)
