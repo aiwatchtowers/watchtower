@@ -1,6 +1,9 @@
 package daemon
 
 import (
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -68,7 +71,8 @@ func TestArtifactEditScrub_RunsWithoutTheWriterLease(t *testing.T) {
 	assert.NotContains(t, c.logs.String(), "private words")
 }
 
-// A scrub that fails is logged without the text and the cycle goes on.
+// A scrub that fails is logged without the text and the cycle goes on: the
+// recordings cleanup, a later phase of the same runSync, still does its work.
 func TestArtifactEditScrub_ErrorDoesNotStopTheCycle(t *testing.T) {
 	fl := &fakeLease{}
 	fl.held.Store(true)
@@ -77,9 +81,19 @@ func TestArtifactEditScrub_ErrorDoesNotStopTheCycle(t *testing.T) {
 	_, err := c.database.Exec(`CREATE TRIGGER refuse_scrub BEFORE UPDATE OF args_json ON agent_actions
 		BEGIN SELECT RAISE(ABORT, 'refused'); END`)
 	require.NoError(t, err)
+	recordings := t.TempDir()
+	c.d.config.Transcripts.RecordingsDir, c.d.config.Transcripts.AudioRetentionDays = recordings, 30
+	audio := filepath.Join(recordings, "old-meeting.m4a")
+	require.NoError(t, os.WriteFile(audio, []byte("old audio"), 0o600))
+	transcript := insertTranscriptWithAudio(t, c.database, "Old meeting", audio, "2020-01-01T10:00:00Z")
 
 	c.cycle(t, time.Date(2026, 10, 14, 9, 0, 0, 0, time.Local))
-	c.assertGatedRan(t, "after a failed scrub") // the people, ideas and digest phases come later in the cycle
+	tr, err := c.database.GetMeetingTranscript(transcript)
+	require.NoError(t, err)
+	assert.False(t, tr.AudioPath.Valid, "the recordings cleanup ran after the failed scrub")
+	assert.NoFileExists(t, audio)
+	assert.Greater(t, strings.Index(c.logs.String(), "transcript cleanup: processed 1"),
+		strings.Index(c.logs.String(), "artifact edit scrub:"), "the cleanup comes after the scrub in the cycle")
 	_, status := storedAction(t, c.database, stale)
 	assert.Equal(t, "failed", status)
 	assert.Contains(t, c.logs.String(), "artifact edit scrub: clearing stranded artifact edits:")
