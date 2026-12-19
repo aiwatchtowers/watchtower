@@ -152,7 +152,7 @@ path(conversation_id, message_id) AS (
     UNION
     SELECT path.conversation_id, m.parent_id FROM path
     JOIN chat_messages m ON m.id = path.message_id
-    WHERE m.parent_id IS NOT NULL
+    WHERE m.parent_id IS NOT NULL AND m.parent_id < m.id
 ),
 branch_answer(conversation_id, message_id) AS (
     SELECT path.conversation_id, MAX(m.id) FROM path
@@ -173,9 +173,9 @@ last_answer(conversation_id, message_id) AS (
 -- messages, or every message of a chat with no leaf or whose leaf is gone.
 artifact_counts(conversation_id, n) AS (
     SELECT conversation_id, COUNT(DISTINCT artifact_key) FROM (
-        SELECT chat_artifacts.conversation_id, chat_artifacts.artifact_key FROM path
-        JOIN chat_artifacts ON chat_artifacts.conversation_id = path.conversation_id
-            AND chat_artifacts.message_id = path.message_id
+        SELECT chat_artifacts.conversation_id, chat_artifacts.artifact_key FROM listed c
+        CROSS JOIN chat_artifacts ON chat_artifacts.conversation_id = c.id
+        WHERE (chat_artifacts.conversation_id, chat_artifacts.message_id) IN (SELECT conversation_id, message_id FROM path)
         UNION ALL
         SELECT chat_artifacts.conversation_id, chat_artifacts.artifact_key FROM listed c
         JOIN chat_artifacts ON chat_artifacts.conversation_id = c.id
@@ -194,12 +194,11 @@ helper_counts(conversation_id, n) AS (
     GROUP BY l.conversation_id
 ),
 oldest_pending(conversation_id, tool, args_json, created_at) AS (
-    SELECT conversation_id, tool, args_json, created_at FROM (
-        SELECT x.conversation_id, x.tool, x.args_json, x.created_at,
-               ROW_NUMBER() OVER (PARTITION BY x.conversation_id ORDER BY x.created_at, x.id) AS place
-        FROM agent_actions x
-        WHERE x.status = 'pending' AND x.conversation_id IN (SELECT id FROM listed)
-    ) WHERE place = 1
+    SELECT x.conversation_id, x.tool, x.args_json, x.created_at FROM listed c
+    CROSS JOIN agent_actions x ON x.id = (
+        SELECT y.id FROM agent_actions y
+        WHERE y.conversation_id = c.id AND y.status = 'pending'
+        ORDER BY y.created_at, y.id LIMIT 1)
 )
 SELECT c.id, c.title, c.pinned, c.updated_at, c.project_id, p.name, c.read_at,
        answer.created_at, substr(answer.text, 1, 2000),

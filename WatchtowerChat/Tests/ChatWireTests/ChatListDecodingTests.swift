@@ -26,6 +26,16 @@ final class ChatListDecodingTests: XCTestCase {
         XCTAssertEqual(row.pendingTitle, "Send Slack message")
     }
 
+    func testExplicitNullsDecodeAsDefaults() throws {
+        let row = try decode(#"""
+        {"id": 4, "updated_at": 1, "artifact_count": null, "agents_running": null, "pending_at": null, "pending_title": null}
+        """#)
+        XCTAssertEqual(row.artifactCount, 0)
+        XCTAssertEqual(row.agentsRunning, 0)
+        XCTAssertNil(row.pendingAt)
+        XCTAssertNil(row.pendingTitle)
+    }
+
     func testEmptyPendingTitleReadsAsAbsent() throws {
         XCTAssertNil(try decode(#"{"id": 3, "updated_at": 1, "pending_title": ""}"#).pendingTitle)
     }

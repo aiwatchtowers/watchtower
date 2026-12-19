@@ -154,32 +154,71 @@ func TestReadList_PendingTitle(t *testing.T) {
 	assert.Nil(t, row.PendingAt)
 	assert.Empty(t, row.PendingTitle)
 
-	long := add("save_automation", `{"name":"`+strings.Repeat("x", 500)+`"}`, "2026-12-19T11:00:00Z")
-	_ = long
-	assert.LessOrEqual(t, utf8.RuneCountInString(listRow(t, d, conv, now).PendingTitle), maxLabel)
+	mustExec(t, d, `DELETE FROM agent_actions`)
+	add("save_automation", `{"name":"`+strings.Repeat("x", 500)+`"}`, "2026-12-19T11:00:00Z")
+	title := listRow(t, d, conv, now).PendingTitle
+	assert.True(t, strings.HasPrefix(title, "Save automation xxx"), title)
+	assert.True(t, strings.HasSuffix(title, "…"), "clipped")
+	assert.Equal(t, maxLabel, utf8.RuneCountInString(title))
+
+	// Broken or empty arguments still give a title: the tool's card title for the tool.
+	for _, args := range []string{`{not json`, ``, `{}`} {
+		mustExec(t, d, `DELETE FROM agent_actions`)
+		add("save_automation", args, "2026-12-19T12:00:00Z")
+		got := listRow(t, d, conv, now)
+		assert.NotEmpty(t, got.PendingTitle, "args %q", args)
+		assert.True(t, strings.HasPrefix(got.PendingTitle, "Save automation"), "args %q: %q", args, got.PendingTitle)
+		assert.NotNil(t, got.PendingAt)
+	}
 }
 
-// The list is read often: the counts are looked up by index, never scanned.
+// The list is read often: the counts are looked up by index, never scanned,
+// and the cost does not grow with a chat's branch length or the pending text.
 func TestReadList_NoScanOfArtifacts(t *testing.T) {
 	d := openDB(t)
-	conv := newConversation(t, d)
-	mustExec(t, d, `UPDATE chat_conversations SET active_leaf_message_id = 1 WHERE id = ?`, conv)
 	rows, err := d.Query(`EXPLAIN QUERY PLAN `+chatListSQL, MaxListConversations, time.Now().UnixMilli()-db.ChatLeaseStaleMS)
 	require.NoError(t, err)
 	defer func() { _ = rows.Close() }()
-	var plan []string
+	type step struct {
+		parent int
+		detail string
+	}
+	var plan []step
 	for rows.Next() {
 		var id, parent, unused int
 		var detail string
 		require.NoError(t, rows.Scan(&id, &parent, &unused, &detail))
-		plan = append(plan, detail)
+		plan = append(plan, step{parent, detail})
 	}
 	require.NoError(t, rows.Err())
 	require.NotEmpty(t, plan)
-	for _, line := range plan {
+	artifactSearches, actionSearches := 0, 0
+	for i, st := range plan {
 		for _, table := range []string{"chat_artifacts", "chat_turn_helpers"} {
-			assert.False(t, strings.HasPrefix(line, "SCAN "+table), "plan scans %s: %s", table, line)
+			assert.False(t, strings.HasPrefix(st.detail, "SCAN "+table), "plan scans %s: %s", table, st.detail)
+		}
+		if strings.HasPrefix(st.detail, "SEARCH chat_artifacts") {
+			artifactSearches++
+			// The chat's artifacts are read once per listed chat, never once per branch message.
+			for j := i - 1; j >= 0; j-- {
+				if plan[j].parent == st.parent {
+					assert.False(t, strings.HasPrefix(plan[j].detail, "SCAN path"),
+						"chat_artifacts is searched once per message of the path: %s", plan[j].detail)
+					break
+				}
+			}
+		}
+		// The oldest pending action comes from idx_agent_actions_conversation (conversation_id, created_at),
+		// in order: no status-index sweep, no window, no sort carrying the arguments.
+		assert.NotContains(t, st.detail, "idx_agent_actions_status")
+		assert.NotContains(t, st.detail, "WINDOW")
+		if strings.Contains(st.detail, "idx_agent_actions_conversation") {
+			actionSearches++
 		}
 	}
-	t.Log(strings.Join(plan, "\n"))
+	assert.Positive(t, artifactSearches)
+	assert.Positive(t, actionSearches)
+	for _, st := range plan {
+		t.Log(st.detail)
+	}
 }
