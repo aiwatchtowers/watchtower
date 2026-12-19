@@ -479,17 +479,17 @@ func TestLIVE01_HelperStepOverLimitMarks(t *testing.T) {
 }
 
 // TestLIVE01_HelperBackstopAtFinalize: the end of the answer marks again
-// from what its helpers used (BEHAVIOR LIVE-01 — see docs/inventory/chat.md).
+// from what its helpers used. A fresh Turn ends it, so that only the stored
+// rows can tell (BEHAVIOR LIVE-01 — see docs/inventory/chat.md).
 func TestLIVE01_HelperBackstopAtFinalize(t *testing.T) {
 	d, s, _ := newStore(t)
 	for _, step := range []string{helperSlackStep, "search_knowledge"} {
 		conv := newConversation(t, d)
 		st := send(t, s, conv, "q")
-		turn := s.Turn(st)
-		applyAll(t, turn, helperTool(st.TurnID, "h1", "a", step))
+		applyAll(t, s.Turn(st), helperTool(st.TurnID, "h1", "a", step))
 		_, err := d.Exec(`UPDATE chat_conversations SET live_slack_since = NULL WHERE id = ?`, conv)
 		require.NoError(t, err)
-		require.NoError(t, turn.Finalize(StatusComplete, nil))
+		require.NoError(t, s.Turn(st).Finalize(StatusComplete, nil))
 		slack := step == helperSlackStep
 		assert.Equal(t, sql.NullInt64{Int64: map[bool]int64{true: st.AssistantMessageID}[slack], Valid: slack}, liveMark(t, d, conv), step)
 	}
