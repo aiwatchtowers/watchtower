@@ -61,6 +61,9 @@ public struct ChatMessageRow: View {
                     ForEach(Array(zip(Self.partIDs(reply), reply)), id: \.0) { _, part in
                         ChatPartRegistry.view(for: part, context: context)
                     }
+                    ForEach(Self.editedCards(of: message), id: \.self) { artifact in
+                        EditedArtifactCard(artifact: artifact, stopped: isStopped, context: context)
+                    }
                     if Self.showsThinking(status: message.status, parts: parts, isTurnRunning: context.isTurnRunning,
                                           role: message.role) {
                         HStack(spacing: Spacing.small) {
@@ -84,6 +87,23 @@ public struct ChatMessageRow: View {
     static func showsThinking(status: String, parts: [ChatPart], isTurnRunning: Bool, role: String = "assistant") -> Bool {
         guard role != "user", parts.isEmpty else { return false }
         return status == ChatMessageStatus.pending || (status == ChatMessageStatus.partial && isTurnRunning)
+    }
+
+    /// The artifacts this reply changed in passages, each a card after its parts. Never on an owner's message. Pure.
+    static func editedCards(of message: ChatFeed.Message) -> [ChatFeed.EditedArtifact] {
+        message.role == "user" ? [] : message.editedArtifacts
+    }
+
+    private var isStopped: Bool {
+        Self.isStopped(status: message.status, isReplyRunning: context.isTurnRunning, isTurnRunning: isTurnRunning)
+    }
+
+    /// A reply that did not reach its end and that no running turn writes. `isReplyRunning`: this one is being written;
+    /// `isTurnRunning`: any turn runs, which a `pending` reply belongs to also where the screen draws its live line
+    /// outside the feed. Pure.
+    static func isStopped(status: String, isReplyRunning: Bool, isTurnRunning: Bool) -> Bool {
+        guard status != ChatMessageStatus.complete, !isReplyRunning else { return false }
+        return status != ChatMessageStatus.pending || !isTurnRunning
     }
 
     /// A stable identity per part, so a part keeps its view (and its state: a pending card's unsent edits) when an

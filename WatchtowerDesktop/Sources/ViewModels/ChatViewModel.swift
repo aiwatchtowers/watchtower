@@ -98,6 +98,8 @@ final class ChatViewModel {
 
     /// The reply being written that the panel's rows were last read for; nil with none.
     @ObservationIgnored private var panelReplyID: Int64?
+    /// The passage edits (`artifact_edit`) of that reply the panel's rows were last read for.
+    @ObservationIgnored private var panelReplyEdits: [ChatFeed.EditedArtifact] = []
 
     private(set) var artifactPanel: ArtifactPanelModel? {
         didSet { collapseInspectorIfClosed() }
@@ -694,8 +696,12 @@ final class ChatViewModel {
         // A new reply may stand on another branch (Regenerate): the panel's rows are read once for it, not per update.
         let isNewReply = panelReplyID != reply?.message.id
         panelReplyID = reply?.message.id
+        // A passage edit stores its version mid-answer, with no draft in the text to stream.
+        let edits = reply?.message.editedArtifacts ?? []
+        let hasNewEdits = edits != panelReplyEdits
+        panelReplyEdits = edits
         if let reply {
-            if isNewReply, !endedTurn { artifactPanel?.reload() }
+            if isNewReply || hasNewEdits, !endedTurn { artifactPanel?.reload() }
             if let key = ArtifactPanelModel.keyToAutoOpen(drafts: reply.drafts, currentKey: artifactPanel?.key,
                                                           dismissedKeys: dismissedArtifactKeys) {
                 openArtifact(key: key)

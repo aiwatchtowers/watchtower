@@ -448,6 +448,51 @@ final class ChatViewModelShellTests: XCTestCase {
         XCTAssertEqual(vm.artifactPanel?.displayed?.content, "shared", "the same reply's next update reads nothing")
     }
 
+    /// `artifact_edit` writes mid-answer, with no block in the text: the open panel reads the rows when the running reply
+    /// shows another edit of its key, so Open on the card shows that version and an open editor warns before the end.
+    /// It never opens the panel.
+    func testAnEditOfTheRunningReplyRefreshesTheOpenPanel() throws {
+        func draft(_ content: String) -> ArtifactDraft {
+            ArtifactDraft(key: "plan", kind: "document", title: "Plan", meta: [:], content: content, isComplete: true)
+        }
+        let (chat, reply) = try pool.write { db -> (Int64, Int64) in
+            let chat = try TestDatabase.insertChatConversation(db)
+            let old = try TestDatabase.insertChatMessage(db, conversationID: chat, role: "assistant", text: "")
+            let reply = try TestDatabase.insertChatMessage(db, conversationID: chat, role: "assistant", text: "",
+                                                           status: ChatMessageStatus.partial)
+            _ = try ChatArtifactQueries.saveVersion(db, conversationID: chat, messageID: old, draft: draft("one"), edited: false)
+            return (chat, reply)
+        }
+        func save(_ content: String) throws {
+            try pool.write {
+                _ = try ChatArtifactQueries.saveVersion($0, conversationID: chat, messageID: reply, draft: draft(content), edited: false)
+            }
+        }
+        func stream(_ edits: [ChatFeed.EditedArtifact]) {
+            let message = ChatFeed.Message(id: reply, role: "assistant", text: "On it", status: ChatMessageStatus.pending,
+                                           createdAt: Date(), editedArtifacts: edits)
+            vm.conversation.store.apply(.snapshot(feed(chat, messages: [message])))
+            vm.feedChanged()
+        }
+        func edit(_ passages: Int) -> ChatFeed.EditedArtifact {
+            ChatFeed.EditedArtifact(key: "plan", kind: "document", title: "Plan", version: 2, passages: passages)
+        }
+        vm.select(conversationID: chat)
+        stream([])
+        try save("two")
+        stream([edit(1)])
+        XCTAssertNil(vm.artifactPanel, "an edit never opens the panel")
+        vm.openArtifact(key: "plan")
+        let panel = try XCTUnwrap(vm.artifactPanel)
+        XCTAssertEqual(panel.displayed?.content, "two")
+        panel.beginEdit()
+        panel.editText = "mine"
+        try save("two, again")
+        stream([edit(2)])
+        XCTAssertEqual(panel.editConflict, .changedInPlace(2))
+        XCTAssertEqual(panel.editText, "mine")
+    }
+
     func testArtifactOutcomeFollowsTheReplyStatus() {
         XCTAssertEqual(ChatViewModel.artifactOutcome(status: ChatMessageStatus.complete), .complete)
         XCTAssertEqual(ChatViewModel.artifactOutcome(status: ChatMessageStatus.partial), .stopped)

@@ -98,7 +98,8 @@ struct ChatApprovalCardModel: Equatable {
     }
 
     static func outcome(_ payload: ChatApprovalPayload) -> String {
-        switch payload.status {
+        if ChatAgentAction(payload: payload).isInterrupted { return AgentActionCard.interruptedLine }
+        return switch payload.status {
         case "approved", "executing": "Approved — running"
         case "applied": "Done"
         case "rejected": "Rejected"

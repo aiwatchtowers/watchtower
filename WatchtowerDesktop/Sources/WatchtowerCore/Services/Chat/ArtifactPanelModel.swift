@@ -37,7 +37,12 @@ package final class ArtifactPanelModel {
     package private(set) var isEditing = false
     package var editText = ""
     /// The version the open edit began from: another answer shown meanwhile does not become its base.
-    private var editBase: (version: Int, content: String)?
+    private var editBase: ArtifactEditBase?
+    /// The artifact changed under the open edit (another version, or the base's own text). Save then says so and stays
+    /// the owner's choice: their text is written over the edit's base and becomes the next version, both are kept.
+    package private(set) var editConflict: ArtifactEditConflict?
+    /// The owner looks at the new version while their unsaved text waits in `editText`.
+    package private(set) var isViewingOverDraft = false
     /// An edit is being written (board #670): Save waits for it.
     package private(set) var isSavingEdit = false
     /// The owner's last save, when it is on an answer that is not shown: said until that version is on screen.
@@ -83,11 +88,33 @@ package final class ArtifactPanelModel {
             comments.sync(versions: versions)
             if let saved = savedVersion, versions.contains(where: { $0.version == saved }) { savedVersion = nil }
             savedElsewhere = savedVersion
+            updateEditConflict()
             // Another version than the note speaks of (an edit saved, another turn or answer) makes it stale.
             if let note = turnNote, (versions.last?.version ?? 0) != note.latestVersion { turnNote = nil }
             errorMessage = nil
         } catch {
             errorMessage = "Could not load the artifact: \(error.localizedDescription)"
+        }
+    }
+
+    /// Compares the visible versions with what the edit began from. A version of another branch is neither: the base
+    /// that is not listed has not changed, and an older number did not come later.
+    private func updateEditConflict() {
+        guard var base = editBase else {
+            editConflict = nil
+            return
+        }
+        if base.id == nil, let saved = versions.first(where: { $0.version == base.version }) {
+            base.id = saved.id
+            base.storedContent = saved.content
+            editBase = base
+        }
+        if let last = versions.last, last.version > base.highestVersion {
+            editConflict = .newVersion(last.version)
+        } else if let row = versions.first(where: { $0.id == base.id }), row.content != base.storedContent {
+            editConflict = .changedInPlace(row.version)
+        } else {
+            editConflict = nil
         }
     }
 
@@ -139,7 +166,7 @@ package final class ArtifactPanelModel {
     /// older version, not a version being written, not while editing, not
     /// while the comments still stand on the version shown before.
     package var canComment: Bool {
-        guard let latest = versions.last, liveDraft == nil, !isEditing, comments.isCurrent else { return false }
+        guard let latest = versions.last, liveDraft == nil, !showsEditor, comments.isCurrent else { return false }
         return selectedArtifact?.id == latest.id
     }
 
@@ -210,24 +237,44 @@ package final class ArtifactPanelModel {
     package enum EscapeAction: Equatable { case close, cancelEdit, ignore }
 
     /// Esc closes the panel; with the editor open it cancels an unchanged edit and leaves a changed one alone (no
-    /// typing lost to a stray key); while an edit is being saved it does nothing.
+    /// typing lost to a stray key); while an edit is being saved, or waits behind the version shown, it does nothing.
     package var escapeAction: EscapeAction {
         if isSavingEdit { return .ignore }
         guard isEditing else { return .close }
-        return editText == editBase?.content ? .cancelEdit : .ignore
+        return !isViewingOverDraft && editText == editBase?.content ? .cancelEdit : .ignore
     }
 
+    /// The panel shows the editor, not a version.
+    package var showsEditor: Bool { isEditing && !isViewingOverDraft }
+
     package func beginEdit() {
-        guard liveDraft == nil, let base = selectedArtifact else { return }
-        editBase = (base.version, base.content)
+        guard !isEditing, liveDraft == nil, let base = selectedArtifact else { return }
+        editBase = ArtifactEditBase(id: base.id, version: base.version, content: base.content, storedContent: base.content,
+                                    highestVersion: max(highestVersion ?? 0, base.version))
         editText = base.content
         isEditing = true
     }
 
+    /// Drops the owner's text (the only thing that does, short of a save). With a change under the edit the panel then
+    /// shows the latest version, not the edit's old base.
     package func cancelEdit() {
+        if editConflict != nil || isViewingOverDraft { selectedVersion = nil }
         isEditing = false
+        isViewingOverDraft = false
         editText = ""
         editBase = nil
+        editConflict = nil
+    }
+
+    /// "See v5": the new version in place of the editor; the owner's text waits (`backToEdit`).
+    package func viewNewVersion() {
+        guard isEditing, let editConflict else { return }
+        selectedVersion = editConflict.version == versions.last?.version ? nil : editConflict.version
+        isViewingOverDraft = true
+    }
+
+    package func backToEdit() {
+        isViewingOverDraft = false
     }
 
     /// Stores the edit as a new version (the engine writes it, on the branch
@@ -239,7 +286,8 @@ package final class ArtifactPanelModel {
     package func saveEdit() async {
         guard isEditing, !isSavingEdit, let base = editBase else { return }
         let text = editText
-        guard text != base.content else {
+        // Over a change "Save mine" writes also an untouched text: the owner chose it over the new one.
+        guard text != base.content || editConflict != nil else {
             cancelEdit()
             return
         }
@@ -249,7 +297,12 @@ package final class ArtifactPanelModel {
             let stored = try await writer.edit(conversationID: conversationID, key: key, version: base.version, content: text)
             selectedVersion = nil
             savedVersion = stored
-            if editText == text { cancelEdit() } else { editBase = (stored, text) }
+            if editText == text {
+                cancelEdit()
+            } else {
+                editBase = ArtifactEditBase(id: nil, version: stored, content: text, storedContent: nil,
+                                            highestVersion: max(stored, base.highestVersion))
+            }
             reload()
         } catch {
             errorMessage = "Could not save the edit: \(error.localizedDescription)"
