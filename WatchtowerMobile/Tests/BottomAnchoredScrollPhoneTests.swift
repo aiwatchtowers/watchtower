@@ -267,7 +267,7 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
     /// the same chat just opened.
     func testTheWayBackOverRowsNeverDrawnEndsAtTheNewestOne() throws {
         let tall = [20, 40, 1].enumerated().map { Self.message(81 + Int64($0.offset), lines: $0.element) }
-        let catchUp = (Int64(81)...110).map { Self.message($0, lines: $0 % 3 == 0 ? 30 : 2) }
+        let catchUp = (Int64(81)...110).map { Self.message($0, lines: $0.isMultiple(of: 3) ? 30 : 2) }
         for (screens, newest) in [(4, tall), (4, catchUp), (1, catchUp)] as [(CGFloat, [ChatFeed.Message])] {
             let name = "\(screens) screens up, \(newest.count) new"
             let source = ChatSource()
@@ -305,7 +305,7 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
         source.ids = Array(1...80)
         let scroll = try open(source)
         scrollUp(scroll, to: scroll.bounds.height * 4)
-        for id in 81...110 { source.words[id] = id % 3 == 0 ? 600 : 5 }
+        for id in 81...110 { source.words[id] = id.isMultiple(of: 3) ? 600 : 5 }
         source.ids = Array(1...110)
         turn()
         for _ in 0..<800 where scroll.contentOffset.y > 0 {
@@ -322,7 +322,7 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
         source.messages = (Int64(1)...80).map { Self.message($0) }
         let scroll = try open(Chat(source: source))
         scrollUp(scroll, to: scroll.bounds.height * 4)
-        source.messages += (Int64(81)...110).map { Self.message($0, lines: $0 % 3 == 0 ? 30 : 2) }
+        source.messages += (Int64(81)...110).map { Self.message($0, lines: $0.isMultiple(of: 3) ? 30 : 2) }
         turn()
         source.live = 110
         turn()
@@ -360,7 +360,7 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
     /// line over them goes up.
     func testTheEarlierEntriesOfAChatGoAboveTheReader() throws {
         func entries(_ ids: ClosedRange<Int>) -> [SessionChat.Entry] {
-            ids.map { SessionChat.Entry(id: "e\($0)", kind: $0 % 2 == 0 ? .owner : .agent, text: "Entry \($0)") }
+            ids.map { SessionChat.Entry(id: "e\($0)", kind: $0.isMultiple(of: 2) ? .owner : .agent, text: "Entry \($0)") }
         }
         let source = EntrySource()
         source.entries = entries(61...100)

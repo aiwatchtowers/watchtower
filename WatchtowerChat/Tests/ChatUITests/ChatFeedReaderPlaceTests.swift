@@ -337,7 +337,7 @@ final class ChatFeedReaderPlaceTests: XCTestCase {
     func testLongRepliesThatCameWhileTheReaderWasFarAreThereWhenTheyComeBack() throws {
         let feed = try open(follows: true, messages: Self.messages(1...199))
         scroll(feed, up: 4_000)
-        feed.source.messages += (Int64(200)...229).map { Self.reply($0, lines: $0 % 3 == 0 ? 40 : 2) }
+        feed.source.messages += (Int64(200)...229).map { Self.reply($0, lines: $0.isMultiple(of: 3) ? 40 : 2) }
         settle()
         for step in 0..<800 where feed.fromEnd > 0 {
             let before = feed.frames.byID.filter { $0.value.minY > 50 && $0.value.minY < 500 }

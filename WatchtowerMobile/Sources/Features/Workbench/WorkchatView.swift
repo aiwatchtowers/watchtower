@@ -566,7 +566,7 @@ struct WorkchatEntryRow: View {
     /// The entries as items of a `BubbleFeed`, newest first.
     static func feedItems(_ entries: [SessionChat.Entry], newestAppeared: @escaping () -> Void) -> some View {
         ForEach(entries.reversed()) { entry in
-            WorkchatEntryRow(entry: entry)
+            Self(entry: entry)
                 .onAppear { if entry.id == entries.last?.id { newestAppeared() } }
                 .bottomUpItem(name: entry.id)
         }
