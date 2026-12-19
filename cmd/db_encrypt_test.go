@@ -951,7 +951,8 @@ func TestRunSyncDaemon_CallsLogEncryptionDue(t *testing.T) {
 }
 
 // TestEncryptExitCodes_Golden pins encryptExitCodes to
-// testdata/db_encrypt_exit_codes.json, which the Desktop's
+// testdata/dbencrypt/exit_codes.json (its own directory: every top-level
+// testdata/*.json is a Claude hook fixture), which the Desktop's
 // DatabaseEncryptionStepTests reads as its exit table (run with -update
 // after a table change).
 func TestEncryptExitCodes_Golden(t *testing.T) {
@@ -959,7 +960,7 @@ func TestEncryptExitCodes_Golden(t *testing.T) {
 	require.NoError(t, err)
 	got = append(got, '\n')
 
-	file := filepath.Join("testdata", "db_encrypt_exit_codes.json")
+	file := filepath.Join("testdata", "dbencrypt", "exit_codes.json")
 	if *updateSessionReportGolden {
 		require.NoError(t, os.WriteFile(file, got, 0o644))
 		return
