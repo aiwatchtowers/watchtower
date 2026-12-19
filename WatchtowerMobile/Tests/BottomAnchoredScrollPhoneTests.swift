@@ -201,6 +201,7 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
         var messages: [ChatFeed.Message] = []
         var live: Int64?
         var follows = true
+        var focus: Int64?
         /// Where the messages were last laid out, in the window, and how many views each has: a row that changes places
         /// has two for a moment.
         @ObservationIgnored var frames: [Int64: CGRect] = [:]
@@ -215,6 +216,7 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
             var follow = ChatFeedFollow(conversationID: 1, liveMessageID: source.live)
             follow.anchorsBottom = true
             if source.follows { context.follow = follow }
+            context.focusMessageID = source.focus
             context.messageHeader = { [source] message in
                 AnyView(Color.blue.frame(height: 4)
                     .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { source.frames[message.id] = $0 }
@@ -307,6 +309,11 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
 
     /// Rows before the start wait until the reader lets go: their finger would go on from where it was.
     func testRowsBeforeTheStartWaitForTheReadersFinger() throws {
+        for jumps in [false, true] { try rowsBeforeTheStartWaitForTheFinger(jumps: jumps) }
+    }
+
+    /// `jumps`: the feed goes to a message meanwhile.
+    private func rowsBeforeTheStartWaitForTheFinger(jumps: Bool) throws {
         let host = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: host)
         window.isHidden = false
@@ -329,12 +336,48 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
         }
         defer { laidOut.invalidate() }
         scroll.isHeld = true
+        if jumps { place.willJump(toEnd: false) }
         place.itemAppeared(newer, frame: frame(-120), name: "newer")
         turn()
-        XCTAssertEqual(scroll.contentOffset.y, 480, "held")
+        XCTAssertEqual(scroll.contentOffset.y, 480, "held, jumps: \(jumps)")
         scroll.isHeld = false
         RunLoop.main.run(until: Date().addingTimeInterval(0.3))
-        XCTAssertEqual(scroll.contentOffset.y, 600)
+        XCTAssertEqual(scroll.contentOffset.y, 600, "jumps: \(jumps)")
+    }
+
+    /// A reader who got to the newest end and only later let go rests there too, and the feed stays at that end.
+    func testAReaderWhoLetsGoAtTheNewestEndRestsThere() throws {
+        let host = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: host)
+        window.isHidden = false
+        defer { window.isHidden = true }
+        let scroll = HeldScroll(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
+        scroll.contentSize = CGSize(width: 100, height: 3_000)
+        window.addSubview(scroll)
+        let place = BottomUpPlace()
+        place.scroll = scroll
+        func frame(_ y: CGFloat) -> CGRect { CGRect(x: 0, y: y, width: 100, height: 50) }
+        let (reading, newer) = (UUID(), UUID())
+        place.itemAppeared(reading, frame: frame(20), name: "reading")
+        scroll.isHeld = true
+        scroll.contentOffset.y = 60
+        scroll.contentOffset.y = 0
+        place.itemAppeared(newer, frame: frame(-120), name: "newer")
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        scroll.isHeld = false
+        RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+        XCTAssertEqual(scroll.contentOffset.y, 0)
+        let laidOut = scroll.observe(\.contentOffset) { scroll, _ in
+            MainActor.assumeIsolated {
+                guard scroll.contentOffset.y == 0 else { return }
+                place.itemMoved(newer, to: frame(0))
+                place.itemMoved(reading, to: frame(140))
+            }
+        }
+        defer { laidOut.invalidate() }
+        place.itemMoved(newer, to: frame(-100))
+        turn()
+        XCTAssertEqual(scroll.contentOffset.y, 0)
     }
 
     /// The same in the Workchat, whose rows are all in the lazy stack, with a tall card at the newest end.
@@ -386,6 +429,24 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
                 XCTAssertEqual(scroll.contentOffset.y, 0, accuracy: 1, name)
                 let newest = try XCTUnwrap(source.drawn[110], name)
                 XCTAssertTrue(newest.minY > scroll.bounds.height / 2 && newest.minY < scroll.bounds.height, "\(name): \(newest)")
+            }
+        }
+    }
+
+    /// A chat opened at a message with rows never drawn after it shows that message, not the newest one.
+    func testAChatOpenedAtAMessageShowsIt() throws {
+        for follows in [false, true] {
+            for after in [1, 3, 30] as [Int64] {
+                let source = ChatSource()
+                source.follows = follows
+                source.focus = 80
+                source.messages = (Int64(1)...80).map { Self.message($0) }
+                    + (Int64(81)...(80 + after)).map { Self.message($0, lines: 30) }
+                let scroll = try open(Chat(source: source))
+                turn()
+                let name = "follows \(follows), \(after) after"
+                let focused = try XCTUnwrap(source.drawn[80], name)
+                XCTAssertTrue(focused.minY > 0 && focused.minY < scroll.bounds.height, "\(name): \(focused), offset \(scroll.contentOffset.y)")
             }
         }
     }

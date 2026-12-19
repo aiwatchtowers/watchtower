@@ -213,7 +213,7 @@ struct ChatFollowingScroll: View {
         case let .jumpToMessage(target):
             box.tracker.restartTracking(following: false)
             sync()
-            box.place.willJump()
+            box.place.willJump(toEnd: false)
             proxy.scrollTo(ChatFeedLayout.rowID(target), anchor: follow.loadsEarlierAtTop ? .bottom : .center)
             follow.onFocusApplied?()
         case .switchedConversation:
@@ -237,7 +237,7 @@ struct ChatFollowingScroll: View {
     }
 
     private func jumpToEnd(_ proxy: ScrollViewProxy, lasting seconds: TimeInterval = 0) {
-        box.place.willJump(lasting: seconds)
+        box.place.willJump(toEnd: true, lasting: seconds)
         proxy.scrollTo(Self.bottomID, anchor: .top)
     }
 

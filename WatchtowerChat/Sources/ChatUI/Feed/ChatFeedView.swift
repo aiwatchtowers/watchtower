@@ -224,19 +224,19 @@ public struct ChatFeedView: View {
             }
             .onChange(of: rows.last?.id) { _, last in
                 guard last != nil, focusRow(in: rows) == nil else { return }
-                plainPlace.willJump()
+                plainPlace.willJump(toEnd: true)
                 proxy.scrollTo(Self.bottomID, anchor: .top)
             }
             // A new send's bubble is drawn after the last row, which stays the same: follow it to the bottom. A footer
             // under it may be taller than the view: then the bubble, not the end, is what the owner looks for.
             .onChange(of: context.provisional?.turn.clientKey) { _, key in
                 guard key != nil, focusRow(in: rows) == nil else { return }
-                plainPlace.willJump()
+                plainPlace.willJump(toEnd: context.footer == nil)
                 proxy.scrollTo(context.footer == nil ? Self.bottomID : ChatProvisionalBubble.rowID, anchor: .top)
             }
             .onChange(of: focusRow(in: rows), initial: true) { _, focus in
                 guard let focus else { return }
-                plainPlace.willJump()
+                plainPlace.willJump(toEnd: false)
                 proxy.scrollTo(focus, anchor: .center)
             }
         }

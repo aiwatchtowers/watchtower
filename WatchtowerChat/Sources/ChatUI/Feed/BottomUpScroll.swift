@@ -109,7 +109,7 @@ final class BottomUpPlace {
     private var isJumping = false
     private var jumps = 0
     private var isLayingOutAgain = false
-    /// The reader scrolled since the feed opened, jumped or last rested at its newest end. At that end it tells one who
+    /// The reader scrolled, or a jump went to a message, since the feed opened or last rested at its newest end. At that end it tells one who
     /// ran out of room on the way there, and whose text is held, from a feed that stays at the end.
     private var isScrolled = false
     /// SwiftUI may land a jump some layouts after it was asked to: what moves the feed until then is not the reader.
@@ -249,6 +249,7 @@ final class BottomUpPlace {
         let moved = pass.map { $0.target != $0.before.offset || ($0.putRight && $0.target > 1) } ?? false
         pass = nil
         if moved { showOffset() }
+        rest()
         let work = afterPass
         afterPass = nil
         work?()
@@ -294,6 +295,7 @@ final class BottomUpPlace {
         }
         layOutAgain()
         isLayingOutAgain = false
+        rest()
     }
 
     private var isScrolledByReader: Bool {
@@ -304,8 +306,8 @@ final class BottomUpPlace {
         #endif
     }
 
-    /// The feed is on screen again: what came meanwhile may wait for `layOutAgain`.
-    func enteredWindow() {
+    /// The feed is on screen again: what came meanwhile may wait for `layOutAgain`. Also after a jump under the finger.
+    func putStartRight() {
         frames.values.min { $0.minY < $1.minY }.map(layOutAgainSoon)
     }
 
@@ -372,17 +374,18 @@ final class BottomUpPlace {
     }
 
     /// The caller is about to scroll somewhere on purpose: for this turn of the run loop, or as long as the scroll's
-    /// animation lasts, the offset is its own.
-    func willJump(lasting seconds: TimeInterval = 0) {
+    /// animation lasts, the offset is its own. `toEnd`: to the newest end, where it then stays.
+    func willJump(toEnd: Bool, lasting seconds: TimeInterval = 0) {
         pass = nil
         isJumping = true
-        isScrolled = false
+        isScrolled = !toEnd
         landsBy = Date().addingTimeInterval(seconds + 0.3)
         jumps += 1
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self, jumps] in
             guard let self, self.jumps == jumps else { return }
             isJumping = false
-            layOutAgain()
+            if isScrolledByReader { putStartRight() } else { layOutAgain() }
+            rest()
         }
     }
 
@@ -396,15 +399,17 @@ final class BottomUpPlace {
     }
 
     private func scrolled() {
-        guard let offset else { return }
-        if offset > 1 {
-            if Date() > landsBy { isScrolled = true }
-        } else if isScrolled {
-            // Rows laid out for this place may still come before the start: the text is held then.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
-                guard let self, let offset = self.offset, offset <= 1, !isLayingOutAgain else { return }
-                isScrolled = false
-            }
+        if let offset, offset > 1, Date() > landsBy { isScrolled = true }
+        rest()
+    }
+
+    /// At the newest end, however the feed got there, it is soon at rest. Not at once: rows laid out for this place may
+    /// still come before the start, and the text is held then. What is under way at that time calls this when done.
+    private func rest() {
+        guard isScrolled, let offset, offset <= 1 else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(0.1, landsBy.timeIntervalSinceNow)) { [weak self] in
+            guard let self, let offset = self.offset, offset <= 1, !isLayingOutAgain, !isJumping else { return }
+            isScrolled = false
         }
     }
 
@@ -423,7 +428,7 @@ final class BottomUpPlace {
 
 /// Hands the platform scroll view around the content to `BottomUpPlace`.
 #if os(macOS)
-private struct BottomUpScrollFinder: NSViewRepresentable {
+struct BottomUpScrollFinder: NSViewRepresentable {
     let place: BottomUpPlace
 
     final class Probe: NSView {
@@ -431,7 +436,7 @@ private struct BottomUpScrollFinder: NSViewRepresentable {
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             place?.scroll = enclosingScrollView
-            if window != nil { place?.enteredWindow() }
+            if window != nil { place?.putStartRight() }
         }
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
     }
@@ -444,7 +449,7 @@ private struct BottomUpScrollFinder: NSViewRepresentable {
     }
 }
 #else
-private struct BottomUpScrollFinder: UIViewRepresentable {
+struct BottomUpScrollFinder: UIViewRepresentable {
     let place: BottomUpPlace
 
     final class Probe: UIView {
@@ -452,7 +457,7 @@ private struct BottomUpScrollFinder: UIViewRepresentable {
         override func didMoveToWindow() {
             super.didMoveToWindow()
             find()
-            if window != nil { place?.enteredWindow() }
+            if window != nil { place?.putStartRight() }
         }
 
         func find() {

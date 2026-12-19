@@ -61,7 +61,7 @@ final class BottomUpPlaceTests: XCTestCase {
     /// An animated jump goes on for some turns: growth in that time does not hold the feed back.
     func testGrowthDuringAnAnimatedJumpDoesNotMoveTheFeed() {
         let (place, _) = open()
-        place.willJump(lasting: 0.3)
+        place.willJump(toEnd: true, lasting: 0.3)
         turn()
         place.itemMoved(id, to: frame(520))
         turn()
@@ -92,7 +92,7 @@ final class BottomUpPlaceTests: XCTestCase {
     func testAnItemBeforeTheStartIsPutRightOnceTheJumpIsOver() throws {
         let (place, _) = open()
         try layOutFromTheEnd(place, itemAt: 620)
-        place.willJump(lasting: 0.2)
+        place.willJump(toEnd: true, lasting: 0.2)
         place.itemAppeared(UUID(), frame: frame(-120))
         turn()
         XCTAssertEqual(place.offset, 480, "still jumping")
@@ -154,7 +154,7 @@ final class BottomUpPlaceTests: XCTestCase {
     /// A jump that ended at the newest end stays there, whatever was on screen on the way.
     func testAJumpToTheEndStaysAtTheEnd() throws {
         let (place, _) = open()
-        place.willJump()
+        place.willJump(toEnd: true)
         place.scroll?.contentView.scroll(to: .zero)
         turn()
         // SwiftUI is still landing the jump.
@@ -166,6 +166,42 @@ final class BottomUpPlaceTests: XCTestCase {
         try when(place, isAt: 0) {
             place.itemMoved(newest, to: self.frame(0))
             place.itemMoved(self.id2, to: self.frame(140))
+        }
+        turn()
+        XCTAssertEqual(place.offset, 0)
+    }
+
+    /// A jump to a message that ran out of room on the way holds that message, not the newest end.
+    func testAJumpToAMessageHoldsIt() throws {
+        let (place, _) = open()
+        place.willJump(toEnd: false)
+        place.scroll?.contentView.scroll(to: .zero)
+        let newest = UUID()
+        place.itemMoved(id, to: frame(20))
+        place.itemAppeared(newest, frame: frame(-120), name: "newest")
+        try when(place, isAt: 0) {
+            place.itemMoved(newest, to: self.frame(0))
+            place.itemMoved(self.id, to: self.frame(140))
+        }
+        turn()
+        XCTAssertEqual(place.offset, 120)
+    }
+
+    /// A feed brought to its newest end by rows that went rests there like one scrolled to it.
+    func testAFeedThatShrankToItsEndStaysThere() throws {
+        let (place, _) = open()
+        place.scroll?.contentView.scroll(to: NSPoint(x: 0, y: 60))
+        place.itemMoved(id, to: frame(80))
+        turn()
+        place.scroll?.contentView.scroll(to: NSPoint(x: 0, y: 70))
+        place.itemMoved(id, to: frame(5))
+        XCTAssertEqual(place.offset, 0)
+        turn(0.6)
+        let newest = UUID()
+        place.itemAppeared(newest, frame: frame(-120), name: "newest")
+        try when(place, isAt: 0) {
+            place.itemMoved(newest, to: self.frame(0))
+            place.itemMoved(self.id, to: self.frame(125))
         }
         turn()
         XCTAssertEqual(place.offset, 0)
@@ -195,12 +231,14 @@ final class BottomUpPlaceTests: XCTestCase {
         let (place, content) = open()
         let scroll = try XCTUnwrap(place.scroll)
         try layOutFromTheEnd(place, itemAt: 620)
+        let probe = BottomUpScrollFinder.Probe()
+        probe.place = place
+        scroll.documentView?.addSubview(probe)
         place.itemAppeared(UUID(), frame: frame(-120))
         scroll.removeFromSuperview()
         turn()
         XCTAssertEqual(place.offset, 480)
         content.addSubview(scroll)
-        place.enteredWindow()
         turn()
         XCTAssertEqual(place.offset, 600)
     }
@@ -208,8 +246,8 @@ final class BottomUpPlaceTests: XCTestCase {
     /// A second jump is not cut short by the first one's end.
     func testALaterJumpOutlastsTheFirst() {
         let (place, _) = open()
-        place.willJump()
-        place.willJump(lasting: 0.3)
+        place.willJump(toEnd: true)
+        place.willJump(toEnd: true, lasting: 0.3)
         turn()
         place.itemMoved(id, to: frame(600))
         turn()
@@ -237,7 +275,7 @@ final class BottomUpPlaceTests: XCTestCase {
         try when(place, isAt: 581) {
             content.onLayout = {
                 jumped = true
-                place.willJump(lasting: 0.3)
+                place.willJump(toEnd: true, lasting: 0.3)
                 place.scroll?.contentView.scroll(to: .zero)
             }
             content.needsLayout = true
