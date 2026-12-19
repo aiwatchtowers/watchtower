@@ -99,6 +99,8 @@ struct ChatHelperFeedView: View {
         rows.allowsEdit = false
         rows.allowsRegenerate = false
         var context = ChatFeedContext(isTurnRunning: page.status == "running", partActions: actions, rowActions: rows)
+        // Read only: a question in the helper's text takes no answer here, also once the helper ended.
+        context.holdsTurns = true
         context.follow = ChatFeedFollow(conversationID: helper.id)
         context.columnMaxWidth = Self.columnWidth
         context.footer = footer(page)

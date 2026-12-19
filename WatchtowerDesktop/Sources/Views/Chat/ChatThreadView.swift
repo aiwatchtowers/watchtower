@@ -41,6 +41,7 @@ struct ChatThreadView: View {
         context.notice = chatVM.conversation.notice
         context.messageAccessory = { message in messageAccessory(message) }
         context.footer = unattachedCards
+        context.jumpToEnd = chatVM.feedEndJumps
         return context
     }
 

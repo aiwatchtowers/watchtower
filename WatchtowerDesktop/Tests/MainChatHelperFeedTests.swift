@@ -176,15 +176,15 @@ final class MainChatHelperFeedTests: XCTestCase {
         XCTAssertNil(relaunched.openHelperID)
     }
 
-    func testShowClosesTheHelperAndGoesToItsAnswer() async {
+    /// Where the feed then stands is in `MainChatHelperReachTests`.
+    func testShowClosesTheHelperAndGoesToTheEndOfTheChat() async {
         answerHelpers(with: page(waiting: true))
         await openHelper()
         XCTAssertEqual(vm.openedHelper?.feed.isWaitingForApproval, true)
         vm.showHelperApproval()
         XCTAssertNil(vm.openHelperID)
-        XCTAssertEqual(vm.conversation.focusMessageID, 2)
-        vm.openHelper(3)
-        XCTAssertNil(vm.conversation.focusMessageID, "a second Show is a change again")
+        XCTAssertNil(vm.conversation.focusMessageID, "no message holds the feed")
+        XCTAssertEqual(vm.feedEndJumps, 1)
     }
 
     func testARefusedReadShowsTheErrorAndRetryReads() async {

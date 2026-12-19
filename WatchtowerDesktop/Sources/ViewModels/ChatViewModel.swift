@@ -76,6 +76,8 @@ final class ChatViewModel {
     private(set) var landingProjectID: Int64?
     /// A new value puts the keyboard in the composer.
     private(set) var composerFocusRequest: UUID?
+    /// A new value takes the chat's feed to its end.
+    private(set) var feedEndJumps = 0
     /// A project New Project… just made: its page opens with the name field focused.
     var projectNameFocusRequest: Int64?
     /// The shell's own error line (a failed project write, an attachment that could not be staged).
@@ -545,7 +547,9 @@ final class ChatViewModel {
         composer.beginEditingLast()
     }
 
+    /// Puts the keyboard in the composer: an open helper, which covers it, closes first.
     func requestComposerFocus() {
+        closeHelper()
         composerFocusRequest = UUID()
     }
 
@@ -881,8 +885,6 @@ final class ChatViewModel {
     func openHelper(_ id: Int64) {
         guard let conversationID, openHelperID != id, let (message, helper) = Self.helper(id, in: conversation.messages) else { return }
         closeHelper()
-        // Show may bring the same message into view again: only a change of the focus scrolls.
-        if conversation.focusMessageID == message.id { conversation.focusMessageID = nil }
         let client = client
         let feed = ChatHelperFeedModel(conversationID: conversationID, helperID: id) { after in
             let op = ChatOperation.chatHelper(conversationID: conversationID, helperID: id, afterSeq: after)
@@ -899,11 +901,12 @@ final class ChatViewModel {
         self.openedHelper = nil
     }
 
-    /// **Show** on a helper that waits for the owner: back to the chat, at the reply that holds its approval card.
+    /// **Show** on a helper that waits for the owner: back to the chat, at its end, where the running answer's approval
+    /// card is. A search hit's place is let go, so the feed follows the answer from there.
     func showHelperApproval() {
-        guard let messageID = openedHelper?.messageID else { return }
-        closeHelper()
-        conversation.focusMessageID = messageID
+        guard openedHelper != nil else { return }
+        conversation.focusMessageID = nil
+        feedEndJumps += 1
         requestComposerFocus()
     }
 
@@ -911,7 +914,6 @@ final class ChatViewModel {
     @discardableResult
     func closeHelperOrSteps() -> Bool {
         if openedHelper != nil {
-            closeHelper()
             requestComposerFocus()
             return true
         }
