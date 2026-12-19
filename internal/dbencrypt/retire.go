@@ -82,8 +82,9 @@ func (r *run) unlinkRetired(name string) error {
 	return runHook(stageUnlinked, name)
 }
 
-// errNoKeyFiles: neither dbkey.json nor dbkey.json.pending exists, the
-// second positive proof that a swapped file's key is gone (spec §6.3).
+// errNoKeyFiles: neither dbkey.json nor dbkey.json.pending exists, read
+// under dbkey.lock, the second positive proof that a swapped file's key is
+// gone (spec §6.3).
 var errNoKeyFiles = errors.New("dbencrypt: no dbkey.json and no dbkey.json.pending")
 
 // finishSwapped is spec §6.3's swapped rows for name (encrypted, beside its
@@ -133,9 +134,15 @@ func (r *run) finishSwapped(name string) error {
 
 // swappedKey loads the key that names a swapped file, writing nothing:
 // dbkey.json's key, else the pending key (resumed, uncommitted), else
-// errNoKeyFiles.
+// errNoKeyFiles. "Neither file" is read again under dbkey.lock before it
+// counts (as the restore's loadProofKey loads its key): an opener
+// promoting the pending key, a mint or a Start fresh moves the key files
+// only under that lock.
 func (r *run) swappedKey() ([]byte, *dbkey.Pending, error) {
 	sidecar, pending, err := keyFiles(r.dir)
+	if err == nil && !sidecar && !pending {
+		sidecar, pending, err = keyFilesLocked(r.dir, r.opts.Store)
+	}
 	switch {
 	case err != nil:
 		return nil, nil, err

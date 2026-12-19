@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
+	"time"
 
 	"watchtower/internal/db"
 	"watchtower/internal/dbfile"
@@ -439,4 +442,94 @@ func TestRun_LeftoverRetireFailureIsCounted(t *testing.T) {
 	if s, err := dbfile.Classify(w.path(Files[0] + SuffixEncrypting)); err != nil || s != dbfile.Plaintext {
 		t.Errorf("the plaintext at the temp: %v, %v", s, err)
 	}
+}
+
+func setBetweenKeyFileStats(t *testing.T, fn func(dir string)) {
+	t.Helper()
+	prev := betweenKeyFileStats
+	betweenKeyFileStats = fn
+	t.Cleanup(func() { betweenKeyFileStats = prev })
+}
+
+// TestKeyFiles_PromotionBetweenTheReads: an opener promoting the pending
+// key (one rename, pending → dbkey.json) between keyFiles' two reads never
+// makes both read absent.
+func TestKeyFiles_PromotionBetweenTheReads(t *testing.T) {
+	dir := t.TempDir()
+	writeSidecar(t, dir, dbkey.PendingFile, "00112233445566778899aabbccddeeff", dbkey.KindMac)
+	setBetweenKeyFileStats(t, func(dir string) {
+		if err := os.Rename(filepath.Join(dir, dbkey.PendingFile), filepath.Join(dir, dbkey.SidecarFile)); err != nil {
+			t.Errorf("promote: %v", err)
+		}
+	})
+	sidecar, pending, err := keyFiles(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sidecar && !pending {
+		t.Error("neither key file read as present across a promotion")
+	}
+}
+
+// TestRun_NoKeyFilesProofWaitsForAPromotion: "neither key file" is read
+// again under dbkey.lock before it rolls a swapped file back, so a
+// promotion under way (both names empty for a moment, under that lock) is
+// waited for, and the key it commits retires the plaintext: no rollback,
+// no export again.
+func TestRun_NoKeyFilesProofWaitsForAPromotion(t *testing.T) {
+	w, id := swappedWorkspace(t, Files[0])
+	promoter := dbkey.NewStore(w.kc)
+	unlock, err := promoter.Lock(w.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	// Mid-promotion: the pending file is out of its name, dbkey.json not
+	// yet in.
+	pending, err := os.ReadFile(w.path(dbkey.PendingFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(w.path(dbkey.PendingFile)); err != nil {
+		t.Fatal(err)
+	}
+	reading := make(chan struct{})
+	var once sync.Once
+	setBetweenKeyFileStats(t, func(string) { once.Do(func() { close(reading) }) })
+	var log stageLog
+	log.record(t)
+	done := make(chan error, 1)
+	go func() {
+		_, err := w.run()
+		done <- err
+	}()
+	<-reading
+	// Long enough for a run that reads without the lock to find neither
+	// file and roll back.
+	time.Sleep(300 * time.Millisecond)
+	writeFile(t, w.path(dbkey.SidecarFile), string(pending))
+	unlock()
+	if err := <-done; err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	hook = nil
+	for _, e := range log {
+		if e.at == stageExported && e.name == Files[0] {
+			t.Fatalf("watchtower.db exported again: it was rolled back (%v)", log)
+		}
+	}
+	if n := log.leftoverRetires(); n != 1 {
+		t.Errorf("%d retires of the crashed run's plaintext, want 1 (%v)", n, log)
+	}
+	if got := w.sidecar().KeyID; got != id {
+		t.Errorf("key %s, want %s", got, id)
+	}
+	if n := w.seCreated(); n != 1 {
+		t.Errorf("%d SE keys, want 1", n)
+	}
+	for _, f := range Files {
+		w.assertState(f, dbfile.Encrypted)
+	}
+	w.assertNoLeftovers()
+	w.assertRowsIntact()
 }
