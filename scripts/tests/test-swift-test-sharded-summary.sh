@@ -8,8 +8,10 @@
 #     the last started test
 #   - SIGSEGV (exit 139) after an assertion    → the assertion AND the signal AND
 #     the last started test
-#   - a lane the watchdog killed               → "hung past …s, killed by the
-#     watchdog", not a bare signal
+#   - a lane the watchdog killed               → "still running after …s, killed
+#     by the watchdog", not a bare signal; the test it names is one the log
+#     shows unfinished, a finished last test is not blamed (XCTest and Swift
+#     Testing, a failed last test, concurrent Swift Testing tests)
 #   - a startup exit with no test started      → the lane's last 10 lines
 #   - a Swift Testing ✘ failure                → the ✘ lines
 #   - a Swift Testing crash                    → the last "◇ Test … started"
@@ -54,7 +56,7 @@ check_absent() {
     esac
 }
 
-FUNCS="$(sed -n '/^summarize_failure() {/,/^}/p;/^print_summary() {/,/^}/p' "$SCRIPT")"
+FUNCS="$(sed -n '/^unfinished_tests() {/,/^}/p;/^summarize_failure() {/,/^}/p;/^print_summary() {/,/^}/p' "$SCRIPT")"
 case "$FUNCS" in
     *"summarize_failure() {"*"print_summary() {"*) ;;
     *)
@@ -103,13 +105,106 @@ check "segv: assertion" "$out" "error: -[A.B testX] : XCTAssertEqual failed"
 check "segv: signal" "$out" "  killed by signal 11"
 check "segv: last started" "$out" "  last started: Test Case '-[A.C testY]' started."
 
-# --- the watchdog killed a hung lane
-lane 2 "XCTest shard 3/3" "Test Case '-[A.D testHangs]' started."
+# --- the watchdog killed a lane while a test ran
+lane 2 "XCTest shard 3/3" "Test Suite 'D' started at now.
+Test Case '-[A.D testOk]' started.
+Test Case '-[A.D testOk]' passed (0.1 seconds).
+Test Case '-[A.D testHangs]' started."
 : > "$WORK/killed2"
 out="$(summarize_failure 2 143)"
-check "watchdog: says so" "$out" "  hung past 600s, killed by the watchdog"
+check "watchdog: says so" "$out" "  still running after 600s, killed by the watchdog"
+check_absent "watchdog: no old wording" "$out" "hung past"
 check_absent "watchdog: no bare signal" "$out" "killed by signal"
-check "watchdog: last started" "$out" "  last started: Test Case '-[A.D testHangs]' started."
+check "watchdog: running test" "$out" "  running when killed: Test Case '-[A.D testHangs]' started."
+check_absent "watchdog: not no-test" "$out" "no test was running"
+
+# --- killed after the last test passed
+lane 7 "XCTest shard 1/3" "Test Case '-[A.D testLast]' started.
+Test Case '-[A.D testLast]' passed (0.1 seconds).
+Test Suite 'D' passed at now."
+: > "$WORK/killed7"
+out="$(summarize_failure 7 143)"
+check "over budget: says so" "$out" "  still running after 600s, killed by the watchdog"
+check "over budget: no test running" "$out" "  no test was running (the lane ran over budget or the process did not exit); the last test to start had finished: Test Case '-[A.D testLast]' started."
+check_absent "over budget: no blame" "$out" "running when killed"
+check_absent "over budget: no last started" "$out" "last started"
+
+# --- the last test failed, then the watchdog killed the lane
+lane 8 "XCTest shard 1/3" "Test Case '-[A.D testBad]' started.
+/x/D.swift:3: error: -[A.D testBad] : XCTAssertTrue failed
+Test Case '-[A.D testBad]' failed (0.1 seconds)."
+: > "$WORK/killed8"
+out="$(summarize_failure 8 143)"
+check "failed then killed: failure shown" "$out" "  Test Case '-[A.D testBad]' failed (0.1 seconds)."
+check "failed then killed: no test running" "$out" "  no test was running"
+check_absent "failed then killed: no blame" "$out" "running when killed"
+
+# --- a Swift Testing lane killed: one test finished, one still running
+lane 9 "Swift Testing" "◇ Test run started.
+◇ Test first() started.
+◇ Test second() started.
+✔ Test first() passed after 0.001 seconds.
+◇ Test third() started.
+✔ Test third() passed after 0.001 seconds."
+: > "$WORK/killed9"
+out="$(summarize_failure 9 143)"
+check "swift testing killed: says so" "$out" "  still running after 600s, killed by the watchdog"
+check "swift testing killed: unfinished test" "$out" "  running when killed: ◇ Test second() started."
+check_absent "swift testing killed: finished one not blamed" "$out" "third()"
+
+# --- a Swift Testing lane killed with two unfinished tests: no claim of one
+lane 10 "Swift Testing" "◇ Test run started.
+◇ Test a() started.
+◇ Test b() started."
+: > "$WORK/killed10"
+out="$(summarize_failure 10 143)"
+check "swift testing two open: counts" "$out" "  running when killed (2 tests unfinished in the log), the latest started: ◇ Test b() started."
+
+# --- a Swift Testing lane killed after everything finished
+lane 11 "Swift Testing" "◇ Test run started.
+◇ Test a() started.
+✘ Test a() failed after 0.001 seconds with 1 issue."
+: > "$WORK/killed11"
+out="$(summarize_failure 11 143)"
+check "swift testing over budget: no test running" "$out" "  no test was running"
+
+# --- a skipped test is finished too; raw bytes in a log do not break the summary
+lane 12 "XCTest shard 3/3" "Test Case '-[A.S testSkipped]' started.
+Test Case '-[A.S testSkipped]' skipped (0.001 seconds).
+$(printf 'noise \377\376\200 bytes')
+Test Case '-[A.S testRuns]' started."
+: > "$WORK/killed12"
+out="$(LC_ALL=en_US.UTF-8 summarize_failure 12 143)" || note_fail "raw bytes: summarize_failure failed"
+check "skipped + raw bytes: only the running test" "$out" "  running when killed: Test Case '-[A.S testRuns]' started."
+
+# --- Swift Testing's real formats: parameterised tests, names with status
+# words, two tests of one name
+lane 13 "Swift Testing" "◇ Test run started.
+◇ Test \"params\" started.
+◇ Test case passing 1 argument provider → \"codex\" to \"params\" started.
+✔ Test \"params\" with 2 test cases passed after 0.020 seconds.
+◇ Test \"works when started from editor, passed after 2 tries\" started.
+✔ Test \"works when started from editor, passed after 2 tries\" passed after 0.001 seconds."
+: > "$WORK/killed13"
+out="$(summarize_failure 13 143)"
+check "swift testing formats: no test running" "$out" "  no test was running"
+check_absent "swift testing formats: no blame" "$out" "running when killed"
+
+lane 14 "Swift Testing" "◇ Test run started.
+◇ Test \"same name\" started.
+◇ Test \"same name\" started.
+✔ Test \"same name\" passed after 0.001 seconds."
+: > "$WORK/killed14"
+out="$(summarize_failure 14 143)"
+check "swift testing same name: the other still runs" "$out" "  running when killed: ◇ Test \"same name\" started."
+
+# --- killed after a suite started, before any test: not a finished test
+lane 15 "XCTest shard 1/3" "Test Suite 'Foo' started at 2026-12-19 10:00:00.000.
+loading"
+: > "$WORK/killed15"
+out="$(summarize_failure 15 143)"
+check "killed before a test: says so" "$out" "  no test started; the lane's last lines:"
+check_absent "killed before a test: no finished test" "$out" "had finished"
 
 # --- a startup exit with no test started
 log="dyld: Library not loaded"
