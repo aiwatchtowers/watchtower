@@ -1,23 +1,16 @@
 package cmd
 
 import (
-	"cmp"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
-	"path/filepath"
-	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
 
 	"watchtower/internal/agentbrowser"
-	"watchtower/internal/config"
 	"watchtower/internal/db"
-	"watchtower/internal/devpack"
 )
 
 var browserCmd = &cobra.Command{
@@ -53,10 +46,6 @@ var (
 	flagBrowserJSON      bool
 )
 
-// browserRequirements is agentbrowser.CheckRequirements; a test seam, so no
-// test looks for the real Node or Chrome.
-var browserRequirements = agentbrowser.CheckRequirements
-
 func init() {
 	rootCmd.AddCommand(browserCmd)
 	for _, c := range []*cobra.Command{
@@ -75,115 +64,6 @@ func init() {
 	logCmd.Flags().Int64Var(&flagBrowserSession, "session", 0, "terminal session id")
 	logCmd.Flags().Int64Var(&flagBrowserChat, "chat", 0, "chat conversation id")
 	browserCmd.AddCommand(logCmd)
-}
-
-// browserOptions is the browser registration's options for workbench w's
-// folder: the saved command carries the workspace and the config file only
-// where they differ from what a bare `watchtower` would read, so the server
-// opens the database this CLI run opened.
-func browserOptions(workspace string, w *db.Workbench) (devpack.BrowserOptions, error) {
-	o, err := workbenchInstallOptions(w)
-	if err != nil {
-		return devpack.BrowserOptions{}, err
-	}
-	return devpack.BrowserOptions{WorkbenchInstallOptions: o, Workspace: workspace, Config: browserConfigArg()}, nil
-}
-
-// browserConfigArg is the config file this run read as an absolute path, ""
-// when it is the built-in default — a WATCHTOWER_CONFIG_PATH override is
-// saved too, since the agent's environment need not carry it.
-func browserConfigArg() string {
-	abs := func(p string) string {
-		if a, err := filepath.Abs(p); err == nil {
-			return filepath.Clean(a)
-		}
-		return p
-	}
-	if flagConfig == "" || abs(flagConfig) == abs(builtinConfigPath()) {
-		return ""
-	}
-	return abs(flagConfig)
-}
-
-// browserWorkspaceArg is --workspace when it names another workspace than
-// the config file's active one, else "" (the server reads the file's).
-func browserWorkspaceArg() (string, error) {
-	if flagWorkspace == "" {
-		return "", nil
-	}
-	file, err := config.Load(flagConfig)
-	if err != nil {
-		return "", fmt.Errorf("loading config: %w", err)
-	}
-	if file.ActiveWorkspace == flagWorkspace {
-		return "", nil
-	}
-	return flagWorkspace, nil
-}
-
-// browserFolders is the options for every folder of the workbench whose
-// registration is its own: the live folder rows (the home folder when
-// there are none), one per registration place (devpack.BrowserPlace) — a
-// folder in a linked worktree registers in its main checkout, shared with
-// the others there.
-func browserFolders(ctx context.Context, workspace string, database *db.DB, workbenchID int64) ([]devpack.BrowserOptions, error) {
-	if workbenchID <= 0 {
-		return nil, errors.New("--workbench N (a workbench id) or --chats is required")
-	}
-	w, err := database.GetWorkbench(workbenchID)
-	if err != nil {
-		return nil, fmt.Errorf("workbench %d: %w", workbenchID, err)
-	}
-	base, err := browserOptions(workspace, w)
-	if err != nil {
-		return nil, err
-	}
-	rows, err := database.WorkbenchFolders(ctx, workbenchID, false)
-	if err != nil {
-		return nil, err
-	}
-	paths := []string{w.FolderPath}
-	if len(rows) > 0 {
-		paths = paths[:0]
-		for _, r := range rows {
-			paths = append(paths, r.FolderPath)
-		}
-	}
-	var out []devpack.BrowserOptions
-	var seen []string
-	for _, p := range paths {
-		place := devpack.BrowserPlace(p)
-		if slices.Contains(seen, place) {
-			continue
-		}
-		seen = append(seen, place)
-		o := base
-		o.Folder = p
-		out = append(out, o)
-	}
-	return out, nil
-}
-
-// openBrowserFolders opens the database and lists the workbench's folders.
-func openBrowserFolders(cmd *cobra.Command) (*db.DB, []devpack.BrowserOptions, error) {
-	cfg, err := workspaceConfigFromFlags()
-	if err != nil {
-		return nil, nil, err
-	}
-	workspace, err := browserWorkspaceArg()
-	if err != nil {
-		return nil, nil, err
-	}
-	database, err := db.Open(cfg.DBPath())
-	if err != nil {
-		return nil, nil, fmt.Errorf("opening database: %w", err)
-	}
-	folders, err := browserFolders(cmd.Context(), workspace, database, flagBrowserWorkbench)
-	if err != nil {
-		_ = database.Close()
-		return nil, nil, err
-	}
-	return database, folders, nil
 }
 
 // refuseBrowserUnderAgent is refuseUnderAgent's check (AGENT-07's markers)
@@ -226,93 +106,64 @@ func onOff(on bool) string {
 	return "off"
 }
 
-// switchBrowser writes workbench flagBrowserWorkbench's switch, the one
-// the verbs obey. In --json mode out carries the switch alone and the
-// registration lines go nowhere; a failed one is still the command's error.
-func switchBrowser(cmd *cobra.Command, database *db.DB, on bool) (lines io.Writer, err error) {
+// setBrowserInWorkbench writes workbench flagBrowserWorkbench's switch, the
+// one the verbs obey.
+func setBrowserInWorkbench(cmd *cobra.Command, on bool) error {
+	if flagBrowserWorkbench <= 0 {
+		return errors.New("--workbench N (a workbench id) or --chats is required")
+	}
+	database, err := openDBFromConfig()
+	if err != nil {
+		return err
+	}
+	defer database.Close()
+	if err := knownBrowserWorkbench(database); err != nil {
+		return err
+	}
 	if err := database.SetAgentBrowser(cmd.Context(), flagBrowserWorkbench, on); err != nil {
-		return nil, err
+		return err
 	}
-	if !flagBrowserJSON {
-		return cmd.OutOrStdout(), nil
+	out := cmd.OutOrStdout()
+	if flagBrowserJSON {
+		return json.NewEncoder(out).Encode(struct {
+			WorkbenchID int64 `json:"workbench_id"`
+			Enabled     bool  `json:"enabled"`
+		}{flagBrowserWorkbench, on})
 	}
-	return io.Discard, json.NewEncoder(cmd.OutOrStdout()).Encode(struct {
-		WorkbenchID int64 `json:"workbench_id"`
-		Enabled     bool  `json:"enabled"`
-	}{flagBrowserWorkbench, on})
+	fmt.Fprintf(out, "agent browser %s in workbench %d\n", onOff(on), flagBrowserWorkbench)
+	return nil
 }
 
-// runBrowserEnable turns the workbench's switch on and, while the browser
-// MCP server still exists, registers it in each folder. Every folder is
-// tried; the failures come back joined, so a non-zero exit names each one.
-// A place already registered is re-registered (the last enable wins). The
-// opt-in is the owner's: refused under an AI agent, so a session cannot
-// give itself the browser. Disable is refused the same way.
+// knownBrowserWorkbench refuses a --workbench that names no workbench.
+func knownBrowserWorkbench(database *db.DB) error {
+	if _, err := database.GetWorkbench(flagBrowserWorkbench); err != nil {
+		return fmt.Errorf("workbench %d: %w", flagBrowserWorkbench, err)
+	}
+	return nil
+}
+
+// runBrowserEnable turns the switch of a workbench or of the chats on. The
+// opt-in is the owner's: refused under an AI agent, so a session cannot give
+// itself the browser.
 func runBrowserEnable(cmd *cobra.Command, _ []string) error {
-	if err := refuseBrowserUnderAgent("enable"); err != nil {
-		return err
-	}
-	if flagBrowserChats {
-		return setBrowserInChats(cmd, true)
-	}
-	database, folders, err := openBrowserFolders(cmd)
-	if err != nil {
-		return err
-	}
-	defer database.Close()
-	out, err := switchBrowser(cmd, database, true)
-	if err != nil {
-		return err
-	}
-	fmt.Fprintf(out, "agent browser on in workbench %d\n", flagBrowserWorkbench)
-	var errs []error
-	for _, o := range folders {
-		place, err := devpack.RegisterBrowserMCP(cmd.Context(), o)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", o.Folder, err))
-			continue
-		}
-		fmt.Fprintf(out, "registered %s in %s\n", devpack.BrowserMCPServerName, place)
-	}
-	return errors.Join(errs...)
+	return flipBrowser(cmd, "enable", true)
 }
 
-// runBrowserDisable turns the workbench's switch off and removes the
-// registration from each folder's place — for every workbench whose
-// sessions run there; a place without one is reported, not an error.
-//
-// Refused under an AI agent before anything else: the browser allow line
-// covers every `watchtower browser` subcommand, and a session must not switch
-// off another workbench's browser or the chats' switch.
+// runBrowserDisable turns the switch off; refused under an AI agent too: the
+// browser allow line covers every `watchtower browser` subcommand, and a
+// session must not switch off another workbench's browser or the chats' one.
 func runBrowserDisable(cmd *cobra.Command, _ []string) error {
-	if err := refuseBrowserUnderAgent("disable"); err != nil {
+	return flipBrowser(cmd, "disable", false)
+}
+
+func flipBrowser(cmd *cobra.Command, verb string, on bool) error {
+	if err := refuseBrowserUnderAgent(verb); err != nil {
 		return err
 	}
 	if flagBrowserChats {
-		return setBrowserInChats(cmd, false)
+		return setBrowserInChats(cmd, on)
 	}
-	database, folders, err := openBrowserFolders(cmd)
-	if err != nil {
-		return err
-	}
-	defer database.Close()
-	out, err := switchBrowser(cmd, database, false)
-	if err != nil {
-		return err
-	}
-	var errs []error
-	for _, o := range folders {
-		place, removed, err := devpack.UnregisterBrowserMCP(cmd.Context(), o)
-		switch {
-		case err != nil:
-			errs = append(errs, fmt.Errorf("%s: %w", o.Folder, err))
-		case removed:
-			fmt.Fprintf(out, "removed %s from %s\n", devpack.BrowserMCPServerName, place)
-		default:
-			fmt.Fprintf(out, "%s: not registered\n", place)
-		}
-	}
-	return errors.Join(errs...)
+	return setBrowserInWorkbench(cmd, on)
 }
 
 // browserStatus is `browser status --json`.
@@ -335,23 +186,19 @@ type browserStatusGrant struct {
 }
 
 // runBrowserStatus prints the switch, whether Watchtower runs and the live
-// grants, and with --workbench each folder's registration.
+// grants.
 func runBrowserStatus(cmd *cobra.Command, _ []string) error {
 	ctx, out := cmd.Context(), cmd.OutOrStdout()
-	var database *db.DB
-	var folders []devpack.BrowserOptions
-	var err error
-	if flagBrowserWorkbench != 0 {
-		database, folders, err = openBrowserFolders(cmd)
-	} else {
-		database, err = openDBFromConfig()
-	}
+	database, err := openDBFromConfig()
 	if err != nil {
 		return err
 	}
 	defer database.Close()
 	st := browserStatus{WorkbenchID: flagBrowserWorkbench, Grants: []browserStatusGrant{}}
 	if flagBrowserWorkbench != 0 {
+		if err := knownBrowserWorkbench(database); err != nil {
+			return err
+		}
 		on, err := database.AgentBrowserEnabled(ctx, flagBrowserWorkbench)
 		if err != nil {
 			return err
@@ -396,24 +243,7 @@ func runBrowserStatus(cmd *cobra.Command, _ []string) error {
 		}
 		fmt.Fprintf(out, "%s: %s: %s\n", g.Key, state, strings.Join(g.Domains, ", "))
 	}
-	return printBrowserRegistrations(ctx, out, folders)
-}
-
-func printBrowserRegistrations(ctx context.Context, out io.Writer, folders []devpack.BrowserOptions) error {
-	var errs []error
-	for _, o := range folders {
-		place, on, err := devpack.BrowserRegistered(ctx, o)
-		switch {
-		case err != nil:
-			fmt.Fprintf(out, "%s: unknown (%v)\n", cmp.Or(place, o.Folder), err)
-			errs = append(errs, fmt.Errorf("%s: %w", o.Folder, err))
-		case on:
-			fmt.Fprintf(out, "%s: registered\n", place)
-		default:
-			fmt.Fprintf(out, "%s: not registered\n", place)
-		}
-	}
-	return errors.Join(errs...)
+	return nil
 }
 
 // runBrowserLog prints the audit rows of a session or a chat, oldest

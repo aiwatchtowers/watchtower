@@ -9,9 +9,8 @@ import (
 	"golang.org/x/net/html"
 )
 
-// The page's HTML, shaped in Go: the child's evaluate only returns an
-// element's outerHTML (or the document's), everything below turns it into
-// what a model reads cheaply. Nodes a reader does not see are dropped
+// The page's HTML, shaped in Go: everything below turns an element's
+// outerHTML (or the document's) into what a model reads cheaply. Nodes a reader does not see are dropped
 // first: scripts, styles, <head>, `hidden`, aria-hidden and inline
 // display:none / visibility:hidden.
 
@@ -240,6 +239,27 @@ func outlineDelta(prev, next *outline) string {
 		return "outline unchanged"
 	}
 	return strings.Join(lines, "\n")
+}
+
+// lineDiff is a multiset difference, each side in its own order: the
+// lines of prev with no match left in next, and of next with none in prev.
+func lineDiff(prev, next []string) (removed, added []string) {
+	unmatched := func(from, against []string) []string {
+		left := map[string]int{}
+		for _, l := range against {
+			left[l]++
+		}
+		var out []string
+		for _, l := range from {
+			if left[l] > 0 {
+				left[l]--
+				continue
+			}
+			out = append(out, l)
+		}
+		return out
+	}
+	return unmatched(prev, next), unmatched(next, prev)
 }
 
 // markdown is the shown text of an HTML document or element as Markdown

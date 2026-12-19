@@ -319,4 +319,7 @@ func TestBrowserSkill_ShapeAndDescription(t *testing.T) {
 	if strings.Contains(s, "\r") {
 		t.Fatalf("CR in the skill")
 	}
+	if n := len(strings.Fields(s)); n > 800 {
+		t.Fatalf("%d words, the limit is 800", n)
+	}
 }

@@ -5,43 +5,20 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os/exec"
+	"path/filepath"
 	"strings"
 )
 
-// BrowserMCPServerName is the name the agent browser's MCP server
-// (`watchtower mcp --browser`) is registered under. It is a second server
-// next to WorkbenchMCPServerName, registered only by `watchtower browser
-// enable` and never by InstallWorkbench. The entry names no workbench: the
-// server takes it from the terminal session it runs in, so one entry at a
-// place serves every workbench whose sessions run there.
+// BrowserMCPServerName is the name the agent browser's first engine
+// registered its MCP server under (`watchtower mcp --browser`, up to
+// v0.33). Nothing registers it any more: the agent browser is a skill and an
+// allow line (browser_permission.go), and the entry an older install left can
+// only fail to start, so it is taken out (UnregisterBrowserMCP).
 const BrowserMCPServerName = "watchtower-browser"
 
-// BrowserOptions is a folder's install options plus what the saved command
-// carries so the server opens the database the CLI resolved: the workspace
-// and the config file, each only when it differs from the default ("" leaves
-// it out). WorkbenchID is only the caller's; the entry does not carry it.
-type BrowserOptions struct {
-	WorkbenchInstallOptions
-	Workspace string
-	Config    string
-}
-
-func (o BrowserOptions) browserAddArgs() []string {
-	args := []string{"mcp", "add", "--scope", "local", BrowserMCPServerName, "--", o.Bin, "mcp", "--browser"}
-	if o.Workspace != "" {
-		args = append(args, "--workspace", o.Workspace)
-	}
-	if o.Config != "" {
-		args = append(args, "--config", o.Config)
-	}
-	return args
-}
-
-// BrowserPlace is where folder's browser registration lives: a folder in a
-// linked worktree shares its main checkout's local scope (as for
-// registerWorkbenchMCP), unless a relative CLAUDE_CONFIG_DIR makes that
-// unknowable. Folders with the same place share one registration.
+// BrowserPlace is the folder the agent browser keys folder by: a folder in a
+// linked worktree is its main checkout (whose local scope Claude Code shares
+// with it), unless a relative CLAUDE_CONFIG_DIR makes that unknowable.
 func BrowserPlace(folder string) string {
 	if main, linked := MainCheckout(folder); linked && !relativeClaudeConfigDir() {
 		return main
@@ -49,77 +26,43 @@ func BrowserPlace(folder string) string {
 	return folder
 }
 
-func (o BrowserOptions) atPlace() BrowserOptions {
+// UnregisterBrowserMCP removes the first engine's registration from the
+// folder's place. removed is false when there is none, or when the entry of
+// that name is not ours (isOurBrowserEntry): that one stays. The old entry
+// served every workbench at the place; none can use it now, so it goes
+// whoever else is there.
+func UnregisterBrowserMCP(ctx context.Context, o WorkbenchInstallOptions) (place string, removed bool, err error) {
+	if err := o.validate(); err != nil {
+		return "", false, err
+	}
 	o.Folder = BrowserPlace(o.Folder)
-	return o
+	out, on, err := mcpGet(ctx, o, BrowserMCPServerName, true)
+	if err == nil && on && isOurBrowserEntry(out) {
+		err = mcpRemove(ctx, o, BrowserMCPServerName)
+		removed = err == nil
+	}
+	if errors.Is(err, ErrClaudeNotFound) { // a failed remove names its own command
+		err = fmt.Errorf("%w — run it yourself: %s", err, mcpRemoveCommand(o, BrowserMCPServerName))
+	}
+	return o.Folder, removed, err
 }
 
-// BrowserRegistered reports whether the folder's place has the browser
-// registered (`claude mcp get`), and the place.
-func BrowserRegistered(ctx context.Context, o BrowserOptions) (place string, on bool, err error) {
-	if err := o.validate(); err != nil {
-		return "", false, err
-	}
-	o = o.atPlace()
-	on, err = mcpGet(ctx, o.WorkbenchInstallOptions, BrowserMCPServerName, true)
-	if err != nil {
-		return o.Folder, false, browserManual(err, "cd "+shellQuote(o.Folder)+" && claude mcp get "+BrowserMCPServerName)
-	}
-	return o.Folder, on, nil
-}
-
-// RegisterBrowserMCP (re)registers the browser server in the folder's place
-// and returns the place: a present entry is removed, then added, so enabling
-// twice leaves one entry and a moved binary, workspace or config is picked
-// up (the last enable at a place wins).
-func RegisterBrowserMCP(ctx context.Context, o BrowserOptions) (string, error) {
-	if err := o.validate(); err != nil {
-		return "", err
-	}
-	o = o.atPlace()
-	if _, err := removeMCPRegistration(ctx, o.WorkbenchInstallOptions, BrowserMCPServerName, true); err != nil {
-		return o.Folder, browserManual(err, browserAddCommand(o))
-	}
-	if out, err := o.Run(ctx, o.Folder, "claude", o.browserAddArgs()...); err != nil {
-		if errors.Is(err, exec.ErrNotFound) {
-			err = ErrClaudeNotFound
-		} else {
-			err = fmt.Errorf("claude mcp add: %w: %s", err, bytes.TrimSpace(out))
+// isOurBrowserEntry reports whether `claude mcp get`'s answer out describes
+// the entry the first engine wrote, whichever watchtower binary wrote it: in
+// the local scope, an absolute path with the basename "watchtower" run with
+// `mcp --browser`. Output of another shape is not ours, so a doubt keeps the
+// entry.
+func isOurBrowserEntry(out []byte) bool {
+	field := func(name string) string {
+		for _, line := range strings.Split(string(bytes.TrimSpace(out)), "\n") {
+			if v, ok := strings.CutPrefix(strings.TrimSpace(line), name+": "); ok {
+				return v
+			}
 		}
-		return o.Folder, browserManual(err, browserAddCommand(o))
+		return ""
 	}
-	return o.Folder, nil
-}
-
-// UnregisterBrowserMCP removes the browser registration in the folder's
-// place; removed is false when there was none. The entry serves every
-// workbench at that place, so this turns the browser off for all of them.
-func UnregisterBrowserMCP(ctx context.Context, o BrowserOptions) (place string, removed bool, err error) {
-	if err := o.validate(); err != nil {
-		return "", false, err
-	}
-	o = o.atPlace()
-	removed, err = removeMCPRegistration(ctx, o.WorkbenchInstallOptions, BrowserMCPServerName, true)
-	if err != nil {
-		return o.Folder, false, browserManual(err, mcpRemoveCommand(o.WorkbenchInstallOptions, BrowserMCPServerName))
-	}
-	return o.Folder, removed, nil
-}
-
-// browserManual adds the command to run by hand to a missing claude CLI
-// (a failed remove already names its own).
-func browserManual(err error, command string) error {
-	if errors.Is(err, ErrClaudeNotFound) {
-		return fmt.Errorf("%w — run it yourself: %s", err, command)
-	}
-	return err
-}
-
-func browserAddCommand(o BrowserOptions) string {
-	args := o.browserAddArgs()
-	quoted := make([]string, len(args))
-	for i, a := range args {
-		quoted[i] = shellQuote(a)
-	}
-	return "cd " + shellQuote(o.Folder) + " && claude " + strings.Join(quoted, " ")
+	bin, args := field("Command"), field("Args")
+	return strings.HasPrefix(field("Scope"), "Local") &&
+		filepath.IsAbs(bin) && filepath.Base(bin) == "watchtower" &&
+		(args == "mcp --browser" || strings.HasPrefix(args, "mcp --browser "))
 }

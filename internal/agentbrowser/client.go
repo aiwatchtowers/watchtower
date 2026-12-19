@@ -1,3 +1,8 @@
+// Package agentbrowser is the Go side of the agent browser: the owner's
+// grants, the cookies one starts with, the audit rows and the verbs of
+// `watchtower browser`, which the Desktop's WKWebView runs over a socket
+// (internal/browserwire). See
+// docs/superpowers/specs/2026-12-18-webkit-agent-browser-design.md.
 package agentbrowser
 
 import (
@@ -151,6 +156,7 @@ type call struct {
 	dbPath                    string
 	client                    *browserwire.Client
 	installed                 int64 // the grant this call installed itself
+	dialogs                   []dialog
 }
 
 // Run runs verb for the caller key ("session:N" or "chat:N", ResolveKey):
@@ -182,7 +188,7 @@ func Run(ctx context.Context, deps Deps, key, verb string, args VerbArgs) (Resul
 	if err != nil {
 		return Result{}, err
 	}
-	res, err := c.granted(ctx, g, run)
+	res, err := c.withDialogs(c.granted(ctx, g, run))
 	c.finishAudit(ctx, row, res, err)
 	if err != nil {
 		return Result{}, err
@@ -604,7 +610,7 @@ const maxReplyFile = 64 << 20
 // a file of g's folder, which comes back as the output instead.
 func (c *call) reply(ctx context.Context, g db.BrowserGrant, cmd string, args, out any) (output, error) {
 	var raw json.RawMessage
-	if err := c.client.Call(ctx, cmd, args, &raw); err != nil {
+	if err := c.send(ctx, cmd, args, &raw); err != nil {
 		return output{}, err
 	}
 	var file output

@@ -106,6 +106,28 @@ func TestBrowserVerbsRun(t *testing.T) {
 	assert.NotEmpty(t, h.Cwd)
 }
 
+// --json says what the page's dialogs said too: in the text of an answer and
+// in the message of a failure.
+func TestBrowserVerbs_JSONCarriesTheDialogs(t *testing.T) {
+	database, _, session, desk := browserVerbFixture(t)
+	grantBrowser(t, database, session, "example.com")
+	dialogs := []map[string]string{{"kind": "alert", "text": "Saved"}}
+	desk.Answer(browserwire.CmdRead, map[string]any{"text": "o1 link More", "total_chars": 12, "dialogs": dialogs})
+	out, err := runBrowserCmd(t, "read", "--json")
+	require.NoError(t, err, out)
+	var got map[string]any
+	require.NoError(t, json.Unmarshal([]byte(out), &got), out)
+	assert.Contains(t, got["text"], "page dialog: alert \"Saved\"")
+
+	desk.Answer(browserwire.CmdRead, map[string]any{"path": "/elsewhere/x", "dialogs": dialogs})
+	out, err = runBrowserCmd(t, "read", "--json")
+	require.Error(t, err)
+	got = nil
+	require.NoError(t, json.NewDecoder(strings.NewReader(out)).Decode(&got), out)
+	assert.Equal(t, browserwire.CodeFailed, got["code"])
+	assert.Contains(t, got["message"], "page dialog: alert \"Saved\"")
+}
+
 // The exit code tells an agent what to do: 2 a refusal it can fix, 3 no
 // Watchtower, 1 the rest; --json carries the code and the message too.
 func TestBrowserVerbs_ExitCodes(t *testing.T) {
