@@ -118,14 +118,13 @@ struct ArtifactCommentsView: View {
 
     private func row(_ comment: ArtifactComment) -> some View {
         CommentThreadView(
-            thread: comment.content,
+            thread: comments.content(of: comment),
             isActive: comment.id == activeID,
             onReply: nil,
             // A comment whose Delete or Resolve is being written offers neither.
-            onResolve: (comment.status == .sent || comment.status == .outdated) && !comments.isChanging(comment.id)
-                ? { comments.resolve(comment.id) } : nil,
+            onResolve: comments.offersResolve(comment) ? { comments.resolve(comment.id) } : nil,
             onReopen: nil,
-            onDelete: comment.status == .open && !comments.isChanging(comment.id) ? { comments.delete(comment.id) } : nil
+            onDelete: comments.offersDelete(comment) ? { comments.delete(comment.id) } : nil
         )
         .id(comment.id)
         .onTapGesture { activeID = comment.id }

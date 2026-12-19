@@ -61,7 +61,8 @@ final class ArtifactCommentQueriesTests: XCTestCase {
         try queue.write { db in
             let (draft, sent, lost) = (try add(db), try add(db), try add(db))
             try ArtifactCommentQueries.markSent(db, ids: [sent], at: Date())
-            try ArtifactCommentQueries.apply(db, plan: ArtifactCommentReanchor.Plan(lost: [lost]), version: 2)
+            // As an older build stored a lost comment.
+            try db.execute(sql: "UPDATE chat_artifact_comments SET status = 'outdated' WHERE id = ?", arguments: [lost])
             XCTAssertFalse(try ArtifactCommentQueries.resolve(db, id: draft), "an unsent comment is deleted, not resolved")
             XCTAssertTrue(try ArtifactCommentQueries.resolve(db, id: sent))
             XCTAssertTrue(try ArtifactCommentQueries.resolve(db, id: lost))
@@ -71,16 +72,24 @@ final class ArtifactCommentQueriesTests: XCTestCase {
         }
     }
 
-    func testApplyMovesAndOutdatesOnlyLiveComments() throws {
+    /// A comment that moved, one that is gone and a resolved one: their places differ, their rows stay.
+    func testPlacesLeaveTheRowsAsTheyAre() throws {
         try queue.write { db in
-            let (moved, lost, resolved) = (try add(db), try add(db), try add(db))
+            let (kept, lost, resolved) = (try add(db, quote: "kept"), try add(db, quote: "lost"), try add(db, quote: "kept"))
             try ArtifactCommentQueries.markSent(db, ids: [resolved], at: Date())
             try ArtifactCommentQueries.resolve(db, id: resolved)
-            try ArtifactCommentQueries.apply(db, plan: ArtifactCommentReanchor.Plan(moved: [moved, resolved], lost: [lost, resolved]),
-                                             version: 3)
+            let before = try Row.fetchAll(db, sql: "SELECT * FROM chat_artifact_comments ORDER BY id")
+
             let rows = try ArtifactCommentQueries.comments(db, conversationID: conversationID, key: "plan")
-            XCTAssertEqual(rows.map(\.status), [.open, .outdated, .resolved])
-            XCTAssertEqual(rows.map(\.artifactVersion), [3, 1, 1], "an outdated comment keeps the version it was last found on")
+            let places = ArtifactCommentReanchor.places(rows, versions: [
+                ArtifactVersionText(id: 1, version: 1, text: "kept and lost"),
+                ArtifactVersionText(id: 2, version: 3, text: "only kept")
+            ], csv: false)
+            let found = ArtifactCommentPlace.live(NSRange(location: 5, length: 4))
+            XCTAssertEqual(places, [kept: found, lost: .outdated, resolved: found])
+            XCTAssertEqual(rows.map(\.status), [.open, .open, .resolved])
+            XCTAssertEqual(rows.map(\.artifactVersion), [1, 1, 1], "the version each comment was made on")
+            XCTAssertEqual(try Row.fetchAll(db, sql: "SELECT * FROM chat_artifact_comments ORDER BY id"), before)
         }
     }
 }

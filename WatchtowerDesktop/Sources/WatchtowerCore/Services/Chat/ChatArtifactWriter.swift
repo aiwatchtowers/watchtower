@@ -15,8 +15,6 @@ package protocol ChatArtifactWriting: AnyObject {
         -> Int64
     func deleteComment(conversationID: Int64, id: Int64) async throws
     func resolveComment(conversationID: Int64, id: Int64) async throws
-    /// The panel's re-anchoring plan for `version`: comments found on it, and comments whose quote is gone.
-    func reanchor(conversationID: Int64, key: String, version: Int, moved: [Int64], lost: [Int64]) async throws
 }
 
 /// An `artifact_manage` the engine refused.
@@ -72,11 +70,6 @@ package final class ChatArtifactWriter: ChatArtifactWriting {
 
     package func resolveComment(conversationID: Int64, id: Int64) async throws {
         _ = try await apply(ChatArtifactRequest(op: .commentResolve, conversationID: conversationID, commentID: id))
-    }
-
-    package func reanchor(conversationID: Int64, key: String, version: Int, moved: [Int64], lost: [Int64]) async throws {
-        _ = try await apply(ChatArtifactRequest(op: .commentReanchor, conversationID: conversationID, key: key,
-                                                version: version, moved: moved, lost: lost))
     }
 
     /// The written row's id (0 when the op writes none).

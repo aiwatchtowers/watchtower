@@ -60,6 +60,11 @@ final class ArtifactCommentsModelTests: XCTestCase {
         }
     }
 
+    /// Every comment row with every column, as stored: showing a comment never changes one.
+    private func rows() throws -> [Row] {
+        try queue.read { try Row.fetchAll($0, sql: "SELECT * FROM chat_artifact_comments ORDER BY id") }
+    }
+
     func testCommentAnchorsOnTheLatestVersionsRenderedText() async throws {
         try store(v1, message: 0)
         let model = makePanel().comments
@@ -85,20 +90,22 @@ final class ArtifactCommentsModelTests: XCTestCase {
         XCTAssertEqual(count, 0)
     }
 
-    func testANewVersionThatKeepsThePassageMovesTheCommentOntoIt() async throws {
+    func testANewVersionThatKeepsThePassageShowsTheCommentOnIt() async throws {
         try store(v1, message: 0)
         let panel = makePanel()
         await panel.comments.add(body: "Why so small?", selection: try range("retry budget small", in: panel.comments))
         let id = try XCTUnwrap(panel.comments.comments.first?.id)
+        let before = try rows()
 
         try store("Intro added by the assistant.\n\n" + v1.replacingOccurrences(of: "Ship on Friday.", with: "Ship on Thursday."),
                   message: 1)
         panel.turnFinished()
         await panel.comments.writesSettled()
 
-        XCTAssertEqual(try row(id)?.status, .open)
-        XCTAssertEqual(try row(id)?.artifactVersion, 2)
+        XCTAssertEqual(panel.comments.artifact?.version, 2)
+        XCTAssertEqual(panel.comments.unsent.map(\.id), [id])
         XCTAssertEqual(panel.comments.ranges[id], try range("retry budget small", in: panel.comments))
+        XCTAssertEqual(try rows(), before, "the comment keeps the version it was made on")
     }
 
     func testANewVersionWithoutThePassageMakesOnlyThatCommentOutdated() async throws {
@@ -107,22 +114,22 @@ final class ArtifactCommentsModelTests: XCTestCase {
         await panel.comments.add(body: "Why so small?", selection: try range("retry budget small", in: panel.comments))
         await panel.comments.add(body: "Thursday?", selection: try range("Ship on Friday", in: panel.comments))
         let (risk, date) = (panel.comments.comments[0].id, panel.comments.comments[1].id)
+        let before = try rows()
 
         try store(v1.replacingOccurrences(of: "Keep the retry budget small so a flaky service cannot stall the sync.",
                                           with: "Retries are unbounded."), message: 1)
         panel.turnFinished()
         await panel.comments.writesSettled()
 
-        XCTAssertEqual(try row(risk)?.status, .outdated)
-        XCTAssertEqual(try row(risk)?.artifactVersion, 1)
         XCTAssertNil(panel.comments.ranges[risk])
-        XCTAssertEqual(try row(date)?.status, .open)
-        XCTAssertEqual(try row(date)?.artifactVersion, 2)
+        XCTAssertEqual(panel.comments.ranges[date], try range("Ship on Friday", in: panel.comments))
         XCTAssertEqual(panel.comments.outdated.map(\.id), [risk])
         XCTAssertEqual(panel.comments.unsent.map(\.id), [date])
+        XCTAssertEqual(panel.comments.outgoing()?.ids, [date], "an outdated comment is not in the batch")
+        XCTAssertEqual(try rows(), before)
     }
 
-    func testSentCommentsAreReanchoredAndResolvedOnesOnlyLoseTheirHighlight() async throws {
+    func testSentCommentsGoOutdatedAndResolvedOnesOnlyLoseTheirHighlight() async throws {
         try store(v1, message: 0)
         let panel = makePanel()
         await panel.comments.add(body: "Why so small?", selection: try range("retry budget small", in: panel.comments))
@@ -132,18 +139,20 @@ final class ArtifactCommentsModelTests: XCTestCase {
             try ArtifactCommentQueries.markSent(db, ids: [sent, resolved], at: Date())
             try ArtifactCommentQueries.resolve(db, id: resolved)
         }
+        let before = try rows()
 
         try store("# Plan\n\nAll rewritten.", message: 1)
         panel.turnFinished()
         await panel.comments.writesSettled()
 
-        XCTAssertEqual(try row(sent)?.status, .outdated)
-        XCTAssertNotNil(try row(sent)?.sentAt, "an outdated sent comment keeps sent_at")
-        XCTAssertEqual(try row(resolved)?.status, .resolved)
+        XCTAssertEqual(panel.comments.outdated.map(\.id), [sent])
+        XCTAssertEqual(panel.comments.sent, [])
+        XCTAssertEqual(panel.comments.resolved.map(\.id), [resolved])
         XCTAssertTrue(panel.comments.ranges.isEmpty)
+        XCTAssertEqual(try rows(), before)
     }
 
-    func testTheOwnersEditIsANewVersionAndReanchorsLikeAnyOther() async throws {
+    func testTheOwnersEditIsANewVersionAndJudgesCommentsLikeAnyOther() async throws {
         try store(v1, message: 0)
         let panel = makePanel()
         await panel.comments.add(body: "Thursday?", selection: try range("Ship on Friday", in: panel.comments))
@@ -152,7 +161,8 @@ final class ArtifactCommentsModelTests: XCTestCase {
         panel.editText = panel.editText.replacingOccurrences(of: "Ship on Friday.", with: "Ship on Thursday.")
         await panel.saveEdit()
         await panel.comments.writesSettled()
-        XCTAssertEqual(try row(id)?.status, .outdated)
+        XCTAssertEqual(panel.comments.outdated.map(\.id), [id])
+        XCTAssertEqual(try row(id)?.status, .open)
     }
 
     func testAnOutdatedCommentIsNeverReattachedWhenItsTextComesBack() async throws {
@@ -163,11 +173,152 @@ final class ArtifactCommentsModelTests: XCTestCase {
         try store("# Plan\n\nRewritten.", message: 1)
         panel.turnFinished()
         await panel.comments.writesSettled()
-        try store(v1, message: 2)
+        XCTAssertEqual(panel.comments.outdated.map(\.id), [id])
+        try store(v1 + "\n\nMore.", message: 2)
+        try store(v1, message: 3)
         panel.turnFinished()
         await panel.comments.writesSettled()
-        XCTAssertEqual(try row(id)?.status, .outdated)
+        XCTAssertEqual(panel.comments.artifact?.version, 4)
+        XCTAssertEqual(panel.comments.outdated.map(\.id), [id])
         XCTAssertNil(panel.comments.ranges[id])
+    }
+
+    /// A row an older build stored as outdated stays so, though its text is on the shown version.
+    func testAStoredOutdatedRowStaysOutdated() async throws {
+        try store(v1, message: 0)
+        let panel = makePanel()
+        await panel.comments.add(body: "Thursday?", selection: try range("Ship on Friday", in: panel.comments))
+        let id = try XCTUnwrap(panel.comments.comments.first?.id)
+        try await queue.write { try $0.execute(sql: "UPDATE chat_artifact_comments SET status = 'outdated'") }
+        panel.reload()
+        XCTAssertEqual(panel.comments.outdated.map(\.id), [id])
+        XCTAssertEqual(panel.comments.unsent, [])
+        XCTAssertNil(panel.comments.ranges[id])
+        XCTAssertNil(panel.comments.outgoing())
+        XCTAssertTrue(panel.comments.offersResolve(try XCTUnwrap(panel.comments.outdated.first)))
+    }
+
+    // MARK: - Two answers of one question
+
+    private func show(_ leaf: Int64) throws {
+        try queue.write { try ChatTreeQueries.setActiveLeaf($0, conversationID: conversationID, messageID: leaf) }
+    }
+
+    /// messages[0] → v1; under it messages[1] (answer A) and messages[2] (answer B); A is shown.
+    private func makeTwoAnswers() async throws {
+        try await queue.write { [messages] in
+            try $0.execute(sql: "UPDATE chat_messages SET parent_id = ? WHERE id IN (?, ?)",
+                           arguments: [messages[0], messages[1], messages[2]])
+        }
+        try store(v1, message: 0)
+        try show(messages[1])
+    }
+
+    func testCommentIsJudgedPerBranch() async throws {
+        try await makeTwoAnswers()
+        let panel = makePanel()
+        await panel.comments.add(body: "Thursday?", selection: try range("Ship on Friday", in: panel.comments))
+        let id = try XCTUnwrap(panel.comments.comments.first?.id)
+        try store("Intro.\n\n" + v1, message: 1)
+        try store("# Plan\n\nRewritten.", message: 2)
+        let before = try rows()
+
+        panel.reload()
+        XCTAssertEqual(panel.comments.unsent.map(\.id), [id], "live on A")
+        XCTAssertEqual(panel.comments.ranges[id], try range("Ship on Friday", in: panel.comments))
+
+        try show(messages[2])
+        panel.reload()
+        XCTAssertEqual(panel.comments.artifact?.version, 3)
+        XCTAssertEqual(panel.comments.outdated.map(\.id), [id], "outdated on B")
+        XCTAssertEqual(panel.comments.unsent, [])
+        XCTAssertNil(panel.comments.ranges[id])
+        XCTAssertNil(panel.comments.outgoing())
+
+        try show(messages[1])
+        panel.reload()
+        await panel.comments.writesSettled()
+        XCTAssertEqual(panel.comments.unsent.map(\.id), [id], "live again on A")
+        XCTAssertEqual(panel.comments.ranges[id], try range("Ship on Friday", in: panel.comments))
+        XCTAssertEqual(panel.comments.outgoing()?.ids, [id])
+        XCTAssertEqual(try rows(), before, "a look at another answer changes no row")
+    }
+
+    func testACommentOnTheOtherAnswersVersionIsHidden() async throws {
+        try await makeTwoAnswers()
+        try store(v1 + "\n\nMore.", message: 2)
+        try show(messages[2])
+        let panel = makePanel()
+        await panel.comments.add(body: "Thursday?", selection: try range("Ship on Friday", in: panel.comments))
+        let id = try XCTUnwrap(panel.comments.comments.first?.id)
+        XCTAssertEqual(try row(id)?.artifactVersion, 2)
+
+        try show(messages[1])
+        panel.reload()
+        XCTAssertEqual(panel.comments.comments, [], "though v1 has the same passage")
+        XCTAssertTrue(panel.comments.ranges.isEmpty)
+        XCTAssertNil(panel.comments.outgoing())
+
+        try show(messages[2])
+        panel.reload()
+        XCTAssertEqual(panel.comments.unsent.map(\.id), [id])
+    }
+
+    /// The stored status decides what an outdated comment offers: Delete before it was sent, Resolve after.
+    func testAnOutdatedCommentOffersDeleteOrResolve() async throws {
+        try store(v1, message: 0)
+        let panel = makePanel()
+        let model = panel.comments
+        await model.add(body: "Draft", selection: try range("Ship on Friday", in: model))
+        await model.add(body: "Sent", selection: try range("retry budget small", in: model))
+        let (draft, sent) = (model.comments[0].id, model.comments[1].id)
+        _ = try await queue.write { try ArtifactCommentQueries.markSent($0, ids: [sent], at: Date()) }
+        try store("# Plan\n\nRewritten.", message: 1)
+        panel.reload()
+
+        XCTAssertEqual(model.outdated.map(\.id), [draft, sent])
+        XCTAssertEqual(model.outdated.map { model.offersDelete($0) }, [true, false])
+        XCTAssertEqual(model.outdated.map { model.offersResolve($0) }, [false, true])
+        XCTAssertEqual(model.outdated.map { model.content(of: $0).statusNote },
+                       Array(repeating: "Outdated — the quoted text changed", count: 2))
+        XCTAssertNil(model.outgoing())
+
+        model.delete(draft)
+        XCTAssertFalse(model.offersDelete(try XCTUnwrap(model.outdated.first)), "its delete is under way")
+        model.resolve(sent)
+        await model.writesSettled()
+        XCTAssertEqual(model.comments.map(\.id), [sent])
+        XCTAssertEqual(model.resolved.map(\.id), [sent])
+        XCTAssertEqual(model.resolved.map { model.content(of: $0).statusNote }, ["Resolved"])
+    }
+
+    /// A comment write under way when the branch changes: the list is the shown branch's once it landed.
+    func testABranchChangeDuringACommentWriteShowsTheNewBranch() async throws {
+        try await makeTwoAnswers()
+        try store("Intro.\n\n" + v1, message: 1)
+        try store("# Plan\n\nRewritten.", message: 2)
+        let panel = makePanel()
+        await panel.comments.add(body: "One", selection: try range("Ship on Friday", in: panel.comments))
+        let id = try XCTUnwrap(panel.comments.comments.first?.id)
+        panel.comments.delete(id)
+        try show(messages[2])
+        panel.reload()
+        await panel.comments.writesSettled()
+        XCTAssertEqual(panel.comments.artifact?.version, 3)
+        XCTAssertEqual(panel.comments.comments, [])
+        XCTAssertNil(panel.comments.errorMessage)
+    }
+
+    /// A version re-persisted in place (same row, new text) is judged on its new text, not a cached one.
+    func testAVersionRewrittenInPlaceIsReadAgain() async throws {
+        try store(v1, message: 0)
+        let panel = makePanel()
+        await panel.comments.add(body: "Thursday?", selection: try range("Ship on Friday", in: panel.comments))
+        let id = try XCTUnwrap(panel.comments.comments.first?.id)
+        try store("# Plan\n\nRewritten.", message: 0)
+        panel.reload()
+        XCTAssertEqual(panel.comments.artifact?.version, 1)
+        XCTAssertEqual(panel.comments.outdated.map(\.id), [id])
     }
 
     func testUnsentAreInTextOrderAndTheOutgoingMessageCarriesExactlyThem() async throws {

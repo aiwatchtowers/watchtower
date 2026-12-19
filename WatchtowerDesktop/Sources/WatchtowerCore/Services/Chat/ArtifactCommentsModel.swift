@@ -2,27 +2,35 @@ import Foundation
 import GRDB
 import Observation
 
-/// The comments of one artifact panel (conversation, key): the latest stored
-/// version's text they anchor on, their located ranges, and the owner's
-/// writes. Owned by `ArtifactPanelModel`, so it lives as long as the panel.
-/// It never sends anything (CHAT-05): it only hands out the composed message
-/// (`outgoing()`); the chat sends it as the owner's own turn.
+/// The comments of one artifact panel (conversation, key): the current
+/// version's text they anchor on, their place on the visible branch, and the
+/// owner's writes. Owned by `ArtifactPanelModel`, so it lives as long as the
+/// panel. It never sends anything (CHAT-05): it only hands out the composed
+/// message (`outgoing()`); the chat sends it as the owner's own turn.
 ///
-/// Its writes go through the engine (`ChatArtifactWriting`), one after
-/// another. A re-anchoring plan is shown at once and stored behind
-/// them; a sync asked for while a write waits runs once it landed, so the
-/// list never shows a row an earlier write already changed.
+/// A comment's place is worked out on every read (`ArtifactCommentReanchor`)
+/// and never written. The owner's writes go through the engine
+/// (`ChatArtifactWriting`), one after another; a sync asked for while one
+/// waits runs once it landed, so the list never shows a row an earlier write
+/// already changed.
 @MainActor @Observable
 package final class ArtifactCommentsModel {
     package let conversationID: Int64
     package let key: String
+    /// The comments made on a version of the visible branch; one made on another answer's version is left out.
     package private(set) var comments: [ArtifactComment] = []
-    /// The latest stored version the comments are anchored on; nil = none yet.
-    package private(set) var artifact: ChatArtifact?
+    /// The current version, which new comments go on; nil = none yet.
+    package var artifact: ChatArtifact? { versions.last }
     package private(set) var rendered: RenderedDocument?
     /// Comment id → its range (UTF-16) in `rendered.text`.
     package private(set) var ranges: [Int64: NSRange] = [:]
+    /// Comments whose quote is gone, by their place (a resolved one too).
+    private var lost: Set<Int64> = []
     package private(set) var errorMessage: String?
+    /// The versions of the visible branch, ascending.
+    private var versions: [ChatArtifact] = []
+    /// Rendered versions by row id. A version can be rewritten in place, so each is kept with its content's hash.
+    @ObservationIgnored private var texts: [Int64: (hash: Int, rendered: RenderedDocument)] = [:]
     @ObservationIgnored private let db: any DatabaseReader
     @ObservationIgnored private let writer: any ChatArtifactWriting
     @ObservationIgnored private let writes = SerialWrites()
@@ -38,16 +46,34 @@ package final class ArtifactCommentsModel {
 
     // MARK: - Groups
 
-    /// Unsent comments in text order (unlocated ones last), then by id.
+    /// Unsent comments still in the text, in text order, then by id: what "Send N comments" sends.
     package var unsent: [ArtifactComment] {
-        comments.filter { $0.status == .open }.sorted { lhs, rhs in
+        comments.filter { $0.status == .open && !lost.contains($0.id) }.sorted { lhs, rhs in
             (ranges[lhs.id]?.location ?? .max, lhs.id) < (ranges[rhs.id]?.location ?? .max, rhs.id)
         }
     }
 
-    package var sent: [ArtifactComment] { comments.filter { $0.status == .sent } }
+    package var sent: [ArtifactComment] { comments.filter { $0.status == .sent && !lost.contains($0.id) } }
     package var resolved: [ArtifactComment] { comments.filter { $0.status == .resolved } }
-    package var outdated: [ArtifactComment] { comments.filter { $0.status == .outdated } }
+    package var outdated: [ArtifactComment] { comments.filter(isOutdated) }
+
+    private func isOutdated(_ comment: ArtifactComment) -> Bool {
+        comment.status != .resolved && lost.contains(comment.id)
+    }
+
+    package func content(of comment: ArtifactComment) -> CommentThreadContent {
+        comment.content(outdated: isOutdated(comment))
+    }
+
+    /// Only an unsent comment can be deleted, outdated or not; not while a write of it is under way.
+    package func offersDelete(_ comment: ArtifactComment) -> Bool {
+        comment.status == .open && !isChanging(comment.id)
+    }
+
+    /// A sent comment is part of the conversation: it is resolved, outdated or not.
+    package func offersResolve(_ comment: ArtifactComment) -> Bool {
+        (comment.status == .sent || comment.status == .outdated) && !isChanging(comment.id)
+    }
 
     package func threadID(at location: Int) -> Int64? {
         ranges.first { NSLocationInRange(location, $0.value) }?.key
@@ -55,57 +81,59 @@ package final class ArtifactCommentsModel {
 
     // MARK: - Loading
 
-    /// Anchors on `latest` (the key's newest stored version): re-locates every
-    /// comment and, when something moved or was lost, writes the plan once.
-    /// Called on every panel reload — open, a finished turn, the owner's edit.
-    package func sync(latest: ChatArtifact?) {
+    /// Finds every comment on `versions` (the visible branch's, ascending). Called on every panel reload: open, a
+    /// finished turn, the owner's edit, another answer shown.
+    package func sync(versions: [ChatArtifact]) {
         guard writes.depth == 0 else {
             // An earlier write has not landed yet: read once it has.
-            writes.start { [self] in load(latest: latest) }
+            writes.start { [self] in load(versions) }
             return
         }
-        load(latest: latest)
+        load(versions)
     }
 
-    private func load(latest: ChatArtifact?) {
-        artifact = latest
-        let text = latest.map { ArtifactCommentText.render(kind: $0.kind, content: $0.content, language: $0.meta["language"]) }
-        rendered = text
+    private func load(_ versions: [ChatArtifact]) {
+        self.versions = versions
         do {
             let loaded = try db.read { try ArtifactCommentQueries.comments($0, conversationID: conversationID, key: key) }
-            guard let latest, let text else {
-                comments = loaded
-                ranges = [:]
-                errorMessage = nil
-                return
-            }
-            let plan = ArtifactCommentReanchor.plan(loaded, text: text.text, version: latest.version,
-                                                    csv: latest.kind == "table")
-            comments = ArtifactCommentReanchor.applied(plan, to: loaded, version: latest.version)
-            ranges = plan.ranges
+            let places = places(of: loaded)
+            comments = loaded.filter { places[$0.id] != .hidden }
+            ranges = places.compactMapValues { if case .live(let range) = $0 { range } else { nil } }
+            lost = Set(places.filter { $0.value == .outdated }.keys)
             errorMessage = nil
-            if !plan.isNoOp { store(plan, version: latest.version) }
         } catch {
+            // The rows shown are the last ones read; their highlights belong to the text that was shown with them.
+            rendered = versions.last.map(render)
+            ranges = [:]
             errorMessage = "Could not load the comments: \(error.localizedDescription)"
         }
     }
 
-    /// Writes what moved or was lost; on a failure the next sync plans again.
-    private func store(_ plan: ArtifactCommentReanchor.Plan, version: Int) {
-        writes.start { [self] in
-            do {
-                try await writer.reanchor(conversationID: conversationID, key: key, version: version,
-                                          moved: plan.moved, lost: plan.lost)
-            } catch {
-                errorMessage = "Could not load the comments: \(error.localizedDescription)"
-            }
-        }
+    /// Renders only what the walk reads: the last version, and those from the oldest comment's version on.
+    private func places(of comments: [ArtifactComment]) -> [Int64: ArtifactCommentPlace] {
+        let oldest = comments.map(\.artifactVersion).min() ?? .max
+        let needed = versions.filter { $0.version >= oldest || $0.id == versions.last?.id }
+        let ids = Set(needed.map(\.id))
+        texts = texts.filter { ids.contains($0.key) }
+        rendered = versions.last.map(render)
+        return ArtifactCommentReanchor.places(
+            comments, versions: needed.map { ArtifactVersionText(id: $0.id, version: $0.version, text: render($0).text) },
+            csv: versions.last?.kind == "table"
+        )
     }
 
-    /// Re-reads the rows and re-locates them on the current version, without
-    /// writing (after the chat marked some sent, or a test's direct write).
+    private func render(_ version: ChatArtifact) -> RenderedDocument {
+        let hash = [version.kind, version.meta["language"] ?? "", version.content].hashValue
+        if let kept = texts[version.id], kept.hash == hash { return kept.rendered }
+        let rendered = ArtifactCommentText.render(kind: version.kind, content: version.content, language: version.meta["language"])
+        texts[version.id] = (hash, rendered)
+        return rendered
+    }
+
+    /// Re-reads the rows and finds them on the same versions (after the chat
+    /// marked some sent, or a test's direct write).
     package func reload() {
-        sync(latest: artifact)
+        sync(versions: versions)
     }
 
     // MARK: - Owner actions
@@ -125,7 +153,7 @@ package final class ArtifactCommentsModel {
             do {
                 _ = try await writer.addComment(conversationID: conversationID, key: key, version: version,
                                                 anchor: anchor, body: body)
-                load(latest: self.artifact)
+                load(versions)
                 return true
             } catch {
                 errorMessage = "Could not save the comment: \(error.localizedDescription)"
@@ -170,7 +198,7 @@ package final class ArtifactCommentsModel {
             defer { changing.remove(id) }
             do {
                 try await change()
-                load(latest: artifact)
+                load(versions)
             } catch {
                 errorMessage = "Could not update the comment: \(error.localizedDescription)"
             }

@@ -32,11 +32,16 @@ package final class DatabaseArtifactWriter: ChatArtifactWriting {
     package func edit(conversationID: Int64, key: String, version: Int, content: String) async throws {
         calls.append("edit \(key) v\(version)")
         try await db.write { db in
-            guard let base = try ChatArtifactQueries.versions(db, conversationID: conversationID, key: key)
-                .first(where: { $0.version == version }) else { return }
+            guard let base = try ChatArtifact.fetchOne(db, sql: """
+                SELECT * FROM chat_artifacts WHERE conversation_id = ? AND artifact_key = ? AND version = ?
+                """, arguments: [conversationID, key, version]) else { return }
+            // As `editMessageTx`: on the base's message while it is on the visible branch, else on the message of the
+            // version the owner sees now.
+            let visible = try ChatArtifactQueries.versions(db, conversationID: conversationID, key: key)
+            let message = visible.contains { $0.id == base.id } ? base.messageID : visible.last?.messageID ?? base.messageID
             var draft = base.asDraft
             draft.content = content
-            _ = try ChatArtifactQueries.saveVersion(db, conversationID: conversationID, messageID: base.messageID,
+            _ = try ChatArtifactQueries.saveVersion(db, conversationID: conversationID, messageID: message,
                                                     draft: draft, edited: true)
         }
     }
@@ -59,12 +64,5 @@ package final class DatabaseArtifactWriter: ChatArtifactWriting {
     package func resolveComment(conversationID: Int64, id: Int64) async throws {
         calls.append("comment_resolve \(id)")
         _ = try await db.write { try ArtifactCommentQueries.resolve($0, id: id) }
-    }
-
-    package func reanchor(conversationID: Int64, key: String, version: Int, moved: [Int64], lost: [Int64]) async throws {
-        calls.append("comment_reanchor \(key) v\(version)")
-        try await db.write {
-            try ArtifactCommentQueries.apply($0, plan: ArtifactCommentReanchor.Plan(moved: moved, lost: lost), version: version)
-        }
     }
 }

@@ -30,9 +30,9 @@ final class ArtifactPanelModelTests: XCTestCase {
         ArtifactDraft(key: "q3", kind: "document", title: "Q3", meta: [:], content: content, isComplete: complete)
     }
 
-    private func store(_ content: String, message: Int64) throws {
+    private func store(_ content: String, message: Int64, edited: Bool = false) throws {
         _ = try dbQueue.write {
-            try ChatArtifactQueries.saveVersion($0, conversationID: conversationID, messageID: message, draft: doc(content), edited: false)
+            try ChatArtifactQueries.saveVersion($0, conversationID: conversationID, messageID: message, draft: doc(content), edited: edited)
         }
     }
 
@@ -105,7 +105,7 @@ final class ArtifactPanelModelTests: XCTestCase {
         model.applyStreaming([doc(String(repeating: "a", count: 34_000), complete: false)])
         XCTAssertEqual(model.displayed?.content, "v1", "the stored version stays on screen while v2 is written")
         XCTAssertEqual(model.writing, ArtifactWritingState(
-            title: "Q3", previousVersion: 1,
+            title: "Q3", previousVersion: 1, nextVersion: 2,
             progress: ArtifactWritingProgress(content: String(repeating: "a", count: 34_000), isCut: false)))
         XCTAssertEqual(model.writing?.bannerText, "Writing v2… · 34 KB")
         XCTAssertNil(model.writing?.cutNotice)
@@ -174,7 +174,7 @@ final class ArtifactPanelModelTests: XCTestCase {
         failing.applyStreaming([doc("v2 whole")])
         XCTAssertEqual(failing.writingOverVersion, 1)
         failing.turnFinished(.failed)
-        XCTAssertEqual(failing.turnNote, .failedOver(kept: 1), "no silent revert to v1")
+        XCTAssertEqual(failing.turnNote, .failedOver(kept: 1, next: 2), "no silent revert to v1")
 
         let completing = ArtifactPanelModel(db: dbQueue, writer: DatabaseArtifactWriter(db: dbQueue), conversationID: conversationID, key: "q3")
         completing.applyStreaming([doc("v2 whole")])
@@ -234,9 +234,9 @@ final class ArtifactPanelModelTests: XCTestCase {
         let model = ArtifactPanelModel(db: dbQueue, writer: DatabaseArtifactWriter(db: dbQueue), conversationID: conversationID, key: "q3")
         model.applyStreaming([doc("v2 part", complete: false)])
         model.turnFinished(.failed)
-        XCTAssertEqual(model.turnNote, .failedOver(kept: 1))
+        XCTAssertEqual(model.turnNote, .failedOver(kept: 1, next: 2))
         model.reload()
-        XCTAssertEqual(model.turnNote, .failedOver(kept: 1), "nothing newer: the note stays")
+        XCTAssertEqual(model.turnNote, .failedOver(kept: 1, next: 2), "nothing newer: the note stays")
         model.beginEdit()
         model.editText = "v1 edited"
         await model.saveEdit()
@@ -299,6 +299,138 @@ final class ArtifactPanelModelTests: XCTestCase {
         XCTAssertEqual(model.escapeAction, .cancelEdit, "nothing typed yet")
         model.editText = "v1 changed"
         XCTAssertEqual(model.escapeAction, .ignore, "typing is never lost to Esc")
+    }
+
+    // MARK: - The visible branch
+
+    /// One question with two answers: v1 from the first, v2 from the second; the second is shown.
+    private func storeTwoAnswers() async throws -> (first: Int64, second: Int64) {
+        let (conversation, second) = (conversationID, m2)
+        let first = try await dbQueue.write { [m1] db in
+            try db.execute(sql: "UPDATE chat_messages SET role = 'user' WHERE id = ?", arguments: [m1])
+            try db.execute(sql: "UPDATE chat_messages SET parent_id = ? WHERE id = ?", arguments: [m1, second])
+            return try TestDatabase.insertChatMessage(db, conversationID: conversation, role: "assistant", text: "", parentID: m1)
+        }
+        try store("first answer", message: first)
+        try store("second answer", message: second)
+        try show(second)
+        return (first, second)
+    }
+
+    private func show(_ leaf: Int64) throws {
+        try dbQueue.write { try ChatTreeQueries.setActiveLeaf($0, conversationID: conversationID, messageID: leaf) }
+    }
+
+    private func makeModel() -> ArtifactPanelModel {
+        ArtifactPanelModel(db: dbQueue, writer: DatabaseArtifactWriter(db: dbQueue), conversationID: conversationID, key: "q3")
+    }
+
+    func testVersionsFollowTheBranch() async throws {
+        let (first, second) = try await storeTwoAnswers()
+        let model = makeModel()
+        XCTAssertEqual(model.versions.map(\.version), [2], "the other answer's version is not listed")
+        XCTAssertEqual(model.displayed?.content, "second answer")
+        model.beginEdit()
+        model.editText = "typed by the owner"
+
+        try show(first)
+        model.reload()
+        XCTAssertEqual(model.versions.map(\.version), [1])
+        XCTAssertEqual(model.displayed?.content, "first answer")
+        XCTAssertTrue(model.isEditing, "an open draft is kept")
+        XCTAssertEqual(model.editText, "typed by the owner")
+
+        await model.saveEdit()
+        XCTAssertNil(model.errorMessage)
+        XCTAssertFalse(model.isEditing)
+        XCTAssertEqual(model.versions.map(\.version), [1, 3], "the save is on the branch the owner sees")
+        XCTAssertEqual(model.displayed?.content, "typed by the owner")
+
+        try show(second)
+        model.reload()
+        XCTAssertEqual(model.versions.map(\.version), [2], "and not on the other one")
+    }
+
+    func testAChosenVersionOfAnotherAnswerGivesWayToTheVisibleOne() async throws {
+        let (first, _) = try await storeTwoAnswers()
+        let model = makeModel()
+        model.selectedVersion = 2
+        try show(first)
+        model.reload()
+        XCTAssertNil(model.selectedVersion)
+        XCTAssertEqual(model.displayed?.content, "first answer")
+    }
+
+    /// An untouched draft stays untouched when another answer is shown under it: Save writes nothing.
+    func testAnUntouchedDraftIsNotSavedOverAnotherAnswer() async throws {
+        let (first, _) = try await storeTwoAnswers()
+        let model = makeModel()
+        model.beginEdit()
+        try show(first)
+        model.reload()
+        XCTAssertEqual(model.escapeAction, .cancelEdit, "nothing was typed")
+        await model.saveEdit()
+        XCTAssertFalse(model.isEditing)
+        XCTAssertEqual(model.versions.map(\.version), [1])
+        XCTAssertEqual(model.displayed?.content, "first answer")
+    }
+
+    /// The number being written is the key's next one on any branch; what stays on screen is the visible version.
+    func testTheNumberBeingWrittenCountsHiddenVersions() async throws {
+        let (first, _) = try await storeTwoAnswers()
+        try show(first)
+        let model = makeModel()
+        model.applyStreaming([doc("partial", complete: false)])
+        XCTAssertEqual(model.writingOverVersion, 2, "the key's highest version, on any branch")
+        XCTAssertEqual(model.writing?.previousVersion, 1)
+        XCTAssertEqual(model.writing?.bannerText, "Writing v3… · 7 bytes")
+        XCTAssertEqual(model.versionLabel, "v3 · writing")
+        XCTAssertEqual(model.displayed?.content, "first answer")
+        model.selectedVersion = 1
+        XCTAssertEqual(model.writingElsewhereHint, "v3 is being written")
+        model.selectedVersion = nil
+        model.turnFinished(.failed)
+        XCTAssertEqual(model.turnNote?.text, "The answer failed before v3 was saved — v1 is unchanged")
+
+        model.applyStreaming([doc("partial", complete: false)])
+        try store("third", message: first, edited: true)
+        model.turnFinished()
+        XCTAssertEqual(model.justUpdatedTo, 3)
+    }
+
+    /// Regenerate of the answer that made the key: nothing of it is on the new branch yet.
+    func testAFirstVersionOnThisBranchIsAPlaceholderWithTheRealNumber() async throws {
+        _ = try await storeTwoAnswers()
+        let third = try await dbQueue.write { [conversationID, m1] in
+            try TestDatabase.insertChatMessage($0, conversationID: conversationID, role: "assistant", text: "", parentID: m1)
+        }
+        try show(third)
+        let model = makeModel()
+        XCTAssertNil(model.displayed)
+        model.applyStreaming([doc("partial", complete: false)])
+        XCTAssertNil(model.writing?.previousVersion, "no version of this branch to keep on screen")
+        XCTAssertEqual(model.versionLabel, "v3 · writing")
+        XCTAssertEqual(model.displayed?.content, "partial")
+        model.turnFinished(.failed)
+        XCTAssertEqual(model.turnNote, .failedFirst(title: "Q3"), "another answer's version is not what stayed")
+
+        model.applyStreaming([doc("partial", complete: false)])
+        try store("third answer", message: third)
+        model.turnFinished()
+        XCTAssertEqual(model.versions.map(\.version), [3])
+        XCTAssertNil(model.turnNote, "the placeholder turning into v3 needs no note")
+    }
+
+    func testANoteAboutAnotherAnswerGoesWithIt() async throws {
+        let (first, second) = try await storeTwoAnswers()
+        let model = makeModel()
+        model.applyStreaming([doc("partial", complete: false)])
+        try store("second, again", message: second, edited: true)
+        model.turnFinished(.stopped)
+        XCTAssertEqual(model.turnNote, .stopped(version: 3))
+        try show(first)
+        model.reload()
+        XCTAssertNil(model.turnNote, "v3 is not on this branch")
     }
 
     func testKeyToAutoOpen() {
