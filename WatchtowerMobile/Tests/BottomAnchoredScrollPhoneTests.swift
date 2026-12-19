@@ -316,7 +316,11 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
 
     private final class HeldScroll: UIScrollView {
         var isHeld = false
+        var coasts = false
         override var isDragging: Bool { isHeld }
+        override var isDecelerating: Bool { coasts }
+        var isTouched = false
+        override var isTracking: Bool { isTouched }
         /// Where the feed was at each of its layouts.
         var laidOutAt: [CGFloat] = []
 
@@ -423,6 +427,64 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
         scroll.contentOffset.y = 120
         scroll.isHeld = false
         RunLoop.main.run(until: Date().addingTimeInterval(1))
+        XCTAssertEqual(scroll.contentOffset.y, 120)
+    }
+
+    /// The feed still coasts from a flick before the jump to the newest end: the jump is the reader's last word.
+    func testMomentumFromBeforeAJumpToTheEndDoesNotEndIt() throws {
+        let (window, scroll, place) = try jumpingFeed()
+        defer { window.isHidden = true }
+        place.landing = 5
+        scroll.coasts = true
+        scroll.contentOffset.y = 480
+        place.willJump(toEnd: true, lasting: 0.2)
+        scroll.contentOffset.y = 300
+        RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+        XCTAssertEqual(scroll.contentOffset.y, 0)
+        scroll.contentOffset.y = 40
+        scroll.coasts = false
+        turn()
+        XCTAssertEqual(scroll.contentOffset.y, 0)
+    }
+
+    /// A finger that only rests on the feed does not move it: SwiftUI did.
+    func testAFingerAtRestDoesNotEndAJumpToTheEnd() throws {
+        let (window, scroll, place) = try jumpingFeed()
+        defer { window.isHidden = true }
+        place.landing = 5
+        scroll.isTouched = true
+        scroll.contentOffset.y = 480
+        place.willJump(toEnd: true)
+        scroll.contentOffset.y = 649
+        turn()
+        scroll.isTouched = false
+        turn()
+        XCTAssertEqual(scroll.contentOffset.y, 0)
+    }
+
+    /// A feed about to rest at its newest end goes to a message there instead, and holds it when rows come below.
+    func testAMessageAtTheNewestEndIsHeldAfterAJumpToIt() throws {
+        let (window, scroll, place) = try jumpingFeed()
+        defer { window.isHidden = true }
+        func frame(_ y: CGFloat) -> CGRect { CGRect(x: 0, y: y, width: 100, height: 50) }
+        let (message, newer) = (UUID(), UUID())
+        place.itemAppeared(message, frame: frame(20), name: "message")
+        place.landing = 0
+        scroll.contentOffset.y = 60
+        scroll.contentOffset.y = 0
+        place.landing = 5
+        place.willJump(toEnd: false)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+        let laidOut = scroll.observe(\.contentOffset) { scroll, _ in
+            MainActor.assumeIsolated {
+                guard scroll.contentOffset.y == 0 else { return }
+                place.itemMoved(newer, to: frame(0))
+                place.itemMoved(message, to: frame(140))
+            }
+        }
+        defer { laidOut.invalidate() }
+        place.itemAppeared(newer, frame: frame(-100), name: "newer")
+        turn()
         XCTAssertEqual(scroll.contentOffset.y, 120)
     }
 

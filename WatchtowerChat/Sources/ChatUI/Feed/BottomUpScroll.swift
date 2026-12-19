@@ -423,12 +423,11 @@ final class BottomUpPlace {
         #endif
     }
 
-    /// The reader's finger ends a jump to the newest end, and the pass that takes the feed there. Momentum ends it only
-    /// once the jump is over: what is left from before the jump is not the reader's answer to it.
+    /// The reader's finger ends a jump to the newest end, and the pass that takes the feed there. Not one that only
+    /// rests on the feed, nor momentum: it is left from before the jump, or from a drag that ended it already.
     private func yieldToReader() {
         #if !os(macOS)
-        guard isLanding, !isMoving, let scroll, scroll.isTracking || scroll.isDragging || (!isJumping && isScrolledByReader)
-        else { return }
+        guard isLanding, !isMoving, isJumping || Date() < landsBy, scroll?.isDragging == true else { return }
         isLanding = false
         landsBy = .distantPast
         if pass?.lands == true { pass = nil }
