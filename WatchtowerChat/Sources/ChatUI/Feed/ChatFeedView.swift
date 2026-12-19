@@ -241,7 +241,8 @@ public struct ChatFeedView: View {
                 proxy.scrollTo(context.footer == nil ? Self.bottomID : ChatProvisionalBubble.rowID, anchor: .top)
             }
             .onChange(of: context.jumpToEnd) {
-                proxy.scrollTo(Self.bottomID, anchor: .bottom)
+                plainPlace.willJump(toEnd: true)
+                proxy.scrollTo(Self.bottomID, anchor: .top)
             }
             .onChange(of: focusRow(in: rows), initial: true) { _, focus in
                 guard let focus else { return }

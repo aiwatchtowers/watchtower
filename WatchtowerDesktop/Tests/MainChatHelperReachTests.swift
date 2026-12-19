@@ -67,9 +67,7 @@ final class MainChatHelperReachTests: XCTestCase {
         showLongAnswer(card: cardInAnswer)
         await spin(0.3)
         let feed = try feed(in: host)
-        feed.contentView.scroll(to: .zero)
-        feed.reflectScrolledClipView(feed.contentView)
-        await spin(0.2)
+        await scrollToTop(feed)
         XCTAssertFalse(try cardIsVisible(in: host, feed), "the reader is at the top", file: file, line: line)
 
         await open()
@@ -95,9 +93,7 @@ final class MainChatHelperReachTests: XCTestCase {
         let host = await hostChat()
         let feed = try feed(in: host)
         for _ in 0..<2 {
-            feed.contentView.scroll(to: .zero)
-            feed.reflectScrolledClipView(feed.contentView)
-            await spin(0.2)
+            await scrollToTop(feed)
             await open()
             vm.showHelperApproval()
             await spin(0.5)
@@ -356,8 +352,14 @@ final class MainChatHelperReachTests: XCTestCase {
         return try XCTUnwrap(Self.views(NSScrollView.self, in: host).max { height($0) < height($1) })
     }
 
-    private func belowTheWindow(_ feed: NSScrollView) -> CGFloat {
-        (feed.documentView?.frame.height ?? 0) - feed.contentView.bounds.maxY
+    /// How far the feed's end is below the window: the feed is laid out from its end, which is at offset 0.
+    private func belowTheWindow(_ feed: NSScrollView) -> CGFloat { feed.contentView.bounds.minY }
+
+    private func scrollToTop(_ feed: NSScrollView) async {
+        let clip = feed.contentView
+        clip.scroll(to: NSPoint(x: 0, y: (feed.documentView?.frame.height ?? 0) - clip.bounds.height))
+        feed.reflectScrolledClipView(clip)
+        await spin(0.2)
     }
 
     private func cardIsVisible(in host: NSView, _ feed: NSScrollView) throws -> Bool {
