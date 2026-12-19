@@ -210,6 +210,13 @@ Each key failure has one sentence, the same for every command (`cmd/dbkey_errors
 
 **Measurement (Task 16, spec §5.5).** `internal/db/cmd/cachebench` copies a database read-only, exports it encrypted through `db.ExportEncrypted` + `db.VerifyCopy`, and times the hot scans plaintext and encrypted at each budget. Run on a copy of an install, never the live file; the raw timings are on the board, not here. **Verdict: sizes kept.** The bar (the inbox-mentions, linkscan and channel-stats `LIKE`/`GROUP BY` scans within 1.2× of Stage 1's modernc numbers) is missed on the encrypted full scans at 64 MiB; per spec the cache is not raised further, and making those scans incremental is a follow-up (#1286).
 
+**Re-measured after #1286 (2026-12-19).** The bar is judged on the shapes production runs, against the same build's plaintext copy at 64 MiB (`CacheCommand`), on a synthetic database the bench generates (`cachebench -synth`; two seeds) and its encrypted export:
+
+- **Inbox mentions and linkscan** keep no new state: they already read only rows past a persisted watermark (the inbox watermark by stored time, the linkscan rowid cursor), so the bench times those incremental cycles (`mentions-cycle`, `linkscan-cycle`), not a whole-table `LIKE`. Tests pin that a run in steps equals one pass over the same final data, and pin today's limits: an edit that adds a mention or a Confluence link to a message already past the watermark is not picked up.
+- **Channel stats** (Go `GetChannelStats`, Desktop `ChannelStatsQueries.fetchAll`) read no message text for the counts: the partial covering index `idx_messages_channel_user_live` on `messages(channel_id, user_id, ts) WHERE is_deleted = 0` (migration 00245) gives `COUNT(*)` and the latest time per channel and author, the latest time being the `ts_unix` expression over `ts` (an index holding the generated `ts_unix` cannot be covering). Mentions take `messages_fts MATCH 'text:"<raw id>"'` as a superset (unicode61 splits `<@ID>` and `<@ID|` into the token `ID`; SEARCHIDX-01 keys it by rowid) and apply the old `LIKE` tests to those candidates only. **Fallback:** the old `LIKE` over every live row when the search index cannot be trusted — `messagesSearchPending` (Go) / `MessagesSearchState.pending` (Swift, pinned to Go by shared cases: `fts_rebuild_pending` set or `messages_fts_legacy` still present), on the Desktop a database with no `messages_fts` table, or a raw owner id that is not one `[A-Za-z0-9]+` token. Same rows, same order as before; the Desktop's SQL lives in `internal/db/testdata/channel_stats_desktop*.sql`, which the bench runs and a Swift test pins byte for byte.
+
+Verdict: the bar is met for all four shapes (inbox mentions cycle, linkscan cycle, Desktop `fetchAll`, Go `GetChannelStats`) on both seeds. The Desktop query has the thinnest margin, so the release check re-measures it on a copy of a real install (board #1286).
+
 ### The CLI helper bundle and the store
 
 - The CLI ships as `Watchtower.app/Contents/Helpers/Watchtower CLI.app/Contents/MacOS/watchtower` (`CFBundleIdentifier` `com.watchtower.desktop.cli`, `LSUIElement`, Info.plist from `scripts/WatchtowerCLI-Info.plist.in`). `Contents/MacOS/watchtower` in the app is a relative symlink into it, so old links and the Homebrew cask's `binary` keep working; `watchtower-ocr` stays in the app's `Contents/MacOS` and `internal/extract` finds it from the helper through the outer app.
@@ -316,6 +323,8 @@ The owner's half (G2 with the screen locked, a second macOS account, the new scr
 Spec §6 (with R1–R13), §8.1's Stage 3 additions, §9; plan `docs/superpowers/plans/2026-12-14-db-encryption-stage3.md`. The owner approved the revised spec with no comments (ask #1282): O11–O16 are (a). No goose migration: the failure counter lives in `db_maintenance` (`encrypt_failures`, `encrypt_failures_version`), the rest in files.
 
 **Ordering (hard):** the launch step (the Desktop running `db encrypt` in `migrateCompactOpen`, and the done notice) reaches no release before #1286 (incremental scans and a channel-stats rewrite, ≤ 1.2× plaintext at the 64 MiB cache) is merged. Stage 2 and Stage 3 reach main in one umbrella PR (ask #1266), so that PR waits for #1286.
+
+#1286 status (2026-12-19, [`cache_size`](#cache_size)): met on the synthetic bench; a re-measure on a copy of a real install is the release check before the launch step ships.
 
 ### Where it runs and when it is due
 

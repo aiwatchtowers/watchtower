@@ -1,10 +1,19 @@
 //go:build ignore
 
 // cachebench measures the encrypted-database cache budgets (spec §5.5): the
-// Stage 1 query set on a plaintext copy of a database and on an encrypted
-// export of it, at each CacheBudget. It prints a Markdown table.
+// production scan shapes (the steady-state inbox mentions cycle, linkscan's
+// Slack batches, the Desktop's and Go's channel stats) and the Stage 1
+// reference query set, on a plaintext database and on an encrypted export
+// of it, at each CacheBudget. It prints Markdown tables and the verdict:
+// encrypted ÷ plaintext at the command budget, at most 1.2.
 //
-//	go run ./internal/db/cmd/cachebench/main.go -db <database> [-work <dir>]
+//	go run ./internal/db/cmd/cachebench/main.go -db <database> [-user <raw id>] [-work <dir>]
+//	go run ./internal/db/cmd/cachebench/main.go -synth [-messages N -seed N …] [-work <dir>]
+//
+// -synth generates a synthetic database (db.GenerateBenchDB) in the work
+// directory instead of copying one; its owner is the user the scans run
+// for. With -db, -user names the owner's raw Slack id (given on the command
+// line only); without it the owner-dependent rows are not run.
 //
 // The -db file is opened read-only (mode=ro: a missing file is an error, and
 // the connection never checkpoints its WAL) and is only read once, by the
@@ -32,6 +41,8 @@ import (
 
 	"watchtower/internal/db"
 	"watchtower/internal/doclinks"
+	"watchtower/internal/doclinks/linkscan"
+	"watchtower/internal/inbox"
 	"watchtower/internal/sqlcipher"
 )
 
@@ -45,14 +56,16 @@ var modernc = map[string]float64{
 
 const barFactor = 1.2
 
-// query is one measured shape. run executes it once on c; a nil error with
-// skipped=true means the database lacks its tables.
+// query is one measured shape. run executes it once on c; a nil run is not
+// measured, for the reason in skip.
 type query struct {
 	id, label string
 	run       func(ctx context.Context, c *sql.Conn) error
+	skip      string
 }
 
-// Placeholder ids: the scans walk the whole table whether or not they match.
+// Placeholder ids for the Stage 1 reference shapes: they walk the whole
+// table whether or not they match.
 const (
 	benchUser    = "bench-user"
 	benchAccount = "bench-account"
@@ -86,7 +99,7 @@ func mentions(ctx context.Context, c *sql.Conn) error {
 		"%<@"+benchUser+">%", "%<@"+benchUser+"|%", benchAccount, benchUser)
 }
 
-func linkscan(ctx context.Context, c *sql.Conn) error {
+func linkscanLike(ctx context.Context, c *sql.Conn) error {
 	return scalar(ctx, c, `SELECT sum(length(CASE WHEN is_deleted = 0 AND text LIKE ? THEN text ELSE '' END))
 		FROM messages`, "%"+doclinks.URLPrefilter+"%")
 }
@@ -152,7 +165,7 @@ func pointLookups(ctx context.Context, c *sql.Conn) error {
 // daemonCycle is one daemon-cycle-shaped pass: every scan the cycle runs,
 // back to back on one connection.
 func daemonCycle(ctx context.Context, c *sql.Conn) error {
-	for _, f := range []func(context.Context, *sql.Conn) error{mentions, linkscan, channelStats, messagesFTS, kbSearch, pointLookups} {
+	for _, f := range []func(context.Context, *sql.Conn) error{mentions, linkscanLike, channelStats, messagesFTS, kbSearch, pointLookups} {
 		if err := f(ctx, c); err != nil && !isNoTable(err) {
 			return err
 		}
@@ -162,16 +175,133 @@ func daemonCycle(ctx context.Context, c *sql.Conn) error {
 
 func isNoTable(err error) bool { return err != nil && strings.Contains(err.Error(), "no such table") }
 
-var queries = []query{
-	{"mentions", "Inbox mentions `LIKE` scan", mentions},
-	{"linkscan", "linkscan `LIKE` scan", linkscan},
-	{"stats", "Channel stats `GROUP BY`", channelStats},
-	{"fts", "`messages_fts` MATCH top 50", messagesFTS},
-	{"kb", "KB search shape (`kb_fts` + 2 joins, bm25, snippet)", kbSearch},
-	{"kblike", "KB body `LIKE` scan", kbBodyLike},
-	{"kbagg", "KB aggregate by source", kbAggregate},
-	{"points", "1000 rowid point lookups", pointLookups},
-	{"cycle", "Daemon-cycle-shaped pass (the three scans, both FTS searches, point lookups)", daemonCycle},
+const stage1 = " — reference (Stage 1 shape, not run in production)"
+
+var referenceQueries = []query{
+	{id: "mentions", label: "Inbox mentions `LIKE` scan" + stage1, run: mentions},
+	{id: "linkscan", label: "linkscan `LIKE` scan" + stage1, run: linkscanLike},
+	{id: "stats", label: "Channel stats `GROUP BY`" + stage1, run: channelStats},
+	{id: "fts", label: "`messages_fts` MATCH top 50", run: messagesFTS},
+	{id: "kb", label: "KB search shape (`kb_fts` + 2 joins, bm25, snippet)", run: kbSearch},
+	{id: "kblike", label: "KB body `LIKE` scan", run: kbBodyLike},
+	{id: "kbagg", label: "KB aggregate by source", run: kbAggregate},
+	{id: "points", label: "1000 rowid point lookups", run: pointLookups},
+	{id: "cycle", label: "Daemon-cycle-shaped pass (the three Stage 1 scans, both FTS searches, point lookups)" + stage1, run: daemonCycle},
+}
+
+// verdictIDs are the rows the encrypted ÷ plaintext bar judges (Decision D2).
+var verdictIDs = []string{"mentions-cycle", "linkscan-cycle", "stats-desktop", "stats-go"}
+
+// scanSetup is what the production shapes are bound with, read once from the
+// plaintext copy (the encrypted export holds the same rows).
+type scanSetup struct {
+	owner      string  // namespaced current user, "" = none given
+	account    int64   // the owner's Slack account
+	cycleSince float64 // stored time of the n-th newest message
+	firstSince float64 // now − the inbox's first-cycle lookback
+	cursor     int64   // MAX(rowid) − n
+}
+
+func readSetup(ctx context.Context, path, rawUser string, n int) (scanSetup, error) {
+	d, c, err := openConn(ctx, path, "", nil)
+	if err != nil {
+		return scanSetup{}, fmt.Errorf("opening the plaintext copy: %w", err)
+	}
+	defer d.Close()
+	defer c.Close()
+	st := scanSetup{firstSince: float64(time.Now().AddDate(0, 0, -inbox.DefaultLookbackDays).Unix())}
+	if rawUser != "" {
+		if st.owner, st.account, err = db.BenchOwnerFor(ctx, c, rawUser); err != nil {
+			return scanSetup{}, fmt.Errorf("-user: %w", err)
+		}
+	}
+	// idx_messages_synced_at's expression, newest first: the inbox
+	// watermark a cycle that sees n new rows starts from.
+	err = c.QueryRowContext(ctx, `SELECT CASE WHEN synced_at = 0 THEN ts_unix ELSE synced_at END AS stored
+		FROM messages ORDER BY stored DESC LIMIT 1 OFFSET ?`, max(n-1, 0)).Scan(&st.cycleSince)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return scanSetup{}, fmt.Errorf("reading the mentions watermark: %w", err)
+	}
+	var maxID int64
+	if err := c.QueryRowContext(ctx, `SELECT COALESCE(MAX(rowid), 0) FROM messages`).Scan(&maxID); err != nil {
+		return scanSetup{}, fmt.Errorf("reading the linkscan cursor: %w", err)
+	}
+	st.cursor = max(maxID-int64(n), 0)
+	return st, nil
+}
+
+// productionQueries are the shapes production runs, bound with st.
+func productionQueries(st scanSetup) []query {
+	mentionsSince := func(since float64) func(context.Context, *sql.Conn) error {
+		return func(ctx context.Context, c *sql.Conn) error {
+			return drain(ctx, c, db.PendingMentionsStoredSQLForBench, db.PendingMentionsArgsForBench(st.account, st.owner, since)...)
+		}
+	}
+	sqlRun := func(q string, args []any) (func(context.Context, *sql.Conn) error, string) {
+		if q == "" {
+			return nil, "not built yet"
+		}
+		return func(ctx context.Context, c *sql.Conn) error { return drain(ctx, c, q, args...) }, ""
+	}
+	qs := []query{
+		{id: "mentions-cycle", label: "Inbox mentions, steady-state cycle (`pendingMentionsStoredSQL` past the n-th newest stored row)",
+			run: mentionsSince(st.cycleSince)},
+		{id: "mentions-first", label: "Inbox mentions, first cycle (now − `DefaultLookbackDays`)", run: mentionsSince(st.firstSince)},
+		{id: "linkscan-cycle", label: "linkscan Slack batches (`slackScanQuery`) from MAX(rowid) − n",
+			run: func(ctx context.Context, c *sql.Conn) error { return linkscanBatches(ctx, c, st.cursor) }},
+	}
+	stats := []struct {
+		id, label string
+		q         string
+		args      []any
+	}{
+		{"stats-desktop", "Channel stats, Desktop `fetchAll` as the app runs it",
+			db.DesktopChannelStatsSQLForBench(true), db.DesktopChannelStatsArgsForBench(st.owner, true)},
+		{"stats-desktop-fallback", "Channel stats, Desktop `fetchAll` fallback form (informational)",
+			db.DesktopChannelStatsSQLForBench(false), db.DesktopChannelStatsArgsForBench(st.owner, false)},
+		{"stats-go", "Channel stats, Go `GetChannelStats` (prefilter form)",
+			db.ChannelStatsSQLForBench(true), db.ChannelStatsArgsForBench(st.owner, true)},
+	}
+	for _, s := range stats {
+		run, skip := sqlRun(s.q, s.args)
+		qs = append(qs, query{id: s.id, label: s.label, run: run, skip: skip})
+	}
+	if st.owner == "" {
+		for i := range qs {
+			if qs[i].id != "linkscan-cycle" {
+				qs[i].run, qs[i].skip = nil, "needs -user"
+			}
+		}
+	}
+	return qs
+}
+
+// linkscanBatches walks slackScanQuery from cursor in linkscan's batches
+// until a short one, reading every column as readSlack does.
+func linkscanBatches(ctx context.Context, c *sql.Conn, cursor int64) error {
+	const batch = 1000 // linkscan's scanBatchSize
+	for {
+		rows, err := c.QueryContext(ctx, linkscan.SlackScanQueryForBench, cursor, batch)
+		if err != nil {
+			return err
+		}
+		n := 0
+		for rows.Next() {
+			var ch, thread, text string
+			var ts float64
+			if err := rows.Scan(&cursor, &ch, &thread, &ts, &text); err != nil {
+				rows.Close()
+				return err
+			}
+			n++
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			return err
+		}
+		if n < batch {
+			return nil
+		}
+	}
 }
 
 // budget is one cache setting; kib 0 runs no PRAGMA (CacheDefault).
@@ -198,10 +328,13 @@ type result struct {
 	first, median time.Duration
 	err           error
 	skipped       bool
+	reason        string // why a skipped row did not run, "" = the database lacks its tables
 }
 
 func (r result) String() string {
 	switch {
+	case r.skipped && r.reason != "":
+		return "n/a (" + r.reason + ")"
 	case r.skipped:
 		return "n/a"
 	case r.err != nil:
@@ -237,6 +370,9 @@ func openConn(ctx context.Context, path, params string, key []byte) (*sql.DB, *s
 // run, then the median of the rest (the mean of the middle two for an even
 // count).
 func measure(ctx context.Context, path string, key []byte, b budget, q query, runs int) result {
+	if q.run == nil {
+		return result{skipped: true, reason: q.skip}
+	}
 	d, c, err := openConn(ctx, path, "", key)
 	if err != nil {
 		return result{err: err}
@@ -334,13 +470,28 @@ func main() {
 }
 
 func run() (err error) {
-	src := flag.String("db", "", "database to measure, opened read-only (required)")
+	src := flag.String("db", "", "database to measure, opened read-only (this or -synth)")
+	synth := flag.Bool("synth", false, "generate a synthetic database in the work directory instead of -db")
+	user := flag.String("user", "", "the owner's raw Slack id: with -db, given on the command line only; with -synth, the generator's owner")
+	newRows := flag.Int("new", 2000, "rows a steady-state cycle sees (the mentions watermark and the linkscan cursor)")
 	work := flag.String("work", os.TempDir(), "directory for the plaintext and encrypted copies")
 	runs := flag.Int("runs", 7, "runs per cell: the first, then the median of the rest")
 	keep := flag.Bool("keep", false, "keep the copies")
 	only := flag.String("only", "", "comma-separated query ids to run (default all)")
+	gp := db.DefaultBenchParams()
+	flag.Int64Var(&gp.Seed, "seed", gp.Seed, "-synth: random seed")
+	flag.IntVar(&gp.Accounts, "accounts", gp.Accounts, "-synth: Slack accounts")
+	flag.IntVar(&gp.Channels, "channels", gp.Channels, "-synth: channels over all accounts")
+	flag.IntVar(&gp.Users, "users", gp.Users, "-synth: users over all accounts")
+	flag.IntVar(&gp.Messages, "messages", gp.Messages, "-synth: messages")
+	flag.Float64Var(&gp.BotShare, "bot-share", gp.BotShare, "-synth: share of users that are bots")
+	flag.Float64Var(&gp.MentionRate, "mention-rate", gp.MentionRate, "-synth: share of messages with a mention")
+	flag.Float64Var(&gp.LinkRate, "link-rate", gp.LinkRate, "-synth: share of messages with a Confluence link")
+	flag.Float64Var(&gp.TombstoneShare, "tombstone-share", gp.TombstoneShare, "-synth: share of messages deleted")
+	flag.Float64Var(&gp.ThreadShare, "thread-share", gp.ThreadShare, "-synth: share of messages that are thread replies")
+	flag.Float64Var(&gp.LongTextShare, "long-text-share", gp.LongTextShare, "-synth: share of multi-KB messages")
 	flag.Parse()
-	if *src == "" || *runs < 2 {
+	if (*src == "") == !*synth || *runs < 2 || *newRows < 1 {
 		flag.Usage()
 		os.Exit(2)
 	}
@@ -362,10 +513,25 @@ func run() (err error) {
 	plain, enc := filepath.Join(dir, "plain.db"), filepath.Join(dir, "enc.db")
 
 	start := time.Now()
-	if err := copyPlain(ctx, *src, plain); err != nil {
-		return fmt.Errorf("copying the source: %w", err)
+	if *synth {
+		raw, err := db.GenerateBenchDB(ctx, plain, gp)
+		if err != nil {
+			return fmt.Errorf("generating the synthetic database: %w", err)
+		}
+		if *user == "" {
+			*user = raw
+		}
+		log.Printf("generated in %s", time.Since(start).Round(time.Millisecond))
+	} else {
+		if err := copyPlain(ctx, *src, plain); err != nil {
+			return fmt.Errorf("copying the source: %w", err)
+		}
+		log.Printf("copied in %s", time.Since(start).Round(time.Millisecond))
 	}
-	log.Printf("copied in %s", time.Since(start).Round(time.Millisecond))
+	setup, err := readSetup(ctx, plain, *user, *newRows)
+	if err != nil {
+		return err
+	}
 
 	key := make([]byte, sqlcipher.KeyLen)
 	if _, err := rand.Read(key); err != nil {
@@ -390,10 +556,10 @@ func run() (err error) {
 		d.Close()
 	}
 	bs := budgets(fi.Size())
-	selected := queries
+	selected := append(productionQueries(setup), referenceQueries...)
 	if *only != "" {
 		ids := strings.Split(*only, ",")
-		selected = slices.DeleteFunc(slices.Clone(queries), func(q query) bool { return !slices.Contains(ids, q.id) })
+		selected = slices.DeleteFunc(selected, func(q query) bool { return !slices.Contains(ids, q.id) })
 	}
 
 	type mode struct {
@@ -438,7 +604,28 @@ func run() (err error) {
 		fmt.Println()
 	}
 
-	fmt.Println("\nThe modernc bar is Stage 1's L copy (546 MB, 145k messages); the ratio column compares on this copy.")
+	cmd := bs[1].name
+	fmt.Printf("\nVerdict: encrypted ÷ plaintext median at the %s budget, at most %.1f passes (n = %d).\n\n", cmd, barFactor, *newRows)
+	fmt.Printf("| Scan | plain %s median | enc %s median | enc ÷ plain | verdict |\n", cmd, cmd)
+	fmt.Println("|---|---|---|---|---|")
+	for _, q := range selected {
+		if !slices.Contains(verdictIDs, q.id) {
+			continue
+		}
+		p, e := res[cell("plain", cmd, q.id)], res[cell("enc", cmd, q.id)]
+		if p.err != nil || p.skipped || e.err != nil || e.skipped || p.median <= 0 {
+			fmt.Printf("| %s | %s | %s | n/a | n/a |\n", q.label, p, e)
+			continue
+		}
+		ratio := float64(e.median) / float64(p.median)
+		verdict := "fail"
+		if ratio <= barFactor {
+			verdict = "pass"
+		}
+		fmt.Printf("| %s | %s | %s | %.2f× | %s |\n", q.label, ms(p.median), ms(e.median), ratio, verdict)
+	}
+
+	fmt.Println("\nInformational: the modernc bar is Stage 1's L copy (546 MB, 145k messages); the ratio column compares on this copy.")
 	fmt.Println("\n| Hot scan | enc daemon median | modernc ×1.2 | bar | enc daemon / plain default |")
 	fmt.Println("|---|---|---|---|---|")
 	for _, q := range selected {
