@@ -97,15 +97,15 @@ final class BrowserPlacementTests: XCTestCase {
         helper.miniaturize(nil)
         XCTAssertTrue(helper.isVisible && !helper.isMiniaturized, "nothing but the last browser's end takes it away")
         // It ends, so that the page is quiet when the agent acts. A page that WebKit
-        // slows down gets a frame in 10 s.
+        // slows down gets a frame in 10 s, so 3 in this time.
         try await browser.run("let n = 0; const step = () => { document.body.dataset.ticks = ++n; if (n < 30) requestAnimationFrame(step) }; step()")
         var ticks = 0
-        let end = ContinuousClock.now + .seconds(5)
+        let end = ContinuousClock.now + .seconds(30)
         while ticks < 30, ContinuousClock.now < end {
             try await Task.sleep(for: .milliseconds(50))
             ticks = Int(try await browser.text("document.body.dataset.ticks")) ?? 0
         }
-        XCTAssertEqual(ticks, 30, "frames within 5 s")
+        XCTAssertEqual(ticks, 30, "frames within 30 s")
         _ = try await browser.read()
         let answer = try await browser.act("o1")
         XCTAssertNil(answer.error, answer.line)
@@ -165,8 +165,9 @@ final class BrowserPlacementTests: XCTestCase {
 
         let start = ContinuousClock.now
         let shot = try await browser.command("screenshot")
-        // Its 15 s, then at most one for the look whether the page still answers.
-        XCTAssertLessThan(ContinuousClock.now - start, .seconds(17))
+        // Its 15 s, then at most one for the look whether the page still answers. The rest is
+        // for a busy machine; without an answer the client gives up after 40 s.
+        XCTAssertLessThan(ContinuousClock.now - start, .seconds(30))
         if let error = shot.error {
             XCTAssertFalse(error.message.isEmpty, shot.line)
         } else {

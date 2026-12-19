@@ -213,6 +213,7 @@ struct BrowserSettle {
             try await run.pause(Self.step)
         }
         _ = try await rest(mayMove: false)
+        guard run.boundary.loads.asked.id == id else { throw Self.replaced }
     }
 
     private static let replaced = BrowserWire.Failure(

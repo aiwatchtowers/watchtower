@@ -213,11 +213,17 @@ final class BrowserInstance {
             try await boundary.setSigninOpen(true)
             boundary.openOffered()
         } catch {
+            let failure = BrowserHost.failure(error)
+            // The wheel went back meanwhile; if the owner took it again, another opening waits.
+            guard failure != BrowserBoundary.overtaken else { return }
             guard closed == nil, wheel.holder == .owner, !boundary.signinOpen else { return }
-            signinFailure = BrowserHost.failure(error)
+            signinFailure = failure
             BrowserSocketServer.log.error("agent browser: opening the sign-in hosts failed: \(error.localizedDescription, privacy: .public)")
         }
     }
+
+    /// Whoever opened them: what went wrong before no longer holds.
+    func signinHostsOpened() { signinFailure = nil }
 
     private func ownerGaveBack() {
         (webView as? BrowserWebView)?.mayTakeKeyboard = false
@@ -287,9 +293,20 @@ final class BrowserInstance {
         }
     }
 
+    /// `next` for a caller that waits for the end, also when it is cancelled. When the
+    /// browser closes it gets the reason at once. Not from within a call of the queue.
+    func nextTurn(_ op: @escaping @MainActor () async throws -> Void) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            if let closed { return continuation.resume(throwing: closed) }
+            let answer = OneAnswer(continuation)
+            next({
+                do { answer.give(.success(try await op())) } catch { answer.give(.failure(error)) }
+            }, fail: { answer.give(.failure($0)) })
+        }
+    }
+
     /// Runs `op` before all that waits, after what runs now.
-    private func next(_ op: @escaping @MainActor () async -> Void) {
-        let fail: @MainActor (Error) -> Void = { _ in }
+    private func next(_ op: @escaping @MainActor () async -> Void, fail: @escaping @MainActor (Error) -> Void = { _ in }) {
         waiting.insert(Call(id: UUID(), isCancelled: { false }, run: op, fail: fail), at: 0)
         runNext()
     }

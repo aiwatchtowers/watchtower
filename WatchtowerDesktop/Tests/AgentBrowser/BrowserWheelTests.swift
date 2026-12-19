@@ -247,6 +247,7 @@ final class BrowserWheelTests: XCTestCase {
         clock.advance(by: .seconds(119))
         try browser.click(in: windows[0])
         await eventually("the time runs") { clock.hasSleeper(at: .seconds(239)) }
+        await eventually("the time before is gone") { clock.sleeperCount == 1 }
         clock.advance(by: .seconds(119))
         XCTAssertEqual(browser.instance.wheel.holder, .owner, "an input starts the time over")
         clock.advance(by: .seconds(1))

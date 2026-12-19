@@ -312,6 +312,7 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
         signinHosts = compiled.hosts
         signinOpen = true
         signinOpenings += 1
+        instance.signinHostsOpened()
         if let old = now.wide, !Set(old.hosts).isSubset(of: compiled.hosts) { replacePage(in: instance.webView) }
     }
 
@@ -325,7 +326,8 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
         signinOpenings += 1
     }
 
-    private static let overtaken = BrowserWire.Failure(.closed, "the sign-in was closed meanwhile")
+    /// A closing or a newer grant came first, which is no failure of macOS.
+    static let overtaken = BrowserWire.Failure(.closed, "the sign-in was closed meanwhile")
 
     /// Those still compiling are void at once: an Allow from now on must not take
     /// one for an open sign-in.
@@ -397,9 +399,10 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
     // MARK: - Allow
 
     /// The owner's Allow: `host` is kept on the grant's row with an audit line, in
-    /// one transaction, and loads at once when a sign-in is open or opening or the
-    /// owner has the wheel (the caller then opens `offeredURL`). Returns only when the
-    /// host is allowed in the grant the owner saw. Throws
+    /// one transaction. When a sign-in is open or opening or the owner has the wheel it
+    /// loads too, once the agent's command that runs has ended (the caller then opens
+    /// `offeredURL`). Returns only when the host is allowed in the grant the owner saw.
+    /// Never call it from a call of the browser's queue: it may wait for that. Throws
     /// - when the host cannot be allowed or the grant ended before it was written,
     ///   and nothing is kept;
     /// - when a newer grant or a close won during the write: the row is over, and
@@ -422,8 +425,19 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
         // on later takes none away.
         signinHosts = Self.union(signinHosts, hosts)
         if opening.running > 0 {
-            try await openSignin(Self.union(opening.hosts, signinHosts))
-        } else if signinOpen || ownerHolds {
+            // The opening under way has its turn in the queue. Should it end before this
+            // one, the hosts are in force or the owner has the wheel: no script of the
+            // agent's and no action begins until they close, which voids this one.
+            return try await openSignin(Self.union(opening.hosts, signinHosts))
+        }
+        guard signinOpen || ownerHolds else { return }
+        // It may take the page away, so not from under a command that runs.
+        try await instance.nextTurn { [self] in
+            if let closed = instance.closed { throw closed }
+            guard force?.grantID == grant else {
+                throw BrowserWire.Failure(.noGrant, "the grant ended before the host was open")
+            }
+            guard signinOpen || ownerHolds else { throw Self.overtaken }
             try await setSigninOpen(true)
         }
     }

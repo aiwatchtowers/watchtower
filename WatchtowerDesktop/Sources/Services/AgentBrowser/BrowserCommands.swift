@@ -7,8 +7,9 @@ import WebKit
 /// `screenshot`, the sign-in's `login_open` and `login_state`, and `cookies`.
 ///
 /// Each runs in the browser's queue and has a time of its own, its wait for a turn
-/// included; one that runs over does nothing more. What a page says goes out as a
-/// field of a result, never as Watchtower's own words.
+/// included; one that runs over does nothing more. It runs only under the grant it came
+/// under: the sites and logins of a newer one are not what the agent asked to use. What
+/// a page says goes out as a field of a result, never as Watchtower's own words.
 @MainActor
 final class BrowserCommands: BrowserCommandHandler {
     /// Waits until the owner does not use the browser; false when that takes longer
@@ -36,7 +37,7 @@ final class BrowserCommands: BrowserCommandHandler {
         do {
             guard let op = try operation(req) else { throw Failure(.badArgs, "unknown command \(req.cmd)") }
             guard BrowserScripts.areThere else { throw BrowserScripts.missing }
-            _ = try grant(of: instance)
+            let grantID = try grant(of: instance).id
             let duringSignin = Self.duringSignin(req.cmd)
             if let boundary = instance.boundary as? BrowserBoundary {
                 // At once, not after those that wait.
@@ -44,6 +45,8 @@ final class BrowserCommands: BrowserCommandHandler {
             }
             let turn: Turn = { [self] deadline, mayRun in
                 try await instance.enqueue(until: deadline) { [self] in
+                    // Only calls of this queue change the grant, so it holds to the end.
+                    try checkGrant(grantID, of: instance)
                     guard await mayRun() else { return BrowserWire.Response?.none }
                     return try await run(req, op, on: instance, until: deadline, duringSignin: duringSignin)
                 }
@@ -144,6 +147,12 @@ final class BrowserCommands: BrowserCommandHandler {
             throw Failure(.noGrant, "the owner has not granted this browser any site; call browser_request first")
         }
         return grant
+    }
+
+    /// A grant was installed while the command waited.
+    private func checkGrant(_ id: Int64, of instance: BrowserInstance) throws {
+        guard try grant(of: instance).id != id else { return }
+        throw Failure(.failed, "the owner's new grant set the browser up anew before this command ran, so it did nothing; run it again")
     }
 
     private static func plain(_ error: Error) -> Failure {
