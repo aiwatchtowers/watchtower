@@ -725,6 +725,11 @@ func runSync(cmd *cobra.Command, args []string) error {
 		}
 		defer unpublish()
 		database, err = openDaemonDatabase(ctx, cfg.DBPath(), logger)
+		// A clean stop, returned before aohRestartExit looks at ctx's cause:
+		// only a shutdown signal can end the wait, since the config applier
+		// that cancels ctx with errAOHRestart is wired after the database
+		// opens (aohSettings). Should it ever run earlier, this return must
+		// go through aohRestartExit too.
 		if errors.Is(err, errStoppedWaitingForKey) {
 			return nil
 		}
