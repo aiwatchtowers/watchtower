@@ -5,8 +5,8 @@ import XCTest
 // swiftlint:disable trailing_closure
 
 /// The bounded wait the phone suite uses: patient with work that needs real time, finite for a condition that never
-/// holds. The sleeping phase takes an injected sleeper, so every assertion here is about counts and none depends on
-/// the machine's speed or on a clock.
+/// holds. The tests inject the sleeper and count; only the last one reads a clock, and it checks a lower bound, so none
+/// depends on the machine's speed.
 @MainActor
 final class PollBoundedTests: XCTestCase {
     /// Work that lands only after the yields (it needs real time) is awaited by the sleeping phase: the sleeper
@@ -62,11 +62,14 @@ final class PollBoundedTests: XCTestCase {
         XCTAssertTrue(held)
     }
 
-    /// The default sleeper really waits (a sleep never ends early), so the sleeping phase gives other threads time.
-    func testTheDefaultSleepStepTakesRealTime() async {
-        let clock = ContinuousClock()
-        let took = await clock.measure { await pollSleepStep() }
-        XCTAssertGreaterThanOrEqual(took, .milliseconds(10))
+    /// Without a sleeper of its own a wait really sleeps between looks (a sleep never ends early), so the sleeping
+    /// phase gives other threads time.
+    func testTheDefaultSleepTakesRealTime() async throws {
+        var looks = 0
+        let start = ContinuousClock.now
+        try await pollBounded({ looks += 1; return looks == 2 }, "the second look", maxYields: 0)
+        XCTAssertGreaterThanOrEqual(ContinuousClock.now - start, .milliseconds(10))
+        XCTAssertEqual(looks, 2)
     }
 }
 // swiftlint:enable trailing_closure

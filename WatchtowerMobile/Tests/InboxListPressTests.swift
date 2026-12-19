@@ -47,10 +47,10 @@ final class InboxListPressTests: XCTestCase {
                     // The hub records the act; the connection drops before its answer (the call's task ends).
                     let inner = inner
                     let call = Task { try await inner.call(request) }
-                    // The hub's recording runs off this task: wait for it with real time, not only yields.
-                    if await !awaitBounded(until: afterSend) {
-                        XCTFail("the hub did not record the act before the connection dropped")
-                    }
+                    // The hub's recording runs off this task: wait for it with real time, not only yields. If it
+                    // never comes, the test's own wait for the record fails; a failure from here could land in a
+                    // later test.
+                    _ = await awaitBounded(until: afterSend)
                     call.cancel()
                     throw TowerTransportError.down
                 }
