@@ -125,7 +125,7 @@ Test Suite 'D' passed at now."
 : > "$WORK/killed7"
 out="$(summarize_failure 7 143)"
 check "over budget: says so" "$out" "  still running after 600s, killed by the watchdog"
-check "over budget: no test running" "$out" "  no test was running (the lane ran over budget or the process did not exit); last test finished: Test Case '-[A.D testLast]' started."
+check "over budget: no test running" "$out" "  no test was running (the lane ran over budget or the process did not exit); the last test to start had finished: Test Case '-[A.D testLast]' started."
 check_absent "over budget: no blame" "$out" "running when killed"
 check_absent "over budget: no last started" "$out" "last started"
 
@@ -167,6 +167,15 @@ lane 11 "Swift Testing" "◇ Test run started.
 : > "$WORK/killed11"
 out="$(summarize_failure 11 143)"
 check "swift testing over budget: no test running" "$out" "  no test was running"
+
+# --- a skipped test is finished too; raw bytes in a log do not break the summary
+lane 12 "XCTest shard 3/3" "Test Case '-[A.S testSkipped]' started.
+Test Case '-[A.S testSkipped]' skipped (0.001 seconds).
+$(printf 'noise \377\376\200 bytes')
+Test Case '-[A.S testRuns]' started."
+: > "$WORK/killed12"
+out="$(LC_ALL=en_US.UTF-8 summarize_failure 12 143)" || note_fail "raw bytes: summarize_failure failed"
+check "skipped + raw bytes: only the running test" "$out" "  running when killed: Test Case '-[A.S testRuns]' started."
 
 # --- a startup exit with no test started
 log="dyld: Library not loaded"

@@ -175,15 +175,16 @@ supervise() {
 }
 
 # unfinished_tests <log>: the "started" lines of the tests (XCTest Test Case,
-# Swift Testing ◇ Test) that have no later passed/failed line, in start order.
+# Swift Testing ◇ Test) that have no later passed/failed/skipped line, in start
+# order. LC_ALL=C: macOS awk exits on bytes that are not valid UTF-8.
 unfinished_tests() {
-    awk '
+    LC_ALL=C awk '
         /^Test Case .* started/ {
             k = $0; sub(/^Test Case \x27/, "", k); sub(/\x27 started.*/, "", k)
             open[k] = NR; text[k] = $0
         }
-        /^Test Case .* (passed|failed) \(/ {
-            k = $0; sub(/^Test Case \x27/, "", k); sub(/\x27 (passed|failed) \(.*/, "", k)
+        /^Test Case .* (passed|failed|skipped) \(/ {
+            k = $0; sub(/^Test Case \x27/, "", k); sub(/\x27 (passed|failed|skipped) \(.*/, "", k)
             delete open[k]
         }
         /◇ Test .* started/ && !/◇ Test run started/ {
@@ -195,7 +196,7 @@ unfinished_tests() {
             delete open[k]
         }
         END { for (k in open) printf "%d\t%s\n", open[k], text[k] }
-    ' "$1" | sort -n | cut -f2-
+    ' "$1" | LC_ALL=C sort -n | LC_ALL=C cut -f2-
 }
 
 # Appends what failed in lane $1 (exit $2) to the end-of-run summary: its
@@ -224,7 +225,7 @@ summarize_failure() {
         count=0
         if [[ -n $open ]]; then count="$(printf '%s\n' "$open" | wc -l | tr -d ' ')"; fi
         if [[ $count -eq 0 && -n $last ]]; then
-            echo "  no test was running (the lane ran over budget or the process did not exit); last test finished: $(printf '%s\n' "$last" | tail -n 1)"
+            echo "  no test was running (the lane ran over budget or the process did not exit); the last test to start had finished: $(printf '%s\n' "$last" | tail -n 1)"
         elif [[ $count -eq 1 ]]; then
             echo "  running when killed: $open"
         elif [[ $count -gt 1 ]]; then

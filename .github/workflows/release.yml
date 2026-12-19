@@ -201,12 +201,25 @@ jobs:
       - name: Build
         run: swift build --build-tests -Xswiftc -enable-incremental-file-hashing
 
+      # As in ci.yml (see there): the two Go builds the test shards make, so
+      # they do not compile cold inside a shard (#3235).
+      - name: Warm Go build cache
+        timeout-minutes: 10
+        working-directory: .
+        env:
+          CGO_ENABLED: "1"
+        run: |
+          go build -o "$RUNNER_TEMP/warm-watchtower" .
+          go build -o "$RUNNER_TEMP/warm-interop" ./internal/sqlcipher/cmd/interop
+          rm -f "$RUNNER_TEMP/warm-watchtower" "$RUNNER_TEMP/warm-interop"
+
       # Concurrent xctest lanes over slices of the test classes, as in ci.yml;
-      # LANE_TIMEOUT kills a hung lane and prints its log.
+      # LANE_TIMEOUT stops a lane over its budget and prints its log: 15
+      # minutes in the cloud, 10 on the Mac, as there.
       - name: Test
         timeout-minutes: 25
         env:
-          LANE_TIMEOUT: "600"
+          LANE_TIMEOUT: ${{ runner.environment == 'self-hosted' && '600' || '900' }}
           # SQLCipherInteropTests fail instead of skipping without Go (#603).
           WATCHTOWER_REQUIRE_GO: "1"
         run: ../scripts/swift-test-sharded.sh ${{ runner.environment == 'self-hosted' && 6 || 3 }}
