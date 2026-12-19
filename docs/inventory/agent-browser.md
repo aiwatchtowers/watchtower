@@ -160,7 +160,7 @@ A host the owner allows for signing in gets a row of its own (`tool` `owner_allo
 
 **Status:** Enforced
 
-**Observable:** The browser panel opens by itself once per browser, on the first page the agent opens, and only where there is room beside the terminal (the rule of a new ask); a narrow pane, a session seen late or one that is off screen gets the chip alone. After the owner closes it, it stays closed, and the next browser (after a Stop) opens it again. A new ask does not take the page away from the owner, and the browser does not cover an open ask. `login` does not open the panel.
+**Observable:** The browser panel opens by itself once per browser, on the first page the agent opens. In a session only where there is room beside the terminal (the rule of a new ask): a narrow pane, a session seen late or one that is off screen gets the chip alone. In a chat it opens in front of the conversation. After the owner closes it, it stays closed, and the next browser (after a Stop) opens it again. A new ask does not take the page away from the owner, and the browser does not cover an open ask. `login` does not open the panel.
 
 **Why locked:** The owner decides what is on the screen. A panel that returned after a close, or covered a question the agent is waiting on, would take the owner's place or hide what blocks the agent.
 
@@ -180,7 +180,7 @@ A host the owner allows for signing in gets a row of its own (`tool` `owner_allo
 
 **Status:** Enforced
 
-**Observable:** **Stop** in the panel closes the page, ends the grant (`ended_at`, written by the Desktop, and the unanswered ask or card of that grant is withdrawn with it) and shows the start page. Turning the switch off (the workbench's or **Agent browser in chats**) closes the browsers it covers, and the verbs answer that the agent browser is off. Done and Cancel of a sign-in give the wheel back and also answer the sign-in's ask or card; the first answer wins.
+**Observable:** **Stop** in the panel closes the page, ends the grant (`ended_at`, written by the Desktop, and the unanswered ask or card of that grant is withdrawn with it) and shows the start page. Turning the switch off (the workbench's or **Agent browser in chats**) closes the browsers it covers, and the verbs answer that the agent browser is off. While a sign-in is open the panel offers neither **Stop** nor **Take over**; the owner ends the sign-in with **Cancel** or **Done** (see below).
 
 **Why locked:** The owner must be able to take the access back at once (D5, D11); an end that left the grant alive would let the agent's next verb reach the page again.
 
@@ -188,10 +188,10 @@ A host the owner allows for signing in gets a row of its own (`tool` `owner_allo
 - `WatchtowerDesktop/Tests/AgentBrowser/BrowserPanelModelTests.swift::testStopEndsGrantAndShowsStart`
 - `WatchtowerDesktop/Tests/AgentBrowser/BrowserInstanceLifecycleTests.swift::testSwitchOffClosesInstances`
 - `WatchtowerDesktop/Tests/AgentBrowser/BrowserPanelModelTests.swift::testSwitchOffClosesInstances`
-- `WatchtowerDesktop/Tests/AgentBrowser/BrowserSessionPanelTests.swift::testDoneAndCancelAnswerTheAsk`
-- `WatchtowerDesktop/Tests/AgentBrowser/ChatInspectorBrowserTests.swift::testDoneAndCancelAnswerTheCard`
 
 **Locked since:** 2026-12-19
+
+**Sign-in answers (part of this contract):** **Done** and **Cancel** of a sign-in give the wheel back and also answer the sign-in's ask or card; the first answer wins. Guards: `WatchtowerDesktop/Tests/AgentBrowser/BrowserSessionPanelTests.swift::testDoneAndCancelAnswerTheAsk`, `WatchtowerDesktop/Tests/AgentBrowser/ChatInspectorBrowserTests.swift::testDoneAndCancelAnswerTheCard`.
 
 ## BROWSER-07 — Allow for sign-in never overrides the owner
 

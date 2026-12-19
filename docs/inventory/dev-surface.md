@@ -50,8 +50,8 @@ server is gone). The browser's one MCP tool, the read `browser_request`
 (`internal/tools/browser_request.go`), is in this registry on the workbench
 surface and, for the main chat only, on `main`; the verbs are the CLI
 `watchtower browser <verb>` over `browser.sock` (`internal/browserwire`), not
-MCP. They write only `browser_grants`, `browser_logins` and `browser_audit`
-plus the grant and sign-in asks and cards. Its contracts are BROWSER-01..04
+MCP. They write only `browser_grants`, `browser_logins`, `browser_audit` and
+`browser_sign_ins` plus the grant and sign-in asks and cards. Its contracts are BROWSER-01..07
 (`agent-browser.md`); plain `watchtower mcp` and `--workbench` are unchanged.
 
 **Observable:** Every tool on the plain `watchtower mcp` surface is a read. The real enforcement is

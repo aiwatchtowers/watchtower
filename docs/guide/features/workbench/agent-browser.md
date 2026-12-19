@@ -13,15 +13,15 @@ Watchtower must be open: the browser lives in the app. If it is closed, the agen
 
 The browser is on by default. The agent asks for sites first: it names them and the reason. In a session this is an ask; in the main chat it is a card. You pick one of:
 
-- **Allow, saved logins**: the logins the browser saved before.
-- **Allow, cookies from Chrome** or **Allow, cookies from Firefox**: your sign-ins from that browser, for the granted sites only. Chrome makes macOS ask for Keychain access; that prompt is your consent.
+- **Allow, saved logins** (on the chat card: **Allow, with my saved logins**): the logins the browser saved before.
+- **Allow, cookies from Chrome** or **Allow, cookies from Firefox**: your sign-ins from that browser, on top of the saved logins, for the granted sites only. Chrome makes macOS ask for Keychain access; that prompt is your consent.
 - **Allow, no cookies**: a clean browser.
 
-Dismiss the ask, or press **Deny** on the card, to refuse. To change the sites, write them in **Other**, one per line. A site covers its subdomains: `example.com` also grants `app.example.com`. On a shared host such as `github.io`, grant the site itself. Watchman never answers this for you.
+To refuse, dismiss the ask, or press **Deny** on the card. To change the sites, write your own list in **Other** on the ask, separated by commas or spaces. On the card, press **Edit sites** and change the list there. A site covers its subdomains: `example.com` also grants `app.example.com`. A shared hosting name such as `github.io` cannot be granted; grant the site's own subdomain. Watchman never answers this for you.
 
-The panel opens by itself the first time the agent opens a page, if there is room beside the terminal. If you close it, it stays closed; the chip "🌐 browser" in the session header (or the **Browser** tab next to **Asks** in the chat) brings it back. Plain `http://` pages open too, but a login or cookie on such a page travels unencrypted.
+The panel opens by itself the first time the agent opens a page. In a session that happens only if there is room beside the terminal; in a chat it opens in front of the conversation. If you close it, it stays closed. The chip "🌐 browser" brings it back: it sits in the session header, or in the chat's toolbar. In a session the panel's drawer has two tabs, **Browser** and **Asks**. A chat shows **Artifact**, **Sources** and **Browser** tabs when more than one is open. Plain `http://` pages open too, but a login or cookie on such a page travels unencrypted. Audio and video do not load below macOS 27.
 
-A page outside the granted sites does not load, even from your own click. The panel shows a blank page that names the site.
+A page outside the granted sites does not load, even from your own click. The panel shows a page headed "Blocked:" with the site's name, and says this browser opens only the sites you allowed.
 
 ## Using it
 <!-- learn
@@ -38,25 +38,25 @@ replaces: [agent-browser]
 
 1. Ask the agent to do something on a website. It asks for the sites; allow them.
 2. Watch the page in the panel. The line under it says what is going on: "The agent is using the browser".
-3. To step in, click in the page or press **Take over**. The line turns to "You are using the browser · the agent waits". Press **Give back to agent** when done; after two idle minutes the agent gets it back by itself.
+3. To step in, click in the page or press **Take over**. The line turns to "You are using the browser · the agent waits". Press **Give back to agent** when done; after two minutes without your input the agent gets it back by itself.
 4. **Stop** closes the page and ends the agent's access at once. The next run asks again.
 
-When a site needs a sign-in, the agent asks for it: "Sign in to example.com, then press Done". Sign in in the panel, then press **Done**; the browser saves that login for later runs. **Cancel** gives up. Both answer the agent's question. If the sign-in sends you to another site, or you type an address that is not granted, the panel offers **Allow <site> for sign-in** or **Not now**. Allow opens that site only for the sign-in.
+When a site needs a sign-in, the agent asks for it, and the panel says "Sign in to example.com, then press Done". During a sign-in the panel has no **Take over** and no **Stop**: sign in in the panel, then press **Done**, or press **Cancel** to give up. The small arrow button in the status row (its tip reads "Open <site> again") loads the sign-in page anew. Both answer the agent's question. **Done** only tells the assistant you are through: it saves the login for later runs when it carries on with its sign-in step, so tell it to go on if it waits. If the sign-in sends you to another site, or you type an address that is not granted, the panel offers **Allow <site> for sign-in** or **Not now**. Allow opens that site only for the sign-in.
 
-To see what the agent did, run `watchtower browser log --session N` (or `--chat N`) with the number. It lists each call: time, site, bytes, whether it worked. It never shows page text.
+To see what the agent did, ask it to run `watchtower browser log` for the session, or for the chat with `--chat`. The agent knows its own number; it lists each call: time, site, bytes, whether it worked. It never shows page text.
 
-The switches: **Agent browser** in the workbench's Settings, group **Agent**, and **Agent browser in chats** in Settings, Profile. Off closes the open browsers at once. Workbench sessions follow their workbench's switch, not the chats one.
+The switches: in the workbench's header, the ⋯ menu, **Project Setup…**, group **Agent**, row **Agent browser**; and in Settings, **Profile**, the row **Agent browser in chats**. Off closes the open browsers at once. Workbench sessions follow their workbench's switch, not the chats one.
 
 ## When it's empty or wrong
 
 - **"Open Watchtower and try again".** The app is closed. Open it; the agent can run the step again.
-- **"Watchtower closed during the call; the page is gone."** The app quit or you pressed **Stop**. Ask for the sites again.
-- **The agent says the browser is off.** The switch is off. Turn it on in Settings.
-- **The agent has no browser tools in an old folder.** Press **Resync** in the workbench header, once, in each folder that had the earlier Chrome browser.
+- **"Watchtower closed during the call; the page is gone."** The app quit during the call. Open it and ask again. After **Stop** the agent hears "the owner stopped the browser" instead.
+- **The agent says "the agent browser is off".** The switch is off. Turn it on: for a session in the workbench header's ⋯ menu, **Project Setup…**, group **Agent**; for the main chat in Settings, **Profile**.
+- **The agent has no browser skill or command in an old folder.** Press **Re-run Setup** in that folder's header ⋯ menu, once, in each folder that had the earlier Chrome browser. It works on that folder only.
 - **"the agent browser works only in the main AI Chat and in workbench sessions".** Other chats, such as a target's chat, have no browser.
 - **The agent waits.** You have the wheel, or a sign-in is open. Press **Give back to agent** or **Done**.
-- **"The page did not open".** The panel names the reason. Open the address again, or **Stop** and ask anew.
-- **"The page crashed twice in a minute, so the browser was closed."** Ask the agent to try again.
+- **"The page did not open: …".** The panel names the reason. Open the address again, or **Stop** and ask anew.
+- **The agent says "the page crashed twice in a minute and the browser was closed".** The grant ended with it. The agent has to ask for the sites again.
 - **A site shows a login page after a cookie import.** Some sites refuse copied cookies. Sign in in the panel.
 - **Every page fails behind a corporate proxy.** A proxy has not been tried with it.
 - **Codex.** Codex chats have no browser. A Codex session may be blocked from reaching the app by its sandbox.

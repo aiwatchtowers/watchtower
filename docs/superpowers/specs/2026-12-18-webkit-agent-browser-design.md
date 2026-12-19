@@ -77,7 +77,7 @@ Desktop re-checks the key on hello: the session row exists and is live (or the c
 
 Threat model (S4): this stops an agent from using another session's browser by mistake and keeps every page inside its own grant. It does not stop a hostile process of the same macOS user: such a process can read other processes' environment and could also drive the owner's own browsers. The same holds for every `watchtower` command today. No token is added, because a token in the environment would be readable the same way.
 
-> **Amended during implementation (#3215, Task 13):** the chat key is also refused without a terminal session's id: a chat's access means the chat's own conversation id and no terminal session's id. The browser works in workbench sessions (terminal and chat mode) and in the main chat only.
+> **Amended during implementation (#3215, Task 13):** `ResolveKey` takes the terminal session first and the chat second. A session id counts only when the cwd lies in a live folder of that session's workbench; a chat id counts only when the cwd is that chat's own folder (or its workbench's). So a chat run that also has a session id in its environment resolves to the chat when the cwd is the chat's folder, and an agent in a session folder gets the session. A chat with a context type has no browser. The browser works in workbench sessions (terminal and chat mode) and in the main chat only.
 
 ## 5. Grants (BROWSER-01, BROWSER-04)
 
@@ -172,7 +172,7 @@ A cross-origin iframe of a granted origin is read through its `WKFrameInfo` (col
 - Back / forward / reload in the panel are owner input: they take the wheel and go through the same navigation delegate.
 - The owner clicking while an agent action is running: the running action finishes; the next waits.
 
-> **Amended during implementation (#3215, Task 13):** while sign-in hosts are in force, `eval` and `screenshot` answer `owner_wheel`, and `read` works only on a granted main page. Done and Cancel of a sign-in give the wheel back. An open sign-in holds back `open` and `act`. A command that waited and finds another grant does nothing and answers "failed: run it again".
+> **Amended during implementation (#3215, Task 13):** while sign-in hosts are in force, `eval` and `screenshot` answer `owner_wheel`, and `read` works only on a granted main page. Done and Cancel of a sign-in give the wheel back. An open sign-in holds back `open` and `act`. A command that waited and finds another grant does nothing and answers `failed`: "the owner's new grant set the browser up anew before this command ran, so it did nothing; run it again".
 
 ## 9. The main chat (D9)
 
@@ -216,7 +216,7 @@ One `browser_audit` row per verb call, written by the CLI (the only writer): ins
 - The session header chip "🌐 browser · host — open" shows while an instance has a page and its panel is closed; it opens the panel.
 - The panel opens by itself (D12) on the instance's first successful `open`, once per instance; after the owner closes it, it stays closed and the chip shows instead. In a chat the inspector switches to **Browser** the same way.
 
-> **Amended during implementation (#3215, Task 13):** the page stays in the panel while its window is really visible (shown, not minimised, the app not hidden, not fully covered), an inactive app included. Otherwise it sits in a transparent helper window that is on screen behind the others, with WebKit's occlusion detection switched off through a guarded private switch; if the switch is missing, hidden pages sleep. The "off screen" claim of the spike does not hold. The panel opens by itself once per browser, only where there is room beside the terminal (the rule of a new ask). An ask and the browser never push each other out. `login_open` does not open the panel. The chip shows while there is a page or an open sign-in. Done and Cancel in the panel also answer the sign-in's ask or card; the first answer wins. The status text is the mockup's: "The agent is using the browser", "You are using the browser · the agent waits", "Sign in to <host>, then press Done".
+> **Amended during implementation (#3215, Task 13):** the page stays in the panel while its window is really visible (shown, not minimised, the app not hidden, not fully covered), an inactive app included. Otherwise it sits in a transparent helper window that is on screen behind the others, with WebKit's occlusion detection switched off through a guarded private switch; if the switch is missing, hidden pages sleep. The "off screen" claim of the spike does not hold. The panel opens by itself once per browser. For a session only where there is room beside the terminal (the rule of a new ask); in a chat it opens in front of the conversation. An ask and the browser never push each other out. `login_open` does not open the panel. The chip shows while there is a page or an open sign-in. Done and Cancel in the panel also answer the sign-in's ask or card; the first answer wins. Audio and video do not load at all below macOS 27 (a block rule for media): there it is not known that WebKit checks a playlist's segments against the rules (`BrowserRules.mediaIsChecked`). While a sign-in is open the panel has no **Stop** and no **Take over**; **Cancel** and **Done** end it. The status text is the mockup's: "The agent is using the browser", "You are using the browser · the agent waits", "Sign in to <host>, then press Done".
 
 ## 14. Failure paths
 
@@ -299,7 +299,7 @@ One `browser_audit` row per verb call, written by the CLI (the only writer): ins
 - Skill install: `TestInstallProjectInstallsSkillHookExcludeAndMCP`, `TestProj02_RemoveProjectLeavesNothingInstalled`, `…LeavesGitStatusClean`, `TestInstallCodex_SkillBytesEqualClaudeCopy`, `TestRemoveCodex_RemovesSkillExcludeAndNeverTrust`, `TestShippedCoreDigestsAreTheFixtures`: extended for the third skill; assertions kept.
 - Docs: `docs/guide/guide_test.go`, `cards_test.go` validate the rewritten guide page.
 
-> **Amended during implementation (#3215, Task 13):** the two LIVE-01 guard entries `BrowserIdentity.swift` and `BrowserHost.swift` are in `LiveSlack01GuardTests.displayOnly` (they name Slack words only in text shown to the owner).
+> **Amended during implementation (#3215, Task 13):** the two LIVE-01 guard entries `BrowserIdentity.swift` and `BrowserHost.swift` are in `LiveSlack01GuardTests.displayOnly` (`BrowserIdentity.swift` reads a chat's type and binding by id to decide whether it may have a browser, `BrowserHost.swift` only watches the table for a deleted chat; neither reads message text, `LiveSlack01GuardTests.swift` lists them with that reason).
 
 ## 17. Removed
 
