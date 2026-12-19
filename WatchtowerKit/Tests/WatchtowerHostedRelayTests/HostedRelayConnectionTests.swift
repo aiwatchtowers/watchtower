@@ -416,13 +416,15 @@ final class HostedRelayConnectionTests: XCTestCase {
         let socket = ScriptedRelaySocket()
         harness.sockets.script([.held(socket)])
         let connection = await harness.client.connect(zones: ["acme/a", "acme/c"])
+        let watchdog = closeIfStuck(connection)
+        defer { watchdog.cancel() }
         let events = EventProbe(connection)
         // In the window: start the add and wait until its subscribe is written (its answer is read only once the
         // socket's reader runs, after the window).
         connection.setAfterLive { [weak connection] in
             guard let connection else { return }
             Task { await connection.setZones(["acme/a", "acme/b", "acme/c"]) }
-            await spin { socket.subscribes.contains(["acme/b"]) }
+            await spin { socket.subscribes.contains(["acme/b"]) || socket.closedWith != nil }
         }
         await spin { harness.sockets.heldCount == 1 }
         harness.sockets.releaseHeld()
@@ -448,10 +450,12 @@ final class HostedRelayConnectionTests: XCTestCase {
         let socket = ScriptedRelaySocket(subscribe: ["acme/a": .held])
         harness.sockets.script([.socket(socket)])
         let connection = await harness.client.connect(zones: ["acme/a", "acme/b", "acme/c"])
+        let watchdog = closeIfStuck(connection)
+        defer { watchdog.cancel() }
         let events = EventProbe(connection)
         let connected = await events.next()
         XCTAssertEqual(connected, .connected)
-        await spin { socket.heldAnswers == 1 }  // the connect waits on acme/a
+        await spin { socket.heldAnswers == 1 || socket.closedWith != nil }  // the connect waits on acme/a
 
         await connection.setZones(["acme/a", "acme/c"])
         await connection.setZones(["acme/a", "acme/b", "acme/c"])
@@ -473,6 +477,8 @@ final class HostedRelayConnectionTests: XCTestCase {
     func testAZoneAddedBackAfterItsSubscribeIsOwedAMarkerOnly() async throws {
         let harness = try RelayClientHarness()
         let connection = await harness.client.connect(zones: ["acme/a", "acme/b"])
+        let watchdog = closeIfStuck(connection)
+        defer { watchdog.cancel() }
         let events = EventProbe(connection)
         _ = await take(3, events)
         let socket = try XCTUnwrap(harness.sockets.sockets.first)
@@ -495,25 +501,29 @@ final class HostedRelayConnectionTests: XCTestCase {
         let harness = try RelayClientHarness()
         let socket = ScriptedRelaySocket(subscribe: ["acme/a": .held])
         harness.sockets.script([.socket(socket)])
-        let connection = await harness.client.connect(zones: ["acme/a", "acme/c"])
+        let connection = await harness.client.connect(zones: ["acme/b", "acme/a", "acme/c"])
+        let watchdog = closeIfStuck(connection)
+        defer { watchdog.cancel() }
         let events = EventProbe(connection)
-        let connected = await events.next()
-        XCTAssertEqual(connected, .connected)
-        await spin { socket.heldAnswers == 1 }
+        let start = await take(2, events)
+        XCTAssertEqual(start, [.connected, .zoneChanged(zone: "acme/b", seq: 0)])
+        await spin { socket.heldAnswers == 1 || socket.closedWith != nil }
 
-        await connection.setZones(["acme/c"])
+        await connection.setZones(["acme/b", "acme/c"])
         // In a task: a second subscribe would wait for its held answer.
         let returned = OSAllocatedUnfairLock(initialState: false)
         let addedBack = Task {
-            await connection.setZones(["acme/a", "acme/c"])
+            await connection.setZones(["acme/a", "acme/b", "acme/c"])
             returned.withLock { $0 = true }
         }
-        await spin { returned.withLock { $0 } || socket.heldAnswers == 2 }
-        XCTAssertEqual(socket.subscribes, [["acme/a"]])
-        // No marker yet: it would come before this event.
-        socket.pushZoneChanged("acme/c", seq: 5)
-        let live = await events.next()
-        XCTAssertEqual(live, .zoneChanged(zone: "acme/c", seq: 5))
+        await spin { returned.withLock { $0 } || socket.heldAnswers == 2 || socket.closedWith != nil }
+        XCTAssertEqual(socket.subscribes, [["acme/b"], ["acme/a"]])
+        // No marker yet: it would come before the one owed now for acme/b. (A live event is no such fence: the buffer
+        // delivers it ahead of an owed marker, which the answer's marker would then merge with, unseen.)
+        await connection.setZones(["acme/a", "acme/c"])
+        await connection.setZones(["acme/a", "acme/b", "acme/c"])
+        let fence = await events.next()
+        XCTAssertEqual(fence, .zoneChanged(zone: "acme/b", seq: 0))
 
         socket.releaseHeldAnswers()
         await addedBack.value
@@ -522,7 +532,7 @@ final class HostedRelayConnectionTests: XCTestCase {
             rest.append(event)
         }
         XCTAssertEqual(rest, [.zoneChanged(zone: "acme/a", seq: 0), .zoneChanged(zone: "acme/c", seq: 0)])
-        XCTAssertEqual(socket.subscribes, [["acme/a"], ["acme/c"]])
+        XCTAssertEqual(socket.subscribes, [["acme/b"], ["acme/a"], ["acme/c"]])
         await connection.close()
     }
 
@@ -533,10 +543,12 @@ final class HostedRelayConnectionTests: XCTestCase {
         let socket = ScriptedRelaySocket(subscribe: ["acme/a": .held])
         harness.sockets.script([.socket(socket)])
         let connection = await harness.client.connect(zones: ["acme/a", "acme/c"])
+        let watchdog = closeIfStuck(connection)
+        defer { watchdog.cancel() }
         let events = EventProbe(connection)
         let connected = await events.next()
         XCTAssertEqual(connected, .connected)
-        await spin { socket.heldAnswers == 1 }
+        await spin { socket.heldAnswers == 1 || socket.closedWith != nil }
 
         await connection.setZones(["acme/c"])
         socket.releaseHeldAnswers()
@@ -548,6 +560,43 @@ final class HostedRelayConnectionTests: XCTestCase {
         XCTAssertEqual(back, .zoneChanged(zone: "acme/a", seq: 0))
         XCTAssertEqual(socket.subscribes, [["acme/a"], ["acme/c"]])
         await connection.close()
+    }
+
+    /// A `setZones` subscribe answered on a socket that is retired before the answer is taken owes no marker: the next
+    /// socket subscribed the zone again and owed its own, already read here.
+    func testASubscribeAnsweredOnARetiredSocketOwesNoSecondMarker() async throws {
+        let harness = try RelayClientHarness()
+        let old = ScriptedRelaySocket(subscribe: ["acme/a": .held])
+        harness.sockets.script([.socket(old)])
+        let connection = await harness.client.connect(zones: ["acme/c"])
+        let watchdog = closeIfStuck(connection)
+        defer { watchdog.cancel() }
+        let events = EventProbe(connection)
+        let start = await take(2, events)
+        XCTAssertEqual(start, [.connected, .zoneChanged(zone: "acme/c", seq: 0)])
+        let added = Task { await connection.setZones(["acme/a", "acme/c"]) }
+        await spin { old.heldAnswers == 1 || old.closedWith != nil }
+
+        // The answer arrives, but the subscribe goes on only once its 10 s timer, cancelled by it, returns.
+        harness.clock.holdNextCancelled(HostedRelayConnection.handshakeTimeout)
+        old.releaseHeldAnswers()
+        await spin { harness.clock.heldCount == 1 || old.closedWith != nil }
+        XCTAssertEqual(connection.pendingRequests, 0, "answered")
+        // Closed by the watchdog: no reconnect would come to wait for.
+        guard old.closedWith == nil else { return harness.clock.releaseHeld() }
+        old.closeFromServer(1001)
+        let delay = await harness.clock.waitForSleep(where: Self.reconnectDelay)
+        harness.clock.manual.advance(by: delay)
+        let next = await take(4, events)
+        XCTAssertEqual(next, [
+            .disconnected, .connected, .zoneChanged(zone: "acme/a", seq: 0), .zoneChanged(zone: "acme/c", seq: 0)
+        ])
+
+        harness.clock.releaseHeld()
+        await added.value
+        await connection.close()
+        let rest = await drain(events)
+        XCTAssertEqual(rest, [], "what is still owed comes before the stream's end")
     }
 
     func testSendIsAnsweredByID() async throws {
@@ -1013,6 +1062,16 @@ final class HostedRelayConnectionTests: XCTestCase {
     }
 
     // MARK: - Helpers
+
+    /// Closes `connection` when the test has not ended within a generous 30 s: its events end and its requests fail, so
+    /// a marker that never comes fails the test's assertions instead of hanging the run. Cancel it at the test's end.
+    private func closeIfStuck(_ connection: HostedRelayConnection, line: UInt = #line) -> Task<Void, Never> {
+        Task {
+            do { try await Task.sleep(for: .seconds(30)) } catch { return }
+            XCTFail("stuck for 30 s: the connection was closed", line: line)
+            await connection.close()
+        }
+    }
 
     /// Whether `condition` comes to hold within a bounded number of yields: false, never a hang, when it does not.
     private func settles(_ condition: () -> Bool) async -> Bool {

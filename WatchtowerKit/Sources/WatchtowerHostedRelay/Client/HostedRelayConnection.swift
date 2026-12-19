@@ -806,9 +806,11 @@ public final class HostedRelayConnection: Sendable {
                     return false
                 }
                 // In one step with the check: a `setZones` adding the zone back sees either `inFlight` (this owes the
-                // marker) or `subscribed` (it does), never both.
+                // marker) or `subscribed` (it does), never both. An answer of a retired socket owes nothing: the next
+                // socket subscribes every wanted zone again and owes its marker then.
                 state.withLock { state in
-                    if state.live?.generation == generation { state.live?.subscriptions[zone] = .subscribed }
+                    guard state.live?.generation == generation else { return }
+                    state.live?.subscriptions[zone] = .subscribed
                     if state.zones.contains(zone) { buffer.owe(zone) }
                 }
             } catch let error as HostedRelayError where Self.refuses(error) {

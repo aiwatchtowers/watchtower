@@ -182,6 +182,8 @@ final class RecordingRelayClock: RelayClock, @unchecked Sendable {
         fileprivate var sleeps: [Duration] = []
         fileprivate var nextID = 0
         fileprivate var waiting: [Int: Duration] = [:]
+        fileprivate var holding: Duration?
+        fileprivate var held: [CheckedContinuation<Void, Never>] = []
     }
 
     let manual = ManualRelayClock()
@@ -202,8 +204,44 @@ final class RecordingRelayClock: RelayClock, @unchecked Sendable {
             state.waiting[state.nextID] = duration
             return state.nextID
         }
-        defer { _ = recorded.withLock { $0.waiting.removeValue(forKey: id) } }
-        try await manual.sleep(for: duration)
+        do {
+            defer { _ = recorded.withLock { $0.waiting.removeValue(forKey: id) } }
+            try await manual.sleep(for: duration)
+        } catch {
+            await holdIfAsked(duration)
+            throw error
+        }
+    }
+
+    /// The next sleep of `duration` that is cancelled does not return until `releaseHeld()`: a `deadline` whose body
+    /// has finished waits for its timer, so its caller goes on only then.
+    func holdNextCancelled(_ duration: Duration) {
+        recorded.withLock { $0.holding = duration }
+    }
+
+    /// Cancelled sleeps held now (`holdNextCancelled`).
+    var heldCount: Int {
+        recorded.withLock { $0.held.count }
+    }
+
+    func releaseHeld() {
+        let all = recorded.withLock { state in
+            defer { state.held = [] }
+            return state.held
+        }
+        for continuation in all { continuation.resume() }
+    }
+
+    private func holdIfAsked(_ duration: Duration) async {
+        await withCheckedContinuation { continuation in
+            let held = recorded.withLock { state in
+                guard state.holding == duration else { return false }
+                state.holding = nil
+                state.held.append(continuation)
+                return true
+            }
+            if !held { continuation.resume() }
+        }
     }
 
     /// Suspends until a sleep matching `match` waits on the manual clock (and
