@@ -744,8 +744,9 @@ jobs:
     # The key a main push saves its build under; prune-spm-cache keeps it.
     outputs:
       spm-key: ${{ steps.spm-key.outputs.key }}
-    # The Mac's runners have no window server: the five classes that need
-    # one skip there (WindowServerTestGate) and run in Swift UI Tests.
+    # The Mac's runners have no window server: every test that needs one skips
+    # there (WindowServerTestGate), and its class runs in Swift UI Tests. A new
+    # user of the gate goes into that job's filter and into its loop.
     env:
       WATCHTOWER_CI_NO_WINDOW_SERVER: ${{ contains(needs.gate.outputs.swifttest, 'self-hosted') && '1' || '' }}
     defaults:
@@ -894,7 +895,7 @@ jobs:
     needs: gate
     if: needs.gate.outputs.run == 'true' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: macos-26
-    timeout-minutes: 45
+    timeout-minutes: 75
     outputs:
       spm-key: ${{ steps.save.outcome == 'success' && steps.spm-key.outputs.key || '' }}
     defaults:
@@ -935,12 +936,13 @@ jobs:
           key: ${{ steps.spm-key.outputs.key }}
 
       # A filter that matches nothing passes: each class must have run.
+      # They take 12 minutes on a busy Mac.
       - name: Test
-        timeout-minutes: 10
+        timeout-minutes: 30
         run: |
           set -o pipefail
-          swift test --skip-build --filter 'OwnerAskKeysTests|SessionsPanelKeyViewTests|SessionsPanelListKeyboardTests|WorkbenchBackSwipeTests|ChatSelectionQuoteTrackerTests' 2>&1 | tee "$RUNNER_TEMP/ui-tests.log"
-          for class in OwnerAskKeysTests SessionsPanelKeyViewTests SessionsPanelListKeyboardTests WorkbenchBackSwipeTests ChatSelectionQuoteTrackerTests; do
+          swift test --skip-build --filter 'OwnerAskKeysTests|SessionsPanelKeyViewTests|SessionsPanelListKeyboardTests|WorkbenchBackSwipeTests|ChatSelectionQuoteTrackerTests|WelcomeTourKeyboardTests|BrowserCommandTests|BrowserCommandFailureTests|BrowserCommandGuardTests|BrowserPanelModelTests|BrowserPlacementTests|BrowserWheelTests|BrowserWheelRaceTests' 2>&1 | tee "$RUNNER_TEMP/ui-tests.log"
+          for class in OwnerAskKeysTests SessionsPanelKeyViewTests SessionsPanelListKeyboardTests WorkbenchBackSwipeTests ChatSelectionQuoteTrackerTests WelcomeTourKeyboardTests BrowserCommandTests BrowserCommandFailureTests BrowserCommandGuardTests BrowserPanelModelTests BrowserPlacementTests BrowserWheelTests BrowserWheelRaceTests; do
             grep -q "Test Suite '$class' passed" "$RUNNER_TEMP/ui-tests.log" ||
               { echo "::error::$class did not run"; exit 1; }
           done
