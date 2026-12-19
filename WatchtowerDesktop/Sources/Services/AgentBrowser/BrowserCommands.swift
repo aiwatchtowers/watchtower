@@ -15,7 +15,7 @@ final class BrowserCommands: BrowserCommandHandler {
     /// than the time given. Asked before `open`, `act` and `login_open` take their
     /// place in the queue, and with no time at all when their turn comes. One that
     /// waits has to answer when the browser closes.
-    var mayAct: (BrowserInstance, Duration) async -> Bool = { _, _ in true }
+    var mayAct: (BrowserInstance, Duration) async -> Bool = { await $0.wheel.waitForAgent(timeout: $1) }
     static let wheelWait: Duration = .seconds(60)
     /// Right before an event of the agent's (a seam for tests).
     var beforeInput: () -> Void = {}
@@ -49,7 +49,8 @@ final class BrowserCommands: BrowserCommandHandler {
                 }
             }
             if [Command.open, Command.act, Command.loginOpen].contains(req.cmd) {
-                return try await whenFree(instance, budget(req.cmd), turn)
+                // A sign-in that is there already is only told about.
+                return try await whenFree(instance, budget(req.cmd), turn) { req.cmd == Command.loginOpen && instance.signin != nil }
             }
             guard let response = try await turn(.now + budget(req.cmd), { true }) else { throw BrowserRun.late }
             return response
@@ -64,21 +65,31 @@ final class BrowserCommands: BrowserCommandHandler {
     /// when its turn comes. Without it then, or with an action that came earlier still
     /// to run, it leaves the queue to others and waits again, for what is left of both
     /// its times; actions keep their order.
-    private func whenFree(_ instance: BrowserInstance, _ budget: Duration, _ turn: Turn) async throws -> BrowserWire.Response {
+    ///
+    /// One that `needsNoWheel` takes its turn like a command that only looks.
+    private func whenFree(
+        _ instance: BrowserInstance, _ budget: Duration, _ turn: Turn, needsNoWheel: @escaping @MainActor () -> Bool
+    ) async throws -> BrowserWire.Response {
         let line = instance.actions
         let place = line.join()
         defer { line.leave(place) }
         var (wheel, time) = (Self.wheelWait, budget)
         while true {
+            if needsNoWheel() {
+                line.leave(place)
+                guard let response = try await turn(.now + time, { true }) else { throw BrowserRun.late }
+                return response
+            }
             let asked = ContinuousClock.now
             var isFree = await mayAct(instance, max(wheel, .zero))
             if isFree { isFree = await line.waitForThoseBefore(place, until: asked + wheel) }
             if let closed = instance.closed { throw closed }
-            guard isFree else { throw Failure(.ownerWheel, "the owner is using the browser, try again later") }
+            guard isFree else { throw Self.wheelRefusal(instance) }
             wheel -= asked.duration(to: .now)
             let queued = ContinuousClock.now
             line.set(place, isQueued: true)
             let response = try await turn(queued + time) { [self] in
+                if needsNoWheel() { return true }
                 if await mayAct(instance, .zero), line.takeTurn(place) { return true }
                 line.set(place, isQueued: false)
                 return false
@@ -86,6 +97,13 @@ final class BrowserCommands: BrowserCommandHandler {
             if let response { return response }
             time -= queued.duration(to: .now)
         }
+    }
+
+    /// Why the agent may not act in `instance` now.
+    static func wheelRefusal(_ instance: BrowserInstance) -> Failure {
+        instance.wheel.signinOpen
+            ? Failure(.ownerWheel, "a sign-in is open in the browser; try again once the owner has ended it")
+            : Failure(.ownerWheel, "the owner is using the browser, try again later")
     }
 
     /// A command whose turn has come.
@@ -238,18 +256,19 @@ final class BrowserCommands: BrowserCommandHandler {
     }
 
     /// A page that answers nothing would hold every later call up as well: it is
-    /// loaded again. Not while a sign-in is open: the owner may be at work in it.
+    /// loaded again. Not while a sign-in is open or the owner has the wheel, who may
+    /// be at work in it.
     private func afterTimeout(_ run: BrowserRun, _ failure: Failure) async -> Failure {
         let instance = run.instance
         guard instance.closed == nil else { return instance.closed ?? failure }
-        var isSigningIn: Bool { instance.signin?.state == .open || run.boundary.signinOpen }
-        guard !isSigningIn else { return failure }
+        var isOwners: Bool { instance.signin?.state == .open || run.boundary.signinOpen || instance.wheel.holder == .owner }
+        guard !isOwners else { return failure }
         let ping = BrowserRun(instance, run.boundary, until: .now + .seconds(1))
         do {
             _ = try await ping.script("return 1")
             return failure
         } catch let late as Failure where late.code == .timeout {
-            guard !isSigningIn, run.boundary.restartPage() else { return failure }
+            guard !isOwners, run.boundary.restartPage() else { return failure }
             return Failure(.timeout, "the page did not answer in time and was loaded again")
         } catch {
             return failure

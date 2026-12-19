@@ -41,6 +41,15 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
     /// Whether they load now.
     private(set) var signinOpen = false
 
+    /// The owner has the wheel: the hosts are open or about to be.
+    var ownerHolds = false
+
+    /// Whether the page is one of a sign-in host.
+    var isOnSigninHost: Bool {
+        guard blockedURL == nil, let force, let shown, Self.isWeb(shown), let host = shown.host(percentEncoded: true) else { return false }
+        return !BrowserDomain.allowed(host, in: force.domains)
+    }
+
     /// What the blocked page stands for; nil when another page is shown.
     private(set) var blockedURL: URL?
 
@@ -124,7 +133,7 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
     private(set) var signinOpenings = 0
 
     /// Whether the page may load a host that is the owner's alone.
-    var isSigninInForce: Bool { signinOpen && !signinHosts.isEmpty }
+    var isSigninInForce: Bool { (signinOpen || ownerHolds) && !signinHosts.isEmpty }
 
     /// The frames of the page that were let through, the oldest first. WebKit has
     /// no list of them; one that is gone stays here until the next page.
@@ -272,6 +281,10 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
         try await apply(domains: force?.domains ?? [], signin: signinHosts, signinOpen: open)
     }
 
+    /// Closes them at once, for a wheel that goes back to the agent; an opening on its
+    /// way is void.
+    func closeSigninHosts() { closeSignin() }
+
     private func openSignin(_ hosts: [String]) async throws {
         guard canEndPage, let view = instance?.webView, !BrowserLockdown.keepsPages(view.configuration.preferences) else {
             throw BrowserWire.Failure(.failed, "this macOS does not let Watchtower close a sign-in again")
@@ -383,9 +396,9 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
     // MARK: - Allow
 
     /// The owner's Allow: `host` is kept on the grant's row with an audit line, in
-    /// one transaction, and loads at once when a sign-in is open or opening (the
-    /// caller then opens `offeredURL`). Returns only when the host is allowed in the
-    /// grant the owner saw. Throws
+    /// one transaction, and loads at once when a sign-in is open or opening or the
+    /// owner has the wheel (the caller then opens `offeredURL`). Returns only when the
+    /// host is allowed in the grant the owner saw. Throws
     /// - when the host cannot be allowed or the grant ended before it was written,
     ///   and nothing is kept;
     /// - when a newer grant or a close won during the write: the row is over, and
@@ -409,7 +422,7 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
         signinHosts = Self.union(signinHosts, hosts)
         if opening.running > 0 {
             try await openSignin(Self.union(opening.hosts, signinHosts))
-        } else if signinOpen {
+        } else if signinOpen || ownerHolds {
             try await setSigninOpen(true)
         }
     }
@@ -422,6 +435,12 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
     /// once it is allowed. Set for a popup too, whose refusal leaves the page that
     /// opened it, and so no `blockedURL`.
     func offeredURL(_ host: String) -> URL? { offer.flatMap { $0.host == host ? $0.url : nil } }
+
+    /// The owner was turned away before the hosts were open again: goes where he wanted.
+    func openOffered() {
+        guard let offer, blockedURL == offer.url, allows(offer.url, for: .owner) else { return }
+        load(offer.url, for: .owner)
+    }
 
     // MARK: - Loading
 
@@ -441,11 +460,14 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
         return loads.asked.id
     }
 
-    /// Gives up what `load` was asked for in the call `id`. A later load goes on.
+    /// Gives up what `load` was asked for in the call `id`. A later load goes on, and so
+    /// does one that took its place or that the owner may have started since.
     func stopLoad(_ id: Int) {
         guard loads.asked.id == id else { return }
         if case .lost = loads.asked.fate { return }
+        let isOver = coming.map { $0.hasRival } ?? ownerHolds
         ends(.lost)
+        guard !isOver else { return }
         instance?.webView.stopLoading()
     }
 

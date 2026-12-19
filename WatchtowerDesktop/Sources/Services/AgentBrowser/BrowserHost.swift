@@ -44,6 +44,8 @@ final class BrowserHost {
         var peerUID: @Sendable (Int32) -> uid_t? = BrowserSocketServer.peerUID
         var helloTimeout: TimeInterval = BrowserWire.helloTimeout
         var timing = Timing()
+        /// Counts the owner's pause at the wheel and the agent's wait for it.
+        var wheelClock: any Clock<Duration> = ContinuousClock()
         /// Gets the number of a grant's cookies that were not valid, never a name.
         var onInvalidCookies: (Int) -> Void = { log.error("agent browser: cookies not installed, not valid: \($0)") }
     }
@@ -364,7 +366,7 @@ final class BrowserHost {
         guard server != nil else { throw BrowserWire.Failure(.closed, "Watchtower is quitting") }
         try Task.checkCancellation()
         if let instance = instances[key] { return instance }
-        let instance = BrowserInstance(key: key, clock: clock, makeDataStore: parts.makeDataStore)
+        let instance = BrowserInstance(key: key, clock: clock, wheelClock: parts.wheelClock, makeDataStore: parts.makeDataStore)
         instance.boundary = parts.makeBoundary?(instance) ?? BrowserBoundary(instance: instance, store: store, clock: clock)
         let id = instance.id
         instance.onCrashedAgain = { [weak self] in self?.crashed(key, id) }

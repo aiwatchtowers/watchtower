@@ -245,6 +245,18 @@ final class FakeHandler: BrowserCommandHandler {
     }
 }
 
+/// Waits for `op` and fails after the time of `eventually`, also when `op` never ends.
+@MainActor
+func ending(_ what: String, file: StaticString = #filePath, line: UInt = #line, _ op: @escaping @MainActor () async -> Void) async throws {
+    var hasEnded = false
+    Task {
+        await op()
+        hasEnded = true
+    }
+    await eventually("\(what) ended", file: file, line: line) { hasEnded }
+    if !hasEnded { throw BrowserWire.Failure(.failed, "\(what) did not end") }
+}
+
 /// Waits for a condition another thread or process brings about.
 @MainActor
 func eventually(

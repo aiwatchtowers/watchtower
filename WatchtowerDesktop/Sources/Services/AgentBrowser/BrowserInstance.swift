@@ -71,7 +71,13 @@ final class BrowserInstance {
     @ObservationIgnored private(set) var lastAllowedURL: URL?
 
     /// The owner's sign-in in this browser, until the CLI has taken its result.
-    var signin: BrowserSignin?
+    var signin: BrowserSignin? {
+        didSet { wheel.signinOpen = signin?.state == .open }
+    }
+    /// Who uses the browser.
+    let wheel: BrowserWheel
+    /// Why the owner has the wheel and the sign-in hosts stay closed.
+    private(set) var signinFailure: BrowserWire.Failure?
     /// An event of the agent's is being given to the web view. All others it gets
     /// are the owner's.
     @ObservationIgnored private(set) var injecting = false
@@ -109,37 +115,52 @@ final class BrowserInstance {
     init(
         key: BrowserKey,
         clock: @escaping () -> Date,
+        wheelClock: any Clock<Duration> = ContinuousClock(),
         makeDataStore: @escaping () -> WKWebsiteDataStore = { .nonPersistent() }
     ) {
         self.key = key
         self.clock = clock
         self.makeDataStore = makeDataStore
-        webView = Self.view(makeDataStore(), navigation)
+        wheel = BrowserWheel(clock: wheelClock)
+        let view = Self.view(makeDataStore(), navigation)
+        webView = view
         navigation.owner = self
+        view.browser = self
+        wheel.isOnSigninHost = { [weak self] in (self?.boundary as? BrowserBoundary)?.isOnSigninHost ?? false }
+        wheel.onInput = { [weak self] in (self?.boundary as? BrowserBoundary)?.ownerGestureAt = $0 }
+        wheel.onTake = { [weak self] in self?.ownerTook() }
+        wheel.onReturn = { [weak self] in self?.ownerGaveBack() }
     }
 
     /// A view for a new grant: an empty store, nothing shown, and every page
     /// refused until a boundary takes it over.
-    func makeView() -> WKWebView { Self.view(makeDataStore(), navigation) }
+    func makeView() -> WKWebView {
+        let view = Self.view(makeDataStore(), navigation)
+        view.browser = self
+        return view
+    }
 
-    private static func view(_ store: WKWebsiteDataStore, _ navigation: BrowserInstanceNavigation) -> WKWebView {
-        let view = WKWebView(
+    private static func view(_ store: WKWebsiteDataStore, _ navigation: BrowserInstanceNavigation) -> BrowserWebView {
+        let view = BrowserWebView(
             frame: CGRect(x: 0, y: 0, width: 1280, height: 800), configuration: BrowserLockdown.configuration(store)
         )
         view.allowsLinkPreview = false
+        view.mayTakeKeyboard = false
         view.navigationDelegate = navigation
         if let blank = URL(string: "about:blank") { view.load(URLRequest(url: blank)) }
         return view
     }
 
     /// Puts a grant into force in the view made for it. The old view stops, is
-    /// emptied and is dropped with its store.
+    /// emptied and is dropped with its store; the wheel goes to the agent, for the
+    /// page the owner used is gone.
     func install(_ grant: LiveGrant, in view: WKWebView) {
         guard closed == nil else { return }
         let old = webView
         self.grant = grant
         (lastAllowedURL, dialogs, signin) = (nil, [], nil)
         webView = view
+        wheel.giveBack()
         Self.retire(old)
     }
 
@@ -160,6 +181,42 @@ final class BrowserInstance {
         injecting = true
         defer { injecting = false }
         try send()
+    }
+
+    // MARK: - The wheel
+
+    /// A press in the page that is not the agent's.
+    func ownerPressed() { wheel.ownerInput(at: clock()) }
+
+    private func ownerTook() {
+        (webView as? BrowserWebView)?.mayTakeKeyboard = true
+        guard let boundary = boundary as? BrowserBoundary else { return }
+        boundary.ownerHolds = true
+        guard !boundary.signinHosts.isEmpty, !boundary.signinOpen else { return }
+        // It may take the page away, so not from under an action that runs.
+        next { [weak self] in await self?.openOwnersHosts() }
+    }
+
+    /// The owner keeps the wheel when the hosts cannot be opened.
+    private func openOwnersHosts() async {
+        guard closed == nil, wheel.holder == .owner, let boundary = boundary as? BrowserBoundary, !boundary.signinOpen else { return }
+        do {
+            try await boundary.setSigninOpen(true)
+            boundary.openOffered()
+        } catch {
+            guard closed == nil, wheel.holder == .owner, !boundary.signinOpen else { return }
+            signinFailure = BrowserHost.failure(error)
+            BrowserSocketServer.log.error("agent browser: opening the sign-in hosts failed: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    private func ownerGaveBack() {
+        (webView as? BrowserWebView)?.mayTakeKeyboard = false
+        signinFailure = nil
+        guard let boundary = boundary as? BrowserBoundary else { return }
+        boundary.ownerHolds = false
+        boundary.ownerGestureAt = nil
+        if signin?.state != .open { boundary.closeSigninHosts() }
     }
 
     // MARK: - Dialogs
@@ -221,6 +278,13 @@ final class BrowserInstance {
         }
     }
 
+    /// Runs `op` before all that waits, after what runs now.
+    private func next(_ op: @escaping @MainActor () async -> Void) {
+        let fail: @MainActor (Error) -> Void = { _ in }
+        waiting.insert(Call(id: UUID(), isCancelled: { false }, run: op, fail: fail), at: 0)
+        runNext()
+    }
+
     private func drop(_ id: UUID, _ reason: Error) {
         guard let index = waiting.firstIndex(where: { $0.id == id }) else { return }
         waiting.remove(at: index).fail(reason)
@@ -247,6 +311,7 @@ final class BrowserInstance {
         waiting = []
         running?.fail(reason)
         calls.forEach { $0.fail(reason) }
+        wheel.close()
         actions.close()
         Self.retire(webView)
     }
@@ -269,6 +334,7 @@ final class BrowserInstance {
     /// A page is being shown. Must be passed on like the crash.
     func didShow(_ url: URL?) {
         if let url, isAllowed(url) { lastAllowedURL = url }
+        wheel.pageChanged()
     }
 
     private func isAllowed(_ url: URL) -> Bool {

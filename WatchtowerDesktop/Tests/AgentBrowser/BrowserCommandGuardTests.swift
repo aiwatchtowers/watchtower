@@ -231,6 +231,8 @@ final class BrowserCommandGuardTests: XCTestCase {
         let opened = try await browser.command("login_open", ["host": "allowed.example.com", "ref": "ask:1"])
         XCTAssertNil(opened.error)
         browser.host.commands.budget = { _ in .seconds(3) }
+        // Such a page is hung by an act from before the sign-in, or by itself.
+        browser.host.commands.mayAct = { _, _ in true }
         let loads = try browser.boundary.loads
         _ = try await browser.act("o1")
         let late = try await browser.act("o1")
@@ -336,6 +338,8 @@ final class BrowserCommandGuardTests: XCTestCase {
         ))
         browser.view.keyDown(with: key)
         await eventually("a key no page took comes back to the app") { menu.keys == ["y"] }
+        XCTAssertEqual(browser.instance.wheel.holder, .owner, "the owner's key took the wheel")
+        browser.instance.wheel.giveBack()
         _ = try await browser.read()
         for key in ["Enter", "x", "ArrowDown"] {
             let answer = try await browser.act("o1", "press", key)

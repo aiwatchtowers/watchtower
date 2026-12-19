@@ -46,9 +46,12 @@ enum BrowserInput {
     private static func keepKeysHere() {
         guard monitor == nil else { return }
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { event in
-            objc_getAssociatedObject(event, &sent) == nil ? event : nil
+            isAgents(event) ? nil : event
         }
     }
+
+    /// Whether a key is one of the agent's, also after WebKit gave it back.
+    static func isAgents(_ event: NSEvent) -> Bool { objc_getAssociatedObject(event, &sent) != nil }
 
     private static var monitor: Any?
     nonisolated(unsafe) private static var sent: UInt8 = 0

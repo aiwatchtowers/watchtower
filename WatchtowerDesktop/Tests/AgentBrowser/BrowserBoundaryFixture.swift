@@ -23,6 +23,7 @@ final class BoundaryFixture {
     init(
         _ domains: [String] = [allowed],
         chat: Bool = false,
+        wheelClock: any Clock<Duration> = ContinuousClock(),
         cookies: String = "",
         compile: (@MainActor (String, [String]) async throws -> Void)? = nil,
         kept: (@MainActor (String) async -> Void)? = nil,
@@ -30,10 +31,12 @@ final class BoundaryFixture {
     ) async throws {
         space = try BrowserWorkspace()
         proxy = try BrowserProxy()
-        await proxy.start()
-        let space = space, proxy = proxy
+        let proxy = proxy
+        try await ending("the proxy's start") { await proxy.start() }
+        let space = space
         host = space.host {
             $0.makeDataStore = { proxy.dataStore() }
+            $0.wheelClock = wheelClock
             guard compile != nil || kept != nil || redirect != nil else { return }
             $0.makeBoundary = { instance in
                 BrowserBoundary(instance: instance, store: space.store, clock: { space.now }, compile: { id, domains in
@@ -47,7 +50,8 @@ final class BoundaryFixture {
             }
         }
         try host.start()
-        await host.started()
+        let host = host
+        try await ending("the host's start") { await host.started() }
         if chat {
             let id = try space.chat()
             key = .chat(id)
@@ -129,12 +133,29 @@ final class BoundaryFixture {
     /// A script in the page, with the rights of a click when `byClick`.
     @discardableResult
     func text(_ script: String) async throws -> String {
-        String(describing: try await view.evaluateJavaScript("String(\(script))") ?? "")
+        String(describing: try await evaluate("String(\(script))") ?? "")
     }
 
     /// Runs statements in the page and does not wait for what they cause.
     func run(_ script: String) async throws {
-        _ = try await view.evaluateJavaScript("{ \(script) }; 0")
+        _ = try await evaluate("{ \(script) }; 0")
+    }
+
+    /// A page that never answers fails the test and does not hang it.
+    private func evaluate(_ script: String) async throws -> Any? {
+        try await withCheckedThrowingContinuation { continuation in
+            var waiting: CheckedContinuation<Any?, Error>? = continuation
+            let limit = Task {
+                guard (try? await Task.sleep(for: .seconds(30))) != nil else { return }
+                waiting?.resume(throwing: BrowserWire.Failure(.failed, "the page did not answer the test's script"))
+                waiting = nil
+            }
+            view.evaluateJavaScript(script) { result, error in
+                limit.cancel()
+                if let error { waiting?.resume(throwing: error) } else { waiting?.resume(returning: result) }
+                waiting = nil
+            }
+        }
     }
 
     /// Follows a link to a new window. (`window.open` from a script of the app does

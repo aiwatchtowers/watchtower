@@ -13,17 +13,21 @@ struct BrowserSignin: Equatable, Sendable {
 
 extension BrowserInstance {
     /// The owner's Done or Cancel. The state is there before the sign-in hosts
-    /// close, so nobody sees an open sign-in whose pages are gone.
+    /// close, so nobody sees an open sign-in whose pages are gone. It ends the
+    /// owner's turn as well.
     func endSignin(_ state: BrowserSignin.State) async throws {
         guard signin?.state == .open else { return }
         signin?.state = state
+        defer { wheel.giveBack() }
         try await (boundary as? BrowserBoundary)?.setSigninOpen(false)
     }
 
-    /// The CLI took the result, or nobody will.
+    /// The CLI took the result, or nobody will. It takes nothing from an owner who has
+    /// the wheel: the hosts then close when it goes back.
     func forgetSignin() async throws {
         guard signin != nil else { return }
         signin = nil
+        guard wheel.holder == .agent else { return }
         try await (boundary as? BrowserBoundary)?.setSigninOpen(false)
     }
 }
@@ -47,6 +51,8 @@ extension BrowserCommands {
         }
         if let open = instance.signin { return .fields(["host": .string(open.host), "ref": .string(open.ref)]) }
         try run.check()
+        // The one this call came for an answer about was forgotten meanwhile.
+        guard instance.wheel.holder == .agent else { throw Self.wheelRefusal(instance) }
         let signin = BrowserSignin(host: host, ref: args.ref)
         let isThere = boundary.shown?.host(percentEncoded: true) == host && boundary.blockedURL == nil
         instance.signin = signin
