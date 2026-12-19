@@ -167,9 +167,9 @@ The approval may run in another process, so the engine is not told. While a subs
 ### Prompt
 
 - `ArtifactsContract()` becomes `ArtifactsContract(canEdit bool)`; `BuildSystemPrompt` passes true when the surface is `main` and Watchtower tools are available. False gives exactly today's text.
-- With true, the rule "To revise an artifact, emit it again in full…" becomes: for a change smaller than most of the artifact, read it with `get_chat_artifact` unless you have its current text, then call `artifact_edit`; write it again in full under the same key only for a near-total rewrite; never both for one key in one answer; when `artifact_edit` says the artifact changed, read it again and repeat. The rule on owner comments uses the same choice.
+- With true, the rule "To revise an artifact, emit it again in full…" becomes: for a change smaller than most of the artifact, read it with `get_chat_artifact` unless you know both its current text and its version, then call `artifact_edit`; write it again in full under the same key only for a near-total rewrite; never both for one key in one answer; when `artifact_edit` says the artifact changed, read it again and repeat. The rule on owner comments uses the same choice.
 - `get_chat_artifact`'s description names `artifact_edit` as the reason to read.
-- Replay: when the rendered history holds an artifact, or an edit of one, whose version is not current, the transcript ends with one line per key: `artifact "q4" is now at v5; read it with get_chat_artifact`. At most 20 lines, newest first, inside `ReplayCapChars`.
+- Replay: when the rendered history holds an artifact, or an edit of one, and no message holds the current version's whole text (an owner's edit or a version made by `artifact_edit` is not in a message's text: it holds the old fence and a receipt), the transcript ends with one line per key: `artifact "q4" is now at v5; read it with get_chat_artifact`. At most 20 lines, newest first, inside `ReplayCapChars`.
 
 ### Feed
 
@@ -433,7 +433,7 @@ Starts from `main` with #3215 in it. If what merged differs from its §9, this s
 | APPROVAL-01 (`inbox-folders.md`) | Kept, predicates unchanged. A pending edit waits like any approval. A refused one is settled, so it never waits: guard A-T17. The sweep changes no status |
 | `ChatTablesWriteGuardTests` | New tables added; no Swift write |
 | `TestAllTablesExist`, schema goldens, `TestDatabase+Schema`, revoke-purge coverage | Updated for the new tables, columns and trigger |
-| `artifacts_contract_test.go`, `system_prompt_main.golden`, `actions_contract_main.txt` and its pin test | Change on purpose (§3). The target, automation and tuning contracts must not change |
+| `artifacts_contract_test.go`, `system_prompt_main.golden` | Change on purpose (§3); `actions_contract_main.txt` and its pin test do not change. The target, automation and tuning contracts must not change |
 | Registry, `mcp/actions_test.go`, `ChatToolCatalogTests`, `approval_text_cases.json`, feature list (`internal/features/fastforward.go`) | One more tool |
 | `internal/chatstore` store and `live01` tests, `internal/kb` artifact tests | Must pass unchanged |
 | `LiveSlack01GuardTests`, `DatabaseManagerChatFloorTests` | Must pass unchanged; no Swift reader of chat text is added beyond the artifact list |
