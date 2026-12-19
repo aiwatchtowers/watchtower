@@ -491,21 +491,6 @@ extension ArtifactCommentQueries {
             """, arguments: arguments)
         return db.changesCount
     }
-    /// Applies a re-anchor plan: found live comments move onto `version`, lost
-    /// ones become outdated (keeping the version they were last found on).
-    /// Resolved and outdated rows are never touched.
-    package static func apply(_ db: Database, plan: ArtifactCommentReanchor.Plan, version: Int) throws {
-        for id in plan.moved {
-            try db.execute(sql: """
-                UPDATE chat_artifact_comments SET artifact_version = ? WHERE id = ? AND status IN ('open', 'sent')
-                """, arguments: [version, id])
-        }
-        for id in plan.lost {
-            try db.execute(sql: """
-                UPDATE chat_artifact_comments SET status = 'outdated' WHERE id = ? AND status IN ('open', 'sent')
-                """, arguments: [id])
-        }
-    }
 }
 
 extension ChatAttachmentQueries {

@@ -75,15 +75,13 @@ func (e *Engine) opArtifactManage(ctx context.Context, params json.RawMessage, _
 		Version        int              `json:"version"`
 		CommentID      int64            `json:"comment_id"`
 		Comment        *ArtifactComment `json:"comment"`
-		Moved          []int64          `json:"moved"`
-		Lost           []int64          `json:"lost"`
 		Content        string           `json:"content"`
 	}
 	if err := decode(params, &p); err != nil {
 		return nil, err
 	}
 	id, err := e.ManageArtifact(ctx, ArtifactRequest{Op: p.Op, Conversation: p.ConversationID, Key: p.Key, Version: p.Version,
-		CommentID: p.CommentID, Comment: p.Comment, Moved: p.Moved, Lost: p.Lost, Content: p.Content})
+		CommentID: p.CommentID, Comment: p.Comment, Content: p.Content})
 	if err != nil {
 		return nil, err
 	}

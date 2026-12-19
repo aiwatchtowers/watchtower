@@ -96,6 +96,9 @@ final class ChatViewModel {
 
     // MARK: Inspector
 
+    /// The reply being written that the panel's rows were last read for; nil with none.
+    @ObservationIgnored private var panelReplyID: Int64?
+
     private(set) var artifactPanel: ArtifactPanelModel? {
         didSet { collapseInspectorIfClosed() }
     }
@@ -688,7 +691,11 @@ final class ChatViewModel {
         let messages = conversation.messages
         let reply = pendingReply()
         let endedTurn = endArtifactTurnIfOver(reply, messages: messages)
+        // A new reply may stand on another branch (Regenerate): the panel's rows are read once for it, not per update.
+        let isNewReply = panelReplyID != reply?.message.id
+        panelReplyID = reply?.message.id
         if let reply {
+            if isNewReply, !endedTurn { artifactPanel?.reload() }
             if let key = ArtifactPanelModel.keyToAutoOpen(drafts: reply.drafts, currentKey: artifactPanel?.key,
                                                           dismissedKeys: dismissedArtifactKeys) {
                 openArtifact(key: key)
