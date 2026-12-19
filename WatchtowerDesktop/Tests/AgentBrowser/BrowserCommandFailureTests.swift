@@ -58,6 +58,16 @@ final class BrowserCommandFailureTests: XCTestCase {
 
     /// WebKit ends a call whose promise nothing refers to when it collects garbage,
     /// with the error code of a script that does not parse.
+    /// What ran may have done its work: the answer does not say it did not.
+    func testLateCommandThatRanDoesNotSayItDidNotRun() async throws {
+        let browser = try await fixture()
+        try await browser.open(html: "One")
+        browser.host.commands.budget = { _ in .seconds(1) }
+        let answer = try await browser.command("eval", ["js": "await new Promise(() => {})"])
+        XCTAssertEqual(answer.error?.code, .timeout)
+        XCTAssertNil(answer.error?.notRun)
+    }
+
     func testScriptWithoutEndRunsOnceThoughThePageCollectsGarbage() async throws {
         let browser = try await fixture()
         browser.host.commands.budget = { $0 == "eval" ? .seconds(3) : .seconds(15) }
@@ -264,6 +274,7 @@ final class BrowserCommandFailureTests: XCTestCase {
         let answer = try await browser.command("eval", ["js": "document.title = 'ran'"])
         XCTAssertEqual(answer.error?.code, .timeout)
         XCTAssertTrue(answer.error?.message.contains("did not run") ?? false, answer.line)
+        XCTAssertEqual(answer.error?.notRun, true, "the log has it as refused, not as unfinished")
         gate.open()
         _ = try await first.value
         try await browser.instance.enqueue {}

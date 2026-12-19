@@ -17,6 +17,30 @@ final class BrowserDomainTests: XCTestCase {
         XCTAssertFalse(BrowserDomain.allowed("example.com", in: [""]))
     }
 
+    private struct CookieCase: Decodable {
+        let name: String
+        let cookieDomain: String
+        let granted: [String]
+        let sent: Bool
+
+        enum CodingKeys: String, CodingKey {
+            case name = "case", cookieDomain = "cookie_domain", granted, sent
+        }
+    }
+
+    /// The very cases of Go's `TestCookieFor_SharedFixture`: what the CLI sends, the
+    /// app puts into the browser, and nothing else.
+    func testTakesTheCookiesGoSends() throws {
+        var root = URL(fileURLWithPath: #filePath)
+        for _ in 1...4 { root.deleteLastPathComponent() }
+        let file = root.appendingPathComponent("internal/agentbrowser/testdata/cookie_domains.json")
+        let cases = try JSONDecoder().decode([CookieCase].self, from: Data(contentsOf: file))
+        XCTAssertGreaterThanOrEqual(cases.count, 20)
+        for item in cases {
+            XCTAssertEqual(BrowserDomain.takesCookie(item.cookieDomain, in: item.granted), item.sent, item.name)
+        }
+    }
+
     func testNormalized() {
         for (raw, host) in ["Login.Example.com.": "login.example.com", "acme.github.io": "acme.github.io",
                             "b\u{FC}cher.example.com": "xn--bcher-kva.example.com", "fa\u{DF}.example.com": "xn--fa-hia.example.com"] {

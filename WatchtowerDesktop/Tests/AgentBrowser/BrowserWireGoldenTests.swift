@@ -46,6 +46,11 @@ final class BrowserWireGoldenTests: XCTestCase {
             BrowserWire.Response.self, from: Data(contentsOf: fixtures.appending(path: "response_error.jsonl"))
         )
         XCTAssertEqual(refused, .failure(2, .init(.outsideGrant, "example.net is outside the grant")))
+        XCTAssertNil(refused.error?.notRun)
+        let late = try BrowserWire.decode(
+            BrowserWire.Response.self, from: Data(contentsOf: fixtures.appending(path: "response_not_run.jsonl"))
+        )
+        XCTAssertEqual(late.error?.notRun, true)
     }
 
     /// The Go client takes a success without a result for an error, and

@@ -1,4 +1,5 @@
 import GRDB
+import WatchtowerTestSupport
 import XCTest
 @testable import WatchtowerDesktop
 
@@ -154,6 +155,146 @@ final class BrowserHostSweepTests: XCTestCase {
         try await space.store.endGrant(id: grant.id, at: space.now)
         XCTAssertNotNil(try space.endedAt(grant.id))
         XCTAssertEqual(try space.string("SELECT status FROM agent_actions WHERE id = \(XCTUnwrap(grant.action))"), "executing")
+    }
+
+    // MARK: - The question of a sign-in
+
+    /// The ask of a sign-in as Go's `fileSigninAsk` writes it.
+    private func signinAsk(
+        _ status: String = "open", session: Int64? = nil, at stamp: String = "2026-12-18T10:00:02.000000000Z"
+    ) throws -> Int64 {
+        try space.pool.write { db in
+            let id = try TestDatabase.insertOwnerAsk(
+                db, projectID: self.space.workbench, sessionID: session ?? self.space.session, status: status,
+                answer: status == "answered" ? "done" : ""
+            )
+            try db.execute(sql: "INSERT INTO browser_sign_ins (ask_id, created_at) VALUES (?, ?)", arguments: [id, stamp])
+            return id
+        }
+    }
+
+    /// A question of the same session that is no sign-in's.
+    private func plainAsk() throws -> Int64 {
+        try space.pool.write {
+            try TestDatabase.insertOwnerAsk($0, projectID: self.space.workbench, sessionID: self.space.session)
+        }
+    }
+
+    private func signinCard(_ chat: Int64, _ status: String = "pending", at stamp: String = "2026-12-18T10:00:02Z") throws -> Int64 {
+        try space.pool.write {
+            try TestDatabase.insertAgentAction($0, tool: "browser_signin", conversationID: chat, status: status, createdAt: stamp)
+        }
+    }
+
+    private func ask(_ id: Int64) throws -> String? {
+        try space.string("SELECT status || '|' || withdrawn_reason FROM owner_asks WHERE id = \(id)")
+    }
+
+    private func card(_ id: Int64) throws -> String? {
+        try space.string("SELECT status || '|' || error FROM agent_actions WHERE id = \(id)")
+    }
+
+    private static let gone = "failed|" + BrowserGrantStore.withdrawnCard
+
+    /// Stop, the switch and the deleted session all end the browser, and with it the
+    /// question whose sign-in page nobody can open any more.
+    func testEndOfABrowserWithdrawsTheQuestionOfItsSignin() async throws {
+        enum End: CaseIterable { case stop, switchOff, sessionDeleted }
+        for end in End.allCases {
+            space = try BrowserWorkspace()
+            host.stop()
+            host = space.host()
+            try await start()
+            let key = BrowserKey.session(space.session)
+            let instance = try await space.client().ensure()
+            let grant = try space.grant(key, instance: instance, granted: ["allowed.example.com"])
+            let open = try signinAsk(), answered = try signinAsk("answered")
+            let plain = try plainAsk()
+            switch end {
+            case .stop: await host.stopBrowser(key)
+            case .switchOff: try space.execute("UPDATE projects SET agent_browser = 0")
+            case .sessionDeleted: try space.execute("DELETE FROM terminal_sessions WHERE id = \(space.session)")
+            }
+            await host.recheck()
+            try await eventually("the grant ended") { try self.space.endedAt(grant.id) != nil }
+            XCTAssertEqual(try ask(open), "withdrawn|agent", "\(end)")
+            XCTAssertEqual(try ask(answered), "answered|", "\(end): an answer stays")
+            XCTAssertEqual(try ask(plain), "open|", "\(end): no question of a sign-in")
+        }
+    }
+
+    func testEndOfAChatsBrowserWithdrawsTheCardOfItsSignin() async throws {
+        for isSwitch in [false, true] {
+            space = try BrowserWorkspace()
+            host.stop()
+            host = space.host()
+            try await start()
+            let chat = try space.chat(), other = try space.chat()
+            let instance = try await space.client(.chat(chat), cwd: space.ownFolder(chat: chat)).ensure()
+            let grant = try space.grant(.chat(chat), instance: instance, granted: ["allowed.example.com"])
+            let pending = try signinCard(chat), executing = try signinCard(chat, "executing"), applied = try signinCard(chat, "applied")
+            let others = try signinCard(other)
+            if isSwitch {
+                try space.execute("INSERT INTO agent_browser_settings (id, chats) VALUES (1, 0)")
+            } else {
+                await host.stopBrowser(.chat(chat))
+            }
+            await host.recheck()
+            try await eventually("the grant ended") { try self.space.endedAt(grant.id) != nil }
+            XCTAssertEqual(try card(pending), Self.gone)
+            XCTAssertEqual(try card(executing), "executing|", "he is answering it")
+            XCTAssertEqual(try card(applied), "applied|")
+            XCTAssertEqual(try card(others), "pending|", "of another chat's browser")
+        }
+    }
+
+    /// The question of a newer browser of the same session is not the old one's, and one
+    /// asked under the old grant goes although a newer one is there.
+    func testEndLeavesTheQuestionOfANewerBrowser() async throws {
+        let key = BrowserKey.session(space.session)
+        let old = try space.grant(key, instance: "old", granted: ["allowed.example.com"])
+        let new = try space.grant(key, instance: "new", granted: ["allowed.example.com"])
+        try space.execute("UPDATE browser_grants SET granted_at = '2026-12-18T11:00:00.000000000Z' WHERE id = \(new.id)")
+        let before = try signinAsk(), after = try signinAsk(at: "2026-12-18T11:00:00.000000001Z")
+        try await space.store.endGrant(id: old.id, at: space.now)
+        XCTAssertEqual(try ask(before), "withdrawn|agent")
+        XCTAssertEqual(try ask(after), "open|")
+        try await space.store.endGrant(id: new.id, at: space.now)
+        XCTAssertEqual(try ask(after), "withdrawn|agent")
+    }
+
+    /// Left by a run that crashed: the next start ends the grant and the question.
+    func testStartWithdrawsTheQuestionOfTheLastRun() async throws {
+        let chat = try space.chat()
+        _ = try space.grant(.session(space.session), instance: "dead", granted: ["allowed.example.com"])
+        _ = try space.grant(.chat(chat), instance: "dead", granted: ["allowed.example.com"])
+        let open = try signinAsk(), pending = try signinCard(chat)
+        try await start()
+        XCTAssertEqual(try ask(open), "withdrawn|agent")
+        XCTAssertEqual(try card(pending), Self.gone)
+    }
+
+    /// Half way: the question could not be withdrawn, so the grant is not ended either,
+    /// and the next check does both. An answer that came in between stays.
+    func testEndAndTheQuestionOfTheSigninAreOneTransaction() async throws {
+        for isAnswered in [false, true] {
+            let grant = try space.grant(.session(space.session), instance: "x", granted: ["allowed.example.com"])
+            let open = try signinAsk()
+            try space.execute("CREATE TRIGGER refuse BEFORE UPDATE ON owner_asks BEGIN SELECT RAISE(ABORT, 'no'); END")
+            do {
+                try await space.store.endGrant(id: grant.id, at: space.now)
+                XCTFail("it was ended")
+            } catch {}
+            XCTAssertNil(try space.endedAt(grant.id))
+            XCTAssertEqual(try ask(open), "open|")
+            try space.execute("DROP TRIGGER refuse")
+            // Go's AnswerOwnerAsk, guarded on open as well: the first one wins.
+            if isAnswered { try space.execute("UPDATE owner_asks SET status = 'answered', answer = 'done' WHERE id = \(open) AND status = 'open'") }
+            try await space.store.endGrant(id: grant.id, at: space.now)
+            XCTAssertNotNil(try space.endedAt(grant.id))
+            try space.execute("UPDATE owner_asks SET status = 'answered', answer = 'late' WHERE id = \(open) AND status = 'open'")
+            XCTAssertEqual(try ask(open), isAnswered ? "answered|" : "withdrawn|agent")
+        }
     }
 
     func testSigninDomainsOnlyOnAGrantedLiveRow() async throws {

@@ -89,6 +89,8 @@ final class BrowserPanelModel {
         let host: String
         /// The page it was made on, by `facts.shows`.
         let shows: Int
+        /// The sign-in that was open then: the offer goes with it.
+        let signin: BrowserSignin?
     }
 
     init(key: BrowserKey, host: BrowserHost, opening: (@MainActor () -> Opening)? = nil) {
@@ -128,9 +130,9 @@ final class BrowserPanelModel {
     }
 
     /// An offer stands while its page is there: the one it was made on, or the
-    /// blocked page that came for it.
+    /// blocked page that came for it. One of a sign-in ends with that.
     private var standingOffer: Offer? {
-        guard let offer, let browser, let boundary else { return nil }
+        guard let offer, let browser, let boundary, offer.signin == nil || offer.signin == browser.signin else { return nil }
         if offer.shows == browser.facts.shows { return offer }
         guard let blocked = boundary.blockedURL, boundary.offeredURL(offer.host) == blocked else { return nil }
         return offer
@@ -139,8 +141,8 @@ final class BrowserPanelModel {
     /// The page that is there. The web view already names the next one while that
     /// loads; a page that only changed its own address is told by the web view alone.
     private var pageURL: URL? {
-        guard let shown = boundary?.shown, Self.isWeb(shown) else { return nil }
-        guard let url = browser?.facts.url, Self.isWeb(url), url.host() == shown.host() else { return shown }
+        guard let shown = boundary?.shown, BrowserBoundary.isWeb(shown) else { return nil }
+        guard let url = browser?.facts.url, BrowserBoundary.isWeb(url), url.host() == shown.host() else { return shown }
         return url
     }
 
@@ -279,8 +281,6 @@ final class BrowserPanelModel {
         return parts.url
     }
 
-    private static func isWeb(_ url: URL) -> Bool { url.scheme == "https" || url.scheme == "http" }
-
     static func host(of url: URL) -> String { url.host(percentEncoded: true) ?? url.absoluteString }
 
     // MARK: - The wheel
@@ -417,7 +417,9 @@ final class BrowserPanelModel {
             case .noOffer: return
             }
             allowFailure = nil
-            offer = Offer(from: sender, host: host, shows: browser.facts.shows)
+            offer = Offer(
+                from: sender, host: host, shows: browser.facts.shows, signin: browser.signin.flatMap { $0.state == .open ? $0 : nil }
+            )
         }
         openOnFirstPage(of: browser)
     }

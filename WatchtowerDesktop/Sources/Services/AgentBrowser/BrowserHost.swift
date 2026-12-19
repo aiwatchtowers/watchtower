@@ -484,13 +484,13 @@ final class BrowserHost {
         }
     }
 
-    /// Puts the cookies of the granted hosts into the empty jar of a new view. The
-    /// newer grant decides the logins: none of an earlier one is there, not even on
-    /// a host both cover.
+    /// Puts the cookies of the granted hosts into the empty jar of a new view, those of
+    /// a parent domain that the hosts get as well included. The newer grant decides the
+    /// logins: none of an earlier one is there, not even on a host both cover.
     private func installCookies(_ cookies: [BrowserCookie], of grant: LiveGrant, in data: WKWebsiteDataStore) async {
         let jar = data.httpCookieStore
         var invalid = 0
-        for cookie in cookies where grant.covers(host: BrowserCookie.host(cookie.domain)) {
+        for cookie in cookies where BrowserDomain.takesCookie(cookie.domain, in: grant.domains) {
             if let cookie = cookie.http { await jar.setCookie(cookie) } else { invalid += 1 }
         }
         if invalid > 0 { parts.onInvalidCookies(invalid) }

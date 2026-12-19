@@ -13,9 +13,20 @@ enum BrowserLockdown {
         "ServiceWorkersEnabled", "SharedWorkerEnabled", "WebTransportEnabled", "LinkPreconnectEarlyHintsEnabled"
     ]
 
+    /// What Safari has behind the engine's own words. Without it pages take the view for
+    /// a broken or unknown browser. It is the engine it says it is, so nothing more:
+    /// a site that wants no embedded browser may still refuse it.
+    static let userAgentSuffix: String = {
+        let system = ProcessInfo.processInfo.operatingSystemVersion
+        // Safari has the number of the system since 26, and was three ahead before.
+        let major = system.majorVersion >= 26 ? system.majorVersion : system.majorVersion + 3
+        return "Version/\(major).\(system.minorVersion) Safari/605.1.15"
+    }()
+
     static func configuration(_ store: WKWebsiteDataStore) -> WKWebViewConfiguration {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = store
+        configuration.applicationNameForUserAgent = userAgentSuffix
         // A failure shows again in `failure(in:)`, which no grant gets past.
         _ = failure(in: configuration.preferences)
         setKeepsPages(false, in: configuration.preferences)

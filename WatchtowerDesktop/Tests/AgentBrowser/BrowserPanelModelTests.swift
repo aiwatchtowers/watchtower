@@ -378,6 +378,7 @@ final class BrowserPanelModelTests: XCTestCase {
         await eventually("still the blocked page") { refusing.state == .blocked(Self.signin) }
 
         let (browser, panel) = try await offered()
+        try await browser.settleBlocked(Self.signin)
         XCTAssertEqual(BrowserChip.text(for: panel), "🌐 sign-in")
         await panel.allow()?.value
         XCTAssertNil(panel.allowFailure)
@@ -527,6 +528,84 @@ final class BrowserPanelModelTests: XCTestCase {
             await allowing.value
             try await browser.settle()
             XCTAssertEqual(pageURL(panel), Self.allowed + "/else")
+        }
+    }
+
+    /// He clicked on another part of the page, which is as much of a move: Allow does not
+    /// take the page he is reading away. What a script does to the address is no move.
+    func testAllowDoesNotTakeTheOwnerBackFromAPartOfThePage() async throws {
+        for isOwners in [true, false] {
+            let gate = BrowserGate()
+            let (browser, panel) = try await fixture { _ in await gate.pass() }
+            try await browser.open(html: "<a id=a href='#part'>Part</a><p id=part>Text</p>", at: "/one")
+            browser.proxy.serve("\(Self.signin)/sso", .html("Sign in"))
+            panel.takeOver()
+            try browser.boundary.ownerGestureAt = browser.space.now
+            try await browser.popup("http://\(Self.signin)/sso")
+            await eventually("the offer is there") { panel.state == .signinPrompt(from: "allowed.example.com", host: Self.signin) }
+            let allowing = try XCTUnwrap(panel.allow())
+            let before = try browser.boundary.ownerMoves
+            if isOwners { try browser.boundary.ownerGestureAt = browser.space.now }
+            try await browser.run(isOwners ? "document.getElementById('a').click()" : "location.hash = 'part'")
+            await eventually("the part is there") { browser.view.url?.fragment() == "part" }
+            XCTAssertEqual(try browser.boundary.ownerMoves, before + (isOwners ? 1 : 0))
+            gate.open()
+            await allowing.value
+            XCTAssertNil(panel.allowFailure)
+            if isOwners {
+                try await browser.settle()
+                XCTAssertEqual(pageURL(panel), Self.allowed + "/one#part")
+                browser.assertNotContacted(Self.signin)
+            } else {
+                await eventually("the offered page is there") { pageURL(panel) == "http://\(Self.signin)/sso" }
+            }
+        }
+    }
+
+    /// A script that changes the address right after the owner's click is none of his moves.
+    func testScriptInThePageIsNoMoveOfTheOwners() async throws {
+        let (browser, panel) = try await fixture()
+        try await browser.open(html: "<p id=part>Text</p>", at: "/one")
+        panel.takeOver()
+        let before = try browser.boundary.ownerMoves
+        try browser.boundary.ownerGestureAt = browser.space.now
+        try await browser.run("location.hash = 'part'")
+        await eventually("the part is there") { browser.view.url?.fragment() == "part" }
+        XCTAssertEqual(try browser.boundary.ownerMoves, before)
+    }
+
+    /// The sign-in page itself sends him on to a host he has not allowed yet (spec §7.2).
+    func testSigninSentToANewHostIsOffered() async throws {
+        enum Answer: CaseIterable { case allow, notNow, cancel, done }
+        for answer in Answer.allCases {
+            let (browser, panel) = try await fixture()
+            browser.proxy.serve("allowed.example.com/", .redirect("http://\(Self.signin)/sso"))
+            browser.proxy.serve("\(Self.signin)/sso", .html("Sign in"))
+            let opened = try await browser.command("login_open", ["host": "allowed.example.com", "ref": "ask:1"])
+            XCTAssertNil(opened.error)
+            await eventually("the offer is there") { panel.state == .signinPrompt(from: "allowed.example.com", host: Self.signin) }
+            try await browser.settleBlocked(Self.signin)
+            browser.assertNotContacted(Self.signin)
+            XCTAssertEqual(panel.status, .signin("allowed.example.com"))
+            switch answer {
+            case .allow:
+                await panel.allow()?.value
+                XCTAssertNil(panel.allowFailure)
+                await eventually("the sign-in page is there") { pageURL(panel) == "http://\(Self.signin)/sso" }
+                XCTAssertEqual(browser.instance.signin?.state, .open)
+                XCTAssertEqual(try browser.boundary.signinHosts, [Self.signin])
+                continue
+            case .notNow:
+                panel.notNow()
+                XCTAssertEqual(browser.instance.signin?.state, .open, "he can still sign in another way")
+            case .cancel: await panel.signinCancel()?.value
+            case .done: await panel.signinDone()?.value
+            }
+            await eventually("the blocked page is there") { panel.state == .blocked(Self.signin) }
+            XCTAssertNil(panel.allow(), "the offer went with the sign-in")
+            try await browser.settleBlocked(Self.signin)
+            XCTAssertEqual(try browser.boundary.signinHosts, [])
+            browser.assertNotContacted(Self.signin)
         }
     }
 

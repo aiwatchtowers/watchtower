@@ -255,22 +255,75 @@ final class BrowserCommandGuardTests: XCTestCase {
         XCTAssertNil(try browser.boundary.blockedURL)
     }
 
-    func testLoginSentToAnotherHostIsBlockedAndNotOffered() async throws {
-        for redirect in [nil, { _ in .unknown }] as [((WKNavigationAction) -> BrowserBoundary.Redirect)?] {
-            let browser = try await BoundaryFixture(redirect: redirect)
-            made.append(browser)
-            var offers = 0
-            try browser.boundary.onOwnerOffGrant = { _, _ in offers += 1 }
-            browser.host.commands.signinAddress = { URL(string: "http://\($0)/") }
-            browser.proxy.serve("allowed.example.com/", .redirect("http://elsewhere.example.org/"))
-            try await browser.boundary.allowSignin(host: Self.signin)
-            try browser.boundary.ownerGestureAt = browser.space.now
-            let answer = try await browser.command("login_open", ["host": "allowed.example.com", "ref": "ask:1"])
-            XCTAssertNil(answer.error)
-            try await browser.assertBlocked("elsewhere.example.org")
-            browser.assertNotContacted("elsewhere.example.org")
-            XCTAssertEqual(offers, 0)
+    /// A browser whose sign-in page is sent on by `answer`, and what is offered there.
+    private func signin(
+        _ answer: BrowserProxy.Reply, redirect: ((WKNavigationAction) -> BrowserBoundary.Redirect)? = nil
+    ) async throws -> (BoundaryFixture, Offers) {
+        let browser = try await BoundaryFixture(redirect: redirect)
+        made.append(browser)
+        let offers = Offers()
+        try browser.boundary.onOwnerOffGrant = { offers.all.append("\($0)>\($1)") }
+        browser.host.commands.signinAddress = { URL(string: "http://\($0)/") }
+        browser.proxy.serve("allowed.example.com/", answer)
+        try await browser.boundary.allowSignin(host: Self.signin)
+        let opened = try await browser.command("login_open", ["host": "allowed.example.com", "ref": "ask:1"])
+        XCTAssertNil(opened.error)
+        return (browser, offers)
+    }
+
+    private final class Offers { var all: [String] = [] }
+
+    /// The site sends its sign-in on to a host the owner has not allowed yet: he may.
+    /// Nothing of it loads before he does.
+    func testLoginSentToAnotherHostIsBlockedAndOffered() async throws {
+        let (browser, offers) = try await signin(.redirect("http://elsewhere.example.org/in"))
+        try await browser.assertBlocked("elsewhere.example.org")
+        XCTAssertEqual(offers.all, ["allowed.example.com>elsewhere.example.org"])
+        browser.assertNotContacted("elsewhere.example.org")
+        // Only that one load: the agent's own goes nowhere, and neither does a page's.
+        browser.proxy.serve("allowed.example.com/r", .redirect("http://third.example.org/"))
+        try browser.boundary.load(BoundaryFixture.url("http://allowed.example.com/r"), for: .agent)
+        try await browser.assertBlocked("third.example.org")
+        XCTAssertEqual(offers.all.count, 1)
+        browser.assertNotContacted("third.example.org")
+    }
+
+    /// WebKit does not tell whether it is a redirect: then it may be the page's doing.
+    func testLoginSentSomewhereByWhoKnowsWhatIsNotOffered() async throws {
+        let (browser, offers) = try await signin(.redirect("http://elsewhere.example.org/")) { _ in .unknown }
+        try await browser.assertBlocked("elsewhere.example.org")
+        XCTAssertEqual(offers.all, [])
+        browser.assertNotContacted("elsewhere.example.org")
+    }
+
+    /// What cannot be allowed is not offered, wherever it comes from.
+    func testLoginSentToAnAddressOrASuffixIsNotOffered() async throws {
+        for host in ["192.0.2.1", "co.uk", "elsewhere.example.org:8443"] {
+            let (browser, offers) = try await signin(.redirect("http://\(host)/"))
+            try await browser.assertBlocked(host)
+            XCTAssertEqual(offers.all, [], host)
+            browser.assertNotContacted(host)
         }
+    }
+
+    /// The page that opened is there, and sends the browser on by itself.
+    func testPageOfALoginOffersNothing() async throws {
+        for script in ["location.href = 'http://elsewhere.example.org/'", "location.href = '/r'"] {
+            let (browser, offers) = try await signin(.html("Sign in"))
+            browser.proxy.serve("allowed.example.com/r", .redirect("http://elsewhere.example.org/"))
+            await browser.shown("http://allowed.example.com/")
+            try await browser.run(script)
+            try await browser.assertBlocked("elsewhere.example.org")
+            XCTAssertEqual(offers.all, [], script)
+            browser.assertNotContacted("elsewhere.example.org")
+        }
+        let (browser, offers) = try await signin(.html("<iframe src='/r'></iframe><iframe src='http://elsewhere.example.org/'></iframe>"))
+        browser.proxy.serve("allowed.example.com/r", .redirect("http://elsewhere.example.org/"))
+        await browser.shown("http://allowed.example.com/")
+        try await browser.settle()
+        XCTAssertEqual(offers.all, [], "a frame's")
+        XCTAssertNil(try browser.boundary.blockedURL)
+        browser.assertNotContacted("elsewhere.example.org")
     }
 
     // MARK: - Time
@@ -316,6 +369,7 @@ final class BrowserCommandGuardTests: XCTestCase {
         browser.host.commands.beforeInput = { Thread.sleep(forTimeInterval: 2.1) }
         let answer = try await browser.act("o1")
         XCTAssertEqual(answer.error?.code, .timeout)
+        XCTAssertEqual(answer.error?.notRun, true)
         let text = try await browser.read("text")
         XCTAssertTrue(text.hasSuffix("clicks:"), text)
     }

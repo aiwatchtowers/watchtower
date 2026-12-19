@@ -116,8 +116,91 @@ const roleOf = element => {
 
 const fields = ['input', 'select', 'textarea'];
 
+const textless = ['checkbox', 'radio', 'submit', 'button', 'reset', 'image', 'file', 'range', 'color', 'hidden'];
+
+// While a sign-in is open what a field holds is the owner's: a password the page shows
+// as text, a code. The app says when, with every read. The field then reads as `filled`,
+// whatever the page made it of, and so does all that is in it or takes its text.
+const filled = '(filled)';
+let hides = false;
+let fieldsOf = new Map();
+
+const getter = (type, name) => Object.getOwnPropertyDescriptor(type.prototype, name).get;
+// Asked directly: while Playwright reads, the properties give what it may see.
+const rawText = getter(Node, 'textContent');
+const rawValue = { input: getter(HTMLInputElement, 'value'), textarea: getter(HTMLTextAreaElement, 'value') };
+
+const isControl = element => {
+  const tag = get(element, 'localName');
+  return tag === 'textarea' || (tag === 'input' && !textless.includes(element.type));
+};
+const isPad = element => get(element, 'isContentEditable') === true
+  || clean(attribute(element, 'role')).toLowerCase().split(' ').some(role => ['textbox', 'searchbox'].includes(role));
+const isElement = node => get(node, 'nodeType') === 1;
+
+// The outermost field that shows `node`, through the shadow roots around it.
+const fieldOf = node => {
+  const path = [];
+  let field = null;
+  for (let at = node; at; at = get(at, 'assignedSlot') ?? get(at, 'parentNode') ?? (get(at, 'nodeType') === 11 ? get(at, 'host') : null)) {
+    if (fieldsOf.has(at)) {
+      field = fieldsOf.get(at);
+      break;
+    }
+    path.push(at);
+  }
+  for (const at of path.reverse()) {
+    field ??= isElement(at) && (isPad(at) || isControl(at)) ? at : null;
+    fieldsOf.set(at, field);
+  }
+  return field;
+};
+
+const holds = field => {
+  const raw = rawValue[get(field, 'localName')];
+  if (raw) return raw.call(field) !== '';
+  const roots = [field];
+  if (get(field, 'shadowRoot')) roots.push(get(field, 'shadowRoot'));
+  for (const root of roots) {
+    if (clean(rawText.call(root))) return true;
+    for (const element of elements(root)) {
+      const inner = get(element, 'shadowRoot');
+      if ((inner && clean(rawText.call(inner))) || (isControl(element) && holds(element))) return true;
+    }
+  }
+  return false;
+};
+
+// As shown, with `filled` in the place of each field: what is in one is not looked for
+// in the text around it, where one digit would be found everywhere.
+const textAround = node => {
+  if (get(node, 'nodeType') === 3) {
+    const around = get(node, 'parentElement');
+    const style = around && getComputedStyle(around);
+    if (style?.visibility !== 'visible') return '';
+    return style.whiteSpace.startsWith('pre') ? rawText.call(node) : rawText.call(node).replace(/\s+/g, ' ');
+  }
+  if (!isElement(node) || ['script', 'style', 'noscript', 'template', 'select'].includes(get(node, 'localName'))) return '';
+  const display = getComputedStyle(node).display;
+  if (display === 'none' || isControl(node)) return '';
+  if (get(node, 'localName') === 'br') return '\n';
+  const field = fieldOf(node);
+  const text = field ? (holds(field) ? filled : '') : [...get(node, 'childNodes')].map(textAround).join('');
+  if (display === 'table-cell') return text.trim() + '\t';
+  return /^(inline|contents|ruby)/.test(display) ? text : `\n${text.trim()}\n`;
+};
+
 // A picture of vectors has no text as shown, only the text in it.
-const textOf = element => get(element, 'innerText') ?? get(element, 'textContent');
+const textOf = element => {
+  if (hides) {
+    const field = fieldOf(element);
+    if (field) return holds(field) ? filled : '';
+    if (isElement(element) && [...call(element, 'querySelectorAll', '*')].some(fieldOf)) {
+      return [...get(element, 'childNodes')].map(textAround).join('').trim();
+    }
+  }
+  return get(element, 'innerText') ?? rawText.call(element);
+};
 
 const nameOf = element => {
   const tag = get(element, 'localName');
@@ -129,7 +212,7 @@ const nameOf = element => {
   const isButton = tag === 'input' && inputRoles[element.type] === 'button';
   const choices = [
     attribute(element, 'aria-label'), by, label && labelText(label), attribute(element, 'placeholder'), attribute(element, 'title'),
-    attribute(element, 'alt'), fields.includes(tag) || get(element, 'isContentEditable') ? '' : textOf(element),
+    attribute(element, 'alt'), fields.includes(tag) || get(element, 'isContentEditable') || (hides && isPad(element)) ? '' : textOf(element),
     isButton ? element.value : '', call(element, 'querySelector', 'img[alt]')?.alt
   ];
   return cut(clean(choices.find(text => clean(text))), 80);
@@ -138,26 +221,33 @@ const nameOf = element => {
 // Without what the field in it says, the options of a select above all.
 const labelText = label => [...label.childNodes]
   .filter(node => !call(node, 'querySelector', 'input,select,textarea') && !fields.includes(get(node, 'localName')))
-  .map(node => node instanceof Text ? node.data : get(node, 'innerText')).join(' ');
+  .map(node => {
+    if (hides && fieldOf(node)) return textOf(node);
+    return node instanceof Text ? node.data : isElement(node) ? (hides ? textOf(node) : get(node, 'innerText')) : '';
+  }).join(' ');
 
 const stateOf = (element, role) => {
+  if (hides && fieldOf(element)) return holds(element) ? ` = ${filled}` : '';
   if (role === 'checkbox' || role === 'radio' || role === 'switch') {
     return (get(element, 'checked') ?? attribute(element, 'aria-checked') === 'true') ? ' [x]' : ' [ ]';
   }
   if (role === 'combobox' && get(element, 'localName') === 'select') return ` = ${JSON.stringify(cut(clean(element.selectedOptions[0]?.label), 40))}`;
   const value = get(element, 'value');
   if (role !== 'textbox' || typeof value !== 'string' || !value) return '';
-  return element.type === 'password' ? ' = (filled)' : ` = ${JSON.stringify(cut(clean(value), 40))}`;
+  return element.type === 'password' ? ` = ${filled}` : ` = ${JSON.stringify(cut(clean(value), 40))}`;
 };
 
 const outline = ref => {
   const lines = [];
   const seen = new Set();
   for (const element of elements(document)) {
-    if (!matches(element, interesting) || !isVisible(element)) continue;
+    const field = hides ? fieldOf(element) : null;
+    // Of a field the field alone, also one that is listed only now.
+    if (field ? field !== element : !matches(element, interesting)) continue;
+    if (!isVisible(element)) continue;
     const name = nameOf(element);
     const tag = get(element, 'localName');
-    if (/^h[1-3]$/.test(tag)) {
+    if (!field && /^h[1-3]$/.test(tag)) {
       if (name) lines.push(`${tag} ${JSON.stringify(name)}`);
       continue;
     }
@@ -174,18 +264,40 @@ const outline = ref => {
   return lines.join('\n');
 };
 
-// Playwright prints what every field holds. Its script reads it through this
-// world's own prototype, so a password can be kept from it and not from the page.
-const withoutPasswords = read => {
-  const value = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
-  Object.defineProperty(HTMLInputElement.prototype, 'value', {
-    ...value,
-    get() {
-      const text = value.get.call(this);
-      return this.type === 'password' && text ? '(filled)' : text;
-    }
+// Playwright prints what every field holds. Its script reads it through this world's own
+// prototypes, so a password, and all that `hides` is about, can be kept from it and not
+// from the page.
+const withoutSecrets = read => {
+  const changed = [];
+  const change = (type, name, read) => {
+    const own = Object.getOwnPropertyDescriptor(type.prototype, name);
+    changed.push([type.prototype, name, own]);
+    Object.defineProperty(type.prototype, name, { ...own, get() { return read(this, own.get); } });
+  };
+  // Of the texts in a field the first one that is asked for stands for all.
+  const first = new Map();
+  const textIn = (node, raw) => {
+    const field = fieldOf(node);
+    const text = raw.call(node);
+    if (!field || !clean(text)) return text;
+    if (!first.has(field)) first.set(field, node);
+    return first.get(field) === node ? filled : '';
+  };
+  change(HTMLInputElement, 'value', (element, raw) => {
+    const text = raw.call(element);
+    return text && (element.type === 'password' || (hides && isControl(element))) ? filled : text;
   });
-  try { return read(); } finally { Object.defineProperty(HTMLInputElement.prototype, 'value', value); }
+  if (hides) {
+    change(HTMLTextAreaElement, 'value', (element, raw) => raw.call(element) && filled);
+    change(Node, 'nodeValue', (node, raw) => get(node, 'nodeType') === 3 ? textIn(node, raw) : raw.call(node));
+    change(Node, 'textContent', (node, raw) => {
+      if (get(node, 'nodeType') === 3) return textIn(node, raw);
+      return isElement(node) && (fieldOf(node) || [...call(node, 'querySelectorAll', '*')].some(fieldOf)) ? textOf(node) : raw.call(node);
+    });
+  }
+  try { return read(); } finally {
+    for (const [prototype, name, own] of changed) Object.defineProperty(prototype, name, own);
+  }
 };
 
 // Nothing in an address may end its line or look like the next thing on it. One
@@ -197,7 +309,7 @@ const aria = ref => {
   if (!body) return '';
   // Playwright puts an address in quotes only where its format needs them, and
   // keeps in those what ends a line for others than YAML.
-  const text = withoutPasswords(() => engine().ariaSnapshot(body, { mode: 'ai' }))
+  const text = withoutSecrets(() => engine().ariaSnapshot(body, { mode: 'ai' }))
     .replace(/^( *- \/url: )([^\n]+)$/gm, (line, start, address) => start
       + (address.startsWith('"') ? address.replace(/[\p{Cf}\p{Zl}\p{Zp}]/gu, encodeURIComponent) : plain(address)));
   return ref ? text : text.replace(/ \[ref=[^\]]*\]/g, '');
@@ -205,11 +317,13 @@ const aria = ref => {
 
 const text = () => {
   const body = get(document, 'body');
-  return ((body && get(body, 'innerText')) || '').replace(/[^\S\n]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  return ((body && textOf(body)) || '').replace(/[^\S\n]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
 };
 
-const tables = () => [...elements(document)].filter(element => get(element, 'localName') === 'table' && isVisible(element))
-  .map(table => [...table.rows].map(row => [...row.cells].map(cell => clean(cell.innerText)).join(' | ')).join('\n')).join('\n\n');
+const isInField = element => hides && fieldOf(element) !== null;
+
+const tables = () => [...elements(document)].filter(element => get(element, 'localName') === 'table' && isVisible(element) && !isInField(element))
+  .map(table => [...table.rows].map(row => [...row.cells].map(cell => clean(textOf(cell))).join(' | ')).join('\n')).join('\n\n');
 
 // In a picture of vectors a link's address is an object, with the text as written.
 const addressOf = link => {
@@ -218,7 +332,7 @@ const addressOf = link => {
   try { return plain(new URL(written, get(document, 'baseURI')).href); } catch { return plain(written); }
 };
 
-const links = () => [...new Set([...elements(document)].filter(element => matches(element, 'a[href]') && isVisible(element))
+const links = () => [...new Set([...elements(document)].filter(element => matches(element, 'a[href]') && isVisible(element) && !isInField(element))
   .map(link => `${JSON.stringify(nameOf(link))} -> ${addressOf(link)}`))].join('\n');
 
 const views = { outline, aria, text, tables, links };
@@ -230,7 +344,8 @@ const id = crypto.getRandomValues(new Uint32Array(4)).join('-');
 // is asked, a mark for one the boundary keeps empty. Only a place in the main
 // document and in frames it may enter has coordinates `act` can work out, so only
 // those get a `ref`, and Playwright's own numbers would repeat in each.
-const parts = (mode, ref) => {
+const parts = (mode, ref, hide) => {
+  [hides, fieldsOf] = [hide === true, new Map()];
   const all = [views[mode](ref)];
   for (const frame of elements(document)) {
     if (!['iframe', 'frame'].includes(get(frame, 'localName')) || !isVisible(frame)) continue;
@@ -238,7 +353,7 @@ const parts = (mode, ref) => {
     try { inner = frame.contentWindow?.__wt; } catch { /* of another origin */ }
     const host = frame.hasAttribute('srcdoc') || !frame.src ? ownHost : hostOf(frame.src);
     if (inner?.ready === true) {
-      const [first, ...rest] = inner.parts(mode, mode === 'aria' ? null : ref);
+      const [first, ...rest] = inner.parts(mode, mode === 'aria' ? null : ref, hide);
       all.push(`[frame: ${inner.host}]\n${first}`, ...rest);
     } else if (host && !isGranted(host)) {
       all.push(`[blocked frame: ${plain(host)}]`);
@@ -250,12 +365,12 @@ const parts = (mode, ref) => {
 };
 
 // Null in a frame whose page reads it itself.
-const read = (mode, isMain, turn) => {
+const read = (mode, isMain, turn, hide) => {
   let holder = null;
   try { holder = frameElement; } catch { /* of another origin */ }
-  if (!isMain) return holder ? null : { id, host: ownHost, parts: parts(mode, null) };
+  if (!isMain) return holder ? null : { id, host: ownHost, parts: parts(mode, null, hide) };
   turnTo(turn);
-  const all = parts(mode, refOf);
+  const all = parts(mode, refOf, hide);
   return { id, host: ownHost, parts: all, refs: { outline: given.before + refs.length, aria: given.sequence + 1 } };
 };
 
@@ -291,7 +406,7 @@ const takesText = element => {
   const tag = get(element, 'localName');
   if (get(element, 'isContentEditable') || tag === 'textarea') return !get(element, 'readOnly');
   return tag === 'input' && !element.readOnly
-    && !['checkbox', 'radio', 'submit', 'button', 'reset', 'image', 'file', 'range', 'color', 'hidden'].includes(element.type);
+    && !textless.includes(element.type);
 };
 
 const toMiddle = element => call(element, 'scrollIntoView', { block: 'center', inline: 'center', behavior: 'instant' });
@@ -303,8 +418,10 @@ const locate = (ref, action) => {
   if (matches(element, ':disabled')) return { error: 'disabled' };
   if (action === 'type' && !takesText(element)) return { error: 'textless' };
   // Both open a window of the system's, which the page cannot close.
-  if (action === 'click' && tag === 'select') return { error: 'select' };
-  if (action === 'click' && tag === 'input' && element.type === 'color') return { error: 'picker' };
+  // A key does it as well.
+  const opens = ['click', 'press'].includes(action);
+  if (opens && tag === 'select') return { error: 'select' };
+  if (opens && tag === 'input' && element.type === 'color') return { error: 'picker' };
   toMiddle(element);
   const isPlain = takesText(element) || ['checkbox', 'radio', 'range'].includes(get(element, 'type'));
   return { ...place(element), isPlain };

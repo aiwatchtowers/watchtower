@@ -33,6 +33,20 @@ final class BrowserCommandTests: XCTestCase {
         XCTAssertEqual(answer.text("title"), "Order")
     }
 
+    func testOpenTakesASchemeInAnyCase() async throws {
+        let browser = try await fixture()
+        browser.proxy.serve("allowed.example.com/upper", .html("<title>Upper</title>"))
+        for url in ["HTTP://allowed.example.com/upper", "Http://allowed.example.com:80/upper"] {
+            let answer = try await browser.command("open", ["url": url])
+            XCTAssertEqual(answer.text("title"), "Upper", "\(url): \(answer.line)")
+        }
+        let outside = try await browser.command("open", ["url": "HTTP://other.example.net/"])
+        XCTAssertEqual(outside.error?.code, .outsideGrant)
+        let port = try await browser.command("open", ["url": "HTTP://allowed.example.com:8080/upper"])
+        XCTAssertEqual(port.error?.code, .outsideGrant)
+        browser.assertNotContacted()
+    }
+
     /// A browser starts with an empty page, which may come after `open` has asked for
     /// its own.
     func testOpenWaitsForItsOwnPageWhileTheEmptyOneComes() async throws {
@@ -50,7 +64,8 @@ final class BrowserCommandTests: XCTestCase {
         let browser = try await fixture()
         let answer = try await browser.command("open", ["url": "http://other.example.net/"])
         XCTAssertEqual(answer.error?.code, .outsideGrant)
-        XCTAssertEqual(try browser.boundary.blockedURL?.host(), "other.example.net")
+        // The empty page the browser starts with may still come before the blocked one.
+        try await eventually("the blocked page is there") { try browser.boundary.blockedURL?.host() == "other.example.net" }
         browser.assertNotContacted()
     }
 
@@ -72,6 +87,16 @@ final class BrowserCommandTests: XCTestCase {
         let without = try await browser.command("open")
         XCTAssertEqual(without.error?.code, .badArgs)
         XCTAssertTrue(without.error?.message.contains("open takes url") ?? false, without.line)
+    }
+
+    /// Pages read the words after the engine's own to tell Safari from a half one.
+    func testPagesSeeACompleteUserAgent() async throws {
+        let browser = try await fixture()
+        try await browser.open("form")
+        let agent = try await browser.text("navigator.userAgent")
+        XCTAssertTrue(agent.hasPrefix("Mozilla/5.0 (Macintosh; "), agent)
+        XCTAssertNotNil(agent.firstMatch(of: #/ AppleWebKit\/\S+ \(KHTML, like Gecko\) Version\/\d+(\.\d+)* Safari\/605\.1\.15$/#), agent)
+        XCTAssertEqual(browser.view.customUserAgent ?? "", "")
     }
 
     // MARK: - read
@@ -107,6 +132,73 @@ final class BrowserCommandTests: XCTestCase {
         }
         let still = try await browser.text("document.querySelector('input').value")
         XCTAssertEqual(still, "hunter22")
+    }
+
+    /// What the owner types while he signs in is his: a password the page shows as text,
+    /// a code, whatever the page made its field of. The text around it stays readable.
+    func testReadHidesWhatFieldsHoldDuringASignin() async throws {
+        let browser = try await fixture(["allowed.example.com", "frames.example.org"])
+        browser.host.commands.signinAddress = { URL(string: "http://\($0)/") }
+        let fields = """
+            <label>Key <input id=key type=password value=SECRET1></label>
+            <label>Code <input autocomplete=one-time-code value=SECRET2></label>
+            <label>Number <input type=number value=775533></label>
+            <label>Search <input type=search role=combobox value=SECRET3></label>
+            <label>Note <textarea>SECRET4</textarea></label>
+            <div contenteditable=true aria-label=Pad>SECRET5 <b>SECRET5b</b><table><tr><td>SECRET5c</table><a href="/s">SECRET5d</a></div>
+            <div role=textbox aria-label=Box tabindex=0><p>SECRET6</p></div>
+            """
+        browser.proxy.serve("frames.example.org/inner", .html("<p>Inner text</p>" + fields))
+        browser.proxy.serve("allowed.example.com/same", .html("<p>Same text</p>" + fields))
+        try await browser.open(html: """
+            <h1 id=head>Welcome <span role=textbox>SECRET7</span></h1><p>Shown text</p>\(fields)
+            <button aria-labelledby=pad2>x</button><div id=pad2 contenteditable=true>SECRET8</div>
+            <input aria-label=Empty><input type=checkbox aria-label=Keep checked>
+            <select aria-label=Land><option selected>Norway</select>
+            <table><tr><td>Cell text<td><div contenteditable=true>SECRET9</div></table>
+            <a href="/go">Go <span contenteditable=true>SECRET10</span></a>
+            <iframe src="http://frames.example.org/inner"></iframe><iframe src="/same"></iframe>
+            """)
+        try await browser.run("document.getElementById('key').type = 'text'")
+        let modes = ["outline", "aria", "text", "tables", "links"]
+        var before: [String: String] = [:]
+        // An element whose words changed gets a new number in aria.
+        func readUnnumbered(_ mode: String) async throws -> String {
+            try await browser.read(mode).replacing(#/\[ref=e\d+\]/#, with: "[ref]")
+        }
+        for mode in modes { before[mode] = try await readUnnumbered(mode) }
+        XCTAssertTrue(before["outline"]?.contains("SECRET1") ?? false, "as ever while nobody signs in: \(before)")
+
+        let opened = try await browser.command("login_open", ["host": "allowed.example.com", "ref": "ask:1"])
+        XCTAssertNil(opened.error)
+        for mode in modes {
+            let text = try await browser.read(mode)
+            XCTAssertFalse(text.contains("SECRET") || text.contains("775533"), "\(mode): \(text)")
+            XCTAssertTrue(text.contains("(filled)"), "\(mode): \(text)")
+            let found = try await browser.read(mode, ["find": "SECRET"])
+            XCTAssertEqual(found, "", mode)
+        }
+        let outline = try await browser.read()
+        for line in [#"textbox "Key" [o1] = (filled)"#, #"textbox "Empty" ["#, #"checkbox "Keep" ["#, #"combobox "Land" ["#, "Norway", " [x]",
+                     #"textbox "Pad" ["#, #"textbox "Box" ["#] {
+            XCTAssertTrue(outline.contains(line), "\(line) is not in \(outline)")
+        }
+        XCTAssertFalse(outline.contains(#/"Empty" \[o\d+\] = /#), outline)
+        let text = try await browser.read("text")
+        for part in ["Welcome (filled)", "Shown text", "Cell text", "Inner text", "Same text"] {
+            XCTAssertTrue(text.contains(part), "\(part) is not in \(text)")
+        }
+        let tables = try await browser.read("tables")
+        XCTAssertTrue(tables.contains("Cell text | (filled)"), tables)
+
+        // The page is as it was, and reads as it did.
+        let value = try await browser.text("document.getElementById('key').value")
+        XCTAssertEqual(value, "SECRET1")
+        try await browser.instance.endSignin(.done)
+        for mode in modes {
+            let after = try await readUnnumbered(mode)
+            XCTAssertEqual(after, before[mode], mode)
+        }
     }
 
     func testReadPagingAndFind() async throws {
@@ -206,6 +298,25 @@ final class BrowserCommandTests: XCTestCase {
         // Command keys of the app's own menu.
         let quit = try await browser.act("o2", "press", "Meta+q")
         XCTAssertEqual(quit.error?.code, .badArgs)
+    }
+
+    /// A key opens the same windows of the system's as a click does.
+    func testPressOpensNoWindowOfTheSystem() async throws {
+        let browser = try await fixture(window: true)
+        try await browser.open(html: """
+            <select aria-label=Size onkeydown="document.title = 'pressed'"><option>S<option>L</select>
+            <input type=color aria-label=Paint onkeydown="document.title = 'pressed'">
+            """)
+        _ = try await browser.read()
+        for ref in ["o1", "o2"] {
+            let clicked = try await browser.act(ref)
+            for key in ["Space", "Enter", "ArrowDown", "a"] {
+                let pressed = try await browser.act(ref, "press", key)
+                XCTAssertEqual(pressed.error?.code, .badArgs, "\(ref) \(key)")
+                XCTAssertEqual(pressed.error?.message, clicked.error?.message, "the same hint as for a click")
+            }
+        }
+        XCTAssertNotEqual(browser.view.title, "pressed")
     }
 
     func testActUsesAriaRefsAndFrames() async throws {
@@ -421,6 +532,29 @@ final class BrowserCommandTests: XCTestCase {
         XCTAssertEqual(none.response.result, .array([]))
         let outside = try await browser.command("cookies", ["host": "other.example.net"])
         XCTAssertEqual(outside.error?.code, .outsideGrant)
+    }
+
+    /// A login of the parent domain reaches the granted host, and that host alone.
+    func testCookiesOfTheParentDomain() async throws {
+        let browser = try await fixture()
+        func cookie(_ name: String, _ domain: String) -> String {
+            #"{"name":"\#(name)","value":"1","domain":"\#(domain)","path":"/","expires":-1,"httpOnly":false,"secure":false,"sameSite":"Lax"}"#
+        }
+        let refusal = try await browser.install([BoundaryFixture.allowed], cookies: [
+            cookie("parent", ".example.com"), cookie("hostonly", "example.com"), cookie("suffix", ".com"),
+            cookie("sister", ".other.example.com"), cookie("own", "allowed.example.com")
+        ].joined(separator: ",")).error
+        XCTAssertNil(refusal)
+        let jar = browser.view.configuration.websiteDataStore.httpCookieStore
+        let there = await jar.allCookies().map(\.name).sorted()
+        XCTAssertEqual(there, ["own", "parent"])
+        try await browser.open(html: "One")
+        let sent = try await browser.text("document.cookie")
+        XCTAssertTrue(sent.contains("parent=1"), sent)
+        // Saving the login takes the same ones back.
+        let answer = try await browser.command("cookies", ["host": "allowed.example.com"])
+        guard case let .array(all) = answer.response.result else { return XCTFail(answer.line) }
+        XCTAssertEqual(try all.map { try $0.decoded(as: BrowserCookie.self).name }.sorted(), ["own", "parent"])
     }
 
     // MARK: - The grant

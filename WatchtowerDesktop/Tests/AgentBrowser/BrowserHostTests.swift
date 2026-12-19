@@ -252,7 +252,8 @@ final class BrowserHostTests: XCTestCase {
         let instance = try await client.ensure()
         let grant = try space.grant(.session(space.session), instance: instance, granted: ["allowed.example.com"])
         let cookies = [cookie("a", "allowed.example.com"), cookie("b", "other.example.net"), cookie("c", ".sub.allowed.example.com"),
-                       cookie("d", "notallowed.example.com"), cookie("e", ".example.com")]
+                       cookie("d", "notallowed.example.com"), cookie("e", ".example.com"),
+                       cookie("f", "example.com"), cookie("g", ".com")]
         // Domains the caller names are ignored.
         let response = try await client.call(
             "install_grant",
@@ -261,7 +262,8 @@ final class BrowserHostTests: XCTestCase {
         XCTAssertNil(response.error)
         XCTAssertEqual(boundary.applied, [["allowed.example.com"]])
         let stored = try await jar(host)
-        XCTAssertEqual(Set(stored.map(\.name)), ["a", "c"])
+        // A parent's domain cookie goes to the granted host too; its host-only one does not.
+        XCTAssertEqual(Set(stored.map(\.name)), ["a", "c", "e"])
         XCTAssertTrue(stored.allSatisfy { $0.isHTTPOnly && $0.isSecure })
         let live = host.instance(for: .session(space.session))?.grant
         XCTAssertEqual(live, LiveGrant(id: grant.id, domains: ["allowed.example.com"], folder: space.folders.path(grant.id)))

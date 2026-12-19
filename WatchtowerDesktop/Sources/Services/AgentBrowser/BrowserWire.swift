@@ -46,10 +46,19 @@ enum BrowserWire {
     struct Failure: Error, Codable, Equatable, Sendable {
         let code: Code
         let message: String
+        /// True when the command surely did nothing, which a timeout alone does not
+        /// tell: the log then has it as refused, not as unfinished. Never false.
+        let notRun: Bool? // swiftlint:disable:this discouraged_optional_boolean
 
-        init(_ code: Code, _ message: String) {
+        enum CodingKeys: String, CodingKey {
+            case code, message
+            case notRun = "not_run"
+        }
+
+        init(_ code: Code, _ message: String, notRun: Bool? = nil) { // swiftlint:disable:this discouraged_optional_boolean
             self.code = code
             self.message = message
+            self.notRun = notRun
         }
     }
 

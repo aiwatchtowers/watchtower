@@ -63,9 +63,9 @@ extension BrowserCommands {
             if instance.signin == signin { try? await instance.forgetSignin() }
             throw error
         }
-        // Not the agent's: its page may send the browser on to a host the owner
-        // allowed for signing in. To no other, and none is offered.
-        if !isThere { boundary.load(url, for: .page) }
+        // Not the agent's: the site may send the browser on to a host the owner
+        // allowed for signing in, and to another one the owner is asked about.
+        if !isThere { boundary.load(url, for: .signin) }
         return .fields(["host": .string(host), "ref": .string(args.ref)])
     }
 
@@ -94,10 +94,7 @@ extension BrowserCommands {
             throw BrowserRun.late
         }
         try run.check()
-        let own = all.filter { cookie in
-            let domain = BrowserCookie.host(cookie.domain).lowercased()
-            return BrowserDomain.allowed(domain, in: [host]) || (cookie.domain.hasPrefix(".") && host.hasSuffix("." + domain))
-        }
+        let own = all.filter { BrowserDomain.takesCookie($0.domain, in: [host]) }
         let list = try own.map { try BrowserWire.decode(BrowserWire.JSON.self, from: JSONEncoder().encode(BrowserCookie($0))) }
         guard try fits(.success(id, .array(list))) else {
             try? await run.instance.forgetSignin()

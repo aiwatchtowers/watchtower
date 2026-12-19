@@ -46,6 +46,17 @@ enum BrowserDomain {
         return domains.contains { !$0.isEmpty && (host == $0 || host.hasSuffix("." + $0)) }
     }
 
+    /// Go's `cookieFor`: whether a cookie goes to a host of `domains` or under one. A
+    /// parent's goes there only when it is a domain cookie (".example.com"), and never
+    /// one of a public suffix.
+    static func takesCookie(_ cookieDomain: String, in domains: [String]) -> Bool {
+        let isHostOnly = !cookieDomain.hasPrefix(".")
+        guard let host = key(isHostOnly ? cookieDomain : String(cookieDomain.dropFirst())) else { return false }
+        if allowed(host, in: domains) { return true }
+        guard !isHostOnly, let parent = normalized(host) else { return false }
+        return domains.contains { $0.hasSuffix("." + parent) }
+    }
+
     private static func isHostByte(_ byte: UInt8) -> Bool {
         switch byte {
         case UInt8(ascii: "a")...UInt8(ascii: "z"), UInt8(ascii: "0")...UInt8(ascii: "9"),

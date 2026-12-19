@@ -18,7 +18,12 @@ import WebKit
 final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
     /// Who started a navigation of the main frame. A server redirect belongs to
     /// whoever started what it redirects.
-    enum Starter { case owner, agent, page }
+    enum Starter {
+        case owner, agent, page
+        /// The load of the page the owner signs in on, with its redirects. Like a page's,
+        /// but a host its server sends him to is offered to him.
+        case signin
+    }
 
     /// Whether a server redirected here, as far as WebKit tells.
     enum Redirect { case yes, no, unknown }
@@ -131,7 +136,8 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
     }
 
     /// How often the owner went to another page in this one: a link or a new window right
-    /// after he pressed something. Not a redirect, nor a move within the page.
+    /// after he pressed something. A link to another part of the page counts as well. Not
+    /// a redirect, nor what a script does to the part after "#".
     private(set) var ownerMoves = 0
 
     /// How often the end of a sign-in took the page away: that is no crash.
@@ -528,13 +534,13 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
     /// Whom a navigation belongs to that nobody is seen to have started.
     private var pageStarter: Starter { agentActs || isAgentTouched ? .agent : .page }
 
-    private static func isWeb(_ url: URL) -> Bool { url.scheme == "https" || url.scheme == "http" }
+    static func isWeb(_ url: URL) -> Bool { ["https", "http"].contains(url.scheme?.lowercased()) }
 
     /// Whether `url` names a port that is not its scheme's own. WebKit drops that
     /// one from an address, but `load` gets it as it was written.
     private static func hasOtherPort(_ url: URL) -> Bool {
         guard let port = url.port else { return false }
-        return port != (url.scheme == "https" ? 443 : 80)
+        return port != (url.scheme?.lowercased() == "https" ? 443 : 80)
     }
 
     private func allows(_ url: URL, for starter: Starter) -> Bool {
@@ -585,13 +591,15 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
             }
             return true
         }
-        refuse(url, startedBy: starter, from: from, in: isWindow ? nil : view)
+        refuse(url, startedBy: starter, from: from, in: isWindow ? nil : view, isRedirect: redirect(action) == .yes)
         return false
     }
 
-    /// His also where an agent's script ran: nobody else pressed anything.
+    /// His also where an agent's script ran: nobody else pressed anything. Within the page
+    /// only a link is: a script that changes the part after "#" does it at any time.
     private func countOwnerMove(_ action: WKNavigationAction, _ course: Course, isAsked: Bool) {
-        if !isAsked, course != .move, redirect(action) != .yes, isAfterGesture(clock()) { ownerMoves += 1 }
+        let isLink = action.navigationType == .linkActivated
+        if !isAsked, course != .move || isLink, redirect(action) != .yes, isAfterGesture(clock()) { ownerMoves += 1 }
     }
 
     private enum Course { case load, move, unclear }
@@ -619,19 +627,22 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
         if coming?.course == .unclear { coming?.course = .move }
     }
 
-    private func refuse(_ url: URL, startedBy starter: Starter, from: URL?, in view: WKWebView?) {
+    /// Shows that `url` may not open, and offers the host to the owner when he asked for
+    /// it, or when the server did that the page of his sign-in was asked from.
+    private func refuse(_ url: URL, startedBy starter: Starter, from: URL?, in view: WKWebView?, isRedirect: Bool = false) {
         if let view {
             showBlocked(url, in: view)
         } else {
             loads.refusedWindows += 1
             loads.refusedWindow = url
         }
-        guard starter == .owner, Self.isWeb(url), !Self.hasOtherPort(url),
+        let isSignins = starter == .signin && isRedirect && signinOpen && view != nil
+        guard starter == .owner || isSignins, Self.isWeb(url), !Self.hasOtherPort(url),
               let host = url.host(percentEncoded: true).flatMap(BrowserDomain.normalized) else { return }
         // The gesture is used up, also for what it let through and is still on its way.
         ownerGestureAt = nil
-        if asked?.starter == .owner { asked?.starter = .page }
-        if lastMain?.starter == .owner { lastMain?.starter = .page }
+        if let asked, [.owner, .signin].contains(asked.starter) { self.asked?.starter = .page }
+        if let lastMain, [.owner, .signin].contains(lastMain.starter) { self.lastMain?.starter = .page }
         offer = (host, url)
         onOwnerOffGrant?(from.flatMap { $0.host(percentEncoded: true) } ?? "", host)
     }

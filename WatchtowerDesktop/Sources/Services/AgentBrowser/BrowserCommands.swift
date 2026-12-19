@@ -157,7 +157,7 @@ final class BrowserCommands: BrowserCommandHandler {
 
     private static func plain(_ error: Error) -> Failure {
         let failure = BrowserHost.failure(error)
-        return Failure(failure.code, String(failure.message.prefix(2000)))
+        return Failure(failure.code, String(failure.message.prefix(2000)), notRun: failure.notRun)
     }
 
     // MARK: - Answers
@@ -278,7 +278,7 @@ final class BrowserCommands: BrowserCommandHandler {
             return failure
         } catch let late as Failure where late.code == .timeout {
             guard !isOwners, run.boundary.restartPage() else { return failure }
-            return Failure(.timeout, "the page did not answer in time and was loaded again")
+            return Failure(.timeout, "the page did not answer in time and was loaded again", notRun: failure.notRun)
         } catch {
             return failure
         }
@@ -374,8 +374,11 @@ final class BrowserCommands: BrowserCommandHandler {
     private func read(_ args: ReadArguments, _ run: BrowserRun) async throws -> Answer {
         try await page(run)
         let mode = args.mode ?? .outline
+        // What the owner types is his. One that ends meanwhile changes nothing here, and
+        // none opens: `login_open` waits for this command.
+        let hides = run.instance.signin?.state == .open || run.boundary.signinOpen
         var text = try await BrowserPageReader(run: run) { [self] in
-            try await readDocument(mode.rawValue, run, $0, $1)
+            try await readDocument(mode.rawValue, hides: hides, run, $0, $1)
         }.text()
         guard var read = text else { throw Self.noPage }
         text = nil
@@ -394,11 +397,14 @@ final class BrowserCommands: BrowserCommandHandler {
 
     /// The refs of a document go on where those of the one before ended; it starts
     /// anew when it is shown again.
-    private func readDocument(_ mode: String, _ run: BrowserRun, _ frame: WKFrameInfo?, _ limit: Duration?) async throws -> [String: Any]? {
+    private func readDocument(
+        _ mode: String, hides: Bool, _ run: BrowserRun, _ frame: WKFrameInfo?, _ limit: Duration?
+    ) async throws -> [String: Any]? {
         let instance = run.instance
         let page = run.boundary.loads.committed
         let refs = ["page": page, "outline": instance.refs.outline, "aria": instance.refs.aria]
-        let found = try await call("read", [("mode", mode), ("isMain", frame == nil), ("turn", refs)], run, in: frame, limit: limit)
+        let args: [(String, Any)] = [("mode", mode), ("isMain", frame == nil), ("turn", refs), ("hide", hides)]
+        let found = try await call("read", args, run, in: frame, limit: limit)
         guard frame == nil, let given = found?["refs"] as? [String: Any] else { return found }
         instance.refs = (
             page, max(instance.refs.outline, given["outline"] as? Int ?? 0), max(instance.refs.aria, given["aria"] as? Int ?? 0)
@@ -474,11 +480,11 @@ final class BrowserCommands: BrowserCommandHandler {
         var mayMove = false
         switch args.action {
         case .click:
-            try ready(run, page)
+            try ready(run, page, isFirst: true)
             try BrowserInput.click(point, in: run.instance)
             mayMove = !isPlain
         case .type:
-            try ready(run, page)
+            try ready(run, page, isFirst: true)
             try BrowserInput.click(point, in: run.instance)
             try await type(text, args.ref, run, page)
             mayMove = text.contains { BrowserInput.key(for: $0).characters == "\r" }
@@ -509,9 +515,10 @@ final class BrowserCommands: BrowserCommandHandler {
 
     /// Asked right before each event, with nothing to wait for in between: an event
     /// goes to the page its place was worked out on, and within the command's time.
-    private func ready(_ run: BrowserRun, _ page: Int) throws {
+    /// Before the first one the page has noticed nothing of the command.
+    private func ready(_ run: BrowserRun, _ page: Int, isFirst: Bool = false) throws {
         beforeInput()
-        if run.left <= .zero { throw Failure(.timeout, "the time was up before the command acted") }
+        if run.left <= .zero { throw Failure(.timeout, "the time was up before the command acted", notRun: isFirst ? true : nil) }
         try run.check()
         guard run.boundary.loads.committed == page, run.boundary.blockedURL == nil else { throw Self.gone }
     }

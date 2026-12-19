@@ -285,7 +285,9 @@ final class BrowserInstance {
                 if let deadline {
                     Task { [weak self] in
                         try? await Task.sleep(until: deadline, clock: .continuous)
-                        self?.drop(id, BrowserWire.Failure(.timeout, "earlier commands took too long; this one did not run"))
+                        self?.drop(id, BrowserWire.Failure(
+                            .timeout, "earlier commands took too long; this one did not run", notRun: true
+                        ))
                     }
                 }
                 runNext()
@@ -371,7 +373,7 @@ final class BrowserInstance {
     }
 
     private func isAllowed(_ url: URL) -> Bool {
-        guard url.scheme == "https" || url.scheme == "http", let host = url.host() else { return false }
+        guard BrowserBoundary.isWeb(url), let host = url.host() else { return false }
         return grant?.covers(host: host) ?? false
     }
 }

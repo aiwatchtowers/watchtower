@@ -125,7 +125,8 @@ struct BrowserGrantStore: Sendable {
     }
 
     /// Go's `EndBrowserGrantWithdrawingAsk` and `…WithdrawingAction`: the same
-    /// values in the same transaction.
+    /// values in the same transaction, and with them the question of the sign-in in that
+    /// browser.
     private static func end(_ id: Int64, at date: Date, _ db: Database) throws -> Bool {
         try db.execute(
             sql: "UPDATE browser_grants SET ended_at = ? WHERE id = ? AND ended_at IS NULL",
@@ -133,7 +134,7 @@ struct BrowserGrantStore: Sendable {
         )
         guard db.changesCount == 1 else { return false }
         guard let row = try Row.fetchOne(
-            db, sql: "SELECT ask_id, action_id FROM browser_grants WHERE id = ?", arguments: [id]
+            db, sql: "SELECT ask_id, action_id, instance_key FROM browser_grants WHERE id = ?", arguments: [id]
         ) else { return true }
         if let ask: Int64 = row["ask_id"] {
             try db.execute(sql: """
@@ -149,7 +150,39 @@ struct BrowserGrantStore: Sendable {
                 WHERE id = ? AND status = 'pending'
                 """, arguments: [withdrawnCard, now, now, action])
         }
+        try withdrawSignin(of: row["instance_key"], at: date, db)
         return true
+    }
+
+    /// The question of a sign-in names no grant, only its session or chat. It stays
+    /// while another granted browser of the same place is there that it can be about: one
+    /// granted before it was asked. An answer stays as well; what comes first wins.
+    ///
+    /// A deleted session is gone from its questions, so those without one go too.
+    private static func withdrawSignin(of rawKey: String, at date: Date, _ db: Database) throws {
+        let parts = rawKey.split(separator: ":")
+        guard parts.count == 2, let place = Int64(parts[1]) else { return }
+        let isOthers = """
+            EXISTS (SELECT 1 FROM browser_grants WHERE instance_key = :key AND granted_at <> '' AND ended_at IS NULL
+                AND granted_at <= question.created_at)
+            """
+        switch parts[0] {
+        case "session":
+            try db.execute(sql: """
+                UPDATE owner_asks SET status = 'withdrawn', withdrawn_reason = 'agent',
+                    withdrawn_at = strftime('%Y-%m-%dT%H:%M:%SZ','now')
+                WHERE status = 'open' AND (session_id = :place OR session_id IS NULL)
+                    AND id IN (SELECT ask_id FROM browser_sign_ins AS question WHERE NOT \(isOthers))
+                """, arguments: ["place": place, "key": rawKey])
+        case "chat":
+            try db.execute(sql: """
+                UPDATE agent_actions SET status = 'failed', result_json = '', error = :error, applied_at = :now, dismissed_at = :now
+                WHERE id IN (SELECT id FROM agent_actions AS question
+                    WHERE tool = 'browser_signin' AND status = 'pending' AND conversation_id = :place AND NOT \(isOthers))
+                """, arguments: ["error": withdrawnCard, "now": secondStamp(date), "place": place, "key": rawKey])
+        default:
+            break
+        }
     }
 
     static let withdrawnCard = "withdrawn: the browser grant ended before it was answered"
