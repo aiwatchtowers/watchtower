@@ -195,6 +195,18 @@ final class AgentActionCardDecisionTests: XCTestCase {
         XCTAssertFalse(AgentActionCard.watchmanCut(jira))
     }
 
+    /// An artifact edit changes the owner's document: its card follows the same rule, every passage whole or no Approve.
+    func testArtifactEditIsShownWholeOrNotApproved() {
+        let whole = proposal("artifact_edit", complete: true)
+        XCTAssertNil(AgentActionCard.bodyLineLimit(for: whole))
+        XCTAssertEqual(AgentActionCard.pendingApproval(for: whole, editsSlack: false), .plain)
+        let cut = proposal("artifact_edit", complete: false)
+        XCTAssertEqual(AgentActionCard.pendingApproval(for: cut, editsSlack: false), .none)
+        XCTAssertTrue(AgentActionCard.watchmanCut(cut), "the card says why")
+        let row = proposal("artifact_edit", stored: true, complete: true)
+        XCTAssertEqual(AgentActionCard.pendingApproval(for: row, editsSlack: false), .plain)
+    }
+
     func testDismissNoteNamesTheToolsChat() {
         for tool in ChatAgentAction.watchmanTools {
             XCTAssertEqual(AgentActionCard.dismissNote(for: action(tool: tool)), "Ask Watchman to do it again.", tool)

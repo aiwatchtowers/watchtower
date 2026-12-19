@@ -196,11 +196,8 @@ public enum ActionSummaryLines {
         }
     }
 
-    /// The most UTF-8 bytes of one passage an artifact edit's card shows (Go `inboxfeed.artifactPassageBytes`).
-    private static let artifactPassageBytes = 2000
-
     /// A change of an artifact by passages (Go `inboxfeed.artifactEditLines`): each passage's old and new text, a new
-    /// title, the attributes by name. A settled row keeps no text, only the count.
+    /// title, the attributes by name, all whole: the owner approves only what the card shows. A settled row keeps no text, only the count.
     private static func artifactEditSummaryLines(for action: ChatAgentAction) -> [String]? {
         guard action.tool == "artifact_edit" else { return nil }
         let args = action.args
@@ -211,7 +208,7 @@ public enum ActionSummaryLines {
         }
         func line(_ label: String, _ value: Any?) -> String {
             let text = ChatAgentAction.stringValue(value) ?? ""
-            return "\(label): \(text.isEmpty ? "(removed)" : clippedPassage(text))"
+            return "\(label): \(text.isEmpty ? "(removed)" : text)"
         }
         let edits = args["edits"] as? [Any] ?? []
         guard let passages = edits as? [[String: Any]] else { return nil }
@@ -223,19 +220,6 @@ public enum ActionSummaryLines {
         let attributes = args["attributes"] as? [String: Any] ?? [:]
         lines += attributes.keys.sorted().map { line($0, attributes[$0]) }
         return lines.count > 1 ? lines : nil
-    }
-
-    /// Cut on a scalar boundary, as Go's `inboxfeed.Clip` cuts on a rune's.
-    private static func clippedPassage(_ text: String) -> String {
-        guard text.utf8.count > artifactPassageBytes else { return text }
-        var kept = String.UnicodeScalarView()
-        var size = 0
-        for scalar in text.unicodeScalars {
-            size += UTF8.width(scalar)
-            if size > artifactPassageBytes { break }
-            kept.append(scalar)
-        }
-        return String(kept) + "…"
     }
 
     /// A Watchman write's `previous` as one line: the relay's text as is (Go's `chatengine.previousText` rendered

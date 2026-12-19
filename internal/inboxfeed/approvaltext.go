@@ -194,13 +194,10 @@ func summaryLines(tool string, args map[string]any, argsJSON string, result map[
 	return []string{argsJSON}
 }
 
-// artifactPassageBytes is the most of one passage an artifact edit's card
-// shows: up to 50 passages may be in one edit.
-const artifactPassageBytes = 2000
-
 // artifactEditLines are a change of an artifact by passages (tools
 // ArtifactEditTool): each passage's old and new text, a new title, the
-// attributes by name. A settled row keeps no text, only the count
+// attributes by name, all whole: the owner approves only what the card shows.
+// A settled row keeps no text, only the count
 // (ActionSummaryLines.artifactEditSummaryLines).
 func artifactEditLines(tool string, args map[string]any, argOr func(string, string) string) ([]string, bool) {
 	if tool != toolArtifactEdit {
@@ -218,10 +215,6 @@ func artifactEditLines(tool string, args map[string]any, argOr func(string, stri
 		s, _ := stringValue(v)
 		if s == "" {
 			s = "(removed)"
-		}
-		s, cut := Clip(s, artifactPassageBytes)
-		if cut {
-			s += "…"
 		}
 		lines = append(lines, label+": "+s)
 	}

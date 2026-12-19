@@ -19,6 +19,8 @@ import (
 // ArtifactEditTool is the name of the tool NewArtifactEdit makes.
 const ArtifactEditTool = "artifact_edit"
 
+const artifactEditMainOnly = "artifacts can be edited only in a main chat"
+
 type artifactEditArgs struct {
 	Key         string              `json:"key" jsonschema:"artifact key, as in list_chat_artifacts"`
 	BaseVersion int                 `json:"base_version" jsonschema:"the version you read and edit, 1 or more"`
@@ -54,7 +56,8 @@ func NewArtifactEdit() *Tool {
 	return &Tool{
 		Name: ArtifactEditTool,
 		Description: "Change passages, the title or the attributes of an artifact already saved in this chat, without writing it " +
-			"again. Read it first with get_chat_artifact unless you have its current text, and pass that version as " +
+			"again. Works only in a main chat: not in a chat about a target, idea, track or meeting, nor in an editor or " +
+			"tuning chat. Read it first with get_chat_artifact unless you have its current text, and pass that version as " +
 			"base_version. All edits apply or none. Answers the version the change is in and its changed lines. If it " +
 			"says the artifact changed, read it again and repeat.",
 		InputSchema: mustSchema[artifactEditArgs](ArtifactEditTool),
@@ -62,7 +65,29 @@ func NewArtifactEdit() *Tool {
 		NoRetry:     true,
 		// chat_artifacts are not carried by the hand-back journal, so no
 		// writer lease: either host writes its own chats.
-		Surfaces: []string{"main"},
+		// Every full chat mounts main's set (AGENT-04); outside a main chat
+		// the call is refused before a row exists.
+		Surfaces: AllChatSurfaces(),
+		ValidateBinding: func(b Binding, _ json.RawMessage) error {
+			if b.Surface != "main" {
+				return &ValidationError{Msg: artifactEditMainOnly}
+			}
+			return nil
+		},
+		// Chats about an idea, a track or a meeting run on the main surface
+		// too. Not in Scope: Apply runs that again, and its refusal would
+		// leave the failed row waiting for the owner. Execute checks the
+		// context in its own transaction.
+		NormalizeBound: func(ctx context.Context, d *db.DB, args json.RawMessage, b Binding) (json.RawMessage, error) {
+			answer, err := db.ReadChatAnswer(ctx, d, b.ConversationID, b.TurnID)
+			if err != nil {
+				return nil, err
+			}
+			if answer != nil && answer.ContextType != "" {
+				return nil, &ValidationError{Msg: artifactEditMainOnly}
+			}
+			return args, nil
+		},
 		Validate: func(_ context.Context, _ *db.DB, raw json.RawMessage) error {
 			var a artifactEditArgs
 			if err := decodeStrict(raw, &a); err != nil {
@@ -149,7 +174,7 @@ func editChatArtifact(ctx context.Context, tx *sql.Tx, conv int64, turn string, 
 	case answer == nil:
 		return nil, errors.New("the chat was deleted")
 	case answer.ContextType != "":
-		return nil, errors.New("artifacts can be edited only in a main chat")
+		return nil, errors.New(artifactEditMainOnly)
 	case answer.MessageID == 0:
 		return nil, errors.New("the chat or the answer was deleted")
 	}

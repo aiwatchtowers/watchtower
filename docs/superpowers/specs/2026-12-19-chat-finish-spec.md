@@ -110,7 +110,7 @@ One implementation, in `internal/db/chat_artifacts.go`, because `internal/tools`
 
 ## 3. Part A — the tool
 
-`internal/tools/artifact_edit.go`, `NewArtifactEdit()`. Surface `main` only; `External: false`; `NoRetry: true`; refused for a conversation with a context type, through the existing `boundConversation`.
+`internal/tools/artifact_edit.go`, `NewArtifactEdit()`. Listed on `tools.AllChatSurfaces()`, because every full chat surface mounts main's set (AGENT-04); `External: false`; `NoRetry: true`. It works in a main chat only: on another surface, or in a conversation with a context type, the call is refused before an `agent_actions` row exists ("artifacts can be edited only in a main chat"), so no owner is asked to approve an edit that would fail. `Execute` checks the context type again in its transaction. The trust seed stays `main` only. The tool's description says where it works.
 
 Input: `key` (string), `base_version` (integer ≥ 1), `edits` (0–50 of `{old_text, new_text}`, `old_text` not empty), `title` (optional), `attributes` (optional string map). Unknown fields are refused.
 

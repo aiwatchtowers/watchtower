@@ -185,9 +185,9 @@ public struct AgentActionCard: View {
     }
 
     /// How far one body line runs. A payload's raw args can run to 4000 characters: bounded, as the phone's card always
-    /// was, but for a Watchman proposal, approved word for word.
+    /// was, but for a tool approved word for word (`wholeTextTools`).
     static func bodyLineLimit(for action: ChatAgentAction) -> Int? {
-        action.argsStored || ChatAgentAction.watchmanTools.contains(action.tool) ? nil : payloadLineLimit
+        action.argsStored || ChatAgentAction.wholeTextTools.contains(action.tool) ? nil : payloadLineLimit
     }
 
     static let payloadLineLimit = 12

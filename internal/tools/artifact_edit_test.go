@@ -381,12 +381,35 @@ func TestArtifactEdit_InputSchema(t *testing.T) {
 	assert.Zero(t, n)
 }
 
+// Every full chat lists the tool (AGENT-04), and only a main chat may use it:
+// elsewhere the call is refused with no row, so no owner is asked to approve
+// an edit that would fail.
 func TestArtifactEdit_OtherSurfaces(t *testing.T) {
+	const refusal = "artifacts can be edited only in a main chat"
 	e := newArtifactEditEnv(t, openDB(t))
-	for _, surface := range []string{"target", "inbox", SurfaceInboxTuning, AutomationSurface, AutomationEditorSurface, SurfaceWatchman, WorkbenchSurface} {
+	noRow := func(t *testing.T, b Binding) {
+		t.Helper()
+		_, err := e.reg.Propose(context.Background(), ArtifactEditTool, json.RawMessage(passageArgs(3, "two", "TWO")), b)
+		var refused *ValidationError
+		if assert.ErrorAs(t, err, &refused) {
+			assert.Equal(t, refusal, refused.Error())
+		}
+		var rows int
+		require.NoError(t, e.db.QueryRow(`SELECT COUNT(*) FROM agent_actions`).Scan(&rows))
+		assert.Zero(t, rows)
+		e.exec(t, `DELETE FROM agent_actions`)
+	}
+	for _, surface := range []string{"target", AutomationEditorSurface, SurfaceInboxTuning} {
+		t.Run(surface, func(t *testing.T) {
+			assert.Len(t, e.reg.List(surface), 1)
+			b := e.binding()
+			b.Surface = surface
+			noRow(t, b)
+		})
+	}
+	for _, surface := range []string{SurfaceWatchman, "reaction", InboxSurface, WorkbenchSurface, AutomationSurface} {
 		assert.Empty(t, e.reg.List(surface), surface)
 	}
-	assert.Len(t, e.reg.List("main"), 1)
 
 	raw, err := os.ReadFile(filepath.Join("testdata", "history_unreadable_context_types.json"))
 	require.NoError(t, err)
@@ -395,10 +418,29 @@ func TestArtifactEdit_OtherSurfaces(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(raw, &fixture))
 	require.NotEmpty(t, fixture.ContextTypes)
-	for _, ct := range append(fixture.ContextTypes, "idea", "target") {
-		e.exec(t, `UPDATE chat_conversations SET context_type = ?, context_id = '1' WHERE id = ?`, ct, e.conv)
-		e.refused(t, passageArgs(3, "two", "TWO"), "artifacts can be edited only in a main chat")
+	for _, trust := range []Trust{TrustExecute, TrustAsk} {
+		require.NoError(t, e.reg.SetTrust(ArtifactEditTool, "main", trust))
+		for _, ct := range append(fixture.ContextTypes, "idea", "target", "track", "meeting") {
+			t.Run(string(trust)+"/"+ct, func(t *testing.T) {
+				e.exec(t, `UPDATE chat_conversations SET context_type = ?, context_id = '1' WHERE id = ?`, ct, e.conv)
+				noRow(t, e.binding())
+			})
+		}
 	}
+	assert.Len(t, e.versions(t), 1)
+}
+
+// The transaction checks the chat again: an edit proposed in a main chat and
+// approved after the chat got a context is settled, not written.
+func TestArtifactEdit_ContextSetBeforeApply(t *testing.T) {
+	e := newArtifactEditEnv(t, openDB(t))
+	id := e.approved(t, passageArgs(3, "two", "TWO"))
+	e.exec(t, `UPDATE chat_conversations SET context_type = 'idea', context_id = '1' WHERE id = ?`, e.conv)
+	row, err := e.reg.Apply(context.Background(), id)
+	require.NoError(t, err)
+	assert.Equal(t, "failed", row.Status)
+	assert.NotEmpty(t, row.DismissedAt)
+	assert.Equal(t, "artifacts can be edited only in a main chat", row.Error)
 	assert.Len(t, e.versions(t), 1)
 }
 

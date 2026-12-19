@@ -47,9 +47,10 @@ extension AgentActionCard {
         return ConfluenceEdit.canApprove(action) ? .plain : .none
     }
 
-    /// A Watchman proposal whose args did not reach this device whole: the digest would pin words the owner never saw.
+    /// A proposal approved word for word (Watchman's, an artifact edit) whose args did not reach this device
+    /// whole: the digest would pin words the owner never saw.
     static func watchmanCut(_ action: ChatAgentAction) -> Bool {
-        ChatAgentAction.watchmanTools.contains(action.tool) && !action.argsStored && !action.argsComplete
+        ChatAgentAction.wholeTextTools.contains(action.tool) && !action.argsStored && !action.argsComplete
     }
 
     public static func settledOffer(for action: ChatAgentAction) -> SettledOffer {
