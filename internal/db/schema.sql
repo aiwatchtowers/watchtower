@@ -2179,6 +2179,18 @@ CREATE INDEX IF NOT EXISTS idx_agent_actions_status ON agent_actions(status);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_actions_open_context ON agent_actions(context_type, context_id)
     WHERE context_type = 'automation_output' AND status IN ('pending','approved','executing');
 CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_actions_host_origin ON agent_actions(host, origin_id);
+-- A settled artifact_edit row keeps no text (00247): the artifact's version
+-- holds it. A rebuild of agent_actions recreates the trigger.
+CREATE TRIGGER IF NOT EXISTS agent_actions_artifact_edit_settled
+AFTER UPDATE OF status ON agent_actions
+WHEN NEW.tool = 'artifact_edit' AND NEW.status IN ('applied','failed','rejected') AND json_valid(NEW.args_json)
+BEGIN
+    UPDATE agent_actions SET args_json = json_object(
+        'key', json_extract(NEW.args_json, '$.key'),
+        'base_version', json_extract(NEW.args_json, '$.base_version'),
+        'edit_count', COALESCE(json_array_length(NEW.args_json, '$.edits'), json_extract(NEW.args_json, '$.edit_count'), 0)
+    ) WHERE id = NEW.id;
+END;
 
 -- Owner's standing trust per (tool, chat surface) (migration 00112): no row
 -- = ask; an execute on one surface (e.g. reaction) never covers another.
@@ -2584,6 +2596,8 @@ CREATE TABLE IF NOT EXISTS chat_artifacts (
     meta_json       TEXT NOT NULL DEFAULT '{}',
     edited          INTEGER NOT NULL DEFAULT 0,
     created_at      REAL NOT NULL,
+    edit_passages   INTEGER,  -- passages artifact_edit changed; NULL = not made by it (00247)
+    edit_request    TEXT,     -- sha256 of the last edit's arguments; NULL as above
     UNIQUE(conversation_id, artifact_key, version)
 );
 

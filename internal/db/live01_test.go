@@ -178,7 +178,13 @@ var displayOnlyReadersAt = map[string]string{
 	"db/chat_tree.go:pathOfTree":         "ids only: the effective path's bounds and the tail's first row",
 	"db/chat.go:watchmanChatPath":        "ActiveChatPath for a Watchman chat (its effective path): the chat engine's own history for its next turn",
 	"db/orchestrator.go:sweptConsolesTx": "ids only: the console chats the retention sweep touches",
-	"db/chat_tree.go:ChatLeafUnderTx":    "ids only: whether a Watchman chat's leaf is still under the row a turn was composed from (branch_moved)",
+	// An artifact's current version (chat finish): the artifact reads need the
+	// visible branch, never the messages on it.
+	"db/chat.go:activeBranchLeaf":                 "SQL fragment of the chat engine's own branch walk (activeBranchCTE, conversationBranchCTE); ids only",
+	"db/chat.go:activeBranchWalk":                 "SQL fragment of the chat engine's own branch walk (activeBranchCTE, conversationBranchCTE); ids only",
+	"db/chat_artifacts.go:visibleArtifacts":       "SQL fragment of CurrentChatArtifacts and CurrentChatArtifact: which artifact versions' messages are on the visible branch; message ids only, no message text. The chat's tools and feed hand a chat its own artifacts and store nothing",
+	"db/chat_artifacts.go:MessageOnVisibleBranch": "whether a message id is on its chat's visible branch; no text",
+	"db/chat_tree.go:ChatLeafUnderTx":             "ids only: whether a Watchman chat's leaf is still under the row a turn was composed from (branch_moved)",
 	// internal/hub chat_answer push: ids, status and the conversation title only.
 	"hub/chat_turn_watch.go:send":           "the chat_answer push reads a conversation title, never message text into a store",
 	"hub/chat_turn_watch.go:pendingActions": "the chat_answer push: pending action ids of main chats, no text",
