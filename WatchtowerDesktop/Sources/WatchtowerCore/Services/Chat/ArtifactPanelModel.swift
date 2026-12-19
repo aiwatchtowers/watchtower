@@ -41,6 +41,10 @@ package final class ArtifactPanelModel {
     /// The artifact changed under the open edit (another version, or the base's own text). Save then says so and stays
     /// the owner's choice: their text is written over the edit's base and becomes the next version, both are kept.
     package private(set) var editConflict: ArtifactEditConflict?
+    /// The text of the version the warning names, as last read and as the owner knows it: the warning reads the same when
+    /// that version is changed once more.
+    @ObservationIgnored private var conflictContent: String?
+    @ObservationIgnored private var knownConflictContent: String?
     /// The owner looks at the new version while their unsaved text waits in `editText`.
     package private(set) var isViewingOverDraft = false
     /// An edit is being written (board #670): Save waits for it.
@@ -50,13 +54,13 @@ package final class ArtifactPanelModel {
     /// The version the owner's last save stored, until a read finds it among the visible ones.
     @ObservationIgnored private var savedVersion: Int?
     /// The owner's last save that ended in an error, until a read tells whether it was stored after all.
-    @ObservationIgnored private var unconfirmedSave: UnconfirmedSave?
+    private var unconfirmedSave: UnconfirmedSave?
+    /// The open edit is not saved, though the owner pressed Save: until a save lands, is found stored, or Cancel.
+    package var hasFailedSave: Bool { isEditing && unconfirmedSave != nil }
     package private(set) var errorMessage: String?
     /// Why the open edit's last save failed: said after every read until the next Save or the edit's end, also when the
     /// panel left the screen and came back.
     @ObservationIgnored private var saveError: String?
-    /// The save of an edit still open ended in an error (`KeptArtifactEdits`).
-    @ObservationIgnored var onSaveFailed: (() -> Void)?
     /// The turn that last ended here, until another draft is streamed or the panel leaves the screen.
     @ObservationIgnored private var endedTurn: EndedTurn?
     package var endedMessageID: Int64? { endedTurn?.messageID }
@@ -70,7 +74,7 @@ package final class ArtifactPanelModel {
     }
 
     /// The artifact's title as last stored.
-    var title: String {
+    package var title: String {
         versions.last.flatMap { $0.title.isEmpty ? nil : $0.title } ?? key
     }
     /// The comments on this key, found on the versions of the visible branch.
@@ -127,7 +131,7 @@ package final class ArtifactPanelModel {
     private func updateEditConflict() {
         guard !isSavingEdit else { return }
         guard var base = editBase else {
-            editConflict = nil
+            setConflict(nil)
             return
         }
         if base.id == nil, let saved = versions.first(where: { $0.version == base.version }) {
@@ -136,12 +140,20 @@ package final class ArtifactPanelModel {
             editBase = base
         }
         if let last = versions.last, last.version > base.highestVersion {
-            editConflict = .newVersion(last.version)
+            setConflict(.newVersion(last.version), content: last.content)
         } else if let row = versions.first(where: { $0.id == base.id }), row.content != base.storedContent {
-            editConflict = .changedInPlace(row.version)
+            setConflict(.changedInPlace(row.version), content: row.content)
         } else {
-            editConflict = nil
+            setConflict(nil)
         }
+    }
+
+    /// Another warning is one the owner sees; the same one over another text is not.
+    private func setConflict(_ conflict: ArtifactEditConflict?, content: String? = nil) {
+        conflictContent = content
+        guard conflict != editConflict else { return }
+        editConflict = conflict
+        knownConflictContent = content
     }
 
     /// A save whose reply was lost (the host closed) may be stored: the owner's text as the latest version, or as a
@@ -353,7 +365,7 @@ package final class ArtifactPanelModel {
         isViewingOverDraft = false
         editText = ""
         editBase = nil
-        editConflict = nil
+        setConflict(nil)
         unconfirmedSave = nil
         saveError = nil
     }
@@ -363,10 +375,12 @@ package final class ArtifactPanelModel {
         guard isEditing, let editConflict else { return }
         selectedVersion = editConflict.version == versions.last?.version ? nil : editConflict.version
         isViewingOverDraft = true
+        knownConflictContent = conflictContent
     }
 
     package func backToEdit() {
         isViewingOverDraft = false
+        knownConflictContent = conflictContent
     }
 
     /// Stores the edit as a new version (the engine writes it, on the branch
@@ -376,8 +390,9 @@ package final class ArtifactPanelModel {
     /// over the new version with that text, also when that version is on an
     /// answer no longer shown (`savedElsewhere`). A save that ended in an
     /// error may be stored (`adoptUnconfirmedSave`): it is read for before
-    /// anything is written again, and a change that read is the first to find
-    /// stops the save with its warning.
+    /// anything is written again, and a change the owner does not know of yet
+    /// stops the save: with its warning, or with a line when the version the
+    /// warning names was changed once more.
     package func saveEdit() async {
         guard isEditing, !isSavingEdit else { return }
         saveError = nil
@@ -385,6 +400,12 @@ package final class ArtifactPanelModel {
             let known = editConflict
             reload()
             guard errorMessage == nil, isEditing, editConflict == nil || editConflict == known else { return }
+            if let editConflict, conflictContent != knownConflictContent {
+                knownConflictContent = conflictContent
+                saveError = "v\(editConflict.version) was changed again. Save once more to keep your text."
+                errorMessage = saveError
+                return
+            }
         }
         guard let base = editBase else { return }
         let text = editText
@@ -395,6 +416,7 @@ package final class ArtifactPanelModel {
         }
         let after = max(highestVersion ?? 0, base.highestVersion)
         unconfirmedSave = nil
+        knownConflictContent = conflictContent
         isSavingEdit = true
         do {
             let stored = try await writer.edit(conversationID: conversationID, key: key, version: base.version, content: text)
@@ -416,7 +438,6 @@ package final class ArtifactPanelModel {
             errorMessage = "Could not save the edit: \(error.localizedDescription)"
             guard isEditing else { return }
             saveError = errorMessage
-            onSaveFailed?()
         }
     }
 

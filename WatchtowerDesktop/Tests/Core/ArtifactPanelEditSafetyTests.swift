@@ -203,6 +203,49 @@ final class ArtifactPanelEditSafetyTests: XCTestCase {
         XCTAssertEqual(try contents(), ["one", "two", "mine"])
     }
 
+    /// The version under the warning changed once more since the failed save: the warning reads the same, so the retry
+    /// says it and stops, whether its own read or an earlier one found it.
+    func testARetryStopsAtAVersionChangedOnceMore() async throws {
+        for readBefore in [false, true] {
+            try await dbQueue.write { try $0.execute(sql: "DELETE FROM chat_artifacts") }
+            let model = try editing("mine", over: "one")
+            try store("one, changed", answer: 0)
+            model.reload()
+            XCTAssertEqual(model.editConflict, .changedInPlace(1))
+            writer.beforeWrite = { throw Lost() }
+            await model.saveEdit()
+            writer.beforeWrite = nil
+            try store("one, changed twice", answer: 0)
+            if readBefore { model.reload() }
+            await model.saveEdit()
+            XCTAssertEqual(try contents(), ["one, changed twice"], "read before: \(readBefore)")
+            XCTAssertEqual(model.editText, "mine")
+            let told = "v1 was changed again. Save once more to keep your text."
+            XCTAssertEqual(model.errorMessage, told)
+            model.reload()
+            XCTAssertEqual(model.errorMessage, told, "until the next Save")
+            await model.saveEdit()
+            XCTAssertEqual(try contents(), ["one, changed twice", "mine"])
+            XCTAssertFalse(model.isEditing)
+        }
+    }
+
+    /// A change the owner has looked at ("See v2") does not stop the retry.
+    func testARetryOverAChangeLookedAtWrites() async throws {
+        let model = try editing("mine", over: "one")
+        try store("two", answer: 1)
+        model.reload()
+        writer.beforeWrite = { throw Lost() }
+        await model.saveEdit()
+        writer.beforeWrite = nil
+        try store("two, changed", answer: 1)
+        model.reload()
+        model.viewNewVersion()
+        model.backToEdit()
+        await model.saveEdit()
+        XCTAssertEqual(try contents(), ["one", "two, changed", "mine"])
+    }
+
     /// The fake keeps the engine's rule (`TestEditArtifact_SameText`).
     func testTheBasesOwnTextIsAVersionOnlyOverANewerOne() async throws {
         try store("one", answer: 0)

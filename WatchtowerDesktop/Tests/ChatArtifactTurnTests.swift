@@ -149,6 +149,67 @@ final class ChatArtifactTurnTests: XCTestCase {
         XCTAssertEqual(vm.artifactPanel?.displayed?.content, "two")
     }
 
+    // MARK: - With no view at all
+
+    /// The expanded inspector takes the thread view away: the models alone bring the panel every change.
+    func testTheDraftGrowsWithNoThreadView() {
+        vm.conversation.store.apply(lease("t1"))
+        vm.conversation.store.apply(running())
+        vm.toggleInspectorExpanded()
+        XCTAssertTrue(vm.isInspectorExpanded)
+        vm.conversation.store.apply(running(Self.half + " and more"))
+        XCTAssertEqual(vm.artifactPanel?.liveDraft?.content, "Half and more")
+        vm.conversation.store.apply(ended(ChatMessageStatus.error))
+        XCTAssertEqual(vm.artifactPanel?.turnNote, .failedOver(kept: 1, next: 2))
+    }
+
+    /// An approved action wrote a version: the panel reads its rows when the action's row changes, also under a running reply.
+    func testAChangedActionRowReachesThePanelWithNoThreadView() throws {
+        for isRunning in [false, true] {
+            if isRunning {
+                vm.conversation.store.apply(lease("t1"))
+                vm.conversation.store.apply(running("On it"))
+            }
+            vm.openArtifact(key: "plan")
+            try store(isRunning ? "three" : "two", by: isRunning ? reply : first)
+            try insertAction()
+            vm.actionFeed.refresh()
+            XCTAssertEqual(vm.artifactPanel?.versions.last?.content, isRunning ? "three" : "two")
+        }
+    }
+
+    /// The thread view tells of the same change again: nothing is read for it.
+    func testAChangeToldTwiceIsTakenOnce() throws {
+        vm.openArtifact(key: "plan")
+        vm.conversation.store.apply(.messageUpsert(message(first, "Done, really")))
+        try store("two", by: first)
+        vm.feedChanged()
+        XCTAssertEqual(vm.artifactPanel?.versions.last?.content, "one")
+    }
+
+    func testNothingOfTheChatLeftArrives() throws {
+        try insertAction()
+        vm.actionFeed.refresh()
+        let left = vm.conversation
+        vm.showLanding()
+        XCTAssertTrue(vm.actionFeed.rows.isEmpty)
+        vm.actionFeed.refresh()
+        XCTAssertTrue(vm.actionFeed.rows.isEmpty, "its actions are no longer read")
+        let other = try pool.write { try TestDatabase.insertChatConversation($0) }
+        vm.select(conversationID: other)
+        vm.openArtifact(key: "plan")
+        let panel = vm.artifactPanel
+        left.store.apply(lease("t1"))
+        left.store.apply(running())
+        XCTAssertTrue(vm.artifactPanel === panel)
+        XCTAssertNil(panel?.liveDraft)
+        XCTAssertTrue(vm.messages.isEmpty)
+    }
+
+    private func insertAction() throws {
+        _ = try pool.write { try TestDatabase.insertAgentAction($0, conversationID: chat) }
+    }
+
     // MARK: - The whole text of a cut reply
 
     func testTheWholeTextIsReadOnceAndOnlyAfterTheEnd() async throws {

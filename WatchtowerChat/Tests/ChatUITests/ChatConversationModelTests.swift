@@ -79,6 +79,18 @@ final class ChatConversationModelTests: XCTestCase {
         XCTAssertEqual(told, [4, nil, 6])
     }
 
+    /// Every change of the loaded messages is told once, with no view on screen; an event that changes none is not.
+    func testAChangeOfTheMessagesIsTold() {
+        var told: [String] = []
+        conversation.onMessagesChanged = { [weak conversation] in told.append(conversation?.messages.last?.text ?? "") }
+        conversation.store.apply(lease("t1"))
+        conversation.store.apply(.messageUpsert(partial(4)))
+        conversation.store.apply(.messageUpsert(partial(4, "Half and more")))
+        conversation.store.apply(.messageUpsert(partial(4, "Half and more")))
+        conversation.store.apply(lease(nil))
+        XCTAssertEqual(told, [partial(4).text, "Half and more"])
+    }
+
     /// A lease hidden while its heartbeat was late (the Mac slept) comes back with the same turn: the reply runs on.
     func testALeaseThatComesBackKeepsItsReply() {
         showSnapshot([partial(4)], turn: "t1")

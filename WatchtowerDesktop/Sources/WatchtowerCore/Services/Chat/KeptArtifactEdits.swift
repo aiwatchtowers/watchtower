@@ -1,9 +1,11 @@
 import Foundation
+import Observation
 
 /// The open edits of artifact panels that left the screen, one per chat and artifact (memory only): the owner's typed
 /// text goes with Cancel, a save or the deleted chat, never with the panel. The panel's own model is kept, so the text
 /// returns with the version it began from, and a save still running ends in it.
 @MainActor
+@Observable
 package final class KeptArtifactEdits {
     private struct Place: Hashable {
         let conversationID: Int64
@@ -12,9 +14,6 @@ package final class KeptArtifactEdits {
 
     private var panels: [Place: ArtifactPanelModel] = [:]
 
-    /// A kept edit's save ended in an error: its chat and the artifact's title.
-    package var onSaveFailed: ((_ conversationID: Int64, _ title: String) -> Void)?
-
     package init() {}
 
     /// Keeps the edit open in a panel that leaves the screen; a panel without one is let go.
@@ -22,13 +21,21 @@ package final class KeptArtifactEdits {
         panels = panels.filter { $0.value.isEditing }
         guard panel.isEditing else { return }
         panel.leaveScreen()
-        let place = Place(conversationID: panel.conversationID, key: panel.key)
-        panels[place] = panel
-        panel.onSaveFailed = { [weak self, weak panel] in
-            // Not for one opened again (it says so itself) or whose chat was deleted.
-            guard let self, let panel, self.panels[place] === panel else { return }
-            self.onSaveFailed?(place.conversationID, panel.title)
-        }
+        panels[Place(conversationID: panel.conversationID, key: panel.key)] = panel
+    }
+
+    /// A kept edit of the chat whose last save failed, the same one at every look; nil when there is none.
+    package func failedSave(conversationID: Int64) -> ArtifactPanelModel? {
+        failedSaves(conversationID: conversationID).min { $0.key < $1.key }
+    }
+
+    /// Reads those edits' artifacts again: a save whose reply was lost may be stored.
+    package func recheckFailedSaves(conversationID: Int64) {
+        failedSaves(conversationID: conversationID).forEach { $0.reload() }
+    }
+
+    private func failedSaves(conversationID: Int64) -> [ArtifactPanelModel] {
+        panels.values.filter { $0.conversationID == conversationID && $0.hasFailedSave }
     }
 
     /// The panel kept for an artifact, its edit open over what is stored now; nil when nothing was left open.

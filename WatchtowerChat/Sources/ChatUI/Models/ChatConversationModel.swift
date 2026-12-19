@@ -62,6 +62,11 @@ public final class ChatConversationModel {
     @ObservationIgnored private var runningReplyID: Int64?
     /// `runningReply` became another reply, or none: a lease that comes or goes changes it with no message changed.
     @ObservationIgnored public var onRunningReplyChanged: (() -> Void)?
+    /// The loaded messages changed, whatever view shows them.
+    @ObservationIgnored public var onMessagesChanged: (() -> Void)? {
+        didSet { toldMessages = messages }
+    }
+    @ObservationIgnored private var toldMessages: [ChatFeed.Message] = []
     /// An older page loaded, and its `hasMore`: from then on the pages, not the feed, say whether more exists.
     private var earlierPageLoaded = false
     private var earlierHasMore = false
@@ -217,6 +222,7 @@ public final class ChatConversationModel {
     private func watchTurn() {
         store.onApply = { [weak self] in
             self?.followRunningReply()
+            self?.tellMessages()
             self?.onQueueSignal?(.feedChanged)
         }
     }
@@ -239,6 +245,14 @@ public final class ChatConversationModel {
         guard running != runningReplyID else { return }
         runningReplyID = running
         onRunningReplyChanged?()
+    }
+
+    private func tellMessages() {
+        guard let onMessagesChanged else { return }
+        let messages = messages
+        guard messages != toldMessages else { return }
+        toldMessages = messages
+        onMessagesChanged()
     }
 
     private func subscribeFeed() {
@@ -318,6 +332,7 @@ public final class ChatConversationModel {
             report(echo)
             return
         }
+        defer { tellMessages() }
         guard !page.messages.isEmpty else {
             // The message the page was asked before left the active branch (another device switched it): the pages
             // stitched so far belong to the old branch, so they go and the feed's own `hasMore` decides again.

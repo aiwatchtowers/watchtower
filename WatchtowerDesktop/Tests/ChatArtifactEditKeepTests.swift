@@ -203,8 +203,9 @@ final class ChatArtifactEditKeepTests: XCTestCase {
     /// after the feed had the panel read its rows again.
     func testASaveThatFailsAfterTheExitIsTold() async throws {
         try await saveRefused { $0.closeArtifactPanel() }
-        XCTAssertEqual(vm.errorMessage, "Couldn't save your edit of “plan”. Open the artifact to try again.")
+        XCTAssertEqual(vm.errorMessage, Self.unsavedLine)
         vm.openArtifact(key: "plan")
+        XCTAssertNil(vm.errorMessage, "the panel says it now")
         let panel = try XCTUnwrap(vm.artifactPanel)
         XCTAssertEqual(panel.editText, "mine")
         let told = try XCTUnwrap(panel.errorMessage)
@@ -215,10 +216,14 @@ final class ChatArtifactEditKeepTests: XCTestCase {
         await panel.saveEdit()
         XCTAssertNil(panel.errorMessage)
         XCTAssertFalse(panel.isEditing)
+        vm.closeArtifactPanel()
+        XCTAssertNil(vm.errorMessage, "saved")
     }
 
-    /// Another chat, or a page without the chat, is not told of it; the kept edit still is.
-    func testAFailedSaveOfAChatNotOnScreenIsToldInItsPanelOnly() async throws {
+    private static let unsavedLine = "Couldn't save your edit of “plan”. Open the artifact to try again."
+
+    /// Another chat, or a page without the chat, is not told of it; the chat says it once it is back, until the edit ends.
+    func testAFailedSaveOfAChatNotOnScreenIsToldWhenItIsBack() async throws {
         let exits: [@MainActor (ChatViewModel) -> Void] = [
             { [other] in $0.select(conversationID: other) }, { $0.showLanding() }, { $0.openProject(3) }
         ]
@@ -226,13 +231,66 @@ final class ChatArtifactEditKeepTests: XCTestCase {
             try await saveRefused(whileLeavingBy: exit)
             XCTAssertNil(vm.errorMessage)
             vm.select(conversationID: chat)
+            XCTAssertEqual(vm.errorMessage, Self.unsavedLine)
             vm.openArtifact(key: "plan")
             XCTAssertNotNil(vm.artifactPanel?.errorMessage)
             vm.artifactPanel?.cancelEdit()
             vm.artifactPanel?.reload()
             XCTAssertNil(vm.artifactPanel?.errorMessage, "gone with the edit")
             vm.closeArtifactPanel()
+            XCTAssertNil(vm.errorMessage, "cancelled")
         }
+    }
+
+    /// The inspector shows Sources over the panel: the panel lives on, and nobody sees its error.
+    func testAFailedSaveBehindTheSourcesIsTold() async throws {
+        try await saveRefused { $0.openSources(messageID: 1, sources: [ChatSource(kind: "web", title: "a", url: "https://example.com", ref: "")]) }
+        XCTAssertEqual(vm.inspectorMode, .sources)
+        XCTAssertEqual(vm.errorMessage, Self.unsavedLine)
+        vm.openArtifact(key: "plan")
+        XCTAssertNil(vm.errorMessage)
+        XCTAssertNotNil(vm.artifactPanel?.errorMessage)
+        vm.preferredInspectorMode = .sources
+        XCTAssertEqual(vm.errorMessage, Self.unsavedLine)
+        vm.artifactPanel?.cancelEdit()
+        XCTAssertNil(vm.errorMessage)
+    }
+
+    /// The save was stored after all (its reply was lost): a read of the chat finds it, and the line goes.
+    func testAFailedSaveFoundStoredIsNoLongerTold() async throws {
+        try await saveRefused { $0.closeArtifactPanel() }
+        XCTAssertNotNil(vm.errorMessage)
+        try store("plan", "mine", reply: 1)
+        show([message(1)])
+        XCTAssertNil(vm.errorMessage)
+        vm.openArtifact(key: "plan")
+        XCTAssertEqual(vm.artifactPanel?.isEditing, false)
+    }
+
+    /// Left again with its retry stopped by a warning: the text is still not saved. The shell's own error stands beside it,
+    /// and several such edits make one line.
+    func testTheLineStaysWhileAnyFailedSaveIsLeft() async throws {
+        try await saveRefused { $0.closeArtifactPanel() }
+        try store("plan", "two", reply: 1)
+        vm.openArtifact(key: "plan")
+        try store("plan", "two, changed", reply: 1)
+        client.answer = { _ in .applied(.id(3)) }
+        await vm.artifactPanel?.saveEdit()
+        XCTAssertEqual(vm.artifactPanel?.isEditing, true, "stopped")
+        vm.closeArtifactPanel()
+        XCTAssertEqual(vm.errorMessage, Self.unsavedLine)
+        try await saveRefused(of: "mail") { $0.closeArtifactPanel() }
+        XCTAssertEqual(vm.errorMessage?.components(separatedBy: "\n").count, 1)
+        vm.errorMessage = "Other"
+        XCTAssertEqual(vm.errorMessage?.components(separatedBy: "\n").count, 2)
+        vm.errorMessage = nil
+        for key in ["plan", "mail"] {
+            XCTAssertNotNil(vm.errorMessage)
+            vm.openArtifact(key: key)
+            vm.artifactPanel?.cancelEdit()
+            vm.closeArtifactPanel()
+        }
+        XCTAssertNil(vm.errorMessage)
     }
 
     /// Opened again before the save failed: the panel on screen says it, not the chat.
@@ -245,9 +303,11 @@ final class ChatArtifactEditKeepTests: XCTestCase {
         XCTAssertNotNil(vm.artifactPanel?.errorMessage)
     }
 
-    private func saveRefused(whileLeavingBy exit: @escaping @MainActor (ChatViewModel) -> Void) async throws {
+    private func saveRefused(
+        of key: String = "plan", whileLeavingBy exit: @escaping @MainActor (ChatViewModel) -> Void
+    ) async throws {
         client.answer = { _ in .refused(code: "closed", message: "") }
-        try edit("mine")
+        try edit("mine", of: key)
         let panel = try XCTUnwrap(vm.artifactPanel)
         client.beforeAnswer = { [vm] _ in await MainActor.run { vm.map(exit) } }
         await panel.saveEdit()
