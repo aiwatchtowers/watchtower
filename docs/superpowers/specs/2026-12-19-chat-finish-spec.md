@@ -93,12 +93,16 @@ One implementation, in `internal/db/chat_artifacts.go`, because `internal/tools`
 - `editArtifactTx` (the owner's save) refuses no text: the new version takes the base's `message_id` if that message is still on the visible branch, else the current version's, else the base's. So an owner's save is always on the branch they see, also when the branch changed while they typed.
 - Go and Swift share one fixture of trees, `internal/db/testdata/current_artifacts_cases.json`.
 
-**Comments stay with their branch.** The panel re-anchors comments on the last version it lists: a found quote moves the comment to that version, a lost one makes it `outdated` for good. With a list that follows the branch, a look at another answer would spoil the comments of the first one. So a comment takes part only while the version it names (`artifact_version`) is on the visible branch:
+**A comment's place is worked out on read, never stored.** Today every panel reload finds each comment in the last listed version and writes the outcome: found moves `artifact_version` to it, lost sets `outdated` for good. Once the list follows the branch, a look at another answer would write that answer's outcome into comments of the first one, also when the comment was made on a version both answers share. So these writes go away:
 
-- `ArtifactCommentQueries.comments` returns only those. Comments of a hidden branch are not shown, moved or marked, and are back unchanged when the owner returns to their branch.
-- The engine checks the same in its transaction, because the branch may switch between the panel's read and its write. `ArtifactCommentReanchor` does nothing when its target version is not on the visible branch, and skips each comment whose own version is not. `artifactCommentsTextTx` refuses to send a comment of a hidden branch (`ErrInvalid`); it stays open.
-- Within one branch nothing changes: a new version without the quote still makes the comment outdated.
-- A comment made on a version that two answers share moves to the newer version of the branch where it was re-anchored, and from then on is shown there only.
+- `artifact_version` stays the version the comment was made on.
+- A comment is shown while that version is on the visible branch. Otherwise it is hidden and untouched.
+- `ArtifactCommentReanchor.plan` walks the visible versions from the comment's own to the current one, in order. Found in every one: live, highlighted in the current version. Missing in one: shown as outdated **on this branch**. A passage that comes back later therefore still does not re-attach the comment, as today. Rendered texts are cached by version id and content.
+- The panel switches to another answer: the same comment may be outdated there and live here. Nothing was written, so the return shows it as it was.
+- A comment shown as outdated is not sent with the batch. It offers **Delete** if it was never sent and **Resolve** if it was: the rules of the stored status, so the engine's two operations do not change.
+- The operation `comment_reanchor` is removed from the engine, the wire and the Mac's writer; the Mac was its only caller. An older client that still sends it gets "invalid" and loses nothing.
+- Rows already stored as `outdated` stay so; the status stays in the CHECK and no migration is needed.
+- `artifactCommentsTextTx` refuses to send a comment whose version is not on the visible branch (`ErrInvalid`), because the branch may switch between the panel's read and the send. The comment stays open.
 
 **In-place rule.** A write replaces version V instead of adding one only if all hold: V is the highest version of the key in the whole conversation; V belongs to the answer being written; `edited = 0`; no `chat_artifact_comments` row names V; `chat_knowledge_artifacts` does not name V. Otherwise the write is `MAX(version) + 1` over the whole conversation, so numbers stay unique and a branch may skip some.
 
@@ -210,7 +214,8 @@ The owner's typed text is never dropped without Cancel.
 | The tool refuses: no match, moved base, bad result | The row is settled; the Inbox count and the panel's Waiting do not change | A-T17 `TestApproval01_RefusedArtifactEditNeverWaits` |
 | Owner comments on an artifact whose newest version is on another branch | The message names the visible version | A-T18 `TestCommentMessage_CurrentVersionOnBranch` |
 | Branch switched while the owner edits, then Save | The text is the next version on the visible branch | A-T19 `TestEditArtifact_BaseLeftTheBranch`, Swift `ArtifactPanelModelTests.testVersionsFollowTheBranch` |
-| The owner looks at another answer and comes back | Open and sent comments are as they were | A-T20 `TestArtifactCommentReanchor_HiddenBranchUntouched` (also: the branch switched before the write landed; sending a hidden comment is refused), Swift `ArtifactCommentsModelTests.testCommentsComeBackWithTheirBranch` |
+| A comment on a version that two answers share; one answer's next version drops the quote; the owner looks there and comes back | Outdated there, live here; no row changed | A-T20 Swift `ArtifactCommentsModelTests.testCommentIsJudgedPerBranch` (shared version, own version, quote that comes back, open and sent) |
+| The branch switches before comments are sent | The send is refused; the comments stay open | A-T21 `TestArtifactComments_HiddenBranchNotSent` |
 
 ## 5. Part H — stream
 
@@ -420,6 +425,7 @@ Starts from `main` with #3215 in it. If what merged differs from its §9, this s
 | CHAT-02 | Extended: a helper's steps are stored when they start, and never become chat steps. New guards H-T2 and `TestChat02_HelperStepsPersistedOnStart`. Existing guards unchanged |
 | CHAT-04 | Kept: the new argument carries no content |
 | CHAT-05 | Kept. `ArtifactChat05ScanTests` reads the artifact views; the new list and diff views are added to its scan |
+| Comment tests (not inventory guards) | `ArtifactCommentReanchorTests`, `ArtifactCommentsModelTests`, `ArtifactCommentQueriesTests`, `ChatOperationTests` and `ops_mac_test.go` check the removed writes. They change with the code: the same cases (moved, lost, comes back, resolved) are checked on what is shown |
 | CHAT-06 | Kept: no new part kind; `parts.json` unchanged |
 | LIVE-01 | Extended: helper steps mark the chat; settled edit rows hold no text. `TestLIVE01_ReaderList` fails for each new function that names the chat tables, so each joins a list with its reason. Its pattern gains `chat_turn_helper`, which makes it stricter. The new reads are display or the chat's own tool; none feeds a store |
 | AGENT-05 | Kept, not extended. `--force` is still the only way out of `executing`; the sweep changes `args_json` only, never `status`. The entry gets one sentence about it, and the guard `TestAgent05_ScrubStrandedArtifactEditKeepsStatus` |
@@ -444,7 +450,7 @@ Each is mine and can be rejected without changing the rest.
 - An edit's result gives line ranges, not the changed text, so that a permanent action row holds no chat text.
 - A settled `artifact_edit` action keeps only the key, base version and number of edits. The text of an applied edit is in the artifact's versions. The text of a rejected, failed or expired edit is gone for good; to see it again the owner asks the chat.
 - An edit interrupted by a crash keeps its status and loses its text after 10 minutes, so that AGENT-05 does not change.
-- Comments of another answer's versions are hidden until the owner returns to that answer, without a counter that says so.
+- Comments of another answer's versions are hidden until the owner returns to that answer, without a counter that says so. The place of a comment is worked out on read instead of stored.
 - The existing end-of-answer write also respects comments and Keep. This makes a second version in one answer only if the owner commented on or kept the first while the answer was still running. Without it, the text under the owner's comment, or the text they kept, would change silently.
 - A check that the old version already fails does not block an edit.
 - A failed edit card has no Retry; the owner asks again in the chat.
@@ -457,7 +463,7 @@ Each promise above is in one task with its tests. The plan splits them further i
 
 | Task | Content | Depends on | Tests |
 |---|---|---|---|
-| 1 | Migration A, current version functions, in-place rule, every reader moved to it in Go and Swift, comments by branch, sweep of rows left behind (§2) | none | A-T6, A-T7, A-T9 (sweep), A-T16 (trigger), A-T18…A-T20, P-T5's fixture |
+| 1 | Migration A, current version functions, in-place rule, every reader moved to it in Go and Swift, comments by branch, sweep of rows left behind (§2) | none | A-T6, A-T7, A-T9 (sweep), A-T16 (trigger), A-T18…A-T21, P-T5's fixture |
 | 2 | `internal/chatartifact` and the tool (§3) | 1 | A-T1, A-T2, A-T5, A-T8…A-T10, A-T12, A-T15, A-T17 |
 | 3 | End of answer, `StepArgs`, late-approval wake, feed field (§3) | 2 | A-T4, A-T11, A-T13, A-T14, A-T16 (chat step) |
 | 4 | Prompt, read tools' texts, replay lines (§3) | 2 | contract, golden and replay tests |
