@@ -565,8 +565,7 @@ func usedSlackConnector(tx *sql.Tx, messageID int64) (bool, error) {
 	return used, rows.Err()
 }
 
-// saveArtifactVersionTx is ChatArtifactQueries.saveVersion for a non-edit
-// save: the key's highest version in the whole conversation is overwritten in
+// saveArtifactVersionTx saves an artifact of a finished answer: the key's highest version in the whole conversation is overwritten in
 // place while db.CanReplaceChatArtifact allows it for this message (its own,
 // not edited, commented on or kept); anything else is MAX(version)+1. The
 // highest, not the visible branch's current one: the owner may look at

@@ -413,7 +413,50 @@ func TestListChatArtifacts_DescriptionMatchesScope(t *testing.T) {
 			assert.NotContains(t, string(schema), old, tool.Name)
 		}
 	}
+	assert.Contains(t, NewListChatArtifacts().Description, "version count (answers not shown included)")
 	schema, err := json.Marshal(NewGetChatArtifact().InputSchema)
 	require.NoError(t, err)
 	assert.Contains(t, string(schema), "0 = the current one")
+}
+
+// TestGetChatArtifact_OneSnapshot: the version and the count come from one
+// state of the chat while another process adds and removes the artifact.
+func TestGetChatArtifact_OneSnapshot(t *testing.T) {
+	d, err := db.Open(filepath.Join(t.TempDir(), "chat.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = d.Close() })
+	reg := chatHistoryRegistry(t, d)
+	conv, _ := seedChatConversation(t, d, "q", "a")
+	done, stop := make(chan error, 1), make(chan struct{})
+	go func() {
+		for {
+			select {
+			case <-stop:
+				done <- nil
+				return
+			default:
+			}
+			for _, q := range []string{`INSERT INTO chat_artifacts (conversation_id, message_id, artifact_key, version, kind, content, created_at)
+				SELECT conversation_id, MAX(id), 'plan', 1, 'document', 'text', 1 FROM chat_messages WHERE conversation_id = ?`,
+				`DELETE FROM chat_artifacts WHERE conversation_id = ?`} {
+				if _, err := d.Exec(q, conv); err != nil {
+					done <- err
+					return
+				}
+			}
+		}
+	}()
+	for i := range 250 {
+		args := []string{`{"key":"plan"}`, `{"key":"plan","version":1}`}[i%2]
+		out, err := reg.CallRead(context.Background(), "get_chat_artifact", json.RawMessage(args), Binding{Surface: "main", ConversationID: conv})
+		if err != nil {
+			assert.ErrorContains(t, err, "no artifact \"plan\" in this chat")
+			continue
+		}
+		raw, err := json.Marshal(out)
+		require.NoError(t, err)
+		assert.Contains(t, string(raw), `"versions":1`)
+	}
+	close(stop)
+	require.NoError(t, <-done)
 }

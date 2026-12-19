@@ -203,7 +203,7 @@ func NewListChatArtifacts() *Tool {
 	return &Tool{
 		Name: "list_chat_artifacts",
 		Description: "List the artifacts (documents, tables, code, pages, drafts) made in this chat, as the answers now " +
-			"shown have them: the current version of each with its key, kind, title, version count, size and whether the owner edited it, " +
+			"shown have them: the current version of each with its key, kind, title, version count (answers not shown included), size and whether the owner edited it, " +
 			"in the order they last changed (the most recent limit of them). Open one with get_chat_artifact.",
 		InputSchema: mustSchema[listChatArtifactsArgs]("list_chat_artifacts"),
 		Access:      AccessRead,
@@ -330,22 +330,28 @@ func NewGetChatArtifact() *Tool {
 }
 
 // readChatArtifact reads one version of key in conv: 0 is the current one
-// (db.CurrentChatArtifact), a number opens that version on any branch.
+// (db.CurrentChatArtifact), a number opens that version on any branch. The
+// version, its count and the reason it is missing come from one snapshot.
 func readChatArtifact(ctx context.Context, d *db.DB, conv int64, key string, version int) (chatArtifactRow, string, json.RawMessage, error) {
+	tx, err := d.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return chatArtifactRow{}, "", nil, fmt.Errorf("reading chat artifact: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }() // read only
 	if version == 0 {
-		return readCurrentChatArtifact(ctx, d, conv, key)
+		return readCurrentChatArtifact(ctx, tx, conv, key)
 	}
 	var r chatArtifactRow
 	var content, meta string
 	var created float64
-	err := d.QueryRowContext(ctx, `SELECT a.artifact_key, a.kind, a.title, a.version, a.message_id, a.edited,
+	err = tx.QueryRowContext(ctx, `SELECT a.artifact_key, a.kind, a.title, a.version, a.message_id, a.edited,
   a.content, a.meta_json, a.created_at,
   (SELECT COUNT(*) FROM chat_artifacts c WHERE c.conversation_id = a.conversation_id AND c.artifact_key = a.artifact_key)
 FROM chat_artifacts a
 WHERE a.conversation_id = ? AND a.artifact_key = ? AND a.version = ?`, conv, key, version).Scan(
 		&r.Key, &r.Kind, &r.Title, &r.Version, &r.MessageID, &r.Edited, &content, &meta, &created, &r.Versions)
 	if errors.Is(err, sql.ErrNoRows) {
-		return r, "", nil, missingArtifact(ctx, d, conv, key, version)
+		return r, "", nil, missingArtifact(ctx, tx, conv, key, version)
 	}
 	if err != nil {
 		return r, "", nil, fmt.Errorf("reading chat artifact: %w", err)
@@ -355,17 +361,17 @@ WHERE a.conversation_id = ? AND a.artifact_key = ? AND a.version = ?`, conv, key
 	return r, content, artifactMeta(meta), nil
 }
 
-func readCurrentChatArtifact(ctx context.Context, d *db.DB, conv int64, key string) (chatArtifactRow, string, json.RawMessage, error) {
-	a, err := db.CurrentChatArtifact(ctx, d, conv, key)
+func readCurrentChatArtifact(ctx context.Context, q db.ChatQuerier, conv int64, key string) (chatArtifactRow, string, json.RawMessage, error) {
+	a, err := db.CurrentChatArtifact(ctx, q, conv, key)
 	if err != nil {
 		return chatArtifactRow{}, "", nil, err
 	}
 	if a == nil {
-		return chatArtifactRow{}, "", nil, missingArtifact(ctx, d, conv, key, 0)
+		return chatArtifactRow{}, "", nil, missingArtifact(ctx, q, conv, key, 0)
 	}
 	r := chatArtifactRowOf(a.ChatArtifactHead)
 	r.Chars = utf8.RuneCountInString(a.Content)
-	if r.Versions, err = countArtifactVersions(ctx, d, conv, key); err != nil {
+	if r.Versions, err = countArtifactVersions(ctx, q, conv, key); err != nil {
 		return r, "", nil, err
 	}
 	return r, a.Content, artifactMeta(a.MetaJSON), nil
@@ -379,9 +385,9 @@ func artifactMeta(stored string) json.RawMessage {
 }
 
 // countArtifactVersions counts key's versions on every branch of conv.
-func countArtifactVersions(ctx context.Context, d *db.DB, conv int64, key string) (int, error) {
+func countArtifactVersions(ctx context.Context, q db.ChatQuerier, conv int64, key string) (int, error) {
 	var n int
-	if err := d.QueryRowContext(ctx, `SELECT COUNT(*) FROM chat_artifacts WHERE conversation_id = ? AND artifact_key = ?`,
+	if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM chat_artifacts WHERE conversation_id = ? AND artifact_key = ?`,
 		conv, key).Scan(&n); err != nil {
 		return 0, fmt.Errorf("counting chat artifact versions: %w", err)
 	}
@@ -390,8 +396,8 @@ func countArtifactVersions(ctx context.Context, d *db.DB, conv int64, key string
 
 // missingArtifact says what is missing: the key, the version, or (version 0)
 // a version in the answers now shown.
-func missingArtifact(ctx context.Context, d *db.DB, conv int64, key string, version int) error {
-	n, err := countArtifactVersions(ctx, d, conv, key)
+func missingArtifact(ctx context.Context, q db.ChatQuerier, conv int64, key string, version int) error {
+	n, err := countArtifactVersions(ctx, q, conv, key)
 	if err != nil {
 		return err
 	}

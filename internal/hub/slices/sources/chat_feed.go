@@ -70,7 +70,7 @@ func (o *ChatFeedOptions) granted() (bool, error) {
 
 // ChatFeedSource is the `chat_feed` slice, record `chat_feed-<conversation
 // id>`: the watched conversations' last 60 active-branch messages, the
-// latest version of each artifact and the actions of those turns, capped at
+// current version of each artifact on that branch and the actions of those turns, capped at
 // 600 000 bytes (iPhone chat spec §4.6). A feed is published while its
 // watch lasts (open: 5 min, repeated by the phone; prefetch: 2 min) and is
 // read anew on every change the engine reports (OnChange) or the

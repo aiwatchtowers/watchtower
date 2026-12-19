@@ -17,12 +17,10 @@ func (d *Daemon) NeedsApprovalPrimitives() map[string]automations.PrimitiveFunc 
 // phaseApprovalSweep first closes the proposals that no longer wait on the
 // owner (db.CloseStaleAgentActions, board #1237: a Slack send to a disabled
 // or removed workspace, and anything unanswered for db.ApprovalMaxWait),
-// then drops the edited text of the artifact_edit rows a dead process left
-// behind (db.ScrubStrandedArtifactEdits; no status changes), then redraws
-// the Needs approval folder when its artifacts drifted from the
+// then redraws the Needs approval folder when its artifacts drifted from the
 // open approvals (builtin.SweepApprovals): a reminder that came due —
 // REMIND-01 has no flip a hook could see —, an approval whose hook could not
-// enqueue, a closed or deleted one. Apart from those two writes it reads only, and it
+// enqueue, a closed or deleted one. Apart from those closes it reads only, and it
 // fires at most once a cycle; a write, read or enqueue error is logged and
 // the cycle goes on.
 func (d *Daemon) phaseApprovalSweep(ctx context.Context) {
@@ -35,9 +33,6 @@ func (d *Daemon) phaseApprovalSweep(ctx context.Context) {
 	d.logStaleClosed("no answer in 7 days", closed.Expired)
 	if err != nil {
 		d.logger.Printf("approval sweep: closing stale proposals: %v", err)
-	}
-	if _, err := d.db.ScrubStrandedArtifactEdits(now); err != nil {
-		d.logger.Printf("approval sweep: %v", err)
 	}
 	fired, err := builtin.SweepApprovals(ctx, d.db, now, d.wakeAutomationExecutor)
 	switch {

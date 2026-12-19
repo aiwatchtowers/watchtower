@@ -235,7 +235,7 @@ const (
 
 func insertActionRow(t *testing.T, d *DB, tool, args, status, createdAt, decidedAt string) int64 {
 	t.Helper()
-	res, err := d.Exec(`INSERT INTO agent_actions (tool, args_json, status, created_at, decided_at) VALUES (?, ?, ?, ?, ?)`,
+	res, err := d.Exec(`INSERT INTO agent_actions (tool, args_json, status, created_at, decided_at, conversation_id) VALUES (?, ?, ?, ?, ?, 1)`,
 		tool, args, status, createdAt, decidedAt)
 	require.NoError(t, err)
 	id, err := res.LastInsertId()
@@ -297,13 +297,16 @@ func TestAgent05_ScrubStrandedArtifactEditKeepsStatus(t *testing.T) {
 	titleOnly := `{"key":"q4","base_version":3,"title":"secret title"}`
 
 	kept := map[string]int64{
-		"approved, young":              insertActionRow(t, d, "artifact_edit", editArgs, "approved", day, at(young)),
-		"executing, young":             insertActionRow(t, d, "artifact_edit", editArgs, "executing", day, at(young)),
-		"executing, created, young":    insertActionRow(t, d, "artifact_edit", editArgs, "executing", at(young), ""),
-		"pending, waits for the owner": insertActionRow(t, d, "artifact_edit", editArgs, "pending", day, ""),
-		"another tool":                 insertActionRow(t, d, "create_target", editArgs, "executing", day, day),
-		"invalid JSON":                 insertActionRow(t, d, "artifact_edit", `{"edits":`, "executing", day, day),
+		"approved, young":                  insertActionRow(t, d, "artifact_edit", editArgs, "approved", day, at(young)),
+		"executing, young":                 insertActionRow(t, d, "artifact_edit", editArgs, "executing", day, at(young)),
+		"executing, created, young":        insertActionRow(t, d, "artifact_edit", editArgs, "executing", at(young), ""),
+		"pending, waits for the owner":     insertActionRow(t, d, "artifact_edit", editArgs, "pending", day, ""),
+		"another tool":                     insertActionRow(t, d, "create_target", editArgs, "executing", day, day),
+		"no chat: a row the journal ships": insertActionRow(t, d, "artifact_edit", editArgs, "executing", day, day),
+		"invalid JSON":                     insertActionRow(t, d, "artifact_edit", `{"edits":`, "executing", day, day),
 	}
+	_, err := d.Exec(`UPDATE agent_actions SET conversation_id = 0 WHERE id = ?`, kept["no chat: a row the journal ships"])
+	require.NoError(t, err)
 	before := map[string][2]string{}
 	for name, id := range kept {
 		args, status := actionRow(t, d, id)
@@ -377,7 +380,7 @@ func TestMigration00247_UpDownRoundTrip(t *testing.T) {
 	check(true)
 	assert.Equal(t, "main=execute", trust())
 
-	require.NoError(t, gooseDownTo(d.DB, "migrations", 244))
+	require.NoError(t, gooseDownTo(d.DB, "migrations", 246))
 	check(false)
 	assert.Empty(t, trust())
 
@@ -386,6 +389,6 @@ func TestMigration00247_UpDownRoundTrip(t *testing.T) {
 	require.NoError(t, gooseUp(d.DB, "migrations"))
 	check(true)
 	assert.Equal(t, "main=ask", trust(), "the owner's own row is kept on Up")
-	require.NoError(t, gooseDownTo(d.DB, "migrations", 244))
+	require.NoError(t, gooseDownTo(d.DB, "migrations", 246))
 	assert.Equal(t, "main=ask", trust(), "and on Down")
 }

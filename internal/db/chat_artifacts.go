@@ -137,7 +137,9 @@ const StrandedArtifactEditAge = 10 * time.Minute
 // many. No status changes: an executing row is still reclaimed only by
 // `actions apply <id> --force` (AGENT-05). It races only with an edit that
 // comes back after that long: the edit runs on the arguments it already
-// read, and its end reduces the row to the same three fields.
+// read, and its end reduces the row to the same three fields. Only a chat's
+// rows (conversation_id set): the hand-back journal never ships those, so
+// this runs on a host without the writer lease.
 func (db *DB) ScrubStrandedArtifactEdits(now time.Time) (int64, error) {
 	// CASE, not AND: SQLite may read the JSON functions of an AND first, and
 	// they fail the statement on text that is not JSON.
@@ -145,7 +147,7 @@ func (db *DB) ScrubStrandedArtifactEdits(now time.Time) (int64, error) {
 			'key', json_extract(args_json, '$.key'),
 			'base_version', json_extract(args_json, '$.base_version'),
 			'edit_count', COALESCE(json_array_length(args_json, '$.edits'), json_extract(args_json, '$.edit_count'), 0))
-		WHERE tool = 'artifact_edit' AND status IN ('approved','executing')
+		WHERE tool = 'artifact_edit' AND conversation_id != 0 AND status IN ('approved','executing')
 		AND CASE WHEN decided_at != '' THEN decided_at ELSE created_at END <= ?
 		AND CASE WHEN json_valid(args_json) THEN COALESCE(json_type(args_json, '$.edits'),
 			json_type(args_json, '$.title'), json_type(args_json, '$.attributes')) IS NOT NULL ELSE 0 END
