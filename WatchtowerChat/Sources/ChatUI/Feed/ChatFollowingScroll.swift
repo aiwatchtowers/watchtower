@@ -102,6 +102,7 @@ struct ChatFollowingScroll: View {
                             Color.clear.preference(key: ContentFrameKey.self, value: geo.frame(in: .named(Self.scrollSpace)))
                         }
                     )
+                    .bottomAlignedInScroll(follow.anchorsBottom)
                 }
                 .coordinateSpace(name: Self.scrollSpace)
                 .environment(\.chatFeedMeasuresItems, true)
@@ -247,6 +248,12 @@ struct ChatFollowingScroll: View {
     /// spell (`BlankRepairBudget`), and logs each jump (`event=repaired`).
     private func scheduleBlankCheck(proxy: ScrollViewProxy) {
         let blank = isBlankWhileFollowing
+        defer {
+            blankHooks?.repairChecked?(.init(
+                following: box.tracker.following, viewport: box.viewport, items: box.items, blank: blank,
+                pending: box.blankCheck != nil, canRepair: box.blankBudget.canRepair
+            ))
+        }
         box.blankBudget.observe(blank: blank, at: .now)
         guard blank else {
             box.blankCheck?.cancel()

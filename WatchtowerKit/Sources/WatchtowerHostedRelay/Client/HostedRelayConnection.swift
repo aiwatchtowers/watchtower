@@ -70,6 +70,14 @@ public final class HostedRelayConnection: Sendable {
         let generation: Int
         /// Fired when this generation is retired: ends what only waits to keep its writes in order.
         let retired = Latch()
+        /// The zones this socket's subscribe was sent for (`inFlight`) or answered for (`subscribed`). Whoever claims a
+        /// zone here (the connect's subscribes or a `setZones`) sends its one subscribe and owes its marker if the zone is
+        /// still wanted once answered; the other skips it, so a zone is subscribed once a socket.
+        var subscriptions: [String: Subscription] = [:]
+    }
+
+    private enum Subscription {
+        case inFlight, subscribed
     }
 
     /// A request waiting for its answer, on the socket generation it was written to.
@@ -84,6 +92,9 @@ public final class HostedRelayConnection: Sendable {
         let socket: any RelaySocket
         let generation: Int
         let token: String
+        /// The zone set when the socket became live, read in that same step: `serve` subscribes those of them still
+        /// wanted that no `setZones` claimed first (`Live.subscriptions`), so no zone is subscribed twice on it.
+        let zones: [String]
     }
 
     /// A wake's redial in flight, registered in the step that retires the socket it replaces: the reconnect
@@ -111,6 +122,8 @@ public final class HostedRelayConnection: Sendable {
         var pending: [UInt64: Waiter] = [:]
         var runner: Task<Void, Never>?
         var closed = false
+        /// Awaited by `serve` once its socket is live, before the subscribes start (`setAfterLive`).
+        var afterLive: (@Sendable () async -> Void)?
     }
 
     /// Why one connection ended.
@@ -269,11 +282,16 @@ public final class HostedRelayConnection: Sendable {
     /// Replaces the zone set. New zones are subscribed now when connected (one by one, as
     /// after a connect); every connect subscribes the whole set. There is no unsubscribe:
     /// a removed zone stays subscribed on the relay until the next connect, its events unreported.
+    /// A zone added back while its subscription on the live socket still stands is not subscribed again; it is
+    /// owed a record-less `zoneChanged` instead, since the events that came while it was removed went unreported.
+    /// One whose subscribe is still in flight gets the marker that subscribe owes once answered; a zone not wanted
+    /// at that moment gets none.
     public func setZones(_ zones: [String]) async {
         let (added, live) = state.withLock { state in
             let wanted = Self.unique(zones)
             let added = wanted.filter { !state.zones.contains($0) }
             state.zones = wanted
+            for zone in added where state.live?.subscriptions[zone] == .subscribed { buffer.owe(zone) }
             return (added, state.live)
         }
         guard let live, !added.isEmpty else { return }
@@ -361,16 +379,15 @@ public final class HostedRelayConnection: Sendable {
     /// Serves `socket`, then each socket a wake's redial handed over in its place, at once (no `disconnected`, no
     /// backoff); how the last one ended, and the token it was opened with.
     private func serveHandingOver(_ socket: any RelaySocket, token: String) async -> (End, token: String) {
-        guard let generation = attach(socket) else {
+        guard var current = attach(socket, token: token) else {
             await socket.close(code: Self.closeNormal)
             return (.closed, token)
         }
-        var current = Handover(socket: socket, generation: generation, token: token)
-        var end = await serve(current.socket, generation: current.generation)
+        var end = await serve(current)
         while end != .closed, !isClosed, let redial = takeRedial(replacing: current.generation) {
             guard let next = await redial.value() else { return (isClosed ? .closed : .redialNow, current.token) }
             current = next
-            end = await serve(current.socket, generation: current.generation)
+            end = await serve(current)
         }
         return (end, current.token)
     }
@@ -515,11 +532,13 @@ public final class HostedRelayConnection: Sendable {
 
     // MARK: - One connection
 
-    /// Runs one open socket, live as `generation`, until it ends: the reader, the keepalive and the subscribes.
-    private func serve(_ socket: any RelaySocket, generation: Int) async -> End {
+    /// Runs one open socket, live as its generation, until it ends: the reader, the keepalive and the subscribes of
+    /// the zones it went live with.
+    private func serve(_ live: Handover) async -> End {
+        let (socket, generation, zones) = (live.socket, live.generation, live.zones)
         Self.logger.info("relay socket: connected")
         buffer.push(.connected)
-        let zones = state.withLock { $0.zones }
+        if let afterLive = state.withLock({ $0.afterLive }) { await afterLive() }
         return await withTaskGroup(of: End?.self) { group in
             group.addTask { await self.read(socket) }
             group.addTask { await self.keepAlive(socket) }
@@ -756,7 +775,7 @@ public final class HostedRelayConnection: Sendable {
             state.dialNow = false
             state.generation += 1
             state.live = Live(socket: socket, generation: state.generation)
-            return Handover(socket: socket, generation: state.generation, token: token)
+            return Handover(socket: socket, generation: state.generation, token: token, zones: state.zones)
         }
     }
 
@@ -769,11 +788,12 @@ public final class HostedRelayConnection: Sendable {
         }
     }
 
-    /// Subscribes `zones` one at a time. A refused zone is dropped and reported; the others
-    /// are owed a record-less `zoneChanged`. False when a subscribe got no answer in 10 s
+    /// Subscribes `zones` one at a time, each only if still wanted and not yet claimed on this socket
+    /// (`Live.subscriptions`). A refused zone is dropped and reported; the others
+    /// are owed a record-less `zoneChanged`, unless removed meanwhile. False when a subscribe got no answer in 10 s
     /// (or the socket went away): the caller cuts the connection.
     private func subscribe(_ zones: [String], on socket: any RelaySocket, generation: Int) async -> Bool {
-        for zone in zones where wants(zone) {
+        for zone in zones where claim(zone, generation: generation) {
             var request = Relay_V1_Subscribe()
             request.zones = [zone]
             let op = Relay_V1_Request.OneOf_Op.subscribe(request)
@@ -785,9 +805,19 @@ public final class HostedRelayConnection: Sendable {
                     Self.logger.error("relay socket: subscribe \(Self.kind(of: zone), privacy: .public) got no answer")
                     return false
                 }
-                buffer.owe(zone)
+                // In one step with the check: a `setZones` adding the zone back sees either `inFlight` (this owes the
+                // marker) or `subscribed` (it does), never both. An answer of a retired socket owes nothing: the next
+                // socket subscribes every wanted zone again and owes its marker then.
+                state.withLock { state in
+                    guard state.live?.generation == generation else { return }
+                    state.live?.subscriptions[zone] = .subscribed
+                    if state.zones.contains(zone) { buffer.owe(zone) }
+                }
             } catch let error as HostedRelayError where Self.refuses(error) {
-                state.withLock { $0.zones.removeAll { $0 == zone } }
+                state.withLock { state in
+                    state.zones.removeAll { $0 == zone }
+                    if state.live?.generation == generation { state.live?.subscriptions[zone] = nil }
+                }
                 Self.logger.error(
                     "relay socket: subscribe \(Self.kind(of: zone), privacy: .public) refused, \(String(describing: error), privacy: .public)"
                 )
@@ -921,14 +951,25 @@ public final class HostedRelayConnection: Sendable {
         state.withLock { $0.zones.contains(zone) }
     }
 
+    /// Takes the subscribe of `zone` on the live socket of `generation`: true when it is wanted, that socket is still
+    /// live and no one claimed the zone on it before (lock held for the whole check, so two callers never both win).
+    private func claim(_ zone: String, generation: Int) -> Bool {
+        state.withLock { state in
+            guard state.zones.contains(zone), state.live?.generation == generation,
+                  state.live?.subscriptions[zone] == nil else { return false }
+            state.live?.subscriptions[zone] = .inFlight
+            return true
+        }
+    }
+
     /// Makes `socket` the live one; nil once the connection is closed.
-    private func attach(_ socket: any RelaySocket) -> Int? {
+    private func attach(_ socket: any RelaySocket, token: String) -> Handover? {
         state.withLock { state in
             guard !state.closed else { return nil }
             state.dialNow = false
             state.generation += 1
             state.live = Live(socket: socket, generation: state.generation)
-            return state.generation
+            return Handover(socket: socket, generation: state.generation, token: token, zones: state.zones)
         }
     }
 
@@ -958,6 +999,12 @@ public final class HostedRelayConnection: Sendable {
     /// The requests waiting for an answer. Internal for tests.
     var pendingRequests: Int {
         state.withLock { $0.pending.count }
+    }
+
+    /// Runs `hook` each time a socket has gone live, before its subscribes start: a test's `setZones` lands in that
+    /// window. Internal for tests.
+    func setAfterLive(_ hook: (@Sendable () async -> Void)?) {
+        state.withLock { $0.afterLive = hook }
     }
 
     /// The live socket's generation, nil while disconnected. Internal for tests.

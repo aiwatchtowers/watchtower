@@ -91,6 +91,7 @@ struct ChatFeedBlankProbe: ViewModifier {
                 let event = Self.event(from: box.lastTrigger, lastEvent: box.lastEvent, to: trigger)
                 box.lastTrigger = trigger
                 box.lastEvent = event
+                hooks?.started?(event)
                 try? await Task.sleep(for: hooks?.delay ?? Self.delay)
                 guard !Task.isCancelled else { return }
                 check(event)
@@ -109,6 +110,7 @@ struct ChatFeedBlankProbe: ViewModifier {
     }
 
     private func check(_ event: Event) {
+        hooks?.checked?(event)
         // A pane too small to hold a row past the feed's margins (collapsed, or still animating in) is not checked.
         guard box.messageCount > 0, box.viewport.width > 0, box.viewport.height >= Self.minimumViewport else {
             return
@@ -160,6 +162,25 @@ extension View {
 struct ChatFeedBlankHooks {
     var delay: Duration
     var sink: (ChatFeedBlankProbe.Report) -> Void
+    /// A probe check started (its event decided, its wait begun), on the main actor in trigger order.
+    var started: ((ChatFeedBlankProbe.Event) -> Void)?
+    /// A probe check's wait ended and it looked at the feed, whether or not it wrote a report.
+    var checked: ((ChatFeedBlankProbe.Event) -> Void)?
+    /// A repair check (`ChatFollowingScroll`) ended.
+    var repairChecked: ((RepairCheck) -> Void)?
+
+    /// What a repair check saw and left behind.
+    struct RepairCheck {
+        var following: Bool
+        var viewport: CGRect
+        var items: [CGRect]
+        /// The feed is blank and follows: the spell goes on.
+        var blank: Bool
+        /// A repair is pending.
+        var pending: Bool
+        /// The spell's budget has a jump left.
+        var canRepair: Bool
+    }
 }
 
 private struct ChatFeedBlankHooksKey: EnvironmentKey {

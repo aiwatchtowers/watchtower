@@ -150,6 +150,9 @@ assistant a "secretary", is the tell. [5/6]
   scroll step of a lazy stack about four times dearer (`ChatFeedScrollCostTests`). A `ForEach` in a lazy stack yields
   one view per element: an element that yields a varying number of views (an `if` beside the row) makes the stack
   build rows off screen on every step. (#2997) [4]
+- The content of a `.bottomAnchoredScroll()` carries `.bottomAlignedInScroll()`, outermost, so a short chat sits at the
+  bottom. Never a scroll anchor with the `.alignment` role over a lazy stack: on macOS 26 it can lay the content out
+  again and again for seconds with the main thread blocked (`ShortChatLayoutTests`). (#3234)
 
 ### Tests
 

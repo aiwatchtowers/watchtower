@@ -116,6 +116,7 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           RUNNER_STATUS_TOKEN: ${{ secrets.RUNNER_STATUS_TOKEN }}
+          REPO_VISIBILITY: ${{ github.event.repository.visibility }}
         run: bash scripts/ci-pick-runner.sh
 
   # Mirrors ci.yml's swift-test job — keep the two in step (runner, Xcode,

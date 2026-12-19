@@ -108,6 +108,7 @@ struct SessionChatView: View {
             }
             .padding(.horizontal, Spacing.large)
             .padding(.vertical, Spacing.regular)
+            .bottomAlignedInScroll()
         }
         .bottomAnchoredScroll()
     }

@@ -274,15 +274,8 @@ final class FetchCadenceWiringTests: XCTestCase {
         wired.env.setActive(false)
         // A push now queues behind the running fetch: it is answered only because leaving ended that fetch.
         let push = Task { await wired.env.handlePush(inForeground: false) }
-        var answered = false
-        for _ in 0..<20_000 where !answered {
-            answered = wired.remote.depths.count > fetchesBefore
-            await Task.yield()
-        }
-        guard answered else {
-            steps.unpark()
-            return XCTFail("the push waited behind the cancelled fetch")
-        }
+        // The `defer` above lets a parked wake go if this wait fails.
+        try await pollBounded({ wired.remote.depths.count > fetchesBefore }, "the push waited behind the cancelled fetch")
         _ = await push.value
         wired.clock.advance(SessionCadence.foregroundRefetchAfter(role: .active) + 1)
         wired.env.setActive(true)
@@ -429,12 +422,7 @@ final class FetchCadenceWiringTests: XCTestCase {
 
         wired.clock.advance(1)
         wired.env.setActive(true)
-        var fetched = false
-        for _ in 0..<20_000 where !fetched {
-            fetched = wired.remote.fullCount == fullBefore + 1
-            await Task.yield()
-        }
-        XCTAssertTrue(fetched, "the return after a cancelled full fetch read nothing")
+        try await pollBounded({ wired.remote.fullCount == fullBefore + 1 }, "the return after a cancelled full fetch read nothing")
     }
 
     func testAQuickReturnAppliesWhatTheEngineBufferedWithoutFetching() async throws {
