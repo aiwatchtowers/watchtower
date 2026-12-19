@@ -267,6 +267,7 @@ func claudeSessionOptions(w sessionWiring, ext []ai.ExternalMCPServer) chat.Clau
 		Tools:           builtins.Tools,
 		AllowedTools:    ai.AllowedTools(ext) + "," + builtins.PreAllowed,
 		DisallowedTools: ai.WithExternalDisallowed(builtins.Disallowed, ext),
+		ForwardHelpers:  aiSessionFlagSurface == "main",
 		// Claude only: codex/ollama would reject an image/PDF as
 		// attachment_unsupported; their prompt still lists the files.
 		ProjectAttachments: chat.ProjectAttachments(w.project, w.warn),

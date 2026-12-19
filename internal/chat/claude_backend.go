@@ -65,6 +65,11 @@ type ClaudeOptions struct {
 	// built-in that touches files or runs commands never starts without
 	// one (sandboxRequired).
 	Sandbox *ChildSandbox
+	// ForwardHelpers makes the CLI print the lines of a turn's helpers
+	// (sub-agents) too, and keeps every helper inside its turn: the main
+	// chat's warm session only. A CLI that does not know the flag runs
+	// without it (forwardRejected).
+	ForwardHelpers bool
 	// Notice, when set, is the first text of the session's first turn (a
 	// machine without the file sandbox: ai.SandboxlessNotice).
 	Notice string
@@ -201,6 +206,11 @@ type claudeProc struct {
 	// read, an over-long protocol line); exitOutcome turns it into the
 	// turn's failure.
 	readErr atomic.Value
+	// forwards says the child got forwardHelpersFlag, binary is the CLI it
+	// runs, spoke is set at its first stdout line (forwardRejected).
+	forwards bool
+	binary   cliBinary
+	spoke    atomic.Bool
 }
 
 // readError is what claudeProc.readErr holds.
@@ -369,6 +379,9 @@ func claudeArgs(o ClaudeOptions, promptFile, mcpFile string) []string {
 		// denied silently (#2595: every Claude chat child; a session without
 		// a gate denies each request, routeControl).
 		"--permission-prompt-tool", "stdio"}
+	if o.ForwardHelpers {
+		args = append(args, forwardHelpersFlag)
+	}
 	if !o.ClaudeAI.On {
 		// Only the servers in --mcp-config (watchtower + Quick Connections):
 		// never the owner's claude.ai connectors or other auto-loaded servers.
@@ -405,12 +418,22 @@ func claudeArgs(o ClaudeOptions, promptFile, mcpFile string) []string {
 // ClaudeOptions.Env (a later entry of a key wins), all without any of
 // claude.GatedChildEnvDrop (CDPATH, GREP_OPTIONS, MAGIC, POSIXLY_CORRECT),
 // so a leading cd and the programs after it run as the Bash gate read them,
-// and with GIT_OPTIONAL_LOCKS=0 last (git never refreshes .git/index).
+// and with GIT_OPTIONAL_LOCKS=0 last (git never refreshes .git/index). With
+// ForwardHelpers the CLI runs no helper in the background: one that outlived
+// its turn would have no answer to report to, so the owner's own value of
+// that variable loses.
 func claudeEnv(o ClaudeOptions) []string {
 	env := append(os.Environ(), providers.ChildAPIKeyEnv("claude")...)
 	env = append(env, "PATH="+claude.AbsolutePATH(claude.RichPATH()), claude.KeepStartFolderEnv)
 	env = append(env, claudeAIEnv(o.ClaudeAI)...)
-	env = claude.WithoutEnv(append(env, o.Env...), slices.Concat(claude.GatedChildEnvDrop, []string{"GIT_OPTIONAL_LOCKS"}))
+	drop := slices.Concat(claude.GatedChildEnvDrop, []string{"GIT_OPTIONAL_LOCKS"})
+	if o.ForwardHelpers {
+		drop = append(drop, noBackgroundTasksEnv)
+	}
+	env = claude.WithoutEnv(append(env, o.Env...), drop)
+	if o.ForwardHelpers {
+		env = append(env, noBackgroundTasksEnv+"=1")
+	}
 	return append(env, claude.GitNoOptionalLocksEnv)
 }
 
@@ -642,7 +665,13 @@ func (b *claudeBackend) spawnLocked() (*claudeProc, error) {
 		mcpPath = viaFD(b.opts.MCPConfig)
 	}
 	promptPath = viaFD(b.opts.SystemPrompt)
-	name, args := b.opts.Binary, claudeArgs(b.opts, promptPath, mcpPath)
+	opts := b.opts
+	var binary cliBinary
+	if opts.ForwardHelpers {
+		binary = statCLI(opts.Binary)
+		opts.ForwardHelpers = !noForwardFlag.has(binary)
+	}
+	name, args := opts.Binary, claudeArgs(opts, promptPath, mcpPath)
 	sandbox := b.opts.Sandbox
 	if sandbox == nil {
 		sandbox = b.opts.ClaudeAI.Sandbox
@@ -679,6 +708,7 @@ func (b *claudeBackend) spawnLocked() (*claudeProc, error) {
 		events: make(chan Event, 256), exited: make(chan struct{}), outDone: make(chan struct{}),
 		errDone: make(chan struct{}), stop: make(chan struct{}),
 		stderr: &boundedBuffer{limit: 64 << 10},
+		binary: binary, forwards: opts.ForwardHelpers,
 	}
 	go func() {
 		p.exitOK, p.exitState = child.wait()
@@ -756,6 +786,7 @@ func (b *claudeBackend) read(p *claudeProc, r io.ReadCloser) {
 			}
 			return
 		}
+		p.spoke.Store(true)
 		if !b.feedLine(p, line) {
 			return
 		}
@@ -940,19 +971,34 @@ func (b *claudeBackend) attemptTurn(ctx context.Context, c Command, emit func(Ev
 	if err != nil {
 		return outcome{}, err
 	}
-	p, sent, err := b.send(ctx, line)
+	p, out, err := b.exchange(ctx, c.TurnID, line, emit)
+	if err == nil && out.kind == outcomeExited && forwardRejected(p) {
+		// The CLI refused to start and read nothing: the same message goes to
+		// a child without the flag, once (that child cannot refuse it).
+		p, out, err = b.exchange(ctx, c.TurnID, line, emit)
+	}
 	if err != nil {
 		return outcome{}, err
 	}
-	if !sent { // cancelled before the message reached the child
-		emit(Event{Type: EventTurnDone, TurnID: c.TurnID, Status: StatusInterrupted, SessionID: b.currentSession()})
-		return outcome{kind: outcomeDone}, nil
-	}
-	out := b.await(ctx, p, emit)
-	if withProject {
+	if withProject && p != nil {
 		b.settleProject(out)
 	}
 	return out, nil
+}
+
+// exchange sends one message line and relays the turn's events until an
+// outcome. A cancel that landed before the message reached the child ends the
+// turn as interrupted, with a nil child.
+func (b *claudeBackend) exchange(ctx context.Context, turnID string, line []byte, emit func(Event)) (*claudeProc, outcome, error) {
+	p, sent, err := b.send(ctx, line)
+	if err != nil {
+		return nil, outcome{}, err
+	}
+	if !sent {
+		emit(Event{Type: EventTurnDone, TurnID: turnID, Status: StatusInterrupted, SessionID: b.currentSession()})
+		return nil, outcome{kind: outcomeDone}, nil
+	}
+	return p, b.await(ctx, p, emit), nil
 }
 
 // exitedTerminal is the terminal event of a turn whose child exited without a
@@ -1151,6 +1197,7 @@ func (b *claudeBackend) ensureProcLocked() (*claudeProc, error) {
 		select {
 		case <-b.proc.exited:
 			sweep(b.proc)
+			forwardRejected(b.proc) // remembered: the spawn below leaves the flag out
 		default:
 			return b.proc, nil
 		}

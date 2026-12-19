@@ -60,6 +60,9 @@ type fakeChild struct {
 	done     chan struct{} // closed once run returned
 	code     int           // exit code (set before done closes)
 	statusN  int
+
+	// beforeRefuse runs before a late refusal (no_forward_flag); Go only.
+	beforeRefuse func()
 }
 
 // kill is SIGKILL from outside (a test killing the child).
@@ -163,7 +166,7 @@ func (c *fakeCLI) start(spec childSpec) (*claudeChild, error) {
 	case "":
 		k.mode = "normal"
 	case "normal", "slow", "ignore_interrupt", "crash_once", "crash_always", "stubborn", "internal_tool",
-		"noread", "error_once", "error_always", "gate", "exit_clean", "long_line", "quota":
+		"noread", "error_once", "error_always", "gate", "exit_clean", "long_line", "quota", "no_forward_flag":
 	default:
 		// grandchild (a process group) and anything unknown: only the
 		// script can be that child, so a test cannot pass vacuously here.
@@ -388,6 +391,19 @@ func (k *fakeChild) run() {
 		// Never reads stdin; stubborn also ignores SIGTERM (see signal).
 		<-k.signaled
 		return
+	case "no_forward_flag":
+		if slices.Contains(k.args, "--forward-subagent-text") {
+			if k.env["FAKE_REFUSE_LATE"] != "" { // Go only: the turn's message is already sent
+				if _, ok := k.readLine(); !ok {
+					return
+				}
+				if k.beforeRefuse != nil {
+					k.beforeRefuse()
+				}
+			}
+			k.errLine("error: unknown option '--forward-subagent-text'")
+			k.exit(1)
+		}
 	}
 	n := 0
 	open := false // a turn was left unfinished (slow, ignore_interrupt)

@@ -320,7 +320,7 @@ Lanes that may run together: {1 → 3 → 4 → 7 → 8}, {2 after 1}, {5 after 
   - `TestClaudeTranslator_Helpers`: each event has the right `helper_id`; two starts, two ends with the result of `task_notification.summary`; the prompt is not repeated as text; no `output_file` path in any event; `event_key` is `<uuid>:<index>`.
   - `TestChat02_HelperResultIsNotAChatStep`: the chat's own `tool_start` and `tool_end` events are the two `Agent` calls only, and no `tool_end` has an empty name.
   - `TestClaudeTranslator_HelperLineBeforeStart`; `TestClaudeTranslator_HelperResultFallback` (summary, else last text, else the call's result).
-  - `TestClaudeTranslator_TurnEndClosesHelpers`: interrupted → `stopped`; else `failed`, "the helper did not finish"; `closeLost` ends their open steps.
+  - `TestClaudeTranslator_TurnEndClosesHelpers`: interrupted → no `helper_end` (`finalize` decides by the owner's Stop); else `failed`, "the helper did not finish"; `closeLost` ends their open steps.
   - `TestClaudeTranslator_AgentCallFailedBeforeStart`: no `helper_start`, one failed step of the chat.
   - `TestClaudeTranslator_NestedHelper`: a helper's own `Agent` call gives a second flat helper.
   - `TestClaudeTranslator_HelperLimits`: 500 events pass, the 501st text is dropped and counted; 256 KB pass; one more byte inside a two-byte letter is cut before the letter (`utf8.ValidString`); a tool over the limit keeps name and sources, loses arguments and has `dropped_step`; task and result are cut at 64 KB.
