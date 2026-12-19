@@ -114,7 +114,7 @@ func TestScanShapesForBench_AreProductionSQL(t *testing.T) {
 	for _, prefilter := range []bool{true, false} {
 		q := DesktopChannelStatsSQLForBench(prefilter)
 		if q == "" {
-			continue // that form is not built yet
+			t.Fatalf("Desktop stats SQL (prefilter %v) is missing from testdata", prefilter)
 		}
 		if got := statsKeys(t, d, q, DesktopChannelStatsArgsForBench(owner, prefilter)); !slices.Equal(got, wantStats) {
 			t.Errorf("Desktop stats (prefilter %v) differ from GetChannelStats:\n got %v\nwant %v", prefilter, got, wantStats)
