@@ -10,7 +10,7 @@ import (
 
 // channelUserLiveIndexSQL is the stored definition 00245 creates; the channel
 // stats queries pin their plans on this index name.
-const channelUserLiveIndexSQL = "CREATE INDEX idx_messages_channel_user_live ON messages(channel_id, user_id, ts_unix) WHERE is_deleted = 0"
+const channelUserLiveIndexSQL = "CREATE INDEX idx_messages_channel_user_live ON messages(channel_id, user_id, ts) WHERE is_deleted = 0"
 
 // messagesSchemaRows lists every sqlite_master entry attached to messages
 // (the table, its indexes and triggers) as "type name: sql".
@@ -36,7 +36,7 @@ func TestMigration_ChannelUserLiveIndex(t *testing.T) {
 	assert.Equal(t, channelUserLiveIndexSQL, def)
 
 	cols := mfDump(t, fresh.DB, `SELECT name FROM pragma_index_info('idx_messages_channel_user_live') ORDER BY seqno`)
-	assert.Equal(t, []string{"channel_id", "user_id", "ts_unix"}, cols)
+	assert.Equal(t, []string{"channel_id", "user_id", "ts"}, cols)
 	var partial int
 	require.NoError(t, fresh.QueryRow(`SELECT partial FROM pragma_index_list('messages')
 		WHERE name = 'idx_messages_channel_user_live'`).Scan(&partial))
