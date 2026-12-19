@@ -312,7 +312,7 @@ var displayOnlyReadersAt = map[string]string{
 	"db/chat_search.go:chatMessageMatches": "the ⌘K search port: message hits shown on the phone",
 	// The chat engine's reads (unified chat #1822): the feed, list and page
 	// every client shows, built in memory and never stored.
-	"chatengine/list.go:chatListRows":              "the chat list (titles, states, last lines)",
+	"chatengine/list.go:chatListSQL":               "the chat list's query (titles, states, last lines, artifact and helper counts, the oldest pending approval); moved out of chatListRows so the plan test can read it",
 	"chatengine/feed.go:chatFeedConversationTx":    "the chat feed: the conversation's meta",
 	"chatengine/feed.go:chatBranchTx":              "the chat feed: the active branch's ids",
 	"chatengine/feed.go:chatFeedMessageRowsTx":     "the chat feed: the messages shown",
