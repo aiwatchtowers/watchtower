@@ -81,7 +81,7 @@ Lanes that may run together: {1 → 3 → 4 → 7 → 8}, {2 after 1}, {5 after 
 
 **Files:**
 - Create: `internal/db/migrations/NNNNN_chat_artifact_edits.sql`, `internal/db/chat_artifacts.go`, `internal/db/chat_artifacts_test.go`, `internal/db/testdata/current_artifacts_cases.json`
-- Modify: `internal/db/schema.sql`, `internal/db/chat.go` (share the branch SQL of `activeBranchCTE`), `internal/db/agent_actions_close.go`, `internal/daemon/approval_sweep.go`, `internal/tools/chat_history.go`, `internal/chatengine/feed.go` (`chatFeedArtifactsTx`), `internal/chatstore/turn.go` (`saveArtifactVersionTx`), the LIVE-01 reader list in `internal/db/live01_test.go`
+- Modify: `internal/db/schema.sql`, `internal/db/chat.go` (share the branch SQL of `activeBranchCTE`), `internal/db/agent_actions_close.go`, `internal/daemon/artifact_edit_scrub.go` (new), `internal/daemon/daemon.go`, `internal/tools/chat_history.go`, `internal/chatengine/feed.go` (`chatFeedArtifactsTx`), `internal/chatstore/turn.go` (`saveArtifactVersionTx`), the LIVE-01 reader list in `internal/db/live01_test.go`
 - Test: the packages `internal/db`, `internal/daemon`, `internal/tools`, `internal/chatengine`, `internal/chatstore`, `internal/kb` (unchanged, must pass)
 
 **Interfaces:**
@@ -105,7 +105,7 @@ Lanes that may run together: {1 → 3 → 4 → 7 → 8}, {2 after 1}, {5 after 
   - `TestCurrentChatArtifact_Branches` in `internal/tools` (list, get) and `internal/chatengine` (feed): after a regenerated answer the older sibling's version is shown when the leaf is on it.
   - `TestListChatArtifacts_DescriptionMatchesScope` (`internal/tools`): the descriptions and the argument schemas of both artifact tools say "current", and have neither "latest" nor "every branch".
   - `TestFinalize_DoesNotReplaceCommentedOrKeptVersion` (`internal/chatstore`): a full text at the end of the answer makes the next version when the answer's own version is commented on or kept, and replaces it in place otherwise, with `edit_passages` and `edit_request` NULL.
-  - A daemon test: `phaseApprovalSweep` scrubs a stranded row, and an error of the scrub does not stop `CloseStaleAgentActions`.
+  - A daemon test: `phaseArtifactEditScrub` scrubs a stranded row with and without the writer lease, and an error of the scrub does not stop the cycle.
 - [ ] **Step 3: Run them.** `go test ./internal/db ./internal/daemon ./internal/tools ./internal/chatengine ./internal/chatstore` — expected: FAIL, undefined names.
 - [ ] **Step 4: Write the migration** exactly as in spec §2 "Migration A", Down included. `updated_at` in the trust row takes the form of the earlier seed rows of `tool_trust`.
 - [ ] **Step 5: Implement the functions** and move the readers: `list_chat_artifacts`, `get_chat_artifact` without a version, `missingArtifact`, `chatFeedArtifactsTx`, `saveArtifactVersionTx`. `get_chat_artifact` with a version keeps reading any branch. In the description of `list_chat_artifacts`, "made in this chat — every branch of it — the latest version of each" becomes "made in this chat, as the answers now shown have them: the current version of each"; in `get_chat_artifact`, "the latest version" becomes "the current version", and in its argument schema (`chat_history.go:74`) `artifact version, 0 = the latest` becomes `artifact version, 0 = the current one`. Comments with the old rule follow: `chat_history.go` (`NewListChatArtifacts`, `readChatArtifact`), `chatstore/comments.go`, `chatstore/turn.go` (`saveArtifactVersionTx`), `chatengine/feed.go` (file header, `chatFeedArtifactsTx`). The scrub is one `UPDATE` with the same `json_object` as the trigger and a `WHERE` that skips rows without `$.edits`.
@@ -180,7 +180,7 @@ Lanes that may run together: {1 → 3 → 4 → 7 → 8}, {2 after 1}, {5 after 
   - `TestArtifactEdit_InputSchema`: unknown field, empty `old_text`, `base_version` 0 → refused, no row in `chat_artifacts`.
   - `TestArtifactEdit_OtherSurfaces`: target, inbox and automation surfaces do not list it; a conversation with a context type is refused.
   - `TestArtifactEdit_ResultHasNoText`: the stored result has only the keys above; no `title` when the conversation has `live_slack_since`.
-  - `TestArtifactEdit_ApplyAfterScrub`: a row whose text the sweep removed, then `actions apply` and `--force` → refused by the argument check, no row in `chat_artifacts`, the text does not come back.
+  - `TestArtifactEdit_ApplyAfterScrub`: a row whose text the scrub removed, then `actions apply` and `--force` → refused by the argument check, no row in `chat_artifacts`, the text does not come back.
   - `TestApproval01_RefusedArtifactEditNeverWaits`: after each refusal the row is `failed` and dismissed, and `AwaitingOwnerClause` does not count it.
 - [ ] **Step 4: Run** `go test ./internal/tools -run 'ArtifactEdit|Approval01'` — expected: FAIL.
 - [ ] **Step 5: Implement `NewArtifactEdit`**: eight steps in the order of spec §3 in one immediate transaction; every error through `tools.Permanent`; `edit_request` = sha256 of the arguments after decoding and encoding with sorted keys; an in-place write also sets `created_at`. Register it with `NeedsWriterLease: false` and `false` in `writerLeaseInserts`: the always-on host does not journal `chat_artifacts`, so no id can collide.
