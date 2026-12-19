@@ -19,9 +19,9 @@ public extension View {
     /// followed; a feed the reader is moving when it overflows is not held, and the reader's touch, drag or wheel, or
     /// a caller's animated jump to a row, ends a hold; a screen closed mid-open takes its state with it.
     ///
-    /// `FitShift` (the macOS 26 move back after the overflow) is undone for every caller, but only the
-    /// `followsGrowth: false` ones need it: a held feed is pulled back by the hold anyway. Content that carries
-    /// `bottomAlignedInScroll` has no offset while it fits, so there is no such move to undo.
+    /// `FitShift` (undoing the macOS 26 move back after the overflow) is only a safety net now: content that carries
+    /// `bottomAlignedInScroll`, as every caller's does, has no offset while it fits, so there is no move to undo. It
+    /// stays for content without the box, where a `followsGrowth: false` caller would open short of its bottom.
     ///
     /// `followsGrowth` false leaves the growth to the caller: a feed with its own follow logic, or one showing a
     /// focused row that a growth must not pull away from.
@@ -49,7 +49,8 @@ private struct BottomAlignedInScroll: ViewModifier {
     func body(content: Content) -> some View {
         if enabled {
             ZStack(alignment: .bottom) {
-                // The visible height, less the scroll view's insets: no state, so no second layout pass.
+                // The visible height, less the scroll view's insets, kept in no state. When the view itself is resized
+                // the box follows one layout pass late (measured, 420 to 400 pt: a passing 20 pt overflow, then none).
                 Color.clear.containerRelativeFrame(.vertical)
                 content
             }

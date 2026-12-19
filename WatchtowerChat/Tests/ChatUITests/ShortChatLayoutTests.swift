@@ -99,6 +99,13 @@ final class ShortChatLayoutTests: XCTestCase {
         let log: Log
         var offset: CGFloat { scroll.contentView.bounds.origin.y }
         var bottomOffset: CGFloat { max(0, (scroll.documentView?.frame.height ?? 0) - scroll.contentView.bounds.height) }
+
+        /// The measured rows that are in the scrolled content. After a switch or a removal macOS 26 goes on publishing
+        /// the last frames of rows its lazy stack has dropped; they lie past the content's end and are not drawn.
+        var rows: [CGRect] {
+            let end = log.viewport.minY + (scroll.documentView?.frame.height ?? 0) - offset
+            return log.items.filter { $0.minY < end }
+        }
     }
 
     private var windows: [NSWindow] = []
@@ -135,6 +142,21 @@ final class ShortChatLayoutTests: XCTestCase {
         }
     }
 
+    /// Lays the feed out until it is quiet: no new pass and no scroll for `quietTurns` turns, so a slow machine gets the
+    /// time it needs. A loop that never ends stops at the cap, with its passes counted.
+    private func pumpUntilQuiet(_ feed: Hosted, quietTurns: Int = 15, cap: TimeInterval = 5) {
+        let deadline = Date().addingTimeInterval(cap)
+        var last = (passes: feed.log.passes, offset: feed.offset, bottom: feed.bottomOffset)
+        var quiet = 0
+        while quiet < quietTurns, Date() < deadline {
+            feed.view.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.002))
+            let now = (passes: feed.log.passes, offset: feed.offset, bottom: feed.bottomOffset)
+            quiet = now == last ? quiet + 1 : 0
+            last = now
+        }
+    }
+
     private func scrollView(in view: NSView) -> NSScrollView? {
         if let scroll = view as? NSScrollView, scroll.documentView != nil { return scroll }
         for sub in view.subviews { if let found = scrollView(in: sub) { return found } }
@@ -154,14 +176,40 @@ final class ShortChatLayoutTests: XCTestCase {
         return Hosted(view: view, scroll: try XCTUnwrap(scrollView(in: view)), log: log)
     }
 
-    /// Changes a feed and fails when its layout does not settle: the passes are counted, so a slow machine does not
-    /// matter.
+    /// Changes a feed and fails when its layout does not settle: the passes are counted, not the time.
     private func assertSettles(_ name: String, _ feed: Hosted, line: UInt = #line, change: () -> Void) {
         let before = feed.log.passes
         change()
-        pump(feed.view, for: 0.05)
+        pumpUntilQuiet(feed)
         let passes = feed.log.passes - before
         XCTAssertLessThan(passes, Self.passLimit, "\(name): the layout loops", line: line)
+    }
+
+    /// The feed shows its newest row at the view's bottom. A chat that fits has every row on screen and nothing to
+    /// scroll; one that overflows is scrolled to its end, or at most `lowered` short of it: an overflowing feed without
+    /// its own follow rules keeps its offset when its view gets lower (known limit, the same before #3234).
+    private func assertAtBottom(
+        _ name: String,
+        _ feed: Hosted,
+        _ kind: Kind,
+        rows: Int,
+        lowered: CGFloat = 0,
+        line: UInt = #line
+    ) {
+        let (items, viewport) = (feed.rows, feed.log.viewport)
+        let gap = viewport.maxY - (items.map(\.maxY).max() ?? 0)
+        // The column's margin, and the marker the following feed jumps to above it.
+        XCTAssertGreaterThanOrEqual(gap, -1, "\(name): the newest row is whole", line: line)
+        XCTAssertLessThan(gap, 40, "\(name): the newest row is at the bottom", line: line)
+        if feed.bottomOffset > 0 {
+            XCTAssertEqual(feed.offset, feed.bottomOffset, accuracy: kind == .following ? 13 : 1 + lowered,
+                           "\(name): scrolled to its end", line: line)
+            let extent = (items.map(\.maxY).max() ?? 0) - (items.map(\.minY).min() ?? 0)
+            XCTAssertGreaterThan(extent + 40, viewport.height, "\(name): only a chat that fills its view scrolls", line: line)
+        } else {
+            XCTAssertEqual(items.count, rows, "\(name): every row is drawn", line: line)
+            XCTAssertGreaterThanOrEqual(items.map(\.minY).min() ?? -1, viewport.minY, "\(name): every row is on screen", line: line)
+        }
     }
 
     /// Red on macOS 26 with the `.alignment` role: tall rows turn to zero height, the content then fits.
@@ -192,9 +240,13 @@ final class ShortChatLayoutTests: XCTestCase {
                         source.conversationID += 1
                         source.messages = short
                     }
+                    assertAtBottom("\(name) switch", feed, kind, rows: count)
                     assertSettles("\(name) grows", feed) { source.messages = short + Self.messages(1, from: 900) }
+                    assertAtBottom("\(name) grows", feed, kind, rows: count + 1)
                     assertSettles("\(name) shrinks", feed) { source.messages = short }
+                    assertAtBottom("\(name) shrinks", feed, kind, rows: count)
                     assertSettles("\(name) lower view", feed) { source.viewHeight = height - 5 }
+                    assertAtBottom("\(name) lower view", feed, kind, rows: count, lowered: 5)
                 }
             }
         }

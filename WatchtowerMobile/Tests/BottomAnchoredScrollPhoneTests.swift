@@ -11,6 +11,11 @@ import XCTest
 final class BottomAnchoredScrollPhoneTests: XCTestCase {
     @Observable final class Source {
         var ids: [Int] = []
+        /// A bar over the feed's top and a composer over its bottom, as safe area insets.
+        var barHeight: CGFloat = 0
+        var composerHeight: CGFloat = 0
+        /// Where the rows were last laid out, in the window.
+        @ObservationIgnored var frames: [Int: CGRect] = [:]
     }
 
     private struct Feed: View {
@@ -23,12 +28,15 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
                     ForEach(source.ids, id: \.self) { id in
                         Text("Row \(id) " + String(repeating: "word ", count: (id % 9) * 8))
                             .frame(maxWidth: .infinity, alignment: .leading)
+                            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { source.frames[id] = $0 }
                     }
                 }
                 .padding()
                 .bottomAlignedInScroll()
             }
             .bottomAnchoredScroll()
+            .safeAreaInset(edge: .top, spacing: 0) { Color.clear.frame(height: source.barHeight) }
+            .safeAreaInset(edge: .bottom, spacing: 0) { Color.clear.frame(height: source.composerHeight) }
             .environment(\.bottomHoldSeam, seam)
         }
     }
@@ -51,21 +59,49 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
         return bottom - scroll.contentOffset.y
     }
 
-    func testFeedThatJumpsFromAPlaceholderToALongChatEndsAtBottom() throws {
+    /// A feed on screen in a window of its own, closed by the test's teardown.
+    private func open(_ source: Source, _ seam: BottomHoldSeam) throws -> UIScrollView {
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
         let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: UIScreen.main.bounds)
         if let scene { window.frame = scene.screen.bounds }
-        let source = Source()
-        let seam = BottomHoldSeam(window: 600)
         window.rootViewController = UIHostingController(rootView: Feed(source: source, seam: seam))
         window.makeKeyAndVisible()
-        defer {
+        addTeardownBlock { @MainActor in
             window.isHidden = true
             window.rootViewController = nil
         }
         turn()
-        let scroll = try XCTUnwrap(scrollView(in: window))
+        return try XCTUnwrap(scrollView(in: window))
+    }
 
+    /// A chat shorter than the screen sits at the bottom of what its bar and composer leave visible, with nothing to
+    /// scroll (#3234).
+    func testAShortChatSitsAtTheBottomWithNothingToScroll() throws {
+        for (bar, composer) in [(0, 0), (0, 90), (60, 0), (60, 90)] as [(CGFloat, CGFloat)] {
+            let name = "bar \(bar), composer \(composer)"
+            let source = Source()
+            source.barHeight = bar
+            source.composerHeight = composer
+            let scroll = try open(source, BottomHoldSeam(window: 600))
+            source.ids = [1, 2, 3]
+            turn()
+            let insets = scroll.adjustedContentInset
+            XCTAssertGreaterThanOrEqual(insets.top, bar, "\(name): the bar insets the feed")
+            XCTAssertGreaterThanOrEqual(insets.bottom, composer, "\(name): the composer insets the feed")
+            let visible = scroll.convert(scroll.bounds, to: nil).inset(by: insets)
+            XCTAssertEqual(source.frames.count, 3, name)
+            let gap = visible.maxY - (source.frames[3]?.maxY ?? 0)
+            XCTAssertGreaterThanOrEqual(gap, 0, "\(name): above the composer")
+            XCTAssertLessThan(gap, 40, "\(name): at the bottom, the column's padding below")
+            XCTAssertLessThanOrEqual(scroll.contentSize.height, visible.height + 0.5, "\(name): nothing to scroll")
+            XCTAssertEqual(scroll.contentOffset.y, -insets.top, accuracy: 1, "\(name): at rest")
+        }
+    }
+
+    func testFeedThatJumpsFromAPlaceholderToALongChatEndsAtBottom() throws {
+        let source = Source()
+        let seam = BottomHoldSeam(window: 600)
+        let scroll = try open(source, seam)
         source.ids = Array(1...300)
         turn()
         XCTAssertGreaterThan(scroll.contentSize.height, scroll.bounds.height)
