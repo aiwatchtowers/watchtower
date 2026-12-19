@@ -247,9 +247,16 @@ final class AOHNotHolderResendGlueTests: XCTestCase {
         }
     }
 
-    /// The holder queued and applied the resend: it counts as sent, so the refusing hub shows no refusal (a Retry
-    /// there would send the press a second time) and its failed row goes.
-    func testAResendTheHolderAppliedLeavesNoRefusal() async throws {
+    /// A live press this hub refused, sent on to a holder that queued it and settled it with `settlement`.
+    private struct Resent {
+        let center: InboxCenter
+        let holder: InboxCenter
+        let original: String
+        let sent: [Bool]
+        let dismissed: [String]
+    }
+
+    private func resentAndSettled(_ settlement: InboxActSettlement) async throws -> Resent {
         let source = FakeInboxHub(feed: DemoSeed.Inbox.feed(now: Date()))
         let holder = FakeInboxHub(feed: DemoSeed.Inbox.feed(now: Date()))
         let center = try await startedInboxCenter(source)
@@ -267,14 +274,46 @@ final class AOHNotHolderResendGlueTests: XCTestCase {
         let request = request
         let press = Task { await center.press { ActRequest(requestID: $0, target: request.target, verb: request.verb, params: request.params) } }
         try await pollBounded({ source.requests.count == 1 }, "pressed")
-        duringResend = try refusedRow(id: "act-1", requestID: try XCTUnwrap(source.requests.first?.requestID))
+        let original = try XCTUnwrap(source.requests.first?.requestID)
+        duringResend = try refusedRow(id: "act-1", requestID: original)
         source.transport.settle(actionID: "act-1", .refused(code: .notHolder, sentence: "Another host holds the workspace."))
         try await pollBounded({ holder.requests.count == 1 }, "sent to the holder")
-        holder.transport.settle(actionID: "act-1", .applied(result: nil))
+        holder.transport.settle(actionID: "act-1", settlement)
         _ = await press.value
-        XCTAssertEqual(resent, [true], "the holder queued it")
-        XCTAssertEqual(dismissed, ["act-1"])
-        XCTAssertNil(center.rowState(InboxPress.row(of: request)), "no refusal and no Retry: the holder applied it")
+        return Resent(center: center, holder: holderCenter, original: original, sent: resent, dismissed: dismissed)
+    }
+
+    /// The holder queued and applied the resend: it counts as sent, so the refusing hub shows no refusal (a Retry
+    /// there would send the press a second time) and its failed row goes.
+    func testAResendTheHolderAppliedLeavesNoRefusal() async throws {
+        let run = try await resentAndSettled(.applied(result: nil))
+        XCTAssertEqual(run.sent, [true], "the holder queued it")
+        XCTAssertEqual(run.dismissed, ["act-1"])
+        XCTAssertNil(run.center.rowState(InboxPress.row(of: request)), "no refusal and no Retry: the holder applied it")
+    }
+
+    /// The lease moved again while the resend ran (the Mac came back) and the holder refused it `not_holder` too: it
+    /// wrote nothing there, so it does not count as sent. The refusing hub keeps its row with Retry; the holder's own
+    /// failed row goes when it lands, so a relaunch does not send the press on from there as well.
+    func testAResendRefusedNotHolderKeepsTheRefusedRow() async throws {
+        let run = try await resentAndSettled(.refused(code: .notHolder, sentence: "Another host holds the workspace."))
+        XCTAssertEqual(run.sent, [false], "the holder wrote nothing")
+        XCTAssertEqual(run.dismissed, [], "the press's record stays")
+        guard case .refused? = run.center.rowState(InboxPress.row(of: request)) else {
+            return XCTFail("the refusal stands where it was pressed")
+        }
+
+        var dismissed: [String] = []
+        var sentOn = 0
+        run.holder.use(dismiss: { dismissed.append($0) }, retryUndelivered: { _ in })
+        run.holder.resendNotHolder = { _, _ in
+            sentOn += 1
+            return true
+        }
+        run.holder.receive(InboxReplicaSnapshot(actions: [try refusedRow(id: "act-resend", requestID: "\(run.original):resend")]))
+        XCTAssertEqual(dismissed, ["act-resend"])
+        for _ in 0 ..< 20 { await Task.yield() }
+        XCTAssertEqual(sentOn, 0, "never sent on from the holder")
     }
 
     private func refusedRow(id: String, requestID: String) throws -> PendingAction {

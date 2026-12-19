@@ -470,6 +470,12 @@ final class InboxCenter {
                 }
             }
             answer(key, probe, .refused(refusal.sentence))
+            if refusal.code == .notHolder, isResend {
+                // The lease moved again: nothing was written here either, so the press was not sent. The refusing hub
+                // keeps its row; this hub's failed row goes, or a relaunch would send the press on from here as well.
+                resentOn(original)
+                return false
+            }
         case .unknown:
             answer(key, probe, .unknown)
         case let .failed(failure) where failure.kind == .down:
@@ -509,6 +515,7 @@ final class InboxCenter {
     /// A live press sent on to the holder: this hub's failed `not_holder` row for it is dismissed, as `reroute`
     /// dismisses a queued one, so a relaunch finds nothing to send on again. The row may already be here (it landed
     /// while the resend ran, when `reroute` skips it) or land later (`receive`).
+    /// A holder that refused the resend `not_holder` too drops its own row the same way: the first hub keeps the press.
     private func resentOn(_ requestID: String) {
         resentRequestIDs.insert(requestID)
         for row in actions where row.state == .failed && InboxPress.request(of: row)?.requestID == requestID {
