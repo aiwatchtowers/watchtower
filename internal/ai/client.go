@@ -625,11 +625,18 @@ func (t *turnEnd) result(event streamEvent) *streamEvent {
 	return &event
 }
 
+// outputEnded says whether readErr ends the output normally: EOF, or the
+// close the drain bound's cut caused (closedByCut).
+func (t *turnEnd) outputEnded(ctx context.Context, readErr error, last *streamEvent) bool {
+	return errors.Is(readErr, io.EOF) || t.closedByCut(ctx, readErr, last)
+}
+
 // closedByCut says whether readErr only marks the end of a run the drain
-// bound cut after last, its result: WaitDelay after the cut os/exec closes
-// the output pipe itself, even under a read (os.ErrClosed), and that close
-// races the group's SIGKILL, which would end the output with EOF. Any other
-// read error, and a run its caller cancelled (ctx), still fails.
+// bound cut after last, its result. Once WaitDelay passes after the cut,
+// os/exec closes the output pipe under the read (os.ErrClosed) when its
+// copy of stderr is still pending, e.g. a descendant holds it; that close
+// races the group's SIGKILL, which would end the output with EOF. Any
+// other read error, and a run its caller cancelled (ctx), still fails.
 func (t *turnEnd) closedByCut(ctx context.Context, readErr error, last *streamEvent) bool {
 	return last != nil && t.cut.Load() && ctx.Err() == nil && errors.Is(readErr, os.ErrClosed)
 }
@@ -1169,7 +1176,7 @@ func (c *Client) Query(ctx context.Context, systemPrompt, userMessage, _ string)
 				fail(errOversizedProtocolLine)
 				return
 			}
-			if errors.Is(readErr, io.EOF) || end.closedByCut(ctx, readErr, lastResult) {
+			if end.outputEnded(ctx, readErr, lastResult) {
 				break
 			}
 			if readErr != nil {

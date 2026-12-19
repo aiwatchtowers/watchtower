@@ -2,7 +2,9 @@ package ai
 
 import (
 	"context"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -239,20 +241,52 @@ sleep 60
 // line is printed.
 func heldOutputStub(t *testing.T, lines ...string) string {
 	t.Helper()
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 is needed to hold the output from a group of its own")
+	}
 	pidFile := filepath.Join(t.TempDir(), "holder")
-	reapGroup(t, pidFile)
+	reapHolder(t, pidFile)
 	return writeReapedMockClaude(t, `read -r msg
 python3 -c 'import os, time
 pid = os.fork()
 if pid == 0:
     time.sleep(60)
     os._exit(0)
-os.setpgid(pid, pid)
-with open("`+pidFile+`", "w") as f:
-    f.write(str(pid))' || exit 3
+with open("`+pidFile+`.tmp", "w") as f:
+    f.write(str(pid))
+os.rename("`+pidFile+`.tmp", "`+pidFile+`")
+os.setpgid(pid, pid)' || exit 3
 printf '%s\n' '`+strings.Join(lines, "' '")+`'
 exec sleep 60
 `)
+}
+
+// reapHolder ends the descendant of heldOutputStub, whose pid the stub
+// records before the descendant leaves the stub's own group (which the
+// stub's reaper kills): until then no file means no group of its own. It is
+// the stub's child, re-parented to init once the stub dies, so the test
+// cannot Wait for it; the cleanup kills its pid and group until the pid no
+// longer exists, within a bound.
+func reapHolder(t *testing.T, pidFile string) {
+	t.Helper()
+	t.Cleanup(func() {
+		raw, err := os.ReadFile(pidFile)
+		if err != nil {
+			return // never recorded: still in the stub's group, which is reaped
+		}
+		pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+		if err != nil || pid <= 1 {
+			return
+		}
+		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+			_ = syscall.Kill(-pid, syscall.SIGKILL)
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+			if syscall.Kill(pid, 0) == syscall.ESRCH {
+				return
+			}
+		}
+		t.Errorf("holder process %d survived its test", pid)
+	})
 }
 
 const (
@@ -317,14 +351,19 @@ func TestQuery_GatedClosedPipeAfterACancelStillFails(t *testing.T) {
 		name  string
 		lines []string
 		drain time.Duration
+		grace time.Duration
 	}{
-		{"no result", []string{stubDoneText}, time.Hour},
-		{"result, not cut", []string{stubDoneText, stubDoneResult}, time.Hour},
-		{"result, cancelled and then cut", []string{stubDoneText, stubDoneResult}, 50 * time.Millisecond},
+		{"no result", []string{stubDoneText}, time.Hour, 50 * time.Millisecond},
+		{"result, not cut", []string{stubDoneText, stubDoneResult}, time.Hour, 50 * time.Millisecond},
+		// The cut fires 50 ms after the result, before or after the cancel
+		// as the machine happens to run; either way the close comes a grace
+		// later, and the grace is far longer than any stall that would put
+		// the cancel after it.
+		{"result, cancelled and then cut", []string{stubDoneText, stubDoneResult}, 50 * time.Millisecond, 5 * time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			setStreamDrainGrace(t, tc.drain)
-			setGroupKillGrace(t, time.Second) // the close comes well after the 50 ms cut
+			setGroupKillGrace(t, tc.grace)
 			cl := gatedChatClient(t, "")
 			cl.SetStreamJSONHooks(StreamJSONHooks{Gate: &recordingGate{}, Wrap: unwrapped})
 			cl.claudeCmd = heldOutputStub(t, tc.lines...)
@@ -370,6 +409,9 @@ func TestTurnEnd_ClosedByCutIsNarrow(t *testing.T) {
 		end := &turnEnd{}
 		end.cut.Store(tc.cut)
 		assert.Equal(t, tc.want, end.closedByCut(tc.ctx, tc.err, tc.last), tc.name)
+		// outputEnded adds EOF, whatever the cut and the result.
+		assert.Equal(t, tc.want, end.outputEnded(tc.ctx, tc.err, tc.last), tc.name)
+		assert.True(t, end.outputEnded(tc.ctx, io.EOF, tc.last), tc.name+": EOF")
 	}
 }
 
