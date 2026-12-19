@@ -175,6 +175,11 @@ func (t *Turn) Apply(ev chat.Event) error {
 		if mine && ev.ID != "" && ev.Message != "" && ev.ActionID > 0 {
 			return t.stepWaiting(ev)
 		}
+	case chat.EventHelperStart, chat.EventHelperText, chat.EventHelperToolStart, chat.EventHelperToolWait,
+		chat.EventHelperToolEnd, chat.EventHelperEnd:
+		if mine {
+			return t.applyHelper(ev)
+		}
 	case chat.EventUsage:
 		if mine {
 			t.usage = &usage{in: ev.TokensIn, out: ev.TokensOut, model: ev.Model}
@@ -239,8 +244,9 @@ func (t *Turn) Flush() error {
 // Finalize ends the turn with status (complete, partial or error) — the
 // Stop watchdog, a process death, the daemon's stop — in one transaction:
 // the row's text, status, tokens and error, its model, the Live Slack
-// backstop mark, the artifacts (not for an error) and the lease release
-// (ChatTurnStore.finalizeTurn). A second call is a no-op.
+// backstop mark, the artifacts (not for an error), the end of the helpers
+// still running and the lease release (ChatTurnStore.finalizeTurn). A second
+// call is a no-op.
 func (t *Turn) Finalize(status string, failure *Failure) error {
 	if t.gone {
 		return ErrConversationGone
@@ -275,6 +281,10 @@ func (t *Turn) finalize(status string, failure *Failure) error {
 					return err
 				}
 			}
+		}
+		helperStatus, reason := helperEndOf(status, failure)
+		if err := closeHelpersTx(tx, t.messageID, helperStatus, reason, createdAt); err != nil {
+			return err
 		}
 		return db.ReleaseChatLeaseTx(tx, t.conv, t.turnID)
 	})
@@ -548,7 +558,14 @@ func markIfUsedTx(tx *sql.Tx, conv, messageID int64) error {
 	return err
 }
 
+// usedSlackConnector: a step of the answer or of one of its helpers was a
+// Slack connector call. A helper's flag also covers its steps past the limit.
 func usedSlackConnector(tx *sql.Tx, messageID int64) (bool, error) {
+	var byHelper bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM chat_turn_helpers WHERE message_id = ? AND used_live_slack = 1)`,
+		messageID).Scan(&byHelper); err != nil || byHelper {
+		return byHelper, err
+	}
 	rows, err := tx.Query(`SELECT name FROM chat_turn_steps WHERE message_id = ?`, messageID)
 	if err != nil {
 		return false, err

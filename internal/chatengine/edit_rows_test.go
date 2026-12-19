@@ -401,9 +401,9 @@ func TestEngine_EditRowsTicker(t *testing.T) {
 }
 
 // TestLIVE01_ArtifactEditLeavesNoTextInActions: however an edit ends, no
-// column of its agent_actions row and of its step holds the text of it: that
-// text may be Slack Live's, and neither table is marked or purged with the
-// chat (BEHAVIOR LIVE-01 — see docs/inventory/chat.md).
+// column of its agent_actions row and of its step, the chat's or a helper's,
+// holds the text of it: that text may be Slack Live's, and none of the tables
+// is marked or purged with the chat (BEHAVIOR LIVE-01 — see docs/inventory/chat.md).
 func TestLIVE01_ArtifactEditLeavesNoTextInActions(t *testing.T) {
 	const marker = "LIVE-MARKER"
 	call := func(base int, old string) json.RawMessage {
@@ -456,6 +456,8 @@ func TestLIVE01_ArtifactEditLeavesNoTextInActions(t *testing.T) {
 			turn := store.Turn(st)
 			require.NoError(t, turn.Apply(chat.Event{Type: chat.EventToolStart, TurnID: st.TurnID, ID: "e1",
 				Name: "mcp__watchtower__artifact_edit", Args: args}))
+			require.NoError(t, turn.Apply(chat.Event{Type: chat.EventHelperToolStart, TurnID: st.TurnID, HelperID: "agent-1", ID: "he1",
+				Name: "mcp__watchtower__artifact_edit", Args: args}))
 			rc, err := reg.Propose(context.Background(), "artifact_edit", args,
 				tools.Binding{Surface: "main", ConversationID: conv, TurnID: st.TurnID})
 			require.NoError(t, err)
@@ -471,6 +473,10 @@ func TestLIVE01_ArtifactEditLeavesNoTextInActions(t *testing.T) {
 			steps := dumpRows(t, d, "chat_turn_steps")
 			assert.NotContains(t, steps, marker)
 			assert.Contains(t, steps, `"edit_count":1`)
+			assert.NotContains(t, dumpRows(t, d, "chat_turn_helpers"), marker)
+			helperSteps := dumpRows(t, d, "chat_turn_helper_events")
+			assert.NotContains(t, helperSteps, marker)
+			assert.Contains(t, helperSteps, `"edit_count":1`)
 		})
 	}
 }

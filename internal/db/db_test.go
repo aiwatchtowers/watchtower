@@ -196,7 +196,7 @@ func TestAllTablesExist(t *testing.T) {
 		"browser_grants", "browser_sign_ins", "browser_logins", "browser_audit",
 		"ext_sources", "ext_documents", "ext_comments", "ext_users",
 		"doc_links", "ext_link_state",
-		"chat_conversations", "chat_messages", "chat_turn_steps", "chat_attachments",
+		"chat_conversations", "chat_messages", "chat_turn_steps", "chat_turn_helpers", "chat_turn_helper_events", "chat_attachments",
 		"chat_artifacts", "chat_projects", "chat_project_sources", "chat_fts", "chat_title_fts",
 		"chat_artifact_comments", "chat_knowledge_artifacts", "media_state", "media_items",
 		"automation_draft_cache", "pending_transcripts", "chat_queued_drafts",
