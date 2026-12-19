@@ -20,8 +20,9 @@
 #     for the same branch and event. Those two share a concurrency group, so a
 #     rerun of the older one would cancel the newer. Checked last, just before
 #     the request; a push landing in between is not caught.
-# Anything unreadable — a failed call, an unexpected answer, a list longer
-# than one page, no annotation — means no rerun, with a warning that says why.
+# Anything unreadable — a failed call (a GET is tried up to 3 times), an
+# unexpected answer, a list longer than one page, no annotation, an annotation
+# text nobody knows — means no rerun, with a warning that says why.
 #
 # The script always exits 0: its run is listed on the default branch's last
 # commit, which must not turn red because of it. The CI run stays red.
@@ -33,7 +34,8 @@
 #
 # Env: RUN_ID, RUN_ATTEMPT (the finished run: github.event.workflow_run),
 # GITHUB_REPOSITORY, GH_TOKEN (actions: write, checks: read, contents: read),
-# DRY_RUN (non-empty: say what would happen, send nothing). To try it on any run:
+# DRY_RUN (non-empty: say what would happen, send nothing), RETRY_PAUSE
+# (seconds between the tries of a GET, default 3). To try it on any run:
 #   DRY_RUN=1 RUN_ID=<id> RUN_ATTEMPT=<n> GITHUB_REPOSITORY=<owner/repo> \
 #     bash scripts/ci-rerun-unacquired.sh
 set -uo pipefail
@@ -41,6 +43,15 @@ set -uo pipefail
 UNACQUIRED='The job was not acquired by Runner of type hosted even after multiple attempts'
 MAX_ATTEMPTS=4
 REPO="repos/$GITHUB_REPOSITORY"
+TRIES=3
+RETRY_PAUSE=${RETRY_PAUSE:-3}
+# The workflow stops the job at 5 minutes, which would turn it red: no GET
+# starts after BUDGET seconds, and each call is cut at CALL_LIMIT where
+# `timeout` exists, so the script ends by about 250 s whatever the network does.
+BUDGET=230
+CALL_LIMIT=20
+LIMIT=()
+if command -v timeout >/dev/null; then LIMIT=(timeout "$CALL_LIMIT"); fi
 
 # no <reason>: an expected "not this run". unsure <reason>: could not tell.
 no() {
@@ -52,15 +63,29 @@ unsure() {
     exit 0
 }
 
-# read_json <path> <jq program> [jq args...]: one GET, printed through the jq
-# program. Fails when the call fails, the answer is not one JSON document, or
-# the program fails on it.
+# read_json <path> <jq program> [jq args...]: one GET (tried up to TRIES
+# times), printed through the jq program. Fails when the call fails, the answer
+# is not one JSON document, or the program fails on it. What went wrong goes to
+# stderr, the job log: gh's own message (the HTTP status) or "could not parse".
 read_json() {
-    local path=$1 program=$2 body
+    local path=$1 program=$2 body try=1
     shift 2
-    body=$(gh api "$path" </dev/null 2>/dev/null) || return 1
+    while :; do
+        if [ "$SECONDS" -ge "$BUDGET" ]; then
+            echo "GET $path: out of time" >&2
+            return 1
+        fi
+        body=$(${LIMIT[@]+"${LIMIT[@]}"} gh api "$path" </dev/null) && break
+        echo "GET $path failed (try $try of $TRIES)" >&2
+        [ "$try" -lt "$TRIES" ] || return 1
+        try=$((try + 1))
+        sleep "$RETRY_PAUSE"
+    done
     jq -rs "$@" "if length == 1 then .[0] else error(\"not one document\") end | $program" \
-        <<< "$body" 2>/dev/null
+        <<< "$body" || {
+        echo "could not parse the answer to GET $path" >&2
+        return 1
+    }
 }
 
 for n in "${RUN_ID:-}" "${RUN_ATTEMPT:-}"; do
@@ -116,13 +141,19 @@ while read -r id kind name; do
         elif length >= 100 then "paged"
         else [.[] | select(.annotation_level == "failure") | .message] |
             if length == 0 then "silent"
-            elif all(.[]; . == $want) then "lost" else "other" end
+            elif all(.[]; . == $want) then "lost"
+            elif any(.[]; . == $want) or any(.[]; startswith("Canceling since") or . == "The operation was canceled.")
+                then "other"
+            else "unknown" end
         end' --arg want "$UNACQUIRED"); then
         unsure "$name: could not read its annotations"
     fi
     case "$verdict" in
     lost) echo "$name: no hosted runner took it" ;;
     other) no "$name: cancelled for another reason" ;;
+    # Not the known text, nor a known cancellation: GitHub may have reworded
+    # it, which would switch this off for good if it stayed quiet.
+    unknown) unsure "$name: its failure annotation differs from the expected one (reworded by GitHub?)" ;;
     silent) unsure "$name: cancelled, and no annotation says why" ;;
     *) unsure "$name: more than one page of annotations" ;;
     esac
@@ -136,11 +167,14 @@ fi
 # Runs created since this one, itself included (a rerun keeps created_at).
 if ! since=$(read_json "$REPO/actions/workflows/ci.yml/runs?branch=$branch&event=$event&created=%3E%3D$created&per_page=100" '
     if (.total_count | type) != "number" or (.workflow_runs | type) != "array" then error("no list")
-    elif any(.workflow_runs[]; .id == $id) | not then error("this run is missing")
+    elif ([.workflow_runs[] | select(.id == $id)] | length) != 1 then error("this run is missing")
+    elif any(.workflow_runs[]; .id == $id and (.run_attempt != $attempt or .status != "completed" or .conclusion != "failure"))
+        then "moved"
     elif .total_count != (.workflow_runs | length) then error("a partial list")
-    else .total_count end' --argjson id "$RUN_ID"); then
+    else .total_count end' --argjson id "$RUN_ID" --argjson attempt "$attempt"); then
     unsure "could not tell whether the branch has a newer run"
 fi
+[ "$since" != moved ] || no "run $RUN_ID changed since it was read (rerun by someone, or going again)"
 [ "$since" = 1 ] || no "the branch has a newer run"
 
 if [ -n "${DRY_RUN:-}" ]; then
@@ -148,6 +182,6 @@ if [ -n "${DRY_RUN:-}" ]; then
     exit 0
 fi
 echo "rerunning the failed jobs of run $RUN_ID (attempt $attempt of $MAX_ATTEMPTS)"
-gh api --method POST "$REPO/actions/runs/$RUN_ID/rerun-failed-jobs" </dev/null >/dev/null ||
+${LIMIT[@]+"${LIMIT[@]}"} gh api --method POST "$REPO/actions/runs/$RUN_ID/rerun-failed-jobs" </dev/null >/dev/null ||
     echo "::warning::GitHub refused to rerun run $RUN_ID"
 exit 0

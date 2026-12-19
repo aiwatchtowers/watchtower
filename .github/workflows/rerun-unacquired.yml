@@ -37,13 +37,23 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
+      # A broken checkout or script must not turn this run red: it is listed on
+      # the default branch's latest commit (step-level, so the job stays green).
       - uses: actions/checkout@v4
+        id: checkout
+        continue-on-error: true
         with:
           persist-credentials: false
           sparse-checkout: scripts/ci-rerun-unacquired.sh
           sparse-checkout-cone-mode: false
 
+      - name: Say the checkout failed
+        if: steps.checkout.outcome != 'success'
+        run: echo "::warning::the checkout failed, nothing was inspected, no rerun"
+
       - name: Rerun when only runners were missing
+        if: steps.checkout.outcome == 'success'
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ github.event.workflow_run.id }}

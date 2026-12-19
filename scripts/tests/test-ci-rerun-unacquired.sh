@@ -51,6 +51,15 @@ if [ "$1" = --method ]; then
     [ "$STUB_POST" != FAIL ] || exit 1
     exit 0
 fi
+# STUB_FLAKY=<path suffix>:<n>: the first n GETs of that path fail.
+if [ -n "${STUB_FLAKY:-}" ] && [[ $1 == *"${STUB_FLAKY%:*}" ]]; then
+    c=$(cat "$STUB_CNT" 2>/dev/null || echo 0)
+    if [ "$c" -lt "${STUB_FLAKY##*:}" ]; then
+        echo $((c + 1)) > "$STUB_CNT"
+        echo "gh: flaky (HTTP 503)" >&2
+        exit 1
+    fi
+fi
 case "$1" in
 repos/acme/repo/actions/runs/77) body=$STUB_RUN ;;
 repos/acme/repo/actions/runs/77/attempts/*/jobs\?per_page=100) body=$STUB_JOBS ;;
@@ -63,7 +72,10 @@ repos/acme/repo/branches/*) body=$STUB_BRANCH ;;
 repos/acme/repo/actions/workflows/ci.yml/runs\?*) body=$STUB_RUNS ;;
 *) exit 2 ;;
 esac
-[ "$body" != FAIL ] || exit 1
+if [ "$body" = FAIL ]; then
+    echo "gh: Server Error (HTTP 502)" >&2
+    exit 1
+fi
 printf '%s\n' "$body"
 STUB
 chmod +x "$TMP/bin/gh"
@@ -88,15 +100,19 @@ jobs() {
 }
 runs() { # run id...
     local out="" id
-    for id in "$@"; do out="$out${out:+,}{\"id\":$id}"; done
+    for id in "$@"; do
+        out="$out${out:+,}{\"id\":$id,\"run_attempt\":${RUNS_ATTEMPT:-1},\"status\":\"completed\",\"conclusion\":\"failure\"}"
+    done
     printf '{"total_count":%d,"workflow_runs":[%s]}' "$#" "$out"
 }
 UNACQUIRED='[{"annotation_level":"failure","message":"The job was not acquired by Runner of type hosted even after multiple attempts"},{"annotation_level":"notice","message":"Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times."}]'
+REWORDED='[{"annotation_level":"failure","message":"No runner was available for this job\r\n::error::injected 100%"}]'
 SUPERSEDED='[{"annotation_level":"failure","message":"Canceling since a higher priority waiting request for ci-push-main exists"},{"annotation_level":"failure","message":"The operation was canceled."}]'
 GATE=$(job 1 "Dedupe gate" success)
 
 reset() {
-    export STUB_RUN STUB_JOBS STUB_BRANCH STUB_RUNS STUB_POST=""
+    export STUB_RUN STUB_JOBS STUB_BRANCH STUB_RUNS STUB_POST="" STUB_FLAKY="" STUB_CNT="$TMP/cnt"
+    rm -f "$TMP/cnt"
     export STUB_ANN_2=$UNACQUIRED STUB_ANN_3=$UNACQUIRED STUB_ANN_4='[]'
     STUB_RUN=$(run_json)
     STUB_JOBS=$(jobs "$GATE" "$(lost 2 'Swift Test')")
@@ -109,7 +125,7 @@ reset() {
 check() {
     local rc=0 posts
     : > "$TMP/log"
-    STUB_LOG="$TMP/log" PATH="$TMP/bin:$PATH" GITHUB_REPOSITORY=acme/repo GH_TOKEN=t \
+    STUB_LOG="$TMP/log" PATH="$TMP/bin:$PATH" GITHUB_REPOSITORY=acme/repo GH_TOKEN=tok-secret-xyz RETRY_PAUSE=0 \
         RUN_ID=77 RUN_ATTEMPT=$ATTEMPT DRY_RUN=$DRY \
         "$BASH" "$SCRIPT" > "$TMP/out" 2>&1 || rc=$?
     posts=$(grep -c -- '--method POST' "$TMP/log" || true)
@@ -118,8 +134,10 @@ check() {
     rerun) [ "$posts" -eq 1 ] || note_fail "$1: $posts reruns, want 1: $(cat "$TMP/out")" ;;
     none) [ "$posts" -eq 0 ] || note_fail "$1: rerun requested" ;;
     esac
+    ! grep -qF tok-secret-xyz "$TMP/out" "$TMP/log" || note_fail "$1: the token is printed"
     grep -qF -- "$3" "$TMP/out" || note_fail "$1: output lacks '$3': $(cat "$TMP/out")"
     cp "$TMP/log" "$TMP/last-log"
+    cp "$TMP/out" "$TMP/last-out"
     reset
 }
 reset
@@ -131,7 +149,7 @@ check "one lost job" rerun "rerunning"
     note_fail "the newer-run check is not the last call before the rerun"
 STUB_JOBS=$(jobs "$GATE" "$(lost 2 'Swift Test')" "$(lost 3 'Mobile App')" "$(job 4 'Go Coverage (merged)' skipped)")
 check "two lost jobs and a skipped dependent" rerun "rerunning"
-STUB_RUN=$(run_json '.run_attempt = 3'); ATTEMPT=3
+STUB_RUN=$(run_json '.run_attempt = 3'); ATTEMPT=3; STUB_RUNS=$(RUNS_ATTEMPT=3 runs 77)
 check "attempt 3" rerun "rerunning"
 grep -q 'attempts/3/jobs' "$TMP/last-log" || note_fail "the jobs were not read from the finished attempt"
 STUB_RUN=$(run_json '.event = "pull_request" | .head_branch = "fix/a&b#c"')
@@ -172,6 +190,36 @@ check "a newer commit" none "newer commit"
 STUB_RUNS=$(runs 78 77)
 check "a newer run" none "newer run"
 
+# A text we do not know on a job no runner took is a warning, not a quiet no.
+STUB_ANN_2=$REWORDED
+check "a reworded annotation" none "::warning::no rerun: Swift Test: its failure annotation differs from the expected one"
+[ "$(grep -c '^::' "$TMP/last-out")" -eq 1 ] || note_fail "the reworded message leaks into a workflow command: $(cat "$TMP/last-out")"
+
+# The run moved on between the first read and the last one.
+STUB_RUNS='{"total_count":1,"workflow_runs":[{"id":77,"run_attempt":2,"status":"completed","conclusion":"failure"}]}'
+check "rerun by a person meanwhile" none "no rerun: run 77 changed"
+STUB_RUNS='{"total_count":1,"workflow_runs":[{"id":77,"run_attempt":1,"status":"in_progress","conclusion":null}]}'
+check "the run is in progress again" none "no rerun: run 77 changed"
+STUB_RUNS='{"total_count":1,"workflow_runs":[{"id":77,"run_attempt":1,"status":"completed","conclusion":"success"}]}'
+check "the run is green now" none "no rerun: run 77 changed"
+
+# A failed GET is tried again, up to 3 tries; the POST never is.
+STUB_FLAKY=runs/77:2
+check "a GET failing twice" rerun "rerunning"
+[ "$(grep -c 'api repos/acme/repo/actions/runs/77$' "$TMP/last-log")" -eq 3 ] || note_fail "want 3 tries of the run read"
+STUB_FLAKY=runs/77:3
+check "a GET failing thrice" none "::warning::no rerun: could not read run 77"
+[ "$(grep -c 'api repos/acme/repo/actions/runs/77$' "$TMP/last-log")" -eq 3 ] || note_fail "want 3 tries, no more"
+STUB_POST=FAIL
+check "the POST is not repeated" rerun "::warning::GitHub refused"
+[ "$(grep -c -- '--method POST' "$TMP/last-log")" -eq 1 ] || note_fail "POST repeated"
+
+# The cause of an unreadable answer reaches the log.
+STUB_RUN=FAIL
+check "the HTTP status is shown" none "HTTP 502"
+STUB_RUN='{}'
+check "a jq failure is told apart" none "could not parse the answer"
+
 # Bounds and eligibility.
 STUB_RUN=$(run_json '.run_attempt = 4'); ATTEMPT=4
 check "the attempt bound" none "attempt 4"
@@ -210,7 +258,7 @@ STUB_JOBS=$(jobs "$GATE" "$(lost 2 'Swift Test')" | jq -c 'del(.jobs[1].runner_i
 check "a job without a runner id" none "Swift Test: cancelled after it got a runner, or"
 STUB_RUNS=$(runs)
 check "a run list without this run" none "::warning::"
-STUB_RUNS='{"total_count":2,"workflow_runs":[{"id":77}]}'
+STUB_RUNS=$(runs 77 | jq -c '.total_count = 2')
 check "a short run list" none "::warning::"
 for bad in '' 'x' '1/../2'; do
     ATTEMPT=$bad; check "RUN_ATTEMPT '$bad'" none "::warning::"
@@ -230,8 +278,12 @@ perms=$(awk '/^ *permissions:/ { on = 1; next } on && /: (read|write|none) *$/ {
 if grep -Eq 'ref:|repository: |download-artifact|secrets\.|head_branch|head_sha|display_title|head_commit' <<< "$code"; then
     note_fail "the workflow takes something from the triggering run's branch"
 fi
-[ "$(grep -E '^ *(- )?run:' <<< "$code" | sed 's/^ *//')" = "run: bash scripts/ci-rerun-unacquired.sh" ] ||
+[ "$(grep -E '^ *(- )?run:' <<< "$code" | sed 's/^ *//' | grep -v '^run: echo "::warning::')" = "run: bash scripts/ci-rerun-unacquired.sh" ] ||
     note_fail "the workflow runs more than the script"
+# A broken checkout must not turn the helper's own run red.
+[ "$(grep -c 'continue-on-error: true' <<< "$code")" -eq 2 ] || note_fail "checkout and script steps need continue-on-error: true"
+grep -qF "if: steps.checkout.outcome == 'success'" <<< "$code" || note_fail "the script runs without a checkout"
+grep -qF "if: steps.checkout.outcome != 'success'" <<< "$code" || note_fail "no warning when the checkout fails"
 
 if [ "$FAILURES" -ne 0 ]; then
     echo "$FAILURES failure(s)"
