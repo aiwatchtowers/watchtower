@@ -63,12 +63,17 @@ struct ArtifactCommentsView: View {
     var composerText: Binding<String> { Bindable(comments).draft }
 
     private var text: some View {
+        commentable.frame(minWidth: 200, minHeight: 160)
+    }
+
+    var commentable: CommentableDocumentText {
         CommentableDocumentText(
             text: DocumentAttributedString.make(rendered, highlights: comments.ranges, activeThreadID: activeID),
             contentID: contentID,
             selection: $selection,
             composerText: composerText,
             onComment: { body, range in await comments.add(body: body, selection: range) },
+            isHostSaving: { comments.isAdding },
             onClick: { location in
                 // A click on a highlight opens the list on its thread.
                 guard let id = comments.threadID(at: location) else { return }
@@ -76,7 +81,6 @@ struct ArtifactCommentsView: View {
                 showsList = true
             }
         )
-        .frame(minWidth: 200, minHeight: 160)
     }
 
     private var contentID: String {

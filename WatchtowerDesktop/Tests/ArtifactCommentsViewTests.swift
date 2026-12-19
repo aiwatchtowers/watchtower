@@ -69,4 +69,33 @@ final class ArtifactCommentsViewTests: XCTestCase {
         let other = ArtifactPanelModel(db: queue, writer: writer, conversationID: conversationID, key: "other")
         XCTAssertEqual(other.comments.draft, "", "the text stays with its artifact")
     }
+
+    /// Built again while its comment is being stored, the composer does not offer Comment for the same text.
+    func testARebuiltComposerDoesNotOfferCommentWhileOneIsBeingStored() async throws {
+        let writer = DatabaseArtifactWriter(db: queue)
+        let panel = ArtifactPanelModel(db: queue, writer: writer, conversationID: conversationID, key: "plan")
+        let model = panel.comments
+        await model.add(body: "One", selection: NSRange(location: 0, length: 6))
+        let (held, release) = AsyncStream<Void>.makeStream()
+        writer.beforeWrite = { for await _ in held {} }
+        model.delete(try XCTUnwrap(model.comments.first?.id))
+        try makeView(panel).composerText.wrappedValue = "typed"
+        XCTAssertTrue(try makeView(panel).commentable.canSave)
+
+        let adding = Task { await model.add(body: "typed", selection: NSRange(location: 0, length: 6)) }
+        // No wall clock: the first text this process lays out can hold the main thread for seconds.
+        for _ in 0..<1000 where !model.isAdding { await Task.yield() }
+        XCTAssertTrue(model.isAdding)
+        panel.beginEdit()
+        panel.cancelEdit()
+        let rebuilt = try makeView(panel).commentable
+        XCTAssertEqual(rebuilt.composerText, "typed")
+        XCTAssertFalse(rebuilt.canSave)
+
+        release.finish()
+        let added = await adding.value
+        XCTAssertTrue(added)
+        model.draft = "next"
+        XCTAssertTrue(try makeView(panel).commentable.canSave)
+    }
 }

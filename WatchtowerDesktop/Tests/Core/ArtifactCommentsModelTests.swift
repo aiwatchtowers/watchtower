@@ -427,6 +427,118 @@ final class ArtifactCommentsModelTests: XCTestCase {
         XCTAssertEqual(model.draft, "Three")
     }
 
+    /// One add at a time: the panel's text view can be rebuilt with the draft still there while the first one waits.
+    func testASecondAddWhileOneIsPendingStoresNothing() async throws {
+        try store(v1, message: 0)
+        let writer = DatabaseArtifactWriter(db: queue)
+        let panel = makePanel(writer: writer)
+        let model = panel.comments
+        await model.add(body: "One", selection: try range("Ship on Friday", in: model))
+        let release = try holdTheNextWrite(writer, model)
+        model.draft = "Two"
+        let selection = try range("Ship on Friday", in: model)
+        let first = await startAdd(model, "Two", selection)
+        XCTAssertTrue(model.isAdding)
+        panel.beginEdit()
+        panel.cancelEdit()
+        XCTAssertTrue(panel.canComment)
+
+        let second = await startAdd(model, "Two", selection)
+        XCTAssertEqual(model.draft, "Two")
+        XCTAssertNil(model.errorMessage, "a second press is no error")
+        release.finish()
+        let results = (await first.value, await second.value)
+        XCTAssertTrue(results.0)
+        XCTAssertFalse(results.1)
+        XCTAssertEqual(try rows().map { $0["body"] as String }, ["Two"])
+        XCTAssertEqual(model.draft, "")
+        XCTAssertNil(model.errorMessage)
+        XCTAssertFalse(model.isAdding)
+    }
+
+    func testAddingIsFreeAgainAfterEveryOutcome() async throws {
+        try store(v1, message: 0)
+        let writer = DatabaseArtifactWriter(db: queue)
+        let model = makePanel(writer: writer).comments
+        let selection = try range("Ship on Friday", in: model)
+
+        let refused = await model.add(body: "One", selection: NSRange(location: 0, length: 0))
+        XCTAssertFalse(refused)
+        XCTAssertFalse(model.isAdding, "refused")
+
+        try await queue.write { try $0.execute(sql: "ALTER TABLE chat_artifact_comments RENAME TO parked") }
+        let failed = await model.add(body: "One", selection: selection)
+        XCTAssertFalse(failed)
+        XCTAssertFalse(model.isAdding, "the write threw")
+        try await queue.write { try $0.execute(sql: "ALTER TABLE parked RENAME TO chat_artifact_comments") }
+
+        for body in ["One", "Two"] {
+            let added = await model.add(body: body, selection: selection)
+            XCTAssertTrue(added, body)
+            XCTAssertFalse(model.isAdding, "stored")
+        }
+        XCTAssertEqual(try rows().count, 2)
+    }
+
+    /// Discarded and typed again, the same words are the next comment, not the one being stored.
+    func testTheSameWordsTypedAgainAreKept() async throws {
+        try store(v1, message: 0)
+        let writer = DatabaseArtifactWriter(db: queue)
+        let model = makePanel(writer: writer).comments
+        await model.add(body: "One", selection: try range("Ship on Friday", in: model))
+        let release = try holdTheNextWrite(writer, model)
+        model.draft = "Why?"
+        let adding = await startAdd(model, "Why?", try range("Ship on Friday", in: model))
+        model.draft = "Why?"
+        model.draft = ""
+        model.draft = "Why?"
+        release.finish()
+        let added = await adding.value
+        XCTAssertTrue(added)
+        XCTAssertEqual(model.draft, "Why?")
+
+        let next = await model.add(body: "Why?", selection: try range("retry budget small", in: model))
+        XCTAssertTrue(next)
+        XCTAssertEqual(model.draft, "")
+        XCTAssertEqual(try rows().map { $0["anchor_quote"] as String }, ["Ship on Friday", "retry budget small"])
+    }
+
+    /// A field that writes its text back unchanged is not new typing.
+    func testTheSameTextWrittenBackIsStillTheSubmittedDraft() async throws {
+        try store(v1, message: 0)
+        let writer = DatabaseArtifactWriter(db: queue)
+        let model = makePanel(writer: writer).comments
+        await model.add(body: "One", selection: try range("Ship on Friday", in: model))
+        let release = try holdTheNextWrite(writer, model)
+        model.draft = "Why?"
+        let adding = await startAdd(model, "Why?", try range("Ship on Friday", in: model))
+        model.draft = "Why?"
+        release.finish()
+        _ = await adding.value
+        XCTAssertEqual(model.draft, "")
+    }
+
+    /// Deletes the only comment and holds that write, so whatever is asked for next waits behind it until `finish()`.
+    private func holdTheNextWrite(
+        _ writer: DatabaseArtifactWriter, _ model: ArtifactCommentsModel
+    ) throws -> AsyncStream<Void>.Continuation {
+        let (held, release) = AsyncStream<Void>.makeStream()
+        writer.beforeWrite = { for await _ in held {} }
+        model.delete(try XCTUnwrap(model.comments.first?.id))
+        return release
+    }
+
+    /// Asks for an add and returns once it started: it now waits behind the held write.
+    private func startAdd(_ model: ArtifactCommentsModel, _ body: String, _ selection: NSRange) async -> Task<Bool, Never> {
+        let started = expectation(description: "add asked for")
+        let adding = Task {
+            started.fulfill()
+            return await model.add(body: body, selection: selection)
+        }
+        await fulfillment(of: [started], timeout: 5)
+        return adding
+    }
+
     // MARK: - Rendered versions
 
     /// Only the shown version and those the last pass read stay rendered.

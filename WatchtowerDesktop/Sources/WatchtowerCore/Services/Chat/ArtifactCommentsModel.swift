@@ -29,7 +29,13 @@ package final class ArtifactCommentsModel {
     package private(set) var errorMessage: String?
     /// The comment being typed. Kept here, so it outlives the text view, which goes away while the panel cannot take a
     /// comment; its passage is selected again. Cleared once stored, or by the owner.
-    package var draft = ""
+    package var draft = "" {
+        didSet { if draft != oldValue { draftRevision += 1 } }
+    }
+    /// Tells the submitted draft from the same words typed again.
+    @ObservationIgnored private var draftRevision = 0
+    /// A comment is being stored. Kept here for the same reason: a rebuilt text view must not store it again.
+    package private(set) var isAdding = false
     /// The versions of the visible branch, ascending, as last loaded.
     private var versions: [ChatArtifact] = []
     /// The versions the panel last asked for; `versions` follows once the writes before that landed.
@@ -148,9 +154,11 @@ package final class ArtifactCommentsModel {
 
     // MARK: - Owner actions
 
-    /// true once the comment is stored. `draft` keeps its text until then, and what was typed over it meanwhile.
+    /// true once the comment is stored. `draft` keeps its text until then, and what was typed meanwhile, be it the same
+    /// words. While an earlier add is under way (`isAdding`) it stores nothing and says nothing.
     @discardableResult
     package func add(body: String, selection: NSRange) async -> Bool {
+        guard !isAdding else { return false }
         guard isCurrent else {
             errorMessage = "Could not save the comment: another version is shown now. Select the passage again."
             return false
@@ -163,11 +171,14 @@ package final class ArtifactCommentsModel {
         }
         let anchor = CommentAnchor.make(text: rendered.text, range: range, headings: rendered.headingOffsets)
         let version = artifact.version
+        let submitted = draft == body ? draftRevision : nil
+        isAdding = true
+        defer { isAdding = false }
         return await writes.run { [self] in
             do {
                 _ = try await writer.addComment(conversationID: conversationID, key: key, version: version,
                                                 anchor: anchor, body: body)
-                if draft == body { draft = "" }
+                if submitted == draftRevision { draft = "" }
                 load(versions)
                 return true
             } catch {
