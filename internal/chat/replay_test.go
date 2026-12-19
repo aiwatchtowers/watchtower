@@ -335,8 +335,8 @@ func head(key string, version int) db.ChatArtifactHead {
 
 func TestBuildReplay_ArtifactVersionLines(t *testing.T) {
 	path := []db.ChatMessage{msg(1, "user", "q", "t1"), msg(2, "assistant", "here it is", "t1")}
-	build := func(current []db.ChatArtifactHead, shown map[int64]map[string]int, p []db.ChatMessage, cap int) string {
-		return buildReplay(p, nil, nil, replayArtifacts{current: current, byMsg: shown}, cap)
+	build := func(current []db.ChatArtifactHead, shown map[int64]map[string]int, p []db.ChatMessage, capChars int) string {
+		return buildReplay(p, nil, nil, replayArtifacts{current: current, byMsg: shown}, capChars)
 	}
 	const line = `artifact "q4" is now at v5; read it with get_chat_artifact` + "\n"
 
