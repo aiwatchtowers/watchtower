@@ -88,29 +88,35 @@ struct SessionChatView: View {
     }
 
     private func feed(_ chat: SessionChat) -> some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: Spacing.medium) {
-                if let earlier = viewModel.earlierText {
-                    ChatBubble(role: .watchtower, text: earlier)
-                }
-                let entries = WorkchatAgents.dialog(chat.entries)
-                if entries.isEmpty {
-                    ChatBubble(role: .watchtower, text: "No messages yet")
-                        .onAppear { viewModel.newestBubbleAppeared() }
-                }
-                ForEach(entries) { entry in
-                    WorkchatEntryRow(entry: entry)
-                        .onAppear { if entry.id == entries.last?.id { viewModel.newestBubbleAppeared() } }
-                }
-                if let keptAt = viewModel.keptAt {
-                    KeptChatCaption(keptAt: keptAt, waitingTooLong: viewModel.waitingTooLong)
-                }
+        BubbleFeed {
+            if let keptAt = viewModel.keptAt {
+                KeptChatCaption(keptAt: keptAt, waitingTooLong: viewModel.waitingTooLong).bottomUpItem()
             }
-            .padding(.horizontal, Spacing.large)
-            .padding(.vertical, Spacing.regular)
-            .bottomAlignedInScroll()
+            let entries = WorkchatAgents.dialog(chat.entries)
+            WorkchatEntryRow.feedItems(entries) { viewModel.newestBubbleAppeared() }
+            if entries.isEmpty {
+                ChatBubble(role: .watchtower, text: "No messages yet")
+                    .onAppear { viewModel.newestBubbleAppeared() }
+                    .bottomUpItem()
+            }
+            if let earlier = viewModel.earlierText {
+                ChatBubble(role: .watchtower, text: earlier).bottomUpItem()
+            }
         }
-        .bottomAnchoredScroll()
+    }
+}
+
+/// A session's bubbles, opened at the newest one and kept there (`BottomUpScroll`). The items are listed newest first,
+/// each with `.bottomUpItem()`.
+struct BubbleFeed<Items: View>: View {
+    @ViewBuilder let items: () -> Items
+
+    var body: some View {
+        BottomUpScroll {
+            LazyVStack(alignment: .leading, spacing: Spacing.medium) { items() }
+                .padding(.horizontal, Spacing.large)
+                .padding(.vertical, Spacing.regular)
+        }
     }
 }
 
