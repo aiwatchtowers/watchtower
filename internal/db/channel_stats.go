@@ -58,7 +58,10 @@ const tsUnixExpr = `CASE WHEN INSTR(ts, '.') > 0 THEN CAST(SUBSTR(ts, 1, INSTR(t
 // the users join once per pair, folded to one row per channel. Mentions are today's exact tests;
 // with ftsPrefilter they run only over the messages_fts candidates holding
 // the owner's raw id as a token (a superset of every `<@ID>` / `<@ID|`
-// message: unicode61 splits on `<`, `@`, `|`, `>`; the index is keyed by
+// message: the index's tokenizer is `porter unicode61`, unicode61 splits on
+// `<`, `@`, `|`, `>`, and porter stems the indexed token and the MATCH term
+// alike, so an id still matches itself and the candidates may include other
+// ids with the same stem, which the exact tests drop; the index is keyed by
 // rowid, SEARCHIDX-01), without it over every live message.
 func channelStatsSQL(ftsPrefilter bool) string {
 	mentions := `

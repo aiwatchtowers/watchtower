@@ -256,9 +256,9 @@ func productionQueries(st scanSetup) []query {
 		args      []any
 	}{
 		{"stats-desktop", "Channel stats, Desktop `fetchAll` as the app runs it",
-			db.DesktopChannelStatsSQLForBench(true), db.DesktopChannelStatsArgsForBench(st.owner)},
+			db.DesktopChannelStatsSQLForBench(true), db.DesktopChannelStatsArgsForBench(st.owner, true)},
 		{"stats-desktop-fallback", "Channel stats, Desktop `fetchAll` fallback form (informational)",
-			db.DesktopChannelStatsSQLForBench(false), db.DesktopChannelStatsArgsForBench(st.owner)},
+			db.DesktopChannelStatsSQLForBench(false), db.DesktopChannelStatsArgsForBench(st.owner, false)},
 		{"stats-go", "Channel stats, Go `GetChannelStats` (prefilter form)",
 			db.ChannelStatsSQLForBench(true), db.ChannelStatsArgsForBench(st.owner, true)},
 	}

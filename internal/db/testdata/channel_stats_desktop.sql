@@ -12,10 +12,10 @@ SELECT
         THEN CAST(COALESCE(ms.bot_msgs, 0) AS REAL) / ms.total_msgs
         ELSE 0.0
     END AS bot_ratio,
-    COALESCE(ms.mention_count, 0) AS mention_count,
+    COALESCE(mn.mention_count, 0) AS mention_count,
     COALESCE(ms.last_activity, 0) AS last_activity,
     COALESCE(ms.last_user_activity, 0) AS last_user_activity,
-    COALESCE(ms.last_mention, 0) AS last_mention,
+    COALESCE(mn.last_mention, 0) AS last_mention,
     COALESCE(cs.is_muted_for_llm, 0) AS is_muted_for_llm,
     COALESCE(CAST(strftime('%s', NULLIF(cs.muted_at, '')) AS REAL), 0) AS muted_at,
     COALESCE(cs.is_favorite, 0) AS is_favorite,
@@ -28,19 +28,29 @@ SELECT
 FROM channels c
 LEFT JOIN (
     SELECT
-        m.channel_id,
-        COUNT(*) AS total_msgs,
-        SUM(CASE WHEN m.user_id = ? THEN 1 ELSE 0 END) AS user_msgs,
-        SUM(CASE WHEN m.user_id = '' OR COALESCE(u.is_bot_override, u.is_bot) = 1 THEN 1 ELSE 0 END) AS bot_msgs,
-        SUM(CASE WHEN m.channel_id LIKE ? || '%' AND (m.text LIKE ? OR m.text LIKE ?) THEN 1 ELSE 0 END) AS mention_count,
-        MAX(m.ts_unix) AS last_activity,
-        MAX(CASE WHEN m.user_id = ? THEN m.ts_unix END) AS last_user_activity,
-        MAX(CASE WHEN m.channel_id LIKE ? || '%' AND (m.text LIKE ? OR m.text LIKE ?) THEN m.ts_unix END) AS last_mention
-    FROM messages m
-    LEFT JOIN users u ON u.id = m.user_id
-    WHERE m.is_deleted = 0
-    GROUP BY m.channel_id
+        p.channel_id,
+        SUM(p.n) AS total_msgs,
+        SUM(CASE WHEN p.user_id = ? THEN p.n ELSE 0 END) AS user_msgs,
+        SUM(CASE WHEN p.user_id = '' OR COALESCE(u.is_bot_override, u.is_bot) = 1 THEN p.n ELSE 0 END) AS bot_msgs,
+        MAX(p.last) AS last_activity,
+        MAX(CASE WHEN p.user_id = ? THEN p.last END) AS last_user_activity
+    FROM (
+        SELECT channel_id, user_id, COUNT(*) AS n, MAX(CASE WHEN INSTR(ts, '.') > 0 THEN CAST(SUBSTR(ts, 1, INSTR(ts, '.') - 1) AS REAL) ELSE CAST(ts AS REAL) END) AS last
+        FROM messages
+        WHERE is_deleted = 0
+        GROUP BY channel_id, user_id
+    ) p
+    LEFT JOIN users u ON u.id = p.user_id
+    GROUP BY p.channel_id
 ) ms ON ms.channel_id = c.id
+LEFT JOIN (
+    SELECT m.channel_id, COUNT(*) AS mention_count, MAX(m.ts_unix) AS last_mention
+    FROM messages_fts
+    JOIN messages m ON m.rowid = messages_fts.rowid
+    WHERE messages_fts MATCH ?
+        AND m.is_deleted = 0 AND m.channel_id LIKE ? || '%' AND (m.text LIKE ? OR m.text LIKE ?)
+    GROUP BY m.channel_id
+) mn ON mn.channel_id = c.id
 LEFT JOIN channel_settings cs ON cs.channel_id = c.id
 LEFT JOIN watch_list w ON w.entity_type = 'channel' AND w.entity_id = c.id
 LEFT JOIN (
