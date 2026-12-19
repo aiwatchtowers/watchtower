@@ -81,6 +81,12 @@ var cliExcludedCommands = map[string]string{
 	"tools call":                   "reads through the registry gate, which budgets and logs each call",
 	"chat-rules list":              "the owner's own Allow always rules (settings), not synced content",
 	"workbench claim list":         "the session agents' own coordination keys, notes and titles, no synced company data",
+	"browser open":                 "a web page the owner granted, not synced content; the agent browser audits each call itself (browser_audit)",
+	"browser read":                 "a web page the owner granted, not synced content; the agent browser audits each call itself (browser_audit)",
+	"browser act":                  "a web page the owner granted, not synced content; the agent browser audits each call itself (browser_audit)",
+	"browser eval":                 "a web page the owner granted, not synced content; the agent browser audits each call itself (browser_audit)",
+	"browser screenshot":           "a web page the owner granted, not synced content; the agent browser audits each call itself (browser_audit)",
+	"browser login":                "a web page the owner granted, not synced content; the agent browser audits each call itself (browser_audit)",
 	"browser log":                  "the agent browser's own audit rows (tool, host, bytes, ok), no synced content",
 	"workbench wakes list":         "the workbench's own session wakes (ids, titles, states, reasons), no synced company data",
 }

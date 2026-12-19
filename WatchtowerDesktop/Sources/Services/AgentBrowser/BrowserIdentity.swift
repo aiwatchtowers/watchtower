@@ -134,9 +134,9 @@ struct BrowserIdentity: Sendable {
     private func folders(of key: BrowserKey, _ db: Database) throws -> Folders {
         switch key {
         case let .session(id):
-            guard let workbench = try Int64.fetchOne(
-                db, sql: "SELECT project_id FROM terminal_sessions WHERE id = ?", arguments: [id]
-            ) else { return .under([]) }
+            guard let workbench = try Int64.fetchOne(db, sql: """
+                SELECT project_id FROM terminal_sessions WHERE id = ? AND delete_requested_at IS NULL
+                """, arguments: [id]) else { return .under([]) }
             let rows = try Row.fetchAll(
                 db, sql: "SELECT folder_path, removed_at FROM workbench_folders WHERE workbench_id = ?", arguments: [workbench]
             )

@@ -463,6 +463,24 @@ func TestBrowserWire_CutHelloReplyIsClosed(t *testing.T) {
 	}
 }
 
+// An unfinished signature check reads as no Desktop to a verb, and a caller
+// that asks again can tell it from a Desktop that is not there.
+func TestBrowserWire_UnfinishedPeerCheckIsTold(t *testing.T) {
+	for verr, unfinished := range map[error]bool{
+		fmt.Errorf("%w: busy", ownerconfirm.ErrCheckDidNotFinish): true, ownerconfirm.ErrDevBuild: false,
+	} {
+		stubPeer(t, verr)
+		sock := shortSocketPath(t)
+		fakeDesktop(t, sock, func(net.Conn) {})
+		_, err := Dial(context.Background(), sock, testHello)
+		var we *Error
+		require.ErrorAs(t, err, &we)
+		assert.Equal(t, CodeNoDesktop, we.Code)
+		assert.Equal(t, verr.Error(), we.Message)
+		assert.Equal(t, unfinished, errors.Is(err, ownerconfirm.ErrCheckDidNotFinish))
+	}
+}
+
 // slowPeerCheck stubs the peer check with one that takes d; the i-th dial
 // is served by tokens[i]. It returns the number of dials.
 func slowPeerCheck(t *testing.T, d time.Duration, tokens ...ownerconfirm.PeerToken) *int {

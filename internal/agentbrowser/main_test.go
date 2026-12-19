@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/db"
+	"watchtower/internal/gittest"
 	"watchtower/internal/logcanary"
 	"watchtower/internal/proctest"
 )
@@ -380,6 +381,7 @@ func TestMain(m *testing.M) {
 	// The server tests open fresh database files: seed them from the
 	// migrated template (only here, past the stub switch: a stub child
 	// never opens a database).
+	gittest.DisableBackgroundGit()
 	if err := db.InitTestFileTemplate(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)

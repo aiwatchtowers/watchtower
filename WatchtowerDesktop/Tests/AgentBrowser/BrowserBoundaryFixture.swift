@@ -40,7 +40,7 @@ final class BoundaryFixture {
                     try await compile?(id, domains)
                     return try await BrowserRules.compile(id, domains)
                 }, keep: { host, grant, key, now in
-                    let hosts = try space.store.allowSignin(host, grantID: grant, key: key, at: now)
+                    let hosts = try await space.store.allowSignin(host, grantID: grant, key: key, at: now)
                     await kept?(host)
                     return hosts
                 }, redirect: redirect ?? { $0.redirect })

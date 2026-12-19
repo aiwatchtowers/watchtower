@@ -21,12 +21,6 @@ import (
 // closed and the headless browser restarted with the new cookies. See
 // "Sign-in" in docs/superpowers/specs/2026-12-12-agent-browser-design.md.
 
-const (
-	signinQuestionID = "signin"
-	optDone          = "Done"
-	optCancel        = "Cancel"
-)
-
 // signinWindow is the owner's open sign-in window and its ask, bound to
 // the grant it was opened under (grant: that grant's ask id): it ends with
 // that grant.
@@ -235,7 +229,7 @@ func (s *Server) settleSignin(ctx context.Context, closing bool) (string, bool) 
 	done("", false) // the window goes before the headless browser restarts
 	var msg string
 	failed := false
-	row, err := s.loginRow(w.domain, st, "signin")
+	row, err := loginRow(w.domain, st, "signin", s.now())
 	if err == nil {
 		err = s.cfg.DB.UpsertBrowserLogin(ctx, row)
 	}
@@ -267,20 +261,6 @@ func (s *Server) windowShowsGrant(ctx context.Context, w *signinWindow) bool {
 	for _, u := range urls {
 		if grantPage(u, g.domains) {
 			return true
-		}
-	}
-	return false
-}
-
-// answeredDone reports whether a sign-in answer is Done.
-func answeredDone(raw string) bool {
-	a, err := asks.ParseAnswer([]byte(raw))
-	if err != nil || a.Dismissed {
-		return false
-	}
-	for _, qa := range a.Answers {
-		if qa.ID == signinQuestionID {
-			return len(qa.Labels) == 1 && qa.Labels[0] == optDone
 		}
 	}
 	return false

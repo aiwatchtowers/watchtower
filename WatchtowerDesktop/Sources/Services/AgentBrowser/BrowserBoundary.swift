@@ -179,7 +179,8 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
         self.clock = clock
         self.compile = compile
         self.keep = keep ?? { host, grant, key, now in
-            try await Task.detached { try store.allowSignin(host, grantID: grant, key: key, at: now) }.value
+            // Detached: the owner's Allow is written also when the caller is cancelled.
+            try await Task.detached { try await store.allowSignin(host, grantID: grant, key: key, at: now) }.value
         }
         self.redirect = redirect
         endPageSelector = endPage

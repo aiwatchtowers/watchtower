@@ -6,7 +6,9 @@ import GRDB
 /// `signin_domains`. An end always wins: the CLI writes an answer only where
 /// `ended_at IS NULL`, and nothing here reopens a row.
 ///
-/// Every call blocks on the database: call it off the main thread.
+/// The reads block on the database: call them off the main thread. A write waits
+/// for its turn without holding a thread, and writes nothing when the calling task
+/// is cancelled before it commits.
 struct BrowserGrantStore: Sendable {
     let pool: DatabasePool
 
@@ -32,23 +34,23 @@ struct BrowserGrantStore: Sendable {
 
     /// Ends one grant (a no-op on an ended one) and, in the same transaction,
     /// withdraws its unanswered ask or chat card.
-    func endGrant(id: Int64, at date: Date) throws {
-        try pool.write { db in _ = try Self.end(id, at: date, db) }
+    func endGrant(id: Int64, at date: Date) async throws {
+        try await pool.write { db in _ = try Self.end(id, at: date, db) }
     }
 
     /// Ends the open grants of a browser, answered or not, with an id below
     /// `bound`; without one, all of them.
     @discardableResult
-    func endGrants(ofInstance instanceID: String, below bound: Int64 = .max, at date: Date) throws -> [Int64] {
-        try endOpen(at: date) { $0.instanceID == instanceID && $0.id < bound }
+    func endGrants(ofInstance instanceID: String, below bound: Int64 = .max, at date: Date) async throws -> [Int64] {
+        try await endOpen(at: date) { $0.instanceID == instanceID && $0.id < bound }
     }
 
     /// Ends every open grant whose browser is not among `liveInstanceIDs`. Only
     /// safe while no browser can be created, as at start: an instance created
     /// after the set was taken is not in it.
     @discardableResult
-    func sweep(liveInstanceIDs: Set<String>, at date: Date) throws -> [Int64] {
-        try endOpen(at: date) { !liveInstanceIDs.contains($0.instanceID) }
+    func sweep(liveInstanceIDs: Set<String>, at date: Date) async throws -> [Int64] {
+        try await endOpen(at: date) { !liveInstanceIDs.contains($0.instanceID) }
     }
 
     /// The instances that still have an open grant.
@@ -69,8 +71,8 @@ struct BrowserGrantStore: Sendable {
     /// granted, live row takes one: a row that ended meanwhile throws `notLive`, and
     /// nothing is written.
     @discardableResult
-    func allowSignin(_ host: String, grantID: Int64, key: BrowserKey, at date: Date) throws -> [String] {
-        try pool.write { db in
+    func allowSignin(_ host: String, grantID: Int64, key: BrowserKey, at date: Date) async throws -> [String] {
+        try await pool.write { db in
             let raw = try String.fetchOne(db, sql: """
                 SELECT signin_domains FROM browser_grants WHERE id = ? AND granted_at <> '' AND ended_at IS NULL
                 """, arguments: [grantID])
@@ -98,12 +100,15 @@ struct BrowserGrantStore: Sendable {
 
     // MARK: - Rules shared with Go
 
-    private func endOpen(at date: Date, where dead: ((id: Int64, instanceID: String)) -> Bool) throws -> [Int64] {
-        // The write lock is taken only when there is something to end.
-        let open = try pool.read { db in try Self.open(db).filter(dead) }
-        guard !open.isEmpty else { return [] }
-        return try pool.write { db in
-            try open.map(\.id).filter { try Self.end($0, at: date, db) }
+    private func endOpen(
+        at date: Date, where dead: @Sendable ((id: Int64, instanceID: String)) -> Bool
+    ) async throws -> [Int64] {
+        // The write lock is taken only when there is something to end. A row filed
+        // between the two is not in `ids` and stays open.
+        let ids = try await pool.read { db in try Self.open(db).filter(dead).map(\.id) }
+        guard !ids.isEmpty else { return [] }
+        return try await pool.write { db in
+            try ids.filter { try Self.end($0, at: date, db) }
         }
     }
 
