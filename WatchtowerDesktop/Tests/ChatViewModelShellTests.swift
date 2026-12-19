@@ -352,6 +352,22 @@ final class ChatViewModelShellTests: XCTestCase {
         XCTAssertEqual(vm.messages.first?.textCut, false)
     }
 
+    /// The whole text put back changes the text alone: every other field of the message stays, its edit cards too.
+    func testTheWholeTextKeepsTheMessagesOtherFields() {
+        let edited = ChatFeed.EditedArtifact(key: "q4", kind: "document", title: "Q4 plan", version: 4, passages: 2)
+        func message(_ text: String, cut: Bool) -> ChatFeed.Message {
+            ChatFeed.Message(
+                id: 7, role: "assistant", text: text, textCut: cut, status: ChatMessageStatus.partial, errorCode: "timeout",
+                errorMessage: "Timed out", createdAt: Date(timeIntervalSince1970: 1),
+                siblings: ChatFeed.Siblings(index: 1, count: 2, ids: [7, 8]),
+                attachments: [ChatFeed.Attachment(id: 5, name: "a.txt", mime: "text/plain", size: 1)],
+                steps: [ChatFeed.Step(name: "artifact_edit", outcome: .succeeded, summary: "Edit")], editedArtifacts: [edited]
+            )
+        }
+        XCTAssertEqual(ChatViewModel.replacingText(of: message("cu", cut: true), with: "cut no more"),
+                       message("cut no more", cut: false))
+    }
+
     /// A reply writing an artifact opens the panel and feeds it the draft and the cut flag; a panel the owner closed
     /// stays closed for the rest of that turn.
     func testAStreamingArtifactOpensThePanelAndAClosedOneStaysClosed() {
@@ -391,6 +407,45 @@ final class ChatViewModelShellTests: XCTestCase {
         vm.feedChanged()
         XCTAssertNil(vm.artifactPanel?.liveDraft, "the old turn's draft is gone")
         XCTAssertEqual(vm.artifactPanel?.turnNote, .failedFirst(title: "Page"), "ended with the old reply's status")
+    }
+
+    /// Regenerate moves the leaf to the new reply: the panel shows that branch's version at once, also while the reply
+    /// has not written the key, and reads the rows once per reply, not per update.
+    func testAPendingReplyOnAnotherBranchRefreshesThePanel() throws {
+        let (chat, ids) = try pool.write { db -> (Int64, [Int64]) in
+            let chat = try TestDatabase.insertChatConversation(db)
+            let question = try TestDatabase.insertChatMessage(db, conversationID: chat, role: "user", text: "q")
+            let base = try TestDatabase.insertChatMessage(db, conversationID: chat, role: "assistant", text: "", parentID: question)
+            let again = try TestDatabase.insertChatMessage(db, conversationID: chat, role: "user", text: "q", parentID: base)
+            let first = try TestDatabase.insertChatMessage(db, conversationID: chat, role: "assistant", text: "", parentID: again)
+            for (message, content) in [(base, "shared"), (first, "first answer")] {
+                let draft = ArtifactDraft(key: "page", kind: "document", title: "Page", meta: [:], content: content, isComplete: true)
+                _ = try ChatArtifactQueries.saveVersion(db, conversationID: chat, messageID: message, draft: draft, edited: false)
+            }
+            try ChatTreeQueries.setActiveLeaf(db, conversationID: chat, messageID: first)
+            return (chat, [again, first])
+        }
+        vm.select(conversationID: chat)
+        vm.openArtifact(key: "page")
+        XCTAssertEqual(vm.artifactPanel?.displayed?.content, "first answer")
+
+        let second = try pool.write { db in
+            let second = try TestDatabase.insertChatMessage(db, conversationID: chat, role: "assistant", text: "", parentID: ids[0],
+                                                            status: ChatMessageStatus.partial)
+            try ChatTreeQueries.setActiveLeaf(db, conversationID: chat, messageID: second)
+            return second
+        }
+        func stream(_ text: String) {
+            let reply = ChatFeed.Message(id: second, role: "assistant", text: text, status: ChatMessageStatus.pending, createdAt: Date())
+            vm.conversation.store.apply(.snapshot(feed(chat, messages: [reply])))
+            vm.feedChanged()
+        }
+        stream("Thinking")
+        XCTAssertEqual(vm.artifactPanel?.displayed?.content, "shared", "the first answer's version is not on this branch")
+
+        try pool.write { try ChatTreeQueries.setActiveLeaf($0, conversationID: chat, messageID: ids[1]) }
+        stream("Thinking on")
+        XCTAssertEqual(vm.artifactPanel?.displayed?.content, "shared", "the same reply's next update reads nothing")
     }
 
     func testArtifactOutcomeFollowsTheReplyStatus() {

@@ -226,8 +226,6 @@ public struct ChatArtifactRequest: Sendable, Hashable, Codable {
     public let version: Int?
     public let commentID: Int64?
     public let comment: ChatArtifactComment?
-    public let moved: [Int64]?
-    public let lost: [Int64]?
     public let content: String?
 
     public init(
@@ -237,8 +235,6 @@ public struct ChatArtifactRequest: Sendable, Hashable, Codable {
         version: Int? = nil,
         commentID: Int64? = nil,
         comment: ChatArtifactComment? = nil,
-        moved: [Int64]? = nil,
-        lost: [Int64]? = nil,
         content: String? = nil
     ) {
         self.op = op
@@ -247,8 +243,6 @@ public struct ChatArtifactRequest: Sendable, Hashable, Codable {
         self.version = version
         self.commentID = commentID
         self.comment = comment
-        self.moved = moved
-        self.lost = lost
         self.content = content
     }
 
@@ -257,7 +251,7 @@ public struct ChatArtifactRequest: Sendable, Hashable, Codable {
         case conversationID = "conversationId"
         case key, version
         case commentID = "commentId"
-        case comment, moved, lost, content
+        case comment, content
     }
 }
 
@@ -273,8 +267,6 @@ public enum ChatArtifactOp: String, Sendable, Hashable, Codable {
     case commentDelete = "comment_delete"
     /// `commentID`: a sent or outdated comment only.
     case commentResolve = "comment_resolve"
-    /// `key`, `version`, `moved`, `lost`: the panel's re-anchor plan.
-    case commentReanchor = "comment_reanchor"
     /// `key`, `version` (the base), `content` → the new version.
     case edit
 }

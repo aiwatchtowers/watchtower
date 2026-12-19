@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"watchtower/internal/chatstore"
+	"watchtower/internal/db"
 )
 
 // ArtifactComment is a new comment on an artifact's passage (Swift
@@ -23,13 +24,12 @@ type ArtifactComment struct {
 // The artifact_manage ops: every write of the Mac's artifact panel
 // (ArtifactPanelModel, ArtifactCommentsModel; spec §5.2, ruling F8).
 const (
-	ArtifactKeep            = "keep"             // Key, Version → Keep/Update in Knowledge
-	ArtifactUnkeep          = "unkeep"           // Key → Remove from Knowledge
-	ArtifactCommentAdd      = "comment_add"      // Key, Version, Comment → the comment's id
-	ArtifactCommentDelete   = "comment_delete"   // CommentID: an unsent one only
-	ArtifactCommentResolve  = "comment_resolve"  // CommentID: a sent or outdated one only
-	ArtifactCommentReanchor = "comment_reanchor" // Key, Version, Moved, Lost: the panel's re-anchor plan
-	ArtifactEdit            = "edit"             // Key, Version (the base), Content → the new version
+	ArtifactKeep           = "keep"            // Key, Version → Keep/Update in Knowledge
+	ArtifactUnkeep         = "unkeep"          // Key → Remove from Knowledge
+	ArtifactCommentAdd     = "comment_add"     // Key, Version, Comment → the comment's id
+	ArtifactCommentDelete  = "comment_delete"  // CommentID: an unsent one only
+	ArtifactCommentResolve = "comment_resolve" // CommentID: a sent or outdated one only
+	ArtifactEdit           = "edit"            // Key, Version (the base), Content → the new version
 )
 
 // ErrLiveSlack refuses keeping an artifact of a conversation that used the
@@ -44,9 +44,6 @@ type ArtifactRequest struct {
 	Version      int
 	CommentID    int64
 	Comment      *ArtifactComment
-	// Moved and Lost are a re-anchor plan (ArtifactCommentReanchor.Plan):
-	// moved live comments go onto Version, lost ones become outdated.
-	Moved, Lost []int64
 	// Content is an edit's new text of Version.
 	Content string
 }
@@ -58,7 +55,7 @@ func (e *Engine) ManageArtifact(ctx context.Context, r ArtifactRequest) (int64, 
 		return 0, chatstore.ErrInvalid
 	}
 	switch r.Op {
-	case ArtifactKeep, ArtifactUnkeep, ArtifactCommentAdd, ArtifactCommentReanchor, ArtifactEdit:
+	case ArtifactKeep, ArtifactUnkeep, ArtifactCommentAdd, ArtifactEdit:
 		if r.Key == "" || (r.Op != ArtifactUnkeep && r.Version <= 0) {
 			return 0, chatstore.ErrInvalid
 		}
@@ -74,7 +71,7 @@ func (e *Engine) ManageArtifact(ctx context.Context, r ArtifactRequest) (int64, 
 		return 0, fmt.Errorf("chatengine: artifact write: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	id, err := e.artifactWriteTx(tx, r)
+	id, err := e.artifactWriteTx(ctx, tx, r)
 	if err != nil {
 		return 0, err
 	}
@@ -85,7 +82,7 @@ func (e *Engine) ManageArtifact(ctx context.Context, r ArtifactRequest) (int64, 
 	return id, nil
 }
 
-func (e *Engine) artifactWriteTx(tx *sql.Tx, r ArtifactRequest) (int64, error) {
+func (e *Engine) artifactWriteTx(ctx context.Context, tx *sql.Tx, r ArtifactRequest) (int64, error) {
 	now := e.c.Clock()
 	switch r.Op {
 	case ArtifactKeep:
@@ -128,37 +125,26 @@ func (e *Engine) artifactWriteTx(tx *sql.Tx, r ArtifactRequest) (int64, error) {
 	case ArtifactCommentResolve:
 		return 0, oneRow(tx.Exec(`UPDATE chat_artifact_comments SET status = 'resolved'
 			WHERE id = ? AND conversation_id = ? AND status IN ('sent', 'outdated')`, r.CommentID, r.Conversation))
-	case ArtifactCommentReanchor:
-		for _, id := range r.Moved {
-			if _, err := tx.Exec(`UPDATE chat_artifact_comments SET artifact_version = ?
-				WHERE id = ? AND conversation_id = ? AND artifact_key = ? AND status IN ('open', 'sent')`,
-				r.Version, id, r.Conversation, r.Key); err != nil {
-				return 0, wrapArtifact(err)
-			}
-		}
-		for _, id := range r.Lost {
-			if _, err := tx.Exec(`UPDATE chat_artifact_comments SET status = 'outdated'
-				WHERE id = ? AND conversation_id = ? AND artifact_key = ? AND status IN ('open', 'sent')`,
-				id, r.Conversation, r.Key); err != nil {
-				return 0, wrapArtifact(err)
-			}
-		}
-		return 0, nil
 	default: // ArtifactEdit
-		return editArtifactTx(tx, r, seconds(now))
+		return editArtifactTx(ctx, tx, r, seconds(now))
 	}
 }
 
 // editArtifactTx is ArtifactPanelModel.saveEdit: the owner's text of a
 // version stored as a new edited version (MAX(version)+1) with the base's
-// kind, title, meta and message; the same text writes nothing.
-func editArtifactTx(tx *sql.Tx, r ArtifactRequest, now float64) (int64, error) {
+// kind, title and meta, on the branch the owner sees (editMessageTx); the
+// same text writes nothing.
+func editArtifactTx(ctx context.Context, tx *sql.Tx, r ArtifactRequest, now float64) (int64, error) {
 	base, err := artifactVersionTx(tx, r.Conversation, r.Key, r.Version)
 	if err != nil {
 		return 0, err
 	}
 	if r.Content == base.content {
 		return int64(r.Version), nil
+	}
+	message, err := editMessageTx(ctx, tx, r, base)
+	if err != nil {
+		return 0, err
 	}
 	var next int64
 	if err := tx.QueryRow(`SELECT COALESCE(MAX(version), 0) + 1 FROM chat_artifacts WHERE conversation_id = ? AND artifact_key = ?`,
@@ -167,22 +153,43 @@ func editArtifactTx(tx *sql.Tx, r ArtifactRequest, now float64) (int64, error) {
 	}
 	_, err = tx.Exec(`INSERT INTO chat_artifacts
 		(conversation_id, message_id, artifact_key, version, kind, title, content, meta_json, edited, created_at)
-		SELECT conversation_id, message_id, artifact_key, ?, kind, title, ?, meta_json, 1, ? FROM chat_artifacts WHERE id = ?`,
-		next, r.Content, now, base.id)
+		SELECT conversation_id, ?, artifact_key, ?, kind, title, ?, meta_json, 1, ? FROM chat_artifacts WHERE id = ?`,
+		message, next, r.Content, now, base.id)
 	return next, wrapArtifact(err)
 }
 
+// editMessageTx is the message an owner's edit of base belongs to: base's
+// while that is on the visible branch, the current version's when the branch
+// changed under the editor, base's again when the branch has no version.
+func editMessageTx(ctx context.Context, tx *sql.Tx, r ArtifactRequest, base artifactRow) (int64, error) {
+	visible, err := db.MessageOnVisibleBranch(ctx, tx, r.Conversation, base.messageID)
+	if err != nil {
+		return 0, wrapArtifact(err)
+	}
+	if visible {
+		return base.messageID, nil
+	}
+	current, err := db.CurrentChatArtifact(ctx, tx, r.Conversation, r.Key)
+	if err != nil {
+		return 0, wrapArtifact(err)
+	}
+	if current == nil {
+		return base.messageID, nil
+	}
+	return current.MessageID, nil
+}
+
 type artifactRow struct {
-	id      int64
-	content string
+	id, messageID int64
+	content       string
 }
 
 // artifactVersionTx is the stored version of (conv, key); ErrNotFound when
 // there is none.
 func artifactVersionTx(tx *sql.Tx, conv int64, key string, version int) (artifactRow, error) {
 	var a artifactRow
-	err := tx.QueryRow(`SELECT id, content FROM chat_artifacts WHERE conversation_id = ? AND artifact_key = ? AND version = ?`,
-		conv, key, version).Scan(&a.id, &a.content)
+	err := tx.QueryRow(`SELECT id, message_id, content FROM chat_artifacts WHERE conversation_id = ? AND artifact_key = ? AND version = ?`,
+		conv, key, version).Scan(&a.id, &a.messageID, &a.content)
 	if errors.Is(err, sql.ErrNoRows) {
 		return a, chatstore.ErrNotFound
 	}

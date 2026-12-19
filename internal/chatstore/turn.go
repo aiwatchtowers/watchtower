@@ -164,7 +164,7 @@ func (t *Turn) Apply(ev chat.Event) error {
 		}
 	case chat.EventToolStart:
 		if mine {
-			return t.stepStarted(ev.ID, ev.Name, argsJSON(ev.Args))
+			return t.stepStarted(ev.ID, ev.Name, stepArgsJSON(ev.Name, ev.Args))
 		}
 	case chat.EventToolEnd:
 		if mine {

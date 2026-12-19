@@ -47,8 +47,8 @@ func TestArtifactsContract_StaysSmall(t *testing.T) {
 
 // TestArtifactsContract_CommentsAreAnsweredWithANewVersion: the owner's
 // "Send N comments" message is ordinary chat text; the contract tells the
-// model to answer it with a new version of the same key, which the Desktop
-// re-anchors the comments onto.
+// model to answer it with a new version of the same key, on which the
+// Desktop finds the comments again (their rows are not changed).
 func TestArtifactsContract_CommentsAreAnsweredWithANewVersion(t *testing.T) {
 	c := ArtifactsContract(false)
 	assert.Contains(t, c, "sends comments on an artifact")
