@@ -29,6 +29,33 @@ final class ChatPanelLayoutTests: XCTestCase {
         XCTAssertEqual(ChatPanelLayout.width(stored: stored.wrappedValue, available: roomy), 400, "it comes back with the room")
     }
 
+    private func written(_ dragged: Double, stored: Double, available: Double) -> Double? {
+        ChatPanelLayout.widthToStore(draggedTo: dragged, stored: stored, available: available)
+    }
+
+    /// Stored 400, drawn 260: a drag out finds no more room, and the stored width comes back with the room.
+    func testADragAtOrBeyondTheRoomWritesNothing() {
+        XCTAssertNil(written(270, stored: 400, available: 260))
+        XCTAssertNil(written(260, stored: 400, available: 260), "the width drawn did not change")
+        XCTAssertNil(written(480, stored: 250, available: 400))
+        XCTAssertNil(written(300, stored: 300, available: roomy))
+        XCTAssertNil(written(220, stored: 400, available: 120), "no room even for the minimum")
+    }
+
+    func testADragWithinTheRoomIsTheOwnersWidth() {
+        XCTAssertEqual(written(230, stored: 400, available: 260), 230)
+        XCTAssertEqual(written(300, stored: 250, available: 400), 300)
+        XCTAssertEqual(written(350, stored: 300, available: roomy), 350)
+        XCTAssertEqual(written(480, stored: 300, available: roomy), 480, "the widest, with room to spare")
+        XCTAssertEqual(written(100, stored: 300, available: roomy), 200)
+    }
+
+    func testADragIsBoundedByTheRoom() {
+        XCTAssertEqual(ChatPanelLayout.dragRange(available: roomy), 200...480)
+        XCTAssertEqual(ChatPanelLayout.dragRange(available: 260), 200...260)
+        XCTAssertEqual(ChatPanelLayout.dragRange(available: -50), 200...200)
+    }
+
     /// No stored width, or one that is no number at all, reads as the default.
     func testABrokenStoredWidthIsTheDefault() throws {
         let suite = "ChatPanelLayoutTests.\(UUID().uuidString)"

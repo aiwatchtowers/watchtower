@@ -4,10 +4,10 @@ import SwiftUI
 import WatchtowerCore
 
 /// One chat in the Chats panel as it looked before the unified chat (spec 2026-10-26 §5.1; unified chat spec §2 "a
-/// move, not a redesign", final review I5), drawn for ChatUI's list row through `DesignKitChatStyle.listRow`: a 16 pt
-/// state dot column, then the title (semibold while an answer is unread, whatever the state) and the second line
+/// move, not a redesign", final review I5), drawn by `ChatSidebarView` directly: a 16 pt state dot column, then the
+/// title (semibold while an answer is unread, whatever the state) with the counts at its end, and the second line
 /// (waiting with the tool's title, answering, or the project, the last answer and its age).
-/// The panel adds the counts at the title's end, the tab, the click, the menu and the hover ✕.
+/// The panel adds the tab, the click, the menu and the hover ✕.
 struct ChatSidebarRow: View {
     static let untitled = "New Chat"
     static let waitingLine = "Waiting for approval"

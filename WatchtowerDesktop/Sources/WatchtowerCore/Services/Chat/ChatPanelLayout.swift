@@ -23,5 +23,18 @@ package enum ChatPanelLayout {
         return min(wanted, max(available, range.lowerBound))
     }
 
+    /// How far an edge drag goes: `range`, bounded by the room there is.
+    package static func dragRange(available: Double) -> ClosedRange<Double> {
+        range.lowerBound...min(range.upperBound, max(available, range.lowerBound))
+    }
+
+    /// What a finished drag writes; nil keeps the stored width. A drag that ends at the room's edge, or where it
+    /// started, says nothing about a width the window has no room for; a narrower one is the owner's choice.
+    package static func widthToStore(draggedTo dragged: Double, stored: Double, available: Double) -> Double? {
+        let wanted = min(max(dragged, range.lowerBound), range.upperBound)
+        let isAtTheRoom = available < range.upperBound && wanted >= available
+        return isAtTheRoom || wanted == width(stored: stored, available: available) ? nil : wanted
+    }
+
     package static func showsProject(width: Double) -> Bool { width >= projectMinimum }
 }

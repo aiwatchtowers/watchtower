@@ -85,13 +85,16 @@ enum UnifiedChatShotFixtures {
         ]
     }
 
-    /// The rows as `ChatSidebarView.chatRow` draws them: ChatUI's list row through the Mac's style, on the tabs.
+    /// The rows as `ChatSidebarView.chatRow` draws them, on the tabs.
     private static func sidebarRows() -> AnyView {
         AnyView(HStack(spacing: 0) {
             List {
                 ForEach(Array(sidebarConversations.enumerated()), id: \.element.id) { index, conv in
                     HStack(alignment: .firstTextBaseline, spacing: Spacing.compact) {
-                        ChatListRow(content: ChatSidebarRow.content(conv, now: sidebarNow, showsProject: true))
+                        ChatSidebarRow(
+                            content: ChatSidebarRow.content(conv, now: sidebarNow, showsProject: true),
+                            counts: ChatRowCounts(conv)
+                        )
                     }
                     .panelTab(isSelected: index == 0)
                 }

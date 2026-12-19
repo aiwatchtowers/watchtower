@@ -9,13 +9,15 @@ import XCTest
 @MainActor
 final class ChatPanelModelTests: XCTestCase {
     private var panel: ChatPanelModel!
+    private var client: RecordingChatClient!
     private var suite: String!
     private let now = Date()
 
     override func setUp() async throws {
         suite = "ChatPanelModelTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        panel = ChatPanelModel(list: ChatListModel(client: RecordingChatClient()), workspace: "/tmp/acme.db",
+        client = RecordingChatClient()
+        panel = ChatPanelModel(list: ChatListModel(client: client), workspace: "/tmp/acme.db",
                                defaults: defaults)
         panel.now = { self.now }
         let acme = ChatList.Project(id: 1, name: "Acme")
@@ -176,6 +178,122 @@ final class ChatPanelModelTests: XCTestCase {
 
         panel.pointerInside = false
         XCTAssertTrue(panel.visibleRowIDs.contains(20))
+    }
+
+    /// Recent 2 and 3, with the owner's untitled draft 21.
+    private func draftList(_ title: String = "", draftMinutesAgo: Double = 1.5) -> [ChatList.Conversation] {
+        [chat(2, "two", minutesAgo: 1), chat(21, title, minutesAgo: draftMinutesAgo), chat(3, "three", minutesAgo: 2)]
+    }
+
+    func testTheSelectedDraftStaysWhenThePointerComes() {
+        panel.selectedConversationID = 21
+        show(draftList())
+        XCTAssertEqual(panel.visibleRowIDs, [2, 21, 3])
+        panel.pointerInside = true
+        XCTAssertEqual(panel.visibleRowIDs, [2, 21, 3])
+
+        show(draftList("sent", draftMinutesAgo: 0))
+        XCTAssertEqual(panel.visibleRowIDs, [2, 21, 3], "sent under the pointer, it stays in its place")
+
+        panel.releaseFreeze()
+        XCTAssertEqual(panel.visibleRowIDs, [21, 2, 3])
+        show(draftList())
+        panel.pointerInside = true
+        XCTAssertEqual(panel.visibleRowIDs, [2, 21, 3], "a second freeze keeps it too")
+        show(draftList("sent", draftMinutesAgo: 0))
+        XCTAssertEqual(panel.visibleRowIDs, [2, 21, 3])
+    }
+
+    func testASelectedChatTheListDoesNotCarryYetShowsWhenItComes() {
+        let others = [chat(2, "two", minutesAgo: 1), chat(3, "three", minutesAgo: 2)]
+        show(others)
+        panel.selectedConversationID = 21
+        panel.pointerInside = true
+        show(draftList())
+        XCTAssertEqual(panel.visibleRowIDs, [2, 21, 3])
+
+        show(others)
+        panel.releaseFreeze()
+        panel.pointerInside = true
+        show(draftList())
+        XCTAssertEqual(panel.visibleRowIDs, [2, 21, 3], "after a release and a new freeze too")
+    }
+
+    /// A first turn with only an attachment: no title, no answer, and it waits for the owner.
+    func testAnUntitledWaitingChatIsListed() throws {
+        let others = [chat(2, "two", minutesAgo: 1)]
+        let waiting = chat(30, "", minutesAgo: 1, state: .waiting, pendingMinutesAgo: 3)
+        show(others + [waiting])
+        XCTAssertEqual(panel.sections.map(\.kind), [.waiting, .recent])
+        XCTAssertEqual(panel.visibleRowIDs, [30, 2])
+        XCTAssertEqual(ChatWaitingCardContent(waiting, answered: false, now: now).title, "New Chat")
+
+        panel.pointerInside = true
+        XCTAssertEqual(panel.visibleRowIDs, [30, 2])
+        show(others + [chat(30, "", minutesAgo: 1, state: .answering)])
+        XCTAssertEqual(panel.visibleRowIDs, [30, 2], "answered elsewhere, its card stays under the pointer")
+        XCTAssertTrue(panel.isAnswered(30))
+
+        // One that starts to wait under the pointer comes with the release, as any other chat.
+        panel.releaseFreeze()
+        show(others)
+        panel.pointerInside = true
+        show(others + [waiting])
+        XCTAssertEqual(panel.visibleRowIDs, [2])
+        panel.releaseFreeze()
+        XCTAssertEqual(panel.visibleRowIDs, [30, 2])
+    }
+
+    /// Two recent chats, 3 pinned or not.
+    private func showPair(pinned: Bool) {
+        show([chat(2, "two", minutesAgo: 1), chat(3, "three", minutesAgo: 2, pinned: pinned)])
+    }
+
+    func testAPinMadeBeforeTheFreezeAppliesUnderThePointer() async {
+        showPair(pinned: false)
+        await panel.pin(3)
+        panel.pointerInside = true
+        XCTAssertEqual(panel.visibleRowIDs, [2, 3], "the list does not say so yet")
+        showPair(pinned: true)
+        XCTAssertEqual(panel.visibleRowIDs, [3, 2])
+    }
+
+    /// The menu over the panel ends the hover, and the owner's pin outlives the freeze it was made in.
+    func testAPinSurvivesAReleaseAndANewFreeze() async {
+        showPair(pinned: false)
+        panel.pointerInside = true
+        await panel.pin(3)
+        panel.releaseFreeze()
+        panel.pointerInside = true
+        showPair(pinned: true)
+        XCTAssertEqual(panel.visibleRowIDs, [3, 2])
+    }
+
+    func testTheOwnersPinAppliesOnceAndThenKeepsItsPlace() async {
+        showPair(pinned: false)
+        panel.pointerInside = true
+        await panel.pin(3)
+        showPair(pinned: true)
+        XCTAssertEqual(panel.visibleRowIDs, [3, 2])
+        showPair(pinned: false)
+        XCTAssertEqual(panel.visibleRowIDs, [3, 2], "unpinned on the phone: it moves once the pointer left")
+        panel.releaseFreeze()
+        XCTAssertEqual(panel.visibleRowIDs, [2, 3])
+
+        // Used up: the next hover holds the row against the phone's pin.
+        panel.pointerInside = true
+        showPair(pinned: true)
+        XCTAssertEqual(panel.visibleRowIDs, [2, 3])
+    }
+
+    func testARefusedPinMovesNothing() async {
+        client.answer = { _ in .refused(code: "busy", message: "") }
+        showPair(pinned: false)
+        panel.pointerInside = true
+        await panel.pin(3)
+        XCTAssertEqual(panel.visibleRowIDs, [2, 3])
+        showPair(pinned: true)
+        XCTAssertEqual(panel.visibleRowIDs, [2, 3], "a pin from the phone waits for the pointer to leave")
     }
 
     func testTheKeyboardFollowsTheFrozenOrder() {

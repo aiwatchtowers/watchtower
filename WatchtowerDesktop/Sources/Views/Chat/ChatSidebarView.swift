@@ -363,7 +363,13 @@ struct ChatPanelColumn<Panel: View>: View {
             .panelSurface()
         // A drag starts at the width drawn, whatever is stored.
         PanelResizeHandle(
-            width: Binding(get: { width }, set: { storedWidth = $0 }), liveWidth: $dragWidth, range: ChatPanelLayout.range
+            width: Binding(get: { width }, set: { dragged in
+                if let chosen = ChatPanelLayout.widthToStore(draggedTo: dragged, stored: storedWidth, available: available) {
+                    storedWidth = chosen
+                }
+            }),
+            liveWidth: $dragWidth,
+            range: ChatPanelLayout.dragRange(available: available)
         )
     }
 }

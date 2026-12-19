@@ -56,16 +56,23 @@ package enum ChatHistoryGrouping {
         }
         return ChatHistorySectionKind.allCases.compactMap { kind in
             guard let list = buckets[kind], !list.isEmpty else { return nil }
-            let sorted = list.sorted { kind == .waiting ? waitsLonger($0.place, $1.place) : $0.place.updatedAt > $1.place.updatedAt }
+            let sorted = list.sorted { isShownFirst($0, $1, waiting: kind == .waiting) }
             return ChatHistorySection(kind: kind, items: sorted.map(\.conv))
         }
     }
 
-    /// The oldest approval first; without a time (an older engine) last, the newest change first.
-    private static func waitsLonger(_ lhs: Placement, _ rhs: Placement) -> Bool {
-        let left = lhs.pendingAt ?? .distantFuture
-        let right = rhs.pendingAt ?? .distantFuture
-        return left == right ? lhs.updatedAt > rhs.updatedAt : left < right
+    /// The newest change first; under "Waiting for you" the oldest approval before that, one without a time (an older
+    /// engine) last. Equal times: the later chat, whatever order the list came in.
+    private static func isShownFirst(
+        _ lhs: (conv: ChatList.Conversation, place: Placement),
+        _ rhs: (conv: ChatList.Conversation, place: Placement),
+        waiting: Bool
+    ) -> Bool {
+        let left = lhs.place.pendingAt ?? .distantFuture
+        let right = rhs.place.pendingAt ?? .distantFuture
+        if waiting, left != right { return left < right }
+        if lhs.place.updatedAt != rhs.place.updatedAt { return lhs.place.updatedAt > rhs.place.updatedAt }
+        return lhs.conv.id > rhs.conv.id
     }
 
     package static func kind(of conv: ChatList.Conversation, now: Date, calendar: Calendar) -> ChatHistorySectionKind {
