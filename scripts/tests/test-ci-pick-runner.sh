@@ -6,9 +6,8 @@
 # STUB_RUNNERS_P2), the organization's runner group list STUB_GROUPS (page
 # 2: STUB_GROUPS_P2), group 1's runners STUB_ORG_RUNNERS, group 2's
 # STUB_ORG_RUNNERS2, group 1's repositories STUB_GROUP_REPOS, the repository
-# STUB_REPO (any of them FAIL → exits 1 with no output, HTTP401/HTTP403/
-# HTTP404 → exits 1 printing that status's headers and a body as `gh api -i`
-# does, HANG → sleeps past PICK_TIMEOUT, NOBODY → succeeds printing headers
+# STUB_REPO (any of them FAIL → exits 1 with no output, HTTP<status> → exits
+# 1 printing that status's headers and a body as `gh api -i` does, HANG → sleeps past PICK_TIMEOUT, NOBODY → succeeds printing headers
 # and no body). Every answer starts with response headers, plus the token
 # expiry header when STUB_EXPIRY is set.
 # The fixtures carry only the fields GitHub's REST reference documents for
@@ -43,12 +42,14 @@
 #     next, which is never made; a second page of the repository list and of
 #     the group list is read; a later page that fails, is HTML, empty,
 #     blank or no list object fails the whole listing → cloud
-#   - the run's summary page: a `::warning` annotation when a token is set
-#     and no runner list could be read (HTTP 401, 403, 404, no answer, junk),
-#     naming the status and the remedy; when the token's expiry header is
-#     within 14 days or past; none for the expected fallbacks (no token, fork,
-#     busy/offline Mac, one list failing, far, missing or malformed expiry);
-#     the outputs unchanged in each; the token never printed
+#   - the run's summary page: a `::warning` when a list call failed and a
+#     class fell back to the cloud (every kind of list call; the status, the
+#     remedy and the classes it names; the first failure wins), and when the
+#     token's expiry header (UTC or a numeric offset) is near or past; none
+#     for the other fallbacks or a failure that cost no class its Mac; no
+#     warnings and the same decision without a temporary directory; the token
+#     never printed
+#   - a large answer is read without a "Broken pipe"
 #   - the token reaches gh as GH_TOKEN; the script always exits 0
 set -euo pipefail
 
@@ -96,24 +97,25 @@ headers() { # status line
 case "$body" in
 FAIL) exit 1 ;;
 HANG) exec sleep 5 ;;
-HTTP401) headers "401 Unauthorized"; echo '{"message":"Bad credentials"}'; echo "gh: Bad credentials (HTTP 401)" >&2; exit 1 ;;
-HTTP403) headers "403 Forbidden"; echo '{"message":"Resource not accessible by personal access token"}'; echo "gh: forbidden (HTTP 403)" >&2; exit 1 ;;
-HTTP404) headers "404 Not Found"; echo '{"message":"Not Found"}'; echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
+HTTP[0-9]*) headers "${body#HTTP} Some Reason"; echo '{"message":"no"}'; echo "gh: no (HTTP ${body#HTTP})" >&2; exit 1 ;;
 NOBODY) headers "200 OK" ;;
 *) headers "200 OK"; echo "$body" ;;
 esac
 EOF
 chmod +x "$TMP/bin/gh"
 # A `timeout` for hosts without coreutils' (stock macOS), so HANG is covered
-# everywhere; the script uses whichever is on PATH.
+# everywhere; the script uses whichever is on PATH. Like the real one it exits
+# 124 at its deadline. The watcher keeps no hold on stdout, or the caller's
+# $(...) would wait for its sleep.
 if ! command -v timeout >/dev/null; then
     cat > "$TMP/bin/timeout" <<'EOF'
 #!/bin/bash
 secs=$1; shift
 "$@" & child=$!
-( sleep "$secs"; kill "$child" 2>/dev/null ) & watcher=$!
-wait "$child"; rc=$?
+( sleep "$secs" & nap=$!; trap 'kill "$nap"; exit' TERM; wait "$nap"; kill "$child" ) >/dev/null 2>&1 & watcher=$!
+wait "$child" 2>/dev/null; rc=$?
 kill "$watcher" 2>/dev/null
+[ "$rc" -ne 143 ] || rc=124 # only the watcher sends TERM
 exit "$rc"
 EOF
     chmod +x "$TMP/bin/timeout"
@@ -174,6 +176,10 @@ GROUPS_ALL=$(groups "$(group 1 all true false)")
 # ORG_RUNNERS2, group 1's repositories GROUP_REPOS, the repository
 # REPO_JSON, the event's visibility VIS, page 2 of the repository list
 # RUNNERS_P2. ORG_READ=0: the group list is not expected to be read.
+# Warnings: WARN is the text the one expected `::warning` line holds (WARN2:
+# a second line's, then exactly two are expected), "none" for no warning, or
+# "auto": one listing warning if the log shows a failed list call and the case
+# wants a class in the cloud, none otherwise. NOT_IN_LOG must not appear.
 ORG_GROUPS=FAIL
 GROUPS_P2=""
 ORG_RUNNERS=$EMPTY
@@ -184,22 +190,35 @@ VIS=public
 RUNNERS_P2=""
 ORG_READ=1
 EXPIRY=""
-WARN=""
+LISTING="Runner picker could not list all runners"
+WARN=auto
 WARN2=""
+NOT_IN_LOG=""
+PICK_TMPDIR=$TMP
 LEAK=ghp_SECRET_VALUE_9
 PICK_NOW=1797681600 # 2026-12-19 12:00:00 UTC
 pick() {
     local label=$1 out="$TMP/out" log="$TMP/log" stdout rc=0
     : > "$out"
     : > "$log"
-    stdout=$(EVENT=$2 HEAD_REPO=$3 RUNNER_STATUS_TOKEN=$4 STUB_RUNNERS=$5 STUB_ORG_RUNNERS=$ORG_RUNNERS STUB_LOG=$log STUB_EXPIRY=$EXPIRY PICK_NOW=$PICK_NOW \
+    # SIGPIPE ignored, as under a CI runner: a write to a closed pipe is then
+    # reported ("Broken pipe") instead of ending the writer silently.
+    stdout=$(trap '' PIPE; EVENT=$2 HEAD_REPO=$3 RUNNER_STATUS_TOKEN=$4 STUB_RUNNERS=$5 STUB_ORG_RUNNERS=$ORG_RUNNERS STUB_LOG=$log STUB_EXPIRY=$EXPIRY PICK_NOW=$PICK_NOW \
         STUB_GROUPS=$ORG_GROUPS STUB_GROUPS_P2=$GROUPS_P2 STUB_ORG_RUNNERS2=$ORG_RUNNERS2 STUB_GROUP_REPOS=$GROUP_REPOS STUB_REPO=$REPO_JSON STUB_RUNNERS_P2=$RUNNERS_P2 \
-        REPO_VISIBILITY=$VIS GITHUB_OUTPUT=$out GITHUB_REPOSITORY=acme/repo PICK_TIMEOUT=2 \
-        PATH="$TMP/bin:$PATH" bash "$PICK" 2>&1) || rc=$?
-    local want got calls warns wantwarn=$WARN
-    # No runner list readable with a token set is itself the warning case.
-    [ -n "$wantwarn" ] || [[ "$stdout" != *"no runner list could be read"* ]] || wantwarn="cannot list the runners"
-    warns=$(printf '%s\n' "$stdout" | grep -c '^::warning title=' || true)
+        REPO_VISIBILITY=$VIS GITHUB_OUTPUT=$out GITHUB_REPOSITORY=acme/repo PICK_TIMEOUT=2 TMPDIR=$PICK_TMPDIR \
+        PATH="$TMP/bin:$PATH" "$BASH" "$PICK" 2>&1) || rc=$?
+    local want got calls warnings warns wantwarn=$WARN wantwarns=1
+    if [ "$wantwarn" = auto ]; then
+        wantwarn=none
+        if [[ "$6$8" == *ubuntu* || "$6$8" == *macos* ]] &&
+            grep -qE '^listing the .* failed$|^the list of .* did not parse$' <<< "$stdout"; then
+            wantwarn=$LISTING
+        fi
+    fi
+    [ "$wantwarn" != none ] || { wantwarn=""; wantwarns=0; }
+    [ -z "$WARN2" ] || wantwarns=2
+    warnings=$(grep '^::warning title=' <<< "$stdout" || true)
+    warns=$(grep -c . <<< "$warnings" || true)
     want=$(printf 'linux=%s\nmacos=%s\nswifttest=%s' "$6" "$7" "$8")
     got=$(cat "$out")
     calls=$(grep -c '^gh ' "$log" || true)
@@ -213,12 +232,14 @@ pick() {
         note_fail "$label: gh did not get the token as GH_TOKEN ($(cat "$log"))"
     elif [ "$calls" -gt 0 ] && [ "$ORG_READ" -eq 1 ] && ! grep -q '^gh api -i orgs/acme/actions/runner-groups?' "$log"; then
         note_fail "$label: the organization's runner groups were not read from orgs/acme ($(cat "$log"))"
-    elif [ -z "$wantwarn" ] && [ "$warns" -ne 0 ]; then
-        note_fail "$label: unexpected warning ($stdout)"
-    elif [ -n "$wantwarn" ] && ! printf '%s\n' "$stdout" | grep -F '::warning title=' | grep -qF "$wantwarn"; then
-        note_fail "$label: no warning with '$wantwarn' ($stdout)"
-    elif [ "$warns" -gt 1 ] && [ -z "$WARN2" ]; then
-        note_fail "$label: $warns warnings, want at most one ($stdout)"
+    elif [ "$warns" -ne "$wantwarns" ]; then
+        note_fail "$label: $warns warnings, want $wantwarns ($stdout)"
+    elif [[ "$warnings" != *"$wantwarn"* || "$warnings" != *"$WARN2"* ]]; then
+        note_fail "$label: no warning with '$wantwarn'${WARN2:+ and '$WARN2'} ($stdout)"
+    elif [ -n "$NOT_IN_LOG" ] && [[ "$stdout" == *"$NOT_IN_LOG"* ]]; then
+        note_fail "$label: the log holds '$NOT_IN_LOG' ($stdout)"
+    elif [[ "$stdout" == *"Broken pipe"* ]]; then
+        note_fail "$label: broken pipe ($stdout)"
     elif [ "${#4}" -gt 8 ] && [[ "$stdout" == *"$4"* ]]; then
         note_fail "$label: the token was printed"
     elif [ -n "${10:-}" ] && [[ "$stdout" != *"${10}"* ]]; then
@@ -383,40 +404,77 @@ GROUPS_P2=""
 ORG_GROUPS=FAIL
 
 # The run's summary page: a failed listing and the token's expiry.
-# warn_case <label> <runners> <org groups> <want linux> <want macos> <want swift>
+# warn_case <label> <runners> <org groups> <want linux> <want macos> <want swift> [<want gh calls> [<want log text>]]
 warn_case() {
     ORG_GROUPS=$3
     pick "$1" push "" "$LEAK" "$2" "$4" "$5" "$6" "${7:-2}" "${8:-}"
 }
-ORG_GROUPS=FAIL
-ORG_READ=0
+NEITHER="No online runner labelled wt-general or wt-swift is in the lists that were read, so their jobs run in the cloud."
+RENEW="Renew the secret RUNNER_STATUS_TOKEN (scripts/ci-runner/README.md, section Renewing RUNNER_STATUS_TOKEN)."
+REPEATS="Check RUNNER_STATUS_TOKEN only if this repeats"
+ORG_RUNNERS=$BOTH
 for st in 401 403 404; do
-    ORG_READ=1
     WARN="HTTP $st"
-    warn_case "both lists answer $st" HTTP$st HTTP$st "$LINUX_CLOUD" "$MACOS_CLOUD" "$MACOS_CLOUD"
+    warn_case "both lists answer $st" HTTP$st HTTP$st "$LINUX_CLOUD" "$MACOS_CLOUD" "$MACOS_CLOUD" 2 "$NEITHER $RENEW"
 done
-WARN="renew the secret"
-WARN="Renew the secret RUNNER_STATUS_TOKEN (scripts/ci-runner/README.md, section Renewing RUNNER_STATUS_TOKEN)"
-warn_case "401 names the remedy" HTTP401 HTTP401 "$LINUX_CLOUD" "$MACOS_CLOUD" "$MACOS_CLOUD"
 WARN="expired or revoked"
 warn_case "401 says expired" HTTP401 FAIL "$LINUX_CLOUD" "$MACOS_CLOUD" "$MACOS_CLOUD"
 WARN="HTTP 404"
 warn_case "first failure names the status" HTTP404 HTTP401 "$LINUX_CLOUD" "$MACOS_CLOUD" "$MACOS_CLOUD"
-WARN="no answer"
-ORG_READ=0
-warn_case "timeout" HANG HANG "$LINUX_CLOUD" "$MACOS_CLOUD" "$MACOS_CLOUD" 1
-ORG_READ=1
-WARN="no usable answer"
-warn_case "no answer at all" FAIL FAIL "$LINUX_CLOUD" "$MACOS_CLOUD" "$MACOS_CLOUD"
-warn_case "200 with junk on both lists" "<html>x</html>" "<html>x</html>" "$LINUX_CLOUD" "$MACOS_CLOUD" "$MACOS_CLOUD"
-WARN=""
-# Expected fallbacks stay silent: one list failing, nothing online, no token.
-warn_case "repo list 401, org list read" HTTP401 "$GROUPS_ALL" "$GENERAL" "$GENERAL" "$SWIFT" 3
+# The documented setup: the repository's own list is readable and empty, the
+# runners are the organization's.
+WARN="HTTP 403"
+warn_case "repo list empty, group list 403" "$EMPTY" HTTP403 "$LINUX_CLOUD" "$MACOS_CLOUD" "$MACOS_CLOUD" 2 "$NEITHER $RENEW"
+warn_case "repo list offline, group list 403" "$ALL_OFFLINE" HTTP403 "$LINUX_CLOUD" "$MACOS_CLOUD" "$MACOS_CLOUD"
+ORG_RUNNERS=HTTP403
+warn_case "repo list empty, group runners 403" "$EMPTY" "$GROUPS_ALL" "$LINUX_CLOUD" "$MACOS_CLOUD" "$MACOS_CLOUD" 3 "$NEITHER"
+GROUP_REPOS=HTTP403
+warn_case "repo list empty, group repositories 403" "$EMPTY" "$(groups "$(group 1 selected true false)")" "$LINUX_CLOUD" "$MACOS_CLOUD" "$MACOS_CLOUD" 3 "$NEITHER"
+WARN="HTTP 404"
+warn_case "repo list fails, group runners fail" HTTP404 "$GROUPS_ALL" "$LINUX_CLOUD" "$MACOS_CLOUD" "$MACOS_CLOUD" 3 "$NEITHER"
 ORG_RUNNERS=$BOTH
+WARN="no answer"
+warn_case "repo list empty, group list times out" "$EMPTY" HANG "$LINUX_CLOUD" "$MACOS_CLOUD" "$MACOS_CLOUD" 2 "$REPEATS"
+ORG_READ=0
+warn_case "timeout" HANG HANG "$LINUX_CLOUD" "$MACOS_CLOUD" "$MACOS_CLOUD" 1 "$REPEATS"
+ORG_READ=1
+# One class on the Mac, the other lost to the failed call: only that one is
+# named.
+WARN="HTTP 403"
+NOT_IN_LOG="labelled wt-general or"
+warn_case "wt-swift found, group list 403" "$SWIFT_ONLY" HTTP403 "$LINUX_CLOUD" "$MACOS_CLOUD" "$SWIFT" 2 "No online runner labelled wt-general is in the lists that were read, so its jobs run in the cloud."
+warn_case "wt-general found, group list 403" "$GENERAL_ONLY" HTTP403 "$GENERAL" "$GENERAL" "$MACOS_CLOUD" 2 "No online runner labelled wt-swift is in the lists that were read, so its jobs run in the cloud."
+# Not the token's fault: no call to renew it.
+NOT_IN_LOG="Renew the secret"
+WARN="HTTP 503"
+warn_case "both lists answer 503" HTTP503 HTTP503 "$LINUX_CLOUD" "$MACOS_CLOUD" "$MACOS_CLOUD" 2 "$REPEATS"
+WARN="no usable answer"
+warn_case "no answer at all" FAIL FAIL "$LINUX_CLOUD" "$MACOS_CLOUD" "$MACOS_CLOUD" 2 "$REPEATS"
+warn_case "200 with junk on both lists" "<html>x</html>" "<html>x</html>" "$LINUX_CLOUD" "$MACOS_CLOUD" "$MACOS_CLOUD" 2 "$REPEATS"
+NOT_IN_LOG="HTTP 403"
+warn_case "junk first, then 403" "<html>x</html>" HTTP403 "$LINUX_CLOUD" "$MACOS_CLOUD" "$MACOS_CLOUD"
+NOT_IN_LOG=""
+# Silent: both classes on the Mac despite a failed call, every list read and
+# the Mac offline, no token, a fork.
+WARN=none
+warn_case "repo list 401, org list read" HTTP401 "$GROUPS_ALL" "$GENERAL" "$GENERAL" "$SWIFT" 3
 warn_case "org list 403, repo list read" "$BOTH" HTTP403 "$GENERAL" "$GENERAL" "$SWIFT"
-warn_case "all runners offline" "$ALL_OFFLINE" FAIL "$LINUX_CLOUD" "$MACOS_CLOUD" "$MACOS_CLOUD"
+ORG_RUNNERS=$ALL_OFFLINE
+warn_case "all lists read, all runners offline" "$ALL_OFFLINE" "$GROUPS_ALL" "$LINUX_CLOUD" "$MACOS_CLOUD" "$MACOS_CLOUD" 3
+ORG_RUNNERS=$BOTH
 pick "no token, no warning" push "" "" HTTP401 "$LINUX_CLOUD" "$MACOS_CLOUD" "$MACOS_CLOUD" 0
 pick "fork PR, no warning" pull_request someone/repo "$LEAK" HTTP401 "$LINUX_CLOUD" "$MACOS_CLOUD" "$MACOS_CLOUD" 0
+# No temporary directory: no warnings, one log line, the same decision.
+PICK_TMPDIR=$TMP/missing
+EXPIRY="2026-12-20 00:00:00 UTC"
+warn_case "no temporary directory, lists fail" HTTP401 HTTP401 "$LINUX_CLOUD" "$MACOS_CLOUD" "$MACOS_CLOUD" 2 "warnings are off"
+warn_case "no temporary directory, both online" "$BOTH" FAIL "$GENERAL" "$GENERAL" "$SWIFT" 2 "warnings are off"
+PICK_TMPDIR=$TMP
+EXPIRY=""
+# An answer larger than a pipe's buffer (and under Linux's 128 KB limit for
+# one environment string).
+LARGE="${BOTH%\}},\"pad\":\"$(printf '%0110000d' 0)\"}"
+warn_case "large answer" "$LARGE" FAIL "$GENERAL" "$GENERAL" "$SWIFT"
 
 # Token expiry (now is 2026-12-19 12:00:00 UTC).
 WARN="expires soon"
@@ -426,32 +484,35 @@ EXPIRY="2027-01-01 12:00:00 UTC"
 warn_case "expiry in 13 days" "$BOTH" FAIL "$GENERAL" "$GENERAL" "$SWIFT" 2 "in 13 days"
 EXPIRY="2026-12-20 00:00:00 UTC"
 warn_case "expiry in 12 hours" "$BOTH" FAIL "$GENERAL" "$GENERAL" "$SWIFT" 2 "in 0 days"
+# 14 days is 2027-01-02 12:00 UTC: each is inside only with its offset
+# subtracted.
+for near in "2027-01-02 13:00:00 +0200" "2026-12-19 11:00:00 -0130"; do
+    EXPIRY=$near
+    warn_case "expiry near with an offset ($near)" "$BOTH" FAIL "$GENERAL" "$GENERAL" "$SWIFT" 2 "expires on $near"
+done
 EXPIRY="2026-12-30 12:00:00 UTC"
-WARN="expires soon"
-warn_case "expiry soon, nobody online" "$ALL_OFFLINE" FAIL "$LINUX_CLOUD" "$MACOS_CLOUD" "$MACOS_CLOUD"
+warn_case "expiry soon, nobody online" "$ALL_OFFLINE" "$(groups)" "$LINUX_CLOUD" "$MACOS_CLOUD" "$MACOS_CLOUD"
 WARN="has expired"
-EXPIRY="2026-12-10 00:00:00 UTC"
-warn_case "expired" "$BOTH" FAIL "$GENERAL" "$GENERAL" "$SWIFT"
-WARN=""
-for far in "2027-01-02 12:00:00 UTC" "2027-03-01 00:00:00 UTC" "2028-02-29 23:59:59 UTC"; do
+for past in "2026-12-10 00:00:00 UTC" "2026-12-19 13:00:00 +0200"; do
+    EXPIRY=$past
+    warn_case "expired ($past)" "$BOTH" FAIL "$GENERAL" "$GENERAL" "$SWIFT"
+done
+WARN=none
+for far in "2027-01-02 11:00:00 -0200" "2027-01-02 14:00:00 +0200" "2027-01-02 12:00:00 UTC" "2027-03-01 00:00:00 UTC" "2028-02-29 23:59:59 UTC"; do
     EXPIRY=$far
     warn_case "expiry far ($far)" "$BOTH" FAIL "$GENERAL" "$GENERAL" "$SWIFT"
 done
 EXPIRY=""
 warn_case "no expiry header" "$BOTH" FAIL "$GENERAL" "$GENERAL" "$SWIFT"
-for bad in "next tuesday" "2026-13-40 99:99:99 UTC" "2026-12-30" "2026-12-30 12:00:00" "Dec 30 2026"; do
+for bad in "next tuesday" "2026-13-40 99:99:99 UTC" "2026-12-30" "2026-12-30 12:00:00" "Dec 30 2026" "2026-12-30 12:00:00 CEST" "2026-12-30 12:00:00 +02:00" "2026-12-30 12:00:00 +0260"; do
     EXPIRY=$bad
     warn_case "malformed expiry ($bad)" "$BOTH" FAIL "$GENERAL" "$GENERAL" "$SWIFT" 2 "could not be read"
 done
 # A failed listing and a near expiry together: two warnings.
 EXPIRY="2026-12-30 12:00:00 UTC"
-WARN="cannot list the runners"
-WARN2=1
+WARN="title=$LISTING::"
+WARN2="title=RUNNER_STATUS_TOKEN expires soon::"
 warn_case "401 with the expiry header" HTTP401 HTTP401 "$LINUX_CLOUD" "$MACOS_CLOUD" "$MACOS_CLOUD"
-WARN2=""
-WARN=""
-EXPIRY=""
-ORG_GROUPS=FAIL
 
 if [ "$FAILURES" -gt 0 ]; then
     echo "$FAILURES failure(s)"

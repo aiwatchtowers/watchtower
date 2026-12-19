@@ -48,25 +48,16 @@
 # second early); a call left without time is not made and counts as failed.
 # The script always exits 0, so the gate job never fails because of it.
 #
-# What reaches the run's summary page (GitHub shows a `::warning` workflow
-# command printed on stdout there; the outputs go to $GITHUB_OUTPUT, so the
-# annotations never pollute them). The expected cloud fallbacks stay silent
-# (a fork, a fork PR, no token, a Mac busy or offline, no runner online, a
-# group that does not admit the repository, one list failing while the other
-# is read: a token with only one of its two permissions). A warning is
-# printed, never changing the decision, when
-#   - a token is set and NO runner list could be read at all: the warning
-#     names the HTTP status of the first failed call (401 expired or revoked,
-#     403 missing permission or SSO, 404 invisible, another status, or "no
-#     answer" for a timeout, a network error or a body that is no list) and
-#     the remedy (renew RUNNER_STATUS_TOKEN, scripts/ci-runner/README.md);
-#   - GitHub's response header github-authentication-token-expiration (a
-#     fine-grained token's expiry, "YYYY-MM-DD HH:MM:SS UTC"; every call asks
-#     for the headers with `gh api -i`, so no extra call is made) says the
-#     token expires within 14 days or has expired. A token without an expiry
-#     sends no header, and an unreadable value is ignored with a plain log
-#     line, so neither warns. Neither the token nor a header or body is
-#     ever printed.
+# Two `::warning` annotations may reach the run's summary page; neither
+# changes the decision:
+#   - a list call failed (repository runners, runner groups, an admitted
+#     group's runners or repositories) and a class ended up in the cloud: the
+#     first failure's cause, the classes and the remedy;
+#   - the token expires within 14 days or has expired, by the response header
+#     github-authentication-token-expiration (`gh api -i` shows it, so no
+#     extra call; a token without an expiry sends none).
+# Every other fallback is expected and silent. The token and the answers'
+# bodies are never printed.
 #
 # RUNNER_STATUS_TOKEN: a fine-grained token (resource owner the organization)
 # with the organization permission "Self-hosted runners: Read-only" (the
@@ -93,10 +84,10 @@ macos=$CLOUD_MACOS
 swift=$CLOUD_MACOS
 DEADLINE=$((SECONDS + ${PICK_TIMEOUT:-20}))
 EXPIRY_WARN_DAYS=14
-# Facts the API calls leave for main (they run in subshells): the first failed
-# call's status ("401", "timeout", "none"), the token's expiry header, and a
-# marker that no runner list could be read.
-STATE=$(mktemp -d "${TMPDIR:-/tmp}/ci-pick-runner.XXXXXX" 2>/dev/null) || STATE=""
+# The directory of the facts the API calls leave for main's warnings (they run
+# in subshells): "failure", the first failed list call's status as api prints
+# it, and "expiry", the token's expiry header. Empty: no warnings.
+STATE=""
 cleanup() {
     [ -z "$STATE" ] || { rm -f "$STATE"/* 2>/dev/null; rmdir "$STATE" 2>/dev/null; } || true
 }
@@ -133,30 +124,35 @@ note() {
 }
 
 # api <path>: one GET with RUNNER_STATUS_TOKEN, within what is left of the
-# deadline; prints the body (the headers are read here, not printed) and fails
-# when none is left or the call fails.
+# deadline; prints the body. When the call fails or no time is left, fails and
+# prints why instead: the HTTP status, "timeout" or "none" (no usable answer).
 api() {
     local left=$((DEADLINE - SECONDS))
     local -a limit=()
-    local out rc=0 hdr code
-    [ "$left" -gt 0 ] || return 1
+    local out rc=0 code
+    if [ "$left" -le 0 ]; then
+        echo timeout
+        return 1
+    fi
     if command -v timeout >/dev/null; then
         limit=(timeout "$left")
     fi
     out=$(GH_TOKEN=$RUNNER_STATUS_TOKEN ${limit[@]+"${limit[@]}"} gh api -i "$1" </dev/null 2>/dev/null) || rc=$?
     out=$(printf '%s\n' "$out" | tr -d '\r')
-    hdr=$(printf '%s\n' "$out" | awk 'NF == 0 { exit } { print }')
-    note expiry "$(printf '%s\n' "$hdr" | sed -n 's/^[Gg][Ii][Tt][Hh][Uu][Bb]-[Aa][Uu][Tt][Hh][Ee][Nn][Tt][Ii][Cc][Aa][Tt][Ii][Oo][Nn]-[Tt][Oo][Kk][Ee][Nn]-[Ee][Xx][Pp][Ii][Rr][Aa][Tt][Ii][Oo][Nn]: *//p' | head -1)"
-    if [ "$rc" -ne 0 ]; then
-        code=$(printf '%s\n' "$hdr" | head -1 | awk '$1 ~ /^HTTP/ && $2 ~ /^[0-9][0-9][0-9]$/ { print $2 }')
-        if [ "$rc" -eq 124 ]; then
-            note status timeout
-        else
-            note status "${code:-none}"
-        fi
+    # The headers end at the first blank line. Each awk reads to the end: one
+    # that stopped early would break printf's pipe.
+    note expiry "$(printf '%s\n' "$out" | awk 'NF == 0 { body = 1 }
+        !body && tolower($1) == "github-authentication-token-expiration:" && !seen++ { sub(/^[^:]*: */, ""); print }')"
+    if [ "$rc" -eq 124 ]; then
+        echo timeout
+        return 1
+    elif [ "$rc" -ne 0 ]; then
+        # A 2xx here is an answer cut short.
+        code=$(printf '%s\n' "$out" | awk 'NR == 1 && $1 ~ /^HTTP/ && $2 ~ /^[013-9][0-9][0-9]$/ { print $2 }')
+        echo "${code:-none}"
         return 1
     fi
-    printf '%s\n' "$out" | awk 'f { print } NF == 0 && !f { f = 1 }'
+    printf '%s\n' "$out" | awk 'body { print } NF == 0 { body = 1 }'
 }
 
 # pages <path> <list key> <what> <jq row>: reads a paginated list (100 a
@@ -169,6 +165,7 @@ pages() {
     local path=$1 key=$2 what=$3 row=$4 body page=1 count chunk out=""
     while :; do
         if ! body=$(api "$path?per_page=100&page=$page"); then
+            note failure "$body"
             echo "listing the $what failed" >&2
             return 1
         fi
@@ -176,6 +173,7 @@ pages() {
             <<< "$body" 2>/dev/null) ||
             ! [[ $count =~ ^[0-9]+$ ]] ||
             ! chunk=$(jq -r --arg k "$key" ".[\$k][] | $row" <<< "$body" 2>/dev/null); then
+            note failure none
             echo "the list of $what did not parse" >&2
             return 1
         fi
@@ -273,7 +271,6 @@ online_labels() {
     fi
     if [ "$ok" -eq 0 ]; then
         echo "no runner list could be read — cloud" >&2
-        note listfail 1
         return 1
     fi
     if [ -z "$labels" ]; then
@@ -283,54 +280,76 @@ online_labels() {
     printf '%s\n' "$labels"
 }
 
-# epoch_of "YYYY-MM-DD HH:MM:SS UTC": the epoch seconds of a UTC timestamp,
-# by arithmetic (macOS and GNU date parse differently); fails when it is not
-# one.
+# epoch_of "YYYY-MM-DD HH:MM:SS <zone>": the epoch seconds of a token's expiry
+# header, by arithmetic (macOS and GNU date parse differently); fails when it
+# is not one. GitHub sends the zone as "UTC" or as an offset such as "+0200".
 epoch_of() {
-    local re='^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} UTC$'
+    local re='^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} (UTC|[+-][0-9]{4})$'
     [[ $1 =~ $re ]] || return 1
     local y=$((10#${1:0:4})) m=$((10#${1:5:2})) d=$((10#${1:8:2}))
     local hh=$((10#${1:11:2})) mm=$((10#${1:14:2})) ss=$((10#${1:17:2}))
+    local zone=${1:20} zh=0 zm=0 offset
+    if [ "$zone" != UTC ]; then
+        zh=$((10#${zone:1:2})) zm=$((10#${zone:3:2}))
+    fi
     if [ "$m" -lt 1 ] || [ "$m" -gt 12 ] || [ "$d" -lt 1 ] || [ "$d" -gt 31 ] ||
-        [ "$hh" -gt 23 ] || [ "$mm" -gt 59 ] || [ "$ss" -gt 60 ]; then
+        [ "$hh" -gt 23 ] || [ "$mm" -gt 59 ] || [ "$ss" -gt 60 ] ||
+        [ "$zh" -gt 23 ] || [ "$zm" -gt 59 ]; then
         return 1
     fi
+    offset=$((zh * 3600 + zm * 60))
+    [ "${zone:0:1}" != - ] || offset=$((-offset))
     [ "$m" -gt 2 ] || y=$((y - 1))
     local era=$((y / 400)) mp=$(((m + 9) % 12))
     local yoe=$((y - era * 400))
     local doy=$(((153 * mp + 2) / 5 + d - 1))
     local doe=$((yoe * 365 + yoe / 4 - yoe / 100 + doy))
-    echo $(((era * 146097 + doe - 719468) * 86400 + hh * 3600 + mm * 60 + ss))
+    echo $(((era * 146097 + doe - 719468) * 86400 + hh * 3600 + mm * 60 + ss - offset))
 }
 
-# warn <title> <message>: a workflow command for the run's summary page. The
-# texts are fixed here (no token, header or body in them); a title or message
-# carries no newline, percent sign, comma or colon.
+# warn <title> <message>: a workflow command for the run's summary page. A
+# title holds no comma or colon (they would end it); neither part holds a
+# newline or a percent sign.
 warn() {
     echo "::warning title=$1::$2"
 }
 
-REMEDY="Renew the secret RUNNER_STATUS_TOKEN (scripts/ci-runner/README.md, section Renewing RUNNER_STATUS_TOKEN). Until then every job runs in the cloud."
+RENEW="Renew the secret RUNNER_STATUS_TOKEN (scripts/ci-runner/README.md, section Renewing RUNNER_STATUS_TOKEN)."
 
-# warn_listing_failed: no runner list could be read although a token is set.
-warn_listing_failed() {
-    local status=none cause
-    [ -z "$STATE" ] || [ ! -s "$STATE/status" ] || status=$(cat "$STATE/status")
+# warn_listing: a list call failed and a class has no Mac runner.
+warn_listing() {
+    local status cause remedy=$RENEW lost
+    [ -s "$STATE/failure" ] || return 0
+    if [ "$linux" = "$CLOUD_LINUX" ] && [ "$swift" = "$CLOUD_MACOS" ]; then
+        lost="wt-general or wt-swift is in the lists that were read, so their jobs run in the cloud."
+    elif [ "$linux" = "$CLOUD_LINUX" ]; then
+        lost="wt-general is in the lists that were read, so its jobs run in the cloud."
+    elif [ "$swift" = "$CLOUD_MACOS" ]; then
+        lost="wt-swift is in the lists that were read, so its jobs run in the cloud."
+    else
+        return 0
+    fi
+    status=$(cat "$STATE/failure")
     case "$status" in
-    401) cause="GitHub answered HTTP 401 to the runner listing: the token is expired or revoked." ;;
-    403) cause="GitHub answered HTTP 403 to the runner listing: the token lacks a permission, is not authorized for the organization (SSO), or is rate limited." ;;
-    404) cause="GitHub answered HTTP 404 to the runner listing: the token cannot see the repository or the organization." ;;
-    timeout) cause="GitHub gave no answer to the runner listing within the time limit." ;;
-    none) cause="GitHub gave no usable answer to the runner listing (a network error or an unexpected response)." ;;
-    *) cause="GitHub answered HTTP $status to the runner listing." ;;
+    401) cause="GitHub answered HTTP 401 to a runner listing: the token is expired or revoked." ;;
+    403) cause="GitHub answered HTTP 403 to a runner listing: the token lacks a permission, is not authorized for the organization (SSO), or is rate limited." ;;
+    404) cause="GitHub answered HTTP 404 to a runner listing: the token cannot see the repository or the organization." ;;
+    *)
+        remedy="Check RUNNER_STATUS_TOKEN only if this repeats (scripts/ci-runner/README.md, section Renewing RUNNER_STATUS_TOKEN)."
+        case "$status" in
+        timeout) cause="GitHub gave no answer to a runner listing within the time limit." ;;
+        none) cause="GitHub gave no usable answer to a runner listing (a network error or an unexpected response)." ;;
+        *) cause="GitHub did not answer a runner listing properly (HTTP $status)." ;;
+        esac
+        ;;
     esac
-    warn "Runner picker cannot list the runners" "$cause $REMEDY"
+    warn "Runner picker could not list all runners" "$cause No online runner labelled $lost $remedy"
 }
 
 # warn_expiry: the token's expiry header says it ends within EXPIRY_WARN_DAYS.
 warn_expiry() {
     local raw exp now days
-    [ -n "$STATE" ] && [ -s "$STATE/expiry" ] || return 0
+    [ -s "$STATE/expiry" ] || return 0
     raw=$(cat "$STATE/expiry")
     if ! exp=$(epoch_of "$raw"); then
         echo "the token's expiry header could not be read — expiry not checked"
@@ -338,12 +357,12 @@ warn_expiry() {
     fi
     now=${PICK_NOW:-$(date -u +%s)}
     if [ "$exp" -le "$now" ]; then
-        warn "RUNNER_STATUS_TOKEN has expired" "The token expired on $raw. $REMEDY"
+        warn "RUNNER_STATUS_TOKEN has expired" "The token expired on $raw. $RENEW"
         return 0
     fi
     days=$(((exp - now) / 86400))
     if [ "$days" -lt "$EXPIRY_WARN_DAYS" ]; then
-        warn "RUNNER_STATUS_TOKEN expires soon" "The token expires on $raw (in $days days). Renew the secret RUNNER_STATUS_TOKEN before then (scripts/ci-runner/README.md, section Renewing RUNNER_STATUS_TOKEN), or every job will run in the cloud."
+        warn "RUNNER_STATUS_TOKEN expires soon" "The token expires on $raw (in $days days); after that the CI jobs move to the cloud. $RENEW"
     fi
 }
 
@@ -352,6 +371,10 @@ main() {
     if [ -z "${RUNNER_STATUS_TOKEN:-}" ]; then
         echo "RUNNER_STATUS_TOKEN is not set — cloud"
         return 0
+    fi
+    if ! STATE=$(mktemp -d "${TMPDIR:-/tmp}/ci-pick-runner.XXXXXX" 2>/dev/null); then
+        STATE=""
+        echo "no temporary directory — the runner and token warnings are off"
     fi
     local labels
     if labels=$(online_labels); then
@@ -363,8 +386,10 @@ main() {
             swift=$MAC_SWIFT
         fi
     fi
-    [ -z "$STATE" ] || [ ! -e "$STATE/listfail" ] || warn_listing_failed
-    warn_expiry
+    if [ -n "$STATE" ]; then
+        warn_listing
+        warn_expiry
+    fi
 }
 
 main
