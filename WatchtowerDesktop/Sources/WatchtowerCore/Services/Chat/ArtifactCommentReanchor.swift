@@ -52,7 +52,8 @@ package enum ArtifactCommentReanchor {
         var place = ArtifactCommentPlace.outdated
         for version in versions[own...] {
             let text = text(version)
-            guard let found = comment.anchor.locate(in: text, csv: version.csv) else { return .outdated }
+            // Only a comment made on a table can be anchored on raw CSV.
+            guard let found = comment.anchor.locate(in: text, csv: versions[own].csv && version.csv) else { return .outdated }
             place = .live(NSRange(found, in: text))
         }
         return place

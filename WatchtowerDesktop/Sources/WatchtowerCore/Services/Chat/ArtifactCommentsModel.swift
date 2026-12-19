@@ -27,12 +27,15 @@ package final class ArtifactCommentsModel {
     /// Comments whose quote is gone, by their place (a resolved one too).
     private var lost: Set<Int64> = []
     package private(set) var errorMessage: String?
-    /// The versions of the visible branch, ascending.
+    /// The comment being typed. Kept here, so it outlives the text view, which goes away while the panel cannot take a
+    /// comment; its passage is selected again. Cleared once stored, or by the owner.
+    package var draft = ""
+    /// The versions of the visible branch, ascending, as last loaded.
     private var versions: [ChatArtifact] = []
-    /// The current version the panel last asked for; `artifact` follows it once the writes before it landed.
-    private var shown: ChatArtifact?
+    /// The versions the panel last asked for; `versions` follows once the writes before that landed.
+    private var requested: [ChatArtifact] = []
     /// The comments stand on the version the panel shows; false while a sync waits for an earlier write.
-    package var isCurrent: Bool { artifact?.id == shown?.id && artifact?.content == shown?.content }
+    package var isCurrent: Bool { artifact?.id == requested.last?.id && artifact?.content == requested.last?.content }
     /// Rendered versions by row id. A version can be rewritten in place, so each is kept with its content's hash.
     @ObservationIgnored private(set) var texts: [Int64: (hash: Int, rendered: RenderedDocument)] = [:]
     @ObservationIgnored private let db: any DatabaseReader
@@ -88,7 +91,7 @@ package final class ArtifactCommentsModel {
     /// Finds every comment on `versions` (the visible branch's, ascending). Called on every panel reload: open, a
     /// finished turn, the owner's edit, another answer shown.
     package func sync(versions: [ChatArtifact]) {
-        shown = versions.last
+        requested = versions
         guard writes.depth == 0 else {
             // An earlier write has not landed yet: read once it has.
             writes.start { [self] in load(versions) }
@@ -114,14 +117,19 @@ package final class ArtifactCommentsModel {
         }
     }
 
-    /// Renders the last version, and of the others only those the walk asks for.
+    /// Renders the last version, and of the others only those the walk asks for; only these stay rendered.
     private func places(of comments: [ArtifactComment]) -> [Int64: ArtifactCommentPlace] {
-        let ids = Set(versions.map(\.id))
-        texts = texts.filter { ids.contains($0.key) }
+        var used = Set(versions.suffix(1).map(\.id))
         rendered = versions.last.map(render)
-        return ArtifactCommentReanchor.places(comments, versions: versions.map { version in
-            ArtifactVersionText(version: version.version, csv: version.kind == "table", text: self.render(version).text)
+        func text(_ version: ChatArtifact) -> String {
+            used.insert(version.id)
+            return render(version).text
+        }
+        let places = ArtifactCommentReanchor.places(comments, versions: versions.map { version in
+            ArtifactVersionText(version: version.version, csv: version.kind == "table", text: text(version))
         })
+        texts = texts.filter { used.contains($0.key) }
+        return places
     }
 
     private func render(_ version: ChatArtifact) -> RenderedDocument {
@@ -132,15 +140,15 @@ package final class ArtifactCommentsModel {
         return rendered
     }
 
-    /// Re-reads the rows and finds them on the same versions (after the chat
-    /// marked some sent, or a test's direct write).
+    /// Re-reads the rows and finds them on the versions last asked for (after
+    /// the chat marked some sent, or a test's direct write).
     package func reload() {
-        sync(versions: versions)
+        sync(versions: requested)
     }
 
     // MARK: - Owner actions
 
-    /// true once the comment is stored (the field keeps its text until then).
+    /// true once the comment is stored. `draft` keeps its text until then, and what was typed over it meanwhile.
     @discardableResult
     package func add(body: String, selection: NSRange) async -> Bool {
         guard isCurrent else {
@@ -159,6 +167,7 @@ package final class ArtifactCommentsModel {
             do {
                 _ = try await writer.addComment(conversationID: conversationID, key: key, version: version,
                                                 anchor: anchor, body: body)
+                if draft == body { draft = "" }
                 load(versions)
                 return true
             } catch {

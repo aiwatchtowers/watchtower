@@ -80,4 +80,17 @@ final class ArtifactCommentReanchorTests: XCTestCase {
         XCTAssertEqual(ArtifactCommentReanchor.places(old, versions: versions),
                        [1: .live((raw as NSString).range(of: "retry,small"))], "the key became a document in v2")
     }
+
+    /// Only a comment made on a table was ever anchored on raw CSV: a document's "retry,small" is not a pair of cells.
+    func testADocumentsCommentIsNotFoundInTheCellsOfALaterTable() throws {
+        let (raw, cells) = ("name,owner\nretry,small", "name\nowner\nretry\nsmall\n\n")
+        let quoted = [try comment(1, quote: "retry,small", in: raw)]
+        let table = ArtifactVersionText(version: 2, csv: true, text: cells)
+        let document = ArtifactVersionText(version: 1, text: raw)
+        XCTAssertEqual(ArtifactCommentReanchor.places(quoted, versions: [document, table]), [1: .outdated])
+        XCTAssertEqual(ArtifactCommentReanchor.places(quoted, versions: [document, table, ArtifactVersionText(version: 3, text: raw)]),
+                       [1: .outdated])
+        XCTAssertEqual(places(quoted, cells, cells, csv: true), [1: .live((cells as NSString).range(of: "retry\nsmall"))],
+                       "made on a table, found in the next one")
+    }
 }

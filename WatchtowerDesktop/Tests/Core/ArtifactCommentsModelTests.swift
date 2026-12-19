@@ -349,6 +349,104 @@ final class ArtifactCommentsModelTests: XCTestCase {
         XCTAssertEqual(model.comments.map(\.artifactVersion), [3])
     }
 
+    /// A reload (a batch was sent) while a sync waits reads the answer asked for last, not the one still loaded.
+    func testAReloadWhileASyncWaitsKeepsTheRequestedAnswer() async throws {
+        try await makeTwoAnswers()
+        try store("Intro.\n\n" + v1, message: 1)
+        try store("Other.\n\n" + v1, message: 2)
+        let writer = DatabaseArtifactWriter(db: queue)
+        let panel = makePanel(writer: writer)
+        let model = panel.comments
+        await model.add(body: "One", selection: try range("Ship on Friday", in: model))
+        let anchor = CommentAnchor(quote: "Ship on Friday", prefix: "", suffix: "", heading: "")
+        let other = try await queue.write { [conversationID] in
+            try ArtifactCommentQueries.add($0, conversationID: conversationID, key: "plan", version: 3, anchor: anchor, body: "B's")
+        }
+        let (held, release) = AsyncStream<Void>.makeStream()
+        writer.beforeWrite = { for await _ in held {} }
+        model.delete(try XCTUnwrap(model.comments.first?.id))
+        try show(messages[2])
+        panel.reload()
+        model.reload()
+        XCTAssertFalse(model.isCurrent, "the list still stands on the other answer")
+        XCTAssertFalse(panel.canComment)
+        release.finish()
+        await model.writesSettled()
+        XCTAssertEqual(model.artifact?.version, 3)
+        XCTAssertEqual(model.comments.map(\.id), [other])
+        XCTAssertEqual(model.ranges[other], try range("Ship on Friday", in: model))
+        XCTAssertEqual(model.rendered?.text.hasPrefix("Other."), true)
+        XCTAssertTrue(panel.canComment)
+    }
+
+    // MARK: - The comment being typed
+
+    func testTheDraftIsClearedOnlyOnceItsCommentIsStored() async throws {
+        try store(v1, message: 0)
+        let writer = DatabaseArtifactWriter(db: queue)
+        let model = makePanel(writer: writer).comments
+        model.draft = "Thursday?"
+        let refused = await model.add(body: "Thursday?", selection: NSRange(location: 0, length: 0))
+        XCTAssertFalse(refused)
+        XCTAssertEqual(model.draft, "Thursday?", "no passage")
+
+        try await queue.write { try $0.execute(sql: "ALTER TABLE chat_artifact_comments RENAME TO parked") }
+        let failed = await model.add(body: "Thursday?", selection: try range("Ship on Friday", in: model))
+        XCTAssertFalse(failed)
+        XCTAssertEqual(model.draft, "Thursday?", "the write failed")
+        try await queue.write { try $0.execute(sql: "ALTER TABLE parked RENAME TO chat_artifact_comments") }
+
+        let stored = await model.add(body: "Thursday?", selection: try range("Ship on Friday", in: model))
+        XCTAssertTrue(stored)
+        XCTAssertEqual(model.draft, "")
+        XCTAssertEqual(makePanel().comments.draft, "", "another panel has its own")
+    }
+
+    /// The owner typed the next comment while this one was being stored.
+    func testTextTypedWhileACommentIsStoredIsKept() async throws {
+        try store(v1, message: 0)
+        let writer = DatabaseArtifactWriter(db: queue)
+        let model = makePanel(writer: writer).comments
+        await model.add(body: "One", selection: try range("Ship on Friday", in: model))
+        let (held, release) = AsyncStream<Void>.makeStream()
+        writer.beforeWrite = { for await _ in held {} }
+        model.delete(try XCTUnwrap(model.comments.first?.id))
+        model.draft = "Two"
+        let selection = try range("Ship on Friday", in: model)
+        let started = expectation(description: "add asked for")
+        let adding = Task {
+            started.fulfill()
+            return await model.add(body: "Two", selection: selection)
+        }
+        await fulfillment(of: [started], timeout: 5)
+        model.draft = "Three"
+        release.finish()
+        let added = await adding.value
+        XCTAssertTrue(added)
+        XCTAssertEqual(model.comments.map(\.body), ["Two"])
+        XCTAssertEqual(model.draft, "Three")
+    }
+
+    // MARK: - Rendered versions
+
+    /// Only the shown version and those the last pass read stay rendered.
+    func testAnOldRenderGoesWithTheCommentThatNeededIt() async throws {
+        try store(v1, message: 0)
+        let panel = makePanel()
+        let model = panel.comments
+        await model.add(body: "One", selection: try range("Ship on Friday", in: model))
+        for index in 1...2 {
+            try store(v1 + "\n\nMore \(index).", message: index)
+            panel.reload()
+        }
+        let ids = panel.versions.map(\.id)
+        XCTAssertEqual(Set(model.texts.keys), Set(ids), "the comment is followed through all of them")
+        model.delete(try XCTUnwrap(model.comments.first?.id))
+        await model.writesSettled()
+        XCTAssertEqual(Array(model.texts.keys), [try XCTUnwrap(ids.last)])
+        XCTAssertEqual(ids.count, 3)
+    }
+
     /// A key that changed from a table to a document: each version is read as its own kind.
     func testACommentOnATableIsFoundAfterTheKeyBecameADocument() async throws {
         let raw = "name,owner\nretry,small"

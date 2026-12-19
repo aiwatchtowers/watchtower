@@ -154,10 +154,11 @@ struct CommentableDocumentText: View {
         let (body, range) = (composerText, composeRange)
         saving = true
         Task {
-            // A failed save keeps the composer open with the typed text.
+            // A failed save keeps the composer open with the typed text, a
+            // stored one whatever was typed while it was being saved.
             if await onComment(body, range) {
-                composerText = ""
-                composing = false
+                if composerText == body { composerText = "" }
+                if composerText.isEmpty { composing = false }
             } else {
                 composeError = "Could not save the comment."
             }

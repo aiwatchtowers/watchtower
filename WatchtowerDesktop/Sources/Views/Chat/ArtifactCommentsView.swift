@@ -20,7 +20,6 @@ struct ArtifactCommentsView: View {
     let onSend: () -> Void
     @State private var selection = NSRange(location: 0, length: 0)
     @State private var activeID: Int64?
-    @State private var composerText = ""
     @State private var showResolved = false
 
     var body: some View {
@@ -60,12 +59,15 @@ struct ArtifactCommentsView: View {
         .onChange(of: contentID) { _, _ in selection = DocumentSelectionCarry.none }
     }
 
+    /// The model's: this view goes away while the panel cannot take a comment, the typed text does not.
+    var composerText: Binding<String> { Bindable(comments).draft }
+
     private var text: some View {
         CommentableDocumentText(
             text: DocumentAttributedString.make(rendered, highlights: comments.ranges, activeThreadID: activeID),
             contentID: contentID,
             selection: $selection,
-            composerText: $composerText,
+            composerText: composerText,
             onComment: { body, range in await comments.add(body: body, selection: range) },
             onClick: { location in
                 // A click on a highlight opens the list on its thread.
