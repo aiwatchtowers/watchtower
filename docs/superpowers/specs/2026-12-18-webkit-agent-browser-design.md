@@ -77,6 +77,8 @@ Desktop re-checks the key on hello: the session row exists and is live (or the c
 
 Threat model (S4): this stops an agent from using another session's browser by mistake and keeps every page inside its own grant. It does not stop a hostile process of the same macOS user: such a process can read other processes' environment and could also drive the owner's own browsers. The same holds for every `watchtower` command today. No token is added, because a token in the environment would be readable the same way.
 
+> **Amended during implementation (#3215, Task 13):** `ResolveKey` takes the terminal session first and the chat second. A session id counts only when the cwd lies in a live folder of that session's workbench, or in a linked worktree whose checkout is that folder's own; a chat id counts only when the cwd is that chat's own folder (or its workbench's). So the session wins whenever its id passes that folder check, also for a chat that runs in the workbench's own folder; the chat key is used only when the session id is missing or fails the check. A chat with a context type has no browser. The browser works in workbench sessions (terminal and chat mode) and in the main chat only.
+
 ## 5. Grants (BROWSER-01, BROWSER-04)
 
 ### 5.1 Data
@@ -148,10 +150,14 @@ Promise kept: **nothing outside the granted domains loads in the agent's browser
 6. The lockdown of `SandboxedHTMLView` reused: WebRTC off, DNS prefetch and link preconnect off.
 7. No instance has a page before a grant except the start page and the blocked page (bundled, no network).
 
+> **Amended during implementation (#3215, Task 13):** rule 2 is not `if-domain`. The list blocks everything, then `ignore-previous-rules` with a `url-filter` for each granted host. Media rules need macOS 27 or later. Plain http pages are allowed (`NSAllowsArbitraryLoadsInWebContent` in the app's Info.plist), so logins and cookies on an http page travel unencrypted.
+
 ### 7.2 Owner navigation
 The address bar and owner clicks go through the same delegate. A host outside the grant is blocked for the owner too, with one exception for sign-in (S8): when the off-grant navigation was started by the owner, the panel shows "<page host> sends the sign-in to <host>, which this browser is not allowed to open" with **Allow <host> for sign-in** / **Not now** (mockup state 7). Started by the owner means: the owner typed the address, or the navigation (or a server redirect of it) follows an owner mouse-down or key-down on the page within 1 s, recorded by Desktop's own event handling (`injecting == false`). A navigation the page starts by itself (script, timer, meta refresh), even while the owner has the wheel, is only blocked, never offered, so a page cannot make the panel ask for an arbitrary host.
 
 A host allowed this way is a **sign-in host**, not part of the agent's grant: Desktop keeps it in `signin_domains` on the grant row (only on a row with `granted_at` set and `ended_at` empty) and writes an audit row `tool = owner_allow` with the host. Sign-in hosts load only while the owner has the wheel or a sign-in is open: the rule list includes them only then, and the navigation delegate refuses them for the agent's commands. When the wheel goes back to the agent, the rule list drops them, and a page still on a sign-in host is replaced by the blocked page. So the agent never browses the identity provider with the owner's cookies; it keeps only what the sign-in produced on the granted site. The agent's own navigations are never offered this way; it asks with `browser_request`. IP literals and public suffixes cannot be allowed this way either.
+
+> **Amended during implementation (#3215, Task 13):** one sign-in offer per gesture. `login_open` may follow a server redirect to an already allowed sign-in host. Allow opens the host only after the running command ends, never overrides a later move of the owner, and loads only while the owner has the wheel or a sign-in is open. A typed address outside the sites is also offered, with "<host> is not among the sites this browser may open.". IP literals and public suffixes are never offered.
 
 ### 7.3 Frames
 A cross-origin iframe of a granted origin is read through its `WKFrameInfo` (collected from `decidePolicyFor` navigation actions); a frame of another origin is blocked by 1–2 and appears in `read` as "[blocked frame: host]".
@@ -165,6 +171,8 @@ A cross-origin iframe of a granted origin is read through its `WKFrameInfo` (col
 - The marker of the agent's last click (D12) is drawn by the panel over the page at the point `act` used, and cleared on the next navigation; it is not in the page.
 - Back / forward / reload in the panel are owner input: they take the wheel and go through the same navigation delegate.
 - The owner clicking while an agent action is running: the running action finishes; the next waits.
+
+> **Amended during implementation (#3215, Task 13):** while sign-in hosts are in force, `eval` and `screenshot` answer `owner_wheel`, and `read` works only on a granted main page. Done and Cancel of a sign-in give the wheel back. An open sign-in holds back `open` and `act`. A command that waited and finds another grant does nothing and answers `failed`: "the owner's new grant set the browser up anew before this command ran, so it did nothing; run it again".
 
 ## 9. The main chat (D9)
 
@@ -207,6 +215,8 @@ One `browser_audit` row per verb call, written by the CLI (the only writer): ins
 - Moving keeps the same `WKWebView` (no reload). One helper window for all hidden instances.
 - The session header chip "🌐 browser · host — open" shows while an instance has a page and its panel is closed; it opens the panel.
 - The panel opens by itself (D12) on the instance's first successful `open`, once per instance; after the owner closes it, it stays closed and the chip shows instead. In a chat the inspector switches to **Browser** the same way.
+
+> **Amended during implementation (#3215, Task 13):** the page stays in the panel while its window is really visible (shown, not minimised, the app not hidden, not fully covered), an inactive app included. Otherwise it sits in a transparent helper window that is on screen behind the others, with WebKit's occlusion detection switched off through a guarded private switch; if the switch is missing, hidden pages sleep. The "off screen" claim of the spike does not hold. The panel opens by itself once per browser. For a session only where there is room beside the terminal (the rule of a new ask); in a chat it opens in front of the conversation. An ask and the browser never push each other out. `login_open` does not open the panel. The chip shows while there is a page or an open sign-in. Done and Cancel in the panel also answer the sign-in's ask or card; the first answer wins. Audio and video do not load at all below macOS 27 (a block rule for media): there it is not known that WebKit checks a playlist's segments against the rules (`BrowserRules.mediaIsChecked`). While a sign-in is open the panel has no **Stop** and no **Take over**; **Cancel** and **Done** end it. The status text is the mockup's: "The agent is using the browser", "You are using the browser · the agent waits", "Sign in to <host>, then press Done".
 
 ## 14. Failure paths
 
@@ -251,6 +261,8 @@ One `browser_audit` row per verb call, written by the CLI (the only writer): ins
 | web view state | Desktop, one queue per instance | owner input vs agent: §8 |
 | skill files, allow line | devpack install/resync | existing digest rules; an edited copy is never overwritten |
 
+> **Amended during implementation (#3215, Task 13):** `ended_at` is not Desktop-only. Desktop ends every granted row. The Go reader may end one row itself: a never-granted row (`granted_at=''`) whose answer is dead, with the guard `granted_at='' AND ended_at IS NULL`. The same holds for §5.2 step 4.
+
 ## 16. Guard tests (grepped) and their fate
 
 **BROWSER-01**
@@ -286,6 +298,8 @@ One `browser_audit` row per verb call, written by the CLI (the only writer): ins
 - `builtin_browser_quotes_test.go` (new, D16): allowed and refused lines, secrets inside quotes; every allowed line goes to real `/bin/zsh` and `/bin/bash` and must give the words the gate read, start nothing else and make no file (`TestBashRules_CompoundBrowserVerbShellsAgree`, `FuzzBrowserWordsMatchShells`).
 - Skill install: `TestInstallProjectInstallsSkillHookExcludeAndMCP`, `TestProj02_RemoveProjectLeavesNothingInstalled`, `…LeavesGitStatusClean`, `TestInstallCodex_SkillBytesEqualClaudeCopy`, `TestRemoveCodex_RemovesSkillExcludeAndNeverTrust`, `TestShippedCoreDigestsAreTheFixtures`: extended for the third skill; assertions kept.
 - Docs: `docs/guide/guide_test.go`, `cards_test.go` validate the rewritten guide page.
+
+> **Amended during implementation (#3215, Task 13):** the two LIVE-01 guard entries `BrowserIdentity.swift` and `BrowserHost.swift` are in `LiveSlack01GuardTests.displayOnly` (`BrowserIdentity.swift` reads a chat's type and binding by id to decide whether it may have a browser, `BrowserHost.swift` only watches the table for a deleted chat; neither reads message text, `LiveSlack01GuardTests.swift` lists them with that reason).
 
 ## 17. Removed
 
