@@ -173,7 +173,6 @@ func (e *Engine) checkEditRows(now time.Time) error {
 	var err error
 	if len(ids) > 0 {
 		in, args := inList(ids)
-		//nolint:gosec // G202: in is "?,?,…" placeholders only
 		current, err = scanEditRows(e.c.Read.QueryContext(e.stopCtx, `SELECT id, conversation_id, status, decided_at, created_at
 			FROM agent_actions WHERE id IN (`+in+`)`, args...))
 		if err == nil {
