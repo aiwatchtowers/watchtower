@@ -45,11 +45,14 @@ MAX_ATTEMPTS=4
 REPO="repos/$GITHUB_REPOSITORY"
 TRIES=3
 RETRY_PAUSE=${RETRY_PAUSE:-3}
-# The workflow stops the job at 5 minutes, which would turn it red: no GET
-# starts after BUDGET seconds, and each call is cut at CALL_LIMIT where
-# `timeout` exists, so the script ends by about 250 s whatever the network does.
-BUDGET=230
-CALL_LIMIT=20
+# The workflow gives this step 3 minutes (a longer hang would kill it, and
+# the step's continue-on-error absorbs that). No GET starts after BUDGET
+# seconds, and each call is cut at CALL_LIMIT where `timeout` exists. Worst
+# case: a GET starts just before BUDGET (120), hangs the whole CALL_LIMIT (20),
+# pauses RETRY_PAUSE (3), finds the budget gone, and then the POST gets another
+# 20: 163 s, under 180. Both are env overrides for the tests.
+BUDGET=${BUDGET:-120}
+CALL_LIMIT=${CALL_LIMIT:-20}
 LIMIT=()
 if command -v timeout >/dev/null; then LIMIT=(timeout "$CALL_LIMIT"); fi
 
@@ -68,7 +71,7 @@ unsure() {
 # is not one JSON document, or the program fails on it. What went wrong goes to
 # stderr, the job log: gh's own message (the HTTP status) or "could not parse".
 read_json() {
-    local path=$1 program=$2 body try=1
+    local path=$1 program=$2 body try=1 rc
     shift 2
     while :; do
         if [ "$SECONDS" -ge "$BUDGET" ]; then
@@ -76,7 +79,8 @@ read_json() {
             return 1
         fi
         body=$(${LIMIT[@]+"${LIMIT[@]}"} gh api "$path" </dev/null) && break
-        echo "GET $path failed (try $try of $TRIES)" >&2
+        rc=$?
+        echo "GET $path failed (try $try of $TRIES, exit $rc$([ "$rc" -ne 124 ] || echo ': timed out'))" >&2
         [ "$try" -lt "$TRIES" ] || return 1
         try=$((try + 1))
         sleep "$RETRY_PAUSE"
@@ -142,7 +146,7 @@ while read -r id kind name; do
         else [.[] | select(.annotation_level == "failure") | .message] |
             if length == 0 then "silent"
             elif all(.[]; . == $want) then "lost"
-            elif any(.[]; . == $want) or any(.[]; startswith("Canceling since") or . == "The operation was canceled.")
+            elif all(.[]; . == $want or startswith("Canceling since") or . == "The operation was canceled.")
                 then "other"
             else "unknown" end
         end' --arg want "$UNACQUIRED"); then
@@ -182,6 +186,11 @@ if [ -n "${DRY_RUN:-}" ]; then
     exit 0
 fi
 echo "rerunning the failed jobs of run $RUN_ID (attempt $attempt of $MAX_ATTEMPTS)"
-${LIMIT[@]+"${LIMIT[@]}"} gh api --method POST "$REPO/actions/runs/$RUN_ID/rerun-failed-jobs" </dev/null >/dev/null ||
-    echo "::warning::GitHub refused to rerun run $RUN_ID"
+${LIMIT[@]+"${LIMIT[@]}"} gh api --method POST "$REPO/actions/runs/$RUN_ID/rerun-failed-jobs" </dev/null >/dev/null
+rc=$?
+case "$rc" in
+0) ;;
+124) echo "::warning::the request to rerun run $RUN_ID timed out; it may have been accepted" ;;
+*) echo "::warning::GitHub refused to rerun run $RUN_ID" ;;
+esac
 exit 0

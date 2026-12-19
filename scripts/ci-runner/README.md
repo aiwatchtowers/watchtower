@@ -394,9 +394,9 @@ then runs `scripts/ci-rerun-unacquired.sh`, which reruns the run's failed jobs:
 Jobs that already passed are not repeated, the Dedupe gate among them, so a
 rerun keeps its choice of runners: a job lost in the cloud waits in the cloud
 again even if the Mac has come online since. The run "Rerun unacquired jobs"
-in the Actions tab says why it did or did not rerun; it never fails itself,
-and a broken checkout or a failing script only leaves a warning. A GET that
-fails is tried up to 3 times; the rerun request is sent once. An annotation
+in the Actions tab says why it did or did not rerun; it does not fail on its own
+account (its Linux job can still miss a runner), and a broken checkout or a
+failing script only leaves a warning. A GET that fails is tried up to 3 times; the rerun request is sent once. An annotation
 text the script does not know (GitHub rewording its message) leaves a warning
 instead of a quiet "no".
 

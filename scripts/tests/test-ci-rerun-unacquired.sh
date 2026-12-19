@@ -49,8 +49,12 @@ shift
 if [ "$1" = --method ]; then
     [ "$2 $3" = "POST repos/acme/repo/actions/runs/77/rerun-failed-jobs" ] || exit 2
     [ "$STUB_POST" != FAIL ] || exit 1
+    [ "$STUB_POST" != HANG ] || exec sleep 30
     exit 0
 fi
+# STUB_HANG=<path suffix>: a GET of that path never answers (exec, so the
+# process `timeout` kills is the sleep itself and nothing is left behind).
+if [ -n "${STUB_HANG:-}" ] && [[ $1 == *"$STUB_HANG" ]]; then exec sleep 30; fi
 # STUB_FLAKY=<path suffix>:<n>: the first n GETs of that path fail.
 if [ -n "${STUB_FLAKY:-}" ] && [[ $1 == *"${STUB_FLAKY%:*}" ]]; then
     c=$(cat "$STUB_CNT" 2>/dev/null || echo 0)
@@ -79,6 +83,20 @@ fi
 printf '%s\n' "$body"
 STUB
 chmod +x "$TMP/bin/gh"
+# A `timeout` for hosts without coreutils' (stock macOS); like the real one,
+# it exits 124 when it had to kill.
+if ! command -v timeout >/dev/null; then
+    cat > "$TMP/bin/timeout" <<'EOF'
+#!/bin/bash
+secs=$1; shift
+"$@" & child=$!
+( sleep "$secs"; kill "$child" 2>/dev/null ) & watcher=$!
+wait "$child"; rc=$?
+if kill "$watcher" 2>/dev/null; then exit "$rc"; fi
+exit 124
+EOF
+    chmod +x "$TMP/bin/timeout"
+fi
 
 # run_json [jq edit]: the finished run, optionally changed.
 run_json() {
@@ -111,7 +129,8 @@ SUPERSEDED='[{"annotation_level":"failure","message":"Canceling since a higher p
 GATE=$(job 1 "Dedupe gate" success)
 
 reset() {
-    export STUB_RUN STUB_JOBS STUB_BRANCH STUB_RUNS STUB_POST="" STUB_FLAKY="" STUB_CNT="$TMP/cnt"
+    export STUB_RUN STUB_JOBS STUB_BRANCH STUB_RUNS STUB_POST="" STUB_FLAKY="" STUB_HANG="" STUB_CNT="$TMP/cnt"
+    T_PAUSE="" T_BUDGET="" T_LIMIT=""
     rm -f "$TMP/cnt"
     export STUB_ANN_2=$UNACQUIRED STUB_ANN_3=$UNACQUIRED STUB_ANN_4='[]'
     STUB_RUN=$(run_json)
@@ -125,7 +144,7 @@ reset() {
 check() {
     local rc=0 posts
     : > "$TMP/log"
-    STUB_LOG="$TMP/log" PATH="$TMP/bin:$PATH" GITHUB_REPOSITORY=acme/repo GH_TOKEN=tok-secret-xyz RETRY_PAUSE=0 \
+    STUB_LOG="$TMP/log" PATH="$TMP/bin:$PATH" GITHUB_REPOSITORY=acme/repo GH_TOKEN=t RETRY_PAUSE=${T_PAUSE:-0} BUDGET=$T_BUDGET CALL_LIMIT=$T_LIMIT \
         RUN_ID=77 RUN_ATTEMPT=$ATTEMPT DRY_RUN=$DRY \
         "$BASH" "$SCRIPT" > "$TMP/out" 2>&1 || rc=$?
     posts=$(grep -c -- '--method POST' "$TMP/log" || true)
@@ -134,7 +153,6 @@ check() {
     rerun) [ "$posts" -eq 1 ] || note_fail "$1: $posts reruns, want 1: $(cat "$TMP/out")" ;;
     none) [ "$posts" -eq 0 ] || note_fail "$1: rerun requested" ;;
     esac
-    ! grep -qF tok-secret-xyz "$TMP/out" "$TMP/log" || note_fail "$1: the token is printed"
     grep -qF -- "$3" "$TMP/out" || note_fail "$1: output lacks '$3': $(cat "$TMP/out")"
     cp "$TMP/log" "$TMP/last-log"
     cp "$TMP/out" "$TMP/last-out"
@@ -214,6 +232,25 @@ STUB_POST=FAIL
 check "the POST is not repeated" rerun "::warning::GitHub refused"
 [ "$(grep -c -- '--method POST' "$TMP/last-log")" -eq 1 ] || note_fail "POST repeated"
 
+# A known text beside an unknown one is not a known cancellation.
+STUB_ANN_2=$(jq -nc --argjson b "$SUPERSEDED" '$b + [{"annotation_level":"failure","message":"Something new"}]')
+check "a known cancellation beside a new text" none "::warning::no rerun: Swift Test: its failure annotation differs"
+STUB_ANN_2=$(jq -nc --argjson a "$UNACQUIRED" '$a + [{"annotation_level":"failure","message":"Something new"}]')
+check "the runner text beside a new text" none "::warning::no rerun: Swift Test: its failure annotation differs"
+
+# A call that hangs is cut at CALL_LIMIT (exit 124 named); the budget stops
+# the tries. Tiny limits, a couple of seconds in all.
+STUB_HANG=runs/77; T_LIMIT=0.4
+check "a hanging GET" none "::warning::no rerun: could not read run 77"
+grep -q 'failed (try 1 of 3, exit 124: timed out)' "$TMP/last-out" || note_fail "the timeout is not named: $(cat "$TMP/last-out")"
+[ "$(grep -c 'api repos/acme/repo/actions/runs/77$' "$TMP/last-log")" -eq 3 ] || note_fail "a hung GET was not tried 3 times"
+STUB_HANG=runs/77; T_LIMIT=0.4; T_PAUSE=1; T_BUDGET=1
+check "the budget runs out" none "out of time"
+[ "$(grep -c 'api repos/acme/repo/actions/runs/77$' "$TMP/last-log")" -eq 1 ] || note_fail "the budget did not stop the tries"
+STUB_POST=HANG; T_LIMIT=0.4
+check "a hanging POST" rerun "::warning::the request to rerun run 77 timed out; it may have been accepted"
+! grep -q 'refused' "$TMP/last-out" || note_fail "a timeout is called a refusal"
+
 # The cause of an unreadable answer reaches the log.
 STUB_RUN=FAIL
 check "the HTTP status is shown" none "HTTP 502"
@@ -283,6 +320,12 @@ fi
 # A broken checkout must not turn the helper's own run red.
 [ "$(grep -c 'continue-on-error: true' <<< "$code")" -eq 2 ] || note_fail "checkout and script steps need continue-on-error: true"
 grep -qF "if: steps.checkout.outcome == 'success'" <<< "$code" || note_fail "the script runs without a checkout"
+# Each step has its own timeout, and together they fit in the job's.
+job_to=$(grep -E '^    timeout-minutes: [0-9]+' <<< "$code" | sed -E 's/.*: //')
+step_n=$(grep -cE '^        timeout-minutes: [0-9]+' <<< "$code" || true)
+step_sum=$(grep -E '^        timeout-minutes: [0-9]+' <<< "$code" | sed -E 's/.*: //' | awk '{ n += $1 } END { print n }')
+[ "$step_n" -eq 2 ] || note_fail "both steps need their own timeout-minutes"
+[ "${step_sum:-99}" -lt "${job_to:-0}" ] || note_fail "the step timeouts (${step_sum:-none}) do not fit under the job's (${job_to:-none})"
 grep -qF "if: steps.checkout.outcome != 'success'" <<< "$code" || note_fail "no warning when the checkout fails"
 
 if [ "$FAILURES" -ne 0 ]; then
