@@ -319,13 +319,12 @@ final class StoreKitRelayStoreTests: XCTestCase {
     /// same subscription (iOS 26.5), so "no new charge" is Apple's store and not asserted here.
     func testASecondPurchaseOfAnActiveSubscriptionPassesStoreKitsAnswerOn() async throws {
         if #available(iOS 27, *) {
-            throw XCTSkip("StoreKit Testing on iOS 27 throws `unknown` on the second buy of an active subscription")
+            throw XCTSkip("seen on iOS 27.2: StoreKit Testing usually throws `unknown` on the second buy")
         }
         let first = try await newSubscription()
         await store.finish(first)
-        guard case .purchased(let again) = try await store.purchase(accountToken: UUID()) else {
-            return XCTFail("a second buy of an active subscription answers with a transaction")
-        }
+        let result = try await store.purchase(accountToken: UUID())
+        guard case .purchased(let again) = result else { return XCTFail("the second buy answered \(result)") }
         XCTAssertEqual(again.originalID, first.originalID, "the same subscription")
         let held = await eventually { () -> StoreKit.Transaction? in
             for await verification in StoreKit.Transaction.all {
