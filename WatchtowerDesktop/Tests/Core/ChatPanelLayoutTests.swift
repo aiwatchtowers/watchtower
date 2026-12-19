@@ -34,12 +34,20 @@ final class ChatPanelLayoutTests: XCTestCase {
     }
 
     /// Stored 400, drawn 260: a drag out finds no more room, and the stored width comes back with the room.
-    func testADragAtOrBeyondTheRoomWritesNothing() {
+    func testADragToTheRoomKeepsAStoredWidthThatDoesNotFit() {
         XCTAssertNil(written(270, stored: 400, available: 260))
         XCTAssertNil(written(260, stored: 400, available: 260), "the width drawn did not change")
-        XCTAssertNil(written(480, stored: 250, available: 400))
         XCTAssertNil(written(300, stored: 300, available: roomy))
         XCTAssertNil(written(220, stored: 400, available: 120), "no room even for the minimum")
+    }
+
+    func testWhatADragWrites() {
+        let cases: [(stored: Double, room: Double, dragged: Double, written: Double?)] = [
+            (250, 400, 400, 400), (250, 400, 480, 400), (400, 260, 270, nil), (400, 260, 220, 220), (250, 400, 250, nil)
+        ]
+        for item in cases {
+            XCTAssertEqual(written(item.dragged, stored: item.stored, available: item.room), item.written, "\(item)")
+        }
     }
 
     func testADragWithinTheRoomIsTheOwnersWidth() {
