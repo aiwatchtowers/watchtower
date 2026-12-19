@@ -534,12 +534,93 @@ func TestStartFresh_ResumesAfterAPartWayFailure(t *testing.T) {
 	assert.FileExists(t, filepath.Join(w.dir, dbkey.RecoveryFile))
 	assert.NoFileExists(t, filepath.Join(w.dir, dbkey.SidecarFile))
 
+	// The re-run comes later: it reuses the first run's stamp, so every file
+	// lands under one stamp.
+	advanceStartFreshClock(t)
 	stubStartFreshRename(t, os.Rename)
 	code, stdout, stderr := runStartFresh(t, true)
 	require.Equal(t, 0, code, "stdout %q stderr %q", stdout, stderr)
 	assert.Equal(t, true, lastStartFreshLine(t, stdout)["ok"])
 	for _, name := range startFreshFiles {
 		assert.NoFileExists(t, filepath.Join(w.dir, name))
+		assert.FileExists(t, filepath.Join(w.dir, dbkey.SetAsideName(name, startFreshStamp)))
+	}
+}
+
+// advanceStartFreshClock moves startFreshNow an hour past startFreshStamp.
+func advanceStartFreshClock(t *testing.T) {
+	t.Helper()
+	startFreshNow = func() time.Time { return time.Date(2026, 12, 12, 11, 0, 0, 0, time.UTC) }
+}
+
+// TestStartFresh_ResumeKeepsTheWALWithItsDatabase: a run stopped after
+// watchtower.db's -wal was set aside and before watchtower.db itself is
+// finished later under the same stamp, so the set-aside main file opens with
+// its WAL and a row that lives only there.
+func TestStartFresh_ResumeKeepsTheWALWithItsDatabase(t *testing.T) {
+	w := newKeyWorkspace(t)
+	kc := newFakeKeychain()
+	store := dbkey.NewStore(kc)
+	w.writeEncrypted(t, store, "watchtower.db")
+	key, err := store.Existing(w.dir)
+	require.NoError(t, err)
+	keyFn := func() ([]byte, error) { return bytes.Clone(key), nil }
+	writer := sql.OpenDB(&sqlcipher.Connector{Path: "file:" + w.dbPath, Params: "mode=rw", Key: keyFn, NoCheckpointOnClose: true})
+	_, err = writer.Exec(`CREATE TABLE wal_only (v TEXT); INSERT INTO wal_only VALUES ('kept')`)
+	require.NoError(t, err)
+	require.NoError(t, writer.Close())
+	require.FileExists(t, w.dbPath+"-wal")
+
+	kc.Wipe()
+	withTestKeyStore(t, dbkey.NewStore(kc))
+	startFreshSeams(t, false)
+	stubStartFreshRename(t, func(from, to string) error {
+		if filepath.Base(from) == "watchtower.db" {
+			return errors.New("interrupted")
+		}
+		return os.Rename(from, to)
+	})
+	code, stdout, _ := runStartFresh(t, true)
+	require.Equal(t, 1, code, stdout)
+	require.FileExists(t, filepath.Join(w.dir, "watchtower.db.unreadable-"+startFreshStamp+"-wal"))
+
+	advanceStartFreshClock(t)
+	stubStartFreshRename(t, os.Rename)
+	code, stdout, stderr := runStartFresh(t, true)
+	require.Equal(t, 0, code, "stdout %q stderr %q", stdout, stderr)
+
+	setAside := filepath.Join(w.dir, "watchtower.db.unreadable-"+startFreshStamp)
+	require.FileExists(t, setAside)
+	require.FileExists(t, setAside+"-wal")
+	matches, err := filepath.Glob(filepath.Join(w.dir, "watchtower.db.unreadable-*"))
+	require.NoError(t, err)
+	for _, m := range matches {
+		assert.Contains(t, filepath.Base(m), startFreshStamp, "one stamp for the database and its companions")
+	}
+	reader := sql.OpenDB(&sqlcipher.Connector{Path: "file:" + setAside, Params: "mode=rw", Key: keyFn})
+	defer func() { _ = reader.Close() }()
+	var v string
+	require.NoError(t, reader.QueryRow(`SELECT v FROM wal_only`).Scan(&v))
+	assert.Equal(t, "kept", v)
+}
+
+// TestStartFresh_StampSkipsAFinishedOrCollidingSetAside: an earlier
+// finished set-aside (its watchtower.db.unreadable-S present), or one whose
+// names a file still in place would meet, is not resumed: the run takes a
+// new stamp and overwrites nothing.
+func TestStartFresh_StampSkipsAFinishedOrCollidingSetAside(t *testing.T) {
+	const finished, colliding = "20261101T000000Z", "20261102T000000Z"
+	w := fullStartFreshWorkspace(t)
+	startFreshSeams(t, false)
+	for _, name := range []string{
+		"watchtower.db.unreadable-" + finished, "watchtower.db.unreadable-" + finished + "-wal",
+		"agentlog.db.unreadable-" + colliding, // agentlog.db is still in place
+	} {
+		require.NoError(t, os.WriteFile(filepath.Join(w.dir, name), []byte("earlier"), 0o600))
+	}
+	code, stdout, stderr := runStartFresh(t, true)
+	require.Equal(t, 0, code, "stdout %q stderr %q", stdout, stderr)
+	for _, name := range startFreshFiles {
 		assert.FileExists(t, filepath.Join(w.dir, dbkey.SetAsideName(name, startFreshStamp)))
 	}
 }

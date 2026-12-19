@@ -1,6 +1,7 @@
 package db
 
 import (
+	"database/sql"
 	"embed"
 	"errors"
 	"io/fs"
@@ -69,4 +70,13 @@ func DesktopChannelStatsSQLForBench(ftsPrefilter bool) string {
 // patterns of its raw form.
 func DesktopChannelStatsArgsForBench(currentUserID string, ftsPrefilter bool) []any {
 	return channelStatsArgs(currentUserID, ftsPrefilter)
+}
+
+// MentionPrefilterOKForBench is GetChannelStats's readiness check: whether
+// the mention count may read messages_fts (rawID one token, the search index
+// not pending). The Desktop also requires messages_fts to exist.
+func MentionPrefilterOKForBench(q interface {
+	QueryRow(query string, args ...any) *sql.Row
+}, rawID string) (bool, error) {
+	return mentionPrefilterOK(q, rawID)
 }

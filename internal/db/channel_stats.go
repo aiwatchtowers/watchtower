@@ -169,6 +169,14 @@ func rawIDIsToken(rawID string) bool {
 // as its candidate set: rawID is one token and the search index is not
 // pending a rebuild or fill (messagesSearchPending, the check compact and
 // the fill use).
+//
+// The Swift twin (ChannelStatsQueries.mentionPrefilterOK) also requires
+// messages_fts to exist, since the Desktop can read a file no Go build has
+// migrated (and its test schemas may lack the table). Go needs no such
+// guard: every Go handle reads a migrated file, messages_fts comes from the
+// first migration, and the one migration that moves it aside
+// (00147_fts_rowid, to messages_fts_legacy) creates the new table in the
+// same step, so the check could never fire here.
 func mentionPrefilterOK(q queryRower, rawID string) (bool, error) {
 	if !rawIDIsToken(rawID) {
 		return false, nil
