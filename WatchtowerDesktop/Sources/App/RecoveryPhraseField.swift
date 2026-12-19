@@ -80,11 +80,25 @@ struct RecoveryPhraseField: NSViewRepresentable {
 }
 
 /// The field itself, configured at init and again on its field editor each
-/// time editing starts (the window's shared editor keeps no per-field
-/// settings).
+/// time editing starts. It edits with its own field editor
+/// (`RecoveryPhraseFieldEditor`, handed out by its cell), never the window's
+/// shared one, so Copy and Cut cannot put the phrase on the pasteboard.
 final class RecoveryPhraseTextField: NSTextField {
     /// Tells the kit well to draw its focus edge.
     var onBecomeFirstResponder: (() -> Void)?
+
+    /// The editor this field edits with; the cell returns it.
+    let phraseEditor: RecoveryPhraseFieldEditor = {
+        let editor = RecoveryPhraseFieldEditor()
+        editor.isFieldEditor = true
+        RecoveryPhraseTextField.quiet(editor)
+        return editor
+    }()
+
+    override static var cellClass: AnyClass? {
+        get { RecoveryPhraseFieldCell.self }
+        set { super.cellClass = newValue }
+    }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -143,6 +157,50 @@ final class RecoveryPhraseTextField: NSTextField {
         editor.inlinePredictionType = .no
         editor.allowsUndo = false
         if #available(macOS 15.0, *) { editor.writingToolsBehavior = .none }
+    }
+}
+
+/// The phrase field's cell: it edits with the field's own
+/// `RecoveryPhraseFieldEditor` instead of the window's shared field editor.
+final class RecoveryPhraseFieldCell: NSTextFieldCell {
+    override func fieldEditor(for controlView: NSView) -> NSTextView? {
+        (controlView as? RecoveryPhraseTextField)?.phraseEditor ?? super.fieldEditor(for: controlView)
+    }
+}
+
+/// The phrase field's editor. The phrase never leaves it for a pasteboard
+/// (spec §5.8: the phrase on the pasteboard is only the Prepare sheet's
+/// concealed, this-Mac-only, cleared Copy): Copy and Cut do nothing and are
+/// greyed in the Edit and context menus (⌘C/⌘X go through the same
+/// validation), and a drag or a Services request gets no text. Paste works.
+final class RecoveryPhraseFieldEditor: NSTextView {
+    /// The actions that would write the selection to the general pasteboard.
+    static let blockedActions: Set<Selector> = [#selector(copy(_:)), #selector(cut(_:))]
+
+    override func copy(_ sender: Any?) {}
+
+    override func cut(_ sender: Any?) {}
+
+    override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+        if let action = item.action, Self.blockedActions.contains(action) { return false }
+        return super.validateUserInterfaceItem(item)
+    }
+
+    override func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if let action = menuItem.action, Self.blockedActions.contains(action) { return false }
+        return super.validateMenuItem(menuItem)
+    }
+
+    override var writablePasteboardTypes: [NSPasteboard.PasteboardType] { [] }
+
+    override func writeSelection(to pboard: NSPasteboard, types: [NSPasteboard.PasteboardType]) -> Bool { false }
+
+    override func writeSelection(to pboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool { false }
+
+    override func validRequestor(
+        forSendType sendType: NSPasteboard.PasteboardType?, returnType: NSPasteboard.PasteboardType?
+    ) -> Any? {
+        sendType == nil ? super.validRequestor(forSendType: sendType, returnType: returnType) : nil
     }
 }
 
