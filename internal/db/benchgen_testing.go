@@ -105,20 +105,27 @@ func benchInTx(ctx context.Context, d *DB, what string, n int, query string, fil
 		if err != nil {
 			return fmt.Errorf("bench %s: begin: %w", what, err)
 		}
-		stmt, err := tx.PrepareContext(ctx, query)
-		if err != nil {
+		if err := benchExec(ctx, tx, query, lo, min(lo+benchBatch, n), fill); err != nil {
 			_ = tx.Rollback() // the error being returned is the one that matters
-			return fmt.Errorf("bench %s: prepare: %w", what, err)
+			return fmt.Errorf("bench %s: %w", what, err)
 		}
-		for i := lo; i < min(lo+benchBatch, n); i++ {
-			if _, err := stmt.ExecContext(ctx, fill(i)...); err != nil {
-				_ = stmt.Close()
-				_ = tx.Rollback() // the error being returned is the one that matters
-				return fmt.Errorf("bench %s row %d: %w", what, i, err)
-			}
-		}
-		if err := errors.Join(stmt.Close(), tx.Commit()); err != nil {
+		if err := tx.Commit(); err != nil {
 			return fmt.Errorf("bench %s: commit: %w", what, err)
+		}
+	}
+	return nil
+}
+
+// benchExec runs query for rows [lo, hi) bound by fill, in tx.
+func benchExec(ctx context.Context, tx *sql.Tx, query string, lo, hi int, fill func(i int) []any) (err error) {
+	stmt, err := tx.PrepareContext(ctx, query)
+	if err != nil {
+		return fmt.Errorf("prepare: %w", err)
+	}
+	defer func() { err = errors.Join(err, stmt.Close()) }()
+	for i := lo; i < hi; i++ {
+		if _, err := stmt.ExecContext(ctx, fill(i)...); err != nil {
+			return fmt.Errorf("row %d: %w", i, err)
 		}
 	}
 	return nil

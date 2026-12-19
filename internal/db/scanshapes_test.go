@@ -66,23 +66,26 @@ func TestScanShapesForBench_AreProductionSQL(t *testing.T) {
 	if len(want) == 0 {
 		t.Fatal("no pending mentions in the window: the comparison proves nothing")
 	}
-	var got []string
-	rows, err := d.Query(PendingMentionsStoredSQLForBench, PendingMentionsArgsForBench(1, owner, since)...)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for rows.Next() {
-		var ch, ts, thread, user, text, link string
-		var tsUnix float64
-		if err := rows.Scan(&ch, &ts, &thread, &user, &text, &link, &tsUnix); err != nil {
+	got := func() []string {
+		var out []string
+		rows, err := d.Query(PendingMentionsStoredSQLForBench, PendingMentionsArgsForBench(1, owner, since)...)
+		if err != nil {
 			t.Fatal(err)
 		}
-		got = append(got, ch+"/"+ts)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	rows.Close()
+		defer rows.Close()
+		for rows.Next() {
+			var ch, ts, thread, user, text, link string
+			var tsUnix float64
+			if err := rows.Scan(&ch, &ts, &thread, &user, &text, &link, &tsUnix); err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, ch+"/"+ts)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}()
 	var wantKeys []string
 	for _, c := range want {
 		wantKeys = append(wantKeys, c.ChannelID+"/"+c.MessageTS)
@@ -283,7 +286,7 @@ func TestGenerateBenchDB_Shape(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	if user, account, err := BenchOwnerFor(context.Background(), conn, raw); err != nil || user != "1:"+raw || account != 1 {
 		t.Errorf("BenchOwnerFor = %q, %d, %v; want 1:%s on account 1", user, account, err, raw)
 	}

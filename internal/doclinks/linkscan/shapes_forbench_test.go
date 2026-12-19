@@ -41,11 +41,12 @@ func TestSlackScanQueryForBench_IsProductionSQL(t *testing.T) {
 	}
 	var read, texts int
 	var after int64
-	for {
+	batch := func() int {
 		rows, err := d.QueryContext(ctx, SlackScanQueryForBench, after, scanBatchSize)
 		if err != nil {
 			t.Fatal(err)
 		}
+		defer rows.Close()
 		n := 0
 		for rows.Next() {
 			var rowid int64
@@ -62,7 +63,10 @@ func TestSlackScanQueryForBench_IsProductionSQL(t *testing.T) {
 		if err := rows.Err(); err != nil {
 			t.Fatal(err)
 		}
-		rows.Close()
+		return n
+	}
+	for {
+		n := batch()
 		read += n
 		if n < scanBatchSize {
 			break
