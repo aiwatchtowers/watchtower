@@ -1126,3 +1126,40 @@ func TestRestore_ResumeRefusesADamagedCopyAfterTheProof(t *testing.T) {
 		t.Errorf("marker %+v; want restoring", m)
 	}
 }
+
+// TestRestore_ResumeRemovesARefusedConnectionsEmptyWAL: a crash after the
+// encrypted file's -wal was set aside and before the swap back, with an
+// empty live -wal a connection the -shm lock refused left: the resume
+// removes the empty one, gives the set-aside -wal back and finishes. A
+// live -wal with frames is still refused, nothing overwritten.
+func TestRestore_ResumeRemovesARefusedConnectionsEmptyWAL(t *testing.T) {
+	t.Run("empty", func(t *testing.T) {
+		w := lostKeyWorkspace(t)
+		writeFile(t, w.path(Files[0]+"-wal"), "encrypted wal")
+		encHash := w.hash(Files[0])
+		w.crashRestoreAt(stageRestoreWALAside)
+		writeFile(t, w.path(Files[0]+"-wal"), "")
+		w.restart()
+		res, err := w.restore()
+		if err != nil || !res.Restored {
+			t.Fatalf("RestorePlaintext = %+v, %v", res, err)
+		}
+		w.assertWatchtowerRestored(encHash)
+		got, err := os.ReadFile(w.path(dbkey.SetAsideName(Files[0]+"-wal", restoreStamp)))
+		if err != nil || string(got) != "encrypted wal" {
+			t.Errorf("the encrypted -wal: %q, %v", got, err)
+		}
+	})
+	t.Run("with frames", func(t *testing.T) {
+		w := lostKeyWorkspace(t)
+		writeFile(t, w.path(Files[0]+"-wal"), "encrypted wal")
+		w.crashRestoreAt(stageRestoreWALAside)
+		writeFile(t, w.path(Files[0]+"-wal"), "other frames")
+		w.restart()
+		before := snapshot(t, w.dir)
+		if _, err := w.restore(); err == nil || !strings.Contains(err.Error(), "already exists") {
+			t.Fatalf("RestorePlaintext: %v; want the live -wal refused", err)
+		}
+		assertSnapshot(t, w.dir, before)
+	})
+}

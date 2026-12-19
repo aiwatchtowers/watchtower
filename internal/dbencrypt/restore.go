@@ -683,13 +683,24 @@ func (rs *restorer) clearWAL(name string) error {
 
 // companionsBack gives a file back the -wal the restore set aside when a
 // crash came before its swap back, so the encrypted file is whole again
-// before the proof runs anew. Both a live and a set-aside -wal is an
+// before the proof runs anew. An empty live -wal holds no frame (a
+// connection the -shm lock refused creates one, see swapBack) and is
+// removed first; a live -wal with frames beside a set-aside one is an
 // error: neither is overwritten.
 func (rs *restorer) companionsBack(name string) error {
 	wal := name + "-wal"
 	aside := dbkey.SetAsideName(wal, rs.stamp)
 	if ok, err := exists(rs.path(aside)); err != nil || !ok {
 		return err
+	}
+	switch size, err := fileSize(rs.path(wal)); {
+	case err != nil:
+		return err
+	case size == 0:
+		// fileSize reads a missing -wal as 0 too: nothing to remove.
+		if err := os.Remove(rs.path(wal)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("dbencrypt: restore: %w", err)
+		}
 	}
 	if err := rs.free(wal); err != nil {
 		return fmt.Errorf("%w beside %s", err, aside)
