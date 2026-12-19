@@ -215,8 +215,7 @@ Each key failure has one sentence, the same for every command (`cmd/dbkey_errors
 - **Inbox mentions and linkscan** keep no new state: they already read only rows past a persisted watermark (the inbox watermark by stored time, the linkscan rowid cursor), so the bench times those incremental cycles (`mentions-cycle`, `linkscan-cycle`), not a whole-table `LIKE`. Tests pin that a run in steps equals one pass over the same final data, and pin today's limits: an edit that adds a mention or a Confluence link to a message already past the watermark is not picked up.
 - **Channel stats** (Go `GetChannelStats`, Desktop `ChannelStatsQueries.fetchAll`) read no message text for the counts: the partial covering index `idx_messages_channel_user_live` on `messages(channel_id, user_id, ts) WHERE is_deleted = 0` (migration 00245) gives `COUNT(*)` and the latest time per channel and author, the latest time being the `ts_unix` expression over `ts` (an index holding the generated `ts_unix` cannot be covering). Mentions take `messages_fts MATCH 'text:"<raw id>"'` as a superset (unicode61 splits `<@ID>` and `<@ID|` into the token `ID`; SEARCHIDX-01 keys it by rowid) and apply the old `LIKE` tests to those candidates only. **Fallback:** the old `LIKE` over every live row when the search index cannot be trusted — `messagesSearchPending` (Go) / `MessagesSearchState.pending` (Swift, pinned to Go by shared cases: `fts_rebuild_pending` set or `messages_fts_legacy` still present), on the Desktop a database with no `messages_fts` table, or a raw owner id that is not one `[A-Za-z0-9]+` token. Same rows, same order as before; the Desktop's SQL lives in `internal/db/testdata/channel_stats_desktop*.sql`, which the bench runs and a Swift test pins byte for byte.
 
-Verdict:
-<!-- 1286-VERDICT -->
+Verdict: the bar is met for all four shapes (inbox mentions cycle, linkscan cycle, Desktop `fetchAll`, Go `GetChannelStats`) on both seeds. The Desktop query has the thinnest margin, so the release check re-measures it on a copy of a real install (board #1286).
 
 ### The CLI helper bundle and the store
 
@@ -325,8 +324,7 @@ Spec §6 (with R1–R13), §8.1's Stage 3 additions, §9; plan `docs/superpowers
 
 **Ordering (hard):** the launch step (the Desktop running `db encrypt` in `migrateCompactOpen`, and the done notice) reaches no release before #1286 (incremental scans and a channel-stats rewrite, ≤ 1.2× plaintext at the 64 MiB cache) is merged. Stage 2 and Stage 3 reach main in one umbrella PR (ask #1266), so that PR waits for #1286.
 
-#1286 status (2026-12-19, [`cache_size`](#cache_size)):
-<!-- 1286-VERDICT -->
+#1286 status (2026-12-19, [`cache_size`](#cache_size)): met on the synthetic bench; a re-measure on a copy of a real install is the release check before the launch step ships.
 
 ### Where it runs and when it is due
 

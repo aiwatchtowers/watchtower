@@ -454,8 +454,7 @@ new-install encryption waits with it. There is no feature flag. #1286 has its ow
 *2026-12-19:* #1286 is merged into the umbrella (plan `docs/superpowers/plans/2026-12-19-db-encryption-1286-scans.md`;
 mentions and linkscan judged on their incremental production shapes, channel stats rewritten on a
 covering index plus a search-index prefilter). No rule above changes. Its re-measurement against the
-bar (feature note, `cache_size`):
-<!-- 1286-VERDICT -->
+bar (feature note, `cache_size`): met.
 
 ### 6.1 Where it runs
 
