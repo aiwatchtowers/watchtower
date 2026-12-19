@@ -166,18 +166,30 @@ extension XCTestCase {
         await clock.untilParked()
     }
 
-    /// `poll`, bounded: at most `maxYields` yields (no wall clock), then the test fails instead of hanging.
+    /// `poll`, bounded, so a condition that never holds fails the test instead of hanging it. Two phases:
+    /// up to `maxYields` plain yields (the fast path: main-actor work lands within a few), then up to
+    /// `maxSleeps` real `sleepStep` sleeps, which give the cooperative pool and the background threads actual
+    /// time (work that runs off the main actor does not advance with yields: on a slow or paused CI machine
+    /// 100,000 of them ran out while the work was only slow). The second phase counts sleeps, not elapsed
+    /// time, so one long pause of the process costs one sleep and cannot use the budget up. A condition that
+    /// never holds takes about `maxSleeps * sleepStep` plus the sleeps' overshoot.
     @MainActor
     func pollBounded(
         _ condition: () -> Bool,
         _ message: @autoclosure () -> String = "condition not met",
         maxYields: Int = 100_000,
+        maxSleeps: Int = 3_000,
+        sleepStep: Duration = .milliseconds(10),
         file: StaticString = #filePath,
         line: UInt = #line
     ) async throws {
         for _ in 0..<maxYields {
             if condition() { return }
             await Task.yield()
+        }
+        for _ in 0..<maxSleeps {
+            if condition() { return }
+            try? await Task.sleep(for: sleepStep)
         }
         if !condition() {
             XCTFail(message(), file: file, line: line)
