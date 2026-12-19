@@ -75,12 +75,13 @@ Mockup: `overview-dark.png`, `states-dark.png`.
 - Width is dragged with the design kit's `PanelResizeHandle`: 200–480 pt, remembered. The default is 300 pt (my call; it was 260).
 - The panel is open by default for someone who never toggled it (my call). A stored choice wins.
 - Order: **Waiting for you**, Pinned, Recent, older chats folded. A chat is listed once: one that waits leaves its usual section until it is answered. An empty section is absent.
+- A chat waits when an action needs the owner's approval, as today; the browser's grant and sign-in cards count too once #3215 is in. A question written in an answer does not count: the chat shows as unread (my call).
 - A waiting row is a small card: title, what is asked, age, **Open**. Approval happens in the chat, where the full content is visible; the panel never approves (my call).
 - Every other row keeps its two lines and gains counts at the right: running helpers and artifacts. Zero is not shown. Below 240 pt the project name is dropped from the second line first; the counts stay.
 - The row order does not change while the pointer is over the panel. The new order applies when the pointer leaves.
 - Search, project switcher, keyboard movement, hover ✕ and Undo stay as they are.
 
-Counts come from the Go chat list: `artifact_count` (distinct artifact keys of the chat) and `agents_running`, both optional on the wire.
+Counts come from the Go chat list: `artifact_count` (distinct artifact keys on the visible branch, the same number as in the chat header) and `agents_running`, both optional on the wire.
 
 ## 4. Artifact list (right)
 
@@ -94,7 +95,7 @@ Mockup: `overview-dark.png`, `artifact-dark.png`.
 - The open artifact follows new versions only if the owner was viewing the newest one and is not editing it. Otherwise a line says "v5 is ready" with **Show**.
 - Empty state: "No artifacts in this chat. Ask for a document, a table or a page. It will be listed here."
 
-Tabs: Artifacts and Sources are always offered when the right panel is open; Browser is added once this chat has used it. The panel opens itself only for the browser's first page (#3215 §9) and for a click.
+Tabs: Artifacts and Sources are always offered when the right panel is open; Browser is added once this chat has used it. The panel still opens itself when an artifact starts being written in the answer, as today, and for the browser's first page (#3215 §9). An edit by the tool does not open it; it only updates what is open.
 
 ## 5. Editing an artifact by passage
 
@@ -106,28 +107,30 @@ Tabs: Artifacts and Sources are always offered when the right panel is open; Bro
 |---|---|
 | `key` | the artifact |
 | `base_version` | the version the model read |
-| `edits` | 1–50 pairs `old_text` → `new_text`, applied in order |
+| `edits` | up to 50 pairs `old_text` → `new_text`, applied in order; may be empty when the title or attributes change |
 | `title` | optional new title |
+| `attributes` | optional changes to the kind's own fields: an event's times and attendees, an email's recipients and subject, a Slack draft's channel; an empty value removes the field |
 
-Each `old_text` must occur exactly once in the text at the moment it is applied. All edits apply or none do. The result gives the new version and the number of changed passages. It works on every artifact kind; a kind with a checked structure (`table`, `event`) is parsed after the edit and refused if it no longer parses.
+Each `old_text` must occur exactly once in the text at the moment it is applied. All edits apply or none do. The result gives the new version and the number of changed passages. It works on every artifact kind; the result must pass the same checks as an artifact of that kind written in full (a table still parses, an event still has valid times), or it is refused. A call that changes nothing is refused.
 
-The prompt changes from "emit it again in full" to: new artifact or near-total rewrite → write it in the answer as today; anything smaller → `artifact_edit`; never both for one key in one answer. Owner comments on an artifact are addressed the same way.
+The prompt changes from "emit it again in full" to: new artifact or near-total rewrite → write it in the answer as today; anything smaller → `artifact_edit`; never both for one key in one answer. Owner comments on an artifact are addressed the same way. Chats that do not have the tool (target chats, sessions without tools) keep today's wording. The description of `get_chat_artifact` changes with the prompt.
 
 ### Versions
 
 - The first edit in an answer makes a new version that belongs to that answer. Later edits in the same answer update that version. So one answer makes at most one version of an artifact, as today.
-- An in-place update is allowed only while that version is the newest, the owner has not edited or commented on it, and it was not kept in Knowledge. Otherwise the edit makes the next version.
+- An in-place update is allowed only while the answer runs, that version is the newest, the owner has not edited or commented on it, and it was not kept in Knowledge. Otherwise the edit makes the next version.
 - `base_version` must be the newest version on the visible branch. "Newest" counts versions whose answer is on that branch, so a regenerated answer does not build on its sibling's edit.
+- Everything that says "current version" follows the same rule: `list_chat_artifacts`, `get_chat_artifact` without a version, the replay note, the artifact list, the counts and the phone's feed. Today the two tools cover every branch; left so, the model would read a sibling's version and be refused in a loop. A version asked for by number is still readable from any branch. Version numbers stay unique in a chat, so a branch may skip numbers.
 - An artifact written in the current answer is saved only when the answer ends. The tool says so: "this artifact is being written in this answer; edit it in the next one".
 - When replayed history contains an older text of an artifact than the stored one, the replay says which version is current and that `get_chat_artifact` reads it.
 
 ### Permission
 
-It is an ordinary write tool with trust `execute`, seeded by a migration, as `create_idea` and `remind_me` are. It still goes through the one propose/apply path and leaves one `agent_actions` row (AGENT-01). It never reaches outside the chat (CHAT-05). The owner can set it to ask or off in the tool settings.
+It is an ordinary write tool with trust `execute`, seeded by a migration, as `create_idea` and `remind_me` are. It still goes through the one propose/apply path and leaves one `agent_actions` row (AGENT-01). It never reaches outside the chat (CHAT-05). The owner can set it to ask or off in the tool settings. With ask, the edit is applied when the owner approves. If the answer has ended by then, it makes the next version, still shown under that answer. If the artifact changed meanwhile, the card fails with "changed since v4" and nothing is written; the owner asks again in the chat.
 
 ### In the feed
 
-Under the answer: a card "Q4 report · Updated · v4 · 2 passages changed" with **Open**. It is the existing artifact card, derived from the versions that belong to the answer, so no new message part kind is added (CHAT-06).
+Under the answer: a card "Q4 report · Updated · v4 · 2 passages changed" with **Open**. It looks like the existing artifact card but has a new source: today's cards are read from the artifact text inside the answer, and an edit leaves no such text. The Go feed therefore sends, beside the message's parts, an optional list of the artifacts this answer edited (key, title, kind, version, passages changed). It is a field of the message, not a new part kind, so CHAT-06 is untouched. Versions the owner saved are excluded, although they point at the same answer. An installed phone app that does not know the field shows the tool step only; an updated one shows the card.
 
 ### Writers and races
 
@@ -149,7 +152,8 @@ Three writers touch `chat_artifacts`: the tool, the end of an answer (artifacts 
 | The process dies before commit | The old version is intact | crash between read and commit |
 | The process dies after commit, before the model hears | The version stays. A repeat with the old text does not match, so it is refused and not applied twice | replay of the same call |
 | The answer is stopped or fails | Committed edits stay; the card says "answer stopped"; the previous version is in the menu | stopped and failed turn |
-| The result would exceed the artifact size limit | Refused, nothing written | boundary test |
+| The result is over 1 MB (my call; there is no limit on stored artifacts today) | Refused, nothing written. Only the tool has this limit: full writes and the owner's saves work as before | boundary test |
+| The owner approves an edit after the artifact changed | The card fails, nothing is written | approval with a moved base |
 | The app restarts | The list, the versions and the card are read from the database | reload test |
 
 ## 6. Helpers
@@ -173,7 +177,9 @@ The line, steps list and agents list are Workchat's views, moved to a shared pla
 - Both options exist in Claude Code 2.1.353. The oldest CLI version Watchtower accepts must be checked in the plan. Without text forwarding, a helper shows its task, steps and final result.
 - Helpers are stored as they run, in two new tables: one row per helper (answer, starting call, type, description, task, status, start, end, result) and one row per event in its feed (text or tool step). Both are deleted with the answer.
 - Limits (my call): 500 events and 256 KB of text per helper. Past that the feed says how many events are not shown; the status and result are still kept.
-- A helper's tool calls pass the same permission gate as the chat's. Its card shows "Asked by: <helper's description>".
+- A helper's tool calls pass the same permission gate as the chat's. The gate's card shows "Asked by: <helper's description>". Cards that Watchtower's own write tools file have no such label in stage 1: that path does not know which helper called (my call).
+- A helper that reads Slack through the live connector marks the chat exactly as the chat's own step does, when the step starts and again in the check at the end of the answer. Without this the chat's Slack-derived text could reach ideas, memory and Knowledge (LIVE-01).
+- Sources a helper found are listed in the answer's Sources with the chat's own.
 - The Go turn store is the only writer. Swift reads (no Swift write to chat tables).
 
 ### Failures
@@ -182,6 +188,7 @@ The line, steps list and agents list are Workchat's views, moved to a shared pla
 |---|---|---|
 | The app or host closes while helpers run | The start-up sweep that marks the answer lost also marks its running helpers failed: "the chat stopped before it finished" | extend the session-lost sweep test |
 | The owner stops the answer | Running helpers become "stopped"; their feeds stay | stop with two helpers |
+| The app closes after a helper's Slack step started | The chat is already marked | guard test: mark on start, and the end-of-answer check reads helper steps |
 | A helper fails | Red dot and reason; the chat's answer goes on | failed helper in the stream fixture |
 | An event arrives for an unknown helper | A helper row is created with the type "Helper"; the event is not lost | out-of-order fixture |
 | Storing an event fails | The same handling as a failed write of a chat step; the answer is not lost | store error injected |
@@ -198,7 +205,7 @@ This work adds, after #3215 is in `main`:
 - A browser task's result is an ordinary artifact when the owner asks for a table or a document.
 - The browser keeps its own Stop (it belongs to the panel, not to a helper).
 
-**Order.** Both works change the chat's right panel and its tab policy. The owner of #3215 agreed: their change merges first, mine goes on top. The artifact tool, the helpers' storage and the left panel do not wait for it. If #3215 is late, everything except this section and the third tab ships without it.
+**Order.** Both works change the chat's right panel and its tab policy. The owner of #3215 agreed: their change merges first, mine goes on top. The artifact edits, the helpers and the left panel do not wait for it. The artifact list and the right panel (§4) do: they change the same files.
 
 ## 8. Stage 2: repeat a browser task
 
@@ -222,11 +229,12 @@ After an answer that used the browser, **Repeat…** opens a form in the right p
 | CHAT-05 | Kept. The edit tool is not called from artifact views; their source scan must stay green |
 | CHAT-06 | Kept. No new part kind |
 | `ChatTablesWriteGuardTests` | Kept. New tables are added to its list |
+| LIVE-01 | Kept and extended to helper steps, with a new guard test |
 | BROWSER-01 | Not touched in stage 1; stage 2 needs an owner decision |
 
 Tests that will change on purpose, because the behaviour they describe changes: `ChatInspectorPolicyTests` (the panel may be open with nothing selected), `internal/chat/artifacts_contract_test.go` (the "emit it again in full" wording), tool catalog and registry tests (one new tool). None is an inventory guard. If one turns out to be, work stops and the owner is asked.
 
-**Phone.** New list fields are optional and ignored by an older app. Edits appear as a normal tool step and artifact card. Helpers are not shown on the phone in stage 1, so their steps must not leak into the chat's own steps there.
+**Phone.** New list fields are optional and ignored by an older app. Edits appear as a normal tool step, plus the card in an updated app. Helpers are not shown on the phone in stage 1, so their steps must not leak into the chat's own steps there.
 
 **Migrations.** One for the two helper tables, one for the tool's trust. Numbers are claimed when the work starts; 00245 and 00246 belong to #3215.
 
@@ -240,7 +248,7 @@ Tests that will change on purpose, because the behaviour they describe changes: 
 4. **Artifact list and right panel** (§4, §7), after #3215 merges.
 5. **Stage 2** (§8), its own spec.
 
-Parts 1–4 are one umbrella and one pull request.
+Parts 1–4 are one umbrella and one pull request. If #3215 is not in `main` when parts 1–3 are ready, parts 1–3 ship, and part 4 becomes its own umbrella. Until then artifacts open from the feed, as today.
 
 ## 11. Calls I made
 
@@ -251,6 +259,9 @@ The owner can reject any of these without changing the rest:
 - The artifact list is only on the right, not under each chat.
 - Helpers keep the answer running until they finish; no shell command outlives an answer.
 - Helper feeds are stored, with limits of 500 events and 256 KB.
+- A passage edit may not make an artifact larger than 1 MB.
+- A question in an answer does not put the chat in Waiting for you.
+- Only the permission gate's cards name the helper that asked.
 - Repeating a browser task is stage 2, with a lasting site grant the owner approves separately.
 
 **Left to the builder:** names of tables and fields, the text comparison used for Show changes, how Workchat's views are shared, exact error texts, and the split into tasks.
