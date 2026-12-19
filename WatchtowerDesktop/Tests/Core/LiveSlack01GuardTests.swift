@@ -114,7 +114,9 @@ final class LiveSlack01GuardTests: XCTestCase {
         // The goal chat's id and which messages are Watchman's notes (ids and
         // `client_key` only, never message text); the panel only names the column.
         "WatchmanGoalQueries.swift": "the goal chat's id and Watchman's note keys, no text",
-        "WatchmanGoalPanel.swift": "comment only"
+        "WatchmanGoalPanel.swift": "comment only",
+        "BrowserIdentity.swift": "a chat's type and binding by id, to decide whether it may have a browser; no message text",
+        "BrowserHost.swift": "only watches the table for a deleted chat, no message text"
     ]
 
     /// A new Swift file that touches the chat tables must either apply the mark

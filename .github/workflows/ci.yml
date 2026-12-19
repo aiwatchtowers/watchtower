@@ -153,6 +153,7 @@ jobs:
               - 'cmd/testdata/**'
               - 'internal/{agentreport,aiconsent,asks,automations,automations/blocks,automations/builtin,chat,chatengine,chatstore,coach,codewalk,codex,companybundle,config,connectwire,db,ideas,inbox,inboxfeed,instructions,jira,orchestrator,planusage,policy,purge,reviewdiff,sessionhost,sessionstart,sessionstate,skills,slackapp,slackconnect,slackmode,specreview,tools,watchman,watchmangoal}/testdata/**'
               - 'internal/hub/{identity,secure,slices/sources,transport/cloudkit}/testdata/**'
+              - 'internal/browserwire/testdata/**'
               - 'internal/tower/api/testdata/**'
               - 'internal/tower/api/envelope.go'
               - 'internal/aoh/{lease,peer}/testdata/**'
