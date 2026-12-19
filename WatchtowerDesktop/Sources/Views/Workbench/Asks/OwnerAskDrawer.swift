@@ -75,6 +75,9 @@ struct OwnerAskDrawerHost<Workspace: View>: View {
     let ask: OwnerAsk?
     /// The closed list to show here in place of an ask (#1713).
     var closedList: OwnerAsksViewModel.ClosedListKey?
+    /// The agent browser of the session here (#3215): while its panel is open the
+    /// drawer has the tabs Browser | Asks.
+    var browser: BrowserPanelModel?
     @ViewBuilder let workspace: () -> Workspace
     @State private var liveWidth: Double?
 
@@ -82,21 +85,26 @@ struct OwnerAskDrawerHost<Workspace: View>: View {
         vm: WorkbenchesViewModel,
         ask: OwnerAsk?,
         closedList: OwnerAsksViewModel.ClosedListKey? = nil,
+        browser: BrowserPanelModel? = nil,
         @ViewBuilder workspace: @escaping () -> Workspace
     ) {
         self.vm = vm
         self.ask = ask
         self.closedList = closedList
+        self.browser = browser
         self.workspace = workspace
     }
     @Environment(\.askDrawerCovers) private var outerCovers
+
+    private var hasAsk: Bool { ask != nil || closedList != nil }
+    private var openBrowser: BrowserPanelModel? { browser?.isOpen == true ? browser : nil }
 
     var body: some View {
         let asks = vm.asks
         GeometryReader { geometry in
             let frames = OwnerAskDrawerLayout.frames(
                 total: geometry.size.width, drawerWidth: CGFloat(liveWidth ?? asks.drawerWidth),
-                hasDrawer: ask != nil || closedList != nil, expanded: asks.drawerExpanded
+                hasDrawer: hasAsk || openBrowser != nil, expanded: asks.drawerExpanded
             )
             let expanded = frames.covers
             ZStack(alignment: .topLeading) {
@@ -110,13 +118,13 @@ struct OwnerAskDrawerHost<Workspace: View>: View {
                     .allowsHitTesting(!expanded)
                     .accessibilityHidden(expanded)
                     .environment(\.askDrawerCovers, OwnerAskDrawerLayout.contentCovered(outer: outerCovers, by: frames))
-                if ask != nil || closedList != nil {
+                if hasAsk || openBrowser != nil {
                     HStack(spacing: 0) {
                         if !expanded { Divider() }
-                        if let ask {
-                            OwnerAskDrawer(vm: vm, ask: ask)
-                        } else if let closedList {
-                            OwnerAskClosedListPane(vm: vm, key: closedList)
+                        if let openBrowser {
+                            BrowserDrawerTabs(vm: vm, browser: openBrowser, hasAsk: hasAsk) { asksPane }
+                        } else {
+                            asksPane
                         }
                     }
                     .frame(width: frames.drawer, height: geometry.size.height)
@@ -133,6 +141,26 @@ struct OwnerAskDrawerHost<Workspace: View>: View {
                     .offset(x: frames.drawerX)
                 }
             }
+        }
+        // What the owner, or a new ask, just opened comes in front; with the last ask
+        // closed the browser does.
+        .onChange(of: ask?.id) { _, id in asksChanged(hasAsk: id != nil || closedList != nil) }
+        .onChange(of: closedList) { _, list in asksChanged(hasAsk: list != nil || ask != nil) }
+        // The next ask must not open expanded because the browser was.
+        .onChange(of: browser?.isOpen) { _, isOpen in
+            if isOpen != true, !hasAsk { asks.drawerExpanded = false }
+        }
+    }
+
+    private func asksChanged(hasAsk: Bool) {
+        if hasAsk { browser?.showBehind() } else { browser?.bringToFront() }
+    }
+
+    @ViewBuilder private var asksPane: some View {
+        if let ask {
+            OwnerAskDrawer(vm: vm, ask: ask)
+        } else if let closedList {
+            OwnerAskClosedListPane(vm: vm, key: closedList)
         }
     }
 }

@@ -137,6 +137,12 @@ extension WorkbenchesViewModel {
         asks.setRoomBeside(false, sessionID: id)
     }
 
+    /// The agent browser's panel of an agent session, in the drawer beside it; a shell has none.
+    func browserPanel(_ sessionID: Int64, projectID: Int64) -> BrowserPanelModel? {
+        guard session(sessionID, projectID: projectID)?.kind.isAgent == true else { return nil }
+        return browserPanels.model(for: .session(sessionID))
+    }
+
     /// Whether an expanded ask drawer covers `sessionID`'s terminal: its own
     /// session's, or every terminal of the page for an ask filed outside the
     /// app. A covered terminal never takes the keyboard (typing into an
@@ -146,6 +152,7 @@ extension WorkbenchesViewModel {
         // workspace: no terminal behind it takes the keyboard.
         if pageCovered(projectID: projectID) { return true }
         guard asks.drawerExpanded else { return false }
+        if browserPanel(sessionID, projectID: projectID)?.isOpen == true { return true }
         // The drawer shows an ask, or a closed list in its place (#1713).
         if let ask = asks.drawerAsk(projectID: projectID) {
             return ask.sessionID == nil || ask.sessionID == sessionID

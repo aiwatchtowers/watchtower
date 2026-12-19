@@ -32,6 +32,9 @@ struct WorkbenchSessionStrip: View {
             // the page's code root opens the branch popover from it (§2).
             WorkbenchFolderChip(vm: vm, project: project, sessionID: sessionID,
                                 ownsCodeRoot: vm.crumbsPane(projectID: project.id) == pane)
+            if let browser = vm.browserPanel(sessionID, projectID: project.id) {
+                BrowserChip(model: browser)
+            }
         } trailing: {
             SessionFromParentLink(vm: vm, projectID: project.id, sessionID: sessionID)
                 .layoutPriority(-1)

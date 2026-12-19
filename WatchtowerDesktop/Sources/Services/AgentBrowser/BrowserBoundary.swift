@@ -117,6 +117,9 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
         coming.map { !$0.hasStarted && !$0.isOvertaken && $0.course != .move } ?? false
     }
 
+    /// Whether `url` is what `load` asked for last and it is not there yet.
+    func isComing(to url: URL) -> Bool { coming?.url == url }
+
     /// Whether what `load` asked for is only another part of the page that is there:
     /// nothing tells when WebKit has gone to it.
     var isMove: Bool { coming.map { !$0.hasStarted && !$0.isOvertaken && $0.course == .move } ?? false }
@@ -692,6 +695,7 @@ extension BrowserBoundary: WKNavigationDelegate {
         }
         loads.leaving += 1
         loads.unclear = nil
+        instance?.facts.didStart()
     }
 
     /// Whether a start at `url` is the page of the part that `load` asked for. WebKit loads
@@ -738,6 +742,7 @@ extension BrowserBoundary: WKNavigationDelegate {
         }
         loads.failures += 1
         loads.failure = error
+        instance?.facts.didFail(error)
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
