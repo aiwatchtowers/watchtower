@@ -126,6 +126,8 @@ public struct ChatFollowTracker: Equatable, Sendable {
     /// `contentTop` at the last real move (or reset); small moves are
     /// measured against it, not against the previous sample.
     private var baselineTop: CGFloat?
+    /// The last real move went down to near an end that was a guess: it counts once that end is known.
+    private var nearsGuessedEnd = false
 
     public init(following: Bool = true) {
         self.following = following
@@ -138,6 +140,7 @@ public struct ChatFollowTracker: Equatable, Sendable {
         self.following = following
         lastMetrics = nil
         baselineTop = nil
+        nearsGuessedEnd = false
     }
 
     /// A send or "Jump to latest": follow again from wherever the view is.
@@ -146,29 +149,40 @@ public struct ChatFollowTracker: Equatable, Sendable {
     }
 
     /// Feeds one measurement; returns whether the view should scroll to the
-    /// bottom now.
-    public mutating func observeMeasurement(_ current: Metrics) -> Bool {
+    /// bottom now. `endIsKnown` off: the newest row is not laid out, so the
+    /// distance is a guess and being near the end starts no following
+    /// until the end is known.
+    public mutating func observeMeasurement(_ current: Metrics, endIsKnown: Bool = true) -> Bool {
         let eps = ChatAutoScrollPolicy.scrollEpsilon
         let distance = current.distanceFromBottom
         defer { lastMetrics = current }
         guard let baseline = baselineTop, let previous = lastMetrics else {
             // First measurement after a reset: land at the bottom if following.
             baselineTop = current.contentTop
-            if distance <= eps { following = true }
+            if distance <= eps, endIsKnown { following = true }
             return following && distance > eps
         }
         let topMove = current.contentTop - baseline
+        let isNear = ChatAutoScrollPolicy.isAtBottom(distanceFromBottom: distance)
+        // A guess may say far for a while and near again: only a known end settles it.
+        defer { if endIsKnown { nearsGuessedEnd = false } }
         if topMove > eps && distance > eps {
             // Scrolled up with the bottom below the viewport: a scroll away,
             // however small. An upward move ending in overscroll (the rubber
             // band at the bottom springing back) takes the next branch.
             following = false
+            nearsGuessedEnd = false
             baselineTop = current.contentTop
+        } else if !endIsKnown, isNear {
+            if topMove < -eps {
+                nearsGuessedEnd = true
+                baselineTop = current.contentTop
+            }
         } else if distance <= eps {
             following = true
             baselineTop = current.contentTop
-        } else if topMove < -eps {
-            if ChatAutoScrollPolicy.isAtBottom(distanceFromBottom: distance) { following = true }
+        } else if topMove < -eps || (nearsGuessedEnd && endIsKnown) {
+            if isNear { following = true }
             baselineTop = current.contentTop
         }
         // Otherwise a small move: the baseline stays, so slow moves add up.

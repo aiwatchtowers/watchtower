@@ -223,6 +223,28 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(ReviewQuestionsShotFixtures.shots)
     }
 
+    func testDatabaseKeyShotsRender() throws {
+        try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("launch-database-key-") })
+    }
+
+    /// The one-time encryption at launch: splash, notices, the key screen's
+    /// R9 variants (db encryption Stage 3, mockup §1, §2, §4, §4b).
+    func testDatabaseEncryptionShotsRender() throws {
+        try renderShots(DatabaseEncryptionShotFixtures.shots)
+    }
+
+    /// Settings → System → Database and the Prepare to move sheet (Task 15).
+    func testDatabaseSettingsShotsRender() throws {
+        try renderShots(DesignShotCatalog.all.filter {
+            $0.name.hasPrefix("settings-database-") || $0.name == "prepare-sheet-cli-error"
+        })
+    }
+
+    /// Home's one-time recovery phrase card (Task 15b).
+    func testRecoveryPhraseHomeCardShotRenders() throws {
+        try renderShots(DesignShotCatalog.all.filter { $0.name == "home-recovery-phrase-card" })
+    }
+
     func testReportProblemShotsRender() throws {
         try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("report-problem-") })
     }
@@ -614,6 +636,11 @@ extension DesignShotsTests {
     /// The Clean Up screen's states only (#1107, leftovers #2404).
     func testCleanupShotsRender() throws {
         try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("workbench-cleanup-") })
+    }
+
+    /// The launch screens and Home only: the host screens of db encryption Stage 2's mockups (#1277).
+    func testLaunchShotsRender() throws {
+        try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("launch-") || $0.name == "home-wide" })
     }
 
     /// The auto-cleanup states only (board #1716), for iterating on them.

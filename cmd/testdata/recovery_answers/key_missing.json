@@ -1,0 +1,1 @@
+{"ok":false,"error":"key_missing","message":"Watchtower can't unlock its database on this Mac. Enter your recovery phrase or start fresh in Watchtower (watchtower db key recovery unlock / db start-fresh)."}
