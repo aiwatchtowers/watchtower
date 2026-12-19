@@ -17,6 +17,8 @@ final class ChatFeedReaderPlaceTests: XCTestCase {
         var live: Int64?
         var hasEarlier = false
         var provisional: ChatFeedProvisional?
+        /// Told when the feed starts or stops following.
+        @ObservationIgnored var onFollowing: (Bool) -> Void = { _ in }
     }
 
     struct Line: Identifiable {
@@ -39,7 +41,8 @@ final class ChatFeedReaderPlaceTests: XCTestCase {
         let frames: Frames
         @State private var counted = false
         var body: some View {
-            Color.blue.frame(height: 4).onAppear {
+            // Each row's own width: it tells the rows apart in what is drawn (`DrawnRows`).
+            Color.blue.frame(width: 100 + (Double(id.dropFirst()) ?? 0), height: 4).onAppear {
                 guard !counted else { return }
                 counted = true
                 frames.built[id, default: 0] += 1
@@ -81,6 +84,7 @@ final class ChatFeedReaderPlaceTests: XCTestCase {
                 var follow = ChatFeedFollow(conversationID: source.conversation)
                 follow.anchorsBottom = true
                 follow.liveMessageID = source.live
+                follow.onFollowingChange = { [source] in source.onFollowing($0) }
                 context.follow = follow
             }
             if let footer = source.footer { context.footer = lines(footer) }
@@ -178,6 +182,17 @@ final class ChatFeedReaderPlaceTests: XCTestCase {
         for _ in 0..<6 { hosted.window.contentView?.layoutSubtreeIfNeeded(); RunLoop.main.run(until: Date()) }
     }
 
+    /// The rows that start between two heights and are drawn there: see `DrawnRows`.
+    private func shown(_ hosted: Hosted, from top: CGFloat, to bottom: CGFloat) -> [String: CGRect] {
+        guard let view = hosted.window.contentView else { return [:] }
+        let drawn = DrawnRows.frames(in: view, of: hosted.scroll)
+        let viewTop = hosted.window.frame.height - view.frame.height
+        return hosted.frames.byID.filter {
+            $0.value.minY > top && $0.value.minY < bottom
+                && DrawnRows.draws($0.value, drawn: drawn, viewTop: viewTop, sameWidth: true)
+        }
+    }
+
     private static func messages(_ ids: ClosedRange<Int64>) -> [ChatFeed.Message] {
         ids.map { ChatUIFixtures.message($0, role: $0.isMultiple(of: 2) ? "user" : "assistant", text: "Message \($0)") }
     }
@@ -226,6 +241,52 @@ final class ChatFeedReaderPlaceTests: XCTestCase {
             settle()
             XCTAssertEqual(hosted.fromEnd, 0, accuracy: 1, "at \(lines) lines")
         }
+    }
+
+    /// A footer (the streaming reply of an embedded chat) taller than two views: at its end no message is in view, and
+    /// the feed still knows that it is the end.
+    func testAFeedFollowsAgainAtTheEndOfATallFooter() throws {
+        for back: CGFloat in [300, 280] {
+            let hosted = try open(follows: true, messages: Self.messages(1...60), footer: [Line(id: "reply", height: 2_400)])
+            var following: [Bool] = []
+            hosted.source.onFollowing = { following.append($0) }
+            scroll(hosted, up: 300)
+            scroll(hosted, up: -back)
+            XCTAssertEqual(following, [false, true], "back \(back)")
+            hosted.source.footer = [Line(id: "reply", height: 2_600)]
+            settle()
+            XCTAssertEqual(hosted.fromEnd, 0, accuracy: 1, "back \(back)")
+        }
+    }
+
+    /// One move takes a reader from far up to near the end, where the newest row is laid out only then: the feed
+    /// follows with no further scrolling.
+    func testOneMoveBackNearTheEndFollowsAgain() throws {
+        for left: CGFloat in [0, 10, 20, 30] {
+            let hosted = try open(follows: true, messages: Self.messages(1...200))
+            var following: [Bool] = []
+            hosted.source.onFollowing = { following.append($0) }
+            scroll(hosted, up: 4_000)
+            hosted.source.messages += [Self.reply(201, lines: 4)]
+            settle()
+            step(hosted, up: left - hosted.fromEnd)
+            settle()
+            XCTAssertEqual(following, [false, true], "left \(left), now \(hosted.fromEnd)")
+        }
+    }
+
+    /// After a turn's start took the feed to that end, a scroll up is the reader's: what grows does not pull them back.
+    func testAScrollUpInATallFooterAfterAJumpIsTheReaders() throws {
+        let hosted = try open(follows: true, messages: Self.messages(1...60), footer: [Line(id: "reply", height: 2_400)])
+        scroll(hosted, up: 900)
+        hosted.source.live = 61
+        settle()
+        XCTAssertEqual(hosted.fromEnd, 0, accuracy: 1)
+        step(hosted, up: 100)
+        settle()
+        hosted.source.footer = [Line(id: "reply", height: 2_600)]
+        settle()
+        XCTAssertEqual(hosted.fromEnd, 300, accuracy: 2)
     }
 
     /// The pane made taller is no scroll: a feed near its end goes on following.
@@ -339,16 +400,28 @@ final class ChatFeedReaderPlaceTests: XCTestCase {
         scroll(feed, up: 4_000)
         feed.source.messages = base + [Self.reply(200, lines: 30)] + Self.messages(201...230)
         settle()
-        var steps = 0
+        var steps = 0, compared = 0
+        var following: [Bool] = []
+        feed.source.onFollowing = { [frames = feed.frames] follows in
+            following.append(follows)
+            let newest = frames.byID["m230"] ?? .null
+            if follows { XCTAssertTrue(newest.intersects(CGRect(x: 0, y: 0, width: 800, height: 600)), "follows with the newest row in view only") }
+        }
         while feed.fromEnd > 41, steps < 300 {
-            let before = feed.frames.byID.filter { $0.value.minY > 50 && $0.value.minY < 590 }
+            let before = shown(feed, from: 50, to: 590)
+            compared += before.count
             step(feed, up: -40)
             for (id, frame) in before {
                 XCTAssertEqual(feed.top(id) ?? .infinity, frame.minY - 40, accuracy: 2, "\(id) at step \(steps)")
             }
             steps += 1
         }
+        // None starts on screen while the long reply fills it, for a few steps.
+        XCTAssertGreaterThan(compared, steps, "rows were found to compare")
         let seen = feed.frames.byID.filter { $0.value.minY > 0 && $0.value.minY < 600 }.keys
+        for _ in 0..<5 where feed.fromEnd > 0 { step(feed, up: -feed.fromEnd) }
+        settle()
+        XCTAssertEqual(following, [true], "back at the end")
         XCTAssertTrue(seen.contains("m230"), "\(seen.sorted())")
     }
 
@@ -358,8 +431,11 @@ final class ChatFeedReaderPlaceTests: XCTestCase {
         scroll(feed, up: 4_000)
         feed.source.messages += (Int64(200)...229).map { Self.reply($0, lines: $0.isMultiple(of: 3) ? 40 : 2) }
         settle()
+        var steps = 0, compared = 0
         for step in 0..<800 where feed.fromEnd > 0 {
-            let before = feed.frames.byID.filter { $0.value.minY > 50 && $0.value.minY < 500 }
+            let before = shown(feed, from: 50, to: 500)
+            steps += 1
+            compared += before.count
             let by = min(40, feed.fromEnd)
             self.step(feed, up: -by)
             for (id, frame) in before {
@@ -367,6 +443,8 @@ final class ChatFeedReaderPlaceTests: XCTestCase {
             }
         }
         settle()
+        // Long replies fill the view for many steps, with no row that starts in it.
+        XCTAssertGreaterThan(compared, steps / 4, "rows were found to compare")
         let newest = try XCTUnwrap(feed.frames.byID["m229"])
         XCTAssertTrue(newest.maxY > 300 && newest.maxY <= 601, "\(newest)")
     }

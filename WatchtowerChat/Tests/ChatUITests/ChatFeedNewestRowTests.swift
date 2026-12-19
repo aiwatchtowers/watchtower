@@ -56,11 +56,15 @@ final class ChatFeedNewestRowTests: XCTestCase {
                 let last = (source.messages.last?.id ?? start) + added
                 source.messages = Self.messages(start...last)
                 settle(window, frames)
-                let shown = frames.items.filter { $0.height > 1 && $0.maxY > 0 && $0.minY < height }
-                XCTAssertFalse(shown.isEmpty, "blank after +\(added) at \(last)", file: file, line: line)
-                let end = frames.items.map(\.maxY).max() ?? .infinity
-                XCTAssertEqual(end, height, accuracy: 40, "newest row's end after +\(added) at \(last)",
-                               file: file, line: line)
+                // Once more by the clock: what a timer does later must not take the row away either.
+                for later in added == 25 ? [false, true] : [false] {
+                    if later { RunLoop.main.run(until: Date().addingTimeInterval(0.4)); settle(window, frames) }
+                    let shown = frames.items.filter { $0.height > 1 && $0.maxY > 0 && $0.minY < height }
+                    XCTAssertFalse(shown.isEmpty, "blank after +\(added) at \(last), later: \(later)", file: file, line: line)
+                    let end = frames.items.map(\.maxY).max() ?? .infinity
+                    XCTAssertEqual(end, height, accuracy: 40, "newest row's end after +\(added) at \(last), later: \(later)",
+                                   file: file, line: line)
+                }
             }
         }
     }

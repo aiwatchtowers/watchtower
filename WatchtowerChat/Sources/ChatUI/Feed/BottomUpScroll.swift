@@ -168,6 +168,16 @@ final class BottomUpPlace {
         awaited = name
     }
 
+    /// The offset is a guess: the awaited item has not come into view, and the items on screen are rows of the lazy
+    /// stack. With only items that have no name on screen (a footer taller than the view) it is exact: they stand
+    /// between the newest end and the rows.
+    var endIsGuessed: Bool {
+        guard awaited != nil else { return false }
+        guard let offset else { return true }
+        let onScreen = placeNow(at: offset).onScreen
+        return onScreen.isEmpty || onScreen.contains { $0.name != nil }
+    }
+
     private func checkReturn() {
         guard let name = awaited, screensAway(name) == 0 else { return }
         awaited = nil

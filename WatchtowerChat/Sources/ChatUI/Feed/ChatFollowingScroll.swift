@@ -167,6 +167,12 @@ struct ChatFollowingScroll: View {
                     guard box.tracker.lastMetrics != nil else { return }
                     box.place.whenSettled { measure(distance: box.distance, viewportHeight: height, proxy: proxy) }
                 }
+                // The newest row is back in view: now the end is known. A safeguard: in every case tried, the layout that
+                // brings the row measures by itself, so no test fails without this.
+                .onChange(of: box.place.returns.count) {
+                    guard box.tracker.lastMetrics != nil else { return }
+                    box.place.whenSettled { measure(distance: box.distance, viewportHeight: viewport.size.height, proxy: proxy) }
+                }
                 .overlay(alignment: .bottom) { jumpButton(proxy: proxy) }
                 // One handler for switch, focus, turn start and new row, whatever order separate ones would fire in.
                 .onChange(of: state, initial: true) { old, new in
@@ -248,7 +254,8 @@ struct ChatFollowingScroll: View {
         let current = box.metrics(distance: box.place.offset ?? distance, shifted: box.place.shifted,
                                   viewportHeight: viewportHeight)
         let wasFollowing = box.tracker.following
-        let pull = box.tracker.observeMeasurement(current)
+        // With the newest row still to be laid out the offset near the end is a guess (`NewestRows`).
+        let pull = box.tracker.observeMeasurement(current, endIsKnown: !box.place.endIsGuessed)
         sync()
         if pull { jumpToEnd(proxy) }
         guard follow.loadsEarlierAtTop, context.hasEarlier else { return }
