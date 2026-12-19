@@ -284,21 +284,29 @@ func TestTurn_StopMarksHelpersStopped(t *testing.T) {
 			return turn.Apply(e)
 		}
 	}
-	const unfinished = "the helper did not finish"
+	cut := func(turn *Turn, _ string) error { return turn.Finalize(StatusPartial, nil) }
+	interrupted := func(turn *Turn, _ string) error {
+		return turn.Finalize(StatusError, &Failure{Code: chat.CodeInterrupted})
+	}
+	const unfinished, chatStopped = "the helper did not finish", "the chat stopped before it finished"
 	for name, tc := range map[string]struct {
+		ownerStop      bool
 		end            func(*Turn, string) error
 		status, reason string
 	}{
-		"stop":          {turnDone(chat.StatusInterrupted), "stopped", ""},
-		"stop watchdog": {func(turn *Turn, _ string) error { return turn.Finalize(StatusPartial, nil) }, "stopped", ""},
-		"interrupted": {func(turn *Turn, _ string) error {
-			return turn.Finalize(StatusError, &Failure{Code: chat.CodeInterrupted})
-		}, "stopped", ""},
-		"complete": {turnDone(chat.StatusComplete), "failed", unfinished},
-		"process died": {func(turn *Turn, _ string) error {
+		"stop":          {true, turnDone(chat.StatusInterrupted), "stopped", ""},
+		"stop watchdog": {true, cut, "stopped", ""},
+		"interrupted":   {true, interrupted, "stopped", ""},
+		// The same ends without the owner's Stop: the app or the session closed.
+		"session closed":      {false, turnDone(chat.StatusInterrupted), "failed", chatStopped},
+		"shutdown":            {false, cut, "failed", chatStopped},
+		"interrupted unasked": {false, interrupted, "failed", chatStopped},
+		"complete":            {false, turnDone(chat.StatusComplete), "failed", unfinished},
+		"complete after stop": {true, turnDone(chat.StatusComplete), "failed", unfinished},
+		"process died": {false, func(turn *Turn, _ string) error {
 			return turn.Finalize(StatusPartial, &Failure{Code: chat.CodeSessionLost})
 		}, "failed", unfinished},
-		"error": {func(turn *Turn, id string) error {
+		"error": {false, func(turn *Turn, id string) error {
 			e := ev(chat.EventError, id)
 			e.Code = chat.CodeInternal
 			return turn.Apply(e)
@@ -313,6 +321,11 @@ func TestTurn_StopMarksHelpersStopped(t *testing.T) {
 				helperEnd(st.TurnID, "h3", chat.HelperDone, "ready", ""))
 			done := readHelper(t, d, st.AssistantMessageID, "h3")
 			clock.advance(time.Second)
+			if tc.ownerStop {
+				ok, err := d.RequestChatCancel(st.ConversationID, st.TurnID, clock.now().UnixMilli())
+				require.NoError(t, err)
+				require.True(t, ok)
+			}
 			require.NoError(t, tc.end(turn, st.TurnID))
 			for _, id := range []string{"h1", "h2"} {
 				h := readHelper(t, d, st.AssistantMessageID, id)
@@ -480,4 +493,62 @@ func TestLIVE01_HelperBackstopAtFinalize(t *testing.T) {
 		slack := step == helperSlackStep
 		assert.Equal(t, sql.NullInt64{Int64: map[bool]int64{true: st.AssistantMessageID}[slack], Valid: slack}, liveMark(t, d, conv), step)
 	}
+}
+
+// TestLIVE01_FailedStartWriteMarksAtFinalize: the write of a Slack step's
+// start fails, so neither its row nor its mark is stored; the answer's end
+// still marks the chat, for a step of the chat and of a helper (BEHAVIOR
+// LIVE-01 — see docs/inventory/chat.md).
+func TestLIVE01_FailedStartWriteMarksAtFinalize(t *testing.T) {
+	for name, tc := range map[string]struct {
+		table string
+		start func(turn, step string) chat.Event
+	}{
+		"chat":   {"chat_turn_steps", func(turn, step string) chat.Event { return toolStart(turn, "a", step) }},
+		"helper": {"chat_turn_helpers", func(turn, step string) chat.Event { return helperTool(turn, "h1", "a", step) }},
+		"helper, past the limit": {"chat_turn_helpers", func(turn, step string) chat.Event {
+			e := helperTool(turn, "h1", "a", step)
+			e.DroppedStep, e.Dropped = true, 1
+			return e
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, s, _ := newStore(t)
+			for _, step := range []string{helperSlackStep, "search_knowledge"} {
+				conv := newConversation(t, d)
+				st := send(t, s, conv, "q")
+				turn := s.Turn(st)
+				_, err := d.Exec(`CREATE TRIGGER refuse BEFORE INSERT ON ` + tc.table + ` BEGIN SELECT RAISE(ABORT, 'refused'); END`)
+				require.NoError(t, err)
+				require.ErrorContains(t, turn.Apply(tc.start(st.TurnID, step)), "refused")
+				_, err = d.Exec(`DROP TRIGGER refuse`)
+				require.NoError(t, err)
+				require.False(t, liveMark(t, d, conv).Valid, "the mark rolled back with the step")
+				require.NoError(t, turn.Finalize(StatusComplete, nil))
+				slack := step == helperSlackStep
+				assert.Equal(t, sql.NullInt64{Int64: map[bool]int64{true: st.AssistantMessageID}[slack], Valid: slack}, liveMark(t, d, conv), step)
+			}
+		})
+	}
+}
+
+// TestTurn_HelperWaitPastLimit: the wait of a step stored before the limit
+// shows on its row also when the wait itself is past it; a step with no row
+// gets none, and an ended one does not wait.
+func TestTurn_HelperWaitPastLimit(t *testing.T) {
+	d, s, _ := newStore(t)
+	st := send(t, s, newConversation(t, d), "q")
+	past := func(id string) chat.Event {
+		e := helperWait(st.TurnID, "h1", id)
+		e.DroppedStep, e.Dropped = true, 1
+		return e
+	}
+	applyAll(t, s.Turn(st), helperTool(st.TurnID, "h1", "open", "search_knowledge"),
+		helperTool(st.TurnID, "h1", "ended", "search_knowledge"), helperToolEnd(st.TurnID, "h1", "ended", true, "ok"),
+		past("open"), past("ended"), past("unknown"))
+	waiting := map[string]bool{}
+	for _, e := range readHelperEvents(t, d, st.AssistantMessageID, "h1") {
+		waiting[e.Key] = e.Waiting
+	}
+	assert.Equal(t, map[string]bool{"open": true, "ended": false}, waiting)
 }

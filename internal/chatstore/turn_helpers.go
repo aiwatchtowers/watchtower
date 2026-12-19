@@ -24,6 +24,9 @@ const maxExtraSources = 200
 // result), and a step that starts late is stored as ended.
 func (t *Turn) applyHelper(ev chat.Event) error {
 	at := seconds(t.s.now())
+	if ev.Type == chat.EventHelperToolStart {
+		t.usedLiveSlack = t.usedLiveSlack || isSlackConnectorStep(ev.Name)
+	}
 	err := t.write(func(tx *sql.Tx) error {
 		h, err := upsertHelperTx(tx, t.messageID, ev, at)
 		if err != nil {
@@ -46,10 +49,10 @@ func (t *Turn) applyHelper(ev chat.Event) error {
 			return h.startStep(tx, ev, at)
 		case chat.EventHelperToolWait:
 			// As for the chat's own wait: a field missing is a broken line.
-			if ev.ID == "" || ev.Message == "" || ev.ActionID <= 0 || ev.DroppedStep {
+			if ev.ID == "" || ev.Message == "" || ev.ActionID <= 0 {
 				return nil
 			}
-			return h.waitStep(tx, ev.ID, at)
+			return h.waitStep(tx, ev, at)
 		case chat.EventHelperToolEnd:
 			return h.endStep(tx, ev, at)
 		case chat.EventHelperEnd:
@@ -111,12 +114,16 @@ func (h storedHelper) startStep(tx *sql.Tx, ev chat.Event, at float64) error {
 	return err
 }
 
-func (h storedHelper) waitStep(tx *sql.Tx, id string, at float64) error {
-	if err := h.insertEvent(tx, id, "tool", "", at); err != nil {
-		return err
+// waitStep shows an open step as waiting. Past the limit a step has no row
+// and gets none, but one stored before the limit still waits.
+func (h storedHelper) waitStep(tx *sql.Tx, ev chat.Event, at float64) error {
+	if !ev.DroppedStep {
+		if err := h.insertEvent(tx, ev.ID, "tool", "", at); err != nil {
+			return err
+		}
 	}
 	_, err := tx.Exec(`UPDATE chat_turn_helper_events SET waiting = 1
-		WHERE helper_id = ? AND event_key = ? AND kind = 'tool' AND ended_at IS NULL`, h.id, id)
+		WHERE helper_id = ? AND event_key = ? AND kind = 'tool' AND ended_at IS NULL`, h.id, ev.ID)
 	return err
 }
 
@@ -217,11 +224,23 @@ func closeHelpersTx(tx *sql.Tx, messageID int64, status, reason string, at float
 	return db.CloseChatHelpersTx(tx, messageID, status, reason, at)
 }
 
-// helperEndOf is how the answer's end closes a helper still running: stopped
-// with a stopped answer (no failure, or the interrupted code), else failed.
-func helperEndOf(status string, f *Failure) (helperStatus, reason string) {
-	if f == nil && status == StatusPartial || f != nil && f.PersistenceCode() == chat.CodeInterrupted {
-		return chat.HelperStopped, ""
+// helperEndTx is how the answer's end closes a helper still running. An
+// answer cut short (no failure, or the interrupted code) stops them only when
+// the owner asked for it, which the turn's lease records whichever client
+// sent the Stop; with no such request the app or the session closed (quit, a
+// wipe, a purge) and the reason is a lost session's. Any other end fails them.
+func helperEndTx(tx *sql.Tx, conv int64, turnID, status string, f *Failure) (helperStatus, reason string, err error) {
+	cut := f == nil && status == StatusPartial || f != nil && f.PersistenceCode() == chat.CodeInterrupted
+	if !cut {
+		return chat.HelperFailed, "the helper did not finish", nil
 	}
-	return chat.HelperFailed, "the helper did not finish"
+	var asked bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM chat_turn_leases
+		WHERE conversation_id = ? AND turn_id = ? AND cancel_requested_at_ms IS NOT NULL)`, conv, turnID).Scan(&asked); err != nil {
+		return "", "", fmt.Errorf("reading the stop request: %w", err)
+	}
+	if asked {
+		return chat.HelperStopped, "", nil
+	}
+	return chat.HelperFailed, db.ChatStoppedReason, nil
 }

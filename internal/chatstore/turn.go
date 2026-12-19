@@ -106,6 +106,9 @@ type Turn struct {
 	status    string
 	gone      bool
 	held      bool // HoldFlushes: no partial write until ReleaseFlushes
+	// A Slack connector step started, of the answer or of a helper: set before
+	// the step's write, so a write that fails still marks the chat at finalize.
+	usedLiveSlack bool
 }
 
 // Turn begins tracking st's turn (its assistant row already exists).
@@ -272,7 +275,7 @@ func (t *Turn) finalize(status string, failure *Failure) error {
 		if err := setModelTx(tx, t.messageID, t.usage); err != nil {
 			return err
 		}
-		if err := markIfUsedTx(tx, t.conv, t.messageID); err != nil {
+		if err := markIfUsedTx(tx, t.conv, t.messageID, t.usedLiveSlack); err != nil {
 			return err
 		}
 		if status != StatusError {
@@ -282,7 +285,10 @@ func (t *Turn) finalize(status string, failure *Failure) error {
 				}
 			}
 		}
-		helperStatus, reason := helperEndOf(status, failure)
+		helperStatus, reason, err := helperEndTx(tx, t.conv, t.turnID, status, failure)
+		if err != nil {
+			return err
+		}
 		if err := closeHelpersTx(tx, t.messageID, helperStatus, reason, createdAt); err != nil {
 			return err
 		}
@@ -367,6 +373,7 @@ func (t *Turn) recordActual(ev chat.Event) error {
 // LiveSlackMark.markIfSlackStep: the step's seq is its place in the turn.
 func (t *Turn) stepStarted(id, name, args string) error {
 	now := t.s.now()
+	t.usedLiveSlack = t.usedLiveSlack || isSlackConnectorStep(name)
 	t.mu.Lock()
 	seq := -1
 	for i := range t.steps {
@@ -548,13 +555,17 @@ func setModelTx(tx *sql.Tx, id int64, u *usage) error {
 	return err
 }
 
-// markIfUsedTx is LiveSlackMark.markIfUsed, the finalize backstop.
-func markIfUsedTx(tx *sql.Tx, conv, messageID int64) error {
-	used, err := usedSlackConnector(tx, messageID)
-	if err != nil || !used {
-		return err
+// markIfUsedTx is LiveSlackMark.markIfUsed, the finalize backstop. started
+// says that this process saw a Slack connector step start, stored or not; the
+// rows answer for one an earlier process saw.
+func markIfUsedTx(tx *sql.Tx, conv, messageID int64, started bool) error {
+	if !started {
+		used, err := usedSlackConnector(tx, messageID)
+		if err != nil || !used {
+			return err
+		}
 	}
-	_, err = tx.Exec(`UPDATE chat_conversations SET live_slack_since = ? WHERE id = ? AND live_slack_since IS NULL`, messageID, conv)
+	_, err := tx.Exec(`UPDATE chat_conversations SET live_slack_since = ? WHERE id = ? AND live_slack_since IS NULL`, messageID, conv)
 	return err
 }
 

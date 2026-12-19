@@ -155,6 +155,10 @@ FROM chat_turn_leases WHERE owner = ? AND owner_id = ? ORDER BY conversation_id`
 	return out, nil
 }
 
+// ChatStoppedReason is why a helper failed when its chat's session went away
+// under it: a lost session, or the app closing.
+const ChatStoppedReason = "the chat stopped before it finished"
+
 // MarkChatTurnSessionLost gives turnID's still-partial replies in conv the
 // session_lost error code (a turn whose runner died: the error card offers
 // Retry) and, in the same transaction, fails their helpers still running
@@ -179,7 +183,7 @@ WHERE conversation_id = ? AND turn_id = ? AND role = 'assistant' AND status = 'p
 			return err
 		}
 		for _, id := range marked {
-			if err := CloseChatHelpersTx(tx, id, "failed", "the chat stopped before it finished",
+			if err := CloseChatHelpersTx(tx, id, "failed", ChatStoppedReason,
 				float64(at.UnixNano())/1e9); err != nil {
 				return err
 			}
