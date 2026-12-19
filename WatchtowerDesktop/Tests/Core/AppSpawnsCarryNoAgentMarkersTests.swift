@@ -73,7 +73,8 @@ final class AppSpawnsCarryNoAgentMarkersTests: XCTestCase {
         "Services/UpdateService.swift": 2, // ditto, the relaunch waiter's sh/open
         // Factories whose callers set the environment:
         "ViewModels/GoogleAccountsViewModel.swift": 3, // startSignIn sets the login environment
-        "WatchtowerCore/Services/ProcessCompactionCLI.swift": 1 // check()/compact() set the resolved one
+        "WatchtowerCore/Services/ProcessCompactionCLI.swift": 1, // check()/compact() set the resolved one
+        "WatchtowerCore/Services/ProcessEncryptionCLI.swift": 1 // check()/startEncrypt()/restorePlaintext() set the resolved one
     ]
 
     func testNoSpawnInheritsTheRawEnvironment() throws {
