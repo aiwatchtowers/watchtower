@@ -3921,3 +3921,16 @@ Entry format:
 - rule-gap (candidate, dim 8): *a change to a shared ChatUI part's action or enablement lists every `ChatPartActions` host (grep `openArtifact:`/`onOpenArtifact`) and says what each does with the payload: a live model, or a frozen snapshot.*
 - rule-gap (useful, existing): Swift/Lifecycle 5 (an automatic path inherits its manual twin's `.disabled` gate) caught Esc → `cancelEdit` running while Cancel is disabled during `isSavingEdit`.
 - outcome: TBD
+
+## 2026-12-19 — feature/1275-db-encryption (umbrella final abe82c71b: #1286 channel-stats FTS prefilter + partial index 00245, plus the origin/main merge resolution; codex also swept the whole umbrella vs origin/main; panel: prosecutor (2 minor, 2 nit) + codex (3 major, 2 minor) + silent-failure-hunter + pr-test-analyzer + code-reviewer; judge verified by reading, no runs) — verdict: changes-needed
+
+- contested: codex #1 (Stage 3 rollback on "no key files"). Upheld as major after a trace. `Pending.Commit` is one atomic rename under dbkey.lock. But `keyFiles` stats dbkey.json and then dbkey.json.pending with no lock, so a promotion landing between the two stats reads as both absent, and the encrypted file is deleted beside a committed key. `restore.go`'s `loadProofKey` documents and fixes this exact race; the sibling proof in `retire.go` never got the fix. [6/9]
+- contested: codex #2 (rollback with no SQLite exclusion). Upheld as major, reachable mainly through #1. The Stage 3 flow stops the daemon (not under `--force`) but not hooks or busy MCP servers. The restore takes the -shm dead-man lock before its proof; the rollback does not. [6/8]
+- contested: codex #3 (Start fresh retry). Upheld as major. The stamp has one-second resolution and is regenerated per call, and -wal is renamed before the main file, so a retry pairs them under different stamps. The part-way test freezes the clock. This is the 2026-12-13 pairing candidate recurring. [6/7]
+- false-positive: codex P1 "`(try? …)??.keyID` does not compile". Refuted in-lane by a swiftc reproduction. [3]
+- miss: all three majors came only from codex's whole-umbrella sweep. The diff-scoped lanes (#1286 + merge) could not see them, although Stages 1–3 each had their own whole-branch review. A twin proof inside one package (restore vs rollback) was hardened in one place only. [6]
+- weak-dimension: 6 on "two sibling proofs of the same fact". A fix applied to one proof (restore's locked, twice-read key load) was not carried to the other (rollback's `keyFiles`).
+- rule-gap (candidate, dim 6/9): *a destructive step gated on "file X and file Y are both absent" reads them under the lock their writer takes, or in the order the writer's rename cannot fake (destination last); a second proof of the same fact in the package is the auto-flag to compare against.*
+- rule-gap (candidate, dim 7, recurrence of 2026-12-13): *a set-aside or resume path that derives a name from the clock is tested with the clock advanced between the failed run and the retry; a frozen clock in a part-way test is the tell.*
+- rule-gap (useful, existing): Go↔Swift dual-path bullet 1. Three lanes independently caught the messages_fts table-exists divergence.
+- outcome: TBD
