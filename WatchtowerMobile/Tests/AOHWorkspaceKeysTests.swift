@@ -253,6 +253,9 @@ final class AOHWorkspaceKeysTests: XCTestCase {
         try await pollBounded({ self.queuedInboxActs(fixture.host) == 1 }, "sent to the holder")
         let first = try XCTUnwrap(fixture.host.store.pendingActions().first { $0.action.kind == .inboxAct })
         XCTAssertEqual(InboxPress.request(of: first)?.requestID, "req-queued:resend")
+        // The holder's observation may deliver the pending row late: unseen, the row below reads free too early, then
+        // busy again as the relaunch resends.
+        try await pollBounded({ fixture.host.inbox.actions.contains { $0.id == first.id } }, "the holder's row shows it")
         // The holder applied it: its echo answers the press and takes the row out of the holder's outbox.
         fixture.host.inbox.transport.settle(actionID: first.id, .applied(result: nil))
         _ = try fixture.host.store.dismissAction(id: first.id)
