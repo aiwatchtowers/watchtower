@@ -268,7 +268,9 @@ struct WorkchatView: View {
         let lines = input(session, now: .now).lines
         let actions = actions(session, now: .now)
         return BubbleFeed {
-            ForEach(model.inlineAsks.reversed()) { inlineAsk($0, model).bottomUpItem() }
+            ForEach(model.inlineAsks.reversed()) { ask in
+                inlineAsk(ask, model).bottomUpItem(name: "ask-\(ask.id)")
+            }
             if let card = model.permission {
                 permissionCard(card).bottomUpItem()
             }
@@ -289,7 +291,7 @@ struct WorkchatView: View {
                 PendingLineView(row: row, images: draft.sentImages[row.id] ?? [], onCancel: cancelLine, onDismiss: dismissLine)
                     .onAppear { chat.localRowAppeared(.pending(row.id)) }
                     .onDisappear { chat.localRowDisappeared(.pending(row.id)) }
-                    .bottomUpItem()
+                    .bottomUpItem(name: "pending-\(row.id)")
             }
             ForEach(chat.sentLines.reversed()) { line in
                 VStack(alignment: .trailing, spacing: Spacing.small) {
@@ -302,7 +304,7 @@ struct WorkchatView: View {
                 }
                 .onAppear { chat.localRowAppeared(.sent(line.id)) }
                 .onDisappear { chat.localRowDisappeared(.sent(line.id)) }
-                .bottomUpItem()
+                .bottomUpItem(name: "sent-\(line.id)")
             }
             dialog(model, hasOwnLines: !lines.isEmpty)
             if let earlier = chat.earlierText {

@@ -19,10 +19,8 @@ final class BottomUpPlaceTests: XCTestCase {
         }
     }
 
-    private final class Item {}
-
-    private let item = Item()
-    private var id: ObjectIdentifier { ObjectIdentifier(item) }
+    private let id = UUID()
+    private let id2 = UUID()
     private var window: NSWindow?
 
     override func tearDown() {
@@ -94,9 +92,8 @@ final class BottomUpPlaceTests: XCTestCase {
     func testAnItemBeforeTheStartIsPutRightOnceTheJumpIsOver() throws {
         let (place, _) = open()
         try layOutFromTheEnd(place, itemAt: 620)
-        let early = Item()
         place.willJump(lasting: 0.2)
-        place.itemAppeared(ObjectIdentifier(early), frame: frame(-120))
+        place.itemAppeared(UUID(), frame: frame(-120))
         turn()
         XCTAssertEqual(place.offset, 480, "still jumping")
         turn(0.4)
@@ -107,12 +104,105 @@ final class BottomUpPlaceTests: XCTestCase {
     func testAnItemBeforeTheStartIsPutRightAfterTheOpenPass() throws {
         let (place, _) = open()
         try layOutFromTheEnd(place, itemAt: 640)
-        let early = Item()
-        place.itemAppeared(ObjectIdentifier(early), frame: frame(-120))
+        place.itemAppeared(UUID(), frame: frame(-120))
         place.itemMoved(id, to: frame(520))
         turn()
         XCTAssertEqual(place.offset, 620)
         XCTAssertEqual(place.shifted, 140)
+    }
+
+    /// A row already laid out may be moved before the start too.
+    func testAnItemMovedBeforeTheStartIsPutRight() throws {
+        let (place, _) = open()
+        let newer = UUID()
+        place.itemAppeared(newer, frame: frame(10))
+        try layOutFromTheEnd(place, itemAt: 620)
+        place.itemMoved(newer, to: frame(-120))
+        turn()
+        XCTAssertEqual(place.offset, 600)
+    }
+
+    /// Only a card without a name is on screen, and it is built anew: the message next to it is held.
+    func testACardOnScreenBuiltAnewIsHeldByTheMessageNextToIt() throws {
+        let (place, _) = open()
+        place.itemAppeared(UUID(), frame: frame(400), name: "message")
+        try when(place, isAt: 0) {
+            place.itemDisappeared(self.id)
+            place.itemAppeared(self.id2, frame: self.frame(520), name: "message")
+        }
+        place.itemAppeared(UUID(), frame: frame(-120))
+        turn()
+        XCTAssertEqual(place.offset, 600)
+    }
+
+    /// The rows before the start found their room and the text being read did not move: the reader stays.
+    func testAReaderWhoseTextDidNotMoveStays() throws {
+        for builtAnew in [false, true] {
+            let (place, _) = open()
+            let newer = UUID()
+            if builtAnew {
+                try when(place, isAt: 2_900) { place.itemDisappeared(self.id) }
+                try when(place, isAt: 400) { place.itemAppeared(self.id, frame: self.frame(500)) }
+            }
+            try when(place, isAt: 0) { place.itemMoved(newer, to: self.frame(0)) }
+            place.itemAppeared(newer, frame: frame(-120))
+            turn()
+            XCTAssertEqual(place.offset, 480, "built anew: \(builtAnew)")
+        }
+    }
+
+    /// A jump that ended at the newest end stays there, whatever was on screen on the way.
+    func testAJumpToTheEndStaysAtTheEnd() throws {
+        let (place, _) = open()
+        place.willJump()
+        place.scroll?.contentView.scroll(to: .zero)
+        turn()
+        // SwiftUI is still landing the jump.
+        place.scroll?.contentView.scroll(to: NSPoint(x: 0, y: 300))
+        place.scroll?.contentView.scroll(to: .zero)
+        let newest = UUID()
+        place.itemAppeared(newest, frame: frame(-120), name: "newest")
+        place.itemAppeared(id2, frame: frame(20), name: "older")
+        try when(place, isAt: 0) {
+            place.itemMoved(newest, to: self.frame(0))
+            place.itemMoved(self.id2, to: self.frame(140))
+        }
+        turn()
+        XCTAssertEqual(place.offset, 0)
+    }
+
+    /// At the newest end rows before the start are put right there, unless the reader has just run out of room.
+    func testOnlyAReaderWhoRanOutOfRoomIsHeldAtTheNewestEnd() throws {
+        for rested in [false, true] {
+            let (place, _) = open()
+            place.scroll?.contentView.scroll(to: NSPoint(x: 0, y: 60))
+            place.scroll?.contentView.scroll(to: .zero)
+            if rested { turn(0.3) }
+            let newest = UUID()
+            place.itemAppeared(id2, frame: frame(20), name: "older")
+            try when(place, isAt: 0) {
+                place.itemMoved(newest, to: self.frame(0))
+                place.itemMoved(self.id2, to: self.frame(140))
+            }
+            place.itemAppeared(newest, frame: frame(-120), name: "newest")
+            turn()
+            XCTAssertEqual(place.offset, rested ? 0 : 120, "rested: \(rested)")
+        }
+    }
+
+    /// A feed that left its window is not laid out: it keeps its place, and is put right when it is back.
+    func testAFeedOutsideItsWindowIsPutRightWhenItIsBack() throws {
+        let (place, content) = open()
+        let scroll = try XCTUnwrap(place.scroll)
+        try layOutFromTheEnd(place, itemAt: 620)
+        place.itemAppeared(UUID(), frame: frame(-120))
+        scroll.removeFromSuperview()
+        turn()
+        XCTAssertEqual(place.offset, 480)
+        content.addSubview(scroll)
+        place.enteredWindow()
+        turn()
+        XCTAssertEqual(place.offset, 600)
     }
 
     /// A second jump is not cut short by the first one's end.

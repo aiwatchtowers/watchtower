@@ -200,6 +200,7 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
     @Observable final class ChatSource {
         var messages: [ChatFeed.Message] = []
         var live: Int64?
+        var follows = true
         /// Where the messages were last laid out, in the window, and how many views each has: a row that changes places
         /// has two for a moment.
         @ObservationIgnored var frames: [Int64: CGRect] = [:]
@@ -213,7 +214,7 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
             var context = ChatFeedContext()
             var follow = ChatFeedFollow(conversationID: 1, liveMessageID: source.live)
             follow.anchorsBottom = true
-            context.follow = follow
+            if source.follows { context.follow = follow }
             context.messageHeader = { [source] message in
                 AnyView(Color.blue.frame(height: 4)
                     .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { source.frames[message.id] = $0 }
@@ -299,36 +300,94 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
         }
     }
 
-    /// The same in a feed whose rows are all in the lazy stack.
-    func testTheWayBackInABubbleFeedEndsAtTheNewestRow() throws {
-        let source = Source()
-        source.ids = Array(1...80)
-        let scroll = try open(source)
-        scrollUp(scroll, to: scroll.bounds.height * 4)
-        for id in 81...110 { source.words[id] = id.isMultiple(of: 3) ? 600 : 5 }
-        source.ids = Array(1...110)
-        turn()
-        for _ in 0..<800 where scroll.contentOffset.y > 0 {
-            scroll.contentOffset.y = max(0, scroll.contentOffset.y - 60)
-            turn(3)
-        }
-        turn()
-        try assertNewestRowAtTheBottom("after the way back", source, scroll)
+    private final class HeldScroll: UIScrollView {
+        var isHeld = false
+        override var isDragging: Bool { isHeld }
     }
 
-    /// A turn's start takes the feed to its end in one go, over rows never drawn.
+    /// Rows before the start wait until the reader lets go: their finger would go on from where it was.
+    func testRowsBeforeTheStartWaitForTheReadersFinger() throws {
+        let host = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: host)
+        window.isHidden = false
+        defer { window.isHidden = true }
+        let scroll = HeldScroll(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
+        scroll.contentSize = CGSize(width: 100, height: 3_000)
+        window.addSubview(scroll)
+        scroll.contentOffset.y = 480
+        let place = BottomUpPlace()
+        place.scroll = scroll
+        let (reading, newer) = (UUID(), UUID())
+        func frame(_ y: CGFloat) -> CGRect { CGRect(x: 0, y: y, width: 100, height: 50) }
+        place.itemAppeared(reading, frame: frame(500), name: "reading")
+        let laidOut = scroll.observe(\.contentOffset) { scroll, _ in
+            MainActor.assumeIsolated {
+                guard scroll.contentOffset.y == 0 else { return }
+                place.itemMoved(newer, to: frame(0))
+                place.itemMoved(reading, to: frame(620))
+            }
+        }
+        defer { laidOut.invalidate() }
+        scroll.isHeld = true
+        place.itemAppeared(newer, frame: frame(-120), name: "newer")
+        turn()
+        XCTAssertEqual(scroll.contentOffset.y, 480, "held")
+        scroll.isHeld = false
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        XCTAssertEqual(scroll.contentOffset.y, 600)
+    }
+
+    /// The same in the Workchat, whose rows are all in the lazy stack, with a tall card at the newest end.
+    func testTheWayBackInTheWorkchatEndsAtTheNewestEntry() throws {
+        func entry(_ id: Int, lines: Int = 1) -> SessionChat.Entry {
+            let text = (1...lines).map { "Line \($0) of \(id)." }.joined(separator: "\n\n")
+            return SessionChat.Entry(id: "e\(id)", kind: id.isMultiple(of: 2) ? .owner : .agent, text: text)
+        }
+        for card in [0, 1_500] as [CGFloat] {
+            let source = EntrySource()
+            source.entries = (1...80).map { entry($0) }
+            let scroll = try open(MeasuredEntryFeed(source: source))
+            scrollUp(scroll, to: scroll.bounds.height * 4)
+            source.entries += (81...110).map { entry($0, lines: $0.isMultiple(of: 3) ? 60 : 2) }
+            source.card = card
+            turn()
+            var steps = 0
+            while scroll.contentOffset.y > 0, steps < 2_000 {
+                let (before, offset) = (source.frames, scroll.contentOffset.y)
+                let by = min(60, offset)
+                scroll.contentOffset.y = offset - by
+                turn(3)
+                for (id, frame) in before where frame.minY > 100 && frame.minY < scroll.bounds.height - 200 {
+                    XCTAssertEqual(source.frames[id]?.minY ?? .infinity, frame.minY - by, accuracy: 3,
+                                   "card \(card), step \(steps) from \(offset): entry \(id)")
+                }
+                steps += 1
+            }
+            turn()
+            let newest = try XCTUnwrap(source.frames[card > 0 ? "card" : "e110"], "card \(card)")
+            XCTAssertTrue(newest.maxY > scroll.bounds.height - 120 && newest.maxY < scroll.bounds.height, "card \(card): \(newest)")
+        }
+    }
+
+    /// A jump to the end over rows never drawn: a turn's start in a following feed, a new last row in a plain one.
     func testAJumpToTheEndOverRowsNeverDrawnReachesTheNewestOne() throws {
-        let source = ChatSource()
-        source.messages = (Int64(1)...80).map { Self.message($0) }
-        let scroll = try open(Chat(source: source))
-        scrollUp(scroll, to: scroll.bounds.height * 4)
-        source.messages += (Int64(81)...110).map { Self.message($0, lines: $0.isMultiple(of: 3) ? 30 : 2) }
-        turn()
-        source.live = 110
-        turn()
-        XCTAssertEqual(scroll.contentOffset.y, 0, accuracy: 1)
-        let newest = try XCTUnwrap(source.drawn[110])
-        XCTAssertTrue(newest.minY > scroll.bounds.height / 2 && newest.minY < scroll.bounds.height, "\(newest)")
+        for follows in [false, true] {
+            for screens in [1, 4] as [CGFloat] {
+                let source = ChatSource()
+                source.follows = follows
+                source.messages = (Int64(1)...80).map { Self.message($0) }
+                let scroll = try open(Chat(source: source))
+                scrollUp(scroll, to: scroll.bounds.height * screens)
+                source.messages += (Int64(81)...110).map { Self.message($0, lines: $0.isMultiple(of: 3) ? 30 : 2) }
+                turn()
+                source.live = 110
+                turn()
+                let name = "follows \(follows), \(screens) screens up"
+                XCTAssertEqual(scroll.contentOffset.y, 0, accuracy: 1, name)
+                let newest = try XCTUnwrap(source.drawn[110], name)
+                XCTAssertTrue(newest.minY > scroll.bounds.height / 2 && newest.minY < scroll.bounds.height, "\(name): \(newest)")
+            }
+        }
     }
 
     private func scrollUp(_ scroll: UIScrollView, to offset: CGFloat) {
@@ -344,6 +403,37 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
     @Observable final class EntrySource {
         var entries: [SessionChat.Entry] = []
         var earlier = ""
+        /// The height of a card under the entries, in a `MeasuredEntryFeed`.
+        var card: CGFloat = 0
+        /// Where the items on screen are, in the window, in a `MeasuredEntryFeed`.
+        @ObservationIgnored var frames: [String: CGRect] = [:]
+    }
+
+    private struct Measured: ViewModifier {
+        let id: String
+        let source: EntrySource
+        func body(content: Content) -> some View {
+            content
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { source.frames[id] = $0 }
+                .onDisappear { source.frames[id] = nil }
+        }
+    }
+
+    /// The bubbles of `WorkchatEntryRow.feedItems`, which tell where they are, over a card with no name.
+    private struct MeasuredEntryFeed: View {
+        let source: EntrySource
+        var body: some View {
+            BubbleFeed {
+                if source.card > 0 {
+                    Color.blue.frame(height: source.card).modifier(Measured(id: "card", source: source)).bottomUpItem()
+                }
+                ForEach(source.entries.reversed()) { entry in
+                    ChatBubble(role: entry.kind == .owner ? .owner : .agent, text: entry.text)
+                        .modifier(Measured(id: entry.id, source: source))
+                        .bottomUpItem(name: entry.id)
+                }
+            }
+        }
     }
 
     private struct EntryFeed: View {

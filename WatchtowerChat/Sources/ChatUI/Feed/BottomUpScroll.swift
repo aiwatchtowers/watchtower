@@ -82,7 +82,7 @@ final class BottomUpPlace {
     /// message), then the topmost of the others (a button, a card).
     private struct Place {
         struct Item {
-            let id: ObjectIdentifier
+            let id: UUID
             let name: String?
             let frame: CGRect
         }
@@ -101,16 +101,21 @@ final class BottomUpPlace {
 
     /// How far layout changes below the reader have moved the offset in all; the reader's scrolling is not in it.
     private(set) var shifted: CGFloat = 0
-    private var frames: [ObjectIdentifier: CGRect] = [:]
+    private var frames: [UUID: CGRect] = [:]
     /// The items that have a name, by it.
-    private var named: [String: ObjectIdentifier] = [:]
+    private var named: [String: UUID] = [:]
     private var pass: Pass?
     private var isMoving = false
     private var isJumping = false
     private var jumps = 0
     private var isLayingOutAgain = false
-    /// How many view heights of rows `layOutAgain` goes through at most; past them the reader is at the newest end.
-    private static let walk = 60
+    /// The reader scrolled since the feed opened, jumped or last rested at its newest end. At that end it tells one who
+    /// ran out of room on the way there, and whose text is held, from a feed that stays at the end.
+    private var isScrolled = false
+    /// SwiftUI may land a jump some layouts after it was asked to: what moves the feed until then is not the reader.
+    private var landsBy = Date.distantPast
+    /// How many view heights of rows `layOutAgain` goes through at most, a bound on the time it takes.
+    private static let walk = 200
     private var afterPass: (() -> Void)?
 
     /// What a view may watch: it changes when the awaited item comes into view, not with every scroll.
@@ -172,16 +177,16 @@ final class BottomUpPlace {
     }
     #endif
 
-    func itemAppeared(_ id: ObjectIdentifier, frame: CGRect, name: String? = nil) {
+    func itemAppeared(_ id: UUID, frame: CGRect, name: String? = nil) {
         if frames[id] == nil { frames[id] = frame }
         if let name { named[name] = id }
-        if frame.minY < -1 { layOutAgainSoon() }
+        layOutAgainSoon(for: frame)
         checkReturn()
         // The lazy stack may build the rows on screen anew in the middle of a pass.
         follow(id)
     }
 
-    func itemDisappeared(_ id: ObjectIdentifier, name: String? = nil) {
+    func itemDisappeared(_ id: UUID, name: String? = nil) {
         frames[id] = nil
         if let name, named[name] == id { named[name] = nil }
     }
@@ -189,12 +194,13 @@ final class BottomUpPlace {
     /// How far the named item is from what is in view, in view heights: 0 in view, nil when it is not laid out.
     func screensAway(_ name: String) -> CGFloat? {
         guard viewHeight > 0, let offset, let frame = named[name].flatMap({ frames[$0] }) else { return nil }
-        return max(0, offset - frame.maxY, frame.minY - offset - viewHeight) / viewHeight
+        return distance(frame, from: offset) / viewHeight
     }
 
-    func itemMoved(_ id: ObjectIdentifier, to frame: CGRect) {
+    func itemMoved(_ id: UUID, to frame: CGRect) {
         if pass == nil { openPass() }
         frames[id] = frame
+        layOutAgainSoon(for: frame)
         checkReturn()
         follow(id)
     }
@@ -209,16 +215,16 @@ final class BottomUpPlace {
     }
 
     /// The item to hold: the first one still laid out, by the view it has now, and how far it went.
-    private func anchor(of place: Place) -> (id: ObjectIdentifier, moved: CGFloat)? {
+    private func anchor(of place: Place) -> (id: UUID, moved: CGFloat)? {
         for item in place.onScreen {
-            let id = item.name.flatMap { named[$0] } ?? item.id
-            if let frame = frames[id] { return (id, frame.maxY - item.frame.maxY) }
+            let id = item.name.map { named[$0] } ?? item.id
+            if let id, let frame = frames[id] { return (id, frame.maxY - item.frame.maxY) }
         }
         return nil
     }
 
     /// Moves the place with the item held, if that is `id` (nil: whichever it is). At the newest end it stays there.
-    private func follow(_ id: ObjectIdentifier? = nil) {
+    private func follow(_ id: UUID? = nil) {
         guard let before = pass?.before, before.offset > 1, let anchor = anchor(of: before) else { return }
         if let id, id != anchor.id { return }
         setTarget(max(0, before.offset + anchor.moved))
@@ -274,42 +280,82 @@ final class BottomUpPlace {
         #endif
     }
 
-    private func layOutAgainSoon() {
-        guard !isLayingOutAgain else { return }
+    private func layOutAgainSoon(for frame: CGRect) {
+        guard frame.minY < -1, !isLayingOutAgain else { return }
         isLayingOutAgain = true
-        DispatchQueue.main.async { [weak self] in
-            self?.layOutAgain()
-            self?.isLayingOutAgain = false
+        DispatchQueue.main.async { [weak self] in self?.layOutAgainWhenStill() }
+    }
+
+    /// Not under the reader's finger or momentum, which would go on from where they were.
+    private func layOutAgainWhenStill() {
+        if isScrolledByReader {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in self?.layOutAgainWhenStill() }
+            return
         }
+        layOutAgain()
+        isLayingOutAgain = false
+    }
+
+    private var isScrolledByReader: Bool {
+        #if os(macOS)
+        false
+        #else
+        scroll.map { $0.window != nil && ($0.isTracking || $0.isDragging || $0.isDecelerating) } ?? false
+        #endif
+    }
+
+    /// The feed is on screen again: what came meanwhile may wait for `layOutAgain`.
+    func enteredWindow() {
+        frames.values.min { $0.minY < $1.minY }.map(layOutAgainSoon)
     }
 
     /// The lazy stack guesses rows it has never drawn, and a reader who comes back over taller ones runs out of room:
     /// the stack puts them before the content's start, and the newest rows cannot be reached. Laid out from the newest
     /// end on, every row has its true place: so go there and walk back until a row that was on screen is laid out, all
-    /// before anything is drawn.
+    /// before anything is drawn. A feed that was to be at that end (`isScrolled`) stays there.
     private func layOutAgain() {
         // A pass still open would hold its own place on the way; a jump under way ends with this (`willJump`).
         if pass != nil { closePass() }
-        guard !isJumping, let offset, frames.values.contains(where: { $0.minY < -1 }) else { return }
-        let before = placeNow(at: offset)
+        guard !isJumping, let offset, scroll?.window != nil, viewHeight > 0,
+              frames.values.contains(where: { $0.minY < -1 }) else { return }
+        let before = placeToFind(at: offset)
+        let atEnd = offset <= 1 && !isScrolled
         let jump = jumps
         isJumping = true
         // From somewhere without the rows laid out now: the stack would go on from them.
         move(to: max(0, contentHeight - viewHeight))
         layOut()
+        // Still laid out that far away: only a move tells its new frame from the old one.
+        let stayed = anchor(of: before) != nil
         var target: CGFloat?
         for step in 0..<Self.walk where target == nil && jumps == jump {
             let next = CGFloat(step) * viewHeight
             guard next < contentHeight else { break }
             move(to: next)
             layOut()
-            target = anchor(of: before).flatMap { abs($0.moved) > 1 ? max(0, offset + $0.moved) : nil }
+            if atEnd { break }
+            target = anchor(of: before).flatMap { !stayed || abs($0.moved) > 1 ? max(0, offset + $0.moved) : nil }
         }
         guard jumps == jump else { return }
         isJumping = false
-        shifted += (target ?? 0) - offset
-        move(to: target ?? 0)
+        let end = target ?? (stayed && !atEnd ? offset : 0)
+        shifted += end - offset
+        move(to: end)
         showOffset()
+    }
+
+    /// The place to look for once the rows are built anew, when only an item with a name is sure to be known again: with
+    /// a card without one on screen, the nearest named items stand in for it.
+    private func placeToFind(at offset: CGFloat) -> Place {
+        let place = placeNow(at: offset)
+        guard place.onScreen.first?.name == nil else { return place }
+        let nearest = named.compactMap { name, id in frames[id].map { Place.Item(id: id, name: name, frame: $0) } }
+            .sorted { distance($0.frame, from: offset) < distance($1.frame, from: offset) }
+        return Place(offset: offset, onScreen: place.onScreen + nearest)
+    }
+
+    private func distance(_ frame: CGRect, from offset: CGFloat) -> CGFloat {
+        max(0, offset - frame.maxY, frame.minY - offset - viewHeight)
     }
 
     /// Runs `work` now, or after the layout pass under way: in the middle of one the offset may be a passing value.
@@ -330,6 +376,8 @@ final class BottomUpPlace {
     func willJump(lasting seconds: TimeInterval = 0) {
         pass = nil
         isJumping = true
+        isScrolled = false
+        landsBy = Date().addingTimeInterval(seconds + 0.3)
         jumps += 1
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self, jumps] in
             guard let self, self.jumps == jumps else { return }
@@ -341,9 +389,23 @@ final class BottomUpPlace {
     /// A move inside a pass is the lazy stack's: the reader's scrolling comes in a later turn, and a jump is announced.
     private func offsetChanged() {
         defer { checkReturn() }
+        if pass == nil, !isMoving, !isJumping { scrolled() }
         guard !isMoving, let pass, let offset, abs(offset - pass.target) > 0.5 else { return }
         self.pass?.putRight = true
         move(to: pass.target)
+    }
+
+    private func scrolled() {
+        guard let offset else { return }
+        if offset > 1 {
+            if Date() > landsBy { isScrolled = true }
+        } else if isScrolled {
+            // Rows laid out for this place may still come before the start: the text is held then.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+                guard let self, let offset = self.offset, offset <= 1, !isLayingOutAgain else { return }
+                isScrolled = false
+            }
+        }
     }
 
     private func move(to offset: CGFloat) {
@@ -369,6 +431,7 @@ private struct BottomUpScrollFinder: NSViewRepresentable {
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             place?.scroll = enclosingScrollView
+            if window != nil { place?.enteredWindow() }
         }
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
     }
@@ -389,6 +452,7 @@ private struct BottomUpScrollFinder: UIViewRepresentable {
         override func didMoveToWindow() {
             super.didMoveToWindow()
             find()
+            if window != nil { place?.enteredWindow() }
         }
 
         func find() {
@@ -426,14 +490,13 @@ extension EnvironmentValues {
 }
 
 private struct BottomUpItem: ViewModifier {
-    private final class Identity {}
-
     @Environment(\.bottomUpPlace) private var place
-    @State private var identity = Identity()
+    /// Not an object's address: a later item could get the same one while the place still looks for this.
+    @State private var id = UUID()
     let name: String?
 
     func body(content: Content) -> some View {
-        let id = ObjectIdentifier(identity)
+        let id = id
         content
             .scaleEffect(y: -1)
             .background(GeometryReader { geo in
