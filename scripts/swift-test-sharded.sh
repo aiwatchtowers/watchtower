@@ -222,13 +222,13 @@ summarize_failure() {
     # XCTest's "Test Case/Suite … started", Swift Testing's "◇ Test … started"
     # (not its "◇ Test run started." banner, which names no test).
     last="$(grep -aE "^Test Case '.*' started|^Test Suite '.*' started|◇ Test .* started" "$log" |
-        grep -av '◇ Test run started' | tail -n 1 || true)"
+        grep -avE '◇ Test (run started|case passing )' | tail -n 1 || true)"
     if [[ -e "$WORK/killed$1" ]]; then
         echo "  still running after ${LANE_TIMEOUT}s, killed by the watchdog"
         # A suite's "started" line is not a test: killed before its first test,
         # the lane gets its last lines below.
         last="$(grep -aE "^Test Case '.*' started|◇ Test .* started" "$log" |
-            grep -av '◇ Test run started' | tail -n 1 || true)"
+            grep -avE '◇ Test (run started|case passing )' | tail -n 1 || true)"
         # Tests the log shows started and not finished. Swift Testing runs
         # tests concurrently, so more than one can be.
         open="$(unfinished_tests "$log")"
@@ -239,7 +239,7 @@ summarize_failure() {
         elif [[ $count -eq 1 ]]; then
             echo "  running when killed: $open"
         elif [[ $count -gt 1 ]]; then
-            echo "  running when killed ($count tests unfinished in the log), the latest started: $(printf '%s\n' "$open" | tail -n 1)"
+            echo "  running when killed ($count tests unfinished in the log), one of them: $(printf '%s\n' "$open" | tail -n 1)"
         fi
     elif ((rc > 128)); then
         echo "  killed by signal $((rc - 128))"

@@ -158,7 +158,7 @@ lane 10 "Swift Testing" "◇ Test run started.
 ◇ Test b() started."
 : > "$WORK/killed10"
 out="$(summarize_failure 10 143)"
-check "swift testing two open: counts" "$out" "  running when killed (2 tests unfinished in the log), the latest started: ◇ Test b() started."
+check "swift testing two open: counts" "$out" "  running when killed (2 tests unfinished in the log), one of them: ◇ Test b() started."
 
 # --- a Swift Testing lane killed after everything finished
 lane 11 "Swift Testing" "◇ Test run started.
@@ -197,6 +197,14 @@ lane 14 "Swift Testing" "◇ Test run started.
 : > "$WORK/killed14"
 out="$(summarize_failure 14 143)"
 check "swift testing same name: the other still runs" "$out" "  running when killed: ◇ Test \"same name\" started."
+
+# --- the last test to start is the test, not one of its argument cases
+lane 16 "Swift Testing" "◇ Test \"params\" started.
+◇ Test case passing 1 argument provider → \"codex\" to \"params\" started.
+✔ Test \"params\" with 1 test case passed after 0.020 seconds."
+: > "$WORK/killed16"
+out="$(summarize_failure 16 143)"
+check "argument case: names the test" "$out" "had finished: ◇ Test \"params\" started."
 
 # --- killed after a suite started, before any test: not a finished test
 lane 15 "XCTest shard 1/3" "Test Suite 'Foo' started at 2026-12-19 10:00:00.000.
