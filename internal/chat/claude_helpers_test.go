@@ -231,19 +231,22 @@ func TestClaudeTranslator_HelperResultFallback(t *testing.T) {
 		lines             []string
 		status, res, errs string
 	}{
-		"summary":                     {[]string{said, taskEnded("a1", "completed", "Final."), agentResultLine("a1", "raw", false)}, HelperDone, "Final.", ""},
-		"last text":                   {[]string{said, taskEnded("a1", "completed", ""), agentResultLine("a1", "raw", false)}, HelperDone, "Three lids.", ""},
-		"the call's result":           {[]string{taskEnded("a1", "completed", ""), agentResultLine("a1", "raw", false)}, HelperDone, "raw", ""},
-		"no result at all":            {[]string{taskEnded("a1", "completed", ""), lnResultOK}, HelperDone, "", ""},
-		"no notification":             {[]string{said, agentResultLine("a1", "raw", false)}, HelperDone, "Three lids.", ""},
-		"the call failed":             {[]string{said, agentResultLine("a1", "API error", true)}, HelperFailed, "Three lids.", "API error"},
-		"the helper failed":           {[]string{said, taskEnded("a1", "failed", "API error")}, HelperFailed, "Three lids.", "API error"},
-		"failed, no reason":           {[]string{taskEnded("a1", "failed", "")}, HelperFailed, "", "the helper failed"},
-		"stopped by the chat":         {[]string{said, taskEnded("a1", "stopped", "")}, HelperStopped, "Three lids.", ""},
-		"the call's report":           {[]string{taskEnded("a1", "completed", ""), agentResultLine("a1", handBack, false)}, HelperDone, "Three lids.\n  One is red.\n\nagentId: none", ""},
-		"a report cut to its trailer": {[]string{agentResultLine("a1", "Three lids.\nagentId: atask01\n<usage>subagent_tokens: 100\ntool_uses: 1</usage>", false)}, HelperDone, "Three lids.", ""},
-		"a report that says usage":    {[]string{agentResultLine("a1", "Write <usage> first", false)}, HelperDone, "Write <usage> first", ""},
-		"unknown status":              {[]string{taskEnded("a1", "exploded", "")}, HelperFailed, "", "the helper failed"},
+		"summary":                                {[]string{said, taskEnded("a1", "completed", "Final."), agentResultLine("a1", "raw", false)}, HelperDone, "Final.", ""},
+		"last text":                              {[]string{said, taskEnded("a1", "completed", ""), agentResultLine("a1", "raw", false)}, HelperDone, "Three lids.", ""},
+		"the call's result":                      {[]string{taskEnded("a1", "completed", ""), agentResultLine("a1", "raw", false)}, HelperDone, "raw", ""},
+		"no result at all":                       {[]string{taskEnded("a1", "completed", ""), lnResultOK}, HelperDone, "", ""},
+		"no notification":                        {[]string{said, agentResultLine("a1", "raw", false)}, HelperDone, "Three lids.", ""},
+		"the call failed":                        {[]string{said, agentResultLine("a1", "API error", true)}, HelperFailed, "Three lids.", "API error"},
+		"the helper failed":                      {[]string{said, taskEnded("a1", "failed", "API error")}, HelperFailed, "Three lids.", "API error"},
+		"failed, no reason":                      {[]string{taskEnded("a1", "failed", "")}, HelperFailed, "", "the helper failed"},
+		"stopped by the chat":                    {[]string{said, taskEnded("a1", "stopped", "")}, HelperStopped, "Three lids.", ""},
+		"the call's report":                      {[]string{taskEnded("a1", "completed", ""), agentResultLine("a1", handBack, false)}, HelperDone, "Three lids.\n  One is red.\n\nagentId: none", ""},
+		"a report cut to its trailer":            {[]string{agentResultLine("a1", "Three lids.\nagentId: atask01\n<usage>subagent_tokens: 100\ntool_uses: 1\nduration_ms: 100</usage>", false)}, HelperDone, "Three lids.", ""},
+		"a report's own agent line":              {[]string{agentResultLine("a1", "Three lids.\nagentId: none", false)}, HelperDone, "Three lids.\nagentId: none", ""},
+		"a report's own usage block":             {[]string{agentResultLine("a1", "Run it so:\n<usage>lids --red</usage>", false)}, HelperDone, "Run it so:\n<usage>lids --red</usage>", ""},
+		"a report's own line before the trailer": {[]string{agentResultLine("a1", "Three lids.\nagentId: none\nagentId: atask01\n<usage>subagent_tokens: 100\ntool_uses: 1\nduration_ms: 100</usage>", false)}, HelperDone, "Three lids.\nagentId: none", ""},
+		"a report that says usage":               {[]string{agentResultLine("a1", "Write <usage> first", false)}, HelperDone, "Write <usage> first", ""},
+		"unknown status":                         {[]string{taskEnded("a1", "exploded", "")}, HelperFailed, "", "the helper failed"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			lines := append(append(agentStartLines("a1", "x"), taskStarted("a1", "x")), tc.lines...)

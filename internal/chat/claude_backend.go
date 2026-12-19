@@ -193,9 +193,9 @@ type claudeProc struct {
 	stderr    *boundedBuffer
 	served    bool // a turn's message was sent to this child (under b.mu)
 	// interruptDone (under b.mu) is closed once Cancel's interrupt write to
-	// this child returned — written, or failed because the child is gone (a
-	// child that stopped reading fails it once the grace timer kills it). The
-	// next turn's message waits for it, so a late interrupt never reaches the
+	// this child returned — written, or failed and the child is gone (the
+	// grace timer kills a child that stopped reading, whatever turn runs by
+	// then). The next turn waits for it, so a late interrupt never reaches the
 	// child after that message and interrupts the new turn. Nil: none sent.
 	interruptDone chan struct{}
 	sessionID     atomic.Value // string: the latest session id the child reported (see noteSessionID)
@@ -1280,7 +1280,12 @@ func (b *claudeBackend) Cancel() error {
 	// The interrupt queues behind the message on writeLock, which may be stuck
 	// on a child that stopped reading, so it is written asynchronously; the
 	// grace timer below kills such a child, which also fails the writes. The
-	// next turn's message waits for done (awaitInterrupt).
+	// next turn waits for done (awaitInterrupt).
+	//
+	// settled goes to the first of the two: the finished write, or the timer
+	// that gives up on it. After a kill done closes only once the child is
+	// gone, so the next turn never goes to a dying one.
+	var settled atomic.Bool
 	go func() {
 		defer close(done)
 		if prev != nil {
@@ -1290,10 +1295,16 @@ func (b *claudeBackend) Cancel() error {
 			// stdin is gone: the child cannot be interrupted, only killed;
 			// the turn then ends as interrupted through the exit path.
 			killGroup(p)
+			<-p.exited
+		} else if !settled.CompareAndSwap(false, true) {
+			<-p.exited
 		}
 	}()
 	time.AfterFunc(b.opts.InterruptGrace, func() {
-		if t, _ := b.curTurn.Load().(string); t != turn || !b.active.Load() {
+		// A write still stuck costs the child, whatever turn runs: that turn
+		// waits for it.
+		stuck := settled.CompareAndSwap(false, true)
+		if t, _ := b.curTurn.Load().(string); !stuck && (t != turn || !b.active.Load()) {
 			return
 		}
 		select {
