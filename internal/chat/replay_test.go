@@ -375,7 +375,7 @@ func TestBuildReplay_ArtifactVersionLines(t *testing.T) {
 		assert.Contains(t, artifactVersionLines(current, shown)[19], `"k19"`)
 	})
 	t.Run("the lines are paid for inside the cap", func(t *testing.T) {
-		current, byKey := staleKeys(25, 3)
+		current, byKey := staleKeys(25)
 		const capChars = 2000
 		lineRunes := utf8.RuneCountInString(strings.Join((replayArtifacts{current: current, byMsg: map[int64]map[string]int{2: byKey}}).lines([]int64{2}), ""))
 		// The older message fits only when the lines are not paid for.
@@ -387,7 +387,7 @@ func TestBuildReplay_ArtifactVersionLines(t *testing.T) {
 		assert.LessOrEqual(t, utf8.RuneCountInString(replayBody(out)), capChars)
 	})
 	t.Run("a newest message over the cap is truncated beside the lines", func(t *testing.T) {
-		current, byKey := staleKeys(25, 3)
+		current, byKey := staleKeys(25)
 		const capChars = 2000
 		p := []db.ChatMessage{msg(2, "assistant", strings.Repeat("z", 3*capChars), "t1")}
 		out := build(current, map[int64]map[string]int{2: byKey}, p, capChars)
@@ -422,6 +422,21 @@ func TestBuildReplay_ArtifactVersionLines(t *testing.T) {
 		assert.Contains(t, out, strings.Repeat("L", 150)+"19\" is now at")
 		assert.LessOrEqual(t, utf8.RuneCountInString(replayBody(out)), capChars)
 	})
+	t.Run("a key whose newest message shows the current version costs nothing", func(t *testing.T) {
+		const capChars = 2000
+		current, _ := staleKeys(5)
+		byMsg := map[int64]map[string]int{1: {}, 2: {}}
+		for _, h := range current {
+			byMsg[1][h.Key] = 1 // v1 in the old reply
+			byMsg[2][h.Key] = 2 // the current version in the newest
+		}
+		p := []db.ChatMessage{msg(1, "assistant", "old", "t1"), msg(2, "assistant", strings.Repeat("n", capChars-len("Assistant: \n")-len("Assistant: old\n")), "t2")}
+		out := build(current, byMsg, p, capChars)
+		assert.NotContains(t, out, "earlier messages omitted")
+		assert.NotContains(t, out, "is now at")
+		assert.Contains(t, out, strings.Repeat("n", 100), "the newest reply is whole")
+		assert.Equal(t, 0, replayArtifacts{current: current, byMsg: byMsg}.reserve([]int64{1, 2}))
+	})
 	t.Run("a key the history holds only through an edit has a line", func(t *testing.T) {
 		out := build([]db.ChatArtifactHead{head("q4", 2)}, map[int64]map[string]int{2: {"q4": 0}}, path, ReplayCapChars)
 		assert.Contains(t, out, `artifact "q4" is now at v2`)
@@ -429,7 +444,7 @@ func TestBuildReplay_ArtifactVersionLines(t *testing.T) {
 }
 
 // staleKeys is n keys at v2 and, for message 2's view, v1 of each.
-func staleKeys(n, _ int) ([]db.ChatArtifactHead, map[string]int) {
+func staleKeys(n int) ([]db.ChatArtifactHead, map[string]int) {
 	var current []db.ChatArtifactHead
 	byKey := map[string]int{}
 	for i := range n {
@@ -461,9 +476,14 @@ func TestArtifactVersionLines_KeyIsPrintedAsStored(t *testing.T) {
 	assert.Equal(t, `artifact "a\"b" is now at v3; read it with get_chat_artifact`, line(`a"b`), "a quote is escaped, not replaced")
 	assert.Equal(t, `artifact "a  b" is now at v3; read it with get_chat_artifact`, line("a  b"), "spaces are kept")
 	assert.Equal(t, `artifact "a\nb" is now at v3; read it with get_chat_artifact`, line("a\nb"))
+	unprintable := line(strings.Repeat("\u00a0", 100)) // 6 runes each once quoted
+	assert.Contains(t, unprintable, "list_chat_artifacts")
+	assert.Less(t, utf8.RuneCountInString(unprintable), 200)
 	long := line(strings.Repeat("k", 201))
 	assert.Contains(t, long, "list_chat_artifacts")
 	assert.NotContains(t, long, strings.Repeat("k", 50), "no altered key")
+	titled := artifactVersionLine(db.ChatArtifactHead{Key: strings.Repeat("k", 201), Title: strings.Repeat("\u00a0", 40), Version: 3})
+	assert.Less(t, utf8.RuneCountInString(titled), 200, "the quoted title is bounded too")
 }
 
 // The number comes from the visible branch: v5 on another branch is not the

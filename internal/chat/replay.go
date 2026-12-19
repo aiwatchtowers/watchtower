@@ -356,21 +356,20 @@ func (a replayArtifacts) lines(ids []int64) []string {
 }
 
 // reserve is an upper bound, in runes, of lines(any suffix of ids): the
-// maxArtifactVersionLines longest lines of the keys that could be stale. A
-// key is a candidate when some message shows it below the current version
-// (a suffix shows the newest of its own messages, never an older one).
+// maxArtifactVersionLines longest lines of the keys that could be stale. Every
+// kept set is a suffix, so one that shows a key holds the LAST message that
+// shows it, and lines() takes the newest version over the kept messages: a
+// key whose last showing message shows the current version is never stale.
 func (a replayArtifacts) reserve(ids []int64) int {
-	lowest := map[string]int{}
+	last := map[string]int{} // the version of the last message that shows the key
 	for _, id := range ids {
 		for key, v := range a.byMsg[id] {
-			if old, ok := lowest[key]; !ok || v < old {
-				lowest[key] = v
-			}
+			last[key] = v
 		}
 	}
 	var sizes []int
 	for _, h := range a.current {
-		if v, ok := lowest[h.Key]; ok && v < h.Version {
+		if v, ok := last[h.Key]; ok && v < h.Version {
 			sizes = append(sizes, utf8.RuneCountInString(artifactVersionLine(h))+1)
 		}
 	}
@@ -401,7 +400,7 @@ func artifactVersionLines(current []db.ChatArtifactHead, shown map[string]int) [
 	return out
 }
 
-// maxKeyOnALine is the longest key a version line prints.
+// maxKeyOnALine is the longest key a version line prints, as quoted.
 const maxKeyOnALine = 200
 
 // artifactVersionLine says h is at a newer version than the history shows.
@@ -409,11 +408,11 @@ const maxKeyOnALine = 200
 // get_chat_artifact matches it exactly; a key too long to print sends the
 // model to list_chat_artifacts, by the title, never an altered key.
 func artifactVersionLine(h db.ChatArtifactHead) string {
-	if utf8.RuneCountInString(h.Key) > maxKeyOnALine {
-		return fmt.Sprintf("artifact %s (its key is too long to print) is now at v%d; find its key with list_chat_artifacts",
-			strconv.Quote(truncateRunes(h.Title, 40)), h.Version)
+	if key := strconv.Quote(h.Key); utf8.RuneCountInString(key) <= maxKeyOnALine {
+		return fmt.Sprintf("artifact %s is now at v%d; read it with get_chat_artifact", key, h.Version)
 	}
-	return fmt.Sprintf("artifact %s is now at v%d; read it with get_chat_artifact", strconv.Quote(h.Key), h.Version)
+	return fmt.Sprintf("artifact %s (its key is too long to print) is now at v%d; find its key with list_chat_artifacts",
+		quoteWithin(h.Title, 40, 60), h.Version)
 }
 
 // replayArtifactsOf reads the current artifacts of conv and the versions the
@@ -459,4 +458,16 @@ func replayArtifactsOf(d *db.DB, conv int64, ids []int64) (replayArtifacts, erro
 		return replayArtifacts{}, fmt.Errorf("reading the artifacts the history shows: %w", err)
 	}
 	return replayArtifacts{current: current, byMsg: byMsg}, nil
+}
+
+// quoteWithin is the longest prefix of s, at most maxRunes of it, whose
+// quoted form is at most maxQuoted runes: quoting grows unprintable runes.
+func quoteWithin(s string, maxRunes, maxQuoted int) string {
+	rs := []rune(s)
+	for n := min(len(rs), maxRunes); n > 0; n-- {
+		if q := strconv.Quote(string(rs[:n])); utf8.RuneCountInString(q) <= maxQuoted {
+			return q
+		}
+	}
+	return `""`
 }

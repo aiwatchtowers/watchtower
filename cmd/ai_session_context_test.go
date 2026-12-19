@@ -22,8 +22,7 @@ func TestSessionPrompt_ArtifactEditOnlyWithoutAContextType(t *testing.T) {
 		want        bool
 	}{"no context type": {"", true}, "a context type": {"track", false}} {
 		t.Run(name, func(t *testing.T) {
-			opts := sessionPromptOptions(cfg, "main", 0, time.Now(), chat.ClaudeAIPrompt{})
-			opts = withConversationContext(opts, &db.ChatConversation{ContextType: tc.contextType})
+			opts := sessionPromptOptions(cfg, "main", 0, time.Now(), chat.ClaudeAIPrompt{}, &db.ChatConversation{ContextType: tc.contextType})
 			got, err := chat.BuildSystemPrompt(context.Background(), db.OpenTestDB(t), cfg, opts)
 			require.NoError(t, err)
 			if tc.want {

@@ -167,7 +167,7 @@ The approval may run in another process, so the engine is not told. While a subs
 ### Prompt
 
 - `ArtifactsContract()` becomes `ArtifactsContract(canEdit bool)`; `BuildSystemPrompt` passes true when the surface is `main` and Watchtower tools are available. False gives exactly today's text.
-- With true, the rule "To revise an artifact, emit it again in full…" becomes: for a change smaller than most of the artifact, read it with `get_chat_artifact` unless you have its current text, then call `artifact_edit`; write it again in full under the same key only for a near-total rewrite; never both for one key in one answer; when `artifact_edit` says the artifact changed, read it again and repeat. The rule on owner comments uses the same choice.
+- With true, the rule "To revise an artifact, emit it again in full…" becomes: for a change smaller than most of the artifact, read it with `get_chat_artifact` unless you know both its current text and its version, then call `artifact_edit`; write it again in full under the same key only for a near-total rewrite; never both for one key in one answer; when `artifact_edit` says the artifact changed, read it again and repeat. The rule on owner comments uses the same choice.
 - `get_chat_artifact`'s description names `artifact_edit` as the reason to read.
 - Replay: when the rendered history holds an artifact, or an edit of one, and no message holds the current version's whole text (an owner's edit or a version made by `artifact_edit` is not in a message's text: it holds the old fence and a receipt), the transcript ends with one line per key: `artifact "q4" is now at v5; read it with get_chat_artifact`. At most 20 lines, newest first, inside `ReplayCapChars`.
 
