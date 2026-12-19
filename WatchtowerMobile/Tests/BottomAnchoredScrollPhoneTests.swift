@@ -26,6 +26,7 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
                     }
                 }
                 .padding()
+                .bottomAlignedInScroll()
             }
             .bottomAnchoredScroll()
             .environment(\.bottomHoldSeam, seam)

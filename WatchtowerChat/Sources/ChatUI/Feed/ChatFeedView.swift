@@ -220,6 +220,7 @@ public struct ChatFeedView: View {
                     // marker, `ChatFeedColumn.bottomID`, carries its own): scrolling to it lands at the true bottom.
                     Color.clear.frame(height: 0).id(Self.bottomID)
                 }
+                .bottomAlignedInScroll()
             }
             // A focused message (a search hit) is the reader's place: a growth does not pull the feed away from it.
             .bottomAnchoredScroll(followsGrowth: context.focusMessageID == nil)
