@@ -131,7 +131,8 @@ public struct ChatList: Decodable, Hashable, Sendable {
         }
 
         enum CodingKeys: String, CodingKey {
-            case id, title, pinned, updatedAt, project, state, lastLine, leaseOwner, lastAnswerAt, pendingTool, pendingAt, pendingTitle, artifactCount, agentsRunning, unread
+            case id, title, pinned, updatedAt, project, state, lastLine, leaseOwner, lastAnswerAt, pendingTool, unread
+            case pendingAt, pendingTitle, artifactCount, agentsRunning
             case turnID = "turnId"
         }
     }
