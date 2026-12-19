@@ -183,6 +183,8 @@ public struct ChatFeedView: View {
     /// The messages' parts from the last pass: a streaming update re-derives only the message it changed.
     @State private var partsCache = ChatMessagePartsCache()
 
+    @State private var plainPlace = BottomUpPlace()
+
     public init(messages: [ChatFeed.Message], context: ChatFeedContext) {
         self.messages = messages
         self.context = context
@@ -211,22 +213,25 @@ public struct ChatFeedView: View {
 
     private func plainScroll(_ rows: [ChatFeedLayout.Row]) -> some View {
         ScrollViewReader { proxy in
-            BottomUpScroll(endID: Self.bottomID) {
+            BottomUpScroll(endID: Self.bottomID, shortAtBottom: true, scrollSpace: "chat-feed-plain-scroll", place: plainPlace) {
                 ChatFeedColumn(context: context, newestFirst: true) {
                     ChatFeedRows(rows: rows, messages: messages, context: context, newestFirst: true)
                 }
             }
             .onChange(of: rows.last?.id) { _, last in
                 guard last != nil, focusRow(in: rows) == nil else { return }
+                plainPlace.willJump()
                 proxy.scrollTo(Self.bottomID, anchor: .top)
             }
             // A new send's bubble is drawn after the last row, which stays the same: follow it to the bottom.
             .onChange(of: context.provisional?.turn.clientKey) { _, key in
                 guard key != nil, focusRow(in: rows) == nil else { return }
+                plainPlace.willJump()
                 proxy.scrollTo(Self.bottomID, anchor: .top)
             }
             .onChange(of: focusRow(in: rows), initial: true) { _, focus in
                 guard let focus else { return }
+                plainPlace.willJump()
                 proxy.scrollTo(focus, anchor: .center)
             }
         }
@@ -330,7 +335,7 @@ public struct ChatFeedRows: View {
     }
 
     @ViewBuilder private var headerItem: some View {
-        if let header = context.header { item(header) }
+        if let header = context.header { items(header) }
     }
 
     private var messageRows: some View {
@@ -380,7 +385,7 @@ public struct ChatFeedRows: View {
     }
 
     @ViewBuilder private var footerItem: some View {
-        if let footer = context.footer { item(footer) }
+        if let footer = context.footer { items(footer) }
     }
 
     @ViewBuilder private var staleItem: some View {
@@ -393,6 +398,16 @@ public struct ChatFeedRows: View {
 
     private func item(_ view: some View) -> some View {
         view.bottomUpItem(newestFirst).chatFeedItemFrame()
+    }
+
+    /// A caller's header or footer may be several views: each is an item, and newest first they go in reverse.
+    @ViewBuilder
+    private func items(_ view: AnyView) -> some View {
+        if newestFirst {
+            BottomUpItems(content: view) { item($0) }
+        } else {
+            item(view)
+        }
     }
 
     @ViewBuilder

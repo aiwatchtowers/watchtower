@@ -70,10 +70,8 @@ struct ChatFollowingScroll: View {
         }
     }
 
-    /// New items at the newest end may move a lazy stack's offset a layout pass after they arrive.
-    static let endChangeWindow: Duration = .milliseconds(150)
-
     /// A reference box: feeding the tracker a measurement does not invalidate the view.
+    @MainActor
     final class TrackerBox {
         var tracker = ChatFollowTracker()
         /// What the blank check reads: the viewport's and the laid-out items' global frames, the message count.
@@ -82,45 +80,27 @@ struct ChatFollowingScroll: View {
         var messageCount = 0
         var blankCheck: Task<Void, Never>?
         var blankBudget = BlankRepairBudget()
-        /// The items at the newest end, as of the last measurement, and until when an offset that moves counts as
-        /// their change rather than the reader's scroll.
-        var end: EndItems?
-        var endChangeUntil: ContinuousClock.Instant?
-        /// The distance to the newest end last measured, and the height the tracker is told.
+        /// The scroll's offset (the distance to the newest end) and what layout changes moved it by.
+        let place = BottomUpPlace()
+        /// The distance last measured, and the height the tracker is told.
         var distance: CGFloat = 0
         var trackedHeight: CGFloat = 1_000_000
         var contentHeight: CGFloat = 0
+        private var shifted: CGFloat = 0
+        private var viewportHeight: CGFloat?
 
-        /// The upright metrics of a flipped feed `distance` away from its newest end. The content's own height is no
-        /// use to the tracker: older rows change it as they are first laid out. It grows here only by what new items
-        /// at the newest end moved the offset.
-        func metrics(distance: CGFloat, viewportHeight: CGFloat, end: EndItems) -> ChatAutoScrollPolicy.Metrics {
-            let now = ContinuousClock.now
-            if let last = self.end, last != end { endChangeUntil = now + ChatFollowingScroll.endChangeWindow }
-            self.end = end
-            let moved = distance - self.distance
-            if moved > ChatAutoScrollPolicy.scrollEpsilon, let until = endChangeUntil, now < until {
-                trackedHeight += moved
-                endChangeUntil = nil
-            }
+        /// The upright metrics of a flipped feed `distance` away from its newest end, where `shifted` is the part of
+        /// that distance layout changes made (`BottomUpPlace.shifted`). The content's own height is no use to the
+        /// tracker: older rows change it as they are first laid out. It grows here by that part and by what the
+        /// viewport grew, so only the reader's own scrolling moves `contentTop`.
+        func metrics(distance: CGFloat, shifted: CGFloat, viewportHeight: CGFloat) -> ChatAutoScrollPolicy.Metrics {
+            trackedHeight += shifted - self.shifted + viewportHeight - (self.viewportHeight ?? viewportHeight)
+            self.shifted = shifted
+            self.viewportHeight = viewportHeight
             self.distance = distance
             return .init(contentTop: distance + viewportHeight - trackedHeight, contentHeight: trackedHeight,
                          viewportHeight: viewportHeight)
         }
-    }
-
-    /// What stands at the newest end: the last row and the items under it.
-    struct EndItems: Equatable {
-        var lastRow: String?
-        var provisional: String?
-        var hasFooter: Bool
-        var staleLine: String?
-        var notice: String?
-    }
-
-    private var endItems: EndItems {
-        .init(lastRow: rows.last?.id, provisional: context.provisional.map { "\($0.turn.clientKey)" },
-              hasFooter: context.footer != nil, staleLine: context.staleLine, notice: context.notice.map { "\($0)" })
     }
 
     private var state: ChatAutoScrollPolicy.ThreadState {
@@ -131,7 +111,8 @@ struct ChatFollowingScroll: View {
     var body: some View {
         ScrollViewReader { proxy in
             GeometryReader { viewport in
-                BottomUpScroll(endID: Self.bottomID, shortAtBottom: follow.anchorsBottom, scrollSpace: Self.scrollSpace) {
+                BottomUpScroll(endID: Self.bottomID, shortAtBottom: follow.anchorsBottom, scrollSpace: Self.scrollSpace,
+                               place: box.place) {
                     ChatFeedColumn(context: context, newestFirst: true,
                                    extraBottom: Spacing.tight + (context.compact ? Spacing.cozy : Spacing.large)) {
                         ChatFeedRows(rows: rows, messages: messages, context: rowsContext, newestFirst: true)
@@ -175,12 +156,12 @@ struct ChatFollowingScroll: View {
                     guard let frame else { return }
                     box.contentHeight = frame.height
                     // In the flipped space the newest end is the frame's top.
-                    measure(distance: -frame.minY, viewportHeight: viewport.size.height, proxy: proxy)
+                    box.place.whenSettled { measure(distance: -frame.minY, viewportHeight: viewport.size.height, proxy: proxy) }
                 }
                 // A height-only resize leaves the content frame unchanged in the scroll space.
                 .onChange(of: viewport.size.height) { _, height in
                     guard box.tracker.lastMetrics != nil else { return }
-                    measure(distance: box.distance, viewportHeight: height, proxy: proxy)
+                    box.place.whenSettled { measure(distance: box.distance, viewportHeight: height, proxy: proxy) }
                 }
                 .overlay(alignment: .bottom) { jumpButton(proxy: proxy) }
                 // One handler for switch, focus, turn start and new row, whatever order separate ones would fire in.
@@ -228,12 +209,13 @@ struct ChatFollowingScroll: View {
         case let .jumpToMessage(target):
             box.tracker.restartTracking(following: false)
             sync()
+            box.place.willJump()
             proxy.scrollTo(ChatFeedLayout.rowID(target), anchor: follow.loadsEarlierAtTop ? .bottom : .center)
             follow.onFocusApplied?()
         case .switchedConversation:
             box.tracker.restartTracking(following: true)
             sync()
-            proxy.scrollTo(Self.bottomID, anchor: .top)
+            jumpToEnd(proxy)
             // Another conversation starts its own blank spell (a blank feed's frames may not change on a switch).
             box.blankCheck?.cancel()
             box.blankCheck = nil
@@ -242,22 +224,29 @@ struct ChatFollowingScroll: View {
         case .turnStarted:
             box.tracker.repinToLatest()
             sync()
-            proxy.scrollTo(Self.bottomID, anchor: .top)
+            jumpToEnd(proxy)
         case .newLastRow:
-            if isFollowing { proxy.scrollTo(Self.bottomID, anchor: .top) }
+            if isFollowing { jumpToEnd(proxy) }
         case .none:
             break
         }
     }
 
+    private func jumpToEnd(_ proxy: ScrollViewProxy) {
+        box.place.willJump()
+        proxy.scrollTo(Self.bottomID, anchor: .top)
+    }
+
     /// Feeds one measurement to the tracker and pulls a following view down when the content grew under it.
     private func measure(distance: CGFloat, viewportHeight: CGFloat, proxy: ScrollViewProxy) {
         guard viewportHeight > 0 else { return }
-        let current = box.metrics(distance: distance, viewportHeight: viewportHeight, end: endItems)
+        // The scroll's own offset: the measured one may be from before a move `shifted` already counts.
+        let current = box.metrics(distance: box.place.offset ?? distance, shifted: box.place.shifted,
+                                  viewportHeight: viewportHeight)
         let wasFollowing = box.tracker.following
         let pull = box.tracker.observeMeasurement(current)
         sync()
-        if pull { proxy.scrollTo(Self.bottomID, anchor: .top) }
+        if pull { jumpToEnd(proxy) }
         guard follow.loadsEarlierAtTop, context.hasEarlier else { return }
         // The loading row appeared before this scroll registered, or the content is still short.
         if (wasFollowing && !box.tracker.following && earlierRowVisible) || isShort(viewportHeight: viewportHeight) {
@@ -308,7 +297,7 @@ struct ChatFollowingScroll: View {
             box.blankCheck = nil
             guard isBlankWhileFollowing else { return }
             box.blankBudget.repaired()
-            proxy.scrollTo(Self.bottomID, anchor: .top)
+            jumpToEnd(proxy)
             let report = ChatFeedBlankProbe.Report(
                 event: .repaired, messageCount: box.messageCount, follows: true, anchorsBottom: follow.anchorsBottom,
                 compact: context.compact, viewport: box.viewport, items: box.items
@@ -332,7 +321,7 @@ struct ChatFollowingScroll: View {
             Button {
                 box.tracker.repinToLatest()
                 sync()
-                withAnimation(Motion.panel) { proxy.scrollTo(Self.bottomID, anchor: .top) }
+                withAnimation(Motion.panel) { jumpToEnd(proxy) }
             } label: {
                 Label(Self.jumpLabel, systemImage: "arrow.down")
                     .font(.caption.weight(.medium))

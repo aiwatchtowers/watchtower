@@ -12,7 +12,9 @@ public struct BottomUpScroll<Content: View>: View {
     let shortAtBottom: Bool
     let scrollSpace: String
     let content: () -> Content
-    @State private var place = BottomUpPlace()
+    @State private var ownPlace = BottomUpPlace()
+    private let sharedPlace: BottomUpPlace?
+    private var place: BottomUpPlace { sharedPlace ?? ownPlace }
 
     public init(
         endID: String = "bottom-up-scroll-end",
@@ -20,6 +22,18 @@ public struct BottomUpScroll<Content: View>: View {
         scrollSpace: String = "bottom-up-scroll",
         @ViewBuilder content: @escaping () -> Content
     ) {
+        self.init(endID: endID, shortAtBottom: shortAtBottom, scrollSpace: scrollSpace, place: nil, content: content)
+    }
+
+    /// `place` is the caller's own, to read the scroll's offset and moves from.
+    init(
+        endID: String,
+        shortAtBottom: Bool,
+        scrollSpace: String,
+        place: BottomUpPlace?,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
+        self.sharedPlace = place
         self.endID = endID
         self.shortAtBottom = shortAtBottom
         self.scrollSpace = scrollSpace
@@ -38,6 +52,7 @@ public struct BottomUpScroll<Content: View>: View {
                     Color.clear.frame(height: insets.top)
                 }
                 .background(BottomUpScrollFinder(place: place))
+                .coordinateSpace(name: BottomUpPlace.contentSpace)
                 .environment(\.bottomUpPlace, place)
                 .frame(minHeight: shortAtBottom ? nil : geo.size.height + insets.top + insets.bottom, alignment: .bottom)
             }
@@ -50,29 +65,148 @@ public struct BottomUpScroll<Content: View>: View {
     }
 }
 
-/// Keeps the reader's place in a `BottomUpScroll`. The scroll view holds the distance to the newest end, so an item
-/// that grows in or below the view (a reply being written, a card opened) would push the text being read upward.
-/// The offset moves by the same height instead. At the newest end nothing moves: the feed stays there.
+/// Keeps the reader's place in a `BottomUpScroll`: the topmost item on screen stays where it is, whatever arrives,
+/// grows, shrinks or goes below it. At the newest end the feed stays at the end instead.
+///
+/// The scroll view holds the distance to the newest end, so a change there pushes the text being read. In one layout
+/// pass the items report their new frames first, with the offset still the old one; then the lazy stack may move the
+/// offset to hold the lowest item on screen, which is wrong when that item itself grew or went. So the first frame
+/// that changes opens a pass, the place moves as soon as the topmost item has its new frame, and a move by the lazy
+/// stack in the same pass is put right.
 @MainActor
 final class BottomUpPlace {
+    /// The content's own space: an item's frame there changes with the layout, not with scrolling.
+    static let contentSpace = "bottom-up-content"
+
+    /// One layout pass: the offset and the topmost item on screen before it, and what each item moved by.
+    private struct Pass {
+        let offset: CGFloat
+        let anchor: ObjectIdentifier?
+        let before: [ObjectIdentifier: CGRect]
+        var target: CGFloat
+    }
+
+    /// How far layout changes below the reader have moved the offset in all; the reader's scrolling is not in it.
+    private(set) var shifted: CGFloat = 0
+    private var frames: [ObjectIdentifier: CGRect] = [:]
+    private var pass: Pass?
+    private var isMoving = false
+    private var isJumping = false
+    private var afterPass: (() -> Void)?
+
     #if os(macOS)
-    weak var scroll: NSScrollView?
-    private var offset: CGFloat? { scroll?.contentView.bounds.origin.y }
+    weak var scroll: NSScrollView? {
+        didSet { if scroll !== oldValue { observe() } }
+    }
+    private var observer: NSObjectProtocol?
+    var offset: CGFloat? { scroll?.contentView.bounds.origin.y }
     private var viewHeight: CGFloat { scroll?.contentView.bounds.height ?? 0 }
+
+    private func observe() {
+        observer.map(NotificationCenter.default.removeObserver)
+        observer = nil
+        guard let clip = scroll?.contentView else { return }
+        clip.postsBoundsChangedNotifications = true
+        observer = NotificationCenter.default.addObserver(
+            forName: NSView.boundsDidChangeNotification, object: clip, queue: nil
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.offsetChanged() }
+        }
+    }
+
+    deinit { observer.map(NotificationCenter.default.removeObserver) }
     #else
-    weak var scroll: UIScrollView?
-    private var offset: CGFloat? { scroll?.contentOffset.y }
+    weak var scroll: UIScrollView? {
+        didSet { if scroll !== oldValue { observe() } }
+    }
+    private var observer: NSKeyValueObservation?
+    var offset: CGFloat? { scroll?.contentOffset.y }
     private var viewHeight: CGFloat { scroll?.bounds.height ?? 0 }
+
+    private func observe() {
+        observer = scroll?.observe(\.contentOffset) { [weak self] _, _ in
+            MainActor.assumeIsolated { self?.offsetChanged() }
+        }
+    }
     #endif
 
-    /// `start` is the item's lower edge on screen, measured up from the view's bottom.
-    func itemGrew(by height: CGFloat, start: CGFloat) {
-        guard let offset, offset > 1, start < viewHeight else { return }
-        move(to: max(0, offset + height))
+    func itemAppeared(_ id: ObjectIdentifier, frame: CGRect) {
+        if frames[id] == nil { frames[id] = frame }
+    }
+
+    func itemDisappeared(_ id: ObjectIdentifier) { frames[id] = nil }
+
+    func itemMoved(_ id: ObjectIdentifier, to frame: CGRect) {
+        if pass == nil { openPass() }
+        frames[id] = frame
+        guard let pass, id == pass.anchor, let old = pass.before[id], pass.offset > 1 else { return }
+        setTarget(max(0, pass.offset + frame.maxY - old.maxY))
+    }
+
+    private func openPass() {
+        guard !isJumping, let offset else { return }
+        let edge = offset + viewHeight
+        let anchor = frames.filter { $0.value.minY < edge && $0.value.maxY > offset }.max { $0.value.minY < $1.value.minY }
+        pass = Pass(offset: offset, anchor: anchor?.key, before: frames, target: offset)
+        // The pass is over once the run loop comes round: the next event may be the reader's.
+        DispatchQueue.main.async { [weak self] in self?.closePass() }
+    }
+
+    private func closePass() {
+        let moved = pass.map { $0.target != $0.offset } ?? false
+        pass = nil
+        if moved { showOffset() }
+        let work = afterPass
+        afterPass = nil
+        work?()
+    }
+
+    /// SwiftUI does not see a move made inside its own layout: it would go on laying rows out for the old offset until
+    /// the next scroll. A layout one point away and the move back, both before anything is drawn, show it the place.
+    private func showOffset() {
+        guard let offset else { return }
+        let wasJumping = isJumping
+        isJumping = true
+        defer { isJumping = wasJumping }
+        move(to: offset + 1)
+        #if os(macOS)
+        scroll?.window?.contentView?.layoutSubtreeIfNeeded()
+        #else
+        scroll?.window?.layoutIfNeeded()
+        #endif
+        move(to: offset)
+    }
+
+    /// Runs `work` now, or after the layout pass under way: in the middle of one the offset may be a passing value.
+    /// Only the last `work` of a pass runs.
+    func whenSettled(_ work: @escaping () -> Void) {
+        if pass == nil, afterPass == nil { work() } else { afterPass = work }
+    }
+
+    private func setTarget(_ target: CGFloat) {
+        guard let pass else { return }
+        shifted += target - pass.target
+        self.pass?.target = target
+        move(to: target)
+    }
+
+    /// The caller is about to scroll somewhere on purpose: for this turn of the run loop the offset is its own.
+    func willJump() {
+        pass = nil
+        isJumping = true
+        DispatchQueue.main.async { [weak self] in self?.isJumping = false }
+    }
+
+    /// A move inside a pass is the lazy stack's: the reader's scrolling comes in a later turn, and a jump is announced.
+    private func offsetChanged() {
+        guard !isMoving, let pass, let offset, abs(offset - pass.target) > 0.5 else { return }
+        move(to: pass.target)
     }
 
     private func move(to offset: CGFloat) {
-        guard let scroll else { return }
+        guard let scroll, self.offset != offset else { return }
+        isMoving = true
+        defer { isMoving = false }
         #if os(macOS)
         scroll.contentView.scroll(to: NSPoint(x: scroll.contentView.bounds.origin.x, y: offset))
         scroll.reflectScrolledClipView(scroll.contentView)
@@ -149,18 +283,39 @@ extension EnvironmentValues {
 }
 
 private struct BottomUpItem: ViewModifier {
+    private final class Identity {}
+
     @Environment(\.bottomUpPlace) private var place
+    @State private var identity = Identity()
 
     func body(content: Content) -> some View {
+        let id = ObjectIdentifier(identity)
         content
             .scaleEffect(y: -1)
             .background(GeometryReader { geo in
-                // Only the height is watched: a frame would be read again on every scroll step.
-                Color.clear.onChange(of: geo.size.height) { old, new in
-                    guard old > 0 else { return }
-                    place?.itemGrew(by: new - old, start: geo.frame(in: .scrollView).minY)
-                }
+                let frame = geo.frame(in: .named(BottomUpPlace.contentSpace))
+                Color.clear
+                    .onAppear { place?.itemAppeared(id, frame: frame) }
+                    .onDisappear { place?.itemDisappeared(id) }
+                    .onChange(of: frame) { _, frame in place?.itemMoved(id, to: frame) }
             })
+    }
+}
+
+/// The views of `content` as items of their own, last one first: a footer of several views in a newest-first stack.
+struct BottomUpItems<Content: View, Item: View>: View {
+    let content: Content
+    @ViewBuilder let item: (AnyView) -> Item
+
+    private struct Root: _VariadicView_MultiViewRoot {
+        let item: (AnyView) -> Item
+        func body(children: _VariadicView.Children) -> some View {
+            ForEach(children.reversed()) { item(AnyView($0)) }
+        }
+    }
+
+    var body: some View {
+        _VariadicView.Tree(Root(item: item)) { content }
     }
 }
 
