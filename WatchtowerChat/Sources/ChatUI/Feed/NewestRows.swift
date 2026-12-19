@@ -31,10 +31,10 @@ final class NewestRows {
     /// How far the newest row is from the reader when it needs no layout, in view heights.
     static let far: CGFloat = 2
 
-    /// The oldest row outside the lazy stack, and the newest row it was chosen for.
-    private var first: String?
+    /// The rows outside the lazy stack, oldest first, and the newest row they were chosen for.
+    private var outside: [String] = []
     private var last: String?
-    /// The oldest row of all then: with the two above, it tells another chat from a newest row that went.
+    /// The oldest row of all then: with the rows above, it tells another chat from a newest row that went.
     private var oldest: String?
     /// All rows are in the lazy stack.
     private var isAway = false
@@ -43,9 +43,9 @@ final class NewestRows {
     /// later the reader may have opened something in it, and coming out of the lazy stack would close it.
     func count(of ids: [String], at place: BottomUpPlace) -> Int {
         _ = place.returns.count
-        let before = first
+        let before = outside.first
         let count = count(of: ids, screensAway: place.screensAway)
-        if first != before { place.rowsWillChangePlaces() }
+        if outside.first != before { place.rowsWillChangePlaces() }
         place.awaitReturn(to: isAway ? ids.last : nil)
         return count
     }
@@ -54,26 +54,26 @@ final class NewestRows {
     /// row that is not laid out. Rows go into the lazy stack only with a new newest row, or all at once.
     func count(of ids: [String], screensAway: (String) -> CGFloat?) -> Int {
         guard let newest = ids.last else {
-            (first, last, oldest, isAway) = (nil, nil, nil, false)
+            (outside, last, oldest, isAway) = ([], nil, nil, false)
             return 0
         }
         defer { (last, oldest) = (newest, ids.first) }
-        if last != nil, ![first, last, oldest].contains(where: { $0.map(ids.contains) ?? false }) {
-            (first, isAway) = (nil, false)
-        }
+        let stayed = outside.compactMap { ids.lastIndex(of: $0) }
+        if stayed.isEmpty, ![last, oldest].contains(where: { $0.map(ids.contains) ?? false }) { isAway = false }
         if isAway {
             guard screensAway(newest) == 0 else { return 0 }
             isAway = false
-        } else if let first, let last, (screensAway(last) ?? 0) > Self.far, (screensAway(first) ?? .infinity) > Self.kept {
-            (self.first, isAway) = (nil, true)
+        } else if let last, (screensAway(last) ?? 0) > Self.far,
+                  !outside.contains(where: { (screensAway($0) ?? .infinity) <= Self.kept }) {
+            (outside, isAway) = ([], true)
             return 0
         }
-        var start = first.flatMap { ids.lastIndex(of: $0) } ?? ids.count - 1
-        if let known = last.flatMap({ ids.lastIndex(of: $0) }), ids.count - 1 - known >= Self.most { start = ids.count - 1 }
+        var start = stayed.first ?? ids.count - 1
+        if let known = stayed.last, ids.count - 1 - known >= Self.most { start = ids.count - 1 }
         if newest != last {
             while start < ids.count - 1, (screensAway(ids[start]) ?? 0) > Self.kept { start += 1 }
         }
-        first = ids[start]
-        return ids.count - start
+        outside = Array(ids[start...])
+        return outside.count
     }
 }

@@ -3,6 +3,7 @@ import ChatWire
 import QuartzCore
 import SwiftUI
 import UIKit
+import WatchtowerKit
 import XCTest
 @testable import WatchtowerMobile
 
@@ -198,21 +199,26 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
 
     @Observable final class ChatSource {
         var messages: [ChatFeed.Message] = []
-        /// Where the messages were last laid out, in the window.
+        var live: Int64?
+        /// Where the messages were last laid out, in the window, and how many views each has: a row that changes places
+        /// has two for a moment.
         @ObservationIgnored var frames: [Int64: CGRect] = [:]
+        @ObservationIgnored var views: [Int64: Int] = [:]
+        var drawn: [Int64: CGRect] { frames.filter { views[$0.key, default: 0] > 0 } }
     }
 
     private struct Chat: View {
         let source: ChatSource
         var body: some View {
             var context = ChatFeedContext()
-            var follow = ChatFeedFollow(conversationID: 1)
+            var follow = ChatFeedFollow(conversationID: 1, liveMessageID: source.live)
             follow.anchorsBottom = true
             context.follow = follow
             context.messageHeader = { [source] message in
                 AnyView(Color.blue.frame(height: 4)
                     .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { source.frames[message.id] = $0 }
-                    .onDisappear { source.frames[message.id] = nil })
+                    .onAppear { source.views[message.id, default: 0] += 1 }
+                    .onDisappear { source.views[message.id, default: 0] -= 1 })
             }
             return ChatFeedView(messages: source.messages, context: context)
         }
@@ -224,7 +230,7 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
     }
 
     /// The chat feed keeps its newest rows outside the lazy stack (`NewestRows`): near its end and far from it the text
-    /// being read stays, whatever the newest rows do, and the way back ends at the newest one.
+    /// being read stays, whatever the newest rows do.
     func testAChatThatGoesOnLeavesAReaderFurtherUpInPlace() throws {
         for screens in [0.5, 1.5, 4] as [CGFloat] {
             let name = "\(screens) screens up"
@@ -235,15 +241,9 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
             source.messages = base + [Self.message(81, lines: 6)]
             turn()
             let height = scroll.bounds.height
-            while scroll.contentOffset.y < height * screens - 1 {
-                let before = scroll.contentOffset.y
-                scroll.contentOffset.y = min(height * screens, before + 60)
-                turn(5)
-                guard scroll.contentOffset.y > before else { break }
-            }
-            turn()
+            scrollUp(scroll, to: height * screens)
             XCTAssertEqual(scroll.contentOffset.y, height * screens, accuracy: 2, name)
-            let before = source.frames.filter { $0.value.minY > 100 && $0.value.maxY < height - 100 && $0.key < 80 }
+            let before = source.drawn.filter { $0.value.minY > 100 && $0.value.maxY < height - 100 && $0.key < 80 }
             XCTAssertGreaterThan(before.count, 2, name)
             let steps: [[ChatFeed.Message]] = [
                 [Self.message(81, lines: 20)],
@@ -255,17 +255,125 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
                 source.messages = base + newest
                 turn()
                 for (id, frame) in before {
-                    XCTAssertEqual(source.frames[id]?.minY ?? .infinity, frame.minY, accuracy: 1,
+                    XCTAssertEqual(source.drawn[id]?.minY ?? .infinity, frame.minY, accuracy: 1,
                                    "\(name), step \(index): message \(id)")
                 }
             }
-            for _ in 0..<400 where scroll.contentOffset.y > 0 {
-                scroll.contentOffset.y = max(0, scroll.contentOffset.y - 60)
+        }
+    }
+
+    /// Rows that came while the reader was away have never been drawn, and the lazy stack guesses them too short: on the
+    /// way back it would run out of room before the newest one. The text goes by smoothly, and the end looks like that of
+    /// the same chat just opened.
+    func testTheWayBackOverRowsNeverDrawnEndsAtTheNewestOne() throws {
+        let tall = [20, 40, 1].enumerated().map { Self.message(81 + Int64($0.offset), lines: $0.element) }
+        let catchUp = (Int64(81)...110).map { Self.message($0, lines: $0 % 3 == 0 ? 30 : 2) }
+        for (screens, newest) in [(4, tall), (4, catchUp), (1, catchUp)] as [(CGFloat, [ChatFeed.Message])] {
+            let name = "\(screens) screens up, \(newest.count) new"
+            let source = ChatSource()
+            source.messages = (Int64(1)...80).map { Self.message($0) }
+            let scroll = try open(Chat(source: source))
+            scrollUp(scroll, to: scroll.bounds.height * screens)
+            source.messages += newest
+            turn()
+            for step in 0..<800 where scroll.contentOffset.y > 0 {
+                let (before, offset) = (source.drawn, scroll.contentOffset.y)
+                let by = min(60, offset)
+                scroll.contentOffset.y = offset - by
                 turn(3)
+                let middle = before.filter { $0.value.minY > 100 && $0.value.minY < scroll.bounds.height - 200 }
+                for (id, frame) in middle {
+                    XCTAssertEqual(source.drawn[id]?.minY ?? .infinity, frame.minY - by, accuracy: 3,
+                                   "\(name), step \(step) from \(offset): message \(id)")
+                }
             }
             turn()
-            XCTAssertNotNil(source.frames[83], "\(name): the newest message is drawn")
+            let opened = ChatSource()
+            opened.messages = source.messages
+            _ = try open(Chat(source: opened))
+            let expected = opened.drawn.filter { $0.value.minY > 0 && $0.value.minY < scroll.bounds.height }
+            XCTAssertNotNil(expected[try XCTUnwrap(newest.last).id])
+            for (id, frame) in expected {
+                XCTAssertEqual(source.drawn[id]?.minY ?? .infinity, frame.minY, accuracy: 2, "\(name): message \(id) at the end")
+            }
         }
+    }
+
+    /// The same in a feed whose rows are all in the lazy stack.
+    func testTheWayBackInABubbleFeedEndsAtTheNewestRow() throws {
+        let source = Source()
+        source.ids = Array(1...80)
+        let scroll = try open(source)
+        scrollUp(scroll, to: scroll.bounds.height * 4)
+        for id in 81...110 { source.words[id] = id % 3 == 0 ? 600 : 5 }
+        source.ids = Array(1...110)
+        turn()
+        for _ in 0..<800 where scroll.contentOffset.y > 0 {
+            scroll.contentOffset.y = max(0, scroll.contentOffset.y - 60)
+            turn(3)
+        }
+        turn()
+        try assertNewestRowAtTheBottom("after the way back", source, scroll)
+    }
+
+    /// A turn's start takes the feed to its end in one go, over rows never drawn.
+    func testAJumpToTheEndOverRowsNeverDrawnReachesTheNewestOne() throws {
+        let source = ChatSource()
+        source.messages = (Int64(1)...80).map { Self.message($0) }
+        let scroll = try open(Chat(source: source))
+        scrollUp(scroll, to: scroll.bounds.height * 4)
+        source.messages += (Int64(81)...110).map { Self.message($0, lines: $0 % 3 == 0 ? 30 : 2) }
+        turn()
+        source.live = 110
+        turn()
+        XCTAssertEqual(scroll.contentOffset.y, 0, accuracy: 1)
+        let newest = try XCTUnwrap(source.drawn[110])
+        XCTAssertTrue(newest.minY > scroll.bounds.height / 2 && newest.minY < scroll.bounds.height, "\(newest)")
+    }
+
+    private func scrollUp(_ scroll: UIScrollView, to offset: CGFloat) {
+        while scroll.contentOffset.y < offset - 1 {
+            let before = scroll.contentOffset.y
+            scroll.contentOffset.y = min(offset, before + 60)
+            turn(5)
+            guard scroll.contentOffset.y > before else { break }
+        }
+        turn()
+    }
+
+    @Observable final class EntrySource {
+        var entries: [SessionChat.Entry] = []
+        var earlier = ""
+    }
+
+    private struct EntryFeed: View {
+        let source: EntrySource
+        var body: some View {
+            BubbleFeed {
+                WorkchatEntryRow.feedItems(source.entries) {}
+                ChatBubble(role: .watchtower, text: source.earlier).bottomUpItem()
+            }
+        }
+    }
+
+    /// The whole chat arrives while the reader is at the top of its tail: the entries on screen stay, and only the
+    /// line over them goes up.
+    func testTheEarlierEntriesOfAChatGoAboveTheReader() throws {
+        func entries(_ ids: ClosedRange<Int>) -> [SessionChat.Entry] {
+            ids.map { SessionChat.Entry(id: "e\($0)", kind: $0 % 2 == 0 ? .owner : .agent, text: "Entry \($0)") }
+        }
+        let source = EntrySource()
+        source.entries = entries(61...100)
+        source.earlier = "Loading earlier messages…"
+        let scroll = try open(EntryFeed(source: source))
+        scrollUp(scroll, to: scroll.contentSize.height - scroll.bounds.height)
+        let offset = scroll.contentOffset.y
+        XCTAssertGreaterThan(offset, 300, "the tail is longer than the screen")
+        source.entries = entries(1...100)
+        source.earlier = "20 earlier messages"
+        turn()
+        // The offset counts from the newest end: the entries below the reader did not change.
+        XCTAssertEqual(scroll.contentOffset.y, offset, accuracy: 2)
     }
 
     /// A tap on the status bar would go to offset 0: the newest end, away from what the reader reads.

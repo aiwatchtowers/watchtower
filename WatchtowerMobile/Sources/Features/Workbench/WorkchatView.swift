@@ -329,11 +329,7 @@ struct WorkchatView: View {
         if let keptAt = chat.keptAt {
             KeptChatCaption(keptAt: keptAt, waitingTooLong: chat.waitingTooLong).bottomUpItem()
         }
-        ForEach(model.entries.reversed()) { entry in
-            WorkchatEntryRow(entry: entry)
-                .onAppear { if entry.id == model.entries.last?.id { chat.newestBubbleAppeared() } }
-                .bottomUpItem()
-        }
+        WorkchatEntryRow.feedItems(model.entries) { chat.newestBubbleAppeared() }
         if chat.chat == nil {
             Group {
                 if chat.waitingForKeys {
@@ -566,6 +562,15 @@ struct WorkchatView: View {
 struct WorkchatEntryRow: View {
     let entry: SessionChat.Entry
     @State private var briefOpen = false
+
+    /// The entries as items of a `BubbleFeed`, newest first.
+    static func feedItems(_ entries: [SessionChat.Entry], newestAppeared: @escaping () -> Void) -> some View {
+        ForEach(entries.reversed()) { entry in
+            WorkchatEntryRow(entry: entry)
+                .onAppear { if entry.id == entries.last?.id { newestAppeared() } }
+                .bottomUpItem(name: entry.id)
+        }
+    }
 
     var body: some View {
         switch entry.kind {

@@ -95,6 +95,8 @@ final class BottomUpPlace {
     private struct Pass {
         let before: Place
         var target: CGFloat
+        /// The lazy stack moved the offset, and it was put right.
+        var putRight = false
     }
 
     /// How far layout changes below the reader have moved the offset in all; the reader's scrolling is not in it.
@@ -106,6 +108,9 @@ final class BottomUpPlace {
     private var isMoving = false
     private var isJumping = false
     private var jumps = 0
+    private var isLayingOutAgain = false
+    /// How many view heights of rows `layOutAgain` goes through at most; past them the reader is at the newest end.
+    private static let walk = 60
     private var afterPass: (() -> Void)?
 
     /// What a view may watch: it changes when the awaited item comes into view, not with every scroll.
@@ -136,6 +141,7 @@ final class BottomUpPlace {
     private var observer: NSObjectProtocol?
     var offset: CGFloat? { scroll?.contentView.bounds.origin.y }
     private var viewHeight: CGFloat { scroll?.contentView.bounds.height ?? 0 }
+    private var contentHeight: CGFloat { scroll?.documentView?.frame.height ?? 0 }
 
     private func observe() {
         observer.map(NotificationCenter.default.removeObserver)
@@ -157,6 +163,7 @@ final class BottomUpPlace {
     private var observer: NSKeyValueObservation?
     var offset: CGFloat? { scroll?.contentOffset.y }
     private var viewHeight: CGFloat { scroll?.bounds.height ?? 0 }
+    private var contentHeight: CGFloat { scroll?.contentSize.height ?? 0 }
 
     private func observe() {
         observer = scroll?.observe(\.contentOffset) { [weak self] _, _ in
@@ -168,6 +175,7 @@ final class BottomUpPlace {
     func itemAppeared(_ id: ObjectIdentifier, frame: CGRect, name: String? = nil) {
         if frames[id] == nil { frames[id] = frame }
         if let name { named[name] = id }
+        if frame.minY < -1 { layOutAgainSoon() }
         checkReturn()
         // The lazy stack may build the rows on screen anew in the middle of a pass.
         follow(id)
@@ -193,7 +201,7 @@ final class BottomUpPlace {
 
     private func placeNow(at offset: CGFloat) -> Place {
         let edge = offset + viewHeight
-        let names = Dictionary(named.map { ($0.value, $0.key) }, uniquingKeysWith: { first, _ in first })
+        let names = Dictionary(named.map { ($0.value, $0.key) }) { first, _ in first }
         let onScreen = frames.filter { $0.value.minY < edge && $0.value.maxY > offset }
             .map { Place.Item(id: $0.key, name: names[$0.key], frame: $0.value) }
             .sorted { ($0.name != nil ? 1 : 0, $0.frame.minY) > ($1.name != nil ? 1 : 0, $1.frame.minY) }
@@ -232,7 +240,7 @@ final class BottomUpPlace {
     private func closePass() {
         // The item held last may have gone since.
         follow()
-        let moved = pass.map { $0.target != $0.before.offset } ?? false
+        let moved = pass.map { $0.target != $0.before.offset || ($0.putRight && $0.target > 1) } ?? false
         pass = nil
         if moved { showOffset() }
         let work = afterPass
@@ -246,18 +254,62 @@ final class BottomUpPlace {
     private func showOffset() {
         guard let offset else { return }
         let before = placeNow(at: offset)
-        let wasJumping = isJumping
+        let (wasJumping, jump) = (isJumping, jumps)
         isJumping = true
-        defer { isJumping = wasJumping }
         move(to: offset + 1)
+        layOut()
+        // A jump that layout brought goes where it goes.
+        guard jumps == jump else { return }
+        isJumping = wasJumping
+        let target = offset > 1 ? max(0, offset + (anchor(of: before)?.moved ?? 0)) : offset
+        shifted += target - offset
+        move(to: target)
+    }
+
+    private func layOut() {
         #if os(macOS)
         scroll?.window?.contentView?.layoutSubtreeIfNeeded()
         #else
         scroll?.window?.layoutIfNeeded()
         #endif
-        let target = offset > 1 ? max(0, offset + (anchor(of: before)?.moved ?? 0)) : offset
-        shifted += target - offset
-        move(to: target)
+    }
+
+    private func layOutAgainSoon() {
+        guard !isLayingOutAgain else { return }
+        isLayingOutAgain = true
+        DispatchQueue.main.async { [weak self] in
+            self?.layOutAgain()
+            self?.isLayingOutAgain = false
+        }
+    }
+
+    /// The lazy stack guesses rows it has never drawn, and a reader who comes back over taller ones runs out of room:
+    /// the stack puts them before the content's start, and the newest rows cannot be reached. Laid out from the newest
+    /// end on, every row has its true place: so go there and walk back until a row that was on screen is laid out, all
+    /// before anything is drawn.
+    private func layOutAgain() {
+        // A pass still open would hold its own place on the way; a jump under way ends with this (`willJump`).
+        if pass != nil { closePass() }
+        guard !isJumping, let offset, frames.values.contains(where: { $0.minY < -1 }) else { return }
+        let before = placeNow(at: offset)
+        let jump = jumps
+        isJumping = true
+        // From somewhere without the rows laid out now: the stack would go on from them.
+        move(to: max(0, contentHeight - viewHeight))
+        layOut()
+        var target: CGFloat?
+        for step in 0..<Self.walk where target == nil && jumps == jump {
+            let next = CGFloat(step) * viewHeight
+            guard next < contentHeight else { break }
+            move(to: next)
+            layOut()
+            target = anchor(of: before).flatMap { abs($0.moved) > 1 ? max(0, offset + $0.moved) : nil }
+        }
+        guard jumps == jump else { return }
+        isJumping = false
+        shifted += (target ?? 0) - offset
+        move(to: target ?? 0)
+        showOffset()
     }
 
     /// Runs `work` now, or after the layout pass under way: in the middle of one the offset may be a passing value.
@@ -280,7 +332,9 @@ final class BottomUpPlace {
         isJumping = true
         jumps += 1
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self, jumps] in
-            if self?.jumps == jumps { self?.isJumping = false }
+            guard let self, self.jumps == jumps else { return }
+            isJumping = false
+            layOutAgain()
         }
     }
 
@@ -288,6 +342,7 @@ final class BottomUpPlace {
     private func offsetChanged() {
         defer { checkReturn() }
         guard !isMoving, let pass, let offset, abs(offset - pass.target) > 0.5 else { return }
+        self.pass?.putRight = true
         move(to: pass.target)
     }
 
@@ -409,14 +464,10 @@ struct BottomUpItems<Content: View, Item: View>: View {
 }
 
 extension View {
-    /// Turns an item of a `BottomUpScroll` the right way up; `flipped` off leaves it alone.
-    public func bottomUpItem(_ flipped: Bool = true) -> some View {
-        bottomUpItem(flipped, name: nil)
-    }
-
-    /// `name` is what `BottomUpPlace.screensAway` knows the item by.
+    /// Turns an item of a `BottomUpScroll` the right way up; `flipped` off leaves it alone. A message has a `name`: the
+    /// feed holds the place of one on screen rather than that of a button or a card (`BottomUpPlace`).
     @ViewBuilder
-    func bottomUpItem(_ flipped: Bool, name: String?) -> some View {
+    public func bottomUpItem(_ flipped: Bool = true, name: String? = nil) -> some View {
         if flipped { modifier(BottomUpItem(name: name)) } else { self }
     }
 }

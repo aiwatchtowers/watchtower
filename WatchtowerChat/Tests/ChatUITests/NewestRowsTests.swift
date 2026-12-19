@@ -50,6 +50,13 @@ final class NewestRowsTests: XCTestCase {
         XCTAssertEqual(rows.count(of: ids(1...6)) { $0 == "m5" ? NewestRows.kept + 0.1 : 3 }, 0)
     }
 
+    func testAReplyBeingReadStaysWhenTheRowBeforeItIsOffScreen() {
+        let rows = NewestRows()
+        for last in 5...7 { _ = rows.count(of: ids(1...last)) { _ in true } }
+        let away: [String: CGFloat] = ["m5": NewestRows.kept + 0.1, "m6": 0, "m7": 3]
+        XCTAssertEqual(rows.count(of: ids(1...7)) { away[$0] }, 3)
+    }
+
     func testTheNewestRowReplacedIsNotAnotherChat() {
         let rows = NewestRows()
         _ = rows.count(of: ids(1...5)) { _ in true }
@@ -57,6 +64,20 @@ final class NewestRowsTests: XCTestCase {
         XCTAssertEqual(rows.count(of: ids(1...5) + ["m7"]) { _ in true }, 2, "m5 stays outside")
         _ = rows.count(of: ids(1...5) + ["m7"]) { _ in 3 }
         XCTAssertEqual(rows.count(of: ids(1...5) + ["m8"]) { _ in nil }, 0, "far, and still the same chat")
+    }
+
+    /// The oldest row outside goes away with an update: the next one is on screen and stays.
+    func testTheRowsAfterOneThatWentStayOutside() {
+        let rows = NewestRows()
+        for last in 5...7 { _ = rows.count(of: ids(1...last)) { _ in true } }
+        XCTAssertEqual(rows.count(of: ids(1...4) + ["m6", "m7", "m8"]) { _ in true }, 3)
+    }
+
+    /// Another branch of the chat takes the place of the newest row: its rows are a page at once too.
+    func testALongCatchUpInPlaceOfTheNewestRowLeavesOneOutside() {
+        let rows = NewestRows()
+        for last in 5...6 { _ = rows.count(of: ids(1...last)) { _ in true } }
+        XCTAssertEqual(rows.count(of: ids(1...5) + ids(10...10 + NewestRows.most)) { _ in true }, 1)
     }
 
     func testALongCatchUpAndAnotherChatStartAgain() {

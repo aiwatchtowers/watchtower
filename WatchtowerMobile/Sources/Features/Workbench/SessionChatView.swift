@@ -93,11 +93,7 @@ struct SessionChatView: View {
                 KeptChatCaption(keptAt: keptAt, waitingTooLong: viewModel.waitingTooLong).bottomUpItem()
             }
             let entries = WorkchatAgents.dialog(chat.entries)
-            ForEach(entries.reversed()) { entry in
-                WorkchatEntryRow(entry: entry)
-                    .onAppear { if entry.id == entries.last?.id { viewModel.newestBubbleAppeared() } }
-                    .bottomUpItem()
-            }
+            WorkchatEntryRow.feedItems(entries) { viewModel.newestBubbleAppeared() }
             if entries.isEmpty {
                 ChatBubble(role: .watchtower, text: "No messages yet")
                     .onAppear { viewModel.newestBubbleAppeared() }

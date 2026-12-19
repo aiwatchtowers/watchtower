@@ -333,6 +333,25 @@ final class ChatFeedReaderPlaceTests: XCTestCase {
         XCTAssertTrue(seen.contains("m230"), "\(seen.sorted())")
     }
 
+    /// The same with long replies among what came: the lazy stack guesses rows it has never drawn too short.
+    func testLongRepliesThatCameWhileTheReaderWasFarAreThereWhenTheyComeBack() throws {
+        let feed = try open(follows: true, messages: Self.messages(1...199))
+        scroll(feed, up: 4_000)
+        feed.source.messages += (Int64(200)...229).map { Self.reply($0, lines: $0 % 3 == 0 ? 40 : 2) }
+        settle()
+        for step in 0..<800 where feed.fromEnd > 0 {
+            let before = feed.frames.byID.filter { $0.value.minY > 50 && $0.value.minY < 500 }
+            let by = min(40, feed.fromEnd)
+            self.step(feed, up: -by)
+            for (id, frame) in before {
+                XCTAssertEqual(feed.top(id) ?? .infinity, frame.minY - by, accuracy: 2, "\(id) at step \(step)")
+            }
+        }
+        settle()
+        let newest = try XCTUnwrap(feed.frames.byID["m229"])
+        XCTAssertTrue(newest.maxY > 300 && newest.maxY <= 601, "\(newest)")
+    }
+
     /// Back at the newest row, the reader may open a block in it at once: nothing later builds that row anew.
     func testTheNewestRowKeepsItsStateOnceTheReaderIsBack() throws {
         for follows in [false, true] {
