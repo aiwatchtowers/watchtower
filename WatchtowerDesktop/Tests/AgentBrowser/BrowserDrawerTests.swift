@@ -19,15 +19,7 @@ final class BrowserDrawerTests: XCTestCase {
     private func fixture(kind: String = "claude") async throws -> (browser: BoundaryFixture, vm: WorkbenchesViewModel) {
         let browser = try await BoundaryFixture()
         made.append(browser)
-        let own = kind == "claude" ? "'\(UUID().uuidString)'" : "NULL"
-        try browser.space.execute("""
-            UPDATE terminal_sessions SET kind = '\(kind)', claude_session_id = \(own), title = 'Invoices' WHERE id = \(browser.space.session)
-            """)
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: "BrowserDrawerTests-\(UUID().uuidString)"))
-        let vm = WorkbenchesViewModel(dbPool: browser.space.pool, cli: WorkbenchCLI(runner: FakeCLIRunner()), defaults: defaults)
-        vm.browserPanels = BrowserPanelCenter(host: browser.host)
-        await vm.loadSessions(projectID: browser.space.workbench)
-        return (browser, vm)
+        return (browser, try await browser.workbenches(kind: kind))
     }
 
     private func ask(_ browser: BoundaryFixture) throws -> Int64 {
@@ -89,7 +81,7 @@ final class BrowserDrawerTests: XCTestCase {
         XCTAssertFalse(vm.isObscured(sessionID: session, projectID: project))
         panel.open()
         XCTAssertFalse(vm.isObscured(sessionID: session, projectID: project))
-        vm.asks.drawerExpanded = true
+        OwnerAskDrawerExpansion(asks: vm.asks, browser: panel, hasAsk: false).toggle()
         XCTAssertTrue(vm.isObscured(sessionID: session, projectID: project))
         panel.close()
         XCTAssertFalse(vm.isObscured(sessionID: session, projectID: project))
@@ -137,5 +129,22 @@ final class BrowserDrawerTests: XCTestCase {
         try panelView().inspect().find(button: "Stop").tap()
         await eventually("the browser stopped") { panel.browser == nil }
         XCTAssertThrowsError(try panelView().inspect().find(button: "Take over"))
+    }
+}
+
+extension BoundaryFixture {
+    /// The workbench page over this browser, whose session is an agent's of `kind`.
+    func workbenches(kind: String = "claude") async throws -> WorkbenchesViewModel {
+        try makeAgent(space.session, kind: kind)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "BrowserDrawerTests-\(UUID().uuidString)"))
+        let vm = WorkbenchesViewModel(dbPool: space.pool, cli: WorkbenchCLI(runner: FakeCLIRunner()), defaults: defaults)
+        vm.browserPanels = BrowserPanelCenter(host: host)
+        await vm.loadSessions(projectID: space.workbench)
+        return vm
+    }
+
+    func makeAgent(_ session: Int64, kind: String = "claude") throws {
+        let own = kind == "claude" ? "'\(UUID().uuidString)'" : "NULL"
+        try space.execute("UPDATE terminal_sessions SET kind = '\(kind)', claude_session_id = \(own), title = 'Invoices' WHERE id = \(session)")
     }
 }

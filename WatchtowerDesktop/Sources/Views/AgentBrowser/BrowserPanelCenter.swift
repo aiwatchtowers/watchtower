@@ -14,10 +14,14 @@ final class BrowserPanelCenter {
 
     init(host: BrowserHost? = nil) { self.host = host }
 
-    func model(for key: BrowserKey) -> BrowserPanelModel? {
+    /// `opening`: how a session's panel opens by itself; nil leaves what the model has.
+    func model(for key: BrowserKey, opening: (@MainActor () -> BrowserPanelModel.Opening)? = nil) -> BrowserPanelModel? {
         guard let host else { return nil }
-        if let model = models[key] { return model }
-        let model = BrowserPanelModel(key: key, host: host)
+        if let model = models[key] {
+            if let opening { model.opening = opening }
+            return model
+        }
+        let model = BrowserPanelModel(key: key, host: host, opening: opening)
         models[key] = model
         return model
     }

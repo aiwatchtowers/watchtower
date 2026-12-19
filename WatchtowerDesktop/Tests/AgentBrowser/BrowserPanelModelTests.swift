@@ -1,4 +1,6 @@
 import AppKit
+import SwiftUI
+import ViewInspector
 import WebKit
 import XCTest
 @testable import WatchtowerDesktop
@@ -249,19 +251,44 @@ final class BrowserPanelModelTests: XCTestCase {
         await browser.shown(Self.allowed + "/one")
     }
 
-    /// An address the owner types outside the grant is the blocked page, and no offer.
-    func testTypedAddressOutsideTheGrantIsBlocked() async throws {
+    /// A typed address outside the grant is offered to the owner, who typed it himself:
+    /// no page sent him there, and the prompt does not say one did.
+    func testTypedAddressOutsideTheGrantIsOffered() async throws {
         let (browser, panel) = try await fixture()
         try await browser.open(html: "One")
-        XCTAssertTrue(panel.go(to: "other.example.net/a"))
-        await eventually("the blocked page is there") { panel.state == .blocked("other.example.net") }
-        XCTAssertEqual(panel.address?.absoluteString, "https://other.example.net/a")
+        browser.proxy.serve("other.example.net/a", .html("Other"))
+        XCTAssertTrue(panel.go(to: "http://other.example.net/a"))
+        await eventually("the offer is there") { panel.state == .signinPrompt(from: "", host: "other.example.net") }
+        XCTAssertEqual(panel.address?.absoluteString, "http://other.example.net/a")
+        let prompt = BrowserPanelView(model: panel, title: "", onClose: {}, expand: { EmptyView() })
+        XCTAssertNoThrow(try prompt.inspect().find(text: "other.example.net is not among the sites this browser may open."))
+        XCTAssertThrowsError(try prompt.inspect().find(ViewType.Text.self) { try $0.string().contains("sends the sign-in") })
         browser.assertNotContacted()
-        // Reload asks again and is refused again.
+
+        panel.notNow()
+        XCTAssertEqual(panel.state, .blocked("other.example.net"))
+        // Said "not now": a reload is refused again and does not ask him again.
         panel.reload()
         try await browser.settleBlocked()
         XCTAssertEqual(panel.state, .blocked("other.example.net"))
         browser.assertNotContacted()
+
+        XCTAssertTrue(panel.go(to: "http://other.example.net/a"))
+        await eventually("typed again: offered again") { panel.state == .signinPrompt(from: "", host: "other.example.net") }
+        await panel.allow()?.value
+        await eventually("the page is there") { pageURL(panel) == "http://other.example.net/a" }
+    }
+
+    /// What cannot be allowed is never offered, typed or not.
+    func testTypedAddressThatCannotBeAllowedIsBlocked() async throws {
+        let (browser, panel) = try await fixture()
+        try await browser.open(html: "One")
+        for (text, host) in [("http://192.0.2.7/a", "192.0.2.7"), ("http://co.uk/a", "co.uk")] {
+            XCTAssertTrue(panel.go(to: text))
+            await eventually("the blocked page is there") { panel.state == .blocked(host) }
+            try await browser.settleBlocked(host)
+            XCTAssertEqual(panel.state, .blocked(host))
+        }
     }
 
     func testAddressesTyped() {
@@ -424,6 +451,102 @@ final class BrowserPanelModelTests: XCTestCase {
         XCTAssertEqual(pageURL(panel), Self.allowed + "/else")
     }
 
+    /// Reload on the blocked page that carries the offer: the same offer, from the same page.
+    func testReloadKeepsWhoSentTheOwner() async throws {
+        let (browser, panel) = try await offered()
+        try await browser.settleBlocked(Self.signin)
+        let shows = browser.instance.facts.shows
+        panel.reload()
+        await eventually("the blocked page came again") { browser.instance.facts.shows > shows }
+        XCTAssertEqual(panel.state, .signinPrompt(from: "allowed.example.com", host: Self.signin))
+    }
+
+    /// The owner gave the browser back while Allow was under way: the host is allowed, and
+    /// nothing loads in the agent's turn.
+    func testAllowLoadsNothingOnceTheAgentHasTheWheel() async throws {
+        let gate = BrowserGate()
+        let (browser, panel) = try await offered { _ in await gate.pass() }
+        try await browser.settleBlocked(Self.signin)
+        let allowing = try XCTUnwrap(panel.allow())
+        panel.giveBack()
+        try await browser.settleBlocked(Self.signin)
+        let begun = browser.instance.facts.shows
+        gate.open()
+        await allowing.value
+        try await browser.settleBlocked(Self.signin)
+        XCTAssertEqual(browser.instance.facts.shows, begun, "the page was loaded again in the agent's turn")
+        XCTAssertEqual(try browser.boundary.signinHosts, [Self.signin])
+        XCTAssertEqual(panel.status, .agent)
+        XCTAssertEqual(panel.state, .blocked(Self.signin), "he answered the offer")
+        browser.assertNotContacted(Self.signin)
+    }
+
+    /// The same with Done, which gives the browser back as well.
+    func testAllowLoadsNothingAfterDone() async throws {
+        let gate = BrowserGate()
+        let (browser, panel) = try await fixture { _ in await gate.pass() }
+        browser.proxy.serve("allowed.example.com/", .html("Sign in"))
+        let answer = try await browser.command("login_open", ["host": "allowed.example.com", "ref": "ask:1"])
+        XCTAssertNil(answer.error)
+        await browser.shown(Self.allowed + "/")
+        browser.proxy.serve("allowed.example.com/r", .redirect("http://\(Self.signin)/sso"))
+        XCTAssertTrue(panel.go(to: Self.allowed + "/r"))
+        await eventually("the offer is there") { panel.state == .signinPrompt(from: "allowed.example.com", host: Self.signin) }
+        try await browser.settleBlocked(Self.signin)
+        let allowing = try XCTUnwrap(panel.allow())
+        await panel.signinDone()?.value
+        try await browser.settleBlocked(Self.signin)
+        let begun = browser.instance.facts.shows
+        gate.open()
+        await allowing.value
+        try await browser.settleBlocked(Self.signin)
+        XCTAssertEqual(browser.instance.facts.shows, begun, "the page was loaded again in the agent's turn")
+        XCTAssertEqual(panel.state, .blocked(Self.signin))
+        browser.assertNotContacted(Self.signin)
+    }
+
+    /// The owner followed a link of the page while Allow waited: that counts as going
+    /// elsewhere as much as the panel's own buttons do.
+    func testAllowDoesNotTakeTheOwnerBackFromALink() async throws {
+        for isWindow in [false, true] {
+            let gate = BrowserGate()
+            let (browser, panel) = try await fixture { _ in await gate.pass() }
+            try await browser.open(html: "One", at: "/one")
+            browser.proxy.serve("\(Self.signin)/sso", .html("Sign in"))
+            browser.proxy.serve("allowed.example.com/else", .html("Elsewhere"))
+            panel.takeOver()
+            // The page stays behind an offer for a new window.
+            try browser.boundary.ownerGestureAt = browser.space.now
+            try await browser.popup("http://\(Self.signin)/sso")
+            await eventually("the offer is there") { panel.state == .signinPrompt(from: "allowed.example.com", host: Self.signin) }
+            let allowing = try XCTUnwrap(panel.allow())
+            try browser.boundary.ownerGestureAt = browser.space.now
+            if isWindow { try await browser.popup("/else") } else { try await browser.run("location.href = '/else'") }
+            await browser.shown(Self.allowed + "/else")
+            gate.open()
+            await allowing.value
+            try await browser.settle()
+            XCTAssertEqual(pageURL(panel), Self.allowed + "/else")
+        }
+    }
+
+    /// A sign-in waits for the owner before its page is there: the chip leads to it.
+    func testChipOfASigninWithoutAPage() async throws {
+        let (browser, panel) = try await fixture()
+        browser.proxy.serve("allowed.example.com/", .init(body: "Sign in", held: true))
+        let answer = try await browser.command("login_open", ["host": "allowed.example.com", "ref": "ask:1"])
+        XCTAssertNil(answer.error)
+        XCTAssertFalse(panel.hasPage)
+        XCTAssertFalse(panel.isOpen)
+        XCTAssertEqual(BrowserChip.text(for: panel), "🌐 sign-in · allowed.example.com — open")
+        browser.proxy.release()
+    }
+
+    func testBlockedPageSaysWhatMayOpen() {
+        let page = BrowserBoundary.blockedPage("other.example.net")
+        XCTAssertTrue(page.contains("This browser opens only the sites you allowed, and this one is not among them."), page)
+    }
+
     /// The row of a sign-in and both its ends.
     func testSigninRowDoneAndCancel() async throws {
         for isDone in [true, false] {
@@ -448,8 +571,8 @@ final class BrowserPanelModelTests: XCTestCase {
 
 private extension BoundaryFixture {
     /// The blocked page is there and nothing more comes.
-    func settleBlocked(line: UInt = #line) async throws {
-        try await assertBlocked(line: line)
+    func settleBlocked(_ host: String = other, line: UInt = #line) async throws {
+        try await assertBlocked(host, line: line)
         try await Task.sleep(for: .milliseconds(200))
     }
 }

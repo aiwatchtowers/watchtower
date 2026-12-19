@@ -25,6 +25,13 @@ final class ProjectSetupBrowserSectionTests: XCTestCase {
         var errorDescription: String? { "database is locked" }
     }
 
+    func testChatCaptionTellsWhoseSwitchCounts() {
+        XCTAssertEqual(
+            ChatBrowserSettingsSection.caption,
+            "Chats can open sites you allow, in a Browser panel beside the chat. Workbench sessions follow their workbench's switch instead."
+        )
+    }
+
     /// A CLI that writes what it is told to, as `watchtower browser` does.
     private func writingRunner() throws -> FakeCLIRunner {
         let runner = FakeCLIRunner()

@@ -28,7 +28,7 @@ struct ChatBrowserSettingsSection: View {
 
     static let title = "Agent browser in chats"
     static let caption = "Chats can open sites you allow, in a Browser panel beside the chat. "
-        + "A chat that works in a workbench follows that workbench's switch instead."
+        + "Workbench sessions follow their workbench's switch instead."
 
     var body: some View {
         Section {

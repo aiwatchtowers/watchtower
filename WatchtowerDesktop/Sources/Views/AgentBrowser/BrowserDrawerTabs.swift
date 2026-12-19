@@ -46,6 +46,7 @@ struct BrowserDrawerTabs<Asks: View>: View {
             }
         }
         .detailBackground()
+        .environment(\.askDrawerExpansion, OwnerAskDrawerExpansion(asks: vm.asks, browser: browser, hasAsk: hasAsk))
         .onChange(of: browser.isInFront, initial: true) { _, isInFront in
             guard isInFront, let project = session?.projectID else { return }
             vm.asks.setDrawerKeysActive(false, projectID: project)

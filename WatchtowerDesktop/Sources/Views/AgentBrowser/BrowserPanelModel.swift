@@ -18,7 +18,8 @@ final class BrowserPanelModel {
         case page(url: URL, title: String)
         /// The blocked page is there, for this host.
         case blocked(String)
-        /// The page of `from` sends the owner on to a host he did not allow.
+        /// The page of `from` sends the owner on to a host he did not allow; empty when he
+        /// typed the address himself.
         case signinPrompt(from: String, host: String)
     }
 
@@ -28,8 +29,18 @@ final class BrowserPanelModel {
         case signin(String)
     }
 
+    /// How the panel of a session opens on the first page, by itself.
+    enum Opening { case no, behind, inFront }
+
     let key: BrowserKey
     private let host: BrowserHost
+    /// Where a session is now. Without it (a chat) the panel always opens, in front.
+    @ObservationIgnored var opening: (@MainActor () -> Opening)?
+    /// Answers what the owner was asked the sign-in with: `ref` and the end he chose.
+    /// Nil when that is settled, else why it is still open.
+    @ObservationIgnored var answer: (@MainActor (_ ref: String, _ end: BrowserSignin.State) async -> String?)?
+    /// The panel closed, by the owner or with its browser.
+    @ObservationIgnored var onClose: (@MainActor () -> Void)?
 
     /// The panel is there: the owner opened it or it opened by itself.
     private(set) var isOpen = false
@@ -37,6 +48,8 @@ final class BrowserPanelModel {
     private(set) var autoOpened = false
     /// Of the tabs it shares its place with, the browser's is in front.
     private(set) var isInFront = false
+    /// The owner made the panel cover the session beside it.
+    private(set) var isExpanded = false
     /// Why there is no browser any more, when that was nobody's wish.
     private(set) var notice: String?
     private(set) var isAllowing = false
@@ -48,13 +61,28 @@ final class BrowserPanelModel {
     /// How the grant got its cookies: the grant and the column's value.
     private var cookies: (grant: Int64, source: String)?
 
-    /// The owner's own address was refused: he sees the blocked page, no offer.
-    @ObservationIgnored private var isOwnAddress = false
+    /// What the panel itself is loading, until its address is refused or let through.
+    @ObservationIgnored private var asking = Asking.nothing
+    /// Nothing happened before the panel was there that it could have missed.
+    @ObservationIgnored private var isFollowing = false
     @ObservationIgnored private var isStopping = false
     /// How often the owner went to another page: an Allow that took its time does
     /// not take him back.
     @ObservationIgnored private var moves = 0
     @ObservationIgnored private var following: Task<Void, Never>?
+
+    /// Whom the refusal of an address is about: whether the owner is offered to allow it,
+    /// and which page sent him there.
+    private enum Asking {
+        /// A page sends him: it is named.
+        case nothing
+        /// He typed it.
+        case typed
+        /// The page with an offer once more, which came from this one.
+        case again(from: String)
+        /// An address he was refused or never chose: the blocked page says it all.
+        case noOffer
+    }
 
     private struct Offer: Equatable {
         let from: String
@@ -63,11 +91,13 @@ final class BrowserPanelModel {
         let shows: Int
     }
 
-    init(key: BrowserKey, host: BrowserHost) {
+    init(key: BrowserKey, host: BrowserHost, opening: (@MainActor () -> Opening)? = nil) {
         self.key = key
         self.host = host
+        self.opening = opening
         let changes = host.instancesChanged
         sync()
+        isFollowing = true
         following = Task { [weak self] in
             for await _ in changes {
                 guard let self else { return }
@@ -175,12 +205,21 @@ final class BrowserPanelModel {
     func open() { (isOpen, isInFront) = (true, true) }
 
     /// The owner closed the panel. The browser goes on and the chip stays.
-    func close() { (isOpen, isInFront) = (false, false) }
+    func close() {
+        (isOpen, isInFront, isExpanded) = (false, false, false)
+        onClose?()
+    }
 
     /// Another tab of the same place is in front now.
     func showBehind() { isInFront = false }
 
     func bringToFront() { isInFront = isOpen }
+
+    func setExpanded(_ expanded: Bool) { isExpanded = expanded && isOpen }
+
+    /// The asks of the same place changed. A new one takes nothing from the owner: its tab
+    /// tells. With the last one closed the browser is what is left.
+    func asksChanged(hasAsk: Bool) { if !hasAsk { bringToFront() } }
 
     // MARK: - Moving
 
@@ -190,7 +229,7 @@ final class BrowserPanelModel {
         guard canNavigate, let browser, let boundary, let url = Self.address(from: text) else { return false }
         moves += 1
         browser.wheel.takeOver()
-        load(url, boundary, isOwnAddress: true)
+        load(url, boundary, asking: .typed)
         return true
     }
 
@@ -212,18 +251,18 @@ final class BrowserPanelModel {
     /// that came from a sent form is asked for without the form.
     func reload() {
         guard let browser, let boundary, let url = address else { return }
-        // The page that offers a host offers it again.
-        let offers = standingOffer != nil
+        // The page that offers a host offers it again, in the same words.
+        let asking = standingOffer.map { Asking.again(from: $0.from) } ?? .noOffer
         moves += 1
         browser.wheel.takeOver()
-        load(url, boundary, isOwnAddress: !offers)
+        load(url, boundary, asking: asking)
     }
 
-    private func load(_ url: URL, _ boundary: BrowserBoundary, isOwnAddress: Bool) {
+    private func load(_ url: URL, _ boundary: BrowserBoundary, asking: Asking) {
         signinFailure = nil
         // The refusal of an address comes before `load` returns; a redirect's later.
-        self.isOwnAddress = isOwnAddress
-        defer { self.isOwnAddress = false }
+        self.asking = asking
+        defer { self.asking = .nothing }
         boundary.load(url, for: .owner)
     }
 
@@ -270,15 +309,19 @@ final class BrowserPanelModel {
         guard !isAllowing, let offer = standingOffer, let browser, let boundary else { return nil }
         (isAllowing, allowFailure) = (true, nil)
         browser.wheel.takeOver()
-        let moves = moves
+        let (moves, followed) = (moves, boundary.ownerMoves)
         return Task {
             do {
                 try await boundary.allowSignin(host: offer.host)
                 // Another browser, or none, is nothing this answer was about.
                 guard self.browser === browser else { return }
                 isAllowing = false
-                guard self.moves == moves, let url = boundary.offeredURL(offer.host) else { return }
+                let url = boundary.offeredURL(offer.host)
                 if self.offer == offer { self.offer = nil }
+                // He went elsewhere meanwhile, by the panel or in the page, or the agent has
+                // the wheel again: the host is allowed, and nothing loads by itself.
+                guard let url, self.moves == moves, boundary.ownerMoves == followed,
+                      boundary.ownerHolds || boundary.signinOpen else { return }
                 // The engine may have gone on there by itself.
                 guard !boundary.isComing(to: url) else { return }
                 boundary.load(url, for: .owner)
@@ -303,7 +346,7 @@ final class BrowserPanelModel {
               let url = host.commands.signinAddress(name) else { return }
         moves += 1
         browser.wheel.takeOver()
-        load(url, boundary, isOwnAddress: true)
+        load(url, boundary, asking: .noOffer)
     }
 
     @discardableResult
@@ -312,17 +355,33 @@ final class BrowserPanelModel {
     @discardableResult
     func signinCancel() -> Task<Void, Never>? { endSignin(.cancelled) }
 
+    /// First the sign-in ends, then its question is answered: the agent that the answer
+    /// wakes finds the hosts closed. A sign-in that did not close answers nothing.
     private func endSignin(_ end: BrowserSignin.State) -> Task<Void, Never>? {
-        guard let browser else { return nil }
+        guard let browser, let signin = browser.signin, signin.state == .open else { return nil }
         signinFailure = nil
         return Task {
+            // Pressed twice, or the CLI ended it first.
+            guard browser.signin == signin else { return }
+            let question = Self.question(of: signin)
             do {
                 try await browser.endSignin(end)
             } catch {
                 guard self.browser === browser else { return }
-                signinFailure = "The sign-in did not close: \(BrowserHost.failure(error).message)"
+                signinFailure = "The sign-in did not close: \(Self.unended(BrowserHost.failure(error).message)). "
+                    + "The agent was not told; \(question) is still open."
+                return
             }
+            guard let reason = await answer?(signin.ref, end), self.browser === browser else { return }
+            signinFailure = "The sign-in is over, but \(question) is still open: \(Self.unended(reason)). Answer \(question) to tell the agent."
         }
+    }
+
+    private static func unended(_ text: String) -> Substring { text.hasSuffix(".") ? text.dropLast() : text[...] }
+
+    /// What the owner was asked the sign-in with, as he finds it.
+    private static func question(of signin: BrowserSignin) -> String {
+        signin.ref.hasPrefix("ask:") ? "ask #" + signin.ref.dropFirst("ask:".count) : "the card \u{201C}Sign in to \(signin.host)\u{201D}"
     }
 
     // MARK: - Following the engine
@@ -349,14 +408,23 @@ final class BrowserPanelModel {
 
     private func follow(_ browser: BrowserInstance) {
         (browser.boundary as? BrowserBoundary)?.onOwnerOffGrant = { [weak self, weak browser] from, host in
-            guard let self, let browser, self.instance === browser, !isOwnAddress else { return }
+            guard let self, let browser, self.instance === browser else { return }
+            let sender: String
+            switch asking {
+            case .nothing: sender = from
+            case .typed: sender = ""
+            case let .again(from): sender = from
+            case .noOffer: return
+            }
             allowFailure = nil
-            offer = Offer(from: from, host: host, shows: browser.facts.shows)
+            offer = Offer(from: sender, host: host, shows: browser.facts.shows)
         }
         openOnFirstPage(of: browser)
     }
 
-    /// The panel opens by itself on the first page the agent opened, once for a browser.
+    /// The panel opens by itself on the first page the agent opened, once for a browser, and
+    /// for a session only where a new ask would open then. That moment passes: a panel that
+    /// had no place, or was not there yet, waits for the owner's click on the chip.
     private func openOnFirstPage(of browser: BrowserInstance) {
         guard instance === browser, !autoOpened else { return }
         let hasOpened = withObservationTracking {
@@ -370,7 +438,13 @@ final class BrowserPanelModel {
         }
         guard hasOpened else { return }
         autoOpened = true
-        open()
+        guard let opening else { return open() }
+        guard isFollowing, !isOpen else { return }
+        switch opening() {
+        case .no: break
+        case .behind: isOpen = true
+        case .inFront: open()
+        }
     }
 
     private func readCookies() {

@@ -1,5 +1,6 @@
 import ChatUI
 import ChatWire
+import GRDB
 import WatchtowerChatText
 import SwiftUI
 import ViewInspector
@@ -21,11 +22,11 @@ final class ChatInspectorBrowserTests: XCTestCase {
         (made, chats) = ([], [])
     }
 
-    private func fixture() async throws -> (browser: BoundaryFixture, chat: ChatViewModel, id: Int64) {
+    private func fixture(_ runner: FakeCLIRunner = FakeCLIRunner()) async throws -> (browser: BoundaryFixture, chat: ChatViewModel, id: Int64) {
         let browser = try await BoundaryFixture(chat: true)
         made.append(browser)
         guard case let .chat(id) = browser.key else { throw BrowserWire.Failure(.failed, "no chat") }
-        let chat = ChatViewModel(client: RecordingChatClient(), dbPool: browser.space.pool, cliRunner: FakeCLIRunner())
+        let chat = ChatViewModel(client: RecordingChatClient(), dbPool: browser.space.pool, cliRunner: runner)
         chats.append(chat)
         chat.browserPanels = BrowserPanelCenter(host: browser.host)
         chat.select(conversationID: id)
@@ -83,6 +84,99 @@ final class ChatInspectorBrowserTests: XCTestCase {
         await eventually("the panel closed") { chat.inspectorMode == nil }
         XCTAssertFalse(chat.isInspectorExpanded)
         XCTAssertFalse(chat.showsInspectorColumn)
+    }
+
+    /// The browser was the only panel, and expanded: the next panel opens beside the conversation.
+    func testNextPanelIsNotExpandedAfterTheBrowserWent() async throws {
+        let (browser, chat, _) = try await fixture()
+        try await browser.open(html: "One")
+        await eventually("the panel opened") { chat.inspectorMode == .browser }
+        chat.toggleInspectorExpanded()
+        try browser.space.execute("INSERT INTO agent_browser_settings (id, chats) VALUES (1, 0)")
+        await browser.host.recheck()
+        await eventually("the panel closed") { chat.inspectorMode == nil }
+        chat.openSources(messageID: 1, sources: sources)
+        XCTAssertEqual(chat.inspectorMode, .sources)
+        XCTAssertFalse(chat.isInspectorExpanded)
+    }
+
+    // MARK: - The answer to a sign-in card
+
+    private static let doneArguments = #"{"hosts":["allowed.example.com"],"instance_key":"chat:ID"}"#
+
+    /// A chat whose agent waits with a card of `tool` for the sign-in that is open.
+    private func signIn(
+        _ runner: FakeCLIRunner, tool: String = "browser_signin"
+    ) async throws -> (browser: BoundaryFixture, panel: BrowserPanelModel, card: Int64, args: String) {
+        let (browser, chat, id) = try await fixture(runner)
+        let args = Self.doneArguments.replacingOccurrences(of: "ID", with: "\(id)")
+        let card = try await browser.space.pool.write {
+            try TestDatabase.insertAgentAction($0, tool: tool, argsJSON: args, conversationID: id, turnID: "t1")
+        }
+        browser.host.commands.signinAddress = { URL(string: "http://\($0)/") }
+        browser.proxy.serve("allowed.example.com/", .html("Sign in"))
+        let panel = try XCTUnwrap(chat.browserPanel)
+        let answer = try await browser.command("login_open", ["host": "allowed.example.com", "ref": "action:\(card)"])
+        XCTAssertNil(answer.error)
+        await browser.shown("http://allowed.example.com/")
+        return (browser, panel, card, args)
+    }
+
+    /// A CLI that settles the card as `watchtower actions` does.
+    private func settling(_ pool: @escaping @Sendable () -> DatabasePool?) -> FakeCLIRunner {
+        let runner = FakeCLIRunner(stdout: Data(#"{"ok":true,"applied_ok":true}"#.utf8))
+        runner.onRun = { args in
+            guard args.count > 2, args[0] == "actions", let id = Int64(args[2]) else { return }
+            let status = args[1] == "approve" ? "applied" : "rejected"
+            try? await pool()?.write { try $0.execute(sql: "UPDATE agent_actions SET status = ? WHERE id = ?", arguments: [status, id]) }
+        }
+        return runner
+    }
+
+    /// Done and Cancel send what the card's own buttons send.
+    func testDoneAndCancelAnswerTheCard() async throws {
+        for isDone in [true, false] {
+            let pool = PoolBox()
+            let runner = settling { pool.value }
+            let (browser, panel, card, args) = try await signIn(runner)
+            pool.value = browser.space.pool
+            await (isDone ? panel.signinDone() : panel.signinCancel())?.value
+            XCTAssertEqual(browser.instance.signin?.state, isDone ? .done : .cancelled)
+            let patch = #"{"answer":{"answers":[{"id":"signin","labels":["Done"],"other":""}]}}"#
+            XCTAssertEqual(runner.invocations.filter { $0.first == "actions" }, [isDone
+                ? ["actions", "approve", "\(card)", "--args-sha256", AgentActionFeed.argsSHA256(args), "--patch", patch, "--json"]
+                : ["actions", "reject", "\(card)", "--json"]])
+            XCTAssertNil(panel.problem)
+        }
+    }
+
+    /// Answered on the phone, or withdrawn: nothing is sent and nothing is said.
+    func testASettledCardIsLeftAlone() async throws {
+        let runner = FakeCLIRunner()
+        let (browser, panel, card, _) = try await signIn(runner)
+        try browser.space.execute("UPDATE agent_actions SET status = 'applied' WHERE id = \(card)")
+        await panel.signinDone()?.value
+        XCTAssertEqual(runner.invocations.filter { $0.first == "actions" }, [])
+        XCTAssertNil(panel.problem)
+    }
+
+    func testAFailedCardAnswerIsTold() async throws {
+        let runner = FakeCLIRunner()
+        let (browser, panel, card, _) = try await signIn(runner)
+        runner.shouldThrow = CLIRunnerError.binaryNotFound
+        await panel.signinDone()?.value
+        XCTAssertEqual(browser.instance.signin?.state, .done)
+        XCTAssertEqual(try browser.space.string("SELECT status FROM agent_actions WHERE id = \(card)"), "pending")
+        let problem = try XCTUnwrap(panel.problem)
+        XCTAssertTrue(problem.contains("the card") && problem.contains("allowed.example.com"), problem)
+    }
+
+    func testAnotherCardIsNotAnswered() async throws {
+        let runner = FakeCLIRunner()
+        let (_, panel, _, _) = try await signIn(runner, tool: "create_target")
+        await panel.signinDone()?.value
+        XCTAssertEqual(runner.invocations.filter { $0.first == "actions" }, [])
+        XCTAssertNotNil(panel.problem)
     }
 
     /// No host in this app: nothing of the browser in the chat.
@@ -146,3 +240,6 @@ final class ChatInspectorBrowserTests: XCTestCase {
         XCTAssertEqual(opened, [7])
     }
 }
+
+/// The workspace's database, known only once the chat that needs the CLI is made.
+private final class PoolBox: @unchecked Sendable { var value: DatabasePool? }

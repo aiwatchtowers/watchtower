@@ -638,7 +638,7 @@ struct SessionChatView: View {
             }
         }
         ForEach(openAsks) { ask in
-            WorkchatAskCard(ask: ask) { vm.asks.openDrawer(ask) }
+            WorkchatAskCard(ask: ask) { vm.openAskDrawer(ask) }
                 .id("ask-\(ask.id)")
         }
     }

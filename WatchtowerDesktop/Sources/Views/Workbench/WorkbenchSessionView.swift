@@ -554,6 +554,12 @@ enum TerminalHostAttachment {
         }
     }
 
+    /// The terminal of `window` gives up the keyboard when it has it; a field keeps its caret.
+    @MainActor
+    static func releaseKeyboard(in window: NSWindow?) {
+        if terminalHasFocus(in: window) { window?.makeFirstResponder(nil) }
+    }
+
     /// Whether the keyboard is in a session's terminal (a view inside a
     /// `TerminalContainerView`) of `window`.
     @MainActor

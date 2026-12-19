@@ -104,7 +104,7 @@ struct OwnerAskDrawerHost<Workspace: View>: View {
         GeometryReader { geometry in
             let frames = OwnerAskDrawerLayout.frames(
                 total: geometry.size.width, drawerWidth: CGFloat(liveWidth ?? asks.drawerWidth),
-                hasDrawer: hasAsk || openBrowser != nil, expanded: asks.drawerExpanded
+                hasDrawer: hasAsk || openBrowser != nil, expanded: OwnerAskDrawerExpansion(asks: asks, browser: browser, hasAsk: hasAsk).isExpanded
             )
             let expanded = frames.covers
             ZStack(alignment: .topLeading) {
@@ -142,18 +142,10 @@ struct OwnerAskDrawerHost<Workspace: View>: View {
                 }
             }
         }
-        // What the owner, or a new ask, just opened comes in front; with the last ask
-        // closed the browser does.
-        .onChange(of: ask?.id) { _, id in asksChanged(hasAsk: id != nil || closedList != nil) }
-        .onChange(of: closedList) { _, list in asksChanged(hasAsk: list != nil || ask != nil) }
-        // The next ask must not open expanded because the browser was.
-        .onChange(of: browser?.isOpen) { _, isOpen in
-            if isOpen != true, !hasAsk { asks.drawerExpanded = false }
-        }
-    }
-
-    private func asksChanged(hasAsk: Bool) {
-        if hasAsk { browser?.showBehind() } else { browser?.bringToFront() }
+        // What is in front stays there when an ask comes; the browser comes forward when
+        // the last one closes. An ask the owner opened himself is shown by `openAskDrawer`.
+        .onChange(of: ask?.id) { _, id in browser?.asksChanged(hasAsk: id != nil || closedList != nil) }
+        .onChange(of: closedList) { _, list in browser?.asksChanged(hasAsk: list != nil || ask != nil) }
     }
 
     @ViewBuilder private var asksPane: some View {
@@ -180,6 +172,7 @@ struct OwnerAskDrawer: View {
     /// Its embedded chats run a spec review's Discuss threads, so a reply
     /// outlives the drawer; nil (a host without the app state): no threads.
     @Environment(AppState.self) private var appState: AppState?
+    @Environment(\.askDrawerExpansion) private var sharedExpansion
     @State private var scrollTarget: DocumentScrollTarget?
     @State private var showingDiff = false
     @State private var topHeight: CGFloat = 0
@@ -250,7 +243,7 @@ struct OwnerAskDrawer: View {
                         return keys.press(press)
                     },
                     onMouseDown: { [asks, projectID = ask.projectID] inside in asks.setDrawerKeysActive(inside, projectID: projectID) },
-                    resizeEdge: asks.drawerExpanded ? 0 : PanelResizeHandle.thickness,
+                    resizeEdge: (sharedExpansion?.isExpanded ?? asks.drawerExpanded) ? 0 : PanelResizeHandle.thickness,
                     // Back to a closed list keeps the keyboard in the drawer (#1713).
                     canHandBack: { [asks, projectID = ask.projectID] in asks.drawerIsEmpty(projectID: projectID) },
                     loan: asks.keyboardLoan(projectID: ask.projectID),

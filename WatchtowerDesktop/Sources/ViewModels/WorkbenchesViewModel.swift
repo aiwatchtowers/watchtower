@@ -170,6 +170,8 @@ final class WorkbenchesViewModel {
     }
     /// The agent browser's panels (#3215), one per session.
     @ObservationIgnored var browserPanels = AgentBrowserHome.panels
+    /// Takes the keyboard from a terminal that a panel is about to cover.
+    @ObservationIgnored var releaseTerminalKeyboard: @MainActor () -> Void = { TerminalHostAttachment.releaseKeyboard(in: NSApp.keyWindow) }
     /// Each workbench's **Agent browser** switch: a write in flight outlives the screen.
     @ObservationIgnored private var browserSwitches: [Int64: BrowserSwitchModel] = [:]
 

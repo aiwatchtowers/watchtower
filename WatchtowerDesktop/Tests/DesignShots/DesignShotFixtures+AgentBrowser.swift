@@ -41,6 +41,7 @@ enum AgentBrowserShotFixtures {
             DesignShot(name: "agent-browser-5-start", prepare: { try await start() }, size: drawer),
             DesignShot(name: "agent-browser-6-strip", prepare: { try await strips() }, size: NSSize(width: 760, height: 0)),
             DesignShot(name: "agent-browser-7-signin-prompt", prepare: { try await prompt() }, size: drawer),
+            DesignShot(name: "agent-browser-7-typed-address", prepare: { try await typed() }, size: drawer),
             DesignShot(name: "agent-browser-8-blocked", prepare: { try await blocked() }, size: drawer),
             DesignShot(name: "agent-browser-9-chat-inspector", prepare: { try await inspector() }, size: drawer),
             DesignShot(name: "agent-browser-11-chats-switch", prepare: { try await switches(chats: true) },
@@ -76,8 +77,10 @@ enum AgentBrowserShotFixtures {
         let project = try await browser.space.pool.read {
             try Workbench.fetchOne($0, sql: "SELECT * FROM projects WHERE id = ?", arguments: [id])
         }
-        return Bench(browser: browser, vm: vm, panel: try XCTUnwrap(vm.browserPanel(browser.space.session, projectID: id)),
-                     project: try XCTUnwrap(project))
+        let panel = try XCTUnwrap(vm.browserPanel(browser.space.session, projectID: id))
+        // Nobody sees this session, so its panel does not open by itself.
+        panel.open()
+        return Bench(browser: browser, vm: vm, panel: panel, project: try XCTUnwrap(project))
     }
 
     /// Any window is as good as one in sight, and none is made.
@@ -93,7 +96,7 @@ enum AgentBrowserShotFixtures {
     private static func agent() async throws -> AnyView {
         let bench = try await bench()
         try await bench.browser.open(html: invoices, at: "/invoices?from=2026-11-01&to=2026-11-30")
-        await settle { bench.panel.isOpen && bench.panel.grantLine?.hasSuffix("saved logins") == true }
+        await settle { bench.panel.hasPage && bench.panel.grantLine?.hasSuffix("saved logins") == true }
         let size = try await drawn(panel(bench), bench.browser.view)
         bench.browser.instance.facts.didAct("click e12", at: CGPoint(x: 120, y: 92), in: size)
         return panel(bench)
@@ -102,7 +105,7 @@ enum AgentBrowserShotFixtures {
     private static func owner() async throws -> AnyView {
         let bench = try await bench()
         try await bench.browser.open(html: invoices, at: "/invoices")
-        await settle { bench.panel.isOpen }
+        await settle { bench.panel.hasPage }
         bench.panel.takeOver()
         _ = try await drawn(panel(bench), bench.browser.view)
         return panel(bench)
@@ -113,7 +116,6 @@ enum AgentBrowserShotFixtures {
         bench.browser.proxy.serve(BoundaryFixture.allowed + "/", .html(signinForm))
         let answer = try await bench.browser.command("login_open", ["host": BoundaryFixture.allowed, "ref": "ask:1"])
         XCTAssertNil(answer.error)
-        bench.panel.open()
         await settle { bench.panel.hasPage && !bench.panel.isLoading }
         let (session, project) = (bench.browser.space.session, bench.project.id)
         _ = try await bench.browser.space.pool.write { try TestDatabase.insertOwnerAsk($0, projectID: project, sessionID: session) }
@@ -132,19 +134,33 @@ enum AgentBrowserShotFixtures {
         return panel(bench)
     }
 
+    /// An address the owner typed, which he did not allow yet.
+    private static func typed() async throws -> AnyView {
+        let bench = try await typedAddress()
+        _ = try await drawn(panel(bench), bench.browser.view)
+        return panel(bench)
+    }
+
+    /// The same after "Not now".
     private static func blocked() async throws -> AnyView {
+        let bench = try await typedAddress()
+        bench.panel.notNow()
+        await settle { bench.panel.state == .blocked("other.example.net") }
+        _ = try await drawn(panel(bench), bench.browser.view)
+        return panel(bench)
+    }
+
+    private static func typedAddress() async throws -> Bench {
         let bench = try await bench()
         try await bench.browser.open(html: invoices, at: "/invoices")
         XCTAssertTrue(bench.panel.go(to: "http://other.example.net/report"))
-        await settle { bench.panel.state == .blocked("other.example.net") && !bench.panel.isLoading }
-        _ = try await drawn(panel(bench), bench.browser.view)
-        return panel(bench)
+        await settle { bench.panel.state == .signinPrompt(from: "", host: "other.example.net") && !bench.panel.isLoading }
+        return bench
     }
 
     /// The start page is a web view of the panel's own: its picture lies over it.
     private static func start() async throws -> AnyView {
         let bench = try await bench([])
-        bench.panel.open()
         let view = panel(bench)
         let frame = try await webFrame(in: view)
         let page = WKWebView(frame: NSRect(origin: .zero, size: frame.size))
@@ -160,19 +176,18 @@ enum AgentBrowserShotFixtures {
     private static func strips() async throws -> AnyView {
         let closed = try await bench()
         try await closed.browser.open(html: invoices, at: "/invoices")
-        await settle { closed.panel.isOpen }
+        await settle { closed.panel.hasPage }
         closed.panel.close()
         let open = try await bench()
         try await open.browser.open(html: invoices, at: "/invoices")
-        await settle { open.panel.isOpen }
+        await settle { open.panel.hasPage }
         let own = try await bench()
         try await own.browser.open(html: invoices, at: "/invoices")
-        await settle { own.panel.isOpen }
+        await settle { own.panel.hasPage }
         own.panel.takeOver()
         let signin = try await bench()
         signin.browser.proxy.serve(BoundaryFixture.allowed + "/", .html(signinForm))
         _ = try await signin.browser.command("login_open", ["host": BoundaryFixture.allowed, "ref": "ask:1"])
-        signin.panel.open()
         await settle { signin.panel.hasPage }
         return AnyView(
             VStack(alignment: .leading, spacing: Spacing.medium) {

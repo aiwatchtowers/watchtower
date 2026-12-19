@@ -163,7 +163,7 @@ final class ChatViewModel {
     /// The turn ids of the chat's stored messages: a proposal whose turn has none is from an interrupted turn.
     private(set) var messageTurnIDs: Set<String> = []
 
-    @ObservationIgnored private let dbPool: DatabasePool
+    @ObservationIgnored let dbPool: DatabasePool
     @ObservationIgnored private let cliRunner: CLIRunnerProtocol?
     @ObservationIgnored private let uiClock: any ChatUIClock
     /// Retry / Start on the state line: the app's start chain.
@@ -678,16 +678,20 @@ final class ChatViewModel {
     /// The agent browser of the chat on screen; nil on the landing and on a project's page.
     var browserPanel: BrowserPanelModel? {
         guard !isOnLanding, openProjectID == nil, let conversationID else { return nil }
-        return browserPanels.model(for: .chat(conversationID))
+        let panel = browserPanels.model(for: .chat(conversationID))
+        panel?.answer = { [weak self] ref, end in
+            guard let self else { return "the chat was closed" }
+            return await answerSignin(ref, end, chat: conversationID)
+        }
+        // Closed by its host as well: the next panel must not come expanded.
+        panel?.onClose = { [weak self] in self?.collapseInspectorIfClosed() }
+        return panel
     }
 
     /// What the browser's start page calls this chat.
     var browserTitle: String { title.flatMap { $0.isEmpty ? nil : $0 } ?? "New Chat" }
 
-    func closeBrowserPanel() {
-        browserPanel?.close()
-        collapseInspectorIfClosed()
-    }
+    func closeBrowserPanel() { browserPanel?.close() }
 
     func openSources(messageID: Int64, sources: [ChatSource]) {
         guard !sources.isEmpty else { return }

@@ -3,13 +3,15 @@ import SwiftUI
 import WatchtowerCore
 
 /// "browser" on a session's strip and in the chat's toolbar, while its browser has a
-/// page: the way to the panel (spec §13).
+/// page or a sign-in waits for the owner: the way to the panel (spec §13).
 struct BrowserChip: View {
     let model: BrowserPanelModel
+    /// The owner's click; the panel of a session also has a terminal to think of.
+    var open: (() -> Void)?
 
     var body: some View {
         if let text = Self.text(for: model) {
-            Button(action: model.open) {
+            Button(action: open ?? model.open) {
                 Chip(text: text, color: model.status == .agent ? .accentColor : Tone.warning)
             }
             .buttonStyle(.plain)
@@ -18,14 +20,20 @@ struct BrowserChip: View {
         }
     }
 
-    /// Nil while there is no page: nothing to open.
+    /// Nil while there is nothing to open.
     static func text(for model: BrowserPanelModel) -> String? {
-        guard model.hasPage, let status = model.status else { return nil }
+        guard let status = model.status else { return nil }
         var name = "🌐 browser"
-        if case .signin = status { name = "🌐 sign-in" }
+        var host = model.address.map(BrowserPanelModel.host(of:))
+        if case let .signin(asked) = status {
+            name = "🌐 sign-in"
+            host = host ?? asked
+        } else if !model.hasPage {
+            return nil
+        }
         if case .signinPrompt = model.state { name = "🌐 sign-in" }
         if model.isOpen { return status == .owner && name == "🌐 browser" ? name + " · you" : name }
-        guard let host = model.address.map(BrowserPanelModel.host(of:)) else { return name + " — open" }
+        guard let host else { return name + " — open" }
         return "\(name) · \(host) — open"
     }
 }

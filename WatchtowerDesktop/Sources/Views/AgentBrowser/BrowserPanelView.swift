@@ -233,12 +233,19 @@ private struct BrowserStatusRow: View {
 /// The page sends the owner to a host he did not allow: allow it for the sign-in, or not.
 private struct BrowserSigninPrompt: View {
     let model: BrowserPanelModel
+    /// Empty when the owner typed the address: no page sent him.
     let from: String
     let host: String
 
+    private var sentence: Text {
+        from.isEmpty
+            ? Text("\(Text(host).bold()) is not among the sites this browser may open.")
+            : Text("\(from) sends the sign-in to ") + Text(host).bold() + Text(", which this browser is not allowed to open.")
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.regular) {
-            (Text("\(from) sends the sign-in to ") + Text(host).bold() + Text(", which this browser is not allowed to open."))
+            sentence
                 .font(.callout)
                 .fixedSize(horizontal: false, vertical: true)
             if let failure = model.allowFailure {
