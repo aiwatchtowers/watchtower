@@ -649,6 +649,49 @@ func TestChatFeed_EscapedTextActionsAndStepsStayUnderCap(t *testing.T) {
 	}
 }
 
+// The edit cards of one answer alone are over the cap (a grapheme of a title
+// may be many bytes): they go, the answer, its steps and its actions stay.
+func TestChatEditedArtifactsStayUnderCap(t *testing.T) {
+	title := strings.Repeat("e"+strings.Repeat("\u0301", 200), 200)
+	msgs := func() []chatengine.FeedMessage {
+		m := chatengine.FeedMessage{ID: 2, Role: "assistant", Text: "Changed it.", Status: "complete",
+			Steps: []chatengine.FeedStep{{Name: "artifact_edit", Summary: "Edit"}}}
+		m.RefitParts()
+		for i := range 20 {
+			m.EditedArtifacts = append(m.EditedArtifacts, chatengine.FeedEditedArtifact{
+				Key: "k" + idStr(int64(i)), Kind: "document", Title: title, Version: 2, Passages: 1,
+			})
+		}
+		return []chatengine.FeedMessage{m}
+	}
+	check := func(b []byte, err error) map[string]any {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(b) > MaxChatFeedBytes {
+			t.Fatalf("record %d bytes, over %d", len(b), MaxChatFeedBytes)
+		}
+		rec := decode(t, b)
+		m := rec["messages"].([]any)[0].(map[string]any)
+		if m["text"] != "Changed it." || m["text_cut"] == true || len(m["steps"].([]any)) != 1 {
+			t.Fatalf("the answer was cut before its edit cards: text %v, steps %v", m["text"], m["steps"])
+		}
+		if _, ok := m["edited_artifacts"]; ok {
+			t.Error("the edit cards stayed")
+		}
+		return rec
+	}
+	in := msgs()
+	if rec := check(encodeChatFeed(chatengine.Feed{Messages: in, Actions: []chatengine.FeedAction{{ID: 7}}})); len(rec["actions"].([]any)) != 1 {
+		t.Error("an action was dropped before the edit cards")
+	}
+	if len(in[0].EditedArtifacts) != 20 {
+		t.Error("the caller's messages were changed")
+	}
+	check(encodeChatPage(chatPagePayload{Messages: msgs()}))
+}
+
 func TestChatPage_WideGraphemesStayUnderCap(t *testing.T) {
 	d := openDB(t)
 	s := chatSeed{t, d}

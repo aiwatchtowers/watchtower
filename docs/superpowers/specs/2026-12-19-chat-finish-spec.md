@@ -45,21 +45,21 @@ ALTER TABLE chat_artifacts ADD COLUMN edit_request TEXT;      -- sha256 of the l
 INSERT OR IGNORE INTO tool_trust (tool, surface, trust, updated_at) VALUES ('artifact_edit', 'main', 'execute', …);
 CREATE TRIGGER agent_actions_artifact_edit_settled
 AFTER UPDATE OF status ON agent_actions
-WHEN NEW.tool = 'artifact_edit' AND NEW.status IN ('applied','failed','rejected') AND json_valid(NEW.args_json)
+WHEN NEW.tool = 'artifact_edit' AND NEW.status IN ('applied','failed','rejected')
 BEGIN
-  UPDATE agent_actions SET args_json = json_object(
+  UPDATE agent_actions SET reason = '', args_json = CASE WHEN json_valid(NEW.args_json) THEN json_object(
     'key', json_extract(NEW.args_json, '$.key'),
     'base_version', json_extract(NEW.args_json, '$.base_version'),
-    'edit_count', COALESCE(json_array_length(NEW.args_json, '$.edits'), json_extract(NEW.args_json, '$.edit_count'), 0)
-  ) WHERE id = NEW.id;
+    'edit_count', max(COALESCE(json_array_length(NEW.args_json, '$.edits'), json_extract(NEW.args_json, '$.edit_count'), 0), 1)
+  ) ELSE NEW.args_json END WHERE id = NEW.id;
 END;
 ```
 
 Down drops the trigger, the trust row and the columns. `schema.sql`, the goldens and the Swift test schema follow the `add-migration` skill.
 
-**Why the trigger.** `agent_actions` rows are never deleted, and the arguments of an edit are chat text, possibly from a Live Slack answer (LIVE-01). While the row is pending the card needs them. Once it settles, the row keeps the key, the base version and the number of edits. A trigger covers every writer of `status` (apply, reject, dismiss, the 7-day close, `--force`) in that writer's own transaction. The row's result holds numbers only (§3).
+**Why the trigger.** `agent_actions` rows are never deleted, and the arguments of an edit are chat text, possibly from a Live Slack answer (LIVE-01). While the row is pending the card needs them. Once it settles, the row keeps the key, the base version and the number of edits (a change of the title or the attributes alone counts as one); its `reason` is emptied, because it may quote the artifact. A trigger covers every writer of `status` (apply, reject, dismiss, the 7-day close, `--force`) in that writer's own transaction. The row's result holds numbers only (§3).
 
-**A row left behind.** If a process dies while it runs the edit, its row stays `approved` or `executing`, which neither the trigger nor the 7-day close touches. AGENT-05 says that only `actions apply <id> --force` reclaims an `executing` row, and that stays so: nothing here changes a status. `db.ScrubStrandedArtifactEdits(now)` only reduces the arguments of such `artifact_edit` rows, to the same three fields as the trigger, 10 minutes after `decided_at` (or `created_at` when nobody had to decide). It touches only rows with a `conversation_id`, which the always-on host's journal never ships. The daemon calls it from its own phase, `phaseArtifactEditScrub`, on every host and outside the writer-lease gate: these rows are local to their host, and `phaseApprovalSweep` runs only where the lease is held. The 10 minutes are the row's minimum age; the text goes in the next full daemon cycle.
+**A row left behind.** If a process dies while it runs the edit, its row stays `approved` or `executing`, which neither the trigger nor the 7-day close touches. AGENT-05 says that only `actions apply <id> --force` reclaims an `executing` row, and that stays so: nothing here changes a status. `db.ScrubStrandedArtifactEdits(now)` only reduces the arguments of such `artifact_edit` rows, to the same three fields as the trigger, and empties their `reason`, 10 minutes after `decided_at` (or `created_at` when nobody had to decide). It touches only rows with a `conversation_id`, which the always-on host's journal never ships. The daemon calls it from its own phase, `phaseArtifactEditScrub`, on every host and outside the writer-lease gate: these rows are local to their host, and `phaseApprovalSweep` runs only where the lease is held. The 10 minutes are the row's minimum age; the text goes in the next full daemon cycle.
 
 - The sweep does not change the result of a live edit: `Apply` has read the arguments before `Execute`.
 - An `approved` row applied by hand after the scrub has no edits left; the tool refuses it ("the text of this edit is gone; ask the chat again") and writes nothing.
@@ -110,26 +110,26 @@ One implementation, in `internal/db/chat_artifacts.go`, because `internal/tools`
 
 ## 3. Part A — the tool
 
-`internal/tools/artifact_edit.go`, `NewArtifactEdit()`. Surface `main` only; `External: false`; `NoRetry: true`; refused for a conversation with a context type, through the existing `boundConversation`.
+`internal/tools/artifact_edit.go`, `NewArtifactEdit()`. Listed on `tools.AllChatSurfaces()`, because every full chat surface mounts main's set (AGENT-04); `External: false`; `NoRetry: true`. It works in a main chat only: on another surface, or in a conversation with a context type, the call is refused before an `agent_actions` row exists ("artifacts can be edited only in a main chat"), so no owner is asked to approve an edit that would fail. `Execute` checks the context type again in its transaction. The trust seed stays `main` only. The tool's description says where it works.
 
-Input: `key` (string), `base_version` (integer ≥ 1), `edits` (0–50 of `{old_text, new_text}`, `old_text` not empty), `title` (optional), `attributes` (optional string map). Unknown fields are refused.
+Input: `key` (string), `base_version` (integer ≥ 1), `edits` (0–50 of `{old_text, new_text}`, `old_text` not empty), `title` (optional), `attributes` (optional string map). Unknown fields are refused, and so is a key given twice in one object (the registry, for every write tool): Go and the app read such JSON differently. The row stores the decoded change, not the bytes sent.
 
 ### Steps of `Execute`
 
 All in one `BEGIN IMMEDIATE` transaction. Text work is in memory on at most 1 MB, with no network or model call, so the write lock is held briefly.
 
-1. The answer: the `assistant` message of `Binding.ConversationID` with the binding's turn id. None → "the chat or the answer was deleted".
+1. The answer: the `assistant` message of `Binding.ConversationID` with the binding's turn id. None → "the chat or the answer was deleted". The proposal checks the same, so such a call leaves no row.
 2. The answer must be on the visible branch. If not → "this answer is no longer shown in the chat; ask for the edit again".
 3. The current version of `key`. None → `no saved artifact "<key>" in this chat. An artifact written in this answer can be edited only in the next one.`
-4. If the current version belongs to this answer and its `edit_request` equals the sha256 of this call's canonical arguments → `already applied as v<current>`. This catches a repeat after a crash, also when `old_text` still occurs inside the new text (an insertion).
+4. If the current version belongs to this answer and its `edit_request` equals the sha256 of this call's canonical arguments (without `reason` and empty fields) → `already applied as v<current>`. This catches a repeat after a crash, also when `old_text` still occurs inside the new text (an insertion).
 5. `base_version` must equal it. If not → `changed since v<base>, read v<current>`.
 6. Apply `edits` in order to the text, then `title` and `attributes`. Edit *i* with a number of matches *n* ≠ 1 → `edit <i>: old_text matches <n> times, must match exactly once; nothing was changed`.
-7. The text and attributes must pass the checks below and must differ from the base ("nothing to change"). More than 1,048,576 bytes → "the artifact would be larger than 1 MB".
+7. The text and attributes must pass the checks below and must differ from the base ("nothing to change"). More than 1,048,576 bytes → "the artifact would be larger than 1 MB". Each edit of step 6 is held to the same limit before its text is built.
 8. Write. **In place** if the in-place rule holds **and** the answer still runs, else a new version with `message_id` = the answer and `edited = 0`. `edit_passages` = number of edits, at least 1 when only the title or attributes changed; an in-place write adds to it. `edit_request` is written in the same statement.
 
 **The answer runs** when `chat_turn_leases` has a row for this conversation with this turn id. The message's status is not used: a stopped answer is also `partial`.
 
-Result: `{"key", "kind", "title"?, "version", "passages", "changed_lines": [[from, to], …]}`, where line numbers refer to the new text. The title is left out of the stored result when the conversation is marked Live Slack. No artifact text is returned; the model wrote the new text itself.
+Result: `{"key", "kind", "title"?, "version", "passages", "changed_lines": [[from, to], …]}`, where `passages` counts this call's edits, at least 1, and line numbers refer to the new text. The title is left out of the stored result when the conversation is marked Live Slack. No artifact text is returned; the model wrote the new text itself.
 
 **Failures wait on nobody.** Every error of `Execute` is wrapped in `tools.Permanent`, so the registry settles the row at once: failed and dismissed, with the reason. An ordinary failed row would count as waiting for the owner in the Inbox and the panel for 7 days, while the model has usually repaired the edit in the same answer (APPROVAL-01, §10). The model gets the same error text, and the chat's step and card show the reason. No card offers Retry.
 
@@ -146,7 +146,7 @@ New leaf package `internal/chatartifact` (imports only the standard library):
 | Kind | Check after an edit | Attributes that may change |
 |---|---|---|
 | `table` | parses as CSV, has a header row, and no row has more cells than the header | none |
-| `event` | `start` parses as ISO 8601 with an offset or as a day; `end`, if present, parses and is not before `start` | `start`, `end`, `attendees`, `location` |
+| `event` | `start` parses as ISO 8601 with an offset or as a day; `end`, if present, parses, is in the format of `start` (both times or both days) and is not before it | `start`, `end`, `attendees`, `location` |
 | `email` | `to` and `cc`, if present, are comma-separated addresses | `to`, `cc`, `subject` |
 | `slack` | nothing more | `channel`, `thread_ts`, `permalink` |
 | `code` | nothing more | `language` |
@@ -167,9 +167,9 @@ The approval may run in another process, so the engine is not told. While a subs
 ### Prompt
 
 - `ArtifactsContract()` becomes `ArtifactsContract(canEdit bool)`; `BuildSystemPrompt` passes true when the surface is `main` and Watchtower tools are available. False gives exactly today's text.
-- With true, the rule "To revise an artifact, emit it again in full…" becomes: for a change smaller than most of the artifact, read it with `get_chat_artifact` unless you have its current text, then call `artifact_edit`; write it again in full under the same key only for a near-total rewrite; never both for one key in one answer; when `artifact_edit` says the artifact changed, read it again and repeat. The rule on owner comments uses the same choice.
+- With true, the rule "To revise an artifact, emit it again in full…" becomes: for a change smaller than most of the artifact, read it with `get_chat_artifact` unless you know both its current text and its version, then call `artifact_edit`; write it again in full under the same key only for a near-total rewrite; never both for one key in one answer; when `artifact_edit` says the artifact changed, read it again and repeat. The rule on owner comments uses the same choice.
 - `get_chat_artifact`'s description names `artifact_edit` as the reason to read.
-- Replay: when the rendered history holds an artifact, or an edit of one, whose version is not current, the transcript ends with one line per key: `artifact "q4" is now at v5; read it with get_chat_artifact`. At most 20 lines, newest first, inside `ReplayCapChars`.
+- Replay: when the rendered history holds an artifact, or an edit of one, and no message holds the current version's whole text (an owner's edit or a version made by `artifact_edit` is not in a message's text: it holds the old fence and a receipt), the transcript ends with one line per key: `artifact "q4" is now at v5; read it with get_chat_artifact`. At most 20 lines, newest first, inside `ReplayCapChars`.
 
 ### Feed
 
@@ -433,7 +433,7 @@ Starts from `main` with #3215 in it. If what merged differs from its §9, this s
 | APPROVAL-01 (`inbox-folders.md`) | Kept, predicates unchanged. A pending edit waits like any approval. A refused one is settled, so it never waits: guard A-T17. The sweep changes no status |
 | `ChatTablesWriteGuardTests` | New tables added; no Swift write |
 | `TestAllTablesExist`, schema goldens, `TestDatabase+Schema`, revoke-purge coverage | Updated for the new tables, columns and trigger |
-| `artifacts_contract_test.go`, `system_prompt_main.golden`, `actions_contract_main.txt` and its pin test | Change on purpose (§3). The target, automation and tuning contracts must not change |
+| `artifacts_contract_test.go`, `system_prompt_main.golden` | Change on purpose (§3); `actions_contract_main.txt` and its pin test do not change. The target, automation and tuning contracts must not change |
 | Registry, `mcp/actions_test.go`, `ChatToolCatalogTests`, `approval_text_cases.json`, feature list (`internal/features/fastforward.go`) | One more tool |
 | `internal/chatstore` store and `live01` tests, `internal/kb` artifact tests | Must pass unchanged |
 | `LiveSlack01GuardTests`, `DatabaseManagerChatFloorTests` | Must pass unchanged; no Swift reader of chat text is added beyond the artifact list |

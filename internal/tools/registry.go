@@ -1038,6 +1038,10 @@ func (r *Registry) admitProposal(ctx context.Context, t *Tool, args json.RawMess
 	if err := directApplyGate(t, b); err != nil {
 		return nil, b, err
 	}
+	// Before anything decodes or rewrites the arguments.
+	if err := refuseRepeatedKeys(args); err != nil {
+		return nil, b, err
+	}
 	args, b, err = workbenchArgOf(ctx, r.db, t, args, b)
 	if err != nil {
 		return nil, b, err
@@ -1350,6 +1354,50 @@ func (t *Tool) scope(ctx context.Context, d *db.DB, args json.RawMessage, b Bind
 		return nil
 	}
 	return t.Scope(ctx, d, args, b)
+}
+
+// refuseRepeatedKeys refuses arguments where one object, at any depth, has
+// the same key twice. Go's decoder keeps the last value and the app's the
+// first, so the owner could approve one text and another would be written.
+// Text that is not JSON passes: prepareProposalArgs refuses it.
+func refuseRepeatedKeys(args json.RawMessage) error {
+	type level struct {
+		keys    map[string]bool // nil in an array
+		wantKey bool
+	}
+	var open []level
+	dec := json.NewDecoder(bytes.NewReader(args))
+	dec.UseNumber()
+	for {
+		tok, err := dec.Token()
+		if err != nil { // the end, or not JSON
+			return nil //nolint:nilerr // invalid JSON is refused by its own check
+		}
+		delim, _ := tok.(json.Delim)
+		if delim == '}' || delim == ']' {
+			open = open[:len(open)-1]
+			continue
+		}
+		if n := len(open); n > 0 && open[n-1].keys != nil {
+			top := &open[n-1]
+			if top.wantKey {
+				key, _ := tok.(string)
+				if top.keys[key] {
+					return &ValidationError{Msg: fmt.Sprintf("the key %q is given twice in one object; give each key once", key)}
+				}
+				top.keys[key] = true
+				top.wantKey = false
+				continue
+			}
+			top.wantKey = true // after this value
+		}
+		switch delim {
+		case '{':
+			open = append(open, level{keys: map[string]bool{}, wantKey: true})
+		case '[':
+			open = append(open, level{})
+		}
+	}
 }
 
 // prepareProposalArgs validates a write-tool call's arguments (JSON, schema,

@@ -86,7 +86,8 @@ public enum ActionSummaryLines {
             return BuiltinCallProposal.lines(for: action) ?? confluenceEditSummaryLines(for: action)
                 ?? waveTwoSummaryLines(for: action)
                 ?? jiraIssueWriteSummaryLines(for: action) ?? linearSummaryLines(for: action)
-                ?? slackSummaryLines(for: action) ?? watchmanSummaryLines(for: action) ?? [action.argsJSON]
+                ?? slackSummaryLines(for: action) ?? watchmanSummaryLines(for: action)
+                ?? artifactEditSummaryLines(for: action) ?? [action.argsJSON]
         }
     }
 
@@ -193,6 +194,32 @@ public enum ActionSummaryLines {
         default:
             return nil
         }
+    }
+
+    /// A change of an artifact by passages (Go `inboxfeed.artifactEditLines`): each passage's old and new text, a new
+    /// title, the attributes by name, all whole: the owner approves only what the card shows. A settled row keeps no text, only the count.
+    private static func artifactEditSummaryLines(for action: ChatAgentAction) -> [String]? {
+        guard action.tool == "artifact_edit" else { return nil }
+        let args = action.args
+        func value(_ key: String) -> String { ChatAgentAction.stringValue(args[key]) ?? "?" }
+        let head = "\(value("key")), from v\(value("base_version"))"
+        if let count = ChatAgentAction.stringValue(args["edit_count"]) {
+            return [head + (count == "1" ? ", 1 passage" : ", \(count) passages")]
+        }
+        func line(_ label: String, _ value: Any?) -> String {
+            let text = ChatAgentAction.stringValue(value) ?? ""
+            return "\(label): \(text.isEmpty ? "(removed)" : text)"
+        }
+        let edits = args["edits"] as? [Any] ?? []
+        guard let passages = edits as? [[String: Any]] else { return nil }
+        var lines = [head]
+        for passage in passages {
+            lines += [line("Old", passage["old_text"]), line("New", passage["new_text"])]
+        }
+        if let title = ChatAgentAction.stringValue(args["title"]) { lines.append(line("Title", title)) }
+        let attributes = args["attributes"] as? [String: Any] ?? [:]
+        lines += attributes.keys.sorted().map { line($0, attributes[$0]) }
+        return lines.count > 1 ? lines : nil
     }
 
     /// A Watchman write's `previous` as one line: the relay's text as is (Go's `chatengine.previousText` rendered

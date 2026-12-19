@@ -33,6 +33,8 @@ const (
 	maxResultValueBytes = 512
 	// maxLabel caps titles, names and error messages (SliceClip's 200).
 	maxLabel = 200
+	// maxEditedArtifacts caps the edited artifacts of one message.
+	maxEditedArtifacts = 20
 )
 
 // LiveTurn is a running engine turn as a reader overlays it: its text and
@@ -78,14 +80,18 @@ func ReadFeed(ctx context.Context, d *db.DB, conv, before int64, now time.Time, 
 		if err != nil {
 			return err
 		}
+		openEdits, err := openEditRowsTx(ctx, tx, conv, now)
+		if err != nil {
+			return err
+		}
 		if before > 0 {
-			out.Messages = []FeedMessage{}
+			out.Messages, out.openEdits = []FeedMessage{}, openEdits
 			if at := slices.IndexFunc(path.nodes, func(n chatNode) bool { return n.id == before }); at > 0 {
 				window := path.nodes[max(at-PageSize, 0):at]
 				if out.Messages, err = chatFeedMessagesTx(ctx, tx, path, window); err != nil {
 					return err
 				}
-				pageActions, err := chatFeedActionsTx(ctx, tx, conv, window)
+				pageActions, err := chatFeedActionsTx(ctx, tx, conv, window, now)
 				if err != nil {
 					return err
 				}
@@ -114,12 +120,12 @@ func ReadFeed(ctx context.Context, d *db.DB, conv, before int64, now time.Time, 
 		if err != nil {
 			return err
 		}
-		actions, err := chatFeedActionsTx(ctx, tx, conv, window)
+		actions, err := chatFeedActionsTx(ctx, tx, conv, window, now)
 		if err != nil {
 			return err
 		}
 		fillParts(msgs, meta, actions)
-		out = Feed{Conversation: meta, Messages: msgs, HasMore: len(window) < len(path.nodes), Artifacts: artifacts, Actions: actions}
+		out = Feed{Conversation: meta, Messages: msgs, HasMore: len(window) < len(path.nodes), Artifacts: artifacts, Actions: actions, openEdits: openEdits}
 		return nil
 	})
 	return out, err
@@ -271,6 +277,10 @@ type FeedMessage struct {
 	// Parts are the typed pieces with their fallbacks (BuildParts); the flat
 	// fields above stay for a client one version behind.
 	Parts []Part `json:"parts"`
+	// EditedArtifacts are the versions this answer made by editing a passage
+	// (artifact_edit), at most maxEditedArtifacts. Not a part; absent from
+	// an engine one version behind.
+	EditedArtifacts []FeedEditedArtifact `json:"edited_artifacts,omitempty"`
 
 	turnID string
 	// liveSince is the conversation's live_slack_since, kept so a refit
@@ -290,6 +300,16 @@ type FeedArtifact struct {
 	Version    int     `json:"version"`
 	Content    *string `json:"content,omitempty"`
 	ContentCut bool    `json:"content_cut"`
+}
+
+// FeedEditedArtifact is one artifact an answer edited: the version it made
+// and how many passages it changed (0 = the title or attributes only).
+type FeedEditedArtifact struct {
+	Key      string `json:"key"`
+	Kind     string `json:"kind"`
+	Title    string `json:"title"`
+	Version  int    `json:"version"`
+	Passages int    `json:"passages"`
 }
 
 type FeedAction struct {
@@ -317,6 +337,10 @@ type FeedAction struct {
 	// goal chat): the card's retry note names the chat by it. Optional on
 	// the wire for a client one version behind.
 	Surface string `json:"surface,omitempty"`
+	// Interrupted: an artifact_edit row still approved or executing
+	// db.StrandedArtifactEditAge after its decision — its writer is gone.
+	// Absent from an engine one version behind.
+	Interrupted bool `json:"interrupted,omitempty"`
 }
 
 type Feed struct {
@@ -325,6 +349,10 @@ type Feed struct {
 	HasMore      bool             `json:"has_more"`
 	Artifacts    []FeedArtifact   `json:"artifacts"`
 	Actions      []FeedAction     `json:"actions"`
+
+	// openEdits are the conversation's artifact_edit rows still to settle,
+	// what a subscription's reader watches (edit_rows.go); not on the wire.
+	openEdits map[int64]editRow
 }
 
 // chatFeedConversationTx is the feed's conversation meta and its leaf; ok
@@ -480,6 +508,9 @@ func chatFeedMessagesTx(ctx context.Context, tx *sql.Tx, b chatBranch, window []
 	if err := chatFeedStepsTx(ctx, tx, in, args, byID); err != nil {
 		return nil, err
 	}
+	if err := chatFeedEditedArtifactsTx(ctx, tx, in, args, byID); err != nil {
+		return nil, err
+	}
 	for _, id := range ids {
 		if m, ok := byID[id]; ok {
 			out = append(out, *m)
@@ -586,6 +617,37 @@ func chatFeedStepsTx(ctx context.Context, tx *sql.Tx, in string, args []any, byI
 	return rows.Err()
 }
 
+// chatFeedEditedArtifactsTx puts on each message the versions it made by
+// editing passages, in the order made, the first maxEditedArtifacts: not the
+// owner's own version and not one written whole. Titles and kinds are clipped
+// at maxLabel graphemes, a key over it is left out (chatFeedArtifactsTx).
+func chatFeedEditedArtifactsTx(ctx context.Context, tx *sql.Tx, in string, args []any, byID map[int64]*FeedMessage) error {
+	// By conversation first: chat_artifacts has no index on message_id.
+	//nolint:gosec // G202: in is "?,?,…" placeholders only
+	rows, err := tx.QueryContext(ctx, `SELECT message_id, artifact_key, kind, title, version, edit_passages FROM chat_artifacts
+		WHERE conversation_id IN (SELECT conversation_id FROM chat_messages WHERE id IN (`+in+`))
+		  AND message_id IN (`+in+`) AND edit_passages IS NOT NULL AND edited = 0 ORDER BY id`, slices.Concat(args, args)...)
+	if err != nil {
+		return fmt.Errorf("reading edited artifacts: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var msg int64
+		var a FeedEditedArtifact
+		if err := rows.Scan(&msg, &a.Key, &a.Kind, &a.Title, &a.Version, &a.Passages); err != nil {
+			return fmt.Errorf("reading edited artifacts: %w", err)
+		}
+		m := byID[msg]
+		if m == nil || len(m.EditedArtifacts) >= maxEditedArtifacts || uniseg.GraphemeClusterCount(a.Key) > maxLabel {
+			continue
+		}
+		a.Kind, _ = clipText(a.Kind, maxLabel)
+		a.Title, _ = clipText(a.Title, maxLabel)
+		m.EditedArtifacts = append(m.EditedArtifacts, a)
+	}
+	return rows.Err()
+}
+
 // applyLiveText puts a hub-run turn's live text and steps on its assistant
 // message.
 func applyLiveText(msgs []FeedMessage, turnID, text string, steps []chatstore.Step) {
@@ -661,7 +723,7 @@ func chatFeedArtifactsTx(ctx context.Context, tx *sql.Tx, conv int64) ([]FeedArt
 
 // chatFeedActionsTx is the agent_actions of window's turns, oldest first:
 // the pending ones the phone may answer and the decided ones it shows.
-func chatFeedActionsTx(ctx context.Context, tx *sql.Tx, conv int64, window []chatNode) ([]FeedAction, error) {
+func chatFeedActionsTx(ctx context.Context, tx *sql.Tx, conv int64, window []chatNode, now time.Time) ([]FeedAction, error) {
 	out := []FeedAction{}
 	if len(window) == 0 {
 		return out, nil
@@ -673,7 +735,7 @@ func chatFeedActionsTx(ctx context.Context, tx *sql.Tx, conv int64, window []cha
 	in, args := inList(ids)
 	//nolint:gosec // G202: in is "?,?,…" placeholders only
 	rows, err := tx.QueryContext(ctx, `SELECT id, tool, args_json, status, reason, turn_id, external, error, result_json,
-		       dismissed_at, surface
+		       dismissed_at, surface, decided_at, created_at
 		FROM agent_actions
 		WHERE conversation_id = ? AND turn_id <> ''
 		  AND turn_id IN (SELECT turn_id FROM chat_messages WHERE id IN (`+in+`))
@@ -684,11 +746,12 @@ func chatFeedActionsTx(ctx context.Context, tx *sql.Tx, conv int64, window []cha
 	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var a FeedAction
-		var argsJSON, reason, resultJSON string
+		var argsJSON, reason, resultJSON, decidedAt, createdAt string
 		if err := rows.Scan(&a.ID, &a.Tool, &argsJSON, &a.Status, &reason, &a.TurnID,
-			&a.External, &a.Error, &resultJSON, &a.DismissedAt, &a.Surface); err != nil {
+			&a.External, &a.Error, &resultJSON, &a.DismissedAt, &a.Surface, &decidedAt, &createdAt); err != nil {
 			return nil, fmt.Errorf("reading chat actions: %w", err)
 		}
+		a.Interrupted = a.Tool == tools.ArtifactEditTool && newEditRow(conv, a.Status, decidedAt, createdAt).stranded(now)
 		a.Title = actionTitle(a.Tool)
 		a.ArgsDisplay, a.ArgsComplete = argsDisplay(argsJSON)
 		a.Result = cardResult(resultJSON)

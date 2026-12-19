@@ -224,6 +224,15 @@ final class ChatAgentActionTests: XCTestCase {
         XCTAssertEqual(phone.askAgainNote, "Ask Watchman to do it again.")
     }
 
+    /// A failed artifact edit is asked of its own chat again (Go `inboxfeed.reasonNoRetryArtifact`), whatever the surface.
+    func testAskAgainNoteOfAnArtifactEditNamesTheChat() {
+        for surface in ["main", "", "watchman"] {
+            let edit = ChatAgentAction(id: 4, tool: "artifact_edit", surface: surface, status: "failed")
+            XCTAssertTrue(edit.awaitsNoRetryDismissal)
+            XCTAssertEqual(edit.askAgainNote, "Ask the chat to edit the artifact again.")
+        }
+    }
+
     /// The phone's payload carries the row's surface (Go `FeedAction.surface`): each surface's failed
     /// `message_session` names its own chat; a payload from an older engine falls back to the tool's name.
     func testPayloadSurfaceDecidesTheAskAgainNote() throws {
@@ -237,6 +246,23 @@ final class ChatAgentActionTests: XCTestCase {
         XCTAssertEqual(try note("watchman"), ChatAgentAction.askWatchmanAgainNote)
         XCTAssertEqual(try note("orchestrator"), ChatAgentAction.askAgainNote)
         XCTAssertEqual(try note(nil), ChatAgentAction.askAgainNote)
+    }
+
+    /// An edit stranded mid-apply: the part says it on every page, an older daemon's payload reads as not interrupted.
+    func testPayloadCarriesInterrupted() throws {
+        func decoded(_ tail: String) throws -> ChatApprovalPayload {
+            let json = #"{"id": 6, "tool": "artifact_edit", "status": "executing", "args_sha256": "a""# + tail + "}"
+            return try ChatWireCoder.makeDecoder().decode(ChatApprovalPayload.self, from: Data(json.utf8))
+        }
+        XCTAssertTrue(try decoded(#", "interrupted": true"#).interrupted)
+        XCTAssertFalse(try decoded("").interrupted)
+
+        func action(_ interrupted: Bool) -> ChatFeed.Action {
+            ChatFeed.Action(id: 6, tool: "artifact_edit", title: "", argsDisplay: "{}", argsSHA256: "a", status: "executing",
+                            interrupted: interrupted)
+        }
+        XCTAssertTrue(ChatApprovalPayload(action: action(true)).interrupted)
+        XCTAssertFalse(ChatApprovalPayload(action: action(false)).interrupted)
     }
 
     /// A done close on the goal chat shows its result line under the card (spec 2026-12-13 §7); a failed or

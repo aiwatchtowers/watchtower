@@ -274,6 +274,8 @@ public struct ChatFeed: Decodable, Hashable, Sendable {
         /// The typed pieces with their fallbacks (unified chat spec §5.3); nil when a Mac one version behind sent
         /// none, then `resolvedParts` builds them from the flat fields above (D22).
         public let parts: [ChatPart]?
+        /// The versions this answer made by editing a passage, at most 20; empty from an engine one version behind.
+        public let editedArtifacts: [EditedArtifact]
 
         public init(
             id: Int64,
@@ -287,7 +289,8 @@ public struct ChatFeed: Decodable, Hashable, Sendable {
             siblings: Siblings = Siblings(),
             attachments: [Attachment] = [],
             steps: [Step] = [],
-            parts: [ChatPart]? = nil
+            parts: [ChatPart]? = nil,
+            editedArtifacts: [EditedArtifact] = []
         ) {
             self.id = id
             self.role = role
@@ -301,6 +304,7 @@ public struct ChatFeed: Decodable, Hashable, Sendable {
             self.attachments = attachments
             self.steps = steps
             self.parts = parts
+            self.editedArtifacts = editedArtifacts
         }
 
         public init(from decoder: Decoder) throws {
@@ -317,10 +321,30 @@ public struct ChatFeed: Decodable, Hashable, Sendable {
             attachments = try c.decodeIfPresent([Attachment].self, forKey: .attachments) ?? []
             steps = try c.decodeIfPresent([Step].self, forKey: .steps) ?? []
             parts = try c.decodeIfPresent([ChatPart].self, forKey: .parts)
+            editedArtifacts = try c.decodeIfPresent([EditedArtifact].self, forKey: .editedArtifacts) ?? []
         }
 
         enum CodingKeys: String, CodingKey {
             case id, role, text, textCut, status, errorCode, errorMessage, createdAt, siblings, attachments, steps, parts
+            case editedArtifacts
+        }
+    }
+
+    /// An artifact an answer edited: the version it made and how many passages it changed (0 = only the title or
+    /// the attributes).
+    public struct EditedArtifact: Hashable, Sendable, Decodable {
+        public let key: String
+        public let kind: String
+        public let title: String
+        public let version: Int
+        public let passages: Int
+
+        public init(key: String, kind: String, title: String, version: Int, passages: Int) {
+            self.key = key
+            self.kind = kind
+            self.title = title
+            self.version = version
+            self.passages = passages
         }
     }
 
@@ -380,6 +404,9 @@ public struct ChatFeed: Decodable, Hashable, Sendable {
         public let dismissedAt: String
         /// The chat surface that proposed the row; "" from an engine one version behind.
         public let surface: String
+        /// An artifact edit still applying 10 minutes after its decision: its writer is gone. False from an engine
+        /// one version behind.
+        public let interrupted: Bool
 
         public init(
             id: Int64,
@@ -395,7 +422,8 @@ public struct ChatFeed: Decodable, Hashable, Sendable {
             turnID: String = "",
             argsComplete: Bool = false,
             dismissedAt: String = "",
-            surface: String = ""
+            surface: String = "",
+            interrupted: Bool = false
         ) {
             self.id = id
             self.tool = tool
@@ -411,6 +439,7 @@ public struct ChatFeed: Decodable, Hashable, Sendable {
             self.argsComplete = argsComplete
             self.dismissedAt = dismissedAt
             self.surface = surface
+            self.interrupted = interrupted
         }
 
         public init(from decoder: Decoder) throws {
@@ -429,13 +458,14 @@ public struct ChatFeed: Decodable, Hashable, Sendable {
             argsComplete = try c.decodeIfPresent(Bool.self, forKey: .argsComplete) ?? false
             dismissedAt = try c.decodeIfPresent(String.self, forKey: .dismissedAt) ?? ""
             surface = try c.decodeIfPresent(String.self, forKey: .surface) ?? ""
+            interrupted = try c.decodeIfPresent(Bool.self, forKey: .interrupted) ?? false
         }
 
         // convertFromSnakeCase maps "args_sha256" -> "argsSha256", "turn_id" -> "turnId".
         enum CodingKeys: String, CodingKey {
             case id, tool, title, argsDisplay
             case argsSHA256 = "argsSha256"
-            case status, reason, external, error, result, argsComplete, dismissedAt, surface
+            case status, reason, external, error, result, argsComplete, dismissedAt, surface, interrupted
             case turnID = "turnId"
         }
     }

@@ -157,8 +157,8 @@ public struct ChatAgentAction: Identifiable, Equatable, Sendable {
     /// Go `tools.RetiredTools`): nothing can call them, and they stay here so an old failed row shows Dismiss, not a
     /// Retry the tower refuses.
     public static let noRetryTools: Set<String> = [
-        "add_hard_limit", "answer_ask", "builtin_tool_call", "close_session", "hand_over", "message_session",
-        "move_target", "propose_inbox_route", "restart_session", "set_board_columns", "set_goal", "set_instructions",
+        "add_hard_limit", "answer_ask", "artifact_edit", "builtin_tool_call", "close_session", "hand_over",
+        "message_session", "move_target", "propose_inbox_route", "restart_session", "set_board_columns", "set_goal", "set_instructions",
         "set_project_goal", "set_watchman_setting", "start_project_session", "stop_session", "take_back", "undo",
         "watchman_agent_line", "watchman_goal_set", "watchman_instruction_set"
     ]
@@ -166,6 +166,10 @@ public struct ChatAgentAction: Identifiable, Equatable, Sendable {
     /// The Watchman chat's tools (Go `tools.SurfaceWatchman`): a goal, an instruction or an agent's line is approved
     /// word for word, so Approve shows only where the whole text does.
     public static let watchmanTools: Set<String> = ["watchman_agent_line", "watchman_goal_set", "watchman_instruction_set"]
+
+    /// The tools approved word for word: a card that cannot show the whole text offers no Approve. Watchman's, and an
+    /// edit of the owner's artifact.
+    public static let wholeTextTools: Set<String> = watchmanTools.union(["artifact_edit"])
 
     /// Go `tools.SurfaceWatchman`: the row's surface when the Watchman goal chat proposed it.
     public static let watchmanSurface = "watchman"
@@ -178,13 +182,15 @@ public struct ChatAgentAction: Identifiable, Equatable, Sendable {
 
     /// Beside Dismiss on a failed no-retry row: the chat that does it again (Go `inboxfeed.noRetryReason`). The row's
     /// surface decides (a goal chat's `message_session` is Watchman's, the console's is not); a payload from an older
-    /// tower carries none, and then the three `watchman_*` tools name Watchman.
+    /// tower carries none, and then the three `watchman_*` tools name Watchman. An artifact edit always names its chat.
     public var askAgainNote: String {
-        (surface.isEmpty ? Self.watchmanTools.contains(tool) : surface == Self.watchmanSurface)
+        if tool == "artifact_edit" { return Self.askArtifactAgainNote }
+        return (surface.isEmpty ? Self.watchmanTools.contains(tool) : surface == Self.watchmanSurface)
             ? Self.askWatchmanAgainNote : Self.askAgainNote
     }
     public static let askAgainNote = "Ask Tune to propose it again."
     public static let askWatchmanAgainNote = "Ask Watchman to do it again."
+    public static let askArtifactAgainNote = "Ask the chat to edit the artifact again."
 
     /// Go `Tool.AppliedBySession`: approve stops at `approved`, `actions
     /// apply` is refused, and once failed it waits on nobody — except an

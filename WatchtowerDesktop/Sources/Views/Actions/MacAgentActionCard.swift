@@ -221,7 +221,7 @@ extension MacAgentActionCard {
             ConnectorCallProposal.canApprove(action, sessionHolds: sessionHolds)
                 && ConnectorCallProposal(action: action) != nil
         case let .slack(slack): slack.canApprove(text: slack.text, pick: nil)
-        case .plain: !ChatAgentAction.watchmanTools.contains(action.tool)
+        case .plain: !ChatAgentAction.wholeTextTools.contains(action.tool)
         case .none: false
         }
         // A chat's built-in call takes no edits (Go refuses a patch): its row opens the card read-only instead.

@@ -352,6 +352,22 @@ final class ChatViewModelShellTests: XCTestCase {
         XCTAssertEqual(vm.messages.first?.textCut, false)
     }
 
+    /// The whole text put back changes the text alone: every other field of the message stays, its edit cards too.
+    func testTheWholeTextKeepsTheMessagesOtherFields() {
+        let edited = ChatFeed.EditedArtifact(key: "q4", kind: "document", title: "Q4 plan", version: 4, passages: 2)
+        func message(_ text: String, cut: Bool) -> ChatFeed.Message {
+            ChatFeed.Message(
+                id: 7, role: "assistant", text: text, textCut: cut, status: ChatMessageStatus.partial, errorCode: "timeout",
+                errorMessage: "Timed out", createdAt: Date(timeIntervalSince1970: 1),
+                siblings: ChatFeed.Siblings(index: 1, count: 2, ids: [7, 8]),
+                attachments: [ChatFeed.Attachment(id: 5, name: "a.txt", mime: "text/plain", size: 1)],
+                steps: [ChatFeed.Step(name: "artifact_edit", outcome: .succeeded, summary: "Edit")], editedArtifacts: [edited]
+            )
+        }
+        XCTAssertEqual(ChatViewModel.replacingText(of: message("cu", cut: true), with: "cut no more"),
+                       message("cut no more", cut: false))
+    }
+
     /// A reply writing an artifact opens the panel and feeds it the draft and the cut flag; a panel the owner closed
     /// stays closed for the rest of that turn.
     func testAStreamingArtifactOpensThePanelAndAClosedOneStaysClosed() {

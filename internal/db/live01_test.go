@@ -184,6 +184,7 @@ var displayOnlyReadersAt = map[string]string{
 	"db/chat.go:activeBranchWalk":                 "SQL fragment of the chat engine's own branch walk (activeBranchCTE, conversationBranchCTE); ids only",
 	"db/chat_artifacts.go:visibleArtifacts":       "SQL fragment of CurrentChatArtifacts and CurrentChatArtifact: which artifact versions' messages are on the visible branch; message ids only, no message text. The chat's tools and feed hand a chat its own artifacts and store nothing",
 	"db/chat_artifacts.go:MessageOnVisibleBranch": "whether a message id is on its chat's visible branch; no text",
+	"db/chat_artifacts.go:ReadChatAnswer":         "artifact_edit's answer: the chat's context_type and Live Slack mark, the answer's id and whether it runs; no text",
 	"db/chat_tree.go:ChatLeafUnderTx":             "ids only: whether a Watchman chat's leaf is still under the row a turn was composed from (branch_moved)",
 	// internal/hub chat_answer push: ids, status and the conversation title only.
 	"hub/chat_turn_watch.go:send":           "the chat_answer push reads a conversation title, never message text into a store",
@@ -299,15 +300,16 @@ var displayOnlyReadersAt = map[string]string{
 	"db/chat_search.go:chatMessageMatches": "the ⌘K search port: message hits shown on the phone",
 	// The chat engine's reads (unified chat #1822): the feed, list and page
 	// every client shows, built in memory and never stored.
-	"chatengine/list.go:chatListRows":           "the chat list (titles, states, last lines)",
-	"chatengine/feed.go:chatFeedConversationTx": "the chat feed: the conversation's meta",
-	"chatengine/feed.go:chatBranchTx":           "the chat feed: the active branch's ids",
-	"chatengine/feed.go:chatFeedMessageRowsTx":  "the chat feed: the messages shown",
-	"chatengine/feed.go:chatFeedActionsTx":      "the chat feed: the actions of the turns shown",
-	"chatengine/engine.go:clientKeyEcho":        "ids and the turn id of the row a client key started, no text",
-	"chatengine/engine.go:SelectBranch":         "the selected message's conversation id, no text",
-	"chatengine/reattach.go:heldTurnOf":         "a reattached turn's reply id, parent id and project id, no text",
-	"chatstore/resend.go:Resend":                "the owner's own turn text, resent to that turn's own session (no lasting store)",
+	"chatengine/list.go:chatListRows":              "the chat list (titles, states, last lines)",
+	"chatengine/feed.go:chatFeedConversationTx":    "the chat feed: the conversation's meta",
+	"chatengine/feed.go:chatBranchTx":              "the chat feed: the active branch's ids",
+	"chatengine/feed.go:chatFeedMessageRowsTx":     "the chat feed: the messages shown",
+	"chatengine/feed.go:chatFeedActionsTx":         "the chat feed: the actions of the turns shown",
+	"chatengine/feed.go:chatFeedEditedArtifactsTx": "the chat feed: key, kind, title, version and passage count of the versions the shown answers edited (display only); no artifact text",
+	"chatengine/engine.go:clientKeyEcho":           "ids and the turn id of the row a client key started, no text",
+	"chatengine/engine.go:SelectBranch":            "the selected message's conversation id, no text",
+	"chatengine/reattach.go:heldTurnOf":            "a reattached turn's reply id, parent id and project id, no text",
+	"chatstore/resend.go:Resend":                   "the owner's own turn text, resent to that turn's own session (no lasting store)",
 	// The engine's Mac operations (unified chat #1822 T2): project and
 	// artifact panel writes.
 	"chatengine/artifacts.go:artifactWriteTx":        "keep reads the conversation's LIVE-01 mark to refuse a marked chat; no text",

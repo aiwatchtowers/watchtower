@@ -876,7 +876,8 @@ final class ChatViewModel {
         return ChatFeed.Message(
             id: message.id, role: message.role, text: text, textCut: false, status: message.status,
             errorCode: message.errorCode, errorMessage: message.errorMessage, createdAt: message.createdAt,
-            siblings: message.siblings, attachments: message.attachments, steps: message.steps, parts: parts
+            siblings: message.siblings, attachments: message.attachments, steps: message.steps, parts: parts,
+            editedArtifacts: message.editedArtifacts
         )
     }
 }
