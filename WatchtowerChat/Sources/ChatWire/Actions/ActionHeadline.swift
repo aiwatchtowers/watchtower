@@ -20,7 +20,7 @@ public enum ActionHeadline {
             guard let tool = parts.first else { return clipped }
             return call(tool: tool, summary: parts.count > 1 ? parts[1] : "", diff: nil, home: home)
         }
-        let reason = firstLine(action.reason)
+        let reason = firstLine(AskerReason(action.reason).reason)
         if !reason.isEmpty { return reason }
         let base = title ?? ActionToolCatalog.title(for: action.tool)
         if action.tool == "remind_me", let at = action.argString("remind_at"), !at.isEmpty {
@@ -29,9 +29,9 @@ public enum ActionHeadline {
         return base
     }
 
-    /// A non-built-in action's headline says its whole reason: there is one, on one line.
+    /// A non-built-in action's headline says its whole reason, the line of its asker aside: there is one, on one line.
     public static func reasonIsHeadline(_ action: ChatAgentAction) -> Bool {
-        isOneLine(action.reason)
+        isOneLine(AskerReason(action.reason).reason)
     }
 
     /// A built-in call's headline says its whole description: there is one, on one line.

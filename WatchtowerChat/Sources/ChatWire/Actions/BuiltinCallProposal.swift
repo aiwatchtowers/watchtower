@@ -124,20 +124,11 @@ public struct BuiltinCallProposal: Equatable, Sendable {
     /// The body shows the summary line; a Grep's or Glob's labelled pattern and path stand in for it.
     public var showsSummary: Bool { !summary.isEmpty && !["Grep", "Glob"].contains(tool) }
 
-    /// Which helper of the answer asked: the reason's last line (Go `reasonWithAsker`), nil for the chat's own call.
-    /// The model wrote the name, so it is shown as plain text only.
-    public var askedByLine: String? {
-        guard let last = reason.split(separator: "\n").last, last.hasPrefix(Self.askedByPrefix) else { return nil }
-        return String(last)
-    }
+    /// Which helper of the answer asked (`AskerReason`), nil for the chat's own call.
+    public var askedByLine: String? { AskerReason(reason).askedByLine }
 
     /// The gate's own reason, without `askedByLine`.
-    public var gateReason: String {
-        guard let askedByLine else { return reason }
-        return reason.dropLast(askedByLine.count).trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private static let askedByPrefix = "Asked by: "
+    public var gateReason: String { AskerReason(reason).reason }
 
     /// A Bash card that offers no rule because the command is not one plain command: the line under it.
     public var isCompound: Bool {

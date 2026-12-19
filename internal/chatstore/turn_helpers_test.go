@@ -605,6 +605,21 @@ func TestTurn_WaitOfAHelpersCallLeavesNoStep(t *testing.T) {
 	}
 }
 
+// TestTurn_DroppedStartNamesItsWait: a wait under the limit stores the row;
+// when the call's own line comes past the limit, the row still gets its name,
+// and no second one is made.
+func TestTurn_DroppedStartNamesItsWait(t *testing.T) {
+	d, s, _ := newStore(t)
+	st := send(t, s, newConversation(t, d), "q")
+	past := helperTool(st.TurnID, "h1", "w", "Gmail:send")
+	past.DroppedStep, past.Dropped, past.Args = true, 1, nil
+	for _, run := range []string{"the first run", "a replay"} {
+		applyAll(t, s.Turn(st), helperWait(st.TurnID, "h1", "w"), past)
+		assert.Equal(t, []helperEventRow{{Key: "w", Kind: "tool", Name: "Gmail:send", Waiting: true}},
+			readHelperEvents(t, d, st.AssistantMessageID, "h1"), run)
+	}
+}
+
 // TestTurn_HelpersCallTakesNoNamedStep: only the nameless step of an early
 // wait moves; a step of the answer, and an ended one, stay.
 func TestTurn_HelpersCallTakesNoNamedStep(t *testing.T) {

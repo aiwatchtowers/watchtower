@@ -138,8 +138,15 @@ func TestGate_TwoHelpersWaitAtTheEnd(t *testing.T) {
 // for request: the row's AskedBy and the events the request sent.
 func askAs(t *testing.T, lines []string, request string) (askedBy string, events []Event) {
 	t.Helper()
+	_, askedBy, events = askBackend(t, lines, request)
+	return askedBy, events
+}
+
+// askBackend is askAs, with the backend it asked.
+func askBackend(t *testing.T, lines []string, request string) (b *claudeBackend, askedBy string, events []Event) {
+	t.Helper()
 	sink := newFakeSink()
-	b := NewClaudeBackend(ClaudeOptions{Binary: "claude", Gate: &GateOptions{Sink: sink,
+	b = NewClaudeBackend(ClaudeOptions{Binary: "claude", Gate: &GateOptions{Sink: sink,
 		Policy: connectorpolicy.Policy{Disabled: map[string]bool{}}}}).(*claudeBackend)
 	require.NoError(t, b.gateErr)
 	b.curTurn.Store("t1")
@@ -156,7 +163,42 @@ func askAs(t *testing.T, lines []string, request string) (askedBy string, events
 	}
 	require.True(t, sink.reject(1))
 	waitUntil(t, "the request to settle", func() bool { return openWaits(b.gate) == 0 })
-	return sink.row(1).call.AskedBy, events
+	return b, sink.row(1).call.AskedBy, events
+}
+
+// A call whose own line never came (the CLI's line was skipped) is a step of
+// its helper once its result comes: named by the request, and no longer
+// waiting. One that never waited stays no step.
+func TestGate_ResultOfAWaitWithoutItsStart(t *testing.T) {
+	start := append(agentStartLines("a1", "x"), taskStarted("a1", "x"))
+	result := helperLine("a1", "u2", "user", resultBlock("tu1", "denied", true))
+	steps := func(evs []Event) (got []string) {
+		for _, e := range evs {
+			if e.Type == EventHelperToolStart || e.Type == EventHelperToolEnd {
+				got = append(got, fmt.Sprintf("%s %s %s %s", e.Type, e.HelperID, e.ID, e.Name))
+			}
+		}
+		return got
+	}
+	for name, request := range map[string]string{
+		"the helper known by its agent": byAgent(gmailSend("r1", "tu1"), "task-a1"),
+		"the helper not known yet":      gmailSend("r1", "tu1"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				b, _, events := askBackend(t, start, request)
+				require.Len(t, events, 1)
+				got := steps(feedAll(t, b.tr, result, result))
+				require.Len(t, got, 2, "one start, one end")
+				assert.Contains(t, got[0], "helper_tool_start a1 tu1 ")
+				assert.Contains(t, got[0], "Gmail")
+				assert.Contains(t, got[1], "helper_tool_end a1 tu1")
+			})
+		})
+	}
+	t.Run("a call that never waited", func(t *testing.T) {
+		assert.Empty(t, steps(feedAll(t, NewClaudeTranslator(fixedTurn("t1")), append(start, result)...)))
+	})
 }
 
 // Which step waits: the helper is found by its agent, else by the call it
@@ -231,6 +273,9 @@ func TestAskedBy_OnePlainLine(t *testing.T) {
 		"bidi":                {"Read\u202e the\u2066 acme\u2069\u200e\u200f\u061c notes\u202c", "Read the acme notes"},
 		"empty":               {"", "a helper"},
 		"nothing to show":     {" \n\u202e\t", "a helper"},
+		"nothing visible":     {"\u200b\u200c \ufeff\u2060\u3164\u2800\ufe0f", "a helper"},
+		"hidden, then text":   {strings.Repeat("\u200b", 200) + "notes", "notes"},
+		"joined emoji":        {"\U0001F469\u200d\U0001F4BB \u2764\ufe0f", "\U0001F469\u200d\U0001F4BB \u2764\ufe0f"},
 		"at the limit":        {strings.Repeat("é", 120), strings.Repeat("é", 120)},
 		"too long":            {strings.Repeat("é", 121), strings.Repeat("é", 119) + "…"},
 	} {

@@ -176,6 +176,7 @@ type ClaudeTranslator struct {
 	helpers     map[string]*helper  // the turn's helpers, by their Agent call
 	agents      map[string]string   // the CLI's agent id → that call
 	stale       map[string]bool     // earlier turns' helpers and their open calls
+	waits       map[string]toolCall // the turn's calls that asked the owner, as their request said
 	model       string
 	sessionID   string
 	interrupted bool
@@ -209,7 +210,7 @@ type ClaudeTranslator struct {
 func NewClaudeTranslator(turnID func() string) *ClaudeTranslator {
 	return &ClaudeTranslator{turnID: turnID, blocks: map[int]*pendingBlock{},
 		toolNames: map[string]string{}, calls: map[string]toolCall{}, hidden: map[string]bool{},
-		helpers: map[string]*helper{}, agents: map[string]string{}, stale: map[string]bool{}}
+		helpers: map[string]*helper{}, agents: map[string]string{}, stale: map[string]bool{}, waits: map[string]toolCall{}}
 }
 
 // MarkInterrupted records that an interrupt was requested for the running

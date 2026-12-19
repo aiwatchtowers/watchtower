@@ -92,10 +92,10 @@ public struct AgentActionCard: View {
 
     /// The italic reason line under the body: outside the feed and in a row's details always (the row's one-line
     /// headline may cut it); on the feed's card only when the headline could not carry the whole reason (it has more
-    /// than one line).
-    static func showsReasonLine(_ action: ChatAgentAction, presentation: Presentation) -> Bool {
-        guard !action.reason.isEmpty else { return false }
-        return presentation != .feed || !ActionHeadline.reasonIsHeadline(action)
+    /// than one line). Which helper asked is never in the headline, so there its line stands alone.
+    static func reasonLine(_ action: ChatAgentAction, presentation: Presentation) -> String? {
+        if presentation == .feed, ActionHeadline.reasonIsHeadline(action) { return AskerReason(action.reason).askedByLine }
+        return action.reason.isEmpty ? nil : action.reason
     }
 
     /// The owner's unsent edits on one row: the Slack text and workspace pick, the connector input.
@@ -273,8 +273,8 @@ public struct AgentActionCard: View {
                     .disabled(inFlight)
             }
             // A built-in card words its reason itself (`builtinLines`).
-            if !isBuiltin, Self.showsReasonLine(action, presentation: presentation) {
-                Text(action.reason).font(.caption).foregroundStyle(.secondary).italic()
+            if !isBuiltin, let reason = Self.reasonLine(action, presentation: presentation) {
+                Text(verbatim: reason).font(.caption).foregroundStyle(.secondary).italic()
             }
             outcome
             links

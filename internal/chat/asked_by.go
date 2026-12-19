@@ -14,7 +14,8 @@ const unnamedHelper = "a helper"
 // askedBy is a helper's description as a card shows it: one plain line, so
 // what the model wrote cannot look like the rest of the card. Breaks, tabs
 // and control characters are one space; bidirectional controls, which reorder
-// the text around them, are removed.
+// the text around them, are removed, and so is what cannot be seen before the
+// first visible character.
 func askedBy(description string) string {
 	line := strings.Map(func(r rune) rune {
 		switch {
@@ -25,10 +26,18 @@ func askedBy(description string) string {
 		}
 		return r
 	}, description)
-	if line = truncateRunes(collapseSpace(line), maxAskedBy); line == "" {
+	line = strings.TrimLeftFunc(collapseSpace(line), func(r rune) bool { return !visible(r) })
+	if line == "" {
 		return unnamedHelper
 	}
-	return line
+	return truncateRunes(line, maxAskedBy)
+}
+
+// visible reports whether r draws something: not a space, a zero-width
+// character or one of the letters and marks drawn as nothing.
+func visible(r rune) bool {
+	return unicode.IsGraphic(r) && !unicode.IsSpace(r) && r != '\u2800' &&
+		!unicode.In(r, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector)
 }
 
 // helperCall is what the gate knows of the helper a request came from.
@@ -41,22 +50,23 @@ type helperCall struct {
 }
 
 // asker finds the helper req came from: by its agent, else by the call it
-// started; the zero helperCall when neither is known. It is for the card and
-// the waiting step only, never for the decision.
-func (g *gate) asker(req permissionRequest) helperCall {
+// started; the zero helperCall when neither is known. waits says that the
+// call's wait is about to be told. It is for the card and the waiting step
+// only, never for the decision.
+func (g *gate) asker(req permissionRequest, waits bool) helperCall {
 	var c helperCall
 	if g.opts.Helper != nil && req.AgentID != "" {
 		c.helperID, c.description, _ = g.opts.Helper(req.AgentID)
 	}
 	if g.helperCall != nil {
-		c = g.helperCall(c, req)
+		c = g.helperCall(c, req, waits)
 	}
 	return c
 }
 
 // askedBy is the request's AskedBy: "" for a call of the chat itself.
 func (g *gate) askedBy(req permissionRequest) string {
-	c := g.asker(req)
+	c := g.asker(req, false)
 	if req.AgentID == "" && c == (helperCall{}) {
 		return ""
 	}
@@ -67,7 +77,7 @@ func (g *gate) askedBy(req permissionRequest) string {
 // The helper is looked up again, for its lines may have come while the row
 // was written. False for a late helper: no step of this turn is its.
 func (g *gate) waitEvent(turn string, req permissionRequest, id int64) (Event, bool) {
-	e, c := toolWaitEvent(turn, req.ToolUseID, id), g.asker(req)
+	e, c := toolWaitEvent(turn, req.ToolUseID, id), g.asker(req, true)
 	if c.helperID != "" {
 		e.Type, e.HelperID, e.DroppedStep = EventHelperToolWait, c.helperID, c.over
 	}
@@ -75,10 +85,14 @@ func (g *gate) waitEvent(turn string, req permissionRequest, id int64) (Event, b
 }
 
 // helperCall completes c, what is known of req's helper by its agent, with
-// what the running turn's lines say of the call itself.
-func (t *ClaudeTranslator) helperCall(c helperCall, req permissionRequest) helperCall {
+// what the running turn's lines say of the call itself. A call that waits is
+// kept in t.waits for helperStepEnd.
+func (t *ClaudeTranslator) helperCall(c helperCall, req permissionRequest, waits bool) helperCall {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if waits {
+		t.waits[req.ToolUseID] = toolCall{raw: req.ToolName, args: req.Input}
+	}
 	h := t.helpers[c.helperID]
 	if h == nil {
 		for _, other := range t.helpers {

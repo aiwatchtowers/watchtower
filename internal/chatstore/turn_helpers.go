@@ -55,9 +55,6 @@ func (t *Turn) applyHelper(ev chat.Event) error {
 					return err
 				}
 			}
-			if ev.DroppedStep {
-				return nil
-			}
 			if err := h.startStep(tx, ev, at); err != nil || !waited {
 				return err
 			}
@@ -160,9 +157,12 @@ func (h storedHelper) insertEvent(tx *sql.Tx, key, kind, text string, at float64
 }
 
 // startStep stores a step, or names one its wait or its end stored first.
+// Past the limit it only names.
 func (h storedHelper) startStep(tx *sql.Tx, ev chat.Event, at float64) error {
-	if err := h.insertEvent(tx, ev.ID, "tool", "", at); err != nil {
-		return err
+	if !ev.DroppedStep {
+		if err := h.insertEvent(tx, ev.ID, "tool", "", at); err != nil {
+			return err
+		}
 	}
 	_, err := tx.Exec(`UPDATE chat_turn_helper_events SET name = ?, args_json = ?
 		WHERE helper_id = ? AND event_key = ? AND kind = 'tool' AND name = ''`, ev.Name, stepArgsJSON(ev.Name, ev.Args), h.id, ev.ID)

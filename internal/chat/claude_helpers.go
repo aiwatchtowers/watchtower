@@ -347,6 +347,7 @@ func (t *ClaudeTranslator) forgetHelpers() {
 	}
 	clear(t.helpers)
 	clear(t.agents)
+	clear(t.waits)
 }
 
 // loseHelperSteps ends the helpers' open steps after a skipped line
@@ -456,13 +457,20 @@ func (t *ClaudeTranslator) helperStepStart(h *helper, c claudeContent) []Event {
 
 // helperStepEnd reads the result of a helper's tool call. A call it never
 // saw start ends no step (the step would have no name), but the gate hears
-// of it.
+// of it. One that asked the owner has a waiting step and a name, so it starts
+// here: the step would wait until the helper ends.
 func (t *ClaudeTranslator) helperStepEnd(h *helper, c claudeContent) ([]Event, toolResult) {
 	step, known := h.open[c.ToolUseID]
+	var events []Event
+	if asked, waited := t.waits[c.ToolUseID]; waited && !known {
+		events = t.helperStepStart(h, claudeContent{ID: c.ToolUseID, Name: asked.raw, Input: asked.args})
+		step, known = h.open[c.ToolUseID]
+	}
+	delete(t.waits, c.ToolUseID)
 	delete(h.open, c.ToolUseID)
 	end, res := readToolResult(c, step.toolCall, displayToolName(step.raw))
 	res.newLink = "" // a helper's page is not one the session published
-	events := t.helperCallResult(c.ToolUseID, res.text, res.isError)
+	events = append(events, t.helperCallResult(c.ToolUseID, res.text, res.isError)...)
 	if known && !h.ended {
 		end.Type, end.DroppedStep = EventHelperToolEnd, step.over
 		events = append(events, t.helperEvent(h, end))

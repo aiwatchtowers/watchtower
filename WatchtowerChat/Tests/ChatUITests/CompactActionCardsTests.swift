@@ -269,11 +269,31 @@ final class CompactActionCardsTests: XCTestCase {
     func testReasonLineOnlyWhereTheHeadlineCannotCarryIt() {
         let oneLine = ChatAgentAction(id: 1, tool: "remind_me", reason: "So you call back")
         let twoLines = ChatAgentAction(id: 2, tool: "remind_me", reason: "So you call back\nbefore Friday")
-        XCTAssertFalse(AgentActionCard.showsReasonLine(oneLine, presentation: .feed))
-        XCTAssertTrue(AgentActionCard.showsReasonLine(oneLine, presentation: .details), "the row's headline may cut it")
-        XCTAssertTrue(AgentActionCard.showsReasonLine(oneLine, presentation: .standard))
-        XCTAssertTrue(AgentActionCard.showsReasonLine(twoLines, presentation: .feed))
-        XCTAssertFalse(AgentActionCard.showsReasonLine(ChatAgentAction(id: 3, tool: "remind_me"), presentation: .standard))
+        XCTAssertNil(AgentActionCard.reasonLine(oneLine, presentation: .feed))
+        XCTAssertEqual(AgentActionCard.reasonLine(oneLine, presentation: .details), oneLine.reason,
+                       "the row's headline may cut it")
+        XCTAssertEqual(AgentActionCard.reasonLine(oneLine, presentation: .standard), oneLine.reason)
+        XCTAssertEqual(AgentActionCard.reasonLine(twoLines, presentation: .feed), twoLines.reason)
+        XCTAssertNil(AgentActionCard.reasonLine(ChatAgentAction(id: 3, tool: "remind_me"), presentation: .standard))
+    }
+
+    /// A helper's connector call: the headline says the reason, the line under the body who asked; nothing twice.
+    func testHelpersConnectorCallSaysItsReasonOnce() {
+        let asker = "Asked by: Read the acme notes"
+        func call(_ reason: String) -> ChatAgentAction {
+            ChatAgentAction(id: 4, tool: ConnectorCallProposal.tool, external: true, reason: reason)
+        }
+        func headline(_ action: ChatAgentAction) -> String { ActionHeadline.headline(for: action, proposal: nil) }
+        let one = call("Send the notes\n" + asker)
+        XCTAssertEqual(headline(one), "Send the notes")
+        XCTAssertEqual(AgentActionCard.reasonLine(one, presentation: .feed), asker)
+        XCTAssertEqual(AgentActionCard.reasonLine(one, presentation: .details), one.reason)
+        let alone = call(asker)
+        XCTAssertEqual(headline(alone), headline(call("")), "the asker is no headline")
+        XCTAssertEqual(AgentActionCard.reasonLine(alone, presentation: .feed), asker)
+        let many = call("Send the notes\nto the team\n" + asker)
+        XCTAssertEqual(headline(many), "Send the notes …")
+        XCTAssertEqual(AgentActionCard.reasonLine(many, presentation: .feed), many.reason)
     }
 
     func testShowAllThresholds() {

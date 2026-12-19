@@ -242,7 +242,7 @@ type gate struct {
 	refresh func(p *claudeProc)
 	// helperCall, when set, completes what Helper knows of a request's
 	// helper (ClaudeTranslator.helperCall).
-	helperCall func(helperCall, permissionRequest) helperCall
+	helperCall func(c helperCall, req permissionRequest, waits bool) helperCall
 
 	wg sync.WaitGroup // every request goroutine; Add only while !closed
 

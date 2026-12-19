@@ -218,7 +218,7 @@ func reasonWithAsker(reason, askedBy string) string {
 	if askedBy == "" {
 		return reason
 	}
-	return strings.TrimSpace(strings.TrimSpace(reason) + "\nAsked by: " + askedBy)
+	return strings.TrimSpace(strings.TrimSpace(reason) + "\n" + tools.AskedByPrefix + askedBy)
 }
 
 // connectorCallRecord is a claude_ai_connector_call row's args.

@@ -122,15 +122,23 @@ func approvalStamp(o db.OpenApproval) string {
 }
 
 // approvalTitle is the folder row's title (InboxFolderEntries.approvalTitle):
-// an action's reason, else its tool; a reminder's note, else "Reminder".
+// actionTitle, or a reminder's note, else "Reminder".
 func approvalTitle(o db.OpenApproval) string {
 	if o.Kind == db.ApprovalKindReminder {
 		return reminderTitle(o.Note)
 	}
-	if o.Reason == "" {
-		return o.Tool
+	return actionTitle(o.Reason, o.Tool)
+}
+
+// actionTitle is the first line of an action's reason, else its tool. The
+// line that names the helper that asked is no title: the model wrote it. The
+// card shows the whole reason (Approval.Reason).
+func actionTitle(reason, tool string) string {
+	line, _, _ := strings.Cut(strings.TrimSpace(reason), "\n")
+	if line = strings.TrimSpace(line); line == "" || strings.HasPrefix(line, tools.AskedByPrefix) {
+		return tool
 	}
-	return o.Reason
+	return line
 }
 
 func reminderTitle(note string) string {
@@ -166,10 +174,6 @@ func actionRowOf(a db.AgentAction) actionRow {
 // "Assistant proposal"), its args' SHA-256 as the content hash every
 // approval write pins.
 func (s *snapshot) actionCard(a actionRow, folder int64) api.Card {
-	title := a.Reason
-	if title == "" {
-		title = a.Tool
-	}
 	ap := s.approvalOf(a)
 	source := ap.Proposer
 	if source == "" {
@@ -177,7 +181,7 @@ func (s *snapshot) actionCard(a actionRow, folder int64) api.Card {
 	}
 	return api.Card{
 		ID: ActionCardID(a.ID), FolderID: folder, CardKind: api.CardApprovalNative,
-		Title: title, SourceLine: source, Stamp: formatStamp(parseStamp(a.CreatedAt)), Unread: true,
+		Title: actionTitle(a.Reason, a.Tool), SourceLine: source, Stamp: formatStamp(parseStamp(a.CreatedAt)), Unread: true,
 		Priority: "medium", ContentHash: ap.ArgsSHA256, Actions: []api.CardAction{}, RefFacts: []api.RefFacts{},
 		Approval: ap,
 	}

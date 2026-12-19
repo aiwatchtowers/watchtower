@@ -300,7 +300,6 @@ func TestClaudeTranslator_TurnEndClosesHelpers(t *testing.T) {
 		feedAll(t, tr, start...)
 		tr.MarkInterrupted()
 		evs := feedAll(t, tr, taskEnded("a1", "stopped", ""), agentResultLine("a1", "interrupted by the user", true), interrupted)
-		assert.Empty(t, ofType(evs, EventToolWait, ""), "nothing waits in the answer itself")
 		assert.Empty(t, ofType(evs, EventHelperEnd, ""))
 		assert.Equal(t, StatusInterrupted, evs[len(evs)-1].Status)
 	})
@@ -534,6 +533,7 @@ func TestClaudeBackend_StopWhileAHelperWaits(t *testing.T) {
 		require.NoError(t, b.Cancel())
 		evs := <-first
 		assert.Len(t, ofType(evs, EventHelperStart, "a1"), 1)
+		assert.Empty(t, ofType(evs, EventToolWait, ""), "nothing waits in the answer itself")
 		assert.Empty(t, ofType(evs, EventHelperEnd, ""))
 		assert.Equal(t, StatusInterrupted, evs[len(evs)-1].Status)
 
