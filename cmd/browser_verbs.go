@@ -127,6 +127,8 @@ func printBrowserJSON(out io.Writer, verb string, res agentbrowser.Result, err e
 	var we *browserwire.Error
 	if errors.As(err, &we) {
 		code, message = we.Code, we.Message
+	} else if msg, ok := explainKeyError(err); ok {
+		message = msg // never the opener's text, which names the file
 	}
 	return enc.Encode(struct {
 		Verb    string `json:"verb"`

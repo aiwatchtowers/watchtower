@@ -109,6 +109,7 @@ The skill `watchtower-browser` (`devpack.BrowserSkillName`) and the allow line `
 | any verb | no identity | refused before a socket call | `TestBrowserVerbs_NoIdentity` |
 | any verb | bad arguments found by the verb's checks (`call.check`) | exit 1, `bad_args`, a refused audit row (`ok=0`); an unknown verb, a bad key and what cobra's own argument count catches (`open` with no address) write none | `TestBrowserVerbs_BadArgs` (cmd: exit code; `internal/agentbrowser`: one row per call of a known verb) |
 | any verb | the Codex sandbox blocks the socket (and the database cannot be opened) | exit 3 with the sandbox message; the same refusal without it is exit 1 | `TestBrowserVerbs_SandboxBlocksTheDatabase` |
+| any verb | the database is encrypted and its key cannot be had (locked Keychain after a restart, missing key) | exit 1 with the key sentence every command shows ([db-encryption.md](db-encryption.md)), `--json` too; the browser is not asked | `TestBrowserVerbs_KeyErrorShowsTheSentence` |
 | a verb | the process stops, the browser closes under the call, or no answer comes in time | the row stays `ok=NULL`; `log` prints "unfinished" | `TestBrowserLogPrintsUnfinished`, `TestBrowserAudit_UnfinishedRow`, `TestBrowserAudit_TimeoutHasNoOutcome` |
 | a verb | it waited too long behind earlier commands and never ran | `timeout` with `not_run`; `ok=0` | `TestBrowserAudit_TimeoutHasNoOutcome`, `testCallThatWaitsTooLongNeverRuns` |
 | an open sign-in | Stop, the switch, the session or chat gone, Watchtower restarted | its ask is withdrawn, or its card closed, in the transaction that ends the grant; a failed write leaves both and is tried again; an answer already given stays | `BrowserHostSweepTests` |
@@ -136,7 +137,8 @@ Every call of a known verb has one `browser_audit` row, no content. A call refus
 - An old `mcp --browser` process still alive across the update keeps its Chrome until its session ends (by reading the code, not verified).
 - A folder that had the old browser keeps the old MCP entry, and gets the skill and the allow line, only on a manual **Re-run Setup** (the header's ⋯ menu; `workbench resync`), once per workbench: it covers all its folders. Until then a folder where the old browser was on shows a failed `watchtower-browser` server in each new session.
 - The suggested command in an answer (`run it as: …`) does not carry `--workspace` or `--config`.
-- Codex chats have no browser. A Codex workbench session has the CLI, but its sandbox may block the socket.
+- Codex chats have no browser. A Codex workbench session has the CLI, but its sandbox may block the socket. The same sandbox keeps the command line from the database key (no Keychain service, no Secure Enclave), as it does every `watchtower` command that opens an encrypted database; the sandbox message covers both. The chats' own file sandbox blocks neither.
+- The browser host and `browser.sock` start after the launch's migrate, encrypt, compact and open steps ([db-encryption.md](db-encryption.md)); until then a verb answers that Watchtower is not running.
 - Not on the phone. No Safari import. No MDM key forbids it.
 - The browser names itself as Safari does (`BrowserLockdown.userAgentSuffix`), for page compatibility only. A site that refuses embedded browsers stays refused; nothing works around it.
 - No HTTP authentication (basic, digest): nothing answers the challenge, so the site shows its 401 page.

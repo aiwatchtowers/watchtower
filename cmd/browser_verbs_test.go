@@ -19,6 +19,7 @@ import (
 	"watchtower/internal/browserwire"
 	"watchtower/internal/browserwire/wiretest"
 	"watchtower/internal/db"
+	"watchtower/internal/dbkey"
 )
 
 // browserVerbFixture is browserCLIFixture inside one terminal session of the
@@ -207,6 +208,71 @@ func TestBrowserVerbs_SandboxBlocksTheDatabase(t *testing.T) {
 	_, err = runBrowserCmd(t, "read")
 	assert.Equal(t, 1, exitCodeOf(err))
 	assert.Contains(t, err.Error(), "opening database")
+}
+
+// TestBrowserVerbs_KeyErrorShowsTheSentence: a verb that cannot have the
+// database's key says the same sentence as every other command, with --json
+// too, and nothing of the opener's text (it names the file). The browser is
+// not asked.
+func TestBrowserVerbs_KeyErrorShowsTheSentence(t *testing.T) {
+	cases := []struct {
+		name, want string
+		setup      func(t *testing.T, w keyWorkspace)
+	}{
+		{"locked", keySentenceLocked, func(t *testing.T, w keyWorkspace) {
+			kc := w.macWorkspace(t)
+			kc.Fail("GetWrapped", dbkey.ErrLocked)
+			withTestKeyStore(t, dbkey.NewStore(kc))
+		}},
+		{"dev key file missing", keySentenceKeyMissing, func(t *testing.T, w keyWorkspace) {
+			w.writeEncrypted(t, devKeyStore(), "watchtower.db")
+			require.NoError(t, os.Remove(filepath.Join(w.dir, dbkey.DevKeyFile)))
+			withTestKeyStore(t, devKeyStore())
+		}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			w := newKeyWorkspace(t)
+			c.setup(t, w)
+			t.Cleanup(resetBrowserFlags)
+			prev := browserDial
+			browserDial = func(context.Context, string, browserwire.Hello) (*browserwire.Client, error) {
+				return nil, &browserwire.Error{Code: browserwire.CodeNoDesktop, Message: browserwire.MsgNoDesktop}
+			}
+			t.Cleanup(func() { browserDial = prev })
+
+			code, stdout, stderr := execKeyCLI(t, browserCmd.Commands(), "", "browser", "read")
+			assert.Equal(t, 1, code)
+			assert.Equal(t, c.want+"\n", stderr)
+			assert.Empty(t, stdout)
+
+			code, stdout, stderr = execKeyCLI(t, browserCmd.Commands(), "", "browser", "read", "--json")
+			assert.Equal(t, 1, code)
+			assert.Equal(t, c.want+"\n", stderr)
+			var refused struct {
+				Verb, Code, Message string
+				OK                  bool
+			}
+			require.NoError(t, json.Unmarshal([]byte(stdout), &refused), stdout)
+			assert.Equal(t, "read", refused.Verb)
+			assert.Equal(t, browserwire.CodeFailed, refused.Code)
+			assert.Equal(t, c.want, refused.Message)
+			assert.False(t, refused.OK)
+		})
+	}
+}
+
+// TestBrowserVerbs_EncryptedDatabase: the verbs open an encrypted workspace
+// with the key of the command line's own source.
+func TestBrowserVerbs_EncryptedDatabase(t *testing.T) {
+	w := newKeyWorkspace(t)
+	w.writeEncrypted(t, devKeyStore(), "watchtower.db")
+	withTestKeyStore(t, devKeyStore())
+	t.Cleanup(resetBrowserFlags)
+	t.Chdir(w.home)
+	code, _, stderr := execKeyCLI(t, browserCmd.Commands(), "", "browser", "read")
+	assert.Equal(t, 1, code)
+	assert.Contains(t, stderr, agentbrowser.MsgNoIdentity, "past the open")
 }
 
 // The two switches: --workbench flips the workbench's, --chats the
