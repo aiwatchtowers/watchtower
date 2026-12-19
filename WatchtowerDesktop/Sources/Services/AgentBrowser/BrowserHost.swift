@@ -92,7 +92,9 @@ final class BrowserHost {
         self.server = server
         let store = store, folders = folders, now = clock()
         starting = Task { [weak self] in
-            let left = await Task.detached { Self.sweep(store, folders, at: now) }.value
+            // Not detached: a `stop()` cancels it, so that a late sweep cannot end the
+            // grants of a host that took the workspace over.
+            let left = await Self.sweep(store, folders, at: now)
             guard let self, self.server === server else { return }
             over.formUnion(left)
             server.accept()
@@ -101,7 +103,7 @@ final class BrowserHost {
         }
     }
 
-    /// Returns once `start()` lets clients in.
+    /// Returns once `start()` lets clients in or, after a `stop()`, has given up.
     func started() async { await starting?.value }
 
     /// Closes every browser and the socket, for the app's quit. Only the folders
@@ -113,7 +115,7 @@ final class BrowserHost {
         starting?.cancel()
         watching?.cancel()
         ticking?.cancel()
-        (starting, watching, ticking) = (nil, nil, nil)
+        (watching, ticking) = (nil, nil)
         server.stop()
         for instance in instances.values {
             instance.close(.init(.closed, "Watchtower is quitting"))
@@ -126,14 +128,16 @@ final class BrowserHost {
 
     /// Off the main thread. A failure is logged and does not keep clients out:
     /// no row of a dead browser can be used (its instance id is never reused),
-    /// and the next `recheck` ends what is left. Returns the grants whose folder
-    /// could not be removed.
+    /// and the next `recheck` ends what is left; after a `stop()`, the next start
+    /// does. Returns the grants whose folder could not be removed.
     nonisolated private static func sweep(
         _ store: BrowserGrantStore, _ folders: BrowserGrantFolders, at date: Date
-    ) -> Set<Int64> {
+    ) async -> Set<Int64> {
         do {
-            try store.sweep(liveInstanceIDs: [], at: date)
+            try await store.sweep(liveInstanceIDs: [], at: date)
             return try folders.existing().subtracting(store.openGrantIDs()).filter { !remove($0, folders) }
+        } catch is CancellationError {
+            return []
         } catch {
             log.error("agent browser: ending the grants of the last run failed: \(error.localizedDescription, privacy: .public)")
             return []
@@ -176,11 +180,15 @@ final class BrowserHost {
 
     /// Ends the rows of closed browsers and those a newer grant left behind, then removes their
     /// folders. What fails stays owed.
+    ///
+    /// The writes are detached: a Stop or a check whose caller was cancelled still
+    /// ends its rows. While one waits the browser is already closed, or the newer
+    /// grant in force, so nothing of the old grant runs on.
     private func settle() async {
         let store = store, folders = folders, now = clock()
         for (id, bound) in owed {
             let ended = await Task.detached {
-                Self.attempt { try store.endGrants(ofInstance: id, below: bound, at: now) }
+                await Self.attempt { try await store.endGrants(ofInstance: id, below: bound, at: now) }
             }.value
             guard let ended else { continue }
             // Meanwhile the browser may have closed or got a still newer grant.
@@ -189,16 +197,16 @@ final class BrowserHost {
         }
         for id in over {
             let done = await Task.detached {
-                Self.attempt { try store.endGrant(id: id, at: now) } != nil && Self.remove(id, folders)
+                await Self.attempt { try await store.endGrant(id: id, at: now) } != nil && Self.remove(id, folders)
             }.value
             if done { over.remove(id) }
         }
     }
 
     /// The result of ending rows; nil, logged, when the database refused.
-    nonisolated private static func attempt<T>(_ end: () throws -> T) -> T? {
+    nonisolated private static func attempt<T: Sendable>(_ end: @Sendable () async throws -> T) async -> T? {
         do {
-            return try end()
+            return try await end()
         } catch {
             log.error("agent browser: ending a grant failed, will retry: \(error.localizedDescription, privacy: .public)")
             return nil
