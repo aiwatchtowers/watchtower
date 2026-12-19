@@ -168,6 +168,12 @@ func TestSyncDaemon_WaitingDaemonIsVisibleAndStops(t *testing.T) {
 	require.GreaterOrEqual(t, len(fields), 2)
 	started, err := strconv.ParseInt(fields[1], 10, 64)
 	require.NoError(t, err)
+	// On Linux the child also wrote a "boot=" key, which alone decides the
+	// identity and which the stub reader below cannot supply: drop it, so the
+	// stub's start time decides, as on macOS.
+	if len(fields) > 3 {
+		require.NoError(t, os.WriteFile(pidPath, []byte(strings.Join(fields[:3], " ")), 0o600))
+	}
 	t.Cleanup(daemon.SetIdentityReaderForTest(func(int) (daemon.ProcessIdentity, error) {
 		return daemon.ProcessIdentity{StartTime: time.Unix(started, 0), Comm: "watchtower"}, nil
 	}))

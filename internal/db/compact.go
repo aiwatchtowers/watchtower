@@ -201,7 +201,7 @@ func freelistDue(freelist, pageCount, pageSize int64) bool {
 
 // gaveUp reports whether limit consecutive failures were counted in countKey
 // under this CLI version (versionKey).
-func gaveUp(q queryRower, countKey, versionKey, version string, limit int64) (bool, error) {
+func gaveUp(q queryRower, countKey, versionKey, version string, limit int64) (bool, error) { //nolint:unparam // each caller names its own cap; they are equal today, not by contract
 	failedVersion, ok, err := readMaintenance(q, versionKey)
 	if err != nil || !ok || failedVersion != version {
 		return false, err
