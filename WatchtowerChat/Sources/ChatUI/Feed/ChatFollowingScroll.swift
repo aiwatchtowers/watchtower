@@ -102,6 +102,7 @@ struct ChatFollowingScroll: View {
                             Color.clear.preference(key: ContentFrameKey.self, value: geo.frame(in: .named(Self.scrollSpace)))
                         }
                     )
+                    .bottomAlignedInScroll(follow.anchorsBottom)
                 }
                 .coordinateSpace(name: Self.scrollSpace)
                 .environment(\.chatFeedMeasuresItems, true)

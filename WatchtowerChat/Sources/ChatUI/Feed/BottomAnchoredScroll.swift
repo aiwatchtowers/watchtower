@@ -1,8 +1,9 @@
 import SwiftUI
 
 public extension View {
-    /// Opens a scroll view at its content's bottom, keeps the bottom in place while the content grows and sits
-    /// content shorter than the view at its bottom: what `.defaultScrollAnchor(.bottom)` does, without its scroll cost.
+    /// Opens a scroll view at its content's bottom, keeps the bottom in place while the content grows: what
+    /// `.defaultScrollAnchor(.bottom)` does, without its scroll cost. Content shorter than the view sits at the view's
+    /// bottom only when it carries `bottomAlignedInScroll`: every caller puts it on the scroll view's content.
     ///
     /// The plain anchor's initial-offset role, live while the content overflows the view, makes every scroll step of a
     /// lazy stack cost about four times as much (a 200-message feed: ~15 bn instructions a pass of 150 steps against
@@ -18,13 +19,44 @@ public extension View {
     /// followed; a feed the reader is moving when it overflows is not held, and the reader's touch, drag or wheel, or
     /// a caller's animated jump to a row, ends a hold; a screen closed mid-open takes its state with it.
     ///
-    /// `FitShift` (the macOS 26 move back after the overflow) is undone for every caller, but only the
-    /// `followsGrowth: false` ones need it: a held feed is pulled back by the hold anyway.
+    /// `FitShift` (undoing the macOS 26 move back after the overflow) is only a safety net now: content that carries
+    /// `bottomAlignedInScroll`, as every caller's does, has no offset while it fits, so there is no move to undo. It
+    /// stays for content without the box, where a `followsGrowth: false` caller would open short of its bottom.
     ///
     /// `followsGrowth` false leaves the growth to the caller: a feed with its own follow logic, or one showing a
     /// focused row that a growth must not pull away from.
     func bottomAnchoredScroll(_ enabled: Bool = true, followsGrowth: Bool = true) -> some View {
         modifier(BottomAnchoredScroll(enabled: enabled, followsGrowth: followsGrowth))
+    }
+
+    /// Sits a scroll view's content shorter than the view at the view's bottom: the content of a
+    /// `bottomAnchoredScroll` carries it, outermost, inside the `ScrollView`.
+    ///
+    /// The content is laid out in a box at least as tall as the view, so a short chat's scroll offset stays 0. The
+    /// scroll anchor's `.alignment` role moves the offset instead, and over a lazy stack on macOS 26 that can repeat
+    /// for seconds and block the main thread (#3234, traced: content 347 and 346 pt tall in turn, offset 0 and -73,
+    /// about a layout a millisecond).
+    ///
+    /// A frame read for the real content (a follow tracker's) goes inside, before this.
+    func bottomAlignedInScroll(_ enabled: Bool = true) -> some View {
+        modifier(BottomAlignedInScroll(enabled: enabled))
+    }
+}
+
+private struct BottomAlignedInScroll: ViewModifier {
+    let enabled: Bool
+
+    func body(content: Content) -> some View {
+        if enabled {
+            ZStack(alignment: .bottom) {
+                // The visible height, less the scroll view's insets, kept in no state. When the view itself is resized
+                // the box follows one layout pass late (measured, 420 to 400 pt: a passing 20 pt overflow, then none).
+                Color.clear.containerRelativeFrame(.vertical)
+                content
+            }
+        } else {
+            content
+        }
     }
 }
 
@@ -230,9 +262,8 @@ private struct SplitRoles: ViewModifier {
     func body(content: Content) -> some View {
         let whileFits: UnitPoint? = overflows ? nil : .bottom
         content
-            // While the content fits, the other two roles too: a short chat sits at the bottom.
+            // No `.alignment` role: it loops over a lazy stack on macOS 26 (#3234, `bottomAlignedInScroll`).
             .defaultScrollAnchor(whileFits, for: .initialOffset)
-            .defaultScrollAnchor(whileFits, for: .alignment)
             .defaultScrollAnchor(.bottom, for: .sizeChanges)
             .scrollPosition($position)
             .onScrollPhaseChange { _, new in

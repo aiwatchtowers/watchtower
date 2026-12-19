@@ -308,6 +308,7 @@ struct WorkchatView: View {
             }
             .padding(.horizontal, Spacing.large)
             .padding(.vertical, Spacing.regular)
+            .bottomAlignedInScroll()
         }
         .bottomAnchoredScroll()
         // Without entries, the newest own row on screen is the newest bubble.
