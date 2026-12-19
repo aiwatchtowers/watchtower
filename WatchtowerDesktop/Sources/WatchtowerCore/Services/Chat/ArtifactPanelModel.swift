@@ -9,7 +9,10 @@ import WatchtowerChatText
 package final class ArtifactPanelModel {
     package let conversationID: Int64
     package let key: String
+    /// The versions on the visible branch, ascending; the last is the current one.
     package private(set) var versions: [ChatArtifact] = []
+    /// The key's highest version on any branch: the next one written is the number after it.
+    private var highestVersion: Int?
     /// nil = follow the latest version (and a live draft while a turn writes this key).
     package var selectedVersion: Int?
     package private(set) var liveDraft: ArtifactDraft?
@@ -17,24 +20,32 @@ package final class ArtifactPanelModel {
     /// draft stops growing until the answer ends.
     package private(set) var liveTextCut = false
     /// What the panel says about the turn that last wrote this key once it ended ("Updated to v4", stopped, failed);
-    /// a self-clearing note goes with `clearUpdateNote()`, every note with the next streamed draft or once a newer version is stored (`reload()`).
+    /// a self-clearing note goes with `clearUpdateNote()`, every note with the next streamed draft or once another version is the current one (`reload()`).
     package private(set) var turnNote: ArtifactTurnNote?
     /// The version a finished turn stored over the one the panel showed while writing.
     package var justUpdatedTo: Int? {
         if case .updated(let version) = turnNote { return version }
         return nil
     }
-    /// The latest stored version while this turn wrote the next one: recorded when the turn's first draft arrives
-    /// over a stored version (finished or not), kept for the turn, cleared when it ends.
+    /// The key's highest version on any branch while this turn wrote the next one: recorded when the turn's first
+    /// draft arrives over a stored version (finished or not), kept for the turn, cleared when it ends.
     package private(set) var writingOverVersion: Int?
+    /// The current version when `writingOverVersion` was recorded; `nil` when the visible branch had none.
+    @ObservationIgnored private var shownWhileWriting: Int?
     /// The reply whose draft `liveDraft` is: a draft belongs to one turn's message.
     package private(set) var liveMessageID: Int64?
     package private(set) var isEditing = false
     package var editText = ""
+    /// The version the open edit began from: another answer shown meanwhile does not become its base.
+    private var editBase: (version: Int, content: String)?
     /// An edit is being written (board #670): Save waits for it.
     package private(set) var isSavingEdit = false
+    /// The owner's last save, when it is on an answer that is not shown: said until that version is on screen.
+    package private(set) var savedElsewhere: Int?
+    /// The version the owner's last save stored, until a read finds it among the visible ones.
+    @ObservationIgnored private var savedVersion: Int?
     package private(set) var errorMessage: String?
-    /// The comments on this key, anchored on its latest stored version.
+    /// The comments on this key, found on the versions of the visible branch.
     package let comments: ArtifactCommentsModel
     /// The version of this key pinned as knowledge, `nil` when it is not kept.
     package private(set) var keptVersion: Int?
@@ -57,7 +68,10 @@ package final class ArtifactPanelModel {
 
     package func reload() {
         do {
-            versions = try db.read { try ChatArtifactQueries.versions($0, conversationID: conversationID, key: key) }
+            (versions, highestVersion) = try db.read {
+                (try ChatArtifactQueries.versions($0, conversationID: conversationID, key: key),
+                 try ChatArtifactQueries.highestVersion($0, conversationID: conversationID, key: key))
+            }
             if let selected = selectedVersion, !versions.contains(where: { $0.version == selected }) {
                 selectedVersion = nil
             }
@@ -66,9 +80,11 @@ package final class ArtifactPanelModel {
             }
             let live = try db.read { try LiveSlackMark.isMarked($0, conversationID: conversationID) }
             keepDisabledReason = live ? Self.liveSlackReason : nil
-            comments.sync(latest: versions.last)
-            // A newer version than the note speaks of (an edit saved, another turn) makes it stale.
-            if let note = turnNote, let latest = versions.last?.version, latest > note.latestVersion { turnNote = nil }
+            comments.sync(versions: versions)
+            if let saved = savedVersion, versions.contains(where: { $0.version == saved }) { savedVersion = nil }
+            savedElsewhere = savedVersion
+            // Another version than the note speaks of (an edit saved, another turn or answer) makes it stale.
+            if let note = turnNote, (versions.last?.version ?? 0) != note.latestVersion { turnNote = nil }
             errorMessage = nil
         } catch {
             errorMessage = "Could not load the artifact: \(error.localizedDescription)"
@@ -97,6 +113,7 @@ package final class ArtifactPanelModel {
         return ArtifactWritingState(
             title: liveDraft.title.isEmpty ? key : liveDraft.title,
             previousVersion: versions.last?.version,
+            nextVersion: nextVersion,
             progress: ArtifactWritingProgress(content: liveDraft.content, isCut: liveTextCut)
         )
     }
@@ -104,23 +121,25 @@ package final class ArtifactPanelModel {
     /// While the owner looks at a chosen version, the turn writing the next one: "v4 is being written".
     package var writingElsewhereHint: String? {
         guard selectedVersion != nil, let liveDraft, !liveDraft.isComplete else { return nil }
-        return "v\((versions.last?.version ?? 0) + 1) is being written"
+        return "v\(nextVersion) is being written"
     }
+
+    private var nextVersion: Int { (highestVersion ?? 0) + 1 }
 
     /// The header's version label: "v3", "v4 · writing" while the turn writes the next one, "v4" once its draft is
     /// whole (shown, not yet stored).
     package var versionLabel: String? {
         if selectedVersion == nil, let liveDraft {
-            let next = (versions.last?.version ?? 0) + 1
-            return liveDraft.isComplete ? "v\(next)" : "v\(next) · writing"
+            return liveDraft.isComplete ? "v\(nextVersion)" : "v\(nextVersion) · writing"
         }
         return selectedArtifact.map { "v\($0.version)" }
     }
 
     /// Comments go on the latest stored version, shown as stored: not an
-    /// older version, not a version being written, not while editing.
+    /// older version, not a version being written, not while editing, not
+    /// while the comments still stand on the version shown before.
     package var canComment: Bool {
-        guard let latest = versions.last, liveDraft == nil, !isEditing else { return false }
+        guard let latest = versions.last, liveDraft == nil, !isEditing, comments.isCurrent else { return false }
         return selectedArtifact?.id == latest.id
     }
 
@@ -133,8 +152,9 @@ package final class ArtifactPanelModel {
         self.liveTextCut = liveTextCut && !draft.isComplete
         turnNote = nil
         // Once per turn, from its first draft seen here, finished or not (a panel opened after the block closed).
-        if writingOverVersion == nil, let latest = versions.last?.version {
-            writingOverVersion = latest
+        if writingOverVersion == nil, let highestVersion {
+            writingOverVersion = highestVersion
+            shownWhileWriting = versions.last?.version
         }
     }
 
@@ -143,23 +163,24 @@ package final class ArtifactPanelModel {
     /// answer's stored version, or a failure that stored nothing. A panel pinned to a chosen version keeps it and
     /// says nothing.
     package func turnFinished(_ outcome: ArtifactTurnOutcome = .complete) {
-        let before = writingOverVersion
+        let (before, shown) = (writingOverVersion, shownWhileWriting)
         let wrote = liveDraft
         liveDraft = nil
         liveTextCut = false
         writingOverVersion = nil
+        shownWhileWriting = nil
         liveMessageID = nil
         reload()
         guard selectedVersion == nil, let wrote else { return }
         let after = versions.last?.version
         switch outcome {
         case .complete:
-            if let before, let after, after > before { turnNote = .updated(version: after) }
+            if let before, shown != nil, let after, after > before { turnNote = .updated(version: after) }
         case .stopped:
             if let after, after > (before ?? 0) { turnNote = .stopped(version: after) }
         case .failed:
-            if let before {
-                turnNote = .failedOver(kept: before)
+            if let before, let shown {
+                turnNote = .failedOver(kept: shown, next: before + 1)
             } else if versions.isEmpty {
                 turnNote = .failedFirst(title: wrote.title.isEmpty ? key : wrote.title)
             }
@@ -180,6 +201,11 @@ package final class ArtifactPanelModel {
         return !drafts.contains { $0.key == key }
     }
 
+    /// Where a save went that is not on screen.
+    package var savedElsewhereText: String? {
+        savedElsewhere.map { "Your edit was saved as v\($0) in another answer" }
+    }
+
     /// What Esc does in the panel.
     package enum EscapeAction: Equatable { case close, cancelEdit, ignore }
 
@@ -188,26 +214,30 @@ package final class ArtifactPanelModel {
     package var escapeAction: EscapeAction {
         if isSavingEdit { return .ignore }
         guard isEditing else { return .close }
-        return editText == selectedArtifact?.content ? .cancelEdit : .ignore
+        return editText == editBase?.content ? .cancelEdit : .ignore
     }
 
     package func beginEdit() {
-        guard liveDraft == nil, let displayed else { return }
-        editText = displayed.content
+        guard liveDraft == nil, let base = selectedArtifact else { return }
+        editBase = (base.version, base.content)
+        editText = base.content
         isEditing = true
     }
 
     package func cancelEdit() {
         isEditing = false
         editText = ""
+        editBase = nil
     }
 
-    /// Stores the edit as a new version (the engine writes it).
+    /// Stores the edit as a new version (the engine writes it, on the branch
+    /// the owner sees, also when that changed while they typed).
     /// The editor stays open and editable meanwhile; it closes once the
     /// version landed, unless the owner typed on since — then it stays open
-    /// over the new version with that text.
+    /// over the new version with that text, also when that version is on an
+    /// answer no longer shown (`savedElsewhere`).
     package func saveEdit() async {
-        guard isEditing, !isSavingEdit, let base = selectedArtifact else { return }
+        guard isEditing, !isSavingEdit, let base = editBase else { return }
         let text = editText
         guard text != base.content else {
             cancelEdit()
@@ -216,9 +246,10 @@ package final class ArtifactPanelModel {
         isSavingEdit = true
         defer { isSavingEdit = false }
         do {
-            try await writer.edit(conversationID: conversationID, key: key, version: base.version, content: text)
+            let stored = try await writer.edit(conversationID: conversationID, key: key, version: base.version, content: text)
             selectedVersion = nil
-            if editText == text { cancelEdit() }
+            savedVersion = stored
+            if editText == text { cancelEdit() } else { editBase = (stored, text) }
             reload()
         } catch {
             errorMessage = "Could not save the edit: \(error.localizedDescription)"
@@ -226,11 +257,19 @@ package final class ArtifactPanelModel {
     }
 
     /// The control for the shown version; `nil` for a draft still streaming,
-    /// an edit in progress or a kind that is not knowledge.
+    /// an edit in progress or a kind that is not knowledge. With no version
+    /// on this answer, a pin made on another one can still be removed.
     package var knowledgeState: ArtifactKnowledgeState? {
-        guard liveDraft == nil || selectedVersion != nil, !isEditing,
-              let shown = selectedArtifact else { return nil }
-        return ArtifactKnowledgeState.for(kind: shown.kind, shownVersion: shown.version, keptVersion: keptVersion)
+        guard liveDraft == nil || selectedVersion != nil, !isEditing else { return nil }
+        guard let shown = selectedArtifact else { return keptElsewhere == nil ? nil : .remove }
+        return ArtifactKnowledgeState.for(kind: shown.kind, shownVersion: shown.version, keptVersion: keptVersion,
+                                          keptIsVisible: keptElsewhere == nil)
+    }
+
+    /// The pinned version when it is not on the visible branch.
+    package var keptElsewhere: Int? {
+        guard let keptVersion, !versions.contains(where: { $0.version == keptVersion }) else { return nil }
+        return keptVersion
     }
 
     package static let liveSlackReason = "Built on Live Slack answers, which are not kept"
@@ -256,11 +295,11 @@ package final class ArtifactPanelModel {
     }
 
     private func writeKnowledge(remove: Bool) async {
-        guard let shown = selectedArtifact else { return }
         do {
             if remove {
                 try await writer.unkeep(conversationID: conversationID, key: key)
             } else {
+                guard let shown = selectedArtifact else { return }
                 try await writer.keep(conversationID: conversationID, key: key, version: shown.version)
             }
             reload()

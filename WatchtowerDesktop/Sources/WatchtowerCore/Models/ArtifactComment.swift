@@ -3,9 +3,9 @@ import GRDB
 
 /// One `chat_artifact_comments` row (goose migration 00082): the owner's
 /// comment on a passage of an AI Chat artifact. It belongs to the
-/// (conversation, key), not to one version: `artifactVersion` is the version
-/// its anchor was last found on, and every newer version re-anchors it
-/// (`ArtifactCommentReanchor`).
+/// (conversation, key): `artifactVersion` is the version it was made on, and
+/// where it stands on the versions shown now is worked out on every read,
+/// never stored (`ArtifactCommentReanchor`).
 package struct ArtifactComment: FetchableRecord, Decodable, Identifiable, Equatable, Sendable {
     package enum Status: String, Decodable, Sendable {
         /// Written, not sent yet — the owner's private draft.
@@ -13,20 +13,21 @@ package struct ArtifactComment: FetchableRecord, Decodable, Identifiable, Equata
         /// Went out in an owner chat message.
         case sent
         case resolved
-        /// Its quote is gone from the latest version.
+        /// Written by older builds when its quote was gone from the latest
+        /// version; now that is a place, not a status.
         case outdated
     }
 
     package let id: Int64
     package let conversationID: Int64
     package let artifactKey: String
-    package internal(set) var artifactVersion: Int
+    package let artifactVersion: Int
     package let body: String
     package let anchorQuote: String
     package let anchorPrefix: String
     package let anchorSuffix: String
     package let anchorHeading: String
-    package internal(set) var status: Status
+    package let status: Status
     package let createdAt: Double
     package let sentAt: Double?
 
@@ -47,20 +48,18 @@ package struct ArtifactComment: FetchableRecord, Decodable, Identifiable, Equata
         CommentAnchor(quote: anchorQuote, prefix: anchorPrefix, suffix: anchorSuffix, heading: anchorHeading)
     }
 
-    /// Open and sent comments follow the artifact to its newer versions.
-    package var isLive: Bool { status == .open || status == .sent }
-
     /// What `CommentThreadView` shows: the quote and the owner's one comment.
-    package var content: CommentThreadContent {
+    /// `outdated`: its quote is gone from the versions shown.
+    package func content(outdated: Bool) -> CommentThreadContent {
         CommentThreadContent(
             id: id,
             quote: anchorQuote,
-            statusNote: statusNote,
+            statusNote: outdated ? Self.note(.outdated) : Self.note(status),
             entries: [CommentThreadContent.Entry(id: id, author: "You", body: body)]
         )
     }
 
-    private var statusNote: String {
+    private static func note(_ status: Status) -> String {
         switch status {
         case .open: "Not sent yet"
         case .sent: "Sent to the assistant"
