@@ -296,6 +296,42 @@ func TestAISession_RegistrySinkBindsConversationAndTurn(t *testing.T) {
 	assert.Contains(t, row.Error, "no input")
 }
 
+func TestReasonWithAsker(t *testing.T) {
+	for _, tc := range []struct{ reason, askedBy, want string }{
+		{"Send", "", "Send"},
+		{"", "", ""},
+		{"", "Read the acme notes", "Asked by: Read the acme notes"},
+		{"Send", "Read the acme notes", "Send\nAsked by: Read the acme notes"},
+		{"Send\n", "a helper", "Send\nAsked by: a helper"},
+	} {
+		assert.Equal(t, tc.want, reasonWithAsker(tc.reason, tc.askedBy))
+	}
+}
+
+// Both kinds of row keep who asked in their reason, and in nothing else.
+func TestAISession_RegistrySinkStoresWhoAsked(t *testing.T) {
+	database := db.OpenTestDB(t)
+	reg := tools.New(database)
+	require.NoError(t, reg.Register(tools.NewClaudeAIConnectorCall()))
+	require.NoError(t, reg.Register(tools.NewBuiltinToolCall()))
+	sink := newRegistrySink(reg, database, &db.ChatConversation{ID: 3}, io.Discard)
+	ctx := context.Background()
+	conn, err := sink.ProposeConnectorCall(ctx, chat.ConnectorCall{TurnID: "t", Server: "claude.ai Gmail",
+		Tool: "mcp__claude_ai_Gmail__send", Reason: "Send", AskedBy: "Read the acme notes", Input: json.RawMessage(`{}`)})
+	require.NoError(t, err)
+	builtin, err := sink.ProposeBuiltinCall(ctx, chat.BuiltinCall{TurnID: "t", Tool: "Bash",
+		Reason: "runs a command", AskedBy: "Read the acme notes", Input: json.RawMessage(`{"command":"ls"}`)})
+	require.NoError(t, err)
+	for id, want := range map[int64]string{
+		conn: "Send\nAsked by: Read the acme notes", builtin: "runs a command\nAsked by: Read the acme notes",
+	} {
+		row, err := database.GetAgentAction(id)
+		require.NoError(t, err)
+		assert.Equal(t, want, row.Reason)
+		assert.Equal(t, 1, strings.Count(row.ArgsJSON, "acme"))
+	}
+}
+
 // ExpireOrphans fails this conversation's open rows whatever their age and
 // another conversation's only past 20 minutes.
 func TestAISession_RegistrySinkExpireOrphans(t *testing.T) {

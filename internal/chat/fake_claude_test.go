@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -402,6 +403,47 @@ func (k *fakeChild) helperGateTurn(n int) {
 	}
 }
 
+// helpersGateTurn plays the lines of $FAKE_CLAUDE_GATE_REQUESTS as they are
+// ($FAKE_GATE_HELPERS, Go only): helpers that start, name their calls and ask.
+// Each answer ends its call in its own helper; with none left the helpers are
+// done and the turn replies. With every call denied it waits for the Stop.
+func (k *fakeChild) helpersGateTurn() {
+	data, _ := os.ReadFile(k.env["FAKE_CLAUDE_GATE_REQUESTS"])
+	calls, helperOf := map[string]string{}, map[string]string{} // request id → call → helper
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		k.out(line)
+		if rid := fakeField(line, "request_id"); rid != "" {
+			calls[rid] = fakeField(line, "tool_use_id")
+			helperOf[calls[rid]] = strings.TrimPrefix(fakeField(line, "agent_id"), "task-")
+		}
+	}
+	allowed := false
+	for len(calls) > 0 || !allowed {
+		line, ok := k.readLine()
+		if !ok {
+			return
+		}
+		rid := fakeField(line, "request_id")
+		switch {
+		case strings.Contains(line, `"subtype":"mcp_status"`):
+			k.mcpStatusAnswer(line)
+		case strings.Contains(line, `"subtype":"interrupt"`):
+			k.out(fakeResultInterrupted)
+			return
+		case calls[rid] != "":
+			denied := strings.Contains(line, `"behavior":"deny"`)
+			k.out(helperLine(helperOf[calls[rid]], "end-"+rid, "user", resultBlock(calls[rid], "answered", denied)))
+			allowed = allowed || !denied
+			delete(calls, rid)
+		}
+	}
+	for _, id := range slices.Sorted(maps.Values(helperOf)) {
+		k.out(taskEnded(id, "completed", "done"))
+		k.out(agentResultLine(id, "done", false))
+	}
+	k.reply("both done")
+}
+
 func (k *fakeChild) reply(text string) {
 	k.out(`{"type":"stream_event","event":{"type":"message_start","message":{"model":"fake-model"}}}`)
 	if k.mode == "internal_tool" {
@@ -538,6 +580,10 @@ func (k *fakeChild) userTurn(n int, open *bool) {
 		k.out(`{"type":"result","subtype":"error_during_execution","is_error":true,"result":"quota exhausted","error":{"type":"usage_limit_reached"},"usage":{` + tokens + `}}`)
 		return
 	case "gate":
+		if k.env["FAKE_GATE_HELPERS"] != "" {
+			k.helpersGateTurn()
+			return
+		}
 		if k.env["FAKE_GATE_HELPER"] != "" {
 			k.helperGateTurn(n)
 			return

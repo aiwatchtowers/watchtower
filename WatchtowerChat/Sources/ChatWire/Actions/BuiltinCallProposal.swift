@@ -124,10 +124,25 @@ public struct BuiltinCallProposal: Equatable, Sendable {
     /// The body shows the summary line; a Grep's or Glob's labelled pattern and path stand in for it.
     public var showsSummary: Bool { !summary.isEmpty && !["Grep", "Glob"].contains(tool) }
 
+    /// Which helper of the answer asked: the reason's last line (Go `reasonWithAsker`), nil for the chat's own call.
+    /// The model wrote the name, so it is shown as plain text only.
+    public var askedByLine: String? {
+        guard let last = reason.split(separator: "\n").last, last.hasPrefix(Self.askedByPrefix) else { return nil }
+        return String(last)
+    }
+
+    /// The gate's own reason, without `askedByLine`.
+    public var gateReason: String {
+        guard let askedByLine else { return reason }
+        return reason.dropLast(askedByLine.count).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static let askedByPrefix = "Asked by: "
+
     /// A Bash card that offers no rule because the command is not one plain command: the line under it.
     public var isCompound: Bool {
         tool == "Bash" && alwaysLabel == nil && !touchesCredentials
-            && (reason.isEmpty || reason.hasPrefix(Self.compoundReasonPrefix))
+            && (gateReason.isEmpty || gateReason.hasPrefix(Self.compoundReasonPrefix))
     }
 
     /// Go `connectorpolicy`'s reason for a command a rule may not cover.

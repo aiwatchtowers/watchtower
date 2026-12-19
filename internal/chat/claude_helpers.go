@@ -342,6 +342,9 @@ func (t *ClaudeTranslator) forgetHelpers() {
 			t.stale[id] = true
 		}
 	}
+	for agent := range t.agents {
+		t.stale[agent] = true // its later requests are no new helper's
+	}
 	clear(t.helpers)
 	clear(t.agents)
 }

@@ -339,7 +339,10 @@ func NewClaudeBackend(opts ClaudeOptions) Backend {
 		if gopts.WorkDir == "" {
 			gopts.WorkDir = opts.WorkDir // the child's cwd (defaulted above), recorded on built-in cards
 		}
-		b.gate, b.gateErr = newGate(gopts, turnID, opts.Warn)
+		gopts.Helper = b.tr.HelperByAgent
+		if b.gate, b.gateErr = newGate(gopts, turnID, opts.Warn); b.gate != nil {
+			b.gate.helperCall = b.tr.helperCall
+		}
 	}
 	if opts.ClaudeAI.On {
 		b.statusWaits = map[string]chan mcpStatusAnswer{}
