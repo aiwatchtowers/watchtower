@@ -169,6 +169,36 @@ final class BrowserBoundaryAllowTests: XCTestCase {
         page.assertNotContacted("id.example.net")
     }
 
+    /// The owner ends the sign-in before the Allow's write is answered, with the wheel
+    /// or without: the host is kept and stays closed until the next sign-in.
+    func testSigninEndedDuringAnAllowKeepsTheHostClosed() async throws {
+        for (state, isOwners) in [(BrowserSignin.State.done, false), (.cancelled, false), (.done, true), (.cancelled, true)] {
+            try await open()
+            let gate = BrowserGate(), boundary = try page.boundary, instance = page.instance
+            writing = ["login.example.net": gate]
+            instance.signin = BrowserSignin(host: BoundaryFixture.allowed, ref: "ask:1")
+            try await boundary.setSigninOpen(true)
+            if isOwners { instance.wheel.takeOver() }
+            let allowing = try allow("login.example.net")
+            await eventually("it is being written") { gate.arrived == 1 }
+            try await instance.endSignin(state)
+            gate.open()
+            try await allowing.value
+            XCTAssertEqual(instance.signin?.state, state)
+            XCTAssertEqual(instance.wheel.holder, .agent)
+            XCTAssertFalse(boundary.signinOpen, "\(state), the owner's wheel: \(isOwners)")
+            XCTAssertEqual(boundary.signinHosts, ["login.example.net"])
+            XCTAssertEqual(
+                try page.space.string("SELECT signin_domains FROM browser_grants WHERE ended_at IS NULL"), #"["login.example.net"]"#
+            )
+            boundary.load(try BoundaryFixture.url(login + "/"), for: .owner)
+            try await page.assertBlocked("login.example.net")
+            page.assertNotContacted("login.example.net")
+            try await boundary.setSigninOpen(true)
+            try await assertLoads("login.example.net")
+        }
+    }
+
     /// The wheel is back and the opening that lost still compiles: an Allow now
     /// keeps the host and opens nothing.
     func testAllowAfterTheWheelReturnedOpensNothing() async throws {
