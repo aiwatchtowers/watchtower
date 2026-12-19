@@ -321,8 +321,17 @@ final class ArtifactPanelModelTests: XCTestCase {
         try dbQueue.write { try ChatTreeQueries.setActiveLeaf($0, conversationID: conversationID, messageID: leaf) }
     }
 
-    private func makeModel() -> ArtifactPanelModel {
-        ArtifactPanelModel(db: dbQueue, writer: DatabaseArtifactWriter(db: dbQueue), conversationID: conversationID, key: "q3")
+    private func makeModel(writer: DatabaseArtifactWriter? = nil) -> ArtifactPanelModel {
+        ArtifactPanelModel(db: dbQueue, writer: writer ?? DatabaseArtifactWriter(db: dbQueue),
+                           conversationID: conversationID, key: "q3")
+    }
+
+    /// The key was made in the first answer only; the second answer has none.
+    private func storeInTheFirstAnswerOnly() async throws -> (first: Int64, second: Int64) {
+        let (first, second) = try await storeTwoAnswers()
+        _ = try await dbQueue.write { try $0.execute(sql: "DELETE FROM chat_artifacts WHERE message_id = ?", arguments: [second]) }
+        try show(first)
+        return (first, second)
     }
 
     func testVersionsFollowTheBranch() async throws {
@@ -349,6 +358,93 @@ final class ArtifactPanelModelTests: XCTestCase {
         try show(second)
         model.reload()
         XCTAssertEqual(model.versions.map(\.version), [2], "and not on the other one")
+    }
+
+    /// The shown answer has no version of the key, so the save lands in the answer the edit began on: the panel says so.
+    func testASaveInAnotherAnswerIsSaid() async throws {
+        let (first, second) = try await storeInTheFirstAnswerOnly()
+        let model = makeModel()
+        model.beginEdit()
+        model.editText = "typed by the owner"
+        try show(second)
+        model.reload()
+        await model.saveEdit()
+        XCTAssertFalse(model.isEditing)
+        XCTAssertTrue(model.versions.isEmpty)
+        XCTAssertEqual(model.savedElsewhere, 2)
+        XCTAssertEqual(model.savedElsewhereText, "Your edit was saved as v2 in another answer")
+
+        model.reload()
+        model.applyStreaming([doc("partial", complete: false)])
+        model.turnFinished(.failed)
+        XCTAssertEqual(model.savedElsewhere, 2, "a reply written meanwhile does not take it away")
+
+        try show(first)
+        model.reload()
+        XCTAssertEqual(model.displayed?.content, "typed by the owner")
+        XCTAssertNil(model.savedElsewhere, "it is on screen now")
+        try show(second)
+        model.reload()
+        XCTAssertNil(model.savedElsewhere, "the owner saw it: no reminder on every switch")
+    }
+
+    func testASaveOnTheShownAnswerSaysNothing() async throws {
+        let (first, _) = try await storeTwoAnswers()
+        let model = makeModel()
+        model.beginEdit()
+        model.editText = "typed"
+        await model.saveEdit()
+        XCTAssertNil(model.savedElsewhere)
+        try show(first)
+        model.reload()
+        XCTAssertNil(model.savedElsewhere, "a save seen on screen is not announced after a switch")
+    }
+
+    /// The answer changes after the save landed and before the panel reads, while the owner has undone the edit: the
+    /// next Save still has a change to write.
+    func testTypingOnWhileTheSavedVersionIsHiddenRebasesOnIt() async throws {
+        let (first, second) = try await storeInTheFirstAnswerOnly()
+        let writer = DatabaseArtifactWriter(db: dbQueue)
+        let model = makeModel(writer: writer)
+        model.beginEdit()
+        model.editText = "B"
+        writer.afterWrite = { [self] in
+            writer.afterWrite = nil
+            model.editText = "first answer"
+            try show(second)
+        }
+        await model.saveEdit()
+        XCTAssertTrue(model.isEditing)
+        XCTAssertEqual(model.savedElsewhere, 2)
+        XCTAssertEqual(model.escapeAction, .ignore, "the text differs from what the last save stored")
+
+        await model.saveEdit()
+        XCTAssertFalse(model.isEditing)
+        XCTAssertEqual(writer.calls, ["edit q3 v1", "edit q3 v2"])
+        try show(first)
+        model.reload()
+        XCTAssertEqual(model.versions.map(\.content), ["first answer", "B", "first answer"])
+    }
+
+    /// The save landed but the panel could not read: no claim about another answer, then the truth once it can.
+    func testASaveWhoseReadFailedClaimsNothing() async throws {
+        try store("v1", message: m1)
+        let writer = DatabaseArtifactWriter(db: dbQueue)
+        let model = makeModel(writer: writer)
+        model.beginEdit()
+        model.editText = "typed"
+        let queue: DatabaseQueue = dbQueue
+        writer.afterWrite = {
+            try await queue.write { try $0.execute(sql: "ALTER TABLE chat_artifacts RENAME TO parked") }
+        }
+        await model.saveEdit()
+        XCTAssertNotNil(model.errorMessage)
+        XCTAssertNil(model.savedElsewhere)
+        try await dbQueue.write { try $0.execute(sql: "ALTER TABLE parked RENAME TO chat_artifacts") }
+        model.reload()
+        XCTAssertNil(model.errorMessage)
+        XCTAssertNil(model.savedElsewhere)
+        XCTAssertEqual(model.displayed?.content, "typed")
     }
 
     func testAChosenVersionOfAnotherAnswerGivesWayToTheVisibleOne() async throws {

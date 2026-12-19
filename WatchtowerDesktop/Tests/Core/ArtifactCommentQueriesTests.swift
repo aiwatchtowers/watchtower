@@ -82,9 +82,9 @@ final class ArtifactCommentQueriesTests: XCTestCase {
 
             let rows = try ArtifactCommentQueries.comments(db, conversationID: conversationID, key: "plan")
             let places = ArtifactCommentReanchor.places(rows, versions: [
-                ArtifactVersionText(id: 1, version: 1, text: "kept and lost"),
-                ArtifactVersionText(id: 2, version: 3, text: "only kept")
-            ], csv: false)
+                ArtifactVersionText(version: 1, text: "kept and lost"),
+                ArtifactVersionText(version: 3, text: "only kept")
+            ])
             let found = ArtifactCommentPlace.live(NSRange(location: 5, length: 4))
             XCTAssertEqual(places, [kept: found, lost: .outdated, resolved: found])
             XCTAssertEqual(rows.map(\.status), [.open, .open, .resolved])

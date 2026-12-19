@@ -8,8 +8,8 @@ import Foundation
 package protocol ChatArtifactWriting: AnyObject {
     func keep(conversationID: Int64, key: String, version: Int) async throws
     func unkeep(conversationID: Int64, key: String) async throws
-    /// The edited text of `version` as a new version.
-    func edit(conversationID: Int64, key: String, version: Int, content: String) async throws
+    /// The edited text of `version` as a new version; its number.
+    func edit(conversationID: Int64, key: String, version: Int, content: String) async throws -> Int
     /// A new comment on `version`; its id.
     func addComment(conversationID: Int64, key: String, version: Int, anchor: CommentAnchor, body: String) async throws
         -> Int64
@@ -50,9 +50,9 @@ package final class ChatArtifactWriter: ChatArtifactWriting {
         _ = try await apply(ChatArtifactRequest(op: .unkeep, conversationID: conversationID, key: key))
     }
 
-    package func edit(conversationID: Int64, key: String, version: Int, content: String) async throws {
-        _ = try await apply(ChatArtifactRequest(op: .edit, conversationID: conversationID, key: key, version: version,
-                                                content: content))
+    package func edit(conversationID: Int64, key: String, version: Int, content: String) async throws -> Int {
+        Int(try await apply(ChatArtifactRequest(op: .edit, conversationID: conversationID, key: key, version: version,
+                                                content: content)))
     }
 
     package func addComment(

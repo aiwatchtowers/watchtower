@@ -43,8 +43,8 @@ final class ArtifactCommentsModelTests: XCTestCase {
         }
     }
 
-    private func makePanel() -> ArtifactPanelModel {
-        ArtifactPanelModel(db: queue, writer: DatabaseArtifactWriter(db: queue), conversationID: conversationID, key: "plan")
+    private func makePanel(writer: DatabaseArtifactWriter? = nil) -> ArtifactPanelModel {
+        ArtifactPanelModel(db: queue, writer: writer ?? DatabaseArtifactWriter(db: queue), conversationID: conversationID, key: "plan")
     }
 
     private func range(_ needle: String, in model: ArtifactCommentsModel) throws -> NSRange {
@@ -307,6 +307,84 @@ final class ArtifactCommentsModelTests: XCTestCase {
         XCTAssertEqual(panel.comments.artifact?.version, 3)
         XCTAssertEqual(panel.comments.comments, [])
         XCTAssertNil(panel.comments.errorMessage)
+    }
+
+    /// While an earlier comment write is held, the list still stands on the old answer: nothing is added from it.
+    func testNoCommentIsAddedFromTheOldAnswerWhileAWriteIsHeld() async throws {
+        try await makeTwoAnswers()
+        try store("Intro.\n\n" + v1, message: 1)
+        try store("Other.\n\n" + v1, message: 2)
+        let writer = DatabaseArtifactWriter(db: queue)
+        let panel = makePanel(writer: writer)
+        let model = panel.comments
+        await model.add(body: "One", selection: try range("Ship on Friday", in: model))
+        let id = try XCTUnwrap(model.comments.first?.id)
+
+        let (held, release) = AsyncStream<Void>.makeStream()
+        writer.beforeWrite = { for await _ in held {} }
+        model.delete(id)
+        panel.reload()
+        XCTAssertTrue(panel.canComment, "the same version is shown: a write under way does not close the comments")
+        try show(messages[2])
+        panel.reload()
+        XCTAssertEqual(panel.displayed?.content, "Other.\n\n" + v1)
+        XCTAssertFalse(panel.canComment, "the comments' text is the other answer's")
+        let selection = try range("retry budget small", in: model)
+        let started = expectation(description: "add asked for")
+        let adding = Task {
+            started.fulfill()
+            return await model.add(body: "Two", selection: selection)
+        }
+        await fulfillment(of: [started], timeout: 5)
+        release.finish()
+        let added = await adding.value
+        XCTAssertFalse(added, "the field keeps its text")
+        XCTAssertNotNil(model.errorMessage)
+        await model.writesSettled()
+        XCTAssertEqual(try rows().count, 0)
+
+        XCTAssertTrue(panel.canComment)
+        let again = await model.add(body: "Two", selection: try range("retry budget small", in: model))
+        XCTAssertTrue(again)
+        XCTAssertEqual(model.comments.map(\.artifactVersion), [3])
+    }
+
+    /// A key that changed from a table to a document: each version is read as its own kind.
+    func testACommentOnATableIsFoundAfterTheKeyBecameADocument() async throws {
+        let raw = "name,owner\nretry,small"
+        try store(raw, message: 0, kind: "table")
+        let anchor = CommentAnchor.make(text: raw, range: try XCTUnwrap(raw.range(of: "retry,small")), headings: [])
+        let id = try await queue.write { [conversationID] in
+            try ArtifactCommentQueries.add($0, conversationID: conversationID, key: "plan", version: 1, anchor: anchor, body: "b")
+        }
+        try store("The row is retry,small today.", message: 1)
+        let model = makePanel().comments
+        XCTAssertEqual(model.outdated, [])
+        XCTAssertEqual(model.unsent.map(\.id), [id])
+        XCTAssertEqual(model.ranges[id], try range("retry,small", in: model))
+    }
+
+    /// A hidden answer's comment and a stored-outdated one need no version's text: only the shown one is rendered.
+    func testCommentsWithoutAPlaceToFindRenderNoOldVersion() async throws {
+        try await makeTwoAnswers()
+        try store("A.\n\n" + v1, message: 1)
+        let panel = makePanel()
+        await panel.comments.add(body: "hidden later", selection: try range("Ship on Friday", in: panel.comments))
+        try store("B.\n\n" + v1, message: 2)
+        try await queue.write { [messages, conversationID] in
+            let leaf = try TestDatabase.insertChatMessage($0, conversationID: conversationID, role: "assistant", text: "",
+                                                          parentID: messages[2])
+            let draft = ArtifactDraft(key: "plan", kind: "document", title: "Plan", meta: [:], content: "Last.", isComplete: true)
+            _ = try ChatArtifactQueries.saveVersion($0, conversationID: conversationID, messageID: leaf, draft: draft, edited: false)
+            try ChatTreeQueries.setActiveLeaf($0, conversationID: conversationID, messageID: leaf)
+            let anchor = CommentAnchor(quote: "Ship on Friday", prefix: "", suffix: "", heading: "")
+            _ = try ArtifactCommentQueries.add($0, conversationID: conversationID, key: "plan", version: 1, anchor: anchor, body: "old")
+            try $0.execute(sql: "UPDATE chat_artifact_comments SET status = 'outdated' WHERE artifact_version = 1")
+        }
+        let model = makePanel().comments
+        XCTAssertEqual(model.outdated.map(\.body), ["old"])
+        XCTAssertEqual(model.comments.count, 1, "the other answer's comment is hidden")
+        XCTAssertEqual(model.texts.count, 1, "only the version on screen")
     }
 
     /// A version re-persisted in place (same row, new text) is judged on its new text, not a cached one.

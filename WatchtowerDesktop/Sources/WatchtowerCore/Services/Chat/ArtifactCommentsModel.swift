@@ -29,8 +29,12 @@ package final class ArtifactCommentsModel {
     package private(set) var errorMessage: String?
     /// The versions of the visible branch, ascending.
     private var versions: [ChatArtifact] = []
+    /// The current version the panel last asked for; `artifact` follows it once the writes before it landed.
+    private var shown: ChatArtifact?
+    /// The comments stand on the version the panel shows; false while a sync waits for an earlier write.
+    package var isCurrent: Bool { artifact?.id == shown?.id && artifact?.content == shown?.content }
     /// Rendered versions by row id. A version can be rewritten in place, so each is kept with its content's hash.
-    @ObservationIgnored private var texts: [Int64: (hash: Int, rendered: RenderedDocument)] = [:]
+    @ObservationIgnored private(set) var texts: [Int64: (hash: Int, rendered: RenderedDocument)] = [:]
     @ObservationIgnored private let db: any DatabaseReader
     @ObservationIgnored private let writer: any ChatArtifactWriting
     @ObservationIgnored private let writes = SerialWrites()
@@ -84,6 +88,7 @@ package final class ArtifactCommentsModel {
     /// Finds every comment on `versions` (the visible branch's, ascending). Called on every panel reload: open, a
     /// finished turn, the owner's edit, another answer shown.
     package func sync(versions: [ChatArtifact]) {
+        shown = versions.last
         guard writes.depth == 0 else {
             // An earlier write has not landed yet: read once it has.
             writes.start { [self] in load(versions) }
@@ -109,17 +114,14 @@ package final class ArtifactCommentsModel {
         }
     }
 
-    /// Renders only what the walk reads: the last version, and those from the oldest comment's version on.
+    /// Renders the last version, and of the others only those the walk asks for.
     private func places(of comments: [ArtifactComment]) -> [Int64: ArtifactCommentPlace] {
-        let oldest = comments.map(\.artifactVersion).min() ?? .max
-        let needed = versions.filter { $0.version >= oldest || $0.id == versions.last?.id }
-        let ids = Set(needed.map(\.id))
+        let ids = Set(versions.map(\.id))
         texts = texts.filter { ids.contains($0.key) }
         rendered = versions.last.map(render)
-        return ArtifactCommentReanchor.places(
-            comments, versions: needed.map { ArtifactVersionText(id: $0.id, version: $0.version, text: render($0).text) },
-            csv: versions.last?.kind == "table"
-        )
+        return ArtifactCommentReanchor.places(comments, versions: versions.map { version in
+            ArtifactVersionText(version: version.version, csv: version.kind == "table", text: self.render(version).text)
+        })
     }
 
     private func render(_ version: ChatArtifact) -> RenderedDocument {
@@ -141,6 +143,10 @@ package final class ArtifactCommentsModel {
     /// true once the comment is stored (the field keeps its text until then).
     @discardableResult
     package func add(body: String, selection: NSRange) async -> Bool {
+        guard isCurrent else {
+            errorMessage = "Could not save the comment: another version is shown now. Select the passage again."
+            return false
+        }
         guard let artifact, let rendered, selection.length > 0,
               let range = Range(selection, in: rendered.text),
               !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {

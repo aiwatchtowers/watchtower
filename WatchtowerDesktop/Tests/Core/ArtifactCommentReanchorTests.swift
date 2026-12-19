@@ -18,8 +18,7 @@ final class ArtifactCommentReanchorTests: XCTestCase {
     /// The places over `texts`, stored as v1, v2, … of one branch.
     private func places(_ comments: [ArtifactComment], _ texts: String..., csv: Bool = false) -> [Int64: ArtifactCommentPlace] {
         ArtifactCommentReanchor.places(
-            comments, versions: texts.enumerated().map { ArtifactVersionText(id: Int64($0 + 1), version: $0 + 1, text: $1) },
-            csv: csv)
+            comments, versions: texts.enumerated().map { ArtifactVersionText(version: $0 + 1, csv: csv, text: $1) })
     }
 
     func testAPassageKeptOnANewerVersionIsLiveThere() throws {
@@ -64,8 +63,8 @@ final class ArtifactCommentReanchorTests: XCTestCase {
         let comments = [try comment(1, quote: "retry budget", in: v1, version: 2),
                         try comment(2, quote: "retry budget", in: v1, version: 2, status: .outdated),
                         try comment(3, quote: "retry budget", in: v1, version: 2, status: .resolved)]
-        let versions = [ArtifactVersionText(id: 1, version: 1, text: v1), ArtifactVersionText(id: 3, version: 3, text: v1)]
-        XCTAssertEqual(ArtifactCommentReanchor.places(comments, versions: versions, csv: false),
+        let versions = [ArtifactVersionText(version: 1, text: self.v1), ArtifactVersionText(version: 3, text: self.v1)]
+        XCTAssertEqual(ArtifactCommentReanchor.places(comments, versions: versions),
                        [1: .hidden, 2: .hidden, 3: .hidden])
         XCTAssertEqual(places(comments), [1: .hidden, 2: .hidden, 3: .hidden], "no version at all")
     }
@@ -77,5 +76,8 @@ final class ArtifactCommentReanchorTests: XCTestCase {
         let old = [try comment(1, quote: "retry,small", in: raw)]
         XCTAssertEqual(places(old, cells, csv: true), [1: .live((cells as NSString).range(of: "retry\nsmall"))])
         XCTAssertEqual(places(old, cells), [1: .outdated])
+        let versions = [ArtifactVersionText(version: 1, csv: true, text: cells), ArtifactVersionText(version: 2, text: raw)]
+        XCTAssertEqual(ArtifactCommentReanchor.places(old, versions: versions),
+                       [1: .live((raw as NSString).range(of: "retry,small"))], "the key became a document in v2")
     }
 }

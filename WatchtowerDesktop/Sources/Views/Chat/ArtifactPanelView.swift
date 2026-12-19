@@ -131,6 +131,11 @@ struct ArtifactPanelView: View {
     /// turn ended (briefly "Updated to vN"; a stopped or failed answer stays). With no stored version a failure
     /// takes the empty state's place instead.
     @ViewBuilder private var statusBanner: some View {
+        if let saved = model.savedElsewhereText {
+            Label(saved, systemImage: "info.circle")
+                .modifier(PanelBannerStyle())
+                .accessibilityIdentifier("chat.artifactPanel.savedElsewhere")
+        }
         if let writing = model.writing, writing.previousVersion != nil {
             VStack(alignment: .leading, spacing: Spacing.tight) {
                 HStack(spacing: Spacing.compact) {
@@ -281,6 +286,9 @@ struct ArtifactPanelView: View {
                 if draft.kind == "html" {
                     htmlActions(draft)
                 }
+            } else if let state = model.knowledgeState {
+                // Nothing of this answer to show; a pin made on another one can still go.
+                knowledgeControl(state, blocked: false).help(knowledgeHelp(state))
             }
             Spacer()
         }
@@ -316,7 +324,9 @@ struct ArtifactPanelView: View {
     private func knowledgeHelp(_ state: ArtifactKnowledgeState) -> String {
         switch state {
         case .add: return "Make this version searchable in Knowledge"
-        case .update: return "Replace the kept version with the one shown"
+        case .update:
+            guard let kept = model.keptElsewhere else { return "Replace the kept version with the one shown" }
+            return "Replace v\(kept), kept from another answer, with the version shown"
         case .remove: return "Stop keeping this artifact in Knowledge"
         }
     }
