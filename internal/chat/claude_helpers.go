@@ -269,8 +269,9 @@ func (t *ClaudeTranslator) helperCallResult(id, text string, isError bool) []Eve
 }
 
 // handBackTrailer is what the CLI adds after a helper's report, whole and at
-// the very end: a line or a <usage> block of the report's own stays.
-var handBackTrailer = regexp.MustCompile(`(?:^|\n)agentId: \S+\n<usage>subagent_tokens: \d+\ntool_uses: \d+\nduration_ms: \d+</usage>\s*$`)
+// the very end (some CLIs leave the duration out): a line or a <usage> block
+// of the report's own stays.
+var handBackTrailer = regexp.MustCompile(`(?:^|\n)agentId: \S+\n<usage>subagent_tokens: \d+\ntool_uses: \d+(?:\nduration_ms: \d+)?</usage>\s*$`)
 
 // handBackReport is the helper's own report in the result of its Agent call:
 // the CLI frames it (a "[Subagent hand-back]" line, the report indented by
