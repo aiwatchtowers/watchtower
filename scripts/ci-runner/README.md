@@ -311,6 +311,25 @@ One-time steps for the owner, in order:
    A token that can read neither list keeps CI in the cloud; one that cannot
    read the runner group leaves the organization runners out.
 
+   **Renewing RUNNER_STATUS_TOKEN.** A fine-grained token expires (30 days
+   by default, at most a year), and the jobs then run in the cloud without
+   failing. The picker reports trouble as a warning annotation on the run's
+   summary page:
+   - *Runner picker could not list all runners*: a runner listing failed and
+     at least one job class found no Mac. The annotation names the cause and
+     the classes; renew the token when it says so (HTTP 401, 403 or 404). On
+     a timeout, a 5xx or another bad answer, check the token only if the
+     warning repeats. A token with only one of the two permissions fails one
+     listing on every run, so it warns whenever a class falls back, even if
+     the Mac is just offline.
+   - *RUNNER_STATUS_TOKEN expires soon* (or *has expired*): fewer than 14
+     days are left. A token without an expiry never warns.
+
+   To renew, create the token again with the same two permissions as
+   above (or regenerate it under *Settings → Developer settings → Personal
+   access tokens → Fine-grained tokens*) and run both `gh secret set`
+   commands.
+
 6. **Log `ci` out and in** (*One-time setup*, step 3): the moved runners'
    LaunchAgents were stopped and installed again under new names, and only
    `ci`'s login starts them (the script's closing message names them).
@@ -374,6 +393,31 @@ All the picker's API calls share one `PICK_TIMEOUT` (20 s).
 - **Xcode:** the Mac runs whatever Xcode `--xcode` points at (the setup
   script prints its version); the cloud runs Xcode 26.4.1. Keep them on the
   same Swift version, or a Mac-only failure may be a toolchain difference.
+
+## When GitHub has no runner to give
+
+A hosted job that no runner takes ends after about 15 minutes as `cancelled`
+("The job was not acquired by Runner of type hosted even after multiple
+attempts"), and the CI run turns red. `.github/workflows/rerun-unacquired.yml`
+then runs `scripts/ci-rerun-unacquired.sh`, which reruns the run's failed jobs:
+
+- only when every job that did not succeed or skip was lost that way. One real
+  failure, or a run somebody or a newer push cancelled, is left alone;
+- only for this repository's branches (no fork pull requests), and only while
+  the run is the latest for its branch and event and its commit is the branch's
+  latest: rerunning an older run would cancel the newer one;
+- up to attempt 4 of the run, attempts you start yourself included. After that
+  it stays red: rerun it by hand once there are runners;
+- only for CI. Rerun a red **Release** run yourself.
+
+Jobs that already passed are not repeated, the Dedupe gate among them, so a
+rerun keeps its choice of runners: a job lost in the cloud waits in the cloud
+again even if the Mac has come online since. The run "Rerun unacquired jobs"
+in the Actions tab says why it did or did not rerun; it does not fail on its own
+account (its Linux job can still miss a runner), and a broken checkout or a
+failing script only leaves a warning. A GET that fails is tried up to 3 times; the rerun request is sent once. An annotation
+text the script does not know (GitHub rewording its message) leaves a warning
+instead of a quiet "no".
 
 ## Known trade-offs
 

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Every Go entry point the repo owns builds with -trimpath (#2403): the Makefile's
-# GOFLAGS, the two build scripts, the three workflows and the tracked Claude Code env.
+# GOFLAGS, the two build scripts, the workflows and the tracked Claude Code env.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
