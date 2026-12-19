@@ -117,7 +117,7 @@ func TestAISession_PromptOptionsClaudeAIByProvider(t *testing.T) {
 	assert.Equal(t, bare.prompt.Reason, bare.reason)
 
 	// The prompt options carry exactly the resolved section.
-	assert.Equal(t, on.prompt, sessionPromptOptions(cfgFor("claude"), "main", 0, time.Now(), on.prompt).ClaudeAI)
+	assert.Equal(t, on.prompt, sessionPromptOptions(cfgFor("claude"), "main", 0, time.Now(), on.prompt, nil).ClaudeAI)
 }
 
 func TestClaudeSessionOptions_ClaudeAIModeWiring(t *testing.T) {
