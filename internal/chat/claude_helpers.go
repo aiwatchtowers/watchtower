@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -267,6 +268,10 @@ func (t *ClaudeTranslator) helperCallResult(id, text string, isError bool) []Eve
 	}
 }
 
+// handBackTrailer is what the CLI adds after a helper's report, whole and at
+// the very end: a line or a <usage> block of the report's own stays.
+var handBackTrailer = regexp.MustCompile(`(?:^|\n)agentId: \S+\n<usage>subagent_tokens: \d+\ntool_uses: \d+\nduration_ms: \d+</usage>\s*$`)
+
 // handBackReport is the helper's own report in the result of its Agent call:
 // the CLI frames it (a "[Subagent hand-back]" line, the report indented by
 // two spaces) and adds the agent's id and a <usage> block for the model. A
@@ -284,14 +289,7 @@ func handBackReport(text string) string {
 		}
 		return strings.TrimSpace(strings.Join(report, "\n"))
 	}
-	text = strings.TrimSpace(text)
-	if i := strings.LastIndex("\n"+text, "\n<usage>"); i >= 0 && strings.HasSuffix(text, "</usage>") {
-		text = strings.TrimSpace(text[:i])
-	}
-	if i := strings.LastIndex("\n"+text, "\nagentId: "); i >= 0 && !strings.Contains(text[i:], "\n") {
-		text = strings.TrimSpace(text[:i])
-	}
-	return text
+	return strings.TrimSpace(handBackTrailer.ReplaceAllString(text, ""))
 }
 
 func (t *ClaudeTranslator) failHelper(h *helper, reason string) Event {
