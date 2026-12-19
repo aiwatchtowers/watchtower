@@ -2782,13 +2782,22 @@ const encryptionDueLogLine = "The database is not encrypted yet. Stop the backgr
 
 // logEncryptionDue logs encryptionDueLogLine once when dbencrypt.CheckDir
 // says the step is due and store makes mac keys; nothing for a dev or
-// unsupported store (Linux, a dev build) or when not due. The check reads
+// unsupported store (Linux, a dev build) or when not due. A capability
+// check that fails (the Keychain unreadable) logs one line instead. The check reads
 // only: it takes no lock and writes nothing beside the daemon's open file.
 func logEncryptionDue(logger *log.Logger, dir string, store *dbkey.Store) {
 	if store == nil {
 		return
 	}
-	if kind, err := store.Capability(); err != nil || kind != dbkey.KindMac {
+	kind, err := store.Capability()
+	if errors.Is(err, dbkey.ErrUnsupported) {
+		return
+	}
+	if err != nil {
+		logger.Printf("database encryption: could not read this build's key capability: %v", err)
+		return
+	}
+	if kind != dbkey.KindMac {
 		return
 	}
 	c, err := dbencrypt.CheckDir(dir, dbencrypt.Options{Store: store, Version: Version})

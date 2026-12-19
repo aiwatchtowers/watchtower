@@ -884,6 +884,13 @@ func TestRunSyncDaemon_LogsWhenEncryptionDue(t *testing.T) {
 		assert.Empty(t, logOnce(t, w.dir, dbkey.NewStore(nil)))
 		assert.Empty(t, logOnce(t, w.dir, nil))
 	})
+	t.Run("capability check fails", func(t *testing.T) {
+		w, kc := encryptWorkspace(t)
+		kc.Fail("AccessGroup", errors.New("keychain unavailable"))
+		got := logOnce(t, w.dir, dbkey.NewStore(kc))
+		assert.Equal(t, 1, strings.Count(got, "\n"), "one line: %q", got)
+		assert.Contains(t, got, "keychain unavailable")
+	})
 }
 
 // TestDBEncrypt_DiskSentence: spec §6.5's disk notice, with the sizes the
