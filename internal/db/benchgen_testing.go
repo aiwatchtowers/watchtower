@@ -8,6 +8,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -303,8 +304,9 @@ func (g *benchGen) insertDigests(ctx context.Context, d *DB) error {
 }
 
 // benchWords is the vocabulary: common words first, then a long tail of
-// made-up terms; skewed picks favour the head.
-var benchWords = func() []string {
+// made-up terms; skewed picks favour the head. Built on first use, so a
+// process that links this package but never generates pays nothing at init.
+var benchWords = sync.OnceValue(func() []string {
 	w := strings.Fields(`the a to and of in is for on that it with we this be are can will
 		release deploy build review meeting update plan team issue fix test ticket service
 		please thanks today tomorrow check sync status draft merge branch schedule notes`)
@@ -312,7 +314,7 @@ var benchWords = func() []string {
 		w = append(w, fmt.Sprintf("term%04d", i))
 	}
 	return w
-}()
+})
 
 // text is one message body: 5–40 words, or for a LongTextShare of them
 // 3–12 KB (spilling the row to overflow pages); a MentionRate carry a
@@ -320,6 +322,7 @@ var benchWords = func() []string {
 // id's two forms; a LinkRate carry a Confluence page link.
 func (g *benchGen) text() string {
 	var b strings.Builder
+	vocab := benchWords()
 	words := 5 + g.r.IntN(36)
 	if g.r.Float64() < g.p.LongTextShare {
 		words = (3000 + g.r.IntN(9000)) / 7
@@ -328,7 +331,7 @@ func (g *benchGen) text() string {
 		if i > 0 {
 			b.WriteByte(' ')
 		}
-		b.WriteString(benchWords[skewed(g.r, len(benchWords))])
+		b.WriteString(vocab[skewed(g.r, len(vocab))])
 	}
 	if g.r.Float64() < g.p.MentionRate {
 		forms := []string{"<@" + benchOwnerRawID + ">", "<@" + benchOwnerRawID + "|owner>",
