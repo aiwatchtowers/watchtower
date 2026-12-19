@@ -27,8 +27,9 @@ extension HostedRelayTransportTests {
         await transport.start()
         await waitUntilLive(await transport.session, file: file, line: line)
         await settle("the connect's first reads ended", file: file, line: line) {
-            let idle = await transport.eventPullsIdle
-            return idle && read.withLock { $0 } == Set(CloudZoneID.allCases)
+            // In this order: an idle read before the second zone's event says nothing about that event's pull.
+            guard read.withLock({ $0 }) == Set(CloudZoneID.allCases) else { return false }
+            return await transport.eventPullsIdle
         }
         await transport.observeLaneEvents(nil)
     }
