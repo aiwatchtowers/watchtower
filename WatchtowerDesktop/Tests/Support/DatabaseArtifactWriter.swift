@@ -10,6 +10,9 @@ import WatchtowerCore
 package final class DatabaseArtifactWriter: ChatArtifactWriting {
     private let db: any DatabaseWriter
     package private(set) var calls: [String] = []
+    /// Runs before a write reaches the database, and after it landed but before the caller hears of it.
+    package var beforeWrite: (@MainActor () async -> Void)?
+    package var afterWrite: (@MainActor () async throws -> Void)?
 
     package init(db: any DatabaseWriter) {
         self.db = db
@@ -29,16 +32,26 @@ package final class DatabaseArtifactWriter: ChatArtifactWriting {
         try await db.write { try ChatArtifactQueries.unkeep($0, conversationID: conversationID, artifactKey: key) }
     }
 
-    package func edit(conversationID: Int64, key: String, version: Int, content: String) async throws {
+    package func edit(conversationID: Int64, key: String, version: Int, content: String) async throws -> Int {
         calls.append("edit \(key) v\(version)")
-        try await db.write { db in
-            guard let base = try ChatArtifactQueries.versions(db, conversationID: conversationID, key: key)
-                .first(where: { $0.version == version }) else { return }
+        await beforeWrite?()
+        let stored = try await db.write { db -> Int in
+            guard let base = try ChatArtifact.fetchOne(db, sql: """
+                SELECT * FROM chat_artifacts WHERE conversation_id = ? AND artifact_key = ? AND version = ?
+                """, arguments: [conversationID, key, version]) else {
+                throw ChatArtifactWriteRefused(code: "not_found", message: "")
+            }
+            // As `editMessageTx`: on the base's message while it is on the visible branch, else on the message of the
+            // version the owner sees now.
+            let visible = try ChatArtifactQueries.versions(db, conversationID: conversationID, key: key)
+            let message = visible.contains { $0.id == base.id } ? base.messageID : visible.last?.messageID ?? base.messageID
             var draft = base.asDraft
             draft.content = content
-            _ = try ChatArtifactQueries.saveVersion(db, conversationID: conversationID, messageID: base.messageID,
-                                                    draft: draft, edited: true)
+            return try ChatArtifactQueries.saveVersion(db, conversationID: conversationID, messageID: message,
+                                                       draft: draft, edited: true).version
         }
+        try await afterWrite?()
+        return stored
     }
 
     package func addComment(
@@ -53,18 +66,12 @@ package final class DatabaseArtifactWriter: ChatArtifactWriting {
 
     package func deleteComment(conversationID: Int64, id: Int64) async throws {
         calls.append("comment_delete \(id)")
+        await beforeWrite?()
         _ = try await db.write { try ArtifactCommentQueries.deleteUnsent($0, id: id) }
     }
 
     package func resolveComment(conversationID: Int64, id: Int64) async throws {
         calls.append("comment_resolve \(id)")
         _ = try await db.write { try ArtifactCommentQueries.resolve($0, id: id) }
-    }
-
-    package func reanchor(conversationID: Int64, key: String, version: Int, moved: [Int64], lost: [Int64]) async throws {
-        calls.append("comment_reanchor \(key) v\(version)")
-        try await db.write {
-            try ArtifactCommentQueries.apply($0, plan: ArtifactCommentReanchor.Plan(moved: moved, lost: lost), version: version)
-        }
     }
 }

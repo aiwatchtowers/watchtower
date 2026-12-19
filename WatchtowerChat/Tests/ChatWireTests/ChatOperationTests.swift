@@ -86,9 +86,6 @@ final class ChatOperationTests: XCTestCase {
             comment: .init(body: "why", anchorQuote: "x", anchorPrefix: "a", anchorSuffix: "b", anchorHeading: "H")))),
             ["op": "comment_add", "conversation_id": 1, "key": "q3", "version": 2,
              "comment": ["body": "why", "anchor_quote": "x", "anchor_prefix": "a", "anchor_suffix": "b", "anchor_heading": "H"]])
-        XCTAssertEqual(try params(.artifact(ChatArtifactRequest(op: .commentReanchor, conversationID: 1, key: "q3", version: 3,
-                                                                moved: [1], lost: [2]))),
-                       ["op": "comment_reanchor", "conversation_id": 1, "key": "q3", "version": 3, "moved": [1], "lost": [2]])
         XCTAssertEqual(try params(.attach(conversationID: 1, source: .path("/tmp/a.png"))),
                        ["conversation_id": 1, "path": "/tmp/a.png"])
         XCTAssertEqual(try params(.attachDiscard(conversationID: 1, attachmentID: 3)), ["conversation_id": 1, "attachment_id": 3])

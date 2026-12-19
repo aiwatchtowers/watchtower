@@ -20,7 +20,6 @@ struct ArtifactCommentsView: View {
     let onSend: () -> Void
     @State private var selection = NSRange(location: 0, length: 0)
     @State private var activeID: Int64?
-    @State private var composerText = ""
     @State private var showResolved = false
 
     var body: some View {
@@ -60,13 +59,21 @@ struct ArtifactCommentsView: View {
         .onChange(of: contentID) { _, _ in selection = DocumentSelectionCarry.none }
     }
 
+    /// The model's: this view goes away while the panel cannot take a comment, the typed text does not.
+    var composerText: Binding<String> { Bindable(comments).draft }
+
     private var text: some View {
+        commentable.frame(minWidth: 200, minHeight: 160)
+    }
+
+    var commentable: CommentableDocumentText {
         CommentableDocumentText(
             text: DocumentAttributedString.make(rendered, highlights: comments.ranges, activeThreadID: activeID),
             contentID: contentID,
             selection: $selection,
-            composerText: $composerText,
+            composerText: composerText,
             onComment: { body, range in await comments.add(body: body, selection: range) },
+            isHostSaving: { comments.isAdding },
             onClick: { location in
                 // A click on a highlight opens the list on its thread.
                 guard let id = comments.threadID(at: location) else { return }
@@ -74,7 +81,6 @@ struct ArtifactCommentsView: View {
                 showsList = true
             }
         )
-        .frame(minWidth: 200, minHeight: 160)
     }
 
     private var contentID: String {
@@ -118,14 +124,13 @@ struct ArtifactCommentsView: View {
 
     private func row(_ comment: ArtifactComment) -> some View {
         CommentThreadView(
-            thread: comment.content,
+            thread: comments.content(of: comment),
             isActive: comment.id == activeID,
             onReply: nil,
             // A comment whose Delete or Resolve is being written offers neither.
-            onResolve: (comment.status == .sent || comment.status == .outdated) && !comments.isChanging(comment.id)
-                ? { comments.resolve(comment.id) } : nil,
+            onResolve: comments.offersResolve(comment) ? { comments.resolve(comment.id) } : nil,
             onReopen: nil,
-            onDelete: comment.status == .open && !comments.isChanging(comment.id) ? { comments.delete(comment.id) } : nil
+            onDelete: comments.offersDelete(comment) ? { comments.delete(comment.id) } : nil
         )
         .id(comment.id)
         .onTapGesture { activeID = comment.id }
