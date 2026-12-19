@@ -177,6 +177,35 @@ Test Case '-[A.S testRuns]' started."
 out="$(LC_ALL=en_US.UTF-8 summarize_failure 12 143)" || note_fail "raw bytes: summarize_failure failed"
 check "skipped + raw bytes: only the running test" "$out" "  running when killed: Test Case '-[A.S testRuns]' started."
 
+# --- Swift Testing's real formats: parameterised tests, names with status
+# words, two tests of one name
+lane 13 "Swift Testing" "◇ Test run started.
+◇ Test \"params\" started.
+◇ Test case passing 1 argument provider → \"codex\" to \"params\" started.
+✔ Test \"params\" with 2 test cases passed after 0.020 seconds.
+◇ Test \"works when started from editor, passed after 2 tries\" started.
+✔ Test \"works when started from editor, passed after 2 tries\" passed after 0.001 seconds."
+: > "$WORK/killed13"
+out="$(summarize_failure 13 143)"
+check "swift testing formats: no test running" "$out" "  no test was running"
+check_absent "swift testing formats: no blame" "$out" "running when killed"
+
+lane 14 "Swift Testing" "◇ Test run started.
+◇ Test \"same name\" started.
+◇ Test \"same name\" started.
+✔ Test \"same name\" passed after 0.001 seconds."
+: > "$WORK/killed14"
+out="$(summarize_failure 14 143)"
+check "swift testing same name: the other still runs" "$out" "  running when killed: ◇ Test \"same name\" started."
+
+# --- killed after a suite started, before any test: not a finished test
+lane 15 "XCTest shard 1/3" "Test Suite 'Foo' started at 2026-12-19 10:00:00.000.
+loading"
+: > "$WORK/killed15"
+out="$(summarize_failure 15 143)"
+check "killed before a test: says so" "$out" "  no test started; the lane's last lines:"
+check_absent "killed before a test: no finished test" "$out" "had finished"
+
 # --- a startup exit with no test started
 log="dyld: Library not loaded"
 for n in 1 2 3 4 5 6 7 8 9 10 11 12; do log="$log

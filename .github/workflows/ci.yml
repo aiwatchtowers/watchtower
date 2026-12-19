@@ -735,9 +735,11 @@ jobs:
     # cache restore or save, a checkout that keeps ignored files, 6 lanes.
     runs-on: ${{ fromJSON(needs.gate.outputs.swifttest) }}
     # A hang must fail the job, not run to GitHub's 6 h default (seen
-    # 2026-10-02: a pool-starved test run sat 45+ min). Measured ~8 min, up to
-    # ~12; the margin is for a cold SPM cache.
-    timeout-minutes: 45
+    # 2026-10-02: a pool-starved test run sat 45+ min). In the cloud it takes
+    # 23-39 min (a cold Build alone 20); with the steps' own caps (Go cache 10
+    # + Test 25 + strict pool 10 + editor bridge 10) that is ~80 min at worst,
+    # so 90, as in release.yml, never cuts a step short (#3235).
+    timeout-minutes: 90
     # The key a main push saves its build under; prune-spm-cache keeps it.
     outputs:
       spm-key: ${{ steps.spm-key.outputs.key }}
@@ -843,17 +845,15 @@ jobs:
       # amalgamation inside the test shard: 108-173 s and 55-62 s on the
       # cloud runner, enough to push shard 1 past its watchdog (#3235).
       # Same packages, directory and cgo setting as the tests, so Go's build
-      # cache is warm when they run; the binaries are thrown away. On the Mac
-      # GOCACHE persists and this is nearly free.
+      # cache is warm when they run. Two packages in one command: go compiles
+      # both and links neither, so no binary is left. On the Mac GOCACHE
+      # persists and this is nearly free.
       - name: Warm Go build cache
         timeout-minutes: 10
         working-directory: .
         env:
           CGO_ENABLED: "1"
-        run: |
-          go build -o "$RUNNER_TEMP/warm-watchtower" .
-          go build -o "$RUNNER_TEMP/warm-interop" ./internal/sqlcipher/cmd/interop
-          rm -f "$RUNNER_TEMP/warm-watchtower" "$RUNNER_TEMP/warm-interop"
+        run: go build . ./internal/sqlcipher/cmd/interop
 
       # Three concurrent xctest processes (six on the Mac's 16 cores) over
       # round-robin slices of the test classes (see the script): serially the

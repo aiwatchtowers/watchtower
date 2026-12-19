@@ -138,8 +138,8 @@ jobs:
     runs-on: ${{ fromJSON(needs.pick-runner.outputs.swifttest || '"macos-26"') }}
     # A hang must fail the job, not run to GitHub's 6 h default. On the Mac
     # the job takes ~7 min. In the cloud a cold build took 16 min (v0.29.11);
-    # with the steps' own caps (Test 25 + strict pool 10 + editor bridge 10)
-    # and setup that is ~65 min at worst, so 90 never cuts a step short.
+    # with the steps' own caps (Go cache 10 + Test 25 + strict pool 10 +
+    # editor bridge 10) and setup that is ~75 min at worst, so 90 never cuts a step short.
     timeout-minutes: 90
     # The Mac's runners have no window server: the classes that need one skip
     # there (WindowServerTestGate). ci.yml's Swift UI Tests runs them in the
@@ -208,10 +208,7 @@ jobs:
         working-directory: .
         env:
           CGO_ENABLED: "1"
-        run: |
-          go build -o "$RUNNER_TEMP/warm-watchtower" .
-          go build -o "$RUNNER_TEMP/warm-interop" ./internal/sqlcipher/cmd/interop
-          rm -f "$RUNNER_TEMP/warm-watchtower" "$RUNNER_TEMP/warm-interop"
+        run: go build . ./internal/sqlcipher/cmd/interop
 
       # Concurrent xctest lanes over slices of the test classes, as in ci.yml;
       # LANE_TIMEOUT stops a lane over its budget and prints its log: 15

@@ -175,27 +175,33 @@ supervise() {
 }
 
 # unfinished_tests <log>: the "started" lines of the tests (XCTest Test Case,
-# Swift Testing ◇ Test) that have no later passed/failed/skipped line, in start
-# order. LC_ALL=C: macOS awk exits on bytes that are not valid UTF-8.
+# Swift Testing ◇ Test) with fewer passed/failed/skipped lines than starts, in
+# start order. Counted, not deleted: Swift Testing prints no suite, so two
+# tests can share a name. A parameterised test finishes as "… with N test
+# cases passed after …", and its "◇ Test case passing …" lines have no finish
+# at all. LC_ALL=C: macOS awk exits on bytes that are not valid UTF-8.
 unfinished_tests() {
     LC_ALL=C awk '
+        function started(k) { open[k]++; at[k] = NR; text[k] = $0 }
         /^Test Case .* started/ {
             k = $0; sub(/^Test Case \x27/, "", k); sub(/\x27 started.*/, "", k)
-            open[k] = NR; text[k] = $0
+            started(k)
         }
         /^Test Case .* (passed|failed|skipped) \(/ {
             k = $0; sub(/^Test Case \x27/, "", k); sub(/\x27 (passed|failed|skipped) \(.*/, "", k)
-            delete open[k]
+            open[k]--
         }
-        /◇ Test .* started/ && !/◇ Test run started/ {
-            k = $0; sub(/^.*◇ Test /, "", k); sub(/ started.*/, "", k)
-            open[k] = NR; text[k] = $0
+        /◇ Test .* started\.?$/ && !/◇ Test (run started|case passing )/ {
+            k = $0; sub(/^.*◇ Test /, "", k); sub(/ started\.?$/, "", k)
+            started(k)
         }
-        /(✔|✘) Test .* (passed|failed) after/ {
-            k = $0; sub(/^.*(✔|✘) Test /, "", k); sub(/ (passed|failed) after.*/, "", k)
-            delete open[k]
+        # match() is greedy: the last "passed after", not one in the name.
+        match($0, /(✔|✘) Test .* (passed|failed) after [0-9]/) {
+            k = substr($0, RSTART, RLENGTH); sub(/^(✔|✘) Test /, "", k)
+            sub(/ (passed|failed) after [0-9]$/, "", k); sub(/ with [0-9]+ test cases?$/, "", k)
+            open[k]--
         }
-        END { for (k in open) printf "%d\t%s\n", open[k], text[k] }
+        END { for (k in open) for (n = open[k]; n > 0; n--) printf "%d\t%s\n", at[k], text[k] }
     ' "$1" | LC_ALL=C sort -n | LC_ALL=C cut -f2-
 }
 
@@ -219,13 +225,17 @@ summarize_failure() {
         grep -av '◇ Test run started' | tail -n 1 || true)"
     if [[ -e "$WORK/killed$1" ]]; then
         echo "  still running after ${LANE_TIMEOUT}s, killed by the watchdog"
+        # A suite's "started" line is not a test: killed before its first test,
+        # the lane gets its last lines below.
+        last="$(grep -aE "^Test Case '.*' started|◇ Test .* started" "$log" |
+            grep -av '◇ Test run started' | tail -n 1 || true)"
         # Tests the log shows started and not finished. Swift Testing runs
         # tests concurrently, so more than one can be.
         open="$(unfinished_tests "$log")"
         count=0
         if [[ -n $open ]]; then count="$(printf '%s\n' "$open" | wc -l | tr -d ' ')"; fi
         if [[ $count -eq 0 && -n $last ]]; then
-            echo "  no test was running (the lane ran over budget or the process did not exit); the last test to start had finished: $(printf '%s\n' "$last" | tail -n 1)"
+            echo "  no test was running (the lane ran over budget or the process did not exit); the last test to start had finished: $last"
         elif [[ $count -eq 1 ]]; then
             echo "  running when killed: $open"
         elif [[ $count -gt 1 ]]; then
