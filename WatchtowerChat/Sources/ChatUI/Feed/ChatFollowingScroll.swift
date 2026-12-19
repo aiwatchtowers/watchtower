@@ -82,6 +82,7 @@ struct ChatFollowingScroll: View {
         var blankBudget = BlankRepairBudget()
         /// The scroll's offset (the distance to the newest end) and what layout changes moved it by.
         let place = BottomUpPlace()
+        let newest = NewestRows()
         /// The distance last measured, and the height the tracker is told.
         var distance: CGFloat = 0
         var trackedHeight: CGFloat = 1_000_000
@@ -109,13 +110,16 @@ struct ChatFollowingScroll: View {
     }
 
     var body: some View {
+        let newest = box.newest.count(of: rows.map(\.id), isOnScreen: box.place.isOnScreen)
         ScrollViewReader { proxy in
             GeometryReader { viewport in
                 BottomUpScroll(endID: Self.bottomID, shortAtBottom: follow.anchorsBottom, scrollSpace: Self.scrollSpace,
                                place: box.place) {
-                    ChatFeedColumn(context: context, newestFirst: true,
+                    ChatFeedColumn(context: context, hasOlder: rows.count > newest,
                                    extraBottom: Spacing.tight + (context.compact ? Spacing.cozy : Spacing.large)) {
-                        ChatFeedRows(rows: rows, messages: messages, context: rowsContext, newestFirst: true)
+                        ChatFeedRows(rows: rows, messages: messages, context: rowsContext, part: .newest(newest))
+                    } older: {
+                        ChatFeedRows(rows: rows, messages: messages, context: rowsContext, part: .older(than: newest))
                         if follow.loadsEarlierAtTop, context.hasEarlier {
                             loadingEarlierRow.bottomUpItem().chatFeedItemFrame()
                         }

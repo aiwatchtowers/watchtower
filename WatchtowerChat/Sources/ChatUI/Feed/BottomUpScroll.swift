@@ -89,6 +89,8 @@ final class BottomUpPlace {
     /// How far layout changes below the reader have moved the offset in all; the reader's scrolling is not in it.
     private(set) var shifted: CGFloat = 0
     private var frames: [ObjectIdentifier: CGRect] = [:]
+    /// The items that have a name, by it.
+    private var named: [String: ObjectIdentifier] = [:]
     private var pass: Pass?
     private var isMoving = false
     private var isJumping = false
@@ -130,11 +132,21 @@ final class BottomUpPlace {
     }
     #endif
 
-    func itemAppeared(_ id: ObjectIdentifier, frame: CGRect) {
+    func itemAppeared(_ id: ObjectIdentifier, frame: CGRect, name: String? = nil) {
         if frames[id] == nil { frames[id] = frame }
+        if let name { named[name] = id }
     }
 
-    func itemDisappeared(_ id: ObjectIdentifier) { frames[id] = nil }
+    func itemDisappeared(_ id: ObjectIdentifier, name: String? = nil) {
+        frames[id] = nil
+        if let name, named[name] == id { named[name] = nil }
+    }
+
+    /// Whether any of the named item is in view. An item that has not been laid out yet counts: it may be about to be.
+    func isOnScreen(_ name: String) -> Bool {
+        guard let offset, let frame = named[name].flatMap({ frames[$0] }) else { return true }
+        return frame.maxY > offset && frame.minY < offset + viewHeight
+    }
 
     func itemMoved(_ id: ObjectIdentifier, to frame: CGRect) {
         if pass == nil { openPass() }
@@ -287,6 +299,7 @@ private struct BottomUpItem: ViewModifier {
 
     @Environment(\.bottomUpPlace) private var place
     @State private var identity = Identity()
+    let name: String?
 
     func body(content: Content) -> some View {
         let id = ObjectIdentifier(identity)
@@ -295,8 +308,8 @@ private struct BottomUpItem: ViewModifier {
             .background(GeometryReader { geo in
                 let frame = geo.frame(in: .named(BottomUpPlace.contentSpace))
                 Color.clear
-                    .onAppear { place?.itemAppeared(id, frame: frame) }
-                    .onDisappear { place?.itemDisappeared(id) }
+                    .onAppear { place?.itemAppeared(id, frame: frame, name: name) }
+                    .onDisappear { place?.itemDisappeared(id, name: name) }
                     .onChange(of: frame) { _, frame in place?.itemMoved(id, to: frame) }
             })
     }
@@ -321,8 +334,13 @@ struct BottomUpItems<Content: View, Item: View>: View {
 
 extension View {
     /// Turns an item of a `BottomUpScroll` the right way up; `flipped` off leaves it alone.
-    @ViewBuilder
     public func bottomUpItem(_ flipped: Bool = true) -> some View {
-        if flipped { modifier(BottomUpItem()) } else { self }
+        bottomUpItem(flipped, name: nil)
+    }
+
+    /// `name` is what `BottomUpPlace.isOnScreen` knows the item by.
+    @ViewBuilder
+    func bottomUpItem(_ flipped: Bool, name: String?) -> some View {
+        if flipped { modifier(BottomUpItem(name: name)) } else { self }
     }
 }

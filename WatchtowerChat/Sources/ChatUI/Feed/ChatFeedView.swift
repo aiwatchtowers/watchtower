@@ -184,6 +184,7 @@ public struct ChatFeedView: View {
     @State private var partsCache = ChatMessagePartsCache()
 
     @State private var plainPlace = BottomUpPlace()
+    @State private var plainNewest = NewestRows()
 
     public init(messages: [ChatFeed.Message], context: ChatFeedContext) {
         self.messages = messages
@@ -212,10 +213,13 @@ public struct ChatFeedView: View {
     private static let bottomID = "chat-feed-plain-bottom"
 
     private func plainScroll(_ rows: [ChatFeedLayout.Row]) -> some View {
-        ScrollViewReader { proxy in
+        let newest = plainNewest.count(of: rows.map(\.id), isOnScreen: plainPlace.isOnScreen)
+        return ScrollViewReader { proxy in
             BottomUpScroll(endID: Self.bottomID, shortAtBottom: true, scrollSpace: "chat-feed-plain-scroll", place: plainPlace) {
-                ChatFeedColumn(context: context, newestFirst: true) {
-                    ChatFeedRows(rows: rows, messages: messages, context: context, newestFirst: true)
+                ChatFeedColumn(context: context, hasOlder: rows.count > newest) {
+                    ChatFeedRows(rows: rows, messages: messages, context: context, part: .newest(newest))
+                } older: {
+                    ChatFeedRows(rows: rows, messages: messages, context: context, part: .older(than: newest))
                 }
             }
             .onChange(of: rows.last?.id) { _, last in
@@ -245,28 +249,34 @@ public struct ChatFeedView: View {
     }
 }
 
-/// The feed's column: the rows' spacing and margins, at most `columnMaxWidth` wide and centred.
-struct ChatFeedColumn<Content: View>: View {
+/// The feed's column in a `BottomUpScroll`: the rows' spacing and margins (which swap ends there), at most
+/// `columnMaxWidth` wide and centred. The newest rows (`NewestRows`) stand outside the lazy stack of the older ones.
+struct ChatFeedColumn<Newest: View, Older: View>: View {
     let context: ChatFeedContext
-    /// The column stands in a `BottomUpScroll`: its margins swap ends.
-    var newestFirst = false
+    /// There are rows for the lazy stack.
+    let hasOlder: Bool
     /// Added under the newest row.
     var extraBottom: CGFloat = 0
-    @ViewBuilder let content: () -> Content
+    @ViewBuilder let newest: () -> Newest
+    @ViewBuilder let older: () -> Older
 
     var body: some View {
+        let spacing = context.compact ? Spacing.cozy : Spacing.large
         let margins = context.margins ?? EdgeInsets(
             top: context.compact ? Spacing.regular : Spacing.medium,
             leading: context.compact ? Spacing.cozy : Spacing.large,
             bottom: context.compact ? Spacing.regular : Spacing.medium,
             trailing: context.compact ? Spacing.cozy : Spacing.large
         )
-        LazyVStack(alignment: .leading, spacing: context.compact ? Spacing.cozy : Spacing.large) {
-            content()
+        VStack(alignment: .leading, spacing: spacing) {
+            newest()
+            // An empty stack would still take its spacing.
+            if hasOlder || context.hasEarlier || context.earlierLine != nil || context.header != nil {
+                LazyVStack(alignment: .leading, spacing: spacing) { older() }
+            }
         }
-        .padding(EdgeInsets(top: newestFirst ? margins.bottom + extraBottom : margins.top, leading: margins.leading,
-                            bottom: newestFirst ? margins.top : margins.bottom + extraBottom,
-                            trailing: margins.trailing))
+        .padding(EdgeInsets(top: margins.bottom + extraBottom, leading: margins.leading,
+                            bottom: margins.top, trailing: margins.trailing))
         .frame(maxWidth: context.columnMaxWidth ?? .infinity)
         .frame(maxWidth: .infinity)
     }
@@ -279,19 +289,28 @@ public struct ChatFeedRows: View {
     private let builtRows: [ChatFeedLayout.Row]?
     let messages: [ChatFeed.Message]
     let context: ChatFeedContext
-    /// Lists every item newest first and upside down, for a `BottomUpScroll`.
-    private let newestFirst: Bool
+    /// What to list. All but `all` list newest first and upside down, for a `BottomUpScroll`.
+    enum Part {
+        case all
+        /// The newest rows, this many, and what stands below the messages.
+        case newest(Int)
+        /// The rows before those, and what stands above the messages.
+        case older(than: Int)
+    }
+
+    private let part: Part
+    private var newestFirst: Bool { if case .all = part { false } else { true } }
     @State private var partsCache = ChatMessagePartsCache()
 
     public init(messages: [ChatFeed.Message], context: ChatFeedContext) {
-        self.newestFirst = false
+        self.part = .all
         self.builtRows = nil
         self.messages = messages
         self.context = context
     }
 
-    init(rows: [ChatFeedLayout.Row], messages: [ChatFeed.Message], context: ChatFeedContext, newestFirst: Bool) {
-        self.newestFirst = newestFirst
+    init(rows: [ChatFeedLayout.Row], messages: [ChatFeed.Message], context: ChatFeedContext, part: Part) {
+        self.part = part
         self.builtRows = rows
         self.messages = messages
         self.context = context
@@ -302,14 +321,17 @@ public struct ChatFeedRows: View {
     }
 
     public var body: some View {
-        if newestFirst {
-            trailingItems
-            messageRows
+        switch part {
+        case .all:
             leadingItems
-        } else {
-            leadingItems
-            messageRows
+            messageRows(rows)
             trailingItems
+        case let .newest(count):
+            trailingItems
+            messageRows(rows.suffix(count).reversed())
+        case let .older(count):
+            messageRows(rows.dropLast(count).reversed())
+            leadingItems
         }
     }
 
@@ -338,10 +360,10 @@ public struct ChatFeedRows: View {
         if let header = context.header { items(header) }
     }
 
-    private var messageRows: some View {
+    private func messageRows(_ rows: [ChatFeedLayout.Row]) -> some View {
         // One view per row: a ForEach element that yields a varying number of views makes the lazy stack build and
         // measure rows off screen on every scroll step (about 30% of the feed's scroll cost).
-        ForEach(newestFirst ? rows.reversed() : rows) { row in
+        ForEach(rows) { row in
             VStack(alignment: .leading, spacing: context.compact ? Spacing.cozy : Spacing.large) {
                 if case let .message(message, _) = row, let heading = context.messageHeader?(message) {
                     heading
@@ -355,7 +377,7 @@ public struct ChatFeedRows: View {
                     accessory
                 }
             }
-            .bottomUpItem(newestFirst)
+            .bottomUpItem(newestFirst, name: row.id)
             .id(row.id)
             .chatFeedItemFrame()
         }

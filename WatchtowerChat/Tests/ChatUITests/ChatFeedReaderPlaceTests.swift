@@ -20,7 +20,25 @@ final class ChatFeedReaderPlaceTests: XCTestCase {
     }
 
     /// Frames in the window, y down.
-    final class Frames { var byID: [String: CGRect] = [:] }
+    final class Frames {
+        var byID: [String: CGRect] = [:]
+        /// How many times each row was built from scratch: a rebuilt row has lost its state.
+        var built: [String: Int] = [:]
+    }
+
+    /// Counts in `built` once for the life of its state.
+    private struct Built: View {
+        let id: String
+        let frames: Frames
+        @State private var counted = false
+        var body: some View {
+            Color.blue.frame(height: 4).onAppear {
+                guard !counted else { return }
+                counted = true
+                frames.built[id, default: 0] += 1
+            }
+        }
+    }
 
     private struct Marked<Content: View>: View {
         let id: String
@@ -56,7 +74,7 @@ final class ChatFeedReaderPlaceTests: XCTestCase {
             if let footer = source.footer { context.footer = lines(footer) }
             if let header = source.headerLines { context.header = lines(header) }
             context.messageHeader = { [frames] message in
-                AnyView(Marked(id: "m\(message.id)", frames: frames) { Color.blue.frame(height: 4) })
+                AnyView(Marked(id: "m\(message.id)", frames: frames) { Built(id: "m\(message.id)", frames: frames) })
             }
             return ChatFeedView(messages: source.messages, context: context)
         }
@@ -217,6 +235,43 @@ final class ChatFeedReaderPlaceTests: XCTestCase {
     }
 
     /// Every change at the newest end, with the reader further up: the row being read does not move.
+    /// A row's state is the owner's: a half-typed card edit, picked answers, opened steps. A new message must not
+    /// take it from a row on screen.
+    func testANewMessageKeepsTheStateOfTheRowsOnScreen() throws {
+        for follows in [false, true] {
+            let feed = try open(follows: follows, messages: Self.messages(1...40))
+            for id in Int64(41)...44 {
+                feed.source.messages = Self.messages(1...id)
+                settle()
+                XCTAssertEqual(feed.frames.built["m\(id - 1)"], 1, "follows \(follows): message \(id - 1) was rebuilt")
+                XCTAssertNotNil(feed.top("m\(id - 1)"), "follows \(follows): message \(id - 1) is on screen")
+            }
+            XCTAssertEqual(feed.frames.built["m40"], 1, "follows \(follows): the first newest row stays as it was")
+        }
+    }
+
+    /// A growing reply lays the feed out once a step: the guess of the older rows' height does not follow its size.
+    func testAGrowingReplyDoesNotShakeTheContentHeight() throws {
+        for follows in [false, true] {
+            let older = (Int64(1)...4).map { Self.reply($0, lines: Int($0)) }
+            let feed = try open(follows: follows, messages: older + [Self.reply(5, lines: 20)])
+            let document = try XCTUnwrap(feed.scroll.documentView)
+            var changes = 0
+            document.postsFrameChangedNotifications = true
+            let observer = NotificationCenter.default.addObserver(
+                forName: NSView.frameDidChangeNotification, object: document, queue: nil
+            ) { _ in changes += 1 }
+            defer { NotificationCenter.default.removeObserver(observer) }
+            let steps = 21...60
+            for lines in steps {
+                feed.source.messages = older + [Self.reply(5, lines: lines)]
+                settle()
+            }
+            XCTAssertGreaterThanOrEqual(changes, steps.count, "follows \(follows): the reply grew")
+            XCTAssertLessThanOrEqual(changes, steps.count * 2, "follows \(follows): the height changed \(changes) times")
+        }
+    }
+
     func testChangesAtTheNewestEndLeaveTheReaderInPlace() throws {
         let base = Self.messages(1...59)
         let tall = [Line(id: "p1", height: 120), Line(id: "p2", height: 60)]
