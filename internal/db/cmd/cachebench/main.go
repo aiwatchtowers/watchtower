@@ -56,12 +56,21 @@ var modernc = map[string]float64{
 
 const barFactor = 1.2
 
-// query is one measured shape. run executes it once on c; a nil run is not
-// measured, for the reason in skip.
+// query is one measured shape. run executes it once on c; a nil run (and no
+// parts) is not measured, for the reason in skip. A query with parts runs
+// each part in turn and is timed as the sum of the parts that ran: a part
+// whose table the database lacks is left out and named in the result.
 type query struct {
 	id, label string
 	run       func(ctx context.Context, c *sql.Conn) error
+	parts     []part
 	skip      string
+}
+
+// part is one named scan of a multi-scan query.
+type part struct {
+	id  string
+	run func(ctx context.Context, c *sql.Conn) error
 }
 
 // Placeholder ids for the Stage 1 reference shapes: they walk the whole
@@ -164,16 +173,21 @@ func pointLookups(ctx context.Context, c *sql.Conn) error {
 
 // daemonCycle is one daemon-cycle-shaped pass: every scan the cycle runs,
 // back to back on one connection.
-func daemonCycle(ctx context.Context, c *sql.Conn) error {
-	for _, f := range []func(context.Context, *sql.Conn) error{mentions, linkscanLike, channelStats, messagesFTS, kbSearch, pointLookups} {
-		if err := f(ctx, c); err != nil && !isNoTable(err) {
-			return err
-		}
-	}
-	return nil
+var daemonCycle = []part{
+	{"mentions", mentions}, {"linkscan", linkscanLike}, {"stats", channelStats},
+	{"fts", messagesFTS}, {"kb", kbSearch}, {"points", pointLookups},
 }
 
 func isNoTable(err error) bool { return err != nil && strings.Contains(err.Error(), "no such table") }
+
+// noTableReason names the missing table in err ("no such table: kb_fts").
+func noTableReason(err error) string {
+	msg := err.Error()
+	if i := strings.Index(msg, "no such table"); i >= 0 {
+		return msg[i:]
+	}
+	return msg
+}
 
 const stage1 = " — reference (Stage 1 shape, not run in production)"
 
@@ -186,7 +200,7 @@ var referenceQueries = []query{
 	{id: "kblike", label: "KB body `LIKE` scan", run: kbBodyLike},
 	{id: "kbagg", label: "KB aggregate by source", run: kbAggregate},
 	{id: "points", label: "1000 rowid point lookups", run: pointLookups},
-	{id: "cycle", label: "Daemon-cycle-shaped pass (the three Stage 1 scans, both FTS searches, point lookups)" + stage1, run: daemonCycle},
+	{id: "cycle", label: "Daemon-cycle-shaped pass (the three Stage 1 scans, both FTS searches, point lookups)" + stage1, parts: daemonCycle},
 }
 
 // verdictIDs are the rows the encrypted ÷ plaintext bar judges (Decision D2).
@@ -200,6 +214,41 @@ type scanSetup struct {
 	cycleSince float64 // stored time of the n-th newest message
 	firstSince float64 // now − the inbox's first-cycle lookback
 	cursor     int64   // MAX(rowid) − n
+	// desktopPrefilter is the channel-stats form the Desktop would run on
+	// this copy (ChannelStatsQueries.mentionPrefilterOK); desktopForm says
+	// which, and why the fallback.
+	desktopPrefilter bool
+	desktopForm      string
+}
+
+// connRower gives a *sql.Conn the QueryRow the readiness check reads with.
+type connRower struct {
+	ctx context.Context
+	c   *sql.Conn
+}
+
+func (r connRower) QueryRow(q string, args ...any) *sql.Row {
+	return r.c.QueryRowContext(r.ctx, q, args...)
+}
+
+// desktopStatsForm is the form the Desktop's fetchAll picks on c for rawUser:
+// Go's readiness check, and messages_fts must exist.
+func desktopStatsForm(ctx context.Context, c *sql.Conn, rawUser string) (bool, string, error) {
+	var hasFTS bool
+	if err := c.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = 'messages_fts')`).Scan(&hasFTS); err != nil {
+		return false, "", fmt.Errorf("looking up messages_fts: %w", err)
+	}
+	if !hasFTS {
+		return false, "fallback form: no messages_fts", nil
+	}
+	ok, err := db.MentionPrefilterOKForBench(connRower{ctx, c}, rawUser)
+	if err != nil {
+		return false, "", fmt.Errorf("checking the search index: %w", err)
+	}
+	if !ok {
+		return false, "fallback form: search index pending or the owner id is not one token", nil
+	}
+	return true, "prefilter form", nil
 }
 
 func readSetup(ctx context.Context, path, rawUser string, n int) (scanSetup, error) {
@@ -213,6 +262,9 @@ func readSetup(ctx context.Context, path, rawUser string, n int) (scanSetup, err
 	if rawUser != "" {
 		if st.owner, st.account, err = db.BenchOwnerFor(ctx, c, rawUser); err != nil {
 			return scanSetup{}, fmt.Errorf("-user: %w", err)
+		}
+		if st.desktopPrefilter, st.desktopForm, err = desktopStatsForm(ctx, c, rawUser); err != nil {
+			return scanSetup{}, err
 		}
 	}
 	// idx_messages_synced_at's expression, newest first: the inbox
@@ -250,13 +302,17 @@ func productionQueries(st scanSetup) []query {
 		{id: "linkscan-cycle", label: "linkscan Slack batches (`slackScanQuery`) from MAX(rowid) − n",
 			run: func(ctx context.Context, c *sql.Conn) error { return linkscanBatches(ctx, c, st.cursor) }},
 	}
+	desktopForm := st.desktopForm
+	if desktopForm == "" {
+		desktopForm = "form read with -user"
+	}
 	stats := []struct {
 		id, label string
 		q         string
 		args      []any
 	}{
-		{"stats-desktop", "Channel stats, Desktop `fetchAll` as the app runs it",
-			db.DesktopChannelStatsSQLForBench(true), db.DesktopChannelStatsArgsForBench(st.owner, true)},
+		{"stats-desktop", "Channel stats, Desktop `fetchAll` as the app runs it (" + desktopForm + ")",
+			db.DesktopChannelStatsSQLForBench(st.desktopPrefilter), db.DesktopChannelStatsArgsForBench(st.owner, st.desktopPrefilter)},
 		{"stats-desktop-fallback", "Channel stats, Desktop `fetchAll` fallback form (informational)",
 			db.DesktopChannelStatsSQLForBench(false), db.DesktopChannelStatsArgsForBench(st.owner, false)},
 		{"stats-go", "Channel stats, Go `GetChannelStats` (prefilter form)",
@@ -328,7 +384,8 @@ type result struct {
 	first, median time.Duration
 	err           error
 	skipped       bool
-	reason        string // why a skipped row did not run, "" = the database lacks its tables
+	reason        string // why a skipped row did not run
+	note          string // a multi-scan row's scans left out of its time, and why
 }
 
 func (r result) String() string {
@@ -339,6 +396,8 @@ func (r result) String() string {
 		return "n/a"
 	case r.err != nil:
 		return "error"
+	case r.note != "":
+		return fmt.Sprintf("%s / %s *", ms(r.first), ms(r.median))
 	}
 	return fmt.Sprintf("%s / %s", ms(r.first), ms(r.median))
 }
@@ -370,7 +429,7 @@ func openConn(ctx context.Context, path, params string, key []byte) (*sql.DB, *s
 // run, then the median of the rest (the mean of the middle two for an even
 // count).
 func measure(ctx context.Context, path string, key []byte, b budget, q query, runs int) result {
-	if q.run == nil {
+	if q.run == nil && q.parts == nil {
 		return result{skipped: true, reason: q.skip}
 	}
 	d, c, err := openConn(ctx, path, "", key)
@@ -384,18 +443,57 @@ func measure(ctx context.Context, path string, key []byte, b budget, q query, ru
 			return result{err: err}
 		}
 	}
+	if q.parts != nil {
+		return measureParts(ctx, c, q.parts, runs)
+	}
 	var times []time.Duration
 	for range runs {
 		start := time.Now()
 		if err := q.run(ctx, c); err != nil {
 			if isNoTable(err) {
-				return result{skipped: true}
+				return result{skipped: true, reason: noTableReason(err)}
 			}
 			return result{err: err}
 		}
 		times = append(times, time.Since(start))
 	}
 	return result{first: times[0], median: median(times[1:])}
+}
+
+// measureParts times each run as the sum of the parts that ran. A part
+// whose table the database lacks is dropped from every later run and named,
+// with its reason, in the result's note; with none left the row is skipped.
+func measureParts(ctx context.Context, c *sql.Conn, parts []part, runs int) result {
+	var skipped []string
+	live := slices.Clone(parts)
+	var times []time.Duration
+	for range runs {
+		var total time.Duration
+		for i := 0; i < len(live); {
+			start := time.Now()
+			err := live[i].run(ctx, c)
+			elapsed := time.Since(start)
+			if isNoTable(err) {
+				skipped = append(skipped, live[i].id+" ("+noTableReason(err)+")")
+				live = slices.Delete(live, i, i+1)
+				continue
+			}
+			if err != nil {
+				return result{err: fmt.Errorf("%s: %w", live[i].id, err)}
+			}
+			total += elapsed
+			i++
+		}
+		if len(live) == 0 {
+			return result{skipped: true, reason: "every scan skipped: " + strings.Join(skipped, ", ")}
+		}
+		times = append(times, total)
+	}
+	r := result{first: times[0], median: median(times[1:])}
+	if len(skipped) > 0 {
+		r.note = "excludes " + strings.Join(skipped, ", ")
+	}
+	return r
 }
 
 func median(ds []time.Duration) time.Duration {
@@ -461,6 +559,27 @@ func export(ctx context.Context, src, dst string, key []byte) error {
 	defer dd.Close()
 	defer dc.Close()
 	return db.VerifyCopy(ctx, sc, dc)
+}
+
+type mode struct {
+	name, path string
+	key        []byte
+}
+
+// printNotes lists, once per row, the scans a starred cell left out of its
+// time: the time covers only the scans that ran.
+func printNotes(selected []query, modes []mode, bs []budget, res map[string]result, cell func(m, b, q string) string) {
+	for _, q := range selected {
+		seen := map[string]bool{}
+		for _, m := range modes {
+			for _, b := range bs {
+				if n := res[cell(m.name, b.name, q.id)].note; n != "" && !seen[n] {
+					seen[n] = true
+					fmt.Printf("\n\\* %s, %s: the time %s.\n", q.label, m.name, n)
+				}
+			}
+		}
+	}
 }
 
 func main() {
@@ -562,10 +681,6 @@ func run() (err error) {
 		selected = slices.DeleteFunc(selected, func(q query) bool { return !slices.Contains(ids, q.id) })
 	}
 
-	type mode struct {
-		name, path string
-		key        []byte
-	}
 	modes := []mode{{"plain", plain, nil}, {"enc", enc, key}}
 	res := map[string]result{}
 	cell := func(m, b, q string) string { return m + "/" + b + "/" + q }
@@ -603,6 +718,7 @@ func run() (err error) {
 		}
 		fmt.Println()
 	}
+	printNotes(selected, modes, bs, res, cell)
 
 	cmd := bs[1].name
 	fmt.Printf("\nVerdict: encrypted ÷ plaintext median at the %s budget, at most %.1f passes (n = %d).\n\n", cmd, barFactor, *newRows)
