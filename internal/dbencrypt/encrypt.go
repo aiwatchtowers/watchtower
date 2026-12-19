@@ -112,6 +112,9 @@ var (
 	swapFiles = fsutil.SwapFiles
 	// verifyKey proves a key opens a file.
 	verifyKey = db.VerifyKey
+	// verifySwapped is a rollback's proof under F's -shm lock: immutable,
+	// so it never opens (and, closing, unlocks) the -shm.
+	verifySwapped = verifyKeyImmutable
 	// statFile reads a name's inode after a failed swap.
 	statFile = os.Stat
 	// resumeRestore finishes a restore of the unencrypted copy that a
@@ -147,6 +150,9 @@ const (
 	stageZeroed stage = "zeroed"
 	// stageUnlinked: the plaintext is gone.
 	stageUnlinked stage = "unlinked"
+	// stageRollbackProve: a swapped file's -shm lock is held, before the
+	// rollback's proof under it.
+	stageRollbackProve stage = "rollback_prove"
 )
 
 func runHook(at stage, name string) error {

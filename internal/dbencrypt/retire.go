@@ -92,25 +92,22 @@ var errNoKeyFiles = errors.New("dbencrypt: no dbkey.json and no dbkey.json.pendi
 // else the pending key, resumed — must open it (db.VerifyKey): then the key
 // is committed and the plaintext retired. Only positive proof that the key
 // does not open it — ErrWrongKey from a key that loaded, or no key file at
-// all — rolls the swap back. Any other failure, a key that does not load
+// all — rolls the swap back, and only once the proof holds again under F's
+// -shm lock (rollback). Any other failure, a key that does not load
 // included, changes nothing and is returned: a load failure is never read
 // as "the key is gone".
 func (r *run) finishSwapped(name string) error {
-	key, pending, err := r.swappedKey()
-	if errors.Is(err, errNoKeyFiles) {
-		return r.rollback(name, nil)
-	}
+	key, pending, gone, err := r.proveSwapped(name, verifyKey)
 	if err != nil {
 		return err
 	}
-	defer clear(key)
-	switch err := verifyKey(r.path(name), key); {
-	case err == nil:
-	case errors.Is(err, db.ErrWrongKey):
-		return r.rollback(name, pending)
-	default:
-		return err
+	if gone {
+		var done bool
+		if key, pending, done, err = r.rollback(name); err != nil || done {
+			return err
+		}
 	}
+	defer clear(key)
 	if pending != nil {
 		if err := runHook(stageCommit, name); err != nil {
 			return err
@@ -130,6 +127,31 @@ func (r *run) finishSwapped(name string) error {
 	r.res.Files = append(r.res.Files, name)
 	r.did = true
 	return nil
+}
+
+// proveSwapped loads the key that names name (swappedKey) and verifies it
+// on the file with verify. gone is the positive proof that the key does not
+// open it: no key file, or ErrWrongKey from a key that loaded (its pending
+// key, if any, is returned for DropPending). Otherwise the key opens the
+// file and is returned with its pending key; any other failure is err.
+func (r *run) proveSwapped(name string, verify func(string, []byte) error) (key []byte, pending *dbkey.Pending, gone bool, err error) {
+	key, pending, err = r.swappedKey()
+	if errors.Is(err, errNoKeyFiles) {
+		return nil, nil, true, nil
+	}
+	if err != nil {
+		return nil, nil, false, err
+	}
+	switch err := verify(r.path(name), key); {
+	case err == nil:
+		return key, pending, false, nil
+	case errors.Is(err, db.ErrWrongKey):
+		clear(key)
+		return nil, pending, true, nil
+	default:
+		clear(key)
+		return nil, nil, false, err
+	}
 }
 
 // swappedKey loads the key that names a swapped file, writing nothing:
@@ -215,36 +237,70 @@ func (r *run) retireLeftover(name string) (err error) {
 	})
 }
 
-// rollback swaps a swapped file back on positive proof that its key is gone
-// (spec §6.3): the encrypted file's own -wal/-shm are removed first (they
-// must never pair with the plaintext under the database's name), the names
-// are swapped back, the encrypted file now at the temp is removed, and a
-// pending key that names it is cleared through DropPending. The plaintext is
-// as it was, and the run goes on as a fresh one.
-func (r *run) rollback(name string, pending *dbkey.Pending) error {
+// rollback swaps a swapped file back on positive proof that its key is
+// gone (spec §6.3), with the restore's discipline (prepare, swapBack): F's
+// -shm lock is taken first (held: a process has F open, ErrInUse, nothing
+// changed), and the proof runs again under it, on an immutable connection
+// that never opens the -shm (closing one would drop the lock). So no
+// process can open F between the proof and the swap back, and none that
+// keyed it earlier still has it open. A key that opens F under the lock (a
+// promotion landed meanwhile) is no proof: the lock is released and the
+// key returned for the retire (done false). Otherwise, under the lock, the
+// encrypted file's -wal is removed (it must never pair with the plaintext
+// under the database's name; the key that reads its frames is gone), the
+// names are swapped back, a -wal a refused connection left is removed
+// again, and the encrypted file now at the temp is removed with its
+// companions. The -shm stays: its dead-man byte is held here, and the first
+// connection to the plaintext reinitialises it. A pending key that names
+// the file is cleared through DropPending. The plaintext is as it was, and
+// the run goes on as a fresh one.
+func (r *run) rollback(name string) (key []byte, pending *dbkey.Pending, done bool, err error) {
 	path, tmp := r.path(name), r.path(name)+SuffixEncrypting
-	for _, suffix := range []string{"-wal", "-shm"} {
-		if err := os.Remove(path + suffix); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	l, err := lockSHMDeadMan(path)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	// A refusal, or a key that works, leaves the files as they were: a -shm
+	// this call created goes, and the lock is released before the retire
+	// opens SQLite.
+	defer l.discard()
+	if err := runHook(stageRollbackProve, name); err != nil {
+		return nil, nil, false, err
+	}
+	key, pending, gone, err := r.proveSwapped(name, verifySwapped)
+	if err != nil || !gone {
+		return key, pending, false, err
+	}
+	removeWAL := func() error {
+		if err := os.Remove(path + "-wal"); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("dbencrypt: rollback: %w", err)
 		}
+		return nil
+	}
+	if err := removeWAL(); err != nil {
+		return nil, nil, false, err
 	}
 	if err := swapFiles(path, tmp); err != nil {
-		return fmt.Errorf("dbencrypt: rollback: %w", err)
+		return nil, nil, false, fmt.Errorf("dbencrypt: rollback: %w", err)
+	}
+	if err := removeWAL(); err != nil {
+		return nil, nil, false, err
 	}
 	for _, p := range withCompanions(tmp) {
 		if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("dbencrypt: rollback: %w", err)
+			return nil, nil, false, fmt.Errorf("dbencrypt: rollback: %w", err)
 		}
 	}
 	if err := fsutil.SyncDir(r.dir); err != nil {
-		return fmt.Errorf("dbencrypt: rollback: sync directory: %w", err)
+		return nil, nil, false, fmt.Errorf("dbencrypt: rollback: sync directory: %w", err)
 	}
+	l.unlock()
 	slog.Warn("dbencrypt: the key does not open the encrypted file; went back to the plaintext", "file", name)
 	if pending != nil {
 		r.dropPending(pending.Sidecar().KeyID)
 	}
 	r.did = true
-	return nil
+	return nil, nil, true, nil
 }
 
 // cleanTemp removes a non-plaintext temp beside an encrypted file (a crash
