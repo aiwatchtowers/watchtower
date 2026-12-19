@@ -100,8 +100,12 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
             .inset(by: UIEdgeInsets(top: source.barHeight, left: 0, bottom: source.composerHeight, right: 0))
     }
 
-    private func assertNewestRowAtTheBottom(_ name: String, _ source: Source, _ scroll: UIScrollView,
-                                            line: UInt = #line) throws {
+    private func assertNewestRowAtTheBottom(
+        _ name: String,
+        _ source: Source,
+        _ scroll: UIScrollView,
+        line: UInt = #line
+    ) throws {
         let newest = try XCTUnwrap(source.ids.last)
         let frame = try XCTUnwrap(source.frames[newest], "\(name): row \(newest) is not laid out", line: line)
         let gap = try visible(source, scroll).maxY - frame.maxY
