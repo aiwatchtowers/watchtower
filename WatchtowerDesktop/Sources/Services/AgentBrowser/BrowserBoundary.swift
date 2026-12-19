@@ -201,7 +201,7 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
     private var generation = 0
     /// The openings under way, and the hosts the last of them is for.
     private var opening: (running: Int, hosts: [String]) = (0, [])
-    private var offer: (host: String, url: URL)?
+    private var offer: (host: String, url: URL, isSignins: Bool)?
     private var asked: (url: URL, starter: Starter, page: URL?)?
     private var lastMain: (url: URL, starter: Starter)?
     /// Whether the page of `lastMain` is there, so that no redirect of it can come.
@@ -465,6 +465,11 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
     /// opened it, and so no `blockedURL`.
     func offeredURL(_ host: String) -> URL? { offer.flatMap { $0.host == host ? $0.url : nil } }
 
+    /// A sign-in is over, and with it what its page offered.
+    func dropSigninOffer() {
+        if offer?.isSignins == true { offer = nil }
+    }
+
     /// The owner was turned away before the hosts were open again: goes where he wanted.
     func openOffered() {
         guard let offer, blockedURL == offer.url, allows(offer.url, for: .owner) else { return }
@@ -538,7 +543,7 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
 
     /// Whether `url` names a port that is not its scheme's own. WebKit drops that
     /// one from an address, but `load` gets it as it was written.
-    static func hasOtherPort(_ url: URL) -> Bool {
+    private static func hasOtherPort(_ url: URL) -> Bool {
         guard let port = url.port else { return false }
         return port != (url.scheme?.lowercased() == "https" ? 443 : 80)
     }
@@ -646,7 +651,7 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
         ownerGestureAt = nil
         if let asked, [.owner, .signin].contains(asked.starter) { self.asked?.starter = .page }
         if let lastMain, [.owner, .signin].contains(lastMain.starter) { self.lastMain?.starter = .page }
-        offer = (host, url)
+        offer = (host, url, instance?.signin?.state == .open)
         onOwnerOffGrant?(from.flatMap { $0.host(percentEncoded: true) } ?? "", host)
     }
 

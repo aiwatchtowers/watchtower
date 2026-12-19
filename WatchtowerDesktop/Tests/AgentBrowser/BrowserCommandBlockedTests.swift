@@ -42,9 +42,8 @@ final class BrowserCommandBlockedTests: XCTestCase {
             <script src="https://user:secret@scripts.example.net/private/app.js?token=abc#part"></script>
             <link rel="preload STYLESHEET" href="//CDN.example.net./other.css">
             <script src="https://cdn.example.net:443/again.js"></script>
-            <script src="http://allowed.example.com:8443/port.js"></script>
             """)
-        XCTAssertEqual(answer.blocked, ["cdn.example.net", "scripts.example.net", "allowed.example.com:8443"], answer.line)
+        XCTAssertEqual(answer.blocked, ["cdn.example.net", "scripts.example.net"], answer.line)
         for word in ["secret", "private", "token", "site.css"] { XCTAssertFalse(answer.line.contains(word), word) }
         try await browser.settle()
         for host in ["cdn.example.net", "scripts.example.net"] { browser.assertNotContacted(host) }
@@ -58,6 +57,7 @@ final class BrowserCommandBlockedTests: XCTestCase {
             <script src="own.js"></script><script src="http:///"></script><script src></script><script>1</script>
             <link rel=icon href="http://icons.example.net/i.png"><a href="http://links.example.net/">x</a>
             <img src="http://pictures.example.net/p.png"><script src="http://192.0.2.1/ip.js"></script>
+            <script src="http://allowed.example.com:8443/port.js"></script><script src="https://cdn.example.net:8443/port.js"></script>
             """)
         XCTAssertNil(answer["blocked"], answer.line)
         XCTAssertEqual(answer.text("url"), "http://allowed.example.com/page")
@@ -133,7 +133,19 @@ final class BrowserCommandBlockedTests: XCTestCase {
         await eventually("the look has begun") { browser.view.title == "looking" }
         await browser.host.stopBrowser(browser.key)
         let answer = try await call.value
+        XCTAssertEqual(answer.error?.code, .closed, answer.line)
         XCTAssertNil(answer["blocked"], answer.line)
+    }
+
+    /// What is shown then is not what the agent opened: the answer is the one a page that
+    /// left a moment earlier gets.
+    func testOpenIsRefusedWhenThePageLeavesTheGrantMeanwhile() async throws {
+        let browser = try await held("location.href = 'http://off.example.net/secret'")
+        browser.proxy.serve("allowed.example.com/page", .html("<title>First</title>"))
+        let answer = try await browser.command("open", ["url": "http://allowed.example.com/page"])
+        XCTAssertEqual(answer.error?.code, .outsideGrant, answer.line)
+        XCTAssertTrue(answer.error?.message.contains("off.example.net") ?? false, answer.line)
+        browser.assertNotContacted("off.example.net")
     }
 
     /// The answer comes first: what time is left is for that.

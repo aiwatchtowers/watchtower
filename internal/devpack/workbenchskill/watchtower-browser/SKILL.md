@@ -7,24 +7,24 @@ x-watchtower-shipped: v1
 
 # Watchtower agent browser
 
-A browser in the Watchtower app for pages a plain fetch cannot get: a script to run, a login, a button to press. If a connector, API or fetch gets the page, use that.
+A browser in the Watchtower app for pages a plain fetch cannot get. If a connector, API or fetch gets the page, use that.
 
 The command is `watchtower browser <verb>`; when the `allowed` answer of `browser_request` names one with a path, run that one.
 
 ## Flow
 
-1. Ask for hosts: call `browser_request` with `hosts` (domains such as `example.com`, subdomains included) and a `reason` the owner reads. List every host you still need: a newer grant replaces the older whole, once answered. The answer is `allowed: <domains>` with the command, `waits for the owner, ask #N` (end your turn and ask again when it is answered; a session waits up to 2 minutes, a chat 15), `off` or a refusal.
-2. `open https://…`. If it says `Blocked: …` and the page is broken, call `browser_request` again with every host, the old ones included.
+1. Ask for hosts: call `browser_request` with `hosts` (domains such as `example.com`, subdomains included) and a `reason` the owner reads. List every host you still need: a newer grant replaces the older whole, once answered, and the browser is blank again: `open` the page anew. The answer is `allowed: <domains>` with the command, `waits for the owner, ask #N` (end your turn and ask again when it is answered; a session waits up to 2 minutes, a chat 15), `off` or a refusal.
+2. `open https://…`. If it says `Blocked: …` and the page is broken, ask again for every host the page needs (no trackers or ads), the old ones included, then `open` again.
 3. `read --mode outline`: the page's text with a ref (`o7`) on each thing you can act on.
 4. `act <ref> click`, or `act <ref> type|press|select <text>`.
-5. `read` again before the next `act` on a changed page: refs belong to the last read. `page dialog: …` is an alert the page showed, already closed.
+5. `read` shows what an `act` changed. Always `read` before the next `act` on a changed page: refs belong to the last read. `page dialog: …` is an alert, already closed.
 
 ## Modes and their cost
 
 - `read --mode outline` first: cheap; `--find <text>` narrows it.
 - `--mode text`, `tables`, `links` (`"Name" -> url`) or `aria` (refs like `e4`, on later pages `f1e4`) if the outline is not enough.
-- A read is 4000 characters by default; a long page ends with "the rest starts at --offset N": read on with it, or set `--max-chars`.
-- An `eval` result past 2000 characters (or a read too large for one answer) says "Full output in <path>" with its first characters inline: read that file only as needed.
+- A read is 4000 characters by default; a long page ends with "the rest starts at --offset N": read on, or set `--max-chars`.
+- An `eval` result past 2000 characters (or a read too large for one answer) says "Full output in <path>": read that file only as needed.
 - `eval <js>` for what a read cannot reach. `screenshot` last: it prints a picture's path and costs the most.
 
 One verb per Bash call, nothing around it: no pipe, redirect, variable or `&&`. Put a URL, text or script with special characters whole in single quotes, on one line: `open 'https://example.com/?q=1&x=2'`, `read --find 'sign in'`, `eval 'document.title'`; inside a script use double quotes. Text with an apostrophe goes in double quotes, with plain ASCII and no `;`, `?`, `!` or `$`: `act o3 type "don't"`; `'don'\''t'` asks. Never glue the quote to the flag (`--find='sign in'`): a card in a chat. Even inside single quotes a line break, a tab, right-to-left text, some emoji or a path to a secret still asks. Prefer `read --find` and `act` to `eval`.
@@ -43,8 +43,8 @@ Exit 2: you can fix it; 3: Watchtower could not be reached; 1: anything else.
 - `off`: tell the owner to turn it on in the settings; do not retry.
 - `no_desktop`, or "Open Watchtower and try again": ask the owner to open Watchtower. In Codex, "the Codex sandbox blocked the connection": tell the owner.
 - `timeout`: read again before repeating an action.
-- `crashed`: `open` again; after a second crash the grant has ended, so call `browser_request` again.
-- `closed`: the message says why. The owner stopped the browser: ask them before you call `browser_request` again. Watchtower closed or restarted: the owner opens it, then `browser_request` again.
+- `crashed`: `open` again; after a second crash call `browser_request`.
+- `closed`: the message says why. The owner stopped the browser: ask them before `browser_request`. Watchtower closed or restarted: the owner opens it, then `browser_request`.
 - `bad_args`, `failed`: the message says why.
 - `bad_hello`, `unknown_key`: a mismatch with the app; tell the owner to update Watchtower.
 

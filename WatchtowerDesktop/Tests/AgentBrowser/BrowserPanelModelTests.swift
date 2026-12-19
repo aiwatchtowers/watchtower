@@ -530,6 +530,53 @@ final class BrowserPanelModelTests: XCTestCase {
         browser.assertNotContacted(Self.signin)
     }
 
+    /// Allow has kept the host and waits for the agent's command when the sign-in ends. The
+    /// wheel taken again opens the hosts, and nothing of the offer.
+    func testTakeOverAfterASigninOpensNothingOfItsOffer() async throws {
+        for end in ["done", "cancel", "withdrawn"] {
+            let gate = BrowserGate()
+            let (browser, panel) = try await signinOffered()
+            let command = Task { try await browser.instance.enqueue { await gate.pass() } }
+            await eventually("the command runs") { gate.arrived == 1 }
+            let allowing = try XCTUnwrap(panel.allow())
+            await eventually("the host is kept") { (try? browser.boundary.signinHosts) == [Self.signin] }
+            switch end {
+            case "done": await panel.signinDone()?.value
+            case "cancel": await panel.signinCancel()?.value
+            default:
+                try await browser.instance.forgetSignin()
+                panel.giveBack()
+            }
+            try await browser.settleBlocked(Self.signin)
+            panel.takeOver()
+            XCTAssertEqual(panel.status, .owner, end)
+            gate.open()
+            try await command.value
+            await allowing.value
+            XCTAssertNil(panel.allowFailure, end)
+            XCTAssertTrue(try browser.boundary.signinOpen, end)
+            try await browser.settleBlocked(Self.signin)
+            browser.assertNotContacted(Self.signin)
+        }
+    }
+
+    /// One of no sign-in stays: the wheel taken again goes where the owner wanted.
+    func testTakeOverOpensAnOfferOfNoSignin() async throws {
+        let gate = BrowserGate()
+        let (browser, panel) = try await offered()
+        try await browser.settleBlocked(Self.signin)
+        let command = Task { try await browser.instance.enqueue { await gate.pass() } }
+        await eventually("the command runs") { gate.arrived == 1 }
+        let allowing = try XCTUnwrap(panel.allow())
+        await eventually("the host is kept") { (try? browser.boundary.signinHosts) == [Self.signin] }
+        panel.giveBack()
+        panel.takeOver()
+        gate.open()
+        try await command.value
+        await allowing.value
+        await eventually("the sign-in page is there") { pageURL(panel) == "http://\(Self.signin)/sso" }
+    }
+
     /// The owner followed a link of the page while Allow waited: that counts as going
     /// elsewhere as much as the panel's own buttons do.
     func testAllowDoesNotTakeTheOwnerBackFromALink() async throws {

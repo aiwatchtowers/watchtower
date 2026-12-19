@@ -54,7 +54,7 @@ The switches: in the workbench's header, the ⋯ menu, **Project Setup…**, gro
 - **The agent says "the agent browser is off".** The switch is off. Turn it on: for a session in the workbench header's ⋯ menu, **Project Setup…**, group **Agent**; for the main chat in Settings, **Profile**.
 - **A folder set up with version 0.34 or older: the agent has no browser skill or command, or each new session shows a failed `watchtower-browser` server.** The folder still has the old browser's setup. Press **Re-run Setup** in the header ⋯ menu, once per workbench. One press covers all the workbench's folders. If the old server cannot be removed, the result says so.
 - **"the agent browser works only in the main AI Chat and in workbench sessions".** Other chats, such as a target's chat, have no browser.
-- **A page looks bare, with no styles or pictures.** It loads them from another site you have not allowed. The agent hears which sites its styles and scripts come from and can ask for them.
+- **A page looks bare, with no styles or pictures.** It loads them from another site you have not allowed. The agent hears which sites its styles and scripts come from and can ask for them. When you allow new sites, the browser starts blank and the agent opens the page again.
 - **The agent waits.** You have the wheel, or a sign-in is open. Press **Give back to agent** or **Done**.
 - **"The page did not open: …".** The panel names the reason. Open the address again, or **Stop** and ask anew.
 - **The panel says "The page crashed twice in a minute, so the browser was closed."** The grant ended with it. The agent has to ask for the sites again.

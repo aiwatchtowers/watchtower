@@ -344,7 +344,10 @@ final class BrowserCommands: BrowserCommandHandler {
         }
         try checkPage(run)
         run.instance.facts.didOpen()
-        return .fields(await withBlocked(address(run), run))
+        let fields = await withBlocked(address(run), run)
+        // It may have left the grant during the look.
+        try checkPage(run)
+        return .fields(fields)
     }
 
     /// `fields` with the hosts outside the grant that the page takes styles and scripts
@@ -355,8 +358,8 @@ final class BrowserCommands: BrowserCommandHandler {
         return fields.merging(["blocked": .array(hosts.map { .string($0) })]) { $1 }
     }
 
-    /// What was asked for is done, so this fails nothing: a page that is busy, leaves or
-    /// closes meanwhile has no hosts to name.
+    /// The look fails nothing: a page that is busy, leaves or closes meanwhile has no
+    /// hosts to name. The caller then checks what is shown.
     private func blockedHosts(_ run: BrowserRun) async -> [String] {
         let limit = min(.seconds(1), run.left - BrowserSettle.margin)
         let page = run.boundary.loads.committed
@@ -364,11 +367,10 @@ final class BrowserCommands: BrowserCommandHandler {
               run.boundary.loads.committed == page, run.isOnGrantedPage else { return [] }
         var hosts: [String] = []
         for case let origin as String in found["origins"] as? [Any] ?? [] {
-            guard let url = URL(string: origin), !run.boundary.isGranted(url),
-                  // An address that no grant can have is no help to the agent.
+            // No grant can have another port, nor a host that is not normalized.
+            guard let url = URL(string: origin), url.port == nil, !run.boundary.isGranted(url),
                   let host = url.host(percentEncoded: true).flatMap(BrowserDomain.normalized), host.utf8.count <= 253 else { continue }
-            let name = BrowserBoundary.hasOtherPort(url) ? "\(host):\(url.port ?? 0)" : host
-            if !hosts.contains(name) { hosts.append(name) }
+            if !hosts.contains(host) { hosts.append(host) }
         }
         return hosts
     }
@@ -528,15 +530,23 @@ final class BrowserCommands: BrowserCommandHandler {
             run.instance.facts.didAct("\(args.action.rawValue) \(args.ref)", at: point, in: view.bounds.size)
         }
         let changed = try await settle.rest(mayMove: mayMove)
-        if run.boundary.blockedURL == nil, run.boundary.shown != nil, !run.isOnGrantedPage {
-            throw Failure(.outsideGrant, "the action is done; the browser now shows a sign-in page, which is the owner's")
-        }
-        try checkPage(run)
+        try checkActed(run)
         if let refused = settle.refusedWindow { throw outside(refused) }
         var fields = address(run)
         fields["changed"] = .bool(changed)
         fields["point"] = .object(["x": .double(point.x.rounded()), "y": .double(point.y.rounded())])
-        return .fields(changed ? await withBlocked(fields, run) : fields)
+        // The hosts of the page it was before were named when it was opened.
+        guard run.boundary.loads.committed != page else { return .fields(fields) }
+        fields = await withBlocked(fields, run)
+        try checkActed(run)
+        return .fields(fields)
+    }
+
+    private func checkActed(_ run: BrowserRun) throws {
+        if run.boundary.blockedURL == nil, run.boundary.shown != nil, !run.isOnGrantedPage {
+            throw Failure(.outsideGrant, "the action is done; the browser now shows a sign-in page, which is the owner's")
+        }
+        try checkPage(run)
     }
 
     /// Asked right before each event, with nothing to wait for in between: an event

@@ -421,6 +421,19 @@ final class BrowserCommandTests: XCTestCase {
         XCTAssertNil(answer["blocked"], answer.line)
     }
 
+    /// The page is the one whose hosts were named before: naming them after each step would
+    /// only cost tokens.
+    func testActThatChangesThePageInPlaceNamesNoHosts() async throws {
+        let browser = try await fixture(window: true)
+        try await browser.open(html: """
+            <button onclick="document.body.append('More text')">More</button><script src='http://cdn.example.net/app.js'></script>
+            """)
+        _ = try await browser.read()
+        let answer = try await browser.act("o1")
+        XCTAssertEqual(answer["changed"], .bool(true), answer.line)
+        XCTAssertNil(answer["blocked"], answer.line)
+    }
+
     func testSPAUrlChangeIsSettled() async throws {
         let browser = try await fixture(window: true)
         try await browser.open("spa")

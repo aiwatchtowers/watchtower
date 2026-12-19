@@ -18,6 +18,7 @@ extension BrowserInstance {
     func endSignin(_ state: BrowserSignin.State) async throws {
         guard signin?.state == .open else { return }
         signin?.state = state
+        (boundary as? BrowserBoundary)?.dropSigninOffer()
         defer { wheel.giveBack() }
         try await (boundary as? BrowserBoundary)?.setSigninOpen(false)
     }
@@ -27,6 +28,7 @@ extension BrowserInstance {
     func forgetSignin() async throws {
         guard signin != nil else { return }
         signin = nil
+        (boundary as? BrowserBoundary)?.dropSigninOffer()
         guard wheel.holder == .agent else { return }
         try await (boundary as? BrowserBoundary)?.setSigninOpen(false)
     }
