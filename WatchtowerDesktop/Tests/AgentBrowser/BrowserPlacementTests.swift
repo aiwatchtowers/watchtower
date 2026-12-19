@@ -166,8 +166,8 @@ final class BrowserPlacementTests: XCTestCase {
         let start = ContinuousClock.now
         let shot = try await browser.command("screenshot")
         // Its 15 s, then at most one for the look whether the page still answers. The rest is
-        // for a busy machine; without an answer the client gives up after 40 s.
-        XCTAssertLessThan(ContinuousClock.now - start, .seconds(30))
+        // for a busy machine; without an answer the client gives up after 20 s.
+        XCTAssertLessThan(ContinuousClock.now - start, .seconds(19))
         if let error = shot.error {
             XCTAssertFalse(error.message.isEmpty, shot.line)
         } else {

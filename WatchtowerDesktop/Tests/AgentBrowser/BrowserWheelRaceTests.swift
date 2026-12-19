@@ -67,7 +67,9 @@ final class BrowserWheelRaceTests: XCTestCase {
         try WindowServerTestGate.skipIfAbsent()
         window = browser.window()
         try await browser.open(html: """
-            <button onclick="fetch('/pressed'); setTimeout(() => fetch('/done'), 1000)">Order</button>
+            <button onclick="fetch('/pressed'); setTimeout(() => fetch('/done'), 1000)">Order</button><script>
+            const timer = setInterval(() => { document.documentElement.dataset.tick = Date.now() }, 50)
+            </script>
             """)
         let touched = try await browser.command("eval", ["js": "return 1"])
         XCTAssertNil(touched.error, touched.line)
@@ -80,6 +82,8 @@ final class BrowserWheelRaceTests: XCTestCase {
         await eventually("the click has done its work") { browser.proxy.contacted("/done") }
         XCTAssertFalse(try browser.boundary.signinOpen)
         XCTAssertEqual(try browser.boundary.signinOpenings, 0, "the page is the same")
+        // The act goes on for as long as the page changes, 10 s at most.
+        try await browser.run("clearInterval(timer)")
         let answer = try await act.value
         XCTAssertNil(answer.error, answer.line)
         try await allowing.value

@@ -77,7 +77,8 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
         var refusedWindow: URL?
     }
 
-    /// Only the navigation that `load` began counts, with its redirects. A page that
+    /// Only the navigation that `load` began counts, with its redirects, and the one in its
+    /// place that WebKit starts by itself for another part of the page. A page that
     /// something else brought is never taken for the one asked for, not even at the
     /// same address.
     enum Fate {
@@ -96,7 +97,7 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
     private var coming: Coming?
 
     private struct Coming {
-        let page: WKNavigation
+        var page: WKNavigation
         let url: URL
         let starter: Starter
         /// Asked for a second time already.
@@ -679,6 +680,7 @@ extension BrowserBoundary: WKNavigationDelegate {
     /// Not called for a move within the page.
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation?) {
         guard webView === instance?.webView else { return }
+        if let navigation, isAnew(webView.url) { coming?.page = navigation }
         if let coming, coming.page === navigation {
             self.coming?.hasStarted = true
             self.coming?.isOvertaken = false
@@ -690,6 +692,14 @@ extension BrowserBoundary: WKNavigationDelegate {
         }
         loads.leaving += 1
         loads.unclear = nil
+    }
+
+    /// Whether a start at `url` is the page of the part that `load` asked for. WebKit loads
+    /// a plain http page anew for its "#", by itself: with a navigation of its own, and it
+    /// does not ask. Any other page was let through since, or is at another address.
+    private func isAnew(_ url: URL?) -> Bool {
+        guard let coming, coming.course == .move, !coming.hasRival, let url, let lastMain else { return false }
+        return Self.isSamePage(url, lastMain.url)
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation?) {
