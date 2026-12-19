@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"sort"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -87,10 +89,10 @@ func buildReplay(path []db.ChatMessage, steps map[int64][]string, files map[int6
 		return ""
 	}
 
-	// The version lines close the transcript and are paid for first: the
-	// widest set (every entry kept) bounds them, so the entries that fit
-	// beside them still leave the whole inside capChars.
-	reserve := utf8.RuneCountInString(strings.Join(art.lines(ids), ""))
+	// The version lines close the transcript and are paid for first. Which
+	// keys get a line depends on the entries kept, so the bound is the 20
+	// longest lines any kept set could carry.
+	reserve := art.reserve(ids)
 	if reserve >= capChars {
 		reserve = 0
 	}
@@ -353,6 +355,33 @@ func (a replayArtifacts) lines(ids []int64) []string {
 	return out
 }
 
+// reserve is an upper bound, in runes, of lines(any suffix of ids): the
+// maxArtifactVersionLines longest lines of the keys that could be stale. A
+// key is a candidate when some message shows it below the current version
+// (a suffix shows the newest of its own messages, never an older one).
+func (a replayArtifacts) reserve(ids []int64) int {
+	lowest := map[string]int{}
+	for _, id := range ids {
+		for key, v := range a.byMsg[id] {
+			if old, ok := lowest[key]; !ok || v < old {
+				lowest[key] = v
+			}
+		}
+	}
+	var sizes []int
+	for _, h := range a.current {
+		if v, ok := lowest[h.Key]; ok && v < h.Version {
+			sizes = append(sizes, utf8.RuneCountInString(artifactVersionLine(h))+1)
+		}
+	}
+	sort.Sort(sort.Reverse(sort.IntSlice(sizes)))
+	total := 0
+	for _, n := range sizes[:min(len(sizes), maxArtifactVersionLines)] {
+		total += n
+	}
+	return total
+}
+
 // artifactVersionLines is one line for each artifact the history shows at an
 // older version than the current one, in the order of current (newest
 // first), at most maxArtifactVersionLines. shown maps a key to the newest
@@ -364,7 +393,7 @@ func artifactVersionLines(current []db.ChatArtifactHead, shown map[string]int) [
 		if !ok || v >= h.Version {
 			continue
 		}
-		out = append(out, fmt.Sprintf("artifact \"%s\" is now at v%d; read it with get_chat_artifact", artifactKeyForLine(h.Key), h.Version))
+		out = append(out, artifactVersionLine(h))
 		if len(out) == maxArtifactVersionLines {
 			break
 		}
@@ -372,16 +401,27 @@ func artifactVersionLines(current []db.ChatArtifactHead, shown map[string]int) [
 	return out
 }
 
-// artifactKeyForLine keeps a key on one line without a quote: a key is a
-// short id, but a stored one is data.
-func artifactKeyForLine(key string) string {
-	return truncateRunes(strings.ReplaceAll(collapseSpace(key), `"`, "'"), 80)
+// maxKeyOnALine is the longest key a version line prints.
+const maxKeyOnALine = 200
+
+// artifactVersionLine says h is at a newer version than the history shows.
+// The key is printed as stored, escaped so the line stays one line, because
+// get_chat_artifact matches it exactly; a key too long to print sends the
+// model to list_chat_artifacts, by the title, never an altered key.
+func artifactVersionLine(h db.ChatArtifactHead) string {
+	if utf8.RuneCountInString(h.Key) > maxKeyOnALine {
+		return fmt.Sprintf("artifact %s (its key is too long to print) is now at v%d; find its key with list_chat_artifacts",
+			strconv.Quote(truncateRunes(h.Title, 40)), h.Version)
+	}
+	return fmt.Sprintf("artifact %s is now at v%d; read it with get_chat_artifact", strconv.Quote(h.Key), h.Version)
 }
 
 // replayArtifactsOf reads the current artifacts of conv and the versions the
-// messages ids show. A version made by the owner's edit is not shown by its
-// message: its text is the earlier one. A conversation with no artifact costs
-// one read.
+// messages ids show: per key, the newest version whose whole text is in the
+// message (0 when the message holds the key only through an edit). A version
+// made by the owner's edit or by artifact_edit is not in the text: the
+// message holds the old fence and a receipt. A conversation with no artifact
+// costs one read.
 func replayArtifactsOf(d *db.DB, conv int64, ids []int64) (replayArtifacts, error) {
 	current, err := db.CurrentChatArtifacts(context.Background(), d, conv)
 	if err != nil {
@@ -396,7 +436,7 @@ func replayArtifactsOf(d *db.DB, conv int64, ids []int64) (replayArtifacts, erro
 	for _, id := range ids {
 		args = append(args, id)
 	}
-	rows, err := d.Query(`SELECT message_id, artifact_key, MAX(version) FROM chat_artifacts
+	rows, err := d.Query(`SELECT message_id, artifact_key, MAX(CASE WHEN edit_passages IS NULL THEN version ELSE 0 END) FROM chat_artifacts
 		WHERE conversation_id = ? AND edited = 0 AND message_id IN (`+ph+`) GROUP BY message_id, artifact_key`, args...)
 	if err != nil {
 		return replayArtifacts{}, fmt.Errorf("reading the artifacts the history shows: %w", err)

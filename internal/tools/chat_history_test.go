@@ -465,7 +465,7 @@ func TestGetChatArtifact_OneSnapshot(t *testing.T) {
 // says when to use the tool and what to do without it.
 func TestGetChatArtifact_DescriptionHasOneRule(t *testing.T) {
 	desc := NewGetChatArtifact().Description
-	assert.Contains(t, desc, "To change a part of it, use artifact_edit if you have that tool; its old_text must match this text exactly.")
-	assert.Contains(t, desc, "Without that tool, or to rewrite nearly all of it, emit it again in full with the same key and these attributes.")
+	assert.Contains(t, desc, "To change a part of it, use artifact_edit if your artifact rules name it; its old_text must match this text exactly.")
+	assert.Contains(t, desc, "Otherwise, or to rewrite nearly all of it, emit it again in full with the same key and these attributes.")
 	assert.NotContains(t, desc, "To revise it, emit it again in full")
 }

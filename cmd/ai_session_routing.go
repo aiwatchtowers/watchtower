@@ -162,7 +162,7 @@ func buildSessionActual(ctx context.Context, cmd *cobra.Command, cfg *config.Con
 	claudeAI := resolveClaudeAI(&actual, aiSessionFlagSurface, conv.ID, os.Environ(), cmd.ErrOrStderr())
 	writeUnavailableConnectors(dbPath, claudeAI, cmd.ErrOrStderr())
 	opts := sessionPromptOptions(&actual, aiSessionFlagSurface, projectID, time.Now(), claudeAI.prompt)
-	opts.ContextChat = conv.ContextType != ""
+	opts = withConversationContext(opts, conv)
 	var codexSlack []string
 	if live, ok := slackLiveFor(p); ok && aiSessionFlagSurface == "main" {
 		if slackRows, err := database.ListSlackLiveStatus(); err != nil {
@@ -217,4 +217,11 @@ func sessionAttachmentCapability(caps providers.Capabilities, attachments []chat
 		return false, nil
 	}
 	return false, fmt.Errorf("checking turn attachments: %w", err)
+}
+
+// withConversationContext tells the prompt whether the chat has a context
+// type: artifact_edit refuses such a chat, so the prompt must not offer it.
+func withConversationContext(opts chat.PromptOptions, conv *db.ChatConversation) chat.PromptOptions {
+	opts.ContextChat = conv.ContextType != ""
+	return opts
 }

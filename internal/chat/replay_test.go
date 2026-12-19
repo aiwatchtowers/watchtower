@@ -363,32 +363,107 @@ func TestBuildReplay_ArtifactVersionLines(t *testing.T) {
 		assert.Contains(t, out, "earlier messages omitted")
 		assert.NotContains(t, out, "is now at")
 	})
-	t.Run("25 keys: the 20 newest, inside the cap", func(t *testing.T) {
+	t.Run("25 keys: the 20 newest", func(t *testing.T) {
 		var current []db.ChatArtifactHead
 		shown := map[string]int{}
-		byMsg := map[int64]map[string]int{2: {}}
 		for i := range 25 {
 			k := fmt.Sprintf("k%02d", i) // newest first, as CurrentChatArtifacts returns them
 			current = append(current, head(k, 2))
-			byMsg[2][k] = 1
 			shown[k] = 1
 		}
 		assert.Len(t, artifactVersionLines(current, shown), 20)
-		p := []db.ChatMessage{msg(1, "user", strings.Repeat("z", ReplayCapChars), "t1"), msg(2, "assistant", "a", "t1")}
-		out := build(current, byMsg, p, ReplayCapChars)
+		assert.Contains(t, artifactVersionLines(current, shown)[19], `"k19"`)
+	})
+	t.Run("the lines are paid for inside the cap", func(t *testing.T) {
+		current, byKey := staleKeys(25, 3)
+		const capChars = 2000
+		lineRunes := utf8.RuneCountInString(strings.Join((replayArtifacts{current: current, byMsg: map[int64]map[string]int{2: byKey}}).lines([]int64{2}), ""))
+		// The older message fits only when the lines are not paid for.
+		older := strings.Repeat("o", capChars-lineRunes/2-len("Assistant: a\n")-len("Owner: \n"))
+		p := []db.ChatMessage{msg(1, "user", older, "t1"), msg(2, "assistant", "a", "t1")}
+		out := build(current, map[int64]map[string]int{2: byKey}, p, capChars)
+		assert.Contains(t, out, "1 earlier messages omitted", "the older message made room for the lines")
 		assert.Contains(t, out, `artifact "k00" is now at v2`)
+		assert.LessOrEqual(t, utf8.RuneCountInString(replayBody(out)), capChars)
+	})
+	t.Run("a newest message over the cap is truncated beside the lines", func(t *testing.T) {
+		current, byKey := staleKeys(25, 3)
+		const capChars = 2000
+		p := []db.ChatMessage{msg(2, "assistant", strings.Repeat("z", 3*capChars), "t1")}
+		out := build(current, map[int64]map[string]int{2: byKey}, p, capChars)
 		assert.Contains(t, out, `artifact "k19" is now at v2`)
-		assert.NotContains(t, out, `artifact "k20"`)
-		body := strings.TrimSuffix(strings.TrimPrefix(out, replayHeader+"\n"), replayFooter+"\n\n")
-		assert.LessOrEqual(t, utf8.RuneCountInString(body), ReplayCapChars)
+		assert.NotContains(t, out, `"k20"`)
+		assert.LessOrEqual(t, utf8.RuneCountInString(replayBody(out)), capChars)
+	})
+	t.Run("a dropped message cannot swap short lines for longer ones", func(t *testing.T) {
+		// Five short keys shown only in the older message, then 20 long keys
+		// shown in the newer one: dropping the older one puts 20 long lines in.
+		const capChars = 6000
+		long := strings.Repeat("L", 150)
+		var current []db.ChatArtifactHead
+		older, newer := map[string]int{}, map[string]int{}
+		for i := range 5 {
+			k := fmt.Sprintf("s%d", i)
+			current = append(current, head(k, 2))
+			older[k] = 1
+		}
+		for i := range 20 {
+			k := fmt.Sprintf("%s%02d", long, i)
+			current = append(current, head(k, 2))
+			newer[k] = 1
+		}
+		byMsg := map[int64]map[string]int{1: older, 2: newer}
+		art := replayArtifacts{current: current, byMsg: byMsg}
+		fullRunes := utf8.RuneCountInString(strings.Join(art.lines([]int64{1, 2}), ""))
+		body := capChars - fullRunes - 50 - len("Assistant: \n")
+		p := []db.ChatMessage{msg(1, "user", strings.Repeat("o", 300), "t1"), msg(2, "assistant", strings.Repeat("n", body), "t1")}
+		out := build(current, byMsg, p, capChars)
+		assert.Contains(t, out, "1 earlier messages omitted")
+		assert.Contains(t, out, strings.Repeat("L", 150)+"19\" is now at")
+		assert.LessOrEqual(t, utf8.RuneCountInString(replayBody(out)), capChars)
+	})
+	t.Run("a key the history holds only through an edit has a line", func(t *testing.T) {
+		out := build([]db.ChatArtifactHead{head("q4", 2)}, map[int64]map[string]int{2: {"q4": 0}}, path, ReplayCapChars)
+		assert.Contains(t, out, `artifact "q4" is now at v2`)
 	})
 }
 
-func TestArtifactVersionLines_KeyStaysOnOneLine(t *testing.T) {
-	got := artifactVersionLines([]db.ChatArtifactHead{head("a\"b\nc", 3)}, map[string]int{"a\"b\nc": 1})
-	require.Len(t, got, 1)
-	assert.NotContains(t, got[0], "\n")
-	assert.Equal(t, `artifact "a'b c" is now at v3; read it with get_chat_artifact`, got[0])
+// staleKeys is n keys at v2 and, for message 2's view, v1 of each.
+func staleKeys(n, _ int) ([]db.ChatArtifactHead, map[string]int) {
+	var current []db.ChatArtifactHead
+	byKey := map[string]int{}
+	for i := range n {
+		k := fmt.Sprintf("k%02d", i)
+		current = append(current, head(k, 2))
+		byKey[k] = 1
+	}
+	return current, byKey
+}
+
+// replayBody is the transcript between the header and the footer, without
+// the "N earlier messages omitted" notice, which the cap never counted.
+func replayBody(out string) string {
+	body := strings.TrimSuffix(strings.TrimPrefix(out, replayHeader+"\n"), replayFooter+"\n\n")
+	if strings.HasPrefix(body, "[") {
+		_, body, _ = strings.Cut(body, "\n")
+	}
+	return body
+}
+
+func TestArtifactVersionLines_KeyIsPrintedAsStored(t *testing.T) {
+	line := func(key string) string {
+		got := artifactVersionLines([]db.ChatArtifactHead{head(key, 3)}, map[string]int{key: 1})
+		require.Len(t, got, 1)
+		assert.NotContains(t, got[0], "\n", "one line")
+		return got[0]
+	}
+	assert.Equal(t, `artifact "q4" is now at v3; read it with get_chat_artifact`, line("q4"))
+	assert.Equal(t, `artifact "a\"b" is now at v3; read it with get_chat_artifact`, line(`a"b`), "a quote is escaped, not replaced")
+	assert.Equal(t, `artifact "a  b" is now at v3; read it with get_chat_artifact`, line("a  b"), "spaces are kept")
+	assert.Equal(t, `artifact "a\nb" is now at v3; read it with get_chat_artifact`, line("a\nb"))
+	long := line(strings.Repeat("k", 201))
+	assert.Contains(t, long, "list_chat_artifacts")
+	assert.NotContains(t, long, strings.Repeat("k", 50), "no altered key")
 }
 
 // The number comes from the visible branch: v5 on another branch is not the
@@ -427,4 +502,63 @@ func TestReplayFromDB_VersionOnBranch(t *testing.T) {
 	out, err = ReplayFromDB(d, conv, "t2", nil)
 	require.NoError(t, err)
 	assert.Contains(t, out, `artifact "q4" is now at v6; read it with get_chat_artifact`)
+}
+
+// Only a version whose whole text is in the message counts as shown: a
+// version made by artifact_edit leaves the old fence and a receipt.
+func TestReplayFromDB_EditedVersionIsNotShown(t *testing.T) {
+	setup := func(t *testing.T) (d *db.DB, conv, a2 int64, add func(msgID int64, version int, passages any)) {
+		d = db.OpenTestDB(t)
+		res, err := d.Exec(`INSERT INTO chat_conversations (title, created_at, updated_at) VALUES ('', 1, 1)`)
+		require.NoError(t, err)
+		conv, _ = res.LastInsertId()
+		insert := func(parent any, role, text, turn string) int64 {
+			r, err := d.Exec(`INSERT INTO chat_messages (conversation_id, parent_id, role, text, turn_id, created_at)
+				VALUES (?, ?, ?, ?, ?, 1)`, conv, parent, role, text, turn)
+			require.NoError(t, err)
+			id, _ := r.LastInsertId()
+			return id
+		}
+		u1 := insert(nil, "user", "write q4", "t1")
+		a2 = insert(u1, "assistant", "done", "t1")
+		u3 := insert(a2, "user", "tweak it", "t2")
+		a4 := insert(u3, "assistant", "tweaked", "t2")
+		u5 := insert(a4, "user", "again", "t3") // the running turn
+		_, err = d.Exec(`UPDATE chat_conversations SET active_leaf_message_id = ? WHERE id = ?`, u5, conv)
+		require.NoError(t, err)
+		add = func(msgID int64, version int, passages any) {
+			_, err := d.Exec(`INSERT INTO chat_artifacts (conversation_id, message_id, artifact_key, version, kind, content, edit_passages, created_at)
+				VALUES (?, ?, 'q4', ?, 'document', 'x', ?, ?)`, conv, msgID, version, passages, version)
+			require.NoError(t, err)
+		}
+		return d, conv, a2, add
+	}
+	const line = `artifact "q4" is now at v2; read it with get_chat_artifact`
+
+	t.Run("an edit in the same answer", func(t *testing.T) {
+		d, conv, a2, add := setup(t)
+		add(a2, 1, nil)
+		add(a2, 2, 1)
+		out, err := ReplayFromDB(d, conv, "t3", nil)
+		require.NoError(t, err)
+		assert.Contains(t, out, line)
+	})
+	t.Run("a key held only through an edit", func(t *testing.T) {
+		d, conv, a2, add := setup(t)
+		add(a2, 2, 1)
+		out, err := ReplayFromDB(d, conv, "t3", nil)
+		require.NoError(t, err)
+		assert.Contains(t, out, line)
+	})
+	t.Run("an edit, then the same key written in full", func(t *testing.T) {
+		d, conv, a2, add := setup(t)
+		add(a2, 1, nil)
+		add(a2, 2, 1) // approved late, under the first answer
+		var a4 int64
+		require.NoError(t, d.QueryRow(`SELECT id FROM chat_messages WHERE conversation_id = ? AND turn_id = 't2' AND role = 'assistant'`, conv).Scan(&a4))
+		add(a4, 3, nil)
+		out, err := ReplayFromDB(d, conv, "t3", nil)
+		require.NoError(t, err)
+		assert.NotContains(t, out, "is now at", "the later full text is the current version")
+	})
 }

@@ -65,7 +65,7 @@ const (
 	reviseRule = "- To revise an artifact, emit it again in full with the SAME key; the app keeps the earlier versions. Use a new key only for a genuinely new artifact."
 	// reviseRuleWithEdit: change a part with artifact_edit, rewrite whole only
 	// for a near-total rewrite, never both for one key in one answer.
-	reviseRuleWithEdit   = "- To revise an artifact: for a change to less than most of it, read it (get_chat_artifact) unless you have its current text, then call artifact_edit (base_version = version read, old_text exact). Emit it again in full with the SAME key only for a near-total rewrite. Never both for one key in one answer. When it says the artifact changed, read it again and repeat. Use a new key only for a new artifact."
+	reviseRuleWithEdit   = "- To revise an artifact: to change only a part of it, call artifact_edit (base_version, exact old_text); first read it with get_chat_artifact unless you know both its current text and its version. Emit it again in full with the SAME key only for a near-total rewrite. Never both for one key in one answer. When artifact_edit says the artifact changed, read it again and repeat. A new key only for a new artifact."
 	commentsRule         = "reply with a new version of that artifact under the SAME key that addresses every comment, and say in one line what changed."
-	commentsRuleWithEdit = "reply with a new version of that artifact under the SAME key that addresses every comment (same choice as above), and say in one line what changed."
+	commentsRuleWithEdit = "reply with a new version of that artifact under the SAME key that addresses every comment (same choice), and say in one line what changed."
 )

@@ -68,9 +68,9 @@ func TestArtifactsContract_CannotEditIsTodaysText(t *testing.T) {
 func TestArtifactsContract_CanEdit(t *testing.T) {
 	c := ArtifactsContract(true)
 	for _, want := range []string{
-		"artifact_edit", "get_chat_artifact", "base_version", "near-total rewrite",
+		"artifact_edit", "get_chat_artifact", "base_version", "near-total rewrite", "both its current text and its version", "to change only a part of it", "When artifact_edit says the artifact changed",
 		"Never both for one key in one answer", "read it again and repeat",
-		"same choice as above", // the owner-comments rule
+		"same choice", // the owner-comments rule
 	} {
 		assert.Contains(t, c, want)
 	}
