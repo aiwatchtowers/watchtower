@@ -179,6 +179,7 @@ struct WorkchatLiveProposalShot: View {
                                                                       feedError: nil, done: [], idle: false, now: fixtureNow),
                             agentsMore: actualSnapshot?.agentsMore ?? 0, paneKey: "shot", memory: WorkchatPaneMemory()
                         ) { _ in }
+                            .popoverSurface()
                             .background(Surface.window, in: RoundedRectangle(cornerRadius: Radius.container))
                             .overlay(RoundedRectangle(cornerRadius: Radius.container)
                                 .strokeBorder(.quaternary, lineWidth: Stroke.hairline))

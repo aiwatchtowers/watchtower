@@ -203,6 +203,7 @@ struct WorkchatAgentsRealShot: View {
                                                               feedError: feedError, done: done, idle: !working, now: now),
                     agentsMore: snapshot?.agentsMore ?? 0, paneKey: WorkchatAgentsShotFixtures.paneKey, memory: memory
                 ) { _ in }
+                    .popoverSurface()
                     // The NSPopover's own window, which an offscreen render does not draw.
                     .background(Surface.window, in: RoundedRectangle(cornerRadius: Radius.container))
                     .overlay(RoundedRectangle(cornerRadius: Radius.container).strokeBorder(.quaternary, lineWidth: Stroke.hairline))

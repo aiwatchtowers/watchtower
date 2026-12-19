@@ -2,7 +2,7 @@ import SwiftUI
 import WatchtowerCore
 
 /// The 👥 list's popover body: WORKING rows (or a note), then the collapsible
-/// Done section. Shared with the registered design shots.
+/// Done section. It draws no popover surface: `LiveWorkLine` (which owns the `.popover`) and the design shots apply `.popoverSurface()`.
 struct LiveAgentsList: View {
     let list: WorkchatLivePresentation.AgentsList
     var agentsMore = 0
@@ -40,7 +40,6 @@ struct LiveAgentsList: View {
         }
         .padding(Spacing.medium)
         .frame(width: PaneWidth.sideListMax, alignment: .leading)
-        .popoverSurface()
     }
 
     private var workingSection: some View {

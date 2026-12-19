@@ -160,6 +160,8 @@ struct LiveWorkLine: View {
                 agentsOpen = false
                 onOpenAgent($0)
             }
+            // The list does not draw the popover's surface: the file that owns the `.popover` applies it.
+            .popoverSurface()
         }
     }
 }
