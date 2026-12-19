@@ -47,7 +47,7 @@ The agent browser is being built by another session (#3215). This design gives i
 | **B** | **A tool that replaces passages in the stored text** | Output is only the changed passages; same storage, versions and history | The model must quote the old text exactly |
 | C | Artifacts as files in the chat's folder, edited with the built-in file tools | Works like code | Two sources of truth, plaintext on disk, Claude only, a sync layer to write |
 
-**Chosen: B.** The owner picked it ("берем B"). The owner also raised files behind an encrypted store; it needs the database key, which is coming separately, and B does not block it: the tool's interface stays the same if the text moves.
+**Chosen: B.** Correction after approval: this line first said that the owner had picked it in the conversation ("берем B"). Those words were about artifacts as files (C here), which was dropped after the discussion of storage. B was my proposal; the owner approved it with this document (ask #2775). The owner also raised files behind an encrypted store; it needs the database key, which is coming separately, and B does not block it: the tool's interface stays the same if the text moves.
 
 ### Where the artifact list lives
 

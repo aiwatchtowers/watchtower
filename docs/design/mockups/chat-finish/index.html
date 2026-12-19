@@ -6,7 +6,7 @@
 body.light{--bg:#fff;--side:#f3f3f5;--text:#1d1d1f;--dim:#6e6e73;--faint:#98989d;--line:#dcdce0;--card:rgba(0,0,0,.05);--hover:rgba(0,0,0,.06);--acc:#0a6cff;--sel:rgba(10,108,255,.12);--or:#b76a00;--gr:#1d8a3c;--red:#d0342c;--page:#e4e4e8;--pop:#fff}
 *{box-sizing:border-box}body{margin:0;background:var(--page);color:var(--text);font:13px/1.4 -apple-system,system-ui}
 .frame{width:1320px;height:760px;margin:0 auto 28px;background:var(--bg);border-radius:10px;overflow:hidden;display:flex;position:relative}
-body.one .frame{margin:0;border-radius:0}h2{width:1320px;margin:24px auto 8px;font-size:14px}body.one h2{display:none}
+.frame:has(.states){height:auto;min-height:760px}body.one .frame{margin:0;border-radius:0}h2{width:1320px;margin:24px auto 8px;font-size:14px}body.one h2{display:none}
 .left{width:300px;background:var(--side);border-right:1px solid var(--line);display:flex;flex-direction:column;position:relative;flex:none}
 .grip{position:absolute;right:-3px;top:350px;width:5px;height:38px;border-radius:3px;background:var(--faint)}
 .ph{display:flex;align-items:center;gap:8px;padding:11px 12px;font-weight:600}.sp{flex:1}.ic{color:var(--dim);font-weight:400}
@@ -68,6 +68,8 @@ ${st('You edited while the assistant worked','<div class="mut">✗ Edit Q4 repor
 ${st('The answer stopped half-way','<div class="art"><span class="k">▤</span><div class="bd"><b>Q4 report</b><div class="s">Updated · v4 · answer stopped</div></div><span class="btn">Open</span></div><div class="s" style="margin-top:10px">Edits already made stay. v3 is in the version menu.</div>')}
 ${st('A helper failed','<div class="agr"><i class="dot" style="background:var(--red)"></i><div class="bd"><b>Explore — East and West</b><div class="s err">Failed: the chat stopped before it finished</div></div><span class="v">1:20 ›</span></div>')}
 ${st('Live line: last agents, idle','<div class="live"><span class="a"></span><span class="ag">👥 3</span></div><div class="s">No turn runs. The button opens the finished list.</div>')}
+${st('Helper: waits for an approval','<div class="mut">… Send a message to #reports</div><div class="live"><span class="a">Waiting for your approval in the chat</span><span class="chg">Show</span></div><div class="s">Show goes back to the chat, at the card.</div>')}
+${st('Helper: very long work','<div class="mut">✓ Read “South, year summary”<br>120 events not shown</div><div class="s">Only the count past the limit. Sources stay complete.</div>')}
 ${st('Live line at 340 pt','<div style="width:300px"><div class="live"><span>›</span><span class="a">Reading “Regional report, year summary and notes”</span><span class="ag">👥 2</span><span>1:12</span></div></div>')}
 ${st('Panel at its least width, 200 pt','<div style="width:200px;background:var(--side);border-radius:8px;padding:4px 0">'+row('a','Q4 report','Reading the budget…','👥 2 ▤ 4')+row('','Support handbook','Added the refund…','▤ 6')+'</div>')}
 ${st('Browser line','<div class="live"><span>›</span><span class="a">🌐 flights.example.com — reading the results</span><span>0:31</span></div><div class="s" style="margin-top:8px">A click on the line opens the steps. The page is in the Browser tab.</div>')}
