@@ -40,6 +40,37 @@ final class StoreKitRelayStoreTests: XCTestCase {
         try await super.tearDown()
     }
 
+    /// Buys a subscription that is the only transaction in the store. `clearTransactions()` returns before storekitd is
+    /// done, and a transaction of the last test can even land after the store read as empty. The buy then answers with
+    /// that old transaction, or the late clear removes the new one, or a forced renewal makes nothing and no event
+    /// comes. Ids start over after a clear, so the account token tells the new purchase from an old one. The second
+    /// look catches a clear that lands right after the buy; it narrows that window and cannot close it.
+    private func newSubscription(accountToken: UUID = UUID()) async throws -> RelayTransaction {
+        let deadline = Date().addingTimeInterval(60)
+        while true {
+            let result = try await store.purchase(accountToken: accountToken)
+            guard case .purchased(let bought) = result else { throw NoNewSubscription(reason: "the buy answered \(result)") }
+            if bought.appAccountToken == accountToken, !bought.isRenewal, isAlone(bought) {
+                try await Task.sleep(for: .milliseconds(200))
+                if isAlone(bought) { return bought }
+            }
+            guard Date() < deadline else {
+                let held = session.allTransactions().map(\.identifier)
+                throw NoNewSubscription(
+                    reason: "bought \(bought.id), renewal \(bought.isRenewal), own token \(bought.appAccountToken == accountToken), store \(held)"
+                )
+            }
+            session.clearTransactions()
+            try await Task.sleep(for: .milliseconds(200))
+        }
+    }
+
+    private func isAlone(_ bought: RelayTransaction) -> Bool {
+        session.allTransactions().map { UInt64($0.identifier) } == [bought.id]
+    }
+
+    private struct NoNewSubscription: Error { let reason: String }
+
     /// `Transaction.updates` can hand back the purchase itself first: reads on to the event a test is about.
     private static func next(
         _ iterator: inout AsyncStream<RelayTransaction>.AsyncIterator, where wanted: (RelayTransaction) -> Bool
@@ -81,9 +112,7 @@ final class StoreKitRelayStoreTests: XCTestCase {
 
     func testPurchaseCarriesTheAccountToken() async throws {
         let token = UUID()
-        guard case .purchased(let transaction) = try await store.purchase(accountToken: token) else {
-            return XCTFail("expected a purchase")
-        }
+        let transaction = try await newSubscription(accountToken: token)
         XCTAssertFalse(transaction.jws.isEmpty)
         let signed = await eventually { () -> StoreKit.Transaction? in
             for await verification in StoreKit.Transaction.all {
@@ -114,9 +143,7 @@ final class StoreKitRelayStoreTests: XCTestCase {
     }
 
     func testAnUnfinishedPurchaseIsListedUntilFinished() async throws {
-        guard case .purchased(let bought) = try await store.purchase(accountToken: UUID()) else {
-            return XCTFail("expected a purchase")
-        }
+        let bought = try await newSubscription()
         let before = await eventually { () -> [RelayTransaction]? in
             let listed = await self.store.unfinished()
             return listed.isEmpty ? nil : listed
@@ -128,9 +155,7 @@ final class StoreKitRelayStoreTests: XCTestCase {
     }
 
     func testARenewalArrivesOnUpdates() async throws {
-        guard case .purchased(let first) = try await store.purchase(accountToken: UUID()) else {
-            return XCTFail("expected a purchase")
-        }
+        let first = try await newSubscription()
         await store.finish(first)
         var iterator = listening()
         try session.forceRenewalOfSubscription(productIdentifier: Self.productID)
@@ -141,9 +166,7 @@ final class StoreKitRelayStoreTests: XCTestCase {
     }
 
     func testARefundIsReportedRevoked() async throws {
-        guard case .purchased(let bought) = try await store.purchase(accountToken: UUID()) else {
-            return XCTFail("expected a purchase")
-        }
+        let bought = try await newSubscription()
         await store.finish(bought)
         XCTAssertFalse(bought.revoked)
         var iterator = listening()
@@ -154,9 +177,7 @@ final class StoreKitRelayStoreTests: XCTestCase {
     }
 
     func testATransactionCarriesItsExpiry() async throws {
-        guard case .purchased(let bought) = try await store.purchase(accountToken: UUID()) else {
-            return XCTFail("expected a purchase")
-        }
+        let bought = try await newSubscription()
         let expiry = await eventually { () -> Date? in
             for await verification in StoreKit.Transaction.all {
                 if case .verified(let value) = verification, value.id == bought.id { return value.expirationDate }
@@ -284,9 +305,7 @@ final class StoreKitRelayStoreTests: XCTestCase {
     }
 
     func testARenewalIsMarked() async throws {
-        guard case .purchased(let first) = try await store.purchase(accountToken: UUID()) else {
-            return XCTFail("expected a purchase")
-        }
+        let first = try await newSubscription()
         XCTAssertFalse(first.isRenewal)
         await store.finish(first)
         var iterator = listening()
@@ -296,9 +315,7 @@ final class StoreKitRelayStoreTests: XCTestCase {
     }
 
     func testASecondPurchaseOfAnActiveSubscriptionChargesNothing() async throws {
-        guard case .purchased(let first) = try await store.purchase(accountToken: UUID()) else {
-            return XCTFail("expected a purchase")
-        }
+        let first = try await newSubscription()
         await store.finish(first)
         guard case .purchased(let again) = try await store.purchase(accountToken: UUID()) else {
             return XCTFail("StoreKit Testing answers a second buy with the active subscription's transaction")
