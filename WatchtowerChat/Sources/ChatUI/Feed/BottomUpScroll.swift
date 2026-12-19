@@ -113,7 +113,10 @@ private struct BottomUpScrollFinder: UIViewRepresentable {
         func find() {
             var view = superview
             while let current = view, !(current is UIScrollView) { view = current.superview }
-            place?.scroll = view as? UIScrollView
+            let scroll = view as? UIScrollView
+            // A tap on the status bar goes to offset 0, here the newest end: it would take a reader away from older text.
+            scroll?.scrollsToTop = false
+            place?.scroll = scroll
         }
     }
 

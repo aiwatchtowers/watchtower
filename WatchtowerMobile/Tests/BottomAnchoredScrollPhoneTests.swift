@@ -155,6 +155,13 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
         }
     }
 
+    /// A tap on the status bar would go to offset 0: the newest end, away from what the reader reads.
+    func testTheStatusBarTapDoesNotMoveTheChat() throws {
+        let source = Source()
+        source.ids = Array(1...200)
+        XCTAssertFalse(try open(source).scrollsToTop)
+    }
+
     /// Which way the offset grows toward older rows.
     private static let towardOlder: CGFloat = 1
 }
