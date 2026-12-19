@@ -9,7 +9,9 @@
     {"id":"1:UBOT2","is_bot":1,"is_bot_override":0},
     {"id":"1:UHUMAN3","is_bot":0,"is_bot_override":1},
     {"id":"2:U0OWNER","is_bot":0,"is_bot_override":null},
-    {"id":"2:UBOT3","is_bot":1,"is_bot_override":null}
+    {"id":"2:UBOT3","is_bot":1,"is_bot_override":null},
+    {"id":"1:U0OWNERS","is_bot":0,"is_bot_override":null},
+    {"id":"1:UREADINGS","is_bot":1,"is_bot_override":null}
   ],
   "channels": [
     {"id":"1:C00","name":"chan-00","type":"public"},
@@ -41,7 +43,8 @@
     {"id":"2:C26","name":"chan-26","type":"dm"},
     {"id":"2:C27","name":"chan-27","type":"group_dm"},
     {"id":"2:C28","name":"chan-28","type":"public"},
-    {"id":"2:C29","name":"chan-29","type":"private"}
+    {"id":"2:C29","name":"chan-29","type":"private"},
+    {"id":"1:C30","name":"chan-30","type":"public"}
   ],
   "messages": [
     {"channel_id":"1:C99","ts":"1702916416.000000","user_id":"1:U0OWNER","text":"lowercase \u003c@u0owner\u003e still counts","is_deleted":0},
@@ -643,7 +646,14 @@
     {"channel_id":"1:C11","ts":"1701217072.000596","user_id":"1:UBOT2","text":"plain chatter","is_deleted":0},
     {"channel_id":"1:C14","ts":"1701513701.000597","user_id":"1:UGHOST","text":"\u003c@U0OWNER\u003e","is_deleted":0},
     {"channel_id":"1:C05","ts":"1701065599.000598","user_id":"1:UGHOST","text":"","is_deleted":0},
-    {"channel_id":"1:C08","ts":"1701381730.000599","text":"lowercase \u003c@u0owner\u003e still counts","is_deleted":0}
+    {"channel_id":"1:C08","ts":"1701381730.000599","text":"lowercase \u003c@u0owner\u003e still counts","is_deleted":0},
+    {"channel_id":"1:C30","ts":"999.999999","user_id":"1:U0OWNER","text":"\u003c@U0OWNER\u003e nine","is_deleted":0},
+    {"channel_id":"1:C30","ts":"1000","user_id":"1:U0OWNER","text":"plain","is_deleted":0},
+    {"channel_id":"1:C30","ts":"100.5","user_id":"1:UREADINGS","text":"\u003c@U0OWNER|me\u003e early","is_deleted":0},
+    {"channel_id":"1:C30","ts":"99","user_id":"1:U0OWNERS","text":"\u003c@U0OWNERS\u003e stems like the owner","is_deleted":0},
+    {"channel_id":"1:C30","ts":"0010.2","user_id":"1:UREADINGS","text":"\u003c@U0OWNERED|x\u003e stems too","is_deleted":0},
+    {"channel_id":"1:C30","ts":"5","user_id":"1:U0OWNERS","text":"\u003c@UREADINGS\u003e hi","is_deleted":0},
+    {"channel_id":"1:C30","ts":"1000000000000","user_id":"1:U0OWNERS","text":"a long ts, \u003c@U0OWNERS\u003e","is_deleted":0}
   ],
   "updates": [
     {"channel_id":"1:C18","ts":"1701124709.000002","text":"","is_deleted":1},
@@ -673,6 +683,7 @@
     {"channel_id":"1:C17","total_messages":24,"user_messages":3,"bot_messages":11,"mention_count":7,"last_activity":1702946198,"last_user_activity":1702743747,"last_mention":1702460395},
     {"channel_id":"1:C18","total_messages":14,"user_messages":2,"bot_messages":3,"mention_count":4,"last_activity":1702669772,"last_user_activity":1701124709,"last_mention":1702288330},
     {"channel_id":"1:C19","total_messages":22,"user_messages":3,"bot_messages":5,"mention_count":5,"last_activity":1702848317,"last_user_activity":1702512382,"last_mention":1702480994},
+    {"channel_id":"1:C30","total_messages":7,"user_messages":2,"bot_messages":2,"mention_count":2,"last_activity":1000000000000,"last_user_activity":1000,"last_mention":999},
     {"channel_id":"2:C20","total_messages":20,"user_messages":0,"bot_messages":11,"mention_count":0,"last_activity":1702886014,"last_user_activity":0,"last_mention":0},
     {"channel_id":"2:C21","total_messages":16,"user_messages":0,"bot_messages":12,"mention_count":0,"last_activity":1702450653,"last_user_activity":0,"last_mention":0},
     {"channel_id":"2:C22","total_messages":16,"user_messages":0,"bot_messages":13,"mention_count":0,"last_activity":1702840627,"last_user_activity":0,"last_mention":0},

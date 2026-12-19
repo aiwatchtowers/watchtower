@@ -848,7 +848,8 @@ func wantFromStats(rows []ChannelStatRow) []channelStatsWant {
 }
 
 // generateChannelStatsFixture builds a seeded random database: 30 channels
-// over two accounts (one with no messages), Slack bots and humans with the
+// over two accounts (one with no messages) plus a channel of odd ts strings
+// and ids that porter stemming changes, Slack bots and humans with the
 // override both ways, authors not in users and the empty author,
 // tombstones, both mention forms, a lowercase mention, a prefix-colliding
 // id, the owner's raw id as plain text, the raw id mentioned in the other
@@ -925,6 +926,22 @@ func generateChannelStatsFixture(seed uint64) channelStatsFixture {
 		}
 		f.Messages = append(f.Messages, m)
 	}
+	// A channel of odd ts strings (no fraction, short and long digit counts,
+	// a leading zero: text order differs from numeric order), and ids that
+	// porter stemming changes: U0OWNERS and U0OWNERED stem to the owner's
+	// own stem (u0own), so they are search-index candidates the exact tests
+	// reject; UREADINGS (an author) stems to uread.
+	f.Channels = append(f.Channels, channelStatsChannel{ID: "1:C30", Name: "chan-30", Type: "public"})
+	f.Users = append(f.Users, channelStatsUser{ID: "1:U0OWNERS"}, channelStatsUser{ID: "1:UREADINGS", IsBot: 1})
+	f.Messages = append(f.Messages,
+		channelStatsMessage{ChannelID: "1:C30", TS: "999.999999", UserID: "1:U0OWNER", Text: "<@U0OWNER> nine"},
+		channelStatsMessage{ChannelID: "1:C30", TS: "1000", UserID: "1:U0OWNER", Text: "plain"},
+		channelStatsMessage{ChannelID: "1:C30", TS: "100.5", UserID: "1:UREADINGS", Text: "<@U0OWNER|me> early"},
+		channelStatsMessage{ChannelID: "1:C30", TS: "99", UserID: "1:U0OWNERS", Text: "<@U0OWNERS> stems like the owner"},
+		channelStatsMessage{ChannelID: "1:C30", TS: "0010.2", UserID: "1:UREADINGS", Text: "<@U0OWNERED|x> stems too"},
+		channelStatsMessage{ChannelID: "1:C30", TS: "5", UserID: "1:U0OWNERS", Text: "<@UREADINGS> hi"},
+		channelStatsMessage{ChannelID: "1:C30", TS: "1000000000000", UserID: "1:U0OWNERS", Text: "a long ts, <@U0OWNERS>"},
+	)
 	// Updates, by position so the choice is deterministic.
 	var editedOut, editedIn, tombstoned, healed bool
 	for _, m := range f.Messages {
@@ -1003,7 +1020,7 @@ func TestGetChannelStats_RewriteEqualsReference(t *testing.T) {
 	want := requireStatsMatchReference(t, d, f.Owner, true)
 
 	// The fixture must exercise what it claims to.
-	require.Len(t, want, 30)
+	require.Len(t, want, 31)
 	var mentions, bots, own int
 	var noMessages bool
 	for _, s := range want {
@@ -1012,6 +1029,13 @@ func TestGetChannelStats_RewriteEqualsReference(t *testing.T) {
 		own += s.UserMsgs
 		if s.ChannelID == "2:C29" {
 			noMessages = s.TotalMsgs == 0
+		}
+		if s.ChannelID == "1:C30" {
+			// Only the owner's two mentions; the stem-colliding ids are not.
+			assert.Equal(t, 2, s.Mentions, "odd-ts channel mentions")
+			assert.Equal(t, 999.0, s.LastMention)
+			assert.Equal(t, 1e12, s.LastActivity)
+			assert.Equal(t, 1000.0, s.LastUserActivity)
 		}
 		if strings.HasPrefix(s.ChannelID, "2:") {
 			assert.Zero(t, s.Mentions, "another account's channel counts no mention")
@@ -1261,4 +1285,46 @@ func marshalChannelStatsFixture(t *testing.T, f channelStatsFixture) []byte {
 	section("want", len(f.Want), func(i int) any { return f.Want[i] })
 	b.WriteString("\n}\n")
 	return b.Bytes()
+}
+
+// TestDesktopChannelStatsSQL_RunsOnSchema: both forms of the Desktop's query
+// (testdata/channel_stats_desktop*.sql, the app's strings byte for byte per
+// the Swift testFetchAllSQLMatchesSharedFiles) prepare on the current schema
+// and their message columns equal GetChannelStats on the shared fixture.
+func TestDesktopChannelStatsSQL_RunsOnSchema(t *testing.T) {
+	d, f := seededStatsDB(t)
+	stats, err := d.GetChannelStats(f.Owner)
+	require.NoError(t, err)
+	want := wantFromStats(stats)
+	for _, prefilter := range []bool{true, false} {
+		q := DesktopChannelStatsSQLForBench(prefilter)
+		require.NotEmpty(t, q, "prefilter %v: the file is not embedded", prefilter)
+		got := desktopStatsWant(t, d, q, DesktopChannelStatsArgsForBench(f.Owner, prefilter))
+		assert.Equal(t, want, got, "prefilter %v", prefilter)
+	}
+}
+
+// desktopStatsWant runs a Desktop channel-stats query and reads its message
+// columns, sorted by channel id.
+func desktopStatsWant(t *testing.T, d *DB, q string, args []any) []channelStatsWant {
+	t.Helper()
+	rows, err := d.Query(q, args...)
+	require.NoError(t, err)
+	defer rows.Close()
+	var got []channelStatsWant
+	for rows.Next() {
+		var w channelStatsWant
+		var name, typ string
+		var archived, member, members int
+		var botRatio float64
+		var rest [9]any // settings, watch and digest columns
+		require.NoError(t, rows.Scan(&w.ChannelID, &name, &typ, &archived, &member, &members,
+			&w.TotalMessages, &w.UserMessages, &w.BotMessages, &botRatio, &w.MentionCount,
+			&w.LastActivity, &w.LastUserActivity, &w.LastMention,
+			&rest[0], &rest[1], &rest[2], &rest[3], &rest[4], &rest[5], &rest[6], &rest[7], &rest[8]))
+		got = append(got, w)
+	}
+	require.NoError(t, rows.Err())
+	slices.SortFunc(got, func(a, b channelStatsWant) int { return strings.Compare(a.ChannelID, b.ChannelID) })
+	return got
 }

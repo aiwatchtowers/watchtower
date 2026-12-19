@@ -6,6 +6,11 @@ enum ChannelStatsQueries {
 
     /// Fetch channel statistics for the current user.
     /// Matches Go `GetChannelStats` — userMessages/mentionCount are relative to currentUserID.
+    ///
+    /// Run it inside one read (`db.read`): the search-index readiness check
+    /// and the query then see one snapshot, so a rebuild starting in between
+    /// cannot leave the prefilter on an emptied index (Go runs both in one
+    /// read-only transaction for the same reason).
     static func fetchAll(_ db: Database, currentUserID: String) throws -> [ChannelStat] {
         // Message text keeps raw Slack mention markup ("<@U123>") forever, while
         // currentUserID may be namespaced ("1:U123", migration 00048) — reduce
@@ -24,7 +29,81 @@ enum ChannelStatsQueries {
         // any channel, unchanged from before.
         let accountPrefix = SlackAccountID.split(currentUserID).map { "\($0.accountID):" } ?? ""
 
-        let sql = """
+        // Argument order is Go's channelStatsArgs: the owner twice, the MATCH
+        // term (prefilter form only), the account prefix, the two patterns.
+        if try mentionPrefilterOK(db, rawUserID: rawUserID) {
+            return try ChannelStat.fetchAll(db, sql: sqlPrefilter, arguments: [
+                currentUserID, currentUserID, mentionMatchTerm(rawUserID), accountPrefix, strictPattern, pipePattern
+            ])
+        }
+        return try ChannelStat.fetchAll(db, sql: sqlFallback, arguments: [
+            currentUserID, currentUserID, accountPrefix, strictPattern, pipePattern
+        ])
+    }
+
+    /// Go's `mentionPrefilterOK`: the mention count may read `messages_fts` as
+    /// its candidate set when the raw id is one token and the search index is
+    /// not pending (`MessagesSearchState.pending`). A database without
+    /// `messages_fts` at all takes the fallback too.
+    static func mentionPrefilterOK(_ db: Database, rawUserID: String) throws -> Bool {
+        guard rawIDIsToken(rawUserID) else { return false }
+        return try !MessagesSearchState.pending(db) && db.tableExists("messages_fts")
+    }
+
+    /// Go's `rawIDIsToken`: one unicode61 token (`[A-Za-z0-9]+`), so every
+    /// `<@rawID>` / `<@rawID|` message holds it as a token.
+    static func rawIDIsToken(_ rawID: String) -> Bool {
+        !rawID.isEmpty && rawID.unicodeScalars.allSatisfy {
+            ("a"..."z").contains($0) || ("A"..."Z").contains($0) || ("0"..."9").contains($0)
+        }
+    }
+
+    /// Go's `mentionMatchTerm`: the `messages_fts` query for rawID as one
+    /// token of the text column, quoted as an FTS5 string. Built from the id
+    /// only, never from user text.
+    static func mentionMatchTerm(_ rawID: String) -> String {
+        "text:\"" + rawID.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+    }
+
+    /// `fetchAll`'s query with the mention count over the search-index
+    /// candidates. Its text lives once more in
+    /// `internal/db/testdata/channel_stats_desktop.sql`, which the cache bench
+    /// runs; `testFetchAllSQLMatchesSharedFiles` keeps the two equal.
+    static let sqlPrefilter = statsSQL(mentions: """
+            SELECT m.channel_id, COUNT(*) AS mention_count, MAX(m.ts_unix) AS last_mention
+            FROM messages_fts
+            JOIN messages m ON m.rowid = messages_fts.rowid
+            WHERE messages_fts MATCH ?
+                AND m.is_deleted = 0 AND m.channel_id LIKE ? || '%' AND (m.text LIKE ? OR m.text LIKE ?)
+            GROUP BY m.channel_id
+        """)
+
+    /// `fetchAll`'s query with the mention count over every live message,
+    /// while the search index is pending or the raw id is no token
+    /// (`internal/db/testdata/channel_stats_desktop_fallback.sql`).
+    static let sqlFallback = statsSQL(mentions: """
+            SELECT m.channel_id, COUNT(*) AS mention_count, MAX(m.ts_unix) AS last_mention
+            FROM messages m
+            WHERE m.is_deleted = 0 AND m.channel_id LIKE ? || '%' AND (m.text LIKE ? OR m.text LIKE ?)
+            GROUP BY m.channel_id
+        """)
+
+    /// The latest time over `ts`, `messages.ts_unix`'s generated-column
+    /// expression verbatim (Go's `tsUnixExpr`): reading the generated column
+    /// itself would read the table row, while this is covered by
+    /// `idx_messages_channel_user_live`, which holds `ts`.
+    private static let tsUnixExpr =
+        "CASE WHEN INSTR(ts, '.') > 0 THEN CAST(SUBSTR(ts, 1, INSTR(ts, '.') - 1) AS REAL) ELSE CAST(ts AS REAL) END"
+
+    /// Go's `channelStatsSQL` plus the digest columns. Counts and times come
+    /// from `idx_messages_channel_user_live` alone (partial on
+    /// `is_deleted = 0`, so the inner WHERE keeps that term literally): one
+    /// aggregate per (channel, author), `users` joined once per pair, folded
+    /// per channel. Mentions are a separate subquery (`mentions`), today's
+    /// exact tests in either form. The `ds` and `pending` digest subqueries
+    /// are unchanged.
+    private static func statsSQL(mentions: String) -> String {
+        """
             SELECT
                 c.id,
                 c.name,
@@ -39,10 +118,10 @@ enum ChannelStatsQueries {
                     THEN CAST(COALESCE(ms.bot_msgs, 0) AS REAL) / ms.total_msgs
                     ELSE 0.0
                 END AS bot_ratio,
-                COALESCE(ms.mention_count, 0) AS mention_count,
+                COALESCE(mn.mention_count, 0) AS mention_count,
                 COALESCE(ms.last_activity, 0) AS last_activity,
                 COALESCE(ms.last_user_activity, 0) AS last_user_activity,
-                COALESCE(ms.last_mention, 0) AS last_mention,
+                COALESCE(mn.last_mention, 0) AS last_mention,
                 COALESCE(cs.is_muted_for_llm, 0) AS is_muted_for_llm,
                 COALESCE(CAST(strftime('%s', NULLIF(cs.muted_at, '')) AS REAL), 0) AS muted_at,
                 COALESCE(cs.is_favorite, 0) AS is_favorite,
@@ -55,19 +134,24 @@ enum ChannelStatsQueries {
             FROM channels c
             LEFT JOIN (
                 SELECT
-                    m.channel_id,
-                    COUNT(*) AS total_msgs,
-                    SUM(CASE WHEN m.user_id = ? THEN 1 ELSE 0 END) AS user_msgs,
-                    SUM(CASE WHEN m.user_id = '' OR COALESCE(u.is_bot_override, u.is_bot) = 1 THEN 1 ELSE 0 END) AS bot_msgs,
-                    SUM(CASE WHEN m.channel_id LIKE ? || '%' AND (m.text LIKE ? OR m.text LIKE ?) THEN 1 ELSE 0 END) AS mention_count,
-                    MAX(m.ts_unix) AS last_activity,
-                    MAX(CASE WHEN m.user_id = ? THEN m.ts_unix END) AS last_user_activity,
-                    MAX(CASE WHEN m.channel_id LIKE ? || '%' AND (m.text LIKE ? OR m.text LIKE ?) THEN m.ts_unix END) AS last_mention
-                FROM messages m
-                LEFT JOIN users u ON u.id = m.user_id
-                WHERE m.is_deleted = 0
-                GROUP BY m.channel_id
+                    p.channel_id,
+                    SUM(p.n) AS total_msgs,
+                    SUM(CASE WHEN p.user_id = ? THEN p.n ELSE 0 END) AS user_msgs,
+                    SUM(CASE WHEN p.user_id = '' OR COALESCE(u.is_bot_override, u.is_bot) = 1 THEN p.n ELSE 0 END) AS bot_msgs,
+                    MAX(p.last) AS last_activity,
+                    MAX(CASE WHEN p.user_id = ? THEN p.last END) AS last_user_activity
+                FROM (
+                    SELECT channel_id, user_id, COUNT(*) AS n, MAX(\(tsUnixExpr)) AS last
+                    FROM messages
+                    WHERE is_deleted = 0
+                    GROUP BY channel_id, user_id
+                ) p
+                LEFT JOIN users u ON u.id = p.user_id
+                GROUP BY p.channel_id
             ) ms ON ms.channel_id = c.id
+            LEFT JOIN (
+            \(mentions)
+            ) mn ON mn.channel_id = c.id
             LEFT JOIN channel_settings cs ON cs.channel_id = c.id
             LEFT JOIN watch_list w ON w.entity_type = 'channel' AND w.entity_id = c.id
             LEFT JOIN (
@@ -94,10 +178,6 @@ enum ChannelStatsQueries {
             ) pending ON pending.channel_id = c.id
             ORDER BY COALESCE(ms.total_msgs, 0) DESC, c.name
             """
-        return try ChannelStat.fetchAll(db, sql: sql, arguments: [
-            currentUserID, accountPrefix, strictPattern, pipePattern, currentUserID,
-            accountPrefix, strictPattern, pipePattern
-        ])
     }
 
     /// Compute recommendations matching Go `ComputeRecommendations` thresholds exactly

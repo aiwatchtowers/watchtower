@@ -116,7 +116,7 @@ func TestScanShapesForBench_AreProductionSQL(t *testing.T) {
 		if q == "" {
 			continue // that form is not built yet
 		}
-		if got := statsKeys(t, d, q, DesktopChannelStatsArgsForBench(owner)); !slices.Equal(got, wantStats) {
+		if got := statsKeys(t, d, q, DesktopChannelStatsArgsForBench(owner, prefilter)); !slices.Equal(got, wantStats) {
 			t.Errorf("Desktop stats (prefilter %v) differ from GetChannelStats:\n got %v\nwant %v", prefilter, got, wantStats)
 		}
 	}
