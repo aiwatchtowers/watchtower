@@ -43,8 +43,8 @@ type failure struct {
 	err   error
 }
 
-// failures lists every check a fails. A check that cannot run because an
-// earlier one failed is listed as failed too: mending the first must not be
+// failures lists every check a fails. A table's check that cannot run because
+// an earlier one failed is listed as failed too: mending the first must not be
 // refused for what it uncovers.
 func failures(a Artifact) []failure {
 	switch a.Kind {
@@ -88,18 +88,21 @@ func tableFailures(text string) []failure {
 	return nil
 }
 
+// eventFailures lists only what it compared: an event whose start and end
+// cannot be compared fails neither "format" nor "order", so a change that
+// mends it into a mixed or a reversed one is refused.
 func eventFailures(attrs map[string]string) []failure {
 	start, startDay, startErr := parseWhen("start", attrs["start"])
 	var out []failure
 	if startErr != nil {
-		out = append(out, failure{"start", startErr}, failure{"format", startErr}, failure{"order", startErr})
+		out = append(out, failure{"start", startErr})
 	}
 	if strings.TrimSpace(attrs["end"]) == "" {
 		return out
 	}
 	end, endDay, endErr := parseWhen("end", attrs["end"])
 	if endErr != nil {
-		return append(out, failure{"end", endErr}, failure{"format", endErr}, failure{"order", endErr})
+		return append(out, failure{"end", endErr})
 	}
 	if startErr != nil {
 		return out
@@ -107,8 +110,7 @@ func eventFailures(attrs map[string]string) []failure {
 	// The app's calendar link (ArtifactLinks.calendarDates) reads the end only
 	// in the start's format, so a mixed event is exported with another end.
 	if startDay != endDay {
-		err := errors.New("event start and end must both be times or both be days")
-		return append(out, failure{"format", err}, failure{"order", err})
+		return append(out, failure{"format", errors.New("event start and end must both be times or both be days")})
 	}
 	if end.Before(start) {
 		out = append(out, failure{"order", errors.New("the event ends before it starts")})

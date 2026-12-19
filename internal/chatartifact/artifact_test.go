@@ -228,3 +228,45 @@ func TestApply_EventFormats(t *testing.T) {
 		}
 	}
 }
+
+// An event whose order could not be compared has not failed it: the change
+// that makes the two comparable is refused when they are reversed.
+func TestApply_EventMendedToReversed(t *testing.T) {
+	const day, at, bad = "2026-09-30", "2026-09-30T10:00:00Z", "next week"
+	const reversed = "the event ends before it starts"
+	const mixed = "event start and end must both be times or both be days"
+	event := func(start, end string) Artifact {
+		return Artifact{Kind: "event", Attributes: map[string]string{"start": start, "end": end}}
+	}
+	set := func(name, value string) Change { return Change{Attributes: map[string]string{name: value}} }
+	for name, c := range map[string]struct {
+		base   Artifact
+		change Change
+		want   string // "" passes
+	}{
+		"mixed to reversed days":             {event(day, "2026-10-01T10:00:00Z"), set("end", "2026-09-29"), reversed},
+		"mixed to reversed times":            {event(day, "2026-10-01T10:00:00Z"), set("start", "2026-10-01T11:00:00Z"), reversed},
+		"unreadable end to reversed":         {event(at, bad), set("end", "2026-09-30T09:00:00Z"), reversed},
+		"unreadable start to reversed":       {event(bad, at), set("start", "2026-09-30T11:00:00Z"), reversed},
+		"both unreadable to reversed":        {event(bad, bad), Change{Attributes: map[string]string{"start": day, "end": "2026-09-29"}}, reversed},
+		"unreadable end to mixed":            {event(day, bad), set("end", "2026-10-01T10:00:00Z"), mixed},
+		"unreadable start to mixed":          {event(bad, day), set("start", at), mixed},
+		"mixed to good times":                {event(day, "2026-10-01T10:00:00Z"), set("start", at), ""},
+		"mixed and reversed, another change": {event(day, "2026-09-28T10:00:00Z"), set("location", "Room 4"), ""},
+		"reversed before, another change":    {event(day, "2026-09-29"), set("location", "Room 4"), ""},
+		"unreadable end, another change":     {event(day, bad), set("location", "Room 4"), ""},
+		"unreadable start, another change":   {event(bad, day), set("location", "Room 4"), ""},
+		"unreadable end to good":             {event(day, bad), set("end", "2026-10-01"), ""},
+		"unreadable start to good":           {event(bad, day), set("start", "2026-09-29"), ""},
+		"both unreadable, start mended":      {event(bad, bad), set("start", day), ""},
+		"both unreadable, end mended":        {event(bad, bad), set("end", day), ""},
+	} {
+		got := ""
+		if _, _, err := Apply(c.base, c.change); err != nil {
+			got = err.Error()
+		}
+		if got != c.want {
+			t.Errorf("%s: err = %q, want %q", name, got, c.want)
+		}
+	}
+}
