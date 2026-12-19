@@ -98,11 +98,21 @@ final class ChatViewModel {
 
     /// The reply being written that the panel's rows were last read for; nil with none.
     @ObservationIgnored private var panelReplyID: Int64?
-    /// The passage edits (`artifact_edit`) of that reply the panel's rows were last read for.
-    @ObservationIgnored private var panelReplyEdits: [ChatFeed.EditedArtifact] = []
+    /// The passage edits (`artifact_edit`) of the panel's artifact its rows were last read for, of every reply.
+    @ObservationIgnored private var panelEdits: [PanelEdit] = []
+    /// The edits left open in panels no longer shown.
+    @ObservationIgnored private let keptEdits = KeptArtifactEdits()
 
+    /// Every way out of the panel sets this, and the rule lives here: an edit left open is kept for its chat and
+    /// artifact, and `openArtifact` brings it back.
     private(set) var artifactPanel: ArtifactPanelModel? {
-        didSet { collapseInspectorIfClosed() }
+        didSet {
+            if oldValue !== artifactPanel {
+                if let oldValue { keptEdits.keep(oldValue) }
+                panelEdits = editsOfPanel()
+            }
+            collapseInspectorIfClosed()
+        }
     }
     private(set) var sourcesPanel: ChatSourcesSelection? {
         didSet { collapseInspectorIfClosed() }
@@ -201,6 +211,7 @@ final class ChatViewModel {
         routing.configuredPreferred = preferredProvider.rawValue
         routing.catalog = routingCatalog(status: nil, statusError: nil)
         wire(conversation)
+        list.onDeleted = { [weak self] id in self?.dropEdits(conversationID: id) }
     }
 
     // MARK: - Derived state
@@ -609,14 +620,38 @@ final class ChatViewModel {
 
     // MARK: - Artifacts
 
-    /// Opens (or re-focuses) the panel for `key` in the chat on screen.
-    func openArtifact(key: String) {
+    /// Opens (or re-focuses) the panel for `key` in the chat on screen: with the edit the owner left open there, else
+    /// following the latest version, or on `version` (an edit card's). An open edit is only brought forward.
+    func openArtifact(key: String, version: Int? = nil) {
         guard let conversationID else { return }
         preferredInspectorMode = .artifacts
-        guard artifactPanel?.key != key else { return }
-        artifactPanel = ArtifactPanelModel(db: dbPool, writer: artifactWriter, conversationID: conversationID, key: key)
-        // Opened mid-write (the card, or the auto-open): the panel shows the draft at once, not at the next update.
-        if let reply = pendingReply() { streamToPanel(reply) }
+        if artifactPanel?.key != key {
+            artifactPanel = keptEdits.take(conversationID: conversationID, key: key)
+                ?? ArtifactPanelModel(db: dbPool, writer: artifactWriter, conversationID: conversationID, key: key)
+            // Opened mid-write (the card, or the auto-open): the panel shows the draft at once, not at the next update.
+            if let reply = pendingReply() { streamToPanel(reply) }
+        }
+        if let version { artifactPanel?.show(version: version) }
+    }
+
+    /// The chat was deleted: an edit of its artifacts goes with it, on screen or kept.
+    private func dropEdits(conversationID id: Int64) {
+        if artifactPanel?.conversationID == id { artifactPanel?.cancelEdit() }
+        keptEdits.forget(conversationID: id)
+    }
+
+    private struct PanelEdit: Equatable {
+        let messageID: Int64
+        let artifact: ChatFeed.EditedArtifact
+    }
+
+    /// The passage edits of the panel's artifact in the loaded replies: an earlier reply's edit may run long after it
+    /// ended (the owner approves its card), also while a new reply is being written.
+    private func editsOfPanel() -> [PanelEdit] {
+        guard let key = artifactPanel?.key else { return [] }
+        return conversation.messages.flatMap { message in
+            message.editedArtifacts.filter { $0.key == key }.map { PanelEdit(messageID: message.id, artifact: $0) }
+        }
     }
 
     /// The reply being written in the chat on screen, with its artifact drafts so far.
@@ -697,12 +732,14 @@ final class ChatViewModel {
         let isNewReply = panelReplyID != reply?.message.id
         panelReplyID = reply?.message.id
         // A passage edit stores its version mid-answer, with no draft in the text to stream.
-        let edits = reply?.message.editedArtifacts ?? []
-        let hasNewEdits = edits != panelReplyEdits
-        panelReplyEdits = edits
+        let edits = editsOfPanel()
+        let hasNewEdits = edits != panelEdits
+        panelEdits = edits
         if let reply {
             if isNewReply || hasNewEdits, !endedTurn { artifactPanel?.reload() }
-            if let key = ArtifactPanelModel.keyToAutoOpen(drafts: reply.drafts, currentKey: artifactPanel?.key,
+            // Never over an open edit, also one behind "See v5": the owner is at work in that panel.
+            if artifactPanel?.isEditing != true,
+               let key = ArtifactPanelModel.keyToAutoOpen(drafts: reply.drafts, currentKey: artifactPanel?.key,
                                                           dismissedKeys: dismissedArtifactKeys) {
                 openArtifact(key: key)
             }

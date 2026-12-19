@@ -32,18 +32,24 @@ struct EditedArtifactCard: View {
         return "\(updated) · \(a.passages) \(a.passages == 1 ? "passage" : "passages") changed"
     }
 
+    /// This card's version where the host shows any of them; elsewhere the text the feed carries.
     func open() {
-        context.actions.openArtifact(Self.content(artifact, stored: context.artifacts.first { $0.key == artifact.key }))
+        if let openVersion = context.actions.openArtifactVersion {
+            openVersion(artifact.key, artifact.version)
+        } else {
+            context.actions.openArtifact(Self.content(artifact, stored: context.artifacts.first { $0.key == artifact.key }))
+        }
     }
 
-    /// The version this answer made. The feed carries only the latest version's text, so any other version goes without
-    /// one and marked cut: a newer text is never shown under this version's number.
+    /// What the feed has of the artifact: only its latest version's text, which goes under that version's own number and
+    /// title, never under an older card's. Without a text it goes empty and marked cut.
     static func content(_ artifact: ChatFeed.EditedArtifact, stored: ChatFeed.Artifact?) -> ChatArtifactContent {
-        let same = stored.flatMap { $0.version == artifact.version ? $0 : nil }
-        return ChatArtifactContent(
-            key: artifact.key, kind: artifact.kind, title: artifact.title, version: artifact.version,
-            content: same?.content ?? "", contentCut: same.map { $0.contentCut || $0.content == nil } ?? true
-        )
+        guard let stored else {
+            return ChatArtifactContent(key: artifact.key, kind: artifact.kind, title: artifact.title, version: artifact.version,
+                                       content: "", contentCut: true)
+        }
+        return ChatArtifactContent(key: stored.key, kind: stored.kind, title: stored.title, version: stored.version,
+                                   content: stored.content ?? "", contentCut: stored.contentCut || stored.content == nil)
     }
 }
 

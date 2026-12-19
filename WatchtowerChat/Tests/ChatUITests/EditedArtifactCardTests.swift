@@ -64,15 +64,42 @@ final class EditedArtifactCardTests: XCTestCase {
         XCTAssertEqual(shown.map(\.contentCut), [false])
     }
 
-    /// The feed carries only the latest version's text: another version's is never passed off as this one's.
-    func testOpenWithoutTheVersionsTextSaysItIsCut() {
-        let newer = ChatFeed.Artifact(key: "plan", kind: "document", title: "Launch plan", version: 5, content: "# Newer")
-        for stored in [[], [newer]] {
+    /// The feed carries only the latest version's text: an older card opens that text, under its own number.
+    func testOpenOfAnOlderVersionShowsTheLatestUnderItsOwnNumber() {
+        let newer = ChatFeed.Artifact(key: "plan", kind: "table", title: "Launch table", version: 5, content: "# Newer")
+        let shown = opened(edited(), stored: [newer])
+        XCTAssertEqual(shown, [ChatArtifactContent(key: "plan", kind: "table", title: "Launch table", version: 5, content: "# Newer")])
+    }
+
+    /// Too long for the feed, or not in it at all: nothing to show, said as cut, and never another version's number.
+    func testOpenWithoutAnyTextSaysItIsCut() {
+        let long = ChatFeed.Artifact(key: "plan", kind: "document", title: "Launch plan", version: 5, content: nil, contentCut: true)
+        for (stored, version) in [([long], 5), ([], 4)] {
             let shown = opened(edited(), stored: stored)
-            XCTAssertEqual(shown.map(\.version), [4])
+            XCTAssertEqual(shown.map(\.version), [version])
             XCTAssertEqual(shown.map(\.content), [""])
             XCTAssertEqual(shown.map(\.contentCut), [true])
         }
+    }
+
+    /// A host that shows any version (the Mac's panel) is asked for this card's one, whatever the feed carries.
+    func testOpenAsksAHostThatShowsVersionsForThisOne() {
+        var versions: [String] = []
+        var contents = 0
+        var context = ChatPartContext(message: message(edited: [edited()]), provider: "claude")
+        context.actions.openArtifactVersion = { versions.append("\($0) v\($1)") }
+        context.actions.openArtifact = { _ in contents += 1 }
+        context.artifacts = [ChatFeed.Artifact(key: "plan", kind: "document", title: "Plan", version: 5, content: "# Newer")]
+        EditedArtifactCard(artifact: edited(), stopped: false, context: context).open()
+        XCTAssertEqual(versions, ["plan v4"])
+        XCTAssertEqual(contents, 0)
+    }
+
+    /// Another passage changed in the same version is the same card, not a new one in its place.
+    func testACardKeepsItsIdentityWhileItsVersionIsStillChanged() {
+        XCTAssertEqual(ChatMessageRow.editedCardID(edited(passages: 1)), ChatMessageRow.editedCardID(edited(passages: 2)))
+        let ids = [edited(), edited(version: 5), edited("table")].map(ChatMessageRow.editedCardID)
+        XCTAssertEqual(Set(ids).count, 3)
     }
 
     // MARK: - In the feed

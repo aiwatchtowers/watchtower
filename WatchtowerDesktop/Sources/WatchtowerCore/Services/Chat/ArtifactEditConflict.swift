@@ -32,3 +32,9 @@ struct ArtifactEditBase {
     /// The key's highest version on any branch when the edit began: a higher one came later.
     let highestVersion: Int
 }
+
+/// A save that ended in an error: what was sent, and the key's highest version known then.
+struct UnconfirmedSave {
+    let content: String
+    let after: Int
+}

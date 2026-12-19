@@ -49,6 +49,8 @@ package final class ArtifactPanelModel {
     package private(set) var savedElsewhere: Int?
     /// The version the owner's last save stored, until a read finds it among the visible ones.
     @ObservationIgnored private var savedVersion: Int?
+    /// The owner's last save that ended in an error, until a read tells whether it was stored after all.
+    @ObservationIgnored private var unconfirmedSave: UnconfirmedSave?
     package private(set) var errorMessage: String?
     /// The comments on this key, found on the versions of the visible branch.
     package let comments: ArtifactCommentsModel
@@ -77,6 +79,7 @@ package final class ArtifactPanelModel {
                 (try ChatArtifactQueries.versions($0, conversationID: conversationID, key: key),
                  try ChatArtifactQueries.highestVersion($0, conversationID: conversationID, key: key))
             }
+            adoptUnconfirmedSave()
             if let selected = selectedVersion, !versions.contains(where: { $0.version == selected }) {
                 selectedVersion = nil
             }
@@ -98,8 +101,10 @@ package final class ArtifactPanelModel {
     }
 
     /// Compares the visible versions with what the edit began from. A version of another branch is neither: the base
-    /// that is not listed has not changed, and an older number did not come later.
+    /// that is not listed has not changed, and an older number did not come later. Not while a save runs: the version
+    /// it stores is the owner's own, and the save reads again when it ends.
     private func updateEditConflict() {
+        guard !isSavingEdit else { return }
         guard var base = editBase else {
             editConflict = nil
             return
@@ -118,16 +123,41 @@ package final class ArtifactPanelModel {
         }
     }
 
+    /// A save whose reply was lost (the host closed) may be stored: the owner's text as the latest version, or as a
+    /// version later than the ones known when it was sent, is that save. Nothing is left to write then; with more typed
+    /// since, the edit goes on over it.
+    private func adoptUnconfirmedSave() {
+        guard let save = unconfirmedSave, !isSavingEdit else { return }
+        let latest = versions.last.flatMap { $0.content == save.content ? $0 : nil }
+        guard let stored = latest ?? versions.last(where: { $0.version > save.after && $0.content == save.content }) else {
+            return
+        }
+        unconfirmedSave = nil
+        selectedVersion = nil
+        if editText == save.content {
+            cancelEdit()
+        } else {
+            editBase = ArtifactEditBase(id: stored.id, version: stored.version, content: stored.content,
+                                        storedContent: stored.content, highestVersion: max(stored.version, save.after))
+        }
+    }
+
     package var selectedArtifact: ChatArtifact? {
         guard let selectedVersion else { return versions.last }
         return versions.first { $0.version == selectedVersion }
+    }
+
+    /// The draft the panel follows: none while a version is chosen, or while it stands in for the editor with the
+    /// owner's text behind it (that is a stored version, "See v5").
+    private var followedDraft: ArtifactDraft? {
+        selectedVersion == nil && !isViewingOverDraft ? liveDraft : nil
     }
 
     /// What the panel shows: the chosen version; following the latest, a live draft once it is whole, and while it
     /// is still being written the latest stored version (the panel renders it under a banner) or, for a first
     /// version, the draft (the panel shows a placeholder, its source on request).
     package var displayed: ArtifactDraft? {
-        if selectedVersion == nil, let liveDraft {
+        if let liveDraft = followedDraft {
             if !liveDraft.isComplete, let latest = versions.last { return latest.asDraft }
             return liveDraft
         }
@@ -136,7 +166,7 @@ package final class ArtifactPanelModel {
 
     /// The draft being written while the panel follows the latest version; `nil` otherwise.
     package var writing: ArtifactWritingState? {
-        guard selectedVersion == nil, let liveDraft, !liveDraft.isComplete else { return nil }
+        guard let liveDraft = followedDraft, !liveDraft.isComplete else { return nil }
         return ArtifactWritingState(
             title: liveDraft.title.isEmpty ? key : liveDraft.title,
             previousVersion: versions.last?.version,
@@ -145,9 +175,9 @@ package final class ArtifactPanelModel {
         )
     }
 
-    /// While the owner looks at a chosen version, the turn writing the next one: "v4 is being written".
+    /// While the owner looks at a chosen version, or at one over their waiting text, the turn writing the next one: "v4 is being written".
     package var writingElsewhereHint: String? {
-        guard selectedVersion != nil, let liveDraft, !liveDraft.isComplete else { return nil }
+        guard followedDraft == nil, let liveDraft, !liveDraft.isComplete else { return nil }
         return "v\(nextVersion) is being written"
     }
 
@@ -156,7 +186,7 @@ package final class ArtifactPanelModel {
     /// The header's version label: "v3", "v4 · writing" while the turn writes the next one, "v4" once its draft is
     /// whole (shown, not yet stored).
     package var versionLabel: String? {
-        if selectedVersion == nil, let liveDraft {
+        if let liveDraft = followedDraft {
             return liveDraft.isComplete ? "v\(nextVersion)" : "v\(nextVersion) · writing"
         }
         return selectedArtifact.map { "v\($0.version)" }
@@ -192,11 +222,7 @@ package final class ArtifactPanelModel {
     package func turnFinished(_ outcome: ArtifactTurnOutcome = .complete) {
         let (before, shown) = (writingOverVersion, shownWhileWriting)
         let wrote = liveDraft
-        liveDraft = nil
-        liveTextCut = false
-        writingOverVersion = nil
-        shownWhileWriting = nil
-        liveMessageID = nil
+        dropLiveDraft()
         reload()
         guard selectedVersion == nil, let wrote else { return }
         let after = versions.last?.version
@@ -212,6 +238,22 @@ package final class ArtifactPanelModel {
                 turnNote = .failedFirst(title: wrote.title.isEmpty ? key : wrote.title)
             }
         }
+    }
+
+    private func dropLiveDraft() {
+        liveDraft = nil
+        liveTextCut = false
+        writingOverVersion = nil
+        shownWhileWriting = nil
+        liveMessageID = nil
+    }
+
+    /// The panel goes off screen with an edit open (`KeptArtifactEdits`): it comes back as that edit, without the draft
+    /// or the note of a turn it no longer follows.
+    func leaveScreen() {
+        dropLiveDraft()
+        turnNote = nil
+        isViewingOverDraft = false
     }
 
     /// Drops a note that goes by itself ("Updated to v4"); a stopped or failed note stays.
@@ -247,6 +289,14 @@ package final class ArtifactPanelModel {
     /// The panel shows the editor, not a version.
     package var showsEditor: Bool { isEditing && !isViewingOverDraft }
 
+    /// Open on a card of `version`: the latest is followed, also for a version this answer does not have; another one is
+    /// chosen. Nothing changes under an open edit.
+    package func show(version: Int) {
+        guard !isEditing else { return }
+        reload()
+        selectedVersion = version != versions.last?.version && versions.contains { $0.version == version } ? version : nil
+    }
+
     package func beginEdit() {
         guard !isEditing, liveDraft == nil, let base = selectedArtifact else { return }
         editBase = ArtifactEditBase(id: base.id, version: base.version, content: base.content, storedContent: base.content,
@@ -264,6 +314,7 @@ package final class ArtifactPanelModel {
         editText = ""
         editBase = nil
         editConflict = nil
+        unconfirmedSave = nil
     }
 
     /// "See v5": the new version in place of the editor; the owner's text waits (`backToEdit`).
@@ -282,17 +333,25 @@ package final class ArtifactPanelModel {
     /// The editor stays open and editable meanwhile; it closes once the
     /// version landed, unless the owner typed on since — then it stays open
     /// over the new version with that text, also when that version is on an
-    /// answer no longer shown (`savedElsewhere`).
+    /// answer no longer shown (`savedElsewhere`). A save that ended in an
+    /// error may be stored (`adoptUnconfirmedSave`): it is read for before
+    /// anything is written again.
     package func saveEdit() async {
-        guard isEditing, !isSavingEdit, let base = editBase else { return }
+        guard isEditing, !isSavingEdit else { return }
+        if unconfirmedSave != nil {
+            reload()
+            guard errorMessage == nil, isEditing else { return }
+        }
+        guard let base = editBase else { return }
         let text = editText
         // Over a change "Save mine" writes also an untouched text: the owner chose it over the new one.
         guard text != base.content || editConflict != nil else {
             cancelEdit()
             return
         }
+        let after = max(highestVersion ?? 0, base.highestVersion)
+        unconfirmedSave = nil
         isSavingEdit = true
-        defer { isSavingEdit = false }
         do {
             let stored = try await writer.edit(conversationID: conversationID, key: key, version: base.version, content: text)
             selectedVersion = nil
@@ -303,8 +362,13 @@ package final class ArtifactPanelModel {
                 editBase = ArtifactEditBase(id: nil, version: stored, content: text, storedContent: nil,
                                             highestVersion: max(stored, base.highestVersion))
             }
+            isSavingEdit = false
             reload()
         } catch {
+            isSavingEdit = false
+            unconfirmedSave = UnconfirmedSave(content: text, after: after)
+            reload()
+            guard unconfirmedSave != nil else { return }
             errorMessage = "Could not save the edit: \(error.localizedDescription)"
         }
     }

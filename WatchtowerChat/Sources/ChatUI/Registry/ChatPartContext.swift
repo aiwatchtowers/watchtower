@@ -17,6 +17,9 @@ public struct ChatPartActions {
     public var continueStopped: (Int64) -> Void
     /// Opens an artifact in the viewer: the Mac's inspector, the phone's sheet.
     public var openArtifact: (ChatArtifactContent) -> Void
+    /// Opens one version of an artifact in a host that can show any of them (the Mac main chat's panel): its key and
+    /// version. Nil elsewhere: there the viewer shows the text the feed carries, through `openArtifact`.
+    public var openArtifactVersion: ((_ key: String, _ version: Int) -> Void)?
     /// Opens the sources list of a reply.
     public var openSources: ([ChatSource]) -> Void
     /// What an approval card may do (`AgentActionCard`): the Mac's `actions approve|reject` (D12), the phone's hub.

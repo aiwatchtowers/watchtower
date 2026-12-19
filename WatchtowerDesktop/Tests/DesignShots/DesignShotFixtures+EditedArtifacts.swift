@@ -66,7 +66,7 @@ enum EditedArtifactShotFixtures {
     private static func interrupted() -> AnyView {
         rows([reply(1, [text("I am changing the plan."), ChatPart(kind: ChatPartKind.approval, payload: .object([
             "id": .integer(1), "tool": .string("artifact_edit"), "title": .string("Edit an artifact"),
-            "args_display": .string(#"{"key":"plan","version":4}"#), "args_sha256": .string("0f3c"),
+            "args_display": .string(#"{"key":"plan","base_version":3,"edit_count":2}"#), "args_sha256": .string("0f3c"),
             "status": .string("executing"), "args_complete": .bool(true), "turn_id": .string("t1"), "error": .string(""),
             "interrupted": .bool(true)
         ]), fallback: ChatPartFallback(text: "Edit an artifact"))])])

@@ -520,6 +520,64 @@ func TestEditArtifact_BaseLeftTheBranch(t *testing.T) {
 	}
 }
 
+// TestEditArtifact_SameText: a save of the base's own text writes nothing only
+// while the base is the latest version the owner sees. Over a newer version,
+// or with the base off the visible branch, the owner chose that text: it is
+// the next version.
+func TestEditArtifact_SameText(t *testing.T) {
+	for name, tc := range map[string]struct {
+		messages []string // the answer ("A" or "B") of version 1, 2, …
+		leaf     string
+		base     int
+		want     int // the version returned; over len(messages) it is a new one
+		on       string
+	}{
+		"base is the latest":                  {[]string{"A", "A"}, "A", 2, 2, "A"},
+		"a newer version is hidden":           {[]string{"A", "B"}, "A", 1, 1, "A"},
+		"a newer version is shown":            {[]string{"A", "A"}, "A", 1, 3, "A"},
+		"base left the branch":                {[]string{"A", "B"}, "B", 1, 3, "B"},
+		"base left, no version on the branch": {[]string{"A"}, "B", 1, 2, "A"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				g := newRig(t, fakeOpts{})
+				c := newConversation(t, g.d)
+				st := finishedTurn(t, g, c, "draft")
+				res, err := g.d.Exec(`INSERT INTO chat_messages (conversation_id, role, text, status, created_at, parent_id)
+					VALUES (?, 'assistant', 'other', 'complete', 1, ?)`, c, st.UserMessageID)
+				require.NoError(t, err)
+				other, err := res.LastInsertId()
+				require.NoError(t, err)
+				answers := map[string]int64{"A": st.AssistantMessageID, "B": other}
+				for i, message := range tc.messages {
+					n := int64(i + 1)
+					_, err := g.d.Exec(`INSERT INTO chat_artifacts (conversation_id, message_id, artifact_key, version, kind, title, content, created_at)
+						VALUES (?, ?, 'plan', ?, 'document', 'Plan', ?, 1)`, c, answers[message], n, "Text "+itoa(n))
+					require.NoError(t, err)
+				}
+				_, err = g.d.Exec(`UPDATE chat_conversations SET active_leaf_message_id = ? WHERE id = ?`, answers[tc.leaf], c)
+				require.NoError(t, err)
+
+				text := "Text " + itoa(int64(tc.base))
+				v, err := g.r.ManageArtifact(context.Background(), ArtifactRequest{Op: ArtifactEdit, Conversation: c, Key: "plan", Version: tc.base, Content: text})
+				require.NoError(t, err)
+				assert.Equal(t, int64(tc.want), v)
+				var rows int
+				require.NoError(t, g.d.QueryRow(`SELECT COUNT(*) FROM chat_artifacts WHERE conversation_id = ?`, c).Scan(&rows))
+				assert.Equal(t, max(tc.want, len(tc.messages)), rows)
+				var message int64
+				var content string
+				var edited bool
+				require.NoError(t, g.d.QueryRow(`SELECT message_id, content, edited FROM chat_artifacts
+					WHERE conversation_id = ? AND artifact_key = 'plan' AND version = ?`, c, v).Scan(&message, &content, &edited))
+				assert.Equal(t, answers[tc.on], message)
+				assert.Equal(t, text, content)
+				assert.Equal(t, tc.want > len(tc.messages), edited)
+			})
+		})
+	}
+}
+
 func attachRows(t *testing.T, d *db.DB) int {
 	t.Helper()
 	var n int

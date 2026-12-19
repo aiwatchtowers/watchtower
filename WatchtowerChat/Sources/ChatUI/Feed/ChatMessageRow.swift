@@ -61,7 +61,7 @@ public struct ChatMessageRow: View {
                     ForEach(Array(zip(Self.partIDs(reply), reply)), id: \.0) { _, part in
                         ChatPartRegistry.view(for: part, context: context)
                     }
-                    ForEach(Self.editedCards(of: message), id: \.self) { artifact in
+                    ForEach(Self.editedCards(of: message).map { (Self.editedCardID($0), $0) }, id: \.0) { _, artifact in
                         EditedArtifactCard(artifact: artifact, stopped: isStopped, context: context)
                     }
                     if Self.showsThinking(status: message.status, parts: parts, isTurnRunning: context.isTurnRunning,
@@ -92,6 +92,12 @@ public struct ChatMessageRow: View {
     /// The artifacts this reply changed in passages, each a card after its parts. Never on an owner's message. Pure.
     static func editedCards(of message: ChatFeed.Message) -> [ChatFeed.EditedArtifact] {
         message.role == "user" ? [] : message.editedArtifacts
+    }
+
+    /// A card's identity in its message: the version it speaks of, not what is said of it (a further passage changes the
+    /// card in place).
+    static func editedCardID(_ artifact: ChatFeed.EditedArtifact) -> String {
+        "\(artifact.key)#\(artifact.version)"
     }
 
     private var isStopped: Bool {

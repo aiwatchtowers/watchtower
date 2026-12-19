@@ -80,6 +80,7 @@ struct ChatThreadView: View {
         )
         // The panel follows the draft as it is written, so a card still being written opens it.
         actions.followsLiveArtifacts = true
+        actions.openArtifactVersion = { chatVM.openArtifact(key: $0, version: $1) }
         return actions
     }
 
