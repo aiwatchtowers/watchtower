@@ -377,7 +377,7 @@ final class RelayChatClient: ChatClient {
             return await request(op, ChatEntitySearchParams(query: query, kinds: kinds))
         case .skillsList:
             return await request(op, ChatSkillsListParams())
-        case .project, .artifact, .attach(_, .path), .attachDiscard, .shutdown, .warm, .retireSessions:
+        case .project, .artifact, .attach(_, .path), .attachDiscard, .shutdown, .warm, .retireSessions, .chatHelper:
             // Answered by localAnswer; listed so a new operation is a compile error here.
             return unsupported
         }
@@ -401,8 +401,8 @@ final class RelayChatClient: ChatClient {
         case .manage(_, .move, _, _), .manage(_, .archive, _, _), .manage(_, .discard, _, _), .project, .artifact,
              .attach(_, .path), .shutdown:
             return unsupported
-        case .warm, .retireSessions:
-            // The tower's own session pool; the hub carries neither.
+        case .warm, .retireSessions, .chatHelper:
+            // The tower's own session pool, and the helpers only the Mac shows; the hub carries none of them.
             return unsupported
         default:
             return nil

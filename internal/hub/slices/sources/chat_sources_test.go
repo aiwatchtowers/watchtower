@@ -1027,3 +1027,97 @@ func TestChatFeedSource_PartsWithPayloadAndFlatFields(t *testing.T) {
 		t.Errorf("part kinds %v: want text and the turn's approval", kinds)
 	}
 }
+
+// helperFeed is a chat whose answer has text, one step and two helpers with
+// sources.
+func helperFeed(t *testing.T, helperTitle string) chatengine.Feed {
+	t.Helper()
+	d := openDB(t)
+	s := chatSeed{t, d}
+	conv := s.conversation("notes", 1, "")
+	msg := s.message(conv, 0, "assistant", strings.Repeat("x", 30_000), "complete", "turn", 1)
+	exec(t, d, `INSERT INTO chat_turn_steps (message_id, seq, tool_id, name, ok, started_at) VALUES (?, 0, 'h0', 'Agent', 1, 1)`, msg)
+	for i := range 2 {
+		h := execID(t, d, `INSERT INTO chat_turn_helpers (message_id, seq, tool_id, description, status, started_at, ended_at)
+			VALUES (?, ?, ?, 'Read the notes', 'done', 1, 2)`, msg, i, "h"+idStr(int64(i)))
+		exec(t, d, `INSERT INTO chat_turn_helper_events (helper_id, seq, event_key, kind, name, ok, sources_json, started_at, ended_at)
+			VALUES (?, 0, 'k', 'tool', 'Read', 1, ?, 1, 2)`, h, `[{"kind":"slack","title":"`+helperTitle+`","ref":"r`+idStr(int64(i))+`"}]`)
+	}
+	f, err := chatReaderOf(d, nil).Feed(context.Background(), conv, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(f.Messages[0].Helpers) != 2 {
+		t.Fatalf("%d helpers read", len(f.Messages[0].Helpers))
+	}
+	return f
+}
+
+// TestChatFeedSource_NoHelpers: the phone's feed and pages carry no helper,
+// and the size limit never sees one: the bytes are those of the same feed
+// without the fields, at the limit too.
+func TestChatFeedSource_NoHelpers(t *testing.T) {
+	small := helperFeed(t, "Notes")
+	// Helpers alone over the record's limit must not cost the phone a message.
+	big := helperFeed(t, "Notes")
+	for range 50 {
+		h := big.Messages[0].Helpers[0]
+		h.Description = strings.Repeat("d", MaxChatFeedBytes/40)
+		big.Messages[0].Helpers = append(big.Messages[0].Helpers, h)
+	}
+	big.Messages[0].HelpersMore = 3
+	first := big.Messages[0]
+	first.Helpers, first.HelpersMore = nil, 0
+	big.Messages = append([]chatengine.FeedMessage{first}, big.Messages...)
+	for name, f := range map[string]chatengine.Feed{"small": small, "over the limit": big} {
+		bare := f
+		bare.Messages = append([]chatengine.FeedMessage(nil), f.Messages...)
+		for i := range bare.Messages {
+			bare.Messages[i].Helpers, bare.Messages[i].HelpersMore = nil, 0
+		}
+		for kind, encode := range map[string]func(chatengine.Feed) ([]byte, error){
+			"feed": encodeChatFeed,
+			"page": func(f chatengine.Feed) ([]byte, error) { return encodeChatPage(chatPagePayload{Messages: f.Messages}) },
+		} {
+			with, err := encode(f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			without, err := encode(bare)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(with) != string(without) {
+				t.Errorf("%s %s: %d bytes with helpers, %d without", name, kind, len(with), len(without))
+			}
+			if strings.Contains(string(with), `"helpers`) {
+				t.Errorf("%s %s carries helpers", name, kind)
+			}
+		}
+		if len(f.Messages[len(f.Messages)-1].Helpers) == 0 {
+			t.Errorf("%s: the engine's copy lost its helpers", name)
+		}
+	}
+}
+
+// TestChatFeed_HelperSourcesGoBeforeText: over the limit, the sources of the
+// helpers are dropped before any text of the answer is cut.
+func TestChatFeed_HelperSourcesGoBeforeText(t *testing.T) {
+	f := helperFeed(t, strings.Repeat("s", MaxChatFeedBytes/3))
+	for kind, encode := range map[string]func() ([]byte, error){
+		"feed": func() ([]byte, error) { return encodeChatFeed(f) },
+		"page": func() ([]byte, error) { return encodeChatPage(chatPagePayload{Messages: f.Messages}) },
+	} {
+		b, err := encode()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(b) > MaxChatFeedBytes {
+			t.Errorf("%s: %d bytes", kind, len(b))
+		}
+		m := decode(t, b)["messages"].([]any)[0].(map[string]any)
+		if runes(m["text"]) != 30_000 || m["text_cut"] != false || len(m["steps"].([]any)) != 1 {
+			t.Errorf("%s: text %d runes, cut %v, steps %v", kind, runes(m["text"]), m["text_cut"], m["steps"])
+		}
+	}
+}

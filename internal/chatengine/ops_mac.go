@@ -6,7 +6,8 @@ import (
 )
 
 // registerMacOps adds the operations only the Mac had before the engine
-// (spec §5.2): the pickers, projects, the artifact panel and attachments.
+// (spec §5.2): the pickers, projects, the artifact panel, attachments
+// and an answer's helpers.
 func (e *Engine) registerMacOps() {
 	e.Register("entity_search", e.opEntitySearch)
 	e.Register("skills_list", e.opSkillsList)
@@ -14,6 +15,7 @@ func (e *Engine) registerMacOps() {
 	e.Register("artifact_manage", e.opArtifactManage)
 	e.Register("attach", e.opAttach)
 	e.Register("attach_discard", e.opAttachDiscard)
+	e.Register("chat_helper", e.opHelper)
 }
 
 func (e *Engine) opEntitySearch(ctx context.Context, params json.RawMessage, _ Client) (any, error) {
