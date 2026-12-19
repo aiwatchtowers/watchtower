@@ -247,6 +247,36 @@ final class AOHNotHolderResendGlueTests: XCTestCase {
         }
     }
 
+    /// The holder queued and applied the resend: it counts as sent, so the refusing hub shows no refusal (a Retry
+    /// there would send the press a second time) and its failed row goes.
+    func testAResendTheHolderAppliedLeavesNoRefusal() async throws {
+        let source = FakeInboxHub(feed: DemoSeed.Inbox.feed(now: Date()))
+        let holder = FakeInboxHub(feed: DemoSeed.Inbox.feed(now: Date()))
+        let center = try await startedInboxCenter(source)
+        let holderCenter = try await startedInboxCenter(holder)
+        var dismissed: [String] = []
+        center.use(dismiss: { dismissed.append($0) }, retryUndelivered: { _ in })
+        var duringResend: PendingAction?
+        var resent: [Bool] = []
+        center.resendNotHolder = { build, _ in
+            if let row = duringResend { center.receive(InboxReplicaSnapshot(actions: [row])) }
+            let sent = await holderCenter.press(build, isResend: true)
+            resent.append(sent)
+            return sent
+        }
+        let request = request
+        let press = Task { await center.press { ActRequest(requestID: $0, target: request.target, verb: request.verb, params: request.params) } }
+        try await pollBounded({ source.requests.count == 1 }, "pressed")
+        duringResend = try refusedRow(id: "act-1", requestID: try XCTUnwrap(source.requests.first?.requestID))
+        source.transport.settle(actionID: "act-1", .refused(code: .notHolder, sentence: "Another host holds the workspace."))
+        try await pollBounded({ holder.requests.count == 1 }, "sent to the holder")
+        holder.transport.settle(actionID: "act-1", .applied(result: nil))
+        _ = await press.value
+        XCTAssertEqual(resent, [true], "the holder queued it")
+        XCTAssertEqual(dismissed, ["act-1"])
+        XCTAssertNil(center.rowState(InboxPress.row(of: request)), "no refusal and no Retry: the holder applied it")
+    }
+
     private func refusedRow(id: String, requestID: String) throws -> PendingAction {
         let pressed = ActRequest(requestID: requestID, target: request.target, verb: request.verb, params: request.params)
         let at = Date()

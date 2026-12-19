@@ -239,6 +239,7 @@ final class AOHWorkspaceKeysTests: XCTestCase {
         let sent = try XCTUnwrap(fixture.host.store.pendingActions().first { $0.action.kind == .inboxAct })
         fixture.host.inbox.transport.settle(actionID: sent.id, .applied(result: nil))
         try await poll({ fixture.tower.inbox.actions.isEmpty }, "the refusal left the tower's row")
+        XCTAssertNil(fixture.host.inbox.notice, "applied, so nothing says it was not")
     }
 
     /// Killed after the holder applied the resend but before the tower's refused row was dismissed: on relaunch the

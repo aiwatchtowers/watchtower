@@ -444,8 +444,10 @@ final class InboxCenter {
         answered[key] = nil
         let sentID = OSAllocatedUnfairLock(initialState: "")
         let outcome: TowerActOutcome<RawJSON> = await client.act(.inboxAct, key: key) { requestID in
-            sentID.withLock { $0 = requestID }
-            return request(requestID)
+            // The id the transport sees: a resend carries its own (`InboxPress.resent`), not the client's.
+            let sent = request(requestID)
+            sentID.withLock { $0 = sent.requestID }
+            return sent
         }
         inflight[key] = nil
         // Asked for every press, so the transport forgets it.
