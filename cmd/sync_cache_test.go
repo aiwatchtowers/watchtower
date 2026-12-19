@@ -50,7 +50,7 @@ func TestSyncDaemon_SetsDaemonCacheBudget(t *testing.T) {
 
 	origChat, origHub := startChatEngineFn, startGoHubFn
 	t.Cleanup(func() { startChatEngineFn, startGoHubFn = origChat, origHub })
-	startChatEngineFn = func(context.Context, *config.Config, *log.Logger) (*chatengine.Engine, func()) {
+	startChatEngineFn = func(context.Context, *config.Config, func() bool, *log.Logger) (*chatengine.Engine, func()) {
 		return nil, func() {}
 	}
 	startGoHubFn = func(context.Context, *config.Config, *db.DB, *tower.Tower, *chatengine.Engine, *log.Logger) func() {

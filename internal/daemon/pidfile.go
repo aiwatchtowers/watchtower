@@ -531,7 +531,7 @@ func PeekProcess(path string) (pid int, state PeekState, err error) {
 // A missing or unreadable file is left as it is. While this process runs its
 // pid cannot be reused, so the pid alone identifies it.
 func RemoveOwnPID(path string) {
-	pid, _, _, err := readPIDWithStart(path)
+	pid, _, _, _, err := readPIDWithStart(path)
 	if err != nil || pid != os.Getpid() {
 		return
 	}
