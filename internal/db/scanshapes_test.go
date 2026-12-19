@@ -45,11 +45,13 @@ func TestScanShapesForBench_AreProductionSQL(t *testing.T) {
 	if !reflect.DeepEqual(PendingMentionsArgsForBench(1, "1:U0OWNER", 5), pendingMentionsArgs(1, "1:U0OWNER", 5)) {
 		t.Error("PendingMentionsArgsForBench binds differently from FindPendingMentions")
 	}
-	if ChannelStatsSQLForBench(false) != channelStatsSQL {
-		t.Error("ChannelStatsSQLForBench(false) is not GetChannelStats's query")
-	}
-	if !reflect.DeepEqual(ChannelStatsArgsForBench("1:U0OWNER", false), channelStatsArgs("1:U0OWNER")) {
-		t.Error("ChannelStatsArgsForBench binds differently from GetChannelStats")
+	for _, prefilter := range []bool{true, false} {
+		if ChannelStatsSQLForBench(prefilter) != channelStatsSQL(prefilter) {
+			t.Errorf("ChannelStatsSQLForBench(%v) is not GetChannelStats's query", prefilter)
+		}
+		if !reflect.DeepEqual(ChannelStatsArgsForBench("1:U0OWNER", prefilter), channelStatsArgs("1:U0OWNER", prefilter)) {
+			t.Errorf("ChannelStatsArgsForBench(%v) binds differently from GetChannelStats", prefilter)
+		}
 	}
 	if DesktopChannelStatsSQLForBench(true) == "" {
 		t.Fatal("channel_stats_desktop.sql is not embedded")
@@ -98,13 +100,15 @@ func TestScanShapesForBench_AreProductionSQL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	goStats := statsKeys(t, d, ChannelStatsSQLForBench(false), ChannelStatsArgsForBench(owner, false))
 	var wantStats []string
 	for _, s := range stats {
 		wantStats = append(wantStats, fmt.Sprintf("%s %d %d %d %d", s.ChannelID, s.TotalMsgs, s.UserMsgs, s.BotMsgs, s.Mentions))
 	}
-	if !slices.Equal(goStats, wantStats) {
-		t.Errorf("bench Go stats differ from GetChannelStats:\n got %v\nwant %v", goStats, wantStats)
+	for _, prefilter := range []bool{true, false} {
+		goStats := statsKeys(t, d, ChannelStatsSQLForBench(prefilter), ChannelStatsArgsForBench(owner, prefilter))
+		if !slices.Equal(goStats, wantStats) {
+			t.Errorf("bench Go stats (prefilter %v) differ from GetChannelStats:\n got %v\nwant %v", prefilter, goStats, wantStats)
+		}
 	}
 	// The Desktop twin returns the same channels and counts.
 	for _, prefilter := range []bool{true, false} {
