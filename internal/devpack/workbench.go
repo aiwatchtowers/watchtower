@@ -701,12 +701,12 @@ func registerWorkbenchMCP(ctx context.Context, o WorkbenchInstallOptions, legacy
 		}
 		return false, false, err
 	}
-	legacyRemoved, err = removeMCPRegistration(ctx, o, LegacyMCPServerName, false)
+	legacyRemoved, err = removeMCPRegistration(ctx, o, LegacyMCPServerName)
 	return registered, legacyRemoved, err
 }
 
 func registerCurrentMCP(ctx context.Context, o WorkbenchInstallOptions) (bool, error) {
-	if _, err := removeMCPRegistration(ctx, o, WorkbenchMCPServerName, false); err != nil {
+	if _, err := removeMCPRegistration(ctx, o, WorkbenchMCPServerName); err != nil {
 		return false, err
 	}
 	if out, err := o.Run(ctx, o.Folder, "claude", o.mcpAddArgs()...); err != nil {
@@ -730,54 +730,64 @@ func UnregisterWorkbenchMCP(ctx context.Context, o WorkbenchInstallOptions) erro
 // unregisterWorkbenchMCP removes both registrations, the current and the
 // pre-rename one, whichever are there.
 func unregisterWorkbenchMCP(ctx context.Context, o WorkbenchInstallOptions) error {
-	_, err := removeMCPRegistration(ctx, o, WorkbenchMCPServerName, false)
+	_, err := removeMCPRegistration(ctx, o, WorkbenchMCPServerName)
 	if errors.Is(err, ErrClaudeNotFound) {
 		return fmt.Errorf("%w — unregister the MCP server yourself with: %s (and, for a folder set up before the Workbench rename: %s)",
 			err, mcpRemoveCommand(o, WorkbenchMCPServerName), mcpRemoveCommand(o, LegacyMCPServerName))
 	}
-	_, legacyErr := removeMCPRegistration(ctx, o, LegacyMCPServerName, false)
+	_, legacyErr := removeMCPRegistration(ctx, o, LegacyMCPServerName)
 	return errors.Join(err, legacyErr)
 }
 
 // removeMCPRegistration removes the local registration named server when
-// `claude mcp get` finds it (strict as in mcpGet); removed reports that it
-// did. A failed removal names the command to run by hand.
-func removeMCPRegistration(ctx context.Context, o WorkbenchInstallOptions, server string, strict bool) (bool, error) {
-	registered, err := mcpGet(ctx, o, server, strict)
+// `claude mcp get` finds it; removed reports that it did.
+func removeMCPRegistration(ctx context.Context, o WorkbenchInstallOptions, server string) (bool, error) {
+	registered, err := mcpRegistered(ctx, o, server)
 	if err != nil || !registered {
 		return false, err
 	}
-	if out, err := o.Run(ctx, o.Folder, "claude", "mcp", "remove", "--scope", "local", server); err != nil {
-		return false, fmt.Errorf("claude mcp remove %s: %w: %s — run it yourself: %s",
-			server, err, bytes.TrimSpace(out), mcpRemoveCommand(o, server))
+	if err := mcpRemove(ctx, o, server); err != nil {
+		return false, err
 	}
 	return true, nil
 }
 
+// mcpRemove runs `claude mcp remove` for the local registration named
+// server; a failure names the command to run by hand.
+func mcpRemove(ctx context.Context, o WorkbenchInstallOptions, server string) error {
+	if out, err := o.Run(ctx, o.Folder, "claude", "mcp", "remove", "--scope", "local", server); err != nil {
+		return fmt.Errorf("claude mcp remove %s: %w: %s — run it yourself: %s",
+			server, err, bytes.TrimSpace(out), mcpRemoveCommand(o, server))
+	}
+	return nil
+}
+
 // mcpRegistered asks `claude mcp get` in the folder: exit 0 means
 // registered, a non-zero exit means not registered (the workbench server's
-// paths; the browser's are strict, mcpGet). `mcp get` health-checks
+// paths; the old browser entry's is strict, mcpGet). `mcp get` health-checks
 // the server, so it loads settings: --setting-sources project,local skips the
 // user-level ones (the TCC isolation of every claude run of ours) and still
 // sees the local-scope registration; "" would hide it.
 func mcpRegistered(ctx context.Context, o WorkbenchInstallOptions, server string) (bool, error) {
-	return mcpGet(ctx, o, server, false)
+	_, on, err := mcpGet(ctx, o, server, false)
+	return on, err
 }
 
-// mcpGet is mcpRegistered; strict counts a non-zero exit as "not
-// registered" only when the output is the CLI's not-found line for server
-// (mcpNotFound), and any other failure is an error, never "absent".
-func mcpGet(ctx context.Context, o WorkbenchInstallOptions, server string, strict bool) (bool, error) {
+// mcpGet is mcpRegistered with what the CLI printed for a server it has.
+// strict counts a non-zero exit as "not registered" only when the output is
+// the CLI's not-found line for server (mcpNotFound), and any other failure is
+// an error, never "absent".
+func mcpGet(ctx context.Context, o WorkbenchInstallOptions, server string, strict bool) ([]byte, bool, error) {
 	out, err := o.Run(ctx, o.Folder, "claude", "--setting-sources", "project,local", "mcp", "get", server)
 	switch {
 	case err == nil:
-		return true, nil
+		return out, true, nil
 	case errors.Is(err, exec.ErrNotFound):
-		return false, ErrClaudeNotFound
+		return nil, false, ErrClaudeNotFound
 	case errors.Is(err, ErrCommandExit) && (!strict || mcpNotFound(out, server)):
-		return false, nil
+		return nil, false, nil
 	default:
-		return false, fmt.Errorf("claude mcp get %s: %w: %s", server, err, bytes.TrimSpace(out))
+		return nil, false, fmt.Errorf("claude mcp get %s: %w: %s", server, err, bytes.TrimSpace(out))
 	}
 }
 

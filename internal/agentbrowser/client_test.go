@@ -126,6 +126,14 @@ func (f *cli) grantOf(t *testing.T, askID int64) db.BrowserGrant {
 	return g
 }
 
+// endGrantOfAsk ends the grant of askID the way the Desktop does: its row
+// gets an end, nothing else changes.
+func (f *cli) endGrantOfAsk(askID int64) error {
+	_, err := f.d.Exec(`UPDATE browser_grants SET ended_at = ? WHERE ask_id = ? AND ended_at IS NULL`,
+		db.BrowserStamp(time.Now()), askID)
+	return err
+}
+
 func (f *cli) lastAsk(t *testing.T) int64 {
 	t.Helper()
 	var id int64
@@ -287,7 +295,7 @@ func TestBrowserCLI_SweptGrant(t *testing.T) {
 	f := newCLI(t)
 	id := f.granted(t, optNone, "example.com")
 	f.desk.Restart("inst-b")
-	require.NoError(t, f.d.EndBrowserGrantOfAsk(context.Background(), id, time.Now()))
+	require.NoError(t, f.endGrantOfAsk(id))
 	_, err := f.run(t, VerbRead, VerbArgs{})
 	requireWireCode(t, err, browserwire.CodeNoGrant)
 	assert.Contains(t, err.Error(), "the browser restarted; call browser_request again")
@@ -302,7 +310,7 @@ func TestBrowserCLI_NoGrantMessages(t *testing.T) {
 	requireWireCode(t, err, browserwire.CodeNoGrant)
 	assert.Contains(t, err.Error(), "call browser_request first")
 	id := f.granted(t, optNone, "example.com")
-	require.NoError(t, f.d.EndBrowserGrantOfAsk(context.Background(), id, time.Now()))
+	require.NoError(t, f.endGrantOfAsk(id))
 	_, err = f.run(t, VerbRead, VerbArgs{})
 	requireWireCode(t, err, browserwire.CodeNoGrant)
 	assert.Contains(t, err.Error(), "the grant has ended; call browser_request again")
@@ -659,7 +667,7 @@ func TestBrowserEval_GrantEndedMeanwhileLeavesNoFile(t *testing.T) {
 	f := newCLI(t)
 	id := f.granted(t, optNone, "example.com")
 	f.desk.On(browserwire.CmdEval, func(json.RawMessage) (any, *browserwire.Error) {
-		assert.NoError(t, f.d.EndBrowserGrantOfAsk(context.Background(), id, time.Now()))
+		assert.NoError(t, f.endGrantOfAsk(id))
 		return map[string]string{"json": `"` + strings.Repeat("x", inlineLimit+1) + `"`}, nil
 	})
 	_, err := f.run(t, VerbEval, VerbArgs{JS: "document.title"})
@@ -1023,7 +1031,7 @@ func TestBrowserGrant_ImportFailureIsSaidByAFailingVerb(t *testing.T) {
 // the owner has not decided.
 func TestBrowserGrant_AnotherGrantFiledMeanwhile(t *testing.T) {
 	replace := func(f *cli, t *testing.T, old int64) int64 {
-		assert.NoError(t, f.d.EndBrowserGrantOfAsk(context.Background(), old, time.Now()))
+		assert.NoError(t, f.endGrantOfAsk(old))
 		return f.file(t, "example.org")
 	}
 	t.Run("before the second install", func(t *testing.T) {
@@ -1287,7 +1295,7 @@ func TestFILES01_AgentBrowser(t *testing.T) {
 	_, err = f.run(t, VerbLogin, VerbArgs{Host: "example.com"})
 	require.Error(t, err)
 	// A Watchman-answered grant.
-	require.NoError(t, f.d.EndBrowserGrantOfAsk(context.Background(), id, time.Now()))
+	require.NoError(t, f.endGrantOfAsk(id))
 	id = f.file(t, "example.com")
 	f.answer(t, id, `{"answers":[{"id":"access","labels":["Allow, no cookies"],"other":"`+c("answer.other")+`"}]}`)
 	require.NoError(t, f.d.WithTx(func(tx *sql.Tx) error { return db.RecordOrchestratorAnswerTx(tx, id, 1, "2026-12-12T00:00:00Z") }))

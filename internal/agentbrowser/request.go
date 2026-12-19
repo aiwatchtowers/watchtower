@@ -5,12 +5,14 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
 	"watchtower/internal/browserwire"
 	"watchtower/internal/db"
+	"watchtower/internal/devpack"
 	"watchtower/internal/ownerconfirm"
 )
 
@@ -28,6 +30,10 @@ type RequestDeps struct {
 	// (chat.GateApprovalTimeout; this package does not import chat).
 	ChatWait time.Duration
 	Chat     CardChat
+	// Bin is the watchtower binary the `allowed` answer names, the one the
+	// allow rule holds (devpack.BrowserCommand). Anything but an absolute path
+	// names none.
+	Bin string
 }
 
 const (
@@ -216,7 +222,7 @@ func (r *request) start(ctx context.Context) (g db.BrowserGrant, text string, er
 		for _, u := range gs { // newest first: one the owner just allowed is in force
 			if isGranted(u) {
 				if r.covers(u) {
-					text = allowed(u, nil)
+					text = r.allowed(u, nil)
 					return nil
 				}
 				break // it replaced the older ones
@@ -236,7 +242,7 @@ func (r *request) start(ctx context.Context) (g db.BrowserGrant, text string, er
 					return withNotes(notes, err)
 				}
 				if r.covers(u) {
-					text = allowed(u, notes)
+					text = r.allowed(u, notes)
 					return nil
 				}
 			default:
@@ -262,8 +268,15 @@ func (r *request) covers(g db.BrowserGrant) bool {
 	return !slices.ContainsFunc(r.hosts, func(h string) bool { return !DomainAllowed(h, g.GrantedDomains) })
 }
 
-func allowed(g db.BrowserGrant, notes []string) string {
-	return strings.Join(append([]string{"allowed: " + strings.Join(g.GrantedDomains, ", ")}, notes...), "\n")
+// allowed is the answer of a grant in force: its domains, what it started
+// without, and the command to run. The allow rule of a session and the gate of
+// a chat know the binary by its path, so a bare `watchtower` may cost a card.
+func (r *request) allowed(g db.BrowserGrant, notes []string) string {
+	lines := append([]string{"allowed: " + strings.Join(g.GrantedDomains, ", ")}, notes...)
+	if filepath.IsAbs(r.deps.Bin) {
+		lines = append(lines, "run it as: "+devpack.BrowserCommand(r.deps.Bin)+" <verb>")
+	}
+	return strings.Join(lines, "\n")
 }
 
 // file files the owner's question with its grant row in one transaction. Of
@@ -428,7 +441,7 @@ func (r *request) look(ctx context.Context, g db.BrowserGrant) (text string, don
 	i := slices.IndexFunc(gs, func(o db.BrowserGrant) bool { return o.ID == g.ID })
 	if i >= 0 && isGranted(gs[i]) { // a verb read the answer first
 		r.granted = gs[i]
-		return allowed(gs[i], nil), true, nil
+		return r.allowed(gs[i], nil), true, nil
 	}
 	dec, msg, state := readGrant(ctx, r.deps.DB, r.logf, g, "browser_request")
 	switch {
@@ -469,7 +482,7 @@ func (r *request) look(ctx context.Context, g db.BrowserGrant) (text string, don
 		if err != nil {
 			return withNotes(notes, err)
 		}
-		r.granted, text = granted, allowed(granted, notes)
+		r.granted, text = granted, r.allowed(granted, notes)
 		return nil
 	})
 	switch {

@@ -90,7 +90,7 @@ func (c *call) login(ctx context.Context, g db.BrowserGrant) (Result, error) {
 	// Twice: a cancelled sign-in to another host makes room for this one.
 	for range 2 {
 		var s signin
-		if err := c.client.Call(ctx, browserwire.CmdLoginState, nil, &s); err != nil {
+		if err := c.send(ctx, browserwire.CmdLoginState, nil, &s); err != nil {
 			return Result{}, err
 		}
 		if s.State == panelNone {
@@ -240,7 +240,7 @@ func (c *call) cookiesTooLarge(ctx context.Context, s signin) error {
 // forgetSignin tells the Desktop that s is settled. One it does not forget
 // is settled again by the next login, the same way.
 func (c *call) forgetSignin(ctx context.Context, s signin) {
-	err := c.client.Call(ctx, browserwire.CmdLoginState, struct {
+	err := c.send(ctx, browserwire.CmdLoginState, struct {
 		Clear string `json:"clear"`
 	}{s.Ref}, nil)
 	if err != nil {
@@ -273,7 +273,7 @@ func (c *call) openSignin(ctx context.Context) (Result, error) {
 		return Result{}, failed("the sign-in could not be put to the owner: %v", err)
 	}
 	var now signin
-	err = c.client.Call(ctx, browserwire.CmdLoginOpen, struct {
+	err = c.send(ctx, browserwire.CmdLoginOpen, struct {
 		Host string `json:"host"`
 		Ref  string `json:"ref"`
 	}{mine.Host, mine.Ref}, &now)

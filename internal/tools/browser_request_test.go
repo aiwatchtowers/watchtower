@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -138,6 +139,40 @@ func TestBrowserRequestTool_SwitchOnWorksWithoutRestart(t *testing.T) {
 	_, err = reg.CallRead(ctx, BrowserRequestTool, json.RawMessage(browserArgs), b)
 	require.ErrorIs(t, err, context.Canceled)
 	assert.Equal(t, 1, asks())
+}
+
+// The grant in force is answered with the command of the binary the process
+// was wired with, to a session and to a chat.
+func TestBrowserRequestTool_NamesTheCommand(t *testing.T) {
+	d := db.OpenTestDB(t)
+	desk := wiretest.New(t, "inst-a")
+	ctx := context.Background()
+	reg := New(d)
+	require.NoError(t, reg.Register(NewBrowserRequest(BrowserDeps{Dial: desk.Dial, Chats: true, Bin: "/tmp/acme bin/watchtower"})))
+	wb, session := browserSession(t, d)
+	conv := browserChat(t, d)
+	for key, b := range map[string]Binding{
+		fmt.Sprintf("session:%d", session): {Surface: WorkbenchSurface, WorkbenchID: wb},
+		fmt.Sprintf("chat:%d", conv):       {Surface: "main", ConversationID: conv},
+	} {
+		res, err := d.Exec(`INSERT INTO owner_asks (project_id, session_id, kind, title, payload, status, answer, level, origin)
+			VALUES (?, ?, 'question', 't', '{}', 'answered', '{}', 'full', 'agent')`, wb, session)
+		require.NoError(t, err)
+		ask, err := res.LastInsertId()
+		require.NoError(t, err)
+		var g int64
+		require.NoError(t, d.WithTx(func(tx *sql.Tx) error {
+			g, err = d.InsertBrowserGrantTx(tx, db.BrowserGrant{AskID: ask, InstanceKey: key, InstanceID: "inst-a",
+				Domains: []string{"example.com"}, CreatedAt: db.BrowserStamp(time.Now())})
+			return err
+		}))
+		won, err := d.SetBrowserGrantDecision(ctx, g, []string{"example.com"}, "none", time.Now())
+		require.NoError(t, err)
+		require.True(t, won)
+		text, err := reg.CallRead(ctx, BrowserRequestTool, json.RawMessage(browserArgs), b)
+		require.NoError(t, err, key)
+		assert.Equal(t, "allowed: example.com\nrun it as: '/tmp/acme bin/watchtower' browser <verb>", text, key)
+	}
 }
 
 // A chat's request is the conversation's own, whatever terminal session the

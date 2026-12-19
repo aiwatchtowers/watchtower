@@ -31,15 +31,12 @@ func roleFor(args []string) string {
 
 // processRole maps a command path below the root ("" for the root itself)
 // and the raw args to a role: "daemon" (sync --daemon), "mcp",
-// "mcp:browser" (the agent browser's server, mcp --browser),
 // "hook:<subcommand>", "cli:browser" (every `browser` verb),
 // "cli:<command path>", or "cli" for the root.
 func processRole(path string, args []string) string {
 	switch {
 	case path == "sync" && daemonFlag(args):
 		return "daemon"
-	case path == "mcp" && boolFlag(args, "--browser"):
-		return "mcp:browser"
 	case path == "mcp":
 		return "mcp"
 	case hookCommands[path]:
@@ -109,7 +106,7 @@ func surfaceFor(role string, args []string) string {
 			}
 			return "chat"
 		}
-	case role == "mcp:browser", role == "cli:browser", strings.HasPrefix(role, "cli:workbench"), strings.HasPrefix(role, "cli:terminal"),
+	case role == "cli:browser", strings.HasPrefix(role, "cli:workbench"), strings.HasPrefix(role, "cli:terminal"),
 		strings.HasPrefix(role, "hook:"):
 		return "workbench"
 	}
