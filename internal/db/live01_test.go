@@ -162,7 +162,8 @@ var displayOnlyReadersAt = map[string]string{
 	"workbenchfolders/merge.go:reKeyChats":       "a bench merge rewrites the moved chats' context_id prefix; reads no text",
 	"workbenchfolders/merge.go:chatContextsStep": "the merge step that runs reKeyChats; reads no text",
 	"tools/chat_history.go:boundConversation":    "reads the bound conversation's context_type to refuse isolated threads; no text. The chat-history tools hand a chat its own rows for its next answer, like ActiveChatPath",
-	"db/chat_lease.go:MarkChatTurnSessionLost":   "writes the error code of a dead hub turn's reply; reads no text",
+	"db/chat_lease.go:MarkChatTurnSessionLost":   "writes the error code of a dead hub turn's reply and closes its helpers; reads no text",
+	"db/chat_lease.go:CloseChatHelpersTx":        "closes the running helpers of one answer (status, reason, end); reads no text",
 	"db/workspace.go:ensureWorkspaceRowSQL":      "MAX(id) for a new workspace row's ideas chat floor, a number with no text (as IdeasChatFloorTop)",
 	"db/ask_explain.go:askExplainDraftKeyTx":     "reads an ask explain chat's or a session decision Discuss chat's context_id by id to route its queued draft's key; no text",
 	// A deleted workbench's session decision Discuss chats.
@@ -211,6 +212,17 @@ var displayOnlyReadersAt = map[string]string{
 	"chatstore/turn.go:stepStarted":         "writes a step and the LIVE-01 mark",
 	"chatstore/turn.go:markIfUsedTx":        "writes the LIVE-01 mark",
 	"chatstore/turn.go:titleIfNeeded":       "a count of complete answers, no text",
+	"chatstore/turn.go:usedSlackConnector":  "the LIVE-01 check at an answer's end: whether one of its helpers used the Slack connector; no text",
+	// internal/chatstore/turn_helpers.go: the writes of an answer's helpers.
+	"chatstore/turn_helpers.go:upsertHelperTx": "writes a helper's row of the running answer; reads its id and status",
+	"chatstore/turn_helpers.go:describe":       "writes a helper's type, description and task",
+	"chatstore/turn_helpers.go:insertEvent":    "inserts a text or a step of a helper",
+	"chatstore/turn_helpers.go:startStep":      "writes a helper step's name and reduced arguments",
+	"chatstore/turn_helpers.go:waitStep":       "a helper step's waiting flag",
+	"chatstore/turn_helpers.go:endStep":        "writes a helper step's result; reads whether the step is stored",
+	"chatstore/turn_helpers.go:addSources":     "reads and writes a helper's own list of sources, shown with its answer",
+	"chatstore/turn_helpers.go:markLiveSlack":  "writes the LIVE-01 marks, the helper's and the chat's",
+	"chatstore/turn_helpers.go:end":            "writes a helper's end",
 	// internal/chatstore/embedded.go: an embedded chat's own `ai query
 	// --persist` turn (the DatabaseEmbeddedChatStore twin). It writes that
 	// turn's rows and reads no chat text; embedded chats never carry Slack
@@ -329,7 +341,7 @@ var displayOnlyReadersAt = map[string]string{
 // when a displayOnlyReadersAt key names no such function.
 func TestLIVE01_ReaderList(t *testing.T) {
 	root := filepath.Join("..", "..", "internal")
-	re := regexp.MustCompile(`chat_messages|chat_conversations`)
+	re := regexp.MustCompile(`chat_messages|chat_conversations|chat_turn_helper`)
 	var unknown []string
 	seenAt := map[string]bool{}
 	fset := token.NewFileSet()
