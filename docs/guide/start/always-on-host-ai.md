@@ -1,5 +1,7 @@
 # Give the always-on host an AI key
 
+Relay isn't in the current version of Watchtower for iPhone, and an always-on host works only over Relay.
+
 Your always-on host runs its own AI: the Mac's Claude or Codex sign-in stays on the Mac. This page gives the host an API key, or signs its Claude Code or Codex in, from a terminal on the host. Set the host up first: [Set up an always-on host on a Raspberry Pi](always-on-host.md).
 
 ## Why use it
@@ -23,6 +25,15 @@ Either way, the host runs no background AI (the briefing, automations) until you
 <!-- learn: none -->
 
 ### Store an API key
+<!-- learn
+id: always-on-host-ai-key
+title: Give the always-on host its own AI key
+text: Run `watchtower aoh llm set-key` on the host, so its AI runs while the Mac is away without a plan sign-in.
+area: setup
+level: power
+kind: tip
+since: 0.34.0
+-->
 
 1. Create an API key in your Claude Console organization (or your OpenAI platform account, for Codex).
 2. On the host, run `watchtower aoh llm set-key --provider claude` (or `--provider codex`).

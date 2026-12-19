@@ -494,7 +494,7 @@ final class RelayTermWiringTests: XCTestCase {
     }
 
     /// Live link R2: the account read rides the socket, so a gate on HTTPS alone held nothing and a test waiting on it
-    /// never ended. The gate holds the socket's read; the wait is a bounded number of yields, a failure past it.
+    /// never ended. The gate holds the socket's read; the wait is bounded (`pollBounded`), a failure past it.
     func testAGatedReadIsHeldOnTheSocket() async throws {
         let (rig, gate) = try await gatedRig()
         let center = try rig.center
@@ -503,11 +503,8 @@ final class RelayTermWiringTests: XCTestCase {
 
         gate.holdReadAnswers()
         let read = Task { await center.refresh() }
-        var yields = 0
-        while gate.heldReads == 0, yields < 50_000 {
-            await Task.yield()
-            yields += 1
-        }
+        // A failed wait throws with the read still held: the rig's teardown block releases it.
+        try await pollBounded({ gate.heldReads > 0 }, "the read waits at the gate")
         XCTAssertEqual(gate.heldReads, 1, "the read waits at the gate")
         gate.releaseReads()
         await read.value

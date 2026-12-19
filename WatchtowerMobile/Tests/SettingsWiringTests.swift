@@ -881,7 +881,9 @@ final class SettingsWiringTests: XCTestCase {
         )
         await root.env.noteNotificationPermission(.authorized)
         await spyX.untilSaves(1)
-        root.env.session(TestHub.home)?.stop()
+        // The fresh session opens the same files. A record write that fails on a lock held by the old session is
+        // tried again only on a return to the foreground, which never comes here.
+        await endBeforeReopening(try XCTUnwrap(root.env.session(TestHub.home)))
         root.env.dropSession(TestHub.home)
         await root.env.noteNotificationPermission(.denied)
         let other = try XCTUnwrap(root.env.session(TestHub.acme))
