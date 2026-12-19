@@ -29,8 +29,9 @@ public enum ChatOperation: Sendable, Equatable {
     case warm(conversationID: Int64, routing: ChatRouting?)
     /// Mac only: retire every session so the next turn starts a fresh one (a claude.ai connector switch).
     case retireSessions
-    /// Mac only: a page of one helper's events. An event can change while its step is open, so `afterSeq` is the
-    /// lowest `seq` held as open, less one; with none open, the last page's `nextSeq`; nil = from the first event.
+    /// Mac only: a page of one helper's events. A tool step can change until it is settled (it has an `ok` and a
+    /// name), so `afterSeq` is the lowest `seq` held as not settled, less one; with every step settled, the last page's
+    /// `nextSeq`; nil = from the first event. Ask when the helper's `rev` changes.
     case chatHelper(conversationID: Int64, helperID: Int64, afterSeq: Int64?)
 }
 

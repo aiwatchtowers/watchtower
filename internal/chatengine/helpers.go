@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"time"
 
 	"watchtower/internal/chat"
@@ -57,7 +58,8 @@ type HelperPage struct {
 }
 
 // HelperEvent is one text or tool step of a helper. A step with no ended_at
-// is open; in a helper that has ended it never finished (see helperEnded).
+// is open; in a helper that has ended it never finished (see helperEnded). A
+// step that has ended can still get its name or its result (see opHelper).
 type HelperEvent struct {
 	Seq       int64           `json:"seq"`
 	Kind      string          `json:"kind"` // text or tool
@@ -75,8 +77,8 @@ type HelperEvent struct {
 // helperEnded: a helper stored as running has ended all the same when its
 // turn holds no live lease (the write that closes it failed, or the host went
 // away and no sweep has run). It is shown as the sweep would store it. Its
-// open steps keep no end: the lease may come back (a Mac that slept), and a
-// client asks again from the steps it holds as open.
+// open steps keep no end: the lease may come back (a Mac that slept), and
+// they end then.
 func helperEnded(status string, live bool) bool { return status == "running" && !live }
 
 // chatFeedHelpersTx puts the helpers of msgs on them, and the helpers'
@@ -113,9 +115,10 @@ func chatFeedHelpersTx(ctx context.Context, tx *sql.Tx, msgs []FeedMessage, live
 // of their steps past the limit.
 func chatFeedHelperRowsTx(ctx context.Context, tx *sql.Tx, in string, args []any, byID map[int64]*FeedMessage, liveTurn string) (map[int64][]chat.Source, error) {
 	//nolint:gosec // G202: in is "?,?,…" placeholders only
-	rows, err := tx.QueryContext(ctx, `SELECT h.message_id, h.id, h.tool_id, h.type, h.description, h.status, h.error, h.dropped,
+	rows, err := tx.QueryContext(ctx, `SELECT h.message_id, h.id, h.tool_id, h.type, h.description, h.status, h.error, h.dropped, h.task, h.result <> '',
 			h.extra_sources_json, h.started_at, h.ended_at, COALESCE(MAX(e.seq), -1),
 			COUNT(CASE WHEN e.kind = 'tool' THEN 1 END), COUNT(CASE WHEN e.kind = 'tool' THEN e.ended_at END),
+			COUNT(CASE WHEN e.kind = 'tool' AND e.name <> '' THEN 1 END), COUNT(CASE WHEN e.kind = 'tool' THEN e.ok END),
 			COUNT(CASE WHEN e.waiting <> 0 THEN 1 END), COALESCE(MAX(COALESCE(e.ended_at, e.started_at)), h.started_at),
 			COALESCE((SELECT COALESCE(NULLIF(o.summary, ''), o.name) FROM chat_turn_helper_events o
 				WHERE o.helper_id = h.id AND o.kind = 'tool' AND o.ended_at IS NULL ORDER BY o.seq DESC LIMIT 1), '')
@@ -129,12 +132,13 @@ func chatFeedHelperRowsTx(ctx context.Context, tx *sql.Tx, in string, args []any
 	for rows.Next() {
 		var h FeedHelper
 		var msg, lastSeq int64
-		var dropped, ended, waiting int
+		var dropped, ended, named, results, waiting int
+		var hasResult bool
 		var started, lastAt float64
 		var endedAt sql.NullFloat64
-		var sources string
-		if err := rows.Scan(&msg, &h.ID, &h.ToolID, &h.Type, &h.Description, &h.Status, &h.Error, &dropped, &sources,
-			&started, &endedAt, &lastSeq, &h.Steps, &ended, &waiting, &lastAt, &h.Action); err != nil {
+		var task, sources string
+		if err := rows.Scan(&msg, &h.ID, &h.ToolID, &h.Type, &h.Description, &h.Status, &h.Error, &dropped, &task, &hasResult, &sources,
+			&started, &endedAt, &lastSeq, &h.Steps, &ended, &named, &results, &waiting, &lastAt, &h.Action); err != nil {
 			return nil, fmt.Errorf("reading the helpers: %w", err)
 		}
 		m := byID[msg]
@@ -152,17 +156,30 @@ func chatFeedHelperRowsTx(ctx context.Context, tx *sql.Tx, in string, args []any
 			h.Status, h.Error, h.Action = chat.HelperFailed, db.ChatStoppedReason, ""
 			endedAt = sql.NullFloat64{Float64: lastAt, Valid: true} // the last thing it did
 		}
+		// Steps run in parallel and parts of one can come late, so all of
+		// this moves with no new event. Each step changes only by gaining a
+		// name, a result, an end or a wait; the two counts of a settled step
+		// (a name and a result) are apart, since either alone is shown.
+		h.Rev = fmt.Sprintf("%d.%d.%d.%d.%d.%d.%t.%x.%s", lastSeq, ended, named, results, waiting, dropped, hasResult,
+			textMark(task, h.Error), h.Status)
 		h.Type, _ = clipText(h.Type, maxLabel)
 		h.Description, _ = clipText(h.Description, maxLabel)
 		h.Error, _ = clipText(h.Error, maxLabel)
 		h.Action, _ = clipText(h.Action, maxLabel)
 		h.StartedAt, h.EndedAt = secondsTime(started), optionalTime(endedAt)
-		// Steps run in parallel, so one can end or start to wait while the
-		// last event stays the same: the counts are part of the state.
-		h.Rev = fmt.Sprintf("%d.%d.%d.%d.%s", lastSeq, ended, waiting, dropped, h.Status)
 		m.Helpers = append(m.Helpers, h)
 	}
 	return extra, rows.Err()
+}
+
+// textMark is a short mark of texts that can be set late or replaced.
+func textMark(texts ...string) uint64 {
+	h := fnv.New64a()
+	for _, s := range texts {
+		_, _ = h.Write([]byte(s)) // a hash never fails
+		_, _ = h.Write([]byte{0})
+	}
+	return h.Sum64()
 }
 
 // chatFeedHelperSourcesTx collects the sources of the helpers' steps, those
@@ -190,7 +207,7 @@ func chatFeedHelperSourcesTx(ctx context.Context, tx *sql.Tx, in string, args []
 }
 
 // DropHelperSources takes the helpers' sources out of m's sources part (the
-// hub's fit: they go before any of the answer's text); false with none.
+// hub's fit: they go before anything else does); false with none.
 func (m *FeedMessage) DropHelperSources() bool {
 	if len(m.helperSources) == 0 {
 		return false
@@ -213,12 +230,16 @@ func WithoutHelpers(msgs []FeedMessage) []FeedMessage {
 
 // opHelper is chat_helper: a page of one helper's events, in seq order.
 //
-// A stored event can still change while its step is open. The engine keeps no
-// state per reader: the client sends as after_seq the lowest seq it holds as
-// open, less one (with none open, the next_seq of its last page), and
-// replaces its events by seq. So it gets every event that is new and every
-// one that has changed since. Without after_seq, or with -1, the page starts
-// at the first event, whose seq is 0.
+// A stored step can still change until it is settled: it has a result (ok)
+// and a name. An end that comes before its start leaves the name for later,
+// and a step closed with its helper can still get its result. The engine
+// keeps no state per reader: the client sends as after_seq the lowest seq of
+// a tool step it holds as not settled, less one (with every step settled, the
+// next_seq of its last page), and replaces its events by seq. So it gets
+// every event that is new and every one that has changed since. It asks when
+// the helper's rev changes: a helper that ended with steps that never got a
+// result keeps its rev, and is not read again. Without after_seq, or with -1,
+// the page starts at the first event, whose seq is 0.
 func (e *Engine) opHelper(ctx context.Context, params json.RawMessage, _ Client) (any, error) {
 	var p struct {
 		ConversationID int64  `json:"conversation_id"`

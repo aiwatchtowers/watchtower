@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"fmt"
 	"path/filepath"
+	"reflect"
+	stdslices "slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -1053,9 +1055,37 @@ func helperFeed(t *testing.T, helperTitle string) chatengine.Feed {
 	return f
 }
 
+// withoutHelperData is msgs as if the answers had started no helper.
+func withoutHelperData(msgs []chatengine.FeedMessage) []chatengine.FeedMessage {
+	out := append([]chatengine.FeedMessage(nil), msgs...)
+	for i := range out {
+		out[i].Helpers, out[i].HelpersMore = nil, 0
+		out[i].DropHelperSources()
+	}
+	return out
+}
+
+// cutSourcesParts takes the sources parts out of a decoded feed or page and
+// counts them.
+func cutSourcesParts(payload map[string]any) int {
+	n := 0
+	for _, m := range payload["messages"].([]any) {
+		msg := m.(map[string]any)
+		parts := msg["parts"].([]any)
+		msg["parts"] = stdslices.DeleteFunc(parts, func(p any) bool { return p.(map[string]any)["kind"] == chatengine.PartSources })
+		n += len(parts) - len(msg["parts"].([]any))
+	}
+	return n
+}
+
+var chatEncoders = map[string]func(chatengine.Feed) ([]byte, error){
+	"feed": encodeChatFeed,
+	"page": func(f chatengine.Feed) ([]byte, error) { return encodeChatPage(chatPagePayload{Messages: f.Messages}) },
+}
+
 // TestChatFeedSource_NoHelpers: the phone's feed and pages carry no helper,
-// and the size limit never sees one: the bytes are those of the same feed
-// without the fields, at the limit too.
+// and the size limit never sees one: but for the sources its helpers read,
+// the record is that of the same chat without helpers.
 func TestChatFeedSource_NoHelpers(t *testing.T) {
 	small := helperFeed(t, "Notes")
 	// Helpers alone over the record's limit must not cost the phone a message.
@@ -1066,19 +1096,12 @@ func TestChatFeedSource_NoHelpers(t *testing.T) {
 		big.Messages[0].Helpers = append(big.Messages[0].Helpers, h)
 	}
 	big.Messages[0].HelpersMore = 3
-	first := big.Messages[0]
-	first.Helpers, first.HelpersMore = nil, 0
+	first := withoutHelperData(big.Messages)[0]
 	big.Messages = append([]chatengine.FeedMessage{first}, big.Messages...)
-	for name, f := range map[string]chatengine.Feed{"small": small, "over the limit": big} {
+	for name, f := range map[string]chatengine.Feed{"small": small, "helpers over the limit": big} {
 		bare := f
-		bare.Messages = append([]chatengine.FeedMessage(nil), f.Messages...)
-		for i := range bare.Messages {
-			bare.Messages[i].Helpers, bare.Messages[i].HelpersMore = nil, 0
-		}
-		for kind, encode := range map[string]func(chatengine.Feed) ([]byte, error){
-			"feed": encodeChatFeed,
-			"page": func(f chatengine.Feed) ([]byte, error) { return encodeChatPage(chatPagePayload{Messages: f.Messages}) },
-		} {
+		bare.Messages = withoutHelperData(f.Messages)
+		for kind, encode := range chatEncoders {
 			with, err := encode(f)
 			if err != nil {
 				t.Fatal(err)
@@ -1087,16 +1110,55 @@ func TestChatFeedSource_NoHelpers(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if string(with) != string(without) {
-				t.Errorf("%s %s: %d bytes with helpers, %d without", name, kind, len(with), len(without))
-			}
 			if strings.Contains(string(with), `"helpers`) {
 				t.Errorf("%s %s carries helpers", name, kind)
+			}
+			got, want := decode(t, with), decode(t, without)
+			if g, w := cutSourcesParts(got), cutSourcesParts(want); g != 1 || w != 0 {
+				t.Errorf("%s %s: %d sources parts, %d in the bare copy: want 1 and 0", name, kind, g, w)
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("%s %s: %d bytes with helpers, %d without, and more than the sources differs", name, kind, len(with), len(without))
 			}
 		}
 		if len(f.Messages[len(f.Messages)-1].Helpers) == 0 {
 			t.Errorf("%s: the engine's copy lost its helpers", name)
 		}
+	}
+}
+
+// TestChatFeed_HelperSourcesGoFirst: over the limit, the sources only helpers
+// read are dropped before a message, an artifact's content or any text is.
+func TestChatFeed_HelperSourcesGoFirst(t *testing.T) {
+	f := helperFeed(t, strings.Repeat("s", MaxChatFeedBytes/3))
+	older := withoutHelperData(f.Messages)[0]
+	f.Messages = []chatengine.FeedMessage{older, older, f.Messages[0]}
+	content := strings.Repeat("c", 120_000)
+	f.Artifacts = []chatengine.FeedArtifact{{Key: "plan", Kind: "document", Title: "Plan", Version: 1, Content: &content}}
+	bare := f
+	bare.Messages = withoutHelperData(f.Messages)
+	for kind, encode := range chatEncoders {
+		b, err := encode(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := encode(bare)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := decode(t, b)
+		if string(b) != string(want) {
+			t.Errorf("%s: %d messages in %d bytes; the same chat without the sources has %d bytes", kind, len(got["messages"].([]any)), len(b), len(want))
+		}
+		if len(got["messages"].([]any)) != 3 || got["has_more"] != false || strings.Contains(string(b), `"content_cut":true`) || strings.Contains(string(b), `"text_cut":true`) {
+			t.Errorf("%s: something was cut though the chat fits without the sources", kind)
+		}
+		if kind == "feed" && !strings.Contains(string(b), content) {
+			t.Error("the artifact's content was cut")
+		}
+	}
+	if c := f.Messages[2]; !c.DropHelperSources() {
+		t.Error("the engine's copy lost its sources")
 	}
 }
 

@@ -136,9 +136,9 @@ func BuildParts(m FeedMessage, conv FeedConversation, actions []FeedAction) []Pa
 	}
 	if len(m.Steps) > 0 {
 		parts = append(parts, stepsPart(m.Steps))
-		if src := sourcesPart(m.Steps, m.helperSources); src != nil {
-			parts = append(parts, *src)
-		}
+	}
+	if src := sourcesPart(m.Steps, m.helperSources); src != nil {
+		parts = append(parts, *src)
 	}
 	for _, a := range actions {
 		if a.TurnID == m.turnID && m.turnID != "" {

@@ -594,14 +594,14 @@ public struct ChatHelperPage: Hashable, Sendable, Decodable {
         public let name: String
         /// A tool step's arguments, as `ChatFeed.Step.argsJSON`.
         public let argsJSON: String?
-        /// Nil while the step runs, and for a step that never finished.
+        /// Nil while the step runs, and for a step closed without a result, which can still come.
         public let ok: Bool? // swiftlint:disable:this discouraged_optional_boolean
         public let isWaiting: Bool
         public let summary: String
         public let sources: [ChatFeed.Source]
         public let startedAt: Date
-        /// Nil for a text, and for a step still open: it can change, so the next read starts before it. In a helper
-        /// that is not "running" an open step never finished; do not show it as running.
+        /// Nil for a text, and for a step still open. In a helper that is not "running" an open step never finished; do
+        /// not show it as running. A step that has ended can still change: `ChatOperation.chatHelper` has the rule.
         public let endedAt: Date?
 
         public init(

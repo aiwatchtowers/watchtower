@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/chat"
+	"watchtower/internal/chatstore"
 	"watchtower/internal/db"
 )
 
@@ -235,8 +236,8 @@ func TestChatHelper_Pages(t *testing.T) {
 	assert.Equal(t, int64(449), p.NextSeq)
 	assert.Contains(t, mustJSON(p), `"events":[]`)
 
-	// Step 7 was open at the last read and has ended: asking from the lowest
-	// open seq less one sends it again.
+	// Step 7 had no result at the last read and has one now: asking from the
+	// lowest unsettled step less one sends it again.
 	mustExec(t, d, `UPDATE chat_turn_helper_events SET ok = 0, summary = 'no such file', ended_at = 501 WHERE helper_id = ? AND seq = 7`, helper)
 	p, err = call(map[string]any{"conversation_id": conv, "helper_id": helper, "after_seq": 6})
 	require.NoError(t, err)
@@ -250,10 +251,13 @@ func TestChatHelper_Pages(t *testing.T) {
 	assert.True(t, p.HasMore)
 
 	other := newConversation(t, d)
+	embedded, answer := editAnswer(t, d, "complete")
+	mustExec(t, d, `UPDATE chat_conversations SET context_type = 'meeting', context_id = '7' WHERE id = ?`, embedded)
 	for name, bad := range map[string]map[string]any{
 		"another chat's helper": {"conversation_id": other, "helper_id": helper},
 		"an unknown helper":     {"conversation_id": conv, "helper_id": helper + 1},
-		"an unknown chat":       {"conversation_id": other + 1, "helper_id": helper},
+		"an unknown chat":       {"conversation_id": embedded + 1, "helper_id": helper},
+		"an embedded chat's":    {"conversation_id": embedded, "helper_id": addHelper(t, d, answer, 0, "done")},
 	} {
 		_, err := call(bad)
 		require.Error(t, err, name)
@@ -330,6 +334,14 @@ func TestSourcesPart_Helpers(t *testing.T) {
 	assert.True(t, m.DropHelperSources())
 	assert.Equal(t, []string{"chat", "both"}, titles(m))
 	assert.False(t, m.DropHelperSources(), "nothing left to drop")
+
+	// The Agent step of a helper can be past the answer's step limit.
+	mustExec(t, d, `DELETE FROM chat_turn_steps WHERE message_id = ?`, msg)
+	m = editFeed(t, d, conv, editNow).Messages[0]
+	assert.Equal(t, []string{"both", "one", "two", "extra"}, titles(m), "an answer with no step of its own")
+	assert.Equal(t, []string{PartText, PartSources}, kindsOf(m.Parts))
+	assert.True(t, m.DropHelperSources())
+	assert.Equal(t, []string{PartText}, kindsOf(m.Parts), "neither steps nor sources")
 }
 
 // TestFilterFeed_PhoneHasNoHelpers: the phone gets the feed as it was before
@@ -437,4 +449,105 @@ func TestReattach_HelperReplayIsIdempotent(t *testing.T) {
 	})
 	require.NotEmpty(t, whole)
 	assert.Equal(t, helperTimes.ReplaceAllString(whole, "$1=t"), helperTimes.ReplaceAllString(replayed, "$1=t"))
+}
+
+// nextHelperRead is the client's rule (opHelper): the lowest tool step not
+// settled, less one; with every step settled, the last page's next_seq.
+func nextHelperRead(p HelperPage) int64 {
+	for _, ev := range p.Events {
+		if ev.Kind == "tool" && (ev.OK == nil || ev.Name == "") {
+			return ev.Seq - 1
+		}
+	}
+	return p.NextSeq
+}
+
+// TestChatHelper_LateWrites: what the writer stores late, through chatstore.
+// Each write changes rev, and the page a client asks for by its rule carries
+// the step that changed.
+func TestChatHelper_LateWrites(t *testing.T) {
+	ok, failed := true, false
+	first := chat.Event{Type: chat.EventHelperText, EventKey: "line:0", Text: "Looking."}
+	start := chat.Event{Type: chat.EventHelperStart, HelperType: "Explore", Task: "the task"}
+	tool := chat.Event{Type: chat.EventHelperToolStart, ID: "a", Name: "Read", Args: json.RawMessage(`{"file_path":"a.go"}`)}
+	toolEnd := chat.Event{Type: chat.EventHelperToolEnd, ID: "a", OK: &ok, Summary: "read"}
+	toolFailed := chat.Event{Type: chat.EventHelperToolEnd, ID: "a", OK: &failed, Summary: "no such file"}
+	wait := chat.Event{Type: chat.EventHelperToolWait, ID: "a", ActionID: 41, Message: chat.ToolWaitMessage}
+	end := chat.Event{Type: chat.EventHelperEnd, Status: chat.HelperDone, Summary: "found it"}
+	for name, tc := range map[string]struct {
+		before []chat.Event
+		late   chat.Event
+		check  func(*testing.T, HelperPage)
+	}{
+		"the task after the first line": {[]chat.Event{first}, start, func(t *testing.T, p HelperPage) {
+			assert.Equal(t, "the task", p.Task)
+		}},
+		"a start after its end": {[]chat.Event{first, start, toolEnd}, tool, func(t *testing.T, p HelperPage) {
+			require.Len(t, p.Events, 1)
+			assert.Equal(t, "Read", p.Events[0].Name)
+			assert.JSONEq(t, `{"file_path":"a.go"}`, string(p.Events[0].Args))
+		}},
+		"a start after its wait": {[]chat.Event{first, start, wait}, tool, func(t *testing.T, p HelperPage) {
+			require.Len(t, p.Events, 1)
+			assert.Equal(t, "Read", p.Events[0].Name)
+		}},
+		"a result after the helper's end": {[]chat.Event{first, start, tool, end}, toolFailed, func(t *testing.T, p HelperPage) {
+			require.Len(t, p.Events, 1)
+			require.NotNil(t, p.Events[0].OK)
+			assert.Equal(t, "no such file", p.Events[0].Summary)
+		}},
+		"a result after the helper's end, its start lost": {[]chat.Event{first, start, wait, end}, toolEnd, func(t *testing.T, p HelperPage) {
+			require.Len(t, p.Events, 1)
+			assert.Equal(t, "read", p.Events[0].Summary)
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := openDB(t)
+			conv := newConversation(t, d)
+			store := chatstore.New(d, db.ChatLeaseHub, "h")
+			st, err := store.Start(context.Background(), chatstore.StartRequest{ConversationID: conv, Mode: chatstore.ModeSend, Text: "Look"})
+			require.NoError(t, err)
+			turn := store.Turn(st)
+			apply := func(ev chat.Event) {
+				ev.TurnID, ev.HelperID = st.TurnID, "h1"
+				require.NoError(t, turn.Apply(ev), ev.Type)
+			}
+			read := func() FeedHelper {
+				f, err := ReadFeed(context.Background(), d, conv, 0, time.Now(), nil)
+				require.NoError(t, err)
+				hs := f.Messages[len(f.Messages)-1].Helpers
+				require.Len(t, hs, 1)
+				return hs[0]
+			}
+			for _, ev := range tc.before {
+				apply(ev)
+			}
+			h := read()
+			held := readHelper(t, d, conv, h.ID, -1)
+			assert.Equal(t, h.Rev, read().Rev, "no write, no new rev")
+			apply(tc.late)
+			assert.NotEqual(t, h.Rev, read().Rev)
+			tc.check(t, readHelper(t, d, conv, h.ID, nextHelperRead(held)))
+			rev := read().Rev
+			apply(tc.late)
+			assert.Equal(t, rev, read().Rev, "a replay changes nothing")
+		})
+	}
+}
+
+// TestHelpers_RevOfAStaleHelperThatEnds: a helper shown as failed for want of
+// a live lease, then closed as failed for real, has a new error and result.
+func TestHelpers_RevOfAStaleHelperThatEnds(t *testing.T) {
+	d := openDB(t)
+	conv, msg := editAnswer(t, d, "partial")
+	helper := addHelper(t, d, msg, 0, "running")
+	rev := func() string { return editFeed(t, d, conv, editNow).Messages[0].Helpers[0].Rev }
+	shown := rev()
+	mustExec(t, d, `UPDATE chat_turn_helpers SET status = 'failed', error = ?, ended_at = 900 WHERE id = ?`, db.ChatStoppedReason, helper)
+	assert.Equal(t, shown, rev(), "stored as it was shown")
+	mustExec(t, d, `UPDATE chat_turn_helpers SET error = 'out of turns' WHERE id = ?`, helper)
+	failed := rev()
+	assert.NotEqual(t, shown, failed)
+	mustExec(t, d, `UPDATE chat_turn_helpers SET result = 'half of it' WHERE id = ?`, helper)
+	assert.NotEqual(t, failed, rev())
 }
