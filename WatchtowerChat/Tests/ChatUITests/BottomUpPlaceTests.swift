@@ -61,12 +61,12 @@ final class BottomUpPlaceTests: XCTestCase {
     /// An animated jump goes on for some turns: growth in that time does not hold the feed back.
     func testGrowthDuringAnAnimatedJumpDoesNotMoveTheFeed() {
         let (place, _) = open()
-        place.willJump(toEnd: true, lasting: 0.3)
+        place.willJump(toEnd: true, lasting: 1.5)
         turn()
         place.itemMoved(id, to: frame(520))
         turn()
         XCTAssertEqual(place.offset, 480)
-        turn(0.4)
+        turn(1.7)
         place.itemMoved(id, to: frame(560))
         turn()
         XCTAssertEqual(place.offset, 520, "the jump is over")
@@ -92,11 +92,11 @@ final class BottomUpPlaceTests: XCTestCase {
     func testAnItemBeforeTheStartIsPutRightOnceTheJumpIsOver() throws {
         let (place, _) = open()
         try layOutFromTheEnd(place, itemAt: 620)
-        place.willJump(toEnd: true, lasting: 0.2)
+        place.willJump(toEnd: true, lasting: 1.5)
         place.itemAppeared(UUID(), frame: frame(-120))
         turn()
         XCTAssertEqual(place.offset, 480, "still jumping")
-        turn(0.4)
+        turn(1.7)
         XCTAssertEqual(place.offset, 600)
     }
 
@@ -154,6 +154,7 @@ final class BottomUpPlaceTests: XCTestCase {
     /// A jump that ended at the newest end stays there, whatever was on screen on the way.
     func testAJumpToTheEndStaysAtTheEnd() throws {
         let (place, _) = open()
+        place.landing = 5
         place.willJump(toEnd: true)
         place.scroll?.contentView.scroll(to: .zero)
         turn()
@@ -169,6 +170,15 @@ final class BottomUpPlaceTests: XCTestCase {
         }
         turn()
         XCTAssertEqual(place.offset, 0)
+    }
+
+    /// Text still laid out from the far end has its old place until a later step of the walk lays it out anew.
+    func testTextThatMovesLaterOnTheWalkIsHeld() throws {
+        let (place, _) = open()
+        try when(place, isAt: 300) { place.itemMoved(self.id, to: self.frame(620)) }
+        place.itemAppeared(UUID(), frame: frame(-120))
+        turn()
+        XCTAssertEqual(place.offset, 600)
     }
 
     /// A jump to a message that ran out of room on the way holds that message, not the newest end.
@@ -247,7 +257,7 @@ final class BottomUpPlaceTests: XCTestCase {
     func testALaterJumpOutlastsTheFirst() {
         let (place, _) = open()
         place.willJump(toEnd: true)
-        place.willJump(toEnd: true, lasting: 0.3)
+        place.willJump(toEnd: true, lasting: 5)
         turn()
         place.itemMoved(id, to: frame(600))
         turn()
@@ -275,7 +285,7 @@ final class BottomUpPlaceTests: XCTestCase {
         try when(place, isAt: 581) {
             content.onLayout = {
                 jumped = true
-                place.willJump(toEnd: true, lasting: 0.3)
+                place.willJump(toEnd: true, lasting: 5)
                 place.scroll?.contentView.scroll(to: .zero)
             }
             content.needsLayout = true

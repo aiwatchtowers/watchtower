@@ -97,6 +97,8 @@ final class BottomUpPlace {
         var target: CGFloat
         /// The lazy stack moved the offset, and it was put right.
         var putRight = false
+        /// A jump to the newest end landed short of it.
+        var lands = false
     }
 
     /// How far layout changes below the reader have moved the offset in all; the reader's scrolling is not in it.
@@ -109,11 +111,16 @@ final class BottomUpPlace {
     private var isJumping = false
     private var jumps = 0
     private var isLayingOutAgain = false
-    /// The reader scrolled, or a jump went to a message, since the feed opened or last rested at its newest end. At that end it tells one who
-    /// ran out of room on the way there, and whose text is held, from a feed that stays at the end.
+    /// The reader scrolled, or a jump went to a message, since the feed opened or last rested at its newest end. At
+    /// that end it tells one who ran out of room on the way there, and whose text is held, from a feed that stays.
     private var isScrolled = false
-    /// SwiftUI may land a jump some layouts after it was asked to: what moves the feed until then is not the reader.
+    /// SwiftUI may land a jump some layouts after it was asked to: what moves the feed until then is not the reader,
+    /// unless it is their finger.
     private var landsBy = Date.distantPast
+    /// A jump to the newest end is under way or has just ended, and the reader did not take the feed over.
+    private var isLanding = false
+    /// How long that may take.
+    var landing: TimeInterval = 0.3
     /// How many view heights of rows `layOutAgain` goes through at most, a bound on the time it takes.
     private static let walk = 200
     private var afterPass: (() -> Void)?
@@ -246,7 +253,7 @@ final class BottomUpPlace {
     private func closePass() {
         // The item held last may have gone since.
         follow()
-        let moved = pass.map { $0.target != $0.before.offset || ($0.putRight && $0.target > 1) } ?? false
+        let moved = pass.map { $0.lands || $0.target != $0.before.offset || ($0.putRight && $0.target > 1) } ?? false
         pass = nil
         if moved { showOffset() }
         rest()
@@ -379,11 +386,16 @@ final class BottomUpPlace {
         pass = nil
         isJumping = true
         isScrolled = !toEnd
-        landsBy = Date().addingTimeInterval(seconds + 0.3)
+        isLanding = toEnd
+        landsBy = Date().addingTimeInterval(seconds + landing)
         jumps += 1
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self, jumps] in
             guard let self, self.jumps == jumps else { return }
             isJumping = false
+            yieldToReader()
+            // A busy main thread may have come here late.
+            if landsBy > .distantPast { landsBy = max(landsBy, Date().addingTimeInterval(landing)) }
+            landAtEnd()
             if isScrolledByReader { putStartRight() } else { layOutAgain() }
             rest()
         }
@@ -392,10 +404,36 @@ final class BottomUpPlace {
     /// A move inside a pass is the lazy stack's: the reader's scrolling comes in a later turn, and a jump is announced.
     private func offsetChanged() {
         defer { checkReturn() }
+        yieldToReader()
+        landAtEnd()
         if pass == nil, !isMoving, !isJumping { scrolled() }
         guard !isMoving, let pass, let offset, abs(offset - pass.target) > 0.5 else { return }
         self.pass?.putRight = true
         move(to: pass.target)
+    }
+
+    /// On the iPhone SwiftUI, with rows never drawn on the way, may leave a jump to the newest end short of it, where the
+    /// newest row is not even laid out. The Mac does not, and cannot tell its reader's scrolling from that.
+    private func landAtEnd() {
+        #if !os(macOS)
+        guard isLanding, !isJumping, !isMoving, Date() < landsBy, let offset, offset > 1 else { return }
+        if pass == nil { DispatchQueue.main.async { [weak self] in self?.closePass() } }
+        pass = Pass(before: placeNow(at: 0), target: 0, lands: true)
+        move(to: 0)
+        #endif
+    }
+
+    /// The reader's finger ends a jump to the newest end, and the pass that takes the feed there. Momentum ends it only
+    /// once the jump is over: what is left from before the jump is not the reader's answer to it.
+    private func yieldToReader() {
+        #if !os(macOS)
+        guard isLanding, !isMoving, let scroll, scroll.isTracking || scroll.isDragging || (!isJumping && isScrolledByReader)
+        else { return }
+        isLanding = false
+        landsBy = .distantPast
+        if pass?.lands == true { pass = nil }
+        if let offset, offset > 1 { isScrolled = true }
+        #endif
     }
 
     private func scrolled() {
@@ -407,8 +445,9 @@ final class BottomUpPlace {
     /// still come before the start, and the text is held then. What is under way at that time calls this when done.
     private func rest() {
         guard isScrolled, let offset, offset <= 1 else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + max(0.1, landsBy.timeIntervalSinceNow)) { [weak self] in
-            guard let self, let offset = self.offset, offset <= 1, !isLayingOutAgain, !isJumping else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(0.1, landsBy.timeIntervalSinceNow)) { [weak self, jumps] in
+            // A jump since then rests on its own.
+            guard let self, self.jumps == jumps, let offset = self.offset, offset <= 1, !isLayingOutAgain, !isJumping else { return }
             isScrolled = false
         }
     }

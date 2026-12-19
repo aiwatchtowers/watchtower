@@ -53,6 +53,14 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
         }
     }
 
+    /// Runs the main queue up to here: a pass the last turn opened is over, and the next step is not taken for a move
+    /// of the lazy stack's in it.
+    private func endPass() {
+        var isOver = false
+        DispatchQueue.main.async { isOver = true }
+        while !isOver { RunLoop.main.run(mode: .default, before: .distantPast) }
+    }
+
     /// A feed on screen in a window of its own, closed by the test's teardown.
     private func open(_ source: Source) throws -> UIScrollView { try open(Feed(source: source)) }
 
@@ -242,6 +250,9 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
             source.messages = base
             let scroll = try open(Chat(source: source))
             source.messages = base + [Self.message(81, lines: 6)]
+            // The reader starts once the jump to that message has landed: no finger tells this scrolling from SwiftUI's.
+            let landed = Date().addingTimeInterval(0.5)
+            while Date() < landed { turn(1) }
             turn()
             let height = scroll.bounds.height
             scrollUp(scroll, to: height * screens)
@@ -284,6 +295,7 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
                 let by = min(60, offset)
                 scroll.contentOffset.y = offset - by
                 turn(3)
+                endPass()
                 let middle = before.filter { $0.value.minY > 100 && $0.value.minY < scroll.bounds.height - 200 }
                 for (id, frame) in middle {
                     XCTAssertEqual(source.drawn[id]?.minY ?? .infinity, frame.minY - by, accuracy: 3,
@@ -305,6 +317,13 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
     private final class HeldScroll: UIScrollView {
         var isHeld = false
         override var isDragging: Bool { isHeld }
+        /// Where the feed was at each of its layouts.
+        var laidOutAt: [CGFloat] = []
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            laidOutAt.append(contentOffset.y)
+        }
     }
 
     /// Rows before the start wait until the reader lets go: their finger would go on from where it was.
@@ -343,6 +362,111 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
         scroll.isHeld = false
         RunLoop.main.run(until: Date().addingTimeInterval(0.3))
         XCTAssertEqual(scroll.contentOffset.y, 600, "jumps: \(jumps)")
+    }
+
+    /// SwiftUI may land a jump to the newest end short of it, some layouts later, and leave it there.
+    func testAJumpThatLandsShortOfTheEndIsTakenThere() throws {
+        let host = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: host)
+        window.isHidden = false
+        defer { window.isHidden = true }
+        for (toEnd, isHeld, later) in [(true, false, true), (true, false, false), (true, true, true), (false, false, true)] {
+            let name = "to the end: \(toEnd), held: \(isHeld), later: \(later)"
+            let scroll = HeldScroll(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
+            scroll.contentSize = CGSize(width: 100, height: 3_000)
+            window.addSubview(scroll)
+            scroll.contentOffset.y = 480
+            let place = BottomUpPlace()
+            place.scroll = scroll
+            place.landing = 5
+            place.itemAppeared(UUID(), frame: CGRect(x: 0, y: 500, width: 100, height: 50), name: "reading")
+            place.willJump(toEnd: toEnd)
+            scroll.contentOffset.y = later ? 0 : 649
+            if later {
+                turn()
+                scroll.isHeld = isHeld
+                scroll.contentOffset.y = 649
+                scroll.isHeld = false
+            }
+            turn()
+            XCTAssertEqual(scroll.contentOffset.y, toEnd && !isHeld ? 0 : 649, name)
+            // One point away and back: SwiftUI lays out the newest rows for a move it is shown.
+            XCTAssertEqual(scroll.laidOutAt.contains(1), toEnd && !isHeld, name)
+            // A reader who took over keeps the feed from then on.
+            scroll.contentOffset.y = 700
+            turn()
+            XCTAssertEqual(scroll.contentOffset.y, toEnd && !isHeld ? 0 : 700, name)
+        }
+    }
+
+    private func jumpingFeed() throws -> (UIWindow, HeldScroll, BottomUpPlace) {
+        let host = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: host)
+        window.isHidden = false
+        let scroll = HeldScroll(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
+        scroll.contentSize = CGSize(width: 100, height: 3_000)
+        window.addSubview(scroll)
+        let place = BottomUpPlace()
+        place.scroll = scroll
+        place.itemAppeared(UUID(), frame: CGRect(x: 0, y: 500, width: 100, height: 50), name: "reading")
+        return (window, scroll, place)
+    }
+
+    /// A reader who moved the feed during a jump to the newest end, and let go before it was over, keeps their place.
+    func testAFingerDuringAJumpToTheEndEndsIt() throws {
+        let (window, scroll, place) = try jumpingFeed()
+        defer { window.isHidden = true }
+        place.landing = 5
+        scroll.contentOffset.y = 480
+        place.willJump(toEnd: true, lasting: 0.5)
+        scroll.isHeld = true
+        scroll.contentOffset.y = 120
+        scroll.isHeld = false
+        RunLoop.main.run(until: Date().addingTimeInterval(1))
+        XCTAssertEqual(scroll.contentOffset.y, 120)
+    }
+
+    /// The feed was just taken to the newest end, and the reader moves it before that layout pass is over.
+    func testAFingerRightAfterALandingMovesTheFeed() throws {
+        let (window, scroll, place) = try jumpingFeed()
+        defer { window.isHidden = true }
+        place.landing = 5
+        place.willJump(toEnd: true)
+        turn()
+        scroll.contentOffset.y = 649
+        XCTAssertEqual(scroll.contentOffset.y, 0)
+        scroll.isHeld = true
+        scroll.contentOffset.y = 120
+        scroll.isHeld = false
+        turn()
+        XCTAssertEqual(scroll.contentOffset.y, 120)
+    }
+
+    /// A feed about to rest at its newest end goes to a message instead, where SwiftUI lands it some layouts later.
+    func testAJumpToAMessageFromTheNewestEndIsNotTakenBack() throws {
+        let (window, scroll, place) = try jumpingFeed()
+        defer { window.isHidden = true }
+        place.landing = 0
+        scroll.contentOffset.y = 60
+        scroll.contentOffset.y = 0
+        place.landing = 5
+        place.willJump(toEnd: false)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+        scroll.contentOffset.y = 649
+        turn()
+        XCTAssertEqual(scroll.contentOffset.y, 649)
+    }
+
+    /// The time SwiftUI has to land a jump starts once the jump is over, however late a busy main thread gets to that.
+    func testAJumpThatEndsLateIsStillTakenToTheEnd() throws {
+        let (window, scroll, place) = try jumpingFeed()
+        defer { window.isHidden = true }
+        scroll.contentOffset.y = 480
+        place.willJump(toEnd: true)
+        scroll.contentOffset.y = 649
+        Thread.sleep(forTimeInterval: place.landing + 0.2)
+        turn()
+        XCTAssertEqual(scroll.contentOffset.y, 0)
     }
 
     /// A reader who got to the newest end and only later let go rests there too, and the feed stays at that end.
@@ -400,6 +524,7 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
                 let by = min(60, offset)
                 scroll.contentOffset.y = offset - by
                 turn(3)
+                endPass()
                 for (id, frame) in before where frame.minY > 100 && frame.minY < scroll.bounds.height - 200 {
                     XCTAssertEqual(source.frames[id]?.minY ?? .infinity, frame.minY - by, accuracy: 3,
                                    "card \(card), step \(steps) from \(offset): entry \(id)")
