@@ -165,6 +165,52 @@ func TestFeed_InterruptedEdit(t *testing.T) {
 	}
 }
 
+// TestFeed_InterruptedEditPart: the approval part says it too, on the newest
+// page and on an older one, which has no flat actions: there the part is the
+// only place the card reads.
+func TestFeed_InterruptedEditPart(t *testing.T) {
+	for name, tc := range map[string]struct {
+		status string
+		age    time.Duration
+		want   bool
+		tail   string
+	}{
+		"executing, 10 min": {"executing", 10 * time.Minute, true, " — interrupted"},
+		"approved, 10 min":  {"approved", 10 * time.Minute, true, " — interrupted"},
+		"9 min 59 s":        {"executing", 10*time.Minute - time.Second, false, " — executing"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := openDB(t)
+			conv, msg := editAnswer(t, d, "complete")
+			decided := editNow.Add(-tc.age)
+			addEditRow(t, d, conv, "artifact_edit", tc.status, decided, decided)
+			check := func(f Feed) {
+				t.Helper()
+				require.Len(t, f.Messages, 1)
+				var part *Part
+				for i := range f.Messages[0].Parts {
+					if f.Messages[0].Parts[i].Kind == PartApproval {
+						part = &f.Messages[0].Parts[i]
+					}
+				}
+				require.NotNil(t, part)
+				assert.Equal(t, tc.want, strings.Contains(string(part.Payload), `"interrupted":true`))
+				assert.Equal(t, tc.want, strings.Contains(string(part.Payload), "interrupted"), "only when true")
+				assert.True(t, strings.HasSuffix(part.Fallback.Text, tc.tail), part.Fallback.Text)
+			}
+			check(editFeed(t, d, conv, editNow))
+
+			next := mustExec(t, d, `INSERT INTO chat_messages (conversation_id, parent_id, role, text, created_at, turn_id)
+				VALUES (?, ?, 'user', 'thanks', 2, 't2')`, conv, msg)
+			mustExec(t, d, `UPDATE chat_conversations SET active_leaf_message_id = ? WHERE id = ?`, next, conv)
+			page, err := ReadFeed(context.Background(), d, conv, next, editNow, nil)
+			require.NoError(t, err)
+			assert.Empty(t, page.Actions)
+			check(page)
+		})
+	}
+}
+
 // editRig is an engine whose reads go through their own handle, so a test
 // can close it and see whether a check reads; its ticker is kept off, the
 // test calls checkEditRows itself.
