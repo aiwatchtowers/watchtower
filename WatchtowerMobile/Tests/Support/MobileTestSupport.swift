@@ -166,43 +166,29 @@ extension XCTestCase {
         await clock.untilParked()
     }
 
-    /// `poll`, bounded, so a condition that never holds fails the test instead of hanging it. Two phases:
-    /// up to `maxYields` plain yields (the fast path: main-actor work lands within a few), then up to
-    /// `maxSleeps` real `sleepStep` sleeps, which give the cooperative pool and the background threads actual
-    /// time (work that runs off the main actor does not advance with yields: on a slow or paused CI machine
-    /// 100,000 of them ran out while the work was only slow). The second phase counts sleeps, not elapsed
-    /// time, so one long pause of the process costs one sleep and cannot use the budget up. A condition that
-    /// never holds takes about `maxSleeps * sleepStep` plus the sleeps' overshoot.
+    /// `poll`, bounded, so a condition that never holds fails the test instead of hanging it: `awaitBounded`
+    /// on the main actor, then `XCTFail(message)` and a thrown `CancellationError` when it ran out.
     @MainActor
     func pollBounded(
         _ condition: () -> Bool,
         _ message: @autoclosure () -> String = "condition not met",
         maxYields: Int = 100_000,
-        maxSleeps: Int = 3_000,
-        sleepStep: Duration = .milliseconds(10),
+        maxSleeps: Int = pollMaxSleeps,
+        sleep: () async -> Void = pollSleepStep,
         file: StaticString = #filePath,
         line: UInt = #line
     ) async throws {
-        for _ in 0..<maxYields {
-            if condition() { return }
-            await Task.yield()
-        }
-        for _ in 0..<maxSleeps {
-            if condition() { return }
-            try? await Task.sleep(for: sleepStep)
-        }
-        if !condition() {
-            XCTFail(message(), file: file, line: line)
-            throw CancellationError()
-        }
+        if await awaitBounded(maxYields: maxYields, maxSleeps: maxSleeps, sleep: sleep, until: condition) { return }
+        XCTFail(message(), file: file, line: line)
+        throw CancellationError()
     }
 
     /// Yields the main actor until `condition` holds: the environment's
     /// bootstrap and the observations deliver asynchronously (main-queue
     /// jobs queued before each yield run first), so tests must yield to let
-    /// them land. No wall-clock cap: a condition that never holds hangs the
-    /// run until the CI step's timeout (the phone suite has no per-test
-    /// watchdog). `message`, `file` and `line` are unused, kept so the call
+    /// them land. No cap of its own: a condition that never holds hangs the
+    /// test until `make mobile-test`'s per-test limit (`MOBILE_TEST_LIMIT`)
+    /// fails it, and a run without that limit until the CI step's timeout. `message`, `file` and `line` are unused, kept so the call
     /// sites still name what they wait for.
     @MainActor
     func poll(
@@ -672,4 +658,40 @@ struct NoSocketDialer: RelaySocketDialer {
     func dial(_ url: URL, headers: [String: String]) async throws -> any RelaySocket {
         throw URLError(.cannotConnectToHost)
     }
+}
+
+/// The sleeping phase's step, and how many of them `awaitBounded` takes by default. With the 100,000 yields
+/// before them (about 1.6 s on an idle machine) a condition that never holds gives up after about 15 s plus the
+/// sleeps' overshoot (measured: 18 s with 12 ms per step). `make mobile-test` fails a test at 120 s
+/// (`MOBILE_TEST_LIMIT`), so the budget stays under it on a machine four times slower (about 80 s), where the
+/// wait is also four times as patient in real time.
+let pollMaxSleeps = 1_500
+
+func pollSleepStep() async {
+    try? await Task.sleep(for: .milliseconds(10))
+}
+
+/// Waits until `condition` holds, bounded; false when it ran out. Two phases: up to `maxYields` plain yields (the
+/// fast path: work on the same actor lands within a few), then up to `maxSleeps` calls of `sleep` (by default
+/// 10 ms of real time), which give the cooperative pool and the background threads actual time: work that runs
+/// off the actor does not advance with yields, and on a slow or paused CI machine 100,000 of them ran out while
+/// the work was only slow. The second phase counts sleeps, not elapsed time, so one long pause of the process costs
+/// one step and cannot use the budget up. The condition runs on the caller's actor and is looked at once more
+/// after the last sleep. For a transport fake or another place off the main actor; tests use `pollBounded`.
+func awaitBounded(
+    maxYields: Int = 100_000,
+    maxSleeps: Int = pollMaxSleeps,
+    sleep: () async -> Void = pollSleepStep,
+    isolation: isolated (any Actor)? = #isolation,
+    until condition: () -> Bool
+) async -> Bool {
+    for _ in 0..<maxYields {
+        if condition() { return true }
+        await Task.yield()
+    }
+    for _ in 0..<maxSleeps {
+        if condition() { return true }
+        await sleep()
+    }
+    return condition()
 }
