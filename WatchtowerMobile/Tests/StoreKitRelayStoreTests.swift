@@ -41,24 +41,35 @@ final class StoreKitRelayStoreTests: XCTestCase {
     }
 
     /// Buys a subscription that is the only transaction in the store. `clearTransactions()` returns before storekitd is
-    /// done: a renewal of the last test can still be there, or land, when this test buys. The buy then answers with that
-    /// renewal; or a forced renewal makes nothing and the late clear removes the old one, so its event never comes; or
-    /// the late clear removes the new purchase.
-    /// Transaction ids start over after a clear, so the old renewal cannot be told by its id.
+    /// done, and a transaction of the last test can even land after the store read as empty. The buy then answers with
+    /// that old transaction, or the late clear removes the new one, or a forced renewal makes nothing and no event
+    /// comes. Ids start over after a clear, so the account token tells the new purchase from an old one. The second
+    /// look catches a clear that lands right after the buy; it narrows that window and cannot close it.
     private func newSubscription(accountToken: UUID = UUID()) async throws -> RelayTransaction {
-        for _ in 0..<10 {
-            guard case .purchased(let bought) = try await store.purchase(accountToken: accountToken) else {
-                throw NoNewSubscription()
+        let deadline = Date().addingTimeInterval(60)
+        while true {
+            let result = try await store.purchase(accountToken: accountToken)
+            guard case .purchased(let bought) = result else { throw NoNewSubscription(reason: "the buy answered \(result)") }
+            if bought.appAccountToken == accountToken, !bought.isRenewal, isAlone(bought) {
+                try await Task.sleep(for: .milliseconds(200))
+                if isAlone(bought) { return bought }
             }
-            if !bought.isRenewal, session.allTransactions().map({ UInt64($0.identifier) }) == [bought.id] { return bought }
+            guard Date() < deadline else {
+                let held = session.allTransactions().map(\.identifier)
+                throw NoNewSubscription(
+                    reason: "bought \(bought.id), renewal \(bought.isRenewal), own token \(bought.appAccountToken == accountToken), store \(held)"
+                )
+            }
             session.clearTransactions()
             try await Task.sleep(for: .milliseconds(200))
         }
-        throw NoNewSubscription()
     }
 
-    /// No purchase, or the last test's transactions stayed in the store.
-    private struct NoNewSubscription: Error {}
+    private func isAlone(_ bought: RelayTransaction) -> Bool {
+        session.allTransactions().map { UInt64($0.identifier) } == [bought.id]
+    }
+
+    private struct NoNewSubscription: Error { let reason: String }
 
     /// `Transaction.updates` can hand back the purchase itself first: reads on to the event a test is about.
     private static func next(
