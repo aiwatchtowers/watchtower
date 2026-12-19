@@ -122,7 +122,7 @@ final class ChatFeedNewestRowTests: XCTestCase {
     private static func messages(_ ids: ClosedRange<Int64>) -> [ChatFeed.Message] {
         ids.map { id in
             guard !id.isMultiple(of: 2) else { return ChatUIFixtures.message(id, role: "user", text: "Question \(id)") }
-            let blocks = id % 11 == 0 ? 61 : Int(id % 7) + 1
+            let blocks = id.isMultiple(of: 11) ? 61 : Int(id % 7) + 1
             let block = "Some **bold** text and `code` here, long enough to wrap around.\n\n- item one\n- item two\n\n"
             return ChatUIFixtures.message(id, role: "assistant",
                                           text: "## Answer \(id)\n\n" + String(repeating: block, count: blocks))

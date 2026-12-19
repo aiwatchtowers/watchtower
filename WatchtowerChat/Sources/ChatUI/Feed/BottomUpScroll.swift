@@ -14,8 +14,12 @@ public struct BottomUpScroll<Content: View>: View {
     let content: () -> Content
     @State private var place = BottomUpPlace()
 
-    public init(endID: String = "bottom-up-scroll-end", shortAtBottom: Bool = true,
-                scrollSpace: String = "bottom-up-scroll", @ViewBuilder content: @escaping () -> Content) {
+    public init(
+        endID: String = "bottom-up-scroll-end",
+        shortAtBottom: Bool = true,
+        scrollSpace: String = "bottom-up-scroll",
+        @ViewBuilder content: @escaping () -> Content
+    ) {
         self.endID = endID
         self.shortAtBottom = shortAtBottom
         self.scrollSpace = scrollSpace
