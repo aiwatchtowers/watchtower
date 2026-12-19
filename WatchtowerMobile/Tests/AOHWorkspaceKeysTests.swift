@@ -239,6 +239,37 @@ final class AOHWorkspaceKeysTests: XCTestCase {
         let sent = try XCTUnwrap(fixture.host.store.pendingActions().first { $0.action.kind == .inboxAct })
         fixture.host.inbox.transport.settle(actionID: sent.id, .applied(result: nil))
         try await poll({ fixture.tower.inbox.actions.isEmpty }, "the refusal left the tower's row")
+        XCTAssertNil(fixture.host.inbox.notice, "applied, so nothing says it was not")
+    }
+
+    /// The Mac came back while the resend ran: the holder refuses it `not_holder` too, and the tower, on screen again,
+    /// keeps its row with the refusal and Retry. The press never disappears.
+    func testAQueuedPressBothHubsRefusedStaysOnTheTower() async throws {
+        let fixture = try await workspace()
+        fixture.lease(holder: AOHWorkspaceFixture.piHost, lastWriter: AOHWorkspaceFixture.piHost)
+        await fixture.env.refreshWorkspace()
+        fixture.host.inbox.apply(DemoSeed.Inbox.feed(now: Date()))
+        fixture.tower.inbox.receive(InboxReplicaSnapshot(actions: [try refusedRow(at: fixture.now)]))
+        try await pollBounded({ self.queuedInboxActs(fixture.host) == 1 }, "sent to the holder")
+        let sent = try XCTUnwrap(fixture.host.store.pendingActions().first { $0.action.kind == .inboxAct })
+
+        fixture.lease(holder: AOHWorkspaceFixture.towerHost, lastWriter: AOHWorkspaceFixture.towerHost)
+        await fixture.env.refreshWorkspace()
+        XCTAssertEqual(fixture.env.inboxSession.hubID, AOHWorkspaceFixture.tower)
+        let row = InboxPress.row(of: request)
+        // The pending row reads busy over any answer: seen, then gone with the refusal, as in the relaunch test below.
+        try await pollBounded({ fixture.host.inbox.actions.contains { $0.id == sent.id } }, "the holder's row shows it")
+        fixture.host.inbox.transport.settle(actionID: sent.id, .refused(code: .notHolder, sentence: "Another host holds the workspace."))
+        _ = try fixture.host.store.dismissAction(id: sent.id)
+        try await pollBounded({
+            if case .refused? = fixture.host.inbox.rowState(row) { return true }
+            return false
+        }, "the holder answered")
+        for _ in 0 ..< 20 { await Task.yield() }
+        XCTAssertEqual(fixture.tower.inbox.actions.map(\.id), ["act-queued"])
+        guard case .refused? = fixture.tower.inbox.rowState(row) else {
+            return XCTFail("the Inbox on screen shows the refusal with Retry")
+        }
     }
 
     /// Killed after the holder applied the resend but before the tower's refused row was dismissed: on relaunch the
