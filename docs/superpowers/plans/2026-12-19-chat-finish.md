@@ -12,6 +12,8 @@
 
 **Board:** #3245. **Umbrella:** `feature/chat-finish`. Merge `origin/main` into it before Task 1. Each task runs in its own worktree and branch off the umbrella and is merged into it locally. One pull request, umbrella → `main`.
 
+**Not in this plan:** repeating a browser task, by hand or on a schedule. The approved design leaves it to stage 2 (#3247), which gets its own spec. In stage 1 the owner starts a browser task by asking for it in the chat; the browser itself comes with #3215.
+
 ## Global Constraints
 
 - The repository is public: every fixture, golden and screenshot is synthetic (`acme`, `example.com`). The recorded Claude stream of Task 8 is scrubbed by hand and read in full before the commit.
@@ -38,10 +40,13 @@
 
 ## Corrections to the spec
 
-Found while reading the code for this plan. Neither changes what the owner sees.
+Found while reading the code for this plan. None changes what the owner sees, except the separator in the last one.
 
 - **§8 names `ChatListSections` for the Waiting section. The Mac's panel does not use it**; it uses `ChatHistoryGrouping` in `WatchtowerCore`. The new kind goes there. `ChatListSections`, which only the phone uses, is not touched, so no `showsWaiting` argument is needed. P-T1 goes to `ChatHistoryGroupingTests`.
 - **§2 says the "Interrupted" state is worked out on read.** The feed's action has no time in it, so Go works it out and sends `interrupted` (Task 4).
+
+- **§3 says `get_chat_artifact`'s description names `artifact_edit`. Its text today orders a full rewrite, and all chats share it**, also those without `artifact_edit`. Task 5 replaces that sentence with one that is true in both.
+- **The browser line: the mockup has "flights.example.com — reading the results", spec §9 has "<site> · <action>".** The spec wins: `·` is the separator the app's other lines use. Site = the full host. Action = the text #3215 publishes, unchanged.
 
 ## Tasks, dependencies and lanes
 
@@ -98,11 +103,12 @@ Lanes that may run together: {1 → 3 → 4 → 7 → 8}, {2 after 1}, {5 after 
   - `TestArtifactEditTrigger`: for `applied`, `failed` and `rejected` the row's `args_json` equals `{"key":"q4","base_version":3,"edit_count":2}`; for `approved` it is untouched; another tool's row is untouched; invalid JSON in `args_json` does not fail the update; a second status change keeps `edit_count` 2.
   - `TestAgent05_ScrubStrandedArtifactEditKeepsStatus`: rows in `approved` and `executing` at 9 min 59 s keep the text, at 10 min lose it, and `status` is the same; age counts from `decided_at`, else `created_at`; another tool's row is untouched; a second run changes 0 rows.
   - `TestCurrentChatArtifact_Branches` in `internal/tools` (list, get) and `internal/chatengine` (feed): after a regenerated answer the older sibling's version is shown when the leaf is on it.
+  - `TestListChatArtifacts_DescriptionMatchesScope` (`internal/tools`): the description has "current version" and not "every branch".
   - `TestFinalize_DoesNotReplaceCommentedOrKeptVersion` (`internal/chatstore`): a full text at the end of the answer makes the next version when the answer's own version is commented on or kept, and replaces it in place otherwise, with `edit_passages` and `edit_request` NULL.
   - A daemon test: `phaseApprovalSweep` scrubs a stranded row, and an error of the scrub does not stop `CloseStaleAgentActions`.
 - [ ] **Step 3: Run them.** `go test ./internal/db ./internal/daemon ./internal/tools ./internal/chatengine ./internal/chatstore` — expected: FAIL, undefined names.
 - [ ] **Step 4: Write the migration** exactly as in spec §2 "Migration A", Down included. `updated_at` in the trust row takes the form of the earlier seed rows of `tool_trust`.
-- [ ] **Step 5: Implement the functions** and move the readers: `list_chat_artifacts`, `get_chat_artifact` without a version, `missingArtifact`, `chatFeedArtifactsTx`, `saveArtifactVersionTx`. `get_chat_artifact` with a version keeps reading any branch. The scrub is one `UPDATE` with the same `json_object` as the trigger and a `WHERE` that skips rows without `$.edits`.
+- [ ] **Step 5: Implement the functions** and move the readers: `list_chat_artifacts`, `get_chat_artifact` without a version, `missingArtifact`, `chatFeedArtifactsTx`, `saveArtifactVersionTx`. `get_chat_artifact` with a version keeps reading any branch. In the description of `list_chat_artifacts`, "made in this chat — every branch of it — the latest version of each" becomes "made in this chat, as the answers now shown have them: the current version of each"; in `get_chat_artifact`, "the latest version" becomes "the current version". The comments above both functions follow. The scrub is one `UPDATE` with the same `json_object` as the trigger and a `WHERE` that skips rows without `$.edits`.
 - [ ] **Step 6: Update goldens** — `go test ./internal/db/ -run 'TestSchemaGolden|TestDesktopTestSchema' -update`; add each new function to the LIVE-01 list with its reason.
 - [ ] **Step 7: Run** the command of Step 3 plus `./internal/kb` — expected: PASS. `make lint-diff` clean.
 - [ ] **Step 8: Commit** `feat(chat): an artifact's current version follows the visible branch`.
@@ -228,9 +234,10 @@ Lanes that may run together: {1 → 3 → 4 → 7 → 8}, {2 after 1}, {5 after 
   - `TestArtifactsContract_CanEdit`: it has `artifact_edit`, `get_chat_artifact`, the near-total rewrite rule and "never both for one key in one answer", and is under 4,500 characters.
   - `TestBuildSystemPrompt_ArtifactEditOnlyOnMain`: main with Watchtower tools → the edit text; main without tools, target, automation and tuning → today's text.
   - `TestBuildReplay_ArtifactVersionLines`: exactly `artifact "q4" is now at v5; read it with get_chat_artifact` when the history shows v4; none when it shows v5; 25 keys → the 20 newest; the result stays inside `ReplayCapChars`.
+  - `TestGetChatArtifact_DescriptionHasOneRule` (`internal/tools`): it has the new sentences, and "To revise it, emit it again in full" is gone.
   - `TestReplayFromDB_VersionOnBranch`: the number comes from the visible branch.
-- [ ] **Step 2: Run** `go test ./internal/chat` — expected: FAIL.
-- [ ] **Step 3: Implement.** `canEdit` is true when the surface is `main` and the prompt lists Watchtower tools. A test for each rule line is enough; keep the wording of spec §3 "Prompt". `get_chat_artifact`'s description gets the sentence "Read it before artifact_edit: its old_text must match this text exactly."
+- [ ] **Step 2: Run** `go test ./internal/chat ./internal/tools` — expected: FAIL.
+- [ ] **Step 3: Implement.** `canEdit` is true when the surface is `main` and the prompt lists Watchtower tools. A test for each rule line is enough; keep the wording of spec §3 "Prompt". In `get_chat_artifact`'s description the sentence "To revise it, emit it again in full with the same key and these attributes." is **replaced** by: "To change a part of it, use artifact_edit if you have that tool; its old_text must match this text exactly. Without that tool, or to rewrite nearly all of it, emit it again in full with the same key and these attributes." The description is one text for every chat, so it must be right with and without the tool.
 - [ ] **Step 4: Update** the two goldens on purpose and read their diff: only the artifact rule and the new tool may change.
 - [ ] **Step 5: Run** `go test ./internal/chat ./internal/tools ./docs/guide` — expected: PASS.
 - [ ] **Step 6: Commit** `feat(chat): the model edits artifacts by passages`.
@@ -524,7 +531,7 @@ Merge `origin/main` first and compare what merged with spec §9. If the Browser 
 - Consumes: the state #3215 publishes for a chat's browser (its type is written here when Task 15 starts).
 - Produces: `ChatLiveWork.snapshot(messages:running:browser:now:)`, where `browser: ChatBrowserActivity?` is `struct ChatBrowserActivity { site: String; action: String }`, made from that state by one adapter.
 
-- [ ] **Step 1: Failing tests** in `ChatLiveLineTests`: "example.com · Reading the page" while this chat's browser works; another chat's browser is not shown; a closed browser or a failed app part → the line without the site; only the host is shown, never the path or the query; no second Stop.
+- [ ] **Step 1: Failing tests** in `ChatLiveLineTests`: site `flights.example.com` and action `Reading the results` give "flights.example.com · Reading the results" while this chat's browser works, the action text unchanged; another chat's browser is not shown; a closed browser or a failed app part → the line without the site; only the host is shown, never the path or the query; no second Stop.
 - [ ] **Step 2: Run** `make test-swift FILTER=ChatLiveLineTests` — expected: FAIL. Implement. Run — expected: PASS.
 - [ ] **Step 3: Commit** `feat(desktop): the live line says what the browser does`.
 
