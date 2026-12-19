@@ -402,18 +402,22 @@ final class ChatFeedReaderPlaceTests: XCTestCase {
         settle()
         var steps = 0, compared = 0
         var following: [Bool] = []
-        feed.source.onFollowing = { [frames = feed.frames] follows in
-            following.append(follows)
-            let newest = frames.byID["m230"] ?? .null
-            if follows { XCTAssertTrue(newest.intersects(CGRect(x: 0, y: 0, width: 800, height: 600)), "follows with the newest row in view only") }
-        }
+        feed.source.onFollowing = { following.append($0) }
         while feed.fromEnd > 41, steps < 300 {
             let before = shown(feed, from: 50, to: 590)
             compared += before.count
+            let changes = following.count
             step(feed, up: -40)
             for (id, frame) in before {
                 XCTAssertEqual(feed.top(id) ?? .infinity, frame.minY - 40, accuracy: 2, "\(id) at step \(steps)")
             }
+            // After the step, not as following starts: the frames told here are still those from before it then.
+            if following.count > changes {
+                let newest = feed.top("m230") ?? .infinity
+                XCTAssertTrue((0..<600).contains(newest), "follows with the newest row in view only, not at \(newest)")
+            }
+            // A step of 40 from more than 41 ends short of the end: at the end, something pulled the feed there.
+            XCTAssertGreaterThan(feed.fromEnd, 0.5, "thrown to the end at step \(steps)")
             steps += 1
         }
         // None starts on screen while the long reply fills it, for a few steps.

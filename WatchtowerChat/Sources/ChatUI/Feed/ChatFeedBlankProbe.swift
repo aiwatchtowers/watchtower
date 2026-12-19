@@ -66,6 +66,8 @@ struct ChatFeedBlankProbe: ViewModifier {
     /// The conversation: the follow's id or the context's when the feed has one (Workchat's window and the phone's
     /// snapshots move their first message on every append), else the first message's id.
     let conversation: Int64?
+    /// The conversation the feed's items are drawn for (`ChatFeedContext.shownConversationID`).
+    let itemsConversation: Int64?
     let messageCount: Int
     let follows: Bool
     let anchorsBottom: Bool
@@ -83,7 +85,7 @@ struct ChatFeedBlankProbe: ViewModifier {
                     .onAppear { box.viewport = geo.frame(in: .global) }
                     .onChange(of: geo.frame(in: .global)) { _, frame in box.viewport = frame }
             })
-            .onPreferenceChange(ChatFeedItemFramesKey.self) { frames in box.items = frames }
+            .onPreferenceChange(ChatFeedItemFramesKey.self) { items in box.items = items.frames(of: itemsConversation) }
             .onChange(of: messageCount, initial: true) { _, count in box.messageCount = count }
             .onAppActivation { activations += 1 }
             .onDisappear { box.lastTrigger = nil }
@@ -129,22 +131,39 @@ struct ChatFeedBlankProbe: ViewModifier {
     }
 }
 
-/// The global frames of the feed's laid-out items, for `ChatFeedBlankProbe`.
+/// A laid-out item of the feed: its global frame, and the conversation it was drawn for.
+struct ChatFeedItem: Equatable {
+    var conversation: Int64?
+    var frame: CGRect
+}
+
+extension [ChatFeedItem] {
+    /// The frames of the items drawn for `conversation`. After a switch macOS 26 keeps some rows of the last
+    /// conversation in the lazy stack, hidden, and they go on publishing: a blank feed would pass for a full one.
+    func frames(of conversation: Int64?) -> [CGRect] {
+        compactMap { $0.conversation == conversation ? $0.frame : nil }
+    }
+}
+
+/// The feed's laid-out items, for `ChatFeedBlankProbe`.
 struct ChatFeedItemFramesKey: PreferenceKey {
-    static let defaultValue: [CGRect] = []
-    static func reduce(value: inout [CGRect], nextValue: () -> [CGRect]) {
+    static let defaultValue: [ChatFeedItem] = []
+    static func reduce(value: inout [ChatFeedItem], nextValue: () -> [ChatFeedItem]) {
         value.append(contentsOf: nextValue())
     }
 }
 
 /// Publishes an item's global frame, only inside a `ChatFeedView` (its rows also draw in panes with no probe).
 private struct ChatFeedItemFrame: ViewModifier {
+    /// Handed to the row, not read from the environment: that also changes for a row the stack has dropped.
+    let conversation: Int64?
     @Environment(\.chatFeedMeasuresItems) private var measures
 
     func body(content: Content) -> some View {
         if measures {
             content.background(GeometryReader { geo in
-                Color.clear.preference(key: ChatFeedItemFramesKey.self, value: [geo.frame(in: .global)])
+                Color.clear.preference(key: ChatFeedItemFramesKey.self,
+                                       value: [ChatFeedItem(conversation: conversation, frame: geo.frame(in: .global))])
             })
         } else {
             content
@@ -153,8 +172,8 @@ private struct ChatFeedItemFrame: ViewModifier {
 }
 
 extension View {
-    func chatFeedItemFrame() -> some View {
-        modifier(ChatFeedItemFrame())
+    func chatFeedItemFrame(of conversation: Int64?) -> some View {
+        modifier(ChatFeedItemFrame(conversation: conversation))
     }
 }
 

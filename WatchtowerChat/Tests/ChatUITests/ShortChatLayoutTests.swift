@@ -46,7 +46,7 @@ final class ShortChatLayoutTests: XCTestCase {
             .safeAreaInset(edge: .bottom, spacing: 0) { Color.clear.frame(height: source.composerHeight) }
             .onPreferenceChange(ChatFeedItemFramesKey.self) { frames in
                 log.passes += 1
-                log.items = frames
+                log.items = frames.map(\.frame)
             }
             .background(GeometryReader { geo in
                 Color.clear.onChange(of: geo.frame(in: .global), initial: true) { _, frame in log.viewport = frame }
@@ -82,7 +82,7 @@ final class ShortChatLayoutTests: XCTestCase {
                                 Text(message.text).frame(maxWidth: .infinity, alignment: .leading)
                             }
                         }
-                        .chatFeedItemFrame()
+                        .chatFeedItemFrame(of: nil)
                     }
                 }
                 .padding(.vertical, 12)

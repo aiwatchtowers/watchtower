@@ -28,7 +28,7 @@ final class ChatFeedNewestRowTests: XCTestCase {
             return ChatFeedView(messages: source.messages, context: context)
                 .environment(\.chatFeedMeasuresItems, true)
                 .onPreferenceChange(ChatFeedItemFramesKey.self) { [frames] items in
-                    MainActor.assumeIsolated { frames.items = items }
+                    MainActor.assumeIsolated { frames.items = items.map(\.frame) }
                 }
         }
     }

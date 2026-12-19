@@ -315,6 +315,15 @@ final class ChatFeedBlankProbeWiringTests: XCTestCase {
         XCTAssertEqual(reports.map(\.event), [.appear, .active])
     }
 
+    /// Rows of the last conversation that the lazy stack still keeps do not count for the one shown.
+    func testOnlyTheItemsOfTheShownConversationCount() {
+        let shown = CGRect(x: 0, y: 10, width: 100, height: 20)
+        let items = [ChatFeedItem(conversation: 7, frame: CGRect(x: 0, y: 40, width: 100, height: 200)),
+                     ChatFeedItem(conversation: 8, frame: shown)]
+        XCTAssertEqual(items.frames(of: 8), [shown])
+        XCTAssertEqual(items.frames(of: nil), [])
+    }
+
     func testAPopulatedFeedWithNothingOnScreenIsReportedBlank() {
         var reports: [ChatFeedBlankProbe.Report] = []
         let feed = Feed()

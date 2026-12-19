@@ -121,7 +121,7 @@ struct ChatFollowingScroll: View {
                     } older: {
                         ChatFeedRows(rows: rows, messages: messages, context: rowsContext, part: .older(than: newest))
                         if follow.loadsEarlierAtTop, context.hasEarlier {
-                            loadingEarlierRow.bottomUpItem().chatFeedItemFrame()
+                            loadingEarlierRow.bottomUpItem().chatFeedItemFrame(of: context.shownConversationID)
                         }
                     }
                     // Measured on the whole content: a lazy row off screen may never publish.
@@ -132,8 +132,8 @@ struct ChatFollowingScroll: View {
                     )
                 }
                 .environment(\.chatFeedMeasuresItems, true)
-                .onPreferenceChange(ChatFeedItemFramesKey.self) { frames in
-                    box.items = frames
+                .onPreferenceChange(ChatFeedItemFramesKey.self) { items in
+                    box.items = items.frames(of: context.shownConversationID)
                     scheduleBlankCheck(proxy: proxy)
                 }
                 .onChange(of: viewport.frame(in: .global), initial: true) { _, frame in

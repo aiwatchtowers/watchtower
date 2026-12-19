@@ -112,6 +112,8 @@ public struct ChatFeedContext {
     /// oldest message is not a switch); nil falls back to the first message's id.
     public var conversationID: Int64?
 
+    var shownConversationID: Int64? { follow?.conversationID ?? conversationID }
+
     public init(
         provider: String? = nil,
         artifacts: [ChatFeed.Artifact] = [],
@@ -201,7 +203,8 @@ public struct ChatFeedView: View {
             }
         }
         .modifier(ChatFeedBlankProbe(
-            conversation: context.follow?.conversationID ?? context.conversationID ?? messages.first?.id,
+            conversation: context.shownConversationID ?? messages.first?.id,
+            itemsConversation: context.shownConversationID,
             messageCount: messages.count,
             follows: context.follow != nil, anchorsBottom: context.follow?.anchorsBottom ?? true,
             compact: context.compact
@@ -380,7 +383,7 @@ public struct ChatFeedRows: View {
             }
             .bottomUpItem(newestFirst, name: row.id)
             .id(row.id)
-            .chatFeedItemFrame()
+            .chatFeedItemFrame(of: context.shownConversationID)
         }
     }
 
@@ -420,7 +423,7 @@ public struct ChatFeedRows: View {
     }
 
     private func item(_ view: some View) -> some View {
-        view.bottomUpItem(newestFirst).chatFeedItemFrame()
+        view.bottomUpItem(newestFirst).chatFeedItemFrame(of: context.shownConversationID)
     }
 
     /// A caller's header or footer may be several views: each is an item, and newest first they go in reverse.
