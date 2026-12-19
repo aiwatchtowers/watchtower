@@ -184,6 +184,7 @@ var displayOnlyReadersAt = map[string]string{
 	"db/chat.go:activeBranchWalk":                 "SQL fragment of the chat engine's own branch walk (activeBranchCTE, conversationBranchCTE); ids only",
 	"db/chat_artifacts.go:visibleArtifacts":       "SQL fragment of CurrentChatArtifacts and CurrentChatArtifact: which artifact versions' messages are on the visible branch; message ids only, no message text. The chat's tools and feed hand a chat its own artifacts and store nothing",
 	"db/chat_artifacts.go:MessageOnVisibleBranch": "whether a message id is on its chat's visible branch; no text",
+	"db/chat_artifacts.go:ReadChatAnswer":         "artifact_edit's answer: the chat's context_type and Live Slack mark, the answer's id and whether it runs; no text",
 	"db/chat_tree.go:ChatLeafUnderTx":             "ids only: whether a Watchman chat's leaf is still under the row a turn was composed from (branch_moved)",
 	// internal/hub chat_answer push: ids, status and the conversation title only.
 	"hub/chat_turn_watch.go:send":           "the chat_answer push reads a conversation title, never message text into a store",

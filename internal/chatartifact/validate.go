@@ -33,6 +33,9 @@ func Validate(a Artifact) error {
 	return nil
 }
 
+// An error never quotes the artifact's text or an attribute's value: it is
+// kept in the action row, which holds no artifact text.
+
 // failure is one failed check; check names it, so Apply can tell a new
 // failure from one the base already had.
 type failure struct {
@@ -120,17 +123,17 @@ func parseWhen(name, value string) (at time.Time, day bool, err error) {
 	if at, err = time.Parse(time.RFC3339, value); err == nil {
 		return at, false, nil
 	}
-	return time.Time{}, false, fmt.Errorf("event %s %q is neither a time with an offset (2026-09-30T10:00:00+03:00) nor a day (2026-09-30)", name, value)
+	return time.Time{}, false, fmt.Errorf("event %s is neither a time with an offset (2026-09-30T10:00:00+03:00) nor a day (2026-09-30)", name)
 }
 
 func checkAddresses(name, value string) error {
 	if strings.TrimSpace(value) == "" {
 		return nil
 	}
-	for part := range strings.SplitSeq(value, ",") {
+	for i, part := range strings.Split(value, ",") {
 		part = strings.TrimSpace(part)
 		if a, err := mail.ParseAddress(part); err != nil || a.Address != part {
-			return fmt.Errorf("email %s: %q is not an address; give addresses separated by commas", name, part)
+			return fmt.Errorf("email %s: entry %d is not an address; give addresses separated by commas", name, i+1)
 		}
 	}
 	return nil

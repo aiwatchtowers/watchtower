@@ -377,6 +377,58 @@ func TestChatMode_ValidationErrorIsToolErrorWithoutRow(t *testing.T) {
 	}
 }
 
+// artifact_edit over the chat session: one call is one action row of its
+// conversation, carried out at once, and the artifact has one version more.
+func TestChatMode_ArtifactEditWritesOneRowAndOneVersion(t *testing.T) {
+	database := seedDB(t)
+	for _, q := range []string{
+		`INSERT INTO chat_conversations (id, created_at, updated_at) VALUES (7, 1, 1)`,
+		`INSERT INTO chat_messages (id, conversation_id, role, text, turn_id, created_at) VALUES (70, 7, 'assistant', 'here', 'turn-0', 1)`,
+		`INSERT INTO chat_messages (id, conversation_id, parent_id, role, text, turn_id, status, created_at)
+			VALUES (71, 7, 70, 'assistant', '', 'turn-1', 'partial', 2)`,
+		`UPDATE chat_conversations SET active_leaf_message_id = 71 WHERE id = 7`,
+		`INSERT INTO chat_turn_leases (conversation_id, owner, owner_id, turn_id, started_at_ms, heartbeat_at_ms)
+			VALUES (7, 'hub', 'h', 'turn-1', 1, 1)`,
+		`INSERT INTO chat_artifacts (conversation_id, message_id, artifact_key, version, kind, content, created_at)
+			VALUES (7, 70, 'plan', 1, 'document', 'due June 5', 1)`,
+	} {
+		if _, err := database.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reg := tools.New(database)
+	if err := reg.Register(tools.NewArtifactEdit()); err != nil {
+		t.Fatal(err)
+	}
+	cs := newChatSession(t, database, reg, tools.Binding{Surface: "main", ConversationID: 7, TurnID: "turn-1"})
+	res, err := cs.CallTool(context.Background(), &mcpsdk.CallToolParams{Name: tools.ArtifactEditTool, Arguments: map[string]any{
+		"key": "plan", "base_version": 1, "reason": "new date",
+		"edits": []map[string]any{{"old_text": "June 5", "new_text": "June 12"}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.IsError {
+		t.Fatalf("artifact_edit: %s", textContent(t, res))
+	}
+	rows, err := database.ListAgentActions(db.AgentActionFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].Status != "applied" || rows[0].ConversationID != 7 {
+		t.Fatalf("action rows = %+v, want one applied row of conversation 7", rows)
+	}
+	var content string
+	var versions int
+	if err := database.QueryRow(`SELECT COUNT(*), (SELECT content FROM chat_artifacts WHERE artifact_key = 'plan' ORDER BY version DESC LIMIT 1)
+		FROM chat_artifacts WHERE artifact_key = 'plan'`).Scan(&versions, &content); err != nil {
+		t.Fatal(err)
+	}
+	if versions != 2 || content != "due June 12" {
+		t.Fatalf("versions = %d, newest %q", versions, content)
+	}
+}
+
 func TestGetAction_ReturnsRowAndNotFound(t *testing.T) {
 	database := seedDB(t)
 	id, _ := database.InsertAgentAction(db.AgentAction{Tool: "create_target", ArgsJSON: `{"text":"x"}`, Reason: "r", Surface: "main"})

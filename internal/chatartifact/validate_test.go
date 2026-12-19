@@ -2,13 +2,14 @@ package chatartifact
 
 import (
 	"slices"
+	"strings"
 	"testing"
 )
 
 func TestValidate(t *testing.T) {
 	attrs := func(kv ...string) map[string]string {
 		m := map[string]string{}
-		for i := 0; i < len(kv); i += 2 {
+		for i := 0; i+1 < len(kv); i += 2 {
 			m[kv[i]] = kv[i+1]
 		}
 		return m
@@ -47,6 +48,8 @@ func TestValidate(t *testing.T) {
 	} {
 		if err := Validate(c.a); (err == nil) != c.ok {
 			t.Errorf("%s: err = %v, want ok %v", c.name, err, c.ok)
+		} else if err != nil && (strings.Contains(err.Error(), "bob") || strings.Contains(err.Error(), "tomorrow")) {
+			t.Errorf("%s: the error quotes a value: %v", c.name, err)
 		}
 	}
 }
