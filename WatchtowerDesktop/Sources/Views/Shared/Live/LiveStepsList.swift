@@ -4,7 +4,7 @@ import WatchtowerCore
 /// The current turn's steps above the live line (#2201 spec §1): the newest
 /// six rows in a fixed six-row slot (fewer steps bottom-aligned), with an
 /// "N earlier steps" line above them when more happened. No scrolling.
-struct WorkchatStepsList: View {
+struct LiveStepsList: View {
     let slot: WorkchatLivePresentation.StepsSlot
 
     private static let height = WorkchatLivePresentation.stepsHeight(rowHeight: ListLayout.lineMinHeight)

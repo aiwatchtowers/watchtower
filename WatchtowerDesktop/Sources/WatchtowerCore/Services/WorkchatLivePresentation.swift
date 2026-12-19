@@ -96,7 +96,7 @@ package enum WorkchatLivePresentation {
         package var doneOpenByDefault: Bool
     }
     package static func row(
-        snapshot: SessionFeedLive?,
+        snapshot: LiveWorkSnapshot?,
         error: String?,
         loaded: Bool,
         working: Bool,
@@ -139,7 +139,7 @@ package enum WorkchatLivePresentation {
             // The line sums up the turn; closed, it also names the running step and its timer.
             result.symbol = nil
             result.text = slot.title
-            result.elapsed = elapsed(from: snapshot.turnAt ?? stateAt, now: now)
+            result.elapsed = elapsed(from: snapshot.startedAt ?? stateAt, now: now)
             result.pulse = false
             // The open call is the snapshot's `current`, never a row that merely lacks its end time.
             if !stepsOpen, let current = snapshot.current, current.completedAt == nil {
@@ -156,8 +156,8 @@ package enum WorkchatLivePresentation {
     /// stale read, the turn ended, or no steps yet. Stricter than `row`: a
     /// snapshot without `observedAt` hides the list even before `loaded`,
     /// since its freshness cannot be told.
-    package static func stepsSlot(snapshot: SessionFeedLive?, error: String?, working: Bool, now: Date) -> StepsSlot? {
-        guard working, error == nil, let snapshot, snapshot.turnActive, !snapshot.steps.isEmpty,
+    package static func stepsSlot(snapshot: LiveWorkSnapshot?, error: String?, working: Bool, now: Date) -> StepsSlot? {
+        guard working, error == nil, let snapshot, snapshot.active, !snapshot.steps.isEmpty,
               let observed = snapshot.observedAt, now.timeIntervalSince(observed) < staleAfter else { return nil }
         let total = snapshot.steps.count + snapshot.stepsMore
         // Only the newest six show; the line above them counts the rest.
@@ -193,7 +193,7 @@ package enum WorkchatLivePresentation {
     }
 
     private static func workingRow(
-        snapshot: SessionFeedLive?,
+        snapshot: LiveWorkSnapshot?,
         error: String?,
         loaded: Bool,
         stateAt: Date?,
@@ -216,20 +216,20 @@ package enum WorkchatLivePresentation {
         let unknown = snapshot.agentsState != "known" || active.contains { $0.ref.status != "running" }
         let count = active.count + snapshot.agentsMore
         let badge = unknown ? "?" : (count > 0 ? String(count) : nil)
-        var result = Row(symbol: "ellipsis", text: workingText(snapshot), elapsed: elapsed(from: snapshot.turnAt ?? stateAt, now: now),
+        var result = Row(symbol: "ellipsis", text: workingText(snapshot), elapsed: elapsed(from: snapshot.startedAt ?? stateAt, now: now),
                          agentsBadge: badge, warning: false, pulse: false, retry: false, agentsEnabled: badge != nil)
-        if snapshot.turnActive, let current = snapshot.current, current.startedAt != nil {
+        if snapshot.active, let current = snapshot.current, current.startedAt != nil {
             result.symbol = WorkchatActivityPresenter.symbol(for: current.tool)
             result.text = current.summary + (current.more > 0 ? " · \(current.more) more" : "")
             result.elapsed = elapsed(from: current.startedAt, now: now)
             result.pulse = true
-        } else if snapshot.turnActive, let latest = snapshot.latest {
+        } else if snapshot.active, let latest = snapshot.latest {
             result.symbol = WorkchatActivityPresenter.symbol(for: latest.tool)
             result.text = "Last · \(latest.summary)"
         }
         return result
     }
-    private static func workingText(_ snapshot: SessionFeedLive) -> String { working }
+    private static func workingText(_ snapshot: LiveWorkSnapshot) -> String { working }
     package static func agentsTitle(count: Int) -> String { "Running agents · \(count)" }
     /// The 👥 button's help and accessibility label, naming its count; nil without a button.
     package static func agentsLabel(_ row: Row) -> String? {
@@ -237,14 +237,14 @@ package enum WorkchatLivePresentation {
         if badge == "?" { return "\(listTitle) · status unavailable" }
         return row.agentsDimmed ? "\(listTitle) · Done \(badge)" : "\(listTitle) · \(badge) working"
     }
-    package static func agentsTitle(snapshot: SessionFeedLive?) -> String {
+    package static func agentsTitle(snapshot: LiveWorkSnapshot?) -> String {
         guard let snapshot, snapshot.agentsState == "known",
               !snapshot.agents.contains(where: { $0.ref.status == "unknown" }) else { return "Running agents · unknown" }
         let count = snapshot.agents.filter { $0.ref.status != "finished" }.count + snapshot.agentsMore
         return agentsTitle(count: count)
     }
     package static func moreAgents(_ count: Int) -> String { "\(count) more agents" }
-    package static func agentRows(_ snapshot: SessionFeedLive?, error: String? = nil, now: Date) -> [AgentRow] {
+    package static func agentRows(_ snapshot: LiveWorkSnapshot?, error: String? = nil, now: Date) -> [AgentRow] {
         guard error == nil, let snapshot, let observed = snapshot.observedAt,
               now.timeIntervalSince(observed) < staleAfter else { return [] }
         return snapshot.agents.filter { $0.ref.status != "finished" }.map {
@@ -259,7 +259,7 @@ package enum WorkchatLivePresentation {
     /// session runs no turn; otherwise a missing or stale snapshot means the
     /// agents are not observed, never that none works.
     package static func agentsList(
-        snapshot: SessionFeedLive?,
+        snapshot: LiveWorkSnapshot?,
         error: String?,
         feedLoaded: Bool,
         feedError: String?,
@@ -284,7 +284,7 @@ package enum WorkchatLivePresentation {
     /// The live snapshot cannot say who works: a read error, no fresh snapshot
     /// while the session is busy, agents state not known, or an agent whose
     /// status is not resolved. An idle session's missing or old read is none.
-    private static func workingUnknown(_ snapshot: SessionFeedLive?, error: String?, idle: Bool, now: Date) -> Bool {
+    private static func workingUnknown(_ snapshot: LiveWorkSnapshot?, error: String?, idle: Bool, now: Date) -> Bool {
         if error != nil { return true }
         guard let snapshot, let observed = snapshot.observedAt, now.timeIntervalSince(observed) < staleAfter else {
             return !idle
