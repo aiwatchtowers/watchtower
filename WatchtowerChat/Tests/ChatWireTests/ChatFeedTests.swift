@@ -21,4 +21,33 @@ final class ChatFeedTests: XCTestCase {
         XCTAssertEqual(decoded.routingReason, "")
         XCTAssertEqual(decoded.actualProvider, "codex")
     }
+
+    private func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
+        try ChatWireCoder.makeDecoder().decode(type, from: Data(json.utf8))
+    }
+
+    func testMessageCarriesEditedArtifacts() throws {
+        let decoded = try decode(ChatFeed.Message.self, """
+            {"id":7,"role":"assistant","text":"Done.","created_at":1777896000,
+             "edited_artifacts":[{"key":"q4","kind":"document","title":"Q4 plan","version":4,"passages":2}]}
+            """)
+        XCTAssertEqual(decoded.editedArtifacts, [
+            ChatFeed.EditedArtifact(key: "q4", kind: "document", title: "Q4 plan", version: 4, passages: 2)
+        ])
+    }
+
+    func testActionCarriesInterrupted() throws {
+        let decoded = try decode(ChatFeed.Action.self,
+                                 #"{"id":9,"tool":"artifact_edit","status":"executing","interrupted":true}"#)
+        XCTAssertTrue(decoded.interrupted)
+    }
+
+    /// An engine one version behind sends neither field.
+    func testOlderEngineDecodesWithoutEditFields() throws {
+        let message = try decode(ChatFeed.Message.self,
+                                 #"{"id":7,"role":"assistant","text":"Done.","created_at":1777896000}"#)
+        XCTAssertEqual(message.editedArtifacts, [])
+        let action = try decode(ChatFeed.Action.self, #"{"id":9,"tool":"artifact_edit","status":"executing"}"#)
+        XCTAssertFalse(action.interrupted)
+    }
 }
