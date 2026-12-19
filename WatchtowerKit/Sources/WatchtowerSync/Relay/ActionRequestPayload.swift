@@ -100,13 +100,16 @@ public enum ActionKind: String, Codable, CaseIterable {
     /// No entity; params `folder_id`, `new`, `client_key`. The newest Tune chat, or a new one in that folder; a
     /// repeated `client_key` answers the first id.
     case tuneStart = "tune_start"
-    /// No entity; params `conversation_id`, `text`, `client_key`. Not idempotent: starts a turn; a resend with the same
-    /// `client_key` is answered with the first turn (`already`).
+    /// No entity; params `conversation_id`, `text`, `client_key`, optional `attachment_ids`, `mode` (`send` |
+    /// `edit` | `regenerate`, a Watchman goal chat's) and `message_id` (the edited message or the regenerated reply).
+    /// Not idempotent: starts a turn; a resend with the same `client_key` is answered with the first turn (`already`).
     case tuneTurn = "tune_turn"
     /// No entity; params `conversation_id`, `turn_id`. Stops a reply this phone started (a Mac reply is stopped there).
     case tuneCancel = "tune_cancel"
     /// No entity; params `conversation_id`, `purpose` (`open` | `prefetch`). Idempotent: publishes the `tune_feed`.
     case tuneFeedRequest = "tune_feed_request"
+    /// No entity; params `conversation_id`, `message_id`. Idempotent: a Watchman goal chat shows that message's branch.
+    case tuneBranchSelect = "tune_branch_select"
     // Watchman mode: a session handed to Watchman from the phone. `revision` and `target_id` are the ones the sheet was
     // filled from (`watchman_session`); a conflict names its cause in `result.code`.
     /// Entity: the session; params `target_id` (0 = none), `goal`, `criteria`, `revision`, optional `auto_merge`. Not

@@ -17,10 +17,11 @@ extension WorkbenchesViewModel {
     /// keyboard, board #412): the terminal coming on screen does not take
     /// the keyboard. A switch like any other (board #187): its ticket is
     /// taken before the first await, so of two quick clicks the later one
-    /// wins whichever read finishes first.
+    /// wins whichever read finishes first. `ticket`: one the caller took
+    /// already (a notice's `reveal`, for its fallback).
     @discardableResult
-    func showAsk(_ askID: Int64, projectID: Int64, keepKeyboard: Bool = false) async -> Bool {
-        let ticket = beginSwitch(projectID: projectID)
+    func showAsk(_ askID: Int64, projectID: Int64, keepKeyboard: Bool = false, ticket: Int? = nil) async -> Bool {
+        let ticket = ticket ?? beginSwitch(projectID: projectID)
         if selectedWorkbenchID != projectID { drill(into: projectID) }
         await asks.refreshIfChanged(projectID: projectID)
         guard let ask = await asks.lookUp(askID: askID, projectID: projectID) else { return false }

@@ -23,7 +23,7 @@ struct WatchmanArmSheet: View {
     var onReload: () -> Void = {}
     /// Reads who approves again after it failed.
     var onRetryReviews: () -> Void = {}
-    /// Leaves for the project's Watchman pane with the instruction typed so
+    /// Leaves for the project's Project setup at Watchman with the instruction typed so
     /// far; nil: no link.
     var onProjectSettings: ((String) -> Void)?
     let onCancel: () -> Void

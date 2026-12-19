@@ -1,0 +1,435 @@
+{
+  "by": "day",
+  "agent": "all",
+  "workbench": null,
+  "from": "2026-11-17",
+  "to": "2026-12-16",
+  "buckets": [
+    {
+      "start": "2026-11-17",
+      "sessions": 0,
+      "cost": {
+        "work": 0,
+        "instructions": 0,
+        "tooling": 0,
+        "output": 0,
+        "not_measured": 0
+      },
+      "own_ai_usd": 0,
+      "cost_per_session": 0
+    },
+    {
+      "start": "2026-11-18",
+      "sessions": 0,
+      "cost": {
+        "work": 0,
+        "instructions": 0,
+        "tooling": 0,
+        "output": 0,
+        "not_measured": 0
+      },
+      "own_ai_usd": 0,
+      "cost_per_session": 0
+    },
+    {
+      "start": "2026-11-19",
+      "sessions": 0,
+      "cost": {
+        "work": 0,
+        "instructions": 0,
+        "tooling": 0,
+        "output": 0,
+        "not_measured": 0
+      },
+      "own_ai_usd": 0,
+      "cost_per_session": 0
+    },
+    {
+      "start": "2026-11-20",
+      "sessions": 0,
+      "cost": {
+        "work": 0,
+        "instructions": 0,
+        "tooling": 0,
+        "output": 0,
+        "not_measured": 0
+      },
+      "own_ai_usd": 0,
+      "cost_per_session": 0
+    },
+    {
+      "start": "2026-11-21",
+      "sessions": 0,
+      "cost": {
+        "work": 0,
+        "instructions": 0,
+        "tooling": 0,
+        "output": 0,
+        "not_measured": 0
+      },
+      "own_ai_usd": 0,
+      "cost_per_session": 0
+    },
+    {
+      "start": "2026-11-22",
+      "sessions": 0,
+      "cost": {
+        "work": 0,
+        "instructions": 0,
+        "tooling": 0,
+        "output": 0,
+        "not_measured": 0
+      },
+      "own_ai_usd": 0,
+      "cost_per_session": 0
+    },
+    {
+      "start": "2026-11-23",
+      "sessions": 0,
+      "cost": {
+        "work": 0,
+        "instructions": 0,
+        "tooling": 0,
+        "output": 0,
+        "not_measured": 0
+      },
+      "own_ai_usd": 0,
+      "cost_per_session": 0
+    },
+    {
+      "start": "2026-11-24",
+      "sessions": 0,
+      "cost": {
+        "work": 0,
+        "instructions": 0,
+        "tooling": 0,
+        "output": 0,
+        "not_measured": 0
+      },
+      "own_ai_usd": 0,
+      "cost_per_session": 0
+    },
+    {
+      "start": "2026-11-25",
+      "sessions": 0,
+      "cost": {
+        "work": 0,
+        "instructions": 0,
+        "tooling": 0,
+        "output": 0,
+        "not_measured": 0
+      },
+      "own_ai_usd": 0,
+      "cost_per_session": 0
+    },
+    {
+      "start": "2026-11-26",
+      "sessions": 0,
+      "cost": {
+        "work": 0,
+        "instructions": 0,
+        "tooling": 0,
+        "output": 0,
+        "not_measured": 0
+      },
+      "own_ai_usd": 0,
+      "cost_per_session": 0
+    },
+    {
+      "start": "2026-11-27",
+      "sessions": 0,
+      "cost": {
+        "work": 0,
+        "instructions": 0,
+        "tooling": 0,
+        "output": 0,
+        "not_measured": 0
+      },
+      "own_ai_usd": 0,
+      "cost_per_session": 0
+    },
+    {
+      "start": "2026-11-28",
+      "sessions": 0,
+      "cost": {
+        "work": 0,
+        "instructions": 0,
+        "tooling": 0,
+        "output": 0,
+        "not_measured": 0
+      },
+      "own_ai_usd": 0,
+      "cost_per_session": 0
+    },
+    {
+      "start": "2026-11-29",
+      "sessions": 0,
+      "cost": {
+        "work": 0,
+        "instructions": 0,
+        "tooling": 0,
+        "output": 0,
+        "not_measured": 0
+      },
+      "own_ai_usd": 0,
+      "cost_per_session": 0
+    },
+    {
+      "start": "2026-11-30",
+      "sessions": 0,
+      "cost": {
+        "work": 0,
+        "instructions": 0,
+        "tooling": 0,
+        "output": 0,
+        "not_measured": 0
+      },
+      "own_ai_usd": 0,
+      "cost_per_session": 0
+    },
+    {
+      "start": "2026-12-01",
+      "sessions": 5,
+      "cost": {
+        "work": 0,
+        "instructions": 0,
+        "tooling": 9.122807017543858,
+        "output": 0.8771929824561403,
+        "not_measured": 0
+      },
+      "own_ai_usd": 0,
+      "cost_per_session": 1.9999999999999996
+    },
+    {
+      "start": "2026-12-02",
+      "sessions": 0,
+      "cost": {
+        "work": 0,
+        "instructions": 0,
+        "tooling": 0,
+        "output": 0,
+        "not_measured": 0
+      },
+      "own_ai_usd": 0.25,
+      "cost_per_session": 0
+    },
+    {
+      "start": "2026-12-03",
+      "sessions": 0,
+      "cost": {
+        "work": 0,
+        "instructions": 0,
+        "tooling": 0,
+        "output": 0,
+        "not_measured": 0
+      },
+      "own_ai_usd": 0,
+      "cost_per_session": 0
+    },
+    {
+      "start": "2026-12-04",
+      "sessions": 0,
+      "cost": {
+        "work": 0,
+        "instructions": 0,
+        "tooling": 0,
+        "output": 0,
+        "not_measured": 0
+      },
+      "own_ai_usd": 0,
+      "cost_per_session": 0
+    },
+    {
+      "start": "2026-12-05",
+      "sessions": 0,
+      "cost": {
+        "work": 0,
+        "instructions": 0,
+        "tooling": 0,
+        "output": 0,
+        "not_measured": 0
+      },
+      "own_ai_usd": 0,
+      "cost_per_session": 0
+    },
+    {
+      "start": "2026-12-06",
+      "sessions": 0,
+      "cost": {
+        "work": 0,
+        "instructions": 0,
+        "tooling": 0,
+        "output": 0,
+        "not_measured": 0
+      },
+      "own_ai_usd": 0,
+      "cost_per_session": 0
+    },
+    {
+      "start": "2026-12-07",
+      "sessions": 0,
+      "cost": {
+        "work": 0,
+        "instructions": 0,
+        "tooling": 0,
+        "output": 0,
+        "not_measured": 0
+      },
+      "own_ai_usd": 0,
+      "cost_per_session": 0
+    },
+    {
+      "start": "2026-12-08",
+      "sessions": 5,
+      "cost": {
+        "work": 0,
+        "instructions": 0,
+        "tooling": 6.842105263157894,
+        "output": 0.6578947368421052,
+        "not_measured": 0
+      },
+      "own_ai_usd": 0,
+      "cost_per_session": 1.4999999999999998
+    },
+    {
+      "start": "2026-12-09",
+      "sessions": 0,
+      "cost": {
+        "work": 0,
+        "instructions": 0,
+        "tooling": 0,
+        "output": 0,
+        "not_measured": 0
+      },
+      "own_ai_usd": 0,
+      "cost_per_session": 0
+    },
+    {
+      "start": "2026-12-10",
+      "sessions": 0,
+      "cost": {
+        "work": 0,
+        "instructions": 0,
+        "tooling": 0,
+        "output": 0,
+        "not_measured": 0
+      },
+      "own_ai_usd": 0,
+      "cost_per_session": 0
+    },
+    {
+      "start": "2026-12-11",
+      "sessions": 0,
+      "cost": {
+        "work": 0,
+        "instructions": 0,
+        "tooling": 0,
+        "output": 0,
+        "not_measured": 0
+      },
+      "own_ai_usd": 0,
+      "cost_per_session": 0
+    },
+    {
+      "start": "2026-12-12",
+      "sessions": 0,
+      "cost": {
+        "work": 0,
+        "instructions": 0,
+        "tooling": 0,
+        "output": 0,
+        "not_measured": 0
+      },
+      "own_ai_usd": 0,
+      "cost_per_session": 0
+    },
+    {
+      "start": "2026-12-13",
+      "sessions": 0,
+      "cost": {
+        "work": 0,
+        "instructions": 0,
+        "tooling": 0,
+        "output": 0,
+        "not_measured": 0
+      },
+      "own_ai_usd": 0,
+      "cost_per_session": 0
+    },
+    {
+      "start": "2026-12-14",
+      "sessions": 0,
+      "cost": {
+        "work": 0,
+        "instructions": 0,
+        "tooling": 0,
+        "output": 0,
+        "not_measured": 0
+      },
+      "own_ai_usd": 0,
+      "cost_per_session": 0
+    },
+    {
+      "start": "2026-12-15",
+      "sessions": 0,
+      "cost": {
+        "work": 0,
+        "instructions": 0,
+        "tooling": 0,
+        "output": 0,
+        "not_measured": 0
+      },
+      "own_ai_usd": 0,
+      "cost_per_session": 0
+    },
+    {
+      "start": "2026-12-16",
+      "sessions": 1,
+      "cost": {
+        "work": 0,
+        "instructions": 0,
+        "tooling": 0.9122807017543858,
+        "output": 0.08771929824561403,
+        "not_measured": 0
+      },
+      "own_ai_usd": 0.5,
+      "cost_per_session": 0.9999999999999998
+    }
+  ],
+  "totals": {
+    "agents_usd": 18.499999999999996,
+    "own_ai_usd": 0.75,
+    "avg_per_bucket": 0.6166666666666666,
+    "work_share": 0
+  },
+  "markers": [
+    {
+      "at": "2026-12-06T10:00:00+03:00",
+      "kind": "coach",
+      "label": "global: Keep answers short",
+      "before": {
+        "sessions": 5,
+        "median_cost": 2
+      },
+      "after": {
+        "sessions": 5,
+        "median_cost": 1.5
+      },
+      "effect_pct": -25
+    },
+    {
+      "at": "2026-12-15T10:00:00+03:00",
+      "kind": "coach",
+      "label": "global: Read files with a line range",
+      "before": {
+        "sessions": 4,
+        "median_cost": 1.5
+      },
+      "after": {
+        "sessions": 1,
+        "median_cost": 1
+      },
+      "effect_pct": null
+    }
+  ]
+}

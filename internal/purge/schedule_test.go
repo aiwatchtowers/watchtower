@@ -1,6 +1,7 @@
 package purge
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -367,6 +368,41 @@ func TestApply_LeasesOnlyWhenAsked(t *testing.T) {
 	got, err = Apply(d, setting(true), true, t0)
 	if err != nil || len(got.Schedule) != 1 || got.Schedule[0].Reason != ReasonLease {
 		t.Fatalf("the pass after the syncs schedules the lease, got %+v %v", got, err)
+	}
+}
+
+// TestApplyIf_WithholdsLeasesOneByOne: allow decides each lease row; a
+// refused one is not written and comes back in Withheld, the others and
+// every revoke row are written as Apply writes them.
+func TestApplyIf_WithholdsLeasesOneByOne(t *testing.T) {
+	d, err := db.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { d.Close() })
+	stale := ts(t0.Add(-Lease))
+	if _, err := d.Exec(`INSERT INTO slack_accounts (id, team_id, status, access_ok_at) VALUES (1, 'T1', 'ok', ?), (2, 'T2', 'revoked', ?)`, stale, stale); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`UPDATE slack_accounts SET revoked_at = ? WHERE id = 2`, ts(t0.Add(-time.Hour))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`INSERT INTO linear_accounts (id, status, access_ok_at) VALUES (1, 'ok', ?)`, stale); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ApplyIf(d, setting(true), func(s ScheduleItem) bool { return s.Source != "slack" }, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var written []string
+	for _, s := range got.Schedule {
+		written = append(written, s.Source+"/"+s.Reason)
+	}
+	if len(got.Withheld) != 1 || got.Withheld[0].Source != "slack" || got.Withheld[0].Reason != ReasonLease {
+		t.Fatalf("the slack lease withheld, got %+v", got.Withheld)
+	}
+	if !slices.Contains(written, "linear/"+ReasonLease) || !slices.Contains(written, "slack/"+ReasonRevoked) || len(written) != 2 {
+		t.Fatalf("the linear lease and the slack revoke written, got %v", written)
 	}
 }
 

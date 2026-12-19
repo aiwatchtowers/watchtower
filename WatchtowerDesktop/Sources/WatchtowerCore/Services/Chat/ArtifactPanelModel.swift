@@ -13,6 +13,22 @@ package final class ArtifactPanelModel {
     /// nil = follow the latest version (and a live draft while a turn writes this key).
     package var selectedVersion: Int?
     package private(set) var liveDraft: ArtifactDraft?
+    /// The reply's live text stopped at the feed's cap (`textCut`) while this key's draft was being written: the
+    /// draft stops growing until the answer ends.
+    package private(set) var liveTextCut = false
+    /// What the panel says about the turn that last wrote this key once it ended ("Updated to v4", stopped, failed);
+    /// a self-clearing note goes with `clearUpdateNote()`, every note with the next streamed draft or once a newer version is stored (`reload()`).
+    package private(set) var turnNote: ArtifactTurnNote?
+    /// The version a finished turn stored over the one the panel showed while writing.
+    package var justUpdatedTo: Int? {
+        if case .updated(let version) = turnNote { return version }
+        return nil
+    }
+    /// The latest stored version while this turn wrote the next one: recorded when the turn's first draft arrives
+    /// over a stored version (finished or not), kept for the turn, cleared when it ends.
+    package private(set) var writingOverVersion: Int?
+    /// The reply whose draft `liveDraft` is: a draft belongs to one turn's message.
+    package private(set) var liveMessageID: Int64?
     package private(set) var isEditing = false
     package var editText = ""
     /// An edit is being written (board #670): Save waits for it.
@@ -51,6 +67,8 @@ package final class ArtifactPanelModel {
             let live = try db.read { try LiveSlackMark.isMarked($0, conversationID: conversationID) }
             keepDisabledReason = live ? Self.liveSlackReason : nil
             comments.sync(latest: versions.last)
+            // A newer version than the note speaks of (an edit saved, another turn) makes it stale.
+            if let note = turnNote, let latest = versions.last?.version, latest > note.latestVersion { turnNote = nil }
             errorMessage = nil
         } catch {
             errorMessage = "Could not load the artifact: \(error.localizedDescription)"
@@ -62,9 +80,41 @@ package final class ArtifactPanelModel {
         return versions.first { $0.version == selectedVersion }
     }
 
+    /// What the panel shows: the chosen version; following the latest, a live draft once it is whole, and while it
+    /// is still being written the latest stored version (the panel renders it under a banner) or, for a first
+    /// version, the draft (the panel shows a placeholder, its source on request).
     package var displayed: ArtifactDraft? {
-        if selectedVersion == nil, let liveDraft { return liveDraft }
+        if selectedVersion == nil, let liveDraft {
+            if !liveDraft.isComplete, let latest = versions.last { return latest.asDraft }
+            return liveDraft
+        }
         return selectedArtifact?.asDraft
+    }
+
+    /// The draft being written while the panel follows the latest version; `nil` otherwise.
+    package var writing: ArtifactWritingState? {
+        guard selectedVersion == nil, let liveDraft, !liveDraft.isComplete else { return nil }
+        return ArtifactWritingState(
+            title: liveDraft.title.isEmpty ? key : liveDraft.title,
+            previousVersion: versions.last?.version,
+            progress: ArtifactWritingProgress(content: liveDraft.content, isCut: liveTextCut)
+        )
+    }
+
+    /// While the owner looks at a chosen version, the turn writing the next one: "v4 is being written".
+    package var writingElsewhereHint: String? {
+        guard selectedVersion != nil, let liveDraft, !liveDraft.isComplete else { return nil }
+        return "v\((versions.last?.version ?? 0) + 1) is being written"
+    }
+
+    /// The header's version label: "v3", "v4 · writing" while the turn writes the next one, "v4" once its draft is
+    /// whole (shown, not yet stored).
+    package var versionLabel: String? {
+        if selectedVersion == nil, let liveDraft {
+            let next = (versions.last?.version ?? 0) + 1
+            return liveDraft.isComplete ? "v\(next)" : "v\(next) · writing"
+        }
+        return selectedArtifact.map { "v\($0.version)" }
     }
 
     /// Comments go on the latest stored version, shown as stored: not an
@@ -74,16 +124,71 @@ package final class ArtifactPanelModel {
         return selectedArtifact?.id == latest.id
     }
 
-    /// Feed with the streaming message's drafts (`parse(…, final: false).artifacts`).
-    package func applyStreaming(_ drafts: [ArtifactDraft]) {
+    /// Feed with the streaming message's drafts (`parse(…, final: false).artifacts`); `liveTextCut` is the message's
+    /// `textCut` (it concerns only the draft still open at the cut).
+    package func applyStreaming(_ drafts: [ArtifactDraft], liveTextCut: Bool = false, messageID: Int64? = nil) {
         guard let draft = drafts.last(where: { $0.key == key }) else { return }
         liveDraft = draft
+        liveMessageID = messageID
+        self.liveTextCut = liveTextCut && !draft.isComplete
+        turnNote = nil
+        // Once per turn, from its first draft seen here, finished or not (a panel opened after the block closed).
+        if writingOverVersion == nil, let latest = versions.last?.version {
+            writingOverVersion = latest
+        }
     }
 
-    /// The turn ended and its artifacts are persisted: drop the draft, show the stored version.
-    package func turnFinished() {
+    /// The turn ended and its artifacts are persisted: drop the draft, show the stored version. While the panel
+    /// follows the latest, `turnNote` says how it ended: the new version over the one shown while writing, a stopped
+    /// answer's stored version, or a failure that stored nothing. A panel pinned to a chosen version keeps it and
+    /// says nothing.
+    package func turnFinished(_ outcome: ArtifactTurnOutcome = .complete) {
+        let before = writingOverVersion
+        let wrote = liveDraft
         liveDraft = nil
+        liveTextCut = false
+        writingOverVersion = nil
+        liveMessageID = nil
         reload()
+        guard selectedVersion == nil, let wrote else { return }
+        let after = versions.last?.version
+        switch outcome {
+        case .complete:
+            if let before, let after, after > before { turnNote = .updated(version: after) }
+        case .stopped:
+            if let after, after > (before ?? 0) { turnNote = .stopped(version: after) }
+        case .failed:
+            if let before {
+                turnNote = .failedOver(kept: before)
+            } else if versions.isEmpty {
+                turnNote = .failedFirst(title: wrote.title.isEmpty ? key : wrote.title)
+            }
+        }
+    }
+
+    /// Drops a note that goes by itself ("Updated to v4"); a stopped or failed note stays.
+    package func clearUpdateNote() {
+        if turnNote?.clearsItself == true { turnNote = nil }
+    }
+
+    /// The draft on screen belongs to a turn that is over: no reply is pending now, another reply is (a new turn
+    /// started before this panel saw the old one end), or the pending reply no longer writes this key. The caller
+    /// ends the old turn (`turnFinished`) before streaming the new one.
+    package func draftOutlivedItsTurn(pendingMessageID: Int64?, drafts: [ArtifactDraft]) -> Bool {
+        guard liveDraft != nil else { return false }
+        guard let pendingMessageID, pendingMessageID == liveMessageID else { return true }
+        return !drafts.contains { $0.key == key }
+    }
+
+    /// What Esc does in the panel.
+    package enum EscapeAction: Equatable { case close, cancelEdit, ignore }
+
+    /// Esc closes the panel; with the editor open it cancels an unchanged edit and leaves a changed one alone (no
+    /// typing lost to a stray key); while an edit is being saved it does nothing.
+    package var escapeAction: EscapeAction {
+        if isSavingEdit { return .ignore }
+        guard isEditing else { return .close }
+        return editText == selectedArtifact?.content ? .cancelEdit : .ignore
     }
 
     package func beginEdit() {

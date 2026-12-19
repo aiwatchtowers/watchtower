@@ -387,10 +387,15 @@ func (db *DB) MergeWaitingUserIDs(id int, newUserIDs []string) error {
 	return nil
 }
 
-// GetInboxLastProcessedTS returns the last processed timestamp for inbox detection.
+// GetInboxLastProcessedTS returns the last processed timestamp for inbox
+// detection. A workspace without its singleton row yet reads as 0 (never
+// processed), like the memory watermark.
 func (db *DB) GetInboxLastProcessedTS() (float64, error) {
 	var ts float64
 	err := db.QueryRow(`SELECT COALESCE(inbox_last_processed_ts, 0) FROM workspace LIMIT 1`).Scan(&ts)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
 	if err != nil {
 		return 0, fmt.Errorf("getting inbox last processed ts: %w", err)
 	}
@@ -399,6 +404,9 @@ func (db *DB) GetInboxLastProcessedTS() (float64, error) {
 
 // SetInboxLastProcessedTS updates the last processed timestamp.
 func (db *DB) SetInboxLastProcessedTS(ts float64) error {
+	if err := ensureWorkspaceRow(db); err != nil {
+		return fmt.Errorf("setting inbox last processed ts: %w", err)
+	}
 	_, err := db.Exec(`UPDATE workspace SET inbox_last_processed_ts = ?`, ts)
 	if err != nil {
 		return fmt.Errorf("setting inbox last processed ts: %w", err)

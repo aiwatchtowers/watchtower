@@ -22,6 +22,8 @@ package struct ChatMessageRecord: FetchableRecord, Decodable, Identifiable, Equa
     /// The session's own error text for an `error` row (migration 00091);
     /// nil on rows written before it, or when the session gave none.
     package let errorMessage: String?
+    /// The writer's idempotency key (`client_key`); nil on most rows. Watchman's own rows carry `watchman:…`.
+    package let clientKey: String?
 
     enum CodingKeys: String, CodingKey {
         case id, role, text, status, provider, model
@@ -33,6 +35,7 @@ package struct ChatMessageRecord: FetchableRecord, Decodable, Identifiable, Equa
         case tokensOut = "tokens_out"
         case errorCode = "error_code"
         case errorMessage = "error_message"
+        case clientKey = "client_key"
     }
 
     package init(from decoder: Decoder) throws {
@@ -51,6 +54,7 @@ package struct ChatMessageRecord: FetchableRecord, Decodable, Identifiable, Equa
         tokensOut = try c.decodeIfPresent(Int.self, forKey: .tokensOut)
         errorCode = try c.decodeIfPresent(String.self, forKey: .errorCode)
         errorMessage = try c.decodeIfPresent(String.self, forKey: .errorMessage)
+        clientKey = try c.decodeIfPresent(String.self, forKey: .clientKey)
     }
 
     /// A row that never came from the database — the embedded chats' memory
@@ -66,7 +70,8 @@ package struct ChatMessageRecord: FetchableRecord, Decodable, Identifiable, Equa
         provider: String? = nil,
         model: String? = nil,
         errorCode: String? = nil,
-        errorMessage: String? = nil
+        errorMessage: String? = nil,
+        clientKey: String? = nil
     ) {
         self.id = id
         self.conversationID = conversationID
@@ -82,6 +87,7 @@ package struct ChatMessageRecord: FetchableRecord, Decodable, Identifiable, Equa
         tokensOut = nil
         self.errorCode = errorCode
         self.errorMessage = errorMessage
+        self.clientKey = clientKey
     }
 
     package var createdDate: Date { Date(timeIntervalSince1970: createdAt) }
@@ -192,19 +198,24 @@ package struct ChatThreadItem: Identifiable, Equatable, Sendable {
     /// Files sent with this message (owner rows only in practice). Fetched
     /// batched alongside `steps` — see `ChatTreeQueries.thread`.
     package let attachments: [ChatAttachment]
+    /// The siblings' ids in order when there are two or more, for ‹ and › (a Watchman goal chat's
+    /// `ChatTreeQueries.branchThread`); empty otherwise.
+    package let siblingIDs: [Int64]
 
     package init(
         message: ChatMessageRecord,
         steps: [ChatTurnStep],
         siblingIndex: Int,
         siblingCount: Int,
-        attachments: [ChatAttachment] = []
+        attachments: [ChatAttachment] = [],
+        siblingIDs: [Int64] = []
     ) {
         self.message = message
         self.steps = steps
         self.siblingIndex = siblingIndex
         self.siblingCount = siblingCount
         self.attachments = attachments
+        self.siblingIDs = siblingIDs
     }
 
     package var id: Int64 { message.id }

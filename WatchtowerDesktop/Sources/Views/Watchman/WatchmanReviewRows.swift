@@ -4,7 +4,7 @@ import WatchtowerCore
 
 /// Who approves designs, specs and plans: one row per document, its name and
 /// what it covers on the left, Me | Watchman on the right. The hand-over
-/// sheet, the setup card and Project setup draw it; each says what a pick
+/// sheet and Project setup draw it; each says what a pick
 /// does (`onPick`).
 struct WatchmanReviewRows: View {
     let docs: [WatchmanReviewDoc]

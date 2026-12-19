@@ -59,9 +59,15 @@ func (db *DB) NextResumePendingAutomationRuns() ([]AutomationRun, error) {
 // when no slot is free or the run is no longer kept for a resume (cancelled
 // meanwhile). The run already holds its per-automation slot.
 func (db *DB) ClaimResumeAutomationRun(runID int64, maxRunning int) (bool, error) {
+	return db.claimResumeAutomationRun(runID, maxRunning, false)
+}
+
+// claimResumeAutomationRun is the resume claim; workbenchCap counts only
+// the workbench recipes' running runs (ClaimResumeWorkbenchAutomationRun).
+func (db *DB) claimResumeAutomationRun(runID int64, maxRunning int, workbenchCap bool) (bool, error) {
 	res, err := db.Exec(`UPDATE automation_runs SET status = 'running', resume_pending = 0, waiting_reason = ''
 		WHERE id = ? AND status = 'waiting' AND resume_pending = 1
-		  AND (? <= 0 OR (SELECT COUNT(*) FROM automation_runs g WHERE g.status = 'running') < ?)`,
+		  AND (? <= 0 OR `+globalRunningSQL(workbenchCap)+` < ?)`,
 		runID, maxRunning, maxRunning)
 	if err != nil {
 		return false, fmt.Errorf("claiming automation run %d for a resume: %w", runID, err)

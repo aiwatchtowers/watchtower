@@ -105,6 +105,8 @@ public final class ChatConversationModel {
     /// More history exists above the loaded messages: the feed's `hasMore` until an older page loaded, then the
     /// last older page's (a later snapshot the loaded pages lead into never brings "Load Earlier" back; one they do
     /// not lead into drops them, `keepEarlier`).
+    /// A surface that cannot page (the phone's Tune sheet) keeps its feed context's `hasEarlier` false even when this
+    /// is true (`InboxTuneSession.feedContext`).
     public var hasEarlier: Bool { earlierPageLoaded ? earlierHasMore : (feed?.hasMore ?? false) }
 
     /// What a screen keys its `markRead` task on: the newest complete reply and whether the chat is reachable. A

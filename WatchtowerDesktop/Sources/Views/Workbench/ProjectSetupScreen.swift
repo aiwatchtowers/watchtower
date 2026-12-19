@@ -2,13 +2,13 @@ import AppKit
 import SwiftUI
 import WatchtowerCore
 
-/// Project setup (#2731 §4.3), behind the Watchman tab's gear, the ⋯ menu's
-/// Project Setup… and the Board's Columns…: a page screen over the
-/// workspace under the lit Watchman tab, with its own strip and ✕ Back to
-/// the feed. Three sections: Workflow — what Agent Settings was (board #266,
+/// Project setup (#2731 §4.3), behind the ⋯ menu's Project Setup… and the
+/// Board's Columns…: a page screen over the workspace, with its own strip
+/// and ✕ Close. Four sections: Workflow — what Agent Settings was (board #266,
 /// #1150): the methodology preset, ask guard and finish check, the
 /// automations, the owner's instructions for this workbench and the
 /// folder's workflow.md; Board — the column editor that left the kanban;
+/// Worktrees — what cleanup does to a finished session's worktree (#2987);
 /// Watchman — #2730's section as is. Every change runs a `watchtower`
 /// command; the screen writes nothing itself.
 struct ProjectSetupScreen: View {
@@ -34,6 +34,8 @@ struct ProjectSetupScreen: View {
 
     static let workflowSubtitle = "How this project's agents work: their methodology, the ask guard, the finish check, "
         + "your instructions and where its automations live."
+    static let worktreesSubtitle = "What happens to a session's worktree after it ends. "
+        + "Only folders git ignores are ever deleted."
     static let maxWidth: CGFloat = 680
 
     var body: some View {
@@ -49,6 +51,8 @@ struct ProjectSetupScreen: View {
                         instructionsSection
                         sectionHeading(.board)
                         ProjectSetupBoardSection(vm: vm, projectID: project.id)
+                        sectionHeading(.worktrees)
+                        ProjectSetupWorktreesSection(vm: vm, projectID: project.id)
                         WatchmanProjectSettingsSection(workbenchID: project.id)
                             .id(ProjectSetupSection.watchman)
                     }
@@ -69,7 +73,7 @@ struct ProjectSetupScreen: View {
         .focusEffectDisabled()
         .focused($focused)
         .onAppear { focused = true }
-        .onExitCommand { vm.backToTheFeed(projectID: project.id) }
+        .onExitCommand { vm.closePageScreen(projectID: project.id) }
         .task(id: project.id) {
             async let methodology: Void = vm.loadMethodology(projectID: project.id)
             async let instructions: Void = vm.loadInstructions(projectID: project.id)
@@ -83,19 +87,19 @@ struct ProjectSetupScreen: View {
         .sheet(isPresented: $showPreview) { InstructionsPreviewSheet(workbenchID: project.id) }
     }
 
-    /// The screen's strip, at the panes' height and look: its title and the
-    /// way back to the Watchman tab.
+    /// The screen's strip, at the panes' height and look: its title and its
+    /// ✕, which shows the workspace again.
     private var strip: some View {
         KitPaneStrip {
             Text("Project setup").font(.callout.weight(.semibold))
         } trailing: {
             Button {
-                vm.backToTheFeed(projectID: project.id)
+                vm.closePageScreen(projectID: project.id)
             } label: {
-                Label("Back to the feed", systemImage: "xmark")
+                Label("Close", systemImage: "xmark")
             }
             .buttonStyle(.kitStrip(width: StripButton.width + Spacing.hero))
-            .help("Close Project setup and show the Watchman tab (Esc)")
+            .help("Close Project setup and show the workspace (Esc)")
         }
     }
 
@@ -103,8 +107,8 @@ struct ProjectSetupScreen: View {
     private func sectionHeading(_ section: ProjectSetupSection) -> some View {
         VStack(alignment: .leading, spacing: Spacing.small) {
             Text(section.title).font(.title3.weight(.semibold))
-            if section == .workflow {
-                Text(Self.workflowSubtitle)
+            if section == .workflow || section == .worktrees {
+                Text(section == .workflow ? Self.workflowSubtitle : Self.worktreesSubtitle)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

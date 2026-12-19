@@ -16,6 +16,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"watchtower/internal/agentbus"
 	"watchtower/internal/asks"
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
@@ -37,6 +38,8 @@ const (
 	// only, open targets only, PROJ-07), so a slow repository never stalls a
 	// session start.
 	briefDriftBudget = 4 * time.Second
+	// briefHintBudget bounds the channel hint's counting.
+	briefHintBudget = 2 * time.Second
 
 	// The recent-in-workbench-sources section: documents of the workbench's
 	// Slack channels, Jira projects and Confluence spaces active in the last
@@ -109,14 +112,17 @@ func runWorkbenchBrief(cmd *cobra.Command, _ []string) error {
 		runCodexBrief(cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr())
 		return nil
 	}
+	source := ""
 	if id, err := parseWorkbenchBriefFlag(workbenchBriefFlagWorkbench); err == nil && id > 0 {
-		if err := recordTerminalSessionID(cmd.InOrStdin(), id); err != nil {
+		var err error
+		source, err = recordTerminalSessionID(cmd.InOrStdin(), id)
+		if err != nil {
 			// Best effort: the hook log shows it (never the model), and the
 			// brief is printed as always.
 			fmt.Fprintf(cmd.ErrOrStderr(), "watchtower: workbench %d brief: terminal session not recorded: %v\n", id, err)
 		}
 	}
-	fmt.Fprintln(cmd.OutOrStdout(), loadWorkbenchBriefFlag(workbenchBriefFlagWorkbench, cmd.ErrOrStderr(), "claude"))
+	fmt.Fprintln(cmd.OutOrStdout(), loadWorkbenchBriefFlag(workbenchBriefFlagWorkbench, cmd.ErrOrStderr(), "claude", source))
 	return nil
 }
 
@@ -131,12 +137,13 @@ func runCodexBrief(stdin io.Reader, stdout, stderr io.Writer) {
 	if !ok {
 		return
 	}
-	if err := recordCodexSessionStart(stdin, stderr, database, row); err != nil {
+	source, err := recordCodexSessionStart(stdin, stderr, database, row)
+	if err != nil {
 		// Best effort, as the Claude Code hook: the brief is printed.
 		fmt.Fprintf(stderr, "watchtower: workbench %d brief: terminal session not recorded: %v\n", row.WorkbenchID.Int64, err)
 	}
 	_ = database.Close()
-	fmt.Fprintln(stdout, loadWorkbenchBrief(row.WorkbenchID.Int64, stderr, "codex"))
+	fmt.Fprintln(stdout, loadWorkbenchBrief(row.WorkbenchID.Int64, stderr, "codex", source))
 }
 
 // parseWorkbenchBriefFlag parses the raw id flag value: 0 for empty
@@ -158,12 +165,12 @@ func parseWorkbenchBriefFlag(raw string) (int64, error) {
 // reads as "no --workbench id given" via loadWorkbenchBrief's own id<=0
 // branch; an invalid value gets its own one-line reason so it isn't
 // misreported as missing.
-func loadWorkbenchBriefFlag(raw string, stderr io.Writer, agent string) string {
+func loadWorkbenchBriefFlag(raw string, stderr io.Writer, agent, source string) string {
 	id, err := parseWorkbenchBriefFlag(raw)
 	if err != nil {
 		return briefUnavailable(0, "is unavailable: "+err.Error())
 	}
-	return loadWorkbenchBrief(id, stderr, agent)
+	return loadWorkbenchBrief(id, stderr, agent, source)
 }
 
 // loadWorkbenchBrief is workbench id's brief. It first runs the one-time
@@ -171,7 +178,7 @@ func loadWorkbenchBriefFlag(raw string, stderr io.Writer, agent string) string {
 // existed at the board #558 upgrade (carryOverWorkflowChecks — a no-op under
 // an agent's markers, so in practice only a brief run outside a session); its
 // failure goes to stderr (the hook log) and the brief is printed as always.
-func loadWorkbenchBrief(id int64, stderr io.Writer, agent string) string {
+func loadWorkbenchBrief(id int64, stderr io.Writer, agent, source string) string {
 	if id <= 0 {
 		return briefUnavailable(id, "is unavailable: no --workbench id given")
 	}
@@ -196,10 +203,10 @@ func loadWorkbenchBrief(id int64, stderr io.Writer, agent string) string {
 	if _, err := os.Stat(p.FolderPath); err != nil {
 		return briefUnavailable(id, fmt.Sprintf("folder %s is missing (moved or deleted?)", p.FolderPath))
 	}
-	return briefFromDB(database, p, agent, stderr, driftCacheDir(cfg))
+	return briefFromDB(database, p, agent, source, stderr, driftCacheDir(cfg))
 }
 
-func briefFromDB(database *db.DB, p *db.Workbench, agent string, stderr io.Writer, cacheDir string) string {
+func briefFromDB(database *db.DB, p *db.Workbench, agent, source string, stderr io.Writer, cacheDir string) string {
 	board, err := database.GetWorkbenchBoard(p.ID)
 	if err != nil {
 		return briefUnavailable(p.ID, "is unavailable: "+err.Error())
@@ -231,7 +238,7 @@ func briefFromDB(database *db.DB, p *db.Workbench, agent string, stderr io.Write
 	// The board columns (PROJ-19) share the folder rules' reserved slot.
 	method := joinBriefLines(briefMethodSection(e, briefPresetMismatch(e, p.FolderPath, p.ID)), briefColumnsFor(database, p.ID))
 	return renderSessionBrief(board, p, comments, drift, loadBriefRecent(database, p.ID, now), loadBriefAsks(database, p.ID), now,
-		briefRulesFor(e.Preset), method, joinBriefLines(briefReviewLines(database, p.ID), briefCleanupLine(database, p.ID)),
+		briefRulesFor(e.Preset), method, joinBriefLines(briefReviewLines(database, p.ID), briefCleanupLine(database, p.ID), briefChannelHint(database, p.ID, source, stderr)),
 		joinBriefLines(briefInstructionsSlot(database, p.ID), briefWatchmanLine(database, p.ID, agent, stderr)))
 }
 
@@ -304,6 +311,39 @@ func briefReviewLines(database *db.DB, workbenchID int64) string {
 		return "Review rounds: could not be read (" + briefClip(err.Error(), briefLineChars) + ")"
 	}
 	return strings.Join(lines, "\n")
+}
+
+// briefChannelHint is the unread-channels line (spec 2026-12-13 §4.2: counts
+// only, at most 200 runes) for the brief's own session; "" when nothing is
+// unread, for a source other than startup, resume or compact (an unknown or
+// empty one included), or when the
+// session is not known or not of this workbench. A failed read is logged to
+// stderr (the hook's log) and the line is left out: the brief prints as before.
+func briefChannelHint(database *db.DB, workbenchID int64, source string, stderr io.Writer) string {
+	switch source {
+	case "startup", "resume", "compact":
+	default:
+		return ""
+	}
+	sessionID, ok, err := terminalSessionRowID()
+	if err != nil || !ok {
+		return "" // an invalid env var is already reported by recordTerminalSessionID
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), briefHintBudget)
+	defer cancel()
+	row, err := database.GetTerminalSession(sessionID)
+	if err != nil || row.WorkbenchID.Int64 != workbenchID {
+		if err != nil && !errors.Is(err, db.ErrTerminalSessionNotFound) {
+			fmt.Fprintf(stderr, "watchtower: workbench %d brief: channel hint: %v\n", workbenchID, err)
+		}
+		return ""
+	}
+	line, err := agentbus.HintLine(ctx, database, workbenchID, sessionID)
+	if err != nil {
+		fmt.Fprintf(stderr, "watchtower: workbench %d brief: channel hint: %v\n", workbenchID, err)
+		return ""
+	}
+	return line
 }
 
 // briefInstructionsSlot is the owner's session instructions block; "" when

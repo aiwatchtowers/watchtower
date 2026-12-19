@@ -21,6 +21,7 @@ package enum TestInboxFeeds {
         case ideas([Int64], awaiting: [Int64] = [])
         case messages([Int64])
         case brief(Int64)
+        case watchman
     }
 
     /// A feed over `pool`'s folder tree: `root` in the root folder, and
@@ -70,6 +71,8 @@ package enum TestInboxFeeds {
             return legacy("messages", folder, .messages, ids.map { item(.inboxItem, $0) }, title: "Messages")
         case let .brief(id):
             return legacy("thread-brief-\(id)", folder, .threadBriefs, [item(.action, id)], title: "Thread brief")
+        case .watchman:
+            return legacy("watchman", folder, .watchman, [], title: "Watchman")
         }
     }
 

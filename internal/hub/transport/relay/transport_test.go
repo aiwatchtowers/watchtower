@@ -8,12 +8,15 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -25,6 +28,8 @@ import (
 	"watchtower/internal/hub/transport"
 	"watchtower/internal/hub/transport/relay/client"
 	"watchtower/internal/hub/transport/relay/relayv1"
+
+	"google.golang.org/protobuf/proto"
 )
 
 // testKeys is a throwaway KeySource: the relay never opens an envelope, so
@@ -1092,5 +1097,137 @@ func TestResendable(t *testing.T) {
 		if got := resendable(c.req); got != c.want {
 			t.Errorf("%s: resendable %v, want %v", c.name, got, c.want)
 		}
+	}
+}
+
+func TestControlOfPushHealthChanged(t *testing.T) {
+	c, ok := controlOf(&relayv1.Control{Kind: relayv1.ControlKind_CONTROL_KIND_PUSH_HEALTH_CHANGED, Detail: "phone-a"})
+	if !ok || c.Kind != transport.PushHealthChanged || c.Detail != "phone-a" {
+		t.Fatalf("controlOf = %+v, %v", c, ok)
+	}
+}
+
+// An unknown kind (a newer relay) is skipped, never mapped to a zero kind.
+func TestControlOfSkipsUnknownKind(t *testing.T) {
+	if c, ok := controlOf(&relayv1.Control{Kind: relayv1.ControlKind(99), Detail: "x"}); ok {
+		t.Fatalf("an unknown kind mapped to %+v", c)
+	}
+}
+
+// holdFirstAccountRead is a RoundTripper that lets the first get_account_state
+// reach the relay (so its answer is fixed) and holds the answer until release
+// is closed; every other request passes through.
+type holdFirstAccountRead struct {
+	inner   http.RoundTripper
+	reached chan struct{} // closed once the first read's answer is held
+	release chan struct{}
+	once    sync.Once
+	reads   atomic.Int32 // get_account_state requests that reached the relay
+}
+
+func (h *holdFirstAccountRead) RoundTrip(r *http.Request) (*http.Response, error) {
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		return nil, err
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	var req relayv1.Request
+	first := proto.Unmarshal(body, &req) == nil && req.GetGetAccountState() != nil
+	if first {
+		h.reads.Add(1)
+		first = false
+		h.once.Do(func() { first = true })
+	}
+	resp, err := h.inner.RoundTrip(r)
+	if first && err == nil {
+		close(h.reached)
+		<-h.release
+	}
+	return resp, err
+}
+
+// TestAccountStateReadsAreSerialized: while read A is held (the relay fixed
+// its "old" answer), a second read B and a third C park on the slot and reach
+// no relay; C's cancel returns context.Canceled at once; once A is released A
+// returns "old", B "new", the known state is B's and the relay saw two reads.
+func TestAccountStateReadsAreSerialized(t *testing.T) {
+	srv := relaytest.Start(t)
+	hold := &holdFirstAccountRead{inner: http.DefaultTransport, reached: make(chan struct{}), release: make(chan struct{})}
+	h := newHarnessOn(t, srv, client.WithHTTPClient(&http.Client{Transport: hold}))
+	waiting := make(chan struct{}, 3)
+	h.tr.accountWaiting = func() { waiting <- struct{}{} }
+	failure := func(f string) *relayv1.AccountState {
+		return &relayv1.AccountState{Phones: []*relayv1.SlotHolder{{PhoneDeviceId: "p1", Paying: true, PushFailure: f}}}
+	}
+	srv.SetAccountState(failure("old"))
+	type result struct {
+		st  *relayv1.AccountState
+		err error
+	}
+	read := func(ctx context.Context) chan result {
+		c := make(chan result, 1)
+		go func() {
+			st, err := h.tr.AccountState(ctx)
+			c <- result{st, err}
+		}()
+		return c
+	}
+	release := sync.OnceFunc(func() { close(hold.release) })
+	defer release() // a failing test never leaves A held
+	waitFor := func(what string, ch chan struct{}) {
+		t.Helper()
+		select {
+		case <-ch:
+		case <-t.Context().Done():
+			t.Fatalf("%s never happened", what)
+		}
+	}
+	a := read(t.Context())
+	<-waiting // A's own pass through the hook
+	select {
+	case <-hold.reached: // A holds the "old" answer
+	case r := <-a:
+		t.Fatalf("A finished before being held: %v, %v", r.st, r.err)
+	case <-t.Context().Done():
+		t.Fatal("A never reached the relay")
+	}
+	srv.SetAccountState(failure("new"))
+
+	b := read(t.Context())
+	waitFor("B reaching the slot", waiting)
+	ctxC, cancelC := context.WithCancel(t.Context())
+	defer cancelC()
+	c := read(ctxC)
+	waitFor("C reaching the slot", waiting)
+	cancelC()
+	select {
+	case rc := <-c:
+		if !errors.Is(rc.err, context.Canceled) {
+			t.Fatalf("cancelled waiter returned %v, %v; want context.Canceled", rc.st, rc.err)
+		}
+	case rb := <-b:
+		t.Fatalf("B finished while A was held: %v, %v", rb.st, rb.err)
+	case <-t.Context().Done():
+		t.Fatal("the cancelled waiter did not return while A was held")
+	}
+	if n := hold.reads.Load(); n != 1 {
+		t.Fatalf("relay saw %d reads while A was held, want 1", n)
+	}
+
+	release()
+	ra := <-a
+	if ra.err != nil || ra.st.GetPhones()[0].GetPushFailure() != "old" {
+		t.Fatalf("A's caller got %v, %v; want its own answer", ra.st, ra.err)
+	}
+	rb := <-b
+	if rb.err != nil || rb.st.GetPhones()[0].GetPushFailure() != "new" {
+		t.Fatalf("B's caller got %v, %v; want the newer answer", rb.st, rb.err)
+	}
+	known, ok := h.tr.KnownAccountState()
+	if !ok || known.GetPhones()[0].GetPushFailure() != "new" {
+		t.Fatalf("known state = %v, %v; want the later read's", known, ok)
+	}
+	if n := hold.reads.Load(); n != 2 {
+		t.Fatalf("relay saw %d reads in all, want 2", n)
 	}
 }

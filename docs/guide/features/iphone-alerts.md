@@ -40,7 +40,7 @@ kind: feature
 since: 0.26.0
 -->
 
-**Apps → Settings → Notifications** → **When work stops** (on by default) alerts you when a session asks, needs a permission answer, stops or fails, but only while you are away from your tower (locked, display asleep or idle for 3 minutes). A stop alerts once, after 20 seconds. A finished or stopped session that you left on the Mac alerts when you leave only if it stopped in the last 30 minutes. A phone on another Apple ID than the Mac gets its alerts when it next syncs, so they may come late, or only when you open the app; Settings says so. Unlinking a Mac removes its alerts.
+**Apps → Settings → Notifications** → **When work stops** (on by default) alerts you when a session asks, needs a permission answer, stops or fails, but only while you are away from your tower (locked, display asleep or idle for 3 minutes). A Watchman [progress report](watchman.md#get-progress-reports) alerts once per report. A stop alerts once, after 20 seconds. A finished or stopped session that you left on the Mac alerts when you leave only if it stopped in the last 30 minutes. A phone on another Apple ID than the Mac gets its alerts when it next syncs, so they may come late, or only when you open the app; Settings says so. Unlinking a Mac removes its alerts.
 
 ### Open an alert
 
@@ -56,6 +56,9 @@ An alert leaves Notification Center once there is nothing left to do: the ask wa
 <!-- learn: none -->
 
 - **No alerts while you sit at the Mac.** By design: alerts come only while you are away from it.
+- **The Mac shows "Notifications are off on this iPhone. Turn them on in iOS Settings → Watchtower."** under a phone in Settings → **Mobile**. Open iOS **Settings → Watchtower → Notifications** and allow them. The line goes when you next open Watchtower on the iPhone; until then the Mac cannot know.
+- **The Mac shows "Apple refuses alerts to this iPhone (reason) since 12 Dec, 14:05."** Apple turned the last alert down for this iPhone. Check that notifications are on for Watchtower in iOS **Settings**. If the line ends "This is a relay setup problem, not your phone.", nothing is wrong with the iPhone: the relay's Apple key or app setup is wrong, and it applies to every phone. The line goes once Apple accepts a later alert for this iPhone and the relay tells the Mac, or when you unlink the phone. It appears only when the Mac runs over Relay and the relay reports refusals.
+- **The iPhone's Settings shows "Notifications are off for Watchtower in iOS Settings, so alerts can't show."** above **When work stops**. Tap **Open Settings** and allow notifications; the Mac's line goes too once you next open the app.
 - **The Mac shows "Notifications aren't set up on this iPhone. Open Watchtower on it once."** under a phone in Settings → **Mobile**. Open Watchtower on that iPhone once; the next alert reaches it.
 
 ## Related

@@ -77,6 +77,24 @@ final class WorkbenchesViewModel {
     /// Each workbench's latest methodology call: an older call's answer
     /// (a sheet's load still in flight when a picker changed) is dropped.
     @ObservationIgnored private var methodologyCallSeq: [Int64: Int] = [:]
+    /// Project setup → Worktrees (#2987): the stored cleanup settings, the last
+    /// failed write's error, an add's refusal text and the disk counts, per
+    /// workbench. In memory only; a write replaces the settings with the CLI's
+    /// answer, never an optimistic edit.
+    private(set) var worktreeCleanup: [Int64: WorktreeCleanupSettings] = [:]
+    private(set) var worktreeCleanupErrors: [Int64: String] = [:]
+    private(set) var worktreeCleanupRefusals: [Int64: String] = [:]
+    private(set) var worktreeDisk: [Int64: WorktreeDisk] = [:]
+    /// Sequencing of the Worktrees reads and writes, per workbench; the rules
+    /// are on `loadWorktreeCleanup`. `worktreeLoadSeq`: the screen's latest load
+    /// (owns the disk scan). `worktreeReadSeq`: the latest settings read, a
+    /// load's or a failed write's re-read. `worktreeWriteSeq` and
+    /// `worktreeWritesInFlight`: the latest write and the writes still waiting
+    /// for the CLI.
+    @ObservationIgnored private var worktreeLoadSeq: [Int64: Int] = [:]
+    @ObservationIgnored private var worktreeReadSeq: [Int64: Int] = [:]
+    @ObservationIgnored private var worktreeWriteSeq: [Int64: Int] = [:]
+    @ObservationIgnored private var worktreeWritesInFlight: [Int64: Int] = [:]
     /// Project setup → "Your instructions": the owner's texts per workbench,
     /// and the last refusal per field (the sheet keeps its draft on one).
     private(set) var instructions: [Int64: OwnerInstructionsState] = [:]
@@ -158,6 +176,9 @@ final class WorkbenchesViewModel {
     /// The session (its uuid) whose detail the Analytics pane shows per
     /// workbench; none = the overview.
     var analyticsSession: [Int64: String] = [:]
+    /// The workbenches whose Analytics pane shows the History screen
+    /// (**History…**, #3124); a session detail opened meanwhile wins.
+    var analyticsHistory: Set<Int64> = []
     /// The workbenches whose Analytics pane shows the tuning side panel
     /// (**Tune**, #1517); closed when analytics goes off or the workbench goes.
     var tuningOpen: Set<Int64> = []
@@ -190,6 +211,7 @@ final class WorkbenchesViewModel {
     /// detail open beside the tuning panel goes back to the overview first).
     func showAnalyticsSection(_ id: String, projectID: Int64) {
         analyticsSession[projectID] = nil
+        analyticsHistory.remove(projectID)
         analyticsScroll[projectID] = id
     }
     /// Session cleanup (board #535): the Clean Up screen, the placed
@@ -1104,39 +1126,50 @@ final class WorkbenchesViewModel {
     /// A deep link puts its pane on screen the way a panel click does. An
     /// ask's notice (`route.askID`) opens that ask the way a stack row does
     /// (`showAsk`): its session on screen and the drawer on it; an ask gone
-    /// meanwhile falls back to the notice's pane and session.
-    func reveal(_ route: WorkbenchRoute) {
+    /// meanwhile falls back to the notice's pane and session — unless a
+    /// later click in that workbench (a Project link, another row) took over
+    /// while the ask was read. Every route takes its switch ticket here, on
+    /// arrival, so of two notices the later one wins whichever finishes its
+    /// reads first. Returns the route's task when it has one, for tests.
+    @discardableResult
+    func reveal(_ route: WorkbenchRoute) -> Task<Void, Never>? {
         selectedWorkbenchID = route.projectID
+        let ticket = beginSwitch(projectID: route.projectID)
         if let askID = route.askID {
-            Task {
-                guard await !showAsk(askID, projectID: route.projectID) else { return }
-                showPane(of: route)
+            return Task {
+                guard await !showAsk(askID, projectID: route.projectID, ticket: ticket),
+                      isLatestSwitch(ticket, projectID: route.projectID) else { return }
+                await showPane(of: route, ticket: ticket)?.value
             }
-            return
         }
-        showPane(of: route)
+        return showPane(of: route, ticket: ticket)
     }
 
-    private func showPane(of route: WorkbenchRoute) {
+    /// The board, Watchman and Changes branches switch at once (each takes
+    /// its own, later ticket); a terminal one reads first and uses `ticket`.
+    private func showPane(of route: WorkbenchRoute, ticket: Int) -> Task<Void, Never>? {
         switch route.pane {
-        case .board: layout.show(.board)
-        case .watchman:
-            // A page screen (Project setup, Clean Up, Decisions) would
-            // cover the console it opens.
+        case .board:
+            // The Board itself on screen, as the header's Board tab: no sheet over it.
             closePageScreen(projectID: route.projectID)
-            layout.show(.console)
+            layout.show(.board)
+        case .watchman:
+            // The project console is gone (#3058): a stored Watchman route
+            // lands on the Board with Project setup over it, at Watchman.
+            layout.show(.board)
+            openProjectSetup(projectID: route.projectID, section: .watchman)
         case .terminal:
             let projectID = route.projectID
             let sessionID = route.subjectID
-            Task { await revealTerminal(projectID: projectID, sessionID: sessionID) }
+            return Task { await revealTerminal(projectID: projectID, sessionID: sessionID, ticket: ticket) }
         case .review:
             let projectID = route.projectID
             guard let sessionID = route.subjectID else {
-                Task { await revealTerminal(projectID: projectID) }
-                return
+                return Task { await revealTerminal(projectID: projectID, ticket: ticket) }
             }
             showChanges(sessionID: sessionID, projectID: projectID)
         }
+        return nil
     }
 
     /// An answer's line was typed or copied into `sessionID` (spec 2026-10-03
@@ -1604,6 +1637,112 @@ final class WorkbenchesViewModel {
             guard methodologyCallSeq[projectID] == seq else { return }
             methodologyErrors[projectID] = "Could not run watchtower workbench methodology: \(error.localizedDescription)"
         }
+    }
+
+    /// Project setup's Worktrees section (#2987 spec §4.5): reads the settings,
+    /// then the disk counts (lazily, after the settings).
+    ///
+    /// Every Worktrees read and write keeps these rules:
+    /// 1. A successful write's answer is authoritative: its settings always land.
+    /// 2. A settings read (this load's, or a failed write's re-read) lands only
+    ///    if no newer settings read began, no write was in flight when it began
+    ///    and no write began while it ran. A landing read is then newer than
+    ///    every write's outcome.
+    /// 3. A failed write's re-read never touches the error or the refusal.
+    /// 4. The error and the refusal belong to the latest write: a write clears
+    ///    both when it starts and publishes its own failure or refusal only
+    ///    while it is still the latest write. The one other owner is this load,
+    ///    and only when its read lands (rule 2, so it is newer than every write):
+    ///    it clears both on success (an old refusal never sits under an empty
+    ///    field) or shows its own read failure (the section would be blank).
+    /// 5. The `--disk` scan runs only from the latest load and lands only while
+    ///    that load is still the latest; leaving the screen cancels it. The
+    ///    line is "—" while it runs and after a failure.
+    /// No counter is held across an `await` except `worktreeWritesInFlight`,
+    /// which is released on every exit of the write call, cancellation included.
+    func loadWorktreeCleanup(projectID: Int64) async {
+        guard let cli else {
+            worktreeCleanupErrors[projectID] = Self.cliMissingMessage
+            return
+        }
+        let load = (worktreeLoadSeq[projectID] ?? 0) + 1
+        worktreeLoadSeq[projectID] = load
+        switch await readWorktreeSettings(projectID: projectID, cli: cli) {
+        case .success?:
+            worktreeCleanupErrors[projectID] = nil
+            worktreeCleanupRefusals[projectID] = nil
+        case .failure(let error)?:
+            worktreeCleanupErrors[projectID] = Self.boardColumnsMessage(error)
+        case nil:
+            break
+        }
+        guard !Task.isCancelled, worktreeLoadSeq[projectID] == load, worktreeCleanup[projectID] != nil else { return }
+        worktreeDisk[projectID] = nil
+        do {
+            let disk = try await cli.worktreeDisk(projectID: projectID)
+            try Task.checkCancellation()
+            guard worktreeLoadSeq[projectID] == load else { return }
+            worktreeDisk[projectID] = disk
+        } catch is CancellationError {
+            return
+        } catch {
+            // The line stays "—"; the counts are a courtesy, not a setting.
+            if worktreeLoadSeq[projectID] == load { worktreeDisk[projectID] = nil }
+        }
+    }
+
+    /// One settings read under rule 2 of `loadWorktreeCleanup`: on success the
+    /// settings are stored. Returns the outcome when the read lands, nil when
+    /// it was dropped or cancelled. Never touches the error or the refusal.
+    private func readWorktreeSettings(projectID: Int64, cli: WorkbenchCLI) async -> Result<Void, Error>? {
+        let read = (worktreeReadSeq[projectID] ?? 0) + 1
+        worktreeReadSeq[projectID] = read
+        let writesAtStart = worktreeWriteSeq[projectID] ?? 0
+        let noWriteInFlight = (worktreeWritesInFlight[projectID] ?? 0) == 0
+        let outcome: Result<WorktreeCleanupSettings, Error>
+        do {
+            outcome = .success(try await cli.worktreeCleanup(projectID: projectID))
+        } catch is CancellationError {
+            return nil
+        } catch {
+            outcome = .failure(error)
+        }
+        guard !Task.isCancelled, noWriteInFlight, worktreeReadSeq[projectID] == read,
+              (worktreeWriteSeq[projectID] ?? 0) == writesAtStart else { return nil }
+        if case .success(let state) = outcome { worktreeCleanup[projectID] = state }
+        return outcome.map { _ in () }
+    }
+
+    /// One write, under the rules on `loadWorktreeCleanup`. The state becomes
+    /// the CLI's answer; a refusal (its text kept for the add field) writes
+    /// nothing; a failure shows its error, then re-reads the stored settings
+    /// (not the disk), so the screen shows what is stored even if a concurrent
+    /// load was dropped for this write. True when the write was applied.
+    @discardableResult
+    func setWorktreeCleanup(projectID: Int64, change: WorktreeCleanupChange) async -> Bool {
+        guard let cli else {
+            worktreeCleanupErrors[projectID] = Self.cliMissingMessage
+            return false
+        }
+        let seq = (worktreeWriteSeq[projectID] ?? 0) + 1
+        worktreeWriteSeq[projectID] = seq
+        worktreeCleanupErrors[projectID] = nil
+        worktreeCleanupRefusals[projectID] = nil
+        let state: WorktreeCleanupSettings
+        do {
+            worktreeWritesInFlight[projectID, default: 0] += 1
+            defer { worktreeWritesInFlight[projectID, default: 1] -= 1 }
+            state = try await cli.setWorktreeCleanup(projectID: projectID, change: change)
+        } catch is CancellationError {
+            return false
+        } catch {
+            if worktreeWriteSeq[projectID] == seq { worktreeCleanupErrors[projectID] = Self.boardColumnsMessage(error) }
+            _ = await readWorktreeSettings(projectID: projectID, cli: cli)
+            return false
+        }
+        worktreeCleanup[projectID] = state
+        if worktreeWriteSeq[projectID] == seq { worktreeCleanupRefusals[projectID] = state.refused?.message }
+        return state.refused == nil
     }
 
     /// Project setup's column write (#2731 §4.3; board #267, #713 AI-14 §1;

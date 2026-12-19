@@ -115,6 +115,8 @@ extension HostedRelayTransportTests {
         let zone = dataZone(mac)
         let saved = try await macSaveAll(mac, zone, ["b", "c"])
 
+        let refusal = await transport.inlineRefusal(zone: .data, seq: 3, records: [saved[1]])
+        XCTAssertEqual(refusal, .gap)
         await deliver(transport, .zoneChanged(zone: zone, seq: 3, records: [saved[1]]))
 
         XCTAssertEqual(try changesSinces(zone), [0, 1], "the gap is read from the cursor")
@@ -200,6 +202,8 @@ extension HostedRelayTransportTests {
         record.recordSeq = 2
         record.attachmentID = attachment
 
+        let refusal = await transport.inlineRefusal(zone: .data, seq: 2, records: [record])
+        XCTAssertEqual(refusal, .attachment)
         await deliver(transport, .zoneChanged(zone: zone, seq: 2, records: [record]))
 
         XCTAssertEqual(try changesSinces(zone), [0, 1])
@@ -219,6 +223,8 @@ extension HostedRelayTransportTests {
         record.recordSeq = 2
         record.deleted = true
 
+        let refusal = await transport.inlineRefusal(zone: .data, seq: 2, records: [record])
+        XCTAssertEqual(refusal, .deletion)
         await deliver(transport, .zoneChanged(zone: zone, seq: 2, records: [record]))
 
         XCTAssertEqual(try changesSinces(zone), [0, 1])
@@ -258,8 +264,8 @@ extension HostedRelayTransportTests {
         let pull = Task { await self.deliver(transport, .zoneChanged(zone: zone, seq: 0)) }
         await eventually { intercepting.holding }
 
-        let applied = await transport.applyInline(zone: .data, seq: 2, records: saved)
-        XCTAssertFalse(applied, "a pull is in flight")
+        let refusal = await transport.inlineRefusal(zone: .data, seq: 2, records: saved)
+        XCTAssertEqual(refusal, .pullInFlight, "a pull is in flight")
         let event = Task { await self.deliver(transport, .zoneChanged(zone: zone, seq: 2, records: saved)) }
         await settle("the event joined the pull") { await transport.zonesToPull.contains(.data) }
         intercepting.release()

@@ -76,6 +76,12 @@ var accountTableSources = map[string][]string{
 	"reaction_commands":           {"slack"},
 	"reaction_events":             {"slack"},
 	"reminders":                   {"slack"},
+	"handback_log":                {"slack", "google", "jira", "linear"}, // AOH journal: account_source names the source
+	"handback_account_map":        {"slack", "google", "jira", "linear"},
+	"handback_batch_rows":         {"slack", "google", "jira", "linear"},
+	"handback_skipped":            {"slack", "google", "jira", "linear"},
+	"handback_apply_skipped":      {"slack", "google", "jira", "linear"},
+	"handback_watermarks":         {"slack", "google", "jira", "linear"},
 }
 
 // slackNamespacedTables hold Slack rows keyed by "<account>:<raw id>"

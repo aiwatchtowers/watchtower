@@ -86,7 +86,9 @@ enum TrackChatSurface {
         let ws: Workspace? = try? dbPool.read { db in
             try WorkspaceQueries.fetchWorkspace(db)
         }
-        let teamID = ws?.id ?? "unknown"
+        // A fresh install's workspace row has no Slack team (id '').
+        let rawTeamID = ws?.id ?? ""
+        let teamID = rawTeamID.isEmpty ? "unknown" : rawTeamID
         let rawDomain = ws?.domain ?? ""
         let domain = rawDomain.isEmpty ? "unknown" : rawDomain
 

@@ -8,19 +8,24 @@ import WatchtowerChatText
 struct ChatTextPayload: Decodable, Equatable {
     let text: String
     let textCut: Bool
+    /// Client-derived (`ChatMessageParts`), never sent: the reply is still being written and its live text stopped at
+    /// the feed's cap, so the row says the rest comes when the answer ends.
+    let stillWriting: Bool
 
-    init(text: String, textCut: Bool = false) {
+    init(text: String, textCut: Bool = false, stillWriting: Bool = false) {
         self.text = text
         self.textCut = textCut
+        self.stillWriting = stillWriting
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         text = try c.decodeIfPresent(String.self, forKey: .text) ?? ""
         textCut = try c.decodeIfPresent(Bool.self, forKey: .textCut) ?? false
+        stillWriting = try c.decodeIfPresent(Bool.self, forKey: .stillWriting) ?? false
     }
 
-    enum CodingKeys: String, CodingKey { case text, textCut }
+    enum CodingKeys: String, CodingKey { case text, textCut, stillWriting }
 }
 
 struct ChatStepsPayload: Decodable, Equatable {
@@ -133,12 +138,13 @@ public struct ChatArtifactContent: Equatable, Sendable, Identifiable {
     }
 
     /// The draft from the text, over the stored version of the same key (the stored content wins: the feed caps a
-    /// message's text, not the artifact row).
+    /// message's text, not the artifact row). A stored version is whole, so with its content the artifact is complete.
     public init(draft: ArtifactDraft, stored: ChatFeed.Artifact?) {
+        let storedContent = stored?.content
         self.init(
             key: draft.key, kind: stored?.kind ?? draft.kind, title: stored?.title ?? draft.title,
-            version: stored?.version ?? 1, meta: draft.meta, content: stored?.content ?? draft.content,
-            contentCut: stored?.contentCut ?? false, isComplete: draft.isComplete
+            version: stored?.version ?? 1, meta: draft.meta, content: storedContent ?? draft.content,
+            contentCut: stored?.contentCut ?? false, isComplete: storedContent != nil || draft.isComplete
         )
     }
 }

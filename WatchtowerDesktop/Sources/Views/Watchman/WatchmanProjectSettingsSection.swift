@@ -34,7 +34,7 @@ struct WatchmanProjectSettingsSection: View {
             .task(id: center.needsPolling) { await center.watch() }
             // Again when a learning pass or a backtest ends: its line changed.
             .task(id: Self.isBusy(row, phase)) { await model.load() }
-            // Without the status (no CLI) too, and after the card saved one.
+            // Without the status (no CLI) too, and after a reread changed the goal.
             .task(id: model.rows?.goal) { await center.loadGoal(workbench: workbenchID) }
             .id(workbenchID)
         }
@@ -86,6 +86,8 @@ struct WatchmanProjectSettingsContent: View {
                 reviewsRow
                 Divider()
                 mergeRow
+                Divider()
+                checkinRow
                 Divider()
                 goalRow
                 Divider()
@@ -142,6 +144,18 @@ struct WatchmanProjectSettingsContent: View {
         }
     }
 
+    // MARK: - Progress report
+
+    private var checkinRow: some View {
+        WatchmanSetupRow(title: Copy.progressReport) {
+            small(Copy.progressReportCaption)
+            if let error = model.checkinError { WatchmanErrorLine(text: error) }
+        } control: {
+            WatchmanCheckinMenu(value: model.checkinEvery) { value in Task { await model.setCheckinEvery(value) } }
+                .disabled(model.isSaving || model.rows == nil)
+        }
+    }
+
     // MARK: - Goal
 
     private var goal: String? { editing.goals[model.workbenchID] ?? model.rows?.goal }
@@ -155,7 +169,7 @@ struct WatchmanProjectSettingsContent: View {
                 ) { saved in
                     editsGoal = false
                     actions.clearError(.goal(workbench: model.workbenchID))
-                    // The setup card pre-fills from these rows.
+                    // The rows carry the goal too: read them again.
                     if saved { Task { await model.load() } }
                 }
             } control: {
@@ -279,6 +293,32 @@ struct WatchmanProjectSettingsContent: View {
     }
 }
 
+/// How often Watchman reports on a handed-over goal, as a menu pill. Picking
+/// the checked one is a pick too: it gives a project on the default its own
+/// value.
+struct WatchmanCheckinMenu: View {
+    let value: WatchmanCheckinEvery?
+    let onPick: (WatchmanCheckinEvery) -> Void
+
+    private typealias Copy = WatchmanSetupCopy
+
+    var body: some View {
+        Menu {
+            ForEach(WatchmanCheckinEvery.allCases, id: \.self) { item in
+                Toggle(Copy.checkin(item), isOn: Binding(get: { value == item }, set: { _ in onPick(item) }))
+            }
+        } label: {
+            MenuLabel(text: value.map(Copy.checkinPill) ?? "—", systemImage: "clock", color: Tone.status("gray"))
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .accessibilityLabel(Copy.progressReport)
+        .accessibilityValue(value.map(Copy.checkin) ?? "")
+    }
+}
+
 /// A row of the section: its title over small lines, its controls trailing.
 /// `SettingRow` is one accessibility element; these hold several.
 struct WatchmanSetupRow<Detail: View, Control: View>: View {
@@ -295,5 +335,31 @@ struct WatchmanSetupRow<Detail: View, Control: View>: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: Spacing.regular) { control }
         }
+    }
+}
+
+/// Who merges, as a menu pill. Picking the checked one is a pick too: it
+/// gives a project on the default its own value.
+struct WatchmanMergeMenu: View {
+    let choice: WatchmanMergeChoice?
+    let onPick: (WatchmanMergeChoice) -> Void
+
+    private typealias Copy = WatchmanSetupCopy
+
+    var body: some View {
+        Menu {
+            ForEach(WatchmanMergeChoice.allCases, id: \.self) { item in
+                Toggle(Copy.choice(item), isOn: Binding(get: { choice == item }, set: { _ in onPick(item) }))
+            }
+        } label: {
+            MenuLabel(text: choice.map(Copy.pill) ?? "—",
+                      systemImage: "arrow.triangle.merge", color: Tone.status("gray"))
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .accessibilityLabel(Copy.whoMerges)
+        .accessibilityValue(choice.map(Copy.choice) ?? "")
     }
 }

@@ -19,6 +19,10 @@ public struct ChatRowActions {
     /// Workchat) turns them off.
     public var allowsEdit = true
     public var allowsRegenerate = true
+    /// Per-row gates on top of `allowsEdit`/`allowsRegenerate`: nil offers the action on every row (a Watchman chat
+    /// keeps Edit off a cut message and Regenerate off a note or a reply the provider's quota stopped).
+    public var canEdit: ((ChatFeed.Message) -> Bool)?
+    public var canRegenerate: ((ChatFeed.Message) -> Bool)?
     /// Whether a row offers Copy; off for a feed whose rows only show (Workchat).
     public var allowsCopy = true
 
@@ -47,11 +51,19 @@ public struct ChatFeedContext {
     /// The feed's flat actions; the ones no approval part shows are drawn after the last message.
     public var actions: [ChatFeed.Action]
     public var isTurnRunning: Bool
+    /// The surface holds its turns (the Mac's Watchman chat while a model pick is stored): Edit, Regenerate, the
+    /// version switcher and question cards are off as while a turn runs, but no reply shows "Thinking…".
+    public var holdsTurns = false
+    /// Whether the rows' own controls are off: a turn runs or the surface holds its turns.
+    public var locksControls: Bool { isTurnRunning || holdsTurns }
     /// The running hub turn waits for a free session: no reply shows "Thinking…" meanwhile (v1 draws no slot label).
     public var isWaitingForSlot = false
     /// The turn running now: an approval card it waits on is outlined.
     public var runningTurnID: String?
     public var hasEarlier: Bool
+    /// A quiet line at the top, in place of "Load earlier messages", for a feed with earlier messages this surface
+    /// cannot load (the phone's goal chat: the tower keeps them on the Mac); nil draws none.
+    public var earlierLine: String?
     /// A subtle line while the feed is stale (events were lost; the fresh snapshot is on its way).
     public var staleLine: String?
     public var notice: String?
@@ -208,6 +220,7 @@ public struct ChatFeedView: View {
                     // marker, `ChatFeedColumn.bottomID`, carries its own): scrolling to it lands at the true bottom.
                     Color.clear.frame(height: 0).id(Self.bottomID)
                 }
+                .bottomAlignedInScroll()
             }
             // A focused message (a search hit) is the reader's place: a growth does not pull the feed away from it.
             .bottomAnchoredScroll(followsGrowth: context.focusMessageID == nil)
@@ -292,6 +305,8 @@ public struct ChatFeedRows: View {
         // Every item publishes its frame to the feed's blank probe (`chatFeedItemFrame`; only inside a ChatFeedView).
         if context.hasEarlier {
             SystemRow(kind: .earlier(onLoad: context.rowActions.loadEarlier)).chatFeedItemFrame()
+        } else if let line = context.earlierLine {
+            SystemRow(kind: .line(line)).chatFeedItemFrame()
         }
         if let header = context.header {
             header.chatFeedItemFrame()
@@ -344,7 +359,7 @@ public struct ChatFeedRows: View {
             let folded = ChatFeedLayout.fold(parts, of: message, services: context.partActions.approvals)
             ChatMessageRow(message: message, parts: folded.parts, context: partContext(message, settled: folded.settled),
                            rowActions: context.rowActions,
-                           isTurnRunning: context.isTurnRunning, caption: context.caption?(message),
+                           isTurnRunning: context.locksControls, caption: context.caption?(message),
                            captionView: context.captionView?(message), ownerHeader: context.ownerHeader?(message),
                            isLast: message.id == (context.lastMessageID ?? messages.last?.id))
         case .approvals(let actions):
@@ -377,7 +392,7 @@ public struct ChatFeedRows: View {
             message: message,
             provider: context.provider,
             artifacts: context.artifacts,
-            isAnswerable: ChatFeedLayout.isAnswerable(message.id, in: messages, isTurnRunning: context.isTurnRunning),
+            isAnswerable: ChatFeedLayout.isAnswerable(message.id, in: messages, isTurnRunning: context.locksControls),
             answerText: ChatFeedLayout.ownerReply(after: message.id, in: messages),
             runningTurnID: context.runningTurnID,
             actions: context.partActions,

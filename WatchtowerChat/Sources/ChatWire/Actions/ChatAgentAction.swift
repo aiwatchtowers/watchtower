@@ -96,6 +96,7 @@ public struct ChatAgentAction: Identifiable, Equatable, Sendable {
             argsSHA256: payload.argsSHA256,
             argsComplete: payload.argsComplete,
             reason: payload.reason ?? "",
+            surface: payload.surface,
             turnID: payload.turnID,
             status: payload.status,
             resultJSON: Self.json(payload.result),
@@ -151,11 +152,13 @@ public struct ChatAgentAction: Identifiable, Equatable, Sendable {
 
     /// Go `Tool.NoRetry` (`internal/tools/testdata/no_retry_tools.json`): a failed row is never run again, a fresh
     /// proposal is (propose_inbox_route, FOLDER-02: its pinned folder-menu revision is stale once it failed).
-    /// The Watchman chat's three (`internal/watchmangoal`) are proposed again in that chat; the project Watchman chat's
-    /// writes (`internal/orchestrator`) are asked again in that chat.
+    /// The Watchman chat's three (`internal/watchmangoal`) are proposed again in that chat; the goal chat's session
+    /// writes (`internal/orchestrator`) are asked again in that chat. The project console's ten tools are retired (#3058,
+    /// Go `tools.RetiredTools`): nothing can call them, and they stay here so an old failed row shows Dismiss, not a
+    /// Retry the tower refuses.
     public static let noRetryTools: Set<String> = [
-        "add_hard_limit", "answer_ask", "builtin_tool_call", "hand_over", "message_session", "move_target",
-        "propose_inbox_route", "restart_session", "set_board_columns", "set_goal", "set_instructions",
+        "add_hard_limit", "answer_ask", "builtin_tool_call", "close_session", "hand_over", "message_session",
+        "move_target", "propose_inbox_route", "restart_session", "set_board_columns", "set_goal", "set_instructions",
         "set_project_goal", "set_watchman_setting", "start_project_session", "stop_session", "take_back", "undo",
         "watchman_agent_line", "watchman_goal_set", "watchman_instruction_set"
     ]
@@ -164,16 +167,24 @@ public struct ChatAgentAction: Identifiable, Equatable, Sendable {
     /// word for word, so Approve shows only where the whole text does.
     public static let watchmanTools: Set<String> = ["watchman_agent_line", "watchman_goal_set", "watchman_instruction_set"]
 
+    /// Go `tools.SurfaceWatchman`: the row's surface when the Watchman goal chat proposed it.
+    public static let watchmanSurface = "watchman"
+
     /// A failed row of a no-retry tool the owner has not dismissed: nothing runs it again, so its card offers Dismiss
     /// (`Registry.DismissFailed`), which takes it off the Inbox badge, beside `askAgainNote`.
     public var awaitsNoRetryDismissal: Bool {
         status == "failed" && dismissedAt.isEmpty && Self.noRetryTools.contains(tool)
     }
 
-    /// Beside Dismiss on a failed no-retry row: the chat that proposes again (Go `inboxfeed.noRetryReason`).
-    public var askAgainNote: String { Self.watchmanTools.contains(tool) ? Self.askWatchmanAgainNote : Self.askAgainNote }
+    /// Beside Dismiss on a failed no-retry row: the chat that does it again (Go `inboxfeed.noRetryReason`). The row's
+    /// surface decides (a goal chat's `message_session` is Watchman's, the console's is not); a payload from an older
+    /// tower carries none, and then the three `watchman_*` tools name Watchman.
+    public var askAgainNote: String {
+        (surface.isEmpty ? Self.watchmanTools.contains(tool) : surface == Self.watchmanSurface)
+            ? Self.askWatchmanAgainNote : Self.askAgainNote
+    }
     public static let askAgainNote = "Ask Tune to propose it again."
-    public static let askWatchmanAgainNote = "Ask Watchman to propose it again."
+    public static let askWatchmanAgainNote = "Ask Watchman to do it again."
 
     /// Go `Tool.AppliedBySession`: approve stops at `approved`, `actions
     /// apply` is refused, and once failed it waits on nobody — except an

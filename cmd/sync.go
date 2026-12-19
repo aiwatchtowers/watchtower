@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"encoding/json"
+	"watchtower/internal/agentbus"
 	"watchtower/internal/agentlogdb"
 	"watchtower/internal/aiconsent"
 	"watchtower/internal/askanswer"
@@ -56,7 +57,6 @@ import (
 	"watchtower/internal/logredact"
 	"watchtower/internal/media"
 	"watchtower/internal/oauthclient"
-	"watchtower/internal/orchestrator"
 	"watchtower/internal/ownerconfirm"
 	"watchtower/internal/platform"
 	"watchtower/internal/policy"
@@ -80,6 +80,7 @@ import (
 	"watchtower/internal/ui"
 	"watchtower/internal/watchmanact"
 	"watchtower/internal/watchmangoal"
+	"watchtower/internal/workbenchfolders"
 
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
@@ -361,7 +362,7 @@ func shutdownChat(cfg *config.Config) error {
 // (`chat shutdown --socket-timeout`) so the direct reap runs inside its
 // watchdog.
 func shutdownChatWithin(cfg *config.Config, socketBudget time.Duration) error {
-	ws, tmp := cfg.WorkspaceDir(), os.TempDir()
+	ws, tmp := cfg.WorkspaceDir(), platform.SocketTempDir()
 	ctx, cancel := context.WithTimeout(context.Background(), socketBudget)
 	err := requestChatShutdown(ctx, chatengine.SocketPath(ws, tmp))
 	cancel()
@@ -639,6 +640,16 @@ func runSync(cmd *cobra.Command, args []string) error {
 		}
 	}
 
+	// A sync in this process or a Sync Now signal on a host linked to an
+	// always-on hub needs the writer lease; --stop and a daemon start do
+	// not (the daemon gates each phase itself). `--daemon --now` is a Sync
+	// Now signal, not a start, so it is checked.
+	if !syncFlagStop && (!syncFlagDaemon || syncFlagNow) {
+		if err := aohWriterRefusal(); err != nil {
+			return err
+		}
+	}
+
 	// --stop only needs workspace validation (no Slack token).
 	if syncFlagStop {
 		if err := cfg.ValidateWorkspace(); err != nil {
@@ -703,6 +714,8 @@ func runSync(cmd *cobra.Command, args []string) error {
 
 	ctx, cancel := notifyShutdownContext(context.Background(), logger.Printf)
 	defer cancel()
+	ctx, stopRestart := withAOHRestart(ctx)
+	defer stopRestart()
 
 	var database *db.DB
 	if syncFlagDaemon {
@@ -1130,6 +1143,9 @@ func migrateJiraFeatureKeys(cfg *config.Config, logger *log.Logger) *config.Conf
 // wireImapSyncers/wireCalDAVSyncers — so one broken account never blocks the
 // rest of the daemon from starting.
 func runSyncDaemon(ctx context.Context, cfg *config.Config, database *db.DB, logger *log.Logger, orchestrators []*sync.Orchestrator) error {
+	// The workspace database was opened for, before any config reload
+	// below: the AOH runner binds to it (useWorkspaceLink).
+	dbWorkspace := cfg.ActiveWorkspace
 	// Every daemon start removes the owner's stopped marker first, so it
 	// never outlives a running daemon (unified chat spec §7).
 	if err := daemon.RemoveStoppedMarker(cfg.WorkspaceDir()); err != nil {
@@ -1140,6 +1156,9 @@ func runSyncDaemon(ctx context.Context, cfg *config.Config, database *db.DB, log
 	// O13 (a): the step never runs under the daemon (it holds the file); a
 	// CLI-only install learns here that it is due.
 	logEncryptionDue(logger, filepath.Dir(cfg.DBPath()), keyStore())
+	// Name the stored API keys (`aoh llm set-key`) the provider children
+	// get, and the refused key files, by class only.
+	checkAOHLLMKeys(logger)
 	// The daemon's one connection holds the page cache every cycle reads
 	// through; other long-lived processes let theirs close when idle.
 	database.KeepConnectionWarm()
@@ -1191,6 +1210,11 @@ func runSyncDaemon(ctx context.Context, cfg *config.Config, database *db.DB, log
 	remeasureCoachBaselines(cfg, database, al, logger)
 
 	d := daemon.New(cfg)
+	// Before wireAutomations, which reads the gate (AutomationsWriter).
+	aohStarter := useWorkspaceLink(ctx, d, database, cfg, dbWorkspace, logger)
+	// The daemon's workspace is this run's only: a later command in the
+	// same process (tests) resolves its own.
+	defer func() { aohDaemonWorkspace = "" }()
 	d.SetOrchestrators(orchestrators)
 	d.SetSlackTokenFreshener(func(ctx context.Context, accountID int64) (string, error) {
 		tok, err := loadSlackToken(ctx, cfg, database, accountID)
@@ -1217,16 +1241,20 @@ func runSyncDaemon(ctx context.Context, cfg *config.Config, database *db.DB, log
 	d.SetPIDPath(pidFilePath(cfg))
 	// Agent messages (spec 2026-11-18 §6.6): this daemon, the sync lock's
 	// single instance, is their one deliverer. The port dials the session
-	// host only once its list shows the receiving session running.
+	// host only once its list shows the receiving session running, or to
+	// wake a stopped receiver (Resume, spec 2026-12-13 §4.4), which starts
+	// a host as the Desktop's open does.
 	messagePort := sessionstart.NewPort(sessionStartDeps(cfg, database), nil)
 	defer func() { _ = messagePort.Close() }()
-	d.SetMessageDeliverer(&delivery.Deliverer{DB: database, Port: messagePort, Log: logger.Printf})
+	// A wake rechecks the workbench and launches under the merge's
+	// folder-membership lock (lockFolders), so a workbench mid-merge waits.
+	folderLock := workbenchfolders.LockPath(cfg.WorkspaceDir())
+	d.SetMessageDeliverer(&delivery.Deliverer{DB: database, Port: messagePort, Log: logger.Printf,
+		Maintain:   agentBusUpkeep(database, liveSessions(messagePort), logger.Printf),
+		FolderLock: func() (func(), bool, error) { return fsutil.TryLockFile(folderLock) }})
 	// Ended sessions' worktrees, branches and build output (#2131): the
 	// same port lists the host's live runs.
 	d.SetSessionCleanup(sessionCleanupPass(cfg, database, messagePort, logger))
-	// The Watchman tab's Now paragraph (#2731): the same port tells which
-	// sessions run. The refresher goes to the tower's Refresh (Task 8).
-	orchestratorNow := d.SetOrchestratorNow(orchestratorLive(messagePort))
 	// The sweep's relaunch is background work: the reviewer carries its
 	// origin (D20 of #1886).
 	d.SetSpecReviewLaunch(func(ctx context.Context, askID int64) error {
@@ -1244,7 +1272,7 @@ func runSyncDaemon(ctx context.Context, cfg *config.Config, database *db.DB, log
 		return watchmanact.EnsureHooks(ctx, worktree, cfg.WorkspaceDir())
 	})
 	// The twin worker: its own Answerer and session port, beside the hub's.
-	twinLines, closeTwinPort := wireWatchmanTwin(d, cfg, database)
+	closeTwinPort := wireWatchmanTwin(d, cfg, database)
 	defer closeTwinPort()
 	// The weekly backtest is background work: the child carries its origin
 	// (BGAI-01), as the spec review sweep's does.
@@ -1263,6 +1291,7 @@ func runSyncDaemon(ctx context.Context, cfg *config.Config, database *db.DB, log
 	// whether it was wired here.
 	gen := newDaemonRouting(cfg)
 	defer gen.pool.Close()
+	aohStarter.useRouting(gen) // the AOH status block's provider follows a routing reload
 	d.SetAIWorkerPool(gen.pool)
 	d.SetRoutingJob(gen.bindSync)
 	d.SetRoutingWatch(func(watchCtx context.Context) { gen.watch(watchCtx, flagConfig, logger) })
@@ -1356,32 +1385,25 @@ func runSyncDaemon(ctx context.Context, cfg *config.Config, database *db.DB, log
 	reads, closeReads := openTowerReads(ctx, database, logger)
 	defer closeReads()
 	bg := &towerBackground{}
-	lines, stopLines := chatLineDelivery(ctx, twinLines, d.WatchmanTwinRunning)
 	defer bg.wait()
-	act := towerActDeps(cfg, database, lines, d.WakeAutomations, bg.run)
+	act := towerActDeps(cfg, database, d.WakeAutomations, bg.run, d.AutomationsWriter())
 	tw := newDaemonTower(ws, database, reads, noSync, commands.Deps{
 		DisabledFeatures: towerDisabledFeatures(cfg, logger),
 		Act:              act,
-		// The registry inbox.act decides with: it has the orchestrator's
-		// write tools (buildDeliveringRegistry).
-		Orchestrator: orchestrator.CommandDeps{Registry: act.Registry, Refresh: orchestratorNow.Refresh},
-	}, logger)
+	}, d.LeaseHolder(), logger)
 	// The chat engine before the Go hub, stopped after it (unified chat §7):
 	// chat.sock is served whatever the hub does. The hub gets the tower too
 	// (the phone Inbox). Stop order: the tower socket, the prune loop, the
 	// hub, the engine, then the background runs and the reads above.
-	return withChatAndHub(ctx, cfg, database, tw, logger, func() error {
+	return aohRestartExit(ctx, withChatAndHub(ctx, cfg, database, tw, d.LeaseHolder(), logger, func() error {
 		// The tower request ledger: pruned at start and hourly, hub or no
 		// hub; the loop has returned before the database closes.
 		defer tower.StartPrune(ctx, database, time.Now)()
 		// The tower socket, hub or no hub: stopped (its calls waited for)
 		// before the database closes.
 		defer serveTower(ctx, ws, tw, logger)()
-		// First of all: the socket's calls and the background runs wait for
-		// the lines still held.
-		defer stopLines()
 		return d.Run(ctx)
-	})
+	}))
 }
 
 // The daemon's chat engine and Go hub starters (test seams).
@@ -1392,9 +1414,11 @@ var (
 
 // withChatAndHub starts the chat engine, then the Go hub with it and the
 // tower tw, runs run, then stops the hub and after it the engine (unified
-// chat spec §7).
-func withChatAndHub(ctx context.Context, cfg *config.Config, database *db.DB, tw *tower.Tower, logger *log.Logger, run func() error) error {
-	eng, stopChat := startChatEngineFn(ctx, cfg, logger)
+// chat spec §7). writer is the always-on hub's side-effect-free lease
+// probe (Daemon.LeaseHolder; nil: no workspace link), asked inside the
+// chat's knowledge-prefix write.
+func withChatAndHub(ctx context.Context, cfg *config.Config, database *db.DB, tw *tower.Tower, writer func() bool, logger *log.Logger, run func() error) error {
+	eng, stopChat := startChatEngineFn(ctx, cfg, writer, logger)
 	defer stopChat()
 	defer startGoHubFn(ctx, cfg, database, tw, eng, logger)()
 	return run()
@@ -1411,8 +1435,11 @@ const chatEngineCloseBudget = 10 * time.Second
 // database that cannot be opened leaves the chat off (nil engine: the hub
 // then says runner_down); a socket another process serves leaves the engine
 // to the hub alone.
-func startChatEngine(ctx context.Context, cfg *config.Config, logger *log.Logger) (*chatengine.Engine, func()) {
-	ws, dbPath := cfg.WorkspaceDir(), cfg.DBPath()
+func startChatEngine(ctx context.Context, cfg *config.Config, writer func() bool, logger *log.Logger) (*chatengine.Engine, func()) {
+	// tmp is the Desktop's temp folder (also without TMPDIR, #3059): the app
+	// computes chat.sock's fallback from it, and `chat shutdown` reaps the
+	// session sockets there.
+	ws, dbPath, tmp := cfg.WorkspaceDir(), cfg.DBPath(), platform.SocketTempDir()
 	write, read, err := chatengine.OpenHandles(dbPath)
 	if err != nil {
 		logger.Printf("chat: off (%s)", chatStartClass(err))
@@ -1428,7 +1455,7 @@ func startChatEngine(ctx context.Context, cfg *config.Config, logger *log.Logger
 	// Sessions run detached on their sockets (Workspace): a restart leaves
 	// the turns running and the next engine reattaches (D23).
 	eng := chatengine.New(chatengine.Config{Exe: exe, DBPath: dbPath, Dir: filepath.Join(ws, "chatengine"),
-		Workspace: ws, TempDir: os.TempDir(),
+		Workspace: ws, TempDir: tmp,
 		DB: write, Read: read, FilesDir: filepath.Join(ws, chatstore.FilesDirName), SkillsDir: skills.Dir(ws),
 		// The AI title after a chat's first complete answer, `watchtower chat
 		// title`'s code; the automatic routing's preferred provider is the
@@ -1439,7 +1466,8 @@ func startChatEngine(ctx context.Context, cfg *config.Config, logger *log.Logger
 			_, err := chat.GenerateTitle(aiconsent.WithOwnerStarted(ctx), write, cfg, daemonChatTitleGenerator(cfg), conv)
 			return err
 		},
-		PreferredProvider: cfg.AI.ConfiguredProviderID()})
+		PreferredProvider: cfg.AI.ConfiguredProviderID(),
+		Writer:            writer})
 	if err := eng.Start(ctx); err != nil {
 		logger.Printf("chat: the startup sweep failed (%s)", chatStartClass(err))
 	}
@@ -1453,7 +1481,7 @@ func startChatEngine(ctx context.Context, cfg *config.Config, logger *log.Logger
 	// chat.sock lives until stop, not until ctx: the hub stops first.
 	srvCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	served := make(chan struct{})
-	if l, err := chatengine.Listen(chatengine.SocketPath(ws, os.TempDir())); err != nil {
+	if l, err := chatengine.Listen(chatengine.SocketPath(ws, tmp)); err != nil {
 		logger.Printf("chat: chat.sock not served (%s)", chatStartClass(err))
 		close(served)
 	} else {
@@ -1523,35 +1551,18 @@ const watchmanHeldKey = "watchman_held_asks"
 // port of its own — the hub, on or off, keeps its own — whose held lines
 // live in the workspace, and the session start of a handover the twin
 // continues (no arming: a new session is armed only through its target's).
-// It returns the Answerer, which also types the Watchman chat's approved
-// lines (chatLineDelivery), and the func that closes the port.
-func wireWatchmanTwin(d *daemon.Daemon, cfg *config.Config, database *db.DB) (answerer *askanswer.Answerer, closePort func()) {
+// It returns the func that closes the port.
+func wireWatchmanTwin(d *daemon.Daemon, cfg *config.Config, database *db.DB) (closePort func()) {
 	port := sessionstart.NewPort(sessionStartDeps(cfg, database), nil)
-	answerer = askanswer.New(askanswer.Deps{
+	answerer := askanswer.New(askanswer.Deps{
 		DB: database, Sessions: port,
 		Held: watchmanact.FileHeldStore{Dir: cfg.WorkspaceDir()}, HeldKey: watchmanHeldKey,
 	})
 	start, stop, startIn := watchmanStarts(port)
 	d.SetWatchmanTwin(answerer, port.Live, start, stop, startIn, watchmanSessionFeed(database))
 	d.SetWatchmanJudge(watchmanJudgeDeps(cfg, database))
-	return answerer, func() { _ = port.Close() }
-}
-
-// chatLineDelivery types the Watchman chat's approved lines through the
-// twin's answerer, whose passes retry a held line; running reports that the
-// twin runs. stop (or ctx's end) is the daemon's clean stop: it takes every
-// held line out, so its card fails with nothing typed, and no later approve
-// is taken. A try already sent to the session host goes on for at most
-// askanswer.StopBudget, so its card gets the real outcome. After a crash the card stays executing and nothing retypes it.
-func chatLineDelivery(ctx context.Context, answerer *askanswer.Answerer, running func() bool) (lines *watchmangoal.LineDelivery, stop func()) {
-	ctx, stop = context.WithCancel(ctx)
-	return &watchmangoal.LineDelivery{
-		Ready: func() bool { return ctx.Err() == nil && running() },
-		// The daemon's ctx, not the call's: the line outlives the approve.
-		Deliver: func(_ context.Context, session int64, line string, still func() bool) (string, bool) {
-			return answerer.DeliverLineSettled(ctx, session, line, still)
-		},
-	}, stop
+	d.SetWatchmanCheckin(watchmanCheckinDeps(cfg, database))
+	return func() { _ = port.Close() }
 }
 
 // watchmanJudgeDeps is the goal judge's half the daemon cannot build itself:
@@ -1578,7 +1589,7 @@ type watchmanPort interface {
 // watchmanStarts is the twin's three session closures over port: start (a
 // session for a target with a brief), stop (one launch of a session; a run
 // that changed maps to watchmanact.ErrRunChanged) and startIn (a start at a
-// place: directory, agent and workbench folder).
+// place: directory, agent, workbench folder and parent session).
 func watchmanStarts(port watchmanPort) (start func(context.Context, int64, int64, string) (int64, error),
 	stop func(context.Context, int64, uint64) error,
 	startIn func(context.Context, watchmanact.StartPlace) (int64, error)) {
@@ -1594,7 +1605,8 @@ func watchmanStarts(port watchmanPort) (start func(context.Context, int64, int64
 		return err
 	}
 	startIn = func(ctx context.Context, p watchmanact.StartPlace) (int64, error) {
-		res, err := port.Start(ctx, handlers.StartRequest{Workbench: p.WorkbenchID, Target: &p.TargetID, Brief: p.Brief, Dir: p.Dir, Agent: p.Agent, FolderID: p.FolderID})
+		res, err := port.Start(ctx, handlers.StartRequest{Workbench: p.WorkbenchID, Target: &p.TargetID, Brief: p.Brief, Dir: p.Dir, Agent: p.Agent, FolderID: p.FolderID,
+			ParentSessionID: p.ParentSessionID})
 		return res.SessionID, err
 	}
 	return start, stop, startIn
@@ -1622,11 +1634,14 @@ func openTowerReads(ctx context.Context, database *db.DB, logger *log.Logger) (*
 // automations, the plan poll and the hub; Spec.Read commands (inbox.feed for
 // the Mac and the hub's phone feed, tower.hello, tower.ping) use reads when
 // it is non-nil, so they never queue behind that pool.
-func newDaemonTower(ws string, database, reads *db.DB, noSync bool, deps commands.Deps, logger *log.Logger) *tower.Tower {
+// holder is the writer-lease probe the phone's replicated writes ask
+// (AOH spec P1, daemon.LeaseHolder); nil without a hub dir.
+func newDaemonTower(ws string, database, reads *db.DB, noSync bool, deps commands.Deps, holder func() bool, logger *log.Logger) *tower.Tower {
 	var reg tower.Registry
 	commands.RegisterAll(&reg, deps)
 	return tower.New(database, tower.Options{
 		ReadDB:    reads,
+		Holder:    holder,
 		Registry:  &reg,
 		Build:     Version,
 		Workspace: ws,
@@ -1656,15 +1671,16 @@ func serveTower(ctx context.Context, ws string, t *tower.Tower, logger *log.Logg
 }
 
 // towerActDeps are inbox.act's dependencies in the daemon: the tools
-// registry `watchtower actions` uses, here with lines, the delivery of the
-// Watchman chat's approved lines; Run Now as `automations run` queues it
+// registry `watchtower actions` uses; Run Now as `automations run` queues it
 // (a slot run asks for a sync now, as the CLI does; any other wakes the
 // executor), the in-process executor wake, and `tracks start` for an
 // approved create_track; background runs the tool a phone approval applies
-// after the hub answered.
-func towerActDeps(cfg *config.Config, database *db.DB, lines *watchmangoal.LineDelivery, wake func(), background func(fn func())) inboxfeed.ActDeps {
+// after the hub answered; writer is the daemon's writer-lease probe (nil
+// unlinked), which refuses a journalled reply run without the lease; on
+// the always-on host a Mac-only recipe's Reply is refused (aohOnAlwaysOnHost).
+func towerActDeps(cfg *config.Config, database *db.DB, wake func(), background func(fn func()), writer func() bool) inboxfeed.ActDeps {
 	return inboxfeed.ActDeps{
-		Registry: buildDeliveringRegistry(cfg, database, lines),
+		Registry: buildToolRegistry(cfg, database),
 		RunNow: func(_ context.Context, automationID int64) (int64, error) {
 			a, err := database.GetAutomation(automationID)
 			if errors.Is(err, db.ErrAutomationNotFound) {
@@ -1689,6 +1705,10 @@ func towerActDeps(cfg *config.Config, database *db.DB, lines *watchmangoal.LineD
 		// An approved create_track is watched at once, as `tracks start`
 		// (the Mac's startWatchingIfTrack) starts it.
 		StartWatch: towerStartWatch(cfg, database),
+		Writer:     writer,
+		// On the always-on host a Reply on a workbench or slack:live
+		// recipe's card is refused, as `automations reply` refuses it.
+		OnAOH: aohOnAlwaysOnHost,
 	}
 }
 
@@ -1763,10 +1783,13 @@ func startGoHub(ctx context.Context, cfg *config.Config, database *db.DB, tw *to
 	// The phone Inbox reads and writes through the daemon's tower (the
 	// socket's), as the hub.
 	o.Tower = tw
+	// The always-on hub's host runner borrows its relay (aoh_runner.go).
+	o.AOHRelay = aohRelay
 	// The session port's seams; the socket stays Resolve's (test mode: the
 	// override only, never the Desktop's host; live: the default socket).
 	sd := sessionStartDeps(cfg, database)
 	sd.Socket = o.SessionStart.Socket
+	sd.LegacySockets = o.SessionStart.LegacySockets
 	o.SessionStart = sd
 	// The AI chat from the phone: the daemon's chat engine (nil = chat off),
 	// approvals through the same registry as `watchtower actions approve`.
@@ -2744,10 +2767,10 @@ func newMediaPipeline(cfg *config.Config, database *db.DB, gen digest.Generator,
 	}
 }
 
-// orchestratorLive reads which sessions run off the session host's list,
-// the way the cleanup pass does (sessioncleanup.LiveRows): a host certainly not running
-// means none runs; any other failure leaves the states unknown in the brief.
-func orchestratorLive(port *sessionstart.Port) orchestrator.Live {
+// liveSessions reads which sessions run off the session host's list, the
+// way the cleanup pass does (sessioncleanup.LiveRows): a host certainly not
+// running means none runs; any other failure leaves the states unknown.
+func liveSessions(port *sessionstart.Port) func(context.Context) (map[int64]bool, error) {
 	return func(ctx context.Context) (map[int64]bool, error) {
 		return sessioncleanup.LiveRows(port.Runs(ctx))
 	}
@@ -2774,5 +2797,36 @@ func logEncryptionDue(logger *log.Logger, dir string, store *dbkey.Store) {
 		logger.Printf("database encryption: could not check whether it is due: %v", err)
 	case c.Due:
 		logger.Println(encryptionDueLogLine)
+	}
+}
+
+// agentBusUpkeep is the agent bus's upkeep on the deliverer's tick (spec
+// 2026-12-13 §4.3, §6): once a minute the stale-claim sweep, read against
+// live (the host's runs, liveSessions), and once an
+// hour the channel retention. A failed step logs one line and is retried at
+// its next turn (a minute or an hour later, not on every deliverer tick, so
+// a lasting fault logs once per turn); it never stops the deliverer. When
+// the live runs cannot be read the sweep is skipped: an unknown run must
+// not lose its claims. The sweep's clock is the tick's now, taken before
+// live is read, so a holder a launch touched since (its run missing from
+// the read) is spared (agentbus.SweepStaleClaims, launchGrace).
+func agentBusUpkeep(d *db.DB, live func(context.Context) (map[int64]bool, error),
+	logf func(string, ...any)) func(ctx context.Context, now time.Time) {
+	var minute, hour time.Time
+	return func(ctx context.Context, now time.Time) {
+		if now.Sub(minute) >= time.Minute {
+			minute = now
+			if runs, err := live(ctx); err != nil {
+				logf("agent bus: stale claim sweep skipped, the live sessions cannot be read: %v", err)
+			} else if _, err := agentbus.SweepStaleClaims(ctx, d, runs, now); err != nil {
+				logf("agent bus: stale claim sweep: %v", err)
+			}
+		}
+		if now.Sub(hour) >= time.Hour {
+			hour = now
+			if _, err := agentbus.PruneChannels(ctx, d, now); err != nil {
+				logf("agent bus: channel retention: %v", err)
+			}
+		}
 	}
 }

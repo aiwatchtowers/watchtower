@@ -197,7 +197,7 @@ final class AgentActionCardDecisionTests: XCTestCase {
 
     func testDismissNoteNamesTheToolsChat() {
         for tool in ChatAgentAction.watchmanTools {
-            XCTAssertEqual(AgentActionCard.dismissNote(for: action(tool: tool)), "Ask Watchman to propose it again.", tool)
+            XCTAssertEqual(AgentActionCard.dismissNote(for: action(tool: tool)), "Ask Watchman to do it again.", tool)
         }
         XCTAssertEqual(AgentActionCard.dismissNote(for: action(tool: "propose_inbox_route")), "Ask Tune to propose it again.")
     }

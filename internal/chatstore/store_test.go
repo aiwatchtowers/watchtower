@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -439,6 +440,26 @@ func TestPrefix_RememberAndIdeaRun(t *testing.T) {
 	st = send(t, s, newConversation(t, d), "plain question")
 	assert.Empty(t, st.RememberOutcome)
 	assert.Zero(t, st.IdeaID)
+}
+
+// TestPrefix_IdeaWithoutWriterLeaseQueuesOwnerAction: on a host without
+// the always-on hub's writer lease the knowledge prefix inserts no idea
+// (its id is the holder's to pick, AOH spec P4 (a)); it queues an owner
+// action carrying the chat's conversation and message.
+func TestPrefix_IdeaWithoutWriterLeaseQueuesOwnerAction(t *testing.T) {
+	d, s, _ := newStore(t, WithWriter(func() bool { return false }))
+	conv := newConversation(t, d)
+	st := send(t, s, conv, "решили: ship on Monday")
+	require.NoError(t, st.PrefixErr)
+	assert.Zero(t, st.IdeaID)
+	var ideas int
+	require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM ideas`).Scan(&ideas))
+	assert.Zero(t, ideas)
+	var kind, payload, local string
+	require.NoError(t, d.QueryRow(`SELECT kind, payload, local FROM handback_action_outbox`).Scan(&kind, &payload, &local))
+	assert.Equal(t, db.OwnerActionChatIdea, kind)
+	assert.JSONEq(t, `{"kind":"decision","body":"ship on Monday"}`, payload)
+	assert.Contains(t, local, fmt.Sprintf(`"conversation_id":%d`, conv))
 }
 
 // TestPrefix_NotOnRegenerate: a regenerate reuses the owner row, so its

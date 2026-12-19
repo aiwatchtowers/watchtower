@@ -19,6 +19,8 @@
 1. `config.DataRoot()` = `~/.local/share/watchtower` — every workspace, current and future;
 2. `config.AppSupportDir()` = `~/Library/Application Support/Watchtower` — recordings, `MobileHub/`, `session-host.log`, `bin/`; `applyBackupExclusion` creates it `0700` (`fsutil.MakePrivateDir`, on macOS only) so a recording made before the daemon's first start is covered.
 
+Everything beside a workspace's database lives under the data root and is covered with it, such as `<db>.migrate.lock` and the reopen locks in `<db>.session-locks/` ([files-outside-db.md](files-outside-db.md#session-reopen-locks-2026-12-13-agent-bus-2965)).
+
 `transcripts.recordings_dir` is not excluded: the Desktop recorder (`MeetingRecorderCenter`) does not read it and always writes `<as>/recordings`; only the daemon's orphan cleanup scans it.
 
 `~/.config/watchtower` stays in backups (Q2 (a)): mostly settings and workspace names (an unmigrated config can still hold a legacy `slack_token`), and the one thing worth restoring on a new Mac.

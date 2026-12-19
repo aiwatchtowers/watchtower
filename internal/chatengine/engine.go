@@ -70,6 +70,11 @@ type Config struct {
 	// PreferredProvider is the provider an automatic conversation's reply
 	// records when no session reported one.
 	PreferredProvider string
+	// Writer is the always-on hub's writer lease probe (nil: no workspace
+	// link, always held), asked inside a write, so it never touches the
+	// database: without the lease the knowledge prefix's idea goes to the
+	// holder as an owner action (chatstore.WithWriter).
+	Writer func() bool
 	// FilesDir is <workspace>/chat_files: a deleted conversation's folder
 	// is removed after the delete ("" = left).
 	FilesDir string
@@ -79,7 +84,8 @@ type Config struct {
 	// detached on its session socket (`ai session --listen`,
 	// SessionSocketPath) and outlives the engine, and Start reattaches to
 	// the sessions an earlier engine left ("" = sessions on stdio, ended with
-	// the engine). TempDir is the socket fallback's root ("" = os.TempDir()).
+	// the engine). TempDir is the socket fallback's root ("" =
+	// platform.SocketTempDir(), the Desktop's NSTemporaryDirectory()).
 	Workspace, TempDir string
 	// procArgs reads a process's command line (nil = ps); a test seam.
 	procArgs func(pid int) (string, error)
@@ -161,8 +167,8 @@ func New(c Config) *Engine {
 		e.c.Start = execStart(c.Exe)
 	}
 	e.titlesCtx, e.titlesCancel = context.WithCancel(context.Background())
-	e.stopCtx, e.stopCancel = context.WithCancel(context.Background())
-	opts := []chatstore.Option{chatstore.WithClock(c.Clock), chatstore.WithPreferredProvider(c.PreferredProvider)}
+	e.stopCtx, e.stopCancel = context.WithCancel(context.Background()) //nolint:gosec // G118: Close calls stopCancel and titlesCancel
+	opts := []chatstore.Option{chatstore.WithClock(c.Clock), chatstore.WithPreferredProvider(c.PreferredProvider), chatstore.WithWriter(c.Writer)}
 	if c.Title != nil {
 		opts = append(opts, chatstore.WithTitleHook(e.title))
 	}
@@ -540,7 +546,7 @@ func (e *Engine) MarkRead(ctx context.Context, conv, messageID int64) error {
 }
 
 // ConversationAttachable says whether conv takes files: a main chat or a
-// Watchman goal chat (chatstore.ConversationAttachable).
+// Watchman chat (chatstore.ConversationAttachable).
 func (e *Engine) ConversationAttachable(ctx context.Context, conv int64) (bool, error) {
 	return e.store.ConversationAttachable(ctx, conv)
 }

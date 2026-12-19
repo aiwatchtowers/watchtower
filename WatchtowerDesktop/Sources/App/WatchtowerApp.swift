@@ -402,6 +402,8 @@ struct WatchtowerApp: App {
             .environment(\.openURL, appState.mainWindowOpenURL)
             // Screen links render only for the screens visible right now.
             .environment(\.markdownNavScreens, appState.visibleHelpScreenIDs)
+            // Inbox cards' link buttons: the same screens plus Settings.
+            .environment(\.inboxCardNavScreens, appState.inboxCardScreenIDs)
             .environment(\.dictationCenter, appState.dictationCenter)
             .onAppear {
                 // Both lines are duplicates of the delegate's launch bootstrap

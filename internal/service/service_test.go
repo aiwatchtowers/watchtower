@@ -218,6 +218,7 @@ func TestInstallRefusesAnUnsafeUnit(t *testing.T) {
 func TestInstallRunsSystemctlInOrder(t *testing.T) {
 	r := newFakeRunner()
 	r.on("loginctl show-user acme --property=Linger --value", "yes\n", nil)
+	r.on("systemctl --user is-active watchtower.service", "inactive\n", errors.New("exit status 3"))
 	i := linuxInstaller(t, r, &bytes.Buffer{})
 
 	st, err := i.Install(context.Background(), testUnit)
@@ -229,12 +230,13 @@ func TestInstallRunsSystemctlInOrder(t *testing.T) {
 			systemctl = append(systemctl, c)
 		}
 	}
-	require.GreaterOrEqual(t, len(systemctl), 3)
+	require.GreaterOrEqual(t, len(systemctl), 4)
 	assert.Equal(t, []string{
 		"systemctl --user show-environment",
 		"systemctl --user daemon-reload",
+		"systemctl --user is-active watchtower.service",
 		"systemctl --user enable --now watchtower.service",
-	}, systemctl[:3])
+	}, systemctl[:4])
 	assert.False(t, r.called("systemctl --user restart"), "a first install starts, it does not restart")
 
 	unitPath := filepath.Join(i.Home, ".config", "systemd", "user", "watchtower.service")
@@ -357,18 +359,20 @@ func TestInstallIsIdempotent(t *testing.T) {
 	require.NoError(t, os.Chtimes(i.systemdUnitPath(), old, old))
 
 	r.calls = nil
+	r.on("systemctl --user is-active watchtower.service", "active\n", nil)
 	_, err = i.Install(context.Background(), testUnit)
 	require.NoError(t, err)
 	info, err := os.Stat(i.systemdUnitPath())
 	require.NoError(t, err)
 	assert.True(t, info.ModTime().Equal(old), "an unchanged unit is not rewritten")
-	assert.False(t, r.called("systemctl --user restart"), "no restart on a second run")
 	assert.Equal(t, []string{
 		"systemctl --user show-environment",
 		"systemctl --user daemon-reload",
 		"systemctl --user enable --now watchtower.service",
+		"systemctl --user restart watchtower.service",
 	}, filterPrefix(r.calls, "systemctl --user show-environment", "systemctl --user daemon-reload",
-		"systemctl --user enable"), "a reload is fine, it restarts nothing")
+		"systemctl --user enable", "systemctl --user restart"),
+		"a running unit restarts so a replaced binary runs, even with the unit unchanged")
 
 	// An identical unit with a loose mode gets its mode fixed, no rewrite.
 	require.NoError(t, os.Chmod(i.systemdUnitPath(), 0o644))
@@ -380,7 +384,6 @@ func TestInstallIsIdempotent(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
 	assert.True(t, info.ModTime().Equal(old), "a mode fix is not a rewrite")
-	assert.False(t, r.called("systemctl --user restart"))
 
 	// A changed unit (a new binary path) is rewritten and restarted.
 	r.calls = nil
@@ -393,6 +396,65 @@ func TestInstallIsIdempotent(t *testing.T) {
 	assert.Equal(t, SystemdUnit(moved), string(b))
 	assert.True(t, r.called("systemctl --user daemon-reload"))
 	assert.True(t, r.called("systemctl --user restart watchtower.service"))
+}
+
+// TestInstallRestartsOnlyARunningUnit: `service install` after an update
+// (the binary replaced in place, the unit file unchanged) restarts a unit
+// that may be running, so the new binary runs; a plainly stopped unit
+// ("inactive", "failed") is started by enable --now and not restarted on top
+// of that. An is-active with no state (a bus error) restarts: a skipped
+// restart would leave the old binary running unnoticed.
+func TestInstallRestartsOnlyARunningUnit(t *testing.T) {
+	const isActive = "systemctl --user is-active watchtower.service"
+	exit3 := errors.New("exit status 3")
+	r := newFakeRunner()
+	i := linuxInstaller(t, r, &bytes.Buffer{})
+	r.on(isActive, "inactive\n", exit3)
+	_, err := i.Install(context.Background(), testUnit)
+	require.NoError(t, err)
+	assert.False(t, r.called("systemctl --user restart"), "a first install starts, it does not restart")
+
+	for _, tc := range []struct {
+		name, out string
+		err       error
+		unit      Unit
+		restart   bool
+	}{
+		{"running, same unit", "active\n", nil, testUnit, true},
+		{"activating", "activating\n", exit3, testUnit, true},
+		{"no state (bus error)", "", errors.New("exit status 1"), testUnit, true},
+		{"stopped", "inactive\n", exit3, testUnit, false},
+		{"failed, changed unit", "failed\n", exit3, testUnitWithFlags, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r.calls = nil
+			r.on(isActive, tc.out, tc.err)
+			_, err := i.Install(context.Background(), tc.unit)
+			require.NoError(t, err)
+			want := []string{"systemctl --user daemon-reload", isActive, "systemctl --user enable --now watchtower.service"}
+			if tc.restart {
+				want = append(want, "systemctl --user restart watchtower.service")
+			}
+			assert.Equal(t, want, filterPrefix(r.calls, "systemctl --user daemon-reload", isActive,
+				"systemctl --user enable", "systemctl --user restart"))
+		})
+	}
+
+	// A unit file removed by hand while the unit still runs: probed by state,
+	// so it is restarted too.
+	require.NoError(t, os.Remove(i.systemdUnitPath()))
+	r.calls = nil
+	r.on(isActive, "active\n", nil)
+	_, err = i.Install(context.Background(), testUnit)
+	require.NoError(t, err)
+	assert.True(t, r.called("systemctl --user restart watchtower.service"))
+
+	// A failing restart fails the install.
+	r.calls = nil
+	r.on("systemctl --user restart watchtower.service", "Job failed\n", errors.New("exit status 1"))
+	_, err = i.Install(context.Background(), testUnit)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "systemctl --user restart watchtower.service")
 }
 
 func TestUninstallKeepsData(t *testing.T) {

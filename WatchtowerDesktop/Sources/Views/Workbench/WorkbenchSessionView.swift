@@ -182,9 +182,11 @@ struct TerminalSessionPane<NotStarted: View>: View {
             case nil:
                 notStarted().frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            if let session, center.extraHostRuns[session.id] != nil {
+            if let session, center.extraHostRuns[session.id] != nil || center.earlierHostRows.contains(session.id) {
                 Divider()
-                OtherHostRunBar { await center.stopLiveHostRuns(of: session.id) }
+                OtherHostRunBar(earlier: center.extraHostRuns[session.id] == nil) {
+                    await center.stopLiveHostRuns(of: session.id)
+                }
             }
         }
     }
@@ -241,6 +243,8 @@ private struct HostDisconnectedBar: View {
 /// the session's transcript and folder, so the owner can stop it. Stop
 /// leaves the shown run alone; a failure says why and keeps the bar.
 private struct OtherHostRunBar: View {
+    /// The run is in an earlier session host (#3134), not this one.
+    var earlier = false
     /// Stops the other runs; the reason when it could not.
     let stop: () async -> String?
     @State private var failure: String?
@@ -249,7 +253,8 @@ private struct OtherHostRunBar: View {
     var body: some View {
         HStack(spacing: Spacing.regular) {
             Text(failure.map { "Could not stop the other run: \($0)" }
-                ?? "Another run of this session is still running in the session host.")
+                ?? (earlier ? "This session still runs in an earlier session host."
+                    : "Another run of this session is still running in the session host."))
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

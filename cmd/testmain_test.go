@@ -159,6 +159,31 @@ func TestMain(m *testing.M) {
 			s := dbkey.NewStore(kc)
 			keyStore = func() *dbkey.Store { return s }
 		}
+		// The chat's leaf moved after compose, before the start commit.
+		if leaf := os.Getenv(composeLeafBeforeStartEnv); leaf != "" {
+			composeBeforeStartHook = func() {
+				d, err := db.Open(aiFlagDBPath)
+				if err != nil {
+					fmt.Fprintf(os.Stderr, "testmain: %v\n", err)
+					os.Exit(1)
+				}
+				defer d.Close()
+				if _, err := d.Exec(`UPDATE chat_conversations SET active_leaf_message_id = ? WHERE id = ?`,
+					leaf, aiFlagConversation); err != nil {
+					fmt.Fprintf(os.Stderr, "testmain: %v\n", err)
+					os.Exit(1)
+				}
+			}
+		}
+		// A Watchman note written after compose, before the start commit.
+		if os.Getenv(composeNoteBeforeStartEnv) == "1" {
+			composeBeforeStartHook = func() {
+				if err := writeTestNote(aiFlagDBPath, aiFlagConversation); err != nil {
+					fmt.Fprintf(os.Stderr, "testmain: %v\n", err)
+					os.Exit(1)
+				}
+			}
+		}
 		os.Exit(Execute())
 	}
 	// The test binary as a stdio MCP server, a Quick Connection's command
@@ -203,6 +228,9 @@ func TestMain(m *testing.M) {
 	// No cmd test may spawn a real spare worktree prep (the test binary is
 	// the executable); the spare tests run the command in process.
 	workbenchSpareSpawn = func(int64, string) error { return nil }
+	// No cmd test asks the machine's earlier darwin session hosts (#3134);
+	// the tests of that union stub it themselves.
+	cleanupLegacyLive = func(context.Context) ([]int64, error) { return nil, nil }
 	spareStartDelay = 0
 	spareBackground = func(bool) {}
 	// No git a cmd test starts may leave maintenance writing into a
@@ -352,4 +380,32 @@ func TestRefuseAgentCLIRunnerIsNotFound(t *testing.T) {
 			t.Fatalf("%s: %v does not wrap exec.ErrNotFound", name, err)
 		}
 	}
+}
+
+// writeTestNote writes a system note into conv and links it under the leaf in
+// the same transaction, as the Watchman note writers do.
+func writeTestNote(path string, conv int64) error {
+	d, err := db.Open(path)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	tx, err := d.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.Exec(`INSERT INTO chat_messages (conversation_id, role, text, status, created_at, turn_id)
+		VALUES (?, 'system', 'watchman note', 'complete', 9, 'note')`, conv)
+	if err != nil {
+		return err
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return err
+	}
+	if err := db.LinkChatRowTx(tx, conv, id, nil); err != nil {
+		return err
+	}
+	return tx.Commit()
 }

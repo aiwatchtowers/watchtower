@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"watchtower/internal/config"
+	"watchtower/internal/platform"
 )
 
 type pathsFixture struct {
@@ -28,6 +29,21 @@ type pathsFixture struct {
 		DBPath string `json:"db_path"`
 		Want   string `json:"want"`
 	} `json:"scope"`
+	// HostDir is the darwin host socket folder (#3134, ask #2687): the
+	// per-user temp folder (confstr) whatever TMPDIR says, "/tmp" when there
+	// is none.
+	HostDir []struct {
+		UserTemp string `json:"user_temp"`
+		TMPDIR   string `json:"tmpdir"`
+		Want     string `json:"want"`
+	} `json:"host_dir"`
+	// Legacy is the earlier darwin host sockets a client also asks (#3134).
+	Legacy []struct {
+		BundleID    string   `json:"bundle_id"`
+		Primary     string   `json:"primary"`
+		ProcessTemp string   `json:"process_temp"`
+		Want        []string `json:"want"`
+	} `json:"legacy"`
 	// Home cases depend on the machine's home folder: the scope of db_path
 	// must equal the scope of home + home_suffix.
 	Home []struct {
@@ -47,12 +63,31 @@ func TestPathsFixture(t *testing.T) {
 	if err := json.Unmarshal(b, &f); err != nil {
 		t.Fatal(err)
 	}
-	if len(f.Socket) == 0 || len(f.Scope) == 0 || len(f.Home) == 0 {
+	if len(f.Socket) == 0 || len(f.Scope) == 0 || len(f.Home) == 0 || len(f.HostDir) == 0 || len(f.Legacy) == 0 {
 		t.Fatal("fixture has no cases")
 	}
 	for _, c := range f.Socket {
 		if got := SocketPath(c.BundleID, c.TempDir); got != c.Want {
 			t.Errorf("SocketPath(%q, %q) = %q, want %q", c.BundleID, c.TempDir, got, c.Want)
+		}
+	}
+	for _, c := range f.HostDir {
+		t.Setenv("TMPDIR", c.TMPDIR)
+		user := func() (string, error) { return c.UserTemp, nil }
+		if c.UserTemp == "" {
+			user = func() (string, error) { return "", errors.New("no per-user folder") }
+		}
+		if got := darwinHostDir(user); got != c.Want {
+			t.Errorf("darwinHostDir(user %q, TMPDIR %q) = %q, want %q", c.UserTemp, c.TMPDIR, got, c.Want)
+		}
+	}
+	for _, c := range f.Legacy {
+		if c.BundleID != BundleID {
+			t.Errorf("legacy case bundle %q, want %q (legacySocketsFor uses BundleID)", c.BundleID, BundleID)
+		}
+		got := legacySocketsFor("darwin", c.Primary, c.ProcessTemp)
+		if !slices.Equal(got, c.Want) && !(len(got) == 0 && len(c.Want) == 0) {
+			t.Errorf("legacySocketsFor(%q, %q) = %q, want %q", c.Primary, c.ProcessTemp, got, c.Want)
 		}
 	}
 	for _, c := range f.Scope {
@@ -81,19 +116,26 @@ func TestDefaultSocket(t *testing.T) {
 		t.Fatalf("DefaultSocket with override = %q, %v", got, err)
 	}
 	t.Setenv(SocketEnv, "")
+	// A TMPDIR that is not the per-user folder: darwin ignores it (#3134,
+	// ask #2687; TestDefaultSocketIgnoresTMPDIRDarwin reads the real one).
+	t.Setenv("TMPDIR", "/var/folders/xx/T/")
 	root, err := config.DataRoot()
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir, err := socketDirFor(runtime.GOOS, os.TempDir(), root, os.Getuid(), os.Lstat)
+	tempDir := ""
+	if runtime.GOOS == "darwin" {
+		tempDir = darwinHostDir(platform.UserTempDir)
+	}
+	dir, err := socketDirFor(runtime.GOOS, tempDir, root, os.Getuid(), os.Lstat)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got, err := DefaultSocket(); err != nil || got != SocketPath(BundleID, dir) {
 		t.Fatalf("DefaultSocket = %q, %v, want %q", got, err, SocketPath(BundleID, dir))
 	}
-	if runtime.GOOS == "darwin" && dir != os.TempDir() {
-		t.Fatalf("darwin socket dir = %q, want the temp folder", dir)
+	if dir == "/var/folders/xx/T/" {
+		t.Fatalf("socket dir = %q: TMPDIR decided it", dir)
 	}
 }
 
@@ -144,17 +186,31 @@ func runUserIs(t *testing.T, uid int, fi os.FileInfo) func(string) (os.FileInfo,
 	}
 }
 
-func TestSocketDirDarwinUnchanged(t *testing.T) {
+// #3134, ask #2687 (PROJ-20 amended for darwin): the darwin host socket
+// folder is the per-user temp folder (confstr _CS_DARWIN_USER_TEMP_DIR),
+// never TMPDIR: a client inside an agent session (no TMPDIR) and one with
+// another TMPDIR both reach the Desktop's host. socketDirFor stats and
+// creates nothing on darwin.
+func TestSocketDirDarwinIsThePerUserFolderNotTMPDIR(t *testing.T) {
 	root := shortTemp(t)
-	got, err := socketDirFor("darwin", "/var/folders/x/T/", root, me, func(string) (os.FileInfo, error) {
+	t.Setenv("TMPDIR", "/decoy/T/")
+	dir := darwinHostDir(func() (string, error) { return "/var/folders/x/T/", nil })
+	if dir != "/var/folders/x/T/" {
+		t.Fatalf("darwinHostDir = %q, want the per-user folder, never TMPDIR", dir)
+	}
+	got, err := socketDirFor("darwin", dir, root, me, func(string) (os.FileInfo, error) {
 		t.Fatal("darwin must not stat anything")
 		return nil, nil
 	})
 	if err != nil || got != "/var/folders/x/T/" {
-		t.Fatalf("darwin = %q, %v, want the temp folder", got, err)
+		t.Fatalf("darwin = %q, %v, want the per-user folder", got, err)
 	}
 	if _, err := os.Stat(filepath.Join(root, runDirName)); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("darwin created %s: %v", runDirName, err)
+	}
+	// No per-user folder (confstr failing): the fixed /tmp, still not TMPDIR.
+	if got := darwinHostDir(func() (string, error) { return "", errors.New("none") }); got != "/tmp" {
+		t.Fatalf("darwinHostDir without a per-user folder = %q, want /tmp", got)
 	}
 }
 

@@ -113,6 +113,9 @@ type queuedRun struct {
 // *inboxfeed.CannotRunError, whose text is the CLI's message (inbox.act's
 // Run Now refuses with it).
 func queueRun(cfg *config.Config, database *db.DB, a *db.Automation, since string, rerunOf int64) (queuedRun, error) {
+	if err := aohRecipeRefusal(a); err != nil {
+		return queuedRun{}, cannotRun(err)
+	}
 	if a.IsBuiltin() {
 		if since != "" {
 			return queuedRun{}, cannotRun(errors.New(msgSinceOnlyForWatch))
@@ -211,6 +214,9 @@ func runAutomationsDryRun(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	if err := aohRecipeRefusal(a); err != nil {
+		return err
+	}
 	if !automationConfirmed(a) {
 		if err := refuseUnderAgent("dry-run a recipe that is not confirmed yet"); err != nil {
 			return fmt.Errorf("%w; %s", err, dryRunUnconfirmedHint)
@@ -226,7 +232,17 @@ func runAutomationsDryRun(cmd *cobra.Command, args []string) error {
 	automationsBeforeDryRunClaim()
 	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	exec := automations.NewExecutor(database, automationBackends(cfg, database, automationsDryRunGenerator(cfg)), automations.ExecutorOptions{})
+	// The host's role, read once: on the always-on host the executor ends
+	// an mcp() call to a connection not signed in there
+	// connection_unavailable, as the daemon's runs do (Task 21). The lease
+	// is asked afresh on each check (aohCLILeaseProbe, pinned to this
+	// command's hub dir and workspace): a dry run's row and steps are
+	// journalled like any personal run's, so a lease that moves after
+	// aohRecipeRefusal's check fences the run's end here too.
+	lease := aohCLILeaseProbe(aohOnAlwaysOnHost())
+	started := lease()
+	exec := automations.NewExecutor(database, automationBackends(cfg, database, automationsDryRunGenerator(cfg)),
+		automations.ExecutorOptions{Lease: lease})
 	// Pinned to the hash the gate above checked: a rescan in between that
 	// changed the recipe cancels the run instead of running what nobody
 	// checked (D16).
@@ -234,11 +250,33 @@ func runAutomationsDryRun(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	if err := dryRunLeftActive(run, started, lease()); err != nil {
+		return err
+	}
 	out := dryRunJSON{RunID: run.ID, Status: run.Status, Error: run.Error, InputTokens: run.InputTokens, OutputTokens: run.OutputTokens}
 	if autoFlags.JSON {
 		return writeJSON(cmd.OutOrStdout(), out)
 	}
 	return printDryRun(cmd, database, a, out)
+}
+
+// dryRunLeftActive is the dry run's failure when the executor returned
+// with run still active: its end was not written. When the lease moved
+// between before and after (lost, or another epoch), the fence left the
+// end to the holder (errAOHLeaseMoved); the row stays active until the
+// holder's stale dry-run sweep ends it past its budget (a limit: the
+// holder cannot tell an exited CLI's dry run from a live one sooner).
+// Otherwise the end failed to write for another reason, which the
+// executor logged.
+func dryRunLeftActive(run *db.AutomationRun, before, after automations.HostLease) error {
+	if run.Status != db.RunRunning && run.Status != db.RunWaiting && run.Status != db.RunQueued {
+		return nil
+	}
+	if !after.Held || after.Epoch != before.Epoch {
+		return fmt.Errorf("dry run #%d is still %s: %w", run.ID, run.Status, errAOHLeaseMoved)
+	}
+	return fmt.Errorf("dry run #%d is still %s: its end could not be written; the daemon ends it once its budget has passed",
+		run.ID, run.Status)
 }
 
 func printDryRun(cmd *cobra.Command, database *db.DB, a *db.Automation, out dryRunJSON) error {
@@ -276,6 +314,13 @@ func dryRunTarget(ctx context.Context, cfg *config.Config, database *db.DB, args
 		return nil, fmt.Errorf("%s is not a recipe in a recipe folder — save it first (`watchtower automations save --file %s`)",
 			autoFlags.File, autoFlags.File)
 	}
+	// Refused before the rescan below writes the index (a personal
+	// recipe's row is replicated; aohRecipeRefusal).
+	if scope.Kind != automations.ScopeWorkbench {
+		if err := aohWriterRefusal(); err != nil {
+			return nil, err
+		}
+	}
 	return indexedRecipeAt(ctx, cfg, database, scope, dir, path)
 }
 
@@ -289,7 +334,16 @@ func runAutomationsCancel(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	defer database.Close()
-	cancelled, err := database.CancelAutomationRun(runID, time.Now())
+	fence, err := aohCancelFence(database, runID)
+	if err != nil {
+		return err
+	}
+	if err := fence(); err != nil {
+		return err
+	}
+	// Asked again inside the cancel's transaction: the lease can move
+	// between the check above and the write lock.
+	cancelled, err := database.CancelAutomationRunFenced(runID, time.Now(), fence)
 	if err != nil {
 		return err
 	}
@@ -307,6 +361,34 @@ func runAutomationsCancel(cmd *cobra.Command, args []string) error {
 		}
 	}
 	return nil
+}
+
+// aohCancelFence is the writer-lease fence of the cancel of runID: on a
+// linked host without the writer lease (aohWriterRefusal) it refuses the
+// cancel of a run that is not a workbench recipe's, since that run's row
+// is replicated and only the holder writes it (Task 21). A workbench
+// recipe's run is local and stays cancellable on either host (a fence that
+// always passes). A run id that does not exist is left to the cancel,
+// which says so. The cancel asks the fence before it starts and again
+// inside its transaction (CancelAutomationRunFenced); the fence reads only
+// the hub dir, never the database.
+func aohCancelFence(database *db.DB, runID int64) (func() error, error) {
+	pass := func() error { return nil }
+	r, err := database.GetAutomationRun(runID)
+	if errors.Is(err, db.ErrAutomationRunNotFound) {
+		return pass, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	a, err := database.GetAutomation(r.AutomationID)
+	if err != nil && !errors.Is(err, db.ErrAutomationNotFound) {
+		return nil, err
+	}
+	if a != nil && a.Scope == string(automations.ScopeWorkbench) {
+		return pass, nil
+	}
+	return aohWriterRefusal, nil
 }
 
 // builtinDaemonNotRunningNote is run's note for a built-in when no daemon
