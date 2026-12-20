@@ -414,31 +414,34 @@ func TestLIVE01_ArtifactEditLeavesNoTextInActions(t *testing.T) {
 		trust, status string
 		old           string
 		end           func(*testing.T, *db.DB, *tools.Registry, int64)
+		attribute     string // set on the call when not empty
 	}{
-		"applied": {"execute", "applied", marker + " old", nil},
-		"failed":  {"execute", "failed", marker + " missing", nil},
+		"applied": {"execute", "applied", marker + " old", nil, ""},
+		"failed":  {"execute", "failed", marker + " missing", nil, ""},
+		// The owner is told what is allowed, never the name the model wrote.
+		"unknown attribute": {"execute", "failed", marker + " old", nil, marker + " attribute"},
 		"rejected": {"ask", "rejected", marker + " old", func(t *testing.T, _ *db.DB, reg *tools.Registry, id int64) {
 			ok, err := reg.Reject(id)
 			require.NoError(t, err)
 			require.True(t, ok)
-		}},
+		}, ""},
 		"7-day close": {"ask", "failed", marker + " old", func(t *testing.T, d *db.DB, _ *tools.Registry, _ int64) {
 			closed, err := d.CloseStaleAgentActions(time.Now().Add(8 * 24 * time.Hour))
 			require.NoError(t, err)
 			require.Len(t, closed.Expired, 1)
-		}},
+		}, ""},
 		"--force": {"ask", "failed", marker + " old", func(t *testing.T, d *db.DB, _ *tools.Registry, id int64) {
 			mustExec(t, d, `UPDATE agent_actions SET status = 'executing' WHERE id = ?`, id)
 			ok, err := d.TransitionAgentAction(id, []string{"executing"}, "failed", "", "reclaimed after an interrupted apply")
 			require.NoError(t, err)
 			require.True(t, ok)
-		}},
+		}, ""},
 		"scrub": {"ask", "executing", marker + " old", func(t *testing.T, d *db.DB, _ *tools.Registry, id int64) {
 			mustExec(t, d, `UPDATE agent_actions SET status = 'executing' WHERE id = ?`, id)
 			n, err := d.ScrubStrandedArtifactEdits(time.Now().Add(time.Hour))
 			require.NoError(t, err)
 			require.EqualValues(t, 1, n)
-		}},
+		}, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			d := openDB(t)
@@ -453,6 +456,9 @@ func TestLIVE01_ArtifactEditLeavesNoTextInActions(t *testing.T) {
 			st, err := store.Start(context.Background(), chatstore.StartRequest{ConversationID: conv, Mode: chatstore.ModeSend, Text: "change it"})
 			require.NoError(t, err)
 			args := call(3, tc.old)
+			if tc.attribute != "" {
+				args = json.RawMessage(fmt.Sprintf(`{"attributes":{%q:%q},`, tc.attribute, marker+" value") + string(args[1:]))
+			}
 			turn := store.Turn(st)
 			require.NoError(t, turn.Apply(chat.Event{Type: chat.EventToolStart, TurnID: st.TurnID, ID: "e1",
 				Name: "mcp__watchtower__artifact_edit", Args: args}))
