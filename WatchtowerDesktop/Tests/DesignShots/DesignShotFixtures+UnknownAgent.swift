@@ -1,5 +1,5 @@
 import SwiftUI
-import WatchtowerCore
+@testable import WatchtowerCore
 @testable import WatchtowerDesktop
 
 /// #2850 Task 10 (spec P1): a workbench session whose kind no registry row
@@ -28,7 +28,7 @@ enum UnknownAgentShotFixtures {
         }
         .frame(width: width)
         .padding(Spacing.medium)
-        .shotFrame()
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .panelBackground())
     }
 }
