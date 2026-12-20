@@ -68,6 +68,38 @@ func ToolTitle(tool string) string {
 	return tool
 }
 
+// BuiltinToolCall is the agent_actions tool of a chat's built-in call
+// (tools.BuiltinToolCallTool; inboxfeed does not import tools).
+const BuiltinToolCall = "builtin_tool_call"
+
+// builtinFallbackTitle is the title of a built-in call whose args name no tool
+// (Swift AgentActionCard.builtinTitle's "Built-in call").
+const builtinFallbackTitle = "Built-in call"
+
+// BuiltinCallTitle is the card title of a builtin_tool_call row, by the Claude
+// Code tool its args name. It mirrors Swift BuiltinCallProposal.title(kind:tool:)
+// and kind (WatchtowerChat/Sources/ChatWire/Actions/BuiltinCallProposal.swift);
+// change the two together. Args that are broken or name no tool give
+// "Built-in call", never the raw id.
+func BuiltinCallTitle(argsJSON string) string {
+	tool, _ := jsonObject(argsJSON)["tool"].(string) // a string only, as Swift reads it
+	switch tool {
+	case "":
+		return builtinFallbackTitle
+	case "Bash", "BashOutput", "KillShell":
+		return "Run a command"
+	case "Edit", "Write", "NotebookEdit":
+		return "Edit a file"
+	case "Read", "Grep", "Glob", "LS":
+		return "Read outside this chat's folder"
+	case "WebFetch":
+		return "Fetch a web page"
+	case "Skill":
+		return "Use a skill"
+	}
+	return "Use " + tool
+}
+
 // ApprovalText is what the Mac's native approval card says about a
 // proposal: its header title, its body lines and whether the Mac edits its
 // args (Edit…, Edit Input, Open Draft).

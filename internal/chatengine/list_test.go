@@ -172,6 +172,44 @@ func TestReadList_PendingTitle(t *testing.T) {
 	}
 }
 
+// A pending built-in call (builtin_tool_call) is titled as the card in the chat
+// is (Swift BuiltinCallProposal.title(kind:tool:)); the raw tool id never reaches
+// the Waiting card, whatever the args.
+func TestReadList_PendingTitleBuiltinCall(t *testing.T) {
+	d := openDB(t)
+	now := time.Unix(1_000_000, 0)
+	conv := newConversation(t, d)
+	cases := map[string]string{
+		`{"tool":"Bash","input":{"command":"ls"}}`: "Run a command",
+		`{"tool":"BashOutput"}`:                    "Run a command",
+		`{"tool":"KillShell"}`:                     "Run a command",
+		`{"tool":"Edit"}`:                          "Edit a file",
+		`{"tool":"Write"}`:                         "Edit a file",
+		`{"tool":"NotebookEdit"}`:                  "Edit a file",
+		`{"tool":"Read"}`:                          "Read outside this chat's folder",
+		`{"tool":"Grep"}`:                          "Read outside this chat's folder",
+		`{"tool":"Glob"}`:                          "Read outside this chat's folder",
+		`{"tool":"LS"}`:                            "Read outside this chat's folder",
+		`{"tool":"WebFetch"}`:                      "Fetch a web page",
+		`{"tool":"Skill"}`:                         "Use a skill",
+		`{"tool":"TodoWrite"}`:                     "Use TodoWrite",
+		`{"tool":"Bash"`:                           "Built-in call",
+		`{not json`:                                "Built-in call",
+		``:                                         "Built-in call",
+		`{}`:                                       "Built-in call",
+		`{"tool":""}`:                              "Built-in call",
+		`{"tool":5}`:                               "Built-in call",
+	}
+	for args, want := range cases {
+		mustExec(t, d, `DELETE FROM agent_actions`)
+		mustExec(t, d, `INSERT INTO agent_actions (tool, args_json, conversation_id, status, created_at) VALUES ('builtin_tool_call', ?, ?, 'pending', '2026-12-19T10:00:00Z')`,
+			args, conv)
+		got := listRow(t, d, conv, now).PendingTitle
+		assert.Equal(t, want, got, "args %q", args)
+		assert.NotContains(t, got, "builtin_tool_call", "args %q", args)
+	}
+}
+
 // The list is read often: the counts are looked up by index, never scanned,
 // and the cost does not grow with a chat's branch length or the pending text.
 func TestReadList_NoScanOfArtifacts(t *testing.T) {

@@ -296,6 +296,11 @@ func chatListRows(ctx context.Context, tx *sql.Tx, now time.Time) ([]ListConvers
 // pendingTitle is the title of a pending approval on one line, clipped by
 // maxLabel: the approval card's (inboxfeed.ApprovalTextOf), else its tool's.
 func pendingTitle(tool, argsJSON string) string {
+	if tool == inboxfeed.BuiltinToolCall {
+		// ToolTitle has no name for it: the card's own, by the built-in it runs.
+		title, _ := clipText(inboxfeed.BuiltinCallTitle(argsJSON), maxLabel)
+		return title
+	}
 	title := strings.Join(strings.Fields(inboxfeed.ApprovalTextOf(tool, argsJSON, "", "pending", func(int64) string { return "" }).Title), " ")
 	if title == "" {
 		title = inboxfeed.ToolTitle(tool)
