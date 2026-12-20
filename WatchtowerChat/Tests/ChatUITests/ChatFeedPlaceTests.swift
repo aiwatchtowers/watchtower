@@ -54,8 +54,9 @@ final class ChatFeedPlaceTests: XCTestCase {
         return bench
     }
 
-    private func shown(_ bench: Bench, without gone: Int64? = nil, focus: Int64? = nil, hasEarlier: Bool = false,
-                       isInSight: Bool = true) -> ChatFeedPlace.Shown {
+    private func shown(
+        _ bench: Bench, without gone: Int64? = nil, focus: Int64? = nil, hasEarlier: Bool = false, isInSight: Bool = true
+    ) -> ChatFeedPlace.Shown {
         .init(key: "a", store: ObjectIdentifier(bench.store), isInSight: isInSight, focus: focus,
               messages: (1...9).filter { $0 != gone }.map { .init(id: $0, writtenAt: Date(timeIntervalSince1970: -60)) },
               hasEarlier: hasEarlier, isTurnRunning: false, liveReplyName: nil)
