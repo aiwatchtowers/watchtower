@@ -329,7 +329,7 @@ public final class ChatConversationModel {
 
     /// What the reader did in this chat and in its composer, for the feed.
     public func readerSignals(of composer: ChatComposerModel) -> ChatReaderSignals {
-        ChatReaderSignals(ownSends: ownSends, edits: composer.edits)
+        ChatReaderSignals(ownSends: ownSends) { composer.edits }
     }
 
     private func turn(_ mode: ChatTurnMode, messageID: Int64, text: String = "") async {

@@ -90,33 +90,39 @@ struct ChatFollowingScroll: View {
         var contentHeight: CGFloat = 0
         private var shifted: CGFloat = 0
         private var viewportHeight: CGFloat?
-        /// The content's top where a jump to the bubble of an own send left it: nil for none.
-        private var bubbleTop: CGFloat?
-        private var bubbleLandsBy = Date.distantPast
+        private var bubble = Bubble.none
+
+        /// Whether the reader is where a jump to the bubble of an own send took them.
+        private enum Bubble: Equatable {
+            case none
+            case landing
+            /// The content's top there.
+            case landed(CGFloat)
+        }
 
         /// The view goes to the bubble of an own send, short of the end.
         func willJumpToBubble() {
             place.willJump(toEnd: false)
             tracker.restartTracking(following: false)
-            bubbleTop = nil
-            bubbleLandsBy = Date().addingTimeInterval(place.landing)
+            bubble = .landing
         }
 
         func leaveBubble() {
-            bubbleTop = nil
-            bubbleLandsBy = .distantPast
+            bubble = .none
         }
 
-        /// What moves the view until the jump has landed is the jump.
+        /// What moves the view while the jump lands is the jump, what moves it later is the reader, who leaves.
         func noteBubble() {
-            if Date() < bubbleLandsBy { bubbleTop = tracker.lastMetrics?.contentTop }
+            guard bubble != .none, let top = tracker.lastMetrics?.contentTop else { return }
+            if bubble == .landing || place.isJumpLanding {
+                bubble = .landed(top)
+            } else if case let .landed(at) = bubble, abs(top - at) > ChatAutoScrollPolicy.scrollEpsilon {
+                bubble = .none
+            }
         }
 
-        /// The reader is where that jump left them: they wait for what answers their send.
-        var isAtBubble: Bool {
-            guard let bubbleTop, let top = tracker.lastMetrics?.contentTop else { return false }
-            return abs(top - bubbleTop) <= ChatAutoScrollPolicy.scrollEpsilon
-        }
+        /// They wait there for what answers their send.
+        var isAtBubble: Bool { bubble != .none }
 
         /// The upright metrics of a flipped feed `distance` away from its newest end, where `shifted` is the part of
         /// that distance layout changes made (`BottomUpPlace.shifted`). The content's own height is no use to the

@@ -123,7 +123,7 @@ final class ChatFeedScrollCostTests: XCTestCase {
         return context
     }
 
-    func testPlainFeedOpensAtBottom() throws {
+    func testAFeedToldNothingOfFollowingOpensAtBottom() throws {
         let hosted = try open(ChatFeedView(messages: Self.messages(120), context: ChatFeedContext(), reader: .none))
         XCTAssertGreaterThan(hosted.overflow, 0)
         XCTAssertEqual(hosted.fromEnd, 0, accuracy: 1)

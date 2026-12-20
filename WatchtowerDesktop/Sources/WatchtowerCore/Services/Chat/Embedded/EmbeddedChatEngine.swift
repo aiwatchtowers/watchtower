@@ -81,8 +81,8 @@ package final class EmbeddedChatEngine {
     }
     /// How many times the reader changed the text by hand, for the feed (`ChatReaderSignals`).
     package private(set) var edits = 0
-    /// Presses whose turn began at once, for the feed. A message that waits for a slot is none, nor when it goes by
-    /// itself: the reader may be reading above the end by then.
+    /// The reader's presses that send, for the feed: each counts once, as it is made, also when its turn waits. A turn
+    /// that starts by itself is none, a waiting one included: the reader may be reading above the end by then.
     package private(set) var ownSends = 0
     /// The quoted passages waiting for the next owner message (#3014 C1): they join it through
     /// `ChatQuoteReply.compose` and go once that turn started, so a refused send keeps them.
@@ -353,10 +353,10 @@ package final class EmbeddedChatEngine {
     /// not be read; true once the turn was handed on — it may still be queued,
     /// or fail to save, in which case the text comes back to the draft.
     @discardableResult
-    package func sendDraft() -> Bool {
+    package func sendDraft(pressed: Bool = true) -> Bool {
         let text = draft
         draft = ""
-        guard send(text, withQuotes: true, edits: editing) else {
+        guard send(text, withQuotes: true, edits: editing, pressed: pressed) else {
             draft = text
             return false
         }
@@ -400,8 +400,9 @@ package final class EmbeddedChatEngine {
     /// (`ChatSurfaceSpec.filesNeedText` false, #3014 B1): its owner row is
     /// stored with empty text, as the main chat stores one. `edits`: the owner message the draft replaces (the
     /// composer's edit, `sendDraft` only — a question card's answer is a new message even mid-edit).
+    /// `pressed`: false for a turn the app starts by itself (`ownSends`).
     @discardableResult
-    package func send(_ text: String, withQuotes: Bool = false, edits: Int64? = nil) -> Bool {
+    package func send(_ text: String, withQuotes: Bool = false, edits: Int64? = nil, pressed: Bool = true) -> Bool {
         var trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let typed = trimmed
         let taken = withQuotes ? quotes : []
@@ -426,7 +427,7 @@ package final class EmbeddedChatEngine {
             request.typedText = typed
             request.quoteIDs = taken.map(\.id)
         }
-        start(request, pressed: true)
+        start(request, pressed: pressed)
         return true
     }
 
@@ -869,6 +870,7 @@ package final class EmbeddedChatEngine {
 
     /// `pressed`: the reader's own press, not a turn the app starts.
     private func start(_ request: TurnRequest, pressed: Bool = false) {
+        if pressed { ownSends += 1 }
         // The surface holds its turns (a pick being stored): the turn waits as queued, out of the gate, and
         // `turnsReleased` starts it.
         if spec.holdsTurns() {
@@ -876,7 +878,6 @@ package final class EmbeddedChatEngine {
             return
         }
         if gate.tryAcquire(request.slot) {
-            if pressed { ownSends += 1 }
             begin(request)
             return
         }

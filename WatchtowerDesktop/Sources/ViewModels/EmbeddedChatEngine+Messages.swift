@@ -15,5 +15,5 @@ extension EmbeddedChatEngine {
     }
 
     /// What the reader did in this chat, for its feed.
-    var readerSignals: ChatReaderSignals { ChatReaderSignals(ownSends: ownSends, edits: edits) }
+    var readerSignals: ChatReaderSignals { ChatReaderSignals(ownSends: ownSends) { self.edits } }
 }

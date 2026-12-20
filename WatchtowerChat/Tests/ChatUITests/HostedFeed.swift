@@ -116,7 +116,7 @@ class HostedFeedTestCase: XCTestCase {
             context.isTurnRunning = source.isTurnRunning
             context.messageHeader = HostedFeedTestCase.marks(frames)
             return ChatFeedView(messages: source.messages, context: context,
-                                reader: ChatReaderSignals(ownSends: source.ownSends, edits: 0))
+                                reader: ChatReaderSignals(ownSends: source.ownSends) { 0 })
         }
     }
 

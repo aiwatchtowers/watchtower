@@ -344,6 +344,16 @@ final class BottomUpPlace {
         rest()
     }
 
+    /// What moves the feed now is the jump it was last asked for, not the reader. The Mac lands a jump in the turn it was
+    /// asked in; on the iPhone, where that may take some layouts more, the reader's finger tells.
+    var isJumpLanding: Bool {
+        #if os(macOS)
+        isJumping
+        #else
+        (isJumping || Date() < landsBy) && scroll?.isDragging != true
+        #endif
+    }
+
     private var isScrolledByReader: Bool {
         #if os(macOS)
         false

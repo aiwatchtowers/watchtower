@@ -179,16 +179,17 @@ public struct ChatFeedFollow {
 
 /// What the reader does on this screen, as counters the host's models raise. The feed notes the values it opened with
 /// and acts on a change.
-public struct ChatReaderSignals: Equatable, Sendable {
+public struct ChatReaderSignals: Sendable {
     /// Presses that send: a send, a retry, a regeneration, an edit. A change takes the feed to the end.
     public var ownSends: Int
-    /// Changes the reader made to the composer's text by hand.
-    public var edits: Int
+    /// Changes the reader made to the composer's text by hand. A view that reads it runs again on every letter, so only
+    /// a small view of its own reads it: never the host's body or the feed's.
+    public let edits: @MainActor @Sendable () -> Int
 
     /// A feed with no composer.
-    public static let none = Self(ownSends: 0, edits: 0)
+    public static let none = Self(ownSends: 0) { 0 }
 
-    public init(ownSends: Int, edits: Int) {
+    public init(ownSends: Int, edits: @escaping @MainActor @Sendable () -> Int) {
         self.ownSends = ownSends
         self.edits = edits
     }

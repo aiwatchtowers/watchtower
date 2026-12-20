@@ -18,6 +18,13 @@ final class RecordingChatClient: ChatClient, @unchecked Sendable {
 
     var ops: [ChatOperation] { lock.withLock { recorded } }
 
+    /// How often a feed asked where a sent message is: once for each run of the body that draws its bubble.
+    @MainActor private(set) var stageReads = 0
+    @MainActor func sendStage(clientKey: String) -> ChatSendStage {
+        stageReads += 1
+        return .sending
+    }
+
     /// The connection is down: every send is a lost answer (`ChatConnectionError`).
     var disconnected = false
     struct Dropped: ChatConnectionError {}

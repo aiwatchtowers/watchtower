@@ -50,7 +50,7 @@ final class WorkchatModel {
     private(set) var edits = 0
     /// Lines the reader put in the feed. One held for a busy agent counts here, at its press, not when it goes.
     private(set) var ownSends = 0
-    var readerSignals: ChatReaderSignals { ChatReaderSignals(ownSends: ownSends, edits: edits) }
+    var readerSignals: ChatReaderSignals { ChatReaderSignals(ownSends: ownSends) { self.edits } }
     /// Files and pasted images waiting to go with the next line, as the
     /// composer's chips; in memory only (negative ids, `path` absolute).
     private(set) var attachments: [ChatAttachment] = []

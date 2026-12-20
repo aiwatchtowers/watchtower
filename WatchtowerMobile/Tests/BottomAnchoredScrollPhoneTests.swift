@@ -230,7 +230,7 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
                     .onAppear { source.views[message.id, default: 0] += 1 }
                     .onDisappear { source.views[message.id, default: 0] -= 1 })
             }
-            return ChatFeedView(messages: source.messages, context: context, reader: ChatReaderSignals(ownSends: source.ownSends, edits: 0))
+            return ChatFeedView(messages: source.messages, context: context, reader: ChatReaderSignals(ownSends: source.ownSends) { 0 })
         }
     }
 
@@ -427,6 +427,19 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
         scroll.isHeld = false
         RunLoop.main.run(until: Date().addingTimeInterval(1))
         XCTAssertEqual(scroll.contentOffset.y, 120)
+    }
+
+    /// What moves the feed within the landing time is the jump, unless the reader's finger is on it: a reader who takes
+    /// the feed right after their send is no longer at its bubble.
+    func testAFingerIsNotAJumpsLanding() throws {
+        let (window, scroll, place) = try jumpingFeed()
+        defer { window.isHidden = true }
+        place.landing = 5
+        place.willJump(toEnd: false)
+        turn()
+        XCTAssertTrue(place.isJumpLanding)
+        scroll.isHeld = true
+        XCTAssertFalse(place.isJumpLanding)
     }
 
     /// The feed still coasts from a flick before the jump to the newest end: the jump is the reader's last word.
