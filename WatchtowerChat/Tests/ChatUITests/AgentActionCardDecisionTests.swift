@@ -207,6 +207,25 @@ final class AgentActionCardDecisionTests: XCTestCase {
         XCTAssertEqual(AgentActionCard.pendingApproval(for: row, editsSlack: false), .plain)
     }
 
+    /// A personal-target change is approved as its card shows it: never cut, and one cut on its way here offers no
+    /// Approve. It stays out of `wholeTextTools`, so the Inbox row's Approve and the bulk approves still cover it.
+    func testPersonalTargetChangeIsShownWholeOrNotApproved() {
+        XCTAssertEqual(ChatAgentAction.personalTargetTools.count, 3)
+        for tool in ChatAgentAction.personalTargetTools {
+            XCTAssertTrue(ChatAgentAction.approvedAsShownTools.contains(tool), tool)
+            XCTAssertFalse(ChatAgentAction.wholeTextTools.contains(tool), tool)
+            let whole = proposal(tool, complete: true)
+            XCTAssertNil(AgentActionCard.bodyLineLimit(for: whole), tool)
+            XCTAssertEqual(AgentActionCard.pendingApproval(for: whole, editsSlack: false), .plain, tool)
+            let cut = proposal(tool, complete: false)
+            XCTAssertEqual(AgentActionCard.pendingApproval(for: cut, editsSlack: false), .none, tool)
+            XCTAssertTrue(AgentActionCard.wholeTextCut(cut), "the card says why")
+            let row = proposal(tool, stored: true, complete: true)
+            XCTAssertEqual(AgentActionCard.pendingApproval(for: row, editsSlack: false), .plain, tool)
+        }
+        XCTAssertTrue(ChatAgentAction.wholeTextTools.isSubset(of: ChatAgentAction.approvedAsShownTools))
+    }
+
     func testDismissNoteNamesTheToolsChat() {
         for tool in ChatAgentAction.watchmanTools {
             XCTAssertEqual(AgentActionCard.dismissNote(for: action(tool: tool)), "Ask Watchman to do it again.", tool)

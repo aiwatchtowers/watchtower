@@ -172,6 +172,26 @@ public enum ActionToolCatalog {
             destination: "Browser",
             alwaysAsks: true
         ),
+        // `watchtower mcp --targets` only (personal target hierarchy) — local but AlwaysAsk: an external agent's
+        // change to the owner's personal targets is written only after Approve. Go `inboxfeed.toolTitles` names them too.
+        "create_personal_targets": ReactionToolInfo(
+            title: "Create targets",
+            summary: "Creates personal targets, and may move existing ones under them",
+            destination: "Targets",
+            alwaysAsks: true
+        ),
+        "update_personal_target": ReactionToolInfo(
+            title: "Update a target",
+            summary: "Renames, moves or changes a personal target",
+            destination: "Targets",
+            alwaysAsks: true
+        ),
+        "delete_personal_target": ReactionToolInfo(
+            title: "Delete a target",
+            summary: "Deletes a personal target; its sub-targets move to the top level",
+            destination: "Targets",
+            alwaysAsks: true
+        ),
         // The inbox Tune chat only (FOLDER-02) — local but AlwaysAsk: a
         // route is written only after the owner's Approve.
         "propose_inbox_route": ReactionToolInfo(
