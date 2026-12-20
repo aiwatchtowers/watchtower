@@ -271,6 +271,12 @@ func unregisterMCPWithClaudeCode() error {
 	}
 	for _, srv := range claudeMCPServers {
 		out, err := exec.Command(claudeBin, "mcp", "remove", srv.name).CombinedOutput()
+		if err != nil && mcpServerNotRegistered(out) {
+			// An install from before watchtower-targets existed has only
+			// the plain server: nothing to remove is not a failure.
+			fmt.Printf("\nMCP server %s was not registered.\n", srv.name)
+			continue
+		}
 		if err != nil {
 			fmt.Printf("\nCould not unregister the MCP server %s (%v). Remove it with:\n", srv.name, err)
 			fmt.Printf("  claude mcp remove %s\n", srv.name)
@@ -391,6 +397,15 @@ func registerMCPWithClaudeCode() error {
 		}
 	}
 	return nil
+}
+
+// mcpServerNotRegistered reports whether `claude mcp remove`'s output says
+// there is no server of that name (`No MCP server named "…"`; older CLIs:
+// "No MCP server found with name: …"), which leaves the server as removed as
+// a successful remove would.
+func mcpServerNotRegistered(out []byte) bool {
+	text := strings.ToLower(string(out))
+	return strings.Contains(text, "no mcp server named") || strings.Contains(text, "no mcp server found")
 }
 
 // claudeMCPAddLine is the `claude mcp add` command that registers srv.

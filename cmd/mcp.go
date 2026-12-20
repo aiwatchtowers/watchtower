@@ -341,19 +341,18 @@ const targetsContextType = "mcp_targets"
 // three personal target tools, which are AlwaysAsk — every change waits for
 // the owner's Approve and the tools write no target on propose. It mounts
 // exactly the plain surface's read tools, those three tools and get_action
-// (plainOrTargetsTool); the registry's other tools are never listed nor
+// (tools.TargetsModeTool); the registry's other tools are never listed nor
 // callable.
 func mcpTargetsOptions(cfg *config.Config, database *db.DB) ([]internalmcp.ServerOption, error) {
 	binding, err := mcpTargetsBinding()
 	if err != nil {
 		return nil, err
 	}
-	plain := plainReadToolNames()
 	return []internalmcp.ServerOption{
 		internalmcp.WithRegistry(buildToolRegistry(cfg, database), binding),
 		// Asked per tool at mount time: the memory and skill tools join the
 		// registry inside NewServer, after these options are built.
-		internalmcp.WithToolFilter(func(t *tools.Tool) bool { return plainOrTargetsTool(t, plain) }),
+		internalmcp.WithToolFilter(tools.TargetsModeTool),
 	}, nil
 }
 
@@ -379,28 +378,6 @@ func newConnectionID() (string, error) {
 	b[6] = (b[6] & 0x0f) | 0x40
 	b[8] = (b[8] & 0x3f) | 0x80
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16]), nil
-}
-
-// plainReadToolNames is the tools plain `watchtower mcp` mounts: the read
-// registry's tools and the dependency-carrying read tools NewServer adds.
-func plainReadToolNames() map[string]bool {
-	names := map[string]bool{}
-	for _, t := range tools.ReadTools() {
-		names[t.Name] = true
-	}
-	for _, t := range tools.DependentReadTools(tools.ReadDeps{}) {
-		names[t.Name] = true
-	}
-	return names
-}
-
-// plainOrTargetsTool admits a read tool of the plain surface and a write
-// tool of the targets surface; get_action is mounted past the filter.
-func plainOrTargetsTool(t *tools.Tool, plain map[string]bool) bool {
-	if t.Access == tools.AccessRead {
-		return plain[t.Name]
-	}
-	return slices.Contains(t.Surfaces, tools.TargetsSurface)
 }
 
 // mcpChatOptions is `watchtower mcp --chat`: the write-tool registry bound to

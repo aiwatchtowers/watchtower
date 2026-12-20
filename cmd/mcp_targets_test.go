@@ -27,7 +27,7 @@ var personalTargetTools = []string{"create_personal_targets", "update_personal_t
 // `watchtower mcp --targets` mounts exactly what plain `watchtower mcp`
 // mounts, plus the three personal target writes and get_action — no other
 // write tool, no chat-only read, no workbench tool.
-func TestMCP_TargetsModeMountsExactSet(t *testing.T) {
+func TestAgent08_TargetsModeMountsExactSet(t *testing.T) {
 	resetMCPFlags(t)
 	cfg := &config.Config{ActiveWorkspace: "test-ws"}
 
@@ -52,7 +52,7 @@ func TestMCP_TargetsModeMountsExactSet(t *testing.T) {
 
 // --targets runs alone: never next to the chat, workbench or automation
 // flags (checked before the database is touched), nor --connect.
-func TestMCP_TargetsFlagRefusedWith(t *testing.T) {
+func TestAgent08_TargetsFlagRefusedWith(t *testing.T) {
 	cfg := &config.Config{ActiveWorkspace: "test-ws"}
 	for name, set := range map[string]func(){
 		"--chat":                  func() { mcpFlagChat = true },
@@ -60,6 +60,7 @@ func TestMCP_TargetsFlagRefusedWith(t *testing.T) {
 		"--surface":               func() { mcpFlagSurface = "target" },
 		"--conversation":          func() { mcpFlagConversation = 3 },
 		"--turn":                  func() { mcpFlagTurn = "t1" },
+		"--turn-file":             func() { mcpFlagTurnFile = "/nonexistent/turn" },
 		"--context-type":          func() { mcpFlagContextType = "target" },
 		"--context-id":            func() { mcpFlagContextID = "1" },
 		"--chat-project":          func() { mcpFlagChatProject = 2 },
@@ -96,7 +97,7 @@ func TestMCP_TargetsFlagRefusedWith(t *testing.T) {
 // bind their proposals to two different random connection ids, on the
 // targets surface with context mcp_targets, no conversation; the client's
 // name from `initialize` is stored for the card.
-func TestMCP_TargetsModeBindsOneConnectionPerServer(t *testing.T) {
+func TestAgent08_TargetsModeBindsOneConnectionPerServer(t *testing.T) {
 	resetMCPFlags(t)
 	cfg := &config.Config{ActiveWorkspace: "test-ws"}
 	database := openMCPTestDB(t)
@@ -136,7 +137,7 @@ func TestMCP_TargetsModeBindsOneConnectionPerServer(t *testing.T) {
 
 // `integrate claude-code` registers the --targets server beside the plain
 // one, and `integrate remove` takes both out.
-func TestIntegrateClaudeCode_RegistersTargetsServer(t *testing.T) {
+func TestAgent08_IntegrateRegistersAndRemovesTargetsServer(t *testing.T) {
 	dir := t.TempDir()
 	argsFile := filepath.Join(dir, "args")
 	fake := filepath.Join(dir, "claude-resolved")
@@ -162,4 +163,28 @@ func TestIntegrateClaudeCode_RegistersTargetsServer(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"mcp remove watchtower", "mcp remove watchtower-targets"},
 		strings.Split(strings.TrimSpace(string(got)), "\n"))
+}
+
+// `integrate remove` on an install from before watchtower-targets existed:
+// claude answers "no such server" for it, which reads as already removed —
+// never as a failed unregistration — while a real failure is still reported.
+func TestAgent08_IntegrateRemoveTreatsAMissingTargetsServerAsRemoved(t *testing.T) {
+	dir := t.TempDir()
+	fake := filepath.Join(dir, "claude-resolved")
+	script := "#!/bin/sh\n" +
+		"if [ \"$3\" = watchtower-targets ]; then echo 'No MCP server named \"watchtower-targets\". Configured servers: watchtower'; exit 1; fi\n" +
+		"if [ \"$3\" = watchtower ]; then echo 'permission denied'; exit 1; fi\n"
+	require.NoError(t, os.WriteFile(fake, []byte(script), 0o755))
+	prev := claudeFindBinary
+	t.Cleanup(func() { claudeFindBinary = prev })
+	claudeFindBinary = func() string { return fake }
+	t.Setenv("PATH", t.TempDir())
+
+	out := captureStdout(t, func() { require.NoError(t, unregisterMCPWithClaudeCode()) })
+	assert.Contains(t, out, "MCP server watchtower-targets was not registered.")
+	assert.NotContains(t, out, "Could not unregister the MCP server watchtower-targets")
+	assert.Contains(t, out, "Could not unregister the MCP server watchtower ", "a real failure is still reported")
+
+	assert.True(t, mcpServerNotRegistered([]byte("No MCP server found with name: watchtower-targets")), "the older CLI's wording")
+	assert.False(t, mcpServerNotRegistered([]byte("permission denied")))
 }
