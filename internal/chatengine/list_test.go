@@ -172,6 +172,60 @@ func TestReadList_PendingTitle(t *testing.T) {
 	}
 }
 
+// A pending built-in call (builtin_tool_call) is titled as the card in the chat
+// is (Swift BuiltinCallProposal.title(kind:tool:)); the raw tool id never reaches
+// the Waiting card, whatever the args. Args that do not decode as JSON give
+// "Built-in call", while Swift's card may still find the tool by scanning the
+// clipped text (clippedHeadline); stored args are always valid JSON, so that
+// gap is accepted.
+func TestReadList_PendingTitleBuiltinCall(t *testing.T) {
+	d := openDB(t)
+	now := time.Unix(1_000_000, 0)
+	conv := newConversation(t, d)
+	cases := map[string]string{
+		`{"tool":"Bash","input":{"command":"ls"}}`: "Run a command",
+		`{"tool":"BashOutput"}`:                    "Run a command",
+		`{"tool":"KillShell"}`:                     "Run a command",
+		`{"tool":"Edit"}`:                          "Edit a file",
+		`{"tool":"Write"}`:                         "Edit a file",
+		`{"tool":"NotebookEdit"}`:                  "Edit a file",
+		`{"tool":"Read"}`:                          "Read outside this chat's folder",
+		`{"tool":"Grep"}`:                          "Read outside this chat's folder",
+		`{"tool":"Glob"}`:                          "Read outside this chat's folder",
+		`{"tool":"LS"}`:                            "Read outside this chat's folder",
+		`{"tool":"WebFetch"}`:                      "Fetch a web page",
+		`{"tool":"Skill"}`:                         "Use a skill",
+		`{"tool":"TodoWrite"}`:                     "Use TodoWrite",
+		`{"tool":"Bash"`:                           "Built-in call",
+		`{not json`:                                "Built-in call",
+		``:                                         "Built-in call",
+		`{}`:                                       "Built-in call",
+		`{"tool":""}`:                              "Built-in call",
+		"{\"tool\":\"Foo\\nBar\"}":                 "Use Foo Bar",
+		`{"tool":5}`:                               "Built-in call",
+	}
+	for args, want := range cases {
+		mustExec(t, d, `DELETE FROM agent_actions`)
+		mustExec(t, d, `INSERT INTO agent_actions (tool, args_json, conversation_id, status, created_at) VALUES ('builtin_tool_call', ?, ?, 'pending', '2026-12-19T10:00:00Z')`,
+			args, conv)
+		got := listRow(t, d, conv, now).PendingTitle
+		assert.Equal(t, want, got, "args %q", args)
+		assert.NotContains(t, got, "builtin_tool_call", "args %q", args)
+	}
+}
+
+// A tool with no title of its own is never named by its raw id: the title is
+// empty and the Mac falls back to its own catalog or its generic waiting line.
+func TestReadList_PendingTitleUnknownToolEmpty(t *testing.T) {
+	d := openDB(t)
+	conv := newConversation(t, d)
+	mustExec(t, d, `INSERT INTO agent_actions (tool, args_json, conversation_id, status, created_at) VALUES ('made_up_tool', '{}', ?, 'pending', '2026-12-19T10:00:00Z')`, conv)
+	row := listRow(t, d, conv, time.Unix(1_000_000, 0))
+	assert.Empty(t, row.PendingTitle)
+	assert.Equal(t, "made_up_tool", row.PendingTool)
+	assert.NotNil(t, row.PendingAt)
+}
+
 // The list is read often: the counts are looked up by index, never scanned,
 // and the cost does not grow with a chat's branch length or the pending text.
 func TestReadList_NoScanOfArtifacts(t *testing.T) {

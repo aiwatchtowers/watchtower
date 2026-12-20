@@ -15,6 +15,7 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/inboxfeed"
 	"watchtower/internal/providers"
+	"watchtower/internal/tools"
 	"watchtower/internal/wiretime"
 )
 
@@ -109,9 +110,9 @@ type ListConversation struct {
 	// waits): the panel's "Waiting for approval: <tool's title>".
 	PendingTool string `json:"pending_tool,omitempty"`
 	// PendingAt and PendingTitle are the oldest pending approval's creation
-	// time and one-line title (the approval card's title, else its tool's):
-	// the panel's Waiting card. Absent when nothing waits, as from an older
-	// engine.
+	// time and one-line title (the approval card's title, else its tool's;
+	// empty when the tool has no title, never its raw id): the panel's Waiting
+	// card. Absent when nothing waits, as from an older engine.
 	PendingAt    *wiretime.Time `json:"pending_at,omitempty"`
 	PendingTitle string         `json:"pending_title,omitempty"`
 	// ArtifactCount is the number of artifacts with a current version on the
@@ -295,10 +296,24 @@ func chatListRows(ctx context.Context, tx *sql.Tx, now time.Time) ([]ListConvers
 
 // pendingTitle is the title of a pending approval on one line, clipped by
 // maxLabel: the approval card's (inboxfeed.ApprovalTextOf), else its tool's.
+// A builtin_tool_call row is titled by the built-in it runs
+// (inboxfeed.BuiltinCallTitle). The result is "" when the title would be the
+// tool's raw id: the Mac then shows its own line.
 func pendingTitle(tool, argsJSON string) string {
-	title := strings.Join(strings.Fields(inboxfeed.ApprovalTextOf(tool, argsJSON, "", "pending", func(int64) string { return "" }).Title), " ")
-	if title == "" {
-		title = inboxfeed.ToolTitle(tool)
+	var title string
+	if tool == tools.BuiltinToolCallTool {
+		// ToolTitle has no name for it: the card's own, by the built-in it runs.
+		title = inboxfeed.BuiltinCallTitle(argsJSON)
+	} else {
+		title = inboxfeed.ApprovalTextOf(tool, argsJSON, "", "pending", func(int64) string { return "" }).Title
+		if strings.TrimSpace(title) == "" {
+			title = inboxfeed.ToolTitle(tool)
+		}
+	}
+	title = strings.Join(strings.Fields(title), " ")
+	if title == tool {
+		// No title of its own: never the raw id; the Mac falls back to its own.
+		return ""
 	}
 	title, _ = clipText(title, maxLabel)
 	return title
