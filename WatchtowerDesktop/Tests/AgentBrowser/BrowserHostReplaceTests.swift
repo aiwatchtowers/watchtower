@@ -302,9 +302,17 @@ final class BrowserHostReplaceTests: XCTestCase {
         let log = try OSLogStore(scope: .currentProcessIdentifier)
         let ours = NSPredicate(format: "category == 'agent-browser'")
         // The position is not exact: lines of the tests before come as well.
-        let lines = try log.getEntries(at: log.position(date: start), matching: ours)
-            .filter { $0.date >= start }
-            .map(\.composedMessage)
+        let lines: [String]
+        do {
+            lines = try log.getEntries(at: log.position(date: start), matching: ours)
+                .filter { $0.date >= start }
+                .map(\.composedMessage)
+        } catch where "\(error)" == "nilError" && !Self.canReadTheLogArchive {
+            // An account outside admin (the Mac CI runner's) gets no enumerator and no
+            // error from logd (#3346); an admin one reads its lines, so a nilError there
+            // still fails.
+            throw XCTSkip("the count is right; this account may not read the log archive")
+        }
         // The system drops every line of a process that logs as much as a long run of
         // WebKit tests does.
         try XCTSkipIf(lines.isEmpty, "the count is right; the system kept no log line to look at")
@@ -312,6 +320,11 @@ final class BrowserHostReplaceTests: XCTestCase {
         for secret in ["login-id", "sekret"] {
             XCTAssertFalse(lines.contains { $0.contains(secret) }, "\(secret) is in the log")
         }
+    }
+
+    /// The unified log's archive is root:admin 0750: only an admin account opens it.
+    private static var canReadTheLogArchive: Bool {
+        (try? FileManager.default.contentsOfDirectory(atPath: "/private/var/db/diagnostics")) != nil
     }
 
     // MARK: - A folder the disk does not let go
