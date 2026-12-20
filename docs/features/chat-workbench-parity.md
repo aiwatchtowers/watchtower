@@ -68,6 +68,7 @@ Every in-app chat with tools now works like a workbench Claude Code session: it 
 
 - **Codex chats have no built-ins (P2).** They get layer 2 and Quick Connections only; the footer says "Commands and file edits in chats need the Claude provider for now" (`ChatProviderCaps.chatGate`, `RoutingProvider.ChatGate`, `ChatSurfaceSpec.builtinsNeedClaudeLine`; shown only for a known, explicit false). Built-ins for codex through `app-server` are board #2650.
 - **Ollama (runtime B) gets layer 2 only (P3).** The **Setup assistant** stays draft-only (P4). The phone has no automation editor (D7).
+- **Helpers (2026-12-19).** A helper of an answer, which exists on the Claude provider's main chat only, has the chat's tools, so it may call `artifact_edit` (the edit belongs to the answer) or ask for a built-in's approval: the card is the chat's, its last line says **Asked by: <the helper's task>**, and the asker never reaches the policy or an Allow always rule. See [unified-chat.md](unified-chat.md).
 - A background sub-agent's permission request that arrives after the turn's `result` fails closed: there is no card for it.
 - The hard-link card covers a path a read names. A Grep or Glob over a whole folder, and a ruled Bash command (`cat`), still read a hard-linked file inside the chat's folders without a card. The spec reviewer's own read-folder child (`specReviewClaudeClient`) is not an `ai query` run and is not sandboxed by `sandboxClaudeReadFolder`.
 - The shared working tree: a workbench chat edits the same tree as that workbench's sessions.

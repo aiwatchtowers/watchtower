@@ -66,7 +66,7 @@ requires: source:slack
 3. Edit if you like ("Edited — Approve sends your version"), then **Approve & send**. The message goes out as you, from your Slack account.
 4. If the channel exists in several workspaces, pick one in **Send from**; Approve stays off until you do.
 
-**Approve all** under a reply skips Slack messages: send each with its own **Approve & send**, so your edits go with it. Only channels and people Watchtower has synced can be addressed. **Retry** after a failure first checks whether the message reached Slack and posts only if it did not.
+**Approve all** under a reply skips Slack messages (send each with its own **Approve & send**, so your edits go with it), artifact edits and Watchman's proposals. Only synced channels and people can be addressed. **Retry** after a failure first checks whether the message reached Slack and posts only if it did not.
 
 ### Edit a Confluence page
 <!-- learn
@@ -118,7 +118,7 @@ When the chat wants to write through a connector (send a mail, create an event, 
 2. **Approve** sends it once, from the chat that asked. **Reject** cancels it and the chat says nothing was sent.
 3. Answer within 15 minutes. After that the call is cancelled ("Cancelled — not approved in time"). **Stop** on the reply cancels it too ("Cancelled — chat stopped").
 
-The card can be approved only while that reply is still running. Once the chat's session is gone the card says **Chat session ended** and nothing is sent; to send it, ask the chat again. These cards have no **Retry** and are not part of **Approve all**. They also wait in the Inbox while the reply runs. A card that says **Chat session ended — outcome unknown** and offers **Dismiss** stays on the Inbox badge until you click it: the call may or may not have reached the connector, so check there first. (The button appears once the chat starts again after the session that ran the call ended.)
+The card can be approved only while that reply is still running. Once its session is gone the card says **Chat session ended**; nothing is sent, so ask the chat again. These cards have no **Retry** and are not part of **Approve all**. They wait in the Inbox while the reply runs. A card that says **Chat session ended — outcome unknown** and offers **Dismiss** stays on the Inbox badge until clicked: the call may or may not have reached the connector, so check there first. (The button appears once the chat starts again after the session that ran the call ended.)
 
 ## When it's empty or wrong
 
