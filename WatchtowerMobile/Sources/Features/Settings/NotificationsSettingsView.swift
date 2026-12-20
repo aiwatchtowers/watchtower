@@ -14,14 +14,16 @@ struct NotificationsSettingsView: View {
 
     var body: some View {
         let center = env.notificationSettings
+        let snapshot = env.workbenchReplica.snapshot
         let screen = NotificationsSettingsScreen(
             model: center.model, workAlerts: env.deviceSettings.workAlerts, anyShared: env.anyHubShared,
-            lastEdited: center.lastEdited)
+            lastEdited: center.lastEdited,
+            host: TowerHost(snapshot.heartbeat, device: snapshot.grant(for: env.linkedDevice?.deviceID)?.deviceID))
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 deviceCard(screen)
                 sharedCard(screen, center: center)
-                kindsCard(screen)
+                if screen.showsKinds { kindsCard(screen) }
             }
             .padding(.horizontal, Spacing.large)
             .padding(.bottom, Spacing.wide)
@@ -104,9 +106,15 @@ struct NotificationsSettingsScreen: Equatable {
     let sendTo: NotificationsRow
     let sharedFooter: String?
     let categories: [NotificationsRow]
+    /// The "By kind" card has rows to draw: hidden while there is no record (an older hub publishes none).
+    var showsKinds: Bool { !categories.isEmpty }
 
+    /// `host` words the update line a hub without the record gets.
     @MainActor
-    init(model: NotificationSettingsModel, workAlerts: Bool, anyShared: Bool, lastEdited: String?) {
+    init(
+        model: NotificationSettingsModel, workAlerts: Bool, anyShared: Bool, lastEdited: String?,
+        host: TowerHost = .mac
+    ) {
         let errorRow = model.lastError == nil ? nil : Self.rowShowing(lastEdited, model: model)
         let error: (String) -> String? = { errorRow == $0 ? model.lastError : nil }
         let editable = model.sharedEditable && model.shown != nil
@@ -124,7 +132,8 @@ struct NotificationsSettingsScreen: Equatable {
             id: NotificationsSettingsRowID.sendTo, title: NotificationsSendToView.title,
             value: model.shown == nil ? nil : model.phoneModeTitle, enabled: editable,
             error: error(NotificationsSettingsRowID.sendTo))
-        sharedFooter = model.sharedFooter
+        // A hub that predates the module publishes no record: nothing here changes until the Mac is updated.
+        sharedFooter = model.recordMissing ? ChatText.updateTitle(host) : model.sharedFooter
         // A category with no kind the iPhone can get has nothing to switch here.
         let phoneCategories = Set(model.shown?.kinds.filter(\.phoneCapable).map(\.category) ?? [])
         categories = model.categoryRows.filter { phoneCategories.contains($0.id) }.map {

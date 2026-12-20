@@ -111,6 +111,21 @@ final class NotificationSettingsModelTests: XCTestCase {
         XCTAssertTrue(Phone().model.sharedEditable)
     }
 
+    /// A hub without the module publishes no record: once the replica reads none, the model says so; a record that
+    /// lands later clears it.
+    func testNoRecordIsMissingOnlyAfterARead() {
+        let model = Phone().model
+        model.apply(record: nil)
+        XCTAssertTrue(model.recordMissing)
+        XCTAssertNil(model.shown)
+        XCTAssertEqual(model.categoryRows, [])
+        model.apply(record: Self.defaults())
+        XCTAssertFalse(model.recordMissing)
+        let fresh = NotificationSettingsModel(link: .init(
+            send: { _, _, _ in }, dismiss: { _ in }, withdraw: { _ in }, sendError: { _ in "" }, undelivered: { "" }))
+        XCTAssertFalse(fresh.recordMissing, "nothing read yet is not a missing record")
+    }
+
     func testPauseAllReadsEitherFlagWithCaption() {
         let mac = Phone(state: Self.defaults(pausedMac: true))
         XCTAssertTrue(mac.model.pauseAllOn)

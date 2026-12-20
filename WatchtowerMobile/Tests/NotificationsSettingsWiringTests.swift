@@ -95,6 +95,31 @@ final class NotificationsSettingsWiringTests: XCTestCase {
         XCTAssertEqual(NotificationsQuietHoursView.minutes(NotificationsQuietHoursView.date(480)), 480)
     }
 
+    /// A hub that predates the module publishes no record: the update line instead of a footer that promises
+    /// sharing, and no empty "By kind" card.
+    func testNoRecordShowsTheUpdateLineAndHidesByKind() {
+        let model = NotificationSettingsModel(link: FakeLink().link)
+        model.online = true
+        model.canEdit = true
+        let unread = NotificationsSettingsScreen(model: model, workAlerts: true, anyShared: false, lastEdited: nil)
+        XCTAssertEqual(unread.sharedFooter, "These settings are shared with your Mac.", "nothing read yet")
+
+        model.apply(record: nil)
+        let mac = NotificationsSettingsScreen(model: model, workAlerts: true, anyShared: false, lastEdited: nil)
+        XCTAssertEqual(mac.sharedFooter, "Update Watchtower on your Mac")
+        XCTAssertFalse(mac.showsKinds)
+        XCTAssertEqual([mac.pause, mac.quiet, mac.sendTo].map(\.enabled), [false, false, false])
+        XCTAssertTrue(mac.device.enabled, "the device switch is this phone's own")
+        let server = NotificationsSettingsScreen(
+            model: model, workAlerts: true, anyShared: false, lastEdited: nil, host: .server(device: nil))
+        XCTAssertEqual(server.sharedFooter, "Update Watchtower on your tower")
+
+        model.apply(record: DemoSeed.notificationSettings())
+        let updated = NotificationsSettingsScreen(model: model, workAlerts: true, anyShared: false, lastEdited: nil)
+        XCTAssertEqual(updated.sharedFooter, "These settings are shared with your Mac.")
+        XCTAssertTrue(updated.showsKinds)
+    }
+
     // MARK: - The drill-in
 
     func testCategoryDrillInSendsSetRoutePhone() async throws {

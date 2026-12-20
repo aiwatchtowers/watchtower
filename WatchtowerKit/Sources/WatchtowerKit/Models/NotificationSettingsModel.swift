@@ -98,6 +98,9 @@ public final class NotificationSettingsModel {
 
     /// The last record that read; nil before the first one.
     public private(set) var record: NotificationsState?
+    /// The replica was read and holds no `notification_settings-tower` record: a hub that predates the module (an
+    /// older Mac), so nothing here can change until it is updated. False before the first read.
+    public private(set) var recordMissing = false
     /// The phone has a live connection to its Mac.
     public var online = false
     /// The phone holds the `permissions` grant.
@@ -245,9 +248,11 @@ public final class NotificationSettingsModel {
 
     // MARK: - What arrives
 
-    /// The `notification_settings-tower` record; nil = none yet. A write the tower applied shows until this.
+    /// The `notification_settings-tower` record as the replica reads it; nil = the replica holds none. A write the
+    /// tower applied shows until this.
     public func apply(record fresh: NotificationsState?) {
         record = fresh
+        recordMissing = fresh == nil
         writes.removeAll(where: \.applied)
         settle()
     }
