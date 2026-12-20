@@ -109,11 +109,11 @@ struct NotificationsSettingsScreen: Equatable {
     /// The "By kind" card has rows to draw: hidden while there is no record (an older hub publishes none).
     var showsKinds: Bool { !categories.isEmpty }
 
-    /// `host` words the update line a hub without the record gets.
+    /// `host` words the update line a hub without the record gets; `locale` the quiet hours' times.
     @MainActor
     init(
         model: NotificationSettingsModel, workAlerts: Bool, anyShared: Bool, lastEdited: String?,
-        host: TowerHost = .mac
+        host: TowerHost = .mac, locale: Locale = .current
     ) {
         let errorRow = model.lastError == nil ? nil : Self.rowShowing(lastEdited, model: model)
         let error: (String) -> String? = { errorRow == $0 ? model.lastError : nil }
@@ -126,7 +126,8 @@ struct NotificationsSettingsScreen: Equatable {
             isOn: model.pauseAllOn, enabled: editable, error: error(NotificationsSettingsRowID.pause))
         quiet = NotificationsRow(
             id: NotificationsSettingsRowID.quiet, title: NotificationsQuietHoursView.title,
-            value: model.shown == nil ? nil : Self.quietValue(model), caption: model.quietCaption, enabled: editable,
+            value: model.shown == nil ? nil : Self.quietValue(model, locale: locale), caption: model.quietCaption,
+            enabled: editable,
             error: error(NotificationsSettingsRowID.quiet))
         sendTo = NotificationsRow(
             id: NotificationsSettingsRowID.sendTo, title: NotificationsSendToView.title,
@@ -142,15 +143,18 @@ struct NotificationsSettingsScreen: Equatable {
         }
     }
 
-    /// "22:00 – 08:00" while quiet hours are on, else "Off".
+    /// "22:00 – 08:00" ("10:00 PM – 8:00 AM" in a 12-hour locale) while quiet hours are on, else "Off".
     @MainActor
-    static func quietValue(_ model: NotificationSettingsModel) -> String {
-        model.quietEnabled ? "\(clock(model.quietStartMin)) – \(clock(model.quietEndMin))" : quietOff
+    static func quietValue(_ model: NotificationSettingsModel, locale: Locale = .current) -> String {
+        model.quietEnabled
+            ? "\(clock(model.quietStartMin, locale: locale)) – \(clock(model.quietEndMin, locale: locale))"
+            : quietOff
     }
 
-    /// Minutes of the day as `HH:mm`.
-    static func clock(_ minutes: Int) -> String {
-        String(format: "%02d:%02d", minutes / 60, minutes % 60)
+    /// Minutes of the Mac's day in `locale`'s shortened time, shown as they are, in no time zone.
+    static func clock(_ minutes: Int, locale: Locale = .current) -> String {
+        Date(timeIntervalSince1970: TimeInterval(minutes * 60))
+            .formatted(Date.FormatStyle(date: .omitted, time: .shortened, locale: locale, timeZone: .gmt))
     }
 
     /// The row on this screen that carries an error made on `edited`: a kind's shows on its category.

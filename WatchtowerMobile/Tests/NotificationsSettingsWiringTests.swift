@@ -81,16 +81,21 @@ final class NotificationsSettingsWiringTests: XCTestCase {
         XCTAssertTrue(self.screen(env).pause.enabled)
     }
 
-    func testPauseCaptionAndQuietValue() {
+    func testPauseCaptionAndQuietValue() throws {
         let fake = FakeLink()
         let model = NotificationSettingsModel(link: fake.link)
         var state = DemoSeed.notificationSettings(pausedPhone: true)
         state.settings.quietEnabled = true
         model.apply(record: state)
-        let screen = NotificationsSettingsScreen(model: model, workAlerts: true, anyShared: false, lastEdited: nil)
+        let screen = NotificationsSettingsScreen(
+            model: model, workAlerts: true, anyShared: false, lastEdited: nil, locale: Locale(identifier: "en_GB"))
         XCTAssertEqual(screen.pause.isOn, true)
         XCTAssertEqual(screen.pause.caption, "Paused on iPhones only.")
         XCTAssertEqual(screen.quiet.value, "22:00 – 08:00")
+        let twelveHour = NotificationsSettingsScreen(
+            model: model, workAlerts: true, anyShared: false, lastEdited: nil, locale: Locale(identifier: "en_US"))
+        let value = try XCTUnwrap(twelveHour.quiet.value)
+        XCTAssertTrue(value.hasPrefix("10:00") && value.contains("PM") && value.hasSuffix("AM"), value)
         XCTAssertEqual(NotificationsQuietHoursView.minutes(NotificationsQuietHoursView.date(1320)), 1320)
         XCTAssertEqual(NotificationsQuietHoursView.minutes(NotificationsQuietHoursView.date(480)), 480)
     }
