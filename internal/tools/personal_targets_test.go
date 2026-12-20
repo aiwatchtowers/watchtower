@@ -533,7 +533,7 @@ func TestAgent05_CreatePersonalTargetsReclaimDoesNotDuplicate(t *testing.T) {
 
 	// The crashed apply: Execute committed, the row never left executing.
 	first, err := executeCreatePersonalTargets(context.Background(), f.d,
-		Call{ActionID: id, Args: json.RawMessage(row.ArgsJSON)})
+		Call{ActionID: id, Args: json.RawMessage(row.ArgsJSON), Binding: targetsBinding()})
 	require.NoError(t, err)
 	_, err = f.d.Exec(`UPDATE agent_actions SET status = 'executing' WHERE id = ?`, id)
 	require.NoError(t, err)
@@ -558,6 +558,27 @@ func TestAgent05_CreatePersonalTargetsReclaimDoesNotDuplicate(t *testing.T) {
 		personalResult(t, row)["created"], "the first apply's ids")
 	assert.Equal(t, folder, f.parentOf(t, a))
 	assert.Equal(t, elsewhere, f.parentOf(t, b), "the owner's move since stays: nothing moved twice")
+}
+
+// The items' source is outside the hub journal's "action:" namespace
+// (an older build refuses an unknown tail there) and names the connection,
+// so a target synced from another host whose action has this host's
+// action's id is never read as this action's item.
+func TestCreatePersonalTargets_SourceIsPerConnection(t *testing.T) {
+	f := newPersonalFixture(t)
+	id := f.propose(t, "create_personal_targets", `{"reason":"r","items":[{"text":"Mine"}]}`)
+	// Another host's item of its own action with the same id, synced here.
+	_, err := f.d.Exec(`INSERT INTO targets (text, period_start, period_end, source_type, source_id) VALUES ('theirs', '2026-12-01', '2026-12-31', 'chat', ?)`,
+		db.PersonalItemSourceID("conn-other-host", id, 0))
+	require.NoError(t, err)
+
+	row := f.approveApply(t, id)
+	require.Equal(t, "applied", row.Status, row.Error)
+	created := personalResult(t, row)["created"].(map[string]any)
+	mine := f.get(t, int64(created["0"].(float64)))
+	assert.Equal(t, "Mine", mine.Text, "created here, not the synced row")
+	assert.Equal(t, "personal_targets:conn-1:"+fmt.Sprint(id)+":0", mine.SourceID)
+	assert.False(t, strings.HasPrefix(mine.SourceID, "action:"))
 }
 
 // A registry-less Execute (no action id) creates its items without an

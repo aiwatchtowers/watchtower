@@ -37,10 +37,6 @@ import (
 //     never read as an id, and every duplicate of one action was renamed
 //     by that one host (nothing writes a new one since 00181), whose row
 //     ids differ, so no two tasks of one action share it on any host.
-//     create_personal_targets' items are "action:<id>:<i>" (i the item's
-//     index in its call, db.PersonalItemSourceID); the ":<i>" ships and
-//     comes back the same way, so one action's items stay distinct values
-//     of the index on every host.
 
 // actionContextRule and actionSourceRule are the Remap rules above.
 const (
@@ -85,8 +81,8 @@ func contextShipExpr(outer, host string) string {
 
 // actionSourceShipExpr is the SQL value targets.source_id ships as: the
 // action's shipped key, then the rest after the id (a 00181 duplicate's
-// ":dup<n>" or a create_personal_targets item's ":<i>"; kept with a
-// kept-local action too, whose receiver writes "action:0" either way).
+// ":dup<n>"; kept with a kept-local action too, whose receiver writes
+// "action:0" either way).
 func actionSourceShipExpr(outer, host string) string {
 	t := quoteIdent(outer)
 	tail := fmt.Sprintf("substr(%s.source_id, %d)", t, len(actionSourcePrefix)+1)
@@ -96,15 +92,14 @@ func actionSourceShipExpr(outer, host string) string {
 		t, sqlString(actionSourcePrefix), refSelect("agent_actions", host, id), sqlString(keptLocalRef), rest)
 }
 
-// actionSourceTail reports whether rest, the text after an action source's
-// id, is one an action source may carry: a 00181 duplicate's ":dup<n>" or a
-// create_personal_targets item's ":<i>".
-func actionSourceTail(rest string) bool {
-	n, ok := strings.CutPrefix(rest, ":")
-	if !ok {
+// actionSourceDup reports whether rest, the text after an action source's
+// id, is a 00181 duplicate's ":dup<n>".
+func actionSourceDup(rest string) bool {
+	n, ok := strings.CutPrefix(rest, ":dup")
+	if !ok || n == "" {
 		return false
 	}
-	_, err := strconv.ParseUint(strings.TrimPrefix(n, "dup"), 10, 63)
+	_, err := strconv.ParseUint(n, 10, 63)
 	return err == nil
 }
 
@@ -152,7 +147,7 @@ func embeddedRefOf(spec TableSpec, r Row, c string) (embeddedRef, bool, error) {
 			return embeddedRef{}, false, nil
 		}
 		key, rest, err := leadingJSON(tail)
-		if err != nil || (rest != "" && !actionSourceTail(rest)) {
+		if err != nil || (rest != "" && !actionSourceDup(rest)) {
 			return embeddedRef{}, false, fmt.Errorf("column %s: malformed action source", c)
 		}
 		return embeddedRef{parent: "agent_actions", key: key, prefix: actionSourcePrefix, rest: rest}, true, nil

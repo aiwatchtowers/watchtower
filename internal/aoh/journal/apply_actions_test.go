@@ -224,45 +224,26 @@ func TestAOHActionSourceDuplicatePairShips(t *testing.T) {
 	assert.Equal(t, 2, count(t, a, `SELECT COUNT(*) FROM targets WHERE status = 'done'`))
 }
 
-// An action source whose rest is neither a 00181 duplicate tag nor a
-// create_personal_targets item index is malformed.
-func TestAOHActionSourceRestMustBeADupTagOrAnItem(t *testing.T) {
+// An action source whose rest is not a 00181 duplicate tag is malformed.
+func TestAOHActionSourceRestMustBeADupTag(t *testing.T) {
 	spec := Tables["targets"]
-	for _, v := range []string{`action:["h",2]:dup`, `action:["h",2]:x1`, `action:["h",2]:dup-1`, `action:["h",2] `,
-		`action:["h",2]:`, `action:["h",2]:-1`, `action:["h",2]:+1`, `action:["h",2]:1:2`} {
+	for _, v := range []string{`action:["h",2]:dup`, `action:["h",2]:x1`, `action:["h",2]:dup-1`, `action:["h",2] `} {
 		_, _, err := embeddedRefOf(spec, Row{Cols: map[string]any{"source_type": "chat", "source_id": v}}, "source_id")
 		assert.Error(t, err, v)
 	}
-	for _, rest := range []string{":dup12", ":0", ":29"} {
-		e, ok, err := embeddedRefOf(spec, Row{Cols: map[string]any{"source_type": "chat", "source_id": `action:["h",2]` + rest}}, "source_id")
-		require.NoError(t, err)
-		require.True(t, ok)
-		assert.Equal(t, rest, e.rest)
-	}
+	e, ok, err := embeddedRefOf(spec, Row{Cols: map[string]any{"source_type": "chat", "source_id": `action:["h",2]:dup12`}}, "source_id")
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.Equal(t, ":dup12", e.rest)
 }
 
-// create_personal_targets' items of one action ("action:<id>:<i>") ship
-// with their ":<i>" after the action's key and land as
-// "action:<receiver id>:<i>", distinct values of idx_targets_action_source;
-// edited on the receiver and shipped back, they return to the sender's
-// values.
-func TestAOHPersonalItemSourcesShip(t *testing.T) {
-	p, a := journalDB(t), aohDB(t)
-	mustExec(t, a, `INSERT INTO agent_actions (id, tool, args_json, surface, context_type, context_id, status) VALUES (2, 'create_personal_targets', '{}', 'targets', 'mcp_targets', 'conn-1', 'applied')`)
-	mustExec(t, a, `INSERT INTO targets (id, text, period_start, period_end, source_type, source_id) VALUES (11, 'folder', '2026-12-01', '2026-12-31', 'chat', 'action:2:0')`)
-	mustExec(t, a, `INSERT INTO targets (id, text, period_start, period_end, source_type, source_id) VALUES (12, 'child', '2026-12-01', '2026-12-31', 'chat', 'action:2:1')`)
-	mustExec(t, p, `CREATE UNIQUE INDEX IF NOT EXISTS idx_targets_action_source ON targets(source_id) WHERE source_type = 'chat' AND source_id LIKE 'action:%' AND source_id != 'action:0'`)
-
-	s := &fakeSaver{}
-	applyAll(t, p, atPrimary, send(t, aohWriter(a), s))
-	assert.Equal(t, 0, count(t, p, `SELECT COUNT(*) FROM handback_apply_skipped`), "nothing refused")
-	act := peerID(t, p, "agent_actions", aohHost, 2)
-	assert.Equal(t, "action:"+strconv.Itoa(act)+":0", str(t, p, `SELECT source_id FROM targets WHERE text = 'folder'`))
-	assert.Equal(t, "action:"+strconv.Itoa(act)+":1", str(t, p, `SELECT source_id FROM targets WHERE text = 'child'`))
-
-	mustExec(t, p, `UPDATE targets SET status = 'done' WHERE text IN ('folder', 'child')`)
-	applyAll(t, a, atAOH, send(t, testWriter(p), s))
-	assert.Equal(t, "action:2:0", str(t, a, `SELECT source_id FROM targets WHERE id = 11`))
-	assert.Equal(t, "action:2:1", str(t, a, `SELECT source_id FROM targets WHERE id = 12`), "the round trip keeps the index")
-	assert.Equal(t, 2, count(t, a, `SELECT COUNT(*) FROM targets WHERE status = 'done'`))
+// A create_personal_targets item's source ("personal_targets:<conn>:<id>:<i>")
+// is no action source: the journal ships it as plain text, never a
+// malformed reference that would fail the batch on any build.
+func TestAOHPersonalItemSourceIsPlainText(t *testing.T) {
+	spec := Tables["targets"]
+	_, ok, err := embeddedRefOf(spec, Row{Cols: map[string]any{"source_type": "chat",
+		"source_id": db.PersonalItemSourceID("0b1c2d3e-0000-4000-8000-000000000001", 7, 2)}}, "source_id")
+	require.NoError(t, err)
+	assert.False(t, ok, "not an embedded reference")
 }

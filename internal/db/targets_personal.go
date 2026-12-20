@@ -21,29 +21,39 @@ func (db *DB) GetTargetByIDTx(tx *sql.Tx, id int64) (*Target, error) {
 	return t, nil
 }
 
-// PersonalItemSourceID is the source_id (source_type 'chat') of item i of
-// create_personal_targets action actionID: "action:<actionID>:<i>". It sits
-// inside idx_targets_action_source, so one action creates each of its items
-// at most once (AGENT-05), and never equals create_target's
-// "action:<actionID>" nor a 00181 duplicate's "action:<id>:dup<n>".
-// actionID must be > 0.
-func PersonalItemSourceID(actionID int64, i int) string {
-	return "action:" + strconv.FormatInt(actionID, 10) + ":" + strconv.Itoa(i)
+// PersonalItemSourcePrefix starts the source_id (source_type 'chat') of a
+// create_personal_targets item. It is outside "action:" on purpose: the hub
+// journal remaps "action:<id>" sources and an older build refuses any tail
+// it does not know as a malformed batch, while it ships this one as plain
+// text.
+const PersonalItemSourcePrefix = "personal_targets:"
+
+// PersonalItemSourceID is the source_id of item i of create_personal_targets
+// action actionID proposed on `mcp --targets` connection connID:
+// "personal_targets:<connID>:<actionID>:<i>". The connection's random UUID
+// keeps it unique across hosts, though action ids are each host's own, so
+// a target synced from another host never reads as this host's action's
+// item. actionID must be > 0 and connID non-empty.
+func PersonalItemSourceID(connID string, actionID int64, i int) string {
+	return PersonalItemSourcePrefix + connID + ":" + strconv.FormatInt(actionID, 10) + ":" + strconv.Itoa(i)
 }
 
-// PersonalItemsForActionTx reads, inside tx, the targets action actionID's
-// first n items already created (PersonalItemSourceID), by item index;
-// empty when the action created none — a reclaimed apply whose first run
-// committed finds them all, as that run wrote them in one transaction.
-func (db *DB) PersonalItemsForActionTx(tx *sql.Tx, actionID int64, n int) (map[int]int64, error) {
+// PersonalItemsForActionTx reads, inside tx, the targets action actionID of
+// connection connID already created among its first n items
+// (PersonalItemSourceID), by item index; empty when it created none — a
+// reclaimed apply whose first run committed finds them all, as that run
+// wrote them in one transaction. The caller's write transaction (BEGIN
+// IMMEDIATE) and Apply's executing claim keep two applies from both
+// missing them.
+func (db *DB) PersonalItemsForActionTx(tx *sql.Tx, connID string, actionID int64, n int) (map[int]int64, error) {
 	out := map[int]int64{}
-	if actionID <= 0 || n <= 0 {
+	if actionID <= 0 || connID == "" || n <= 0 {
 		return out, nil
 	}
 	sources := make([]string, n)
 	index := make(map[string]int, n)
 	for i := range n {
-		src := PersonalItemSourceID(actionID, i)
+		src := PersonalItemSourceID(connID, actionID, i)
 		sources[i], index[src] = src, i
 	}
 	list, err := json.Marshal(sources)

@@ -340,7 +340,7 @@ func executeCreatePersonalTargets(_ context.Context, d *db.DB, call Call) (any, 
 	}
 	created := map[string]int64{}
 	err := d.WithTx(func(tx *sql.Tx) error {
-		done, err := d.PersonalItemsForActionTx(tx, call.ActionID, len(a.Items))
+		done, err := d.PersonalItemsForActionTx(tx, call.Binding.ContextID, call.ActionID, len(a.Items))
 		if err != nil {
 			return err
 		}
@@ -350,7 +350,7 @@ func executeCreatePersonalTargets(_ context.Context, d *db.DB, call Call) (any, 
 			}
 			return nil
 		}
-		ids, err := insertPersonalItems(d, tx, a.Items, call.ActionID)
+		ids, err := insertPersonalItems(d, tx, a.Items, call.Binding.ContextID, call.ActionID)
 		if err != nil {
 			return err
 		}
@@ -390,8 +390,9 @@ func itemHandle(i int, it personalTargetItem) string {
 }
 
 // insertPersonalItems inserts the items in order; with an action id (> 0)
-// each carries its source db.PersonalItemSourceID(actionID, i), else none.
-func insertPersonalItems(d *db.DB, tx *sql.Tx, items []personalTargetItem, actionID int64) ([]int64, error) {
+// and its connection id each carries its source
+// db.PersonalItemSourceID(connID, actionID, i), else none.
+func insertPersonalItems(d *db.DB, tx *sql.Tx, items []personalTargetItem, connID string, actionID int64) ([]int64, error) {
 	ids := make([]int64, len(items))
 	position := map[string]int{}
 	today := time.Now().UTC().Format("2006-01-02")
@@ -400,8 +401,8 @@ func insertPersonalItems(d *db.DB, tx *sql.Tx, items []personalTargetItem, actio
 		if err != nil {
 			return nil, fmt.Errorf("items[%d]: %w", i, err)
 		}
-		if actionID > 0 {
-			t.SourceID = db.PersonalItemSourceID(actionID, i)
+		if actionID > 0 && connID != "" {
+			t.SourceID = db.PersonalItemSourceID(connID, actionID, i)
 		}
 		switch {
 		case it.ParentID != 0:
