@@ -25,6 +25,7 @@ final class NotificationsViewModel {
     @ObservationIgnored private let tower: (any TowerSending)?
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let now: () -> Date
+    @ObservationIgnored private let locale: Locale
 
     static let pausedMacOnly = "Paused on this Mac only. Turn off, then on, to pause everywhere."
     static let pausedPhonesOnly = "Paused on iPhones only."
@@ -34,9 +35,14 @@ final class NotificationsViewModel {
     /// The one category whose iPhone delivery a `workbench_only` policy keeps.
     static let agentsCategory = "agents"
 
-    init(tower: (any TowerSending)?, defaults: UserDefaults = .standard, now: @escaping () -> Date = Date.init) {
+    /// `locale` words the captions' times (the user's time format).
+    init(
+        tower: (any TowerSending)?, defaults: UserDefaults = .standard, locale: Locale = .current,
+        now: @escaping () -> Date = Date.init
+    ) {
         self.tower = tower
         self.defaults = defaults
+        self.locale = locale
         self.now = now
     }
 
@@ -184,14 +190,16 @@ final class NotificationsViewModel {
 
     /// The last notice that could not be handed to the iPhone, while one is
     /// linked; nil once a later one went through (the service removes the
-    /// key). An earlier day's failure carries its date.
+    /// key). An earlier day's failure carries its date. Times follow the
+    /// user's format (`locale`).
     var emitFailureCaption: String? {
         guard (state?.linkedPhones ?? 0) > 0,
               let failedAt = defaults.object(forKey: NotificationService.lastEmitFailureKey) as? Date
         else { return nil }
-        let formatter = DateFormatter()
-        formatter.dateFormat = Calendar.current.isDate(failedAt, inSameDayAs: now()) ? "HH:mm" : "d MMM, HH:mm"
-        return "Some notices could not be sent to iPhone · \(formatter.string(from: failedAt))"
+        let style: Date.FormatStyle = Calendar.current.isDate(failedAt, inSameDayAs: now())
+            ? Date.FormatStyle(date: .omitted, time: .shortened, locale: locale)
+            : Date.FormatStyle(locale: locale).day().month(.abbreviated).hour().minute()
+        return "Some notices could not be sent to iPhone · \(failedAt.formatted(style))"
     }
 
     /// The kinds of `category`, in catalog order.
@@ -241,8 +249,10 @@ final class NotificationsViewModel {
         minutes == 0 ? "Off" : "\(minutes) min"
     }
 
-    /// Minutes after midnight as "HH:mm".
-    static func clock(_ minutes: Int) -> String {
-        String(format: "%02d:%02d", minutes / 60, minutes % 60)
+    /// Minutes after midnight in the user's time format ("22:00", "10:00 PM"):
+    /// minutes of the Mac's day, shown as they are, in no time zone.
+    static func clock(_ minutes: Int, locale: Locale = .current) -> String {
+        Date(timeIntervalSince1970: TimeInterval(minutes * 60))
+            .formatted(Date.FormatStyle(date: .omitted, time: .shortened, locale: locale, timeZone: .gmt))
     }
 }

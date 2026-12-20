@@ -124,14 +124,50 @@ final class NotificationsViewModelTests: XCTestCase {
         XCTAssertEqual(two.phonesCaption, "2 iPhones linked")
     }
 
+    /// A fixed local noon, so "today" never crosses midnight mid-test.
+    private static func noon() throws -> Date {
+        try XCTUnwrap(Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 20, hour: 12)))
+    }
+
+    private func captionModel(now: Date, locale: Locale) async -> NotificationsViewModel {
+        let vm = NotificationsViewModel(
+            tower: NotificationsShotFixtures.tower(NotificationsShotFixtures.state()), defaults: defaults, locale: locale
+        ) { now }
+        await vm.load()
+        return vm
+    }
+
     func testEmitFailureCaptionFromDefaults() async throws {
-        let now = Date()
-        let failedAt = now.addingTimeInterval(-60)
-        defaults.set(failedAt, forKey: NotificationService.lastEmitFailureKey)
-        let (vm, _) = await model(now: now)
-        let formatter = DateFormatter()
-        formatter.dateFormat = "HH:mm"
-        XCTAssertEqual(vm.emitFailureCaption, "Some notices could not be sent to iPhone · \(formatter.string(from: failedAt))")
+        let now = try Self.noon()
+        defaults.set(now.addingTimeInterval(-60), forKey: NotificationService.lastEmitFailureKey)
+        let vm = await captionModel(now: now, locale: Locale(identifier: "en_GB"))
+        XCTAssertEqual(vm.emitFailureCaption, "Some notices could not be sent to iPhone · 11:59")
+    }
+
+    /// The caption follows the user's time format.
+    func testEmitFailureCaptionUsesTheLocaleTimeFormat() async throws {
+        let now = try Self.noon()
+        defaults.set(now.addingTimeInterval(-60), forKey: NotificationService.lastEmitFailureKey)
+        let vm = await captionModel(now: now, locale: Locale(identifier: "en_US"))
+        let caption = try XCTUnwrap(vm.emitFailureCaption)
+        XCTAssertTrue(caption.hasPrefix("Some notices could not be sent to iPhone · 11:59"), caption)
+        XCTAssertTrue(caption.hasSuffix("AM"), caption)
+    }
+
+    /// An earlier day's failure carries its date.
+    func testEmitFailureCaptionOnAnotherDayCarriesTheDate() async throws {
+        let now = try Self.noon()
+        defaults.set(now.addingTimeInterval(-2 * 24 * 60 * 60 - 60), forKey: NotificationService.lastEmitFailureKey)
+        let vm = await captionModel(now: now, locale: Locale(identifier: "en_GB"))
+        let caption = try XCTUnwrap(vm.emitFailureCaption)
+        XCTAssertTrue(caption.hasPrefix("Some notices could not be sent to iPhone · 18 Dec"), caption)
+        XCTAssertTrue(caption.hasSuffix("11:59"), caption)
+    }
+
+    func testQuietClockUsesTheLocaleTimeFormat() {
+        XCTAssertEqual(NotificationsViewModel.clock(1320, locale: Locale(identifier: "en_GB")), "22:00")
+        XCTAssertEqual(NotificationsViewModel.clock(480, locale: Locale(identifier: "en_GB")), "08:00")
+        XCTAssertTrue(NotificationsViewModel.clock(1320, locale: Locale(identifier: "en_US")).hasSuffix("PM"))
     }
 
     func testNoEmitFailureCaptionWithoutLinkedPhones() async throws {
