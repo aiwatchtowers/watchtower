@@ -5,6 +5,9 @@ import Foundation
 final class ChatReadingPlaceKeeper {
     /// How long the feed must be still before its place is read.
     static let quiet: TimeInterval = 0.3
+    /// The longest a feed that keeps changing (an answer being written) puts its capture off. Not 2 s: the store writes
+    /// 2 s after its last change, and that delay must be able to run out between two captures.
+    static let longestWait: TimeInterval = 3
     /// How long a reader stays at the end, after a restore that did not reach its place, for the end to be the place.
     static let stay: TimeInterval = 15
 
@@ -29,6 +32,9 @@ final class ChatReadingPlaceKeeper {
     private let read: () -> Reading?
     private var place: ChatReadingPlace?
     private var lastChange = Date.distantPast
+    /// The first change that is not captured yet.
+    private var firstChange = Date.distantPast
+    /// What this feed stored last, until its reader acts or a restore moves it: from then on its place is new.
     private var lastKept: ChatReadingPlaceRecord?
     private var isAtEnd = false
     private var cancelCapture: (@MainActor () -> Void)?
@@ -54,6 +60,7 @@ final class ChatReadingPlaceKeeper {
     var hold = Hold.none {
         didSet {
             guard hold != oldValue else { return }
+            lastKept = nil
             if hold != .none { dropCapture() }
             updateStay()
         }
@@ -74,6 +81,8 @@ final class ChatReadingPlaceKeeper {
     /// at the time when it fires.
     func changed() {
         lastChange = now()
+        guard cancelCapture == nil else { return }
+        firstChange = lastChange
         captureSoon(after: Self.quiet)
     }
 
@@ -81,6 +90,7 @@ final class ChatReadingPlaceKeeper {
     /// under way is not ended here; that is up to the feed.
     func readerActed() {
         if hold == .unfinished { hold = .none }
+        lastKept = nil
         changed()
     }
 
@@ -94,7 +104,7 @@ final class ChatReadingPlaceKeeper {
     func leave() { show(nil) }
 
     private func captureSoon(after seconds: TimeInterval) {
-        guard cancelCapture == nil, place != nil, isInSight, hold == .none else { return }
+        guard place != nil, isInSight, hold == .none else { return }
         cancelCapture = schedule(seconds) { [weak self] in
             self?.cancelCapture = nil
             self?.captureWhenStill()
@@ -107,10 +117,13 @@ final class ChatReadingPlaceKeeper {
     }
 
     private func captureWhenStill() {
-        let still = now().timeIntervalSince(lastChange)
+        let now = now()
+        let still = now.timeIntervalSince(lastChange)
+        let waited = now.timeIntervalSince(firstChange)
+        let left = min(Self.quiet - still, Self.longestWait - waited)
         // Below 0 the clock was set back, and waiting it out could take hours. The millisecond is `Date`'s rounding.
-        if still >= 0, still < Self.quiet - 0.001 {
-            captureSoon(after: Self.quiet - still)
+        if still >= 0, waited >= 0, left > 0.001 {
+            captureSoon(after: left)
         } else {
             capture()
         }
@@ -118,9 +131,18 @@ final class ChatReadingPlaceKeeper {
 
     private func capture() {
         guard let place, let reading = read() else { return }
-        // Another feed shows this chat and wrote last. A layout change reaches both; only a reader who moved takes over.
-        if let lastKept, let current = place.store.record(for: place.key), current != lastKept,
-           lastKept.item == reading.item, abs(lastKept.hidden - reading.hidden) < 1 { return }
+        if let current = place.store.record(for: place.key) {
+            // The same again would only put the store's write off.
+            if current.item == reading.item, current.hidden == reading.hidden, current.newest == reading.newest,
+               current.atEnd == reading.atEnd {
+                lastKept = current
+                return
+            }
+            // Another feed shows this chat and wrote last. A layout change reaches both; only a feed whose place
+            // changed takes over.
+            if let lastKept, current != lastKept, lastKept.item == reading.item,
+               abs(lastKept.hidden - reading.hidden) < 1 { return }
+        }
         place.store.keep(
             ChatReadingPlaceRecord(item: reading.item, hidden: reading.hidden, newest: reading.newest,
                                    atEnd: reading.atEnd, savedAt: now()),
@@ -138,9 +160,10 @@ final class ChatReadingPlaceKeeper {
         }
         guard cancelStay == nil else { return }
         cancelStay = schedule(Self.stay) { [weak self] in
-            self?.cancelStay = nil
-            self?.hold = .none
-            self?.captureWhenStill()
+            guard let self else { return }
+            cancelStay = nil
+            hold = .none
+            captureWhenStill()
         }
     }
 }

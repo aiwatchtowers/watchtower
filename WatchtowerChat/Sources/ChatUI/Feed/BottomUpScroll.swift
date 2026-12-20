@@ -160,7 +160,7 @@ final class BottomUpPlace {
         fileprivate(set) var count = 0
     }
 
-    /// After a scroll step, a layout change or a jump. It runs on every step, so it may only note the time.
+    /// After a scroll step, a layout change, another height of the view or a jump. It runs on every step, so it may only note the time.
     var onChange: (() -> Void)?
 
     let returns = Returns()
@@ -192,52 +192,80 @@ final class BottomUpPlace {
     weak var scroll: NSScrollView? {
         didSet { if scroll !== oldValue { observe() } }
     }
-    private var observer: NSObjectProtocol?
+    private var observers: [NSObjectProtocol] = []
     var offset: CGFloat? { scroll?.contentView.bounds.origin.y }
     private var viewHeight: CGFloat { scroll?.contentView.bounds.height ?? 0 }
     private var contentHeight: CGFloat { scroll?.documentView?.frame.height ?? 0 }
 
     private func observe() {
-        observer.map(NotificationCenter.default.removeObserver)
-        observer = nil
+        observers.forEach(NotificationCenter.default.removeObserver)
+        observers = []
         guard let clip = scroll?.contentView else { return }
         clip.postsBoundsChangedNotifications = true
-        observer = NotificationCenter.default.addObserver(
-            forName: NSView.boundsDidChangeNotification, object: clip, queue: nil
-        ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.offsetChanged() }
-        }
+        clip.postsFrameChangedNotifications = true
+        observers = [
+            NotificationCenter.default.addObserver(
+                forName: NSView.boundsDidChangeNotification, object: clip, queue: nil
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.offsetChanged() }
+            },
+            // Another size posts no change of the bounds.
+            NotificationCenter.default.addObserver(
+                forName: NSView.frameDidChangeNotification, object: clip, queue: nil
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.onChange?() }
+            }
+        ]
     }
 
-    deinit { observer.map(NotificationCenter.default.removeObserver) }
+    deinit { observers.forEach(NotificationCenter.default.removeObserver) }
     #else
     weak var scroll: UIScrollView? {
         didSet { if scroll !== oldValue { observe() } }
     }
-    private var observer: NSKeyValueObservation?
+    private var observers: [NSKeyValueObservation] = []
+    private var watchedHeight: CGFloat = 0
     var offset: CGFloat? { scroll?.contentOffset.y }
     private var viewHeight: CGFloat { scroll?.bounds.height ?? 0 }
     private var contentHeight: CGFloat { scroll?.contentSize.height ?? 0 }
 
     private func observe() {
-        observer = scroll?.observe(\.contentOffset) { [weak self] _, _ in
-            MainActor.assumeIsolated { self?.offsetChanged() }
-        }
+        observers = []
+        guard let scroll else { return }
+        watchedHeight = viewHeight
+        observers = [
+            scroll.observe(\.contentOffset) { [weak self] _, _ in
+                MainActor.assumeIsolated { self?.offsetChanged() }
+            },
+            scroll.observe(\.bounds) { [weak self] _, _ in
+                MainActor.assumeIsolated { self?.boundsChanged() }
+            }
+        ]
+    }
+
+    /// The bounds change with every scroll step too, which `offsetChanged` reports.
+    private func boundsChanged() {
+        guard viewHeight != watchedHeight else { return }
+        watchedHeight = viewHeight
+        onChange?()
     }
     #endif
 
     func itemAppeared(_ id: UUID, frame: CGRect, name: String? = nil) {
-        if frames[id] == nil { frames[id] = frame }
+        let isNew = frames[id] == nil
+        if isNew { frames[id] = frame }
         if let name { named[name] = id }
         layOutAgainSoon(for: frame)
         checkReturn()
         // The lazy stack may build the rows on screen anew in the middle of a pass.
         follow(id)
+        if isNew { onChange?() }
     }
 
     func itemDisappeared(_ id: UUID, name: String? = nil) {
-        frames[id] = nil
+        let wasThere = frames.removeValue(forKey: id) != nil
         if let name, named[name] == id { named[name] = nil }
+        if wasThere { onChange?() }
     }
 
     /// How far the named item is from what is in view, in view heights: 0 in view, nil when it is not laid out.
@@ -247,9 +275,10 @@ final class BottomUpPlace {
     }
 
     /// The named row at the top of the view and how many points of it are above the view; only names in `names` count:
-    /// macOS 26 keeps hidden rows of the previous conversation that still report frames. With no such row in view (a
-    /// footer item fills it) it is the nearest one above, hidden by its whole height.
-    func topmost(among names: Set<String>) -> (name: String, hidden: CGFloat)? {
+    /// macOS 26 keeps hidden rows of the previous conversation that still report frames. When a footer item fills the
+    /// view it is the `newest` row, just above, hidden by its whole height. Any other view without a row is one the
+    /// lazy stack has not filled yet: nil.
+    func topmost(among names: Set<String>, newest: String) -> (name: String, hidden: CGFloat)? {
         guard viewHeight > 0, let offset else { return nil }
         let top = offset + viewHeight
         let rows = named.compactMap { name, id in names.contains(name) ? frames[id].map { (name: name, frame: $0) } : nil }
@@ -257,9 +286,7 @@ final class BottomUpPlace {
         if let row = inView.max(by: { $0.frame.minY < $1.frame.minY }) {
             return (row.name, max(0, row.frame.maxY - top))
         }
-        return rows.filter { $0.frame.minY >= top }
-            .min { $0.frame.minY < $1.frame.minY }
-            .map { ($0.name, $0.frame.height) }
+        return rows.first { $0.name == newest && $0.frame.minY >= top }.map { ($0.name, $0.frame.height) }
     }
 
     func itemMoved(_ id: UUID, to frame: CGRect) {

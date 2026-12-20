@@ -347,7 +347,7 @@ final class BottomUpPlaceTests: XCTestCase {
     func testTheTopmostRowAndItsHiddenPart() throws {
         // The view's top is 360 pt from the end, inside the row from 300 to 400.
         let place = openRows(6, offset: 60)
-        let topmost = try XCTUnwrap(place.topmost(among: ["row0", "row1", "row2", "row3", "row4", "row5"]))
+        let topmost = try XCTUnwrap(place.topmost(among: ["row0", "row1", "row2", "row3", "row4", "row5"], newest: "row0"))
         XCTAssertEqual(topmost.name, "row3")
         XCTAssertEqual(topmost.hidden, 40)
     }
@@ -356,17 +356,52 @@ final class BottomUpPlaceTests: XCTestCase {
     func testARowOfThePreviousChatIsNotTheTopmost() throws {
         let place = openRows(3, offset: 0)
         place.itemAppeared(UUID(), frame: CGRect(x: 0, y: 250, width: 100, height: 100), name: "previous")
-        let topmost = try XCTUnwrap(place.topmost(among: ["row0", "row1", "row2"]))
+        let topmost = try XCTUnwrap(place.topmost(among: ["row0", "row1", "row2"], newest: "row0"))
         XCTAssertEqual(topmost.name, "row2")
         XCTAssertEqual(topmost.hidden, 0)
-        XCTAssertNil(place.topmost(among: []))
+        XCTAssertNil(place.topmost(among: [], newest: "row0"))
     }
 
     func testAFooterItemThatFillsTheViewGivesTheEndOfTheNewestRow() throws {
-        let place = openRows(3, footer: 500, offset: 100)
-        let topmost = try XCTUnwrap(place.topmost(among: ["row0", "row1", "row2"]))
+        // The view's top is 430 pt from the end, 70 pt below the newest row.
+        let place = openRows(3, footer: 500, offset: 130)
+        let topmost = try XCTUnwrap(place.topmost(among: ["row0", "row1", "row2"], newest: "row0"))
         XCTAssertEqual(topmost.name, "row0")
         XCTAssertEqual(topmost.hidden, 100)
+    }
+
+    /// The lazy stack has not laid out the rows for this offset yet: the nearest one above was never on screen.
+    func testABlankViewHasNoTopmostRow() {
+        let place = openRows(3, footer: 500, offset: 130)
+        XCTAssertNil(place.topmost(among: ["newer", "row0", "row1", "row2"], newest: "newer"))
+    }
+
+    func testAViewThatChangesItsHeightIsReported() throws {
+        let (place, _) = open()
+        let scroll = try XCTUnwrap(place.scroll)
+        var changes = 0
+        place.onChange = { changes += 1 }
+        scroll.setFrameSize(NSSize(width: 100, height: 60))
+        XCTAssertEqual(scroll.contentView.bounds.height, 60)
+        XCTAssertGreaterThan(changes, 0)
+        place.scroll = nil
+        changes = 0
+        scroll.setFrameSize(NSSize(width: 100, height: 80))
+        XCTAssertEqual(changes, 0, "a scroll view let go is not watched")
+    }
+
+    func testRowsThatComeAndGoAreReported() {
+        let (place, _) = open()
+        var changes = 0
+        place.onChange = { changes += 1 }
+        place.itemAppeared(id2, frame: frame(560), name: "row")
+        XCTAssertEqual(changes, 1)
+        place.itemAppeared(id2, frame: frame(560), name: "row")
+        XCTAssertEqual(changes, 1, "it was there already")
+        place.itemDisappeared(id2, name: "row")
+        XCTAssertEqual(changes, 2)
+        place.itemDisappeared(id2, name: "row")
+        XCTAssertEqual(changes, 2, "it was gone already")
     }
 
     func testAScrollAndALayoutChangeAreReported() {
