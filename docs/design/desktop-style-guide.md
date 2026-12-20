@@ -27,8 +27,8 @@ Use the token, never the number. The scale is closed: a screen that needs a new 
 | `Surface` | `detail`, `window`, `text`, `control` |
 | `Tone` | `status(_:)` and `priority(_:)` colour map |
 | `SyntaxTint` | the Workchat's IDE-style text colours, foreground only at `opacity` 0.7: `ref` accent, `hash` purple, `path` orange, `command` green, `time` teal; dates and clock times use `time`, `PR #N` / `ask #N` use `ref` |
-| `PaneWidth` | split side list `sideListMin` 170, `sideListIdeal` 220, `sideListMax` 360 beside `detailMin` 260; `narrowPage` 420 (a centred status page); `gridCardMin` 240, the least card width in an adaptive grid. A readable text column is `ReadableColumn.maxLineWidth` (760) |
-| `ListLayout` | a column list: `rowMinHeight` 28, `lineMinHeight` 22 (a progress line above it), `markColumn` 26, `numberColumn` 84, `dateColumn` 104, `textColumn` 190, `progressBar` 160 |
+| `PaneWidth` | split side list `sideListMin` 170, `sideListIdeal` 220, `sideListMax` 360 beside `detailMin` 260; `narrowPage` 420 (a centred status page); `gridCardMin` 240, the least card width in an adaptive grid; `pickerSheet` 440, a picker sheet (a search over a list). A readable text column is `ReadableColumn.maxLineWidth` (760) |
+| `ListLayout` | a column list: `rowMinHeight` 28, `lineMinHeight` 22 (a progress line above it), `markColumn` 26, `numberColumn` 84, `dateColumn` 104, `textColumn` 190, `progressBar` 160; a picker sheet's list `pickerListHeight` 300; a tree list indents at most `maxIndentLevels` 6 levels, `Spacing.large` each |
 | `IconSize` | `stateDot` 7, `chevron` 8, `header` 14, `composer` 16, `composerLarge` 24, `tile` 26 |
 | `StripButton` | the session strip: `width` 104 (every button), `doubleWidth` (two of them and their gap: the armed Watchman button), `iconWidth` 28 and `iconDoubleWidth` (the same pair in a split pane) |
 | `Tracking` | `caps` 0.6 (small uppercase labels) |

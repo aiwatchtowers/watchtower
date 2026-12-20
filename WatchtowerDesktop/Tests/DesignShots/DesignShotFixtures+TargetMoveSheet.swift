@@ -37,7 +37,7 @@ enum TargetMoveSheetShotFixtures {
     }
 
     private static func shot(_ name: String, _ model: TargetMovePickerModel) -> DesignShot {
-        DesignShot(name: name, size: NSSize(width: TargetMoveSheet.width, height: 0)) {
+        DesignShot(name: name, size: NSSize(width: PaneWidth.pickerSheet, height: 0)) {
             AnyView(TargetMoveSheet(model: model) { _ in })
         }
     }

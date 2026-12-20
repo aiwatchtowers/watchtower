@@ -16,10 +16,6 @@ struct TargetMoveSheet: View {
     /// pick only.
     @State private var picked = false
 
-    /// The sheet's width and its list's height.
-    static let width: CGFloat = 440
-    static let listHeight: CGFloat = 300
-
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.medium) {
             Text(model.title)
@@ -42,7 +38,7 @@ struct TargetMoveSheet: View {
         }
         .controlSize(.small)
         .padding(Spacing.page)
-        .frame(width: Self.width, alignment: .topLeading)
+        .frame(width: PaneWidth.pickerSheet, alignment: .topLeading)
         .detailBackground()
         .onAppear { searchFocused = true }
         .onExitCommand { dismiss() }
@@ -84,7 +80,7 @@ struct TargetMoveSheet: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            .frame(height: Self.listHeight)
+            .frame(height: ListLayout.pickerListHeight)
             .card()
             .onChange(of: model.selection) { _, id in
                 if let id { proxy.scrollTo(id) }
@@ -98,6 +94,8 @@ struct TargetMoveSheet: View {
                 .font(.callout.weight(row.isMatch ? .semibold : .regular))
                 .lineLimit(1)
                 .strikethrough(row.isClosed)
+                // The text dims, never the selection behind it.
+                .foregroundStyle(row.isPickable && !row.isClosed ? .primary : .tertiary)
             Spacer(minLength: Spacing.regular)
             if row.isCurrentParent {
                 Text("Current")
@@ -105,9 +103,7 @@ struct TargetMoveSheet: View {
                     .foregroundStyle(.secondary)
             }
         }
-        // The text dims, never the selection behind it.
-        .opacity(row.isPickable && !row.isClosed ? 1 : 0.5)
-        .padding(.leading, CGFloat(min(row.depth, 6)) * Spacing.large)
+        .padding(.leading, CGFloat(min(row.depth, ListLayout.maxIndentLevels)) * Spacing.large)
         .padding(.horizontal, Spacing.regular)
         .frame(minHeight: ListLayout.rowMinHeight)
         .kitRow(isSelected: model.selection == row.id)
