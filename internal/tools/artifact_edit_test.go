@@ -618,3 +618,119 @@ func TestApproval01_RefusedArtifactEditNeverWaits(t *testing.T) {
 	assert.Zero(t, waiting)
 	assert.Len(t, e.versions(t), 1)
 }
+
+// proposeWith proposes args under b and returns the receipt and the error.
+func (e *artifactEditEnv) proposeWith(t *testing.T, args string, b Binding) (Receipt, error) {
+	t.Helper()
+	return e.reg.Propose(context.Background(), ArtifactEditTool, json.RawMessage(args), b)
+}
+
+func (e *artifactEditEnv) turnOfLastRow(t *testing.T) string {
+	t.Helper()
+	var turn string
+	require.NoError(t, e.db.QueryRow(`SELECT turn_id FROM agent_actions ORDER BY id DESC LIMIT 1`).Scan(&turn))
+	return turn
+}
+
+// A live chat carries the running turn only through TurnIDFunc (a warm
+// `ai session`, `mcp --chat --turn-file`): TurnID is empty there.
+func TestArtifactEdit_TurnFromTurnIDFuncOnly(t *testing.T) {
+	e := newArtifactEditEnv(t, openDB(t))
+	b := Binding{Surface: "main", ConversationID: e.conv, TurnIDFunc: func() string { return artifactEditTurn }}
+	rc, err := e.proposeWith(t, passageArgs(3, "two", "TWO"), b)
+	require.NoError(t, err)
+	require.Equal(t, "applied", rc.Status, rc.Error)
+	got := e.versions(t)
+	require.Len(t, got, 2)
+	assert.Equal(t, 4, got[1].Version)
+	assert.Equal(t, e.answer, got[1].Message)
+	assert.Equal(t, artifactEditTurn, e.turnOfLastRow(t))
+}
+
+// The running turn wins over a stale static TurnID, in the check and in the row.
+func TestArtifactEdit_TurnIDFuncBeatsStaleTurnID(t *testing.T) {
+	e := newArtifactEditEnv(t, openDB(t))
+	b := Binding{Surface: "main", ConversationID: e.conv, TurnID: "turn-stale", TurnIDFunc: func() string { return artifactEditTurn }}
+	rc, err := e.proposeWith(t, passageArgs(3, "two", "TWO"), b)
+	require.NoError(t, err)
+	require.Equal(t, "applied", rc.Status, rc.Error)
+	assert.Equal(t, artifactEditTurn, e.turnOfLastRow(t))
+	got := e.versions(t)
+	require.Len(t, got, 2)
+	assert.Equal(t, e.answer, got[1].Message)
+}
+
+// No turn (the turn file is gone or unreadable): refused, nothing written.
+func TestArtifactEdit_EmptyTurnIDFuncRefused(t *testing.T) {
+	e := newArtifactEditEnv(t, openDB(t))
+	b := Binding{Surface: "main", ConversationID: e.conv, TurnID: artifactEditTurn, TurnIDFunc: func() string { return "" }}
+	_, err := e.proposeWith(t, passageArgs(3, "two", "TWO"), b)
+	var refused *ValidationError
+	require.ErrorAs(t, err, &refused)
+	var rows int
+	require.NoError(t, e.db.QueryRow(`SELECT COUNT(*) FROM agent_actions`).Scan(&rows))
+	assert.Zero(t, rows)
+	assert.Len(t, e.versions(t), 1)
+}
+
+// One Binding over many turns: each proposal reads the turn that runs then.
+func TestArtifactEdit_TurnChangesBetweenProposals(t *testing.T) {
+	e := newArtifactEditEnv(t, openDB(t))
+	turn := artifactEditTurn
+	b := Binding{Surface: "main", ConversationID: e.conv, TurnIDFunc: func() string { return turn }}
+	rc, err := e.proposeWith(t, passageArgs(3, "two", "TWO"), b)
+	require.NoError(t, err)
+	require.Equal(t, "applied", rc.Status, rc.Error)
+
+	e.exec(t, `UPDATE chat_messages SET status = 'complete' WHERE id = ?`, e.answer)
+	next := e.addAnswer(t, "turn-b")
+	e.lease(t, "turn-b")
+	turn = "turn-b"
+	rc, err = e.proposeWith(t, passageArgs(4, "one", "1"), b)
+	require.NoError(t, err)
+	require.Equal(t, "applied", rc.Status, rc.Error)
+	assert.Equal(t, "turn-b", e.turnOfLastRow(t))
+	got := e.versions(t)
+	require.Len(t, got, 3)
+	assert.Equal(t, next, got[2].Message)
+}
+
+// addAnswer adds a running assistant answer of turn after the current leaf.
+func (e *artifactEditEnv) addAnswer(t *testing.T, turn string) int64 {
+	t.Helper()
+	var leaf int64
+	require.NoError(t, e.db.QueryRow(`SELECT active_leaf_message_id FROM chat_conversations WHERE id = ?`, e.conv).Scan(&leaf))
+	res, err := e.db.Exec(`INSERT INTO chat_messages (conversation_id, role, text, created_at, parent_id, turn_id, status)
+		SELECT conversation_id, 'assistant', '', created_at, id, ?, 'partial' FROM chat_messages WHERE id = ?`, turn, leaf)
+	require.NoError(t, err)
+	id, err := res.LastInsertId()
+	require.NoError(t, err)
+	e.exec(t, `UPDATE chat_conversations SET active_leaf_message_id = ? WHERE id = ?`, id, e.conv)
+	return id
+}
+
+// One proposal reads the running turn once: the check, the row and Execute
+// share that read, even if the turn file changes under it.
+func TestArtifactEdit_TurnReadOncePerProposal(t *testing.T) {
+	e := newArtifactEditEnv(t, openDB(t))
+	next := e.addAnswer(t, "turn-b")
+	e.lease(t, "turn-b")
+	e.exec(t, `UPDATE chat_messages SET status = 'partial' WHERE id = ?`, next)
+	// The first read names turn-a, every later one the running turn-b.
+	calls := 0
+	b := Binding{Surface: "main", ConversationID: e.conv, TurnIDFunc: func() string {
+		calls++
+		if calls == 1 {
+			return artifactEditTurn
+		}
+		return "turn-b"
+	}}
+	rc, err := e.proposeWith(t, passageArgs(3, "two", "TWO"), b)
+	require.NoError(t, err)
+	require.Equal(t, "applied", rc.Status, rc.Error)
+	assert.Equal(t, 1, calls, "one read of the turn per Propose")
+	assert.Equal(t, artifactEditTurn, e.turnOfLastRow(t))
+	got := e.versions(t)
+	require.Len(t, got, 2)
+	assert.Equal(t, e.answer, got[1].Message)
+}

@@ -80,8 +80,10 @@ func IsInboxReplyTool(name string) bool { return slices.Contains(inboxReplyTools
 
 // Binding is where a proposal came from: the chat surface, conversation and
 // turn the Desktop passed to the chat-mode server. TurnIDFunc, when set, is
-// read at propose time and wins over TurnID — a warm `ai session` spans many
-// turns and publishes the running one through a turn file (spec §1.2).
+// read once at the start of every registry call (live) into TurnID and wins
+// over it — a warm `ai session` spans many turns and publishes the running
+// one through a turn file (spec §1.2). TurnID is empty or stale in a live
+// chat, so a tool reads the turn from the Binding of its call, after live.
 //
 // WorkbenchID binds the session to one workbench (`watchtower mcp --workbench
 // N`): every call first checks the workbench still exists, and workbench tools
@@ -102,8 +104,10 @@ type Binding struct {
 	ContextType    string
 	ContextID      string
 	TurnID         string
-	TurnIDFunc     func() string
-	WorkbenchID    int64
+	// TurnIDFunc is read once per registry call (live) into TurnID; "" (a
+	// turn file gone or unreadable) means no turn.
+	TurnIDFunc  func() string
+	WorkbenchID int64
 	// WorkbenchIDFunc, when set, is read once at the start of every registry
 	// call (ListFor, Propose, CallRead, WorkbenchAlive) and wins over
 	// WorkbenchID: a chat re-resolves its workbench per call, so one deleted
@@ -172,10 +176,15 @@ type Binding struct {
 	Fence func() error
 }
 
-// live is b with WorkbenchIDFunc read into WorkbenchID: the binding one
-// registry call runs under. Its error fails that call.
+// live is b with TurnIDFunc read into TurnID and WorkbenchIDFunc into
+// WorkbenchID: the binding one registry call runs under, so the bound check,
+// the stored row and Execute see one read of the running turn. The workbench
+// read's error fails that call.
 func (b Binding) live() (Binding, error) {
 	b.GoalTargetID = goalTargetOf(b.ContextType, b.ContextID)
+	if b.TurnIDFunc != nil {
+		b.TurnID, b.TurnIDFunc = b.TurnIDFunc(), nil
+	}
 	if b.WorkbenchIDFunc == nil {
 		return b, nil
 	}
@@ -216,14 +225,6 @@ func effectMayHaveLanded(d *db.DB, call Call) (bool, error) {
 		return false, fmt.Errorf("action #%d not found", call.ActionID)
 	}
 	return !strings.HasPrefix(row.Error, EffectNeverMadePrefix), nil
-}
-
-// turnID is the turn a proposal attaches to right now.
-func (b Binding) turnID() string {
-	if b.TurnIDFunc != nil {
-		return b.TurnIDFunc()
-	}
-	return b.TurnID
 }
 
 // Call is what Execute receives: the recorded row id (0 for RunDirect), the
@@ -1295,7 +1296,7 @@ func newProposalRow(t *Tool, args json.RawMessage, trust Trust, b Binding) db.Ag
 	row := db.AgentAction{
 		Tool: t.Name, External: t.External, ArgsJSON: string(args), Reason: reasonOf(args),
 		Surface: b.Surface, ConversationID: b.ConversationID,
-		ContextType: ctxType, ContextID: ctxID, TurnID: b.turnID(),
+		ContextType: ctxType, ContextID: ctxID, TurnID: b.TurnID,
 		Status: "pending", TrustAtCreate: string(trust), SessionToken: b.SessionToken,
 	}
 	if trust == TrustExecute {
