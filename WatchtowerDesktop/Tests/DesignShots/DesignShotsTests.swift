@@ -87,6 +87,11 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(EditedArtifactShotFixtures.shots)
     }
 
+    /// The chat's live line and its helpers alone (spec 2026-12-19-chat-finish §6).
+    func testChatHelperShotsRender() throws {
+        try renderShots(ChatHelperShotFixtures.shots)
+    }
+
     /// The hand-over sheet with its goal alone (mockup watchman-mode §3).
     func testWatchmanGoalSheetShotsRender() throws {
         try renderShots(WatchmanGoalSheetShotFixtures.shots)
@@ -221,6 +226,28 @@ final class DesignShotsTests: XCTestCase {
     /// A review with questions: Send answer in Approve's place (#1260, mockups M1/M2).
     func testReviewQuestionsShotsRender() throws {
         try renderShots(ReviewQuestionsShotFixtures.shots)
+    }
+
+    func testDatabaseKeyShotsRender() throws {
+        try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("launch-database-key-") })
+    }
+
+    /// The one-time encryption at launch: splash, notices, the key screen's
+    /// R9 variants (db encryption Stage 3, mockup §1, §2, §4, §4b).
+    func testDatabaseEncryptionShotsRender() throws {
+        try renderShots(DatabaseEncryptionShotFixtures.shots)
+    }
+
+    /// Settings → System → Database and the Prepare to move sheet (Task 15).
+    func testDatabaseSettingsShotsRender() throws {
+        try renderShots(DesignShotCatalog.all.filter {
+            $0.name.hasPrefix("settings-database-") || $0.name == "prepare-sheet-cli-error"
+        })
+    }
+
+    /// Home's one-time recovery phrase card (Task 15b).
+    func testRecoveryPhraseHomeCardShotRenders() throws {
+        try renderShots(DesignShotCatalog.all.filter { $0.name == "home-recovery-phrase-card" })
     }
 
     func testReportProblemShotsRender() throws {
@@ -614,6 +641,11 @@ extension DesignShotsTests {
     /// The Clean Up screen's states only (#1107, leftovers #2404).
     func testCleanupShotsRender() throws {
         try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("workbench-cleanup-") })
+    }
+
+    /// The launch screens and Home only: the host screens of db encryption Stage 2's mockups (#1277).
+    func testLaunchShotsRender() throws {
+        try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("launch-") || $0.name == "home-wide" })
     }
 
     /// The auto-cleanup states only (board #1716), for iterating on them.

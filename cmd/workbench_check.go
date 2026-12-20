@@ -478,7 +478,7 @@ func runStopHook(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer,
 		// timeout still bounds the whole run).
 		var cfg *config.Config
 		if cfg, database, err = openJiraCmdDB(); err != nil {
-			fmt.Fprintf(stderr, "watchtower: board drift check skipped%s: %v\n", stopStateLost(in.SessionID), err)
+			fmt.Fprintf(stderr, "watchtower: board drift check skipped%s: %s\n", stopStateLost(in.SessionID), hookErrorText(err))
 			return
 		}
 		cacheDir = driftCacheDir(cfg)
@@ -512,7 +512,7 @@ func runCodexStopHook(ctx context.Context, stdin io.Reader, stdout, stderr io.Wr
 	noteForeignCodexSession(stderr, row, in.SessionID, "Stop state")
 	cfg, database, err := openJiraCmdDB()
 	if err != nil {
-		fmt.Fprintf(stderr, "watchtower: board drift check skipped%s: %v\n", stopStateLost(in.SessionID), err)
+		fmt.Fprintf(stderr, "watchtower: board drift check skipped%s: %s\n", stopStateLost(in.SessionID), hookErrorText(err))
 		return
 	}
 	defer database.Close()
@@ -528,7 +528,7 @@ func runCodexStopHook(ctx context.Context, stdin io.Reader, stdout, stderr io.Wr
 		return
 	}
 	if err := recordCodexStopState(database, row, in, at); err != nil {
-		fmt.Fprintf(stderr, "watchtower: session state not recorded: %v\n", err)
+		fmt.Fprintf(stderr, "watchtower: session state not recorded: %s\n", hookErrorText(err))
 	}
 }
 
@@ -632,7 +632,7 @@ func stopHookDriftReason(ctx context.Context, stderr io.Writer, database *db.DB,
 	case errors.Is(err, db.ErrWorkbenchNotFound):
 		return "" // a deleted workbench's leftover hook: nothing to say
 	case err != nil:
-		fmt.Fprintf(stderr, "watchtower: board drift check skipped: %v\n", err)
+		fmt.Fprintf(stderr, "watchtower: board drift check skipped: %s\n", hookErrorText(err))
 		return ""
 	case rep.Incomplete:
 		fmt.Fprintf(stderr, "watchtower: board drift check ran out of time after %s; only part of the board was checked\n", stopHookBudget)
@@ -697,7 +697,7 @@ func recordStopAgentState(stderr io.Writer, database *db.DB, workbenchID int64, 
 		err = writeStopAgentState(stderr, database, rowID, workbenchID, in, at)
 	}
 	if err != nil {
-		fmt.Fprintf(stderr, "watchtower: session state not recorded: %v\n", err)
+		fmt.Fprintf(stderr, "watchtower: session state not recorded: %s\n", hookErrorText(err))
 	}
 }
 

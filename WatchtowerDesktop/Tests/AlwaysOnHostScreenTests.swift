@@ -345,4 +345,14 @@ final class AlwaysOnHostScreenTests: XCTestCase {
         XCTAssertEqual(host.state, .ready)
         XCTAssertEqual(host.host?.chip, .standby)
     }
+
+    /// A help button links into the release tag, so a wrong page stays a 404 for good.
+    func testGuideLinksOpenTheAlwaysOnHostPages() {
+        for guide in [Model.Guide.setUpPi, .update, .fixClock] {
+            XCTAssertTrue(guide.url.path.hasSuffix("/guide/start/always-on-host.md"), "\(guide)")
+        }
+        for guide in [Model.Guide.addKey, .setUpAI] {
+            XCTAssertTrue(guide.url.path.hasSuffix("/guide/start/always-on-host-ai.md"), "\(guide)")
+        }
+    }
 }

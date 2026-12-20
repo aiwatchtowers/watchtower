@@ -522,6 +522,9 @@ extension ChatFeed {
         public let id: Int64
         /// The call id of the answer's `Agent` step that started it.
         public let toolID: String
+        /// The place of that step in the message's `steps`, from 0; nil when the message does not hold it, or from an
+        /// engine one version behind.
+        public let step: Int?
         public let type: String
         public let description: String
         /// "running", "done", "failed" or "stopped".
@@ -538,6 +541,7 @@ extension ChatFeed {
         public init(
             id: Int64,
             toolID: String,
+            step: Int? = nil,
             type: String = "Helper",
             description: String = "",
             status: String,
@@ -550,6 +554,7 @@ extension ChatFeed {
         ) {
             self.id = id
             self.toolID = toolID
+            self.step = step
             self.type = type
             self.description = description
             self.status = status
@@ -565,6 +570,7 @@ extension ChatFeed {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             id = try c.decode(Int64.self, forKey: .id)
             toolID = try c.decodeIfPresent(String.self, forKey: .toolID) ?? ""
+            step = try c.decodeIfPresent(Int.self, forKey: .step)
             type = try c.decodeIfPresent(String.self, forKey: .type) ?? ""
             description = try c.decodeIfPresent(String.self, forKey: .description) ?? ""
             status = try c.decode(String.self, forKey: .status)
@@ -577,7 +583,7 @@ extension ChatFeed {
         }
 
         enum CodingKeys: String, CodingKey {
-            case id, type, description, status, startedAt, endedAt, action, steps, rev, error
+            case id, step, type, description, status, startedAt, endedAt, action, steps, rev, error
             case toolID = "toolId"
         }
     }

@@ -2,10 +2,13 @@ import SwiftUI
 import WatchtowerCore
 
 /// The 👥 list's popover body: WORKING rows (or a note), then the collapsible
-/// Done section. It draws no popover surface: `LiveWorkLine` (which owns the `.popover`) and the design shots apply `.popoverSurface()`.
+/// Done section. It draws no popover surface: `LiveWorkLine` (which owns the
+/// `.popover`) and the design shots apply `.popoverSurface()`.
 struct LiveAgentsList: View {
     let list: WorkchatLivePresentation.AgentsList
     var agentsMore = 0
+    /// The big chat's finished helpers, in place of `list.done`; non-nil also marks each row with a state dot. nil: Workchat.
+    var finished: WorkchatLivePresentation.FinishedHelpers?
     let paneKey: String
     let memory: WorkchatPaneMemory
     var onRetry: () -> Void = {}
@@ -35,12 +38,14 @@ struct LiveAgentsList: View {
                 .padding(.vertical, Spacing.small)
             case .ready:
                 workingSection
-                if !list.done.isEmpty { doneSection }
+                if !doneRows.isEmpty { doneSection }
             }
         }
         .padding(Spacing.medium)
         .frame(width: PaneWidth.sideListMax, alignment: .leading)
     }
+
+    private var doneRows: [WorkchatLivePresentation.DoneRow] { finished?.rows ?? list.done }
 
     private var workingSection: some View {
         VStack(alignment: .leading, spacing: Spacing.tight) {
@@ -65,7 +70,8 @@ struct LiveAgentsList: View {
             capped(count: list.working.count) {
                 ForEach(list.working) { row in
                     agentRow(symbol: row.agent.action.map { WorkchatActivityPresenter.symbol(for: $0.tool) } ?? "person.2",
-                             tint: nil, title: row.heading, subtitle: row.subtitle, trailing: row.elapsed) {
+                             tint: finished == nil ? nil : Tone.status("blue"), dot: finished != nil, title: row.heading,
+                             subtitle: row.subtitle, trailing: row.elapsed) {
                         onOpenAgent(row.agent.ref)
                     }
                     .disabled(!row.agent.canOpen)
@@ -90,7 +96,7 @@ struct LiveAgentsList: View {
                     Image(systemName: open ? "chevron.down" : "chevron.right")
                         .font(.system(size: IconSize.chevron, weight: .semibold))
                         .frame(width: IconSize.header)
-                    Text(list.doneTitle)
+                    Text(finished?.title ?? list.doneTitle)
                     Spacer(minLength: 0)
                 }
                 .font(.caption.weight(.semibold))
@@ -99,15 +105,23 @@ struct LiveAgentsList: View {
             }
             .buttonStyle(.plain)
             if open {
-                capped(count: list.done.count) {
-                    ForEach(list.done) { row in
-                        agentRow(symbol: "checkmark.circle", tint: Tone.success, title: row.title, subtitle: row.subtitle,
-                                 trailing: nil) {
+                capped(count: doneRows.count) {
+                    ForEach(doneRows) { row in
+                        agentRow(symbol: "checkmark.circle", tint: Self.tint(row.outcome), dot: row.outcome != .done, title: row.title,
+                                 subtitle: row.subtitle, failed: row.outcome == .failed, trailing: row.time) {
                             onOpenAgent(row.ref)
                         }
                     }
                 }
             }
+        }
+    }
+
+    private static func tint(_ outcome: WorkchatLivePresentation.DoneRow.Outcome) -> Color {
+        switch outcome {
+        case .done: Tone.success
+        case .failed: Tone.error
+        case .stopped: .secondary
         }
     }
 
@@ -128,21 +142,32 @@ struct LiveAgentsList: View {
     private func agentRow(
         symbol: String,
         tint: Color?,
+        dot: Bool = false,
         title: String,
         subtitle: String,
+        failed: Bool = false,
         trailing: String?,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
             HStack(alignment: .center, spacing: Spacing.regular) {
-                Image(systemName: symbol)
-                    .font(.caption)
-                    .foregroundStyle(tint ?? .secondary)
-                    .frame(width: IconSize.header)
+                Group {
+                    if dot {
+                        Circle().fill(tint ?? .secondary).frame(width: IconSize.stateDot, height: IconSize.stateDot)
+                    } else {
+                        Image(systemName: symbol).font(.caption).foregroundStyle(tint ?? .secondary)
+                    }
+                }
+                .frame(width: IconSize.header)
                 VStack(alignment: .leading, spacing: Spacing.tight) {
                     Text(title).font(.callout).foregroundStyle(.primary).lineLimit(1)
                     if !subtitle.isEmpty {
-                        Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
+                        Text(subtitle)
+                            .font(.caption)
+                            .foregroundStyle(failed ? Tone.error : .secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .help(subtitle)
                     }
                 }
                 Spacer(minLength: Spacing.small)

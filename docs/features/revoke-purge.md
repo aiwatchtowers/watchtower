@@ -90,7 +90,7 @@ Scope additions beyond the spec's list: stream digests and their KB documents, `
 
 ## Later
 
-- #603 (encrypted database, key bound to the Mac): the lease can lock instead of delete, and a purge also drops the account's part of the key material.
+- #603 (encrypted database, key bound to the Mac; spec §7): no lease lock by withholding the key in v1. Any binary in Watchtower's access group can read the key, so withholding it would only be our own code refusing to open, and one key covers the whole database, so locking it for one account's lease would lock the owner's own data too. Purge on lease expiry stays. A cryptographic lease (a key share a corporate service releases) belongs with #608, if it is ever needed.
 - #608 (MDM policy): feeds the `policy` seam in `internal/purge/enabled.go`; the Settings switch then shows "Set by your organisation" and is disabled. A policy may also mark IMAP accounts as corporate, which IMAP (no revocation signal) needs for a lease.
 
 **Atlassian API tokens (2026-11-18, #1887 Task 17, D22/D24).** A dead API token (401) puts its Jira account in `error` / `api_token_dead`, never `revoked`, so no 72-hour purge is scheduled; only the 30-day lease can purge it. An API-token account the organization's policy stops (`AllowAtlassianAPIToken = false`) holds its lease like a forbidden source: `purge.AccountRules` takes a per-account verdict (`Daemon.purgeRules` → `accountSyncAllowed`), and `ListPurgeAccounts` reads `jira_accounts.auth_kind` into `PurgeAccount.AuthKind`.

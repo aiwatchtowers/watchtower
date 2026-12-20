@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"slices"
 	"time"
 
 	"watchtower/internal/chat"
@@ -28,7 +29,10 @@ const (
 type FeedHelper struct {
 	ID int64 `json:"id"`
 	// ToolID is the call id of the answer's Agent step that started it.
-	ToolID      string         `json:"tool_id"`
+	ToolID string `json:"tool_id"`
+	// Step is the place of that step in the message's steps, from 0: the
+	// client opens the helper from it. Nil when the message does not hold it.
+	Step        *int           `json:"step,omitempty"`
 	Type        string         `json:"type"`
 	Description string         `json:"description"`
 	Status      string         `json:"status"` // running, done, failed or stopped
@@ -108,7 +112,23 @@ func chatFeedHelpersTx(ctx context.Context, tx *sql.Tx, msgs []FeedMessage, live
 	for id, sources := range extra {
 		byID[id].helperSources = append(byID[id].helperSources, sources...)
 	}
+	linkHelperSteps(msgs)
 	return nil
+}
+
+// linkHelperSteps sets each helper's Step by the call id, after the live
+// steps are in: an Agent call the owner denied is a step with no helper, so
+// the order alone does not tell.
+func linkHelperSteps(msgs []FeedMessage) {
+	for i := range msgs {
+		for h := range msgs[i].Helpers {
+			helper := &msgs[i].Helpers[h]
+			at := slices.IndexFunc(msgs[i].Steps, func(s FeedStep) bool { return s.toolID != "" && s.toolID == helper.ToolID })
+			if at >= 0 {
+				helper.Step = &at
+			}
+		}
+	}
 }
 
 // chatFeedHelperRowsTx reads the helpers and returns, by message, the sources
@@ -251,8 +271,9 @@ func WithoutHelpers(msgs []FeedMessage) []FeedMessage {
 // the helper's rev changes: a helper that ended with steps that never got a
 // result keeps its rev, and is not read again. That rule is for a new read
 // after rev changes: while has_more is true, the client continues from
-// next_seq. Without after_seq, or with -1,
-// the page starts at the first event, whose seq is 0.
+// next_seq, otherwise an unsettled step on the first page asks for that page
+// forever. Without after_seq, or with -1, the page starts at the first event,
+// whose seq is 0.
 func (e *Engine) opHelper(ctx context.Context, params json.RawMessage, _ Client) (any, error) {
 	var p struct {
 		ConversationID int64  `json:"conversation_id"`

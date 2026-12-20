@@ -22,6 +22,7 @@ struct SystemSettings: View {
                     }
                 }
             }
+            DatabaseSettingsSection(center: appState.databaseRecoveryCenter)
             aiSection
             workbenchSection
             syncSection

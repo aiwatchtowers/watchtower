@@ -229,9 +229,12 @@ final class TrayAppDelegate: NSObject, NSApplicationDelegate {
 
     /// Runs on every termination, whichever quit path led here (sessions
     /// closed or kept, a duplicate instance quitting at once): the html
-    /// preview's loopback server (#535), if it ever started, stops.
+    /// preview's loopback server (#535), if it ever started, stops; a
+    /// recovery phrase copied from Settings → System → Database within the
+    /// last two minutes leaves the pasteboard (spec §5.8).
     func applicationWillTerminate(_ notification: Notification) {
         LocalPreviewServer.shared.stop()
+        AppState.shared.databaseRecoveryCenter.clearCopyNow()
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -281,15 +284,16 @@ final class TrayAppDelegate: NSObject, NSApplicationDelegate {
         )
     }
 
-    /// The quit's daemon step: the launch's compaction child goes first
-    /// (#850), so neither it nor a daemon start after it outlives the app.
+    /// The quit's daemon step: the launch's encryption or compaction child
+    /// goes first (#850), so neither it nor a daemon start after it outlives
+    /// the app.
     /// `stop` is a seam for tests.
     @MainActor
     static func stopDaemonForQuit(
         _ app: AppState,
         stop: () async -> Void = { await DaemonManager.stopDaemonBounded() }
     ) async {
-        await app.terminateDatabaseCompactionForQuit()
+        await app.terminateLaunchDatabaseStepsForQuit()
         await stop()
     }
 

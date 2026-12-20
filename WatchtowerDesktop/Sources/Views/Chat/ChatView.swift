@@ -84,13 +84,17 @@ struct ChatSplitView: View {
                             maxComposerHeight: max(120, geo.size.height * 0.4)
                         ) { historyVM.selectedConversationID = $0 }
                     } else {
-                        ChatThreadView(chatVM: chatVM, ownerName: appState.owner.displayName)
-                        MainChatComposer(
-                            chatVM: chatVM,
-                            maxHeight: max(120, geo.size.height * 0.4)
-                        )
-                        .frame(maxWidth: 760)
-                        .frame(maxWidth: .infinity)
+                        ChatHelperCover(chatVM: chatVM) {
+                            ChatThreadView(chatVM: chatVM, ownerName: appState.owner.displayName)
+                            ChatLiveLine(chatVM: chatVM)
+                                .frame(maxWidth: 760)
+                            MainChatComposer(
+                                chatVM: chatVM,
+                                maxHeight: max(120, geo.size.height * 0.4)
+                            )
+                            .frame(maxWidth: 760)
+                            .frame(maxWidth: .infinity)
+                        }
                     }
                 }
             }

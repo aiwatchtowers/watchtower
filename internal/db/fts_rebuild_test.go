@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -822,4 +823,79 @@ func BenchmarkMessagesSearchFillChunk(b *testing.B) {
 			b.Fatalf("chunk: indexed=%d kind=%v err=%v", indexed, kind, err)
 		}
 	}
+}
+
+// messagesSearchPendingCase is one row of
+// testdata/messages_search_pending_cases.json: the database state and what
+// messagesSearchPending reports for it. The Swift port
+// (MessagesSearchState.pending) reads the same file.
+type messagesSearchPendingCase struct {
+	Name               string `json:"name"`
+	NoMaintenanceTable bool   `json:"no_maintenance_table"`
+	FTSRebuildPending  bool   `json:"fts_rebuild_pending"`
+	LegacyTable        bool   `json:"legacy_table"`
+	Pending            bool   `json:"pending"`
+}
+
+// TestMessagesSearchPendingCases pins messagesSearchPending case by case
+// against the shared file; -update rewrites the file from Go.
+func TestMessagesSearchPendingCases(t *testing.T) {
+	const path = "testdata/messages_search_pending_cases.json"
+	run := func(c messagesSearchPendingCase) bool {
+		t.Helper()
+		d := openTestDB(t)
+		if c.NoMaintenanceTable {
+			_, err := d.Exec(`DROP TABLE db_maintenance`)
+			require.NoError(t, err)
+		}
+		if c.FTSRebuildPending {
+			_, err := d.Exec(`INSERT INTO db_maintenance (key, value) VALUES (?, '1')`, maintFTSRebuildPending)
+			require.NoError(t, err)
+		}
+		if c.LegacyTable {
+			_, err := d.Exec(`CREATE TABLE messages_fts_legacy (x)`)
+			require.NoError(t, err)
+		}
+		pending, _, err := messagesSearchPending(d)
+		require.NoError(t, err)
+		return pending
+	}
+	if *updateGolden {
+		cases := []messagesSearchPendingCase{
+			{Name: "ready"},
+			{Name: "rebuild pending", FTSRebuildPending: true},
+			{Name: "legacy table not dropped yet", LegacyTable: true},
+			{Name: "rebuild pending and legacy table", FTSRebuildPending: true, LegacyTable: true},
+			{Name: "no db_maintenance table", NoMaintenanceTable: true},
+			{Name: "no db_maintenance table, legacy table", NoMaintenanceTable: true, LegacyTable: true},
+		}
+		var b strings.Builder
+		b.WriteString("{\n  \"cases\": [")
+		for i := range cases {
+			cases[i].Pending = run(cases[i])
+			j, err := json.Marshal(cases[i])
+			require.NoError(t, err)
+			if i > 0 {
+				b.WriteString(",")
+			}
+			b.WriteString("\n    " + string(j))
+		}
+		b.WriteString("\n  ]\n}\n")
+		require.NoError(t, os.WriteFile(path, []byte(b.String()), 0o644))
+	}
+	raw, err := os.ReadFile(path)
+	require.NoError(t, err)
+	var file struct {
+		Cases []messagesSearchPendingCase `json:"cases"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &file))
+	require.NotEmpty(t, file.Cases)
+	var sawPending, sawReady bool
+	for _, c := range file.Cases {
+		got := run(c)
+		assert.Equal(t, c.Pending, got, c.Name)
+		sawPending = sawPending || got
+		sawReady = sawReady || !got
+	}
+	assert.True(t, sawPending && sawReady, "the cases cover both answers")
 }

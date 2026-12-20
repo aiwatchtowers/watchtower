@@ -58,6 +58,49 @@ func readHelper(t *testing.T, d *db.DB, conv, helper, after int64) HelperPage {
 	return p
 }
 
+// TestFeed_HelperNamesItsStep: a helper carries the place of the Agent step
+// that started it, found by the call id: a denied call is a step with no
+// helper, and a step past the limit leaves no place.
+func TestFeed_HelperNamesItsStep(t *testing.T) {
+	d := openDB(t)
+	conv, msg := editAnswer(t, d, "partial")
+	runHelperTurn(t, d, conv, "t1", editNow)
+	for i, step := range []struct{ tool, name string }{{"denied", "Agent"}, {"read", "Read"}, {"tool-0", "Agent"}} {
+		mustExec(t, d, `INSERT INTO chat_turn_steps (message_id, seq, tool_id, name, started_at) VALUES (?, ?, ?, ?, 1)`,
+			msg, i, step.tool, step.name)
+	}
+	addHelper(t, d, msg, 0, "running")
+	addHelper(t, d, msg, 1, "running")
+	m := editFeed(t, d, conv, editNow).Messages[0]
+	require.Len(t, m.Helpers, 2)
+	require.NotNil(t, m.Helpers[0].Step)
+	assert.Equal(t, 2, *m.Helpers[0].Step)
+	assert.Nil(t, m.Helpers[1].Step, "its step is not held")
+	b, err := json.Marshal(m)
+	require.NoError(t, err)
+	assert.Contains(t, string(b), `"step":2`)
+	assert.NotContains(t, string(b), "toolID")
+
+	// The engine's live steps stand in for the stored ones.
+	live := stepOverlay{steps: []chatstore.Step{
+		{ToolID: "tool-1", Name: "Agent", State: chatstore.StepRunning}, {ToolID: "tool-0", Name: "Agent", State: chatstore.StepRunning},
+	}}
+	f, err := ReadFeed(context.Background(), d, conv, 0, editNow, live)
+	require.NoError(t, err)
+	m = f.Messages[0]
+	require.NotNil(t, m.Helpers[0].Step)
+	require.NotNil(t, m.Helpers[1].Step)
+	assert.Equal(t, []int{1, 0}, []int{*m.Helpers[0].Step, *m.Helpers[1].Step})
+}
+
+// stepOverlay is a live turn t1 with these steps.
+type stepOverlay struct{ steps []chatstore.Step }
+
+func (o stepOverlay) LiveTurn(int64) (LiveTurn, bool) {
+	return LiveTurn{TurnID: "t1", Steps: o.steps}, true
+}
+func (o stepOverlay) LiveRouting(int64) (LiveRouting, bool) { return LiveRouting{}, false }
+
 // TestFeed_Helpers: an answer lists its helpers in the order they started,
 // with the open step's label; rev moves with every change of a step; at most
 // maxFeedHelpers are listed.

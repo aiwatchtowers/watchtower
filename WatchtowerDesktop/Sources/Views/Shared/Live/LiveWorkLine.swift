@@ -19,6 +19,9 @@ struct LiveWorkLine: View {
     let stateAt: Date?
     /// The finished subagents of this pane, ordered (`WorkchatLivePresentation.done(from:)`).
     var done: [SessionFeedSubagent] = []
+    /// The big chat's finished helpers: their rows say how each ended, and the line names the action alone, as its
+    /// mock draws it. nil (Workchat): the Done rows come from `done`.
+    var finished: WorkchatLivePresentation.FinishedHelpers?
     /// The pane's key in `memory` (`"session-<id>"`, `"session-<id>/<toolUseID>"`).
     let paneKey: String
     let memory: WorkchatPaneMemory
@@ -115,14 +118,18 @@ struct LiveWorkLine: View {
                     .frame(width: IconSize.header)
                     .symbolEffect(.pulse, isActive: row.pulse && !reduceMotion)
             }
-            Text(row.text)
-                .lineLimit(1)
-                .truncationMode(row.stepSummary == nil ? .middle : .tail)
-                .fixedSize(horizontal: row.stepSummary != nil, vertical: false)
-                .help(row.text)
+            if finished == nil || row.stepSummary == nil {
+                Text(row.text)
+                    .lineLimit(1)
+                    .truncationMode(row.stepSummary == nil ? .middle : .tail)
+                    .fixedSize(horizontal: row.stepSummary != nil, vertical: false)
+                    .help(row.text)
+            }
             if let step = row.stepSummary {
-                Text("·").foregroundStyle(.tertiary).accessibilityHidden(true)
-                ProgressView().controlSize(.mini)
+                if finished == nil {
+                    Text("·").foregroundStyle(.tertiary).accessibilityHidden(true)
+                    ProgressView().controlSize(.mini)
+                }
                 Text(step).lineLimit(1).truncationMode(.middle).foregroundStyle(.primary).help(step)
                 if let time = row.stepElapsed { Text(time).monospacedDigit().foregroundStyle(.tertiary).fixedSize() }
             }
@@ -133,7 +140,8 @@ struct LiveWorkLine: View {
         let label = WorkchatLivePresentation.agentsLabel(row) ?? WorkchatLivePresentation.listTitle
         return Button { agentsOpen.toggle() } label: {
             HStack(spacing: Spacing.small) {
-                Image(systemName: row.agentsSymbol)
+                // In the big chat the helpers that ended may have failed: no checkmark over them.
+                Image(systemName: finished == nil ? row.agentsSymbol : "person.2")
                 Text(badge).monospacedDigit()
             }
             .foregroundStyle(row.agentsDimmed ? .tertiary : .secondary)
@@ -153,6 +161,7 @@ struct LiveWorkLine: View {
                 list: WorkchatLivePresentation.agentsList(snapshot: snapshot, error: error, feedLoaded: feedLoaded,
                                                           feedError: feedError, done: done, idle: !working, now: now),
                 agentsMore: snapshot?.agentsMore ?? 0,
+                finished: finished,
                 paneKey: paneKey,
                 memory: memory,
                 onRetry: onRetryList
