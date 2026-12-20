@@ -239,10 +239,7 @@ struct ChatFollowingScroll: View {
                 // `following` is part of the blank rule: coming back to the bottom (Jump to latest) checks again.
                 .onChange(of: isFollowing) { scheduleBlankCheck(proxy: proxy) }
                 // A pane shown again (it may keep its box) or the app coming back starts a new blank spell.
-                .onAppear {
-                    restartBlankSpell(proxy: proxy)
-                    if box.reading?.hasLeft == true { update(from: state, to: state, proxy: proxy) }
-                }
+                .onAppear { restartBlankSpell(proxy: proxy) }
                 // A counter, as in the probe: the activation stream keeps its closure from the first render, so it
                 // holds only the counter's binding, not this view's messages.
                 .onAppActivation { [activations = $activations] in activations.wrappedValue += 1 }

@@ -485,6 +485,15 @@ final class ChatFeedReadingPlaceTests: HostedFeedTestCase {
         try assertTop(place.id, place.top, in: feed)
         rest()
         XCTAssertEqual(store.record(for: "a")?.newest, "m61", "its place is kept again")
+        // With nothing new no change of the chat tells the feed that it is back.
+        close(feed)
+        rest()
+        feed.window.contentView = view
+        settle()
+        let record = store.record(for: "a")
+        scroll(feed, up: 400)
+        rest()
+        XCTAssertNotEqual(store.record(for: "a")?.item, record?.item, "the reader's next place is kept too")
     }
 
     // MARK: - The landing

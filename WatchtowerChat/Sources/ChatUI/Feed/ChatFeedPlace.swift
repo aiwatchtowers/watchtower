@@ -63,8 +63,6 @@ final class ChatFeedPlace {
     private var endedLanding = false
     var isLanding: Bool { landingOn != nil }
     private var isAtEnd = false
-    /// The feed left the screen and has not opened since.
-    private(set) var hasLeft = false
 
     init(scroll: BottomUpPlace, clock: ChatPlaceClock) {
         let content = Content()
@@ -88,7 +86,6 @@ final class ChatFeedPlace {
 
     /// The feed was mounted, shown again or changed. `isOpening`: it has no state before this one.
     func change(from old: Shown?, to new: Shown, at place: ChatReadingPlace, isOpening: Bool) -> Answer {
-        hasLeft = false
         self.place = place
         note(new)
         let isNewChat = isOpening || old?.key != new.key || old?.store != new.store
@@ -183,7 +180,6 @@ final class ChatFeedPlace {
         scroll.stopLanding()
         restore = nil
         landingOn = nil
-        hasLeft = true
     }
 
     /// The host keeps no place any more.
