@@ -7,10 +7,11 @@ private let chatsLogger = Logger(subsystem: "WatchtowerMobile", category: "HubSe
 // MARK: - The hub's chats (iPhone chat spec §6)
 
 extension HubSession {
-    /// This hub's chats: the outbox sender, the upload ledger (sealed files in temp) and the copy (in memory without one).
+    /// This hub's chats: `sender` (the outbox, or the demo chat hub over it), the upload ledger (sealed files in temp) and the copy (in memory without one).
     static func makeChats(
         _ outbox: ActionOutbox,
         _ secure: SecureTransport,
+        sender: ChatSender,
         hubID: String,
         copyPath: String?,
         device deviceID: String?,
@@ -33,9 +34,25 @@ extension HubSession {
             }
         }
         let center = ChatsCenter(
-            sender: .through(outbox), uploads: uploads, copy: copy, copyUnavailable: copyUnavailable, withdraw: withdraw, staging: staging
+            sender: sender, uploads: uploads, copy: copy, copyUnavailable: copyUnavailable, withdraw: withdraw, staging: staging
         )
         return (center, ledger)
+    }
+
+    /// On the demo (`demoTransport`, the in-memory transport; nil off the demo): the demo hub's sealing transport, the
+    /// demo chat hub over it and the chats' sender through that hub (#3353). Off the demo: the plain outbox sender.
+    static func makeDemoChats(
+        _ demoTransport: (any CloudSyncTransport & Sendable)?,
+        defaults: UserDefaults,
+        hubID: String,
+        outbox: ActionOutbox,
+        hydrate: @escaping @Sendable () async -> Void
+    ) -> (SecureTransport?, DemoChatHub?, ChatSender) {
+        guard let demoTransport else { return (nil, nil, .through(outbox)) }
+        let hub = DemoSeed.hub(id: hubID) ?? DemoSeed.primary
+        let sealing = DemoSeed.hubTransport(inner: demoTransport, seq: DemoSeed.hubSeq(defaults: defaults, now: Date(), hubID: hub.hubID))
+        let chats = DemoChatHub(transport: sealing)
+        return (sealing, chats, chats.sender(outbox: outbox, hydrate: hydrate))
     }
 
     /// The hub's chat copy at `path`. One that does not open leaves the tab on an in-memory copy, with

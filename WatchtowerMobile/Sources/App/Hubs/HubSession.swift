@@ -333,6 +333,11 @@ final class HubSession {
     @ObservationIgnored private(set) var fetchCycles = 0
 
     @ObservationIgnored private let transport: any CloudSyncTransport & Sendable
+    /// The demo hub's sealing transport over the in-memory one (nil off the demo): the launch seed and the demo chat
+    /// hub write through it, so one seq allocator orders both.
+    @ObservationIgnored private let demoSealing: SecureTransport?
+    /// The demo Mac's chat engine (#3353): answers the Chats tab with no Mac (nil off the demo).
+    @ObservationIgnored let demoChats: DemoChatHub?
     /// `transport` when it has a lifecycle and live events (nil for an in-memory stand-in).
     @ObservationIgnored private let liveTransport: (any LiveTransport)?
     /// A background boot on the relay left `liveTransport.start()` to the first activation.
@@ -583,20 +588,15 @@ final class HubSession {
         (overlays, boardWriter, askAnswerer) = Self.makeWriters(outbox: outbox, store: store, drafts: askDrafts, hubID: hubID, route: route)
         sessionStarts = SessionStarter.sending(through: outbox, store: store)
         sessionInputs = SessionInputSender.sending(through: outbox, store: store)
-        (chats, chatUploads) = Self.makeChats(outbox, secure, hubID: hubID, copyPath: chatCopyPath, device: device?.deviceID, route, liveTransport)
+        let hydrateAfterEcho = Self.hydrateAfterEcho(hydrator)
+        let chatSender: ChatSender
+        (demoSealing, demoChats, chatSender) = Self.makeDemoChats(
+            demoKeys ? transport : nil, defaults: defaults, hubID: hubID, outbox: outbox, hydrate: hydrateAfterEcho)
+        (chats, chatUploads) = Self.makeChats(
+            outbox, secure, sender: chatSender, hubID: hubID, copyPath: chatCopyPath, device: device?.deviceID, route, liveTransport)
         workbenchUploads = Self.makeWorkbenchUploads(secure, hubID: hubID, route: route, live: liveTransport)
         inbox = InboxCenter(transport: HubTransport(store: store, outbox: outbox))
         watchman = HubWatchman(store: store, outbox: outbox, now: now, sleep: sleep)
-        // An `applied` echo clears the queued row; hydrating right behind it
-        // (from what the same fetch buffered) lands the Mac's authoritative
-        // change at the same moment.
-        let hydrateAfterEcho: @Sendable () async -> Void = { [hydrator] in
-            do {
-                _ = try await hydrator.hydrateFresh()
-            } catch {
-                Self.logger.warning("post-echo hydrate failed: \(error.localizedDescription, privacy: .public)")
-            }
-        }
         // D8: sealed recordings inherit the folder's class C; each capture sets its own class.
         let recordings = try recordingsDirectory ?? PhoneRecorderController.defaultDirectory()
         try FileProtection.protectDirectory(recordings)
@@ -624,6 +624,18 @@ final class HubSession {
         observeOutboxBacklog()
 
         startBoot(startWork, notifications: notifications)
+    }
+
+    /// An `applied` echo clears the queued row; hydrating right behind it (from what the same fetch buffered) lands
+    /// the Mac's authoritative change at the same moment.
+    private static func hydrateAfterEcho(_ hydrator: ReplicaHydrator) -> @Sendable () async -> Void {
+        { [hydrator] in
+            do {
+                _ = try await hydrator.hydrateFresh()
+            } catch {
+                logger.warning("post-echo hydrate failed: \(error.localizedDescription, privacy: .public)")
+            }
+        }
     }
 
     /// Takes this hub's settled alerts out of Notification Center after a successful fetch or engine apply, even
@@ -899,7 +911,7 @@ final class HubSession {
                 // for this hub (a relaunch's seed must be newer than the
                 // replica's rows).
                 let hub = DemoSeed.hub(id: hubID) ?? DemoSeed.primary
-                let sealing = DemoSeed.hubTransport(
+                let sealing = demoSealing ?? DemoSeed.hubTransport(
                     inner: transport, seq: DemoSeed.hubSeq(defaults: defaults, now: Date(), hubID: hub.hubID)
                 )
                 try await DemoSeed.load(into: sealing, hub: hub)

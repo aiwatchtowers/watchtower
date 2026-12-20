@@ -1,0 +1,420 @@
+import ChatWire
+import Foundation
+import os
+import WatchtowerKit
+import WatchtowerSync
+
+/// The demo Mac's chat engine (#3353): with no Mac at all (App Review's "Try the Demo"), the phone answers its own chat
+/// actions, so a chat opens, a question gets an answer and an approval settles. It writes what a Mac would — the
+/// `chat_list`, `chat_feed-<id>` and `chat_search-<hash>` records, sealed by the demo hub over the in-memory transport —
+/// hydrates them into the replica, then echoes the action `applied` with the result a Mac sends.
+///
+/// Writers of these records: the launch seed (`DemoSeed.load`, the list only) and this hub. Both seal through the
+/// session's one demo-hub transport, so its seq allocator orders them; the seed runs at boot, before the Chats tab can
+/// send anything, and every answer here is chained behind the one before it, so a later state always carries the
+/// later seq. Nothing outlives the process: a relaunch starts from the seed again (the demo's state is not kept).
+/// A save that fails echoes the action as failed (the screen shows its usual "Couldn't send"); an action kind this hub
+/// does not know (the Inbox Tune chat) gets no echo, as before.
+@MainActor
+final class DemoChatHub {
+    private static let logger = Logger(subsystem: "WatchtowerMobile", category: "DemoChatHub")
+
+    /// What the demo answers to any question: it holds no work data.
+    static let demoAnswer = """
+        This is the demo, so there is no work data to look at. With your Mac linked, Watchtower answers here from \
+        your Slack, Jira, calendar and documents.
+        """
+
+    /// What the demo says once the approvals are answered: nothing was sent.
+    static let approvedAnswer = "Done. This is the demo, so nothing was posted or moved."
+    static let rejectedAnswer = "Stopped. Nothing was posted or moved."
+
+    struct Message {
+        let id: Int64
+        let role: String
+        var text: String
+        var status = "complete"
+        let createdAt: Date
+    }
+
+    struct Action {
+        let id: Int64
+        let tool: String
+        let title: String
+        let argsDisplay: String
+        var status = "pending"
+    }
+
+    struct Conversation {
+        let id: Int64
+        var title: String
+        var messages: [Message] = []
+        var actions: [Action] = []
+        var artifacts: [[String: Any]] = []
+        /// The running turn's id: the chat is busy until its approvals are answered.
+        var turnID: String?
+    }
+
+    private let transport: any CloudSyncTransport
+    private let now: () -> Date
+    private(set) var conversations: [Int64: Conversation]
+    private var listPayload: [String: Any]
+    private var nextID: Int64 = 10_000
+    /// The answer before this one: answers run one at a time, in the order the phone sent them.
+    private var tail: Task<Void, Never>?
+
+    /// `transport` seals as the demo hub (`DemoSeed.hubTransport`) over the session's in-memory transport.
+    init(transport: any CloudSyncTransport, now: @escaping () -> Date = Date.init) {
+        self.transport = transport
+        self.now = now
+        let start = now()
+        listPayload = DemoSeed.Chat.listPayload(now: start)
+        conversations = Self.seedConversations(now: start)
+    }
+
+    /// The chats' sender in the demo: the action is queued as on a linked phone, then this hub answers it.
+    func sender(outbox: ActionOutbox, hydrate: @escaping @Sendable () async -> Void) -> ChatSender {
+        ChatSender { [weak self] kind, entity, params in
+            let id = try await outbox.enqueue(kind: kind, entityRecordName: entity, params: params)
+            self?.enqueueAnswer(id: id, kind: kind, params: params, outbox: outbox, hydrate: hydrate)
+            return id
+        }
+    }
+
+    private func enqueueAnswer(
+        id: String, kind: ActionKind, params: [String: JSONValue], outbox: ActionOutbox, hydrate: @escaping @Sendable () async -> Void
+    ) {
+        let previous = tail
+        tail = Task { [weak self] in
+            await previous?.value
+            await self?.answer(id: id, kind: kind, params: params, outbox: outbox, hydrate: hydrate)
+        }
+    }
+
+    /// One action's answer: the records, then the echo.
+    func answer(
+        id: String, kind: ActionKind, params: [String: JSONValue], outbox: ActionOutbox, hydrate: @Sendable () async -> Void
+    ) async {
+        guard let reply = respond(kind: kind, params: params) else { return }
+        var echo = ActionRequestPayload(id: id, kind: kind, entityID: nil, params: params, createdAt: now())
+        do {
+            if !reply.records.isEmpty {
+                try await transport.save(reply.records)
+                await hydrate()
+            }
+            echo.status = .applied
+            echo.result = reply.result
+        } catch {
+            Self.logger.error("demo chat answer not saved: \(String(describing: type(of: error)), privacy: .public)")
+            echo.status = .failed
+            echo.errorMessage = ChatSendCoordinator.couldNotSend
+        }
+        do {
+            try await outbox.applyEcho(echo)
+        } catch {
+            Self.logger.error("demo chat echo not applied: \(String(describing: type(of: error)), privacy: .public)")
+        }
+    }
+
+    struct Reply {
+        var records: [CloudRecord] = []
+        var result: [String: JSONValue]?
+    }
+
+    /// The records and the result for one action, the state already changed; nil for a kind the demo does not answer.
+    func respond(kind: ActionKind, params: [String: JSONValue]) -> Reply? {
+        do {
+            switch kind {
+            case .chatFeedRequest:
+                let request = try ChatFeedRequestParams(wireParams: params)
+                // The prefetch (id 0) asks for no one chat; the demo's feeds are written as each opens.
+                guard request.purpose == .open else { return nil }
+                return Reply(records: try feedRecords(request.conversationID))
+            case .chatNew:
+                return try newChat()
+            case .chatTurn:
+                return try turn(try ChatTurnParams(wireParams: params))
+            case .chatCancel:
+                let cancel = try ChatCancelParams(wireParams: params)
+                conversations[cancel.conversationID]?.turnID = nil
+                return Reply(records: try feedRecords(cancel.conversationID))
+            case .chatActionAnswer:
+                return try answerAction(try ChatActionAnswerParams(wireParams: params))
+            case .chatRead:
+                let read = try ChatReadParams(wireParams: params)
+                updateListEntry(read.conversationID) { $0["state"] = "read" }
+                return Reply(records: [try listRecord()])
+            case .chatManage:
+                return try manage(try ChatManageParams(wireParams: params))
+            case .chatSearch:
+                return Reply(records: [try searchRecord(try ChatSearchParams(wireParams: params).query)])
+            case .chatEntitySearch:
+                return Reply(result: ["hits": .array([])])
+            case .chatSkillsList:
+                return Reply(result: ["skills": .array([])])
+            case .chatPage, .chatBranchSelect:
+                return Reply()
+            default:
+                return nil
+            }
+        } catch {
+            Self.logger.error("demo chat action not read: \(String(describing: type(of: error)), privacy: .public)")
+            return Reply()
+        }
+    }
+
+    // MARK: - Operations
+
+    private func newChat() throws -> Reply {
+        let id = take()
+        conversations[id] = Conversation(id: id, title: "New chat")
+        upsertListEntry(id) { entry in
+            entry["title"] = "New chat"
+            entry["state"] = "read"
+        }
+        return Reply(records: try feedRecords(id) + [try listRecord()], result: ["conversation_id": .integer(id)])
+    }
+
+    private func turn(_ params: ChatTurnParams) throws -> Reply {
+        guard var conversation = conversations[params.conversationID] else { return Reply() }
+        let stamp = now()
+        let userID: Int64
+        switch params.mode {
+        case .regenerate, .retry, .continue:
+            if conversation.messages.last?.role == "assistant" { conversation.messages.removeLast() }
+            userID = conversation.messages.last { $0.role == "user" }?.id ?? take()
+        case .edit, .send:
+            if params.mode == .edit, let edited = params.messageID,
+               let index = conversation.messages.firstIndex(where: { $0.id == edited }) {
+                conversation.messages.removeSubrange(index...)
+            }
+            userID = take()
+            conversation.messages.append(Message(id: userID, role: "user", text: params.text, createdAt: stamp))
+            if conversation.title == "New chat" { conversation.title = String(params.text.prefix(40)) }
+        }
+        let assistantID = take()
+        conversation.messages.append(Message(id: assistantID, role: "assistant", text: Self.demoAnswer, createdAt: stamp))
+        conversation.turnID = nil
+        conversations[params.conversationID] = conversation
+        let title = conversation.title
+        upsertListEntry(params.conversationID) { entry in
+            entry["title"] = title
+            entry["state"] = "read"
+            entry["updated_at"] = Self.seconds(stamp)
+            entry["last_line"] = String(Self.demoAnswer.prefix(80))
+            entry["lease_owner"] = nil
+        }
+        let turnID = "demo-turn-\(assistantID)"
+        return Reply(
+            records: try feedRecords(params.conversationID) + [try listRecord()],
+            result: ["user_message_id": .integer(userID), "assistant_message_id": .integer(assistantID), "turn_id": .string(turnID)]
+        )
+    }
+
+    private func answerAction(_ params: ChatActionAnswerParams) throws -> Reply {
+        guard let (id, conversation) = conversations.first(where: { $0.value.actions.contains { $0.id == params.actionID } })
+        else { return Reply() }
+        var updated = conversation
+        guard let index = updated.actions.firstIndex(where: { $0.id == params.actionID }) else { return Reply() }
+        switch params.decision {
+        case .approve: updated.actions[index].status = "applied"
+        case .reject: updated.actions[index].status = "rejected"
+        case .retry, .dismiss: break
+        }
+        var records: [CloudRecord] = []
+        if updated.turnID != nil, !updated.actions.contains(where: { $0.status == "pending" }) {
+            let approved = updated.actions.contains { $0.status == "applied" }
+            let text = approved ? Self.approvedAnswer : Self.rejectedAnswer
+            if let last = updated.messages.indices.last, updated.messages[last].role == "assistant" {
+                updated.messages[last].text = text
+                updated.messages[last].status = "complete"
+            }
+            updated.turnID = nil
+            upsertListEntry(id) { entry in
+                entry["state"] = "read"
+                entry["last_line"] = text
+                entry["lease_owner"] = nil
+            }
+            records.append(try listRecord())
+        }
+        conversations[id] = updated
+        return Reply(records: try feedRecords(id) + records)
+    }
+
+    private func manage(_ params: ChatManageParams) throws -> Reply {
+        let id = params.conversationID
+        switch params.op {
+        case .pin: updateListEntry(id) { $0["pinned"] = true }
+        case .unpin: updateListEntry(id) { $0["pinned"] = false }
+        case .rename:
+            guard let title = params.title else { return Reply() }
+            conversations[id]?.title = title
+            updateListEntry(id) { $0["title"] = title }
+            return Reply(records: try feedRecords(id) + [try listRecord()])
+        case .delete, .archive:
+            conversations[id] = nil
+            var entries = listEntries
+            entries.removeAll { Self.entryID($0) == id }
+            listPayload["conversations"] = entries
+        default:
+            // A move between projects and the rest change nothing the demo shows.
+            return Reply()
+        }
+        return Reply(records: [try listRecord()])
+    }
+
+    // MARK: - Records
+
+    /// A feed request answers the conversation's feed; the prefetch's id 0 asks for none.
+    private func feedRecords(_ id: Int64) throws -> [CloudRecord] {
+        guard let conversation = conversations[id] else { return [] }
+        let payload = try JSONSerialization.data(withJSONObject: Self.feedPayload(conversation), options: [.sortedKeys])
+        return [CloudRecordFactory.record(for: SliceRecord(kind: .chatFeed, id: "\(id)", modifiedAt: now(), payload: payload))]
+    }
+
+    private func listRecord() throws -> CloudRecord {
+        let payload = try JSONSerialization.data(withJSONObject: listPayload, options: [.sortedKeys])
+        return CloudRecordFactory.record(for: SliceRecord(kind: .chatList, id: ChatList.recordID, modifiedAt: now(), payload: payload))
+    }
+
+    /// The chats whose title or messages hold `query`, case aside.
+    private func searchRecord(_ query: String) throws -> CloudRecord {
+        let needle = query.lowercased()
+        let hits: [[String: Any]] = conversations.values
+            .filter { conversation in
+                !needle.isEmpty && (conversation.title.lowercased().contains(needle)
+                    || conversation.messages.contains { $0.text.lowercased().contains(needle) })
+            }
+            .sorted { $0.id < $1.id }
+            .map { conversation in
+                let message = conversation.messages.first { $0.text.lowercased().contains(needle) }
+                return [
+                    "conversation_id": conversation.id, "title": conversation.title,
+                    "snippet": message.map { String($0.text.prefix(120)) } ?? conversation.title,
+                    "date": Self.seconds(message?.createdAt ?? now())
+                ].merging(message.map { ["message_id": $0.id] } ?? [:]) { first, _ in first }
+            }
+        let payload = try JSONSerialization.data(withJSONObject: ["query": query, "hits": hits], options: [.sortedKeys])
+        let name = ChatSearch.recordName(query: query)
+        let id = String(name.dropFirst(SliceKind.chatSearch.rawValue.count + 1))
+        return CloudRecordFactory.record(for: SliceRecord(kind: .chatSearch, id: id, modifiedAt: now(), payload: payload))
+    }
+
+    static func feedPayload(_ conversation: Conversation) -> [String: Any] {
+        var head: [String: Any] = ["id": conversation.id, "title": conversation.title, "actual_provider": "claude"]
+        if let turnID = conversation.turnID { head["lease"] = ["owner": "hub", "turn_id": turnID] }
+        return [
+            "conversation": head,
+            "messages": conversation.messages.map { message in
+                [
+                    "id": message.id, "role": message.role, "text": message.text, "status": message.status,
+                    "created_at": seconds(message.createdAt)
+                ] as [String: Any]
+            },
+            "actions": conversation.actions.map { action in
+                [
+                    "id": action.id, "tool": action.tool, "title": action.title, "args_display": action.argsDisplay,
+                    "args_sha256": "demo-\(action.id)", "status": action.status, "external": true,
+                    "turn_id": conversation.turnID ?? "demo", "args_complete": true
+                ] as [String: Any]
+            },
+            "artifacts": conversation.artifacts
+        ]
+    }
+
+    // MARK: - The list
+
+    private var listEntries: [[String: Any]] { listPayload["conversations"] as? [[String: Any]] ?? [] }
+
+    private static func entryID(_ entry: [String: Any]) -> Int64? {
+        (entry["id"] as? Int).map(Int64.init) ?? entry["id"] as? Int64
+    }
+
+    private func updateListEntry(_ id: Int64, _ change: (inout [String: Any]) -> Void) {
+        var entries = listEntries
+        guard let index = entries.firstIndex(where: { Self.entryID($0) == id }) else { return }
+        change(&entries[index])
+        listPayload["conversations"] = entries
+    }
+
+    /// Changes the chat's entry, or adds it at the top for a new chat.
+    private func upsertListEntry(_ id: Int64, _ change: (inout [String: Any]) -> Void) {
+        var entries = listEntries
+        if let index = entries.firstIndex(where: { Self.entryID($0) == id }) {
+            change(&entries[index])
+        } else {
+            var entry: [String: Any] = ["id": id, "updated_at": Self.seconds(now()), "state": "read"]
+            change(&entry)
+            entries.insert(entry, at: 0)
+        }
+        listPayload["conversations"] = entries
+    }
+
+    private func take() -> Int64 {
+        nextID += 1
+        return nextID
+    }
+
+    private static func seconds(_ date: Date) -> Int { Int(date.timeIntervalSince1970) }
+}
+
+// MARK: - The seed
+
+extension DemoChatHub {
+    /// The demo list's chats as their feeds open: the same conversations the list names, neutral samples only.
+    static func seedConversations(now: Date) -> [Int64: Conversation] {
+        typealias Feeds = DemoSeed.Chat.Feeds
+        let at = { (offset: TimeInterval) in now.addingTimeInterval(-offset) }
+        var all: [Int64: Conversation] = [:]
+        all[Feeds.release] = Conversation(
+            id: Feeds.release, title: "Release checklist",
+            messages: [
+                Message(id: 101, role: "user", text: "Post the checklist to #release and move PROJ-12 to Done", createdAt: at(180)),
+                Message(id: 102, role: "assistant", text: "Ready to post the checklist.", status: "partial", createdAt: at(120))
+            ],
+            actions: [
+                Action(id: 31, tool: "send_slack_message", title: "Send Slack message",
+                       argsDisplay: ##"{"channel": "#release", "text": "Release 1.4 checklist: notes, tag, store review"}"##),
+                Action(id: 32, tool: "transition_jira_issue", title: "Move PROJ-12 to Done",
+                       argsDisplay: #"{"key": "PROJ-12", "status": "Done"}"#)
+            ],
+            turnID: "demo-turn-release"
+        )
+        all[Feeds.roadmap] = Conversation(id: Feeds.roadmap, title: "Q3 roadmap summary", messages: [
+            Message(id: 201, role: "user", text: "Summarise the Q3 roadmap threads and what is still open", createdAt: at(60)),
+            Message(id: 202, role: "assistant", text: Feeds.roadmapAnswer, createdAt: at(10))
+        ])
+        all[Feeds.billing] = Conversation(id: Feeds.billing, title: "Who owns the billing API?", messages: [
+            Message(id: 301, role: "user", text: "Who owns the billing API?", createdAt: at(15 * 60)),
+            Message(id: 302, role: "assistant", text: "Colleague B leads it since March; colleague C reviews schema changes.",
+                    createdAt: at(14 * 60))
+        ])
+        all[Feeds.vendor] = Conversation(
+            id: Feeds.vendor, title: "Draft reply to the vendor",
+            messages: [
+                Message(id: 401, role: "user", text: "Draft a polite reply declining the renewal", createdAt: at(3_700)),
+                Message(id: 402, role: "assistant", text: Feeds.vendorReply, createdAt: at(3_600))
+            ],
+            artifacts: [[
+                "key": "reply-to-vendor", "kind": "email", "title": "Reply to vendor", "version": 1,
+                "content": "Hello, thank you for the offer. We have decided not to renew this year, and we will reach out if that changes."
+            ]]
+        )
+        all[Feeds.meeting] = Conversation(id: Feeds.meeting, title: "Meeting prep for Thursday", messages: [
+            Message(id: 501, role: "user", text: "What should I prepare for Thursday's planning meeting?", createdAt: at(4 * 86_400 + 120)),
+            Message(id: 502, role: "assistant", text: "Bring the Q3 roadmap status and the hiring plan; the agenda has both.",
+                    createdAt: at(4 * 86_400 + 60)),
+            Message(id: 503, role: "user", text: "and the open risks?", createdAt: at(4 * 86_400 + 30)),
+            Message(id: 504, role: "assistant", text: "Two: the SSO deadline and the export API.", createdAt: at(4 * 86_400))
+        ])
+        for (offset, title) in DemoSeed.Chat.olderTitles.enumerated() {
+            let id = Int64(100 + offset)
+            let day = at(Double(9 + offset * 3) * 86_400)
+            all[id] = Conversation(id: id, title: title, messages: [
+                Message(id: id * 10 + 1, role: "user", text: title, createdAt: day),
+                Message(id: id * 10 + 2, role: "assistant", text: "Done", createdAt: day)
+            ])
+        }
+        return all
+    }
+}

@@ -69,3 +69,14 @@ now carries the action's entity (`ChatsCenter.watchmanChat(sessionID:targetID:de
 `TuneChatPane`, a pane with an optional header: the Inbox's Tune sheet passes none, the Watchman chat its status card.
 Composer "Message Watchman…". Tests: `WatchmanSessionScreenTests` (start params, no `tune_start`), `InboxTuneSheetTests`.
 
+
+## Demo chats (2026-12-21, #3353)
+
+"Try the Demo" has no Mac, so `DemoChatHub` (`WatchtowerMobile/Sources/App/DemoChatHub.swift`) answers the Chats tab
+on the device: `HubSession` builds it on the demo only (`makeDemoChats`) and hands `ChatsCenter` its `ChatSender`,
+which queues the action as usual, then writes the reply records (feed, list, search) through the demo hub's sealing
+transport and echoes `applied` with the result keys the coordinator expects. A turn appends the question plus a fixed
+demo answer; approvals settle the release chat; pin/rename/delete edit the list. A failed save echoes `failed`; the
+prefetch (id 0) and unknown kinds stay unanswered. Writers: the launch seed and this hub, through one seq allocator;
+answers run one after another. Nothing persists across a relaunch (the seed rewrites the list). Tests:
+`DemoChatHubTests`.
