@@ -221,7 +221,7 @@ enum DesignSystemGallery {
             }
             SettingsCard(
                 title: "Notifications",
-                footer: "Asks, approvals and finished or failed sessions, only while you’re away from your tower."
+                footer: WorkAlertsCopy.footer
             ) {
                 SettingsRow(title: WorkAlertsCopy.title) { Toggle("", isOn: .constant(true)).toggleStyle(SmallSwitchStyle()) }
             }

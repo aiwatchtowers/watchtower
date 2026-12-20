@@ -22,6 +22,10 @@ final class NotificationSettingsCenter {
 
     private let store: ReplicaStore
     private var reading: AnyObject?
+    /// Starts watching the `notification_settings-tower` record (`NotificationSettingsReader.observe`); a test fakes it.
+    var observeRecord: (
+        _ onError: @escaping @MainActor () -> Void, _ onChange: @escaping @MainActor (NotificationsState?) -> Void
+    ) -> AnyObject
     private var observation: ResilientObservation?
 
     /// `now` is the outbox's clock: it stamps the rows the model times.
@@ -32,6 +36,9 @@ final class NotificationSettingsCenter {
         sleep: @escaping @Sendable (Duration) async throws -> Void
     ) {
         self.store = store
+        observeRecord = { onError, onChange in
+            NotificationSettingsReader(store: store).observe(onError: onError, onChange: onChange)
+        }
         var name: @MainActor () -> String = { "" }
         let link = Self.link(
             send: { id, params in
@@ -83,9 +90,17 @@ final class NotificationSettingsCenter {
     }
 
     /// The record reaches the model from the first time a screen asks for it until the session ends.
+    /// An observation that failed is dropped, so the next screen to ask starts a new one.
     func startReading() {
         guard reading == nil else { return }
-        reading = NotificationSettingsReader(store: store).observe { [weak model] in model?.apply(record: $0) }
+        // A failure can come before `observeRecord` returns: that token is dead and is not kept.
+        var failed = false
+        let onError: @MainActor () -> Void = { [weak self] in
+            failed = true
+            self?.reading = nil
+        }
+        let token = observeRecord(onError) { [weak model] in model?.apply(record: $0) }
+        if !failed { reading = token }
     }
 
     /// Observes the outbox's `notifications_act` rows for the session's lifetime.

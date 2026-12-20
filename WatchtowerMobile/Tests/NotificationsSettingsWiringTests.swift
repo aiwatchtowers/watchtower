@@ -52,8 +52,9 @@ final class NotificationsSettingsWiringTests: XCTestCase {
         XCTAssertEqual(screen.sendTo.value, "When away from Mac")
         XCTAssertEqual(screen.categories.first?.value, "5 of 7", "the last known values still show")
         XCTAssertEqual(screen.categories.map(\.title), [
-            "Agents & Workbench", "Meetings", "Briefing & Decisions", "Automations", "Targets", "Account & System"
-        ])
+            "Agents & Workbench", "Meetings", "Briefing & Decisions", "Automations", "Account & System"
+        ], "Targets has no kind the iPhone can get")
+        XCTAssertEqual(screen.categories.last?.value, "Off", "counted over the iPhone kinds only")
         center.edit(NotificationsSettingsRowID.pause) { $0.setPauseAll(true) }
         XCTAssertFalse(center.model.pauseAllOn, "nothing changes offline")
         let meetings = NotificationsCategoryScreen(model: center.model, category: "meetings", lastEdited: nil)
@@ -107,10 +108,9 @@ final class NotificationsSettingsWiringTests: XCTestCase {
         XCTAssertEqual(NotificationsCategoryScreen.header, "Send to iPhone")
         XCTAssertEqual(before.footer, "Where these show on the Mac is set in Watchtower on the Mac.")
         XCTAssertEqual(before.kinds.map(\.title), [
-            "Meeting reminder", "Meeting ended — still recording", "Call audio silent", "Transcript ready / failed",
-            "Voices to label"
-        ])
-        XCTAssertEqual(before.kinds.first { $0.id == "kind:meeting.call_audio_silent" }?.enabled, false, "Mac only")
+            "Meeting reminder", "Meeting ended — still recording", "Transcript ready / failed", "Voices to label"
+        ], "the Mac-only Call audio silent is not listed")
+        XCTAssertTrue(before.kinds.allSatisfy(\.enabled))
 
         center.edit(NotificationsSettingsRowID.kind("meeting.reminder")) { $0.setPhone(kindID: "meeting.reminder", on: true) }
         XCTAssertEqual(
@@ -164,6 +164,38 @@ final class NotificationsSettingsWiringTests: XCTestCase {
                        "This iPhone is not allowed to change notification settings")
         XCTAssertNil(main.pause.error)
         try await poll({ self.queued(session) == nil }, "the failed row dismissed")
+    }
+
+    /// A failed record observation is dropped, so the next screen to open starts a new one, whose record arrives.
+    func testTheRecordObservationRestartsAfterAnError() throws {
+        let session = try makeSession()
+        let center = session.notificationSettings
+        var starts: [(onError: @MainActor () -> Void, onChange: @MainActor (NotificationsState?) -> Void)] = []
+        center.observeRecord = { onError, onChange in
+            starts.append((onError, onChange))
+            return NSObject()
+        }
+        center.startReading()
+        center.startReading()
+        XCTAssertEqual(starts.count, 1, "one observation while it runs")
+        starts[0].onError()
+        XCTAssertNil(center.model.record)
+        center.startReading()
+        XCTAssertEqual(starts.count, 2, "the next screen starts a new one")
+        starts[1].onChange(DemoSeed.notificationSettings())
+        XCTAssertEqual(center.model.record, DemoSeed.notificationSettings())
+
+        // A failure before the start returns leaves nothing kept either.
+        let fresh = try makeSession().notificationSettings
+        var calls = 0
+        fresh.observeRecord = { onError, _ in
+            calls += 1
+            onError()
+            return NSObject()
+        }
+        fresh.startReading()
+        fresh.startReading()
+        XCTAssertEqual(calls, 2)
     }
 
     func testWorkbenchOnlyDisablesNonAgentSwitchesWithFooter() {

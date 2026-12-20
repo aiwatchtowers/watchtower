@@ -20,8 +20,12 @@ public final class NotificationSettingsReader {
         self.report = report ?? { notificationSettingsLogger.error("\($0, privacy: .public)") }
     }
 
-    /// Calls `onChange` with the current record, then with each later one, until the returned token is released.
-    public func observe(onChange: @escaping @MainActor (NotificationsState?) -> Void) -> AnyObject {
+    /// Calls `onChange` with the current record, then with each later one, until the returned token is released. An
+    /// observation that fails stops for good: it is reported, then `onError` tells the caller, which may start a new one.
+    public func observe(
+        onError: @escaping @MainActor () -> Void = {},
+        onChange: @escaping @MainActor (NotificationsState?) -> Void
+    ) -> AnyObject {
         let (store, report) = (store, report)
         let failures = FailureLog(report: report)
         let observation = ValueObservation.tracking(regions: [ReplicaStore.kindVersionsRegion]) { db -> Read in
@@ -38,7 +42,10 @@ public final class NotificationSettingsReader {
         .removeDuplicates()
         let cancellable = observation.start(
             in: store.reader, scheduling: .immediate,
-            onError: { report("watching notification_settings stopped: \($0)") },
+            onError: { error in
+                report("watching notification_settings stopped: \(error)")
+                MainActor.assumeIsolated { onError() }
+            },
             onChange: { read in
                 if case let .record(state) = read { onChange(state) }
             }

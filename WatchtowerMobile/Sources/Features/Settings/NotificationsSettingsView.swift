@@ -125,7 +125,9 @@ struct NotificationsSettingsScreen: Equatable {
             value: model.shown == nil ? nil : model.phoneModeTitle, enabled: editable,
             error: error(NotificationsSettingsRowID.sendTo))
         sharedFooter = model.sharedFooter
-        categories = model.categoryRows.map {
+        // A category with no kind the iPhone can get has nothing to switch here.
+        let phoneCategories = Set(model.shown?.kinds.filter(\.phoneCapable).map(\.category) ?? [])
+        categories = model.categoryRows.filter { phoneCategories.contains($0.id) }.map {
             let id = NotificationsSettingsRowID.category($0.id)
             return NotificationsRow(id: id, title: $0.title, value: $0.value, enabled: true, error: error(id))
         }

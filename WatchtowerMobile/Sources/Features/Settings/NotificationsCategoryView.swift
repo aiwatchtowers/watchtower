@@ -1,7 +1,8 @@
 import SwiftUI
 import WatchtowerKit
 
-/// One category of Settings → Notifications: an iPhone switch per kind. Mac delivery is set on the Mac.
+/// One category of Settings → Notifications: an iPhone switch per kind the iPhone can get. Mac delivery is set on the
+/// Mac.
 struct NotificationsCategoryView: View {
     let category: String
 
@@ -45,7 +46,9 @@ struct NotificationsCategoryScreen: Equatable {
     @MainActor
     init(model: NotificationSettingsModel, category: String, lastEdited: String?) {
         title = model.shown?.categories.first { $0.id == category }?.title ?? ""
-        kinds = model.kinds(in: category).map {
+        // Only what the iPhone can get: a Mac-only kind is set on the Mac.
+        let phoneKinds = Set(model.shown?.kinds.filter(\.phoneCapable).map(\.id) ?? [])
+        kinds = model.kinds(in: category).filter { phoneKinds.contains($0.id) }.map {
             let id = NotificationsSettingsRowID.kind($0.id)
             return NotificationsRow(
                 id: id, title: $0.title, caption: $0.caption.isEmpty ? nil : $0.caption, isOn: $0.on, enabled: $0.enabled,
