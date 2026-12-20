@@ -160,6 +160,9 @@ final class BottomUpPlace {
         fileprivate(set) var count = 0
     }
 
+    /// After a scroll step, a layout change or a jump. It runs on every step, so it may only note the time.
+    var onChange: (() -> Void)?
+
     let returns = Returns()
     private var awaited: String?
 
@@ -243,12 +246,29 @@ final class BottomUpPlace {
         return distance(frame, from: offset) / viewHeight
     }
 
+    /// The named row at the top of the view and how many points of it are above the view; only names in `names` count:
+    /// macOS 26 keeps hidden rows of the previous conversation that still report frames. With no such row in view (a
+    /// footer item fills it) it is the nearest one above, hidden by its whole height.
+    func topmost(among names: Set<String>) -> (name: String, hidden: CGFloat)? {
+        guard viewHeight > 0, let offset else { return nil }
+        let top = offset + viewHeight
+        let rows = named.compactMap { name, id in names.contains(name) ? frames[id].map { (name: name, frame: $0) } : nil }
+        let inView = rows.filter { $0.frame.minY < top && $0.frame.maxY > offset }
+        if let row = inView.max(by: { $0.frame.minY < $1.frame.minY }) {
+            return (row.name, max(0, row.frame.maxY - top))
+        }
+        return rows.filter { $0.frame.minY >= top }
+            .min { $0.frame.minY < $1.frame.minY }
+            .map { ($0.name, $0.frame.height) }
+    }
+
     func itemMoved(_ id: UUID, to frame: CGRect) {
         if pass == nil { openPass() }
         frames[id] = frame
         layOutAgainSoon(for: frame)
         checkReturn()
         follow(id)
+        onChange?()
     }
 
     private func placeNow(at offset: CGFloat) -> Place {
@@ -296,6 +316,7 @@ final class BottomUpPlace {
         pass = nil
         if moved { showOffset() }
         rest()
+        onChange?()
         let work = afterPass
         afterPass = nil
         work?()
@@ -437,6 +458,8 @@ final class BottomUpPlace {
             landAtEnd()
             if isScrolledByReader { putStartRight() } else { layOutAgain() }
             rest()
+            // The steps of a jump do not count as scrolling, and it may have ended with no layout change.
+            onChange?()
         }
     }
 
@@ -477,6 +500,7 @@ final class BottomUpPlace {
     private func scrolled() {
         if let offset, offset > 1, Date() > landsBy { isScrolled = true }
         rest()
+        onChange?()
     }
 
     /// At the newest end, however the feed got there, it is soon at rest. Not at once: rows laid out for this place may

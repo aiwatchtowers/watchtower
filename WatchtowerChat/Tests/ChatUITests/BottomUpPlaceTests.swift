@@ -22,10 +22,13 @@ final class BottomUpPlaceTests: XCTestCase {
     private let id = UUID()
     private let id2 = UUID()
     private var window: NSWindow?
+    /// The place holds its scroll view weakly.
+    private var scrollView: NSScrollView?
 
     override func tearDown() {
         window?.close()
         window = nil
+        scrollView = nil
         super.tearDown()
     }
 
@@ -323,6 +326,71 @@ final class BottomUpPlaceTests: XCTestCase {
         XCTAssertEqual(laidOutAt, 481)
         XCTAssertEqual(place.offset, 480)
         XCTAssertEqual(place.shifted, 0)
+    }
+
+    /// Rows of 100 pt, "row0" the newest, above a footer, and a view of 300 pt that starts `offset` from the end.
+    private func openRows(_ count: Int, footer: CGFloat = 0, offset: CGFloat) -> BottomUpPlace {
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 100, height: 300))
+        scroll.documentView = Document(frame: NSRect(x: 0, y: 0, width: 100, height: 3_000))
+        scrollView = scroll
+        let place = BottomUpPlace()
+        place.scroll = scroll
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: offset))
+        if footer > 0 { place.itemAppeared(UUID(), frame: CGRect(x: 0, y: 0, width: 100, height: footer)) }
+        for index in 0..<count {
+            let frame = CGRect(x: 0, y: footer + CGFloat(index) * 100, width: 100, height: 100)
+            place.itemAppeared(UUID(), frame: frame, name: "row\(index)")
+        }
+        return place
+    }
+
+    func testTheTopmostRowAndItsHiddenPart() throws {
+        // The view's top is 360 pt from the end, inside the row from 300 to 400.
+        let place = openRows(6, offset: 60)
+        let topmost = try XCTUnwrap(place.topmost(among: ["row0", "row1", "row2", "row3", "row4", "row5"]))
+        XCTAssertEqual(topmost.name, "row3")
+        XCTAssertEqual(topmost.hidden, 40)
+    }
+
+    /// macOS 26 keeps hidden rows of the previous conversation that still report frames.
+    func testARowOfThePreviousChatIsNotTheTopmost() throws {
+        let place = openRows(3, offset: 0)
+        place.itemAppeared(UUID(), frame: CGRect(x: 0, y: 250, width: 100, height: 100), name: "previous")
+        let topmost = try XCTUnwrap(place.topmost(among: ["row0", "row1", "row2"]))
+        XCTAssertEqual(topmost.name, "row2")
+        XCTAssertEqual(topmost.hidden, 0)
+        XCTAssertNil(place.topmost(among: []))
+    }
+
+    func testAFooterItemThatFillsTheViewGivesTheEndOfTheNewestRow() throws {
+        let place = openRows(3, footer: 500, offset: 100)
+        let topmost = try XCTUnwrap(place.topmost(among: ["row0", "row1", "row2"]))
+        XCTAssertEqual(topmost.name, "row0")
+        XCTAssertEqual(topmost.hidden, 100)
+    }
+
+    func testAScrollAndALayoutChangeAreReported() {
+        let (place, _) = open()
+        var changes = 0
+        place.onChange = { changes += 1 }
+        place.scroll?.contentView.scroll(to: NSPoint(x: 0, y: 490))
+        XCTAssertEqual(changes, 1, "a scroll")
+        place.itemMoved(id, to: frame(520))
+        XCTAssertEqual(changes, 2, "a row moved")
+        turn()
+        XCTAssertGreaterThan(changes, 2, "the end of the pass")
+    }
+
+    /// A jump's own steps are not the reader's scrolling, so its end has to say that the feed is somewhere else.
+    func testTheEndOfAJumpIsReported() {
+        let (place, _) = open()
+        var changes = 0
+        place.onChange = { changes += 1 }
+        place.willJump(toEnd: true)
+        place.scroll?.contentView.scroll(to: .zero)
+        XCTAssertEqual(changes, 0)
+        turn()
+        XCTAssertGreaterThan(changes, 0)
     }
 }
 #endif

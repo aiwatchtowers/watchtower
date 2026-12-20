@@ -44,7 +44,7 @@ enum ChatUIFixtures {
     }
 }
 
-/// A hand-driven clock for `ChatReadingPlaceStore`: work runs when a test advances time, never by itself.
+/// A hand-driven clock for the reading places: work runs when a test advances time, never by itself.
 @MainActor
 final class ManualSchedule {
     private struct Job {
@@ -54,6 +54,8 @@ final class ManualSchedule {
     }
 
     private var now: TimeInterval = 0
+    /// The same time, for code that also asks for the date.
+    var date: Date { Date(timeIntervalSince1970: now) }
     private var nextID = 0
     private var jobs: [Job] = []
 

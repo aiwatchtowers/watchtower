@@ -1,0 +1,368 @@
+import XCTest
+@testable import ChatUI
+
+@MainActor
+final class ChatReadingPlaceKeeperTests: XCTestCase {
+    private typealias Reading = ChatReadingPlaceKeeper.Reading
+
+    /// What a feed would measure now, and how often it was asked.
+    private final class Feed {
+        var reading: Reading?
+        var reads = 0
+        init(_ item: String) { reading = Reading(item: item, hidden: 10, newest: "m9", atEnd: false) }
+    }
+
+    private var suite = ""
+    private var defaults = UserDefaults.standard
+    private var clock = ManualSchedule()
+    private let key = "chat:1"
+
+    override func setUp() {
+        super.setUp()
+        suite = UUID().uuidString
+        defaults = UserDefaults(suiteName: suite) ?? .standard
+        clock = ManualSchedule()
+    }
+
+    override func tearDown() {
+        defaults.removePersistentDomain(forName: suite)
+        super.tearDown()
+    }
+
+    private func makeStore() -> ChatReadingPlaceStore {
+        ChatReadingPlaceStore(defaults: defaults, scope: "ws", schedule: clock.schedule)
+    }
+
+    private func makeKeeper(_ feed: Feed) -> ChatReadingPlaceKeeper {
+        ChatReadingPlaceKeeper(schedule: clock.schedule, now: { [clock] in clock.date }, read: {
+            feed.reads += 1
+            return feed.reading
+        })
+    }
+
+    /// A keeper that shows the chat, over a store with the record "old".
+    private func openOverOldRecord(_ feed: Feed) -> (ChatReadingPlaceKeeper, ChatReadingPlaceStore) {
+        let store = makeStore()
+        store.keep(ChatReadingPlaceRecord(item: "old", hidden: 0, newest: "old", atEnd: false, savedAt: clock.date), for: key)
+        let keeper = makeKeeper(feed)
+        keeper.show(ChatReadingPlace(key: key, store: store))
+        return (keeper, store)
+    }
+
+    private func capture(_ keeper: ChatReadingPlaceKeeper) {
+        keeper.changed()
+        clock.advance(ChatReadingPlaceKeeper.quiet)
+    }
+
+    func testAPlaceIsReadOnceAfterTheFeedIsQuiet() {
+        let feed = Feed("m1")
+        let store = makeStore()
+        let keeper = makeKeeper(feed)
+        keeper.show(ChatReadingPlace(key: key, store: store))
+        for _ in 0..<100 {
+            keeper.changed()
+            clock.advance(0.01)
+        }
+        XCTAssertEqual(feed.reads, 0)
+        clock.advance(0.3)
+        XCTAssertEqual(feed.reads, 1)
+        let record = store.record(for: key)
+        XCTAssertEqual(record?.item, "m1")
+        XCTAssertEqual(record?.hidden, 10)
+        XCTAssertEqual(record?.newest, "m9")
+        XCTAssertEqual(record?.atEnd, false)
+        XCTAssertEqual(record?.savedAt, clock.date)
+        clock.advance(5)
+        XCTAssertEqual(feed.reads, 1)
+    }
+
+    /// One timer looks at the time of the last change: a scroll step neither cancels nor schedules.
+    func testAScrollStepDoesNotTouchTheTimer() {
+        var timers = 0
+        var cancels = 0
+        let schedule: ChatPlaceSchedule = { [clock] seconds, work in
+            timers += 1
+            let cancel = clock.schedule(seconds, work)
+            return {
+                cancels += 1
+                cancel()
+            }
+        }
+        let keeper = ChatReadingPlaceKeeper(schedule: schedule, now: { [clock] in clock.date }, read: { nil })
+        keeper.show(ChatReadingPlace(key: key, store: makeStore()))
+        for _ in 0..<20 {
+            keeper.changed()
+            clock.advance(0.01)
+        }
+        XCTAssertEqual(timers, 1)
+        XCTAssertEqual(cancels, 0)
+    }
+
+    /// The clock was set back by an hour: that is not an hour of waiting.
+    func testAClockSetBackDoesNotHoldTheCapture() {
+        let feed = Feed("m1")
+        var back: TimeInterval = 0
+        let store = makeStore()
+        let keeper = ChatReadingPlaceKeeper(
+            schedule: clock.schedule, now: { [clock] in clock.date.addingTimeInterval(-back) }, read: { feed.reading }
+        )
+        keeper.show(ChatReadingPlace(key: key, store: store))
+        keeper.changed()
+        back = 3_600
+        clock.advance(0.3)
+        XCTAssertEqual(store.record(for: key)?.item, "m1")
+    }
+
+    func testNothingIsKeptOutOfSight() {
+        let feed = Feed("m1")
+        let (keeper, store) = openOverOldRecord(feed)
+        keeper.isInSight = false
+        keeper.changed()
+        clock.advance(1)
+        XCTAssertEqual(feed.reads, 0)
+        XCTAssertEqual(store.record(for: key)?.item, "old")
+    }
+
+    func testGoingOutOfSightWritesTheLastCaptureAndDropsThePendingOne() {
+        let feed = Feed("m1")
+        let (keeper, _) = openOverOldRecord(feed)
+        capture(keeper)
+        feed.reading?.item = "m2"
+        keeper.changed()
+        keeper.isInSight = false
+        XCTAssertEqual(makeStore().record(for: key)?.item, "m1")
+        keeper.isInSight = true
+        clock.advance(1)
+        XCTAssertEqual(feed.reads, 1)
+    }
+
+    func testNothingIsKeptDuringARestore() {
+        let feed = Feed("m1")
+        let (keeper, store) = openOverOldRecord(feed)
+        keeper.changed()
+        keeper.hold = .restoring
+        keeper.changed()
+        clock.advance(1)
+        XCTAssertEqual(feed.reads, 0)
+        keeper.hold = .none
+        clock.advance(1)
+        XCTAssertEqual(feed.reads, 0)
+        capture(keeper)
+        XCTAssertEqual(feed.reads, 1)
+        XCTAssertEqual(store.record(for: key)?.item, "m1")
+    }
+
+    func testAnUnfinishedRestoreKeepsTheOldRecord() {
+        let feed = Feed("m1")
+        let (keeper, store) = openOverOldRecord(feed)
+        keeper.hold = .unfinished
+        keeper.changed()
+        clock.advance(1)
+        XCTAssertEqual(feed.reads, 0)
+        XCTAssertEqual(store.record(for: key)?.item, "old")
+        keeper.readerActed()
+        XCTAssertEqual(keeper.hold, .none)
+        clock.advance(0.3)
+        XCTAssertEqual(store.record(for: key)?.item, "m1")
+    }
+
+    /// The host ends a restore the reader interrupts, and says whether it was finished.
+    func testTheReaderDoesNotEndARestoreUnderWay() {
+        let feed = Feed("m1")
+        let (keeper, _) = openOverOldRecord(feed)
+        keeper.hold = .restoring
+        keeper.readerActed()
+        clock.advance(1)
+        XCTAssertEqual(keeper.hold, .restoring)
+        XCTAssertEqual(feed.reads, 0)
+    }
+
+    func testFifteenSecondsAtTheEndInSightReplaceTheRecord() {
+        let feed = Feed("m1")
+        let (keeper, store) = openOverOldRecord(feed)
+        keeper.hold = .unfinished
+        keeper.atEndChanged(true)
+        clock.advance(14.9)
+        XCTAssertEqual(store.record(for: key)?.item, "old")
+        clock.advance(0.1)
+        XCTAssertEqual(store.record(for: key)?.item, "m1")
+        XCTAssertEqual(keeper.hold, .none)
+    }
+
+    /// The feed was at its end before the restore gave up: nobody says so again.
+    func testTheFifteenSecondsStartWhenTheRestoreEndsUnfinished() {
+        let feed = Feed("m1")
+        let (keeper, store) = openOverOldRecord(feed)
+        keeper.atEndChanged(true)
+        keeper.hold = .restoring
+        clock.advance(3)
+        keeper.hold = .unfinished
+        clock.advance(14.5)
+        XCTAssertEqual(store.record(for: key)?.item, "old")
+        clock.advance(0.5)
+        XCTAssertEqual(store.record(for: key)?.item, "m1")
+    }
+
+    /// An answer is being written as the 15 s end: the place is still read from a feed that is still.
+    func testTheFifteenSecondsEndInAQuietFeedToo() {
+        let feed = Feed("m1")
+        let (keeper, _) = openOverOldRecord(feed)
+        keeper.hold = .unfinished
+        keeper.atEndChanged(true)
+        clock.advance(14.75)
+        keeper.changed()
+        clock.advance(0.25)
+        XCTAssertEqual(feed.reads, 0)
+        clock.advance(0.1)
+        XCTAssertEqual(feed.reads, 1)
+    }
+
+    func testTheFifteenSecondsMustBeInARow() {
+        let breaks: [(String, (ChatReadingPlaceKeeper) -> Void, (ChatReadingPlaceKeeper) -> Void)] = [
+            ("out of sight", { $0.isInSight = false }, { $0.isInSight = true }),
+            ("away from the end", { $0.atEndChanged(false) }, { $0.atEndChanged(true) })
+        ]
+        for (name, leave, comeBack) in breaks {
+            let feed = Feed("m1")
+            let (keeper, store) = openOverOldRecord(feed)
+            keeper.hold = .unfinished
+            keeper.atEndChanged(true)
+            clock.advance(10)
+            leave(keeper)
+            clock.advance(10)
+            XCTAssertEqual(store.record(for: key)?.item, "old", name)
+            comeBack(keeper)
+            clock.advance(14.5)
+            XCTAssertEqual(store.record(for: key)?.item, "old", name)
+            clock.advance(0.5)
+            XCTAssertEqual(store.record(for: key)?.item, "m1", name)
+        }
+    }
+
+    func testLeavingBeforeTheQuietTimeKeepsTheLastCapture() {
+        let feed = Feed("m1")
+        let (keeper, _) = openOverOldRecord(feed)
+        capture(keeper)
+        feed.reading?.item = "m2"
+        keeper.changed()
+        clock.advance(0.1)
+        keeper.leave()
+        XCTAssertEqual(feed.reads, 1)
+        XCTAssertEqual(makeStore().record(for: key)?.item, "m1")
+        // The frames may be another chat's by now.
+        keeper.changed()
+        clock.advance(1)
+        XCTAssertEqual(feed.reads, 1)
+    }
+
+    func testACrashLosesAtMostTwoSeconds() {
+        let feed = Feed("m1")
+        let store = makeStore()
+        let keeper = makeKeeper(feed)
+        keeper.show(ChatReadingPlace(key: key, store: store))
+        capture(keeper)
+        clock.advance(2.7)
+        feed.reading?.item = "m2"
+        capture(keeper)
+        XCTAssertEqual(store.record(for: key)?.item, "m2")
+        clock.advance(1)
+        XCTAssertEqual(makeStore().record(for: key)?.item, "m1")
+    }
+
+    func testAQuickSwitchStoresNothingUnderTheWrongKey() {
+        for changesAfterTheReturn in [false, true] {
+            let feed = Feed("m1")
+            let (keeper, store) = openOverOldRecord(feed)
+            keeper.changed()
+            clock.advance(0.1)
+            keeper.show(ChatReadingPlace(key: "chat:2", store: store))
+            clock.advance(0.1)
+            keeper.show(ChatReadingPlace(key: key, store: store))
+            if changesAfterTheReturn { keeper.changed() }
+            clock.advance(1)
+            XCTAssertNil(store.record(for: "chat:2"))
+            XCTAssertEqual(store.record(for: key)?.item, changesAfterTheReturn ? "m1" : "old")
+        }
+    }
+
+    func testAnotherChatWritesTheOldOneAndStartsWithNoHold() {
+        let feed = Feed("m1")
+        let (keeper, store) = openOverOldRecord(feed)
+        capture(keeper)
+        keeper.hold = .unfinished
+        keeper.show(ChatReadingPlace(key: "chat:2", store: store))
+        XCTAssertEqual(makeStore().record(for: key)?.item, "m1")
+        XCTAssertEqual(keeper.hold, .none)
+    }
+
+    /// SwiftUI may hand the same chat over again at any update.
+    func testShowingTheSameChatAgainChangesNothing() {
+        let feed = Feed("m1")
+        let (keeper, store) = openOverOldRecord(feed)
+        keeper.changed()
+        keeper.show(ChatReadingPlace(key: key, store: store))
+        clock.advance(0.3)
+        XCTAssertEqual(store.record(for: key)?.item, "m1")
+        keeper.hold = .unfinished
+        keeper.show(ChatReadingPlace(key: key, store: store))
+        XCTAssertEqual(keeper.hold, .unfinished)
+    }
+
+    func testOneChatInTwoFeedsKeepsTheLastChange() {
+        let store = makeStore()
+        let first = Feed("m1")
+        let second = Feed("m2")
+        let window = makeKeeper(first)
+        let panel = makeKeeper(second)
+        window.show(ChatReadingPlace(key: key, store: store))
+        panel.show(ChatReadingPlace(key: key, store: store))
+        capture(window)
+        capture(panel)
+        window.leave()
+        XCTAssertEqual(store.record(for: key)?.item, "m2")
+        XCTAssertEqual(makeStore().record(for: key)?.item, "m2")
+    }
+
+    /// A new message is laid out in both feeds; the one whose reader did not move must not take the place back.
+    func testAFeedWhosePlaceDidNotChangeLeavesTheOtherFeedsRecord() {
+        let store = makeStore()
+        let first = Feed("m1")
+        let second = Feed("m2")
+        let window = makeKeeper(first)
+        let panel = makeKeeper(second)
+        window.show(ChatReadingPlace(key: key, store: store))
+        panel.show(ChatReadingPlace(key: key, store: store))
+        capture(window)
+        capture(panel)
+        first.reading?.newest = "m10"
+        capture(window)
+        XCTAssertEqual(store.record(for: key)?.item, "m2")
+        second.reading?.newest = "m10"
+        capture(panel)
+        XCTAssertEqual(store.record(for: key)?.newest, "m10", "its own record follows the newest row")
+        first.reading?.hidden = 40
+        capture(window)
+        XCTAssertEqual(store.record(for: key)?.item, "m1")
+    }
+
+    func testNoPlaceMeansNoReading() {
+        let feed = Feed("m1")
+        let keeper = makeKeeper(feed)
+        keeper.show(nil)
+        keeper.changed()
+        keeper.readerActed()
+        keeper.hold = .unfinished
+        keeper.atEndChanged(true)
+        clock.advance(20)
+        XCTAssertEqual(feed.reads, 0)
+    }
+
+    func testAFeedWithNothingToReadKeepsTheOldRecord() {
+        let feed = Feed("m1")
+        feed.reading = nil
+        let (keeper, store) = openOverOldRecord(feed)
+        capture(keeper)
+        XCTAssertEqual(feed.reads, 1)
+        XCTAssertEqual(store.record(for: key)?.item, "old")
+    }
+}
