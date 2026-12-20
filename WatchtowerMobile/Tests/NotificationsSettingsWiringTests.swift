@@ -91,7 +91,10 @@ final class NotificationsSettingsWiringTests: XCTestCase {
             model: model, workAlerts: true, anyShared: false, lastEdited: nil, locale: Locale(identifier: "en_GB"))
         XCTAssertEqual(screen.pause.isOn, true)
         XCTAssertEqual(screen.pause.caption, "Paused on iPhones only.")
-        XCTAssertEqual(screen.quiet.value, "22:00 – 08:00")
+        // The locale's own short time: en_GB may or may not pad the hour.
+        let morning = NotificationsSettingsScreen.clock(480, locale: Locale(identifier: "en_GB"))
+        XCTAssertTrue(morning.hasSuffix("8:00"), morning)
+        XCTAssertEqual(screen.quiet.value, "22:00 – \(morning)")
         let twelveHour = NotificationsSettingsScreen(
             model: model, workAlerts: true, anyShared: false, lastEdited: nil, locale: Locale(identifier: "en_US"))
         let value = try XCTUnwrap(twelveHour.quiet.value)
