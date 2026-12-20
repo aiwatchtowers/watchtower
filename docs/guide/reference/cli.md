@@ -120,6 +120,7 @@ This keeps an agent that was talked into running such a command from going ahead
 | `watchtower workbench folder automations --workbench <id> --folder <name> [--set git\|local] [--untrack]` | Whether a folder's recipes go to git or stay [only on this Mac](../features/workbench/folders.md#keep-automations-out-of-git); `--untrack` stages their removal from git and commits nothing. A coding agent's shell can only read it |
 | `watchtower integrate claude-code\|codex\|status\|remove` | Wire Watchtower into [Claude Code or Codex](../features/claude-code-integration.md) |
 | `watchtower mcp` | Run the MCP server over stdio |
+| `watchtower mcp --targets` | The MCP server for an agent that [manages your targets](../features/claude-code-integration.md#let-your-agent-organise-your-targets): read tools plus target changes that wait for your **Approve**; runs alone (no other mode flag) |
 | `watchtower mcp --connect <service>` | The [connect assistant](../features/connect-with-an-agent.md)'s tools for one service; runs only inside a connect run the app started, and alone (no other `mcp` flag) |
 | `watchtower tools` | Call the read-only data tools from the console |
 | `watchtower agents enable\|disable\|scan\|stats\|history\|report` | [Agent analytics](../features/agent-analytics.md) |

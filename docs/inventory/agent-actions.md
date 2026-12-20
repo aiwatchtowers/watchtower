@@ -1,6 +1,6 @@
 # Agent Actions — Behavior Inventory
 
-**Module:** `internal/tools/`, `internal/auditlog/` (READ-02), `internal/db/agent_actions.go`, `internal/mcp/actions.go` (chat mode), `cmd/actions.go`, `cmd/mcp.go` (`--chat`), `internal/chat/gate.go` (session-applied rows, #737), `WatchtowerDesktop/Sources/WatchtowerCore/Services/Actions/`
+**Module:** `internal/tools/`, `internal/auditlog/` (READ-02), `internal/db/agent_actions.go`, `internal/mcp/actions.go` (chat mode), `cmd/actions.go`, `cmd/mcp.go` (`--chat`, `--targets`), `internal/chat/gate.go` (session-applied rows, #737), `WatchtowerDesktop/Sources/WatchtowerCore/Services/Actions/`
 **Spec:** `docs/superpowers/specs/2026-09-04-agent-actions-design.md`
 **Last full audit:** 2026-09-04
 
@@ -91,6 +91,8 @@ In code (`Registry.resolveTrust` → `resolveAutomationTrust`), first match wins
 
 **Chat-only reads (2026-10-16, Automations P3):** `draft_automation` is a read tool on the chat connection (surfaces `main` and `automation_editor`, not in `tools.ReadTools()`, so not in the shared list): it dry-runs a draft in memory and writes no row of any table, even for a script that calls `llm`, a write tool, `state.set` and `output.inbox`. The guard runs it from its own `chatOnlyReadGuardCalls()` list with a fake generator, measuring `guardTables` plus the five automation tables plus `agent_actions`, and asserts the dry run succeeded and the generator was called (so it cannot degenerate into measuring a parse error). Its editor draft cache (`<workspace>/automation-drafts/<conversation id>.jsonl`, written only on `automation_editor` with a conversation id) is a file beside the database, not a table — a UI cache of the tool's result, not a store of record.
 
+**Targets mode (2026-12-20, ask #1308):** `watchtower mcp --targets` (AGENT-08) skips `SetReadOnly` the same way; the same `readOnlyGuardCalls` list plus `get_action` leaves `guardTables` and `agent_actions` unchanged on a `--targets` connection (`TestAgent06_TargetsModeReadToolsDoNotWrite`, writable asserted first).
+
 **Test guards:** `internal/mcp/actions_test.go` `TestAgent06_ChatModeReadToolsDoNotWrite` (asserts the connection really is writable first, so the guard cannot degenerate into re-measuring `query_only`; since P3 it also runs `chatOnlyReadGuardCalls`); `internal/automations/authoring/draft_test.go` `TestDraftAutomation_WritesNothing`; the call list is shared with `TestNoToolMutatesDatabase` via `readOnlyGuardCalls` so a tool can never be covered by one guard and missed by the other.
 
 **Locked since:** 2026-09-04
@@ -132,6 +134,18 @@ The window is not an ask and touches no session; there is no CLI, MCP or file pa
 
 **Locked since:** 2026-10-14
 
+## AGENT-08 — `mcp --targets` writes only personal target proposals
+
+**Status:** Enforced (owner approval ask #1308; spec `docs/superpowers/specs/2026-12-20-personal-target-hierarchy-design.md`)
+
+**Observable:** `watchtower mcp --targets` writes only `agent_actions` rows of the three AlwaysAsk tools (ask #1308): `create_personal_targets`, `update_personal_target` and `delete_personal_target`. Like `--chat` it skips `SetReadOnly` and takes the owner-write busy timeout, so the registry can record proposals; nothing else on the connection writes. It mounts exactly the plain `watchtower mcp` read tools, those three tools and `get_action` — no other write tool, no chat-only read, no workbench tool. The three tools are on the `targets` surface only, are `AlwaysAsk` and have no trust place (`SetTrust` refuses the surface), so every proposal is a pending row the owner approves (AGENT-07); none writes a target on propose. Each server process binds its proposals `Surface: "targets"`, `ContextType: "mcp_targets"`, `ContextID: <a random UUID made at start>`, no conversation: one process is one Approve all group, and a restarted agent starts a new one. The MCP client's `initialize` `clientInfo.name` is stored, clipped to 40 characters, as the args' `"client"` (overwriting any value the agent sent) for the card's group header — display only, never part of a key or a check. `--targets` runs alone: next to `--chat`, `--workbench`, any chat binding flag (`--surface`, `--conversation`, `--turn`, `--turn-file`, `--context-*`, `--chat-*`), `--agent` or an automation flag it is refused before the database is touched, and `--connect` refuses it. `integrate claude-code` registers it as `watchtower-targets` beside the plain `watchtower` server; `integrate remove` takes both out. Plain `watchtower mcp` is unchanged (DEV-01).
+
+**Why locked:** This is the one path by which an outside coding agent can change the owner's own targets. Anything more on it — a write tool from another surface, a chat binding, trust that applies a call inline — would let an agent reshape the owner's targets without the owner seeing each change, the anti-goal of the spec.
+
+**Test guards:** `cmd/mcp_targets_test.go` `TestMCP_TargetsModeMountsExactSet` (the mounted set equals plain mode's ∪ the three tools ∪ `get_action`), `TestMCP_TargetsFlagRefusedWith` (every mode flag, and `--connect`), `TestMCP_TargetsModeBindsOneConnectionPerServer` (two servers, two UUID context ids, `mcp_targets`, pending, the client name stored, no target written), `TestIntegrateClaudeCode_RegistersTargetsServer`; `internal/mcp/actions_test.go` `TestAgent06_TargetsModeReadToolsDoNotWrite` (AGENT-06 on a `--targets` connection, writable asserted first), `TestTargetsMode_StoresTheInitializeClientName`; `cmd/actions_registry_test.go` `pinTargetsSurface`; `internal/tools/personal_targets_test.go` `TestPersonalTargets_AreAlwaysAskOnTheTargetsSurfaceOnly`, `TestPersonalTargets_SetTrustRefusesTheTargetsSurface`.
+
+**Locked since:** 2026-12-20
+
 ## READ-01 — Company-data reads are budgeted
 
 **Status:** Enforced
@@ -158,6 +172,7 @@ The window is not an ask and touches no session; there is no CLI, MCP or file pa
 
 ## Changelog
 
+- 2026-12-20 (personal target hierarchy, spec `docs/superpowers/specs/2026-12-20-personal-target-hierarchy-design.md`, **owner approval ask #1308**): extension only, no guard relaxed or renamed. New **AGENT-08**: `watchtower mcp --targets` writes only `agent_actions` rows of the three AlwaysAsk personal target tools, mounts exactly the plain read tools, those tools and `get_action`, binds one random connection id per process and runs alone; `integrate claude-code` registers it as `watchtower-targets`. **AGENT-06** gains its `--targets` guard `TestAgent06_TargetsModeReadToolsDoNotWrite`.
 - 2026-12-20 (chat finish, final review): strengthening, no guard relaxed or renamed. **AGENT-07**: an `artifact_edit` is approved word for word, so the chat feed sends no `args_sha256` for one it had to clip (`args_complete` false), and a phone build that draws the generic card offers no Approve on it. The Mac pins the digest of the stored args of the row it reads, never the feed's. New guard `TestChatengine_ClippedArtifactEditCarriesNoDigest` (`internal/chatengine`); also `EditedArtifactCardTests.testAClippedEditIsApprovedOnlyFromItsStoredRow` (`ChatUITests`).
 - 2026-12-19 (chat finish, spec `docs/superpowers/specs/2026-12-19-chat-finish-spec.md` §2): extension only, no guard relaxed or renamed. **AGENT-05**: the daemon's `phaseArtifactEditScrub`, which needs no writer lease, clears the edited text of an `artifact_edit` row whose process died (`db.ScrubStrandedArtifactEdits`, 10 minutes; no status change); a settled row loses it through the trigger `agent_actions_artifact_edit_settled` (migration `00248`). New guard `TestAgent05_ScrubStrandedArtifactEditKeepsStatus`; also `TestArtifactEditScrub_RunsWithoutTheWriterLease` (`internal/daemon`) and `TestAOHStrandedArtifactEditScrubStaysLocal` (`internal/aoh/journal`).
 - 2026-12-18 (agent browser on WebKit, #3215, spec `docs/superpowers/specs/2026-12-18-webkit-agent-browser-design.md` §9.1, **owner approval ask #2763**): **AGENT-04 amended** — `browser_request` is the one tool of the main chat the other chat surfaces do not have: it is on the big chat only (surface `main`, no context type), there only in a Claude chat with its built-ins, and on the workbench surface. The chat's server does not list it elsewhere, the tool refuses any other binding or stored conversation, and `watchtower browser` refuses a chat with a context type before any socket call or row. **AGENT-06 scope** names it among the reads that write on purpose. No guard changed. Tests: `cmd/browser_request_test.go` (`TestBrowserRequestListedForClaudeChatsOnly`, `TestBrowserVerbs_ChatWithAContextIsRefused`), `internal/tools/browser_request_test.go` (`TestBrowserRequestTool_Surfaces`, `TestBrowserRequestTool_Refusals`), `internal/agentbrowser/identity_test.go` (`TestBrowserSession_ChatCwdOnly`).

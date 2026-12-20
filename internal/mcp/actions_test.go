@@ -312,6 +312,103 @@ func TestAgent06_ChatModeReadToolsDoNotWrite(t *testing.T) {
 	}
 }
 
+// targetsBinding is the binding `watchtower mcp --targets` gives its
+// registry: the targets surface, no conversation, one connection id.
+func targetsBinding() tools.Binding {
+	return tools.Binding{Surface: tools.TargetsSurface, ContextType: "mcp_targets", ContextID: "conn-guard"}
+}
+
+// targetsRegistry is chatRegistry plus the three personal target writes, the
+// registry `mcp --targets` narrows.
+func targetsRegistry(t *testing.T, database *db.DB) *tools.Registry {
+	t.Helper()
+	reg := chatRegistry(t, database)
+	for _, w := range []*tools.Tool{tools.NewCreatePersonalTargets(), tools.NewUpdatePersonalTarget(), tools.NewDeletePersonalTarget()} {
+		if err := reg.Register(w); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return reg
+}
+
+// AGENT-06 on `watchtower mcp --targets` (spec
+// 2026-12-20-personal-target-hierarchy, ask #1308): that mode drops the
+// query_only fence too — its one write is recording agent_actions proposals
+// — so its read tools run on a WRITABLE connection beside the personal
+// target writes. The same call list as the dev guard must write nothing.
+func TestAgent06_TargetsModeReadToolsDoNotWrite(t *testing.T) {
+	database := seedDB(t)
+	seedGuardFixture(t, database)
+	actionID, err := database.InsertAgentAction(db.AgentAction{
+		Tool: "update_personal_target", ArgsJSON: `{"target_id":1,"text":"x"}`, Reason: "r",
+		Surface: tools.TargetsSurface, ContextType: "mcp_targets", ContextID: "conn-guard",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs := newChatSession(t, database, targetsRegistry(t, database), targetsBinding())
+	// The connection really is writable — otherwise this guard would only
+	// measure the query_only pragma again instead of the handlers.
+	if _, err := database.Exec(`INSERT INTO users (id, name, is_stub) VALUES ('WTARGETS', 'w', 1)`); err != nil {
+		t.Fatalf("the --targets connection must stay writable for the registry: %v", err)
+	}
+	if _, err := database.Exec(`DELETE FROM users WHERE id = 'WTARGETS'`); err != nil {
+		t.Fatal(err)
+	}
+
+	tables := append(slices.Clone(guardTables), "agent_actions")
+	before := countRows(t, database, tables)
+	ctx := context.Background()
+	calls := append(readOnlyGuardCalls(),
+		mcpsdk.CallToolParams{Name: "get_action", Arguments: map[string]any{"id": actionID}})
+	for _, c := range calls {
+		res, err := cs.CallTool(ctx, &c)
+		if err != nil {
+			t.Fatalf("call %s: %v", c.Name, err)
+		}
+		if res.IsError {
+			t.Errorf("call %s returned an error result: %s", c.Name, textContent(t, res))
+		}
+	}
+	after := countRows(t, database, tables)
+	for _, tbl := range tables {
+		if before[tbl] != after[tbl] {
+			t.Errorf("table %s row count changed %d -> %d after read tools ran on the --targets session", tbl, before[tbl], after[tbl])
+		}
+	}
+}
+
+// A personal target proposal stores the connection's MCP client name (the
+// `initialize` clientInfo.name) as its args' "client", for the card's group
+// header; the binding the server was built with carries none.
+func TestTargetsMode_StoresTheInitializeClientName(t *testing.T) {
+	database := seedDB(t)
+	cs := newChatSession(t, database, targetsRegistry(t, database), targetsBinding())
+	res, err := cs.CallTool(context.Background(), &mcpsdk.CallToolParams{
+		Name:      "create_personal_targets",
+		Arguments: map[string]any{"items": []any{map[string]any{"text": "Hiring"}}, "reason": "grouping"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.IsError {
+		t.Fatalf("unexpected tool error: %s", textContent(t, res))
+	}
+	rows, err := database.ListAgentActions(db.AgentActionFilter{})
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("agent_actions = %+v, %v", rows, err)
+	}
+	var args struct {
+		Client string `json:"client"`
+	}
+	if err := json.Unmarshal([]byte(rows[0].ArgsJSON), &args); err != nil {
+		t.Fatal(err)
+	}
+	if args.Client != "test" {
+		t.Fatalf("stored client = %q, want the initialize clientInfo.name %q", args.Client, "test")
+	}
+}
+
 // chatOnlyReadGuardCalls are the read tools mounted on the chat surfaces but
 // not on the dev surface, so they are not in readOnlyGuardCalls (shared with
 // DEV-01's TestNoToolMutatesDatabase): draft_automation (Automations P3),
