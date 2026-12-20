@@ -49,14 +49,29 @@ Run in a terminal:
 watchtower integrate claude-code
 ```
 
-This copies the skills into `~/.claude/skills` and runs `claude mcp add watchtower -- <path to watchtower> mcp`. If the `claude` CLI is not found, it prints that command for you to run. If `claude mcp add` fails, it prints the error, names "already registered" as the most common cause, points to `claude mcp list`, and exits normally.
+This copies the skills into `~/.claude/skills` and registers two servers: `claude mcp add watchtower -- <path to watchtower> mcp` (read-only) and `claude mcp add watchtower-targets -- <path to watchtower> mcp --targets` (proposes changes to your targets, see below). If the `claude` CLI is not found, it prints both commands for you to run. If a `claude mcp add` fails, it prints the error, names "already registered" as the most common cause, points to `claude mcp list`, and exits normally.
 
 Options:
 
 - `--scope project` installs the skills into `./.claude/skills` instead. A narrowed scope or `--path DIR` does not touch the global MCP registration. `--mcp-only` reaches it, but then skips the skills.
 - `--skills-only` or `--mcp-only` does just one half.
 
-`watchtower integrate status` shows each skill as installed, drifted or missing, plus the binary path. `watchtower integrate remove` deletes only skills carrying Watchtower's marker and unregisters the server.
+`watchtower integrate status` shows each skill as installed, drifted or missing, plus the binary path. `watchtower integrate remove` deletes only skills carrying Watchtower's marker and unregisters both servers.
+
+### Let your agent organise your targets
+<!-- learn
+id: claude-code-targets-server
+title: Let your agent sort your targets
+text: The `watchtower-targets` server lets Claude Code propose new, moved or closed targets; each waits for your **Approve**.
+area: development
+level: power
+kind: feature
+since: next
+-->
+
+`watchtower mcp --targets` is a second server for an agent that manages your personal targets: create them (with sub-targets), rename, move under another target, change status, delete. It has the read tools above plus `create_personal_targets`, `update_personal_target`, `delete_personal_target` and `get_action`.
+
+Nothing changes until you press **Approve**. Each change is a card in the Inbox's **Needs approval**; the agent calls `get_action` to see whether you approved it. Workbench targets are never touched. For another client, add a second server with `"args": ["mcp", "--targets"]`.
 
 ### Install for another client
 <!-- learn
@@ -98,7 +113,7 @@ You do not run these for a Workbench folder; Watchtower sets the folder up itsel
 - **The agent never uses a skill.** Run `watchtower integrate status`. A missing skill means the install did not run in that scope; a drifted one is yours and is not updated.
 - **`claude CLI not found`.** The skills are still installed. Run the printed `claude mcp add` command yourself.
 - **The agent talks to the wrong workspace.** Add `--workspace <name>` to the server's args.
-- **You want to write through it.** You cannot. The server never writes; writes happen in the app's chat and in Workbench.
+- **You want to write through it.** `watchtower mcp` never writes. `watchtower mcp --targets` only proposes target changes for your **Approve**; other writes happen in the app's chat and in Workbench.
 
 ## Related
 

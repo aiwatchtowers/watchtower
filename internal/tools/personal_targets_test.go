@@ -120,7 +120,7 @@ func personalResult(t *testing.T, row *db.AgentAction) map[string]any {
 	return out
 }
 
-func TestPersonalTargets_AreAlwaysAskOnTheTargetsSurfaceOnly(t *testing.T) {
+func TestAgent08_PersonalTargetsAreAlwaysAskOnTheTargetsSurfaceOnly(t *testing.T) {
 	f := newPersonalFixture(t)
 	for _, name := range []string{"create_personal_targets", "update_personal_target", "delete_personal_target"} {
 		tool, ok := f.reg.Get(name)
@@ -134,7 +134,7 @@ func TestPersonalTargets_AreAlwaysAskOnTheTargetsSurfaceOnly(t *testing.T) {
 	}
 }
 
-func TestPersonalTargets_SetTrustRefusesTheTargetsSurface(t *testing.T) {
+func TestAgent08_PersonalTargetsSetTrustRefusesTheTargetsSurface(t *testing.T) {
 	// A plain (not AlwaysAsk) tool on the surface: the surface itself is no
 	// trust place.
 	d := openDB(t)
