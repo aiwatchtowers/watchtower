@@ -65,9 +65,10 @@
   - create: `{"reason": str, "items": [{"key"?, "text", "intent"?, "priority"?, "tags"?: [str], "due"?: "YYYY-MM-DDTHH:MM", "parent_id"?: int, "parent_key"?: str, "move_ids"?: [int]}]}`
   - update: `{"reason", "target_id", "text"?, "intent"?, "priority"?, "status"?, "tags"?, "due"?, "parent_id"?: int|null}` (0 = top level)
   - delete: `{"reason", "target_id", "children": [int]}` — `children` written by `NormalizeBound`, never trusted from the agent (overwritten).
+  - Every tool: `NormalizeBound` also writes `"titles": {"<id>": "<text>"}` for every existing target the call names (`target_id`, `parent_id`, `move_ids`, `children`) and the current values of fields an update changes (`"was": {"text"?, "status"?, …}`), overwriting whatever the agent sent. The card text (Task 4) reads only the stored args, so Go and Swift need no database lookup. These keys are display only: Execute never reads `titles` or `was`.
   - Execute result: create `{"created": {"<key or index>": id}}`; update/delete `{"target_id": id}`.
 
-- [ ] **Step 1: Failing tests** (one each): propose writes no `targets` row and leaves the action `pending` even with an `execute` trust row present (AlwaysAsk); `SetTrust(..., "targets")` refused; workbench id refused per tool; 31 items refused; 31 `move_ids` refused; status `snoozed`/`in_review` refused; text 201 runes refused; cycle at propose refused incl. `move_ids` containing an ancestor of the new item's `parent_id`; create with `parent_key` + `move_ids` applies all, and a failing item mid-call (id deleted after propose) leaves no created and no moved row; "valid at propose, cyclic at apply" → row `failed`, tree unchanged; delete with a child added after propose → `failed` with "the target's sub-targets changed since the proposal"; delete moves recorded children to top level; update status writes `status_actor='agent'` through `UpdateTargetStatusAsTx`; closed target accepted as `parent_id`.
+- [ ] **Step 1: Failing tests** (one each): propose writes no `targets` row and leaves the action `pending` even with an `execute` trust row present (AlwaysAsk); `SetTrust(..., "targets")` refused; workbench id refused per tool; 31 items refused; 31 `move_ids` refused; status `snoozed`/`in_review` refused; text 201 runes refused; cycle at propose refused incl. `move_ids` containing an ancestor of the new item's `parent_id`; create with `parent_key` + `move_ids` applies all, and a failing item mid-call (id deleted after propose) leaves no created and no moved row; "valid at propose, cyclic at apply" → row `failed`, tree unchanged; delete with a child added after propose → `failed` with "the target's sub-targets changed since the proposal"; delete moves recorded children to top level; update status writes `status_actor='agent'` through `UpdateTargetStatusAsTx`; closed target accepted as `parent_id`; create under a parent recomputes that parent's progress; delete recomputes the deleted target's parent's progress; `titles`/`was` sent by the agent are overwritten by the real values.
 - [ ] **Step 2:** `go test ./internal/tools -run PersonalTarget` → FAIL.
 - [ ] **Step 3: Implement.** Each Execute runs in one write tx (`BEGIN IMMEDIATE` via the driver default); create inserts in item order resolving `parent_key`, then moves `move_ids` with `MovePersonalTargetTx`. Delete reuses the Desktop's delete path semantics (`ON DELETE SET NULL`); compare live children to `children` first.
 - [ ] **Step 4:** tests pass; `go test ./cmd -run TestBuildToolRegistry` passes.
@@ -84,7 +85,7 @@
 
 **Interfaces:**
 - Consumes: Task 2 tools, `TargetsSurface`.
-- Produces: proposals bound `tools.Binding{Surface: "targets", ContextType: "mcp_targets", ContextID: <uuid per process>}`; the client name stored as `agent_actions` display data — key `client` inside the stored args is NOT allowed (args are the agent's); use the binding's context: `ContextID = "<uuid>|<clientInfo.name clipped to 40 runes>"`. Task 5 splits on the first `|`.
+- Produces: proposals bound `tools.Binding{Surface: "targets", ContextType: "mcp_targets", ContextID: <uuid per process>}`; `ContextID` is the bare uuid (the group key). The MCP `initialize` `clientInfo.name`, clipped to 40 runes, is written by the tools' `NormalizeBound` into the stored args as `"client"` (overwriting any agent value) — display only, never part of a key or a check. Pass it to the registry through a new `Binding.ClientName string`.
 
 - [ ] **Step 1: Failing tests** — `TestMCP_TargetsModeMountsExactSet` (plain read tools ∪ {create_personal_targets, update_personal_target, delete_personal_target, get_action}, nothing else); `TestMCP_TargetsFlagRefusedWith` chat / workbench / connect / automation flags; `TestAgent06_TargetsModeReadToolsDoNotWrite` (asserts writable first, runs `readOnlyGuardCalls`); `TestDev06_PlainMCPStaysReadOnly` still green, unchanged; two server instances get different `ContextID`s; `TestIntegrateClaudeCode_RegistersTargetsServer` and `--remove` removes it.
 - [ ] **Step 2:** `go test ./cmd -run 'TestMCP_Targets|TestIntegrateClaudeCode'` and `go test ./internal/mcp -run TestAgent06` → FAIL.
@@ -101,7 +102,7 @@
 - Test: `internal/inboxfeed/approvaltext_test.go`, `WatchtowerDesktop/Tests/ApprovalTextParityTests.swift`
 
 **Interfaces:**
-- Consumes: Task 2 args. Target titles come from the args only where the agent wrote them; existing targets are named by id — the card shows `#12` plus the title when the feed resolves it (Go reads it; Swift has the same lookup the card already uses for ids, else `#id` alone). Lines (exact copy from the spec):
+- Consumes: Task 2 args, including the `titles`, `was`, `children` and `client` keys `NormalizeBound` stores. Every existing target is named `#id text` from `titles`; no database lookup on either side, so the fixture is args-only. Lines (exact copy from the spec):
   - `Move #12 Offer letter under #40 Hiring` / `Move #12 Offer letter to the top level`
   - `Rename #14 "Q1 stuff" → "Q1 planning"; status todo → done` (only changed fields, `; `-joined)
   - `Create "Hiring" at top level, with #12 Offer letter, #13 Interview loop moved into it` (one line per item; `under #40 Hiring` / `under "Team"` for `parent_key`)
@@ -119,13 +120,13 @@
 
 **Files:**
 - Modify: `internal/tower/api/inbox.go` (card field `ApprovalGroup *ApprovalGroup {Key string; Client string}`; act verb types), `internal/inboxfeed/approvals.go`/`cards.go` (fill the group for `mcp_targets` rows), `internal/inboxfeed/act_approval.go` (verb `approve_all`), `internal/inboxfeed/testdata/inbox_writes.json`; run `make gen-interface`
-- Modify: Mac Inbox Needs approval view (`WatchtowerDesktop/Sources/Views/Inbox/…` where the approvals stack is drawn) — group header with **Approve all (N)**
+- Modify: Mac Inbox Needs approval stack (`WatchtowerDesktop/Sources/Views/Inbox/InboxReadingPane.swift` `stackedInApprovals()` and `InboxCardButtons.swift`) — a group header "Targets · <client> · N changes" with **Approve all (N)** as `.buttonStyle(.kitSecondary)`; each card keeps its own primary Approve. After the press the header shows "N applied, M failed" until the next feed read; a failed card keeps Retry/Reject as today
 - Test: `internal/inboxfeed/act_test.go`, `groups_test.go`, `TestInboxWritesCases`, a Swift test on the header's model
 
 **Interfaces:**
 - Produces: `inbox.act` verb `approve_all` with `{"items": [{"id": int, "args_sha256": str}]}`; result `{"applied": n, "failed": m, "results": [{"id", "status", "error"?}]}`. Applies the listed ids only, sorted by `created_at`, through the same per-row approve+apply path; ids of different groups in one call → refused. Owner gesture: gated exactly like single `approve` (`ownerGesture`, AGENT-07).
 
-- [ ] **Step 1: Failing tests** — two connections → two groups with their own counts; `approve_all` applies in created order; one row failing (its target deleted) → others applied, result counts `1 failed`; an id not in the request (newer proposal of the same agent) stays pending; mixed-group ids refused; agent marker → refused; a group of one shows no Approve all (Swift model); rows without `mcp_targets` context have no group.
+- [ ] **Step 1: Failing tests** — two connections → two groups with their own counts; `approve_all` applies in created order; one row failing (its target deleted) → others applied, result counts `1 failed`; an id not in the request (newer proposal of the same agent) stays pending; mixed-group ids refused; agent marker → refused; a group of one shows no Approve all (Swift model); the header model shows "3 applied, 1 failed" from a result with one failure, and the failed card still offers Retry (Swift); rows without `mcp_targets` context have no group.
 - [ ] **Step 2:** run → FAIL. **Step 3:** implement; `make gen-interface`. **Step 4:** `go test ./internal/inboxfeed ./internal/tower/...`, `make interface-test`, `make test-swift FILTER=<header test class>` pass; `make desktop-shots` of the Inbox with a group to look at before review.
 - [ ] **Step 5: Commit** `feat(inbox): Approve all for one agent's target proposals`.
 
@@ -144,8 +145,8 @@
 - Consumes: `MovePersonalTargetTx`.
 - Produces: screen command `targets.move`; refusal code for a cycle shown as the press's error text.
 
-- [ ] **Step 1: Failing tests** — fixture: move, to top (null), cycle refused, workbench refused, closed parent ok; picker model: excludes self and descendants, search filters by title case-insensitively and keeps matches' ancestors visible, Show closed off hides done/dismissed.
-- [ ] **Step 2:** FAIL. **Step 3:** implement with DesignKit components (sheet, search field, list), one primary button **Move**, Esc cancels. **Step 4:** `go test ./internal/inboxfeed -run Screen`, `make test-swift FILTER='TargetMovePickerModelTests|ScreenTowerWritesFixtureTests'`; `make desktop-shots` of the sheet.
+- [ ] **Step 1: Failing tests** — fixture: move, to top (null), cycle refused, workbench refused, closed parent ok, old and new parent progress recomputed after the move; picker model: excludes self and descendants, search filters by title case-insensitively and keeps matches' ancestors visible, Show closed off hides done/dismissed.
+- [ ] **Step 2:** FAIL. **Step 3:** implement with DesignKit components (sheet, search field, list), one primary button **Move**; Return or a double-click on a row picks the selected target, Esc cancels (picker model test: `submit()` with a selection returns its id, without one returns nil). **Step 4:** `go test ./internal/inboxfeed -run Screen`, `make test-swift FILTER='TargetMovePickerModelTests|ScreenTowerWritesFixtureTests'`; `make desktop-shots` of the sheet.
 - [ ] **Step 5: Commit** `feat(targets): Move to in the Targets tab`.
 
 ---
