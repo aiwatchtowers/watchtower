@@ -288,18 +288,16 @@ final class BrowserBoundaryRevivalTests: XCTestCase {
         try await openSignin()
         page.proxy.serve("allowed.example.com/r", .init(status: 302, headers: ["Location": login + "/entry"], held: true))
         page.proxy.serve("login.example.net/entry", .html("sign in"))
-        let link = "const a = document.createElement('a'); a.href = '/file'; a.download = 'f'; document.body.append(a); a.click()"
-        let back = "history.pushState({}, '', '#y'); history.back()"
-        // On macOS 26 the next request of the page fails then; here it is made to.
-        let cancelled = back + """
-            ; const real = window.fetch; window.fetch = url => {
-                window.fetch = real
-                const control = new AbortController()
-                const answer = real('/cancelled', { signal: control.signal })
-                control.abort()
-                return answer
-            }
-            """
+        // What the page does, what shows that it has happened, and whether the load goes on
+        // with every WebKit. Measured: for a "#" it was given up, for the download on CI's
+        // macOS 26 and not on macOS 27.
+        let moves = [
+            (script: "const a = document.createElement('a'); a.href = '/file'; a.download = 'f'; document.body.append(a); "
+                + "a.onclick = () => { done = 'clicked' }; a.click()", done: "clicked /start", goesOn: false),
+            (script: "location.hash = 'x'; done = 'moved'", done: "moved /start#x", goesOn: false),
+            (script: "onpopstate = () => { done = 'went back' }; history.pushState({}, '', '#y'); history.back()",
+             done: "went back /start", goesOn: true)
+        ]
         // A step that is slow but ends in its time is only seen here.
         var steps: [String] = []
         var last = ContinuousClock.now
@@ -312,20 +310,34 @@ final class BrowserBoundaryRevivalTests: XCTestCase {
             // Also when a step threw.
             if !isDone || testRun?.totalFailureCount != 0 { XCTFail("the steps took: \(steps.joined(separator: ", "))") }
         }
-        for (script, hash) in [(link, ""), ("location.hash = 'x'", "#x"), (back, ""), (cancelled, "")] {
+        for (script, done, goesOn) in moves {
             try await page.show("/start")
             step("show")
             let asked = page.proxy.requests.count
             try page.go("http://allowed.example.com/r")
             await eventually("it is asked for") { page.proxy.requests.dropFirst(asked).contains("GET allowed.example.com/r") }
             step("ask")
-            try await page.run(script)
+            let failures = try page.boundary.loads.failures
+            // Asked of the page itself, where a new one knows no `done`. A request would not
+            // do: on CI's macOS 26 all of the old page's fail from `history.back()` on, while
+            // it still answers scripts. Why is not known.
+            try await page.run("window.done = 'not yet'; \(script)")
             step("run \(script)")
-            try await page.settle(after: script)
-            step("settle")
-            // All this time the old page was there, and what its script did is over.
-            let moved = try await page.text("location.pathname + location.hash")
-            XCTAssertEqual(moved, "/start" + hash, script)
+            let state = "window.done + ' ' + location.pathname + location.hash"
+            var seen = ""
+            for _ in 0..<500 where seen != done {
+                seen = try await page.text(state)
+                if seen != done { try await Task.sleep(for: .milliseconds(10)) }
+            }
+            XCTAssertEqual(seen, done, script)
+            step("its effect")
+            try await Task.sleep(for: .milliseconds(200))
+            // Before the answer comes: the view is back at the old page, or the load has failed.
+            let isGivenUp = try page.view.url?.path() != "/r" || page.boundary.loads.failures > failures
+            if goesOn {
+                seen = try await page.text(state)
+                XCTAssertEqual(seen, done, "the old page is still there")
+            }
             page.proxy.release()
             await eventually("it has ended") { !page.view.isLoading }
             step("end")
@@ -333,9 +345,9 @@ final class BrowserBoundaryRevivalTests: XCTestCase {
             let entered = page.proxy.requests.dropFirst(asked).contains("GET login.example.net/entry")
             XCTAssertFalse(entered, script)
             XCTAssertNotEqual(page.view.url?.host(), "login.example.net", script)
-            // The load went on to its end and was refused as the agent's; but WebKit gives it
-            // up when the page moves to a "#", and then there is nothing to refuse.
-            XCTAssertEqual(try page.boundary.blockedURL?.host(), hash.isEmpty ? "login.example.net" : nil, script)
+            // Refused as the agent's, unless WebKit had given it up before the answer.
+            let blocked = try page.boundary.blockedURL?.host()
+            if goesOn || !isGivenUp || blocked != nil { XCTAssertEqual(blocked, "login.example.net", script) }
         }
         isDone = true
     }
