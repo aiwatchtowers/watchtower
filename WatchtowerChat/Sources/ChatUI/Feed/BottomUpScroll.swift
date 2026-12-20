@@ -431,7 +431,10 @@ final class BottomUpPlace {
 
     /// The caller is about to scroll somewhere on purpose: for this turn of the run loop, or as long as the scroll's
     /// animation lasts, the offset is its own. `toEnd`: to the newest end, where it then stays.
-    func willJump(toEnd: Bool, lasting seconds: TimeInterval = 0) {
+    /// `ifStalled`: the animation moved nothing in that time, as without a display to run it, so the jump to the end is
+    /// still to be made.
+    func willJump(toEnd: Bool, lasting seconds: TimeInterval = 0, ifStalled: (() -> Void)? = nil) {
+        let start = offset
         pass = nil
         isJumping = true
         isScrolled = !toEnd
@@ -445,6 +448,7 @@ final class BottomUpPlace {
             // A busy main thread may have come here late.
             if landsBy > .distantPast { landsBy = max(landsBy, Date().addingTimeInterval(landing)) }
             landAtEnd()
+            if isLanding, let offset, offset > 1, offset == start { ifStalled?() }
             if isScrolledByReader { putStartRight() } else { layOutAgain() }
             rest()
         }

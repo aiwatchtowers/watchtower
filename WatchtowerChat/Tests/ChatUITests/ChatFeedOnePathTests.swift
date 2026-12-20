@@ -271,7 +271,8 @@ final class ChatFeedOnePathTests: HostedFeedTestCase {
             settle()
             let button = try XCTUnwrap(try jumpButton(in: feed), "\(follow): above the end")
             XCTAssertEqual(button.accessibilityPerformPress?(), true, "\(follow)")
-            settle()
+            // On a machine with no display the animation never runs, and the jump is made once its time is over.
+            for _ in 0..<20 where feed.fromEnd > 1 { settle() }
             settle()
             XCTAssertEqual(feed.fromEnd, 0, accuracy: 1, "\(follow)")
             assertInView("m61", in: feed)

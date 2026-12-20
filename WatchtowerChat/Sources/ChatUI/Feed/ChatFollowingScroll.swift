@@ -316,7 +316,7 @@ struct ChatFollowingScroll: View {
 
     private func jumpToEnd(_ proxy: ScrollViewProxy, lasting seconds: TimeInterval = 0) {
         box.leaveBubble()
-        box.place.willJump(toEnd: true, lasting: seconds)
+        box.place.willJump(toEnd: true, lasting: seconds, ifStalled: seconds > 0 ? { followToEnd(proxy) } : nil)
         proxy.scrollTo(Self.bottomID, anchor: .top)
     }
 
