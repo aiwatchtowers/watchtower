@@ -138,7 +138,8 @@ Detail in [go-hub.md](go-hub.md) ("Notification settings from the phone") and
 - **`phone_mode`** governs all three away gates: the slice's `awaySince`, the 30-minute departure window of
   `pushesWhileAway`, and the pusher's `owner_back` re-check (`modeAway`, read at each send). Under `always` the owner
   reads away from the mode's first pass (`hub_meta` `notify_always_since`); only stops that begin at or after it push,
-  so a switch is **not retroactive**. Switching back to `away` while away behaves like a normal departure (still-open,
+  so a switch is **not retroactive**. A flip to `always` made while the hub is down counts from the hub's next pass,
+  not from the flip. Switching back to `away` while away behaves like a normal departure (still-open,
   never-muted asks push). The 20 s stop hold, the 5-minute push freshness and the 7-day alert lifetime stay.
 - **The notice input** (`slices/sources/notice_input.go`, the second input of the `ask_alert` source): reads
   `notification_events` after a watermark kept in `hub_meta` `notice_watermark` as `(created_at, key)` (not rowid:
