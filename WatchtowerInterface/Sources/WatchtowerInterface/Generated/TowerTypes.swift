@@ -2780,6 +2780,28 @@ public struct TargetColumnRequest: Codable, Hashable, Sendable {
     }
 }
 
+public struct TargetMoveRequest: Codable, Hashable, Sendable {
+    public var requestID: String
+    public var id: Int64
+    public var parentID: Int64?
+
+    public init(
+        requestID: String,
+        id: Int64,
+        parentID: Int64? = nil
+    ) {
+        self.requestID = requestID
+        self.id = id
+        self.parentID = parentID
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case requestID = "request_id"
+        case id
+        case parentID = "parent_id"
+    }
+}
+
 public struct TargetSnoozeRequest: Codable, Hashable, Sendable {
     public var requestID: String
     public var id: Int64

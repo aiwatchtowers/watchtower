@@ -8,6 +8,8 @@ struct TargetsListView: View {
     @State private var showCreateSheet = false
     @State private var searchText = ""
     @State private var pendingDeleteTarget: Target?
+    /// The row whose Move to… sheet is open.
+    @State private var movingTarget: Target?
 
     /// The second way in, under the primary "New target" (R11).
     static let reactionHint = "React with an emoji in Slack to turn a message into a target."
@@ -95,6 +97,7 @@ struct TargetsListView: View {
                 .keyboardShortcut("n", modifiers: .command)
                 .hidden()
         }
+        .sheet(item: $movingTarget, content: moveSheet)
         .confirmationDialog(
             pendingDeleteTarget.map { target in
                 let label = target.text.count > 60
@@ -481,9 +484,23 @@ struct TargetsListView: View {
                 }
             }
         }
+        Button("Move to…") { movingTarget = target }
+        if target.parentId != nil {
+            Button("Move to Top Level") { Task { await vm.move(target.id, under: nil) } }
+        }
         Divider()
         Button("Delete…", role: .destructive) {
             pendingDeleteTarget = target
+        }
+    }
+
+    /// Move to…'s sheet for `target`; its pick is `TargetsViewModel.move`.
+    @ViewBuilder
+    private func moveSheet(_ target: Target) -> some View {
+        if let viewModel {
+            TargetMoveSheet(model: TargetMovePickerModel(moving: target.id, candidates: viewModel.moveCandidates())) { parent in
+                Task { await viewModel.move(target.id, under: parent) }
+            }
         }
     }
 
