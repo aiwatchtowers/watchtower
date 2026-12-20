@@ -236,7 +236,7 @@ Tests that will change on purpose, because the behaviour they describe changes: 
 
 **Phone.** New list fields are optional and ignored by an older app. Edits appear as a normal tool step, plus the card in an updated app. Helpers are not shown on the phone in stage 1, so their steps must not leak into the chat's own steps there.
 
-**Migrations.** One for the two helper tables, one for the tool's trust. Numbers are claimed when the work starts; 00245 and 00246 belong to #3215.
+**Migrations.** One for the two helper tables, one for the tool's trust. Numbers are claimed when the work starts: 00246 and 00247 (main ends at 00245).
 
 **Privacy.** Helper feeds hold the same kind of content as chat messages. They follow the chat's deletion, and the revoke-purge coverage test must name the new tables.
 
