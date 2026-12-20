@@ -10,20 +10,32 @@ You ask for a long comparison and walk away. The panel has a **WAITING FOR YOU**
 
 **Helpers.** On Claude, in the main chat, the assistant may send short helpers to work on part of an answer. Other providers, other chats and the iPhone show none. A helper has no **Stop** of its own: **Stop** on the answer stops its helpers too. Its view is read-only: you write in the chat itself.
 
-**Approvals.** A helper may ask for approval, and its proposal is a card in the chat, not in the helper's view. The card ends with **Asked by** and the helper's task. In the Inbox such a proposal is titled by the first line of its reason, never by that task line.
+**Approvals.** A helper may ask for approval, and its proposal is a card in the chat, not in the helper's view. A helper's request, and a claude.ai connector or built-in tool call, ends its reason with an **Asked by** line naming the helper's task; Watchtower's own write tools have no such line. On the iPhone Inbox the card is titled by the first line of the reason (or the tool's name when there is none), never by the **Asked by** line. The Mac Inbox row shows the tool and what it does.
 
-**The left panel.** It is open until you hide it, 300 pt wide; drag its edge to resize it between 200 and 480 pt. In a narrow window it is drawn narrower and your width is kept. Under 240 pt a row drops its project name. **WAITING FOR YOU** comes first, only while something waits, the oldest wait first. A chat that waits is listed there and nowhere else.
+**The left panel.** It is open until you hide it, 300 pt wide; drag its edge to resize it between 200 and 480 pt. In a narrow window it is drawn narrower and your width is kept. Under 240 pt a row drops its project name. **WAITING FOR YOU** comes first, only while something waits, the oldest wait first. A chat that waits is a card there and nowhere else, with no dot.
 
 ## Using it
+<!-- learn
+id: helpers-waiting-card
+title: Answer a waiting chat from the panel
+text: A chat that needs your approval is a card at the top of the left panel; press **Open** and decide there.
+area: assistant
+level: next
+kind: tip
+since: next
+action: nav:chat
+-->
 
 **Read a helper**
-1. A line over the message box says what the answer does now, with its working helpers and its time. The chevron opens the steps, and the helpers button lists working helpers first and finished ones folded below.
-2. Click a helper, or its **Agent** step in the answer. A failed helper shows its reason.
-3. **‹**, **Back** or **Esc** returns to the chat. **⌘/** closes an open helper too and puts the cursor in the message box.
+1. A line over the message box says what the answer does now, with its working helpers and its time. The chevron opens the steps, and the helpers button lists working helpers first, then the finished ones, folded while any still works.
+2. Click a helper, or its **Agent** step in the answer. A failed helper shows its reason; when you quit the app it says "the chat stopped before it finished".
+3. A long helper shows "N events not shown" for its oldest steps. **‹** before the chat's title, or **Esc**, returns to the chat. **⌘/** closes an open helper too and puts the cursor in the message box.
 
 **Approve a helper's request.** The helper's view says **Waiting for your approval in the chat**. Press **Show**: it takes you to the end of the chat, where the approval card normally is. With many proposals under the answer you may have to scroll up a little.
 
-**Use the waiting card.** It shows the title, what waits, how long, and **Open**. It never approves or rejects: you decide on the proposal's own card in the chat. A chat that answers with helpers shows a count ("2 helpers working"), then its artifacts ("3 artifacts"); zero is not drawn.
+**Use the waiting card.** It shows the title, what waits, how long, and **Open**. It never approves or rejects: you decide on the proposal's own card in the chat. The header reads **WAITING FOR YOU · 2**: the number of cards, that is chats.
+
+**Counts.** An ordinary row can show small numbers after its title: an icon and the number of helpers working, then of artifacts. Hover one to read "2 helpers working" or "3 artifacts". Zero is not drawn, and a waiting card has none.
 
 While the pointer is over the panel, rows hold still. A card you answered elsewhere says **Answered** until the pointer leaves, and a new chat appears then. Titles, counts and a deleted chat update at once.
 

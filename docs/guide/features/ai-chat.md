@@ -71,7 +71,7 @@ action: chat:How do I make an automation that runs every Monday?
 
 **Providers.** Choose **Preferred + reserve · Auto** or **Only** a provider. See [limits, pins and recovery](../concepts/ai-providers-and-cost.md#a-reserve-provider-for-quota-limits).
 
-**Warm sessions.** Up to three conversations, from the Mac and your [iPhone](iphone-chat.md) together, keep a live assistant for ten idle minutes; a fourth waits, no running reply cut off. A reply keeps running when the background service restarts; quitting the app ends it.
+**Warm sessions.** Up to three conversations, Mac and [iPhone](iphone-chat.md) together, keep a live assistant for ten idle minutes, so replies start fast; a fourth waits, no running reply cut off. A reply keeps running when the background service restarts; quitting the app ends it.
 
 **Long chats.** The assistant sees only a long chat's newest part; in the main chat, the target chat and the automation editor it rereads its earlier messages and artifacts when you ask.
 
@@ -158,9 +158,9 @@ since: 0.26.0
 action: nav:chat
 -->
 
-Each chat has a dot and two lines: its title and the start of the last answer with its age (in **All chats**, a project chat starts with its project). The dot is orange for a proposal waiting for your approval, a pulsing accent while the answer is written, a filled accent with a bold title for an unread answer, and a grey ring once read.
+Each chat has a dot and two lines: its title and the start of the last answer with its age (in **All chats**, a project chat starts with its project). The dot is a pulsing accent while the answer is written, a filled accent with a bold title for an unread answer, and a grey ring once read. A chat that waits for you is a card, no dot.
 
-Chats are grouped as **WAITING FOR YOU** (only while a proposal waits), **PINNED**, **RECENT** (7 days) and **▸ N older** (folded). More: [waiting chats and helpers](ai-chat-helpers.md).
+Chats are grouped as **WAITING FOR YOU** (while one waits), **PINNED**, **RECENT** (7 days) and **▸ N older** (folded). See [helpers](ai-chat-helpers.md).
 
 The header reads **All chats ⌄**, or **‹ 📁 Project ⌄** inside a project, with **+** for a new chat; its menu switches projects (see [Chat projects](ai-chat-projects.md)). **⌘[** goes back to All chats.
 

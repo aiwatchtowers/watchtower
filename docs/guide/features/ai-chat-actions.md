@@ -1,6 +1,6 @@
 # Writing and changing things from Chats
 
-The assistant in [Chats](ai-chat.md) can do more than answer: it can create a task, comment on a Jira issue, send a Slack message, edit a Confluence page or draft an automation. Every one of these waits for your approval first.
+The assistant in [Chats](ai-chat.md) can do more than answer: it can create a task, comment on a Jira issue, send a Slack message, edit a Confluence page or draft an automation. Most of these wait for your approval first.
 
 ## Why use it
 
@@ -40,11 +40,11 @@ since: 0.24.0
 
 **A proposal, not an action.** A write tool never acts by itself. Calling it records a proposal and shows a card saying what it wants to do and why. **Approve** runs it once; **Reject** discards it.
 
-A failed card offers **Retry** or **Reject**; a done one links to what it made or changed. An ended reply folds answered cards into **Worked**. A card closed by a workbench merge has no **Retry**: ask the chat again. Proposals of an interrupted reply gather at the bottom; proposals from other places (reactions, automations, a terminal) wait in the Inbox.
+A failed card offers **Retry** or **Reject**; a done one links to what it made. An ended reply folds answered cards into **Worked**. A card closed by a workbench merge has no **Retry**: ask the chat again. Proposals of an interrupted reply gather at the bottom; those from reactions, automations or a terminal wait in the Inbox.
 
-**What needs a click.** Anything that writes outside your Mac always waits for Approve, whatever the settings: every Jira tool, Slack send, Confluence edits. Two tools, `create_idea` and `remind_me`, run at once by default and just show what they did. **Settings → Profile → Assistant tools** lists every write tool with **Run without approval in:** checkboxes per place it is offered. External tools stay locked to Approve there.
+**What needs a click.** Anything that writes outside your Mac always waits for Approve, whatever the settings: every Jira tool, Slack send, Confluence edits. Three tools, `create_idea`, `remind_me` and (main chat only) `artifact_edit`, run at once by default and show what they did. **Settings → Profile → Assistant tools** lists every write tool with **Run without approval in:** checkboxes per place it is offered. External tools stay locked.
 
-**Where each tool works.** The main chat, a target's chat, the automation editor and Inbox Tune all offer the main chat's tools. Inbox Tune adds its own Inbox tools (recipe edits and folder moves). A target's chat still edits its own target through its task cards. Slack send also works from a workbench terminal and automations. The meeting, track, idea, **Not clear?**, spec review and reviewer chats offer them as proposals too, approved on a card or in **Needs approval**. A question about code gets them only on Claude. On Codex a chat that reads a folder answers without them, and the composer notes that commands and file edits need Claude for now.
+**Where each tool works.** The main chat, a target's chat, the automation editor and Inbox Tune all offer the main chat's tools. Inbox Tune adds its own Inbox tools (recipe edits and folder moves). A target's chat still edits its own target through its task cards. Slack send also works from a workbench terminal and automations. The meeting, track, idea, **Not clear?**, spec review and reviewer chats offer them as proposals too, approved on a card or in **Needs approval**. A question about code gets them only on Claude: on Codex a chat that reads a folder answers without them, and the composer says commands and file edits need Claude.
 
 ## Using it
 
@@ -66,7 +66,7 @@ requires: source:slack
 3. Edit if you like ("Edited — Approve sends your version"), then **Approve & send**. The message goes out as you, from your Slack account.
 4. If the channel exists in several workspaces, pick one in **Send from**; Approve stays off until you do.
 
-**Approve all** under a reply skips Slack messages (send each with its own **Approve & send**, so your edits go with it), artifact edits and Watchman's proposals. Only synced channels and people can be addressed. **Retry** after a failure first checks whether the message reached Slack and posts only if it did not.
+**Approve all** under a reply skips Slack messages (send each with its own **Approve & send**, so your edits go with it), artifact edits, Watchman's proposals, and connector and built-in tool calls. Only synced channels and people can be addressed. **Retry** after a failure first checks whether the message reached Slack and posts only if it did not.
 
 ### Edit a Confluence page
 <!-- learn
