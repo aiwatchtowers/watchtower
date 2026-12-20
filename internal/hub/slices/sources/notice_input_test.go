@@ -311,8 +311,8 @@ func TestNoticeInput_LookbackReadsALateCommit(t *testing.T) {
 	}
 }
 
-// A failing notice input (an outbox row whose created_at does not parse)
-// never fails the agent alerts, and a notice already published stays as it
+// A failing notice input (an unreadable outbox) never fails the agent
+// alerts, and a notice already published stays as it
 // is rather than being deleted.
 func TestNoticeInput_ErrorKeepsAgentAlertsAndPublishedNotices(t *testing.T) {
 	logs := logcanary.Capture(t)
@@ -323,8 +323,10 @@ func TestNoticeInput_ErrorKeepsAgentAlertsAndPublishedNotices(t *testing.T) {
 	if got := r.savedAlerts(); !equalStrings(got, []string{"ask_alert-ntc-k1"}) {
 		t.Fatalf("saved %v, want the notice", got)
 	}
-	exec(t, r.d, `INSERT INTO notification_events (key, kind_id, title, body, deeplink, created_at)
-		VALUES ('bad', 'agent.target_done', '', '', '', 'not a time')`)
+	// The outbox unreadable: the notice input fails this pass. (A row whose
+	// created_at does not parse is skipped by notify.EventsAfter, not an
+	// error.)
+	exec(t, r.d, `ALTER TABLE notification_events RENAME TO notification_events_gone`)
 	id := r.ask(askSpec{project: r.workbench("acme")})
 	items, err := r.source().Items(context.Background())
 	if err != nil {

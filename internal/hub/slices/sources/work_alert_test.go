@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"watchtower/internal/db"
+	"watchtower/internal/hub/alerts"
 	"watchtower/internal/hub/identity"
 	"watchtower/internal/hub/secure"
 	"watchtower/internal/hub/slices"
@@ -812,7 +813,7 @@ func TestWorkAlertSurvivesARotation(t *testing.T) {
 // runtime runs it after an iCloud account change.
 func (r *alertRig) wipe() {
 	r.t.Helper()
-	if err := r.st.WipeSyncState(context.Background(), r.clock().Add(-WorkAlertLifetime)); err != nil {
+	if err := r.st.WipeSyncState(context.Background(), r.clock().Add(-WorkAlertLifetime), r.clock().Add(-alerts.Freshness)); err != nil {
 		r.t.Fatal(err)
 	}
 }

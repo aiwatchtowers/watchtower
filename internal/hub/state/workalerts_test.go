@@ -195,7 +195,7 @@ func TestWipeSyncStateBumpsGenerationAndKeepsPublishedRows(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := s.WipeSyncState(ctx, t0.Add(-time.Hour), "relay/r/*"); err != nil {
+	if err := s.WipeSyncState(ctx, t0.Add(-time.Hour), t0.Add(-5*time.Minute), "relay/r/*"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -237,7 +237,7 @@ func TestWipeSyncStateBumpsGenerationAndKeepsPublishedRows(t *testing.T) {
 	if err := s.SetZoneToken("relay/r/*", 5); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.WipeSyncState(ctx, t0); err != nil {
+	if err := s.WipeSyncState(ctx, t0, t0); err != nil {
 		t.Fatal(err)
 	}
 	if v, err := s.ZoneToken("relay/r/*"); err != nil || v != 5 {
@@ -254,7 +254,7 @@ func TestWipeSyncStateKeepsMutedMarks(t *testing.T) {
 	if _, _, err := s.NoteWorkAlerts(ctx, []string{"ask-1", "muted-ask-1"}, nil, t0); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.WipeSyncState(ctx, t0.Add(-time.Hour)); err != nil {
+	if err := s.WipeSyncState(ctx, t0.Add(-time.Hour), t0.Add(-5*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	_, marks, err := s.NoteWorkAlerts(ctx, nil, nil, t0)
@@ -269,13 +269,18 @@ func TestWipeSyncStateKeepsMutedMarks(t *testing.T) {
 	}
 }
 
-// A notice is never noted again, so a reset keeps its rows: pushed and
-// unpublished moves to the new generation (it publishes into the new zone),
+// A notice is never noted again, so a reset keeps its rows: pushed within
+// the freshness cutoff and unpublished moves to the new generation (it
+// publishes into the new zone), pushed before the cutoff and unpublished
+// stays in its generation (saved into the new zone it would alert as new),
 // pushed and published keeps its generation, seen-only stays.
 func TestWipeSyncStateKeepsNoticeMarks(t *testing.T) {
 	s := openTest(t)
 	ctx := context.Background()
 	t0 := time.Unix(1_800_000_000, 0).UTC()
+	if _, _, err := s.NoteWorkAlerts(ctx, []string{"ntc-old"}, map[string]bool{"ntc-old": true}, t0.Add(-10*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
 	if _, _, err := s.NoteWorkAlerts(ctx, []string{"ntc-pub", "ntc-unpub", "ntc-seen"},
 		map[string]bool{"ntc-pub": true, "ntc-unpub": true}, t0); err != nil {
 		t.Fatal(err)
@@ -285,7 +290,7 @@ func TestWipeSyncStateKeepsNoticeMarks(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.WipeSyncState(ctx, t0.Add(-time.Hour)); err != nil {
+	if err := s.WipeSyncState(ctx, t0.Add(-time.Hour), t0.Add(-5*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	gen, marks, err := s.WorkAlertMarks(ctx)
@@ -303,6 +308,9 @@ func TestWipeSyncStateKeepsNoticeMarks(t *testing.T) {
 	}
 	if m, ok := marks["ntc-seen"]; !ok || m.Pushed() {
 		t.Fatalf("seen-only notice %+v (%v), want kept unpushed", m, ok)
+	}
+	if m, ok := marks["ntc-old"]; !ok || m.Generation != 0 || !m.Pushed() {
+		t.Fatalf("notice pushed before the cutoff %+v (%v), want kept pushed in generation 0", m, ok)
 	}
 }
 

@@ -2502,6 +2502,12 @@
       ]
     },
     {
+      "action_kind": "notifications_act",
+      "slice_kinds": [
+        "notification_settings"
+      ]
+    },
+    {
       "action_kind": "tune_start",
       "slice_kinds": [
         "tune_feed"

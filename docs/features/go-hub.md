@@ -1045,6 +1045,26 @@ never shown.
   a save that could not be withdrawn (already sent, or sent without ordered actions) can still be applied up to that long
   after the phone gave up.
 
+## Notification settings from the phone: `notification_settings` and `notifications_act` (2026-12-20)
+
+- **Slice `notification_settings`**, one record `notification_settings-tower` (`sources/notification_settings.go`): the
+  payload is the `notifications.get` result read through the daemon's tower as the hub (`api.NotificationsState`: the
+  catalog with every kind's routes, the global rules, `linked_phones`, `phone_limited_to_agents`). Published under both
+  MobileSync modes (it is in `WorkbenchOnlyKinds`), rebuilt on every read (no gap), dirtied by `notification_routes` and
+  `notification_settings` (`ChangeTables`). No tower, no source.
+- **Phone facts.** The daemon's `notify.PhoneCounter` and `notify.PhoneScope` (`Options.PhoneCounter`/`PhoneScope`, the
+  ones `cmd/sync.go` hands its tower) are set by a starting hub before its publisher runs: the count reads the sidecar's
+  linked devices, the scope is `true` under `workbench_only`. A stopped hub sets 0 and `false`. A mode change restarts the
+  hub, so the new run's first cycle republishes the record with the new scope.
+- **Action `notifications_act`** (`handlers/notifications_act.go`, the `watchman_act` pattern): params `{command,
+  params}`; listed are `notifications.set_route`, `notifications.set_category` and `notifications.set_settings`, all
+  `permissions` and idempotent (`notifications.reset` is the Mac's). Hub refusals: a command outside the list
+  `not_supported` "Update Watchtower on your tower to do this from the phone"; no grant `device_not_allowed` "This iPhone
+  is not allowed to change notification settings"; unreadable params `invalid_params`; `MobileSync` `off` or no tower
+  `not_supported`. The tower checks the grant again and keeps the phone to its own routes and the global rules; its
+  refusals pass through as for `inbox_act`. The window is `watchmanActMaxAge` (10 min); the applied echo has no result
+  and the kind nudges `notification_settings`.
+
 ## A failing publish is visible (2026-11-16, #1873, asks #1396/#1398)
 
 - **The log names the reason.** A failed publish cycle, a kind's source read, a phone's mailbox read and the relay readers sync log a

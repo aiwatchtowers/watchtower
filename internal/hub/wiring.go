@@ -311,6 +311,8 @@ func (h *hubRuntime) buildWiring(o Options, st *state.Store, mode string, d *act
 		PlanUsageEnabled: o.PlanUsageEnabled,
 		UsageSpend:       o.UsageSpend,
 		Notify:           w.notify,
+
+		NotificationSettings: sources.NotificationSettingsFromTower(o.Tower),
 	})
 	if err != nil {
 		w.close()

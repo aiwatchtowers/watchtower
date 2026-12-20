@@ -242,25 +242,31 @@ const askAlertRecordPrefix = "ask_alert-"
 // so the new zone gets no alert for it (spec §4.7), and a muted- row (an
 // alert the notification rules dropped) stays. A notice (ntc- row) is never
 // noted again (the outbox watermark is past it), so its rows are not
-// forgotten: one pushed without a slice_state row moves to the new
-// generation and publishes into the new zone (the pusher's freshness still
-// decides whether it alerts), and a seen-only one stays. The exactly-once
-// ledger, the hub id, enabled_at and the keys stay.
-func (s *Store) WipeSyncState(ctx context.Context, alertsSeenSince time.Time, mailboxes ...string) error {
+// forgotten: one pushed at or after noticesPushedSince without a slice_state
+// row moves to the new generation and publishes into the new zone, and an
+// older pushed one and a seen-only one stay where they are. The caller
+// passes the wipe time less the pusher's freshness window (alerts.Freshness).
+// That window starts at the record's first save, not at the notice's
+// created_at or push stamp: a carried-over row is first saved into the new
+// zone after the wipe, so without the cutoff a notice pushed long before
+// would alert as new. The exactly-once ledger, the hub id, enabled_at and
+// the keys stay.
+func (s *Store) WipeSyncState(ctx context.Context, alertsSeenSince, noticesPushedSince time.Time, mailboxes ...string) error {
 	return s.WithTx(ctx, func(tx *sql.Tx) error {
 		gen, err := syncGeneration(tx)
 		if err != nil {
 			return err
 		}
 		if _, err := tx.Exec(`UPDATE work_alerts SET generation = ? WHERE generation = ? AND key LIKE ? || '%'
-			AND pushed_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM slice_state WHERE record_name = ? || work_alerts.key)`,
-			gen+1, gen, noticeKeyPrefix, askAlertRecordPrefix); err != nil {
+			AND pushed_at >= ? AND NOT EXISTS (SELECT 1 FROM slice_state WHERE record_name = ? || work_alerts.key)`,
+			gen+1, gen, noticeKeyPrefix, toReal(noticesPushedSince), askAlertRecordPrefix); err != nil {
 			return fmt.Errorf("moving unpublished notices: %w", err)
 		}
 		// A muted- row stays: an alert the notification rules dropped is
-		// never pushed later, a reset included; so does a seen-only notice.
+		// never pushed later, a reset included; so does every notice row
+		// left in this generation (seen-only, or pushed before the cutoff).
 		if _, err := tx.Exec(`DELETE FROM work_alerts WHERE generation = ? AND seen_at >= ? AND key NOT LIKE ? || '%'
-			AND NOT (key LIKE ? || '%' AND pushed_at IS NULL) AND NOT EXISTS (
+			AND key NOT LIKE ? || '%' AND NOT EXISTS (
 			SELECT 1 FROM slice_state WHERE record_name = ? || work_alerts.key)`,
 			gen, toReal(alertsSeenSince), mutedKeyPrefix, noticeKeyPrefix, askAlertRecordPrefix); err != nil {
 			return fmt.Errorf("forgetting unpublished work alerts: %w", err)

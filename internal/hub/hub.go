@@ -62,6 +62,7 @@ import (
 	"watchtower/internal/hub/transport"
 	"watchtower/internal/hub/transport/cloudkit"
 	"watchtower/internal/hub/transport/relay"
+	"watchtower/internal/notify"
 	"watchtower/internal/policy"
 	"watchtower/internal/sessionhost"
 	"watchtower/internal/sessionstart"
@@ -228,6 +229,15 @@ type Options struct {
 	// AOHRelay, when set, lends the running hub's relay transport to the
 	// always-on hub's host runner in this process (aoh_relay.go).
 	AOHRelay *AOHRelay
+	// PhoneCounter and PhoneScope are the daemon's late-bound phone facts
+	// its tower's notifications.get reports (nil = none to set). While a hub
+	// runs, PhoneCounter counts its linked phones and PhoneScope says
+	// whether its MobileSync mode is workbench_only; a stopped hub sets them
+	// back to 0 and false. A mode change restarts the hub, so the new run
+	// sets the scope before its first publish and the notification_settings
+	// record is republished with it.
+	PhoneCounter *notify.PhoneCounter
+	PhoneScope   *notify.PhoneScope
 
 	// Test seams (zero = production).
 	newTransport func(ctx context.Context, id identity.Identity, st *state.Store, zones []string) (transport.Transport, error)

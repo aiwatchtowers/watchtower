@@ -5,7 +5,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"watchtower/internal/db"
@@ -316,18 +318,21 @@ func Emit(ctx context.Context, q db.Querier, e Event, now time.Time) error {
 	return nil
 }
 
+// unreadableEventLogged keeps the unreadable-row line to one per process.
+var unreadableEventLogged atomic.Bool
+
 // EventsAfter returns at most limit outbox rows strictly after the position
 // (afterAt, afterKey), ordered by (created_at, key). The zero time and an
-// empty key read from the start. A limit of 0 or less means no limit.
+// empty key read from the start. A limit of 0 or less means no limit. A row
+// whose created_at does not parse is skipped (logged once per process, by
+// code): one bad row never stops the outbox, and the limit counts only the
+// rows returned.
 func EventsAfter(ctx context.Context, q db.Querier, afterAt time.Time, afterKey string, limit int) ([]Event, error) {
-	if limit <= 0 {
-		limit = -1
-	}
 	at := formatTime(afterAt)
 	rows, err := q.QueryContext(ctx, `SELECT key, kind_id, title, body, deeplink, created_at
 		FROM notification_events
 		WHERE created_at > ? OR (created_at = ? AND key > ?)
-		ORDER BY created_at, key LIMIT ?`, at, at, afterKey, limit)
+		ORDER BY created_at, key`, at, at, afterKey)
 	if err != nil {
 		return nil, fmt.Errorf("reading notification events: %w", err)
 	}
@@ -340,9 +345,15 @@ func EventsAfter(ctx context.Context, q db.Querier, afterAt time.Time, afterKey 
 			return nil, fmt.Errorf("reading notification events: %w", err)
 		}
 		if e.CreatedAt, err = time.Parse(EventTimeLayout, created); err != nil {
-			return nil, fmt.Errorf("reading notification event %s: %w", e.Key, err)
+			if unreadableEventLogged.CompareAndSwap(false, true) {
+				log.Printf("notify: outbox row skipped (created_at_unreadable)")
+			}
+			continue
 		}
 		out = append(out, e)
+		if limit > 0 && len(out) == limit {
+			break
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("reading notification events: %w", err)

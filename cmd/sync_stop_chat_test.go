@@ -299,7 +299,7 @@ func TestSyncDaemon_StartRemovesStoppedMarker(t *testing.T) {
 		_, markedAtChat, _ = daemon.ReadStoppedMarker(cfg.WorkspaceDir())
 		return nil, func() {}
 	}
-	startGoHubFn = func(context.Context, *config.Config, *db.DB, *tower.Tower, *chatengine.Engine, *log.Logger) func() {
+	startGoHubFn = func(context.Context, *config.Config, *db.DB, *tower.Tower, notifyPhones, *chatengine.Engine, *log.Logger) func() {
 		return func() {}
 	}
 	ctx, cancel := context.WithCancel(context.Background())

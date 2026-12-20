@@ -265,6 +265,31 @@ func TestEventsAfter_OrderAndStrictness(t *testing.T) {
 	assert.Empty(t, got)
 }
 
+// A row whose created_at does not parse is skipped, not a failed read: the
+// rows around it are returned and the limit counts only the rows returned.
+func TestEventsAfter_SkipsUnreadableCreatedAt(t *testing.T) {
+	d := openStore(t)
+	ctx := context.Background()
+	require.NoError(t, Emit(ctx, d, Event{Key: "a", KindID: "briefing.ready", Title: "t", Body: "b"}, storeNow))
+	require.NoError(t, Emit(ctx, d, Event{Key: "c", KindID: "briefing.ready", Title: "t", Body: "b"}, storeNow.Add(2*time.Millisecond)))
+	// Sorts between the two good rows, but is no EventTimeLayout time.
+	bad := formatTime(storeNow.Add(time.Millisecond)) + "x"
+	_, err := d.Exec(`INSERT INTO notification_events (key, kind_id, title, body, deeplink, created_at)
+		VALUES ('b', 'briefing.ready', 't', 'b', '', ?)`, bad)
+	require.NoError(t, err)
+
+	got, err := EventsAfter(ctx, d, time.Time{}, "", 10)
+	require.NoError(t, err)
+	require.Len(t, got, 2)
+	assert.Equal(t, "a", got[0].Key)
+	assert.Equal(t, "c", got[1].Key)
+
+	got, err = EventsAfter(ctx, d, storeNow, "a", 1)
+	require.NoError(t, err)
+	require.Len(t, got, 1, "the skipped row does not use up the limit")
+	assert.Equal(t, "c", got[0].Key)
+}
+
 func TestConcurrentSetRouteIsConsistent(t *testing.T) {
 	d := openStore(t)
 	ctx := context.Background()

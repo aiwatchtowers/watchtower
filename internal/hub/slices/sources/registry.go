@@ -98,6 +98,11 @@ type Config struct {
 	// Notify (nil = deliver, phone mode away) is the owner's notification
 	// rules the work alerts are gated by (WorkAlertConfig.Notify).
 	Notify NotifyRule
+	// NotificationSettings (nil = no notification_settings slice) reads the
+	// notification settings the phone's screen shows and changes
+	// (notifications.get through the daemon's tower); published under both
+	// modes.
+	NotificationSettings NotificationSettingsRead
 }
 
 // Set is the hub's sources and what the runtime must start and tell.
@@ -140,7 +145,7 @@ type StagedAssets interface{ ForgetStaged() }
 var WorkbenchOnlyKinds = []slices.Kind{
 	"workbench", "workbench_target", "workbench_comment", "terminal_session", "owner_ask", "session_report",
 	"session_timeline", slices.KindAskAlert, "permission_request", slices.KindSessionChat, slices.KindWatchmanSession,
-	slices.KindOrchestratorFeed, slices.KindOrchestratorSetup,
+	slices.KindOrchestratorFeed, slices.KindOrchestratorSetup, slices.KindNotificationSettings,
 }
 
 // ChangeTables maps each watchtower.db table a database-backed source reads
@@ -187,9 +192,10 @@ var ChangeTables = withOrchestratorTables(withInboxTables(map[string][]slices.Ki
 	"codex_plan_usage_status":   {slices.KindUsage},
 	"llm_calls":                 {slices.KindUsage},
 	// The notification rules gate ask_alert (route, pause, quiet hours,
-	// phone_mode); the outbox feeds its notices.
-	"notification_routes":   {slices.KindAskAlert},
-	"notification_settings": {slices.KindAskAlert},
+	// phone_mode) and are what notification_settings shows; the outbox
+	// feeds ask_alert's notices.
+	"notification_routes":   {slices.KindAskAlert, slices.KindNotificationSettings},
+	"notification_settings": {slices.KindAskAlert, slices.KindNotificationSettings},
 	"notification_events":   {slices.KindAskAlert},
 }))
 
@@ -227,7 +233,9 @@ func withInboxTables(m map[string][]slices.Kind) map[string][]slices.Kind {
 //     them (watchman_session), the timeline, asks, permission
 //     requests, alerts, the session chat, the report and, when
 //     Orchestrator is set, the orchestrator's log and setup
-//     (orchestrator_feed, orchestrator_setup);
+//     (orchestrator_feed, orchestrator_setup) and, when
+//     NotificationSettings is set, the notification settings
+//     (notification_settings: the phone's own alerts, not company data);
 //   - allowed: those plus calendar events, meeting transcripts, recording
 //     jobs, the AI chat (chat_list, chat_feed, chat_page, chat_search), the
 //     Inbox (inbox_folder, inbox_card, inbox_brief_day, when InboxFeed is
@@ -314,6 +322,9 @@ func All(c Config) (*Set, error) {
 		orch := *c.Orchestrator
 		orch.Now = now
 		set.Sources = append(set.Sources, OrchestratorFeed(c.DB, orch), OrchestratorSetup(c.DB, orch))
+	}
+	if c.NotificationSettings != nil {
+		set.Sources = append(set.Sources, NotificationSettings(c.NotificationSettings))
 	}
 
 	if c.Mode == policy.MobileAllowed {

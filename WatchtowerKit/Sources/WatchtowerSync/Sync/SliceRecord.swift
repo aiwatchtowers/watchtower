@@ -94,6 +94,10 @@ public enum SliceKind: String, Codable, CaseIterable, Sendable {
     // stored but never surfaced.
     /// `usage-tower`: plan limits and AI spend; only under `allowed`.
     case usage
+    /// `notification_settings-tower`: the owner's notification settings as `notifications.get` answers them (the
+    /// catalog with every kind's routes, the global rules, `linked_phones`, `phone_limited_to_agents`). Published
+    /// under `workbench_only` too.
+    case notificationSettings = "notification_settings"
 
     public func recordName(id: String) -> String {
         "\(rawValue)-\(id)"
