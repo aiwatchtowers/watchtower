@@ -99,6 +99,7 @@ Memory is written to `UserDefaults` 2 s after the last change and at once when t
 It runs when a feed is mounted, when its conversation changes, and when it comes back into sight (§5.7). In order:
 
 1. `focusMessageID` is set (a search hit, a Watchman link) → the focus wins; the record is left alone until the next capture. A focus is used once: when its message is loaded and the feed has gone to it, the host clears it (`onFocusApplied`, as the Watchman pane does now). `ChatFollowingScroll` reports that today even when the message is not loaded yet, which would stop the paging of a search hit (`followFocus`); it must wait for the row, as `plainScroll` does, and go to it when its page arrives. This holds on the Mac and on the iPhone, where the route must not set it again. So a chat opened from search keeps its place like any other from then on.
+   A focus whose message does not come is given up, and the host clears it too (`onFocusAbandoned`): when there are no earlier pages, when the first loaded id is already older than the message (deleted or on another branch), when a page fails or gets no answer, and when the reader scrolls, sends, types or presses "Jump to latest" while it loads. The feed stays where it is, at the end if the reader did not move; a page that arrives later moves nothing. The record is treated as after an unfinished restore (§5.3, condition 4). There is no 3 s limit here, because the reader asked for this very message and waits for it; a page with no answer already ends by itself on the phone. Choosing the search hit again starts anew.
 2. No record → open at the end.
 3. `atEnd`, and `newest` is still the newest row → open at the end, through exactly today's code.
 4. `item` is loaded → put it at `hidden` points above the view's top (clamped to the row's height), before the first frame the reader sees. If that is the end, the feed follows; otherwise it does not, and "Jump to latest" shows.
@@ -155,6 +156,10 @@ All writers are in one process per device, on the main actor.
 | Loading an earlier page fails, the phone is offline, the hub is closed | Stays at the end. The record is kept as §5.3, condition 4, says, so the next open tries again, also if a new message came meanwhile. After 15 s at the end in sight the end is the place. |
 | Earlier pages take longer than 3 s | Stays at the end, with no late jump. The record is kept as above. |
 | The tower answers the iPhone late | The missed messages go below the place, whenever they come (§5.4). |
+| A search hit's message is deleted or on another branch | The focus is given up (§5.4, rule 1); the chat stays at its end. |
+| A search hit's page fails, gets no answer, or the phone is offline | The same. Coming back into sight restores the reading place, not the hit; choosing the hit again tries again. |
+| The reader scrolls, sends or types while a search hit loads | The focus is given up; a late page does not move the text. |
+| The app restarts while a search hit loads | The focus is not stored; the chat opens at its reading place. |
 | The place is more than 300 messages back | Opens at the end. |
 | The window or text size changed | The same message, up to one message's height off. |
 | The chat is shorter than the view | Opens as today; there is nothing to restore. |
@@ -208,6 +213,7 @@ A scroll step gains one timestamp and no measuring (§5.3).
 | P7a | Out of sight (helper, covered or minimised Mac window, background): a new row and a started turn neither move the feed nor change the record; back in sight it is at the place; `jumpToEnd` still goes to the end | 4, 6, 7 | `ChatFeedReadingPlaceTests`, `ChatReadingPlaceMacTests`, `ChatReadingPlacePhoneTests` |
 | P7b | An answer in the footer is a place and stays one when it becomes a row; a card that fills the view gives the end of the last row | 4 | `ChatFeedReadingPlaceTests` |
 | P7c | A search hit older than the 60 loaded messages is paged to and shown, on the following path too; a focus is cleared only then, and once: after a search hit, coming back into sight restores the place | 4, 6, 7 | `ChatFeedReadingPlaceTests`, `ChatViewModelShellTests`, `ChatReadingPlacePhoneTests` |
+| P7d | A focus that cannot be reached (deleted, another branch, failed page, offline) or that the reader left is cleared; a late page moves nothing; the next return restores the place | 4, 5 | `ChatFeedReadingPlaceTests`, `ChatReadingPlaceLoadTests` |
 | P8 | A place further back is loaded, at most 300 messages; deleted, too far or a failed page → end; a failed page keeps the record, also when a new message comes after it; 15 s in sight at the end replace it | 5 | `ChatReadingPlaceLoadTests` |
 | P9 | Loading never moves a reader who scrolled, sent or typed, nor after 3 s; another's turn never moves a reader above the end | 5 | `ChatReadingPlaceLoadTests` |
 | P10 | Every Mac surface of §5.2 passes its key, those in the non-goals none; "Remove everything" closes the store | 6 | `ChatReadingPlaceMacTests` |
