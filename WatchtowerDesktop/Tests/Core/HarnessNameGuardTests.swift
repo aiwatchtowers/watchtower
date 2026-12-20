@@ -283,10 +283,12 @@ final class HarnessNameGuardTests: XCTestCase {
     }
 
     /// git output: a failure is no blob, a blob that is not UTF-8 is an error.
-    func testHARNESS03GitOutputDecode() {
-        XCTAssertEqual(Self.decodeGitOutput(status: 0, data: Data(" abc\n".utf8)), .text("abc"))
-        XCTAssertEqual(Self.decodeGitOutput(status: 128, data: Data("abc".utf8)), .missing)
-        XCTAssertEqual(Self.decodeGitOutput(status: 0, data: Data([0xff, 0xfe, 0x41])), .invalidUTF8)
+    func testHARNESS03GitOutputDecode() throws {
+        XCTAssertEqual(try Self.gitOutput(["show"], status: 0, data: Data(" abc\n".utf8)), "abc")
+        XCTAssertNil(try Self.gitOutput(["show"], status: 128, data: Data("abc".utf8)))
+        XCTAssertThrowsError(try Self.gitOutput(["show"], status: 0, data: Data([0xff, 0xfe, 0x41]))) {
+            XCTAssertTrue($0 is GitOutputError, "\($0)")
+        }
     }
 
     /// A line comment ends at "\r\n" and "\r" as well as "\n".
@@ -355,7 +357,9 @@ final class HarnessNameGuardTests: XCTestCase {
             if args.first == "show" { throw GitOutputError(args: args) }
             return "a"
         }
-        XCTAssertThrowsError(try Self.guardBase(git: broken, head: head, explicit: ""))
+        XCTAssertThrowsError(try Self.guardBase(git: broken, head: head, explicit: "")) {
+            XCTAssertTrue($0 is GitOutputError, "\($0)")
+        }
         XCTAssertEqual(tried.count, 2, "base selection went past the undecodable output: \(tried)")
     }
 
@@ -903,11 +907,7 @@ final class HarnessNameGuardTests: XCTestCase {
         do { try process.run() } catch { return nil }
         let data = out.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
-        switch decodeGitOutput(status: process.terminationStatus, data: data) {
-        case .text(let text): return text
-        case .missing: return nil
-        case .invalidUTF8: throw GitOutputError(args: args)
-        }
+        return try gitOutput(args, status: process.terminationStatus, data: data)
     }
 
     struct GitOutputError: Error, CustomStringConvertible {
@@ -917,14 +917,12 @@ final class HarnessNameGuardTests: XCTestCase {
         }
     }
 
-    enum GitOutput: Equatable { case text(String), missing, invalidUTF8 }
-
-    /// A failed git is `missing`; a successful one whose output is not UTF-8
-    /// is `invalidUTF8`, never mistaken for a missing blob.
-    static func decodeGitOutput(status: Int32, data: Data) -> GitOutput {
-        guard status == 0 else { return .missing }
-        guard let text = String(bytes: data, encoding: .utf8) else { return .invalidUTF8 }
-        return .text(text.trimmingCharacters(in: .whitespacesAndNewlines))
+    /// A failed git is no blob (nil); a successful one whose output is not
+    /// UTF-8 throws, never mistaken for a missing blob.
+    static func gitOutput(_ args: [String], status: Int32, data: Data) throws -> String? {
+        guard status == 0 else { return nil }
+        guard let text = String(bytes: data, encoding: .utf8) else { throw GitOutputError(args: args) }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     nonisolated(unsafe) private static var cachedHits: [String: Int]?
