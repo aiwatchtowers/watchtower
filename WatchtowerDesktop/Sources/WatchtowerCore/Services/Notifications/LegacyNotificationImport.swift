@@ -35,6 +35,10 @@ package enum LegacyNotificationImport {
         }
     }
 
+    // The keys the retired Settings → Notifications switches wrote
+    // (`@AppStorage`, removed in plan Task 11). No screen writes them any
+    // more; they stay here, byte for byte, so the import still reads what an
+    // owner saved before the module. Do not delete or rename them.
     static let decisionsKey = "notifyDecisions"
     static let workbenchesKey = "projects.notifications"
     static let meetingRemindersKey = "notifyMeetingReminders"

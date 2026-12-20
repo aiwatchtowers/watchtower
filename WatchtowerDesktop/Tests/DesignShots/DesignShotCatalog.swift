@@ -133,9 +133,9 @@ enum DesignShotCatalog {
             DesignShot(name: "workchat-hold-caption", size: NSSize(width: 560, height: 0)) {
                 AnyView(SessionCapsShotFixtures.workchatHoldCaption().shotFrame().detailBackground())
             },
-            DesignShot(name: "settings-notifications-idle-caption", size: NSSize(width: 620, height: 240)) {
-                AnyView(SessionCapsShotFixtures.notificationSettings().shotFrame().panelBackground())
-            },
+            DesignShot(name: "settings-notifications-idle-caption", prepare: {
+                AnyView(await SessionCapsShotFixtures.notificationSettings().shotFrame().detailBackground())
+            }, size: NSSize(width: 620, height: 300)),
             DesignShot(name: "workchat-activity-busy", size: NSSize(width: 720, height: 400)) {
                 AnyView(WorkchatLiveProposalShot(model: .busy, narrow: false, agentsOpen: false))
             },
@@ -856,6 +856,7 @@ enum DesignShotCatalog {
             + SignInWaitBuiltShots.shots // the same, as built (#2132 T8).
             + CompanyInviteShots.shots // Invite colleagues on a stored company (#2184).
             + WelcomeTourShotFixtures.shots // The welcome tour screen: toolbar, Explore, fallback (spec 2026-12-10).
+            + NotificationsShotFixtures.shots // The Notifications rail item (notifications plan Task 11).
     }
 }
 
@@ -924,6 +925,7 @@ enum DesignShotFixtures {
         AskExplainBuiltShotFixtures.cleanUp()
         SessionDecisionsBuiltShotFixtures.cleanUp()
         RoutingPillShotFixtures.cleanUp()
+        NotificationsShotFixtures.cleanUp()
         if let newTaskPoolPath { TestDatabase.cleanup(path: newTaskPoolPath) }
         newTaskPoolPath = nil
         UserDefaults().removePersistentDomain(forName: defaultsSuite)

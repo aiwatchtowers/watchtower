@@ -552,6 +552,8 @@ final class AppState {
     @ObservationIgnored var daemonControlOverride: (any DaemonControl)?
     /// The Desktop's one tower client (`AppState+Tower`); tests set their own.
     @ObservationIgnored lazy var towerClient: TowerClient = makeTowerClient()
+    /// The Notifications rail item's model: tower-only, no database (plan Task 11).
+    @ObservationIgnored lazy var notificationsViewModel = NotificationsViewModel(tower: screenTower)
     /// The owner's pause, from `tower.hello` or the last Pause/Resume (the tray).
     var syncPaused = false
     /// Why the last Pause/Resume did not go through; the tray shows it.

@@ -162,8 +162,11 @@ final class NotificationServiceGateTests: XCTestCase {
         service.sendPlanUsageNotice(PlanUsageNotice(identifier: "planUsage.session.90", title: "Plan", body: "90%"))
         await service.emitsSettled()
 
-        XCTAssertEqual(emitter.emits.map(\.key), center.identifiers)
-        XCTAssertEqual(emitter.emits.map(\.deeplink), ["tab:calendar", "tab:inbox"])
+        // Detached emits may finish in any order: compare the two keys as a set.
+        XCTAssertEqual(Set(emitter.emits.map(\.key)), Set(center.identifiers))
+        XCTAssertEqual(emitter.emits.count, 2)
+        let deeplinks = Dictionary(emitter.emits.map { ($0.kind, $0.deeplink) }) { first, _ in first }
+        XCTAssertEqual(deeplinks, [.meetingReminder: "tab:calendar", .accountPlanLimit: "tab:inbox"])
     }
 
     /// A recurring title (a daily standup) or a repeated failure reason is
@@ -181,7 +184,8 @@ final class NotificationServiceGateTests: XCTestCase {
         let keys = emitter.emits.map(\.key)
         XCTAssertEqual(keys.count, 4, "every notice is emitted")
         XCTAssertEqual(Set(keys).count, 4, "no two share a key")
-        XCTAssertEqual(Array(keys.prefix(2)), ["meeting-transcript-41", "meeting-transcript-42"])
+        // Detached emits may finish in any order: compare the two ready keys as a set.
+        XCTAssertTrue(Set(keys).isSuperset(of: ["meeting-transcript-41", "meeting-transcript-42"]))
         XCTAssertEqual(Set(keys), Set(center.identifiers), "key = identifier")
     }
 
