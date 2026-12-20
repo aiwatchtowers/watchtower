@@ -269,6 +269,43 @@ func TestWipeSyncStateKeepsMutedMarks(t *testing.T) {
 	}
 }
 
+// A notice is never noted again, so a reset keeps its rows: pushed and
+// unpublished moves to the new generation (it publishes into the new zone),
+// pushed and published keeps its generation, seen-only stays.
+func TestWipeSyncStateKeepsNoticeMarks(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	t0 := time.Unix(1_800_000_000, 0).UTC()
+	if _, _, err := s.NoteWorkAlerts(ctx, []string{"ntc-pub", "ntc-unpub", "ntc-seen"},
+		map[string]bool{"ntc-pub": true, "ntc-unpub": true}, t0); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.WithTx(ctx, func(tx *sql.Tx) error {
+		return SetSliceState(tx, "ask_alert-ntc-pub", "w1", "h", t0)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.WipeSyncState(ctx, t0.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	gen, marks, err := s.WorkAlertMarks(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gen != 1 {
+		t.Fatalf("generation %d, want 1", gen)
+	}
+	if m, ok := marks["ntc-unpub"]; !ok || m.Generation != 1 || !m.Pushed() {
+		t.Fatalf("unpublished notice %+v (%v), want pushed in generation 1", m, ok)
+	}
+	if m, ok := marks["ntc-pub"]; !ok || m.Generation != 0 {
+		t.Fatalf("published notice %+v (%v), want generation 0", m, ok)
+	}
+	if m, ok := marks["ntc-seen"]; !ok || m.Pushed() {
+		t.Fatalf("seen-only notice %+v (%v), want kept unpushed", m, ok)
+	}
+}
+
 func TestWorkAlertMarks_ReadsTheLedgerAndGeneration(t *testing.T) {
 	s := openTest(t)
 	ctx := context.Background()

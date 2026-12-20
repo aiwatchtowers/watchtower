@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"sort"
 	"strings"
 	"time"
 
@@ -37,7 +38,8 @@ func noticeKey(key string) string { return "ntc-" + key }
 // false; it is always true under phone mode always) is seen and never
 // pushed; the rest is pushed. The ledger notes each page's keys before the
 // watermark moves past the page; a key the ledger already holds (a crash
-// between the two, an overlapping pass) is never decided again.
+// between the two, an overlapping pass, the lookback before the watermark)
+// is never decided again.
 //
 // It then returns one item per outbox row within WorkAlertLifetime whose
 // ntc-<key> mark was pushed in the current generation within that lifetime.
@@ -79,15 +81,23 @@ func noticeItems(ctx context.Context, c WorkAlertConfig, workbenchOnly bool, awa
 	return out, nil
 }
 
-// decideNotices reads the outbox after the watermark, page by page, notes
-// each page's keys not in known (pushing the ones that push) and moves the
-// watermark to the page's last row.
+// decideNotices reads the outbox from noticeLookback before the watermark,
+// page by page, notes each page's keys not in known (pushing the ones that
+// push) and moves the watermark forward to the page's last row. The
+// lookback reads a row another process committed after a later one the
+// hub had already passed (two emits of one instant); the ledger check
+// skips every row decided before.
 func decideNotices(ctx context.Context, c WorkAlertConfig, known map[string]state.WorkAlertMark, workbenchOnly bool,
 	away bool, stamp time.Time,
 ) error {
-	afterAt, afterKey, err := noticeWatermark(c.Store, stamp)
+	wmAt, wmKey, err := noticeWatermark(c.Store, stamp)
 	if err != nil {
 		return err
+	}
+	var afterAt time.Time
+	afterKey := ""
+	if !wmAt.IsZero() {
+		afterAt = wmAt.Add(-noticeLookback)
 	}
 	for {
 		page, err := notifyrules.EventsAfter(ctx, c.DB, afterAt, afterKey, noticePage)
@@ -120,13 +130,48 @@ func decideNotices(ctx context.Context, c WorkAlertConfig, known map[string]stat
 		}
 		last := page[len(page)-1]
 		afterAt, afterKey = last.CreatedAt, last.Key
-		if err := c.Store.SetMeta(state.MetaNoticeWatermark, last.CreatedAt.UTC().Format(notifyrules.EventTimeLayout)+"\x00"+last.Key); err != nil {
-			return err
+		if afterPosition(last.CreatedAt, last.Key, wmAt, wmKey) {
+			wmAt, wmKey = last.CreatedAt, last.Key
+			if err := setNoticeWatermark(c.Store, wmAt, wmKey); err != nil {
+				return err
+			}
 		}
 		if len(page) < noticePage {
 			return nil
 		}
 	}
+}
+
+// noticeLookback is how far before the watermark each pass reads again:
+// the push freshness, as a row older than that never pushes.
+const noticeLookback = alerts.Freshness
+
+// afterPosition is whether (at, key) comes after (wmAt, wmKey) in the
+// outbox order (created_at, then key).
+func afterPosition(at time.Time, key string, wmAt time.Time, wmKey string) bool {
+	return at.After(wmAt) || (at.Equal(wmAt) && key > wmKey)
+}
+
+func setNoticeWatermark(st *state.Store, at time.Time, key string) error {
+	return st.SetMeta(state.MetaNoticeWatermark, at.UTC().Format(notifyrules.EventTimeLayout)+"\x00"+key)
+}
+
+// keptNotices is a kept item (Item.Keep) for every notice in the zone: what
+// the ask_alert source returns for them when the notice input failed.
+func keptNotices(st *state.Store) ([]slices.Item, error) {
+	published, err := st.SliceHashes(string(slices.KindAskAlert))
+	if err != nil {
+		return nil, err
+	}
+	record := string(slices.KindAskAlert) + "-"
+	var out []slices.Item
+	for name := range published {
+		if id, ok := strings.CutPrefix(name, record); ok && strings.HasPrefix(id, noticeKey("")) {
+			out = append(out, slices.Item{ID: id, Keep: true})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
 }
 
 // noticePushes is whether a phone-capable row pushes at its first sight:
@@ -138,21 +183,22 @@ func noticePushes(ctx context.Context, c WorkAlertConfig, e notifyrules.Event, a
 	return c.Notify == nil || c.Notify.Phone(ctx, e.KindID, stamp).Deliver
 }
 
-// noticeWatermark is the position after which the outbox is unread: the
-// start when none is stored. An unreadable value restarts at stamp, so a
-// row decided before is never pushed twice (rows emitted before stamp are
-// passed unseen).
+// noticeWatermark is the stored watermark: the zero time when none is
+// stored. An unreadable value is replaced at once by (stamp −
+// noticeLookback, ""), so it is logged once; the lookback before it and the
+// ledger cover the rows decided before.
 func noticeWatermark(st *state.Store, stamp time.Time) (time.Time, string, error) {
 	raw, ok, err := st.Meta(state.MetaNoticeWatermark)
 	if err != nil || !ok {
 		return time.Time{}, "", err
 	}
 	t, key, readable := parseNoticeWatermark(raw)
-	if !readable {
-		log.Printf("hub: notice watermark unreadable, restarting at now")
-		return stamp, "", nil
+	if readable {
+		return t, key, nil
 	}
-	return t, key, nil
+	log.Printf("hub: notice watermark unreadable, restarting at now")
+	t = stamp.Add(-noticeLookback)
+	return t, "", setNoticeWatermark(st, t, "")
 }
 
 // parseNoticeWatermark splits a stored watermark into its created_at and

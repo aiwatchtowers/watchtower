@@ -2,11 +2,13 @@ package sources
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
 	"watchtower/internal/hub/secure"
 	"watchtower/internal/hub/state"
+	"watchtower/internal/logcanary"
 	notifyrules "watchtower/internal/notify"
 )
 
@@ -257,20 +259,111 @@ func TestNoticeInput_KnownKeyNotDecidedAgain(t *testing.T) {
 	}
 }
 
-// An unreadable watermark restarts at the pass's stamp: no older row is
-// pushed, a later one is.
-func TestNoticeInput_UnreadableWatermarkRestartsAtNow(t *testing.T) {
+// An unreadable watermark is replaced at once by (now − the lookback, ""),
+// so it is logged once; a row decided before is not decided again.
+func TestNoticeInput_UnreadableWatermarkLogsOnce(t *testing.T) {
+	logs := logcanary.Capture(t)
 	r := newAlertRig(t)
-	r.emitNotice("old", "agent.target_done", r.clock().Add(-time.Second))
+	r.setAway(false)
+	oldAt := r.clock().Add(-time.Second)
+	r.emitNotice("old", "agent.target_done", oldAt)
+	r.alerts() // seen at the Mac, not pushed
 	if err := r.st.SetMeta(state.MetaNoticeWatermark, "garbage"); err != nil {
 		t.Fatal(err)
 	}
+	r.setAway(true)
+	r.advance(time.Second)
 	if got := r.notices(); len(got) != 0 {
 		t.Fatalf("notices after an unreadable watermark: %+v", got)
 	}
+	// Restarted at now − the lookback, then read on past "old" again.
+	if w := r.watermark(); w != wantWatermark(oldAt, "old") {
+		t.Fatalf("watermark %q, want past old", w)
+	}
 	r.advance(time.Second)
+	r.notices()
+	if n := strings.Count(logs.String(), "notice watermark unreadable"); n != 1 {
+		t.Fatalf("logged %d times over two passes, want 1", n)
+	}
 	r.emitNotice("new", "agent.target_done", r.clock())
 	if got := r.notices(); len(got) != 1 || got[0].Key != "ntc-new" {
 		t.Fatalf("notices %+v, want ntc-new", got)
+	}
+}
+
+// A row committed after a later one the hub already passed (two emits of
+// one instant) is still read: each pass reads from the lookback before the
+// watermark, and the ledger skips what was decided.
+func TestNoticeInput_LookbackReadsALateCommit(t *testing.T) {
+	r := newAlertRig(t)
+	at := r.clock()
+	r.emitNotice("b", "agent.target_done", at)
+	if got := r.notices(); len(got) != 1 || got[0].Key != "ntc-b" {
+		t.Fatalf("notices %+v, want ntc-b", got)
+	}
+	r.emitNotice("a", "agent.target_done", at) // sorts before the watermark (at, b)
+	r.advance(time.Second)
+	if got := r.notices(); len(got) != 2 || got[0].Key != "ntc-a" || got[1].Key != "ntc-b" {
+		t.Fatalf("notices %+v, want ntc-a and ntc-b", got)
+	}
+	if w := r.watermark(); w != wantWatermark(at, "b") {
+		t.Fatalf("watermark %q moved back, want past b", w)
+	}
+}
+
+// A failing notice input (an outbox row whose created_at does not parse)
+// never fails the agent alerts, and a notice already published stays as it
+// is rather than being deleted.
+func TestNoticeInput_ErrorKeepsAgentAlertsAndPublishedNotices(t *testing.T) {
+	logs := logcanary.Capture(t)
+	r := newAlertRig(t)
+	r.emitNotice("k1", "agent.target_done", r.clock())
+	p := r.publisher()
+	r.cycle(p)
+	if got := r.savedAlerts(); !equalStrings(got, []string{"ask_alert-ntc-k1"}) {
+		t.Fatalf("saved %v, want the notice", got)
+	}
+	exec(t, r.d, `INSERT INTO notification_events (key, kind_id, title, body, deeplink, created_at)
+		VALUES ('bad', 'agent.target_done', '', '', '', 'not a time')`)
+	id := r.ask(askSpec{project: r.workbench("acme")})
+	items, err := r.source().Items(context.Background())
+	if err != nil {
+		t.Fatalf("Items with a failing notice input: %v", err)
+	}
+	if len(items) != 2 || items[0].ID != askKey(id) || items[0].Keep || items[1].ID != "ntc-k1" || !items[1].Keep {
+		t.Fatalf("items %+v, want the ask's alert and the kept notice", items)
+	}
+	r.advance(30 * time.Second)
+	r.cycle(p)
+	saved := r.savedAlerts()
+	if !equalStrings(saved, []string{"ask_alert-ntc-k1", "ask_alert-" + askKey(id)}) || r.signals() != 2 {
+		t.Fatalf("saved %v, %d signals: the notice was not kept as published", saved, r.signals())
+	}
+	if !strings.Contains(logs.String(), "hub: notices skipped this pass (error)") {
+		t.Fatalf("no log line of the skipped notices: %q", logs.String())
+	}
+}
+
+// At the Mac only what reached the zone stays: a notice pushed and
+// published while away stays published after the owner returns; one pushed
+// that never reached the zone waits for the next departure.
+func TestNoticeInput_AtTheMacKeepsOnlyWhatReachedTheZone(t *testing.T) {
+	r := newAlertRig(t)
+	r.emitNotice("k1", "agent.target_done", r.clock())
+	p := r.publisher()
+	r.cycle(p)
+	r.advance(30 * time.Second)
+	r.emitNotice("k2", "agent.target_done", r.clock())
+	if got := r.notices(); len(got) != 2 {
+		t.Fatalf("notices while away %+v, want two", got)
+	}
+	r.setAway(false)
+	if got := r.notices(); len(got) != 1 || got[0].Key != "ntc-k1" {
+		t.Fatalf("notices at the Mac %+v, want only the published ntc-k1", got)
+	}
+	r.setAway(true)
+	r.advance(30 * time.Second)
+	if got := r.notices(); len(got) != 2 {
+		t.Fatalf("notices on the next departure %+v, want both", got)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"log"
 	"math"
 	"strconv"
 	"strings"
@@ -265,9 +266,16 @@ func (s *workAlertSource) Items(ctx context.Context) ([]slices.Item, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The notice input never fails the agent alerts: a pass without it
+	// still publishes them, keeps the notices already published as they
+	// are (Item.Keep, so none is deleted and signalled again) and the next
+	// pass reads the outbox again.
 	notices, err := noticeItems(ctx, c, c.WorkbenchOnly, away, stamp)
 	if err != nil {
-		return nil, err
+		log.Printf("hub: notices skipped this pass (%s)", errClass(err))
+		if notices, err = keptNotices(c.Store); err != nil {
+			return nil, err
+		}
 	}
 	keeping := map[string]bool{}
 	for _, n := range notices {
@@ -306,7 +314,7 @@ func (s *workAlertSource) Items(ctx context.Context) ([]slices.Item, error) {
 		out = append(out, slices.Item{ID: cand.key, Payload: b})
 	}
 	for _, n := range notices {
-		if inZone != nil {
+		if inZone != nil && !n.Keep {
 			if _, ok := inZone[string(slices.KindAskAlert)+"-"+n.ID]; !ok {
 				continue
 			}
