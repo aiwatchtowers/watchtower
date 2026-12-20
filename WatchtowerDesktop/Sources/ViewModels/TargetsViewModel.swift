@@ -521,6 +521,39 @@ final class TargetsViewModel {
         } != nil
     }
 
+    /// Moves personal target `id` under `parentID`, or to the top level when
+    /// nil (`targets.move`, Move to… and Move to Top Level): Go refuses a
+    /// workbench target and a cycle and recomputes both parents' progress in
+    /// one write. A press on the row, as a status press: a refusal's sentence
+    /// lands in `errorMessage`, the list re-reads after an answer.
+    @discardableResult
+    func move(_ id: Int, under parentID: Int?) async -> Bool {
+        let row = Self.row(id)
+        let target = Int64(id)
+        let parent = parentID.map(Int64.init)
+        let result: ActResult? = await presses.send(
+            .targetsMove, row: row, label: TowerPressText.moving, variant: parentID.map(String.init) ?? "top"
+        ) {
+            TargetMoveRequest(requestID: $0, id: target, parentID: parent)
+        }
+        if result == nil, case .refused(let sentence) = presses.state(row) {
+            errorMessage = sentence
+        }
+        return result != nil
+    }
+
+    /// The Move to… sheet's targets: every personal one, closed ones too, in
+    /// the list's order. A failed read says so in `errorMessage` and offers
+    /// none.
+    func moveCandidates() -> [TargetMovePickerModel.Candidate] {
+        do {
+            return try dbManager.dbPool.read { try TargetQueries.fetchMoveCandidates($0) }
+        } catch {
+            errorMessage = error.localizedDescription
+            return []
+        }
+    }
+
     /// The row key of target `id`'s status presses.
     static func row(_ id: Int) -> String { "target:\(id)" }
 

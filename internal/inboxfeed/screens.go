@@ -32,6 +32,7 @@ var (
 	tablesTracks     = []string{"tracks", "digests", "decision_reads", "track_events", "automations", "feedback"}
 	tablesIdeas      = []string{"ideas", "idea_mentions", "chat_messages", "chat_conversations"}
 	tablesTargets    = []string{"targets", "inbox_items", "target_status_history"}
+	tablesTargetTree = []string{"targets"}
 	tablesWatchman   = []string{"targets", "inbox_items", "target_status_history", "watchman_relevance", "watchman_items"}
 	tablesPlan       = []string{"day_plan_items", "targets", "inbox_items", "target_status_history"}
 	tablesDigests    = []string{"digests", "decision_reads", "stream_digests"}
@@ -86,6 +87,7 @@ var screenPhrases = map[string]string{
 	"targets.set_column":         "move it",
 	"targets.snooze":             "snooze it",
 	"targets.work_on":            "start it",
+	"targets.move":               "move it",
 	"watchman.undo_relevance":    "undo it",
 	"catchup.acknowledge":        "mark it caught up",
 	"digests.read":               "mark it read",
@@ -146,6 +148,7 @@ func RegisterScreens(r *tower.Registry, deps ActDeps) {
 	screen(r, "targets.set_column", tablesTargets, targetSetColumn)
 	screen(r, "targets.snooze", tablesTargets, targetSnooze)
 	screen(r, "targets.work_on", tablesTargets, targetWorkOn)
+	screen(r, "targets.move", tablesTargetTree, targetMove)
 	// The Watchman journal's Undo on a relevance close.
 	screen(r, "watchman.undo_relevance", tablesWatchman, watchmanUndoRelevance)
 	// Catch-Up and Digests.
@@ -580,6 +583,36 @@ func targetWorkOn(ctx context.Context, c *tower.Ctx, req api.ScreenIDRequest) (a
 	return writeScreen(ctx, c, func(tx *sql.Tx) (api.WorkOnResult, error) {
 		moved, rolled, err := db.MarkInProgressOnWorkOnTx(tx, req.ID)
 		return api.WorkOnResult{Moved: moved, RolledUp: rolled}, err
+	})
+}
+
+// reasonNotPersonal refuses targets.move of (or under) a workbench target.
+const reasonNotPersonal = "only a personal target moves here, not a workbench one."
+
+// targetMove nests a personal target under another one, or at the top level
+// (ParentID nil): MovePersonalTargetTx checks the cycle and recomputes both
+// parents' progress. An unchanged parent answers already.
+func targetMove(ctx context.Context, c *tower.Ctx, req api.TargetMoveRequest) (api.ActResult, error) {
+	phrase := "Couldn't " + screenPhrases["targets.move"] + ": "
+	var parent sql.NullInt64
+	if req.ParentID != nil {
+		parent = sql.NullInt64{Int64: *req.ParentID, Valid: true}
+	}
+	return writeScreen(ctx, c, func(tx *sql.Tx) (api.ActResult, error) {
+		var current sql.NullInt64
+		err := tx.QueryRowContext(ctx, `SELECT parent_id FROM targets WHERE id = ?`, req.ID).Scan(&current)
+		if err == nil {
+			err = c.DB.MovePersonalTargetTx(tx, req.ID, parent)
+		}
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			return api.ActResult{}, tower.Refuse(api.CodeNotFound, phrase+reasonNotFound)
+		case errors.Is(err, db.ErrNotPersonalTarget):
+			return api.ActResult{}, tower.Refuse(api.CodeUnsupported, phrase+reasonNotPersonal)
+		case errors.Is(err, db.ErrParentCycle):
+			return api.ActResult{}, tower.Refuse(api.CodeUnsupported, phrase+db.ErrParentCycle.Error()+".")
+		}
+		return done(current == parent, err)
 	})
 }
 
