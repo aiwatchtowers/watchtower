@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"watchtower/internal/hub/alerts"
 	"watchtower/internal/hub/secure"
 	"watchtower/internal/hub/state"
 	"watchtower/internal/logcanary"
@@ -201,6 +202,7 @@ func TestNoticeInput_EmitTwiceOneAlert(t *testing.T) {
 func TestNoticeInput_KeptForLifetime(t *testing.T) {
 	r := newAlertRig(t)
 	r.emitNotice("k1", "agent.target_done", r.clock())
+	r.cycle(r.publisher())
 	if got := r.notices(); len(got) != 1 {
 		t.Fatalf("notices %+v, want one", got)
 	}
@@ -346,9 +348,43 @@ func TestNoticeInput_ErrorKeepsAgentAlertsAndPublishedNotices(t *testing.T) {
 	}
 }
 
+// A pushed notice whose publish never landed (relay down, the Mac asleep)
+// is published only within the push freshness: its first save would alert
+// late, so past it the notice is skipped for good, away or not.
+func TestNoticeInput_UnpublishedPushExpiresAfterFreshness(t *testing.T) {
+	r := newAlertRig(t)
+	r.emitNotice("k1", "agent.target_done", r.clock())
+	if got := r.notices(); len(got) != 1 || got[0].Key != "ntc-k1" {
+		t.Fatalf("notices %+v, want ntc-k1", got)
+	}
+	// The publish failed: no slice_state row. Within the freshness it is
+	// still offered.
+	r.advance(alerts.Freshness)
+	if got := r.notices(); len(got) != 1 {
+		t.Fatalf("notices at the freshness edge %+v, want ntc-k1", got)
+	}
+	r.advance(10 * time.Minute)
+	if got := r.notices(); len(got) != 0 {
+		t.Fatalf("a stale unpublished notice offered: %+v", got)
+	}
+	p := r.publisher()
+	r.cycle(p)
+	if saved := r.savedAlerts(); len(saved) != 0 {
+		t.Fatalf("saved %v, want nothing", saved)
+	}
+	// A published one stays past the freshness.
+	r.emitNotice("k2", "agent.target_done", r.clock())
+	r.cycle(p)
+	r.advance(10 * time.Minute)
+	if got := r.notices(); len(got) != 1 || got[0].Key != "ntc-k2" {
+		t.Fatalf("notices %+v, want the published ntc-k2", got)
+	}
+}
+
 // At the Mac only what reached the zone stays: a notice pushed and
 // published while away stays published after the owner returns; one pushed
-// that never reached the zone waits for the next departure.
+// that never reached the zone waits for the next departure (within the push
+// freshness, see above).
 func TestNoticeInput_AtTheMacKeepsOnlyWhatReachedTheZone(t *testing.T) {
 	r := newAlertRig(t)
 	r.emitNotice("k1", "agent.target_done", r.clock())

@@ -149,7 +149,9 @@ Detail in [go-hub.md](go-hub.md) ("Notification settings from the phone") and
   is at the Mac (phone mode `away`); else it is pushed. A pushed row becomes record `ask_alert-ntc-<key>`, event
   `notice`, payload `kind_id`, `category`, `title`, `body`, `deeplink`, sealed under `K_alert`, published for 7 days.
   On CloudKit it saves with its `sig-` signal; on the relay the pusher's per-phone `work_alerts_off` (`Eligible`)
-  applies. `WipeSyncState` keeps `muted-` rows and carries a recently pushed, unpublished `ntc-` row into the new
+  applies. The pusher counts its freshness from the record's first save, so a pushed notice that has not reached the
+  zone (no `slice_state` row: the publish failed, the Mac slept, the owner came back first) is published only while
+  its push is at most 5 minutes old and skipped for good after; `WipeSyncState` carries over by the same rule. `WipeSyncState` keeps `muted-` rows and carries a recently pushed, unpublished `ntc-` row into the new
   generation.
 - **`notification_settings` slice** (one record `notification_settings-tower`, the `notifications.get` result read
   through `Tower.Call` as the hub) and **`notifications_act` action** (`{command, params}`, lists `set_route`,

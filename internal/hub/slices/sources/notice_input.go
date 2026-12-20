@@ -43,8 +43,14 @@ func noticeKey(key string) string { return "ntc-" + key }
 //
 // It then returns one item per outbox row within WorkAlertLifetime whose
 // ntc-<key> mark was pushed in the current generation within that lifetime.
-// Every item is in the ledger with seen_at equal to its push, so the
-// source's prune (seen over WorkAlertLifetime ago) never drops one.
+// A pushed notice that has not reached the zone (no slice_state row: the
+// publish failed, the Mac slept, the owner came back first) is returned
+// only while its push is within alerts.Freshness: the pusher counts the
+// freshness from the record's first save, so a later first save would
+// alert hours or days late. Past that it is skipped for good, the rule
+// state.WipeSyncState applies to a carried-over notice. Every item is in
+// the ledger with seen_at equal to its push, so the source's prune (seen
+// over WorkAlertLifetime ago) never drops one.
 func noticeItems(ctx context.Context, c WorkAlertConfig, workbenchOnly bool, away bool, stamp time.Time) ([]slices.Item, error) {
 	_, known, err := c.Store.WorkAlertMarks(ctx)
 	if err != nil {
@@ -61,11 +67,18 @@ func noticeItems(ctx context.Context, c WorkAlertConfig, workbenchOnly bool, awa
 	if err != nil {
 		return nil, err
 	}
+	published, err := c.Store.SliceHashes(string(slices.KindAskAlert))
+	if err != nil {
+		return nil, err
+	}
 	var out []slices.Item
 	for _, e := range rows {
 		key := noticeKey(e.Key)
 		m, ok := marks[key]
 		if !ok || !m.Pushed() || m.Generation != gen || stamp.Sub(m.PushedAt) > WorkAlertLifetime {
+			continue
+		}
+		if _, saved := published[string(slices.KindAskAlert)+"-"+key]; !saved && stamp.Sub(m.PushedAt) > alerts.Freshness {
 			continue
 		}
 		k, ok := notifyrules.Lookup(e.KindID)
