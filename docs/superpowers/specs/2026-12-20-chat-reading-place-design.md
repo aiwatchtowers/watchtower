@@ -38,8 +38,10 @@ The calls below are the author's, not the owner's; the review is where to correc
 - **C3** The main chat, on both apps, and the iPhone's Tune and Watchman chats stop pulling a reader down when a message arrives while they read above the end. They get the "Jump to latest" button the other chats have. The reader's own send still goes to the end. Without this, the first message to arrive would take the restored place away.
 - **C4** "Seen" means the chat could be seen. Coming back to a chat that was out of sight counts as opening it, by one rule on both devices: the iPhone app was in the background, or the Mac window was closed, minimised, hidden, wholly covered by other windows or behind a locked screen. Switching to another Mac app while the chat's window stays in sight does not count. The app cannot know whether anyone was looking at a visible window.
 - **C5** 200 chats are remembered per Mac workspace and per phone hub; the one saved longest ago goes first. A forgotten chat opens at its end.
-- **C6** When earlier pages have to be loaded, the view may jump to the place only in the first 3 s after opening, and not once the reader has begun to type. Later than that the reader is already reading the end; the chat stays there and the place is kept for the next open.
+- **C6** When earlier pages have to be loaded, the view may jump to the place only in the first 3 s after opening, and not once the reader has begun to type. Later than that the reader is already reading the end; the chat stays there. The place is kept for the next open, unless the reader stays (C8). On the Mac a page takes about a millisecond, so the 3 s matter only on the iPhone: up to 4 round trips through the relay. The pages go on loading after the 3 s, and the phone keeps them, so the next open needs fewer trips, unless new messages have moved the page borders. On a link where 4 trips always take longer, a place that far back does not open. Without the limit, the text would jump away under a reader of the end.
 - **C7** On the iPhone, a message written before the chat was opened but delivered after it counts as missed: it goes below the place, however late the Mac answers. A message written after the opening is followed as usual by a reader at the end.
+- **C8** If the place was not reached and the reader stays at the end for 15 s with the chat in sight, what they see there becomes the place.
+- **C9** In every chat, a turn the reader did not start (another process, the other device) no longer takes a reader who is above the end down to it. Today the embedded chats do that for any turn.
 
 ## 3. Today
 
@@ -86,7 +88,7 @@ The key reaches the feed as `ChatFeedContext.readingPlace: ChatReadingPlace?` (k
 1. The feed is in sight (§5.7). A feed out of sight goes on receiving messages and laying out; what came there was not seen.
 2. The topmost named row belongs to the messages shown now. macOS 26 keeps hidden rows of the previous conversation that still report frames.
 3. No restore is under way (§5.4).
-4. The last restore did not end unfinished (a failed page, offline, or the 3 s ran out). After such an end the old record stays until the reader scrolls, sends or presses "Jump to latest"; a new message or a layout change does not replace it.
+4. The last restore did not end unfinished (a failed page, offline, or the 3 s ran out). After such an end the old record stays until the reader scrolls, sends, presses "Jump to latest", or has had the chat in sight for 15 s in a row. Before that, a new message or a layout change does not replace it; after it, capture works as usual, so a reader who watches an agent write without touching anything comes back to that text.
 
 **Items after the last row.** An embedded chat draws the answer being written in the feed's footer, and Workchat draws permission cards, asks and queued lines there. The answer gets the name of its own message, the one it keeps when it becomes a row. The other items have no lasting identity: when one of them fills the view, the place is the end of the newest row, so the chat opens with the first of those items at the top, or at its end if they are gone.
 
@@ -96,7 +98,7 @@ Memory is written to `UserDefaults` 2 s after the last change and at once when t
 
 It runs when a feed is mounted, when its conversation changes, and when it comes back into sight (§5.7). In order:
 
-1. `focusMessageID` is set (a search hit, a Watchman link) → the focus wins; the record is left alone until the next capture. A focus is used once: when the feed has gone to it, the host clears it (`onFocusApplied`, as the Watchman pane does now), on the Mac and on the iPhone, where the route must not set it again. So a chat opened from search keeps its place like any other from then on.
+1. `focusMessageID` is set (a search hit, a Watchman link) → the focus wins; the record is left alone until the next capture. A focus is used once: when its message is loaded and the feed has gone to it, the host clears it (`onFocusApplied`, as the Watchman pane does now). `ChatFollowingScroll` reports that today even when the message is not loaded yet, which would stop the paging of a search hit (`followFocus`); it must wait for the row, as `plainScroll` does, and go to it when its page arrives. This holds on the Mac and on the iPhone, where the route must not set it again. So a chat opened from search keeps its place like any other from then on.
 2. No record → open at the end.
 3. `atEnd`, and `newest` is still the newest row → open at the end, through exactly today's code.
 4. `item` is loaded → put it at `hidden` points above the view's top (clamped to the row's height), before the first frame the reader sees. If that is the end, the feed follows; otherwise it does not, and "Jump to latest" shows.
@@ -105,7 +107,7 @@ It runs when a feed is mounted, when its conversation changes, and when it comes
 
 A restore that is loading pages ends without moving anything when the reader scrolls, sends, types in the composer or presses "Jump to latest", or when 3 s have passed since the opening. Pages already asked for may still arrive; they do not move the view.
 
-A turn that starts moves a reader above the end only when the reader sent it. Today the embedded chats go to the end for any turn, also one another process started.
+A turn that starts moves a reader above the end only when the reader sent it (C9).
 
 **The iPhone's two steps.** The phone first shows its kept copy of a chat and then the tower's fresh one, and nothing tells it that a fresh copy brought no change. With rule 3 alone, the kept copy would open at the end and the missed messages would then scroll the place away. So the feed tells missed messages from live ones by their time: an update that brings a row newer than `newest` and written before the opening is answered by rule 4; one with only rows written after the opening is followed as today. There is no time limit, so a Mac that answers after a minute keeps the place too. It ends with the reader's first scroll, send or jump. The times come from the Mac's clock: if the phone's clock is behind by a few seconds, a message from just those seconds is followed instead of held. A row without a time counts as missed in the first update only.
 
@@ -115,7 +117,7 @@ A turn that starts moves a reader above the end only when the reader sent it. To
 
 ### 5.5 One scroll path
 
-The four surfaces of the plain path set `follow`, and `plainScroll` is deleted. `ChatFollowingScroll` takes over what only the plain path had: going to the bubble of the reader's own send (`provisional`), and `jumpToEnd`, which the chat-finish branch adds to the plain path. Short chats stay at the bottom of the view (`anchorsBottom`), as now.
+The four surfaces of the plain path set `follow`, and `plainScroll` is deleted. `ChatFollowingScroll` takes over what only the plain path had: going to the bubble of the reader's own send (`provisional`), and `jumpToEnd`, which the chat-finish branch adds to the plain path. Short chats stay at the bottom of the view (`anchorsBottom`), as now. It also takes over the wait for a focus that is not loaded yet (§5.4, rule 1).
 
 ### 5.6 A covered iPhone feed
 
@@ -150,7 +152,7 @@ All writers are in one process per device, on the main actor.
 | The app crashes or is killed | The last write stands: at most about 2 s of reading is lost. `UserDefaults` replaces the value whole, so it is never half-written. |
 | The app quits or the Mac restarts | Written on leaving and on quit; the chat opens at the place. |
 | The message was deleted or is on another branch | Opens at the end. The next capture replaces the record. |
-| Loading an earlier page fails, the phone is offline, the hub is closed | Stays at the end. The record is kept until the reader scrolls, sends or jumps (§5.3, rule 4), so the next open tries again, also if a new message came meanwhile. |
+| Loading an earlier page fails, the phone is offline, the hub is closed | Stays at the end. The record is kept as §5.3, condition 4, says, so the next open tries again, also if a new message came meanwhile. After 15 s at the end in sight the end is the place. |
 | Earlier pages take longer than 3 s | Stays at the end, with no late jump. The record is kept as above. |
 | The tower answers the iPhone late | The missed messages go below the place, whenever they come (§5.4). |
 | The place is more than 300 messages back | Opens at the end. |
@@ -181,12 +183,14 @@ The times are noisy (70–530 ms for one case); the instruction counts are stead
 
 | Case | Limit | Measured now |
 |---|---|---|
-| Open at the end with a store, against without one | 1.1 × | to be measured in Task 4 |
-| Scroll a feed with a store, against without one | 1.1 × | to be measured in Task 4 |
+| **The move to one path.** The main chat on `ChatFollowingScroll` against `plainScroll`: open, scroll, and an answer that grows | 1.1 × each | open: 1.0 ×; scroll and growth: Task 3 |
+| **The whole change.** The main chat and an embedded chat on the finished branch against the commit it started from: open at the end, scroll, growth | 1.1 × each | Task 8 |
 | Open at a place among the 60 loaded, against at the end | 2 × | 1.7 × |
 | Load to 300 and jump, against opening at the end | 2 × | 1.5 × |
 
-The same four limits hold on the Mac (a test) and in the iPhone simulator (a test on the same feed). A case over its limit blocks the merge; raising a limit is the owner's decision. The simulator runs on the Mac's processor, so it catches extra work, not a slow phone: the check on a real iPhone before the release (§6) includes opening a long chat at a place next to the same chat at its end, and a visible delay stops the release.
+The first row is measured in Task 3 while both paths still exist, and `plainScroll` is deleted only after it passes. The second cannot be a test, because the old code is not in the new build: one measuring file is run in two checkouts, and the numbers go into the PR. What stays as a test for later changes is a feed with a store against the same feed without one, for the same three actions, at 1.1 ×.
+
+All of them hold on the Mac and in the iPhone simulator. A case over its limit blocks the merge; raising a limit is the owner's decision. The simulator runs on the Mac's processor, so it catches extra work, not a slow phone: the check on a real iPhone before the release (§6) includes opening a long chat at a place next to the same chat at its end, and a visible delay stops the release.
 
 A scroll step gains one timestamp and no measuring (§5.3).
 
@@ -203,13 +207,13 @@ A scroll step gains one timestamp and no measuring (§5.3).
 | P7 | A search hit wins over the place; the pager's own focus does not | 4 | `ChatFeedReadingPlaceTests` |
 | P7a | Out of sight (helper, covered or minimised Mac window, background): a new row and a started turn neither move the feed nor change the record; back in sight it is at the place; `jumpToEnd` still goes to the end | 4, 6, 7 | `ChatFeedReadingPlaceTests`, `ChatReadingPlaceMacTests`, `ChatReadingPlacePhoneTests` |
 | P7b | An answer in the footer is a place and stays one when it becomes a row; a card that fills the view gives the end of the last row | 4 | `ChatFeedReadingPlaceTests` |
-| P7c | A focus is used once: after a search hit, coming back into sight restores the place | 4, 6, 7 | `ChatFeedReadingPlaceTests`, `ChatViewModelShellTests`, `ChatReadingPlacePhoneTests` |
-| P8 | A place further back is loaded, at most 300 messages; deleted, too far or a failed page → end; a failed page keeps the record, also when a new message comes after it | 5 | `ChatReadingPlaceLoadTests` |
+| P7c | A search hit older than the 60 loaded messages is paged to and shown, on the following path too; a focus is cleared only then, and once: after a search hit, coming back into sight restores the place | 4, 6, 7 | `ChatFeedReadingPlaceTests`, `ChatViewModelShellTests`, `ChatReadingPlacePhoneTests` |
+| P8 | A place further back is loaded, at most 300 messages; deleted, too far or a failed page → end; a failed page keeps the record, also when a new message comes after it; 15 s in sight at the end replace it | 5 | `ChatReadingPlaceLoadTests` |
 | P9 | Loading never moves a reader who scrolled, sent or typed, nor after 3 s; another's turn never moves a reader above the end | 5 | `ChatReadingPlaceLoadTests` |
 | P10 | Every Mac surface of §5.2 passes its key, those in the non-goals none; "Remove everything" closes the store | 6 | `ChatReadingPlaceMacTests` |
 | P11 | iPhone: kept copy then fresh copy keeps the place, also a minute later; a live message is followed; return from the background; the session chat opens at its place and ends its open-time measurement; removing a hub removes its places | 7 | `ChatReadingPlacePhoneTests`, `SessionChatTimingTests`, `SettingsWiringTests` |
 | P12 | A covered iPhone feed holds its text from the first growth | 7 | `BottomAnchoredScrollPhoneTests` |
-| P13 | The four limits of §5.10 | 4, 5, 8 | `ChatFeedScrollCostTests` (new cases), the same cases in `BottomAnchoredScrollPhoneTests` |
+| P13 | The limits of §5.10 | 3, 4, 5, 8 | `ChatFeedScrollCostTests` (new cases), the same cases in `BottomAnchoredScrollPhoneTests`; the run in two checkouts, in the PR |
 | P14 | Notes and guide say the new behaviour | 8 | review |
 
 Every test is seen failing first. Dependencies: 1 → 2 → 4 → 5 → 6, 7 → 8; 3 comes before 4. Tasks 6 and 7 may run side by side.
