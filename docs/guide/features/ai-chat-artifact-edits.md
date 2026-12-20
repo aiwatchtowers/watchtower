@@ -8,11 +8,11 @@ You ask for the third paragraph of a 20-page plan to be shorter. The assistant c
 
 ## How it works
 
-Under the answer a card reads "Updated · v4 · 2 passages changed" with **Open**; an answer that stopped says "Updated · v4 · answer stopped". All the changes one answer makes to an artifact are one new version, unless you edit it, comment on it or add it to Knowledge meanwhile. For a new artifact or a near-total rewrite the assistant still writes the whole text.
+Under the answer a card reads "Updated · v4 · 2 passages changed" with **Open**; an answer that stopped says "Updated · v4 · answer stopped". All the changes one answer makes to an artifact while it runs are one new version, unless you edit it, comment on it or add it to Knowledge meanwhile. An edit you approve after the answer ended is always a new version. For a new artifact or a near-total rewrite the assistant still writes the whole text.
 
-Edits apply at once by default. To approve each one, untick **Run without approval in:** for the artifact edit in **Settings → Profile → Assistant tools**; its card then shows the exact passages, and you approve them word for word. **Approve all** skips it. On the iPhone, in its Inbox and in the chat there, an edit over 4000 characters is clipped and has no **Approve**: approve it on the Mac.
+Edits apply at once by default. To approve each one, untick **Run without approval in:** for the artifact edit in **Settings → Profile → Assistant tools**; its card then shows the exact passages, and you approve them word for word. **Approve all** skips it. On the iPhone, in its Inbox and in the chat there, a long edit (about 4000 characters with its wrapping) is shown clipped and has no **Approve**: approve it on the Mac.
 
-If the artifact changed first (you saved a version, or a later answer made one), the edit is refused, and a refused edit never waits on you. While the answer still runs, the assistant normally reads the new version and tries again. If you approve later, the card says **Ask the chat to edit the artifact again.**
+If the artifact changed first (you saved a version, or a later answer made one), the edit is refused, and a refused edit never waits on you. While the answer still runs, the assistant normally reads the new version and tries again. If you approve later, the edit fails with "changed since v3, read v5" and nothing restarts the assistant: ask the chat to edit the artifact again.
 
 ## Using it
 <!-- learn
@@ -34,7 +34,7 @@ The panel opens by itself only for an artifact you watch being written, and neve
 
 ## When it's empty or wrong
 
-- **The edit says "changed since".** Someone made a newer version. Ask the chat to edit the artifact again.
+- **The edit says "changed since".** Someone made a newer version. Ask the chat again.
 - **A comment is missing.** A comment on a version that is not on the branch you see stays hidden until you return to that answer.
 
 ## Related
