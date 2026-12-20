@@ -28,10 +28,15 @@ const chatLookingWindow = 90 * time.Second
 // agent_actions kick (the session's MCP process writes it). The pusher's
 // ledger (`alert_pushes`, key chat:<turn_id>:<event>) keeps each at once
 // per phone across restarts, and its away and paying-slot rules apply as to
-// every work alert. Logs carry ids only (FILES-01).
+// every work alert (its away input reads the phone mode). The owner's
+// notification rules (rule, kind agent.chat_answer) gate each push before
+// it is handed over; a refused one is dropped. Logs carry ids only
+// (FILES-01).
 type chatPushWatch struct {
 	db      *sql.DB
 	watches *sources.ChatWatches
+	// rule (nil = deliver) is the owner's notification rules for the phone.
+	rule sources.NotifyRule
 	// enqueue hands a push to the alert pusher (nil pusher = none).
 	enqueue func(key string, f secure.WorkAlertFields, at time.Time)
 	onRelay func() bool
@@ -44,10 +49,10 @@ type chatPushWatch struct {
 	pending map[int64]bool // pending chat actions seen
 }
 
-func newChatPushWatch(d *sql.DB, w *sources.ChatWatches, onRelay func() bool, now func() time.Time,
+func newChatPushWatch(d *sql.DB, w *sources.ChatWatches, rule sources.NotifyRule, onRelay func() bool, now func() time.Time,
 	enqueue func(string, secure.WorkAlertFields, time.Time),
 ) *chatPushWatch {
-	return &chatPushWatch{db: d, watches: w, enqueue: enqueue, onRelay: onRelay, now: now,
+	return &chatPushWatch{db: d, watches: w, rule: rule, enqueue: enqueue, onRelay: onRelay, now: now,
 		kickCh: make(chan struct{}, 1), pending: map[int64]bool{}}
 }
 
@@ -89,7 +94,7 @@ func endKind(status string) string {
 }
 
 // send pushes one (turn, event) unless the owner's phone is looking at the
-// chat or the hub is not on the relay. A Discuss chat (context_type set) is
+// chat, the hub is not on the relay or the notification rules refuse it. A Discuss chat (context_type set) is
 // not a main chat and never pushes (iPhone chat spec §1).
 func (c *chatPushWatch) send(ctx context.Context, conv int64, turnID, kind string) {
 	if turnID == "" || c.enqueue == nil || (c.onRelay != nil && !c.onRelay()) {
@@ -109,6 +114,9 @@ func (c *chatPushWatch) send(ctx context.Context, conv int64, turnID, kind strin
 	}
 	key, f, ok := sources.ChatAlert(conv, turnID, kind, title)
 	if !ok {
+		return
+	}
+	if c.rule != nil && !c.rule.Phone(ctx, f.KindID, now).Deliver {
 		return
 	}
 	c.enqueue(key, f, now)

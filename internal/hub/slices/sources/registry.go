@@ -95,6 +95,9 @@ type Config struct {
 	// published only under "allowed".
 	PlanUsageEnabled func() (bool, error)
 	UsageSpend       func(ctx context.Context, now time.Time) (UsageSpend, error)
+	// Notify (nil = deliver, phone mode away) is the owner's notification
+	// rules the work alerts are gated by (WorkAlertConfig.Notify).
+	Notify NotifyRule
 }
 
 // Set is the hub's sources and what the runtime must start and tell.
@@ -183,6 +186,10 @@ var ChangeTables = withOrchestratorTables(withInboxTables(map[string][]slices.Ki
 	"plan_usage_status":         {slices.KindUsage},
 	"codex_plan_usage_status":   {slices.KindUsage},
 	"llm_calls":                 {slices.KindUsage},
+	// The notification rules gate ask_alert (route, pause, quiet hours,
+	// phone_mode).
+	"notification_routes":   {slices.KindAskAlert},
+	"notification_settings": {slices.KindAskAlert},
 }))
 
 // orchestratorTables are the tables the orchestrator slices read (#2731):
@@ -297,7 +304,8 @@ func All(c Config) (*Set, error) {
 		timeline,
 		OwnerAsk(c.DB, now),
 		PermissionRequest(c.DB, c.Live, now),
-		WorkAlert(WorkAlertConfig{DB: c.DB, Store: c.Store, Away: c.Away, Live: c.Live, View: c.View, Now: now, ChatText: c.goalChatText}),
+		WorkAlert(WorkAlertConfig{DB: c.DB, Store: c.Store, Away: c.Away, Live: c.Live, View: c.View, Now: now, ChatText: c.goalChatText,
+			Notify: c.Notify}),
 		chat,
 		report.Source(),
 	}
