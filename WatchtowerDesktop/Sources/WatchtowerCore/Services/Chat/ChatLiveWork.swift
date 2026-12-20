@@ -13,6 +13,17 @@ package enum ChatLiveWork {
 
     /// The running answer's work, read at `now`; nil when no answer runs. With no reply yet it is busy with no step.
     package static func snapshot(messages: [ChatFeed.Message], running: Bool, now: Date) -> LiveWorkSnapshot? {
+        snapshot(messages: messages, running: running, browser: nil, now: now)
+    }
+
+    /// The same, and while this answer's own browser step runs, `browser` puts the site before its action ("<site> ·
+    /// <action>", spec §9). It changes the text of that one running step and nothing else; no new control.
+    package static func snapshot(
+        messages: [ChatFeed.Message],
+        running: Bool,
+        browser: ChatBrowserActivity?,
+        now: Date
+    ) -> LiveWorkSnapshot? {
         guard running else { return nil }
         guard let reply = reply(in: messages) else { return LiveWorkSnapshot(observedAt: now) }
         let steps = reply.steps.enumerated().map { index, step in
@@ -22,8 +33,30 @@ package enum ChatLiveWork {
                               completedAt: step.outcome == .running ? nil : (step.endedAt ?? reply.createdAt))
         }
         let agents = reply.helpers.filter { $0.status == "running" }.sorted { ($0.startedAt, $0.id) < ($1.startedAt, $1.id) }
-        return snapshot(steps: steps, startedAt: reply.createdAt, now: now, agents: agents.map(agent),
-                        agentsMore: reply.helpersMore)
+        var result = snapshot(steps: steps, startedAt: reply.createdAt, now: now, agents: agents.map(agent),
+                              agentsMore: reply.helpersMore)
+        // Only the reply's own newest open step may carry the site: a helper's step is not in `reply.steps`.
+        if let browser, let index = openBrowserStep(in: reply), result.current?.id == String(index) {
+            result.current?.summary = browser.text
+        }
+        return result
+    }
+
+    /// The action text of the answer's running browser step, as the line shows it now; nil when the line's current
+    /// step is not one. Feeds `ChatBrowserActivity.make`.
+    package static func browserAction(messages: [ChatFeed.Message], running: Bool) -> String? {
+        guard running, let reply = reply(in: messages), let index = openBrowserStep(in: reply) else { return nil }
+        let step = reply.steps[index]
+        return WorkchatActivityPresenter.label(forTool: step.name, summary: step.summary.isEmpty ? step.name : step.summary)
+    }
+
+    /// The index of the newest open step when it is a browser step the owner is not asked about.
+    private static func openBrowserStep(in reply: ChatFeed.Message) -> Int? {
+        guard let index = reply.steps.lastIndex(where: { $0.outcome == .running }) else { return nil }
+        let step = reply.steps[index]
+        guard !step.isWaiting, ChatBrowserActivity.isBrowserStep(name: step.name, summary: step.summary, argsJSON: step.argsJSON)
+        else { return nil }
+        return index
     }
 
     /// One helper's own work for the line under its feed; nil once it ended.

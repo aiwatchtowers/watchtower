@@ -1,3 +1,4 @@
+import ChatWire
 import SwiftUI
 import WatchtowerCore
 
@@ -18,7 +19,7 @@ struct ChatLiveLine: View {
             TimelineView(.periodic(from: .now, by: 1)) { context in
                 let now = referenceDate ?? context.date
                 LiveWorkLine(
-                    snapshot: ChatLiveWork.snapshot(messages: messages, running: running, now: now),
+                    snapshot: ChatLiveWork.snapshot(messages: messages, running: running, browser: browser(messages, running: running), now: now),
                     error: nil,
                     loaded: true,
                     working: running,
@@ -33,5 +34,17 @@ struct ChatLiveLine: View {
                 )
             }
         }
+    }
+
+    /// What this chat's browser does, read from its panel; nil unless the agent works there now (spec §9). It reads the
+    /// panel's model and nothing else: no browser is made, no panel opened. The model is observed, and the line ticks.
+    private func browser(_ messages: [ChatFeed.Message], running: Bool) -> ChatBrowserActivity? {
+        guard let id = chatVM.conversationID,
+              let action = ChatLiveWork.browserAction(messages: messages, running: running),
+              let panel = chatVM.browserPanels.existingModel(for: .chat(id)) else { return nil }
+        var showsPage = false
+        if case .page = panel.state { showsPage = true }
+        return ChatBrowserActivity.make(address: panel.address, showsPage: showsPage, agentAtWheel: panel.status == .agent,
+                                        action: action)
     }
 }
