@@ -58,6 +58,9 @@ var toolTitles = map[string]string{
 	toolWatchmanLine:           "Send a line to the agent",
 	"close_session":            "Close a session",
 	toolArtifactEdit:           "Update artifact",
+	toolCreatePersonalTargets:  "Create targets",
+	toolUpdatePersonalTarget:   "Update a target",
+	toolDeletePersonalTarget:   "Delete a target",
 }
 
 // ToolTitle is a tool's human name (AgentActionCardView.title(for:)).
@@ -218,6 +221,9 @@ func summaryLines(tool string, args map[string]any, argsJSON string, result map[
 		return lines
 	}
 	if lines, ok := artifactEditLines(tool, args, argOr); ok {
+		return lines
+	}
+	if lines, ok := personalTargetLines(tool, args); ok {
 		return lines
 	}
 	return []string{argsJSON}

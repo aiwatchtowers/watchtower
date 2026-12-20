@@ -1360,5 +1360,287 @@
       "recipe_text": "",
       "diff": []
     }
+  },
+  {
+    "name": "personal_target_move_under",
+    "tool": "update_personal_target",
+    "args": "{\"reason\": \"grouping the hiring targets\", \"target_id\": 12, \"parent_id\": 40, \"titles\": {\"12\": \"Offer letter\", \"40\": \"Hiring\"}, \"was\": {}, \"client\": \"Claude Code\"}",
+    "result": "",
+    "workbench_names": {},
+    "expect": {
+      "title": "Update a target",
+      "summary": [
+        "Move #12 Offer letter under #40 Hiring",
+        "Reason: grouping the hiring targets"
+      ],
+      "edit_on_mac": false,
+      "disclosure": "",
+      "recipe_text": "",
+      "diff": []
+    }
+  },
+  {
+    "name": "personal_target_move_to_top",
+    "tool": "update_personal_target",
+    "args": "{\"reason\": \"grouping the hiring targets\", \"target_id\": 12, \"parent_id\": 0, \"titles\": {\"12\": \"Offer letter\"}, \"was\": {}}",
+    "result": "",
+    "workbench_names": {},
+    "expect": {
+      "title": "Update a target",
+      "summary": [
+        "Move #12 Offer letter to the top level",
+        "Reason: grouping the hiring targets"
+      ],
+      "edit_on_mac": false,
+      "disclosure": "",
+      "recipe_text": "",
+      "diff": []
+    }
+  },
+  {
+    "name": "personal_target_move_to_top_null",
+    "tool": "update_personal_target",
+    "args": "{\"reason\": \"grouping the hiring targets\", \"target_id\": 12, \"parent_id\": null, \"titles\": {\"12\": \"Offer letter\"}, \"was\": {}}",
+    "result": "",
+    "workbench_names": {},
+    "expect": {
+      "title": "Update a target",
+      "summary": [
+        "Move #12 Offer letter to the top level",
+        "Reason: grouping the hiring targets"
+      ],
+      "edit_on_mac": false,
+      "disclosure": "",
+      "recipe_text": "",
+      "diff": []
+    }
+  },
+  {
+    "name": "personal_target_rename_and_status",
+    "tool": "update_personal_target",
+    "args": "{\"reason\": \"the quarter started\", \"target_id\": 14, \"text\": \"Q1 planning\", \"status\": \"done\", \"titles\": {\"14\": \"Q1 stuff\"}, \"was\": {\"text\": \"Q1 stuff\", \"status\": \"todo\"}}",
+    "result": "",
+    "workbench_names": {},
+    "expect": {
+      "title": "Update a target",
+      "summary": [
+        "Rename #14 \"Q1 stuff\" → \"Q1 planning\"; status todo → done",
+        "Reason: the quarter started"
+      ],
+      "edit_on_mac": false,
+      "disclosure": "",
+      "recipe_text": "",
+      "diff": []
+    }
+  },
+  {
+    "name": "personal_target_fields_only",
+    "tool": "update_personal_target",
+    "args": "{\"reason\": \"planning\", \"target_id\": 14, \"intent\": \"Ship it\", \"priority\": \"high\", \"tags\": [\"q1\", \"plan\"], \"due\": \"2026-12-01T10:00\", \"titles\": {\"14\": \"Q1 stuff\"}, \"was\": {\"intent\": \"Old aim\", \"priority\": \"medium\", \"tags\": [], \"due\": \"\"}}",
+    "result": "",
+    "workbench_names": {},
+    "expect": {
+      "title": "Update a target",
+      "summary": [
+        "Change #14 Q1 stuff: priority medium → high; due none → 2026-12-01T10:00; tags none → q1, plan; intent \"Old aim\" → \"Ship it\"",
+        "Reason: planning"
+      ],
+      "edit_on_mac": false,
+      "disclosure": "",
+      "recipe_text": "",
+      "diff": []
+    }
+  },
+  {
+    "name": "personal_target_rename_and_move",
+    "tool": "update_personal_target",
+    "args": "{\"reason\": \"grouping the hiring targets\", \"target_id\": 14, \"text\": \"Q1 planning\", \"parent_id\": 40, \"titles\": {\"14\": \"Q1 stuff\", \"40\": \"Hiring\"}, \"was\": {\"text\": \"Q1 stuff\"}}",
+    "result": "",
+    "workbench_names": {},
+    "expect": {
+      "title": "Update a target",
+      "summary": [
+        "Rename #14 \"Q1 stuff\" → \"Q1 planning\"; move under #40 Hiring",
+        "Reason: grouping the hiring targets"
+      ],
+      "edit_on_mac": false,
+      "disclosure": "",
+      "recipe_text": "",
+      "diff": []
+    }
+  },
+  {
+    "name": "personal_target_move_and_status",
+    "tool": "update_personal_target",
+    "args": "{\"reason\": \"grouping the hiring targets\", \"target_id\": 12, \"parent_id\": 40, \"status\": \"in_progress\", \"titles\": {\"12\": \"Offer letter\", \"13\": \"Interview loop\", \"40\": \"Hiring\"}, \"was\": {\"status\": \"todo\"}}",
+    "result": "",
+    "workbench_names": {},
+    "expect": {
+      "title": "Update a target",
+      "summary": [
+        "Move #12 Offer letter under #40 Hiring; status todo → in_progress",
+        "Reason: grouping the hiring targets"
+      ],
+      "edit_on_mac": false,
+      "disclosure": "",
+      "recipe_text": "",
+      "diff": []
+    }
+  },
+  {
+    "name": "personal_target_title_missing",
+    "tool": "update_personal_target",
+    "args": "{\"reason\": \"grouping the hiring targets\", \"target_id\": 12, \"parent_id\": 40, \"titles\": {}}",
+    "result": "",
+    "workbench_names": {},
+    "expect": {
+      "title": "Update a target",
+      "summary": [
+        "Move #12 under #40",
+        "Reason: grouping the hiring targets"
+      ],
+      "edit_on_mac": false,
+      "disclosure": "",
+      "recipe_text": "",
+      "diff": []
+    }
+  },
+  {
+    "name": "personal_target_create_folder_with_moves",
+    "tool": "create_personal_targets",
+    "args": "{\"reason\": \"grouping the hiring targets\", \"items\": [{\"key\": \"hiring\", \"text\": \"Hiring\", \"move_ids\": [12, 13]}], \"titles\": {\"12\": \"Offer letter\", \"13\": \"Interview loop\", \"40\": \"Hiring\"}, \"client\": \"Claude Code\"}",
+    "result": "",
+    "workbench_names": {},
+    "expect": {
+      "title": "Create targets",
+      "summary": [
+        "Create \"Hiring\" at top level, with #12 Offer letter, #13 Interview loop moved into it",
+        "Reason: grouping the hiring targets"
+      ],
+      "edit_on_mac": false,
+      "disclosure": "",
+      "recipe_text": "",
+      "diff": []
+    }
+  },
+  {
+    "name": "personal_target_create_nested",
+    "tool": "create_personal_targets",
+    "args": "{\"reason\": \"grouping the hiring targets\", \"items\": [{\"key\": \"team\", \"text\": \"Team\"}, {\"text\": \"Interviews\", \"parent_key\": \"team\", \"move_ids\": [13]}, {\"text\": \"Fix the offer\", \"parent_id\": 40, \"priority\": \"high\", \"due\": \"2026-12-01T10:00\", \"tags\": [\"hr\"], \"intent\": \"It blocks hiring\"}], \"titles\": {\"12\": \"Offer letter\", \"13\": \"Interview loop\", \"40\": \"Hiring\"}}",
+    "result": "",
+    "workbench_names": {},
+    "expect": {
+      "title": "Create targets",
+      "summary": [
+        "Create \"Team\" at top level",
+        "Create \"Interviews\" under \"Team\", with #13 Interview loop moved into it",
+        "Create \"Fix the offer\" under #40 Hiring; priority high; due 2026-12-01T10:00; tags hr; intent \"It blocks hiring\"",
+        "Reason: grouping the hiring targets"
+      ],
+      "edit_on_mac": false,
+      "disclosure": "",
+      "recipe_text": "",
+      "diff": []
+    }
+  },
+  {
+    "name": "personal_target_create_30_items",
+    "tool": "create_personal_targets",
+    "args": "{\"reason\": \"a big reorganisation\", \"items\": [{\"text\": \"Item 1\"}, {\"text\": \"Item 2\"}, {\"text\": \"Item 3\"}, {\"text\": \"Item 4\"}, {\"text\": \"Item 5\"}, {\"text\": \"Item 6\"}, {\"text\": \"Item 7\"}, {\"text\": \"Item 8\"}, {\"text\": \"Item 9\"}, {\"text\": \"Item 10\"}, {\"text\": \"Item 11\"}, {\"text\": \"Item 12\"}, {\"text\": \"Item 13\"}, {\"text\": \"Item 14\"}, {\"text\": \"Item 15\"}, {\"text\": \"Item 16\"}, {\"text\": \"Item 17\"}, {\"text\": \"Item 18\"}, {\"text\": \"Item 19\"}, {\"text\": \"Item 20\"}, {\"text\": \"Item 21\"}, {\"text\": \"Item 22\"}, {\"text\": \"Item 23\"}, {\"text\": \"Item 24\"}, {\"text\": \"Item 25\"}, {\"text\": \"Item 26\"}, {\"text\": \"Item 27\"}, {\"text\": \"Item 28\"}, {\"text\": \"Item 29\"}, {\"text\": \"Item 30\"}]}",
+    "result": "",
+    "workbench_names": {},
+    "expect": {
+      "title": "Create targets",
+      "summary": [
+        "Create \"Item 1\" at top level",
+        "Create \"Item 2\" at top level",
+        "Create \"Item 3\" at top level",
+        "Create \"Item 4\" at top level",
+        "Create \"Item 5\" at top level",
+        "Create \"Item 6\" at top level",
+        "Create \"Item 7\" at top level",
+        "Create \"Item 8\" at top level",
+        "Create \"Item 9\" at top level",
+        "Create \"Item 10\" at top level",
+        "Create \"Item 11\" at top level",
+        "Create \"Item 12\" at top level",
+        "Create \"Item 13\" at top level",
+        "Create \"Item 14\" at top level",
+        "Create \"Item 15\" at top level",
+        "Create \"Item 16\" at top level",
+        "Create \"Item 17\" at top level",
+        "Create \"Item 18\" at top level",
+        "Create \"Item 19\" at top level",
+        "Create \"Item 20\" at top level",
+        "Create \"Item 21\" at top level",
+        "Create \"Item 22\" at top level",
+        "Create \"Item 23\" at top level",
+        "Create \"Item 24\" at top level",
+        "Create \"Item 25\" at top level",
+        "Create \"Item 26\" at top level",
+        "Create \"Item 27\" at top level",
+        "Create \"Item 28\" at top level",
+        "Create \"Item 29\" at top level",
+        "Create \"Item 30\" at top level",
+        "Reason: a big reorganisation"
+      ],
+      "edit_on_mac": false,
+      "disclosure": "",
+      "recipe_text": "",
+      "diff": []
+    }
+  },
+  {
+    "name": "personal_target_delete_with_children",
+    "tool": "delete_personal_target",
+    "args": "{\"reason\": \"it is stale\", \"target_id\": 15, \"children\": [16, 17], \"titles\": {\"15\": \"Old idea\", \"16\": \"Child A\", \"17\": \"Child B\"}}",
+    "result": "",
+    "workbench_names": {},
+    "expect": {
+      "title": "Delete a target",
+      "summary": [
+        "Delete #15 Old idea — its 2 sub-targets (#16, #17) move to the top level",
+        "Reason: it is stale"
+      ],
+      "edit_on_mac": false,
+      "disclosure": "",
+      "recipe_text": "",
+      "diff": []
+    }
+  },
+  {
+    "name": "personal_target_delete_one_child",
+    "tool": "delete_personal_target",
+    "args": "{\"reason\": \"it is stale\", \"target_id\": 15, \"children\": [16], \"titles\": {\"15\": \"Old idea\", \"16\": \"Child A\"}}",
+    "result": "",
+    "workbench_names": {},
+    "expect": {
+      "title": "Delete a target",
+      "summary": [
+        "Delete #15 Old idea — its 1 sub-target (#16) moves to the top level",
+        "Reason: it is stale"
+      ],
+      "edit_on_mac": false,
+      "disclosure": "",
+      "recipe_text": "",
+      "diff": []
+    }
+  },
+  {
+    "name": "personal_target_delete_leaf_no_reason",
+    "tool": "delete_personal_target",
+    "args": "{\"target_id\": 15, \"children\": [], \"titles\": {\"15\": \"Old idea\"}}",
+    "result": "",
+    "workbench_names": {},
+    "expect": {
+      "title": "Delete a target",
+      "summary": [
+        "Delete #15 Old idea"
+      ],
+      "edit_on_mac": false,
+      "disclosure": "",
+      "recipe_text": "",
+      "diff": []
+    }
   }
 ]
