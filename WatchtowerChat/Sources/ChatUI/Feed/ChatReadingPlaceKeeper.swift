@@ -131,18 +131,17 @@ final class ChatReadingPlaceKeeper {
 
     private func capture() {
         guard let place, let reading = read() else { return }
-        if let current = place.store.record(for: place.key) {
-            // The same again would only put the store's write off.
-            if current.item == reading.item, current.hidden == reading.hidden, current.newest == reading.newest,
-               current.atEnd == reading.atEnd {
-                lastKept = current
-                return
-            }
-            // Another feed shows this chat and wrote last. A layout change reaches both; only a feed whose place
-            // changed takes over.
-            if let lastKept, current != lastKept, lastKept.item == reading.item,
-               abs(lastKept.hidden - reading.hidden) < 1 { return }
+        let current = place.store.record(for: place.key)
+        // The same again would only put the store's write off.
+        if let current, current.item == reading.item, current.hidden == reading.hidden, current.newest == reading.newest,
+           current.atEnd == reading.atEnd {
+            lastKept = current
+            return
         }
+        // Another feed shows this chat and wrote last, or its host dropped the place. A layout change reaches both; only
+        // a feed whose place changed takes over.
+        if let lastKept, current != lastKept, lastKept.item == reading.item,
+           abs(lastKept.hidden - reading.hidden) < 1 { return }
         place.store.keep(
             ChatReadingPlaceRecord(item: reading.item, hidden: reading.hidden, newest: reading.newest,
                                    atEnd: reading.atEnd, savedAt: now()),

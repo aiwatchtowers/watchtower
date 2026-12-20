@@ -412,6 +412,17 @@ final class ChatReadingPlaceKeeperTests: XCTestCase {
         XCTAssertEqual(store.record(for: key)?.item, "m1")
     }
 
+    func testAFeedThatDidNotMoveBringsNoForgottenPlaceBack() {
+        let (window, feed, store) = openTwoFeeds()
+        store.forget(key)
+        feed.reading?.newest = "m10"
+        capture(window)
+        XCTAssertNil(store.record(for: key))
+        feed.reading?.hidden = 40
+        capture(window)
+        XCTAssertEqual(store.record(for: key)?.item, "m1", "its reader moved")
+    }
+
     /// Two feeds of one chat; the second one wrote last, and the first one's row and distance are as it left them.
     private func openTwoFeeds() -> (ChatReadingPlaceKeeper, Feed, ChatReadingPlaceStore) {
         let store = makeStore()
