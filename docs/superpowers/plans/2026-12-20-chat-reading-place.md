@@ -432,7 +432,7 @@ enum ChatFeedSight { static func isInSight(window: Bool, underHelper: Bool) -> B
 ```
 
 - [ ] **Step 1: Write the failing tests** in `ChatReadingPlaceMacTests`:
-  - `testEverySurfaceHasItsKey`: the main chat and the ⌘/ panel `chat:7`; an embedded chat with a conversation id `chat:7`; a target's chat without one `context:target:3`; a session chat `session:5`.
+  - `testEverySurfaceHasItsKey`: the main chat and the ⌘/ panel `chat:7`; an embedded chat with a conversation id `chat:7`; a target's chat without one `context:target:3`; a session chat `session:5`; a subagent's view (`SessionChatSubagentView`) none, and scrolling it leaves the place of `session:5` unchanged.
   - `testTheNonGoalsHaveNone`: `SetupAssistantPanel`, `ConnectAssistantPanel`, the subagent view and `EmbeddedChatRows` give nil; a new chat with no id gives nil, and gets its key when its id comes without moving the view.
   - `testTwoWorkspacesDoNotMix`.
   - `testInSightFollowsTheFeedsOwnWindow`: a table over (visible, minimised, `occlusionState` has `.visible`, app hidden) → only (true, false, true, false) is in sight; a second visible window does not change it.
@@ -461,7 +461,7 @@ enum ChatFeedSight { static func isInSight(window: Bool, underHelper: Bool) -> B
 
 **Interfaces:**
 - Consumes: as Task 6, plus `ChatConversationModel.focusPatience` (set to `RelayChatClient.recordPatience` in seconds).
-- Produces: `BubbleFeed(readingPlace: ChatReadingPlace?, isInSight: Bool, reader: ChatReaderSignals, rows: [BubbleFeedRow], onPlaceReached: () -> Void, items:)` with `BubbleFeedRow { name: String; writtenAt: Date? }`. The keeper and the restore are those of Tasks 2 and 4; `BubbleFeed` has no copy of their rules. `reader` has no default here either: the session chat and the Workchat pass their composer's counters, raised as in Task 3, and `testTypingStopsALateMoveInASessionChat` (below) checks both.
+- Produces: `BubbleFeed(readingPlace: ChatReadingPlace?, isInSight: Bool, reader: ChatReaderSignals, rows: [BubbleFeedRow], onPlaceReached: () -> Void, items:)` with `BubbleFeedRow { name: String; writtenAt: Date? }`. The keeper and the restore are those of Tasks 2 and 4; `BubbleFeed` has no copy of their rules. `reader` has no default here either. **The phone's session chat is the Workchat** (`WorkchatView`), the only one with a composer: it passes `session:<id>` and its composer's counters, raised as in Task 3. `SessionChatView` on the phone is a subagent's read-only report: it passes `readingPlace: nil` and `reader: .none`, so it opens at the end and never writes the place of its session, whose id it shares.
 
 - [ ] **Step 1: Write the failing tests** in `ChatReadingPlacePhoneTests`:
 
@@ -471,8 +471,10 @@ enum ChatFeedSight { static func isInSight(window: Bool, underHelper: Bool) -> B
 | `testALiveMessageIsFollowedAtTheEnd` | a row written after the opening, the reader at the end: in view |
 | `testTheBackgroundAndBackReturnsToThePlace` | scene inactive: flushed to the defaults; rows come; active: the old text |
 | `testAScreenOverTheChatKeepsItsPlace` | a pushed screen covers the feed, rows come, popped: the old text |
-| `testASessionChatOpensAtItsPlace`, `testAWorkchatOpensAtItsPlace` | `BubbleFeed` and `WorkchatEntryRow.feedItems` with entry ids as names |
-| `testTypingStopsALateMoveInASessionChat` | the session chat and the Workchat: opened at a place, a letter typed, missed rows come: no row in view moves |
+| `testAWorkchatOpensAtItsPlace` | `BubbleFeed` and `WorkchatEntryRow.feedItems` with entry ids as names |
+| `testASubagentReportLeavesItsSessionsPlaceAlone` | `session:5` has a place; the real `SessionChatView` of a subagent of session 5 opens at the end, is scrolled and closed: the stored place is unchanged |
+| `testTypingStopsALateMoveInAWorkchat` | the Workchat over its real view: opened at a place, a letter typed, missed rows come: no row in view moves |
+| `testAnOwnSendInAWorkchatGoesToTheEnd` | the Workchat over its real view, scrolled 600 pt up, a message sent from its composer: its bubble is in view |
 | `testASessionPlaceOutsideItsThreeHundredEntriesOpensAtTheEnd` | no page is asked for |
 | `testTuneAndWatchmanHaveTheirPlaces` | key `chat:<id>`, the hub's store |
 | `testTypingStopsALateJump` | the main chat, over its real view: a place 2 pages back, a letter typed in its field, then the page comes: no row in view moves |
