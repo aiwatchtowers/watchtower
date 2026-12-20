@@ -1,6 +1,7 @@
 import Foundation
 import GRDB
 import os
+import UserNotifications
 import WatchtowerCore
 import WatchtowerInterface
 
@@ -50,6 +51,34 @@ extension AppState {
             store: NotificationRoutesStore.shared, tower: towerClient, defaults: .standard
         ) { try dbPool.read(NotificationQueries.load) }
         importer.start()
+    }
+
+    /// The Notifications screen's ties to the app: the notification
+    /// center's permission, the tower's `notifications.watch` and the test
+    /// push. Nil in a test run, which reaches neither.
+    var notificationsScreenHooks: NotificationsScreenHooks? {
+        guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return nil }
+        let tower = towerClient
+        return NotificationsScreenHooks(
+            permissionDenied: {
+                await UNUserNotificationCenter.current().notificationSettings().authorizationStatus == .denied
+            },
+            changes: {
+                let events = await tower.watch(.notificationsWatch)
+                return AsyncStream { continuation in
+                    let task = Task {
+                        for await _ in events { continuation.yield() }
+                        continuation.finish()
+                    }
+                    continuation.onTermination = { _ in task.cancel() }
+                }
+            },
+            sendTest: {
+                guard await NotificationService.shared.requestPermission() else { return false }
+                NotificationService.shared.sendTestNotification()
+                return true
+            }
+        )
     }
 
     /// The Inbox reads its lists, counts and badge from the daemon's

@@ -1,0 +1,248 @@
+import Foundation
+import Observation
+import WatchtowerCore
+import WatchtowerInterface
+
+/// The Notifications screen (notifications plan Task 11): Go's
+/// `notifications.get` answer, and every change sent as one
+/// `notifications.*` tower command. The rules live in the daemon's tables,
+/// shared with every linked iPhone; this model keeps no copy beyond the last
+/// answer. A change shows at once; a write the tower did not take is put
+/// back (the state is read again) and its sentence goes to `writeError`.
+@MainActor
+@Observable
+final class NotificationsViewModel {
+    /// The last answer; nil until the first read lands.
+    private(set) var state: NotificationsState?
+    /// Why the last read failed while there is nothing to show.
+    private(set) var loadError: String?
+    /// Why the last write did not land, for a `WriteErrorBanner`.
+    var writeError: String?
+    /// macOS has notifications turned off for Watchtower (the screen asks
+    /// the notification center; a test sets it).
+    var permissionDenied = false
+
+    @ObservationIgnored private let tower: (any TowerSending)?
+    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let now: () -> Date
+
+    static let pausedMacOnly = "Paused on this Mac only. Turn off, then on, to pause everywhere."
+    static let pausedPhonesOnly = "Paused on iPhones only."
+    static let phoneLimited = "Your organization limits iPhone notifications to agent alerts."
+    static let quietEqual = "Pick different start and end times."
+    static let towerMissing = "Couldn't reach Watchtower's background service."
+    /// The one category whose iPhone delivery a `workbench_only` policy keeps.
+    static let agentsCategory = "agents"
+
+    init(tower: (any TowerSending)?, defaults: UserDefaults = .standard, now: @escaping () -> Date = Date.init) {
+        self.tower = tower
+        self.defaults = defaults
+        self.now = now
+    }
+
+    // MARK: - Reading
+
+    /// Reads the rules. A failed read keeps what is shown; with nothing
+    /// shown yet it sets `loadError`.
+    func load() async {
+        guard let tower else {
+            if state == nil { loadError = Self.towerMissing }
+            return
+        }
+        do {
+            let answer: NotificationsState = try await tower.perform(.notificationsGet) { _ in NotificationsGetRequest() }
+            state = answer
+            loadError = nil
+        } catch {
+            if state == nil { loadError = error.localizedDescription }
+        }
+    }
+
+    // MARK: - Writing
+
+    func setRoute(_ kindID: String, _ device: NotificationDevice, _ on: Bool) async {
+        await write(.notificationsSetRoute, change: { state in
+            guard let index = state.kinds.firstIndex(where: { $0.id == kindID }) else { return }
+            switch device {
+            case .mac: state.kinds[index].mac = on
+            case .phone: state.kinds[index].phone = on
+            }
+        }, params: { id in
+            NotificationsSetRouteRequest(requestID: id, kindID: kindID, device: device.rawValue, on: on)
+        })
+    }
+
+    /// Every kind of `category` that `device` can take (on the Mac, not an
+    /// always-on one), as Go's `SetCategory` does.
+    func setCategory(_ category: String, _ device: NotificationDevice, _ on: Bool) async {
+        await write(.notificationsSetCategory, change: { state in
+            for index in state.kinds.indices where state.kinds[index].category == category {
+                let kind = state.kinds[index]
+                switch device {
+                case .mac where kind.macCapable && !kind.lockedMac: state.kinds[index].mac = on
+                case .phone where kind.phoneCapable: state.kinds[index].phone = on
+                default: break
+                }
+            }
+        }, params: { id in
+            NotificationsSetCategoryRequest(requestID: id, category: category, device: device.rawValue, on: on)
+        })
+    }
+
+    /// Pause all sets both devices' pause.
+    func setPauseAll(_ on: Bool) async {
+        await write(.notificationsSetSettings, change: {
+            $0.settings.pausedMac = on
+            $0.settings.pausedPhone = on
+        }, params: { NotificationsSetSettingsRequest(requestID: $0, pausedMac: on, pausedPhone: on) })
+    }
+
+    /// Quiet hours; an empty window (start == end) is never sent.
+    func setQuiet(enabled: Bool, start: Int, end: Int) async {
+        guard Self.quietRangeError(start: start, end: end) == nil else { return }
+        await write(.notificationsSetSettings, change: {
+            $0.settings.quietEnabled = enabled
+            $0.settings.quietStartMin = start
+            $0.settings.quietEndMin = end
+        }, params: { id in
+            NotificationsSetSettingsRequest(requestID: id, quietEnabled: enabled, quietStartMin: start, quietEndMin: end)
+        })
+    }
+
+    /// `away` or `always`.
+    func setPhoneMode(_ mode: String) async {
+        await write(.notificationsSetSettings, change: { $0.settings.phoneMode = mode },
+                    params: { NotificationsSetSettingsRequest(requestID: $0, phoneMode: mode) })
+    }
+
+    /// Minutes before a meeting, 0…60 (0 is off).
+    func setReminderMinutes(_ minutes: Int) async {
+        let clamped = min(max(minutes, 0), 60)
+        await write(.notificationsSetSettings, change: { $0.settings.reminderMinutes = clamped },
+                    params: { NotificationsSetSettingsRequest(requestID: $0, reminderMinutes: clamped) })
+    }
+
+    /// Every kind back to its shipped routes; the settings stay.
+    func reset() async {
+        await write(.notificationsReset, change: { state in
+            for index in state.kinds.indices {
+                state.kinds[index].mac = state.kinds[index].defaultMac
+                state.kinds[index].phone = state.kinds[index].defaultPhone
+            }
+        }, params: { NotificationsResetRequest(requestID: $0) })
+    }
+
+    /// Shows `change` at once and sends the command. The answer's state
+    /// replaces it; a write that did not land puts the old state back, reads
+    /// again and keeps the tower's sentence in `writeError`.
+    private func write<Params: Encodable & Sendable>(
+        _ command: TowerCommand,
+        change: (inout NotificationsState) -> Void,
+        params: (String) -> Params
+    ) async {
+        guard let tower else {
+            writeError = Self.towerMissing
+            return
+        }
+        let before = state
+        if var changed = state {
+            change(&changed)
+            state = changed
+        }
+        do {
+            let result: NotificationsWriteResult = try await tower.perform(command, params)
+            state = result.state
+            writeError = nil
+        } catch {
+            state = before
+            writeError = error.localizedDescription
+            await load()
+        }
+    }
+
+    // MARK: - Read-outs
+
+    /// On while either device is paused.
+    var pauseAll: Bool {
+        guard let settings = state?.settings else { return false }
+        return settings.pausedMac || settings.pausedPhone
+    }
+
+    /// Says so when only one device is paused (an old Pause carried over).
+    var pauseCaption: String? {
+        guard let settings = state?.settings, settings.pausedMac != settings.pausedPhone else { return nil }
+        return settings.pausedMac ? Self.pausedMacOnly : Self.pausedPhonesOnly
+    }
+
+    var phonesCaption: String {
+        switch state?.linkedPhones ?? 0 {
+        case 0: "No iPhone linked"
+        case 1: "1 iPhone linked"
+        case let count: "\(count) iPhones linked"
+        }
+    }
+
+    /// The last notice that could not be handed to the iPhone, while one is
+    /// linked; nil once a later one went through (the service removes the
+    /// key). An earlier day's failure carries its date.
+    var emitFailureCaption: String? {
+        guard (state?.linkedPhones ?? 0) > 0,
+              let failedAt = defaults.object(forKey: NotificationService.lastEmitFailureKey) as? Date
+        else { return nil }
+        let formatter = DateFormatter()
+        formatter.dateFormat = Calendar.current.isDate(failedAt, inSameDayAs: now()) ? "HH:mm" : "d MMM, HH:mm"
+        return "Some notices could not be sent to iPhone · \(formatter.string(from: failedAt))"
+    }
+
+    /// The kinds of `category`, in catalog order.
+    func kinds(in category: String) -> [NotificationKindState] {
+        state?.kinds.filter { $0.category == category } ?? []
+    }
+
+    /// Whether the organization's policy keeps `category` off the iPhone.
+    func phoneLimited(_ category: String) -> Bool {
+        (state?.phoneLimitedToAgents ?? false) && category != Self.agentsCategory
+    }
+
+    /// The category card's caption under a `workbench_only` policy.
+    func categoryCaption(_ category: String) -> String? {
+        phoneLimited(category) ? Self.phoneLimited : nil
+    }
+
+    /// One row's chip; nil for the Mac chip of an always-on kind (the row
+    /// shows the lock label instead).
+    func kindChip(_ kind: NotificationKindState, _ device: NotificationDevice) -> ToggleChip.State? {
+        switch device {
+        case .mac:
+            if kind.lockedMac { return nil }
+            guard kind.macCapable else { return .disabled }
+            return kind.mac ? .on : .off
+        case .phone:
+            guard kind.phoneCapable, !phoneLimited(kind.category) else { return .disabled }
+            return kind.phone ? .on : .off
+        }
+    }
+
+    /// The category header's chip: on or off when its switchable rows
+    /// agree, mixed when they differ, disabled when none can be switched.
+    func categoryChip(_ category: String, _ device: NotificationDevice) -> ToggleChip.State {
+        let states = kinds(in: category).compactMap { kindChip($0, device) }.filter { $0 != .disabled }
+        guard let first = states.first else { return .disabled }
+        return states.allSatisfy { $0 == first } ? first : .mixed
+    }
+
+    /// The equal-times refusal; nil for a usable window.
+    static func quietRangeError(start: Int, end: Int) -> String? {
+        start == end ? quietEqual : nil
+    }
+
+    /// The reminder's value: "Off" at 0, else "N min".
+    static func reminderLabel(_ minutes: Int) -> String {
+        minutes == 0 ? "Off" : "\(minutes) min"
+    }
+
+    /// Minutes after midnight as "HH:mm".
+    static func clock(_ minutes: Int) -> String {
+        String(format: "%02d:%02d", minutes / 60, minutes % 60)
+    }
+}
