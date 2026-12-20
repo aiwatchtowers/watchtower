@@ -1,6 +1,6 @@
 # Notifications module — design
 
-**Board:** #1327 · **Layout:** [docs/design/mockups/notifications/README.md](../../design/mockups/notifications/README.md) · **Status:** for review
+**Board:** #1327 · **Layout:** [docs/design/mockups/notifications/README.md](../../design/mockups/notifications/README.md) · **Status:** approved (ask #1324)
 
 ## Intent
 
@@ -311,6 +311,8 @@ Existing entries are untouched. PROJ-11 keeps its rule, posting only while the a
 - Mac-detected kinds reach the phone only while the Mac app runs; moving detection into the daemon is later work — ask #1320.
 - Locked on the Mac (only Pause silences them): `meeting.still_recording` and `account.purge` — ask #1320.
 - iPhone defaults after an upgrade = today: only the hub agent alerts — ask #1320.
+
+- The author's calls listed below are adopted — spec approved in ask #1324.
 
 ## Left to the builder
 
