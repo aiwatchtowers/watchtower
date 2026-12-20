@@ -761,13 +761,43 @@ final class BrowserCommandGuardTests: XCTestCase {
         cancelled.cancel()
         let none = await cancelled.value
         XCTAssertNotNil(none.error)
-        browser.host.commands.budget = { _ in .seconds(1) }
-        let late = try await browser.act("o1", "click")
+        browser.host.commands.budget = { _ in .seconds(2) }
+        // Over a connection of its own: the script's still waits for its answer.
+        let late = try await browser.behind("act", ["ref": "o1", "action": "click"]).value
         XCTAssertEqual(late.error?.code, .timeout, late.line)
         XCTAssertEqual([awake, begun], [1, 1], "only the script runs")
         try await browser.endScript()
         _ = try await script.value
         XCTAssertEqual([awake, begun], [0, 1])
+    }
+
+    /// Whoever asked is gone, or the browser is: the app may nap once the run has ended.
+    func testAppMayNapAfterARunNobodyWaitsFor() async throws {
+        for closes in [false, true] {
+            let browser = try await fixture(html: "<p>Page</p>")
+            var (awake, begun) = (0, 0)
+            browser.host.commands.stayAwake = {
+                (awake, begun) = (awake + 1, begun + 1)
+                return { awake -= 1 }
+            }
+            let js = "document.title = 'started'; await new Promise(done => addEventListener('go', done, { once: true })); return 7"
+            let request = BrowserWire.Request(args: .object(["js": .string(js)]), cmd: "eval", id: 9)
+            let call = Task { await browser.host.commands.handle(request, on: browser.instance) }
+            await eventually("the script runs") { browser.view.title == "started" }
+            XCTAssertEqual([awake, begun], [1, 1])
+            if closes {
+                browser.instance.close(.init(.closed, "the browser was closed"))
+                let answer = await call.value
+                XCTAssertEqual(answer.error?.code, .closed)
+            } else {
+                call.cancel()
+                XCTAssertEqual(awake, 1, "the script still runs")
+                try await browser.endScript()
+                _ = await call.value
+            }
+            await eventually("the run has ended") { awake == 0 }
+            XCTAssertEqual([awake, begun], [0, 1])
+        }
     }
 
     /// The real one, which the tests above replace.
