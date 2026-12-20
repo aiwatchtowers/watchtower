@@ -230,7 +230,8 @@ final class RelayChatClient: ChatClient {
         guard ended.remove(id) == nil else { return }
         var watch = FeedWatch(conversation: conversation, continuation: continuation)
         if let first = snapshot.feeds[conversation]?.feed ?? replicaFeed(conversation) ?? heldFeed(conversation) {
-            continuation.yield(.snapshot(first))
+            // Each source here was kept before this opening: it judges no search hit (`ChatFeedStore.isKeptCopy`).
+            continuation.yield(.keptCopy(first))
             watch.shown = first
         }
         feedWatches[id] = watch

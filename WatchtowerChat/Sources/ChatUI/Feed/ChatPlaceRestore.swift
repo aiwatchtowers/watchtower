@@ -16,7 +16,14 @@ struct ChatPlaceRestore {
         var hasEarlier: Bool
         /// A search hit to go to.
         var focus: Int64?
+        /// When the feed asks: a place loading in pages is gone to only within `jumpWindow` of the opening.
+        var now: Date
     }
+
+    /// How long after the opening a place that pages bring may still move the feed.
+    static let jumpWindow: TimeInterval = 3
+    /// Pages are loaded toward a place until this many messages are loaded.
+    static let loadLimit = 300
 
     enum Step: Equatable {
         case end
@@ -35,6 +42,8 @@ struct ChatPlaceRestore {
     private enum Phase {
         case opening
         case waitingForFocus
+        /// The place is in an earlier page: pages are loaded until it comes.
+        case loading
         /// The feed is open; rows written before the opening may still come.
         case open
         case over
@@ -47,11 +56,19 @@ struct ChatPlaceRestore {
     private var seen: Set<String> = []
     /// No new row has come since the opening: one without a time counts as missed.
     private var isFirstChange = true
+    /// A page asked for has not answered yet.
+    private var isPaging = false
+    /// The messages loaded when the last page was asked for: the next is asked once that page's rows are there.
+    private var messagesAtAsk = 0
 
     /// What the keeper may capture once the feed has landed where the last step sent it.
     private(set) var hold = ChatReadingPlaceKeeper.Hold.restoring
     /// The reader left while the focus was loading: the host lets it go.
     private(set) var abandonsFocus = false
+    var isLoading: Bool {
+        if case .loading = phase { return true }
+        return false
+    }
 
     init(record: ChatReadingPlaceRecord?, openedAt: Date) {
         self.record = record
@@ -67,6 +84,8 @@ struct ChatPlaceRestore {
             return open(input)
         case .waitingForFocus:
             return goToFocus(input)
+        case .loading:
+            return load(input)
         case .open:
             return answerNewRows(input.rows)
         case .over:
@@ -86,10 +105,28 @@ struct ChatPlaceRestore {
     /// The feed could not get to the place or the hit: the old record stays.
     mutating func failed() { hold = .unfinished }
 
+    /// The page last asked for answered.
+    mutating func paged(_ outcome: ChatEarlierOutcome) {
+        guard case .loading = phase else { return }
+        isPaging = false
+        switch outcome {
+        case .loaded:
+            break
+        case .nothing:
+            stop(.none)
+        case .failed, .offline, .replaced:
+            // The place may still be there: the next opening asks again.
+            stop(.unfinished)
+        }
+    }
+
     mutating func reader(_ act: ReaderAct) {
         if case .waitingForFocus = phase {
             abandonsFocus = true
             hold = .unfinished
+        } else if case .loading = phase {
+            // A late page moves nothing; a letter leaves the place unreached, so its record stays.
+            hold = act == .typed ? .unfinished : .none
         } else if act == .typed {
             // A letter does not move the text: the place still stands.
             return
@@ -108,9 +145,58 @@ struct ChatPlaceRestore {
             return .end
         }
         if let place = place(in: input.rows) { return place }
-        guard input.hasEarlier else { return .end }
+        guard !isFarEnough(input) else { return .end }
+        phase = .loading
         hold = .unfinished
+        return ask(input)
+    }
+
+    private mutating func load(_ input: Input) -> Step {
+        guard input.now.timeIntervalSince(openedAt) <= Self.jumpWindow else {
+            stop(.unfinished)
+            return .stay
+        }
+        if let place = place(in: input.rows) {
+            phase = .open
+            seen = Set(input.rows.map(\.name))
+            hold = .none
+            return place
+        }
+        if isFarEnough(input) {
+            // Deleted, on another branch or too far back: the next capture replaces the record.
+            stop(.none)
+            return .stay
+        }
+        guard !isPaging, messages(in: input) != messagesAtAsk else { return .wait }
+        return ask(input)
+    }
+
+    private mutating func ask(_ input: Input) -> Step {
+        isPaging = true
+        messagesAtAsk = messages(in: input)
         return .loadEarlier
+    }
+
+    private mutating func stop(_ hold: ChatReadingPlaceKeeper.Hold) {
+        phase = .over
+        self.hold = hold
+    }
+
+    /// No page can bring the place: none is earlier, enough are loaded, or the loaded ones reach back past it (ids
+    /// grow with time).
+    private func isFarEnough(_ input: Input) -> Bool {
+        let ids = input.rows.compactMap(\.id)
+        guard input.hasEarlier, ids.count < Self.loadLimit else { return true }
+        guard let item = recordID, let first = ids.first else { return false }
+        return first < item
+    }
+
+    private func messages(in input: Input) -> Int { input.rows.lazy.filter { $0.id != nil }.count }
+
+    /// The record's message id: its row is named `m<id>` (`ChatFeedLayout.rowID`).
+    private var recordID: Int64? {
+        guard let item = record?.item, item.hasPrefix("m") else { return nil }
+        return Int64(item.dropFirst())
     }
 
     private mutating func goToFocus(_ input: Input) -> Step {

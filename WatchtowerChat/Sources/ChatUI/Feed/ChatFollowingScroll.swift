@@ -329,6 +329,7 @@ struct ChatFollowingScroll: View {
             scroll: box.place, clock: placeClock ?? ChatPlaceClock(schedule: ChatPlaceTimer.main, now: Date.init)
         )
         box.reading = reading
+        reading.loadPage = context.loadEarlierPage
         // Not through `readerDid`: this view holds the box, and the box would hold this view.
         box.place.onReaderScroll = { [weak reading, abandoned = context.onFocusAbandoned] in
             if reading?.reader(.scrolled) == true { abandoned?() }

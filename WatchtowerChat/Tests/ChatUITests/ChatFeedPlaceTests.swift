@@ -56,10 +56,15 @@ final class ChatFeedPlaceTests: XCTestCase {
     }
 
     private func shown(
-        _ bench: Bench, without gone: Int64? = nil, focus: Int64? = nil, hasEarlier: Bool = false, isInSight: Bool = true
+        _ bench: Bench,
+        from first: Int64 = 1,
+        without gone: Int64? = nil,
+        focus: Int64? = nil,
+        hasEarlier: Bool = false,
+        isInSight: Bool = true
     ) -> ChatFeedPlace.Shown {
         .init(key: "a", store: ObjectIdentifier(bench.store), isInSight: isInSight, focus: focus,
-              messages: (1...9).filter { $0 != gone }.map { .init(id: $0, writtenAt: Date(timeIntervalSince1970: -60)) },
+              messages: (first...9).filter { $0 != gone }.map { .init(id: $0, writtenAt: Date(timeIntervalSince1970: -60)) },
               hasEarlier: hasEarlier, isTurnRunning: false, liveReplyName: nil)
     }
 
@@ -118,9 +123,10 @@ final class ChatFeedPlaceTests: XCTestCase {
         XCTAssertFalse(bench.feed.ended(.interrupted))
         rest()
         XCTAssertEqual(bench.kept, "m5", "captures go on")
-        // In a page that may come again it is like an opening without the row.
+        // In a page that may come again (the loaded rows no longer reach back to it) it is like an opening without the
+        // row. With message 1 still loaded it would be gone for good (spec §5.4 rule 5).
         let paged = try self.bench()
-        XCTAssertEqual(paged.feed.change(from: shown(paged), to: shown(paged, without: 2, hasEarlier: true), at: paged.place,
+        XCTAssertEqual(paged.feed.change(from: shown(paged), to: shown(paged, from: 3, hasEarlier: true), at: paged.place,
                                          isOpening: false), .end)
         rest()
         XCTAssertEqual(paged.kept, "m2")

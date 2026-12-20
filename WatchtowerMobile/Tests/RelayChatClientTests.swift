@@ -375,4 +375,56 @@ final class RelayChatClientTests: XCTestCase {
         XCTAssertEqual(echo, .refused(code: "unreachable", message: ChatText.offline(.mac)))
         XCTAssertTrue(recorder.sent.isEmpty)
     }
+
+    /// The first feed a chat shows is the copy kept before the opening: a search hit newer than it waits for the Mac's.
+    func testTheKeptCopyIsMarked() async throws {
+        let copy = try ChatOfflineCopy(path: nil)
+        try copy.saveFeed(conversationID: 3, payload: try Self.feedPayload(3, texts: ["Kept"]))
+        let center = center(copy: copy)
+        let client = center.client
+        client.setGate(Self.ready)
+        let (store, task) = watch(client, 3)
+        defer { task.cancel() }
+        try await poll({ store.feed != nil }, "the kept copy")
+        XCTAssertTrue(store.isKeptCopy)
+        let live = try Self.entry(3, texts: ["Kept", "Live now"])
+        var snapshot = center.snapshot
+        snapshot.feeds[3] = live
+        center.apply(snapshot)
+        try await poll({ store.feed == live.feed }, "the Mac's feed")
+        XCTAssertFalse(store.isKeptCopy)
+    }
+
+    /// Offline, a page is refused `unreachable` like any op on the relay (`testRelayOpsContract`); the model, which
+    /// knows it is offline, waits for the reconnect instead of giving the hit up.
+    func testAPageRefusedOfflineIsNotAFailure() async throws {
+        let client = center().client
+        client.setGate(ChatsGateModel(ChatFixture.inputs(mac: .offline)))
+        let echo = try await client.send(.page(conversationID: 7, beforeMessageID: 41))
+        XCTAssertEqual(echo, .refused(code: "unreachable", message: ChatText.offline(.mac)))
+        let model = ChatConversationModel(client: client, conversationID: 7)
+        // What the client's reachability stream tells a started model.
+        model.reachability = .offline(reason: ChatText.offline(.mac))
+        model.store.apply(.snapshot(ChatFeed(conversation: try Self.entry(7, texts: ["A"]).feed.conversation,
+                                             messages: try Self.entry(7, texts: ["A"]).feed.messages, hasMore: true)))
+        let outcome = await model.loadEarlier()
+        XCTAssertEqual(outcome, .offline)
+        XCTAssertTrue(recorder.sent.isEmpty)
+    }
+
+    /// A page the copy holds is read offline as before.
+    func testAPageTheCopyHoldsIsReadOffline() async throws {
+        let copy = try ChatOfflineCopy(path: nil)
+        try copy.savePage(conversationID: 7, beforeMessageID: 1,
+                          payload: Data(#"{"messages":[{"id":0,"role":"user","text":"Earlier","created_at":1800000000}],"has_more":false}"#.utf8))
+        let client = center(copy: copy).client
+        client.setGate(ChatsGateModel(ChatFixture.inputs(mac: .offline)))
+        let model = ChatConversationModel(client: client, conversationID: 7)
+        model.store.apply(.snapshot(ChatFeed(conversation: try Self.entry(7, texts: ["A"]).feed.conversation,
+                                             messages: try Self.entry(7, texts: ["A"]).feed.messages, hasMore: true)))
+        let outcome = await model.loadEarlier()
+        XCTAssertEqual(outcome, .loaded)
+        XCTAssertEqual(model.messages.map(\.id), [0, 1])
+        XCTAssertTrue(recorder.sent.isEmpty)
+    }
 }

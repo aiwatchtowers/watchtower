@@ -93,6 +93,9 @@ public struct ChatFeedContext {
     public var onFocusAbandoned: (() -> Void)?
     /// Where this chat's reading place is kept; nil keeps none, and the feed opens at its end.
     public var readingPlace: ChatReadingPlace?
+    /// Loads the page before the first loaded message, for a reading place further back (the host's
+    /// `ChatConversationModel.loadEarlier`); nil: the feed cannot page, and a place not loaded keeps its record.
+    public var loadEarlierPage: (@MainActor () async -> ChatEarlierOutcome)?
     /// Whether the reader can see the feed. Out of sight a feed with a `readingPlace` moves and keeps nothing; back in
     /// sight it goes to its place as if it had just opened.
     public var isInSight = true

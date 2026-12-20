@@ -17,8 +17,9 @@ final class ChatPlaceRestoreTests: XCTestCase {
         Row(name: "m\(id)", id: id, writtenAt: seconds.map(openedAt.addingTimeInterval))
     }
 
-    private func input(_ rows: [Row], hasEarlier: Bool = false, focus: Int64? = nil) -> ChatPlaceRestore.Input {
-        ChatPlaceRestore.Input(rows: rows, hasEarlier: hasEarlier, focus: focus)
+    /// `at`: seconds after the opening.
+    private func input(_ rows: [Row], hasEarlier: Bool = false, focus: Int64? = nil, at: TimeInterval = 0) -> ChatPlaceRestore.Input {
+        ChatPlaceRestore.Input(rows: rows, hasEarlier: hasEarlier, focus: focus, now: openedAt.addingTimeInterval(at))
     }
 
     /// The reader left with 40 points of message 3 above the view, and message 5 the newest.
@@ -158,5 +159,91 @@ final class ChatPlaceRestoreTests: XCTestCase {
         XCTAssertFalse(restore.abandonsFocus, "the host knows")
         restore.reader(.scrolled)
         XCTAssertEqual(restore.hold, .none, "the place is the reader's again")
+    }
+
+    // MARK: - Earlier pages
+
+    /// The place, message 3, is a page back from the 60 loaded.
+    private func loading() -> ChatPlaceRestore {
+        var restore = restore(record())
+        XCTAssertEqual(restore.step(input(rows(100...160), hasEarlier: true)), .loadEarlier)
+        return restore
+    }
+
+    func testAnUnloadedPlaceIsLoadedOnePageAtATime() {
+        var restore = loading()
+        XCTAssertEqual(restore.hold, .unfinished)
+        XCTAssertEqual(restore.step(input(rows(100...160), hasEarlier: true)), .wait, "the page is on its way")
+        XCTAssertEqual(restore.step(input(rows(40...160), hasEarlier: true)), .wait, "its rows came before its answer")
+        restore.paged(.loaded)
+        XCTAssertEqual(restore.step(input(rows(40...160), hasEarlier: true, at: 1)), .loadEarlier)
+        restore.paged(.loaded)
+        XCTAssertEqual(restore.step(input(rows(40...160), hasEarlier: true, at: 1)), .wait, "the answer came before its rows")
+        XCTAssertEqual(restore.step(input(rows(1...160), at: 2)), place)
+        XCTAssertEqual(restore.hold, .none)
+        XCTAssertEqual(restore.step(input(rows(1...160) + [row(161, at: 3)])), .stay, "a live row after it")
+    }
+
+    func testLoadingStopsAtThreeHundredWithNothingEarlierOrPastTheItem() {
+        let stops: [(String, ChatPlaceRestore.Input)] = [
+            ("300 loaded", input(rows(4...303), hasEarlier: true, at: 1)),
+            ("nothing earlier", input(rows(40...160), at: 1)),
+            ("the first id is older than the item", input(rows(1...2) + rows(40...160), hasEarlier: true, at: 1))
+        ]
+        for (why, stop) in stops {
+            var restore = loading()
+            restore.paged(.loaded)
+            XCTAssertEqual(restore.step(stop), .stay, why)
+            XCTAssertEqual(restore.hold, .none, "\(why): the next capture replaces the record")
+            XCTAssertEqual(restore.step(input(rows(1...303), hasEarlier: true, at: 2)), .stay, "\(why): no page, no late jump")
+        }
+        var opening = restore(record())
+        XCTAssertEqual(opening.step(input(rows(4...303), hasEarlier: true)), .end, "300 loaded at the opening")
+        XCTAssertEqual(opening.hold, .none)
+    }
+
+    func testAPageThatFailsOrIsRefusedOfflineKeepsTheRecord() {
+        for outcome in [ChatEarlierOutcome.failed, .offline, .replaced] {
+            var restore = loading()
+            restore.paged(outcome)
+            XCTAssertEqual(restore.hold, .unfinished, "\(outcome)")
+            XCTAssertEqual(restore.step(input(rows(1...160), at: 1)), .stay, "\(outcome): no late jump")
+            XCTAssertEqual(restore.hold, .unfinished, "\(outcome)")
+        }
+        var nothing = loading()
+        nothing.paged(.nothing)
+        XCTAssertEqual(nothing.step(input(rows(100...160), at: 1)), .stay)
+        XCTAssertEqual(nothing.hold, .none, "nothing earlier: the place is gone")
+    }
+
+    func testThePlaceIsGoneToWithinThreeSecondsOfTheOpening() {
+        var inTime = loading()
+        inTime.paged(.loaded)
+        XCTAssertEqual(inTime.step(input(rows(1...160), at: 2.9)), place)
+        var late = loading()
+        late.paged(.loaded)
+        XCTAssertEqual(late.step(input(rows(1...160), at: 3.1)), .stay)
+        XCTAssertEqual(late.hold, .unfinished)
+        var stillPaging = loading()
+        stillPaging.paged(.loaded)
+        XCTAssertEqual(stillPaging.step(input(rows(40...160), hasEarlier: true, at: 3.1)), .stay, "no more pages either")
+        XCTAssertEqual(stillPaging.hold, .unfinished)
+        XCTAssertEqual(stillPaging.step(input(rows(1...160), at: 4)), .stay)
+    }
+
+    func testTheReadersActEndsTheLoading() {
+        for act in [ChatPlaceRestore.ReaderAct.scrolled, .sent, .typed, .jumped] {
+            var restore = loading()
+            restore.reader(act)
+            restore.paged(.loaded)
+            XCTAssertEqual(restore.step(input(rows(1...160), at: 1)), .stay, "\(act): a late page moves nothing")
+            XCTAssertEqual(restore.hold, act == .typed ? .unfinished : .none, "\(act)")
+            XCTAssertFalse(restore.abandonsFocus, "\(act)")
+        }
+    }
+
+    func testAFocusKeepsTheRestoreFromPaging() {
+        var restore = restore(record())
+        XCTAssertEqual(restore.step(input(rows(100...160), hasEarlier: true, focus: 50)), .wait, "the model pages for a hit")
     }
 }

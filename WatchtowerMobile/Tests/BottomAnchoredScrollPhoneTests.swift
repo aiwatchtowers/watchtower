@@ -730,3 +730,197 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
     /// Which way the offset grows toward older rows.
     private static let towardOlder: CGFloat = 1
 }
+
+// MARK: - The reading place's cost
+
+/// The Mac's limits for the reading place (`ChatFeedScrollCostTests`, spec §5.10) on the simulator: it runs on the Mac's
+/// processor, so it catches extra work of the phone's scroll path, not a slow phone. Counted in retired instructions,
+/// as the median of 3 runs after a warm-up, the cases taking turns.
+extension BottomAnchoredScrollPhoneTests {
+    /// The iOS SDK does not declare it; the simulator's system library has it.
+    @_silgen_name("proc_pid_rusage")
+    private static func procPidRusage(_ pid: Int32, _ flavor: Int32, _ info: UnsafeMutablePointer<rusage_info_v4>) -> Int32
+
+    private static func instructions() -> UInt64 {
+        var info = rusage_info_v4()
+        return procPidRusage(getpid(), RUSAGE_INFO_V4, &info) == 0 ? info.ri_instructions : 0
+    }
+
+    private func medians(_ cases: [() throws -> UInt64]) throws -> [Double] {
+        try cases.forEach { _ = try $0() }
+        var costs = cases.map { _ in [UInt64]() }
+        for _ in 0..<3 {
+            for (index, run) in cases.enumerated() { costs[index].append(try run()) }
+        }
+        let medians = costs.map { Double($0.sorted()[1]) }
+        guard medians.allSatisfy({ $0 > 0 }) else { throw XCTSkip("this machine does not count retired instructions") }
+        return medians
+    }
+
+    private static func costMessages(_ count: Int) -> [ChatFeed.Message] {
+        (1...Int64(count)).map { id in
+            let text = id.isMultiple(of: 2)
+                ? "Question \(id): why does the feed stutter, and what can be done about it?"
+                : """
+                ## Answer \(id)
+
+                A short paragraph with **bold**, `inline code` and [a link](https://example.com), long enough to wrap \
+                on a phone's narrow column, like an agent's real answer.
+
+                - item one with `code`
+                - item two, a little longer, so that it wraps onto the next line too
+                - item three
+
+                Summary: \(String(repeating: "word ", count: Int(id % 7) * 6))
+                """
+            return ChatFeed.Message(id: id, role: id.isMultiple(of: 2) ? "user" : "assistant", text: text,
+                                    status: "complete", errorCode: nil, createdAt: Date(timeIntervalSince1970: 0), steps: [],
+                                    parts: nil)
+        }
+    }
+
+    private func place(_ record: ChatReadingPlaceRecord? = nil) throws -> ChatReadingPlace {
+        let name = "BottomAnchoredScrollPhoneTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        addTeardownBlock { defaults.removePersistentDomain(forName: name) }
+        let store = ChatReadingPlaceStore(defaults: defaults, scope: "cost")
+        if let record { store.keep(record, for: "chat") }
+        return ChatReadingPlace(key: "chat", store: store)
+    }
+
+    @Observable final class CostSource {
+        let all: [ChatFeed.Message]
+        var messages: [ChatFeed.Message]
+        var hasEarlier: Bool { messages.first?.id != all.first?.id }
+        init(_ all: [ChatFeed.Message], shown: Int) {
+            self.all = all
+            messages = Array(all.suffix(shown))
+        }
+        /// The 60 messages before the first shown, as a host's `loadEarlier` brings them.
+        func loadEarlier() -> ChatEarlierOutcome {
+            guard let first = messages.first, let index = all.firstIndex(where: { $0.id == first.id }), index > 0 else {
+                return .nothing
+            }
+            messages = Array(all[max(0, index - 60)..<index]) + messages
+            return .loaded
+        }
+    }
+
+    private struct CostFeed: View {
+        let source: CostSource
+        let place: ChatReadingPlace?
+        var body: some View {
+            var context = ChatFeedContext()
+            var follow = ChatFeedFollow(conversationID: 7)
+            follow.anchorsBottom = true
+            context.follow = follow
+            context.readingPlace = place
+            context.hasEarlier = source.hasEarlier
+            context.loadEarlierPage = { [source] in source.loadEarlier() }
+            return ChatFeedView(messages: source.messages, context: context, reader: .none)
+        }
+    }
+
+    /// Opens the feed in a window of its own and closes it once `measure` is done; returns what `measure` counted.
+    private func withFeed(_ source: CostSource, at place: ChatReadingPlace?, _ measure: (UIScrollView) throws -> UInt64) throws -> UInt64 {
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: UIScreen.main.bounds)
+        if let scene { window.frame = scene.screen.bounds }
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        window.rootViewController = UIHostingController(rootView: CostFeed(source: source, place: place))
+        window.makeKeyAndVisible()
+        turn()
+        return try measure(try XCTUnwrap(scrollView(in: window)))
+    }
+
+    private func costOfOpening(_ source: CostSource, at place: ChatReadingPlace?, isAtEnd: Bool = true) throws -> UInt64 {
+        let start = Self.instructions()
+        return try withFeed(source, at: place) { scroll in
+            let cost = Self.instructions() - start
+            XCTAssertEqual(scroll.contentOffset.y <= 1, isAtEnd, "offset \(scroll.contentOffset.y)")
+            return cost
+        }
+    }
+
+    func testOpeningAtAPlaceCostsAtMostTwiceOnThePhone() throws {
+        let messages = Self.costMessages(60)
+        let record = ChatReadingPlaceRecord(item: "m31", hidden: 40, newest: "m60", atEnd: false, savedAt: Date(timeIntervalSince1970: 0))
+        let costs = try medians([
+            { try self.costOfOpening(CostSource(messages, shown: 60), at: self.place()) },
+            { try self.costOfOpening(CostSource(messages, shown: 60), at: self.place(record), isAtEnd: false) }
+        ])
+        print("PhonePlaceCost end=\(costs[0] / 1_000_000)M place=\(costs[1] / 1_000_000)M ratio=\(costs[1] / costs[0])")
+        XCTAssertLessThanOrEqual(costs[1], costs[0] * 2)
+    }
+
+    func testAStoreCostsNextToNothingOnThePhone() throws {
+        let messages = Self.costMessages(60)
+        let longer = String(repeating: "One more line of an answer that streams in.\n\n", count: 30)
+        func scrolling(_ place: ChatReadingPlace?) throws -> UInt64 {
+            try withFeed(CostSource(messages, shown: 60), at: place) { scroll in
+                let start = Self.instructions()
+                for pass in 0..<2 {
+                    for _ in 0..<80 {
+                        scroll.contentOffset.y = max(0, scroll.contentOffset.y + (pass == 0 ? 24 : -24))
+                        turn(1)
+                    }
+                }
+                return Self.instructions() - start
+            }
+        }
+        func growth(_ place: ChatReadingPlace?) throws -> UInt64 {
+            let source = CostSource(messages, shown: 60)
+            return try withFeed(source, at: place) { _ in
+                let start = Self.instructions()
+                for part in 1...10 {
+                    source.messages[59] = ChatFeed.Message(
+                        id: 60, role: "assistant", text: String(longer.prefix(longer.count * part / 10)), status: "complete",
+                        errorCode: nil, createdAt: Date(timeIntervalSince1970: 0), steps: [], parts: nil
+                    )
+                    turn(6)
+                }
+                return Self.instructions() - start
+            }
+        }
+        let costs = try medians([
+            { try self.costOfOpening(CostSource(messages, shown: 60), at: nil) },
+            { try self.costOfOpening(CostSource(messages, shown: 60), at: self.place()) },
+            { try scrolling(nil) }, { try scrolling(self.place()) },
+            { try growth(nil) }, { try growth(self.place()) }
+        ])
+        for (index, name) in ["open", "scroll", "growth"].enumerated() {
+            let (without, with) = (costs[index * 2], costs[index * 2 + 1])
+            print("PhoneStoreCost \(name) without=\(without / 1_000_000)M with=\(with / 1_000_000)M ratio=\(with / without)")
+            XCTAssertLessThanOrEqual(with, without * 1.1, name)
+        }
+    }
+
+    /// The oldest of 300 messages is the place: the feed opens at the end of the newest 60, and four pages load before
+    /// it goes there. What the pages and the jump add is held against the opening at the end.
+    func testLoadingToThreeHundredAndJumpingCostsAtMostTwiceOnThePhone() throws {
+        let messages = Self.costMessages(300)
+        let record = ChatReadingPlaceRecord(item: "m1", hidden: 40, newest: "m300", atEnd: false, savedAt: Date(timeIntervalSince1970: 0))
+        func paging() throws -> UInt64 {
+            let source = CostSource(messages, shown: 60)
+            let place = try place(record)
+            let start = Self.instructions()
+            return try withFeed(source, at: place) { scroll in
+                for _ in 0..<120 where source.messages.count < 300 || scroll.contentOffset.y <= 1 { turn(1) }
+                let cost = Self.instructions() - start
+                XCTAssertEqual(source.messages.count, 300)
+                XCTAssertGreaterThan(scroll.contentOffset.y, 1, "at the place")
+                return cost
+            }
+        }
+        let costs = try medians([
+            { try self.costOfOpening(CostSource(Array(messages.suffix(60)), shown: 60), at: self.place()) },
+            { try paging() }
+        ])
+        let added = costs[1] - costs[0]
+        print("PhoneLoadCost end=\(costs[0] / 1_000_000)M added=\(added / 1_000_000)M ratio=\(added / costs[0])")
+        XCTAssertLessThanOrEqual(added, costs[0] * 2)
+    }
+}

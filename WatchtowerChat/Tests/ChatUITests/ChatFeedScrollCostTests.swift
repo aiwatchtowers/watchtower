@@ -379,6 +379,63 @@ final class ChatFeedScrollCostTests: XCTestCase {
         XCTAssertLessThanOrEqual(costs[1], costs[0] * 2)
     }
 
+    /// A chat that shows its newest 60 messages and pages the rest in, 60 at a time, as the feed asks.
+    @Observable final class Pages {
+        let all: [ChatFeed.Message]
+        var messages: [ChatFeed.Message]
+        var hasEarlier: Bool { messages.first?.id != all.first?.id }
+        init(_ all: [ChatFeed.Message]) {
+            self.all = all
+            messages = Array(all.suffix(60))
+        }
+        func loadEarlier() -> ChatEarlierOutcome {
+            guard let first = messages.first, let index = all.firstIndex(where: { $0.id == first.id }), index > 0 else {
+                return .nothing
+            }
+            messages = Array(all[max(0, index - 60)..<index]) + messages
+            return .loaded
+        }
+    }
+
+    private struct PagedFeed: View {
+        let pages: Pages
+        let context: ChatFeedContext
+        var body: some View {
+            var context = context
+            context.hasEarlier = pages.hasEarlier
+            context.loadEarlierPage = { [pages] in pages.loadEarlier() }
+            return ChatFeedView(messages: pages.messages, context: context, reader: .none)
+        }
+    }
+
+    /// The oldest of 300 messages is the place: the feed opens at the end of the newest 60, and four pages load before
+    /// it goes there.
+    func testLoadingToThreeHundredAndJumpingCostsAtMostTwice() throws {
+        let messages = Self.messages(300)
+        let record = ChatReadingPlaceRecord(item: "m1", hidden: 40, newest: "m300", atEnd: false, savedAt: ChatUIFixtures.date)
+        func paging() throws -> UInt64 {
+            var context = followContext()
+            context.readingPlace = try place(record)
+            let pages = Pages(messages)
+            let start = Self.instructions()
+            let hosted = try open(PagedFeed(pages: pages, context: context))
+            for _ in 0..<120 where pages.messages.count < 300 || hosted.fromEnd <= 1 { pump(hosted.window, hosted.view) }
+            let cost = Self.instructions() - start
+            XCTAssertEqual(pages.messages.count, 300)
+            XCTAssertGreaterThan(hosted.fromEnd, 1, "at the place")
+            hosted.window.contentView = nil
+            return cost
+        }
+        let costs = try medians([
+            { try self.costOfOpening(Array(messages.suffix(60)), at: self.place()) },
+            { try paging() }
+        ])
+        // The opening at the end is part of both; what the pages and the jump add is held against it (spec §5.10).
+        let added = costs[1] - costs[0]
+        print("ChatFeedLoadCost end=\(costs[0] / 1_000_000)M added=\(added / 1_000_000)M ratio=\(added / costs[0])")
+        XCTAssertLessThanOrEqual(added, costs[0] * 2)
+    }
+
     func testAStoreCostsNextToNothing() throws {
         let messages = Self.messages(60)
         let longer = String(repeating: "Ещё одна строка ответа, который приходит потоком.\n\n", count: 30)

@@ -63,6 +63,12 @@ final class ChatFeedPlace {
     private var endedLanding = false
     var isLanding: Bool { landingOn != nil }
     private var isAtEnd = false
+    /// Loads the page a place further back needs (`ChatFeedContext.loadEarlierPage`).
+    var loadPage: (@MainActor () async -> ChatEarlierOutcome)?
+    /// Counts the openings: a page asked for by an earlier one, or before the feed left, moves nothing.
+    private var opening = 0
+    /// What the feed showed last: a page's answer is stepped against it.
+    private var shown: Shown?
 
     init(scroll: BottomUpPlace, clock: ChatPlaceClock) {
         let content = Content()
@@ -88,11 +94,13 @@ final class ChatFeedPlace {
     func change(from old: Shown?, to new: Shown, at place: ChatReadingPlace, isOpening: Bool) -> Answer {
         self.place = place
         note(new)
+        shown = new
         let isNewChat = isOpening || old?.key != new.key || old?.store != new.store
         guard new.isInSight else {
             keeper.isInSight = false
             scroll.holdsAtEnd = true
             restore = nil
+            opening += 1
             landingOn = nil
             // A covered pane does not move; the next return decides afresh.
             scroll.stopLanding()
@@ -106,9 +114,11 @@ final class ChatFeedPlace {
             keeper.changed()
             let rows = input(new, at: now())
             var step = restore?.step(rows)
-            if let row = landingOn, !content.names.contains(row) { step = restore?.rowWent(rows) }
+            // Its row went on the way: the feed goes to its end, also while the page that may bring it back loads.
+            let rowWent = landingOn.map { !content.names.contains($0) } ?? false
+            if rowWent { step = restore?.rowWent(rows) }
             defer { giveHold() }
-            return answer(step, isFresh: false)
+            return answer(step, isFresh: rowWent)
         }
         keeper.show(place)
         keeper.isInSight = true
@@ -116,6 +126,7 @@ final class ChatFeedPlace {
         keeper.hold = .restoring
         hold = .restoring
         let openedAt = now()
+        opening += 1
         restore = ChatPlaceRestore(record: place.store.record(for: place.key), openedAt: openedAt)
         let step = restore?.step(input(new, at: openedAt))
         var answer = answer(step, isFresh: isFresh)
@@ -139,9 +150,14 @@ final class ChatFeedPlace {
         case let .focus(id):
             landingOn = ChatFeedLayout.rowID(id)
             return .focus(id)
-        case .end, .loadEarlier:
+        case .end:
             landingOn = nil
             return .end
+        case .loadEarlier:
+            landingOn = nil
+            askPage()
+            // The end stays while the pages load; the rows they bring keep what is shown in place.
+            return isFresh ? .end : .asUsual
         case .wait, .stay, nil:
             guard isFresh else { return .asUsual }
             landingOn = nil
@@ -182,6 +198,30 @@ final class ChatFeedPlace {
         scroll.stopLanding()
         restore = nil
         landingOn = nil
+        opening += 1
+    }
+
+    /// The restore asked for an earlier page. Its rows reach the feed as a change, which goes to the place in the same
+    /// update as the rows are laid out; the answer itself only says whether to ask again or stop.
+    private func askPage() {
+        guard let loadPage else {
+            // A host that cannot page keeps the record for an opening that can.
+            restore?.paged(.failed)
+            return
+        }
+        let asked = opening
+        Task { [weak self] in
+            let outcome = await loadPage()
+            self?.paged(outcome, opening: asked)
+        }
+    }
+
+    private func paged(_ outcome: ChatEarlierOutcome, opening asked: Int) {
+        guard asked == opening, restore?.isLoading == true, let shown else { return }
+        restore?.paged(outcome)
+        // The page's rows came first, with no answer to ask again on.
+        if restore?.step(input(shown, at: now())) == .loadEarlier { askPage() }
+        giveHold()
     }
 
     /// The host keeps no place any more.
@@ -195,12 +235,13 @@ final class ChatFeedPlace {
     private func giveHold() {
         guard let restore else { return }
         let next = landingOn == nil ? restore.hold : .restoring
+        let freed = next != hold && next == .none
         if next != hold {
             hold = next
             keeper.hold = next
         }
-        // Nothing was scheduled during the landing.
-        if endedLanding { keeper.changed() }
+        // Nothing was scheduled while the hold lasted (a landing, a loading that stopped short of the place).
+        if endedLanding || freed { keeper.changed() }
         endedLanding = false
     }
 
@@ -224,7 +265,7 @@ final class ChatFeedPlace {
         if let name = new.liveReplyName, !rows.contains(where: { $0.name == name }) {
             rows.append(.init(name: name, id: nil, writtenAt: now))
         }
-        return .init(rows: rows, hasEarlier: new.hasEarlier, focus: new.focus)
+        return .init(rows: rows, hasEarlier: new.hasEarlier, focus: new.focus, now: now)
     }
 }
 

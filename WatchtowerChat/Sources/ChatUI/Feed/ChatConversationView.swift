@@ -63,7 +63,7 @@ public struct ChatConversationView: View {
             if let focusMessageID { conversation.focusMessageID = focusMessageID }
             conversation.start()
         }
-        .task(id: conversation.messages.first?.id) { await conversation.followFocus() }
+        .task(id: conversation.focusKey) { await conversation.followFocus() }
         .onDisappear { conversation.stop() }
         .task(id: conversation.readKey) { await conversation.markRead() }
     }
@@ -107,6 +107,8 @@ extension ChatConversationModel {
         follow.anchorsBottom = true
         context.follow = follow
         context.isWaitingForSlot = conversation.feed?.conversation.lease?.waitingSlot == true
+        context.loadEarlierPage = { await conversation.loadEarlier() }
+        context.onFocusAbandoned = { conversation.abandonFocus() }
         context.provisional = provisional(of: composer)
         return context
     }
