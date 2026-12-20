@@ -61,6 +61,8 @@ type alertRig struct {
 	tr        *memfake.Fake
 	chatText  bool            // the phone may read goal-chat text (WorkAlertConfig.ChatText)
 	rule      *fakeNotifyRule // nil = WorkAlertConfig.Notify unset
+	// workbenchOnly is MobileSync workbench_only (WorkAlertConfig.WorkbenchOnly).
+	workbenchOnly bool
 }
 
 func newAlertRig(t *testing.T) *alertRig {
@@ -125,7 +127,7 @@ func (r *alertRig) source() slices.Source {
 		rule = r.rule
 	}
 	return WorkAlert(WorkAlertConfig{
-		DB: r.d, Store: r.st, Away: r.away, Now: r.clock, Notify: rule,
+		DB: r.d, Store: r.st, Away: r.away, Now: r.clock, Notify: rule, WorkbenchOnly: r.workbenchOnly,
 		ChatText: func() (bool, error) { return r.chatText, nil },
 		Live: func() Liveness {
 			r.mu.Lock()
@@ -1278,6 +1280,9 @@ func (f *fakeNotifyRule) Mode(context.Context) string {
 	}
 	return f.mode
 }
+
+// Snapshot is the fake itself: the test moves it between passes only.
+func (f *fakeNotifyRule) Snapshot(context.Context) NotifyRule { return f }
 
 func (f *fakeNotifyRule) set(mode string, phone func(string, time.Time) notifyrules.Decision) {
 	f.mu.Lock()

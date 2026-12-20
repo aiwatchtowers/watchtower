@@ -187,9 +187,10 @@ var ChangeTables = withOrchestratorTables(withInboxTables(map[string][]slices.Ki
 	"codex_plan_usage_status":   {slices.KindUsage},
 	"llm_calls":                 {slices.KindUsage},
 	// The notification rules gate ask_alert (route, pause, quiet hours,
-	// phone_mode).
+	// phone_mode); the outbox feeds its notices.
 	"notification_routes":   {slices.KindAskAlert},
 	"notification_settings": {slices.KindAskAlert},
+	"notification_events":   {slices.KindAskAlert},
 }))
 
 // orchestratorTables are the tables the orchestrator slices read (#2731):
@@ -305,7 +306,7 @@ func All(c Config) (*Set, error) {
 		OwnerAsk(c.DB, now),
 		PermissionRequest(c.DB, c.Live, now),
 		WorkAlert(WorkAlertConfig{DB: c.DB, Store: c.Store, Away: c.Away, Live: c.Live, View: c.View, Now: now, ChatText: c.goalChatText,
-			Notify: c.Notify}),
+			Notify: c.Notify, WorkbenchOnly: c.Mode == policy.MobileWorkbenchOnly}),
 		chat,
 		report.Source(),
 	}
