@@ -26,9 +26,13 @@ func approveAllArgs(text string) string {
 }
 
 // approveAllRig seeds conn-a's proposals #1..#3 (created #3, #1, #2 — not in
-// id order), conn-a's newer #4 the press does not name, conn-b's #5 and a
-// plain proposal #6; texts are the rows' own names. The tool records the
-// order it ran in and fails on "boom".
+// id order), conn-a's newer #4 the press does not name, conn-b's #5, a
+// plain proposal #6, and two rows under conn-a's context that are no
+// group's: #7 on the main surface, #8 of another tool (AGENT-08); texts are
+// the rows' own names. The rig's tool is registered under
+// update_personal_target's name (a group admits only the three
+// personal-target tools); it records the order it ran in and fails on
+// "boom".
 type approveAllRig struct {
 	d   *db.DB
 	reg *tools.Registry
@@ -44,9 +48,12 @@ func newApproveAllRig(t *testing.T, texts map[int64]string) *approveAllRig {
 		}
 		return def
 	}
+	rowOf := func(id int64, tool, surface, ctxType, ctxID, created string) string {
+		return `(` + itoa(id) + `, '` + tool + `', '` + approveAllArgs(text(id, "t"+itoa(id))) + `', 'r', 'pending', '` +
+			surface + `', '` + ctxType + `', '` + ctxID + `', '` + created + `')`
+	}
 	row := func(id int64, ctxType, ctxID, created string) string {
-		return `(` + itoa(id) + `, 'fake', '` + approveAllArgs(text(id, "t"+itoa(id))) + `', 'r', 'pending', 'targets', '` +
-			ctxType + `', '` + ctxID + `', '` + created + `')`
+		return rowOf(id, approveAllTool, "targets", ctxType, ctxID, created)
 	}
 	d := seeded(t, []string{`INSERT INTO agent_actions (id, tool, args_json, reason, status, surface, context_type, context_id, created_at) VALUES ` +
 		strings.Join([]string{
@@ -56,6 +63,8 @@ func newApproveAllRig(t *testing.T, texts map[int64]string) *approveAllRig {
 			row(4, "mcp_targets", "conn-a", "2026-11-16T09:03:00Z"),
 			row(5, "mcp_targets", "conn-b", "2026-11-16T09:04:00Z"),
 			row(6, "", "", "2026-11-16T09:05:00Z"),
+			rowOf(7, approveAllTool, "main", "mcp_targets", "conn-a", "2026-11-16T09:06:00Z"),
+			rowOf(8, "create_target", "targets", "mcp_targets", "conn-a", "2026-11-16T09:07:00Z"),
 		}, ", ")})
 	r := &approveAllRig{d: d, reg: tools.New(d)}
 	schema, err := jsonschema.For[map[string]any](nil)
@@ -63,7 +72,7 @@ func newApproveAllRig(t *testing.T, texts map[int64]string) *approveAllRig {
 		t.Fatal(err)
 	}
 	if err := r.reg.Register(&tools.Tool{
-		Name: "fake", Description: "test tool", InputSchema: schema, Access: tools.AccessWrite,
+		Name: approveAllTool, Description: "test tool", InputSchema: schema, Access: tools.AccessWrite,
 		Validate: func(context.Context, *db.DB, json.RawMessage) error { return nil },
 		Execute: func(_ context.Context, _ *db.DB, c tools.Call) (any, error) {
 			var a fakeArgs
@@ -84,6 +93,9 @@ func newApproveAllRig(t *testing.T, texts map[int64]string) *approveAllRig {
 	}
 	return r
 }
+
+// approveAllTool is the rig's tool name: one of a group's three tools.
+const approveAllTool = "update_personal_target"
 
 func itoa(id int64) string { return strconv.FormatInt(id, 10) }
 
@@ -224,6 +236,10 @@ func TestInboxAct_ApproveAllRefusals(t *testing.T) {
 			items[1].ArgsSHA256 = ""
 			return items
 		}, api.CodeChanged},
+		// AGENT-08: a row that only claims the group's context — another
+		// surface, another tool — is no group's row.
+		{"main_surface_under_the_key", "a1", func(r *approveAllRig) []api.ApproveAllItem { return r.items(t, 1, 7) }, api.CodeUnsupported},
+		{"other_tool_under_the_key", "a1", func(r *approveAllRig) []api.ApproveAllItem { return r.items(t, 1, 8) }, api.CodeUnsupported},
 		{"duplicate", "a1", func(r *approveAllRig) []api.ApproveAllItem { return r.items(t, 1, 1) }, api.CodeUnsupported},
 		{"missing_row", "a1", func(r *approveAllRig) []api.ApproveAllItem {
 			return append(r.items(t, 1), api.ApproveAllItem{ID: 99, ArgsSHA256: "x"})
@@ -236,7 +252,7 @@ func TestInboxAct_ApproveAllRefusals(t *testing.T) {
 			if resp.Status != api.StatusRefused || resp.Refusal.Code != tc.code {
 				t.Fatalf("got %s %+v, want refused %s", resp.Status, resp.Refusal, tc.code)
 			}
-			if got := r.statuses(t, 1, 2, 3, 4, 5, 6); strings.Count(strings.Join(got, ","), "pending") != 6 {
+			if got := r.statuses(t, 1, 2, 3, 4, 5, 6, 7, 8); strings.Count(strings.Join(got, ","), "pending") != 8 {
 				t.Errorf("rows %v after a refusal, want every one pending", got)
 			}
 			if len(r.ran) != 0 {

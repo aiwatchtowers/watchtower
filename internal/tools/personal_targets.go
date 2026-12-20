@@ -44,6 +44,20 @@ const (
 	maxPersonalTagRunes   = 50
 )
 
+// personalTargetToolNames are the three write tools of TargetsSurface.
+var personalTargetToolNames = []string{"create_personal_targets", "update_personal_target", "delete_personal_target"}
+
+// TargetsGroupRow reports whether an agent_actions row belongs to one
+// `watchtower mcp --targets` connection's Approve all group (AGENT-08): the
+// targets surface, one of its three personal-target tools and the
+// connection's context. A row that only claims the context — `mcp --chat`
+// refuses it, a hand-written row is still possible — is in no group, so
+// Approve all never applies another tool.
+func TargetsGroupRow(surface, tool, contextType, contextID string) bool {
+	return surface == TargetsSurface && contextType == TargetsContextType && contextID != "" &&
+		slices.Contains(personalTargetToolNames, tool)
+}
+
 // agentTargetStatuses are the statuses an agent may set: never in_review
 // (workbench only) and never snoozed (the owner's own gesture, ask #1311).
 var agentTargetStatuses = []string{"todo", "in_progress", "blocked", "done", "dismissed"}

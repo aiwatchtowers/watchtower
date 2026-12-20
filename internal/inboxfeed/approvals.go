@@ -115,9 +115,10 @@ func (s *snapshot) approvalCard(a approval, folder int64) api.Card {
 
 // approvalGroupOf is an open proposal's Approve all group: one `watchtower
 // mcp --targets` connection's (its context id), named by the client the
-// stored args carry (display only); nil for every other row.
+// stored args carry (display only); nil for every other row, a row of
+// another surface or tool under that context included (tools.TargetsGroupRow).
 func approvalGroupOf(o db.OpenApproval) *api.ApprovalGroup {
-	if o.Kind != db.ApprovalKindAction || o.ContextType != tools.TargetsContextType || o.ContextID == "" {
+	if o.Kind != db.ApprovalKindAction || !tools.TargetsGroupRow(o.Surface, o.Tool, o.ContextType, o.ContextID) {
 		return nil
 	}
 	var args struct {
