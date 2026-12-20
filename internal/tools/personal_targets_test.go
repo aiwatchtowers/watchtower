@@ -471,3 +471,43 @@ func TestPersonalTargets_DueRoundTripsInOwnerLocalTime(t *testing.T) {
 	require.Equal(t, "applied", row.Status, row.Error)
 	assert.Empty(t, f.get(t, a).DueDate)
 }
+
+func TestPersonalTargets_NumericKeyRefused(t *testing.T) {
+	f := newPersonalFixture(t)
+	// "1" would name the unkeyed second item's result too.
+	f.refused(t, "create_personal_targets", `{"reason":"r","items":[{"key":"1","text":"A"},{"text":"B"}]}`, "must not be a plain number")
+	f.refused(t, "create_personal_targets", `{"reason":"r","items":[{"key":"0","text":"A"}]}`, "must not be a plain number")
+
+	row := f.approveApply(t, f.propose(t, "create_personal_targets", `{"reason":"r","items":[{"key":"k1","text":"A"},{"text":"B"}]}`))
+	require.Equal(t, "applied", row.Status, row.Error)
+	created := personalResult(t, row)["created"].(map[string]any)
+	assert.Len(t, created, 2)
+	assert.Contains(t, created, "k1")
+	assert.Contains(t, created, "1")
+}
+
+func TestPersonalTargets_ParentErrorNamesTheArgument(t *testing.T) {
+	assert.Equal(t, "items[2].parent_key", parentFieldOf(2, personalTargetItem{ParentKey: "a"}))
+	assert.Equal(t, "items[0].parent_id", parentFieldOf(0, personalTargetItem{ParentID: 7}))
+	err := personalApplyError(parentFieldOf(1, personalTargetItem{ParentKey: "a"}), 5, fmt.Errorf("x: %w", sql.ErrNoRows))
+	assert.Contains(t, err.Error(), "items[1].parent_key")
+}
+
+func TestPersonalTargets_BlankIntentRefused(t *testing.T) {
+	f := newPersonalFixture(t)
+	a := f.target(t, "A", "todo", 0)
+	f.refused(t, "update_personal_target", fmt.Sprintf(`{"reason":"r","target_id":%d,"intent":"   "}`, a), "intent must not be blank")
+	f.refused(t, "update_personal_target", fmt.Sprintf(`{"reason":"r","target_id":%d,"text":"B","intent":"\t"}`, a), "intent must not be blank")
+}
+
+func TestPersonalTargets_NullParentRefused(t *testing.T) {
+	f := newPersonalFixture(t)
+	a := f.target(t, "A", "todo", 0)
+	tool, ok := f.reg.Get("update_personal_target")
+	require.True(t, ok)
+	raw, err := json.Marshal(tool.InputSchema.Properties["parent_id"].Description)
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), "0 moves it to the top level")
+	f.refused(t, "update_personal_target", fmt.Sprintf(`{"reason":"r","target_id":%d,"parent_id":null}`, a), "null is not accepted")
+	f.refused(t, "update_personal_target", fmt.Sprintf(`{"reason":"r","target_id":%d,"text":"B","parent_id":null}`, a), "null is not accepted")
+}

@@ -57,7 +57,7 @@ const (
 // ---- create_personal_targets -------------------------------------------
 
 type personalTargetItem struct {
-	Key       string   `json:"key,omitempty" jsonschema:"a short handle for this item, unique in the call, so a later item can name it as parent_key"`
+	Key       string   `json:"key,omitempty" jsonschema:"a short handle for this item, unique in the call, so a later item can name it as parent_key; not a plain number (an item without a key is named by its 0-based index in the result)"`
 	Text      string   `json:"text" jsonschema:"the target title, imperative, at most 200 characters"`
 	Intent    string   `json:"intent,omitempty" jsonschema:"why it matters / what done means"`
 	Priority  string   `json:"priority,omitempty" jsonschema:"high | medium | low; default medium"`
@@ -167,6 +167,10 @@ func validatePersonalItem(i int, it personalTargetItem, earlier map[string]bool)
 	switch {
 	case it.Key != "" && earlier[it.Key]:
 		return &ValidationError{Msg: fmt.Sprintf("%s.key %q is used twice", field, it.Key)}
+	case isIndexHandle(it.Key):
+		// The result names an unkeyed item by its index: a numeric key
+		// could name another item there.
+		return &ValidationError{Msg: fmt.Sprintf("%s.key %q must not be a plain number", field, it.Key)}
 	case it.ParentID != 0 && it.ParentKey != "":
 		return &ValidationError{Msg: field + " has both parent_id and parent_key; give one"}
 	case it.ParentID < 0:
@@ -331,6 +335,16 @@ func executeCreatePersonalTargets(_ context.Context, d *db.DB, call Call) (any, 
 	return map[string]any{"created": created}, nil
 }
 
+// isIndexHandle reports whether key reads as an item index ("0", "12"):
+// such a key is refused, so itemHandle never gives two items one handle.
+func isIndexHandle(key string) bool {
+	if key == "" {
+		return false
+	}
+	_, err := strconv.ParseUint(key, 10, 64)
+	return err == nil
+}
+
 // itemHandle is item i's key in the result: its key, else its index.
 func itemHandle(i int, it personalTargetItem) string {
 	if it.Key != "" {
@@ -354,18 +368,19 @@ func insertPersonalItems(d *db.DB, tx *sql.Tx, items []personalTargetItem) ([]in
 		case it.ParentKey != "":
 			t.ParentID = sql.NullInt64{Int64: ids[position[it.ParentKey]], Valid: true}
 		}
+		parentField := parentFieldOf(i, it)
 		if t.ParentID.Valid {
 			// A sub-target takes its parent's period, as create_target's
 			// does under an Inbox card's parent.
 			p, err := d.GetTargetByIDTx(tx, t.ParentID.Int64)
 			if err != nil {
-				return nil, personalApplyError(fmt.Sprintf("items[%d].parent_id", i), t.ParentID.Int64, err)
+				return nil, personalApplyError(parentField, t.ParentID.Int64, err)
 			}
 			t.Level, t.CustomLabel, t.PeriodStart, t.PeriodEnd = p.Level, p.CustomLabel, p.PeriodStart, p.PeriodEnd
 		}
 		id, err := d.CreatePersonalTargetTx(tx, t)
 		if err != nil {
-			return nil, personalApplyError(fmt.Sprintf("items[%d].parent_id", i), t.ParentID.Int64, err)
+			return nil, personalApplyError(parentField, t.ParentID.Int64, err)
 		}
 		ids[i] = id
 		if it.Key != "" {
@@ -373,6 +388,15 @@ func insertPersonalItems(d *db.DB, tx *sql.Tx, items []personalTargetItem) ([]in
 		}
 	}
 	return ids, nil
+}
+
+// parentFieldOf is the argument an apply error about item i's parent names:
+// parent_key when the item nests under an earlier item, else parent_id.
+func parentFieldOf(i int, it personalTargetItem) string {
+	if it.ParentKey != "" {
+		return fmt.Sprintf("items[%d].parent_key", i)
+	}
+	return fmt.Sprintf("items[%d].parent_id", i)
 }
 
 // personalItemTarget is the row of a new item, top level until its parent
@@ -422,7 +446,7 @@ type updatePersonalTargetArgs struct {
 	Status   string    `json:"status,omitempty" jsonschema:"todo | in_progress | blocked | done | dismissed"`
 	Tags     *[]string `json:"tags,omitempty" jsonschema:"the new tag list; replaces the current one ([] clears it)"`
 	Due      *string   `json:"due,omitempty" jsonschema:"owner-local time (YYYY-MM-DD or YYYY-MM-DDTHH:MM); \"\" clears it"`
-	ParentID *int64    `json:"parent_id,omitempty" jsonschema:"move under this personal target (a done or dismissed one is fine); 0 moves it to the top level"`
+	ParentID *int64    `json:"parent_id,omitempty" jsonschema:"move under this personal target (a done or dismissed one is fine); 0 moves it to the top level (null is not accepted)"`
 	Titles   any       `json:"titles,omitempty" jsonschema:"set by Watchtower; any value sent is replaced"`
 	Was      any       `json:"was,omitempty" jsonschema:"set by Watchtower; any value sent is replaced"`
 	Client   any       `json:"client,omitempty" jsonschema:"set by Watchtower; any value sent is replaced"`
@@ -477,6 +501,9 @@ func NewUpdatePersonalTarget() *Tool {
 			if err := decodeStrict(raw, &a); err != nil {
 				return err
 			}
+			if err := refuseNullParent(raw); err != nil {
+				return err
+			}
 			if err := validatePersonalUpdate(a); err != nil {
 				return err
 			}
@@ -496,6 +523,19 @@ func NewUpdatePersonalTarget() *Tool {
 	}
 }
 
+// refuseNullParent refuses "parent_id": null, which would otherwise decode
+// as no move at all: the top level is 0.
+func refuseNullParent(raw json.RawMessage) error {
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &keys); err != nil {
+		return &ValidationError{Msg: "invalid arguments: " + err.Error()}
+	}
+	if p, ok := keys["parent_id"]; ok && strings.TrimSpace(string(p)) == "null" {
+		return &ValidationError{Msg: "parent_id must be a target id, or 0 for the top level (null is not accepted)"}
+	}
+	return nil
+}
+
 func validatePersonalUpdate(a updatePersonalTargetArgs) error {
 	if a.TargetID <= 0 {
 		return &ValidationError{Msg: "target_id must be a target id"}
@@ -506,6 +546,8 @@ func validatePersonalUpdate(a updatePersonalTargetArgs) error {
 	switch {
 	case a.Text != "" && strings.TrimSpace(a.Text) == "":
 		return &ValidationError{Msg: "text must not be blank"}
+	case a.Intent != "" && strings.TrimSpace(a.Intent) == "":
+		return &ValidationError{Msg: "intent must not be blank"}
 	case utf8.RuneCountInString(strings.TrimSpace(a.Text)) > 200:
 		return &ValidationError{Msg: "text must be at most 200 characters"}
 	case a.ParentID != nil && *a.ParentID < 0:
