@@ -25,7 +25,7 @@
 - Every test is seen failing first, for the reason it names. A test that passes at once is checked by breaking the code it guards.
 - ChatUI calls no client and no database. Paging goes through closures of the host.
 - Inner loop: `make chat-test FILTER=<Class>`, `make test-swift FILTER=<Class>`, `make lint-swift`, `make mobile-test SIM='iPhone 17' MOBILE_FILTER=<Class>` (one at a time). The full gate runs once, before the PR.
-- Session #532 is warned before `ChatMessageRow.swift`, `ChatFeedLayout.swift` or `ChatThreadView.swift` is edited.
+- Session #532 (the chat-finish branch) is warned before `ChatMessageRow.swift`, `ChatFeedLayout.swift` or `ChatThreadView.swift` is edited.
 
 ## Review Focus
 
@@ -203,11 +203,14 @@ In `BottomUpPlaceTests`: `testTheTopmostRowAndItsHiddenPart` (rows of 100 pt, vi
 
 ```swift
 extension ChatFeedFollow {
-    /// Counts the reader's own sends, retries and regenerations from this screen: a change goes to the end (C9).
+    /// Counts what the reader sends by a press on this screen: a send, a retry, a regeneration, an edit. A change goes
+    /// to the end (C9).
     public var ownSends: Int
 }
-extension ChatConversationModel { public private(set) var ownSends: Int }   // raised when sendTurn starts
+extension ChatConversationModel { public private(set) var ownSends: Int }
 ```
+
+A **queued message** that goes out by itself when the answer ends (`ChatComposerModel.sendHead`) does not count: the reader pressed nothing at that moment and may be reading above the end. A reader at the end follows it as any new row.
 
 - [ ] **Step 1: Measure before anything is deleted.** Add to `ChatFeedScrollCostTests` `testTheFollowingPathCostsAsMuchAsThePlainOne`: the main chat's context with `follow` + `anchorsBottom` against `plainContext()`, for opening 60 messages, 80 scroll steps, and an answer that grows by 40 lines; each the median of 3 after a warm-up, in `instructions()`; assert ratio ≤ 1.1. Add the same case to `BottomAnchoredScrollPhoneTests`. Run `make chat-test FILTER=ChatFeedScrollCostTests/testTheFollowingPathCostsAsMuchAsThePlainOne`, then the phone case. Write both rows of numbers into the task report. **Over 1.1: stop, keep `plainScroll`, report.** Commit `test(chat): the following path costs what the plain one does`.
 - [ ] **Step 2: Write the failing tests** in `ChatFeedOnePathTests`, with `open`/`settle`/`scroll` moved from `ChatFeedReaderPlaceTests` into a shared helper file `HostedFeed.swift`:
@@ -217,6 +220,8 @@ extension ChatConversationModel { public private(set) var ownSends: Int }   // r
 | `testANewMessageLeavesAReaderAboveTheEnd` | main chat context, scrolled up 600 pt, a new agent message: every row in view keeps its y within 1 pt |
 | `testAnOwnSendGoesToItsBubble` | scrolled up, `provisional` appears and `ownSends` rises: the bubble is in view; the same with a tall footer, where the newest end is shown |
 | `testATurnOfSomeoneElseLeavesAReaderAboveTheEnd` | `isTurnRunning` and a new owner row with `ownSends` unchanged: nothing moves, in the main chat's and in an embedded chat's context |
+| `testAQueuedMessageThatGoesByItselfLeavesAReaderAboveTheEnd` | a real `ChatComposerModel` over `FakeChatClient`: a message queued while an answer runs, the reader scrolls up 600 pt, the answer ends and the message goes: every row in view keeps its y, `ownSends` is unchanged; the same at the end: the sent row is in view |
+| `testEveryPressThatSendsCounts` | send, `sendFixed`, `sendArtifactComments`, retry, regenerate, edit: `ownSends` rises by 1 each |
 | `testAReaderAtTheEndFollowsATurnOfSomeoneElse` | at the end: the newest row is in view |
 | `testJumpToLatestShowsAboveTheEndAndLeads` | the button is there only above the end; pressed, the newest row is in view |
 | `testAShortMainChatSitsAtTheBottom` | 2 messages: the last row ends at the view's bottom margin |
@@ -225,10 +230,11 @@ extension ChatConversationModel { public private(set) var ownSends: Int }   // r
 In `ChatUIPhoneParityTests`: `testEveryPhoneChatFollows` — the contexts of the main chat, Tune and Watchman have a `follow` with `anchorsBottom`.
 
 - [ ] **Step 3: Run** `make chat-test FILTER='ChatFeedOnePathTests|ChatUIPhoneParityTests'`. Expected: the new tests FAIL on movement or on the missing button; the parity test on a nil `follow`.
-- [ ] **Step 4: Implement**, and delete `plainScroll` and `focusRow(in:)` once unused. Every turn started by `ChatConversationModel.sendTurn` raises `ownSends`; the Mac's embedded engine (`EmbeddedChatEngine`) and Workchat's composer raise their own counter in the same way where they send. If `jumpToEnd` of the chat-finish branch is in main by now, merge main and move it into `ChatFollowingScroll`.
+- [ ] **Step 4: Implement**, and delete `plainScroll` and `focusRow(in:)` once unused. The callers of `ChatConversationModel.sendTurn` that answer a press (`send`, `sendFixed`, `sendArtifactComments`, `turn`) raise `ownSends` before they send; `sendHead` does not. The Mac's embedded engine (`EmbeddedChatEngine`) and Workchat's composer raise their own counter in the same way, a queued line excepted. If `jumpToEnd` of the chat-finish branch is in main by now, merge main and move it into `ChatFollowingScroll`.
 - [ ] **Step 5: Move the guard tests.** The "without `follow`" half of each case runs with `follow` + `anchorsBottom`; every assertion stays. The measuring test of Step 1 now has nothing to compare with: it goes with `plainContext()`, and its numbers stay in the report.
 - [ ] **Step 6: Run** `make chat-test` (whole package, once), `make test-swift FILTER='EmbeddedChat|ChatViewModel'`, `make lint-swift`, `make mobile-test SIM='iPhone 17' MOBILE_FILTER=BottomAnchoredScrollPhoneTests`. Expected: PASS.
-- [ ] **Step 7: Commit** `feat(chat): one scroll path for every chat`.
+- [ ] **Step 7: Look at the button** where it is new. Add one frame each of the Mac's main chat and ⌘/ panel (`DesignShotCatalog`) and of the iPhone's main chat, Tune and Watchman (`ScreenshotTourTests`, the `chat` and `inbox` shots), scrolled above the end. Run `make desktop-shots` and `make mobile-shots SIM='iPhone 17' SHOTS_ONLY=chat`, then `SHOTS_ONLY=inbox`. The button looks as it does in the session chat and covers neither the composer nor the Tune sheet's proposals. The frames go into the PR, beside one of the session chat's button; there is no new design to approve.
+- [ ] **Step 8: Commit** `feat(chat): one scroll path for every chat`.
 
 ---
 
@@ -252,6 +258,7 @@ extension ChatFeedContext {
     public var onFocusApplied: (() -> Void)?          // moved here from ChatFeedFollow
     public var onFocusAbandoned: (() -> Void)?
     public var liveReplyName: String?                 // the row name the answer in the footer will have
+    public var isReaderTyping: Bool                   // the composer's text changed since the opening; default false
 }
 extension ChatFeedFollow { public var focusIsPager: Bool }     // Workchat's earlierAnchor: rule 1 ignores it
 
@@ -341,7 +348,6 @@ extension ChatConversationModel {
 extension ChatFeedContext {
     /// Loads one earlier page for a restore; nil: the surface cannot load more.
     public var loadEarlierPage: (@MainActor () async -> ChatEarlierOutcome)?
-    public var isReaderTyping: Bool          // the composer's text changed since the opening
 }
 extension ChatPlaceRestore {
     static let jumpWindow: TimeInterval = 3
@@ -403,6 +409,8 @@ enum ChatReadingPlaceKey {
 }
 extension AppState { var readingPlaces: ChatReadingPlaceStores { get } }   // scope: databaseManager.dbPool.path
 extension View { func feedInSight(_ inSight: Binding<Bool>) -> some View } // the feed's own window
+extension ChatThreadView { var isUnderHelper: Bool { get set } }            // init parameter, default false
+enum ChatFeedSight { static func isInSight(window: Bool, underHelper: Bool) -> Bool }   // window && !underHelper
 ```
 
 - [ ] **Step 1: Write the failing tests** in `ChatReadingPlaceMacTests`:
@@ -411,12 +419,13 @@ extension View { func feedInSight(_ inSight: Binding<Bool>) -> some View } // th
   - `testTwoWorkspacesDoNotMix`.
   - `testInSightFollowsTheFeedsOwnWindow`: a table over (visible, minimised, `occlusionState` has `.visible`, app hidden) → only (true, false, true, false) is in sight; a second visible window does not change it.
   - `testACoveredWindowKeepsThePlace`: hosted feed, the probe says covered, 5 rows and a started turn come: the same record; uncovered: the old text is in view.
+  - `testAnOpenHelperKeepsThePlaceOfTheChatUnderIt` (§5.7): a hosted `ChatThreadView` with a visible window; `isUnderHelper` goes true, 5 rows and a started turn come: the text in view and the record are unchanged; it goes false: the old text is in view.
   - `testRemoveEverythingClosesTheStores`: `removeEverything`'s order is `closeAll()` first; a feed still on screen writes nothing after it. Inject the directories; never touch the real preferences.
   - `testQuittingWritesThePlace`: the app's terminate path calls `flushAll()`.
 
   In `ChatViewModelShellTests`: `testASearchHitIsClearedOnceShown` and `testASearchHitGivenUpIsCleared`, for `open(_ hit:)` and for `reviewActions`.
 - [ ] **Step 2: Run** `make test-swift FILTER='ChatReadingPlaceMacTests|ChatViewModelShellTests'`. Expected: the build fails on the missing names.
-- [ ] **Step 3: Implement.** Warn session #532 before `ChatThreadView.swift`. `EmbeddedChatFeed.context(follows:)` sets the key for every embedded chat in one place, plus `liveReplyName`; `SessionChatView` sets `focusIsPager` when the focus is `earlierAnchor`, and its `loadEarlierPage` wraps the window's and the store's paging. The window probe listens to occlusion, miniaturise and app hide notifications; it does not poll.
+- [ ] **Step 3: Implement.** Warn session #532 before `ChatThreadView.swift`. `EmbeddedChatFeed.context(follows:)` sets the key for every embedded chat in one place, plus `liveReplyName`; `SessionChatView` sets `focusIsPager` when the focus is `earlierAnchor`, and its `loadEarlierPage` wraps the window's and the store's paging. `ChatThreadView` sets `isInSight` from `ChatFeedSight`. The helper itself is on the chat-finish branch (`ChatHelperCover` in `ChatView.swift`). Whichever of the two lands second passes "a helper is open" as `isUnderHelper` in `ChatView` and adds `testAnOpenHelperPutsTheMainChatOutOfSight` over the real `ChatView` state; if this branch is first, session #532 is told so in writing before the merge, and the PR names it. The window probe listens to occlusion, miniaturise and app hide notifications; it does not poll.
 - [ ] **Step 4: Run** the same command, `make test-swift FILTER='EmbeddedChat|SessionFeedWindowTests|SessionChatViewTests|WorkbenchesFeedStoreTests|RunAutomationShortcutTests'`, `make lint-swift`. Expected: PASS.
 - [ ] **Step 5: Commit** `feat(desktop): every kept chat on the Mac opens where it was left`.
 
@@ -446,11 +455,14 @@ extension View { func feedInSight(_ inSight: Binding<Bool>) -> some View } // th
 | `testASessionChatOpensAtItsPlace`, `testAWorkchatOpensAtItsPlace` | `BubbleFeed` and `WorkchatEntryRow.feedItems` with entry ids as names |
 | `testASessionPlaceOutsideItsThreeHundredEntriesOpensAtTheEnd` | no page is asked for |
 | `testTuneAndWatchmanHaveTheirPlaces` | key `chat:<id>`, the hub's store |
+| `testATunePlaceOlderThanItsRecordOpensAtTheEnd` | `hasEarlier` false, `loadEarlierPage` nil: no page is asked for, the end, the next capture replaces the record |
 | `testASearchHitIsUsedOnce` | the route's message is shown, the screen appears again: the place, not the hit |
 | `testTwoHubsDoNotMix` | |
 
   In `SettingsWiringTests`: `testRemovingAHubRemovesItsPlaces` (the defaults key is gone, the old store writes nothing more). In `SessionChatTimingTests`: `testAChatOpenedAtAPlaceEndsItsMeasurementThere`. In `BottomAnchoredScrollPhoneTests`: `testACoveredFeedHoldsItsTextFromTheFirstGrowth` (cover, the newest row grows once: the rows in view keep their y within 1 pt; a second cover gives the same).
 - [ ] **Step 2: Run** `make mobile-gen`, then `make mobile-test SIM='iPhone 17' MOBILE_FILTER=ChatReadingPlacePhoneTests`. Expected: the build fails on the new `BubbleFeed` parameters.
+**The iPhone's Tune and Watchman chats load no older messages** (the phone pages no Tune record, `InboxTuneSession.feedContext`), so the 300-message search does not apply: a place older than the newest messages the tower sends opens at the end. This plan does not add paging there.
+
 - [ ] **Step 3: Implement.** `AppRoot` owns one `ChatReadingPlaceStores`; a hub's screens take their store from it once; the hub's removal calls `remove(scope:)` next to `removeChoices`, which also removes the defaults key. `scenePhase` other than `.active` calls `flushAll()` and sets `isInSight` false. `BottomUpPlace` keeps the frames while the probe's view is out of the window, and drops them as today otherwise.
 - [ ] **Step 4: Run** the four test classes one after the other, then `make chat-test FILTER='BottomUpPlaceTests|ChatUIPhoneParityTests'` and `make lint-swift`. Expected: PASS.
 - [ ] **Step 5: Commit** `feat(mobile): every kept chat on the iPhone opens where it was left`.
@@ -468,7 +480,7 @@ extension View { func feedInSight(_ inSight: Binding<Bool>) -> some View } // th
 **Interfaces:** none.
 
 - [ ] **Step 1: Measure.** One test file that uses only API both commits have, put into a checkout of the branch's starting commit (`git merge-base origin/main HEAD`) and into this branch: the main chat and an embedded chat, open at the end, 80 scroll steps, an answer that grows by 40 lines; the median of 3 after a warm-up, in instructions, on the Mac and in the simulator. Make a table old / new / ratio for the PR. **A ratio over 1.1 blocks the merge: report it, change no limit.**
-- [ ] **Step 2: Write the notes.** They say: where a chat opens and when it opens at its end; per device; the limit of 300 messages and of 3 s; C3 (a message no longer pulls a reader down) and C9; the new preference, what it holds and when it is removed. In the guide, plain words, no internals.
+- [ ] **Step 2: Write the notes.** They say: where a chat opens and when it opens at its end; per device; the limit of 300 messages and of 3 s, and that the iPhone's Tune and Watchman chats load nothing older; a queued message that goes by itself moves nobody; C3 (a message no longer pulls a reader down) and C9; the new preference, what it holds and when it is removed. In the guide, plain words, no internals.
 - [ ] **Step 3: Check** `go test ./docs/...` (the guide's own tests) and `bash scripts/leak-check.sh origin/main..HEAD`. Expected: PASS, no findings.
 - [ ] **Step 4: Commit** `docs(chat): a chat opens where it was left`.
 
