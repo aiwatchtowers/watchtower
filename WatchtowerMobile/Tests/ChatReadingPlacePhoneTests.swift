@@ -221,6 +221,27 @@ final class ChatReadingPlacePhoneTests: XCTestCase {
         XCTAssertEqual(scroll.contentOffset.y, 200, "the reader's place")
     }
 
+    /// UIKit may tell of the finger before it has moved anything.
+    func testAFingerThatHasNotMovedYetEndsAJumpToARow() throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.isHidden = false
+        defer { window.isHidden = true }
+        let scroll = HeldScroll(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
+        scroll.contentSize = CGSize(width: 100, height: 3_000)
+        window.addSubview(scroll)
+        scroll.contentOffset.y = 200
+        let place = BottomUpPlace()
+        place.scroll = scroll
+        place.itemAppeared(UUID(), frame: CGRect(x: 0, y: 900, width: 100, height: 50), name: "row")
+        var ends: [BottomUpPlace.Landing] = []
+        place.willJump(to: "row") { ends.append($0) }
+        scroll.isHeld = true
+        land {}
+        XCTAssertEqual(ends, [.interrupted])
+        XCTAssertEqual(scroll.contentOffset.y, 200, "the reader's place")
+    }
+
     /// The composer grows or a bar comes: the offset is the same, the top of the view is not.
     func testAnotherHeightOfTheViewIsKept() throws {
         _ = try keepPlace()

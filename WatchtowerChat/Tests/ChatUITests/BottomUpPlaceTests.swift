@@ -513,6 +513,20 @@ final class BottomUpPlaceTests: XCTestCase {
         XCTAssertEqual(place.offset, 480, "where it was")
     }
 
+    /// The layout that the check of the row forces covers the feed. The run loop may lay the window out before the
+    /// check, which proves nothing, so it is tried a few times.
+    func testAJumpToARowStoppedInItsOwnLayoutMovesNothing() {
+        for _ in 0..<10 {
+            let (place, content) = open()
+            place.itemAppeared(id2, frame: frame(900), name: "row")
+            place.willJump(to: "row") { _ in XCTFail("nobody waits for it") }
+            content.onLayout = { place.stopLanding() }
+            content.needsLayout = true
+            turn()
+            XCTAssertEqual(place.offset, 480, "where it was")
+        }
+    }
+
     /// A row whose edge only touches the view's is not on screen.
     func testARowAtTheViewsEdgeIsNotLanded() {
         let (place, _) = open()

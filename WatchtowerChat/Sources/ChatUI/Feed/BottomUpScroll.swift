@@ -551,11 +551,20 @@ final class BottomUpPlace {
         self.onLanding = onLanding
         let check = DispatchWorkItem { [weak self, jumps] in
             guard let self, self.jumps == jumps else { return }
-            rowCheck = nil
-            // The scroll may be waiting for the next layout.
+            // The scroll may be waiting for the next layout, which may cover the feed: the check is under way until then.
             if !isOnScreen(name) { layOut() }
             guard self.jumps == jumps else { return }
-            if isOnScreen(name) { endLanding(.landed) } else { show(name, hidden: 0, onLanding: onLanding) }
+            rowCheck = nil
+            if isOnScreen(name) { return endLanding(.landed) }
+            #if !os(macOS)
+            // UIKit may tell of the finger before it has moved the feed.
+            if scroll?.isDragging == true {
+                self.jumps += 1
+                endJump()
+                return endLanding(.interrupted)
+            }
+            #endif
+            show(name, hidden: 0, onLanding: onLanding)
         }
         rowCheck = check
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.landsAgain(landing), execute: check)
