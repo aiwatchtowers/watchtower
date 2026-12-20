@@ -1225,7 +1225,7 @@ CREATE TABLE IF NOT EXISTS projects (
     CHECK (archive_after_days BETWEEN 0 AND 365), archived_through TEXT NULL
     CHECK (archived_through IS NULL OR julianday(archived_through) IS NOT NULL), worktree_setup TEXT NOT NULL DEFAULT '', agent_analytics INTEGER NOT NULL DEFAULT 0
   CHECK (agent_analytics IN (0, 1)), methodology_preset TEXT NULL CHECK (methodology_preset IS NULL OR methodology_preset IN ('watchtower-flow','none')), ask_guard_mode TEXT NULL CHECK (ask_guard_mode IS NULL OR ask_guard_mode IN ('strict','soft','off')), finish_check TEXT NULL CHECK (finish_check IS NULL OR finish_check IN ('on','off')), board_hidden_statuses TEXT NULL, methodology_carry_pending INTEGER NOT NULL DEFAULT 0 CHECK (methodology_carry_pending IN (0, 1)), ask_guard_carried_at TEXT NULL, finish_check_carried_at TEXT NULL, session_instructions TEXT NULL, target_procedure TEXT NULL, worktree_cleanup TEXT NULL
-  CHECK (worktree_cleanup IS NULL OR worktree_cleanup IN ('remove_merged','caches_only','leave')));
+  CHECK (worktree_cleanup IS NULL OR worktree_cleanup IN ('remove_merged','caches_only','leave')), agent_browser INTEGER NOT NULL DEFAULT 1 CHECK (agent_browser IN (0,1)));
 CREATE TABLE IF NOT EXISTS project_sources (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -2856,29 +2856,11 @@ CREATE TABLE IF NOT EXISTS watchman_cleared_goals (
     target_id INTEGER PRIMARY KEY REFERENCES targets(id) ON DELETE CASCADE,
     revision  INTEGER NOT NULL
 );
-CREATE TABLE IF NOT EXISTS browser_grants (
-    ask_id          INTEGER PRIMARY KEY REFERENCES owner_asks(id) ON DELETE CASCADE,
-    session_id      INTEGER NOT NULL,
-    server_instance TEXT NOT NULL,
-    domains         TEXT NOT NULL,
-    created_at      TEXT NOT NULL,
-    ended_at        TEXT
-);
 CREATE TABLE IF NOT EXISTS browser_logins (
     domain        TEXT PRIMARY KEY,
     storage_state TEXT NOT NULL,
     source        TEXT NOT NULL CHECK (source IN ('signin','session','chrome','firefox')),
     updated_at    TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS browser_audit (
-    id         INTEGER PRIMARY KEY,
-    session_id INTEGER NOT NULL,
-    ask_id     INTEGER,
-    tool       TEXT NOT NULL,
-    host       TEXT NOT NULL DEFAULT '',
-    bytes_out  INTEGER NOT NULL DEFAULT 0,
-    ok         INTEGER NOT NULL,
-    created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS browser_sign_ins (
     ask_id     INTEGER PRIMARY KEY REFERENCES owner_asks(id) ON DELETE CASCADE,
@@ -2935,6 +2917,36 @@ CREATE TABLE IF NOT EXISTS llm_daily (
   input_tokens INTEGER NOT NULL, cache_read_tokens INTEGER NOT NULL, cache_write_tokens INTEGER NOT NULL,
   output_tokens INTEGER NOT NULL, cost_usd REAL NOT NULL, written_at TEXT NOT NULL,
   PRIMARY KEY (day, surface, purpose));
+CREATE TABLE IF NOT EXISTS "browser_grants" (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    ask_id          INTEGER REFERENCES owner_asks(id) ON DELETE CASCADE,
+    action_id       INTEGER REFERENCES agent_actions(id) ON DELETE CASCADE,
+    instance_key    TEXT NOT NULL CHECK (instance_key GLOB 'session:[0-9]*' OR instance_key GLOB 'chat:[0-9]*'),
+    instance_id     TEXT NOT NULL,
+    domains         TEXT NOT NULL,
+    granted_domains TEXT NOT NULL DEFAULT '',
+    signin_domains  TEXT NOT NULL DEFAULT '',
+    cookie_source   TEXT NOT NULL DEFAULT '' CHECK (cookie_source IN ('','logins','chrome','firefox','none')),
+    created_at      TEXT NOT NULL,
+    granted_at      TEXT NOT NULL DEFAULT '',
+    ended_at        TEXT,
+    CHECK ((ask_id IS NULL) <> (action_id IS NULL))
+);
+CREATE TABLE IF NOT EXISTS "browser_audit" (
+    id              INTEGER PRIMARY KEY,
+    session_id      INTEGER NOT NULL,
+    conversation_id INTEGER,
+    ask_id          INTEGER,
+    tool            TEXT NOT NULL,
+    host            TEXT NOT NULL DEFAULT '',
+    bytes_out       INTEGER NOT NULL DEFAULT 0,
+    ok              INTEGER CHECK (ok IN (0,1)),
+    created_at      TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS agent_browser_settings (
+    id    INTEGER PRIMARY KEY CHECK (id = 1),
+    chats INTEGER NOT NULL DEFAULT 1 CHECK (chats IN (0,1))
+);
 CREATE TABLE IF NOT EXISTS handback_log (
     id             INTEGER PRIMARY KEY AUTOINCREMENT,
     tbl            TEXT NOT NULL,
@@ -3506,11 +3518,15 @@ CREATE INDEX IF NOT EXISTS idx_orchestrator_turns_created ON orchestrator_turns(
 CREATE UNIQUE INDEX IF NOT EXISTS idx_chat_conversations_orchestrator
     ON chat_conversations(context_id) WHERE context_type = 'orchestrator';
 CREATE INDEX IF NOT EXISTS idx_watchman_items_session ON watchman_items(session_id, state);
-CREATE INDEX IF NOT EXISTS idx_browser_audit_session ON browser_audit(session_id);
 CREATE INDEX IF NOT EXISTS idx_channel_posts_channel ON channel_posts(workbench_id, channel, id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_session_wakes_one_waking ON session_wakes(session_id) WHERE state = 'waking';
 CREATE INDEX IF NOT EXISTS idx_session_wakes_day ON session_wakes(workbench_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_messages_channel_user_live ON messages(channel_id, user_id, ts) WHERE is_deleted = 0;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_browser_grants_ask ON browser_grants(ask_id) WHERE ask_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_browser_grants_action ON browser_grants(action_id) WHERE action_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_browser_grants_instance ON browser_grants(instance_key, ended_at);
+CREATE INDEX IF NOT EXISTS idx_browser_audit_session ON browser_audit(session_id);
+CREATE INDEX IF NOT EXISTS idx_browser_audit_conversation ON browser_audit(conversation_id) WHERE conversation_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_handback_log_shipped_seq ON handback_log(shipped_seq);
 CREATE INDEX IF NOT EXISTS idx_handback_log_account ON handback_log(account_source, account_id);
 CREATE INDEX IF NOT EXISTS idx_handback_log_key ON handback_log(tbl, nkey, id);

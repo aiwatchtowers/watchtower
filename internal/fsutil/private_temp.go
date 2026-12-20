@@ -103,32 +103,19 @@ func openNoBlock(path string) (*os.File, error) {
 // --body-file` (watchmanact.CreatePR); a killed daemon leaves it behind.
 const PRBodyTempPrefix = "watchman-pr-body-"
 
-// BrowserStateTempPrefix names the 0600 temp file that hands the agent
-// browser's @playwright/mcp child its storage state (cookies) — read lazily
-// and again on each Chrome relaunch, so it lives as long as the child; the
-// browser server holds it (HoldTempFile) while the child runs and removes
-// it on stop, and a killed server leaves it for the sweep.
-const BrowserStateTempPrefix = "wt-browser-state-"
-
-// BrowserConfigTempPrefix names the 0600 temp file that hands the agent
-// browser's @playwright/mcp child its config (Chrome's launch flags: the
-// granted domains' host resolver rules). Held and removed like the
-// storage state file; a killed server leaves it for the sweep.
-const BrowserConfigTempPrefix = "wt-browser-config-"
-
 // StaleTempPatterns are the temp files that held a prompt, an MCP config or
-// a chat turn's image (wt-chat-image-, codex --image), a PR body (watchman-pr-body-), the
-// agent browser's storage state (wt-browser-state-) and config
-// (wt-browser-config-), this version's and
-// older versions' (wt-chat-prompt-, wt-chat-mcp- and
-// wt-mcp-*.json came before the pipes of #604), as filepath.Match patterns.
+// a chat turn's image (wt-chat-image-, codex --image), a PR body (watchman-pr-body-),
+// this version's and older versions' (wt-chat-prompt-, wt-chat-mcp- and
+// wt-mcp-*.json came before the pipes of #604; wt-browser-state- and
+// wt-browser-config- are the cookies and the launch config of the browser
+// server of versions up to v0.34), as filepath.Match patterns.
 // A live call removes its own within ten minutes or holds it with a flock
 // (HoldTempFile, which the sweep skips), so SweepStaleTemp may remove every
 // older unheld one. staleTempKept are never swept: wt-chat-turn- files hold
 // ids and live for a whole session, and wt-mcp-status- is the same family's
 // session-long name, which the broad wt-mcp- pattern would otherwise catch.
 var (
-	StaleTempPatterns = []string{SystemPromptTempPrefix + "*", "wt-chat-prompt-*", "wt-chat-mcp-*", "wt-mcp-*.json", "wt-chat-image-*", PRBodyTempPrefix + "*", BrowserStateTempPrefix + "*", BrowserConfigTempPrefix + "*"}
+	StaleTempPatterns = []string{SystemPromptTempPrefix + "*", "wt-chat-prompt-*", "wt-chat-mcp-*", "wt-mcp-*.json", "wt-chat-image-*", PRBodyTempPrefix + "*", "wt-browser-state-*", "wt-browser-config-*"}
 	staleTempKept     = []string{"wt-chat-turn-", "wt-mcp-status-"}
 )
 
@@ -147,23 +134,17 @@ func SweepStaleTemp(olderThan time.Duration, now time.Time) (int, error) {
 // browser copies a browser's cookie database into before reading it.
 const BrowserCookieCopyPrefix = "wt-browser-cookies-"
 
-// BrowserOutDirPrefix names the private temp directory a `watchtower mcp
-// --browser` server keeps its output dir in (result files with page text,
-// scratch, storage-state exports). The server holds it while it runs and
-// removes it on exit.
-const BrowserOutDirPrefix = "wt-browser-out-"
-
 // StaleTempHomePatterns are the private temp directories of one run: a
 // codex run's CODEX_HOME (the automation agent()'s and the spec
 // reviewer's), which holds the run's rollout — prompts, tool results,
 // answers — the agent browser's copy of a browser cookie database
-// (BrowserCookieCopyPrefix, agentbrowser's cookie import) and the browser
-// server's output dir (BrowserOutDirPrefix). Each owner removes its own
-// after the run. A live codex run and a running browser server hold theirs
-// (HoldTempHome); a cookie import takes milliseconds and holds nothing, so
-// the age threshold alone keeps it. SweepStaleTemp removes only a killed
+// (BrowserCookieCopyPrefix, agentbrowser's cookie import) and the output
+// dir, with page text, of the browser server of versions up to v0.34
+// (wt-browser-out-). Each owner removes its own after the run. A live codex
+// run, a live cookie copy and an old browser server that outlived the update
+// hold theirs (HoldTempHome), so SweepStaleTemp removes only a killed
 // process's leftovers.
-var StaleTempHomePatterns = []string{"wt-agent-codex-home-*", "wt-review-codex-home-*", BrowserCookieCopyPrefix + "*", BrowserOutDirPrefix + "*"}
+var StaleTempHomePatterns = []string{"wt-agent-codex-home-*", "wt-review-codex-home-*", BrowserCookieCopyPrefix + "*", "wt-browser-out-*"}
 
 // tempHomeHold is the file inside a temp home its live run holds.
 const tempHomeHold = ".wt-hold"
