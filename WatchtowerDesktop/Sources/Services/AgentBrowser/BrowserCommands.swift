@@ -31,8 +31,9 @@ final class BrowserCommands: BrowserCommandHandler {
     }
     var writeFile: @Sendable (Data, _ folder: String, _ name: String, _ ext: String) throws -> String = BrowserResultFile.write
 
-    /// macOS lets an app in the background nap: a pause of 2 ms then takes about 0.1 s,
-    /// and typing, which waits for the page after each few keys, runs out of its time.
+    /// macOS lets an app in the background nap: a pause of 2 ms can then take up to
+    /// about 0.1 s, so a long text, which waits for the page after each few keys, may run
+    /// out of its time.
     /// `latencyCritical` because without it the pauses stay several times too long.
     static let awake: ProcessInfo.ActivityOptions = [.userInitiatedAllowingIdleSystemSleep, .latencyCritical]
 
@@ -44,8 +45,6 @@ final class BrowserCommands: BrowserCommandHandler {
     typealias Fields = [String: BrowserWire.JSON]
 
     func handle(_ req: BrowserWire.Request, on instance: BrowserInstance) async -> BrowserWire.Response {
-        let rest = stayAwake()
-        defer { rest() }
         do {
             guard let op = try operation(req) else { throw Failure(.badArgs, "unknown command \(req.cmd)") }
             guard BrowserScripts.areThere else { throw BrowserScripts.missing }
@@ -60,6 +59,9 @@ final class BrowserCommands: BrowserCommandHandler {
                     // Only calls of this queue change the grant, so it holds to the end.
                     try checkGrant(grantID, of: instance)
                     guard await mayRun() else { return BrowserWire.Response?.none }
+                    // Not before: one may wait a minute for the owner's wheel.
+                    let rest = stayAwake()
+                    defer { rest() }
                     return try await run(req, op, on: instance, until: deadline, duringSignin: duringSignin)
                 }
             }

@@ -694,8 +694,8 @@ final class BrowserCommandGuardTests: XCTestCase {
         XCTAssertTrue(answer.error?.message.contains("; 4 of 13 characters") ?? false, answer.line)
     }
 
-    /// In App Nap each pause of a command takes about 0.1 s, so a text of some length
-    /// would not end in its time. However a command ends, the app may nap again.
+    /// In App Nap a pause of 2 ms can take up to about 0.1 s, so a long text may run
+    /// out of its time. However a command ends, the app may nap again.
     func testAppDoesNotNapDuringACommand() async throws {
         let browser = try await fixture(html: "<input aria-label=Item>")
         var (awake, begun) = (0, 0)
@@ -719,6 +719,64 @@ final class BrowserCommandGuardTests: XCTestCase {
         let late = try await browser.command("eval", ["js": "new Promise(() => {})"])
         XCTAssertEqual(late.error?.code, .timeout, late.line)
         XCTAssertEqual([awake, begun], [0, 4])
+    }
+
+    /// The owner may have the wheel for a minute: nothing is in a hurry until the
+    /// command may run.
+    func testAppMayNapWhileACommandWaits() async throws {
+        let browser = try await fixture(html: "<input aria-label=Item>")
+        _ = try await browser.read()
+        let wheel = FakeWheel()
+        browser.host.commands.mayAct = wheel.mayAct
+        var (awake, begun) = (0, 0)
+        browser.host.commands.stayAwake = {
+            (awake, begun) = (awake + 1, begun + 1)
+            return { awake -= 1 }
+        }
+        var atKeys: [Int] = []
+        browser.host.commands.beforeInput = { atKeys.append(awake) }
+        for getsIt in [true, false] {
+            (begun, atKeys) = (0, [])
+            wheel.isFree = false
+            let call = Task { try await browser.act("o1", "type", "pear") }
+            await eventually("it waits for the wheel") { wheel.waiting == 1 }
+            XCTAssertEqual([awake, begun], [0, 0], "it only waits")
+            if getsIt { wheel.isFree = true } else { wheel.giveUp() }
+            let answer = try await call.value
+            XCTAssertEqual(answer.error?.code, getsIt ? nil : .ownerWheel, answer.line)
+            XCTAssertEqual(atKeys, getsIt ? [1, 1, 1, 1, 1] : [])
+            XCTAssertEqual([awake, begun], [0, getsIt ? 1 : 0])
+        }
+
+        // Behind a script, which holds it for itself: one gives up, one's time ends.
+        (wheel.isFree, begun) = (true, 0)
+        let script = await browser.waitingScript()
+        let request = BrowserWire.Request(args: .object(["mode": .string("text")]), cmd: "read", id: 9)
+        let cancelled = Task { await browser.host.commands.handle(request, on: browser.instance) }
+        await eventually("it waits its turn") { browser.instance.waitingCalls == 1 }
+        cancelled.cancel()
+        let none = await cancelled.value
+        XCTAssertNotNil(none.error)
+        browser.host.commands.budget = { _ in .seconds(1) }
+        let late = try await browser.act("o1", "click")
+        XCTAssertEqual(late.error?.code, .timeout, late.line)
+        XCTAssertEqual([awake, begun], [1, 1], "only the script runs")
+        try await browser.endScript()
+        _ = try await script.value
+        XCTAssertEqual([awake, begun], [0, 1])
+    }
+
+    /// The real one, which the tests above replace.
+    func testStayingAwakeIsAnActivityOfTheAppThatEnds() throws {
+        let recorder = try ActivityRecorder()
+        defer { recorder.stop() }
+        let rest = BrowserCommands().stayAwake()
+        let begun = recorder.begun.filter { $0.reason == "a command of the agent's browser" }
+        XCTAssertEqual(begun.map(\.options), [BrowserCommands.awake])
+        let activity = try XCTUnwrap(begun.first).activity
+        XCTAssertFalse(recorder.ended.contains { $0 === activity })
+        rest()
+        XCTAssertEqual(recorder.ended.filter { $0 === activity }.count, 1)
     }
 
     /// Without it the pauses stay several times too long.
@@ -899,6 +957,46 @@ private final class FakeWheel {
         held = []
         all.forEach { $0.resume(returning: may) }
     }
+}
+
+/// What activities the app begins and ends. It sits in the methods of `ProcessInfo`,
+/// which go on doing their work.
+private final class ActivityRecorder: @unchecked Sendable {
+    typealias Begun = (options: ProcessInfo.ActivityOptions, reason: String, activity: NSObject)
+    // Any thread may begin one.
+    private let lock = NSLock()
+    private var all: (begun: [Begun], ended: [NSObject]) = ([], [])
+    private let before: [(method: Method, implementation: IMP)]
+
+    var begun: [Begun] { lock.withLock { all.begun } }
+    var ended: [NSObject] { lock.withLock { all.ended } }
+
+    init() throws {
+        let (beginName, endName) = (#selector(ProcessInfo.beginActivity(options:reason:)), #selector(ProcessInfo.endActivity))
+        // Its own class: that overrides the methods of `NSProcessInfo`.
+        let owner: AnyClass? = object_getClass(ProcessInfo.processInfo)
+        before = try [beginName, endName].map {
+            let method = try XCTUnwrap(class_getInstanceMethod(owner, $0))
+            return (method, method_getImplementation(method))
+        }
+        typealias Begin = @convention(c) (NSObject, Selector, UInt64, NSString) -> NSObject
+        typealias End = @convention(c) (NSObject, Selector, NSObject) -> Void
+        let begin = unsafeBitCast(before[0].implementation, to: Begin.self)
+        let end = unsafeBitCast(before[1].implementation, to: End.self)
+        let noteBegin: @convention(block) (NSObject, UInt64, NSString) -> NSObject = { [weak self] info, options, reason in
+            let activity = begin(info, beginName, options, reason)
+            self?.lock.withLock { self?.all.begun.append((.init(rawValue: options), reason as String, activity)) }
+            return activity
+        }
+        let noteEnd: @convention(block) (NSObject, NSObject) -> Void = { [weak self] info, activity in
+            self?.lock.withLock { self?.all.ended.append(activity) }
+            end(info, endName, activity)
+        }
+        method_setImplementation(before[0].method, imp_implementationWithBlock(noteBegin))
+        method_setImplementation(before[1].method, imp_implementationWithBlock(noteEnd))
+    }
+
+    func stop() { before.forEach { method_setImplementation($0.method, $0.implementation) } }
 }
 
 /// A menu that takes no key and writes down those the app offers it.

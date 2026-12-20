@@ -111,25 +111,25 @@ final class BoundaryFixture {
     }
 
     /// Opens a page of the proxy and waits until it has loaded.
-    func show(_ path: String, _ body: String = "", line: UInt = #line) async throws {
+    func show(_ path: String, _ body: String = "", file: StaticString = #filePath, line: UInt = #line) async throws {
         proxy.serve(Self.allowed + path, .html(body))
         try go("http://\(Self.allowed)\(path)")
-        await shown("http://\(Self.allowed)\(path)", line: line)
+        await shown("http://\(Self.allowed)\(path)", file: file, line: line)
     }
 
-    func shown(_ url: String, line: UInt = #line) async {
-        await eventually("\(url) is shown, not \(view.url?.absoluteString ?? "nothing")", line: line) {
+    func shown(_ url: String, file: StaticString = #filePath, line: UInt = #line) async {
+        await eventually("\(url) is shown, not \(view.url?.absoluteString ?? "nothing")", file: file, line: line) {
             view.url?.absoluteString == url && !view.isLoading
         }
     }
 
     /// The main frame ended as the blocked page, which names `host`.
-    func assertBlocked(_ host: String = other, line: UInt = #line) async throws {
-        await eventually("the page is blocked", line: line) {
+    func assertBlocked(_ host: String = other, file: StaticString = #filePath, line: UInt = #line) async throws {
+        await eventually("the page is blocked", file: file, line: line) {
             (try? boundary.blockedURL) != nil && !view.isLoading && view.url?.absoluteString == "about:blank"
         }
         let name = try await text("document.getElementById('host') ? document.getElementById('host').textContent : ''")
-        XCTAssertEqual(name, host, line: line)
+        XCTAssertEqual(name, host, file: file, line: line)
     }
 
     /// A script in the page, with the rights of a click when `byClick`.
@@ -183,7 +183,7 @@ final class BoundaryFixture {
         try await Task.sleep(for: .milliseconds(200))
     }
 
-    func assertNotContacted(_ host: String = other, line: UInt = #line) {
-        XCTAssertFalse(proxy.contacted(host), "\(proxy.log)", line: line)
+    func assertNotContacted(_ host: String = other, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertFalse(proxy.contacted(host), "\(proxy.log)", file: file, line: line)
     }
 }

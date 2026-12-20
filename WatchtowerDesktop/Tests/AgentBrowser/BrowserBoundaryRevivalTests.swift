@@ -286,19 +286,37 @@ final class BrowserBoundaryRevivalTests: XCTestCase {
         page.proxy.serve("login.example.net/entry", .html("sign in"))
         let link = "const a = document.createElement('a'); a.href = '/file'; a.download = 'f'; document.body.append(a); a.click()"
         let back = "history.pushState({}, '', '#y'); history.back()"
+        // A step that is slow but ends in its time is only seen here.
+        var steps: [String] = []
+        var last = ContinuousClock.now
+        func step(_ name: String) {
+            steps.append("\(name) \(last.duration(to: .now).formatted(.units(allowed: [.milliseconds])))")
+            last = .now
+        }
+        var isDone = false
+        defer {
+            // Also when a step threw.
+            if !isDone || testRun?.totalFailureCount != 0 { XCTFail("the steps took: \(steps.joined(separator: ", "))") }
+        }
         for script in [link, "location.hash = 'x'", back] {
             try await page.show("/start")
+            step("show")
             let asked = page.proxy.requests.count
             try page.go("http://allowed.example.com/r")
             await eventually("it is asked for") { page.proxy.requests.dropFirst(asked).contains("GET allowed.example.com/r") }
+            step("ask")
             try await page.run(script)
+            step("run \(script)")
             try await page.settle(after: script)
+            step("settle")
             page.proxy.release()
             await eventually("it has ended") { !page.view.isLoading }
+            step("end")
             try await Task.sleep(for: .milliseconds(200))
             let entered = page.proxy.requests.dropFirst(asked).contains("GET login.example.net/entry")
             XCTAssertFalse(entered, script)
             XCTAssertNotEqual(page.view.url?.host(), "login.example.net", script)
         }
+        isDone = true
     }
 }
