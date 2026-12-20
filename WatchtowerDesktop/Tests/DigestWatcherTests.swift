@@ -16,6 +16,14 @@ struct DigestWatcherTests {
         return manager.dbPool
     }
 
+    /// A throwaway suite for the service's emit-failure time, so a test never
+    /// writes `notifications.lastEmitFailureAt` into the process's standard
+    /// defaults.
+    private static func emitDefaults() throws -> (UserDefaults, String) {
+        let suite = "DigestWatcherTests.emit.\(UUID().uuidString)"
+        return (try #require(UserDefaults(suiteName: suite)), suite)
+    }
+
     /// Spies on `DigestWatcher.poll()`'s two notification calls without
     /// touching the real `UNUserNotificationCenter` — which requires a
     /// proper app bundle and crashes under `swift test`.
@@ -184,7 +192,9 @@ struct DigestWatcherTests {
         let routes = TestNotificationRoutes()
         let center = RecordingCenter()
         let emitter = RecordingEmitter()
-        let service = NotificationService(routes: routes.store, center: center, emitter: emitter)
+        let (defaults, suite) = try Self.emitDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let service = NotificationService(routes: routes.store, center: center, emitter: emitter, defaults: defaults)
         let watcher = DigestWatcher(dbPool: pool, notificationService: service, routes: routes.store)
 
         watcher.poll()
@@ -235,7 +245,9 @@ struct DigestWatcherTests {
         let routes = TestNotificationRoutes(settings: paused)
         let center = RecordingCenter()
         let emitter = RecordingEmitter()
-        let service = NotificationService(routes: routes.store, center: center, emitter: emitter)
+        let (defaults, suite) = try Self.emitDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let service = NotificationService(routes: routes.store, center: center, emitter: emitter, defaults: defaults)
         let watcher = DigestWatcher(dbPool: pool, notificationService: service, routes: routes.store)
 
         for _ in 0..<3 { watcher.poll() }
