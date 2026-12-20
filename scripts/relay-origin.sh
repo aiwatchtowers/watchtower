@@ -10,8 +10,9 @@
 # dark TestFlight build.
 # appstore (make mobile-appstore; ask #2814): the App Store build talks to the
 # production relay. It has no dark mode (a dark App Store build is a plain
-# make mobile-archive), and an origin equal to the TestFlight one is refused,
-# so the staging relay never reaches App Store review.
+# make mobile-archive). It needs the TestFlight file too, readable and valid,
+# and refuses an origin equal to it (case and an explicit :443 ignored), so
+# the staging relay never reaches App Store review.
 #
 # The file holds one line, https://host or https://host:port, with no path.
 # Surrounding blank space and blank lines are trimmed. A missing file or any
@@ -76,9 +77,21 @@ fi
 
 origin="$(read_origin "$file")"
 
-if [ "$build" = appstore ] && [ -f "$other" ]; then
-	staging="$(read_origin "$other" 2>/dev/null || true)"
-	if [ -n "$staging" ] && [ "$(printf '%s' "$staging" | tr 'A-Z' 'a-z')" = "$(printf '%s' "$origin" | tr 'A-Z' 'a-z')" ]; then
+# same_origin: one origin with the host lowercased and the default port dropped.
+same_origin() {
+	printf '%s' "$1" | tr 'A-Z' 'a-z' | sed -e 's/:443$//'
+}
+
+if [ "$build" = appstore ]; then
+	if [ ! -f "$other" ]; then
+		{
+			echo "error: the App Store build checks its origin against the TestFlight one, and $other is not found."
+			echo "  Point RELAY_TESTFLIGHT_ORIGIN_FILE=<path> at the staging relay's origin file."
+		} >&2
+		exit 1
+	fi
+	staging="$(read_origin "$other")"
+	if [ "$(same_origin "$staging")" = "$(same_origin "$origin")" ]; then
 		{
 			echo "error: $file names the same origin as the TestFlight file $other ($origin)."
 			echo "  The App Store build talks to the production relay, never to staging."

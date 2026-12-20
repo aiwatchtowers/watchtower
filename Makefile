@@ -449,12 +449,26 @@ mobile-appstore:
 	$(if $(APPSTORE_ARCHIVE_ONLY),@echo "Archived for the App Store (not uploaded); make mobile-testflight-upload MOBILE_OUT=$(APPSTORE_OUT) MOBILE_VERSION=$(MOBILE_VERSION) uploads it.",$(MAKE) mobile-testflight-upload MOBILE_OUT=$(APPSTORE_OUT) SKIP_CLOUDKIT_CHECK=1)
 	@echo "App Store build: $(MOBILE_VERSION) ($(MOBILE_BUILD_NUMBER)). Submit this build number for review, never a TestFlight one."
 
-# Uploads the archive mobile-testflight made. TESTFLIGHT_ARCHIVE_ONLY=1 stops
-# mobile-testflight before this step, so /release archives while the Mac builds
-# and uploads only once the user has approved the release. Pass the same
-# MOBILE_OUT as the archive.
+# Uploads the archive mobile-testflight (MOBILE_OUT) or mobile-appstore
+# (APPSTORE_OUT) made. TESTFLIGHT_ARCHIVE_ONLY=1 / APPSTORE_ARCHIVE_ONLY=1 stop
+# before this step, so /release archives while the Mac builds and uploads only
+# once the user has approved the release. Pass the same MOBILE_OUT as the
+# archive. An archive in APPSTORE_OUT is uploaded only when the app inside it
+# carries the App Store origin, so a staging archive put there is refused.
+# Xcode keeps the archive's build number (manageAppVersionAndBuildNumber off),
+# so the number printed is the one App Store Connect gets.
 mobile-testflight-upload: asc-key-check
-	@if [ ! -d "$(MOBILE_ARCHIVE)" ]; then echo "error: no archive at $(MOBILE_ARCHIVE); make mobile-testflight TESTFLIGHT_ARCHIVE_ONLY=1 MOBILE_OUT=$(MOBILE_OUT) makes one"; exit 1; fi
+	@if [ ! -d "$(MOBILE_ARCHIVE)" ]; then \
+		if [ "$(MOBILE_OUT)" = "$(APPSTORE_OUT)" ]; then maker="make mobile-appstore APPSTORE_ARCHIVE_ONLY=1"; else maker="make mobile-testflight TESTFLIGHT_ARCHIVE_ONLY=1 MOBILE_OUT=$(MOBILE_OUT)"; fi; \
+		echo "error: no archive at $(MOBILE_ARCHIVE); $$maker makes one"; exit 1; \
+	fi
+	@if [ "$(MOBILE_OUT)" = "$(APPSTORE_OUT)" ]; then \
+		want=$$(bash scripts/relay-origin.sh appstore "$(RELAY_APPSTORE_ORIGIN_FILE)" "$(RELAY_TESTFLIGHT_ORIGIN_FILE)") || exit 1; \
+		have=$$(/usr/libexec/PlistBuddy -c 'Print :WTRelayOrigin' "$(MOBILE_ARCHIVE)"/Products/Applications/*.app/Info.plist) || exit 1; \
+		if [ "$$have" != "$$want" ]; then \
+			echo "error: the app in $(MOBILE_ARCHIVE) carries relay origin '$$have', not the App Store one ($$want); make mobile-appstore archives it again"; exit 1; \
+		fi; \
+	fi
 	@if [ -z "$(SKIP_CLOUDKIT_CHECK)" ]; then bash scripts/cloudkit-schema-check.sh; fi
 	@have=$$(/usr/libexec/PlistBuddy -c 'Print :ApplicationProperties:CFBundleShortVersionString' $(MOBILE_ARCHIVE)/Info.plist); \
 	if [ "$$have" != "$(MOBILE_VERSION)" ]; then \
@@ -462,6 +476,7 @@ mobile-testflight-upload: asc-key-check
 	fi
 	cp WatchtowerMobile/ExportOptions.plist $(MOBILE_OUT)/ExportOptions-upload.plist
 	plutil -replace destination -string upload $(MOBILE_OUT)/ExportOptions-upload.plist
+	plutil -replace manageAppVersionAndBuildNumber -bool NO $(MOBILE_OUT)/ExportOptions-upload.plist
 	xcodebuild -exportArchive -archivePath $(MOBILE_ARCHIVE) \
 		-exportOptionsPlist $(MOBILE_OUT)/ExportOptions-upload.plist \
 		-exportPath $(MOBILE_EXPORT)-upload $(ASC_AUTH)

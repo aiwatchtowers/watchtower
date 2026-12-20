@@ -11,9 +11,10 @@ import (
 )
 
 // Relay client Phase 5, launch condition 4 (ask #1066): no build with a set
-// relay origin has left development, so "no old relay build" holds. The
-// change that sets the Release origin at launch deletes this test in the same
-// PR.
+// relay origin left development before launch, so "no old relay build" held.
+// The launch (ask #2814) keeps this test instead of deleting it: it now pins
+// that the origin reaches a phone build only through the two make targets
+// below, each from its own file outside the repo.
 //
 // The phone's setting is WATCHTOWER_RELAY_ORIGIN. .github/workflows/
 // linux-build.yml sets RELAY_ORIGIN, the Linux hub's own variable under
@@ -167,7 +168,7 @@ func TestNoReleasePhoneBuildSetsRelayOrigin(t *testing.T) {
 			continue // checked by originAllowanceProblems
 		}
 		if vals := nonEmptyOriginValues(text); len(vals) > 0 {
-			t.Errorf("%s sets WATCHTOWER_RELAY_ORIGIN to %q: a build with a relay origin must not leave development (launch condition 4, ask #1066)", name, vals)
+			t.Errorf("%s sets WATCHTOWER_RELAY_ORIGIN to %q: only mobile-testflight and mobile-appstore pass an origin, read from a file outside the repo (asks #1156, #2814)", name, vals)
 		}
 	}
 }
@@ -180,18 +181,21 @@ type originAllowance struct {
 	target  string // the Makefile target
 	fileVar string // the Makefile variable naming the origin file
 	ask     string // the owner's ruling
+	// thirdArg is the script's third argument: the TestFlight dark switch,
+	// or the TestFlight origin file the App Store origin is checked against.
+	thirdArg string
 }
 
 var originAllowances = []originAllowance{
-	{"mobile-testflight", "RELAY_TESTFLIGHT_ORIGIN_FILE", "ask #1156"},
-	{"mobile-appstore", "RELAY_APPSTORE_ORIGIN_FILE", "ask #2814"},
+	{"mobile-testflight", "RELAY_TESTFLIGHT_ORIGIN_FILE", "ask #1156", `"$(RELAY_TESTFLIGHT_DARK)"`},
+	{"mobile-appstore", "RELAY_APPSTORE_ORIGIN_FILE", "ask #2814", `"$(RELAY_TESTFLIGHT_ORIGIN_FILE)"`},
 }
 
 // read is the one way the target gets its origin: the script's output for the
 // file its variable names.
 func (a originAllowance) read() string {
 	build := strings.TrimPrefix(a.target, "mobile-")
-	return `origin=$$(bash scripts/` + originScript + ` ` + build + ` "$(` + a.fileVar + `)"`
+	return `origin=$$(bash scripts/` + originScript + ` ` + build + ` "$(` + a.fileVar + `)" ` + a.thirdArg + `)`
 }
 
 var (
@@ -213,8 +217,11 @@ func originAllowanceProblems(makefile, target string, a originAllowance) []strin
 			out = append(out, fmt.Sprintf("%s sets WATCHTOWER_RELAY_ORIGIN to %q: only $$origin read from %s is allowed (%s)", a.target, v, a.fileVar, a.ask))
 		}
 	}
-	if len(vals) > 0 && !strings.Contains(target, a.read()) {
-		out = append(out, a.target+" sets the origin without reading it through "+a.read())
+	if len(vals) == 0 {
+		out = append(out, a.target+" passes no WATCHTOWER_RELAY_ORIGIN=$$origin to mobile-archive: its build would go out dark")
+	}
+	if !strings.Contains(target, a.read()) {
+		out = append(out, a.target+" does not read its origin through "+a.read())
 	}
 	defs := makeAssignment(a.fileVar).FindAllStringSubmatch(makefile, -1)
 	if len(defs) != 1 || !strings.HasPrefix(strings.TrimSpace(defs[0][1]), "$(HOME)/") {
@@ -263,7 +270,7 @@ func nonPlaceholderHosts(text string) []string {
 func TestOriginAllowanceRefusesALiteral(t *testing.T) {
 	for _, a := range originAllowances {
 		defs := a.fileVar + " ?= $(HOME)/.config/watchtower/" + a.target + "-origin\n"
-		good := a.target + ":\n\t" + a.read() + ` "$(X)") && \` + "\n" +
+		good := a.target + ":\n\t" + a.read() + ` && \` + "\n" +
 			"\t$(MAKE) mobile-archive \\\n\t\tMOBILE_ARCHIVE_SETTINGS=\"WATCHTOWER_RELAY_ORIGIN=$$origin\"\n"
 		if p := originAllowanceProblems(defs, good, a); len(p) > 0 {
 			t.Errorf("%s: the file-read origin is allowed, got %q", a.target, p)
@@ -283,6 +290,13 @@ func TestOriginAllowanceRefusesALiteral(t *testing.T) {
 		}
 		if len(originAllowanceProblems(a.fileVar+" ?= WatchtowerMobile/origin\n", good, a)) == 0 {
 			t.Errorf("%s: an origin file inside the repo must be refused", a.target)
+		}
+		if len(originAllowanceProblems(defs, strings.Replace(good, a.thirdArg, `"/dev/null"`, 1), a)) == 0 {
+			t.Errorf("%s: a changed third script argument must be refused", a.target)
+		}
+		dark := a.target + ":\n\t" + a.read() + ` && \` + "\n\t$(MAKE) mobile-archive\n"
+		if len(originAllowanceProblems(defs, dark, a)) == 0 {
+			t.Errorf("%s: a recipe that no longer passes the origin must be refused", a.target)
 		}
 		if p := originAllowanceProblems(defs+good, good, a); len(p) > 0 {
 			t.Errorf("%s: the recipe's own MOBILE_ARCHIVE_SETTINGS argument is not a definition, got %q", a.target, p)
@@ -363,13 +377,19 @@ func TestRelayOriginScriptValidates(t *testing.T) {
 	if _, err := exec1("appstore", write("origin", nil), staging, "1"); err == nil {
 		t.Error("appstore has no dark mode: a missing file must fail")
 	}
-	for _, same := range []string{"https://staging.example.com", " HTTPS://Staging.Example.com \n"} {
+	for _, same := range []string{"https://staging.example.com", " https://Staging.Example.com \n", "https://staging.example.com:443"} {
 		if got, err := exec1("appstore", write("origin", str(same)), staging); err == nil {
 			t.Errorf("appstore %q: the TestFlight (staging) origin was accepted as %q", same, got)
 		}
 	}
-	if got, err := exec1("appstore", write("origin", str("https://relay.example.com")), filepath.Join(dir, "none")); err != nil || got != "https://relay.example.com" {
-		t.Errorf("appstore without a TestFlight file: got %q, %v", got, err)
+	if got, err := exec1("appstore", write("origin", str("https://staging.example.com:8443")), staging); err != nil || got != "https://staging.example.com:8443" {
+		t.Errorf("appstore on another port of the staging host: got %q, %v", got, err)
+	}
+	if got, err := exec1("appstore", write("origin", str("https://relay.example.com")), filepath.Join(dir, "none")); err == nil {
+		t.Errorf("appstore without a TestFlight file: accepted as %q, want a failure (the staging check cannot run)", got)
+	}
+	if got, err := exec1("appstore", write("origin", str("https://relay.example.com")), write("badstaging", str("staging.example.com"))); err == nil {
+		t.Errorf("appstore with a malformed TestFlight file: accepted as %q, want a failure", got)
 	}
 	if _, err := exec1("appstore", write("origin", str("https://relay.example.com"))); err == nil {
 		t.Error("appstore without the TestFlight file argument must fail")
