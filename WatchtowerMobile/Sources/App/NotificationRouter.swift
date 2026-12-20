@@ -2,21 +2,25 @@ import Foundation
 import UserNotifications
 import WatchtowerSync
 
-/// Where a work alert's tap goes: the ask's form, the session (its workchat), or the AI chat.
+/// Where a work alert's tap goes: the ask's form, the session (its workchat), the AI chat, or the tab a notice names.
 enum AlertDestination: Equatable {
     case ask(hubID: String, askID: Int64)
     case session(hubID: String, sessionID: Int64)
     /// An AI chat's answer ended or waits for an approval (iPhone chat spec §4.7).
     case chat(hubID: String, conversationID: Int64)
+    /// A notice the Mac detected (a meeting reminder, a briefing, …): its deeplink as the Mac wrote it, `""` when it
+    /// has none (`NoticeTab.route` picks the tab).
+    case notice(hubID: String, deeplink: String)
 
     var hubID: String {
         switch self {
-        case let .ask(hubID, _), let .session(hubID, _), let .chat(hubID, _): hubID
+        case let .ask(hubID, _), let .session(hubID, _), let .chat(hubID, _), let .notice(hubID, _): hubID
         }
     }
 
-    /// Reads the keys the notification extension set (`WorkAlertContent.userInfo`): an ask event opens its ask;
-    /// every other event opens its session. Nil for a notification without them (the generic one).
+    /// Reads the keys the notification extension set (`WorkAlertContent.userInfo`): an ask event opens its ask, a
+    /// chat answer its chat, a notice the tab its deeplink names; every other event opens its session. Nil for a
+    /// notification without them (the generic one).
     static func destination(userInfo: [AnyHashable: Any]) -> Self? {
         typealias Key = WorkAlertContent.Key
         guard let hubID = userInfo[Key.hub] as? String, !hubID.isEmpty,
@@ -24,6 +28,9 @@ enum AlertDestination: Equatable {
         else { return nil }
         if event == .ask {
             return (userInfo[Key.ask] as? String).flatMap { Int64($0) }.map { .ask(hubID: hubID, askID: $0) }
+        }
+        if event == .notice {
+            return .notice(hubID: hubID, deeplink: userInfo[Key.deeplink] as? String ?? "")
         }
         if event == .chatAnswer {
             return (userInfo[Key.conversation] as? String).flatMap { Int64($0) }.map { .chat(hubID: hubID, conversationID: $0) }
@@ -44,6 +51,18 @@ enum AlertDestination: Equatable {
     }
 }
 
+/// The phone tab a notice's deeplink opens. The iPhone has no Home or Automations tab: Home, an empty and an unknown
+/// deeplink open the Inbox, its first tab, and Automations opens the Workbench, where automation runs show.
+enum NoticeTab {
+    static func route(_ deeplink: String) -> (tab: RootTabView.Tab, apps: AppsRoute?) {
+        switch deeplink {
+        case "tab:calendar": (.apps, .calendar)
+        case "tab:automations": (.workbench, nil)
+        default: (.inbox, nil)
+        }
+    }
+}
+
 /// A delivered work alert as the sweep sees it: its notification identifier, `wt_key` and delivery time.
 struct DeliveredAlert: Equatable {
     let id: String
@@ -57,6 +76,10 @@ enum ResolvedAlerts {
     /// alert younger than this is never swept: whatever the replica shows then may predate it.
     static let graceAge: TimeInterval = 120
 
+    /// How long a delivered notice (`ntc-` key) stays: the hub publishes a notice for its 7-day `WorkAlertLifetime`,
+    /// and the replica holds no alert records to settle one by, so it goes by age alone.
+    static let noticeLifetime: TimeInterval = 7 * 24 * 60 * 60
+
     /// The identifiers to remove. Nothing younger than `graceAge` goes. A rule that rests on absence (the ask is not
     /// open, the request is not pending) also needs `fetchedAt`, the hub's last successful fetch, to be later than
     /// the delivery; so does a stop alert's session that works again, unless its state is newer than the stop.
@@ -69,14 +92,19 @@ enum ResolvedAlerts {
         return delivered
             .filter { now.timeIntervalSince($0.deliveredAt) >= graceAge }
             .filter { alert in
-                isResolved(alert.key, snapshot: snapshot, fetchedAfterDelivery: fetchedAt.map { $0 > alert.deliveredAt } ?? false)
+                isResolved(
+                    alert, snapshot: snapshot, fetchedAfterDelivery: fetchedAt.map { $0 > alert.deliveredAt } ?? false, now: now)
             }
             .map(\.id)
             .sorted()
     }
 
-    private static func isResolved(_ key: String, snapshot: WorkbenchReplicaSnapshot, fetchedAfterDelivery: Bool) -> Bool {
-        let parts = key.split(separator: "-")
+    private static func isResolved(
+        _ alert: DeliveredAlert, snapshot: WorkbenchReplicaSnapshot, fetchedAfterDelivery: Bool, now: Date
+    ) -> Bool {
+        // A notice key carries the Mac's own key after the prefix, dashes and all (`ntc-meeting-reminder-123`).
+        if alert.key.hasPrefix("ntc-") { return now.timeIntervalSince(alert.deliveredAt) >= noticeLifetime }
+        let parts = alert.key.split(separator: "-")
         switch (parts.first, parts.count) {
         case ("ask", 2):
             guard fetchedAfterDelivery, let id = Int64(parts[1]) else { return false }
