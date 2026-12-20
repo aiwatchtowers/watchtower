@@ -6,7 +6,7 @@ import WatchtowerCore
 /// native toolbar — the title, the mode picker, **Don't show again** and
 /// **Start using Watchtower** — over the map page (`WelcomeTourWebView`),
 /// or over a native fallback when the page cannot show (its data does not
-/// load, it is not ready within 3 s, or it reports an error). The toolbar
+/// load, it is not ready within 10 s, or it reports an error). The toolbar
 /// works whatever the page does. The tour takes the keyboard while it is up
 /// (`WelcomeTourKeyboard`): the page once ready, the screen itself before
 /// and in the fallback. Esc closes for this launch: natively, and through
