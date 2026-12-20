@@ -511,3 +511,198 @@ func TestPersonalTargets_NullParentRefused(t *testing.T) {
 	f.refused(t, "update_personal_target", fmt.Sprintf(`{"reason":"r","target_id":%d,"parent_id":null}`, a), "null is not accepted")
 	f.refused(t, "update_personal_target", fmt.Sprintf(`{"reason":"r","target_id":%d,"text":"B","parent_id":null}`, a), "null is not accepted")
 }
+
+// TestAgent05_CreatePersonalTargetsReclaimDoesNotDuplicate: an apply whose
+// transaction committed but whose row stayed `executing` (the process died)
+// and is then reclaimed (`actions apply --force`: failed, then Apply again)
+// creates nothing twice and moves nothing twice — Execute returns the
+// first apply's ids, and a move the owner made since stays.
+func TestAgent05_CreatePersonalTargetsReclaimDoesNotDuplicate(t *testing.T) {
+	f := newPersonalFixture(t)
+	a := f.target(t, "A", "todo", 0)
+	b := f.target(t, "B", "todo", 0)
+	elsewhere := f.target(t, "Elsewhere", "todo", 0)
+	id := f.propose(t, "create_personal_targets", fmt.Sprintf(`{"reason":"r","items":[
+		{"key":"f","text":"Folder","move_ids":[%d]},
+		{"text":"Second","parent_key":"f","move_ids":[%d]}]}`, a, b))
+	ok, err := f.reg.Approve(context.Background(), id, nil)
+	require.NoError(t, err)
+	require.True(t, ok)
+	row, err := f.d.GetAgentAction(id)
+	require.NoError(t, err)
+
+	// The crashed apply: Execute committed, the row never left executing.
+	first, err := executeCreatePersonalTargets(context.Background(), f.d,
+		Call{ActionID: id, Args: json.RawMessage(row.ArgsJSON), Binding: targetsBinding()})
+	require.NoError(t, err)
+	_, err = f.d.Exec(`UPDATE agent_actions SET status = 'executing' WHERE id = ?`, id)
+	require.NoError(t, err)
+	created := first.(map[string]any)["created"].(map[string]int64)
+	folder, second := created["f"], created["1"]
+	// The owner moves b out of the new folder before the reclaim.
+	require.NoError(t, f.d.WithTx(func(tx *sql.Tx) error {
+		return f.d.MovePersonalTargetTx(tx, b, sql.NullInt64{Int64: elsewhere, Valid: true})
+	}))
+	before := f.count(t, "targets")
+
+	// The reclaim: executing → failed, then the ordinary retry.
+	reclaimed, err := f.d.TransitionAgentAction(id, []string{"executing"}, "failed", "", "reclaimed after an interrupted apply")
+	require.NoError(t, err)
+	require.True(t, reclaimed)
+	row, err = f.reg.Apply(context.Background(), id)
+	require.NoError(t, err)
+	require.Equal(t, "applied", row.Status, row.Error)
+
+	assert.Equal(t, before, f.count(t, "targets"), "no target created twice")
+	assert.Equal(t, map[string]any{"f": float64(folder), "1": float64(second)},
+		personalResult(t, row)["created"], "the first apply's ids")
+	assert.Equal(t, folder, f.parentOf(t, a))
+	assert.Equal(t, elsewhere, f.parentOf(t, b), "the owner's move since stays: nothing moved twice")
+}
+
+// Each create proposal gets a random proposal_id at propose (an agent's
+// value is overwritten), and its items' source is keyed by it, never by
+// the row id: another host's proposal whose row has this host's row id —
+// row ids are each host's own — synced its items here, and this
+// proposal's apply still creates its own.
+func TestCreatePersonalTargets_SourceIsTheProposalsOwn(t *testing.T) {
+	f := newPersonalFixture(t)
+	id := f.propose(t, "create_personal_targets", `{"reason":"r","proposal_id":"agent-chosen","items":[{"text":"Mine"}]}`)
+	proposal, _ := f.storedArgs(t, id)["proposal_id"].(string)
+	require.Len(t, proposal, 36, "Watchtower's UUID")
+	assert.NotEqual(t, "agent-chosen", proposal)
+	other := f.propose(t, "create_personal_targets", `{"reason":"r","items":[{"text":"Other"}]}`)
+	assert.NotEqual(t, proposal, f.storedArgs(t, other)["proposal_id"], "one per proposal")
+
+	// Another host's proposal with the same row id: its own proposal_id.
+	_, err := f.d.Exec(`INSERT INTO targets (text, period_start, period_end, source_type, source_id) VALUES ('theirs', '2026-12-01', '2026-12-31', 'chat', ?)`,
+		db.PersonalItemSourceID("0b1c2d3e-0000-4000-8000-000000000001", 0))
+	require.NoError(t, err)
+
+	row := f.approveApply(t, id)
+	require.Equal(t, "applied", row.Status, row.Error)
+	created := personalResult(t, row)["created"].(map[string]any)
+	mine := f.get(t, int64(created["0"].(float64)))
+	assert.Equal(t, "Mine", mine.Text, "created here, not the synced row")
+	assert.Equal(t, "personal_targets:"+proposal+":0", mine.SourceID)
+}
+
+// A registry-less Execute (no action id) creates its items without an
+// action source, so two such calls never collide in the unique index.
+func TestCreatePersonalTargets_NoActionIDCreatesPlainRows(t *testing.T) {
+	f := newPersonalFixture(t)
+	args := json.RawMessage(`{"reason":"r","items":[{"text":"One"},{"text":"Two"}]}`)
+	for range 2 {
+		_, err := executeCreatePersonalTargets(context.Background(), f.d, Call{Args: args})
+		require.NoError(t, err)
+	}
+	assert.Equal(t, 4, f.count(t, "targets"))
+}
+
+// Tags and due dates are refused at propose when the card could not show
+// them as they are: a tag with a comma (the card comma-joins tags), an
+// empty or over-long tag, too many tags, a malformed due date.
+func TestPersonalTargets_TagAndDueRefusals(t *testing.T) {
+	f := newPersonalFixture(t)
+	a := f.target(t, "A", "todo", 0)
+	tooMany := make([]string, 21)
+	for i := range tooMany {
+		tooMany[i] = fmt.Sprintf("%q", fmt.Sprintf("t%d", i))
+	}
+	for _, tc := range []struct{ tags, want string }{
+		{`["a, b"]`, "has a comma"},
+		{`[""]`, "tags entry"},
+		{`["` + strings.Repeat("x", 51) + `"]`, "at most 50 characters"},
+		{`[` + strings.Join(tooMany, ",") + `]`, "at most 20 tags"},
+	} {
+		f.refused(t, "update_personal_target", fmt.Sprintf(`{"reason":"r","target_id":%d,"tags":%s}`, a, tc.tags), tc.want)
+		f.refused(t, "create_personal_targets", fmt.Sprintf(`{"reason":"r","items":[{"text":"N","tags":%s}]}`, tc.tags), tc.want)
+	}
+	for _, due := range []string{"tomorrow", "2026-13-01", "2026-12-20T25:00"} {
+		f.refused(t, "update_personal_target", fmt.Sprintf(`{"reason":"r","target_id":%d,"due":%q}`, a, due), "due must be")
+		f.refused(t, "create_personal_targets", fmt.Sprintf(`{"reason":"r","items":[{"text":"N","due":%q}]}`, due), "due must be")
+	}
+}
+
+// An intent is printed whole on the card, so it is capped at propose.
+func TestPersonalTargets_IntentCap(t *testing.T) {
+	f := newPersonalFixture(t)
+	a := f.target(t, "A", "todo", 0)
+	long := strings.Repeat("я", 1001)
+	f.refused(t, "update_personal_target", fmt.Sprintf(`{"reason":"r","target_id":%d,"intent":%q}`, a, long), "intent must be at most 1000 characters")
+	f.refused(t, "create_personal_targets", fmt.Sprintf(`{"reason":"r","items":[{"text":"N","intent":%q}]}`, long), "items[0].intent must be at most 1000")
+	f.propose(t, "update_personal_target", fmt.Sprintf(`{"reason":"r","target_id":%d,"intent":%q}`, a, long[:len(long)-len("я")]))
+	f.propose(t, "create_personal_targets", fmt.Sprintf(`{"reason":"r","items":[{"text":"N","intent":%q}]}`, long[:len(long)-len("я")]))
+}
+
+// parent_key refusals (final review m8c): an unknown key, a key of a later
+// item, both parents, a key used twice — none may fall back to nesting the
+// item under items[0] or the top level.
+func TestPersonalTargets_ParentKeyRefusals(t *testing.T) {
+	f := newPersonalFixture(t)
+	p := f.target(t, "P", "todo", 0)
+	f.refused(t, "create_personal_targets", `{"reason":"r","items":[{"key":"a","text":"A"},{"text":"B","parent_key":"nope"}]}`,
+		`items[1].parent_key "nope" names no earlier item`)
+	f.refused(t, "create_personal_targets", `{"reason":"r","items":[{"text":"A","parent_key":"b"},{"key":"b","text":"B"}]}`,
+		`items[0].parent_key "b" names no earlier item`)
+	f.refused(t, "create_personal_targets", `{"reason":"r","items":[{"key":"a","text":"A"},{"text":"B","parent_key":"a","parent_id":`+fmt.Sprint(p)+`}]}`,
+		"items[1] has both parent_id and parent_key")
+	f.refused(t, "create_personal_targets", `{"reason":"r","items":[{"key":"a","text":"A"},{"key":"a","text":"B"}]}`,
+		`items[1].key "a" is used twice`)
+	// An item naming itself is a forward key too.
+	f.refused(t, "create_personal_targets", `{"reason":"r","items":[{"key":"a","text":"A","parent_key":"a"}]}`,
+		`items[0].parent_key "a" names no earlier item`)
+}
+
+// The same target in two items' move_ids is refused (final review m8d):
+// Execute would otherwise move it twice and the card show it twice.
+func TestPersonalTargets_SameMoveIDInTwoItemsRefused(t *testing.T) {
+	f := newPersonalFixture(t)
+	a := f.target(t, "A", "todo", 0)
+	f.refused(t, "create_personal_targets",
+		fmt.Sprintf(`{"reason":"r","items":[{"text":"F","move_ids":[%d]},{"text":"G","move_ids":[%d]}]}`, a, a),
+		fmt.Sprintf("items[1].move_ids: target %d is moved twice", a))
+	f.refused(t, "create_personal_targets", fmt.Sprintf(`{"reason":"r","items":[{"text":"F","move_ids":[%d,%d]}]}`, a, a),
+		fmt.Sprintf("items[0].move_ids: target %d is moved twice", a))
+}
+
+// A stale was.parent_id (final review m8b): the owner moved the target with
+// Move to between the propose and the Approve, so the agent's move fails and
+// never undoes the owner's.
+func TestPersonalTargets_UpdateFailsWhenMovedSinceProposal(t *testing.T) {
+	f := newPersonalFixture(t)
+	a := f.target(t, "A", "todo", 0)
+	b := f.target(t, "B", "todo", 0)
+	c := f.target(t, "C", "todo", 0)
+	id := f.propose(t, "update_personal_target", fmt.Sprintf(`{"reason":"r","target_id":%d,"parent_id":%d}`, a, b))
+	assert.Equal(t, map[string]any{"parent_id": float64(0)}, f.storedArgs(t, id)["was"])
+	require.NoError(t, f.d.WithTx(func(tx *sql.Tx) error {
+		return f.d.MovePersonalTargetTx(tx, a, sql.NullInt64{Int64: c, Valid: true})
+	}))
+
+	row := f.approveApply(t, id)
+	assert.Equal(t, "failed", row.Status)
+	assert.Contains(t, row.Error, "the target changed since the proposal")
+	assert.Equal(t, c, f.parentOf(t, a), "the owner's move stays")
+}
+
+// A delete records how many Watchman chats it takes with the target (final
+// review m3), so the card can say so; the apply deletes them with it.
+func TestPersonalTargets_DeleteRecordsItsWatchmanChats(t *testing.T) {
+	f := newPersonalFixture(t)
+	p := f.target(t, "Old idea", "todo", 0)
+	plain := f.target(t, "Plain", "todo", 0)
+	for range 2 {
+		_, err := f.d.Exec(`INSERT INTO chat_conversations (title, context_type, context_id, created_at, updated_at) VALUES ('', ?, ?, 1, 1)`,
+			db.WatchmanGoalContextType, fmt.Sprint(p))
+		require.NoError(t, err)
+	}
+	id := f.propose(t, "delete_personal_target", fmt.Sprintf(`{"reason":"r","target_id":%d,"chats":0}`, p))
+	assert.Equal(t, float64(2), f.storedArgs(t, id)["chats"], "Watchtower's count, not the agent's")
+	assert.NotContains(t, f.storedArgs(t, f.propose(t, "delete_personal_target", fmt.Sprintf(`{"reason":"r","target_id":%d}`, plain))), "chats")
+
+	require.Equal(t, "applied", f.approveApply(t, id).Status)
+	var left int
+	require.NoError(t, f.d.QueryRow(`SELECT COUNT(*) FROM chat_conversations WHERE context_type = ?`, db.WatchmanGoalContextType).Scan(&left))
+	assert.Zero(t, left, "the chats went with the target")
+}

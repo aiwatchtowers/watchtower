@@ -6,7 +6,8 @@ import WatchtowerInterface
 /// "Targets · <client> · N changes" and, while two or more of them wait,
 /// **Approve all (N)**. Go decides the group (`Card.approvalGroup`: one
 /// `watchtower mcp --targets` connection); this only gathers the feed's
-/// cards of it. After a press the header says "N applied, M failed".
+/// cards of it. After a press the header says "N applied, M failed" (and
+/// how many still apply), and a card the press could not approve says why.
 package struct InboxApprovalGroupHeader: Equatable, Sendable {
     /// One open proposal of the group, in the feed's order.
     package struct Member: Equatable, Sendable {
@@ -26,15 +27,30 @@ package struct InboxApprovalGroupHeader: Equatable, Sendable {
     package struct Outcome: Equatable, Sendable {
         package let applied: Int
         package let failed: Int
+        /// Rows the answer left applying (the socket's wait cap): neither
+        /// applied nor failed yet; each card shows its own state.
+        package let applying: Int
+        /// Each failed row's reason in its own words (Go `rowError`), by
+        /// proposal id; a row refused at its decision stays pending, so this
+        /// is the only place its reason reaches the owner.
+        package let rowErrors: [Int64: String]
 
-        package init(applied: Int, failed: Int) {
+        package init(applied: Int, failed: Int, applying: Int = 0, rowErrors: [Int64: String] = [:]) {
             self.applied = applied
             self.failed = failed
+            self.applying = applying
+            self.rowErrors = rowErrors
         }
 
-        /// Go's counts; a proposal still applying counts in neither.
+        /// Go's counts, the rows still applying and the failed rows' reasons.
         package init(_ result: ActResult) {
-            self.init(applied: result.applied ?? 0, failed: result.failed ?? 0)
+            let rows = result.results ?? []
+            var errors: [Int64: String] = [:]
+            for row in rows where row.status == "failed" {
+                if let error = row.error, !error.isEmpty { errors[row.id] = error }
+            }
+            self.init(applied: result.applied ?? 0, failed: result.failed ?? 0,
+                      applying: rows.filter { $0.status == "applying" }.count, rowErrors: errors)
         }
     }
 
@@ -66,9 +82,22 @@ package struct InboxApprovalGroupHeader: Equatable, Sendable {
 
     package var approveAllLabel: String { "Approve all (\(pending.count))" }
 
-    /// "3 applied, 1 failed" after a press; nil before one.
+    /// "3 applied, 1 failed" after a press — ", 2 still applying" when the
+    /// answer came before every row was done; nil before one.
     package var outcomeLine: String? {
-        outcome.map { "\($0.applied) applied, \($0.failed) failed" }
+        outcome.map { outcome in
+            let line = "\(outcome.applied) applied, \(outcome.failed) failed"
+            return outcome.applying > 0 ? line + ", \(outcome.applying) still applying" : line
+        }
+    }
+
+    /// Why the last Approve all did not apply proposal `id` while its card
+    /// still waits on an Approve (refused at its decision: its args changed,
+    /// its target is gone); nil otherwise — a row that failed while applying
+    /// shows its own error and Retry on its card.
+    package func rowError(for id: Int64) -> String? {
+        guard members.contains(where: { $0.id == id && $0.isPending }) else { return nil }
+        return outcome?.rowErrors[id]
     }
 
     /// The `approve_all` items: every pending proposal with the digest its card drew.

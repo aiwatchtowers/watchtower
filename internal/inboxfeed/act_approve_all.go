@@ -72,8 +72,10 @@ func (a actor) approveAll(ctx context.Context, reg *tools.Registry, target int64
 
 // approveAllRows reads and checks the request's items: at least one, no id
 // twice, each with its digest, the act's target among them, every row there
-// and every one of the same agent's group. Answers each id's digest and the
-// rows oldest proposed first (created_at, then id).
+// and every one of the same agent's group (tools.TargetsGroupRow: the
+// targets surface and its three tools, never another row under the
+// context). Answers each id's digest and the rows oldest proposed first
+// (created_at, then id).
 func (a actor) approveAllRows(target int64) (map[int64]string, []*db.AgentAction, error) {
 	items := a.req.Params.Items
 	if len(items) == 0 {
@@ -105,7 +107,7 @@ func (a actor) approveAllRows(target int64) (map[int64]string, []*db.AgentAction
 	}
 	key := ""
 	for _, row := range rows {
-		if row.ContextType != tools.TargetsContextType || row.ContextID == "" {
+		if !tools.TargetsGroupRow(row.Surface, row.Tool, row.ContextType, row.ContextID) {
 			return nil, nil, a.refuse(api.CodeUnsupported, reasonUnsupported)
 		}
 		if key == "" {

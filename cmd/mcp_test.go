@@ -293,6 +293,21 @@ func TestMCPChatMode_RefusesAutomationRunContext(t *testing.T) {
 	require.NoError(t, err, "an ordinary chat context still starts")
 }
 
+// Only `mcp --targets` binds the mcp_targets context: a chat-mode server
+// started with it is refused, so a chat's write proposals never join one
+// agent's Approve all group (AGENT-08).
+func TestAgent08_MCPChatModeRefusesTargetsContext(t *testing.T) {
+	resetMCPFlags(t)
+	ctxType, ctxID, surface := mcpFlagContextType, mcpFlagContextID, mcpFlagSurface
+	t.Cleanup(func() { mcpFlagContextType, mcpFlagContextID, mcpFlagSurface = ctxType, ctxID, surface })
+	database := openMCPTestDB(t)
+	mcpFlagChat, mcpFlagSurface = true, "main"
+	mcpFlagContextType = tools.TargetsContextType
+	mcpFlagContextID = "11111111-2222-3333-4444-555555555555"
+	_, err := mcpModeOptions(&config.Config{ActiveWorkspace: "test-ws"}, database, "t1", nil)
+	require.ErrorContains(t, err, "reserved for `watchtower mcp --targets`")
+}
+
 // resetMCPChatBindingFlags restores the chat binding flags a test parses.
 func resetMCPChatBindingFlags(t *testing.T) {
 	t.Helper()

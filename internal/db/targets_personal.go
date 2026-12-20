@@ -2,7 +2,9 @@ package db
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
+	"strconv"
 )
 
 // The transaction-scoped writes of the personal target tools
@@ -17,6 +19,64 @@ func (db *DB) GetTargetByIDTx(tx *sql.Tx, id int64) (*Target, error) {
 		return nil, fmt.Errorf("getting target %d: %w", id, err)
 	}
 	return t, nil
+}
+
+// PersonalItemSourcePrefix starts the source_id (source_type 'chat') of a
+// create_personal_targets item. It is outside "action:" on purpose: the hub
+// journal remaps "action:<id>" sources and an older build refuses any tail
+// it does not know as a malformed batch, while it ships this one as plain
+// text.
+const PersonalItemSourcePrefix = "personal_targets:"
+
+// PersonalItemSourceID is the source_id of item i of the
+// create_personal_targets proposal proposalID (the random UUID its stored
+// args carry): "personal_targets:<proposalID>:<i>". The args ship unchanged
+// to every host and the UUID is made once at propose, so the source names
+// one proposal's item on any host — unlike a row id, which each host gives
+// its own. proposalID must be non-empty.
+func PersonalItemSourceID(proposalID string, i int) string {
+	return PersonalItemSourcePrefix + proposalID + ":" + strconv.Itoa(i)
+}
+
+// PersonalItemsForProposalTx reads, inside tx, the targets proposal
+// proposalID already created among its first n items (PersonalItemSourceID),
+// by item index; empty when it created none — a reclaimed apply whose first
+// run committed finds them all, as that run wrote them in one transaction.
+// The caller's write transaction (BEGIN IMMEDIATE) and Apply's executing
+// claim keep two applies from both missing them.
+func (db *DB) PersonalItemsForProposalTx(tx *sql.Tx, proposalID string, n int) (map[int]int64, error) {
+	out := map[int]int64{}
+	if proposalID == "" || n <= 0 {
+		return out, nil
+	}
+	sources := make([]string, n)
+	index := make(map[string]int, n)
+	for i := range n {
+		src := PersonalItemSourceID(proposalID, i)
+		sources[i], index[src] = src, i
+	}
+	list, err := json.Marshal(sources)
+	if err != nil {
+		return nil, fmt.Errorf("reading the targets of proposal %s: %w", proposalID, err)
+	}
+	rows, err := tx.Query(`SELECT id, source_id FROM targets WHERE source_type = 'chat'
+		AND source_id IN (SELECT value FROM json_each(?))`, string(list))
+	if err != nil {
+		return nil, fmt.Errorf("reading the targets of proposal %s: %w", proposalID, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var src string
+		if err := rows.Scan(&id, &src); err != nil {
+			return nil, fmt.Errorf("reading the targets of proposal %s: %w", proposalID, err)
+		}
+		out[index[src]] = id
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading the targets of proposal %s: %w", proposalID, err)
+	}
+	return out, nil
 }
 
 // CreatePersonalTargetTx inserts t as a personal target (its WorkbenchID is
@@ -106,6 +166,19 @@ func targetChildIDs(q interface {
 		return nil, fmt.Errorf("reading target %d's sub-targets: %w", id, err)
 	}
 	return ids, nil
+}
+
+// TargetWatchmanChatCount is the number of Watchman chats of target id —
+// the chats a delete of the target takes with it (trigger
+// targets_watchman_chat_ad).
+func (db *DB) TargetWatchmanChatCount(id int64) (int, error) {
+	var n int
+	err := db.QueryRow(`SELECT COUNT(*) FROM chat_conversations WHERE context_type = ? AND context_id = CAST(? AS TEXT)`,
+		WatchmanGoalContextType, id).Scan(&n)
+	if err != nil {
+		return 0, fmt.Errorf("counting target %d's Watchman chats: %w", id, err)
+	}
+	return n, nil
 }
 
 // DeleteTargetTx is DeleteTargetChats inside the caller's transaction: it

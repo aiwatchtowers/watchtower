@@ -51,7 +51,7 @@ Every tool takes a one-sentence `reason`, shown on the card.
 
 **Validate** (at propose, read-only): every id exists and is a personal target (`project_id IS NULL`); enums; text ≤ 200 runes; a move never puts a target under itself or its own descendant (`checkParentCycle`). Failure = a `ValidationError`, no row.
 
-**Execute** (after Approve): one write transaction; existence and cycles are re-checked against the live rows, because the tree may have changed since the proposal (an earlier card of the same pile may have applied). Parent progress is recomputed for every old and new parent, as `db.UpdateTarget` does today (needs a Tx variant reusing `checkParentCycle`). Status writes go through `UpdateTargetStatusAsTx` with actor `agent`. `create_personal_targets` returns the created ids by key.
+**Execute** (after Approve): one write transaction; existence and cycles are re-checked against the live rows, because the tree may have changed since the proposal (an earlier card of the same pile may have applied). Parent progress is recomputed for every old and new parent, as `db.UpdateTarget` does today (needs a Tx variant reusing `checkParentCycle`). Status writes go through `UpdateTargetStatusAsTx` with actor `agent`. `create_personal_targets` returns the created ids by key. `NormalizeBound` stores a random `proposal_id` (UUID; display never shows it) and each created item carries `source_id` `personal_targets:<proposal_id>:<index>` (read back in the apply's write transaction; outside `action:`, which the hub journal remaps), so a reclaimed apply (`actions apply --force` after a commit whose process died) answers the first apply's ids and creates or moves nothing again (AGENT-05).
 
 `--targets` also mounts the read tool `get_action`, so the agent can see whether its proposals were approved and read the created ids before the next step.
 
@@ -106,7 +106,7 @@ The write is a new tower screen command `targets.move {id, parent_id|null}` next
 
 ### CLI
 
-`watchtower targets update <id> --parent N` (`0` = top level), cycle-checked, refused for a workbench target.
+`watchtower targets update <id> --parent N` (`0` = top level), cycle-checked, in one transaction (a failure changes nothing). For a personal target it moves through the personal path only (`MovePersonalTargetTx`: a workbench parent is refused). A workbench target keeps the CLI's existing within-board move (PROJ-09's board checks; controller ruling on Task 1, so no inventory contract changes): it is never moved through the personal path, and a personal parent is refused for it. Do not "fix" this back to refusing workbench targets outright without an owner ask.
 
 ## Acceptance and tests
 
@@ -127,7 +127,7 @@ The write is a new tower screen command `targets.move {id, parent_id|null}` next
 | Approve all applies in proposal order, failure handling as decided, owner-only (AGENT-07 refusal under agent markers) | `inbox.act` tests + `inbox_writes.json` cases |
 | Move to refuses a cycle, recomputes progress | `targets.move` cases in `screen_writes.json` (Go + Mac fake replay) |
 | Move to sheet lists no self/descendants, filters by search | Swift unit test on the sheet's model |
-| `targets update --parent` moves, `0` to top, refuses cycle and workbench ids | `cmd/targets_test.go` |
+| `targets update --parent` moves, `0` to top, refuses a cycle; a personal target never goes under a workbench one, and a workbench target moves only within its own board | `cmd/targets_test.go` (`TestTargetsUpdate_ParentWorkbenchMovesWithinItsBoard`) |
 
 ## Contracts
 

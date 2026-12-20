@@ -412,8 +412,7 @@ public enum ActionSummaryLines {
         func changed(_ key: String) -> (value: Any, old: Any?)? {
             guard let value = args[key] else { return nil }
             guard let old = was[key] else { return (value, nil) }
-            let same = (ChatAgentAction.stringValue(value) ?? "") == (ChatAgentAction.stringValue(old) ?? "")
-            if same { return nil }
+            if sameFieldValue(value, old) { return nil }
             return (value: value, old: old)
         }
         let target = name(args["target_id"])
@@ -438,9 +437,26 @@ public enum ActionSummaryLines {
         return "Change \(target): " + (changes.isEmpty ? "no change" : changes.joined(separator: "; "))
     }
 
-    /// `Delete #15 Old idea — its 2 sub-targets (#16, #17) move to the top level`, from the children Go recorded.
+    /// Whether a field's new and old values are one (Go `sameFieldValue`): two lists element by element (so
+    /// ["a","b"] and ["a, b"] differ, though both read "a, b"), anything else by its text.
+    private static func sameFieldValue(_ value: Any, _ old: Any) -> Bool {
+        let newList = value as? [Any], oldList = old as? [Any]
+        if newList != nil || oldList != nil {
+            guard let newList, let oldList, newList.count == oldList.count else { return false }
+            return zip(newList, oldList).allSatisfy { sameFieldValue($0, $1) }
+        }
+        return (ChatAgentAction.stringValue(value) ?? "") == (ChatAgentAction.stringValue(old) ?? "")
+    }
+
+    /// `Delete #15 Old idea and its 2 Watchman chats — its 2 sub-targets (#16, #17) move to the top level`, from the
+    /// chats and children Go recorded.
     private static func deleteTargetLine(_ args: [String: Any], name: (Any?) -> String) -> String {
-        let line = "Delete " + name(args["target_id"])
+        var line = "Delete " + name(args["target_id"])
+        switch ChatAgentAction.stringValue(args["chats"]) ?? "" {
+        case "", "0": break
+        case "1": line += " and its Watchman chat"
+        case let count: line += " and its \(count) Watchman chats"
+        }
         let children = (args["children"] as? [Any] ?? []).map { "#" + (ChatAgentAction.stringValue($0) ?? "") }
         switch children.count {
         case 0: return line

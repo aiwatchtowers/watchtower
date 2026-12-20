@@ -2,6 +2,7 @@ package inboxfeed
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"strconv"
@@ -26,9 +27,13 @@ func approveAllArgs(text string) string {
 }
 
 // approveAllRig seeds conn-a's proposals #1..#3 (created #3, #1, #2 — not in
-// id order), conn-a's newer #4 the press does not name, conn-b's #5 and a
-// plain proposal #6; texts are the rows' own names. The tool records the
-// order it ran in and fails on "boom".
+// id order), conn-a's newer #4 the press does not name, conn-b's #5, a
+// plain proposal #6, and two rows under conn-a's context that are no
+// group's: #7 on the main surface, #8 of another tool (AGENT-08); texts are
+// the rows' own names. The rig's tool is registered under
+// update_personal_target's name (a group admits only the three
+// personal-target tools); it records the order it ran in and fails on
+// "boom".
 type approveAllRig struct {
 	d   *db.DB
 	reg *tools.Registry
@@ -44,9 +49,12 @@ func newApproveAllRig(t *testing.T, texts map[int64]string) *approveAllRig {
 		}
 		return def
 	}
+	rowOf := func(id int64, tool, surface, ctxType, ctxID, created string) string {
+		return `(` + itoa(id) + `, '` + tool + `', '` + approveAllArgs(text(id, "t"+itoa(id))) + `', 'r', 'pending', '` +
+			surface + `', '` + ctxType + `', '` + ctxID + `', '` + created + `')`
+	}
 	row := func(id int64, ctxType, ctxID, created string) string {
-		return `(` + itoa(id) + `, 'fake', '` + approveAllArgs(text(id, "t"+itoa(id))) + `', 'r', 'pending', 'targets', '` +
-			ctxType + `', '` + ctxID + `', '` + created + `')`
+		return rowOf(id, approveAllTool, "targets", ctxType, ctxID, created)
 	}
 	d := seeded(t, []string{`INSERT INTO agent_actions (id, tool, args_json, reason, status, surface, context_type, context_id, created_at) VALUES ` +
 		strings.Join([]string{
@@ -56,6 +64,8 @@ func newApproveAllRig(t *testing.T, texts map[int64]string) *approveAllRig {
 			row(4, "mcp_targets", "conn-a", "2026-11-16T09:03:00Z"),
 			row(5, "mcp_targets", "conn-b", "2026-11-16T09:04:00Z"),
 			row(6, "", "", "2026-11-16T09:05:00Z"),
+			rowOf(7, approveAllTool, "main", "mcp_targets", "conn-a", "2026-11-16T09:06:00Z"),
+			rowOf(8, "create_target", "targets", "mcp_targets", "conn-a", "2026-11-16T09:07:00Z"),
 		}, ", ")})
 	r := &approveAllRig{d: d, reg: tools.New(d)}
 	schema, err := jsonschema.For[map[string]any](nil)
@@ -63,7 +73,7 @@ func newApproveAllRig(t *testing.T, texts map[int64]string) *approveAllRig {
 		t.Fatal(err)
 	}
 	if err := r.reg.Register(&tools.Tool{
-		Name: "fake", Description: "test tool", InputSchema: schema, Access: tools.AccessWrite,
+		Name: approveAllTool, Description: "test tool", InputSchema: schema, Access: tools.AccessWrite,
 		Validate: func(context.Context, *db.DB, json.RawMessage) error { return nil },
 		Execute: func(_ context.Context, _ *db.DB, c tools.Call) (any, error) {
 			var a fakeArgs
@@ -84,6 +94,9 @@ func newApproveAllRig(t *testing.T, texts map[int64]string) *approveAllRig {
 	}
 	return r
 }
+
+// approveAllTool is the rig's tool name: one of a group's three tools.
+const approveAllTool = "update_personal_target"
 
 func itoa(id int64) string { return strconv.FormatInt(id, 10) }
 
@@ -224,6 +237,10 @@ func TestInboxAct_ApproveAllRefusals(t *testing.T) {
 			items[1].ArgsSHA256 = ""
 			return items
 		}, api.CodeChanged},
+		// AGENT-08: a row that only claims the group's context — another
+		// surface, another tool — is no group's row.
+		{"main_surface_under_the_key", "a1", func(r *approveAllRig) []api.ApproveAllItem { return r.items(t, 1, 7) }, api.CodeUnsupported},
+		{"other_tool_under_the_key", "a1", func(r *approveAllRig) []api.ApproveAllItem { return r.items(t, 1, 8) }, api.CodeUnsupported},
 		{"duplicate", "a1", func(r *approveAllRig) []api.ApproveAllItem { return r.items(t, 1, 1) }, api.CodeUnsupported},
 		{"missing_row", "a1", func(r *approveAllRig) []api.ApproveAllItem {
 			return append(r.items(t, 1), api.ApproveAllItem{ID: 99, ArgsSHA256: "x"})
@@ -236,7 +253,7 @@ func TestInboxAct_ApproveAllRefusals(t *testing.T) {
 			if resp.Status != api.StatusRefused || resp.Refusal.Code != tc.code {
 				t.Fatalf("got %s %+v, want refused %s", resp.Status, resp.Refusal, tc.code)
 			}
-			if got := r.statuses(t, 1, 2, 3, 4, 5, 6); strings.Count(strings.Join(got, ","), "pending") != 6 {
+			if got := r.statuses(t, 1, 2, 3, 4, 5, 6, 7, 8); strings.Count(strings.Join(got, ","), "pending") != 8 {
 				t.Errorf("rows %v after a refusal, want every one pending", got)
 			}
 			if len(r.ran) != 0 {
@@ -313,4 +330,104 @@ func TestInboxAct_ApproveAllWaitIsCappedOnce(t *testing.T) {
 			t.Errorf("rows %v, want every one applied after the pass", got)
 		}
 	})
+}
+
+// TestInboxAct_ApproveAllOverDecidedRows (final review m8a): rows decided
+// before the press — one applied (by a single approve elsewhere), one
+// rejected — are never run again: the applied one answers applied as it
+// is, the rejected one failed with its own sentence, and only the pending
+// row runs.
+func TestInboxAct_ApproveAllOverDecidedRows(t *testing.T) {
+	r := newApproveAllRig(t, nil)
+	if _, err := r.d.Exec(`UPDATE agent_actions SET status = 'applied' WHERE id = 1`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.d.Exec(`UPDATE agent_actions SET status = 'rejected' WHERE id = 2`); err != nil {
+		t.Fatal(err)
+	}
+	tw := actTower(r.d, actNow, ActDeps{Registry: r.reg})
+	res := actResult(t, callAct(t, tw, approveAllParams(t, "a3", r.items(t, 1, 2, 3)), socket))
+	if got := strings.Join(r.ran, ","); got != "t3" {
+		t.Errorf("ran %s, want only the pending #3", got)
+	}
+	want := []api.ApproveAllResult{
+		{ID: 3, Status: "applied"},
+		{ID: 1, Status: "applied"},
+		{ID: 2, Status: "failed", Error: "This card changed — look again."},
+	}
+	if res.Applied != 2 || res.Failed != 1 || !equalResults(res.Results, want) {
+		t.Errorf("result %+v, want %+v (2 applied, 1 failed)", res, want)
+	}
+	if got := r.statuses(t, 1, 2, 3); strings.Join(got, ",") != "applied,rejected,applied" {
+		t.Errorf("rows %v, want the decided rows as they were", got)
+	}
+}
+
+// TestInboxAct_ApproveAllWithThePersonalTargetTools (final review m8e): one
+// agent's three real proposals — a folder created with a move, a rename, a
+// delete whose sub-targets changed since — go through approve_all in the
+// order proposed: the first two apply, the delete fails with the tool's
+// own apply-time sentence and deletes nothing.
+func TestInboxAct_ApproveAllWithThePersonalTargetTools(t *testing.T) {
+	d := seeded(t, nil)
+	reg := tools.New(d)
+	for _, tool := range []*tools.Tool{tools.NewCreatePersonalTargets(), tools.NewUpdatePersonalTarget(), tools.NewDeletePersonalTarget()} {
+		if err := reg.Register(tool); err != nil {
+			t.Fatal(err)
+		}
+	}
+	target := func(text string, parent int64) int64 {
+		t.Helper()
+		id, err := d.CreateTarget(db.Target{Text: text, Status: "todo", Priority: "medium", Ownership: "mine",
+			SourceType: "manual", ParentID: sql.NullInt64{Int64: parent, Valid: parent != 0}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	offer, loop, old := target("Offer letter", 0), target("Interview loop", 0), target("Old idea", 0)
+	target("Child", old)
+	binding := tools.Binding{Surface: tools.TargetsSurface, ContextType: tools.TargetsContextType, ContextID: "conn-a", ClientName: "Claude Code"}
+	propose := func(tool, args string) int64 {
+		t.Helper()
+		rc, err := reg.Propose(context.Background(), tool, json.RawMessage(args), binding)
+		if err != nil || rc.Status != "pending" {
+			t.Fatalf("propose %s: %+v %v", tool, rc, err)
+		}
+		return rc.ActionID
+	}
+	create := propose("create_personal_targets", `{"reason":"r","items":[{"key":"h","text":"Hiring","move_ids":[`+itoa(offer)+`]}]}`)
+	rename := propose("update_personal_target", `{"reason":"r","target_id":`+itoa(loop)+`,"text":"Interview loop v2"}`)
+	del := propose("delete_personal_target", `{"reason":"r","target_id":`+itoa(old)+`}`)
+	target("Late child", old)
+
+	items := make([]api.ApproveAllItem, 0, 3)
+	for _, id := range []int64{create, rename, del} {
+		row, err := d.GetAgentAction(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		items = append(items, api.ApproveAllItem{ID: id, ArgsSHA256: tools.ArgsSHA256(row.ArgsJSON)})
+	}
+	tw := actTower(d, actNow, ActDeps{Registry: reg})
+	res := actResult(t, callAct(t, tw, approveAllParams(t, "a"+itoa(create), items), socket))
+	if res.Applied != 2 || res.Failed != 1 || len(res.Results) != 3 {
+		t.Fatalf("result %+v, want 2 applied, 1 failed", res)
+	}
+	if r := res.Results[2]; r.ID != del || r.Status != "failed" ||
+		!strings.Contains(r.Error, "the target's sub-targets changed since the proposal") {
+		t.Errorf("delete result %+v, want failed with the tool's sentence", r)
+	}
+	if got := strings.Join([]string{actionStatusOf(t, d, create), actionStatusOf(t, d, rename), actionStatusOf(t, d, del)}, ","); got != "applied,applied,failed" {
+		t.Errorf("rows %s", got)
+	}
+	if got, err := d.GetTargetByID(int(loop)); err != nil || got.Text != "Interview loop v2" {
+		t.Errorf("renamed target %+v %v", got, err)
+	}
+	if got, err := d.GetTargetByID(int(offer)); err != nil || !got.ParentID.Valid {
+		t.Errorf("moved target %+v %v, want under the new folder", got, err)
+	}
+	if _, err := d.GetTargetByID(int(old)); err != nil {
+		t.Errorf("the delete that failed removed its target: %v", err)
+	}
 }

@@ -290,7 +290,8 @@ func TestFeed_PlaceholderBriefTodayAcrossAMidnightDSTJump(t *testing.T) {
 
 // approvalGroupSeed: two `mcp --targets` connections (conn-a with three
 // open proposals, one of them failed, and a settled one; conn-b with one),
-// and a proposal of another context.
+// a proposal of another context, and two rows that only claim conn-a's
+// context (a main-surface one, one of another tool).
 var approvalGroupSeed = []string{
 	`INSERT INTO agent_actions (id, tool, args_json, reason, status, surface, context_type, context_id, created_at) VALUES
 		(1, 'update_personal_target', '{"target_id":12,"client":"Claude Code"}', 'r', 'pending', 'targets', 'mcp_targets', 'conn-a', '2026-11-16T08:00:00Z'),
@@ -299,7 +300,9 @@ var approvalGroupSeed = []string{
 		(4, 'update_personal_target', '{"target_id":15,"client":"Claude Code"}', 'r', 'approved', 'targets', 'mcp_targets', 'conn-a', '2026-11-16T08:03:00Z'),
 		(5, 'update_personal_target', '{"target_id":16,"client":"Codex"}', 'r', 'pending', 'targets', 'mcp_targets', 'conn-b', '2026-11-16T08:04:00Z'),
 		(6, 'update_personal_target', '{"target_id":17}', 'r', 'pending', 'targets', 'mcp_targets', 'conn-c', '2026-11-16T08:05:00Z'),
-		(7, 'create_target', '{"text":"Fix"}', 'r', 'pending', '', '', '', '2026-11-16T08:06:00Z')`,
+		(7, 'create_target', '{"text":"Fix"}', 'r', 'pending', '', '', '', '2026-11-16T08:06:00Z'),
+		(8, 'update_personal_target', '{"target_id":18,"client":"Claude Code"}', 'r', 'pending', 'main', 'mcp_targets', 'conn-a', '2026-11-16T08:07:00Z'),
+		(9, 'create_target', '{"text":"Fix","client":"Claude Code"}', 'r', 'pending', 'targets', 'mcp_targets', 'conn-a', '2026-11-16T08:08:00Z')`,
 }
 
 // TestFeed_ApprovalGroupIsOneAgentsOpenProposals (personal target
@@ -323,6 +326,9 @@ func TestFeed_ApprovalGroupIsOneAgentsOpenProposals(t *testing.T) {
 		"a5": {Key: "conn-b", Client: "Codex"},
 		"a6": {Key: "conn-c", Client: ""},
 		"a7": nil,
+		// AGENT-08: another surface or another tool under conn-a's
+		// context is no group's row.
+		"a8": nil, "a9": nil,
 	} {
 		g, ok := got[id]
 		if !ok {

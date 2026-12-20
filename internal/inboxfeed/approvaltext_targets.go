@@ -116,9 +116,7 @@ func updateTargetLine(args map[string]any, name func(any) string) string {
 		v, ok = args[key]
 		old, hasOld = was[key]
 		if ok && hasOld {
-			newText, _ := stringValue(v)
-			oldText, _ := stringValue(old)
-			ok = newText != oldText
+			ok = !sameFieldValue(v, old)
 		}
 		return v, old, hasOld, ok
 	}
@@ -165,10 +163,38 @@ func updateTargetLine(args map[string]any, name func(any) string) string {
 	return "Change " + target + ": no change"
 }
 
-// deleteTargetLine: `Delete #15 Old idea — its 2 sub-targets (#16, #17)
-// move to the top level`, from the children NormalizeBound recorded.
+// sameFieldValue reports whether a field's new and old values are one: two
+// lists element by element (so ["a","b"] and ["a, b"] differ, though both
+// read "a, b"), anything else by its text.
+func sameFieldValue(v, old any) bool {
+	nl, newIsList := v.([]any)
+	ol, oldIsList := old.([]any)
+	if newIsList || oldIsList {
+		if !newIsList || !oldIsList || len(nl) != len(ol) {
+			return false
+		}
+		for i := range nl {
+			if !sameFieldValue(nl[i], ol[i]) {
+				return false
+			}
+		}
+		return true
+	}
+	a, _ := stringValue(v)
+	b, _ := stringValue(old)
+	return a == b
+}
+
+// deleteTargetLine: `Delete #15 Old idea and its 2 Watchman chats — its 2
+// sub-targets (#16, #17) move to the top level`, from the chats and
+// children NormalizeBound recorded.
 func deleteTargetLine(args map[string]any, name func(any) string) string {
 	line := "Delete " + name(args["target_id"])
+	if n, _ := stringValue(args["chats"]); n == "1" {
+		line += " and its Watchman chat"
+	} else if n != "" && n != "0" {
+		line += " and its " + n + " Watchman chats"
+	}
 	children, _ := args["children"].([]any)
 	if len(children) == 0 {
 		return line

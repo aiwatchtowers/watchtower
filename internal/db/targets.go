@@ -155,9 +155,10 @@ func updateTargetTextOn(q targetsQuerier, id int, text, intent string) error {
 // UpdateTarget updates all mutable fields of an existing target.
 // It captures the old parent_id before the update, recomputes progress
 // (mirroring UpdateTargetStatus semantics for leaf targets), and propagates
-// progress to both old and new parents when parent_id changes.
+// progress to both old and new parents when parent_id changes — all in one
+// transaction, so a failed rollup leaves the row as it was.
 func (db *DB) UpdateTarget(t Target) error {
-	return updateTargetOn(db, t)
+	return db.WithTx(func(tx *sql.Tx) error { return updateTargetOn(tx, t) })
 }
 
 // UpdateTargetTx is UpdateTarget inside tx, for a caller that pairs it with
@@ -181,9 +182,8 @@ func updateTargetOn(q targetsQuerier, t Target) error {
 		return fmt.Errorf("loading target %d's parent: %w", t.ID, err)
 	}
 	// Only a parent change is checked, so a row already in a cycle can still
-	// be edited. Through UpdateTarget it is checked before the write, outside a
-	// transaction: best-effort against a concurrent move (MoveWorkbenchTargetTx
-	// and UpdateTargetTx check in their tx).
+	// be edited; the check runs in the write transaction, so a concurrent
+	// move cannot slip between it and the write.
 	if t.ParentID.Valid && t.ParentID != oldParentID {
 		if err := checkParentCycle(q, int64(t.ID), t.ParentID); err != nil {
 			return err
@@ -210,18 +210,26 @@ func updateTargetOn(q targetsQuerier, t Target) error {
 		return fmt.Errorf("updating target %d: %w", t.ID, err)
 	}
 
-	// Update own progress when it has no non-dismissed children (leaf semantics).
-	_, _ = q.Exec(`UPDATE targets SET progress = ? WHERE id = ? AND
+	// Update own progress when it has no non-dismissed children (leaf
+	// semantics). Every rollup error fails the update: the caller's
+	// transaction then leaves the row as it was, never stale progress.
+	if _, err := q.Exec(`UPDATE targets SET progress = ? WHERE id = ? AND
 		NOT EXISTS (SELECT 1 FROM targets c WHERE c.parent_id = targets.id AND c.status != 'dismissed')`,
-		progress, t.ID)
+		progress, t.ID); err != nil {
+		return fmt.Errorf("updating target %d progress: %w", t.ID, err)
+	}
 
 	// Propagate progress to parent(s). Always recompute new parent.
 	if t.ParentID.Valid {
-		_ = recomputeParentProgressOn(q, t.ParentID.Int64)
+		if err := recomputeParentProgressOn(q, t.ParentID.Int64); err != nil {
+			return fmt.Errorf("recomputing target %d's parent progress: %w", t.ID, err)
+		}
 	}
 	// If parent changed, also recompute old parent (so its average no longer includes this target).
 	if oldParentID.Valid && oldParentID.Int64 != t.ParentID.Int64 {
-		_ = recomputeParentProgressOn(q, oldParentID.Int64)
+		if err := recomputeParentProgressOn(q, oldParentID.Int64); err != nil {
+			return fmt.Errorf("recomputing target %d's old parent progress: %w", t.ID, err)
+		}
 	}
 	return nil
 }

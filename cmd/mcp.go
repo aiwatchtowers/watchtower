@@ -472,6 +472,11 @@ func mcpChatBinding(turn string, turnFunc func() string) (tools.Binding, error) 
 		// a chat must not record rows that read as a run's proposals.
 		return tools.Binding{}, fmt.Errorf("--context-type %s is reserved for automation runs", tools.AutomationContextType)
 	}
+	if mcpFlagContextType == tools.TargetsContextType {
+		// Only `mcp --targets` binds it (mcpTargetsBinding): a chat's rows
+		// under it would read as one agent's Approve all group (AGENT-08).
+		return tools.Binding{}, fmt.Errorf("--context-type %s is reserved for `watchtower mcp --targets`", tools.TargetsContextType)
+	}
 	b := tools.Binding{
 		Surface: mcpFlagSurface, ConversationID: mcpFlagConversation, TurnID: turn, TurnIDFunc: turnFunc,
 		ContextType: mcpFlagContextType, ContextID: mcpFlagContextID, ChatProjectID: mcpFlagChatProject,

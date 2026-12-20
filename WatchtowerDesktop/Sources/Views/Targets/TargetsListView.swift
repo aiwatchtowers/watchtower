@@ -485,7 +485,10 @@ struct TargetsListView: View {
             }
         }
         Button("Move to…") {
-            moving = TargetMovePickerModel(moving: target.id, candidates: vm.moveCandidates())
+            // A failed read opens no sheet: its banner says why.
+            if let candidates = vm.moveCandidates() {
+                moving = TargetMovePickerModel(moving: target.id, candidates: candidates)
+            }
         }
         if target.parentId != nil {
             Button("Move to Top Level") { Task { await vm.move(target.id, under: nil) } }

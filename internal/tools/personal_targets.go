@@ -42,7 +42,23 @@ const (
 	maxClientNameRunes    = 40
 	maxPersonalTargetTags = 20
 	maxPersonalTagRunes   = 50
+	// maxPersonalIntentRunes caps an intent, which the card prints whole.
+	maxPersonalIntentRunes = 1000
 )
+
+// personalTargetToolNames are the three write tools of TargetsSurface.
+var personalTargetToolNames = []string{"create_personal_targets", "update_personal_target", "delete_personal_target"}
+
+// TargetsGroupRow reports whether an agent_actions row belongs to one
+// `watchtower mcp --targets` connection's Approve all group (AGENT-08): the
+// targets surface, one of its three personal-target tools and the
+// connection's context. A row that only claims the context — `mcp --chat`
+// refuses it, a hand-written row is still possible — is in no group, so
+// Approve all never applies another tool.
+func TargetsGroupRow(surface, tool, contextType, contextID string) bool {
+	return surface == TargetsSurface && contextType == TargetsContextType && contextID != "" &&
+		slices.Contains(personalTargetToolNames, tool)
+}
 
 // agentTargetStatuses are the statuses an agent may set: never in_review
 // (workbench only) and never snoozed (the owner's own gesture, ask #1311).
@@ -59,7 +75,7 @@ const (
 type personalTargetItem struct {
 	Key       string   `json:"key,omitempty" jsonschema:"a short handle for this item, unique in the call, so a later item can name it as parent_key; not a plain number (an item without a key is named by its 0-based index in the result)"`
 	Text      string   `json:"text" jsonschema:"the target title, imperative, at most 200 characters"`
-	Intent    string   `json:"intent,omitempty" jsonschema:"why it matters / what done means"`
+	Intent    string   `json:"intent,omitempty" jsonschema:"why it matters / what done means, at most 1000 characters"`
 	Priority  string   `json:"priority,omitempty" jsonschema:"high | medium | low; default medium"`
 	Tags      []string `json:"tags,omitempty" jsonschema:"tags (at most 20, each at most 50 characters)"`
 	Due       string   `json:"due,omitempty" jsonschema:"owner-local time (YYYY-MM-DD or YYYY-MM-DDTHH:MM); converted to UTC on save"`
@@ -69,18 +85,23 @@ type personalTargetItem struct {
 }
 
 type createPersonalTargetsArgs struct {
-	Reason string               `json:"reason" jsonschema:"one sentence: why these targets, shown to the owner"`
-	Items  []personalTargetItem `json:"items" jsonschema:"the targets to create (1 to 30), parents before their children"`
-	Titles any                  `json:"titles,omitempty" jsonschema:"set by Watchtower; any value sent is replaced"`
-	Client any                  `json:"client,omitempty" jsonschema:"set by Watchtower; any value sent is replaced"`
+	Reason     string               `json:"reason" jsonschema:"one sentence: why these targets, shown to the owner"`
+	Items      []personalTargetItem `json:"items" jsonschema:"the targets to create (1 to 30), parents before their children"`
+	Titles     any                  `json:"titles,omitempty" jsonschema:"set by Watchtower; any value sent is replaced"`
+	Client     any                  `json:"client,omitempty" jsonschema:"set by Watchtower; any value sent is replaced"`
+	ProposalID any                  `json:"proposal_id,omitempty" jsonschema:"set by Watchtower; any value sent is replaced"`
 }
 
-// storedCreatePersonalTargets is the args NormalizeBound stores.
+// storedCreatePersonalTargets is the args NormalizeBound stores. ProposalID
+// is a random UUID made at propose: the proposal's identity on every host
+// (the args ship as they are, the row id does not), keying its items'
+// source (db.PersonalItemSourceID). Not a card line.
 type storedCreatePersonalTargets struct {
-	Reason string               `json:"reason"`
-	Items  []personalTargetItem `json:"items"`
-	Titles map[string]string    `json:"titles,omitempty"`
-	Client string               `json:"client,omitempty"`
+	Reason     string               `json:"reason"`
+	Items      []personalTargetItem `json:"items"`
+	Titles     map[string]string    `json:"titles,omitempty"`
+	Client     string               `json:"client,omitempty"`
+	ProposalID string               `json:"proposal_id,omitempty"`
 }
 
 // NewCreatePersonalTargets builds create_personal_targets: up to 30 new
@@ -125,8 +146,12 @@ func NewCreatePersonalTargets() *Tool {
 					}
 				}
 			}
+			proposal, err := newUUIDv4()
+			if err != nil {
+				return nil, fmt.Errorf("making the proposal id: %w", err)
+			}
 			return json.Marshal(storedCreatePersonalTargets{Reason: a.Reason, Items: a.Items,
-				Titles: titles.orNil(), Client: clientName(b)})
+				Titles: titles.orNil(), Client: clientName(b), ProposalID: proposal})
 		},
 		Execute: executeCreatePersonalTargets,
 	}
@@ -171,6 +196,8 @@ func validatePersonalItem(i int, it personalTargetItem, earlier map[string]bool)
 		// The result names an unkeyed item by its index: a numeric key
 		// could name another item there.
 		return &ValidationError{Msg: fmt.Sprintf("%s.key %q must not be a plain number", field, it.Key)}
+	case utf8.RuneCountInString(strings.TrimSpace(it.Intent)) > maxPersonalIntentRunes:
+		return &ValidationError{Msg: fmt.Sprintf("%s.intent must be at most %d characters", field, maxPersonalIntentRunes)}
 	case it.ParentID != 0 && it.ParentKey != "":
 		return &ValidationError{Msg: field + " has both parent_id and parent_key; give one"}
 	case it.ParentID < 0:
@@ -194,8 +221,9 @@ func validatePersonalItem(i int, it personalTargetItem, earlier map[string]bool)
 	return validateEnum(field+".priority", it.Priority, db.TargetPriorities...)
 }
 
-// validateTags checks a tag list: at most 20 tags, each non-empty and at most
-// 50 characters.
+// validateTags checks a tag list: at most 20 tags, each non-empty, at most
+// 50 characters and without a comma — the card lists tags comma-joined (and
+// `targets --tags` splits on commas), so ["a, b"] would read as ["a","b"].
 func validateTags(field string, tags []string) error {
 	if len(tags) > maxPersonalTargetTags {
 		return &ValidationError{Msg: fmt.Sprintf("%s holds at most %d tags", field, maxPersonalTargetTags)}
@@ -203,6 +231,9 @@ func validateTags(field string, tags []string) error {
 	for _, tag := range tags {
 		if err := requireText(field+" entry", tag, maxPersonalTagRunes); err != nil {
 			return err
+		}
+		if strings.Contains(tag, ",") {
+			return &ValidationError{Msg: fmt.Sprintf("%s entry %q has a comma; give each tag on its own", field, tag)}
 		}
 	}
 	return nil
@@ -306,7 +337,11 @@ func (o *treeOverlay) under(node, id int64) (bool, error) {
 // executeCreatePersonalTargets inserts every item in order (a parent_key
 // resolved to the earlier item's new id), then moves every item's move_ids
 // under it, in one transaction: a failure anywhere leaves no created and no
-// moved row.
+// moved row. Each item carries its proposal's source
+// (db.PersonalItemSourceID, the stored proposal_id), and a reclaim of an apply that committed
+// before its process died (AGENT-05, `actions apply --force`) finds them
+// and answers the first apply's ids — creating nothing and moving nothing
+// again, so a move the owner made since stays.
 func executeCreatePersonalTargets(_ context.Context, d *db.DB, call Call) (any, error) {
 	var a storedCreatePersonalTargets
 	if err := json.Unmarshal(call.Args, &a); err != nil {
@@ -314,7 +349,17 @@ func executeCreatePersonalTargets(_ context.Context, d *db.DB, call Call) (any, 
 	}
 	created := map[string]int64{}
 	err := d.WithTx(func(tx *sql.Tx) error {
-		ids, err := insertPersonalItems(d, tx, a.Items)
+		done, err := d.PersonalItemsForProposalTx(tx, a.ProposalID, len(a.Items))
+		if err != nil {
+			return err
+		}
+		if len(done) > 0 {
+			for i, id := range done {
+				created[itemHandle(i, a.Items[i])] = id
+			}
+			return nil
+		}
+		ids, err := insertPersonalItems(d, tx, a.Items, a.ProposalID)
 		if err != nil {
 			return err
 		}
@@ -353,7 +398,9 @@ func itemHandle(i int, it personalTargetItem) string {
 	return strconv.Itoa(i)
 }
 
-func insertPersonalItems(d *db.DB, tx *sql.Tx, items []personalTargetItem) ([]int64, error) {
+// insertPersonalItems inserts the items in order; with a proposal id each
+// carries its source db.PersonalItemSourceID(proposalID, i), else none.
+func insertPersonalItems(d *db.DB, tx *sql.Tx, items []personalTargetItem, proposalID string) ([]int64, error) {
 	ids := make([]int64, len(items))
 	position := map[string]int{}
 	today := time.Now().UTC().Format("2006-01-02")
@@ -361,6 +408,9 @@ func insertPersonalItems(d *db.DB, tx *sql.Tx, items []personalTargetItem) ([]in
 		t, err := personalItemTarget(it, today)
 		if err != nil {
 			return nil, fmt.Errorf("items[%d]: %w", i, err)
+		}
+		if proposalID != "" {
+			t.SourceID = db.PersonalItemSourceID(proposalID, i)
 		}
 		switch {
 		case it.ParentID != 0:
@@ -441,7 +491,7 @@ type updatePersonalTargetArgs struct {
 	Reason   string    `json:"reason" jsonschema:"one sentence: why, shown to the owner"`
 	TargetID int64     `json:"target_id" jsonschema:"the personal target to change"`
 	Text     string    `json:"text,omitempty" jsonschema:"new title, at most 200 characters"`
-	Intent   string    `json:"intent,omitempty" jsonschema:"new intent"`
+	Intent   string    `json:"intent,omitempty" jsonschema:"new intent, at most 1000 characters"`
 	Priority string    `json:"priority,omitempty" jsonschema:"high | medium | low"`
 	Status   string    `json:"status,omitempty" jsonschema:"todo | in_progress | blocked | done | dismissed"`
 	Tags     *[]string `json:"tags,omitempty" jsonschema:"the new tag list; replaces the current one ([] clears it)"`
@@ -550,6 +600,8 @@ func validatePersonalUpdate(a updatePersonalTargetArgs) error {
 		return &ValidationError{Msg: "intent must not be blank"}
 	case utf8.RuneCountInString(strings.TrimSpace(a.Text)) > 200:
 		return &ValidationError{Msg: "text must be at most 200 characters"}
+	case utf8.RuneCountInString(strings.TrimSpace(a.Intent)) > maxPersonalIntentRunes:
+		return &ValidationError{Msg: fmt.Sprintf("intent must be at most %d characters", maxPersonalIntentRunes)}
 	case a.ParentID != nil && *a.ParentID < 0:
 		return &ValidationError{Msg: "parent_id must be a target id, or 0 for the top level"}
 	case a.ParentID != nil && *a.ParentID == a.TargetID:
@@ -722,28 +774,33 @@ type deletePersonalTargetArgs struct {
 	Reason   string `json:"reason" jsonschema:"one sentence: why, shown to the owner"`
 	TargetID int64  `json:"target_id" jsonschema:"the personal target to delete; its sub-targets move to the top level"`
 	Children any    `json:"children,omitempty" jsonschema:"set by Watchtower; any value sent is replaced"`
+	Chats    any    `json:"chats,omitempty" jsonschema:"set by Watchtower; any value sent is replaced"`
 	Titles   any    `json:"titles,omitempty" jsonschema:"set by Watchtower; any value sent is replaced"`
 	Client   any    `json:"client,omitempty" jsonschema:"set by Watchtower; any value sent is replaced"`
 }
 
 // storedDeletePersonalTarget is the args NormalizeBound stores; Children is
-// the target's direct sub-targets at propose.
+// the target's direct sub-targets at propose, Chats the number of its
+// Watchman chats the delete takes with it (display only: the card says so).
 type storedDeletePersonalTarget struct {
 	Reason   string            `json:"reason"`
 	TargetID int64             `json:"target_id"`
 	Children []int64           `json:"children"`
+	Chats    int               `json:"chats,omitempty"`
 	Titles   map[string]string `json:"titles,omitempty"`
 	Client   string            `json:"client,omitempty"`
 }
 
 // NewDeletePersonalTarget builds delete_personal_target: one personal target
 // deleted, its direct sub-targets moved to the top level (ON DELETE SET
-// NULL), as the Desktop's Delete does.
+// NULL), as the Desktop's Delete does; its Watchman chats go with it, which
+// the card says ("chats").
 func NewDeletePersonalTarget() *Tool {
 	return &Tool{
 		Name: "delete_personal_target",
 		Description: "Propose deleting one target of the owner's personal target list (not a workbench board). " +
-			"Its direct sub-targets move to the top level. Nothing changes until the owner approves.",
+			"Its direct sub-targets move to the top level; its Watchman chats are deleted with it. Nothing changes " +
+			"until the owner approves.",
 		InputSchema: mustSchema[deletePersonalTargetArgs]("delete_personal_target"),
 		Access:      AccessWrite,
 		AlwaysAsk:   true,
@@ -769,6 +826,10 @@ func NewDeletePersonalTarget() *Tool {
 			if err != nil {
 				return nil, err
 			}
+			chats, err := d.TargetWatchmanChatCount(a.TargetID)
+			if err != nil {
+				return nil, err
+			}
 			titles := personalTitles{idKey(a.TargetID): t.Text}
 			for _, c := range children {
 				if err := titles.add(d, c); err != nil {
@@ -776,7 +837,7 @@ func NewDeletePersonalTarget() *Tool {
 				}
 			}
 			return json.Marshal(storedDeletePersonalTarget{Reason: a.Reason, TargetID: a.TargetID,
-				Children: orEmpty(children), Titles: titles, Client: clientName(b)})
+				Children: orEmpty(children), Chats: chats, Titles: titles, Client: clientName(b)})
 		},
 		Execute: executeDeletePersonalTarget,
 	}

@@ -543,14 +543,15 @@ final class TargetsViewModel {
     }
 
     /// The Move to… sheet's targets: every personal one, closed ones too, in
-    /// the list's order. A failed read says so in `errorMessage` and offers
-    /// none.
-    func moveCandidates() -> [TargetMovePickerModel.Candidate] {
+    /// the list's order. A failed read says so in `errorMessage` and answers
+    /// nil, so the sheet does not open over the banner claiming there are no
+    /// other targets.
+    func moveCandidates() -> [TargetMovePickerModel.Candidate]? {
         do {
             return try dbManager.dbPool.read { try TargetQueries.fetchMoveCandidates($0) }
         } catch {
             errorMessage = error.localizedDescription
-            return []
+            return nil
         }
     }
 

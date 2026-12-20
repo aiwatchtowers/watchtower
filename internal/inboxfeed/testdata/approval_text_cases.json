@@ -1508,7 +1508,7 @@
   {
     "name": "personal_target_create_folder_with_moves",
     "tool": "create_personal_targets",
-    "args": "{\"reason\": \"grouping the hiring targets\", \"items\": [{\"key\": \"hiring\", \"text\": \"Hiring\", \"move_ids\": [12, 13]}], \"titles\": {\"12\": \"Offer letter\", \"13\": \"Interview loop\", \"40\": \"Hiring\"}, \"client\": \"Claude Code\"}",
+    "args": "{\"reason\": \"grouping the hiring targets\", \"items\": [{\"key\": \"hiring\", \"text\": \"Hiring\", \"move_ids\": [12, 13]}], \"titles\": {\"12\": \"Offer letter\", \"13\": \"Interview loop\", \"40\": \"Hiring\"}, \"client\": \"Claude Code\", \"proposal_id\": \"0b1c2d3e-0000-4000-8000-000000000002\"}",
     "result": "",
     "workbench_names": {},
     "expect": {
@@ -1672,6 +1672,96 @@
       "summary": [
         "Change #14 Q1 stuff: no change",
         "Reason: planning"
+      ],
+      "edit_on_mac": false,
+      "disclosure": "",
+      "recipe_text": "",
+      "diff": []
+    }
+  },
+  {
+    "name": "personal_target_tags_split_is_a_change",
+    "tool": "update_personal_target",
+    "args": "{\"reason\": \"planning\", \"target_id\": 14, \"tags\": [\"a\", \"b\"], \"titles\": {\"14\": \"Q1 stuff\"}, \"was\": {\"tags\": [\"a, b\"]}}",
+    "result": "",
+    "workbench_names": {},
+    "expect": {
+      "title": "Update a target",
+      "summary": [
+        "Change #14 Q1 stuff: tags a, b → a, b",
+        "Reason: planning"
+      ],
+      "edit_on_mac": false,
+      "disclosure": "",
+      "recipe_text": "",
+      "diff": []
+    }
+  },
+  {
+    "name": "personal_target_tags_same_list_no_change",
+    "tool": "update_personal_target",
+    "args": "{\"reason\": \"planning\", \"target_id\": 14, \"tags\": [\"a\", \"b\"], \"titles\": {\"14\": \"Q1 stuff\"}, \"was\": {\"tags\": [\"a\", \"b\"]}}",
+    "result": "",
+    "workbench_names": {},
+    "expect": {
+      "title": "Update a target",
+      "summary": [
+        "Change #14 Q1 stuff: no change",
+        "Reason: planning"
+      ],
+      "edit_on_mac": false,
+      "disclosure": "",
+      "recipe_text": "",
+      "diff": []
+    }
+  },
+  {
+    "name": "personal_target_tags_cleared",
+    "tool": "update_personal_target",
+    "args": "{\"reason\": \"planning\", \"target_id\": 14, \"tags\": [], \"titles\": {\"14\": \"Q1 stuff\"}, \"was\": {\"tags\": [\"a\"]}}",
+    "result": "",
+    "workbench_names": {},
+    "expect": {
+      "title": "Update a target",
+      "summary": [
+        "Change #14 Q1 stuff: tags a → none",
+        "Reason: planning"
+      ],
+      "edit_on_mac": false,
+      "disclosure": "",
+      "recipe_text": "",
+      "diff": []
+    }
+  },
+  {
+    "name": "personal_target_delete_with_one_chat",
+    "tool": "delete_personal_target",
+    "args": "{\"reason\": \"cleanup\", \"target_id\": 15, \"children\": [16], \"chats\": 1, \"titles\": {\"15\": \"Old idea\", \"16\": \"Kid\"}}",
+    "result": "",
+    "workbench_names": {},
+    "expect": {
+      "title": "Delete a target",
+      "summary": [
+        "Delete #15 Old idea and its Watchman chat — its 1 sub-target (#16) moves to the top level",
+        "Reason: cleanup"
+      ],
+      "edit_on_mac": false,
+      "disclosure": "",
+      "recipe_text": "",
+      "diff": []
+    }
+  },
+  {
+    "name": "personal_target_delete_with_chats_no_children",
+    "tool": "delete_personal_target",
+    "args": "{\"reason\": \"cleanup\", \"target_id\": 15, \"children\": [], \"chats\": 3, \"titles\": {\"15\": \"Old idea\"}}",
+    "result": "",
+    "workbench_names": {},
+    "expect": {
+      "title": "Delete a target",
+      "summary": [
+        "Delete #15 Old idea and its 3 Watchman chats",
+        "Reason: cleanup"
       ],
       "edit_on_mac": false,
       "disclosure": "",

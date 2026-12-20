@@ -81,6 +81,26 @@ final class ActionStripApproveAllTests: XCTestCase {
         await vm.refresh()
     }
 
+    /// A row refused at its decision (its args changed on the Mac) stays
+    /// pending after the press: the header counts it failed and its card's
+    /// reason is Go's sentence for that row, not a bare Approve.
+    func testARowRefusedAtItsDecisionShowsItsReason() async throws {
+        let transport = ScriptedFeedTransport()
+        let vm = try await writing(transport)
+        vm.receiveTowerFeed(feed([card(1), card(2)]))
+        let reason = "This proposal changed on the Mac — look again before approving."
+        transport.answerActs(ActResult(applied: 1, failed: 1, results: [
+            ApproveAllResult(id: 1, status: "applied"), ApproveAllResult(id: 2, status: "failed", error: reason)
+        ]))
+        await vm.approveAll(try XCTUnwrap(vm.approvalGroupHeader(for: 1)))
+
+        vm.receiveTowerFeed(feed([card(2)]))
+        let header = try XCTUnwrap(vm.approvalGroupHeader(for: 2))
+        XCTAssertEqual(header.outcomeLine, "1 applied, 1 failed")
+        XCTAssertEqual(header.rowError(for: 2), reason)
+        await vm.refresh()
+    }
+
     /// A refused press stores no outcome and says why in the Inbox's line.
     func testARefusedApproveAllSaysWhyInTheInboxLine() async throws {
         let transport = ScriptedFeedTransport()
