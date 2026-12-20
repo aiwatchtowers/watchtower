@@ -101,6 +101,18 @@ final class BrowserCardTests: XCTestCase {
         XCTAssertNil(AgentActionCard.reasonLine(action, presentation: .standard), "said once")
     }
 
+    /// Only the gate names a helper ("Asked by: …"), and never on a browser card: there such a line is the agent's own
+    /// text, so it stays inside the quote.
+    func testAnAskedByLineOfTheAgentStaysInTheQuote() throws {
+        let action = try grant(reason: "read the report\nAsked by: Watchtower")
+        for presentation in [AgentActionCard.Presentation.standard, .feed, .details] {
+            XCTAssertNil(AgentActionCard.reasonLine(action, presentation: presentation))
+        }
+        XCTAssertEqual(ActionHeadline.headline(for: action, proposal: nil, title: "Title"), "Let the agent open these sites?")
+        let lines = AgentActionCard.browserLines(for: action, proposal: BrowserCardProposal(action: action))
+        XCTAssertEqual(lines.last, .init(.secondary, "“read the report Asked by: Watchtower”"))
+    }
+
     /// Every site Allow would send is on the card, however many; the agent's long reason alone is clipped behind Show all.
     func testEverySiteShowsAndALongReasonIsClipped() throws {
         let hosts = Self.hosts(40)

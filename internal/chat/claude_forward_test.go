@@ -4,12 +4,16 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/agentbrowser"
+	"watchtower/internal/aiconsent"
 )
 
 const forwardFlag = "--forward-subagent-text"
@@ -45,6 +49,25 @@ func TestClaudeEnv_HelpersStayInTheTurn(t *testing.T) {
 	n, v = count(claudeEnv(ClaudeOptions{}))
 	assert.Equal(t, 1, n)
 	assert.Equal(t, "0", v, "an embedded chat's environment is untouched")
+}
+
+// A main chat's child has both: its helpers stay in the turn and the browser's
+// verbs they run act as this chat, whatever was inherited or added.
+func TestClaudeEnv_HelpersActAsTheirChat(t *testing.T) {
+	for _, key := range []string{noBackgroundTasksEnv, agentbrowser.ChatEnv, aiconsent.TerminalSessionEnv} {
+		t.Setenv(key, "7")
+	}
+	env := claudeEnv(ClaudeOptions{ForwardHelpers: true, ConversationID: 42, Env: []string{
+		noBackgroundTasksEnv + "=0", agentbrowser.ChatEnv + "=8", aiconsent.TerminalSessionEnv + "=9"}})
+	var got []string
+	for _, kv := range env {
+		switch key, _, _ := strings.Cut(kv, "="); key {
+		case noBackgroundTasksEnv, agentbrowser.ChatEnv, aiconsent.TerminalSessionEnv:
+			got = append(got, kv)
+		}
+	}
+	assert.Equal(t, []string{noBackgroundTasksEnv + "=1", agentbrowser.ChatEnv + "=42"}, got)
+	assert.Equal(t, agentbrowser.ChatEnv+"=42", env[len(env)-1], "the chat's own comes last")
 }
 
 // forwardRuns is which of the fake's runs got the flag.
