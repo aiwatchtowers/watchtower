@@ -651,28 +651,11 @@ func (db *DB) DeleteTargetChats(id int) (chats []int64, err error) {
 		// committed meanwhile cannot make the rollup walk the old parent.
 		var parentID sql.NullInt64
 		_ = tx.QueryRow(`SELECT parent_id FROM targets WHERE id = ?`, id).Scan(&parentID)
-		rows, err := tx.Query(`SELECT id FROM chat_conversations WHERE context_type = ? AND context_id = CAST(? AS TEXT)`,
-			WatchmanGoalContextType, id)
-		if err != nil {
-			return fmt.Errorf("deleting target %d: reading its chats: %w", id, err)
+		taken, derr := deleteTargetOn(tx, int64(id))
+		if derr != nil {
+			return derr
 		}
-		defer func() { _ = rows.Close() }()
-		for rows.Next() {
-			var c int64
-			if err := rows.Scan(&c); err != nil {
-				return fmt.Errorf("deleting target %d: reading its chats: %w", id, err)
-			}
-			chats = append(chats, c)
-		}
-		if err := rows.Err(); err != nil {
-			return fmt.Errorf("deleting target %d: reading its chats: %w", id, err)
-		}
-		if err := rows.Close(); err != nil {
-			return fmt.Errorf("deleting target %d: reading its chats: %w", id, err)
-		}
-		if _, err := tx.Exec(`DELETE FROM targets WHERE id = ?`, id); err != nil {
-			return fmt.Errorf("deleting target %d: %w", id, err)
-		}
+		chats = taken
 		// A failed rollup never undoes the delete (as before #3014).
 		if parentID.Valid {
 			if err := recomputeParentProgressOn(tx, parentID.Int64); err != nil {
