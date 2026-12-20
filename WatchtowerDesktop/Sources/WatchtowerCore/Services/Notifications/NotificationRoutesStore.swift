@@ -1,0 +1,204 @@
+import Foundation
+import GRDB
+import os
+import WatchtowerInterface
+
+/// The Mac's view of the notification rules: decides for one kind and
+/// device. The real one is `NotificationRoutesStore`; tests pass their own.
+package protocol NotificationRouting: Sendable {
+    func decision(_ kind: NotificationKind, _ device: NotificationDevice, now: Date) -> NotificationDecision
+    /// iPhones linked to the hub, for the screen's caption only (deviation 4).
+    var linkedPhones: Int { get }
+    var reminderMinutes: Int { get }
+    /// When the old preferences were imported (the database's, never the
+    /// overlay's); nil until then.
+    var importedAt: Date? { get }
+}
+
+/// Reads the notification tables (`notification_settings`,
+/// `notification_routes`), which only the daemon writes. An absent settings
+/// row is the defaults; a route row for a kind this build does not know is
+/// kept (the rule ignores it).
+package enum NotificationQueries {
+    package static func load(_ db: Database) throws -> (NotificationSettingsSnapshot, [String: NotificationRoute]) {
+        var settings = NotificationSettingsSnapshot.defaults
+        if let row = try Row.fetchOne(db, sql: """
+            SELECT paused_mac, paused_phone, quiet_enabled, quiet_start_min, quiet_end_min,
+                   phone_mode, reminder_minutes, imported_at
+            FROM notification_settings WHERE id = 1
+            """) {
+            settings.pausedMac = row["paused_mac"] as Int == 1
+            settings.pausedPhone = row["paused_phone"] as Int == 1
+            settings.quietEnabled = row["quiet_enabled"] as Int == 1
+            settings.quietStartMin = row["quiet_start_min"]
+            settings.quietEndMin = row["quiet_end_min"]
+            settings.phoneMode = row["phone_mode"]
+            settings.reminderMinutes = row["reminder_minutes"]
+            if let stamp = row["imported_at"] as String? {
+                // Only "imported or not" carries meaning (as in Go): a time
+                // this reader cannot parse still counts as imported.
+                settings.importedAt = parseEventTime(stamp) ?? .distantPast
+            }
+        }
+        var routes: [String: NotificationRoute] = [:]
+        for row in try Row.fetchAll(db, sql: "SELECT kind_id, mac, phone FROM notification_routes") {
+            routes[row["kind_id"]] = NotificationRoute(mac: row["mac"] as Int == 1, phone: row["phone"] as Int == 1)
+        }
+        return (settings, routes)
+    }
+
+    /// Go `notify.EventTimeLayout`, always UTC.
+    private static func parseEventTime(_ stamp: String) -> Date? {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "UTC")
+        formatter.dateFormat = "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'"
+        return formatter.date(from: stamp)
+    }
+}
+
+/// The notification rules the Mac gate decides with: a lock-protected
+/// snapshot of the tables, re-read on every `notifications.watch` change and
+/// on a 60 s backstop (deviation 3: GRDB observation never sees the daemon's
+/// writes). Until a read succeeds, and when one fails, it decides with the
+/// last good state, at first the catalog defaults, so an unreadable store
+/// never silences the Mac; a failure is logged once until a read succeeds.
+package final class NotificationRoutesStore: NotificationRouting {
+    package typealias Snapshot = (NotificationSettingsSnapshot, [String: NotificationRoute])
+    package typealias Read = @Sendable () throws -> Snapshot
+
+    package static let shared = NotificationRoutesStore(
+        read: { throw NotStarted() },
+        log: { line in Logger(subsystem: "com.watchtower.desktop", category: "notifications").error("\(line, privacy: .public)") }
+    )
+
+    /// The backstop's interval: a missed watch event or a phone that linked
+    /// shows within this.
+    static let backstop: Duration = .seconds(60)
+
+    private struct NotStarted: Error {}
+
+    private struct State {
+        var read: Read
+        var settings = NotificationSettingsSnapshot.defaults
+        var routes: [String: NotificationRoute] = [:]
+        var overlay: Snapshot?
+        var linkedPhones = 0
+        var failing = false
+        var tasks: [Task<Void, Never>] = []
+    }
+
+    private let state: OSAllocatedUnfairLock<State>
+    private let log: @Sendable (String) -> Void
+
+    package init(read: @escaping Read, log: @escaping @Sendable (String) -> Void) {
+        state = OSAllocatedUnfairLock(uncheckedState: State(read: read))
+        self.log = log
+    }
+
+    deinit {
+        state.withLockUnchecked { $0.tasks }.forEach { $0.cancel() }
+    }
+
+    // MARK: - NotificationRouting
+
+    package func decision(_ kind: NotificationKind, _ device: NotificationDevice, now: Date) -> NotificationDecision {
+        let (settings, routes) = effective()
+        return NotificationRule.resolve(kindID: kind.rawValue, device: device, now: now,
+                                        calendar: .autoupdatingCurrent, settings: settings, routes: routes)
+    }
+
+    package var linkedPhones: Int {
+        state.withLockUnchecked { $0.linkedPhones }
+    }
+
+    package var reminderMinutes: Int {
+        effective().0.reminderMinutes
+    }
+
+    package var importedAt: Date? {
+        state.withLockUnchecked { $0.settings.importedAt }
+    }
+
+    // MARK: - Reading
+
+    /// Reads the tables now. A failure keeps the last good state.
+    package func refresh() {
+        let read = state.withLockUnchecked { $0.read }
+        let result = Result { try read() }
+        let firstFailure: Error? = state.withLockUnchecked { state in
+            switch result {
+            case .success(let (settings, routes)):
+                state.settings = settings
+                state.routes = routes
+                state.failing = false
+                return nil
+            case .failure(let error):
+                defer { state.failing = true }
+                return state.failing ? nil : error
+            }
+        }
+        if let firstFailure {
+            log("notification routes unreadable, deciding with the last known rules: \(firstFailure)")
+        }
+    }
+
+    /// Reads from `dbPool` from now on: once at once, again on every
+    /// `notifications.watch` change and on the backstop, which also reads
+    /// the linked phones through `notifications.get`. A second call replaces
+    /// the first.
+    package func start(dbPool: DatabasePool, tower: TowerClient?) {
+        let previous = state.withLockUnchecked { state in
+            state.read = { try dbPool.read(NotificationQueries.load) }
+            defer { state.tasks = [] }
+            return state.tasks
+        }
+        previous.forEach { $0.cancel() }
+        refresh()
+
+        var tasks = [Task<Void, Never>]()
+        if let tower {
+            tasks.append(Task { [weak self] in
+                for await _ in await tower.watch(.notificationsWatch) {
+                    guard !Task.isCancelled else { break }
+                    self?.refresh()
+                }
+            })
+        }
+        tasks.append(Task { [weak self] in
+            while !Task.isCancelled {
+                if let tower { await self?.readLinkedPhones(tower) }
+                try? await Task.sleep(for: Self.backstop)
+                guard !Task.isCancelled else { break }
+                self?.refresh()
+            }
+        })
+        state.withLockUnchecked { $0.tasks = tasks }
+    }
+
+    /// Stops the watch and the backstop; the last state stays.
+    package func stop() {
+        let tasks = state.withLockUnchecked { state in
+            defer { state.tasks = [] }
+            return state.tasks
+        }
+        tasks.forEach { $0.cancel() }
+    }
+
+    /// Decides with `overlay` instead of the tables until it is cleared
+    /// (nil). The legacy import sets it before its first write lands, so
+    /// the launch before the import neither drops nor adds a notification.
+    package func setOverlay(_ overlay: Snapshot?) {
+        state.withLockUnchecked { $0.overlay = overlay }
+    }
+
+    private func effective() -> Snapshot {
+        state.withLockUnchecked { $0.overlay ?? ($0.settings, $0.routes) }
+    }
+
+    private func readLinkedPhones(_ tower: TowerClient) async {
+        let answer: NotificationsState? = await tower.readAside(.notificationsGet, params: NotificationsGetRequest())
+        guard let answer else { return }
+        state.withLockUnchecked { $0.linkedPhones = answer.linkedPhones }
+    }
+}
