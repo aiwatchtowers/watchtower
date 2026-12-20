@@ -22,10 +22,15 @@ const (
 	// MetaWorkAlertsAwaySince is when the owner left the Mac, as the first
 	// away pass saw it; absent while at the Mac.
 	MetaWorkAlertsAwaySince = "work_alerts_away_since"
+	// MetaNotifyAlwaysSince is the first work-alert pass under phone mode
+	// always (an alert pushes when its work began at or after it); absent
+	// under phone mode away.
+	MetaNotifyAlwaysSince = "notify_always_since"
 )
 
 // WorkAlertMark is what the hub remembers of one alert key (ask-<id>,
-// perm-<id>, stop-<session>-<ms>, goal-<target>-<ms>, cover-<stop key>): when it was first seen,
+// perm-<id>, stop-<session>-<ms>, goal-<target>-<ms>, cover-<stop key>,
+// muted-<alert key>): when it was first seen,
 // when its push was raised (zero while only seen) and in which sync
 // generation. The ledger holds keys and times only, never alert text.
 type WorkAlertMark struct {
@@ -188,6 +193,10 @@ func MoveWorkAlertsForRotation(tx *sql.Tx) error {
 	return nil
 }
 
+// mutedKeyPrefix is the prefix of the ledger keys of alerts the
+// notification rules refused (sources' mutedKey).
+const mutedKeyPrefix = "muted-"
+
 // askAlertRecordPrefix is the slice_state record name prefix of the
 // ask_alert kind (slices.KindAskAlert + "-"; state cannot import slices).
 const askAlertRecordPrefix = "ask_alert-"
@@ -203,7 +212,8 @@ const askAlertRecordPrefix = "ask_alert-"
 // whose alert has no slice_state row (no cycle recorded its save) is
 // forgotten, so the next cycle notes it in the new generation and
 // publishes it; a row whose alert was published keeps its old generation,
-// so the new zone gets no alert for it (spec §4.7). The exactly-once
+// so the new zone gets no alert for it (spec §4.7), and a muted- row (an
+// alert the notification rules dropped) stays. The exactly-once
 // ledger, the hub id, enabled_at and the keys stay.
 func (s *Store) WipeSyncState(ctx context.Context, alertsSeenSince time.Time, mailboxes ...string) error {
 	return s.WithTx(ctx, func(tx *sql.Tx) error {
@@ -211,9 +221,11 @@ func (s *Store) WipeSyncState(ctx context.Context, alertsSeenSince time.Time, ma
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`DELETE FROM work_alerts WHERE generation = ? AND seen_at >= ? AND NOT EXISTS (
+		// A muted- row stays: an alert the notification rules dropped is
+		// never pushed later, a reset included.
+		if _, err := tx.Exec(`DELETE FROM work_alerts WHERE generation = ? AND seen_at >= ? AND key NOT LIKE ? || '%' AND NOT EXISTS (
 			SELECT 1 FROM slice_state WHERE record_name = ? || work_alerts.key)`,
-			gen, toReal(alertsSeenSince), askAlertRecordPrefix); err != nil {
+			gen, toReal(alertsSeenSince), mutedKeyPrefix, askAlertRecordPrefix); err != nil {
 			return fmt.Errorf("forgetting unpublished work alerts: %w", err)
 		}
 		if _, err := tx.Exec(`DELETE FROM slice_state`); err != nil {

@@ -15,6 +15,7 @@ import (
 	"watchtower/internal/hub/secure"
 	"watchtower/internal/hub/slices/sources"
 	"watchtower/internal/hub/transport"
+	"watchtower/internal/notify"
 	"watchtower/internal/ownerconfirm"
 	"watchtower/internal/policy"
 )
@@ -39,7 +40,7 @@ func newChatPushRig(t *testing.T) *chatPushRig {
 		t.Fatal(err)
 	}
 	r.conv, _ = res.LastInsertId()
-	r.w = newChatPushWatch(r.d.DB, r.watch, func() bool { return r.onRely }, func() time.Time { return r.now },
+	r.w = newChatPushWatch(r.d.DB, r.watch, nil, func() bool { return r.onRely }, func() time.Time { return r.now },
 		func(_ string, f secure.WorkAlertFields, _ time.Time) { r.sent = append(r.sent, f) })
 	return r
 }
@@ -137,7 +138,7 @@ func TestChatPush_EveryEngineTurnEnd(t *testing.T) {
 	}
 	pushed := make(chan secure.WorkAlertFields, 4)
 	h := &hubRuntime{}
-	h.chatPush.Store(newChatPushWatch(d.DB, sources.NewChatWatches(), func() bool { return true }, time.Now,
+	h.chatPush.Store(newChatPushWatch(d.DB, sources.NewChatWatches(), nil, func() bool { return true }, time.Now,
 		func(_ string, f secure.WorkAlertFields, _ time.Time) { pushed <- f }))
 	eng.OnTurnEnd(h.chatTurnEnded(func(work func()) bool { go work(); return true }))
 
@@ -311,4 +312,36 @@ func TestChatPush_TurnEndRunsOffTheRunner(t *testing.T) {
 	if len(r.sent) != 1 {
 		t.Fatalf("pushed while the hub stops: %+v", r.sent)
 	}
+}
+
+// chatRule is a NotifyRule that refuses or delivers every kind.
+type chatRule struct {
+	deliver bool
+	asked   []string
+}
+
+func (c *chatRule) Phone(_ context.Context, kindID string, _ time.Time) notify.Decision {
+	c.asked = append(c.asked, kindID)
+	if c.deliver {
+		return notify.Decision{Deliver: true, Reason: notify.ReasonOK}
+	}
+	return notify.Decision{Reason: notify.ReasonQuiet}
+}
+
+func (*chatRule) Mode(context.Context) string { return notify.PhoneModeAway }
+
+func TestChatPush_RefusedByRule(t *testing.T) {
+	r := newChatPushRig(t)
+	rule := &chatRule{}
+	r.w.rule = rule
+	r.w.turnEnded(r.conv, "t1", chatstore.StatusComplete)
+	if len(r.sent) != 0 {
+		t.Fatalf("pushed %+v while the rule refuses", r.sent)
+	}
+	if len(rule.asked) != 1 || rule.asked[0] != "agent.chat_answer" {
+		t.Fatalf("kinds asked %v, want agent.chat_answer", rule.asked)
+	}
+	rule.deliver = true
+	r.w.turnEnded(r.conv, "t1", chatstore.StatusComplete)
+	r.only("answer", "Answer ready")
 }

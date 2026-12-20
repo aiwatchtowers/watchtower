@@ -325,7 +325,10 @@ var ErrAlertTooLarge = errors.New("secure: alert does not fit a push")
 // pinned by TestAlertPushPayloadKeysMatchTheKit): titles only, never chat
 // text. It is the payload of both the ask_alert record and its push.
 type WorkAlertFields struct {
-	Event         string `json:"event"`
+	Event string `json:"event"`
+	// KindID is the notification kind of the event (agent.ask, …): what
+	// the owner's notification rules gated it by.
+	KindID        string `json:"kind_id,omitempty"`
 	Key           string `json:"key"`
 	WorkbenchID   int64  `json:"workbench_id"`
 	WorkbenchName string `json:"workbench_name"`

@@ -244,3 +244,27 @@ func TestWipeSyncStateBumpsGenerationAndKeepsPublishedRows(t *testing.T) {
 		t.Fatalf("a zone reset moved the mailbox token: %d, %v", v, err)
 	}
 }
+
+// An alert the notification rules dropped (muted-<key>) stays dropped after
+// a CloudKit reset: its row is not forgotten with the unconfirmed ones.
+func TestWipeSyncStateKeepsMutedMarks(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	t0 := time.Unix(1_800_000_000, 0).UTC()
+	if _, _, err := s.NoteWorkAlerts(ctx, []string{"ask-1", "muted-ask-1"}, nil, t0); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.WipeSyncState(ctx, t0.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	_, marks, err := s.NoteWorkAlerts(ctx, nil, nil, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := marks["muted-ask-1"]; !ok {
+		t.Fatalf("the muted mark was forgotten: %+v", marks)
+	}
+	if _, ok := marks["ask-1"]; ok {
+		t.Fatalf("an unconfirmed row of the wiped generation is kept: %+v", marks)
+	}
+}

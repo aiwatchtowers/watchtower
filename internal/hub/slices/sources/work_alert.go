@@ -15,6 +15,7 @@ import (
 	"watchtower/internal/hub/slices"
 	"watchtower/internal/hub/state"
 	"watchtower/internal/hub/wire"
+	notifyrules "watchtower/internal/notify"
 	"watchtower/internal/watchmangoal"
 )
 
@@ -47,6 +48,37 @@ type WorkAlertConfig struct {
 	// grant, MobileSync allowed); nil or false keeps a check-in report's text
 	// out of the push.
 	ChatText func() (bool, error)
+	// Notify (nil = deliver every alert, phone mode away) is the owner's
+	// notification rules for the phone.
+	Notify NotifyRule
+}
+
+// NotifyRule is the owner's notification rules for the phone: Phone is
+// notify.Resolve of kindID for the phone at now, Mode the phone mode
+// (notify.PhoneModeAway or notify.PhoneModeAlways). An unreadable store
+// answers the defaults.
+type NotifyRule interface {
+	Phone(ctx context.Context, kindID string, now time.Time) notifyrules.Decision
+	Mode(ctx context.Context) string
+}
+
+// KindOfEvent is the notification kind of a work alert's event ("" for an
+// event the catalog has no kind of). A reached goal and a check-in travel as
+// session_stopped, so they are agent.session_stopped.
+func KindOfEvent(event string) string {
+	switch event {
+	case eventAsk:
+		return "agent.ask"
+	case eventPermission:
+		return "agent.permission"
+	case eventSessionStopped:
+		return "agent.session_stopped"
+	case eventSessionFailed:
+		return "agent.session_failed"
+	case EventChatAnswer:
+		return "agent.chat_answer"
+	}
+	return ""
 }
 
 // WorkAlert is the ask_alert slice (WorkAlertSlice, workbench-remote spec
@@ -167,7 +199,7 @@ func (s *workAlertSource) Items(ctx context.Context) ([]slices.Item, error) {
 	for i, k := range covers {
 		covers[i] = coverKey(k)
 	}
-	_, covered, err := c.Store.NoteWorkAlerts(ctx, covers, nil, stamp)
+	_, known, err := c.Store.NoteWorkAlerts(ctx, covers, nil, stamp)
 	if err != nil {
 		return nil, err
 	}
@@ -177,21 +209,32 @@ func (s *workAlertSource) Items(ctx context.Context) ([]slices.Item, error) {
 	}
 	var candidates []alertCandidate
 	for _, cand := range all {
-		if _, ok := covered[coverKey(cand.key)]; !ok && alertCounts(cand, enabledAt, startedAt) {
+		if _, ok := known[coverKey(cand.key)]; !ok && alertCounts(cand, enabledAt, startedAt) {
 			candidates = append(candidates, cand)
 		}
 	}
-	since, away, err := s.awaySince(ctx, stamp)
+	always := c.Notify != nil && c.Notify.Mode(ctx) == notifyrules.PhoneModeAlways
+	since, away, err := s.awaySince(ctx, stamp, always)
 	if err != nil {
 		return nil, err
 	}
-	keys := make([]string, len(candidates))
+	keys := make([]string, 0, len(candidates))
 	pushing := map[string]bool{}
-	for i, cand := range candidates {
-		keys[i] = cand.key
-		if away && pushesWhileAway(cand, since) {
-			pushing[cand.key] = true
+	for _, cand := range candidates {
+		keys = append(keys, cand.key)
+		if !away || !pushesNow(cand, since, always) {
+			continue
 		}
+		// Suppressed means dropped: an alert the rules refuse when it
+		// would push is remembered as muted and never pushed later.
+		if _, muted := known[mutedKey(cand.key)]; muted {
+			continue
+		}
+		if !known[cand.key].Pushed() && c.Notify != nil && !c.Notify.Phone(ctx, KindOfEvent(cand.event), stamp).Deliver {
+			keys = append(keys, mutedKey(cand.key))
+			continue
+		}
+		pushing[cand.key] = true
 	}
 	// At the Mac only what already reached the zone stays: a push whose
 	// publish failed waits for the next departure, so its first save (and
@@ -210,6 +253,7 @@ func (s *workAlertSource) Items(ctx context.Context) ([]slices.Item, error) {
 	for _, cand := range all {
 		keeping[cand.key] = true
 		keeping[coverKey(cand.key)] = true
+		keeping[mutedKey(cand.key)] = true
 	}
 	for _, k := range covers {
 		keeping[k] = true
@@ -440,8 +484,18 @@ func firstLine(text string) string {
 
 // awaySince is when the owner left the Mac and whether they are away: the
 // first pass that reads them away stores its stamp, the first pass that
-// reads them back removes it.
-func (s *workAlertSource) awaySince(ctx context.Context, stamp time.Time) (time.Time, bool, error) {
+// reads them back removes it. Under phone mode always (always) the owner
+// reads away from the first pass of that mode, whose stamp it returns; a
+// pass of mode away removes that stamp, so the next switch is not
+// retroactive either.
+func (s *workAlertSource) awaySince(ctx context.Context, stamp time.Time, always bool) (time.Time, bool, error) {
+	if always {
+		since, err := s.c.Store.EnsureMetaTime(ctx, state.MetaNotifyAlwaysSince, stamp)
+		return since, true, err
+	}
+	if err := s.deleteMetaIfSet(state.MetaNotifyAlwaysSince); err != nil {
+		return time.Time{}, false, err
+	}
 	away := true
 	if s.c.Away != nil {
 		var err error
@@ -450,22 +504,38 @@ func (s *workAlertSource) awaySince(ctx context.Context, stamp time.Time) (time.
 		}
 	}
 	if !away {
-		if _, ok, err := s.c.Store.Meta(state.MetaWorkAlertsAwaySince); err != nil {
-			return time.Time{}, false, err
-		} else if ok {
-			if err := s.c.Store.DeleteMeta(state.MetaWorkAlertsAwaySince); err != nil {
-				return time.Time{}, false, err
-			}
-		}
-		return time.Time{}, false, nil
+		return time.Time{}, false, s.deleteMetaIfSet(state.MetaWorkAlertsAwaySince)
 	}
 	since, err := s.c.Store.EnsureMetaTime(ctx, state.MetaWorkAlertsAwaySince, stamp)
 	return since, true, err
 }
 
+// deleteMetaIfSet removes a hub_meta value, reading first so a pass with
+// nothing to remove takes no write lock.
+func (s *workAlertSource) deleteMetaIfSet(key string) error {
+	if _, ok, err := s.c.Store.Meta(key); err != nil || !ok {
+		return err
+	}
+	return s.c.Store.DeleteMeta(key)
+}
+
+// pushesNow is whether an away pass pushes c: under phone mode always a
+// candidate that began at or after the mode's first pass (since), else
+// pushesWhileAway.
+func pushesNow(c alertCandidate, since time.Time, always bool) bool {
+	if always {
+		return !c.startedAt.Before(since)
+	}
+	return pushesWhileAway(c, since)
+}
+
 // coverKey is the ledger key remembering that a stop was an ask's or a
 // request's.
 func coverKey(key string) string { return "cover-" + key }
+
+// mutedKey is the ledger key remembering that the notification rules
+// refused an alert when it would have pushed (seen only, never pushed).
+func mutedKey(key string) string { return "muted-" + key }
 
 // alertPayload is WorkAlertSlice.payload.
 func alertPayload(c alertCandidate, workbenchName string, quick bool) secure.WorkAlertFields {
@@ -477,7 +547,7 @@ func alertPayload(c alertCandidate, workbenchName string, quick bool) secure.Wor
 	}
 	body, _ := clipText(c.body, alertMaxBody)
 	return secure.WorkAlertFields{
-		Event: c.event, Key: c.key, WorkbenchID: c.workbenchID, WorkbenchName: workbench,
+		Event: c.event, KindID: KindOfEvent(c.event), Key: c.key, WorkbenchID: c.workbenchID, WorkbenchName: workbench,
 		SessionID: c.sessionID, AskID: c.askID, RequestID: c.requestID, Title: title, Body: body, Quick: quick,
 	}
 }
@@ -645,5 +715,6 @@ func ChatAlert(conv int64, turnID, kind, convTitle string) (key string, f secure
 	}
 	title, _ := clipText(convTitle, alertMaxSession)
 	key = ChatAlertKey(turnID, kind)
-	return key, secure.WorkAlertFields{Event: EventChatAnswer, Key: key, Title: title, Body: body, ConversationID: conv}, true
+	return key, secure.WorkAlertFields{Event: EventChatAnswer, KindID: KindOfEvent(EventChatAnswer), Key: key, Title: title,
+		Body: body, ConversationID: conv}, true
 }
