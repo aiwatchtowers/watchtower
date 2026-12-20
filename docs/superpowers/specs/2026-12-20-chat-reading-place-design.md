@@ -141,21 +141,21 @@ All writers are in one process per device, on the main actor.
 
 ### 5.9 Speed
 
-Measured on the development Mac (M3 Max), release-independent test feed, median of 3 runs, the two scroll paths separately:
+Measured on the development Mac (M3 Max), a debug build of the feed in a test window, median of 3 runs; a range is the two scroll paths:
 
 | Case | Instructions | Time |
 |---|---|---|
 | Open 60 messages at the end (today) | 310–312 M | 122–149 ms |
 | Open 60 messages at a place among them | 525–534 M | 125–132 ms |
-| Load 4 pages to 300 messages | 305–314 M | 76–96 ms |
-| …then go to the place | +461–467 M | +68–97 ms |
+| After opening 60 at the end: 4 pages arrive, 300 messages, no jump | +189–192 M | +22–27 ms |
+| After opening 60 at the end: 4 pages arrive, then the jump to a place among the oldest | +461–467 M | +68–97 ms |
 | Read one page from the engine | | 1.1–1.2 ms |
 
 The times are noisy (70–530 ms for one case); the instruction counts are steady apart from each path's first run. So:
 
 - Opening at the end costs what it costs now.
 - Opening at a place does about 70 % more work. On this Mac the time is within the noise.
-- The limit of 300 stays: the jump into 300 messages is one hitch of about 50–60 ms.
+- The limit of 300 stays: the longest single step of loading and jumping is about 50–60 ms, one hitch.
 - Not measured: the iPhone. Each page there is one round trip through the relay, up to 4 for 300 messages, and the end is on screen meanwhile. Task 8 measures the jump in the simulator.
 
 A scroll step gains one timestamp and no measuring (§5.3).
