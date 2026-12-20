@@ -212,8 +212,9 @@ func validatePersonalItem(i int, it personalTargetItem, earlier map[string]bool)
 	return validateEnum(field+".priority", it.Priority, db.TargetPriorities...)
 }
 
-// validateTags checks a tag list: at most 20 tags, each non-empty and at most
-// 50 characters.
+// validateTags checks a tag list: at most 20 tags, each non-empty, at most
+// 50 characters and without a comma — the card lists tags comma-joined (and
+// `targets --tags` splits on commas), so ["a, b"] would read as ["a","b"].
 func validateTags(field string, tags []string) error {
 	if len(tags) > maxPersonalTargetTags {
 		return &ValidationError{Msg: fmt.Sprintf("%s holds at most %d tags", field, maxPersonalTargetTags)}
@@ -221,6 +222,9 @@ func validateTags(field string, tags []string) error {
 	for _, tag := range tags {
 		if err := requireText(field+" entry", tag, maxPersonalTagRunes); err != nil {
 			return err
+		}
+		if strings.Contains(tag, ",") {
+			return &ValidationError{Msg: fmt.Sprintf("%s entry %q has a comma; give each tag on its own", field, tag)}
 		}
 	}
 	return nil

@@ -1678,5 +1678,59 @@
       "recipe_text": "",
       "diff": []
     }
+  },
+  {
+    "name": "personal_target_tags_split_is_a_change",
+    "tool": "update_personal_target",
+    "args": "{\"reason\": \"planning\", \"target_id\": 14, \"tags\": [\"a\", \"b\"], \"titles\": {\"14\": \"Q1 stuff\"}, \"was\": {\"tags\": [\"a, b\"]}}",
+    "result": "",
+    "workbench_names": {},
+    "expect": {
+      "title": "Update a target",
+      "summary": [
+        "Change #14 Q1 stuff: tags a, b → a, b",
+        "Reason: planning"
+      ],
+      "edit_on_mac": false,
+      "disclosure": "",
+      "recipe_text": "",
+      "diff": []
+    }
+  },
+  {
+    "name": "personal_target_tags_same_list_no_change",
+    "tool": "update_personal_target",
+    "args": "{\"reason\": \"planning\", \"target_id\": 14, \"tags\": [\"a\", \"b\"], \"titles\": {\"14\": \"Q1 stuff\"}, \"was\": {\"tags\": [\"a\", \"b\"]}}",
+    "result": "",
+    "workbench_names": {},
+    "expect": {
+      "title": "Update a target",
+      "summary": [
+        "Change #14 Q1 stuff: no change",
+        "Reason: planning"
+      ],
+      "edit_on_mac": false,
+      "disclosure": "",
+      "recipe_text": "",
+      "diff": []
+    }
+  },
+  {
+    "name": "personal_target_tags_cleared",
+    "tool": "update_personal_target",
+    "args": "{\"reason\": \"planning\", \"target_id\": 14, \"tags\": [], \"titles\": {\"14\": \"Q1 stuff\"}, \"was\": {\"tags\": [\"a\"]}}",
+    "result": "",
+    "workbench_names": {},
+    "expect": {
+      "title": "Update a target",
+      "summary": [
+        "Change #14 Q1 stuff: tags a → none",
+        "Reason: planning"
+      ],
+      "edit_on_mac": false,
+      "disclosure": "",
+      "recipe_text": "",
+      "diff": []
+    }
   }
 ]

@@ -633,3 +633,28 @@ func TestPersonalTargets_UpdateFailsWhenMovedSinceProposal(t *testing.T) {
 	assert.Contains(t, row.Error, "the target changed since the proposal")
 	assert.Equal(t, c, f.parentOf(t, a), "the owner's move stays")
 }
+
+// Tags and due dates are refused at propose when the card could not show
+// them as they are: a tag with a comma (the card comma-joins tags), an
+// empty or over-long tag, too many tags, a malformed due date.
+func TestPersonalTargets_TagAndDueRefusals(t *testing.T) {
+	f := newPersonalFixture(t)
+	a := f.target(t, "A", "todo", 0)
+	tooMany := make([]string, 21)
+	for i := range tooMany {
+		tooMany[i] = fmt.Sprintf("%q", fmt.Sprintf("t%d", i))
+	}
+	for _, tc := range []struct{ tags, want string }{
+		{`["a, b"]`, "has a comma"},
+		{`[""]`, "tags entry"},
+		{`["` + strings.Repeat("x", 51) + `"]`, "at most 50 characters"},
+		{`[` + strings.Join(tooMany, ",") + `]`, "at most 20 tags"},
+	} {
+		f.refused(t, "update_personal_target", fmt.Sprintf(`{"reason":"r","target_id":%d,"tags":%s}`, a, tc.tags), tc.want)
+		f.refused(t, "create_personal_targets", fmt.Sprintf(`{"reason":"r","items":[{"text":"N","tags":%s}]}`, tc.tags), tc.want)
+	}
+	for _, due := range []string{"tomorrow", "2026-13-01", "2026-12-20T25:00"} {
+		f.refused(t, "update_personal_target", fmt.Sprintf(`{"reason":"r","target_id":%d,"due":%q}`, a, due), "due must be")
+		f.refused(t, "create_personal_targets", fmt.Sprintf(`{"reason":"r","items":[{"text":"N","due":%q}]}`, due), "due must be")
+	}
+}
