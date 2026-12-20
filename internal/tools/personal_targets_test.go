@@ -571,3 +571,65 @@ func TestCreatePersonalTargets_NoActionIDCreatesPlainRows(t *testing.T) {
 	}
 	assert.Equal(t, 4, f.count(t, "targets"))
 }
+
+// An intent is printed whole on the card, so it is capped at propose.
+func TestPersonalTargets_IntentCap(t *testing.T) {
+	f := newPersonalFixture(t)
+	a := f.target(t, "A", "todo", 0)
+	long := strings.Repeat("я", 1001)
+	f.refused(t, "update_personal_target", fmt.Sprintf(`{"reason":"r","target_id":%d,"intent":%q}`, a, long), "intent must be at most 1000 characters")
+	f.refused(t, "create_personal_targets", fmt.Sprintf(`{"reason":"r","items":[{"text":"N","intent":%q}]}`, long), "items[0].intent must be at most 1000")
+	f.propose(t, "update_personal_target", fmt.Sprintf(`{"reason":"r","target_id":%d,"intent":%q}`, a, long[:len(long)-len("я")]))
+	f.propose(t, "create_personal_targets", fmt.Sprintf(`{"reason":"r","items":[{"text":"N","intent":%q}]}`, long[:len(long)-len("я")]))
+}
+
+// parent_key refusals (final review m8c): an unknown key, a key of a later
+// item, both parents, a key used twice — none may fall back to nesting the
+// item under items[0] or the top level.
+func TestPersonalTargets_ParentKeyRefusals(t *testing.T) {
+	f := newPersonalFixture(t)
+	p := f.target(t, "P", "todo", 0)
+	f.refused(t, "create_personal_targets", `{"reason":"r","items":[{"key":"a","text":"A"},{"text":"B","parent_key":"nope"}]}`,
+		`items[1].parent_key "nope" names no earlier item`)
+	f.refused(t, "create_personal_targets", `{"reason":"r","items":[{"text":"A","parent_key":"b"},{"key":"b","text":"B"}]}`,
+		`items[0].parent_key "b" names no earlier item`)
+	f.refused(t, "create_personal_targets", `{"reason":"r","items":[{"key":"a","text":"A"},{"text":"B","parent_key":"a","parent_id":`+fmt.Sprint(p)+`}]}`,
+		"items[1] has both parent_id and parent_key")
+	f.refused(t, "create_personal_targets", `{"reason":"r","items":[{"key":"a","text":"A"},{"key":"a","text":"B"}]}`,
+		`items[1].key "a" is used twice`)
+	// An item naming itself is a forward key too.
+	f.refused(t, "create_personal_targets", `{"reason":"r","items":[{"key":"a","text":"A","parent_key":"a"}]}`,
+		`items[0].parent_key "a" names no earlier item`)
+}
+
+// The same target in two items' move_ids is refused (final review m8d):
+// Execute would otherwise move it twice and the card show it twice.
+func TestPersonalTargets_SameMoveIDInTwoItemsRefused(t *testing.T) {
+	f := newPersonalFixture(t)
+	a := f.target(t, "A", "todo", 0)
+	f.refused(t, "create_personal_targets",
+		fmt.Sprintf(`{"reason":"r","items":[{"text":"F","move_ids":[%d]},{"text":"G","move_ids":[%d]}]}`, a, a),
+		fmt.Sprintf("items[1].move_ids: target %d is moved twice", a))
+	f.refused(t, "create_personal_targets", fmt.Sprintf(`{"reason":"r","items":[{"text":"F","move_ids":[%d,%d]}]}`, a, a),
+		fmt.Sprintf("items[0].move_ids: target %d is moved twice", a))
+}
+
+// A stale was.parent_id (final review m8b): the owner moved the target with
+// Move to between the propose and the Approve, so the agent's move fails and
+// never undoes the owner's.
+func TestPersonalTargets_UpdateFailsWhenMovedSinceProposal(t *testing.T) {
+	f := newPersonalFixture(t)
+	a := f.target(t, "A", "todo", 0)
+	b := f.target(t, "B", "todo", 0)
+	c := f.target(t, "C", "todo", 0)
+	id := f.propose(t, "update_personal_target", fmt.Sprintf(`{"reason":"r","target_id":%d,"parent_id":%d}`, a, b))
+	assert.Equal(t, map[string]any{"parent_id": float64(0)}, f.storedArgs(t, id)["was"])
+	require.NoError(t, f.d.WithTx(func(tx *sql.Tx) error {
+		return f.d.MovePersonalTargetTx(tx, a, sql.NullInt64{Int64: c, Valid: true})
+	}))
+
+	row := f.approveApply(t, id)
+	assert.Equal(t, "failed", row.Status)
+	assert.Contains(t, row.Error, "the target changed since the proposal")
+	assert.Equal(t, c, f.parentOf(t, a), "the owner's move stays")
+}

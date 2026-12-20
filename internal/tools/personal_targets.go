@@ -42,6 +42,8 @@ const (
 	maxClientNameRunes    = 40
 	maxPersonalTargetTags = 20
 	maxPersonalTagRunes   = 50
+	// maxPersonalIntentRunes caps an intent, which the card prints whole.
+	maxPersonalIntentRunes = 1000
 )
 
 // personalTargetToolNames are the three write tools of TargetsSurface.
@@ -73,7 +75,7 @@ const (
 type personalTargetItem struct {
 	Key       string   `json:"key,omitempty" jsonschema:"a short handle for this item, unique in the call, so a later item can name it as parent_key; not a plain number (an item without a key is named by its 0-based index in the result)"`
 	Text      string   `json:"text" jsonschema:"the target title, imperative, at most 200 characters"`
-	Intent    string   `json:"intent,omitempty" jsonschema:"why it matters / what done means"`
+	Intent    string   `json:"intent,omitempty" jsonschema:"why it matters / what done means, at most 1000 characters"`
 	Priority  string   `json:"priority,omitempty" jsonschema:"high | medium | low; default medium"`
 	Tags      []string `json:"tags,omitempty" jsonschema:"tags (at most 20, each at most 50 characters)"`
 	Due       string   `json:"due,omitempty" jsonschema:"owner-local time (YYYY-MM-DD or YYYY-MM-DDTHH:MM); converted to UTC on save"`
@@ -185,6 +187,8 @@ func validatePersonalItem(i int, it personalTargetItem, earlier map[string]bool)
 		// The result names an unkeyed item by its index: a numeric key
 		// could name another item there.
 		return &ValidationError{Msg: fmt.Sprintf("%s.key %q must not be a plain number", field, it.Key)}
+	case utf8.RuneCountInString(strings.TrimSpace(it.Intent)) > maxPersonalIntentRunes:
+		return &ValidationError{Msg: fmt.Sprintf("%s.intent must be at most %d characters", field, maxPersonalIntentRunes)}
 	case it.ParentID != 0 && it.ParentKey != "":
 		return &ValidationError{Msg: field + " has both parent_id and parent_key; give one"}
 	case it.ParentID < 0:
@@ -474,7 +478,7 @@ type updatePersonalTargetArgs struct {
 	Reason   string    `json:"reason" jsonschema:"one sentence: why, shown to the owner"`
 	TargetID int64     `json:"target_id" jsonschema:"the personal target to change"`
 	Text     string    `json:"text,omitempty" jsonschema:"new title, at most 200 characters"`
-	Intent   string    `json:"intent,omitempty" jsonschema:"new intent"`
+	Intent   string    `json:"intent,omitempty" jsonschema:"new intent, at most 1000 characters"`
 	Priority string    `json:"priority,omitempty" jsonschema:"high | medium | low"`
 	Status   string    `json:"status,omitempty" jsonschema:"todo | in_progress | blocked | done | dismissed"`
 	Tags     *[]string `json:"tags,omitempty" jsonschema:"the new tag list; replaces the current one ([] clears it)"`
@@ -583,6 +587,8 @@ func validatePersonalUpdate(a updatePersonalTargetArgs) error {
 		return &ValidationError{Msg: "intent must not be blank"}
 	case utf8.RuneCountInString(strings.TrimSpace(a.Text)) > 200:
 		return &ValidationError{Msg: "text must be at most 200 characters"}
+	case utf8.RuneCountInString(strings.TrimSpace(a.Intent)) > maxPersonalIntentRunes:
+		return &ValidationError{Msg: fmt.Sprintf("intent must be at most %d characters", maxPersonalIntentRunes)}
 	case a.ParentID != nil && *a.ParentID < 0:
 		return &ValidationError{Msg: "parent_id must be a target id, or 0 for the top level"}
 	case a.ParentID != nil && *a.ParentID == a.TargetID:

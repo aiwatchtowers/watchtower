@@ -2,6 +2,7 @@ package inboxfeed
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"strconv"
@@ -329,4 +330,104 @@ func TestInboxAct_ApproveAllWaitIsCappedOnce(t *testing.T) {
 			t.Errorf("rows %v, want every one applied after the pass", got)
 		}
 	})
+}
+
+// TestInboxAct_ApproveAllOverDecidedRows (final review m8a): rows decided
+// before the press — one applied (by a single approve elsewhere), one
+// rejected — are never run again: the applied one answers applied as it
+// is, the rejected one failed with its own sentence, and only the pending
+// row runs.
+func TestInboxAct_ApproveAllOverDecidedRows(t *testing.T) {
+	r := newApproveAllRig(t, nil)
+	if _, err := r.d.Exec(`UPDATE agent_actions SET status = 'applied' WHERE id = 1`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.d.Exec(`UPDATE agent_actions SET status = 'rejected' WHERE id = 2`); err != nil {
+		t.Fatal(err)
+	}
+	tw := actTower(r.d, actNow, ActDeps{Registry: r.reg})
+	res := actResult(t, callAct(t, tw, approveAllParams(t, "a3", r.items(t, 1, 2, 3)), socket))
+	if got := strings.Join(r.ran, ","); got != "t3" {
+		t.Errorf("ran %s, want only the pending #3", got)
+	}
+	want := []api.ApproveAllResult{
+		{ID: 3, Status: "applied"},
+		{ID: 1, Status: "applied"},
+		{ID: 2, Status: "failed", Error: "This card changed — look again."},
+	}
+	if res.Applied != 2 || res.Failed != 1 || !equalResults(res.Results, want) {
+		t.Errorf("result %+v, want %+v (2 applied, 1 failed)", res, want)
+	}
+	if got := r.statuses(t, 1, 2, 3); strings.Join(got, ",") != "applied,rejected,applied" {
+		t.Errorf("rows %v, want the decided rows as they were", got)
+	}
+}
+
+// TestInboxAct_ApproveAllWithThePersonalTargetTools (final review m8e): one
+// agent's three real proposals — a folder created with a move, a rename, a
+// delete whose sub-targets changed since — go through approve_all in the
+// order proposed: the first two apply, the delete fails with the tool's
+// own apply-time sentence and deletes nothing.
+func TestInboxAct_ApproveAllWithThePersonalTargetTools(t *testing.T) {
+	d := seeded(t, nil)
+	reg := tools.New(d)
+	for _, tool := range []*tools.Tool{tools.NewCreatePersonalTargets(), tools.NewUpdatePersonalTarget(), tools.NewDeletePersonalTarget()} {
+		if err := reg.Register(tool); err != nil {
+			t.Fatal(err)
+		}
+	}
+	target := func(text string, parent int64) int64 {
+		t.Helper()
+		id, err := d.CreateTarget(db.Target{Text: text, Status: "todo", Priority: "medium", Ownership: "mine",
+			SourceType: "manual", ParentID: sql.NullInt64{Int64: parent, Valid: parent != 0}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	offer, loop, old := target("Offer letter", 0), target("Interview loop", 0), target("Old idea", 0)
+	target("Child", old)
+	binding := tools.Binding{Surface: tools.TargetsSurface, ContextType: tools.TargetsContextType, ContextID: "conn-a", ClientName: "Claude Code"}
+	propose := func(tool, args string) int64 {
+		t.Helper()
+		rc, err := reg.Propose(context.Background(), tool, json.RawMessage(args), binding)
+		if err != nil || rc.Status != "pending" {
+			t.Fatalf("propose %s: %+v %v", tool, rc, err)
+		}
+		return rc.ActionID
+	}
+	create := propose("create_personal_targets", `{"reason":"r","items":[{"key":"h","text":"Hiring","move_ids":[`+itoa(offer)+`]}]}`)
+	rename := propose("update_personal_target", `{"reason":"r","target_id":`+itoa(loop)+`,"text":"Interview loop v2"}`)
+	del := propose("delete_personal_target", `{"reason":"r","target_id":`+itoa(old)+`}`)
+	target("Late child", old)
+
+	items := make([]api.ApproveAllItem, 0, 3)
+	for _, id := range []int64{create, rename, del} {
+		row, err := d.GetAgentAction(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		items = append(items, api.ApproveAllItem{ID: id, ArgsSHA256: tools.ArgsSHA256(row.ArgsJSON)})
+	}
+	tw := actTower(d, actNow, ActDeps{Registry: reg})
+	res := actResult(t, callAct(t, tw, approveAllParams(t, "a"+itoa(create), items), socket))
+	if res.Applied != 2 || res.Failed != 1 || len(res.Results) != 3 {
+		t.Fatalf("result %+v, want 2 applied, 1 failed", res)
+	}
+	if r := res.Results[2]; r.ID != del || r.Status != "failed" ||
+		!strings.Contains(r.Error, "the target's sub-targets changed since the proposal") {
+		t.Errorf("delete result %+v, want failed with the tool's sentence", r)
+	}
+	if got := strings.Join([]string{actionStatusOf(t, d, create), actionStatusOf(t, d, rename), actionStatusOf(t, d, del)}, ","); got != "applied,applied,failed" {
+		t.Errorf("rows %s", got)
+	}
+	if got, err := d.GetTargetByID(int(loop)); err != nil || got.Text != "Interview loop v2" {
+		t.Errorf("renamed target %+v %v", got, err)
+	}
+	if got, err := d.GetTargetByID(int(offer)); err != nil || !got.ParentID.Valid {
+		t.Errorf("moved target %+v %v, want under the new folder", got, err)
+	}
+	if _, err := d.GetTargetByID(int(old)); err != nil {
+		t.Errorf("the delete that failed removed its target: %v", err)
+	}
 }
