@@ -372,7 +372,7 @@ Workchat must look and behave the same. `WorkchatLiveLineTests`, `WorkchatLivePr
 |---|---|
 | `artifact_count` | keys with a current version (§2), so the number equals the header's |
 | `agents_running` | running helpers of the answer whose lease is live |
-| `pending_at`, `pending_title` | age and one-line title of the oldest pending action. The title comes from `inboxfeed`'s approval text, else from the tool's title |
+| `pending_at`, `pending_title` | age and one-line title of the oldest pending action. The title comes from `inboxfeed`'s approval text, else from the tool's title; empty for a tool with none, never its raw id |
 
 `ReadList` covers 200 chats, so the counts join on the `path` CTE instead of running per chat. H adds `agents_running`; before that it is absent. An index on `chat_artifacts(conversation_id)` exists through the UNIQUE constraint.
 

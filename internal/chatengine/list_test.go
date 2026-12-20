@@ -198,6 +198,7 @@ func TestReadList_PendingTitleBuiltinCall(t *testing.T) {
 		``:                                         "Built-in call",
 		`{}`:                                       "Built-in call",
 		`{"tool":""}`:                              "Built-in call",
+		"{\"tool\":\"Foo\\nBar\"}":                 "Use Foo Bar",
 		`{"tool":5}`:                               "Built-in call",
 	}
 	for args, want := range cases {
@@ -208,6 +209,18 @@ func TestReadList_PendingTitleBuiltinCall(t *testing.T) {
 		assert.Equal(t, want, got, "args %q", args)
 		assert.NotContains(t, got, "builtin_tool_call", "args %q", args)
 	}
+}
+
+// A tool with no title of its own is never named by its raw id: the title is
+// empty and the Mac falls back to its own catalog or its generic waiting line.
+func TestReadList_PendingTitleUnknownToolEmpty(t *testing.T) {
+	d := openDB(t)
+	conv := newConversation(t, d)
+	mustExec(t, d, `INSERT INTO agent_actions (tool, args_json, conversation_id, status, created_at) VALUES ('made_up_tool', '{}', ?, 'pending', '2026-12-19T10:00:00Z')`, conv)
+	row := listRow(t, d, conv, time.Unix(1_000_000, 0))
+	assert.Empty(t, row.PendingTitle)
+	assert.Equal(t, "made_up_tool", row.PendingTool)
+	assert.NotNil(t, row.PendingAt)
 }
 
 // The list is read often: the counts are looked up by index, never scanned,

@@ -68,10 +68,6 @@ func ToolTitle(tool string) string {
 	return tool
 }
 
-// BuiltinToolCall is the agent_actions tool of a chat's built-in call
-// (tools.BuiltinToolCallTool; inboxfeed does not import tools).
-const BuiltinToolCall = "builtin_tool_call"
-
 // builtinFallbackTitle is the title of a built-in call whose args name no tool
 // (Swift AgentActionCard.builtinTitle's "Built-in call").
 const builtinFallbackTitle = "Built-in call"
