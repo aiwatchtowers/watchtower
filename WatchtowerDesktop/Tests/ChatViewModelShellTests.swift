@@ -733,6 +733,24 @@ final class ChatViewModelKeptBehaviourTests: XCTestCase {
                        "the feed scrolls to it")
     }
 
+    /// The answer to the first send of a chat the owner left: the open chat keeps its own actions.
+    func testALateCreatedReplyLeavesTheOpenChatsActionsAlone() async throws {
+        let (conv, mine) = try await pool.write { d -> (Int64, Int64) in
+            let conv = try TestDatabase.insertChatConversation(d, title: "Plan")
+            return (conv, try TestDatabase.insertAgentAction(d, conversationID: conv, turnID: "turn-1"))
+        }
+        let left = vm.conversation
+        XCTAssertNil(left.conversationID, "the landing")
+        vm.select(conversationID: conv)
+        vm.actionFeed.refresh()
+        XCTAssertEqual(vm.actionFeed.rows.map(\.id), [mine])
+
+        left.adopt(conv + 100)
+        vm.actionFeed.refresh()
+        XCTAssertEqual(vm.actionFeed.rows.map(\.id), [mine])
+        XCTAssertEqual(vm.conversationID, conv)
+    }
+
     /// I3: "Review actions" shows the reply's turn's actions under it; a proposal of a turn with no stored message
     /// is listed as from an interrupted turn; a pending card of the running turn is the awaited one.
     func testReviewUnattachedAndAwaitedCards() async throws {

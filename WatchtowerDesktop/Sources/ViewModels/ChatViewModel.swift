@@ -1078,9 +1078,10 @@ final class ChatViewModel {
         }
         model.onRunningReplyChanged = changed
         model.onMessagesChanged = changed
-        model.onConversationCreated = { [weak self] id in
+        model.onConversationCreated = { [weak self, weak model] id in
             guard let self else { return }
-            self.actionFeed.start(conversationID: id)
+            // The answer may come after the owner went to another chat, whose own actions are on screen.
+            if let model, self.conversation === model { self.actionFeed.start(conversationID: id) }
             self.landingDraftText = ""
         }
     }
