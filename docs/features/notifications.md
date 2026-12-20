@@ -240,7 +240,8 @@ Detail in [go-hub.md](go-hub.md) ("Notification settings from the phone") and
     hidden. The drill-in has one iPhone switch per phone-capable kind; Mac-only kinds are not listed.
   - **Read-only states**: no live connection to the Mac → "Connect to your Mac to change these."; no `permissions`
     grant → "This iPhone can view these settings but not change them." Shared rows show their last known values,
-    disabled. A failed write reverts the row with an inline error; an unanswered write gives up after 10 minutes and
+    disabled. A hub that predates the module publishes no record: once the replica reads none, the footer is
+    "Update Watchtower on your Mac" ("…on your tower" on a server) and the By kind card is hidden. A failed write reverts the row with an inline error; an unanswered write gives up after 10 minutes and
     is withdrawn.
   - Under `phone_limited_to_agents` the non-agent switches are disabled with "Your organization limits iPhone
     notifications to agent alerts."
