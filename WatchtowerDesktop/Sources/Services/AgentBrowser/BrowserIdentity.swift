@@ -26,11 +26,15 @@ struct BrowserIdentity: Sendable {
     /// refuses: it is never taken for "allowed" or for "not found".
     func refusal(of key: BrowserKey, cwd: String) -> BrowserWire.Failure? {
         do {
-            let (standing, folders) = try pool.read { db in
-                (try standing(of: key, db), try folders(of: key, db))
+            // One read for both. Spelled out: an older compiler fails on an inferred
+            // closure whose results are named like the methods it calls.
+            let found = try pool.read { (db: Database) throws -> (standing: Standing, folders: Folders) in
+                let itsStanding = try self.standing(of: key, db)
+                let itsFolders = try self.folders(of: key, db)
+                return (standing: itsStanding, folders: itsFolders)
             }
-            if let refusal = Self.refusal(standing, key) { return refusal }
-            guard covers(folders, cwd: cwd) else {
+            if let refusal = Self.refusal(found.standing, key) { return refusal }
+            guard covers(found.folders, cwd: cwd) else {
                 return .init(.unknownKey, "\(key.wire) does not work in this folder")
             }
             return nil

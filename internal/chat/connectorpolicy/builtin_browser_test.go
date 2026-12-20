@@ -2,6 +2,7 @@ package connectorpolicy
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -64,6 +65,24 @@ func putLink(t *testing.T, target, link string) {
 		t.Fatal(err)
 	}
 	symlink(t, target, link)
+}
+
+// sameOnDisk reports whether other, another spelling of the existing folder
+// dir, opens dir on this disk; false when nothing has that name.
+func sameOnDisk(t *testing.T, dir, other string) bool {
+	t.Helper()
+	di, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oi, err := os.Stat(other)
+	if errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return os.SameFile(di, oi)
 }
 
 // browserBin puts an executable named watchtower into a folder under home
@@ -381,8 +400,25 @@ func TestBashRules_CompoundBrowserVerbWritableProgram(t *testing.T) {
 		line := filepath.Join(dir, "watchtower") + " browser read"
 		wantNoKeys(t, line, h.policy(h.repo).Decide(bash(line)))
 	}
-	pinSelf(t, filepath.Join(h.home, "src", "cafe\u0301", "watchtower"))
-	wantNoKeys(t, "another Unicode form", h.policy(cafe).Decide(bash("watchtower browser read")))
+	// The other form names the chat's folder on a disk that takes the two for one
+	// name (macOS). On one that keeps them apart (most of Linux) it is a folder of
+	// its own, where the chat may not write: the program there is the owner's.
+	decomposed := filepath.Join(h.home, "src", "cafe\u0301")
+	sameFolder := sameOnDisk(t, cafe, decomposed)
+	if !sameFolder {
+		putProgram(t, filepath.Join(decomposed, "watchtower"))
+	}
+	pinSelf(t, filepath.Join(decomposed, "watchtower"))
+	d := h.policy(cafe).Decide(bash("watchtower browser read"))
+	if sameFolder {
+		wantNoKeys(t, "another Unicode form", d)
+	} else {
+		wantBrowserAllowed(t, "a folder apart in another Unicode form", d)
+		write := call("Write", map[string]any{"file_path": filepath.Join(decomposed, "watchtower"), "content": "x"})
+		if w := h.policy(cafe).Decide(write); w.Verdict == Allow {
+			t.Errorf("a write to the folder apart = %+v; want no Allow", w)
+		}
+	}
 	selfBinary = func() (string, error) { return "", os.ErrNotExist }
 	for _, line := range []string{"watchtower browser read", ruled + " browser read"} {
 		wantNoKeys(t, line, h.policy(h.repo).Decide(bash(line)))

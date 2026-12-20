@@ -247,7 +247,10 @@ func TestBrowserWire_LineOverLimitRefused(t *testing.T) {
 	t.Cleanup(func() { _ = c.Close() })
 
 	requireCode(t, c.Call(context.Background(), CmdRead, nil, nil), CodeFailed)
-	assert.ErrorIs(t, <-serverSawClose, io.EOF, "the client closed the connection")
+	// The client leaves the rest of the line unread: closing then is a reset on
+	// Linux and an end of file on macOS.
+	saw := <-serverSawClose
+	assert.True(t, errors.Is(saw, io.EOF) || errors.Is(saw, syscall.ECONNRESET), "the client closed the connection, got %v", saw)
 	requireCode(t, c.Call(context.Background(), CmdRead, nil, nil), CodeFailed)
 }
 
