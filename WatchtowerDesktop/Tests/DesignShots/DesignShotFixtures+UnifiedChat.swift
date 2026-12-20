@@ -55,7 +55,7 @@ enum UnifiedChatShotFixtures {
             },
             DesignShot(name: "owner-ask-question-card", size: NSSize(width: 440, height: 520)) { ownerAskQuestion() },
             DesignShot(name: "chat-sidebar-rows", size: NSSize(width: 300, height: 320)) { sidebarRows() }
-        ]
+        ] + panelShots
     }
 
     // MARK: - The Chats panel's rows (final review I5)
@@ -85,13 +85,16 @@ enum UnifiedChatShotFixtures {
         ]
     }
 
-    /// The rows as `ChatSidebarView.chatRow` draws them: ChatUI's list row through the Mac's style, on the tabs.
+    /// The rows as `ChatSidebarView.chatRow` draws them, on the tabs.
     private static func sidebarRows() -> AnyView {
         AnyView(HStack(spacing: 0) {
             List {
                 ForEach(Array(sidebarConversations.enumerated()), id: \.element.id) { index, conv in
                     HStack(alignment: .firstTextBaseline, spacing: Spacing.compact) {
-                        ChatListRow(content: ChatSidebarRow.content(conv, now: sidebarNow, showsProject: true))
+                        ChatSidebarRow(
+                            content: ChatSidebarRow.content(conv, now: sidebarNow, showsProject: true),
+                            counts: ChatRowCounts(conv)
+                        )
                     }
                     .panelTab(isSelected: index == 0)
                 }
@@ -102,6 +105,77 @@ enum UnifiedChatShotFixtures {
             Color.clear.detailBackground()
         }
         .macChatStyle(hooks: ChatMacArtifactHooks()))
+    }
+
+    // MARK: - The Chats panel at its widths (chat finish, stage 1)
+
+    private static var panelShots: [DesignShot] {
+        [200.0, 240, 300, 480].map { width in
+            DesignShot(name: "chat-sidebar-panel-\(Int(width))", size: NSSize(width: width + 60, height: 560)) {
+                chatsPanel(width: width)
+            }
+        } + [
+            DesignShot(name: "chat-sidebar-waiting-cards", size: NSSize(width: 300, height: 180)) { waitingCards() }
+        ]
+    }
+
+    /// Two chats wait (the second, of an older engine, only names its tool), one pinned chat answers with helpers,
+    /// the rest are recent or older.
+    private static var panelConversations: [ChatList.Conversation] {
+        func ago(_ minutes: Double) -> Date { sidebarNow.addingTimeInterval(-minutes * 60) }
+        let docs = ChatList.Project(id: 4, name: "Docs")
+        let older = (20..<34).map { ChatList.Conversation(id: $0, title: "Older \($0)", updatedAt: ago(60 * 24 * 30), state: .read) }
+        return [
+            ChatList.Conversation(id: 1, title: "Vendor comparison", updatedAt: ago(3), state: .waiting,
+                                  pendingTool: "send_slack_message", pendingAt: ago(3),
+                                  pendingTitle: "Send a Slack message to #vendors"),
+            ChatList.Conversation(id: 2, title: "Conference flights", updatedAt: ago(8), state: .waiting,
+                                  pendingTool: "send_slack_message"),
+            ChatList.Conversation(id: 3, title: "Q4 report", pinned: true, updatedAt: ago(0), state: .answering,
+                                  artifactCount: 4, agentsRunning: 2),
+            ChatList.Conversation(id: 4, title: "Launch slides", updatedAt: ago(5), state: .unread,
+                                  lastLine: "Deck is ready, 12 slides", artifactCount: 2),
+            ChatList.Conversation(id: 5, title: "Support handbook", updatedAt: ago(120), project: docs, state: .read,
+                                  lastLine: "Added the refund section", artifactCount: 6),
+            ChatList.Conversation(id: 6, title: "Pricing questions", updatedAt: ago(300), state: .read,
+                                  lastLine: "Compared the three plans")
+        ] + older
+    }
+
+    /// One card that waits and the same one answered elsewhere under the pointer: the same height.
+    private static func waitingCards() -> AnyView {
+        let cards = [false, true].map { ChatWaitingCardContent(panelConversations[0], answered: $0, now: sidebarNow) }
+        return AnyView(VStack(spacing: Spacing.small) {
+            ForEach(cards, id: \.offersOpen) { ChatWaitingCard(content: $0, isSelected: false) {} }
+            Spacer(minLength: 0)
+        }
+        .padding(Spacing.regular)
+        .panelSurface())
+    }
+
+    private static func chatsPanel(width: Double) -> AnyView {
+        do {
+            let (pool, path) = try TestDatabase.createPool()
+            poolPaths.append(path)
+            let vm = ChatViewModel(client: ShotChatClient(), dbPool: pool)
+            chats.append(vm)
+            let suite = "ChatPanelShots.\(UUID().uuidString)"
+            let panel = ChatPanelModel(list: ChatListModel(client: ShotChatClient()), workspace: path,
+                                       defaults: UserDefaults(suiteName: suite) ?? .standard)
+            panel.now = { sidebarNow }
+            panel.list.store.apply(.snapshot(ChatList(conversations: panelConversations)))
+            panel.selectedConversationID = 3
+            return AnyView(HStack(spacing: 0) {
+                ChatSidebarView(historyVM: panel, chatVM: vm, onNewChat: {}, onArchive: { _ in }, onDelete: { _ in },
+                                panelWidth: width)
+                    .frame(width: width)
+                    .panelSurface()
+                Color.clear.detailBackground()
+            }
+            .macChatStyle(hooks: ChatMacArtifactHooks()))
+        } catch {
+            return DesignShotFixtures.failure(error)
+        }
     }
 
     // MARK: - The Mac's chat on ChatUI (§10)

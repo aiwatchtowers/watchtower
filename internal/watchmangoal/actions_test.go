@@ -611,7 +611,7 @@ func TestWatchmanChat_NoArmDisarmTool(t *testing.T) {
 
 // A goal within its limits can be longer than an approval card off the Mac
 // shows: its args are then marked cut, which takes Approve off the card
-// (ChatUI's AgentActionCard.watchmanCut). A full line or instruction fits.
+// (ChatUI's AgentActionCard.wholeTextCut). A full line or instruction fits.
 func TestWatchmanChatActions_FullArgsOnTheCard(t *testing.T) {
 	criteria := make([]string, maxCriteria)
 	for i := range criteria {

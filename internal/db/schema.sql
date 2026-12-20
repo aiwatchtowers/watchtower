@@ -2182,6 +2182,18 @@ CREATE INDEX IF NOT EXISTS idx_agent_actions_status ON agent_actions(status);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_actions_open_context ON agent_actions(context_type, context_id)
     WHERE context_type = 'automation_output' AND status IN ('pending','approved','executing');
 CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_actions_host_origin ON agent_actions(host, origin_id);
+-- A settled artifact_edit row keeps no text, its reason included (00248): the
+-- artifact's version holds it. A rebuild of agent_actions recreates the trigger.
+CREATE TRIGGER IF NOT EXISTS agent_actions_artifact_edit_settled
+AFTER UPDATE OF status ON agent_actions
+WHEN NEW.tool = 'artifact_edit' AND NEW.status IN ('applied','failed','rejected')
+BEGIN
+    UPDATE agent_actions SET reason = '', args_json = CASE WHEN json_valid(NEW.args_json) THEN json_object(
+        'key', json_extract(NEW.args_json, '$.key'),
+        'base_version', json_extract(NEW.args_json, '$.base_version'),
+        'edit_count', max(COALESCE(json_array_length(NEW.args_json, '$.edits'), json_extract(NEW.args_json, '$.edit_count'), 0), 1)
+    ) ELSE NEW.args_json END WHERE id = NEW.id;
+END;
 
 -- Owner's standing trust per (tool, chat surface) (migration 00112): no row
 -- = ask; an execute on one surface (e.g. reaction) never covers another.
@@ -2559,6 +2571,45 @@ CREATE TABLE IF NOT EXISTS chat_turn_steps (
     UNIQUE(message_id, tool_id)
 );
 
+-- The helpers (short sub-agents) of an answer and the events of each one's feed.
+CREATE TABLE IF NOT EXISTS chat_turn_helpers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    message_id INTEGER NOT NULL REFERENCES chat_messages(id) ON DELETE CASCADE,
+    seq INTEGER NOT NULL,
+    tool_id TEXT NOT NULL,
+    agent_id TEXT NOT NULL DEFAULT '',
+    type TEXT NOT NULL DEFAULT 'Helper',
+    description TEXT NOT NULL DEFAULT '',
+    task TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'running' CHECK(status IN ('running','done','failed','stopped')),
+    result TEXT NOT NULL DEFAULT '',
+    error TEXT NOT NULL DEFAULT '',
+    dropped INTEGER NOT NULL DEFAULT 0,
+    extra_sources_json TEXT NOT NULL DEFAULT '[]',   -- sources of steps past the limit, no repeats, at most 200
+    used_live_slack INTEGER NOT NULL DEFAULT 0,
+    started_at REAL NOT NULL,
+    ended_at REAL,
+    UNIQUE(message_id, tool_id)
+);
+
+CREATE TABLE IF NOT EXISTS chat_turn_helper_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    helper_id INTEGER NOT NULL REFERENCES chat_turn_helpers(id) ON DELETE CASCADE,
+    seq INTEGER NOT NULL,
+    event_key TEXT NOT NULL,          -- "<line uuid>:<block>" or the tool call's id
+    kind TEXT NOT NULL CHECK(kind IN ('text','tool')),
+    text TEXT NOT NULL DEFAULT '',
+    name TEXT NOT NULL DEFAULT '',
+    args_json TEXT NOT NULL DEFAULT '{}',
+    ok INTEGER,
+    waiting INTEGER NOT NULL DEFAULT 0,
+    summary TEXT NOT NULL DEFAULT '',
+    sources_json TEXT NOT NULL DEFAULT '[]',
+    started_at REAL NOT NULL,
+    ended_at REAL,
+    UNIQUE(helper_id, event_key)
+);
+
 CREATE TABLE IF NOT EXISTS chat_attachments (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
     conversation_id INTEGER REFERENCES chat_conversations(id) ON DELETE CASCADE,
@@ -2587,6 +2638,8 @@ CREATE TABLE IF NOT EXISTS chat_artifacts (
     meta_json       TEXT NOT NULL DEFAULT '{}',
     edited          INTEGER NOT NULL DEFAULT 0,
     created_at      REAL NOT NULL,
+    edit_passages   INTEGER,  -- passages artifact_edit changed; NULL = not made by it (00248)
+    edit_request    TEXT,     -- sha256 of the last edit's arguments; NULL as above
     UNIQUE(conversation_id, artifact_key, version)
 );
 

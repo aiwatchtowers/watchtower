@@ -82,6 +82,9 @@ public struct ChatFeedContext {
     public var header: AnyView?
     /// A message to scroll to once it is loaded (a search hit); nil follows the newest message.
     public var focusMessageID: Int64?
+    /// Each new value scrolls to the end, wherever the reader is. Only the feed without `follow` reads it; the host
+    /// clears `focusMessageID` first, or the focused message keeps the feed from following.
+    public var jumpToEnd = 0
     /// The line under a message, after its actions (the Mac's embedded chats: "model · time"; Workchat: the time and
     /// "via Watchtower"); nil draws none.
     public var caption: ((ChatFeed.Message) -> String?)?
@@ -236,6 +239,10 @@ public struct ChatFeedView: View {
                 guard key != nil, focusRow(in: rows) == nil else { return }
                 plainPlace.willJump(toEnd: context.footer == nil)
                 proxy.scrollTo(context.footer == nil ? Self.bottomID : ChatProvisionalBubble.rowID, anchor: .top)
+            }
+            .onChange(of: context.jumpToEnd) {
+                plainPlace.willJump(toEnd: true)
+                proxy.scrollTo(Self.bottomID, anchor: .top)
             }
             .onChange(of: focusRow(in: rows), initial: true) { _, focus in
                 guard let focus else { return }

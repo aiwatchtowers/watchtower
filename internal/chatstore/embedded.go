@@ -1093,7 +1093,7 @@ func (et *EmbeddedTurn) Apply(ev chat.Event) error {
 			seq = len(et.steps) - 1
 		}
 		return et.write(func(tx *sql.Tx) error {
-			return upsertStepStartTx(tx, et.MessageID, seq, ev.ID, ev.Name, argsJSON(ev.Args), seconds(now))
+			return upsertStepStartTx(tx, et.MessageID, seq, ev.ID, ev.Name, stepArgsJSON(ev.Name, ev.Args), seconds(now))
 		})
 	case chat.EventToolEnd:
 		return et.write(func(tx *sql.Tx) error { return finishStepTx(tx, et.MessageID, ev, seconds(now)) })

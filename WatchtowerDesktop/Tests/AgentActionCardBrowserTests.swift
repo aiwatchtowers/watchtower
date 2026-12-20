@@ -1,4 +1,4 @@
-import ChatUI
+@testable import ChatUI
 import ChatWire
 import GRDB
 import XCTest
@@ -170,5 +170,24 @@ final class AgentActionCardBrowserTests: XCTestCase {
         }
         XCTAssertEqual(InboxRowActionsContent.ActionButton.openCard.press, .edit, "it opens the native card")
         XCTAssertEqual(MacAgentActionCard.rowSummary(for: row("browser_grant")), "app.example.com · “check the invoice export”")
+    }
+
+    /// **Approve all** counts and approves the same rows with every kind of card in the turn: neither a browser card nor
+    /// one approved word for word (an artifact edit) is among them.
+    func testApproveAllCountsTheRowsItApproves() async throws {
+        let (feed, pool) = try await feed("browser_grant", runner: FakeCLIRunner())
+        let others = ["browser_signin", "artifact_edit", SlackSendProposal.tool, ChatAgentAction.builtinToolCallTool, "create_target"]
+        try await pool.write { db in
+            for tool in others { _ = try TestDatabase.insertAgentAction(db, tool: tool, argsJSON: "{}", turnID: "t1") }
+        }
+        feed.refresh()
+        XCTAssertEqual(feed.rows.count, 6)
+        XCTAssertEqual(feed.bulkApprovable(forTurn: "t1").map(\.tool), ["create_target"])
+        XCTAssertNil(ApproveAllRow.turn(of: feed.rows), "one card is no bulk")
+
+        try await pool.write { db in _ = try TestDatabase.insertAgentAction(db, tool: "create_jira_issue", argsJSON: "{}", turnID: "t1") }
+        feed.refresh()
+        XCTAssertEqual(Set(feed.bulkApprovable(forTurn: "t1").map(\.tool)), ["create_target", "create_jira_issue"])
+        XCTAssertEqual(ApproveAllRow.turn(of: feed.rows), "t1")
     }
 }

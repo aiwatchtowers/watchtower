@@ -20,7 +20,11 @@ import os
 @MainActor
 @Observable
 package final class AgentActionFeed {
-    package private(set) var rows: [AgentAction] = []
+    package private(set) var rows: [AgentAction] = [] {
+        didSet { if rows != oldValue { onRowsChanged?() } }
+    }
+    /// The rows changed, whatever view draws them.
+    @ObservationIgnored package var onRowsChanged: (() -> Void)?
     package private(set) var inFlight: Set<Int64> = []
     /// The observation delivered its first rows since `start` (a test seam).
     package private(set) var hasObserved = false
@@ -345,11 +349,13 @@ package final class AgentActionFeed {
     /// own card, which offers Approve only while its chat session holds it
     /// and the call is readable. A Slack send is left to its own
     /// **Approve & send** too: the owner's text edits and workspace pick live
-    /// on its card, and a bulk approve of the stored args would drop them. A
-    /// browser card needs the owner's option, which a bulk approve lacks.
+    /// on its card, and a bulk approve of the stored args would drop them. So is a
+    /// browser card, which needs the owner's option, and a tool approved word for word (`wholeTextTools`), whose card
+    /// may offer no Approve. `ApproveAllRow.turn` counts the same rows.
     package func bulkApprovable(forTurn turnID: String) -> [AgentAction] {
         cards(forTurn: turnID).filter {
             $0.isPending && !$0.isSessionApplied && $0.tool != SlackSendProposal.tool && !$0.isBrowserCard
+                && !ChatAgentAction.wholeTextTools.contains($0.tool)
         }
     }
 

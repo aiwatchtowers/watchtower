@@ -253,6 +253,7 @@ const reasonSessionOnly = "it runs only in its chat on the Mac."
 const (
 	reasonNoRetry         = "ask Tune to propose it again."
 	reasonNoRetryWatchman = "ask Watchman to do it again."
+	reasonNoRetryArtifact = "ask the chat to edit the artifact again."
 	reasonRetiredTool     = "this tool was removed; dismiss the card."
 )
 
@@ -297,6 +298,9 @@ func RetryAction(d *db.DB, reg *tools.Registry, id int64, now time.Time) (*db.Ag
 	}
 	if reg.NeverRetried(row.Tool) && row.Status == "failed" {
 		reason := noRetryReason(row.Surface)
+		if row.Tool == tools.ArtifactEditTool { // only its own chat can do it again
+			reason = reasonNoRetryArtifact
+		}
 		if !known { // NeverRetried holds for an unregistered name only when it is retired
 			reason = reasonRetiredTool
 		}

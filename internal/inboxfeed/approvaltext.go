@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -22,6 +24,7 @@ const (
 	toolWatchmanGoal        = "watchman_goal_set"
 	toolWatchmanInstruction = "watchman_instruction_set"
 	toolWatchmanLine        = "watchman_agent_line"
+	toolArtifactEdit        = "artifact_edit"
 	automationRunCtx        = "automation_run"
 	defaultProposalLine     = "Assistant proposal"
 )
@@ -54,6 +57,7 @@ var toolTitles = map[string]string{
 	toolWatchmanInstruction:    "Change the instruction",
 	toolWatchmanLine:           "Send a line to the agent",
 	"close_session":            "Close a session",
+	toolArtifactEdit:           "Update artifact",
 }
 
 // ToolTitle is a tool's human name (AgentActionCardView.title(for:)).
@@ -62,6 +66,35 @@ func ToolTitle(tool string) string {
 		return t
 	}
 	return tool
+}
+
+// builtinFallbackTitle is the title of a built-in call whose args name no tool
+// (Swift AgentActionCard.builtinTitle's "Built-in call").
+const builtinFallbackTitle = "Built-in call"
+
+// BuiltinCallTitle is the card title of a builtin_tool_call row, by the Claude
+// Code tool its args name. It mirrors Swift BuiltinCallProposal.title(kind:tool:)
+// and kind (WatchtowerChat/Sources/ChatWire/Actions/BuiltinCallProposal.swift);
+// change the two together. Args that are broken or name no tool give
+// "Built-in call", never the raw id (Swift may still find the tool in clipped
+// text; stored args are always valid JSON, so that gap is accepted).
+func BuiltinCallTitle(argsJSON string) string {
+	tool, _ := jsonObject(argsJSON)["tool"].(string) // a string only, as Swift reads it
+	switch tool {
+	case "":
+		return builtinFallbackTitle
+	case "Bash", "BashOutput", "KillShell":
+		return "Run a command"
+	case "Edit", "Write", "NotebookEdit":
+		return "Edit a file"
+	case "Read", "Grep", "Glob", "LS":
+		return "Read outside this chat's folder"
+	case "WebFetch":
+		return "Fetch a web page"
+	case "Skill":
+		return "Use a skill"
+	}
+	return "Use " + tool
 }
 
 // ApprovalText is what the Mac's native approval card says about a
@@ -184,7 +217,53 @@ func summaryLines(tool string, args map[string]any, argsJSON string, result map[
 	if lines, ok := watchmanLines(tool, args, argOr); ok {
 		return lines
 	}
+	if lines, ok := artifactEditLines(tool, args, argOr); ok {
+		return lines
+	}
 	return []string{argsJSON}
+}
+
+// artifactEditLines are a change of an artifact by passages (tools
+// ArtifactEditTool): each passage's old and new text, a new title, the
+// attributes by name, all whole: the owner approves only what the card shows.
+// A settled row keeps no text, only the count
+// (ActionSummaryLines.artifactEditSummaryLines).
+func artifactEditLines(tool string, args map[string]any, argOr func(string, string) string) ([]string, bool) {
+	if tool != toolArtifactEdit {
+		return nil, false
+	}
+	head := argOr("key", "?") + ", from v" + argOr("base_version", "?")
+	if n, ok := stringValue(args["edit_count"]); ok {
+		if n == "1" {
+			return []string{head + ", 1 passage"}, true
+		}
+		return []string{head + ", " + n + " passages"}, true
+	}
+	lines := []string{head}
+	add := func(label string, v any) {
+		s, _ := stringValue(v)
+		if s == "" {
+			s = "(removed)"
+		}
+		lines = append(lines, label+": "+s)
+	}
+	edits, _ := args["edits"].([]any)
+	if !allObjects(edits) {
+		return nil, false
+	}
+	for _, e := range edits {
+		edit, _ := e.(map[string]any)
+		add("Old", edit["old_text"])
+		add("New", edit["new_text"])
+	}
+	if title, ok := stringValue(args["title"]); ok {
+		add("Title", title)
+	}
+	attributes, _ := args["attributes"].(map[string]any)
+	for _, name := range slices.Sorted(maps.Keys(attributes)) {
+		add(name, attributes[name])
+	}
+	return lines, len(lines) > 1
 }
 
 // watchmanLines are the Watchman chat's proposals (internal/watchmangoal

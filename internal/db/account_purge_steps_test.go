@@ -184,6 +184,28 @@ func TestPurge02_EveryAccountTableCovered(t *testing.T) {
 			t.Errorf("%s holds Slack namespaced rows but no Slack purge step deletes it", name)
 		}
 	}
+	// The helpers of a chat answer name no account: a purge keeps them with
+	// their chat, and they go with it through the cascade.
+	helperTables := []string{"chat_turn_helpers", "chat_turn_helper_events"}
+	mustExecAll(t, d,
+		`INSERT INTO chat_conversations (id, title, created_at, updated_at) VALUES (1, '', 1, 1)`,
+		`INSERT INTO chat_messages (id, conversation_id, role, text, created_at) VALUES (1, 1, 'assistant', 'x', 1)`,
+		`INSERT INTO chat_turn_helpers (id, message_id, seq, tool_id, used_live_slack, started_at) VALUES (1, 1, 0, 'h1', 1, 1)`,
+		`INSERT INTO chat_turn_helper_events (helper_id, seq, event_key, kind, text, started_at) VALUES (1, 0, 'k', 'text', 'x', 1)`)
+	for _, src := range purgeSources {
+		drainPurge(t, d, src, 1, 500)
+	}
+	for _, name := range append([]string{"chat_conversations", "chat_messages"}, helperTables...) {
+		if coveredAny(name) || count(t, d, `SELECT COUNT(*) FROM `+name) != 1 {
+			t.Errorf("%s must be kept by an account purge", name)
+		}
+	}
+	mustExecAll(t, d, `DELETE FROM chat_conversations WHERE id = 1`)
+	for _, name := range helperTables {
+		if n := count(t, d, `SELECT COUNT(*) FROM `+name); n != 0 {
+			t.Errorf("%s: %d rows outlive their chat", name, n)
+		}
+	}
 }
 
 // Every step of every source is valid SQL against the real schema.

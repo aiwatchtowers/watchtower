@@ -190,3 +190,29 @@ func TestNeedsApproval_RecipeCardNamesItsProposal(t *testing.T) {
 		t.Errorf("Approval.ActionID = %d, want the picked proposal 2", recipe.Approval.ActionID)
 	}
 }
+
+// The helper that asked is in the reason, not in the title: the model wrote
+// its name. A reason that says nothing else titles the card as an empty one.
+func TestNeedsApproval_TitleLeavesOutTheAsker(t *testing.T) {
+	for _, c := range []struct{ name, status, reason, title string }{
+		{"a reason and the asker", "pending", "Send it\nAsked by: Read the acme notes", "Send it"},
+		{"the asker alone", "pending", "Asked by: Read the acme notes", "create_target"},
+		{"no reason", "pending", "", "create_target"},
+		{"settled, the asker alone", "approved", "Asked by: Read the acme notes", "create_target"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			seed := actionSeed(1, c.status, "2026-11-16T08:00:00Z", "", "")
+			if c.status != "pending" {
+				seed = actionSeed(1, c.status, "2026-11-16T08:00:00Z", "2026-11-16T08:01:00Z", "")
+			}
+			feed := buildFeed(t, []string{seed, `UPDATE agent_actions SET reason = '` + c.reason + `'`}, Options{})
+			cards := folderCards(feed, api.FolderApprovals)
+			if len(cards) != 1 || cards[0].Approval == nil {
+				t.Fatalf("got %+v, want one native card", cards)
+			}
+			if cards[0].Title != c.title || cards[0].Approval.Reason != c.reason {
+				t.Errorf("title %q, reason %q; want %q, %q", cards[0].Title, cards[0].Approval.Reason, c.title, c.reason)
+			}
+		})
+	}
+}
