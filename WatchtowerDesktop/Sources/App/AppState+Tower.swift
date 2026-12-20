@@ -37,6 +37,12 @@ extension AppState {
         ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil ? towerClient : nil
     }
 
+    /// The Notifications rail item's model (`notificationsViewModel`, built
+    /// once): tower-only, no database (plan Task 11).
+    func makeNotificationsViewModel() -> NotificationsViewModel {
+        NotificationsViewModel(tower: screenTower)
+    }
+
     /// The notification gate reads its rules from `dbPool` (re-read on the
     /// tower's watch), and Mac-detected notices reach the phone through
     /// `notifications.emit`. Only the app: a test run never reaches a daemon
