@@ -50,6 +50,24 @@ struct BrowserDialog: Equatable, Sendable {
     let text: String
 }
 
+/// What an `act` did before its page crashed.
+enum BrowserActed {
+    /// The page was heard to have had it all.
+    case done
+    /// The input went out; the page was not heard.
+    case unheard
+    /// Part of a text reached the element.
+    case typed(Int, of: Int)
+
+    var words: String {
+        switch self {
+        case .done: "the action is done"
+        case .unheard: "the action may have been done, look at the page before you repeat it"
+        case let .typed(arrived, count): "at least \(arrived) of \(count) characters were typed"
+        }
+    }
+}
+
 /// One browser: a web view with its own cookies, kept in memory only, and one
 /// queue of calls. It belongs to one session or chat and is never reused: a
 /// closed one stays closed, the next has a new `id`.
@@ -89,6 +107,10 @@ final class BrowserInstance {
     @ObservationIgnored private(set) var injecting = false
     /// How often the page's process died.
     @ObservationIgnored private(set) var crashes = 0
+    /// How far the `act` that runs has come; nil until its input went out. A crash
+    /// loads the page again and it looks as if nothing was done, so an agent that is
+    /// not told could send a form twice.
+    @ObservationIgnored var acted: BrowserActed?
 
     /// The actions of the agent that wait for the owner's wheel or their turn.
     @ObservationIgnored let actions = BrowserActionLine()
@@ -341,13 +363,19 @@ final class BrowserInstance {
         closed = reason
         let calls = waiting
         waiting = []
-        running?.fail(reason)
+        running?.fail(withActed(reason))
         calls.forEach { $0.fail(reason) }
         wheel.close()
         actions.close()
         facts.end()
         placement?.release(webView)
         Self.retire(webView)
+    }
+
+    /// A crash as the call that runs tells it, with what its `act` did before.
+    func withActed(_ failure: BrowserWire.Failure) -> BrowserWire.Failure {
+        guard failure.code == .crashed, let acted else { return failure }
+        return BrowserWire.Failure(.crashed, "\(acted.words); \(failure.message)")
     }
 
     /// The page's process died. Once: the last page of the grant opens again.

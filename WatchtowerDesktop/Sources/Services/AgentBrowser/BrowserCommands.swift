@@ -490,6 +490,15 @@ final class BrowserCommands: BrowserCommandHandler {
     }
 
     private func act(_ args: ActArguments, _ run: BrowserRun) async throws -> Answer {
+        defer { run.instance.acted = nil }
+        do {
+            return try await perform(args, run)
+        } catch let failure as Failure {
+            throw run.instance.withActed(failure)
+        }
+    }
+
+    private func perform(_ args: ActArguments, _ run: BrowserRun) async throws -> Answer {
         try await page(run)
         guard run.instance.webView.window != nil else { throw BrowserInput.noWindow }
         let page = run.boundary.loads.committed
@@ -497,6 +506,8 @@ final class BrowserCommands: BrowserCommandHandler {
         run.boundary.agentActs = true
         defer { run.boundary.agentActs = false }
         let (text, isSelect) = (args.text ?? "", args.action == .select)
+        // This call is the choice itself.
+        if isSelect { run.instance.acted = .unheard }
         let place = try await done(
             isSelect ? "select" : "locate", [("ref", args.ref), ("how", isSelect ? text : args.action.rawValue)], run
         )
@@ -510,10 +521,12 @@ final class BrowserCommands: BrowserCommandHandler {
         case .click:
             try ready(run, page, isFirst: true)
             try BrowserInput.click(point, in: run.instance)
+            run.instance.acted = .unheard
             mayMove = !isPlain
         case .type:
             try ready(run, page, isFirst: true)
             try BrowserInput.click(point, in: run.instance)
+            run.instance.acted = .unheard
             try await type(text, args.ref, run, page)
             mayMove = text.contains { BrowserInput.key(for: $0).characters == "\r" }
         case .press:
@@ -521,9 +534,10 @@ final class BrowserCommands: BrowserCommandHandler {
             guard let key = BrowserInput.key(named: text) else { break }
             try ready(run, page)
             try BrowserInput.press(key, in: run.instance)
+            run.instance.acted = .unheard
             mayMove = key.characters == "\r" || (key.characters == " " && !isPlain)
         case .select:
-            break
+            run.instance.acted = .done
         }
         // Not when the owner or the page itself went on meanwhile: the point is of the page before.
         if run.boundary.loads.committed == page {
@@ -531,8 +545,9 @@ final class BrowserCommands: BrowserCommandHandler {
         }
         do {
             return try await rest(settle, mayMove: mayMove, from: page, at: point, run)
-        } catch let failure as Failure {
-            throw Self.acted(failure)
+        } catch let failure as Failure where failure.code == .outsideGrant {
+            // The page that is left or blocked looks as if nothing was done.
+            throw Failure(.outsideGrant, "\(BrowserActed.done.words); \(failure.message)")
         }
     }
 
@@ -558,13 +573,6 @@ final class BrowserCommands: BrowserCommandHandler {
         try checkPage(run)
     }
 
-    /// The page that is left, blocked or loaded again, looks as if nothing was done: an
-    /// agent that is not told could send a form twice.
-    private static func acted(_ failure: Failure) -> Failure {
-        guard [.outsideGrant, .crashed].contains(failure.code) else { return failure }
-        return Failure(failure.code, "the action is done; \(failure.message)")
-    }
-
     /// Asked right before each event, with nothing to wait for in between: an event
     /// goes to the page its place was worked out on, and within the command's time.
     /// Before the first one no click or key was sent, though the page may have scrolled.
@@ -588,6 +596,8 @@ final class BrowserCommands: BrowserCommandHandler {
     private struct Typing {
         let page: Int
         let leaving: Int
+        /// The length of the text.
+        let count: Int
         var sent = 0
         /// How many of them the page saw reach the element, as it last said.
         var arrived = 0
@@ -595,6 +605,12 @@ final class BrowserCommands: BrowserCommandHandler {
         var isOpen = false
         /// Off once the page kept the end of a key to itself: no use to wait for the next.
         var waitsForEnd = true
+
+        /// What a crash finds done.
+        var acted: BrowserActed {
+            if arrived == count { return .done }
+            return sent == 0 || sent == count ? .unheard : .typed(arrived, of: count)
+        }
 
         @MainActor
         func isThere(_ run: BrowserRun) -> Bool {
@@ -621,9 +637,9 @@ final class BrowserCommands: BrowserCommandHandler {
     /// keyboard or the page: that is what a code field or an Enter is for.
     private func type(_ text: String, _ ref: String, _ run: BrowserRun, _ page: Int) async throws {
         try await focus(ref, run)
-        var typing = Typing(page: page, leaving: run.boundary.loads.leaving)
-        _ = try await done("caretToEnd", [("ref", ref)], run)
         let keys = text.map { BrowserInput.key(for: $0) }
+        var typing = Typing(page: page, leaving: run.boundary.loads.leaving, count: keys.count)
+        _ = try await done("caretToEnd", [("ref", ref)], run)
         do {
             while typing.sent < keys.count {
                 var state: [String: Any]
@@ -637,16 +653,13 @@ final class BrowserCommands: BrowserCommandHandler {
                     try ready(run, page)
                     try BrowserInput.press(key, in: run.instance)
                     (typing.sent, typing.isOpen) = (typing.sent + 1, true)
+                    run.instance.acted = typing.acted
                 }
                 try await arrive(part.count, isLast: typing.sent == keys.count, ref, &typing, run)
             }
         } catch {
             // Anything but a refusal of the command's own is a page that left.
             let code = (error as? Failure)?.code ?? .badArgs
-            if code == .crashed, typing.sent > 0, let failure = error as? Failure {
-                if typing.sent == keys.count { throw Self.acted(failure) }
-                throw Failure(.crashed, "at least \(typing.arrived) of \(keys.count) characters were typed; \(failure.message)")
-            }
             guard typing.sent > 0, code == .badArgs || code == .timeout else { throw error }
             let typed = "\(typing.arrived) of \(keys.count) characters were typed"
             if code == .timeout { throw Failure(.timeout, "the time was up; at least \(typed)") }
@@ -675,6 +688,7 @@ final class BrowserCommands: BrowserCommandHandler {
             if let answer {
                 guard let taken = answer["taken"] as? Int, let over = answer["over"] as? Int else { throw Self.gone }
                 typing.arrived = before + min(taken, count)
+                run.instance.acted = typing.acted
                 typing.isOpen = taken < count
                 let isRight = taken >= count && (isLast || answer["focused"] as? Bool == true)
                 if isRight, over >= count || !typing.waitsForEnd { return }

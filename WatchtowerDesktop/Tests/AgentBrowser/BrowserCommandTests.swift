@@ -416,17 +416,83 @@ final class BrowserCommandTests: XCTestCase {
         XCTAssertEqual(answer.error?.code, .outsideGrant, answer.line)
         assertActed(answer)
         browser.assertNotContacted("off.example.net")
+        // Only the window was refused: the page itself went nowhere.
+        XCTAssertEqual(browser.view.url?.absoluteString, "http://allowed.example.com/page")
+        let boundary = try browser.boundary
+        XCTAssertNil(boundary.blockedURL)
+        XCTAssertEqual(boundary.loads.refusedWindows, 1)
     }
 
-    /// The page dies of the click, or of the last key: loaded again, it looks as if nothing was done.
-    func testActWhosePageCrashesSaysItActed() async throws {
-        let steps: [(String, String?)] = [("click", nil), ("press", "a"), ("type", "a")]
-        for (action, text) in steps {
+    /// An `act` whose input went out, and whose page died before it was heard to have it.
+    private func assertMayHaveActed(_ answer: CommandAnswer, line: UInt = #line) {
+        XCTAssertEqual(answer.error?.code, .crashed, answer.line, line: line)
+        XCTAssertTrue(answer.error?.message.hasPrefix(Self.mayHaveActed) ?? false, answer.line, line: line)
+    }
+
+    private static let mayHaveActed = "the action may have been done, look at the page before you repeat it; "
+
+    /// Holds the page's process in a handler. A request tells that it is there: a title
+    /// would come only after the handler.
+    private static let stuck = """
+        const call = new XMLHttpRequest(); call.open('GET', '/stuck', false); call.send();
+        const start = Date.now(); while (Date.now() - start < 8000);
+        """
+
+    /// An input that holds its page at the click or at a key, or a list
+    /// that does at its choice.
+    private static let sticking: [(page: String, action: String, text: String?)] = [
+        ("<input onclick=\"\(stuck)\">", "click", nil),
+        ("<input onkeydown=\"\(stuck)\">", "press", "a"),
+        ("<input onclick=\"\(stuck)\">", "type", "abc"),
+        ("<input onkeydown=\"\(stuck)\">", "type", "a"),
+        ("<select onchange=\"\(stuck)\"><option>Small<option>Large</select>", "select", "Large")
+    ]
+
+    /// Acts and ends the page's process while it is held.
+    private func actAndCrash(_ browser: BoundaryFixture, _ action: String, _ text: String?) async throws -> CommandAnswer {
+        browser.proxy.serve("allowed.example.com/stuck", .html(""))
+        _ = try await browser.read()
+        let call = Task { try await browser.act("o1", action, text) }
+        await eventually("the \(action) holds the page") { browser.proxy.contacted("/stuck") }
+        browser.view.perform(BrowserBoundary.endPage)
+        return try await call.value
+    }
+
+    /// Loaded again, the page looks as if nothing was done. It may have been.
+    func testActWhosePageCrashesUnheardSaysItMayHaveActed() async throws {
+        for (page, action, text) in Self.sticking {
             let browser = try await fixture(window: true)
-            try await browser.open(html: "<input onclick=\"document.title = 'click'\" onkeyup=\"document.title = 'key'\">")
+            try await browser.open(html: page)
+            assertMayHaveActed(try await actAndCrash(browser, action, text))
+        }
+    }
+
+    /// The second crash closes the browser under the call, which still says so first.
+    func testActUnderTheSecondCrashSaysItMayHaveActed() async throws {
+        for (page, action, text) in Self.sticking {
+            let browser = try await fixture(window: true)
+            try await browser.open(html: page)
+            browser.instance.webContentProcessDidTerminate()
+            await eventually("the page is back") { !browser.view.isLoading }
+            let answer = try await actAndCrash(browser, action, text)
+            assertMayHaveActed(answer)
+            XCTAssertTrue(answer.error?.message.contains("crashed twice") ?? false, answer.line)
+            XCTAssertEqual(browser.instance.closed?.message.hasPrefix("the page crashed twice"), true, "the browser's own end is the plain one")
+            XCTAssertNil(browser.host.instance(for: browser.key))
+        }
+    }
+
+    /// The page was heard to have it all; it dies while `act` waits for what comes of it.
+    func testActWhosePageCrashesSaysItActed() async throws {
+        let goesOn = "setInterval(() => document.body.append('x'), 20)"
+        let steps = [("<input onkeyup=\"\(goesOn)\">", "type", "a"),
+                     ("<select onchange=\"\(goesOn)\"><option>Small<option>Large</select>", "select", "Large")]
+        for (page, action, text) in steps {
+            let browser = try await fixture(window: true)
+            try await browser.open(html: page)
             _ = try await browser.read()
             let call = Task { try await browser.act("o1", action, text) }
-            await eventually("the \(action) is there") { browser.view.title == (text == nil ? "click" : "key") }
+            await eventually("the \(action) is over") { browser.instance.facts.lastAct != nil }
             browser.view.perform(BrowserBoundary.endPage)
             let answer = try await call.value
             XCTAssertEqual(answer.error?.code, .crashed, answer.line)
@@ -440,6 +506,7 @@ final class BrowserCommandTests: XCTestCase {
         try await browser.open(html: "<input>")
         _ = try await browser.read()
         var events = 0
+        defer { browser.host.commands.beforeInput = {} }
         browser.host.commands.beforeInput = {
             events += 1
             // After the click and five keys.
