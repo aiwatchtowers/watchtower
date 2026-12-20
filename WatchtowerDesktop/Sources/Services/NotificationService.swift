@@ -119,10 +119,14 @@ final class NotificationService: @unchecked Sendable {
 
     /// Adds `request` when the routes deliver `kind` on the Mac (a pause
     /// silences every kind, locked ones included: NOTIFY-01, NOTIFY-02), and
-    /// emits it for the phone whatever the Mac decided.
-    private func post(_ request: UNNotificationRequest, kind: NotificationKind) {
+    /// emits it for the phone whatever the Mac decided. `emitKey` (nil =
+    /// `request.identifier`) is for a notice whose identifier is a Mac
+    /// "replace" id, reused on purpose so a newer banner replaces an older
+    /// one: each occurrence then needs its own key, or the outbox keeps only
+    /// the first (`INSERT OR IGNORE`).
+    private func post(_ request: UNNotificationRequest, kind: NotificationKind, emitKey: String? = nil) {
         if macDecision(kind).deliver { center.add(request) }
-        emitOnly(kind: kind, request: request)
+        emit(kind: kind, request: request, key: emitKey ?? request.identifier)
     }
 
     /// Hands `request` to the hub's outbox without posting it on the Mac:
@@ -132,8 +136,11 @@ final class NotificationService: @unchecked Sendable {
     /// failure is logged as a code and recorded under `lastEmitFailureKey`,
     /// and is not retried.
     func emitOnly(kind: NotificationKind, request: UNNotificationRequest) {
+        emit(kind: kind, request: request, key: request.identifier)
+    }
+
+    private func emit(kind: NotificationKind, request: UNNotificationRequest, key: String) {
         guard kind.info.phoneCapable, !kind.info.hubNative else { return }
-        let key = request.identifier
         let title = request.content.title
         let body = request.content.body
         let deeplink = kind.deeplink
@@ -494,7 +501,8 @@ final class NotificationService: @unchecked Sendable {
 
     /// A run started from the "Run Automation…" palette or the tray ended
     /// (spec §12.7); one identifier per run, so a second post replaces the
-    /// first. The texts come from `AutomationRunNotifier`.
+    /// first. The texts come from `AutomationRunNotifier`. Its emit key is
+    /// the run's own (`runEmitKey`): a disabled notice reuses the identifier.
     func sendAutomationRunFinished(
         name: String,
         status: AutomationRunStatus,
@@ -510,12 +518,13 @@ final class NotificationService: @unchecked Sendable {
         content.userInfo = AutomationRunNotifier.userInfo(automationID: automationID, runID: runID)
         post(
             UNNotificationRequest(identifier: AutomationRunNotifier.identifier(runID: runID), content: content, trigger: nil),
-            kind: .automationRun)
+            kind: .automationRun, emitKey: AutomationRunNotifier.runEmitKey(runID: runID))
     }
 
     /// The daemon turned an automation off by itself (#584). With a run it
     /// shares that run's identifier, so it replaces a quick-run notice
-    /// rather than adding a second.
+    /// rather than adding a second; its emit key is the disable's own
+    /// (`disabledEmitKey`), so the phone still gets it.
     func sendAutomationDisabled(name: String, reason: String, automationID: Int64, runID: Int64?) {
         let content = UNMutableNotificationContent()
         content.title = String(AutomationRunNotifier.disabledTitle(name: name).prefix(200))
@@ -524,18 +533,23 @@ final class NotificationService: @unchecked Sendable {
         content.userInfo = AutomationRunNotifier.userInfo(automationID: automationID, runID: runID)
         post(UNNotificationRequest(
             identifier: AutomationRunNotifier.disabledIdentifier(automationID: automationID, runID: runID),
-            content: content, trigger: nil), kind: .automationDisabled)
+            content: content, trigger: nil), kind: .automationDisabled,
+            emitKey: AutomationRunNotifier.disabledEmitKey(automationID: automationID, runID: runID, at: now()))
     }
 
-    /// Several automations failed, or were disabled, in one poll (#584): one
-    /// summary; a click opens the Automations tab.
-    func sendAutomationsSummary(title: String, identifier: String) {
+    /// Several automations failed (`kind` `.automationRun`), or were
+    /// disabled (`.automationDisabled`), in one poll (#584): one summary; a
+    /// click opens the Automations tab. The identifier is fixed per kind, so
+    /// a newer summary replaces the older banner; the emit key is the poll's
+    /// (`summaryEmitKey`), so every summary reaches the phone.
+    func sendAutomationsSummary(title: String, identifier: String, kind: NotificationKind) {
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = "Open Automations to see which."
         content.sound = .default
         content.userInfo = AutomationRunNotifier.userInfo(automationID: nil, runID: nil)
-        post(UNNotificationRequest(identifier: identifier, content: content, trigger: nil), kind: .automationRun)
+        post(UNNotificationRequest(identifier: identifier, content: content, trigger: nil), kind: kind,
+             emitKey: AutomationRunNotifier.summaryEmitKey(kind: kind, at: now()))
     }
 
     /// Every delivered session banner goes — on launch and on quit, when

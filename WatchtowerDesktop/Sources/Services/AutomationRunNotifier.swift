@@ -13,8 +13,9 @@ final class AutomationRunNotifier: AutomationRunNotifying {
     typealias Send = (_ name: String, _ status: AutomationRunStatus, _ summary: String, _ error: String,
                       _ automationID: Int64, _ runID: Int64) -> Void
     typealias SendDisabled = (_ name: String, _ reason: String, _ automationID: Int64, _ runID: Int64?) -> Void
-    /// A summary notice: its title and identifier.
-    typealias SendSummary = (_ title: String, _ identifier: String) -> Void
+    /// A summary notice: its title, identifier and kind (`.automationRun`
+    /// for failures, `.automationDisabled` for disables).
+    typealias SendSummary = (_ title: String, _ identifier: String, _ kind: NotificationKind) -> Void
 
     private let send: Send
     private let sendDisabled: SendDisabled
@@ -46,11 +47,11 @@ final class AutomationRunNotifier: AutomationRunNotifying {
     }
 
     func automationsFailed(count: Int) {
-        sendSummary(Self.failuresTitle(count: count), "automation-failures")
+        sendSummary(Self.failuresTitle(count: count), "automation-failures", .automationRun)
     }
 
     func automationsDisabled(count: Int) {
-        sendSummary(Self.disabledSummaryTitle(count: count), "automation-disables")
+        sendSummary(Self.disabledSummaryTitle(count: count), "automation-disables", .automationDisabled)
     }
 
     nonisolated static let pushType = "automation_run"
@@ -83,6 +84,34 @@ final class AutomationRunNotifier: AutomationRunNotifying {
     /// replaces that run's finish notice), else one per automation.
     nonisolated static func disabledIdentifier(automationID: Int64, runID: Int64?) -> String {
         runID.map { identifier(runID: $0) } ?? "automation-disabled-\(automationID)"
+    }
+
+    // MARK: - Emit keys
+    //
+    // The Mac identifiers (`identifier`, `disabledIdentifier`, the fixed
+    // summary ids) are "replace" ids, reused on purpose so a newer banner
+    // replaces an older one. The phone's outbox keeps one row
+    // per key (`INSERT OR IGNORE`, 7 days), so each occurrence gets its own
+    // emit key.
+
+    /// A run's finish notice: one per run.
+    nonisolated static func runEmitKey(runID: Int64) -> String {
+        "automation.run:\(runID)"
+    }
+
+    /// A disable: per automation and its newest run, else the disable's
+    /// time (milliseconds) when it has no run.
+    nonisolated static func disabledEmitKey(automationID: Int64, runID: Int64?, at: Date) -> String {
+        "automation.disabled:\(automationID):\(runID.map(String.init) ?? stampMillis(at))"
+    }
+
+    /// A summary: per kind and poll (the poll's time, milliseconds).
+    nonisolated static func summaryEmitKey(kind: NotificationKind, at: Date) -> String {
+        "\(kind.rawValue):summary:\(stampMillis(at))"
+    }
+
+    private nonisolated static func stampMillis(_ date: Date) -> String {
+        String(Int64((date.timeIntervalSince1970 * 1000).rounded()))
     }
 
     /// The run's summary, else its error, else nothing.

@@ -252,6 +252,70 @@ final class NotificationServiceGateTests: XCTestCase {
         XCTAssertNil(NotificationService.lastEmitFailure(defaults))
     }
 
+    /// Automations reuse Mac identifiers so a newer banner replaces an
+    /// older one; every occurrence still gets its own emit key, so the
+    /// phone's outbox (`INSERT OR IGNORE`) keeps each.
+    @MainActor
+    func testAutomationReplaceIdentifiersEmitDistinctKeys() async {
+        let clock = NoticeTestClock(now)
+        let emitter = RecordingNoticeEmitter()
+        let service = NotificationService(
+            routes: TestNotificationRoutes().store, center: center, emitter: emitter, defaults: defaults
+        ) { clock.now }
+        let notifier = AutomationRunNotifier(
+            send: service.sendAutomationRunFinished, sendDisabled: service.sendAutomationDisabled,
+            sendSummary: service.sendAutomationsSummary)
+
+        // A run, then its automation disabled: one Mac identifier.
+        notifier.runFinished(name: "Sweep", status: .failed, summary: "", error: "boom", automationID: 4, runID: 9)
+        notifier.automationDisabled(name: "Sweep", reason: "Runaway", automationID: 4, runID: 9)
+        // Two disables of one automation without a run.
+        notifier.automationDisabled(name: "Digest", reason: "Runaway", automationID: 5, runID: nil)
+        clock.advance(60)
+        notifier.automationDisabled(name: "Digest", reason: "Runaway", automationID: 5, runID: nil)
+        // A disable of the same automation after a later run.
+        notifier.automationDisabled(name: "Sweep", reason: "Runaway", automationID: 4, runID: 10)
+        // Two summaries of each kind, one poll apart.
+        notifier.automationsFailed(count: 3)
+        notifier.automationsDisabled(count: 3)
+        clock.advance(60)
+        notifier.automationsFailed(count: 4)
+        notifier.automationsDisabled(count: 4)
+        await service.emitsSettled()
+
+        XCTAssertEqual(center.identifiers, [
+            "automation-run-9", "automation-run-9", "automation-disabled-5", "automation-disabled-5",
+            "automation-run-10", "automation-failures", "automation-disables", "automation-failures",
+            "automation-disables"
+        ], "Mac identifiers stay replace-style")
+        let stamp = Int64(now.timeIntervalSince1970 * 1000)
+        XCTAssertEqual(Set(emitter.emits.map(\.key)), [
+            "automation.run:9", "automation.disabled:4:9", "automation.disabled:5:\(stamp)",
+            "automation.disabled:5:\(stamp + 60000)", "automation.disabled:4:10",
+            "automation.run:summary:\(stamp + 60000)", "automation.disabled:summary:\(stamp + 60000)",
+            "automation.run:summary:\(stamp + 120_000)", "automation.disabled:summary:\(stamp + 120_000)"
+        ])
+        XCTAssertEqual(emitter.emits.count, 9, "every occurrence is emitted")
+    }
+
+    /// "N automations were disabled" is an `automation.disabled` notice, not
+    /// a run's.
+    @MainActor
+    func testDisabledSummaryIsAnAutomationDisabledNotice() async {
+        let emitter = RecordingNoticeEmitter()
+        let service = service(TestNotificationRoutes().store, emitter: emitter)
+        let notifier = AutomationRunNotifier(
+            send: service.sendAutomationRunFinished, sendDisabled: service.sendAutomationDisabled,
+            sendSummary: service.sendAutomationsSummary)
+
+        notifier.automationsDisabled(count: 3)
+        notifier.automationsFailed(count: 3)
+        await service.emitsSettled()
+
+        let kinds = Dictionary(emitter.emits.map { ($0.title, $0.kind) }) { first, _ in first }
+        XCTAssertEqual(kinds, ["3 automations were disabled": .automationDisabled, "3 automations failed": .automationRun])
+    }
+
     // MARK: - The gate
 
     /// Before the import (deviation 10) the store decides with the overlay
@@ -329,4 +393,16 @@ final class NotificationServiceGateTests: XCTestCase {
             XCTAssertEqual(error, NoticeEmitError(code: RefusalCode.notPermitted.rawValue))
         }
     }
+}
+
+/// A settable clock for a service's `now`.
+private final class NoticeTestClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var current: Date
+
+    init(_ start: Date) { current = start }
+
+    var now: Date { lock.withLock { current } }
+
+    func advance(_ seconds: TimeInterval) { lock.withLock { current = current.addingTimeInterval(seconds) } }
 }

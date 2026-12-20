@@ -183,7 +183,11 @@ Detail in [go-hub.md](go-hub.md) ("Notification settings from the phone") and
   still-recording notice, `PlanUsageCenter`, `AccountPurgeCenter`, `WorkbenchNotificationCenter`) emit through
   `emitOnly(kind:request:)` and keep holding for the Mac where they hold; `UpdateService` emits nothing
   (`account.update` is Mac-only). Every re-detection and the later `post` repeat the key, so `INSERT OR IGNORE` and
-  an in-memory set of the last 512 keys keep it one row.
+  an in-memory set of the last 512 keys keep it one row. A `send*` whose identifier is a Mac "replace" id (reused so a
+  newer banner replaces the older one) passes its own emit key per occurrence instead, or the phone would get only the
+  first: the automations use `automation.run:<run id>`, `automation.disabled:<automation id>:<run id, else the
+  disable's time>` and `<kind>:summary:<poll time>` (`AutomationRunNotifier`); the "N automations were disabled"
+  summary is an `automation.disabled` notice. The holding centers keep key = identifier (deviation 13).
   `DigestWatcher`'s 5-per-poll Mac cap does not cap the phone: the tail is emitted too. There is no `linked_phones`
   check: the 7-day prune bounds the outbox. The Mac never evaluates the phone decision.
 - **A failed emit** is logged as a code, not retried (it would land past the 5-minute freshness), and recorded in
