@@ -1,7 +1,5 @@
 # iPhone: Relay
 
-Relay isn't in the current version of Watchtower for iPhone.
-
 Relay is a paid way for your phone and your Macs to talk without waiting on iCloud. It's for anyone with a linked phone ([iPhone](iphone.md)) who wants changes sooner.
 
 ## Why use it

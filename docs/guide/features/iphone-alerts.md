@@ -17,8 +17,6 @@ While a session runs and the phone has been in touch in the last 24 hours, the M
 ### Alerts over Relay
 <!-- learn: none -->
 
-Relay isn't in the current version of Watchtower for iPhone.
-
 When your Mac runs over Relay, each alert is pushed through the relay to every linked phone with a Relay subscription, once per phone. The push is sealed: the relay and Apple see only the word **Watchtower**, and the phone opens the title and text itself.
 
 A phone gets these pushes only after Watchtower was opened on it once. Very long text is shortened in the push; the ask itself stays complete. An alert that cannot be sent within 5 minutes is dropped rather than arriving late, and none is sent once you are back at the Mac.

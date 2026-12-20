@@ -62,7 +62,7 @@ In the Inbox, **Tune** (top left) opens the **Tune Inbox** sheet on your newest 
 ## When it's empty or wrong
 <!-- learn: none -->
 
-- **No Tune on the iPhone.** Tune needs what the phone's chat needs: Relay, which isn't in the current version of Watchtower for iPhone, an up-to-date Watchtower on your Mac, and **Chat** allowed for this phone (Settings → Mobile on the Mac). See [iPhone: AI chat](iphone-chat.md#availability).
+- **No Tune on the iPhone.** Tune needs what the phone's chat needs: Relay, an up-to-date Watchtower on your Mac, and **Chat** allowed for this phone (Settings → Mobile on the Mac). See [iPhone: AI chat](iphone-chat.md#availability).
 - **"Tuning tools need Claude or Codex — pick one in Settings → System → AI".** With another provider the chat can talk but can't read the Inbox or propose. **Open Settings**.
 - **"A reply is already running in this chat. Wait for it or stop it."** The Mac or a phone is answering in this chat. Your text stays; send again when it ends.
 - **"Answering from your iPhone…"** A reply runs from your phone. The Mac has no **Stop** or **Retry** for it; it shows the answer when it ends.
