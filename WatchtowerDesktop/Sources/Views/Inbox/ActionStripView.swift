@@ -755,6 +755,14 @@ struct ActionStripActionsView: View {
                 InboxApprovalGroupHeaderView(header: header, isApproving: isApproving) {
                     Task { await vm.approveAll(header) }
                 }
+                if let reason = header.rowError(for: action.id) {
+                    // Approve all could not approve this one: why, above
+                    // its own Approve.
+                    Label(reason, systemImage: "exclamationmark.triangle")
+                        .font(.caption)
+                        .foregroundStyle(Tone.error)
+                        .accessibilityIdentifier("inbox.approvalGroupRowError")
+                }
                 approvalCard(entry)
             }
         } else {

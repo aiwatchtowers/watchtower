@@ -75,6 +75,41 @@ final class InboxApprovalGroupHeaderTests: XCTestCase {
         XCTAssertTrue(failed.canRejectFailure)
     }
 
+    /// Rows the answer left applying (the socket's wait cap) are counted on
+    /// their own, never read as "0 applied, 0 failed" after real work.
+    func testTheOutcomeLineCountsTheRowsStillApplying() throws {
+        let result = ActResult(applied: 1, failed: 0, results: [
+            ApproveAllResult(id: 1, status: "applied"), ApproveAllResult(id: 2, status: "applying"),
+            ApproveAllResult(id: 3, status: "applying")
+        ])
+        var header = try XCTUnwrap(InboxApprovalGroupHeader.header(for: 2, feed: feed([card(2, group: "conn-a")])))
+        header.outcome = InboxApprovalGroupHeader.Outcome(result)
+        XCTAssertEqual(header.outcomeLine, "1 applied, 0 failed, 2 still applying")
+        header.outcome = InboxApprovalGroupHeader.Outcome(ActResult(applied: 0, failed: 0, results: [
+            ApproveAllResult(id: 2, status: "applying")
+        ]))
+        XCTAssertEqual(header.outcomeLine, "0 applied, 0 failed, 1 still applying")
+    }
+
+    /// A row the press could not approve (refused at its decision) keeps its
+    /// card pending: its reason, in its own words, is the card's to show; a
+    /// row that failed while applying shows its own error, so none here.
+    func testARowRefusedAtItsDecisionCarriesItsReason() throws {
+        let result = ActResult(applied: 1, failed: 2, results: [
+            ApproveAllResult(id: 1, status: "applied"),
+            ApproveAllResult(id: 2, status: "failed", error: "This proposal changed on the Mac — look again before approving."),
+            ApproveAllResult(id: 3, status: "failed", error: "the target changed since the proposal")
+        ])
+        var header = try XCTUnwrap(InboxApprovalGroupHeader.header(for: 2, feed: feed([
+            card(2, group: "conn-a"), card(3, group: "conn-a", status: "failed")
+        ])))
+        XCTAssertNil(header.rowError(for: 2), "no press yet")
+        header.outcome = InboxApprovalGroupHeader.Outcome(result)
+        XCTAssertEqual(header.rowError(for: 2), "This proposal changed on the Mac — look again before approving.")
+        XCTAssertNil(header.rowError(for: 3), "a failed card shows its own error")
+        XCTAssertNil(header.rowError(for: 1), "not a card of the group any more")
+    }
+
     /// The outcome holds while its group is what the press left; it goes
     /// once the group is gone or holds a proposal the press did not send.
     func testTheOutcomeHoldsUntilTheGroupChanges() {
