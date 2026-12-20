@@ -13,10 +13,15 @@ final class BrowserBoundaryRevivalTests: XCTestCase {
     private let login = "http://login.example.net"
     private let start = "http://allowed.example.com/start"
 
-    override func setUp() async throws { page = try await BoundaryFixture([BoundaryFixture.allowed, Self.second]) }
+    /// The page is where the app has it while nobody looks: in a window in order, or
+    /// WebKit may slow it down.
+    override func setUp() async throws {
+        page = try await BoundaryFixture([BoundaryFixture.allowed, Self.second], placement: BrowserPlacement())
+    }
 
     override func tearDown() async throws {
         page.end()
+        page.instance.placement?.helper?.orderOut(nil)
         page = nil
     }
 

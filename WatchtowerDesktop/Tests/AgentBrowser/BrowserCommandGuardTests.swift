@@ -8,21 +8,25 @@ import XCTest
 @MainActor
 final class BrowserCommandGuardTests: XCTestCase {
     private var made: [BoundaryFixture] = []
-    private var windows: [NSWindow] = []
     private static let signin = BoundaryFixture.other
 
     override func tearDown() async throws {
-        made.forEach { $0.end() }
-        (made, windows) = ([], [])
+        for fixture in made {
+            fixture.end()
+            fixture.instance.placement?.helper?.orderOut(nil)
+        }
+        made = []
         InputRecorder.stop()
         try await super.tearDown()
     }
 
+    /// The page is where the app has it while nobody looks: in a window in order, or
+    /// WebKit may slow it down. Without a window server it has none; a test that needs
+    /// one (`window`) is skipped then.
     private func fixture(html: String? = nil, window: Bool = true) async throws -> BoundaryFixture {
         if window { try WindowServerTestGate.skipIfAbsent() }
-        let fixture = try await BoundaryFixture()
+        let fixture = try await BoundaryFixture(placement: BrowserPlacement())
         made.append(fixture)
-        if window { windows.append(fixture.window()) }
         if let html { try await fixture.open(html: html) }
         return fixture
     }
@@ -260,7 +264,7 @@ final class BrowserCommandGuardTests: XCTestCase {
     private func signin(
         _ answer: BrowserProxy.Reply, redirect: ((WKNavigationAction) -> BrowserBoundary.Redirect)? = nil
     ) async throws -> (BoundaryFixture, Offers) {
-        let browser = try await BoundaryFixture(redirect: redirect)
+        let browser = try await BoundaryFixture(placement: BrowserPlacement(), redirect: redirect)
         made.append(browser)
         let offers = Offers()
         try browser.boundary.onOwnerOffGrant = { offers.all.append("\($0)>\($1)") }
