@@ -125,6 +125,19 @@ final class NotificationsSettingsWiringTests: XCTestCase {
         XCTAssertTrue(updated.showsKinds)
     }
 
+    /// A hub switch brings a new center: the feed's value differs even when the inputs read the same.
+    func testFeedValueNamesTheCenter() {
+        let inputs = NotificationSettingsInputs(online: true, canEdit: true)
+        let first = NSObject()
+        let second = NSObject()
+        XCTAssertNotEqual(
+            NotificationSettingsFeed.Fed(center: ObjectIdentifier(first), inputs: inputs),
+            NotificationSettingsFeed.Fed(center: ObjectIdentifier(second), inputs: inputs))
+        XCTAssertEqual(
+            NotificationSettingsFeed.Fed(center: ObjectIdentifier(first), inputs: inputs),
+            NotificationSettingsFeed.Fed(center: ObjectIdentifier(first), inputs: inputs))
+    }
+
     // MARK: - The drill-in
 
     func testCategoryDrillInSendsSetRoutePhone() async throws {

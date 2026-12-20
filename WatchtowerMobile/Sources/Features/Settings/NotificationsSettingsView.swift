@@ -184,16 +184,24 @@ extension AppEnvironment {
 }
 
 /// Feeds a notifications screen's model: the record from the first screen on, and the inputs as the clock and the
-/// replica move (the Mac turns away by the clock alone).
+/// replica move (the Mac turns away by the clock alone). The observed value names the center too, so a hub switch,
+/// whose center is new, gets the inputs even when they read the same.
 struct NotificationSettingsFeed: ViewModifier {
+    /// What the feed re-applies on: the inputs and the center they go to.
+    struct Fed: Equatable {
+        let center: ObjectIdentifier
+        let inputs: NotificationSettingsInputs
+    }
+
     let center: NotificationSettingsCenter
     @Environment(AppEnvironment.self) private var env
 
     func body(content: Content) -> some View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
             content
-                .onChange(of: env.notificationSettingsInputs(now: context.date), initial: true) { _, inputs in
-                    center.apply(inputs)
+                .onChange(of: Fed(center: ObjectIdentifier(center), inputs: env.notificationSettingsInputs(now: context.date)),
+                          initial: true) { _, fed in
+                    center.apply(fed.inputs)
                 }
         }
         .task(id: ObjectIdentifier(center)) { center.startReading() }
