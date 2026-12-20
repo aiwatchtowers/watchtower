@@ -2,12 +2,12 @@ import ChatWire
 import Foundation
 
 /// What the agent's browser does, for the big chat's live line (spec 2026-12-19-chat-finish §9): the site it is on and
-/// the action the line already shows for the running browser step. Pure: the Mac reads the panel's model into the
+/// the action of the running browser step. Pure: the Mac reads the panel's model into the
 /// primitives of `make`; nothing here opens or creates a browser.
 package struct ChatBrowserActivity: Equatable, Sendable {
     /// The host alone, never the path, the query, the port or a login.
     package let site: String
-    /// The text the line shows for the step, unchanged.
+    /// The words of the step's verb (`action(forVerb:)`).
     package let action: String
 
     package init(site: String, action: String) {
@@ -30,5 +30,16 @@ package struct ChatBrowserActivity: Equatable, Sendable {
         guard let url, let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
               let host = url.host(percentEncoded: false)?.lowercased(), !host.isEmpty else { return nil }
         return host
+    }
+
+    /// What the line says for a browser verb of the engine's feed.
+    package static func action(forVerb verb: String) -> String {
+        switch verb {
+        case "open": "opening a page"
+        case "read", "eval": "reading the page"
+        case "screenshot": "taking a screenshot"
+        case "login": "waiting for you to sign in"
+        default: "working on the page"  // "act", and a verb of a newer engine
+        }
     }
 }

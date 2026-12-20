@@ -89,22 +89,26 @@ func plainBrowserCall(line string) (prog, rest string, words []string, ok bool) 
 	return prog, rest, words, true
 }
 
-// IsBrowserCall reports a Bash call's input whose whole command is one plain
-// "watchtower browser <verb>", as the gate reads it (plainBrowserCall). It
+// BrowserVerb is the verb (browserVerbs) of a Bash call's input whose whole
+// command is one plain "watchtower browser <verb>", as the gate reads it
+// (plainBrowserCall); "" for any other, and never another word of it. It
 // decides nothing and touches no file, so it names a program by its path's
 // last part: a program that is not ours runs only past the owner's card.
-func IsBrowserCall(input json.RawMessage) bool {
+func BrowserVerb(input json.RawMessage) string {
 	in, err := parseObject(input)
 	if err != nil {
-		return false
+		return ""
 	}
 	line, ok, err := in.str("command")
 	if err != nil || !ok {
-		return false
+		return ""
 	}
-	prog, _, _, ok := plainBrowserCall(line)
-	return ok && (prog == "watchtower" ||
-		filepath.IsAbs(prog) && filepath.Clean(prog) == prog && filepath.Base(prog) == "watchtower")
+	prog, _, words, ok := plainBrowserCall(line)
+	if !ok || prog != "watchtower" &&
+		(!filepath.IsAbs(prog) || filepath.Clean(prog) != prog || filepath.Base(prog) != "watchtower") {
+		return ""
+	}
+	return words[1] // plainBrowserCall: one of browserVerbs
 }
 
 // browserVerbLine reports a program word and the words after it as one plain

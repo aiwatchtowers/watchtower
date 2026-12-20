@@ -178,9 +178,9 @@ public struct ChatFeed: Decodable, Hashable, Sendable {
         /// chats, whose step lines name the call from its arguments (`ChatUIStyle.stepLine`).
         public let argsJSON: String?
         public let isWaiting: Bool
-        /// The engine says that the call is one plain `watchtower browser` command; it never sends the command itself.
-        /// False from an older engine and on the phone.
-        public let isBrowser: Bool
+        /// The verb of a call that is one plain `watchtower browser` command ("open", "read", …), and never another word
+        /// of it. Nil for any other call, from an older engine and on the phone.
+        public let browserVerb: String?
 
         public init(
             name: String,
@@ -191,7 +191,7 @@ public struct ChatFeed: Decodable, Hashable, Sendable {
             endedAt: Date? = nil,
             argsJSON: String? = nil,
             isWaiting: Bool = false,
-            isBrowser: Bool = false
+            browserVerb: String? = nil
         ) {
             self.name = name
             self.outcome = outcome
@@ -201,7 +201,7 @@ public struct ChatFeed: Decodable, Hashable, Sendable {
             self.endedAt = endedAt
             self.argsJSON = argsJSON
             self.isWaiting = isWaiting
-            self.isBrowser = isBrowser
+            self.browserVerb = browserVerb
         }
 
         public init(from decoder: Decoder) throws {
@@ -218,14 +218,14 @@ public struct ChatFeed: Decodable, Hashable, Sendable {
             endedAt = try c.decodeIfPresent(Date.self, forKey: .endedAt)
             argsJSON = try c.decodeIfPresent(String.self, forKey: .argsJSON)
             isWaiting = try c.decodeIfPresent(Bool.self, forKey: .isWaiting) ?? false
-            isBrowser = try c.decodeIfPresent(Bool.self, forKey: .isBrowser) ?? false
+            browserVerb = try c.decodeIfPresent(String.self, forKey: .browserVerb)
         }
 
         enum CodingKeys: String, CodingKey {
             case name, ok, summary, sources, startedAt, endedAt
             case argsJSON = "argsJson"
             case isWaiting = "waiting"
-            case isBrowser = "browser"
+            case browserVerb = "browser"
         }
     }
 

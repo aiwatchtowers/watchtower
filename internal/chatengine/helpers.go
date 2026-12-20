@@ -249,15 +249,15 @@ func (m *FeedMessage) TakeHelperSources(whole FeedMessage) bool {
 }
 
 // WithoutHelpers is msgs without what only the Mac shows, for the phone:
-// their helpers and their steps' browser marks; msgs is not changed.
+// their helpers and their steps' browser verbs; msgs is not changed.
 func WithoutHelpers(msgs []FeedMessage) []FeedMessage {
 	out := make([]FeedMessage, len(msgs))
 	for i, m := range msgs {
 		m.Helpers, m.HelpersMore = nil, 0
-		if slices.ContainsFunc(m.Steps, func(s FeedStep) bool { return s.Browser }) {
+		if slices.ContainsFunc(m.Steps, func(s FeedStep) bool { return s.Browser != "" }) {
 			m.Steps = slices.Clone(m.Steps)
 			for j := range m.Steps {
-				m.Steps[j].Browser = false
+				m.Steps[j].Browser = ""
 			}
 		}
 		out[i] = m

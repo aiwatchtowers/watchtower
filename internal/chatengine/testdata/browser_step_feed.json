@@ -1,60 +1,362 @@
 {
-  "conversation": {
-    "id": 1,
-    "title": "",
-    "routing": {
-      "mode": "auto"
-    },
-    "actual_provider": "",
-    "actual_model": "",
-    "routing_reason": "",
-    "lease": {
-      "owner": "hub",
-      "turn_id": "t1",
-      "waiting_slot": false
-    }
-  },
-  "messages": [
-    {
+  "act": {
+    "conversation": {
       "id": 1,
-      "role": "assistant",
-      "text": "",
-      "text_cut": false,
-      "status": "partial",
-      "created_at": 1,
-      "siblings": {
-        "index": 1,
-        "count": 1
+      "title": "",
+      "routing": {
+        "mode": "auto"
       },
-      "attachments": [],
-      "steps": [
-        {
-          "name": "Bash",
-          "summary": "",
-          "sources": [],
-          "browser": true
-        }
-      ],
-      "parts": [
-        {
-          "kind": "steps",
-          "payload": {
-            "steps": [
-              {
-                "name": "Bash",
-                "summary": ""
-              }
-            ]
-          },
-          "fallback": {
-            "text": "Steps:\n- Bash",
-            "actions": []
+      "actual_provider": "",
+      "actual_model": "",
+      "routing_reason": "",
+      "lease": {
+        "owner": "hub",
+        "turn_id": "t1",
+        "waiting_slot": false
+      }
+    },
+    "messages": [
+      {
+        "id": 1,
+        "role": "assistant",
+        "text": "",
+        "text_cut": false,
+        "status": "partial",
+        "created_at": 1,
+        "siblings": {
+          "index": 1,
+          "count": 1
+        },
+        "attachments": [],
+        "steps": [
+          {
+            "name": "Bash",
+            "summary": "",
+            "sources": [],
+            "browser": "act"
           }
-        }
-      ]
-    }
-  ],
-  "has_more": false,
-  "artifacts": [],
-  "actions": []
+        ],
+        "parts": [
+          {
+            "kind": "steps",
+            "payload": {
+              "steps": [
+                {
+                  "name": "Bash",
+                  "summary": ""
+                }
+              ]
+            },
+            "fallback": {
+              "text": "Steps:\n- Bash",
+              "actions": []
+            }
+          }
+        ]
+      }
+    ],
+    "has_more": false,
+    "artifacts": [],
+    "actions": []
+  },
+  "eval": {
+    "conversation": {
+      "id": 1,
+      "title": "",
+      "routing": {
+        "mode": "auto"
+      },
+      "actual_provider": "",
+      "actual_model": "",
+      "routing_reason": "",
+      "lease": {
+        "owner": "hub",
+        "turn_id": "t1",
+        "waiting_slot": false
+      }
+    },
+    "messages": [
+      {
+        "id": 1,
+        "role": "assistant",
+        "text": "",
+        "text_cut": false,
+        "status": "partial",
+        "created_at": 1,
+        "siblings": {
+          "index": 1,
+          "count": 1
+        },
+        "attachments": [],
+        "steps": [
+          {
+            "name": "Bash",
+            "summary": "",
+            "sources": [],
+            "browser": "eval"
+          }
+        ],
+        "parts": [
+          {
+            "kind": "steps",
+            "payload": {
+              "steps": [
+                {
+                  "name": "Bash",
+                  "summary": ""
+                }
+              ]
+            },
+            "fallback": {
+              "text": "Steps:\n- Bash",
+              "actions": []
+            }
+          }
+        ]
+      }
+    ],
+    "has_more": false,
+    "artifacts": [],
+    "actions": []
+  },
+  "login": {
+    "conversation": {
+      "id": 1,
+      "title": "",
+      "routing": {
+        "mode": "auto"
+      },
+      "actual_provider": "",
+      "actual_model": "",
+      "routing_reason": "",
+      "lease": {
+        "owner": "hub",
+        "turn_id": "t1",
+        "waiting_slot": false
+      }
+    },
+    "messages": [
+      {
+        "id": 1,
+        "role": "assistant",
+        "text": "",
+        "text_cut": false,
+        "status": "partial",
+        "created_at": 1,
+        "siblings": {
+          "index": 1,
+          "count": 1
+        },
+        "attachments": [],
+        "steps": [
+          {
+            "name": "Bash",
+            "summary": "",
+            "sources": [],
+            "browser": "login"
+          }
+        ],
+        "parts": [
+          {
+            "kind": "steps",
+            "payload": {
+              "steps": [
+                {
+                  "name": "Bash",
+                  "summary": ""
+                }
+              ]
+            },
+            "fallback": {
+              "text": "Steps:\n- Bash",
+              "actions": []
+            }
+          }
+        ]
+      }
+    ],
+    "has_more": false,
+    "artifacts": [],
+    "actions": []
+  },
+  "open": {
+    "conversation": {
+      "id": 1,
+      "title": "",
+      "routing": {
+        "mode": "auto"
+      },
+      "actual_provider": "",
+      "actual_model": "",
+      "routing_reason": "",
+      "lease": {
+        "owner": "hub",
+        "turn_id": "t1",
+        "waiting_slot": false
+      }
+    },
+    "messages": [
+      {
+        "id": 1,
+        "role": "assistant",
+        "text": "",
+        "text_cut": false,
+        "status": "partial",
+        "created_at": 1,
+        "siblings": {
+          "index": 1,
+          "count": 1
+        },
+        "attachments": [],
+        "steps": [
+          {
+            "name": "Bash",
+            "summary": "",
+            "sources": [],
+            "browser": "open"
+          }
+        ],
+        "parts": [
+          {
+            "kind": "steps",
+            "payload": {
+              "steps": [
+                {
+                  "name": "Bash",
+                  "summary": ""
+                }
+              ]
+            },
+            "fallback": {
+              "text": "Steps:\n- Bash",
+              "actions": []
+            }
+          }
+        ]
+      }
+    ],
+    "has_more": false,
+    "artifacts": [],
+    "actions": []
+  },
+  "read": {
+    "conversation": {
+      "id": 1,
+      "title": "",
+      "routing": {
+        "mode": "auto"
+      },
+      "actual_provider": "",
+      "actual_model": "",
+      "routing_reason": "",
+      "lease": {
+        "owner": "hub",
+        "turn_id": "t1",
+        "waiting_slot": false
+      }
+    },
+    "messages": [
+      {
+        "id": 1,
+        "role": "assistant",
+        "text": "",
+        "text_cut": false,
+        "status": "partial",
+        "created_at": 1,
+        "siblings": {
+          "index": 1,
+          "count": 1
+        },
+        "attachments": [],
+        "steps": [
+          {
+            "name": "Bash",
+            "summary": "",
+            "sources": [],
+            "browser": "read"
+          }
+        ],
+        "parts": [
+          {
+            "kind": "steps",
+            "payload": {
+              "steps": [
+                {
+                  "name": "Bash",
+                  "summary": ""
+                }
+              ]
+            },
+            "fallback": {
+              "text": "Steps:\n- Bash",
+              "actions": []
+            }
+          }
+        ]
+      }
+    ],
+    "has_more": false,
+    "artifacts": [],
+    "actions": []
+  },
+  "screenshot": {
+    "conversation": {
+      "id": 1,
+      "title": "",
+      "routing": {
+        "mode": "auto"
+      },
+      "actual_provider": "",
+      "actual_model": "",
+      "routing_reason": "",
+      "lease": {
+        "owner": "hub",
+        "turn_id": "t1",
+        "waiting_slot": false
+      }
+    },
+    "messages": [
+      {
+        "id": 1,
+        "role": "assistant",
+        "text": "",
+        "text_cut": false,
+        "status": "partial",
+        "created_at": 1,
+        "siblings": {
+          "index": 1,
+          "count": 1
+        },
+        "attachments": [],
+        "steps": [
+          {
+            "name": "Bash",
+            "summary": "",
+            "sources": [],
+            "browser": "screenshot"
+          }
+        ],
+        "parts": [
+          {
+            "kind": "steps",
+            "payload": {
+              "steps": [
+                {
+                  "name": "Bash",
+                  "summary": ""
+                }
+              ]
+            },
+            "fallback": {
+              "text": "Steps:\n- Bash",
+              "actions": []
+            }
+          }
+        ]
+      }
+    ],
+    "has_more": false,
+    "artifacts": [],
+    "actions": []
+  }
 }

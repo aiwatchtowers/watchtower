@@ -42,19 +42,18 @@ package enum ChatLiveWork {
         return result
     }
 
-    /// The action text of the answer's running browser step, as the line shows it now; nil when the line's current
-    /// step is not one. Feeds `ChatBrowserActivity.make`.
+    /// What the answer's running browser step does, in words; nil when the line's current step is not one. Feeds
+    /// `ChatBrowserActivity.make`.
     package static func browserAction(messages: [ChatFeed.Message], running: Bool) -> String? {
         guard running, let reply = reply(in: messages), let index = openBrowserStep(in: reply) else { return nil }
-        let step = reply.steps[index]
-        return WorkchatActivityPresenter.label(forTool: step.name, summary: step.summary.isEmpty ? step.name : step.summary)
+        return reply.steps[index].browserVerb.map(ChatBrowserActivity.action(forVerb:))
     }
 
-    /// The index of the newest open step when the engine marks it a browser step and the owner is not asked about it.
+    /// The index of the newest open step when the engine names its browser verb and the owner is not asked about it.
     private static func openBrowserStep(in reply: ChatFeed.Message) -> Int? {
         guard let index = reply.steps.lastIndex(where: { $0.outcome == .running }) else { return nil }
         let step = reply.steps[index]
-        return step.isBrowser && !step.isWaiting ? index : nil
+        return step.browserVerb != nil && !step.isWaiting ? index : nil
     }
 
     /// One helper's own work for the line under its feed; nil once it ended.

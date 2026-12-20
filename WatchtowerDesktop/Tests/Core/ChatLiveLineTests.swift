@@ -130,9 +130,9 @@ final class ChatLiveLineTests: XCTestCase {
 
     // MARK: The browser in the line (spec §9)
 
-    /// A step as the engine's feed says it: Bash, its `browser` mark, and no command.
-    private func browserStep(summary: String = "", outcome: ChatFeed.Step.Outcome = .running) -> ChatFeed.Step {
-        .init(name: "Bash", outcome: outcome, summary: summary, isBrowser: true)
+    /// A step as the engine's feed says it: Bash, its browser verb, and no other word of the command.
+    private func browserStep(_ verb: String = "read", summary: String = "", outcome: ChatFeed.Step.Outcome = .running) -> ChatFeed.Step {
+        .init(name: "Bash", outcome: outcome, summary: summary, browserVerb: verb)
     }
 
     private func browserLine(
@@ -148,24 +148,42 @@ final class ChatLiveLineTests: XCTestCase {
         return ChatLiveWork.snapshot(messages: messages, running: running, browser: browser, now: now)?.current?.summary
     }
 
-    /// What the engine encodes while a browser call runs (Go `TestFeed_BrowserStepFixture` writes the file).
-    private func engineFeed(_ change: (String) -> String = { $0 }) throws -> ChatFeed {
+    /// By verb, what the engine encodes while that browser call runs (Go `TestFeed_BrowserStepFixture` writes the file).
+    private func engineFeeds(_ change: (String) -> String = { $0 }) throws -> [String: ChatFeed] {
         var root = URL(fileURLWithPath: #filePath)
         for _ in 0..<4 { root.deleteLastPathComponent() }
         let url = root.appendingPathComponent("internal/chatengine/testdata/browser_step_feed.json")
-        return try ChatWireCoder.makeDecoder().decode(ChatFeed.self, from: Data(change(String(contentsOf: url, encoding: .utf8)).utf8))
+        let json = change(try String(contentsOf: url, encoding: .utf8))
+        return try ChatWireCoder.makeDecoder().decode([String: ChatFeed].self, from: Data(json.utf8))
     }
 
-    /// The running step has no summary, so the line shows its label, "Bash", and the site before it.
-    func testTheEnginesOwnFeedPutsTheSiteOnTheLine() throws {
-        let feed = try engineFeed()
-        XCTAssertEqual(feed.messages.last?.steps.map(\.summary), [""])
-        XCTAssertEqual(browserLine(feed.messages, running: feed.conversation.lease != nil), "flights.example.com · Bash")
+    /// Every verb from the Go encoder to the line; the running step itself has no summary.
+    func testTheEnginesOwnFeedPutsTheSiteAndTheActionOnTheLine() throws {
+        let feeds = try engineFeeds()
+        XCTAssertTrue(feeds.values.allSatisfy { $0.messages.last?.steps.map(\.summary) == [""] })
+        XCTAssertEqual(feeds.compactMapValues { browserLine($0.messages, running: $0.conversation.lease != nil) }, [
+            "open": "flights.example.com · opening a page",
+            "read": "flights.example.com · reading the page",
+            "act": "flights.example.com · working on the page",
+            "eval": "flights.example.com · reading the page",
+            "screenshot": "flights.example.com · taking a screenshot",
+            "login": "flights.example.com · waiting for you to sign in"
+        ])
     }
 
-    /// An engine one version behind sends no `browser`: the line as before, without a site.
+    func testAVerbOfANewerEngineIsWorkOnThePage() throws {
+        let feeds = try engineFeeds { $0.replacingOccurrences(of: #""browser": "eval""#, with: #""browser": "scroll""#) }
+        XCTAssertEqual(browserLine(try XCTUnwrap(feeds["eval"]).messages), "flights.example.com · working on the page")
+    }
+
+    /// While a sign-in is open the agent is not at the wheel: no site, so no action beside it either.
+    func testAnOpenSignInKeepsTheSiteOffTheLine() throws {
+        XCTAssertEqual(browserLine(try XCTUnwrap(try engineFeeds()["login"]).messages, agent: false), "Bash")
+    }
+
+    /// An older engine sends no `browser`: the line as before, without a site.
     func testAnOlderEnginesFeedHasNoSite() throws {
-        let feed = try engineFeed { $0.replacingOccurrences(of: #""browser": true"#, with: #""later": true"#) }
+        let feed = try XCTUnwrap(try engineFeeds { $0.replacingOccurrences(of: #""browser":"#, with: #""later":"#) }["read"])
         XCTAssertEqual(feed.messages.last?.steps.count, 1)
         XCTAssertNil(ChatLiveWork.browserAction(messages: feed.messages, running: true))
         XCTAssertEqual(browserLine(feed.messages), "Bash")
@@ -173,27 +191,21 @@ final class ChatLiveLineTests: XCTestCase {
     }
 
     func testTheLineSaysTheSiteAndTheActionWhileThisChatsBrowserWorks() {
-        let messages = [question(1), answer(steps: [browserStep(summary: "Reading the results")])]
-        XCTAssertEqual(browserLine(messages), "flights.example.com · Reading the results")
+        let messages = [question(1), answer(steps: [browserStep()])]
+        XCTAssertEqual(browserLine(messages), "flights.example.com · reading the page")
         let line = WorkchatLivePresentation.row(
             snapshot: ChatLiveWork.snapshot(
                 messages: messages, running: true,
-                browser: .init(site: "flights.example.com", action: "Reading the results"), now: now),
+                browser: .init(site: "flights.example.com", action: "reading the page"), now: now),
             error: nil, loaded: true, working: true, stateAt: nil, now: now, done: [])
-        XCTAssertEqual(line?.stepSummary, "flights.example.com · Reading the results")
+        XCTAssertEqual(line?.stepSummary, "flights.example.com · reading the page")
         XCTAssertNil(line?.agentsBadge)
-    }
-
-    func testTheActionTextIsTheOneTheLineShowsNow() {
-        let bare = [question(1), answer(steps: [browserStep()])]
-        XCTAssertEqual(browserLine(bare), "flights.example.com · Bash")
-        XCTAssertEqual(ChatLiveWork.browserAction(messages: bare, running: true), "Bash")
     }
 
     func testOnlyTheHostIsShown() {
         let messages = [question(1), answer(steps: [browserStep(summary: "Reading")])]
         for address in ["https://user:secret@Flights.Example.com:8443/a/b?token=1#x", "http://flights.example.com/"] {
-            XCTAssertEqual(browserLine(messages, address: address), "flights.example.com · Reading")
+            XCTAssertEqual(browserLine(messages, address: address), "flights.example.com · reading the page")
         }
         XCTAssertNil(ChatBrowserActivity.site(of: URL(string: "file:///etc/hosts")))
         XCTAssertNil(ChatBrowserActivity.site(of: URL(string: "about:blank")))
@@ -219,8 +231,8 @@ final class ChatLiveLineTests: XCTestCase {
         XCTAssertNil(browserLine(running, running: false))
     }
 
-    /// The engine decides (Go `TestIsBrowserCall`): the Mac reads no command, from the arguments or from the summary.
-    func testAStepTheEngineDoesNotMarkShowsNoSite() {
+    /// The engine decides (Go `TestBrowserVerb`): the Mac reads no command, from the arguments or from the summary.
+    func testAStepWithoutAVerbShowsNoSite() {
         let unmarked = ChatFeed.Step(name: "Bash", summary: "watchtower browser read", argsJSON: #"{"command":"watchtower browser read"}"#)
         let messages = [question(1), answer(steps: [unmarked])]
         XCTAssertNil(ChatLiveWork.browserAction(messages: messages, running: true))
@@ -229,7 +241,7 @@ final class ChatLiveLineTests: XCTestCase {
         let newer = [question(1), answer(steps: [browserStep(), .init(name: "Read", summary: "Reading notes")])]
         XCTAssertEqual(browserLine(newer), "Reading notes")
         // A waiting step (the owner is asked) puts no site on the line.
-        let waiting = ChatFeed.Step(name: "Bash", isWaiting: true, isBrowser: true)
+        let waiting = ChatFeed.Step(name: "Bash", isWaiting: true, browserVerb: "read")
         XCTAssertNil(ChatLiveWork.browserAction(messages: [question(1), answer(steps: [waiting])], running: true))
     }
 
@@ -248,7 +260,7 @@ final class ChatLiveLineTests: XCTestCase {
         XCTAssertEqual(ChatLiveWork.snapshot(messages: other, running: true, browser: forced, now: now)?.current?.summary, "Searching")
         // The line already shows the answer's own browser step, with a helper working beside it: the site stays.
         let both = [question(1), answer(steps: [browserStep(summary: "Reading")], helpers: [busy])]
-        XCTAssertEqual(browserLine(both), "flights.example.com · Reading")
+        XCTAssertEqual(browserLine(both), "flights.example.com · reading the page")
     }
 
     func testTheSiteAddsNoSecondStopAndTheStepsListKeepsItsText() {

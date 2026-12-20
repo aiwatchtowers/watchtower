@@ -2,23 +2,24 @@ package connectorpolicy
 
 import "testing"
 
-// IsBrowserCall is the gate's own reading of a line as one plain browser
-// call: what it refuses to read, compound lines and other programs are not.
-func TestIsBrowserCall(t *testing.T) {
+// BrowserVerb is the gate's own reading of a line as one plain browser call,
+// and says its verb alone: what the gate refuses to read, a compound line and
+// another program have none.
+func TestBrowserVerb(t *testing.T) {
 	h := newBuiltinHome(t)
 	bin := browserBin(t, h)
 	p := h.policy(h.repo)
-	for _, line := range []string{
-		"watchtower browser open https://example.com/a/b",
-		"  watchtower browser read\t--json  ",
-		"watchtower browser read --mode text --max-chars=500",
-		"watchtower browser act o3 type 'two words'",
-		"watchtower browser eval 'document.querySelector(\"a\").href'",
-		"watchtower browser login example.com",
-		"'" + bin + "' browser screenshot",
+	for line, want := range map[string]string{
+		"watchtower browser open https://example.com/a/b":              "open",
+		"  watchtower browser read\t--json  ":                          "read",
+		"watchtower browser read --mode text --max-chars=500":          "read",
+		"watchtower browser act o3 type 'two words'":                   "act",
+		"watchtower browser eval 'document.querySelector(\"a\").href'": "eval",
+		"watchtower browser login example.com":                         "login",
+		"'" + bin + "' browser screenshot":                             "screenshot",
 	} {
-		if !IsBrowserCall(bash(line).Input) {
-			t.Errorf("%q is one browser call", line)
+		if got := BrowserVerb(bash(line).Input); got != want {
+			t.Errorf("%q: verb %q, want %q", line, got, want)
 		}
 		wantBrowserAllowed(t, line, p.Decide(bash(line)))
 	}
@@ -31,12 +32,12 @@ func TestIsBrowserCall(t *testing.T) {
 		"watchtower browser read > out.txt", "watchtower browser eval $(id)", "watchtower browser eval \"$HOME\"",
 		"watchtower browser read\nid", "watchtower browser act o3 type 'open", "watchtower browser act o3 type 'don'\\''t'",
 	} {
-		if IsBrowserCall(bash(line).Input) {
-			t.Errorf("%q is not one plain browser call", line)
+		if got := BrowserVerb(bash(line).Input); got != "" {
+			t.Errorf("%q is not one plain browser call, got %q", line, got)
 		}
 	}
 	for _, input := range []string{"", "{}", "[]", "null", "not json", `{"command":null}`, `{"command":["watchtower browser read"]}`} {
-		if IsBrowserCall([]byte(input)) {
+		if BrowserVerb([]byte(input)) != "" {
 			t.Errorf("input %q has no command to read", input)
 		}
 	}

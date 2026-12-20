@@ -274,10 +274,10 @@ type FeedStep struct {
 	OK      *bool         `json:"ok,omitempty"`
 	Summary string        `json:"summary"`
 	Sources []chat.Source `json:"sources"`
-	// Browser: the step is one plain `watchtower browser` call
-	// (isBrowserStep). For the Mac's live line; never sent to the phone
-	// (WithoutHelpers), absent from an engine one version behind.
-	Browser bool `json:"browser,omitempty"`
+	// Browser is the verb of a step that is one plain `watchtower browser`
+	// call (browserVerb), "" for any other. For the Mac's live line; never
+	// sent to the phone (WithoutHelpers), absent from an older engine.
+	Browser string `json:"browser,omitempty"`
 	// toolID is the call's id (linkHelperSteps); not on the wire.
 	toolID string
 }
@@ -633,7 +633,7 @@ func chatFeedStepsTx(ctx context.Context, tx *sql.Tx, in string, args []any, byI
 		if err := rows.Scan(&msg, &s.toolID, &s.Name, &ok, &s.Summary, &sources, &args); err != nil {
 			return fmt.Errorf("reading chat steps: %w", err)
 		}
-		s.Browser = isBrowserStep(s.Name, args)
+		s.Browser = browserVerb(s.Name, args)
 		if ok.Valid {
 			s.OK = &ok.Bool
 		}
@@ -689,8 +689,10 @@ func applyLiveText(msgs []FeedMessage, turnID, text string, steps []chatstore.St
 		m.setText(text)
 		m.Steps = make([]FeedStep, 0, len(steps))
 		for _, st := range steps {
-			s := FeedStep{Name: st.Name, Summary: st.Summary, Sources: st.Sources, toolID: st.ToolID,
-				Browser: st.State != chatstore.StepWaiting && isBrowserStep(st.Name, st.ArgsJSON)}
+			s := FeedStep{Name: st.Name, Summary: st.Summary, Sources: st.Sources, toolID: st.ToolID}
+			if st.State != chatstore.StepWaiting {
+				s.Browser = browserVerb(st.Name, st.ArgsJSON)
+			}
 			switch st.State {
 			case chatstore.StepSucceeded:
 				s.OK = boolPtr(true)
