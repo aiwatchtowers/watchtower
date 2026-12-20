@@ -2,8 +2,9 @@ import CryptoKit
 import Foundation
 import os
 
-/// What an `ask_alert` record carries (`work_alert` on the hub): one of four work events (ask, permission, session
-/// stopped, session failed), enough for the notification's title and body, nothing more. Keys are the hub's
+/// What an `ask_alert` record carries (`work_alert` on the hub): a work event (ask, permission, session stopped,
+/// session failed, chat answer) or a notice the Mac detected, enough for the notification's title and body, nothing
+/// more. Keys are the hub's
 /// RelayCoder snake_case ones, spelled out so no key strategy is needed on either side. The wire kind stays
 /// `ask_alert`; an old ask-shaped payload has no `event` and does not decode (the extension shows the generic text).
 public struct WorkAlertPayload: Codable, Equatable, Sendable {
@@ -13,6 +14,8 @@ public struct WorkAlertPayload: Codable, Equatable, Sendable {
         case sessionFailed = "session_failed"
         /// An AI chat turn ended or waits for approval (iPhone chat spec §4.7); carries `conversationID`.
         case chatAnswer = "chat_answer"
+        /// A notification the Mac detected (a meeting reminder, a briefing, …); carries `category` and `deeplink`.
+        case notice
     }
 
     public let event: Event
@@ -30,6 +33,12 @@ public struct WorkAlertPayload: Codable, Equatable, Sendable {
     public let body: String
     /// The notification offers the one-tap answer (`ASK_QUICK`).
     public let quick: Bool
+    /// The notification kind the owner's rules gated it by (`agent.ask`, `meeting.reminder`, …); nil from an older hub.
+    public let kindID: String?
+    /// A notice's kind category (`meetings`, …); nil for every other event.
+    public let category: String?
+    /// A notice's deeplink (`tab:calendar`, …), passed through as the Mac wrote it; nil for every other event.
+    public let deeplink: String?
 
     public init(
         event: Event,
@@ -42,7 +51,10 @@ public struct WorkAlertPayload: Codable, Equatable, Sendable {
         conversationID: Int64? = nil,
         title: String,
         body: String,
-        quick: Bool
+        quick: Bool,
+        kindID: String? = nil,
+        category: String? = nil,
+        deeplink: String? = nil
     ) {
         self.event = event
         self.key = key
@@ -55,10 +67,14 @@ public struct WorkAlertPayload: Codable, Equatable, Sendable {
         self.title = title
         self.body = body
         self.quick = quick
+        self.kindID = kindID
+        self.category = category
+        self.deeplink = deeplink
     }
 
     enum CodingKeys: String, CodingKey {
-        case event, key, title, body, quick
+        case event, key, title, body, quick, category, deeplink
+        case kindID = "kind_id"
         case workbenchID = "workbench_id"
         case workbenchName = "workbench_name"
         case sessionID = "session_id"
@@ -67,7 +83,8 @@ public struct WorkAlertPayload: Codable, Equatable, Sendable {
         case conversationID = "conversation_id"
     }
 
-    /// `workbench_id` and `workbench_name` default for a `chat_answer`, which has no workbench.
+    /// `workbench_id` and `workbench_name` default for a `chat_answer`, which has no workbench. The fields a newer hub
+    /// added (`kind_id`, `category`, `deeplink`) are optional, so an older payload still decodes.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         event = try c.decode(Event.self, forKey: .event)
@@ -81,6 +98,9 @@ public struct WorkAlertPayload: Codable, Equatable, Sendable {
         title = try c.decode(String.self, forKey: .title)
         body = try c.decode(String.self, forKey: .body)
         quick = try c.decode(Bool.self, forKey: .quick)
+        kindID = try c.decodeIfPresent(String.self, forKey: .kindID)
+        category = try c.decodeIfPresent(String.self, forKey: .category)
+        deeplink = try c.decodeIfPresent(String.self, forKey: .deeplink)
     }
 }
 
