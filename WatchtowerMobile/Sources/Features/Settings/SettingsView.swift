@@ -316,7 +316,7 @@ struct SettingsView: View {
         settings.notificationsOff == true
     }
 
-    /// The line and its button (the approved mockup): the alerts switch below it cannot show anything while this is on.
+    /// The line and its button (the approved mockup): no notification can show while this is on.
     private var notificationsOffLine: some View {
         VStack(alignment: .leading, spacing: Spacing.compact) {
             Text(WorkAlertsCopy.notificationsOff)
@@ -334,16 +334,20 @@ struct SettingsView: View {
         .accessibilityElement(children: .contain)
     }
 
+    /// The permission line, then the row that opens Settings → Notifications.
     private var notificationsSection: some View {
-        let alerts = Binding(
-            get: { env.deviceSettings.workAlerts },
-            set: { value in Task { await env.setWorkAlerts(value) } }
-        )
-        return SettingsCard(title: "Notifications", footer: WorkAlertsCopy.footer(anyShared: env.anyHubShared)) {
+        SettingsCard(title: NotificationsSettingsView.title) {
             if Self.showsNotificationsOffLine(env.deviceSettings) {
                 notificationsOffLine
             }
-            switchRow(WorkAlertsCopy.title, isOn: alerts)
+            NavigationLink {
+                NotificationsSettingsView()
+            } label: {
+                SettingsRow(title: NotificationsSettingsView.title) {
+                    Image(systemName: "chevron.right").font(TypeScale.badge)
+                }
+            }
+            .buttonStyle(.plain)
         }
     }
 }
