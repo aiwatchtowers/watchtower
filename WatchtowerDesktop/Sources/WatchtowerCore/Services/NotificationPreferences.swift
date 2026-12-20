@@ -1,6 +1,8 @@
 import Foundation
 
-/// App-wide notification switches from Settings → Features → Notifications.
+/// Two of the old (pre-module) notification switches. The notifications
+/// module decides from the shared rules; these are read only by the one-time
+/// import (`LegacyNotificationImport`) and the screen that still shows them.
 /// The two renamed switches keep their pre-rename `@AppStorage` keys, so a
 /// value the owner saved under the old label carries over.
 package enum NotificationPreferences {

@@ -1,0 +1,172 @@
+import Foundation
+import os
+import WatchtowerInterface
+@testable import WatchtowerCore
+import WatchtowerTestSupport
+import XCTest
+
+final class LegacyNotificationImporterTests: XCTestCase {
+    private var suite = ""
+    private var defaults: UserDefaults!
+
+    /// The database the importer and the store read: what Go has written.
+    private let database = OSAllocatedUnfairLock(initialState: NotificationSettingsSnapshot.defaults)
+
+    override func setUpWithError() throws {
+        suite = "LegacyNotificationImporterTests.\(UUID().uuidString)"
+        defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        // The old Pause on: while the overlay holds, the Mac answers paused.
+        defaults.set(true, forKey: "quietHoursEnabled")
+    }
+
+    override func tearDown() {
+        defaults.removePersistentDomain(forName: suite)
+        defaults = nil
+        super.tearDown()
+    }
+
+    private func reader() -> LegacyNotificationImporter.Read {
+        let database = database
+        return { (database.withLock { $0 }, [:]) }
+    }
+
+    private func makeStore() -> NotificationRoutesStore {
+        NotificationRoutesStore(read: reader()) { _ in }
+    }
+
+    private func macAnswer(_ store: NotificationRoutesStore) -> NotificationReason {
+        store.decision(.agentAsk, .mac, now: Date()).reason
+    }
+
+    private func markImportedCalls(_ tower: FakeScreenTower) -> Int {
+        tower.calls(.notificationsSetSettings).filter { $0.params["mark_imported"] != nil }.count
+    }
+
+    /// Go's write landing: `mark_imported` stamps `imported_at`.
+    private func landWrites(_ tower: FakeScreenTower) {
+        let database = database
+        tower.onOK = { _, params in
+            if params["mark_imported"] != nil {
+                database.withLock { $0.importedAt = Date() }
+            }
+        }
+    }
+
+    func testFirstRunFailsALaterAttemptSucceedsAndClearsTheOverlay() async throws {
+        let store = makeStore()
+        let tower = FakeScreenTower()
+        landWrites(tower)
+        tower.next(.notificationsSetSettings, .failed("Watchtower isn't running."))
+        let importer = LegacyNotificationImporter(
+            store: store, tower: tower, defaults: defaults,
+            firstDelay: .milliseconds(10), maxDelay: .milliseconds(20), read: reader())
+
+        let loop = try XCTUnwrap(importer.start())
+        await loop.value
+
+        XCTAssertTrue(importer.isDone)
+        XCTAssertEqual(markImportedCalls(tower), 1)
+        XCTAssertEqual(tower.calls(.notificationsSetSettings).count, 3, "the failed write, then the whole import")
+        XCTAssertEqual(macAnswer(store), .ok, "the overlay is cleared; the database is not paused")
+
+        await importer.attempt()
+        XCTAssertEqual(tower.calls.count, 3, "no write once the import is done")
+    }
+
+    func testOverlayHoldsUntilTheImportLands() async throws {
+        let store = makeStore()
+        let tower = FakeScreenTower()
+        tower.always(.notificationsSetSettings, .failed("Watchtower isn't running."))
+        let importer = LegacyNotificationImporter(
+            store: store, tower: tower, defaults: defaults,
+            firstDelay: .seconds(60), read: reader())
+
+        XCTAssertNotNil(importer.start())
+        XCTAssertEqual(macAnswer(store), .paused, "the old Pause holds before the import")
+        await importer.attempt()
+        XCTAssertFalse(importer.isDone)
+        XCTAssertEqual(macAnswer(store), .paused, "a failed attempt keeps the overlay")
+        XCTAssertEqual(markImportedCalls(tower), 0)
+        importer.stop()
+    }
+
+    func testImportedElsewhereClearsTheOverlayWithoutWriting() async throws {
+        let store = makeStore()
+        let tower = FakeScreenTower()
+        tower.always(.notificationsSetSettings, .failed("Watchtower isn't running."))
+        let database = database
+        let reads = OSAllocatedUnfairLock(initialState: 0)
+        // Read 1 is start's, read 2 the first attempt's; by read 3 another
+        // writer has stamped imported_at.
+        let importer = LegacyNotificationImporter(
+            store: store, tower: tower, defaults: defaults, firstDelay: .milliseconds(10)
+        ) {
+            let count = reads.withLock { $0 += 1; return $0 }
+            if count >= 3 { database.withLock { $0.importedAt = Date() } }
+            return (database.withLock { $0 }, [:])
+        }
+
+        let loop = try XCTUnwrap(importer.start())
+        XCTAssertEqual(macAnswer(store), .paused)
+        await loop.value
+
+        XCTAssertTrue(importer.isDone)
+        XCTAssertEqual(macAnswer(store), .ok, "the overlay is cleared")
+        XCTAssertEqual(tower.calls.count, 1, "only the first attempt's failed write")
+        XCTAssertEqual(markImportedCalls(tower), 0)
+        await importer.attempt()
+        XCTAssertEqual(tower.calls.count, 1, "no further runs")
+    }
+
+    func testAttemptsNeverOverlap() async throws {
+        let store = makeStore()
+        let tower = FakeScreenTower()
+        let database = database
+        tower.onOK = { _, params in
+            try? await Task.sleep(for: .milliseconds(50))
+            if params["mark_imported"] != nil { database.withLock { $0.importedAt = Date() } }
+        }
+        let importer = LegacyNotificationImporter(
+            store: store, tower: tower, defaults: defaults,
+            firstDelay: .seconds(60), read: reader())
+
+        // The loop's first attempt and two more fire together; whichever
+        // claims first runs the import, the others return at once. A loop
+        // attempt that found another running waits out its delay, so the
+        // loop is stopped rather than awaited.
+        let loop = try XCTUnwrap(importer.start())
+        async let first: Void = importer.attempt()
+        async let second: Void = importer.attempt()
+        _ = await (first, second)
+        await importer.attempt()
+        importer.stop()
+        await loop.value
+
+        XCTAssertTrue(importer.isDone)
+        XCTAssertEqual(markImportedCalls(tower), 1)
+        XCTAssertEqual(tower.calls(.notificationsSetSettings).count, 2, "one import: settings, then mark_imported")
+    }
+
+    func testUnreadableDatabaseStartsNothing() {
+        let store = makeStore()
+        let tower = FakeScreenTower()
+        struct Unreadable: Error {}
+        let importer = LegacyNotificationImporter(
+            store: store, tower: tower, defaults: defaults) { throw Unreadable() }
+        XCTAssertNil(importer.start())
+        XCTAssertEqual(macAnswer(store), .ok, "no overlay")
+        XCTAssertTrue(tower.calls.isEmpty)
+    }
+
+    func testAlreadyImportedStartsNothing() {
+        database.withLock { $0.importedAt = Date() }
+        let store = makeStore()
+        let tower = FakeScreenTower()
+        let importer = LegacyNotificationImporter(
+            store: store, tower: tower, defaults: defaults, read: reader())
+        XCTAssertNil(importer.start())
+        XCTAssertTrue(importer.isDone)
+        XCTAssertEqual(macAnswer(store), .ok, "no overlay")
+        XCTAssertTrue(tower.calls.isEmpty)
+    }
+}

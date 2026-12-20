@@ -44,6 +44,12 @@ extension AppState {
         guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
         NotificationRoutesStore.shared.start(dbPool: dbPool, tower: towerClient)
         NotificationService.shared.setEmitter(TowerNoticeEmitter(tower: towerClient))
+        // Until the old Mac switches are imported, the gate decides with what
+        // they imply; the importer retries in the session until it lands.
+        let importer = LegacyNotificationImporter(
+            store: NotificationRoutesStore.shared, tower: towerClient, defaults: .standard
+        ) { try dbPool.read(NotificationQueries.load) }
+        importer.start()
     }
 
     /// The Inbox reads its lists, counts and badge from the daemon's
