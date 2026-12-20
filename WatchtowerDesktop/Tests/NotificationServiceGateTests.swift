@@ -117,7 +117,7 @@ final class NotificationServiceGateTests: XCTestCase {
         service.sendStopRecordingNotification(eventID: "evt", title: "Retro", dedupKey: "stop|evt|0")
         service.sendAccountPurgeNotice(AccountPurgeNotice(
             identifier: "accountPurge.1:scheduled", source: "google", title: "Data removal scheduled", body: "acme"))
-        service.sendTranscriptReadyNotification(title: "Retro")
+        service.sendTranscriptReadyNotification(title: "Retro", transcriptID: 1)
 
         XCTAssertEqual(center.identifiers.count, 2, "both locked kinds post; the transcript keeps quiet hours")
         XCTAssertTrue(center.identifiers.contains("accountPurge.1:scheduled"))
@@ -164,6 +164,25 @@ final class NotificationServiceGateTests: XCTestCase {
 
         XCTAssertEqual(emitter.emits.map(\.key), center.identifiers)
         XCTAssertEqual(emitter.emits.map(\.deeplink), ["tab:calendar", "tab:inbox"])
+    }
+
+    /// A recurring title (a daily standup) or a repeated failure reason is
+    /// a new notice each time: distinct identifiers, so distinct emit keys.
+    func testRepeatedTranscriptTitlesAndReasonsEmitDistinctKeys() async {
+        let emitter = RecordingNoticeEmitter()
+        let service = service(TestNotificationRoutes().store, emitter: emitter)
+
+        service.sendTranscriptReadyNotification(title: "Daily standup", transcriptID: 41)
+        service.sendTranscriptReadyNotification(title: "Daily standup", transcriptID: 42)
+        service.sendTranscriptFailedNotification(reason: "No speech recognized")
+        service.sendTranscriptFailedNotification(reason: "No speech recognized")
+        await service.emitsSettled()
+
+        let keys = emitter.emits.map(\.key)
+        XCTAssertEqual(keys.count, 4, "every notice is emitted")
+        XCTAssertEqual(Set(keys).count, 4, "no two share a key")
+        XCTAssertEqual(Array(keys.prefix(2)), ["meeting-transcript-41", "meeting-transcript-42"])
+        XCTAssertEqual(Set(keys), Set(center.identifiers), "key = identifier")
     }
 
     func testHubNativeAndMacOnlyKindsNeverEmit() async {

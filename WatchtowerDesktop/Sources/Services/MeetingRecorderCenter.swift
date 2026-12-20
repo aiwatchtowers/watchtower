@@ -8,7 +8,9 @@ import WatchtowerCore
 /// (which has no app-bundle context under `swift test` and crashes if invoked
 /// there). Same shape as `TargetExtractNotifying`.
 protocol MeetingTranscriptNotifying {
-    func sendTranscriptReadyNotification(title: String)
+    /// One notice per saved transcript (`transcriptID`), so two recordings
+    /// with one title are two notices.
+    func sendTranscriptReadyNotification(title: String, transcriptID: Int64)
     func sendTranscriptFailedNotification(reason: String)
     func sendVoicesToLabelNotification(title: String, count: Int, transcriptID: Int64)
     /// The live capture has had no call audio for `CallAudioWatch.minGapSec`
@@ -1836,29 +1838,27 @@ final class MeetingRecorderCenter {
             let title = job.title ?? "Recording"
             // Recap/roles failures are non-fatal — the transcript row is saved;
             // flag them in the notification rather than reporting a failure.
+            let readyTitle: String
             if result.recapNotGeneratedPrivate {
                 // MEETPRIV-01: the CLI says nothing was generated, on purpose.
                 // A roles failure still shows: it is not about privacy.
                 let roles = rolesError != nil ? ", without speaker labels" : ""
-                notifier.sendTranscriptReadyNotification(title: "\(title) — saved as private, no recap\(roles)")
+                readyTitle = "\(title) — saved as private, no recap\(roles)"
             } else if !result.recapOK {
-                if result.recapSkipped {
-                    notifier.sendTranscriptReadyNotification(
-                        title: "\(title) — transcript saved (too short for recap)")
-                } else {
-                    notifier.sendTranscriptReadyNotification(
-                        title: "\(title) — transcript saved, recap needs retry")
-                }
+                readyTitle = result.recapSkipped
+                    ? "\(title) — transcript saved (too short for recap)"
+                    : "\(title) — transcript saved, recap needs retry"
             } else if result.chapters == .failed {
                 // Auto-chapters failed after save (envelope-only signal, like
                 // the recap sibling) — retry via the in-UI "Generate
                 // chapters" button.
-                notifier.sendTranscriptReadyNotification(title: "\(title) — transcript saved, chapters need retry")
+                readyTitle = "\(title) — transcript saved, chapters need retry"
             } else if rolesError != nil {
-                notifier.sendTranscriptReadyNotification(title: "\(title) — saved without speaker labels")
+                readyTitle = "\(title) — saved without speaker labels"
             } else {
-                notifier.sendTranscriptReadyNotification(title: title)
+                readyTitle = title
             }
+            notifier.sendTranscriptReadyNotification(title: readyTitle, transcriptID: result.transcriptID)
             jobFinished(job.audioURL, result.transcriptID)
             await persistRegistry(registry, transcriptID: result.transcriptID, title: title)
         } catch {

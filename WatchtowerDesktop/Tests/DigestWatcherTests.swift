@@ -172,6 +172,29 @@ struct DigestWatcherTests {
         #expect(spy.decisionCalls.count == 5, "a second poll must not re-announce the capped tail")
     }
 
+    /// The 5-per-poll cap is the Mac's: every decision reaches the phone's
+    /// outbox once, each under its own key (deviation 13).
+    @Test("the banner cap stops at the Mac: all seven decisions are emitted")
+    func capDoesNotCapThePhone() async throws {
+        resetDefaults()
+        let pool = try makePool()
+        let ids = try await pool.write { db in
+            try (1...7).map { try TestDatabase.insertIdea(db, kind: "decision", title: "Decision \($0)") }
+        }
+        let routes = TestNotificationRoutes()
+        let center = RecordingCenter()
+        let emitter = RecordingEmitter()
+        let service = NotificationService(routes: routes.store, center: center, emitter: emitter)
+        let watcher = DigestWatcher(dbPool: pool, notificationService: service, routes: routes.store)
+
+        watcher.poll()
+        await service.emitsSettled()
+
+        #expect(center.identifiers == ids.prefix(5).map { "decision-\($0)" }, "five banners on the Mac")
+        #expect(Set(emitter.keys) == Set(ids.map { "decision-\($0)" }), "seven emits")
+        #expect(emitter.keys.count == 7, "one emit per decision")
+    }
+
     /// The decision route off on the Mac silences the banners, but the poll
     /// still consumes the rows — turning it back on must not replay
     /// everything that happened while it was off. The phone still gets them.

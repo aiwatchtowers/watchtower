@@ -62,7 +62,7 @@ private final class ReminderFakeNotifier: MeetingReminderNotifying, @unchecked S
 }
 
 private final class ReminderFakeTranscriptNotifier: MeetingTranscriptNotifying, @unchecked Sendable {
-    func sendTranscriptReadyNotification(title: String) {}
+    func sendTranscriptReadyNotification(title: String, transcriptID: Int64) {}
     func sendTranscriptFailedNotification(reason: String) {}
     func sendVoicesToLabelNotification(title: String, count: Int, transcriptID: Int64) {}
     func sendCallAudioSilentNotification() {}

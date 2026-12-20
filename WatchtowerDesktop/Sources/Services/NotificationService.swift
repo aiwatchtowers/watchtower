@@ -407,12 +407,17 @@ final class NotificationService: @unchecked Sendable {
         post(request, kind: .targetsExtract)
     }
 
-    func sendTranscriptReadyNotification(title: String) {
-        sendTranscriptNotification(title: "Transcript ready", body: title, hashInput: title)
+    /// Keyed by the saved transcript, so a recurring title (a daily
+    /// standup) is a new notice each time, on the Mac and as an emit key.
+    func sendTranscriptReadyNotification(title: String, transcriptID: Int64) {
+        sendTranscriptNotification(title: "Transcript ready", body: title, identifier: "meeting-transcript-\(transcriptID)")
     }
 
+    /// Each failure is its own notice: a repeated reason (the same error on
+    /// another recording) still reaches the phone.
     func sendTranscriptFailedNotification(reason: String) {
-        sendTranscriptNotification(title: "Transcription failed", body: reason, hashInput: reason)
+        sendTranscriptNotification(
+            title: "Transcription failed", body: reason, identifier: "meeting-transcript-failed-\(UUID().uuidString)")
     }
 
     /// One fixed identifier, so a second gap in the same call replaces the
@@ -560,19 +565,12 @@ final class NotificationService: @unchecked Sendable {
         post(Self.stopRecordingRequest(eventID: eventID, title: title, dedupKey: dedupKey), kind: .meetingStillRecording)
     }
 
-    private func sendTranscriptNotification(title: String, body: String, hashInput: String) {
+    private func sendTranscriptNotification(title: String, body: String, identifier: String) {
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = String(body.prefix(200))
         content.sound = .default
         content.userInfo = ["type": "meeting_transcript"]
-
-        let stableHash = fnv1aHash(hashInput)
-        let request = UNNotificationRequest(
-            identifier: "meeting-transcript-\(stableHash)",
-            content: content,
-            trigger: nil
-        )
-        post(request, kind: .meetingTranscript)
+        post(UNNotificationRequest(identifier: identifier, content: content, trigger: nil), kind: .meetingTranscript)
     }
 }

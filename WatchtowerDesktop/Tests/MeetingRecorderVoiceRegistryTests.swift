@@ -180,6 +180,7 @@ final class MeetingRecorderVoiceRegistryTests: MeetingRecorderTestCase {
         // and what rollback's `rejectAutoLabel` looks the sample up by.
         XCTAssertEqual(written.autoSamples.first?.clusterLabel, "Speaker 2")
         XCTAssertEqual(flow.notifier.readyTitles, ["Sync"])
+        XCTAssertEqual(flow.notifier.readyTranscriptIDs, [7], "the ready notice is keyed by the saved transcript")
         XCTAssertEqual(flow.notifier.voiceLabelNotifications.count, 1)
         XCTAssertEqual(flow.notifier.voiceLabelNotifications.first?.count, 1)
         XCTAssertEqual(flow.notifier.voiceLabelNotifications.first?.transcriptID, 7)

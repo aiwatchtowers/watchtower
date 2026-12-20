@@ -24,7 +24,8 @@ final class DigestWatcher {
     private var lastCheckedDecisionID: Int
     private var lastCheckedBriefingID: Int
 
-    /// At most this many decision banners per poll; the rest are consumed.
+    /// At most this many decision banners per poll on the Mac; the rest are
+    /// consumed there (still emitted for the phone).
     static let maxDecisionNotices = 5
 
     init(
@@ -94,8 +95,10 @@ final class DigestWatcher {
             let newDecisions = try dbPool.read { db in
                 try IdeaQueries.fetchNewDecisionsSince(db, afterID: lastCheckedDecisionID)
             }
-            for idea in newDecisions.prefix(Self.maxDecisionNotices) {
-                if decisionGate.deliver {
+            // The cap is the Mac's banner cap: past it a decision is still
+            // emitted for the phone (deviation 13), never posted on the Mac.
+            for (index, idea) in newDecisions.enumerated() {
+                if decisionGate.deliver, index < Self.maxDecisionNotices {
                     notificationService.sendDecisionNotification(ideaID: idea.id, title: idea.title)
                 } else {
                     notificationService.emitOnly(
