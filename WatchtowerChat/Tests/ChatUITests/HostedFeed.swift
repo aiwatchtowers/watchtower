@@ -19,6 +19,7 @@ class HostedFeedTestCase: XCTestCase {
         var provisional: ChatFeedProvisional?
         var isTurnRunning = false
         var ownSends = 0
+        var jumpToEnd = 0
         /// Told when the feed starts or stops following.
         @ObservationIgnored var onFollowing: (Bool) -> Void = { _ in }
         @ObservationIgnored var onFocusApplied: () -> Void = {}
@@ -111,6 +112,7 @@ class HostedFeedTestCase: XCTestCase {
             if let footer = source.footer { context.footer = lines(footer) }
             if let header = source.headerLines { context.header = lines(header) }
             context.focusMessageID = source.focus
+            context.jumpToEnd = source.jumpToEnd
             context.hasEarlier = source.hasEarlier
             context.provisional = source.provisional
             context.isTurnRunning = source.isTurnRunning

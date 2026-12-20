@@ -82,8 +82,9 @@ public struct ChatFeedContext {
     public var header: AnyView?
     /// A message to scroll to once it is loaded (a search hit); nil follows the newest message.
     public var focusMessageID: Int64?
-    /// Each new value scrolls to the end, wherever the reader is. Only the feed without `follow` reads it; the host
-    /// clears `focusMessageID` first, or the focused message keeps the feed from following.
+    /// Each new value scrolls to the end and turns following on, wherever the reader is, also at a focused message. The
+    /// value a feed opens with and a switch of chat are no jump. The host clears `focusMessageID` with it, or a feed
+    /// built anew opens at that message.
     public var jumpToEnd = 0
     /// The line under a message, after its actions (the Mac's embedded chats: "model · time"; Workchat: the time and
     /// "via Watchtower"); nil draws none.

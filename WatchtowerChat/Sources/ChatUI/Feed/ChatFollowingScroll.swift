@@ -161,6 +161,16 @@ struct ChatFollowingScroll: View {
         Sends(conversationID: follow.conversationID, count: reader.ownSends, bubble: context.provisional?.turn.clientKey)
     }
 
+    /// The host's counter of jumps to the end is not the chat's own: it may differ from chat to chat.
+    private struct HostJump: Equatable {
+        let conversationID: Int64?
+        let count: Int
+    }
+
+    private var hostJump: HostJump {
+        HostJump(conversationID: follow.conversationID, count: context.jumpToEnd)
+    }
+
     var body: some View {
         let newest = box.newest.count(of: rows.map(\.id), at: box.place)
         ScrollViewReader { proxy in
@@ -233,6 +243,10 @@ struct ChatFollowingScroll: View {
                     handle(change, proxy: proxy)
                 }
                 .onChange(of: sends) { old, new in followSend(from: old, to: new, proxy: proxy) }
+                // After `state`, so a focus of the same update gives way to it.
+                .onChange(of: hostJump) { old, new in
+                    if old.conversationID == new.conversationID { followToEnd(proxy) }
+                }
             }
         }
     }

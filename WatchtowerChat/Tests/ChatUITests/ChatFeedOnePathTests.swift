@@ -280,6 +280,54 @@ final class ChatFeedOnePathTests: HostedFeedTestCase {
         }
     }
 
+    // MARK: - The host's jump to the end
+
+    func testAJumpOfTheHostGoesToTheEndAndFollows() throws {
+        for follow in [Follow.none, .anchored, .embedded] {
+            for focus in [nil, Int64(20)] {
+                let name = "\(follow), focus \(focus ?? 0)"
+                let feed = try open(follow, messages: Self.messages(1...60))
+                feed.source.focus = focus
+                settle()
+                if focus == nil { scroll(feed, up: 600) }
+                XCTAssertGreaterThan(feed.fromEnd, 500, name)
+                for lines in [4, 12] {
+                    feed.source.focus = nil
+                    feed.source.jumpToEnd += 1
+                    settle()
+                    XCTAssertEqual(feed.fromEnd, 0, accuracy: 1, name)
+                    feed.source.messages.removeAll { $0.id == 61 }
+                    feed.source.messages.append(Self.reply(61, lines: lines))
+                    settle()
+                    feed.source.messages[60] = Self.reply(61, lines: lines + 4)
+                    settle()
+                    XCTAssertEqual(feed.fromEnd, 0, accuracy: 1, "\(name): follows the answer")
+                    // Every new value is a jump.
+                    scroll(feed, up: 600)
+                }
+            }
+        }
+    }
+
+    /// The counter is the host's, not the chat's: what it stood at when the feed came, or a chat's change, is no jump.
+    func testTheFirstValueAndAnotherChatAreNoJump() throws {
+        let source = Source(), frames = Frames()
+        source.messages = Self.messages(1...60)
+        source.focus = 20
+        source.jumpToEnd = 3
+        let feed = try host(Feed(source: source, follow: .anchored, frames: frames), source: source, frames: frames)
+        XCTAssertGreaterThan(feed.fromEnd, 500, "at the focused message")
+        assertInView("m20", in: feed)
+
+        source.conversation = 2
+        source.messages = Self.messages(101...160)
+        source.focus = 120
+        source.jumpToEnd = 4
+        settle()
+        XCTAssertGreaterThan(feed.fromEnd, 500, "at the other chat's focused message")
+        assertInView("m120", in: feed)
+    }
+
     // MARK: - What the plain path had
 
     func testAShortMainChatSitsAtTheBottom() throws {
