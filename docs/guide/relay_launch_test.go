@@ -14,7 +14,8 @@ import (
 // may say so any more.
 func TestRelayGuideNoLongerSaysNotYet(t *testing.T) {
 	var pages int
-	err := fs.WalkDir(os.DirFS("."), ".", func(p string, d fs.DirEntry, err error) error {
+	guide := os.DirFS(".")
+	err := fs.WalkDir(guide, ".", func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -22,7 +23,7 @@ func TestRelayGuideNoLongerSaysNotYet(t *testing.T) {
 			return nil
 		}
 		pages++
-		b, err := os.ReadFile(p)
+		b, err := fs.ReadFile(guide, p)
 		if err != nil {
 			return err
 		}
