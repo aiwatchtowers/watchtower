@@ -1,3 +1,4 @@
+@testable import ChatUI
 import ChatWire
 import Foundation
 
@@ -40,5 +41,36 @@ enum ChatUIFixtures {
             messages: messages,
             actions: actions
         )
+    }
+}
+
+/// A hand-driven clock for `ChatReadingPlaceStore`: work runs when a test advances time, never by itself.
+@MainActor
+final class ManualSchedule {
+    private struct Job {
+        let id: Int
+        let due: TimeInterval
+        let work: @MainActor () -> Void
+    }
+
+    private var now: TimeInterval = 0
+    private var nextID = 0
+    private var jobs: [Job] = []
+
+    var schedule: ChatPlaceSchedule {
+        { [self] seconds, work in
+            nextID += 1
+            let id = nextID
+            jobs.append(Job(id: id, due: now + seconds, work: work))
+            return { [self] in jobs.removeAll { $0.id == id } }
+        }
+    }
+
+    func advance(_ seconds: TimeInterval) {
+        now += seconds
+        while let job = jobs.filter({ $0.due <= now }).min(by: { $0.due < $1.due }) {
+            jobs.removeAll { $0.id == job.id }
+            job.work()
+        }
     }
 }
