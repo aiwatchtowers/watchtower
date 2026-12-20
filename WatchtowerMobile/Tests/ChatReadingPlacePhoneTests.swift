@@ -137,7 +137,7 @@ final class ChatReadingPlacePhoneTests: XCTestCase {
     private var isDragging = false
     private func replaceDragging() throws {
         let method = try XCTUnwrap(class_getInstanceMethod(UIScrollView.self, #selector(getter: UIScrollView.isDragging)))
-        let finger: @convention(block) (UIScrollView) -> Bool = { [unowned self] _ in MainActor.assumeIsolated { isDragging } }
+        let finger: @convention(block) (UIScrollView) -> Bool = { [weak self] _ in MainActor.assumeIsolated { self?.isDragging ?? false } }
         let mine = imp_implementationWithBlock(finger)
         let original = method_setImplementation(method, mine)
         addTeardownBlock { @MainActor in
