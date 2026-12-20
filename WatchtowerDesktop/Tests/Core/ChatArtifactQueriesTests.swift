@@ -114,6 +114,12 @@ final class ChatArtifactQueriesTests: XCTestCase {
             let version: Int
             let message: Int64
             let edited: Bool
+            let createdAt: Double?
+
+            enum CodingKeys: String, CodingKey {
+                case key, version, message, edited
+                case createdAt = "created_at"
+            }
         }
         struct Want: Decodable {
             let key: String
@@ -134,11 +140,11 @@ final class ChatArtifactQueriesTests: XCTestCase {
             .deletingLastPathComponent()  // the repository
             .appendingPathComponent("internal/db/testdata/current_artifacts_cases.json")
         let cases = try JSONDecoder().decode([CurrentCase].self, from: Data(contentsOf: file))
-        XCTAssertEqual(cases.count, 9)
+        XCTAssertEqual(cases.count, 10)
         return cases
     }
 
-    /// The case's chat; each artifact is written one second after the one before it.
+    /// The case's chat; each artifact is written one second after the one before it, or at its own time.
     private func insert(_ item: CurrentCase, _ db: Database) throws -> Int64 {
         let conversation = try TestDatabase.insertChatConversation(db)
         for message in item.messages {
@@ -154,7 +160,8 @@ final class ChatArtifactQueriesTests: XCTestCase {
                 INSERT INTO chat_artifacts (conversation_id, message_id, artifact_key, version, kind, title, content,
                                             meta_json, edited, created_at)
                 VALUES (?, ?, ?, ?, 'document', 'Plan', 'body', '{}', ?, ?)
-                """, arguments: [conversation, artifact.message, artifact.key, artifact.version, artifact.edited, index + 1])
+                """, arguments: [conversation, artifact.message, artifact.key, artifact.version, artifact.edited,
+                                 artifact.createdAt ?? Double(index + 1)])
         }
         return conversation
     }
@@ -185,8 +192,7 @@ final class ChatArtifactQueriesTests: XCTestCase {
             try queue.write { db in
                 let conversation = try insert(item, db)
                 let rows = try ChatArtifactQueries.currentList(db, conversationID: conversation)
-                XCTAssertEqual(Dictionary(uniqueKeysWithValues: rows.map { ($0.key, $0.version) }),
-                               Dictionary(uniqueKeysWithValues: item.want.map { ($0.key, $0.version) }), item.name)
+                XCTAssertEqual(rows.map { "\($0.key) v\($0.version)" }, item.want.map { "\($0.key) v\($0.version)" }, item.name)
                 XCTAssertEqual(rows.map(\.createdAt), rows.map(\.createdAt).sorted(by: >), item.name)
                 for row in rows {
                     let current = try XCTUnwrap(try ChatArtifactQueries.versions(db, conversationID: conversation, key: row.key).last)

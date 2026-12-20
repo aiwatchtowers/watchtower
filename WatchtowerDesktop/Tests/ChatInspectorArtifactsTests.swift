@@ -199,6 +199,152 @@ final class ChatInspectorArtifactsTests: XCTestCase {
         XCTAssertEqual(vm.artifactsPlace, .list)
     }
 
+    /// The panel was closed while the branch changed: the tab opened again has the list, not an artifact of another answer.
+    func testAnArtifactNotOnTheBranchGivesWayWhenItsTabOpensAgain() throws {
+        try store("plan", "first")
+        vm.select(conversationID: chat)
+        vm.openArtifact(key: "plan")
+        vm.closeInspector()
+        try switchBranch(to: 1)
+        vm.showInspector(.sources)
+        vm.showInspector(.artifacts)
+        XCTAssertNil(vm.artifactPanel)
+        XCTAssertEqual(vm.artifactsPlace, .list)
+    }
+
+    /// A read that failed says nothing about the branch: its error stays on screen, on return and at the next update.
+    func testAFailedReadIsNotAnotherBranch() async throws {
+        try store("plan", "first")
+        vm.select(conversationID: chat)
+        vm.openArtifact(key: "plan")
+        vm.select(conversationID: other)
+        try await pool.write { try $0.execute(sql: "ALTER TABLE chat_artifacts RENAME TO chat_artifacts_away") }
+        vm.select(conversationID: chat)
+        XCTAssertEqual(vm.artifactPanel?.key, "plan")
+        feed(0)
+        XCTAssertEqual(vm.artifactPanel?.key, "plan")
+        XCTAssertNotNil(vm.artifactPanel?.errorMessage)
+        try await pool.write { try $0.execute(sql: "ALTER TABLE chat_artifacts_away RENAME TO chat_artifacts") }
+        feed(0, "Done.")
+        XCTAssertEqual(vm.artifactPanel?.displayed?.content, "first")
+    }
+
+    /// An artifact whose first answer failed while another chat was on screen is stored nowhere: the list again.
+    func testAnArtifactStoredNowhereGivesWayOnReturn() throws {
+        vm.select(conversationID: chat)
+        feed(0, Self.writing("plan"), running: true)
+        XCTAssertEqual(vm.artifactPanel?.key, "plan")
+        vm.select(conversationID: other)
+        vm.select(conversationID: chat)
+        feed(0, Self.writing("plan") + " and more", running: true)
+        XCTAssertEqual(vm.artifactPanel?.key, "plan", "its first draft is still being written")
+        vm.select(conversationID: other)
+        vm.select(conversationID: chat)
+        feed(0, "No luck")
+        XCTAssertNil(vm.artifactPanel)
+        XCTAssertEqual(vm.artifactsPlace, .list)
+    }
+
+    /// ‹ › pressed while the save runs: the panel waits for its end, then says where it went, or leaves with the edit kept.
+    func testASwitchDuringASaveWaitsForItsEnd() async throws {
+        try store("plan", "first")
+        vm.select(conversationID: chat)
+        for refused in [false, true] {
+            try switchBranch(to: 0)
+            vm.openArtifact(key: "plan")
+            let panel = try XCTUnwrap(vm.artifactPanel)
+            panel.beginEdit()
+            panel.editText = "mine \(refused)"
+            let version = refused ? 3 : 2
+            client.answer = { [pool, chat, answers] _ in
+                if refused { return .refused(code: "closed", message: "") }
+                let draft = ArtifactDraft(key: "plan", kind: "document", title: "plan", meta: [:], content: "mine false", isComplete: true)
+                _ = try? pool?.write {
+                    try ChatArtifactQueries.saveVersion($0, conversationID: chat, messageID: answers[0], draft: draft, edited: true)
+                }
+                return .applied(.id(Int64(version)))
+            }
+            client.beforeAnswer = { [weak self] _ in
+                await MainActor.run {
+                    try? self?.switchBranch(to: 1)
+                    XCTAssertEqual(self?.vm.artifactPanel?.key, "plan", "still saving")
+                }
+            }
+            await panel.saveEdit()
+            client.beforeAnswer = { _ in }
+            if refused {
+                XCTAssertNil(vm.artifactPanel)
+                XCTAssertEqual(vm.artifactsPlace, .list)
+            } else {
+                XCTAssertEqual(vm.artifactPanel?.savedElsewhereText, "Your edit was saved as v2 in another answer")
+            }
+        }
+        await listed([])
+        XCTAssertEqual(vm.errorMessage, "Couldn't save your edit of “plan”. It is kept with the other answer. Use ‹ › to go back to it.")
+        try switchBranch(to: 0)
+        await listed(["plan"])
+        XCTAssertEqual(vm.errorMessage, Self.unsavedLine)
+    }
+
+    // MARK: - An edit kept with another answer
+
+    private func assertListSays(_ line: String?, _ name: String) async {
+        await eventually("\(name): \(line ?? "no line")") {
+            let view = ChatInspectorContent(chatVM: self.vm)
+            let row = try? view.inspect().find(viewWithAccessibilityIdentifier: "chat.artifactList.keptEdit")
+            return (try? row?.find(ViewType.Text.self).string()) == line
+        }
+    }
+
+    private static let keptLine = "Your edit of “plan” is kept with the other answer. Use ‹ › to go back to it."
+
+    /// The editor gave way to the list: the list says where the text is, until its artifact is back or the edit is over.
+    func testTheListTellsOfAnEditKeptWithAnotherAnswer() async throws {
+        try store("plan", "first")
+        try store("mail", "dear")
+        vm.select(conversationID: chat)
+        vm.openArtifact(key: "plan")
+        vm.artifactPanel?.beginEdit()
+        vm.artifactPanel?.editText = "mine"
+        try choose(1)
+        feed(1, "Thinking", running: true)
+        feed(1)
+        XCTAssertNil(vm.artifactPanel)
+        await assertListSays(Self.keptLine, "another answer")
+        vm.select(conversationID: other)
+        await assertListSays(nil, "another chat")
+        vm.select(conversationID: chat)
+        await assertListSays(Self.keptLine, "back")
+        try switchBranch(to: 0)
+        await assertListSays(nil, "its own answer")
+
+        vm.openArtifact(key: "mail")
+        vm.artifactPanel?.beginEdit()
+        vm.artifactPanel?.editText = "my mail"
+        try switchBranch(to: 1)
+        await assertListSays("Your edits of “mail” and 1 more artifact are kept with other answers. Use ‹ › to go back to them.", "two edits")
+        try switchBranch(to: 0)
+        await listed(["mail", "plan"])
+        vm.openArtifact(key: "mail")
+        vm.artifactPanel?.cancelEdit()
+        try switchBranch(to: 1)
+        await assertListSays(Self.keptLine, "one discarded")
+    }
+
+    /// The line names the artifact as the owner knows it, also when this answer has no version to take the title from.
+    func testTheKeptEditIsNamedByItsTitle() async throws {
+        let draft = ArtifactDraft(key: "plan", kind: "document", title: "Launch plan", meta: [:], content: "one", isComplete: true)
+        _ = try await pool.write { [chat, answers] in
+            try ChatArtifactQueries.saveVersion($0, conversationID: chat, messageID: answers[0], draft: draft, edited: false)
+        }
+        vm.select(conversationID: chat)
+        vm.openArtifact(key: "plan")
+        vm.artifactPanel?.beginEdit()
+        vm.artifactPanel?.editText = "mine"
+        try switchBranch(to: 1)
+        await assertListSays("Your edit of “Launch plan” is kept with the other answer. Use ‹ › to go back to it.", "title")
+    }
+
     /// A new answer on another branch while an edit is open: the editor stays until that answer is over.
     func testARunningAnswerTakesNoEditAway() throws {
         try store("plan", "first")
@@ -216,14 +362,46 @@ final class ChatInspectorArtifactsTests: XCTestCase {
     /// "‹ All" while the artifact is being written: the rest of the answer does not bring it back.
     func testTheListStaysWhileTheArtifactIsWritten() throws {
         vm.select(conversationID: chat)
-        let open = ":::artifact key=\"plan\" kind=\"document\" title=\"Plan\"\n"
-        feed(0, open + "Half", running: true)
+        let open = Self.writing("plan")
+        feed(0, open, running: true)
         XCTAssertEqual(vm.inspectorMode, .artifacts, "an artifact being written opens the panel")
         XCTAssertEqual(vm.artifactPanel?.key, "plan")
         vm.showArtifactsList()
-        feed(0, open + "Half and more", running: true)
+        feed(0, open + " and more", running: true)
         XCTAssertNil(vm.artifactPanel)
         XCTAssertEqual(vm.inspectorMode, .artifacts)
+    }
+
+    private static func writing(_ key: String) -> String { ":::artifact key=\"\(key)\" kind=\"document\" title=\"\(key)\"\nHalf" }
+
+    /// An answer writes the plan while the owner is in an edit of another artifact: "‹ All" and Close turn down the plan too,
+    /// also after another chat; the next answer opens what it writes.
+    func testLeavingAnotherArtifactTurnsDownTheOneBeingWritten() throws {
+        let exits: [(String, @MainActor (ChatViewModel) -> Void, ChatInspectorMode?)] = [
+            ("the list", { $0.showArtifactsList() }, .artifacts), ("closed", { $0.closeInspector() }, nil)
+        ]
+        try store("both", "first")
+        vm.select(conversationID: chat)
+        for (name, exit, mode) in exits {
+            vm.openArtifact(key: "both")
+            vm.artifactPanel?.beginEdit()
+            vm.artifactPanel?.editText = "mine"
+            feed(0, Self.writing("plan"), running: true)
+            XCTAssertEqual(vm.artifactPanel?.key, "both", name)
+            exit(vm)
+            feed(0, Self.writing("plan") + " and more", running: true)
+            XCTAssertNil(vm.artifactPanel, name)
+            XCTAssertEqual(vm.inspectorMode, mode, name)
+            vm.select(conversationID: other)
+            vm.select(conversationID: chat)
+            feed(0, Self.writing("plan") + " and still more", running: true)
+            XCTAssertNil(vm.artifactPanel, "\(name), back from another chat")
+            XCTAssertEqual(vm.inspectorMode, mode, name)
+            feed(1, Self.writing("plan"), running: true)
+            XCTAssertEqual(vm.artifactPanel?.key, "plan", "\(name): another answer")
+            feed(1)
+            vm.showArtifactsList()
+        }
     }
 
     // MARK: - The list's reads
@@ -304,6 +482,16 @@ final class ChatInspectorArtifactsTests: XCTestCase {
         await failed.list.load(conversationID: 1)?.value
         XCTAssertThrowsError(try failed.inspect().find(text: "No artifacts in this chat"), "a failed read is not an empty chat")
         XCTAssertNoThrow(try failed.inspect().find(button: "Try Again"))
+    }
+
+    /// Nothing read, then a failed read: the error alone, nobody knows whether the chat has none.
+    func testAFailedReadAfterAnEmptyOneIsNotAnEmptyChat() async throws {
+        var reads: [Result<[ChatArtifactRow], any Error>] = [.success([]), .failure(CLIRunnerError.binaryNotFound)]
+        let view = ArtifactListView(list: ChatArtifactListModel { _ in try reads.removeFirst().get() }, open: { _ in }, retry: {})
+        await view.list.load(conversationID: 1)?.value
+        await view.list.load(conversationID: 1)?.value
+        XCTAssertNoThrow(try view.inspect().find(button: "Try Again"))
+        XCTAssertThrowsError(try view.inspect().find(text: "No artifacts in this chat"))
     }
 
     func testTheHeaderButtonTellsTheNumber() throws {

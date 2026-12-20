@@ -56,7 +56,7 @@ package enum ChatArtifactQueries {
             JOIN chat_conversations c ON c.id = a.conversation_id
             WHERE a.conversation_id = ? AND \(isVisible("a.message_id"))
             GROUP BY a.artifact_key
-            ORDER BY a.created_at DESC, a.id DESC
+            ORDER BY a.created_at DESC, a.id
             """, arguments: [conversationID, conversationID])
         return rows.map { row in
             let (key, title): (String, String) = (row["artifact_key"], row["title"])

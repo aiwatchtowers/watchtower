@@ -35,8 +35,8 @@ package enum ChatArtifactsPlace: Equatable, Sendable {
 }
 
 /// The rule for the one `.inspector` slot of the Chats tab. "Open" and "something is selected" are two things:
-/// - the panel opens and closes as a whole; what is in its tabs stays, so an artifact (with its version pick) is still
-///   there when the owner comes back from Sources, or opens the panel again;
+/// - the panel opens and closes as a whole. Back from another tab an artifact is as it was left; after Close it opens
+///   again on its latest version, with an edit left open;
 /// - Artifacts and Sources are always there, with nothing selected too; Browser while this chat has one to show;
 /// - the tab the owner (or an artifact being written) opened last is shown.
 package enum ChatInspectorPolicy {

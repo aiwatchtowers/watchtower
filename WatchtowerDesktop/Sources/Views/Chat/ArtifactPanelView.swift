@@ -83,7 +83,15 @@ struct ArtifactPanelView: View {
         noticeGate.guarded { notice = $0 }
     }
 
+    /// With no room for the title and the button's words, the button is its icon.
     private var header: some View {
+        ViewThatFits(in: .horizontal) {
+            headerRow(namesComments: true)
+            headerRow(namesComments: false)
+        }
+    }
+
+    private func headerRow(namesComments: Bool) -> some View {
         HStack(spacing: 8) {
             if let onBack {
                 Button(action: onBack) { Label(back, systemImage: "chevron.left") }
@@ -111,13 +119,18 @@ struct ArtifactPanelView: View {
             Spacer()
             if model.canComment && !isHTML {
                 Toggle(isOn: $showComments) {
-                    Label(commentsLabel, systemImage: "sidebar.right")
+                    if namesComments {
+                        Label(commentsLabel, systemImage: "sidebar.right")
+                    } else {
+                        Image(systemName: "sidebar.right")
+                    }
                 }
+                .fixedSize()
                 .toggleStyle(.button)
                 .buttonStyle(.borderless)
                 .disabled(model.comments.comments.isEmpty)
-                .help(commentsHelp)
-                .accessibilityLabel("Comments")
+                .help(commentsHelp(named: namesComments))
+                .accessibilityLabel(commentsLabel)
             }
             if model.versions.count > 1 {
                 Picker("Version", selection: Binding(get: { model.selectedVersion }, set: { model.choose($0) })) {
@@ -228,9 +241,11 @@ struct ArtifactPanelView: View {
         commentCount == 0 ? "Comments" : "Comments (\(commentCount))"
     }
 
-    private var commentsHelp: String {
-        if model.comments.comments.isEmpty { return "Select a passage to comment on it" }
-        return showComments ? "Hide the comments" : "Show the comments"
+    /// The icon alone says in its tooltip what the button's words would.
+    private func commentsHelp(named: Bool) -> String {
+        let action = showComments ? "Hide the comments" : "Show the comments"
+        let help = model.comments.comments.isEmpty ? "Select a passage to comment on it" : action
+        return named ? help : "\(commentsLabel). \(help)"
     }
 
     @ViewBuilder
@@ -377,8 +392,8 @@ struct ArtifactPanelView: View {
     }
 }
 
-/// The slim line under the panel's header.
-private struct PanelBannerStyle: ViewModifier {
+/// The slim line under the panel's header, and over the list of artifacts.
+struct PanelBannerStyle: ViewModifier {
     func body(content: Content) -> some View {
         VStack(spacing: 0) {
             content

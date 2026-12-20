@@ -29,7 +29,10 @@ type currentArtifactsCase struct {
 		Version int    `json:"version"`
 		Message int64  `json:"message"`
 		Edited  bool   `json:"edited"`
+		// 0: one second after the artifact before it.
+		CreatedAt float64 `json:"created_at"`
 	} `json:"artifacts"`
+	// In the list's order.
 	Want []keyVersion `json:"want"`
 }
 
@@ -74,7 +77,7 @@ func TestCurrentChatArtifacts_Cases(t *testing.T) {
 	require.NoError(t, err)
 	var cases []currentArtifactsCase
 	require.NoError(t, json.Unmarshal(raw, &cases))
-	require.Len(t, cases, 9)
+	require.Len(t, cases, 10)
 	for _, tc := range cases {
 		t.Run(tc.Name, func(t *testing.T) {
 			t.Parallel()
@@ -90,7 +93,11 @@ func TestCurrentChatArtifacts_Cases(t *testing.T) {
 			require.NoError(t, err)
 			keys := map[string]bool{}
 			for i, a := range tc.Artifacts {
-				insertArtifact(t, d, conv, a.Message, a.Key, a.Version, a.Edited, float64(i+1))
+				created := a.CreatedAt
+				if created == 0 {
+					created = float64(i + 1)
+				}
+				insertArtifact(t, d, conv, a.Message, a.Key, a.Version, a.Edited, created)
 				keys[a.Key] = true
 			}
 
@@ -100,12 +107,11 @@ func TestCurrentChatArtifacts_Cases(t *testing.T) {
 			for _, w := range tc.Want {
 				want[w.Key] = w.Version
 			}
-			got := map[string]int{}
+			got := []keyVersion{}
 			for _, h := range heads {
-				got[h.Key] = h.Version
+				got = append(got, keyVersion{h.Key, h.Version})
 			}
-			assert.Equal(t, want, got)
-			assert.Len(t, heads, len(tc.Want), "one row per key")
+			assert.Equal(t, tc.Want, got, "one row per key, in the list's order")
 
 			for key := range keys {
 				a, err := CurrentChatArtifact(ctx, d, conv, key)

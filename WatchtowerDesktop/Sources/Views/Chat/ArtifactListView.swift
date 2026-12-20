@@ -6,11 +6,18 @@ import WatchtowerCore
 /// The artifacts of the chat on screen, the newest first; a click opens one in the panel.
 struct ArtifactListView: View {
     let list: ChatArtifactListModel
+    /// Where the owner's edits of artifacts this answer does not have are.
+    var keptEdit: String?
     let open: (String) -> Void
     let retry: () -> Void
 
     var body: some View {
         VStack(spacing: 0) {
+            if let keptEdit {
+                Label(keptEdit, systemImage: "info.circle")
+                    .modifier(PanelBannerStyle())
+                    .accessibilityIdentifier("chat.artifactList.keptEdit")
+            }
             if let failure = list.failure {
                 VStack(alignment: .leading, spacing: Spacing.small) {
                     Text(failure).font(.caption).foregroundStyle(Tone.error)
@@ -33,8 +40,8 @@ struct ArtifactListView: View {
                         .padding(Spacing.cozy)
                     }
                 }
-            } else if list.rows != nil {
-                InspectorEmptyState(title: "No artifacts in this chat",
+            } else if list.rows != nil, list.failure == nil {
+                InspectorEmptyState(icon: "doc.on.doc", title: "No artifacts in this chat",
                                     detail: "Ask for a document, a table or a page. It will be listed here.")
             } else if list.failure == nil {
                 ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -78,17 +85,15 @@ private struct ArtifactListRow: View {
 
 /// A tab of the right panel with nothing in it.
 struct InspectorEmptyState: View {
+    let icon: String
     let title: String
     let detail: String
 
     var body: some View {
-        VStack(spacing: Spacing.small) {
-            Text(title).fontWeight(.semibold)
-            Text(detail).font(.caption).foregroundStyle(.secondary)
-        }
-        .multilineTextAlignment(.center)
-        .padding(Spacing.large)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        FeatureEmptyState(
+            copy: EmptyStateCopy(icon: icon, title: title, landsHere: detail, feature: nil, primaryAction: nil),
+            readiness: nil, syncLine: nil, turnOnError: nil, isTurningOn: false, onAction: { _ in }, extra: { EmptyView() }
+        )
     }
 }
 
@@ -113,6 +118,7 @@ struct ChatArtifactsButton: View {
         .buttonStyle(.plain)
         .fixedSize()
         .help(isOpen ? "Close the panel" : "Show the artifacts of this chat")
+        .accessibilityValue(isOpen ? "Open" : "Closed")
         .accessibilityIdentifier("chat.artifactsButton")
     }
 }

@@ -84,7 +84,7 @@ The button at the top right of the Chats tab tells how many artifacts the chat h
 
 The panel has the tabs **Artifacts**, **Sources** (what an answer used) and, once the chat has an [agent's browser](workbench/agent-browser.md), **Browser**. It stays open or closed as you left it, also after a restart; each chat comes back to the artifact you had open there. An edit you did not save waits when you leave it for the list, another tab or another chat. If the browser opens while you edit, it opens behind its tab and leaves the editor in front.
 
-The list and the panel show the answers you see. Switch to another answer with **‹ ›**, and the list changes with it.
+The list and the panel show the answers you see. Switch to another answer with **‹ ›**, and the list changes with it. If that answer does not have the artifact you were editing, the edit is kept with the other answer: a line in the list says so, until you go back to it.
 
 While the assistant writes an artifact, its card in the chat shows a spinner and the size written so far; in the main chat on the Mac, click it to open the panel. A new version is written behind the one you see: a banner reads **Writing v4… · 34 KB**, and **Updated to v4** shows for a moment when it lands. If the answer stops before it ends, the panel says the new version holds what was written so far; if the answer fails, it says the version you see is unchanged. A first version shows a placeholder, with **Show source** for the text so far. **✕** closes the panel, and so does **Esc** while you are in it; it stays closed for the rest of that answer. If you look at an older version when a newer one lands, the version you chose stays and a line reads **v5 is ready** with **Show**.
 

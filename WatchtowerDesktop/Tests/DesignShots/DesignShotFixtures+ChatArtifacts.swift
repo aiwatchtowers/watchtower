@@ -1,3 +1,5 @@
+import ChatUI
+import ChatWire
 import DesignKit
 import GRDB
 import SwiftUI
@@ -25,6 +27,7 @@ enum ChatArtifactsShotFixtures {
     static let shots: [DesignShot] = [
         DesignShot(name: "chat-artifacts-list", prepare: { try await list() }, size: panel),
         DesignShot(name: "chat-artifacts-list-empty", prepare: { try await empty() }, size: panel),
+        DesignShot(name: "chat-artifacts-list-kept-edit", prepare: { try await keptEdit() }, size: panel),
         DesignShot(name: "chat-artifacts-open", prepare: { try await open(newer: false) }, size: panel),
         DesignShot(name: "chat-artifacts-version-ready", prepare: { try await open(newer: true) }, size: panel)
     ]
@@ -115,6 +118,29 @@ enum ChatArtifactsShotFixtures {
     private static func list() async throws -> AnyView { try await view(chat(samples)) }
 
     private static func empty() async throws -> AnyView { try await view(chat([])) }
+
+    /// The plan is being edited, and the owner goes to an answer before it.
+    private static func keptEdit() async throws -> AnyView {
+        let chat = try await chat(samples)
+        chat.openArtifact(key: "plan")
+        chat.artifactPanel?.beginEdit()
+        chat.artifactPanel?.editText = "Mine"
+        let id = try XCTUnwrap(chat.conversationID)
+        let leaf = try await XCTUnwrap(chat.dbPool).write { db -> Int64 in
+            let leaf = try XCTUnwrap(Int64.fetchOne(db, sql: """
+                SELECT MIN(message_id) - 1 FROM chat_artifacts WHERE conversation_id = ? AND artifact_key = 'plan'
+                """, arguments: [id]))
+            try db.execute(sql: "UPDATE chat_conversations SET active_leaf_message_id = ? WHERE id = ?", arguments: [leaf, id])
+            return leaf
+        }
+        let message = ChatFeed.Message(id: leaf, role: "assistant", text: "Done.", status: ChatMessageStatus.complete,
+                                       createdAt: .distantPast)
+        chat.conversation.store.apply(.snapshot(ChatFeed(conversation: .init(id: id, title: "", lease: nil), messages: [message])))
+        chat.feedChanged()
+        for _ in 0..<1_000 where chat.artifactList.rows?.count != samples.count - 1 { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertNotNil(chat.keptEditLine)
+        return view(chat)
+    }
 
     /// One artifact; `newer` — an older version is open and a newer one lands.
     private static func open(newer: Bool) async throws -> AnyView {

@@ -62,6 +62,8 @@ package final class ArtifactPanelModel {
     /// The open edit is not saved, though the owner pressed Save: until a save lands, is found stored, or Cancel.
     package var hasFailedSave: Bool { isEditing && unconfirmedSave != nil }
     package private(set) var errorMessage: String?
+    /// The last read failed: the rows here are those of the read before it.
+    private var readFailed = false
     /// Why the open edit's last save failed: said after every read until the next Save or the edit's end, also when the
     /// panel left the screen and came back.
     @ObservationIgnored private var saveError: String?
@@ -77,10 +79,8 @@ package final class ArtifactPanelModel {
         let shown: Int?
     }
 
-    /// The artifact's title as last stored.
-    package var title: String {
-        versions.last.flatMap { $0.title.isEmpty ? nil : $0.title } ?? key
-    }
+    /// The artifact's title as last stored; on an answer without the artifact, as last seen.
+    package private(set) var title: String
     /// The comments on this key, found on the versions of the visible branch.
     package let comments: ArtifactCommentsModel
     /// The version of this key pinned as knowledge, `nil` when it is not kept.
@@ -89,8 +89,11 @@ package final class ArtifactPanelModel {
     package private(set) var keepDisabledReason: String?
     /// Called after a keep / unkeep landed, so the card badges follow.
     @ObservationIgnored package var onKnowledgeChanged: (() -> Void)?
-    /// Called after the owner's edit was stored, also when the panel left the screen meanwhile: the chat's list changed.
+    /// Called after the owner's edit was stored, or found stored, also when the panel left the screen meanwhile: the
+    /// chat's list changed.
     @ObservationIgnored package var onSaved: (() -> Void)?
+    /// Called when a save is over, however it ended.
+    @ObservationIgnored package var onSaveEnded: (() -> Void)?
     /// Reads the panel's rows; every write goes through `writer` (the engine, D19).
     @ObservationIgnored private let db: any DatabaseReader
     @ObservationIgnored private let writer: any ChatArtifactWriting
@@ -100,6 +103,7 @@ package final class ArtifactPanelModel {
         self.writer = writer
         self.conversationID = conversationID
         self.key = key
+        title = key
         comments = ArtifactCommentsModel(db: db, writer: writer, conversationID: conversationID, key: key)
         reload()
     }
@@ -110,6 +114,7 @@ package final class ArtifactPanelModel {
                 (try ChatArtifactQueries.versions($0, conversationID: conversationID, key: key),
                  try ChatArtifactQueries.highestVersion($0, conversationID: conversationID, key: key))
             }
+            if let last = versions.last { title = last.title.isEmpty ? key : last.title }
             adoptUnconfirmedSave()
             if let selected = selectedVersion, !versions.contains(where: { $0.version == selected }) {
                 selectedVersion = nil
@@ -126,7 +131,9 @@ package final class ArtifactPanelModel {
             // Another version than the note speaks of (an edit saved, another turn or answer) makes it stale.
             if let note = turnNote, (versions.last?.version ?? 0) != note.latestVersion { turnNote = nil }
             errorMessage = saveError
+            readFailed = false
         } catch {
+            readFailed = true
             errorMessage = "Could not load the artifact: \(error.localizedDescription)"
         }
     }
@@ -180,6 +187,7 @@ package final class ArtifactPanelModel {
             editBase = ArtifactEditBase(id: stored.id, version: stored.version, content: stored.content,
                                         storedContent: stored.content, highestVersion: max(stored.version, save.after))
         }
+        onSaved?()
     }
 
     package var selectedArtifact: ChatArtifact? {
@@ -210,9 +218,15 @@ package final class ArtifactPanelModel {
     }
 
     /// The branch on screen has no version of this artifact (another one has), and the panel has nothing else of it to
-    /// say: it gives way to the list.
-    package var hasLeftTheBranch: Bool {
-        versions.isEmpty && highestVersion != nil && liveDraft == nil && turnNote == nil && savedElsewhere == nil
+    /// say: it gives way to the list. Not after a failed read, which tells nothing of the branch, and not while a save
+    /// runs: how it ends is said here.
+    package var hasLeftTheBranch: Bool { hasNothingToShow && highestVersion != nil }
+
+    /// No answer stored this artifact, and no turn that wrote it ended here.
+    package var isStoredNowhere: Bool { hasNothingToShow && highestVersion == nil && endedTurn == nil }
+
+    private var hasNothingToShow: Bool {
+        versions.isEmpty && !readFailed && !isSavingEdit && liveDraft == nil && turnNote == nil && savedElsewhere == nil
     }
 
     /// The draft the panel follows: none while a version is chosen, or while it stands in for the editor with the
@@ -454,6 +468,7 @@ package final class ArtifactPanelModel {
         unconfirmedSave = nil
         knownConflictContent = conflictContent
         isSavingEdit = true
+        defer { onSaveEnded?() }
         do {
             let stored = try await writer.edit(conversationID: conversationID, key: key, version: base.version, content: text)
             selectedVersion = nil

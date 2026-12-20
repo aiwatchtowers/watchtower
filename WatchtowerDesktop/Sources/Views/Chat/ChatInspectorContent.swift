@@ -33,7 +33,7 @@ struct ChatInspectorContent: View {
             } else {
                 VStack(spacing: 0) {
                     collapseBar
-                    ArtifactListView(list: chatVM.artifactList, open: { chatVM.openArtifact(key: $0) },
+                    ArtifactListView(list: chatVM.artifactList, keptEdit: chatVM.keptEditLine, open: { chatVM.openArtifact(key: $0) },
                                      retry: { chatVM.readArtifactList() })
                 }
             }
@@ -44,7 +44,7 @@ struct ChatInspectorContent: View {
             } else {
                 VStack(spacing: 0) {
                     collapseBar
-                    InspectorEmptyState(title: "No sources chosen",
+                    InspectorEmptyState(icon: "quote.bubble", title: "No sources chosen",
                                         detail: "Click the sources under an answer. They will be listed here.")
                 }
             }
