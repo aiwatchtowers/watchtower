@@ -146,8 +146,9 @@ final class ChatReadingPlacePhoneTests: XCTestCase {
         }
     }
 
+    /// Kept before the last message came, so the first capture after the opening writes another record.
     private func keepPlace() throws -> ChatReadingPlaceRecord {
-        store.keep(ChatReadingPlaceRecord(item: "m102", hidden: 120, newest: "m200", atEnd: false, savedAt: clock.date), for: "a")
+        store.keep(ChatReadingPlaceRecord(item: "m102", hidden: 120, newest: "m199", atEnd: false, savedAt: clock.date), for: "a")
         return try XCTUnwrap(store.record(for: "a"))
     }
 
@@ -160,14 +161,18 @@ final class ChatReadingPlacePhoneTests: XCTestCase {
         let first = try XCTUnwrap(source.frames[102], "the row is laid out in the first frame").minY
         XCTAssertEqual(scroll.convert(CGPoint(x: 0, y: scroll.contentOffset.y + scroll.bounds.height), to: nil).y - first, 120,
                        accuracy: 8, "120 pt of the row are above the view")
+        let began = Date()
         try land {
             // A capture, if any were allowed, would run at once.
             clock.advance(1)
             let kept = try XCTUnwrap(store.record(for: "a"))
+            // SwiftUI may land its jump again for 0.3 s.
+            if Date().timeIntervalSince(began) < 0.25 { XCTAssertEqual(kept, record, "nothing is kept on the way") }
             XCTAssertEqual(kept.item, record.item, "kept at \(scroll.contentOffset.y)")
             XCTAssertEqual(kept.hidden, record.hidden, accuracy: 2)
         }
         XCTAssertEqual(try XCTUnwrap(source.frames[102]).minY, first, accuracy: 2, "still there after the landing")
+        XCTAssertEqual(store.record(for: "a")?.newest, "m200", "from then on it is kept")
     }
 
     func testTheReadersScrollEndsTheLanding() throws {
