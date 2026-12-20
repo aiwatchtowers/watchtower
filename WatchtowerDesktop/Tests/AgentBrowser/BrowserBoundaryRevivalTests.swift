@@ -13,8 +13,7 @@ final class BrowserBoundaryRevivalTests: XCTestCase {
     private let login = "http://login.example.net"
     private let start = "http://allowed.example.com/start"
 
-    /// The page is where the app has it while nobody looks: in a window in order, or
-    /// WebKit may slow it down.
+    /// The page is where the app has it while nobody looks, and not hidden to WebKit.
     override func setUp() async throws {
         page = try await BoundaryFixture([BoundaryFixture.allowed, Self.second], placement: BrowserPlacement())
     }
@@ -291,6 +290,16 @@ final class BrowserBoundaryRevivalTests: XCTestCase {
         page.proxy.serve("login.example.net/entry", .html("sign in"))
         let link = "const a = document.createElement('a'); a.href = '/file'; a.download = 'f'; document.body.append(a); a.click()"
         let back = "history.pushState({}, '', '#y'); history.back()"
+        // On macOS 26 the next request of the page fails then; here it is made to.
+        let cancelled = back + """
+            ; const real = window.fetch; window.fetch = url => {
+                window.fetch = real
+                const control = new AbortController()
+                const answer = real('/cancelled', { signal: control.signal })
+                control.abort()
+                return answer
+            }
+            """
         // A step that is slow but ends in its time is only seen here.
         var steps: [String] = []
         var last = ContinuousClock.now
@@ -303,7 +312,7 @@ final class BrowserBoundaryRevivalTests: XCTestCase {
             // Also when a step threw.
             if !isDone || testRun?.totalFailureCount != 0 { XCTFail("the steps took: \(steps.joined(separator: ", "))") }
         }
-        for script in [link, "location.hash = 'x'", back] {
+        for (script, hash) in [(link, ""), ("location.hash = 'x'", "#x"), (back, ""), (cancelled, "")] {
             try await page.show("/start")
             step("show")
             let asked = page.proxy.requests.count
@@ -314,6 +323,9 @@ final class BrowserBoundaryRevivalTests: XCTestCase {
             step("run \(script)")
             try await page.settle(after: script)
             step("settle")
+            // All this time the old page was there, and what its script did is over.
+            let moved = try await page.text("location.pathname + location.hash")
+            XCTAssertEqual(moved, "/start" + hash, script)
             page.proxy.release()
             await eventually("it has ended") { !page.view.isLoading }
             step("end")
@@ -321,6 +333,9 @@ final class BrowserBoundaryRevivalTests: XCTestCase {
             let entered = page.proxy.requests.dropFirst(asked).contains("GET login.example.net/entry")
             XCTAssertFalse(entered, script)
             XCTAssertNotEqual(page.view.url?.host(), "login.example.net", script)
+            // The load went on to its end and was refused as the agent's; but WebKit gives it
+            // up when the page moves to a "#", and then there is nothing to refuse.
+            XCTAssertEqual(try page.boundary.blockedURL?.host(), hash.isEmpty ? "login.example.net" : nil, script)
         }
         isDone = true
     }

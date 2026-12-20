@@ -168,13 +168,28 @@ final class BoundaryFixture {
 
     /// What the page asked for has had its time: a later request of the same page
     /// has come and gone.
+    ///
+    /// The page asks again when its request failed without an answer: on macOS 26 one
+    /// right after `history.back()` did, though the page was there and ran on.
+    ///
     /// `what` the page did before, for the failure to name.
     func settle(after what: String = "", file: StaticString = #filePath, line: UInt = #line) async throws {
         let mark = "/mark-\(UUID().uuidString)"
-        try await run("window.mark = 'is on its way'; fetch('\(mark)').then(() => mark = 'ended', error => mark = String(error))")
+        try await run("""
+            window.mark = 'is on its way'
+            window.marks = 0
+            const ask = () => {
+                marks += 1
+                fetch('\(mark)').then(() => { mark = 'ended' }, error => {
+                    mark = String(error)
+                    if (marks < 500) setTimeout(ask, 20)
+                })
+            }
+            ask()
+            """)
         let hasCome = await eventually("the page still loads \(what)", file: file, line: line) { proxy.contacted(mark) }
         if !hasCome {
-            let fetched = (try? await text("window.mark + ' on ' + location.href")) ?? "no answer"
+            let fetched = (try? await text("window.mark + ' after ' + window.marks + ' tries on ' + location.href")) ?? "no answer"
             XCTFail("""
                 the request \(fetched); the view is at \(view.url?.absoluteString ?? "nothing"), loading: \(view.isLoading), \
                 blocked: \((try? boundary.blockedURL)?.absoluteString ?? "no"); \(proxy.log.suffix(8))

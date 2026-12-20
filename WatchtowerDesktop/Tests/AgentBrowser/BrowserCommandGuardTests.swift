@@ -20,9 +20,9 @@ final class BrowserCommandGuardTests: XCTestCase {
         try await super.tearDown()
     }
 
-    /// The page is where the app has it while nobody looks: in a window in order, or
-    /// WebKit may slow it down. Without a window server it has none; a test that needs
-    /// one (`window`) is skipped then.
+    /// The page is where the app has it while nobody looks, and not hidden to WebKit.
+    /// Without a window server it has no window; a test that needs one (`window`) is
+    /// skipped then.
     private func fixture(html: String? = nil, window: Bool = true) async throws -> BoundaryFixture {
         if window { try WindowServerTestGate.skipIfAbsent() }
         let fixture = try await BoundaryFixture(placement: BrowserPlacement())
