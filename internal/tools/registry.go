@@ -227,14 +227,6 @@ func effectMayHaveLanded(d *db.DB, call Call) (bool, error) {
 	return !strings.HasPrefix(row.Error, EffectNeverMadePrefix), nil
 }
 
-// turnID is the turn a proposal attaches to right now.
-func (b Binding) turnID() string {
-	if b.TurnIDFunc != nil {
-		return b.TurnIDFunc()
-	}
-	return b.TurnID
-}
-
 // Call is what Execute receives: the recorded row id (0 for RunDirect), the
 // raw arguments and the binding. Retry is set when Apply runs a row that
 // had failed before: a failed External write may still have landed (a
@@ -1304,7 +1296,7 @@ func newProposalRow(t *Tool, args json.RawMessage, trust Trust, b Binding) db.Ag
 	row := db.AgentAction{
 		Tool: t.Name, External: t.External, ArgsJSON: string(args), Reason: reasonOf(args),
 		Surface: b.Surface, ConversationID: b.ConversationID,
-		ContextType: ctxType, ContextID: ctxID, TurnID: b.turnID(),
+		ContextType: ctxType, ContextID: ctxID, TurnID: b.TurnID,
 		Status: "pending", TrustAtCreate: string(trust), SessionToken: b.SessionToken,
 	}
 	if trust == TrustExecute {

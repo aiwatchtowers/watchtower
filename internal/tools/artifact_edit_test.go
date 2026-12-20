@@ -708,3 +708,29 @@ func (e *artifactEditEnv) addAnswer(t *testing.T, turn string) int64 {
 	e.exec(t, `UPDATE chat_conversations SET active_leaf_message_id = ? WHERE id = ?`, id, e.conv)
 	return id
 }
+
+// One proposal reads the running turn once: the check, the row and Execute
+// share that read, even if the turn file changes under it.
+func TestArtifactEdit_TurnReadOncePerProposal(t *testing.T) {
+	e := newArtifactEditEnv(t, openDB(t))
+	next := e.addAnswer(t, "turn-b")
+	e.lease(t, "turn-b")
+	e.exec(t, `UPDATE chat_messages SET status = 'partial' WHERE id = ?`, next)
+	// The first read names turn-a, every later one the running turn-b.
+	calls := 0
+	b := Binding{Surface: "main", ConversationID: e.conv, TurnIDFunc: func() string {
+		calls++
+		if calls == 1 {
+			return artifactEditTurn
+		}
+		return "turn-b"
+	}}
+	rc, err := e.proposeWith(t, passageArgs(3, "two", "TWO"), b)
+	require.NoError(t, err)
+	require.Equal(t, "applied", rc.Status, rc.Error)
+	assert.Equal(t, 1, calls, "one read of the turn per Propose")
+	assert.Equal(t, artifactEditTurn, e.turnOfLastRow(t))
+	got := e.versions(t)
+	require.Len(t, got, 2)
+	assert.Equal(t, e.answer, got[1].Message)
+}

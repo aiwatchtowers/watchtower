@@ -28,6 +28,7 @@ func TestArtifactEdit_TurnFileBindings(t *testing.T) {
 		},
 		"mcp --chat --turn-file": func(t *testing.T, _ *db.DB, conv int64, turnFile string) tools.Binding {
 			resetMCPFlags(t)
+			resetMCPChatBindingFlags(t)
 			mcpFlagSurface, mcpFlagConversation = "main", conv
 			_, fn, err := mcpTurnBinding(true, "", turnFile)
 			require.NoError(t, err)
@@ -45,10 +46,13 @@ func TestArtifactEdit_TurnFileBindings(t *testing.T) {
 			reg := buildToolRegistryFor(&config.Config{ActiveWorkspace: "test-ws"}, d, true)
 			args := json.RawMessage(`{"key":"q4","base_version":1,"edits":[{"old_text":"two","new_text":"TWO"}],"reason":"r"}`)
 
-			// No turn file yet: refused, nothing written.
+			// No turn file yet: refused, no row and no version.
 			_, err := reg.Propose(context.Background(), tools.ArtifactEditTool, args, b)
 			var refused *tools.ValidationError
 			require.ErrorAs(t, err, &refused)
+			var rows int
+			require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM agent_actions`).Scan(&rows))
+			assert.Zero(t, rows)
 
 			require.NoError(t, chat.WriteTurnFile(turnFile, turn))
 			rc, err := reg.Propose(context.Background(), tools.ArtifactEditTool, args, b)
@@ -84,6 +88,6 @@ func seedArtifactEditChat(t *testing.T, d *db.DB, turn string) int64 {
 	exec(`UPDATE chat_conversations SET active_leaf_message_id = ? WHERE id = ?`, answer, conv)
 	exec(`INSERT INTO chat_turn_leases (conversation_id, owner, owner_id, turn_id, started_at_ms, heartbeat_at_ms) VALUES (?, 'hub', 'h', ?, 1, 1)`, conv, turn)
 	exec(`INSERT INTO chat_artifacts (conversation_id, message_id, artifact_key, version, kind, title, content, meta_json, edited, created_at)
-		VALUES (?, ?, 'q4', 1, 'document', 'Q4 plan', 'one\ntwo\nthree\n', '{}', 0, 100)`, conv, earlier)
+		VALUES (?, ?, 'q4', 1, 'document', 'Q4 plan', 'one'||char(10)||'two'||char(10)||'three'||char(10), '{}', 0, 100)`, conv, earlier)
 	return conv
 }
