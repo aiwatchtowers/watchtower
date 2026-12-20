@@ -123,7 +123,8 @@ final class LiveSlack01GuardTests: XCTestCase {
         let tests = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         let sources = tests.deletingLastPathComponent().appendingPathComponent("Sources")
         let walker = try XCTUnwrap(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil))
-        let tables = ["chat_messages", "chat_conversations", "chat_turn_steps", "chat_artifacts"]
+        let tables = ["chat_messages", "chat_conversations", "chat_turn_steps", "chat_artifacts",
+                      "chat_turn_helpers", "chat_turn_helper_events"]
         var unknown: [String] = []
         var seen: Set<String> = []
         for case let url as URL in walker where url.pathExtension == "swift" {
