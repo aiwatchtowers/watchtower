@@ -150,6 +150,8 @@ The write is a new tower screen command `targets.move {id, parent_id|null}` next
 - Approve all applies the rest when one fails — ask #1311.
 - Approve all covers one agent's proposals (one connection), not every targets proposal — ask #1311.
 - Closed targets are valid folders (Move to's Show closed); the agent never snoozes — ask #1311.
+- Approve all stays above the one selected card (no list of all N changes under the header) — ask #1329.
+- Delete keeps its strict children guard: a folder whose children changed since the card (fewer or more) is refused — ask #1329.
 
 ## Left to the builder
 
