@@ -107,6 +107,8 @@ Every page of the guide is listed below, once, grouped by what it helps with.
 
 - [Chats](features/ai-chat.md) — ask the assistant about your work or about Watchtower, from its tab or with ⌘/ over any tab; attach files, organize chats into projects
 - [Lists, links and long pastes in the message box](features/ai-chat-composer.md) — list continuation, link and paste chips in every chat's message box
+- [Artifact edits by passages in Chats](features/ai-chat-artifact-edits.md) — the "Updated" card, approvals, the conflict line while you edit
+- [Helpers and waiting chats in Chats](features/ai-chat-helpers.md) — the helpers of an answer, "Asked by" on approvals, the **WAITING FOR YOU** section of the left panel
 - [Chat projects](features/ai-chat-projects.md) — shared instructions, files and pinned sources for a set of chats
 - [Artifacts in Chats](features/ai-chat-artifacts.md) — documents, drafts, tables and HTML pages the assistant writes: edit, comment, export, present
 - [Writing and changing things from Chats](features/ai-chat-actions.md) — proposals you approve: tasks, Jira, Slack messages, Confluence edits, automation drafts

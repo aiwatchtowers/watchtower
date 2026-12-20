@@ -71,6 +71,8 @@ A document, table, email or Slack draft, event, code or HTML page opens in the a
 
 While the assistant writes an artifact, its card in the chat shows a spinner and the size written so far; in the main chat on the Mac, click it to open the panel. A new version is written behind the one you see: a banner reads **Writing v4… · 34 KB**, and **Updated to v4** shows for a moment when it lands. If the answer stops before it ends, the panel says the new version holds what was written so far; if the answer fails, it says the version you see is unchanged. A first version shows a placeholder, with **Show source** for the text so far. **✕** closes the panel, and so does **Esc** while you are in it; it stays closed for the rest of that answer.
 
+In the main chat the assistant also changes an artifact by passages, and a card under the answer says so. [Edits by passages, their approvals and the conflict line](ai-chat-artifact-edits.md) have their own page.
+
 Select a passage and choose **Comment** to leave a note. Notes stay drafts until you click **Send N comments**, which sends them together; the assistant answers with a new version.
 
 An HTML page, such as a slide deck, shows rendered in the panel once it is fully written. Click the page, then use the arrow keys to page through a deck. **Present** opens it full screen (Esc leaves), **Open in Window** opens a big window, and **Reload** starts it over. The page runs with no internet access at all, so ask for one self-contained file. Clicking a web link in it (such as a Jira or Confluence link) opens that link in your browser; the page itself cannot open anything on its own, and pressing Enter on a link does not open it. A page can still place a link anywhere, even under the whole page, so a click can open a link the page chose. It stays in Watchtower: there is no browser button, because a page written from your synced messages must not be able to send them anywhere. To keep or share it, use **Export…** to save the `.html` file. HTML pages take no passage comments.
@@ -127,7 +129,7 @@ since: 0.25.0
 action: nav:chat
 -->
 
-A document, table, code or HTML page has **Add to Knowledge** in its header. It adds the version you see to [knowledge search](search-and-knowledge.md), so the assistant finds it later (HTML is indexed as its text). The version is pinned: when the assistant writes a newer one the button reads **Update in Knowledge**, which is a menu with **Remove from Knowledge**. Until you press it, the index keeps the older version. **Remove from Knowledge** takes it out, and deleting the chat does too. Drafts to send (email, Slack, event) have no button, and neither does a code question chat.
+A document, table, code or HTML page has **Add to Knowledge** in its header. It adds the version you see to [knowledge search](search-and-knowledge.md), so the assistant finds it later (HTML is indexed as its text). The version is pinned: when the assistant writes a newer one the button reads **Update in Knowledge**, which is a menu with **Remove from Knowledge**. Until you press it, the index keeps the older version. The button also reads **Update in Knowledge** when the pinned version comes from another answer of the chat (a branch you do not see). **Remove from Knowledge** takes it out, and deleting the chat does too. Drafts to send (email, Slack, event) have no button, and neither does a code question chat.
 
 ## When it's empty or wrong
 
