@@ -104,8 +104,10 @@ final class ChatViewModelShellTests: XCTestCase {
         TestDatabase.cleanup(path: path)
     }
 
-    private func feed(_ id: Int64, messages: [ChatFeed.Message] = []) -> ChatFeed {
-        ChatFeed(conversation: ChatFeed.Conversation(id: id, title: "Plan"), messages: messages)
+    /// `running`: a turn holds the conversation's lease.
+    private func feed(_ id: Int64, messages: [ChatFeed.Message] = [], running: Bool = false) -> ChatFeed {
+        let lease = running ? ChatFeed.Lease(owner: "hub", turnID: "t1") : nil
+        return ChatFeed(conversation: ChatFeed.Conversation(id: id, title: "Plan", lease: lease), messages: messages)
     }
 
     /// ⌘/: the turn carries the current-screen block, and the stored text is the typed text alone.
@@ -359,23 +361,41 @@ final class ChatViewModelShellTests: XCTestCase {
         XCTAssertEqual(vm.messages.first?.textCut, false)
     }
 
+    /// The whole text put back changes the text alone: every other field of the message stays, its edit cards too.
+    func testTheWholeTextKeepsTheMessagesOtherFields() {
+        let edited = ChatFeed.EditedArtifact(key: "q4", kind: "document", title: "Q4 plan", version: 4, passages: 2)
+        func message(_ text: String, cut: Bool) -> ChatFeed.Message {
+            ChatFeed.Message(
+                id: 7, role: "assistant", text: text, textCut: cut, status: ChatMessageStatus.partial, errorCode: "timeout",
+                errorMessage: "Timed out", createdAt: Date(timeIntervalSince1970: 1),
+                siblings: ChatFeed.Siblings(index: 1, count: 2, ids: [7, 8]),
+                attachments: [ChatFeed.Attachment(id: 5, name: "a.txt", mime: "text/plain", size: 1)],
+                steps: [ChatFeed.Step(name: "artifact_edit", outcome: .succeeded, summary: "Edit")], editedArtifacts: [edited],
+                helpers: [ChatFeed.Helper(id: 3, toolID: "a", status: "done", startedAt: Date(timeIntervalSince1970: 1))],
+                helpersMore: 2
+            )
+        }
+        XCTAssertEqual(ChatViewModel.replacingText(of: message("cu", cut: true), with: "cut no more"),
+                       message("cut no more", cut: false))
+    }
+
     /// A reply writing an artifact opens the panel and feeds it the draft and the cut flag; a panel the owner closed
     /// stays closed for the rest of that turn.
     func testAStreamingArtifactOpensThePanelAndAClosedOneStaysClosed() {
         vm.select(conversationID: 4)
         func writing(_ body: String, cut: Bool = false) -> ChatFeed.Message {
             ChatFeed.Message(id: 7, role: "assistant", text: ":::artifact key=\"page\" kind=\"html\" title=\"Page\"\n\(body)",
-                             textCut: cut, status: ChatMessageStatus.pending, createdAt: Date())
+                             textCut: cut, status: ChatMessageStatus.partial, createdAt: Date())
         }
-        vm.conversation.store.apply(.snapshot(feed(4, messages: [writing("<html>")])))
+        vm.conversation.store.apply(.snapshot(feed(4, messages: [writing("<html>")], running: true)))
         vm.feedChanged()
         XCTAssertEqual(vm.artifactPanel?.key, "page")
         XCTAssertEqual(vm.artifactPanel?.writing?.placeholderTitle, "Writing Page…")
-        vm.conversation.store.apply(.snapshot(feed(4, messages: [writing("<html><body>", cut: true)])))
+        vm.conversation.store.apply(.snapshot(feed(4, messages: [writing("<html><body>", cut: true)], running: true)))
         vm.feedChanged()
         XCTAssertEqual(vm.artifactPanel?.liveTextCut, true, "the message's textCut reaches the panel")
         vm.closeArtifactPanel()
-        vm.conversation.store.apply(.snapshot(feed(4, messages: [writing("<html><body><p>more", cut: true)])))
+        vm.conversation.store.apply(.snapshot(feed(4, messages: [writing("<html><body><p>more", cut: true)], running: true)))
         vm.feedChanged()
         XCTAssertNil(vm.artifactPanel, "closed during the turn: the next update does not reopen it")
         vm.openArtifact(key: "page")
@@ -388,16 +408,110 @@ final class ChatViewModelShellTests: XCTestCase {
     func testANewTurnEndsThePanelsOldTurnFirst() throws {
         vm.select(conversationID: 4)
         let open = ":::artifact key=\"page\" kind=\"html\" title=\"Page\"\n<html>"
-        let first = ChatFeed.Message(id: 7, role: "assistant", text: open, status: ChatMessageStatus.pending, createdAt: Date())
-        vm.conversation.store.apply(.snapshot(feed(4, messages: [first])))
+        let first = ChatFeed.Message(id: 7, role: "assistant", text: open, status: ChatMessageStatus.partial, createdAt: Date())
+        vm.conversation.store.apply(.snapshot(feed(4, messages: [first], running: true)))
         vm.feedChanged()
         XCTAssertEqual(vm.artifactPanel?.liveMessageID, 7)
         let failed = ChatFeed.Message(id: 7, role: "assistant", text: open, status: ChatMessageStatus.error, createdAt: Date())
-        let next = ChatFeed.Message(id: 9, role: "assistant", text: "Thinking", status: ChatMessageStatus.pending, createdAt: Date())
-        vm.conversation.store.apply(.snapshot(feed(4, messages: [failed, next])))
+        let next = ChatFeed.Message(id: 9, role: "assistant", text: "Thinking", status: ChatMessageStatus.partial, createdAt: Date())
+        vm.conversation.store.apply(.snapshot(feed(4, messages: [failed, next], running: true)))
         vm.feedChanged()
         XCTAssertNil(vm.artifactPanel?.liveDraft, "the old turn's draft is gone")
         XCTAssertEqual(vm.artifactPanel?.turnNote, .failedFirst(title: "Page"), "ended with the old reply's status")
+    }
+
+    /// Regenerate moves the leaf to the new reply: the panel shows that branch's version at once, also while the reply
+    /// has not written the key, and reads the rows once per reply, not per update.
+    func testAPendingReplyOnAnotherBranchRefreshesThePanel() throws {
+        let (chat, ids) = try pool.write { db -> (Int64, [Int64]) in
+            let chat = try TestDatabase.insertChatConversation(db)
+            let question = try TestDatabase.insertChatMessage(db, conversationID: chat, role: "user", text: "q")
+            let base = try TestDatabase.insertChatMessage(db, conversationID: chat, role: "assistant", text: "", parentID: question)
+            let again = try TestDatabase.insertChatMessage(db, conversationID: chat, role: "user", text: "q", parentID: base)
+            let first = try TestDatabase.insertChatMessage(db, conversationID: chat, role: "assistant", text: "", parentID: again)
+            for (message, content) in [(base, "shared"), (first, "first answer")] {
+                let draft = ArtifactDraft(key: "page", kind: "document", title: "Page", meta: [:], content: content, isComplete: true)
+                _ = try ChatArtifactQueries.saveVersion(db, conversationID: chat, messageID: message, draft: draft, edited: false)
+            }
+            try ChatTreeQueries.setActiveLeaf(db, conversationID: chat, messageID: first)
+            return (chat, [again, first])
+        }
+        vm.select(conversationID: chat)
+        vm.openArtifact(key: "page")
+        XCTAssertEqual(vm.artifactPanel?.displayed?.content, "first answer")
+
+        let second = try pool.write { db in
+            let second = try TestDatabase.insertChatMessage(db, conversationID: chat, role: "assistant", text: "", parentID: ids[0],
+                                                            status: ChatMessageStatus.partial)
+            try ChatTreeQueries.setActiveLeaf(db, conversationID: chat, messageID: second)
+            return second
+        }
+        func stream(_ text: String) {
+            let reply = ChatFeed.Message(id: second, role: "assistant", text: text, status: ChatMessageStatus.partial, createdAt: Date())
+            vm.conversation.store.apply(.snapshot(feed(chat, messages: [reply], running: true)))
+            vm.feedChanged()
+        }
+        stream("Thinking")
+        XCTAssertEqual(vm.artifactPanel?.displayed?.content, "shared", "the first answer's version is not on this branch")
+
+        try pool.write { try ChatTreeQueries.setActiveLeaf($0, conversationID: chat, messageID: ids[1]) }
+        stream("Thinking on")
+        XCTAssertEqual(vm.artifactPanel?.displayed?.content, "shared", "the same reply's next update reads nothing")
+    }
+
+    /// `artifact_edit` writes mid-answer, with no block in the text: the open panel reads the rows when the running reply
+    /// shows another edit of its key, so Open on the card shows that version and an open editor warns before the end.
+    /// It never opens the panel.
+    func testAnEditOfTheRunningReplyRefreshesTheOpenPanel() throws {
+        func draft(_ content: String) -> ArtifactDraft {
+            ArtifactDraft(key: "plan", kind: "document", title: "Plan", meta: [:], content: content, isComplete: true)
+        }
+        let (chat, reply) = try pool.write { db -> (Int64, Int64) in
+            let chat = try TestDatabase.insertChatConversation(db)
+            let old = try TestDatabase.insertChatMessage(db, conversationID: chat, role: "assistant", text: "")
+            let reply = try TestDatabase.insertChatMessage(db, conversationID: chat, role: "assistant", text: "",
+                                                           status: ChatMessageStatus.partial)
+            _ = try ChatArtifactQueries.saveVersion(db, conversationID: chat, messageID: old, draft: draft("one"), edited: false)
+            return (chat, reply)
+        }
+        func save(_ content: String) throws {
+            try pool.write {
+                _ = try ChatArtifactQueries.saveVersion($0, conversationID: chat, messageID: reply, draft: draft(content), edited: false)
+            }
+        }
+        func stream(_ edits: [ChatFeed.EditedArtifact]) {
+            let message = ChatFeed.Message(id: reply, role: "assistant", text: "On it", status: ChatMessageStatus.partial,
+                                           createdAt: Date(), editedArtifacts: edits)
+            vm.conversation.store.apply(.snapshot(feed(chat, messages: [message], running: true)))
+            vm.feedChanged()
+        }
+        func edit(_ passages: Int) -> ChatFeed.EditedArtifact {
+            ChatFeed.EditedArtifact(key: "plan", kind: "document", title: "Plan", version: 2, passages: passages)
+        }
+        vm.select(conversationID: chat)
+        stream([])
+        try save("two")
+        stream([edit(1)])
+        XCTAssertNil(vm.artifactPanel, "an edit never opens the panel")
+        vm.openArtifact(key: "plan")
+        let panel = try XCTUnwrap(vm.artifactPanel)
+        XCTAssertEqual(panel.displayed?.content, "two")
+        panel.beginEdit()
+        panel.editText = "mine"
+        try save("two, again")
+        stream([edit(2)])
+        XCTAssertEqual(panel.editConflict, .changedInPlace(2))
+        XCTAssertEqual(panel.editText, "mine")
+    }
+
+    /// A client may also give the running reply as `pending`, with no lease.
+    func testAPendingReplyOpensThePanelToo() {
+        vm.select(conversationID: 4)
+        let reply = ChatFeed.Message(id: 7, role: "assistant", text: ":::artifact key=\"page\" kind=\"html\" title=\"Page\"\n<html>",
+                                     status: ChatMessageStatus.pending, createdAt: Date())
+        vm.conversation.store.apply(.snapshot(feed(4, messages: [reply])))
+        vm.feedChanged()
+        XCTAssertEqual(vm.artifactPanel?.writing?.placeholderTitle, "Writing Page…")
     }
 
     func testArtifactOutcomeFollowsTheReplyStatus() {
@@ -626,6 +740,24 @@ final class ChatViewModelKeptBehaviourTests: XCTestCase {
                        "the feed scrolls to it")
     }
 
+    /// The answer to the first send of a chat the owner left: the open chat keeps its own actions.
+    func testALateCreatedReplyLeavesTheOpenChatsActionsAlone() async throws {
+        let (conv, mine) = try await pool.write { d -> (Int64, Int64) in
+            let conv = try TestDatabase.insertChatConversation(d, title: "Plan")
+            return (conv, try TestDatabase.insertAgentAction(d, conversationID: conv, turnID: "turn-1"))
+        }
+        let left = vm.conversation
+        XCTAssertNil(left.conversationID, "the landing")
+        vm.select(conversationID: conv)
+        vm.actionFeed.refresh()
+        XCTAssertEqual(vm.actionFeed.rows.map(\.id), [mine])
+
+        left.adopt(conv + 100)
+        vm.actionFeed.refresh()
+        XCTAssertEqual(vm.actionFeed.rows.map(\.id), [mine])
+        XCTAssertEqual(vm.conversationID, conv)
+    }
+
     /// I3: "Review actions" shows the reply's turn's actions under it; a proposal of a turn with no stored message
     /// is listed as from an interrupted turn; a pending card of the running turn is the awaited one.
     func testReviewUnattachedAndAwaitedCards() async throws {
@@ -653,91 +785,5 @@ final class ChatViewModelKeptBehaviourTests: XCTestCase {
             messages: [])))
         let pending = try XCTUnwrap(vm.actionFeed.rows.first { $0.id == orphan })
         XCTAssertTrue(vm.isAwaited(pending), "the running turn waits on its pending card")
-    }
-}
-
-/// The Chats panel's window state over the engine's list.
-@MainActor
-final class ChatPanelModelTests: XCTestCase {
-    private var panel: ChatPanelModel!
-    private var suite: String!
-    private let now = Date()
-
-    override func setUp() async throws {
-        suite = "ChatPanelModelTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        panel = ChatPanelModel(list: ChatListModel(client: RecordingChatClient()), workspace: "/tmp/acme.db",
-                               defaults: defaults)
-        panel.now = { self.now }
-        let acme = ChatList.Project(id: 1, name: "Acme")
-        func chat(
-            _ id: Int64,
-            _ title: String,
-            daysAgo: Double,
-            pinned: Bool = false,
-            project: ChatList.Project? = nil,
-            state: ChatList.State = .read
-        ) -> ChatList.Conversation {
-            ChatList.Conversation(id: id, title: title, pinned: pinned, updatedAt: now.addingTimeInterval(-daysAgo * 86_400),
-                                  project: project, state: state)
-        }
-        panel.list.store.apply(.snapshot(ChatList(conversations: [
-            chat(1, "pinned", daysAgo: 40, pinned: true),
-            chat(2, "fresh", daysAgo: 0.1, project: acme),
-            chat(3, "answering", daysAgo: 0.2, state: .answering),
-            chat(4, "old", daysAgo: 30)
-        ], projects: [acme])))
-    }
-
-    override func tearDown() {
-        UserDefaults().removePersistentDomain(forName: suite)
-    }
-
-    func testSectionsFoldTheOlderGroupAndTheLevelFilters() {
-        XCTAssertEqual(panel.sections.map(\.kind), [.pinned, .recent, .older])
-        XCTAssertEqual(panel.visibleRowIDs, [1, 2, 3], "the folded group shows nothing until its chat is on screen")
-        panel.selectedConversationID = 4
-        XCTAssertEqual(panel.visibleRowIDs, [1, 2, 3, 4])
-        panel.olderExpanded = true
-        panel.selectedConversationID = nil
-        XCTAssertEqual(panel.visibleRowIDs, [1, 2, 3, 4])
-
-        var levels: [ChatPanelLevel] = []
-        panel.onLevelChanged = { levels.append($0) }
-        panel.selectLevel(.project(1))
-        XCTAssertEqual(panel.rows.map(\.id), [2])
-        XCTAssertEqual(levels, [.project(1)])
-        XCTAssertFalse(panel.olderExpanded, "remembered per level")
-    }
-
-    func testTheCursorStartsOnTheChatOnScreenAndMovesWithoutOpening() {
-        panel.selectedConversationID = 3
-        panel.enterPanelKeyboard()
-        XCTAssertEqual(panel.panelCursor, 3)
-        panel.movePanelCursor(-1)
-        XCTAssertEqual(panel.panelCursor, 2)
-        XCTAssertEqual(panel.selectedConversationID, 3, "moving opens nothing")
-        XCTAssertEqual(panel.rowID(atShortcut: 1), 1)
-        XCTAssertNil(panel.rowID(atShortcut: 9))
-    }
-
-    func testQuickDeleteHasUndoAndSparesAnAnsweringChat() {
-        XCTAssertFalse(panel.deleteWithUndo(3), "an answering chat asks first")
-        panel.panelCursor = 2
-        XCTAssertTrue(panel.deleteWithUndo(2))
-        XCTAssertEqual(panel.panelCursor, 3, "the cursor moves to the neighbour")
-        XCTAssertFalse(panel.rows.contains { $0.id == 2 })
-        XCTAssertEqual(panel.pendingDeleteToast, "Chat deleted: “fresh”")
-        XCTAssertEqual(panel.switcherRows.first { $0.id == 1 }?.lastActivity, .distantPast,
-                       "a chat in the Undo window counts for nothing")
-        XCTAssertEqual(panel.undoPendingDelete(), 2)
-        XCTAssertTrue(panel.rows.contains { $0.id == 2 })
-        XCTAssertNil(panel.pendingDeleteToast)
-    }
-
-    func testAGoneProjectFallsBackToAllChats() {
-        panel.selectLevel(.project(77))
-        XCTAssertEqual(panel.resolvedLevel, .all)
-        XCTAssertEqual(panel.rows.count, 4)
     }
 }

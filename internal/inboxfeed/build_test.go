@@ -347,6 +347,31 @@ func TestBuild_ClippedSlackDraftStillNeedsItsWorkspace(t *testing.T) {
 	}
 }
 
+// TestBuild_ClipsTheSummaryForThePhone: an artifact edit's summary is every
+// passage whole. The phone draws the edit from args_display, so its feed
+// carries no more of the summary than of a body; the Mac's has all of it.
+func TestBuild_ClipsTheSummaryForThePhone(t *testing.T) {
+	text := strings.Repeat("я", ClipBytes)
+	d := seeded(t, []string{`INSERT INTO agent_actions (id, tool, args_json, reason, status, created_at)
+		VALUES (1, 'artifact_edit', '{"key":"q4","base_version":3,"edits":[{"old_text":"a","new_text":"` + text + `"}]}', 'r', 'pending', '2026-11-16T09:00:00Z')`})
+	for _, clip := range []bool{true, false} {
+		feed, err := Build(context.Background(), d, Options{Clip: clip, Now: testNow})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ap := cardsByID(feed)["a1"].Approval
+		if ap == nil {
+			t.Fatal("no card")
+		}
+		if clip && (len(ap.Summary) > ClipBytes || !utf8.ValidString(ap.Summary) || ap.Summary == "" || ap.ArgsComplete) {
+			t.Errorf("phone: summary of %d bytes, complete %v", len(ap.Summary), ap.ArgsComplete)
+		}
+		if !clip && !strings.HasSuffix(ap.Summary, text) {
+			t.Errorf("Mac: the summary was cut to %d bytes", len(ap.Summary))
+		}
+	}
+}
+
 // olderEdge are two stamps a second either side of testNow − 7 × 24 h: the
 // first is New, the second Older.
 var olderEdge = [2]string{

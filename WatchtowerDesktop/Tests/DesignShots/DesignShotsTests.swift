@@ -82,6 +82,16 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(CompactActionCardsShotFixtures.shots)
     }
 
+    /// The card of an artifact changed in passages and the editor's warning alone (spec 2026-12-19-chat-finish).
+    func testEditedArtifactShotsRender() throws {
+        try renderShots(EditedArtifactShotFixtures.shots)
+    }
+
+    /// The chat's live line and its helpers alone (spec 2026-12-19-chat-finish §6).
+    func testChatHelperShotsRender() throws {
+        try renderShots(ChatHelperShotFixtures.shots)
+    }
+
     /// The hand-over sheet with its goal alone (mockup watchman-mode §3).
     func testWatchmanGoalSheetShotsRender() throws {
         try renderShots(WatchmanGoalSheetShotFixtures.shots)

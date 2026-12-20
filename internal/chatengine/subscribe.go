@@ -67,6 +67,10 @@ type Subscription struct {
 	convJSON []byte
 	restJSON []byte
 	listJSON []byte
+
+	// editRows are the open artifact_edit rows of the last read, under the
+	// engine's subMu (edit_rows.go).
+	editRows map[int64]editRow
 }
 
 // Subscribe starts a subscription for t. c is the subscriber (a later task
@@ -324,6 +328,10 @@ func (s *Subscription) readFeed() (Feed, error) {
 		return Feed{}, err
 	}
 	f, err := s.e.Feed(context.Background(), s.t.Conversation, s.t.BeforeMessageID)
+	if err == nil || errors.Is(err, chatstore.ErrConversationGone) {
+		s.e.watchEditRows(s, f.openEdits)
+		f.openEdits = nil // the engine's now, not the event's
+	}
 	if err != nil && !errors.Is(err, chatstore.ErrConversationGone) {
 		s.logFailure(err)
 	}

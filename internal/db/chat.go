@@ -142,14 +142,23 @@ const ChatMessageFileNamesSQL = `CASE WHEN m.role = 'user' AND TRIM(m.text, ' '|
 // conversation's active branch (root → active_leaf_message_id). Paired with
 // onActiveBranch. The p.id < a.id guard makes a malformed parent cycle
 // terminate instead of recursing forever (a parent always predates its child).
-const activeBranchCTE = `WITH RECURSIVE active_path(id, parent_id) AS (
+const activeBranchCTE = activeBranchLeaf + activeBranchWalk
+
+// conversationBranchCTE is activeBranchCTE for one conversation, its
+// argument: a read of one chat does not walk every other.
+const conversationBranchCTE = activeBranchLeaf + ` AND c.id = ?` + activeBranchWalk
+
+const (
+	activeBranchLeaf = `WITH RECURSIVE active_path(id, parent_id) AS (
 	SELECT m.id, m.parent_id FROM chat_messages m
-	JOIN chat_conversations c ON c.id = m.conversation_id AND c.active_leaf_message_id = m.id
+	JOIN chat_conversations c ON c.id = m.conversation_id AND c.active_leaf_message_id = m.id`
+	activeBranchWalk = `
 	UNION ALL
 	SELECT p.id, p.parent_id FROM chat_messages p
 	JOIN active_path a ON p.id = a.parent_id AND p.id < a.id
 )
 `
+)
 
 // onActiveBranch filters messages m of conversation c to the active branch. A
 // conversation without an active leaf — every Discuss chat and every legacy

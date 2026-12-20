@@ -49,9 +49,12 @@ final class SessionPlaceCenter {
     /// Workbenches on screen, with their folder.
     @ObservationIgnored private var followed: [Int64: String] = [:]
     /// Each session's trusted cwd; a session without one is absent.
-    @ObservationIgnored private var sessionKeys: [Int64: CwdKey] = [:]
+    /// Observed, with `cwdPlaces`: `isPlaceStale`/`isPlaceProven` read both,
+    /// so a read landing (or a cwd being assigned) wakes their observers.
+    /// Written only on a change (`setKey`, `setCwdPlace`).
+    private var sessionKeys: [Int64: CwdKey] = [:]
     /// The resolved place of every cwd in use.
-    @ObservationIgnored private var cwdPlaces: [CwdKey: SessionPlace] = [:]
+    private var cwdPlaces: [CwdKey: SessionPlace] = [:]
     /// The last cwd stamps the session states read showed, by session id.
     @ObservationIgnored private var cwdStamps: [Int64: String] = [:]
     /// The read running per cwd / per workbench, and whether one more is
@@ -79,7 +82,10 @@ final class SessionPlaceCenter {
     /// yet (a read pending), or its latest read failed or gave no verdict.
     func isPlaceStale(sessionID: Int64) -> Bool {
         guard let key = sessionKeys[sessionID] else { return false }
-        return cwdPlaces[key] == nil || staleCwds.contains(key)
+        // `staleCwds` is read first: `||` must not skip it, or a failed read
+        // of a pending cwd would wake no observer.
+        let stale = staleCwds.contains(key)
+        return cwdPlaces[key] == nil || stale
     }
 
     /// Whether the session's place is proven: its trusted cwd was read and
@@ -243,9 +249,9 @@ final class SessionPlaceCenter {
             }
             let key = CwdKey(workbenchID: workbenchID, cwd: cwd)
             guard sessionKeys[sessionID] != key else { continue }
-            sessionKeys[sessionID] = key
+            setKey(key, sessionID: sessionID)
             if SessionPlace.isWorkbenchFolder(cwd, workbenchFolder: folder) {
-                cwdPlaces[key] = .main
+                setCwdPlace(.main, for: key)
             }
             // Until a new cwd is read the session is unknown, never its
             // previous place (fail closed).
@@ -258,8 +264,20 @@ final class SessionPlaceCenter {
     }
 
     private func evictSession(_ sessionID: Int64) {
-        sessionKeys[sessionID] = nil
+        setKey(nil, sessionID: sessionID)
         setPlace(nil, sessionID: sessionID)
+    }
+
+    /// Assigns only on a change, as `setPlace`.
+    private func setKey(_ key: CwdKey?, sessionID: Int64) {
+        guard sessionKeys[sessionID] != key else { return }
+        sessionKeys[sessionID] = key
+    }
+
+    /// Assigns only on a change, as `setPlace`.
+    private func setCwdPlace(_ place: SessionPlace?, for key: CwdKey) {
+        guard cwdPlaces[key] != place else { return }
+        cwdPlaces[key] = place
     }
 
     /// Assigns only on a change, so an unchanged place re-renders nothing.
@@ -283,7 +301,7 @@ final class SessionPlaceCenter {
     private func dropUnusedCwds(workbenchID: Int64) {
         let inUse = keysInUse(workbenchID: workbenchID)
         for key in cwdPlaces.keys where key.workbenchID == workbenchID && !inUse.contains(key) {
-            cwdPlaces[key] = nil
+            setCwdPlace(nil, for: key)
         }
         let unusedStale = staleCwds.filter { $0.workbenchID == workbenchID && !inUse.contains($0) }
         if !unusedStale.isEmpty { staleCwds.subtract(unusedStale) }
@@ -325,7 +343,7 @@ final class SessionPlaceCenter {
             return
         }
         setStale(key, false)
-        cwdPlaces[key] = place
+        setCwdPlace(place, for: key)
         for sessionID in holders { setPlace(place, sessionID: sessionID) }
     }
 

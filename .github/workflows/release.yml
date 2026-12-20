@@ -138,8 +138,8 @@ jobs:
     runs-on: ${{ fromJSON(needs.pick-runner.outputs.swifttest || '"macos-26"') }}
     # A hang must fail the job, not run to GitHub's 6 h default. On the Mac
     # the job takes ~7 min. In the cloud a cold build took 16 min (v0.29.11);
-    # with the steps' own caps (Go cache 10 + Test 25 + strict pool 10 +
-    # editor bridge 10) and setup that is ~75 min at worst, so 90 never cuts a step short.
+    # with the steps' own caps (Go cache 10 + Test 30 + strict pool 10 +
+    # editor bridge 10) and setup that is ~80 min at worst, so 90 never cuts a step short.
     timeout-minutes: 90
     # The Mac's runners have no window server: the classes that need one skip
     # there (WindowServerTestGate). ci.yml's Swift UI Tests runs them in the
@@ -211,12 +211,13 @@ jobs:
         run: go build . ./internal/sqlcipher/cmd/interop
 
       # Concurrent xctest lanes over slices of the test classes, as in ci.yml;
-      # LANE_TIMEOUT stops a lane over its budget and prints its log: 15
-      # minutes in the cloud, 10 on the Mac, as there.
+      # LANE_TIMEOUT stops a lane over its budget and prints its log: 20
+      # minutes in the cloud (lanes take up to ~16 minutes since the agent
+      # browser, 2026-12-20), 10 on the Mac, within the 30-minute step.
       - name: Test
-        timeout-minutes: 25
+        timeout-minutes: 30
         env:
-          LANE_TIMEOUT: ${{ runner.environment == 'self-hosted' && '600' || '900' }}
+          LANE_TIMEOUT: ${{ runner.environment == 'self-hosted' && '600' || '1200' }}
           # SQLCipherInteropTests fail instead of skipping without Go (#603).
           WATCHTOWER_REQUIRE_GO: "1"
         run: ../scripts/swift-test-sharded.sh ${{ runner.environment == 'self-hosted' && 6 || 3 }}

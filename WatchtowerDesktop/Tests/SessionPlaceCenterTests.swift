@@ -1,4 +1,5 @@
 import XCTest
+import Observation
 import GRDB
 @testable import WatchtowerDesktop
 import WatchtowerCore
@@ -430,5 +431,134 @@ final class SessionPlaceCenterTests: XCTestCase {
     private func settle() async {
         for _ in 0..<20 { await Task.yield() }
         try? await Task.sleep(for: .milliseconds(50))
+    }
+
+    // MARK: - Observation of the proof state (#3283)
+
+    /// Runs `read` under observation tracking; `fired` flips when it is
+    /// told to re-render. The read tasks are awaited by the caller, so a
+    /// missing notification fails the assertion instead of hanging.
+    private final class Fired {
+        var count = 0
+    }
+
+    private func observe(_ fired: Fired, _ read: @MainActor () -> Bool) -> Bool {
+        withObservationTracking({ read() }, onChange: { fired.count += 1 })
+    }
+
+    private func holdStatusUntilStarted(_ reads: Reads) -> XCTestExpectation {
+        reads.holding = true
+        let started = expectation(description: "status read started")
+        reads.onStatusCall = { started.fulfill() }
+        return started
+    }
+
+    func testAPendingReadWakesAnObserverOfIsPlaceStaleWhenItLands() async {
+        let reads = Reads()
+        reads.cwds = [1: cwd(1, worktreeA)]
+        let center = makeCenter(reads)
+        let started = holdStatusUntilStarted(reads)
+        let follow = center.followWorkbench(workbenchID, folder: folder)
+        await fulfillment(of: [started], timeout: 5)
+
+        let fired = Fired()
+        XCTAssertTrue(observe(fired) { center.isPlaceStale(sessionID: 1) }, "pending: stale")
+        XCTAssertEqual(fired.count, 0)
+        reads.release()
+        await follow.value
+        XCTAssertEqual(fired.count, 1, "the read landing wakes the observer")
+        XCTAssertFalse(center.isPlaceStale(sessionID: 1))
+    }
+
+    func testAPendingReadWakesAnObserverOfIsPlaceProvenWhenItLands() async {
+        let reads = Reads()
+        reads.cwds = [1: cwd(1, worktreeA)]
+        let center = makeCenter(reads)
+        let started = holdStatusUntilStarted(reads)
+        let follow = center.followWorkbench(workbenchID, folder: folder)
+        await fulfillment(of: [started], timeout: 5)
+
+        let fired = Fired()
+        XCTAssertFalse(observe(fired) { center.isPlaceProven(sessionID: 1) })
+        XCTAssertEqual(fired.count, 0)
+        reads.release()
+        await follow.value
+        XCTAssertEqual(fired.count, 1)
+        XCTAssertTrue(center.isPlaceProven(sessionID: 1))
+    }
+
+    func testAnUnknownCwdWakesObserversWhenItIsAssigned() async {
+        let reads = Reads()
+        reads.cwds = [1: cwd(1, worktreeA)]
+        let center = makeCenter(reads)
+        reads.holdingCwds = true
+        let cwdStarted = expectation(description: "cwd read started")
+        reads.onCwdCall = { cwdStarted.fulfill() }
+        let follow = center.followWorkbench(workbenchID, folder: folder)
+        await fulfillment(of: [cwdStarted], timeout: 5)
+
+        let staleFired = Fired()
+        let provenFired = Fired()
+        XCTAssertFalse(observe(staleFired) { center.isPlaceStale(sessionID: 1) }, "no cwd yet: not stale")
+        XCTAssertFalse(observe(provenFired) { center.isPlaceProven(sessionID: 1) })
+        reads.holding = true
+        reads.releaseCwds()
+        reads.release()
+        await follow.value
+        XCTAssertEqual(staleFired.count, 1, "the cwd being assigned wakes the observer")
+        XCTAssertEqual(provenFired.count, 1)
+        XCTAssertTrue(center.isPlaceProven(sessionID: 1))
+    }
+
+    func testAnUnchangedRereadWakesNoObserver() async {
+        let reads = Reads()
+        reads.cwds = [1: cwd(1, worktreeA)]
+        let center = makeCenter(reads)
+        await center.followWorkbench(workbenchID, folder: folder).value
+
+        let fired = Fired()
+        XCTAssertFalse(observe(fired) { center.isPlaceStale(sessionID: 1) })
+        XCTAssertTrue(observe(fired) { center.isPlaceProven(sessionID: 1) })
+        await center.refreshPlaces(workbenchID: workbenchID).value
+        await center.cwdsMayHaveChanged().value
+        XCTAssertEqual(reads.statusCalls, [worktreeA, worktreeA], "the place was read again")
+        XCTAssertEqual(fired.count, 0, "an unchanged place re-renders nothing")
+    }
+
+    func testAFailedPendingReadLeavesThePlaceStaleAndWakesTheObserver() async {
+        let reads = Reads()
+        reads.cwds = [1: cwd(1, worktreeA)]
+        let center = makeCenter(reads)
+        let started = holdStatusUntilStarted(reads)
+        let follow = center.followWorkbench(workbenchID, folder: folder)
+        await fulfillment(of: [started], timeout: 5)
+
+        let fired = Fired()
+        XCTAssertTrue(observe(fired) { center.isPlaceStale(sessionID: 1) })
+        reads.statusError = Failure()
+        reads.release()
+        await follow.value
+        XCTAssertEqual(fired.count, 1, "a failed read still wakes the observer")
+        XCTAssertTrue(center.isPlaceStale(sessionID: 1))
+        XCTAssertFalse(center.isPlaceProven(sessionID: 1))
+    }
+
+    func testForgettingAWorkbenchWithAPendingReadWakesTheObserver() async {
+        let reads = Reads()
+        reads.cwds = [1: cwd(1, worktreeA)]
+        let center = makeCenter(reads)
+        let started = holdStatusUntilStarted(reads)
+        let follow = center.followWorkbench(workbenchID, folder: folder)
+        await fulfillment(of: [started], timeout: 5)
+
+        let fired = Fired()
+        XCTAssertTrue(observe(fired) { center.isPlaceStale(sessionID: 1) })
+        center.forgetWorkbench(workbenchID)
+        XCTAssertEqual(fired.count, 1, "the eviction wakes the observer")
+        XCTAssertFalse(center.isPlaceStale(sessionID: 1), "an evicted session has no cwd")
+        reads.release()
+        await follow.value
+        XCTAssertFalse(center.isPlaceStale(sessionID: 1))
+        XCTAssertTrue(center.sessionPlaces.isEmpty)
     }
 }

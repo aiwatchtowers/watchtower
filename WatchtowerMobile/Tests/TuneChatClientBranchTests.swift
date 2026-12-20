@@ -299,6 +299,18 @@ final class TuneChatClientBranchTests: WatchmanBranchHarness {
                                           deviceID: Self.phone)
         XCTAssertEqual(old.messages.last?.status, ChatMessageStatus.pending)
     }
+
+    /// A reply the phone restates (its own siblings, live or stopped) keeps its edit cards.
+    func testARestatedReplyKeepsItsEditedArtifacts() {
+        let edited = ChatFeed.EditedArtifact(key: "q4", kind: "document", title: "Q4 plan", version: 4, passages: 2)
+        let messages = [ChatFeed.Message(id: 2, role: "assistant", text: "Changed it.", status: ChatMessageStatus.partial,
+                                         createdAt: ChatFixture.now, editedArtifacts: [edited])]
+        for (branches, running) in [(false, false), (false, true), (true, false), (true, true)] {
+            let shown = TuneChatClient.chatFeed(Self.record(branches: branches, messages: messages, running: running, runningMessageID: 2),
+                                                deviceID: Self.phone)
+            XCTAssertEqual(shown.messages.first?.editedArtifacts, [edited], "branches \(branches), running \(running)")
+        }
+    }
 }
 
 /// The goal chat's row controls follow the record's `branches` only; the Inbox Tune sheet keeps none.
