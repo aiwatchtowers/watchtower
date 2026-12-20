@@ -1,6 +1,7 @@
 import Foundation
 import GRDB
 import os
+import WatchtowerInterface
 @testable import WatchtowerCore
 import WatchtowerTestSupport
 import XCTest
@@ -9,19 +10,18 @@ final class NotificationRoutesStoreTests: XCTestCase {
     private var pool: DatabasePool!
     private var path: String!
 
+    /// Noon on a fixed day, outside the default quiet window.
+    private var noon = Date.distantPast
+
     override func setUpWithError() throws {
         (pool, path) = try TestDatabase.createPool()
+        noon = try XCTUnwrap(Calendar.current.date(from: DateComponents(year: 2026, month: 1, day: 15, hour: 12)))
     }
 
     override func tearDown() {
         pool = nil
         if let path { TestDatabase.cleanup(path: path) }
         super.tearDown()
-    }
-
-    /// Noon on a fixed day, outside the default quiet window.
-    private var noon: Date {
-        Calendar.current.date(from: DateComponents(year: 2026, month: 1, day: 15, hour: 12)) ?? Date()
     }
 
     private func reader() throws -> NotificationRoutesStore.Read {
@@ -126,8 +126,10 @@ final class NotificationRoutesStoreTests: XCTestCase {
     }
 
     func testOverlayAppliesUntilCleared() {
+        let imported = Date(timeIntervalSince1970: 1_768_471_200)
         var dbSettings = NotificationSettingsSnapshot.defaults
         dbSettings.reminderMinutes = 10
+        dbSettings.importedAt = imported
         let stored = dbSettings
         let store = NotificationRoutesStore(read: { (stored, [:]) }, log: { _ in })
         store.refresh()
@@ -138,6 +140,7 @@ final class NotificationRoutesStoreTests: XCTestCase {
         store.setOverlay((overlaySettings, ["briefing.ready": NotificationRoute(mac: false, phone: false)]))
         XCTAssertEqual(store.decision(.briefingReady, .mac, now: noon).reason, .routeOff)
         XCTAssertEqual(store.reminderMinutes, 30)
+        XCTAssertEqual(store.importedAt, imported, "importedAt is the database's, never the overlay's")
 
         store.refresh()
         XCTAssertEqual(store.decision(.briefingReady, .mac, now: noon).reason, .routeOff, "a refresh keeps the overlay")
@@ -160,5 +163,142 @@ final class NotificationRoutesStoreTests: XCTestCase {
         defer { store.stop() }
         XCTAssertEqual(store.decision(.briefingReady, .mac, now: noon).reason, .routeOff)
         XCTAssertEqual(store.linkedPhones, 0)
+    }
+
+    /// A read that started first but finishes last never overwrites the
+    /// newer snapshot.
+    @MainActor
+    func testAnOlderReadNeverOverwritesANewerOne() async {
+        let gate = DispatchSemaphore(value: 0)
+        let calls = OSAllocatedUnfairLock(initialState: 0)
+        var stale = NotificationSettingsSnapshot.defaults
+        stale.pausedMac = true
+        let older = stale
+        let store = NotificationRoutesStore(read: {
+            let call = calls.withLock { count -> Int in
+                count += 1
+                return count
+            }
+            if call == 1 {
+                gate.wait()
+                return (older, [:])
+            }
+            return (.defaults, [:])
+        }, log: { _ in })
+        let finished = expectation(description: "the older read finished")
+        Thread {
+            store.refresh()
+            finished.fulfill()
+        }.start()
+        let started = await settles { calls.withLock { $0 } == 1 }
+        XCTAssertTrue(started, "the older read never started")
+
+        store.refresh()
+        gate.signal()
+        await fulfillment(of: [finished], timeout: 10)
+
+        XCTAssertEqual(store.decision(.agentAsk, .mac, now: noon), NotificationDecision(deliver: true, reason: .ok))
+    }
+
+    /// Deviation 3: a `notifications.watch` changed event re-reads the
+    /// tables (GRDB observation never sees the daemon's writes).
+    @MainActor
+    func testWatchChangeRereadsTheTables() async throws {
+        let transport = NotificationsTowerTransport()
+        let store = NotificationRoutesStore(read: { throw CancellationError() }, log: { _ in })
+        store.start(dbPool: try XCTUnwrap(pool), tower: transport.client())
+        defer { store.stop() }
+        XCTAssertTrue(store.decision(.briefingReady, .mac, now: noon).deliver)
+        let watching = await settles { transport.openWatches == 1 }
+        XCTAssertTrue(watching, "the store never opened notifications.watch")
+        XCTAssertEqual(transport.watchedCommands, [TowerCommand.notificationsWatch.rawValue])
+
+        try await pool.write { db in
+            try db.execute(sql: """
+                INSERT INTO notification_routes(kind_id, mac, phone, updated_at)
+                VALUES ('briefing.ready', 0, 0, '2026-01-15T10:00:00.000Z')
+                """)
+        }
+        transport.changed()
+
+        let noon = noon
+        let reread = await settles { store.decision(.briefingReady, .mac, now: noon).reason == .routeOff }
+        XCTAssertTrue(reread, "the changed event did not re-read the tables")
+    }
+
+    /// Deviation 4: the backstop fills `linkedPhones` from `notifications.get`.
+    @MainActor
+    func testBackstopReadsLinkedPhones() async throws {
+        let transport = NotificationsTowerTransport(linkedPhones: 2)
+        let store = NotificationRoutesStore(read: { throw CancellationError() }, log: { _ in })
+        store.start(dbPool: try XCTUnwrap(pool), tower: transport.client())
+        defer { store.stop() }
+
+        let filled = await settles { store.linkedPhones == 2 }
+        XCTAssertTrue(filled, "linkedPhones = \(store.linkedPhones), want 2")
+        XCTAssertGreaterThanOrEqual(transport.getCalls, 1)
+    }
+}
+
+/// A tower that answers `tower.hello` with this build's version and
+/// `notifications.get` with a canned state, and keeps every watch open
+/// until the consumer stops; the test pushes `changed` events into them.
+private final class NotificationsTowerTransport: TowerTransport, @unchecked Sendable {
+    private struct State {
+        var getCalls = 0
+        var watched: [String] = []
+        var watches: [AsyncThrowingStream<ChangedEvent, Error>.Continuation] = []
+        var closed = 0
+    }
+
+    private let state = OSAllocatedUnfairLock(initialState: State())
+    private let linkedPhones: Int
+
+    init(linkedPhones: Int = 0) {
+        self.linkedPhones = linkedPhones
+    }
+
+    var getCalls: Int { state.withLock { $0.getCalls } }
+    var openWatches: Int { state.withLock { $0.watches.count - $0.closed } }
+    var watchedCommands: [String] { state.withLock { $0.watched } }
+
+    func client() -> TowerClient {
+        TowerClient(transport: self, clock: ContinuousClock(), restartDaemon: nil, startDaemon: nil)
+    }
+
+    /// Pushes one `changed` event into every open watch.
+    func changed() {
+        state.withLock { $0.watches }.forEach { $0.yield(ChangedEvent(id: "w", event: "changed", tables: nil)) }
+    }
+
+    func call(_ request: Request) async throws -> Response {
+        switch request.command {
+        case TowerCommand.towerHello.rawValue:
+            return try Self.ok(request, HelloResponse(
+                interfaceVersion: InterfaceVersion.current, build: "test", syncPaused: false, noSync: false))
+        case TowerCommand.notificationsGet.rawValue:
+            state.withLock { $0.getCalls += 1 }
+            let settings = NotificationSettings(pausedMac: false, pausedPhone: false, quietEnabled: false,
+                                                quietStartMin: 1320, quietEndMin: 480, phoneMode: "away",
+                                                reminderMinutes: 5)
+            return try Self.ok(request, NotificationsState(categories: [], kinds: [], settings: settings,
+                                                           linkedPhones: linkedPhones, phoneLimitedToAgents: false))
+        default:
+            return Response(id: request.id, status: .refused, refusal: Refusal(code: .unsupported, sentence: "no"))
+        }
+    }
+
+    func watch(_ request: Request) -> AsyncThrowingStream<ChangedEvent, Error> {
+        let (stream, continuation) = AsyncThrowingStream<ChangedEvent, Error>.makeStream()
+        continuation.onTermination = { [weak self] _ in self?.state.withLock { $0.closed += 1 } }
+        state.withLock {
+            $0.watched.append(request.command)
+            $0.watches.append(continuation)
+        }
+        return stream
+    }
+
+    private static func ok(_ request: Request, _ value: some Encodable) throws -> Response {
+        Response(id: request.id, status: .ok, result: try RawJSON(data: JSONEncoder().encode(value)))
     }
 }

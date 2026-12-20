@@ -67,10 +67,13 @@ package final class NotificationRoutesStore: NotificationRouting {
     package typealias Snapshot = (NotificationSettingsSnapshot, [String: NotificationRoute])
     package typealias Read = @Sendable () throws -> Snapshot
 
-    package static let shared = NotificationRoutesStore(
-        read: { throw NotStarted() },
-        log: { line in Logger(subsystem: "com.watchtower.desktop", category: "notifications").error("\(line, privacy: .public)") }
-    )
+    private static let logger = Logger(subsystem: "com.watchtower.desktop", category: "notifications")
+
+    package static let shared = NotificationRoutesStore(read: { throw NotStarted() }, log: logError)
+
+    private static let logError: @Sendable (String) -> Void = { line in
+        logger.error("\(line, privacy: .public)")
+    }
 
     /// The backstop's interval: a missed watch event or a phone that linked
     /// shows within this.
@@ -78,13 +81,17 @@ package final class NotificationRoutesStore: NotificationRouting {
 
     private struct NotStarted: Error {}
 
-    private struct State {
+    private struct State: Sendable {
         var read: Read
         var settings = NotificationSettingsSnapshot.defaults
         var routes: [String: NotificationRoute] = [:]
         var overlay: Snapshot?
         var linkedPhones = 0
         var failing = false
+        /// The last read started and the newest one applied: a read that
+        /// finishes after a newer one never overwrites it.
+        var readsStarted = 0
+        var readApplied = 0
         var tasks: [Task<Void, Never>] = []
     }
 
@@ -92,12 +99,12 @@ package final class NotificationRoutesStore: NotificationRouting {
     private let log: @Sendable (String) -> Void
 
     package init(read: @escaping Read, log: @escaping @Sendable (String) -> Void) {
-        state = OSAllocatedUnfairLock(uncheckedState: State(read: read))
+        state = OSAllocatedUnfairLock(initialState: State(read: read))
         self.log = log
     }
 
     deinit {
-        state.withLockUnchecked { $0.tasks }.forEach { $0.cancel() }
+        state.withLock { $0.tasks }.forEach { $0.cancel() }
     }
 
     // MARK: - NotificationRouting
@@ -109,7 +116,7 @@ package final class NotificationRoutesStore: NotificationRouting {
     }
 
     package var linkedPhones: Int {
-        state.withLockUnchecked { $0.linkedPhones }
+        state.withLock { $0.linkedPhones }
     }
 
     package var reminderMinutes: Int {
@@ -117,16 +124,22 @@ package final class NotificationRoutesStore: NotificationRouting {
     }
 
     package var importedAt: Date? {
-        state.withLockUnchecked { $0.settings.importedAt }
+        state.withLock { $0.settings.importedAt }
     }
 
     // MARK: - Reading
 
-    /// Reads the tables now. A failure keeps the last good state.
+    /// Reads the tables now. A failure keeps the last good state; a read
+    /// that finishes after a newer one is dropped.
     package func refresh() {
-        let read = state.withLockUnchecked { $0.read }
+        let (read, generation) = state.withLock { state in
+            state.readsStarted += 1
+            return (state.read, state.readsStarted)
+        }
         let result = Result { try read() }
-        let firstFailure: Error? = state.withLockUnchecked { state in
+        let firstFailure: Error? = state.withLock { state in
+            guard generation > state.readApplied else { return nil }
+            state.readApplied = generation
             switch result {
             case .success(let (settings, routes)):
                 state.settings = settings
@@ -148,14 +161,6 @@ package final class NotificationRoutesStore: NotificationRouting {
     /// the linked phones through `notifications.get`. A second call replaces
     /// the first.
     package func start(dbPool: DatabasePool, tower: TowerClient?) {
-        let previous = state.withLockUnchecked { state in
-            state.read = { try dbPool.read(NotificationQueries.load) }
-            defer { state.tasks = [] }
-            return state.tasks
-        }
-        previous.forEach { $0.cancel() }
-        refresh()
-
         var tasks = [Task<Void, Never>]()
         if let tower {
             tasks.append(Task { [weak self] in
@@ -173,12 +178,19 @@ package final class NotificationRoutesStore: NotificationRouting {
                 self?.refresh()
             }
         })
-        state.withLockUnchecked { $0.tasks = tasks }
+        let started = tasks
+        let previous = state.withLock { state in
+            state.read = { try dbPool.read(NotificationQueries.load) }
+            defer { state.tasks = started }
+            return state.tasks
+        }
+        previous.forEach { $0.cancel() }
+        refresh()
     }
 
     /// Stops the watch and the backstop; the last state stays.
     package func stop() {
-        let tasks = state.withLockUnchecked { state in
+        let tasks = state.withLock { state in
             defer { state.tasks = [] }
             return state.tasks
         }
@@ -189,16 +201,16 @@ package final class NotificationRoutesStore: NotificationRouting {
     /// (nil). The legacy import sets it before its first write lands, so
     /// the launch before the import neither drops nor adds a notification.
     package func setOverlay(_ overlay: Snapshot?) {
-        state.withLockUnchecked { $0.overlay = overlay }
+        state.withLock { $0.overlay = overlay }
     }
 
     private func effective() -> Snapshot {
-        state.withLockUnchecked { $0.overlay ?? ($0.settings, $0.routes) }
+        state.withLock { $0.overlay ?? ($0.settings, $0.routes) }
     }
 
     private func readLinkedPhones(_ tower: TowerClient) async {
         let answer: NotificationsState? = await tower.readAside(.notificationsGet, params: NotificationsGetRequest())
         guard let answer else { return }
-        state.withLockUnchecked { $0.linkedPhones = answer.linkedPhones }
+        state.withLock { $0.linkedPhones = answer.linkedPhones }
     }
 }
