@@ -140,9 +140,10 @@ type List struct {
 // oldest heartbeat (Unix ms) a live lease may have (liveLease's bound). The
 // counts are grouped once over the listed chats and reached by their indexes
 // (chat_artifacts' UNIQUE(conversation_id, …), chat_turn_helpers'
-// UNIQUE(message_id, …)), never scanned.
+// UNIQUE(message_id, …)), never scanned. MATERIALIZED: the planner otherwise
+// runs listed's scan and sort of every chat again for one of its readers.
 const chatListSQL = `
-WITH RECURSIVE listed AS (
+WITH RECURSIVE listed AS MATERIALIZED (
     SELECT id, title, pinned, updated_at, project_id, read_at, active_leaf_message_id
     FROM chat_conversations WHERE context_type IS NULL AND archived_at IS NULL
     ORDER BY pinned DESC, updated_at DESC, id DESC LIMIT ?

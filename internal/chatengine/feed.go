@@ -326,7 +326,8 @@ type FeedArtifact struct {
 }
 
 // FeedEditedArtifact is one artifact an answer edited: the version it made
-// and how many passages it changed (0 = the title or attributes only).
+// and how many passages it changed (at least 1: a change of the title or
+// attributes alone counts as one).
 type FeedEditedArtifact struct {
 	Key      string `json:"key"`
 	Kind     string `json:"kind"`
