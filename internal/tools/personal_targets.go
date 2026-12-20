@@ -85,18 +85,23 @@ type personalTargetItem struct {
 }
 
 type createPersonalTargetsArgs struct {
-	Reason string               `json:"reason" jsonschema:"one sentence: why these targets, shown to the owner"`
-	Items  []personalTargetItem `json:"items" jsonschema:"the targets to create (1 to 30), parents before their children"`
-	Titles any                  `json:"titles,omitempty" jsonschema:"set by Watchtower; any value sent is replaced"`
-	Client any                  `json:"client,omitempty" jsonschema:"set by Watchtower; any value sent is replaced"`
+	Reason     string               `json:"reason" jsonschema:"one sentence: why these targets, shown to the owner"`
+	Items      []personalTargetItem `json:"items" jsonschema:"the targets to create (1 to 30), parents before their children"`
+	Titles     any                  `json:"titles,omitempty" jsonschema:"set by Watchtower; any value sent is replaced"`
+	Client     any                  `json:"client,omitempty" jsonschema:"set by Watchtower; any value sent is replaced"`
+	ProposalID any                  `json:"proposal_id,omitempty" jsonschema:"set by Watchtower; any value sent is replaced"`
 }
 
-// storedCreatePersonalTargets is the args NormalizeBound stores.
+// storedCreatePersonalTargets is the args NormalizeBound stores. ProposalID
+// is a random UUID made at propose: the proposal's identity on every host
+// (the args ship as they are, the row id does not), keying its items'
+// source (db.PersonalItemSourceID). Not a card line.
 type storedCreatePersonalTargets struct {
-	Reason string               `json:"reason"`
-	Items  []personalTargetItem `json:"items"`
-	Titles map[string]string    `json:"titles,omitempty"`
-	Client string               `json:"client,omitempty"`
+	Reason     string               `json:"reason"`
+	Items      []personalTargetItem `json:"items"`
+	Titles     map[string]string    `json:"titles,omitempty"`
+	Client     string               `json:"client,omitempty"`
+	ProposalID string               `json:"proposal_id,omitempty"`
 }
 
 // NewCreatePersonalTargets builds create_personal_targets: up to 30 new
@@ -141,8 +146,12 @@ func NewCreatePersonalTargets() *Tool {
 					}
 				}
 			}
+			proposal, err := newUUIDv4()
+			if err != nil {
+				return nil, fmt.Errorf("making the proposal id: %w", err)
+			}
 			return json.Marshal(storedCreatePersonalTargets{Reason: a.Reason, Items: a.Items,
-				Titles: titles.orNil(), Client: clientName(b)})
+				Titles: titles.orNil(), Client: clientName(b), ProposalID: proposal})
 		},
 		Execute: executeCreatePersonalTargets,
 	}
@@ -328,8 +337,8 @@ func (o *treeOverlay) under(node, id int64) (bool, error) {
 // executeCreatePersonalTargets inserts every item in order (a parent_key
 // resolved to the earlier item's new id), then moves every item's move_ids
 // under it, in one transaction: a failure anywhere leaves no created and no
-// moved row. A registry row's items carry the action's source
-// (db.PersonalItemSourceID), and a reclaim of an apply that committed
+// moved row. Each item carries its proposal's source
+// (db.PersonalItemSourceID, the stored proposal_id), and a reclaim of an apply that committed
 // before its process died (AGENT-05, `actions apply --force`) finds them
 // and answers the first apply's ids — creating nothing and moving nothing
 // again, so a move the owner made since stays.
@@ -340,7 +349,7 @@ func executeCreatePersonalTargets(_ context.Context, d *db.DB, call Call) (any, 
 	}
 	created := map[string]int64{}
 	err := d.WithTx(func(tx *sql.Tx) error {
-		done, err := d.PersonalItemsForActionTx(tx, call.Binding.ContextID, call.ActionID, len(a.Items))
+		done, err := d.PersonalItemsForProposalTx(tx, a.ProposalID, len(a.Items))
 		if err != nil {
 			return err
 		}
@@ -350,7 +359,7 @@ func executeCreatePersonalTargets(_ context.Context, d *db.DB, call Call) (any, 
 			}
 			return nil
 		}
-		ids, err := insertPersonalItems(d, tx, a.Items, call.Binding.ContextID, call.ActionID)
+		ids, err := insertPersonalItems(d, tx, a.Items, a.ProposalID)
 		if err != nil {
 			return err
 		}
@@ -389,10 +398,9 @@ func itemHandle(i int, it personalTargetItem) string {
 	return strconv.Itoa(i)
 }
 
-// insertPersonalItems inserts the items in order; with an action id (> 0)
-// and its connection id each carries its source
-// db.PersonalItemSourceID(connID, actionID, i), else none.
-func insertPersonalItems(d *db.DB, tx *sql.Tx, items []personalTargetItem, connID string, actionID int64) ([]int64, error) {
+// insertPersonalItems inserts the items in order; with a proposal id each
+// carries its source db.PersonalItemSourceID(proposalID, i), else none.
+func insertPersonalItems(d *db.DB, tx *sql.Tx, items []personalTargetItem, proposalID string) ([]int64, error) {
 	ids := make([]int64, len(items))
 	position := map[string]int{}
 	today := time.Now().UTC().Format("2006-01-02")
@@ -401,8 +409,8 @@ func insertPersonalItems(d *db.DB, tx *sql.Tx, items []personalTargetItem, connI
 		if err != nil {
 			return nil, fmt.Errorf("items[%d]: %w", i, err)
 		}
-		if actionID > 0 && connID != "" {
-			t.SourceID = db.PersonalItemSourceID(connID, actionID, i)
+		if proposalID != "" {
+			t.SourceID = db.PersonalItemSourceID(proposalID, i)
 		}
 		switch {
 		case it.ParentID != 0:

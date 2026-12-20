@@ -28,54 +28,53 @@ func (db *DB) GetTargetByIDTx(tx *sql.Tx, id int64) (*Target, error) {
 // text.
 const PersonalItemSourcePrefix = "personal_targets:"
 
-// PersonalItemSourceID is the source_id of item i of create_personal_targets
-// action actionID proposed on `mcp --targets` connection connID:
-// "personal_targets:<connID>:<actionID>:<i>". The connection's random UUID
-// keeps it unique across hosts, though action ids are each host's own, so
-// a target synced from another host never reads as this host's action's
-// item. actionID must be > 0 and connID non-empty.
-func PersonalItemSourceID(connID string, actionID int64, i int) string {
-	return PersonalItemSourcePrefix + connID + ":" + strconv.FormatInt(actionID, 10) + ":" + strconv.Itoa(i)
+// PersonalItemSourceID is the source_id of item i of the
+// create_personal_targets proposal proposalID (the random UUID its stored
+// args carry): "personal_targets:<proposalID>:<i>". The args ship unchanged
+// to every host and the UUID is made once at propose, so the source names
+// one proposal's item on any host — unlike a row id, which each host gives
+// its own. proposalID must be non-empty.
+func PersonalItemSourceID(proposalID string, i int) string {
+	return PersonalItemSourcePrefix + proposalID + ":" + strconv.Itoa(i)
 }
 
-// PersonalItemsForActionTx reads, inside tx, the targets action actionID of
-// connection connID already created among its first n items
-// (PersonalItemSourceID), by item index; empty when it created none — a
-// reclaimed apply whose first run committed finds them all, as that run
-// wrote them in one transaction. The caller's write transaction (BEGIN
-// IMMEDIATE) and Apply's executing claim keep two applies from both
-// missing them.
-func (db *DB) PersonalItemsForActionTx(tx *sql.Tx, connID string, actionID int64, n int) (map[int]int64, error) {
+// PersonalItemsForProposalTx reads, inside tx, the targets proposal
+// proposalID already created among its first n items (PersonalItemSourceID),
+// by item index; empty when it created none — a reclaimed apply whose first
+// run committed finds them all, as that run wrote them in one transaction.
+// The caller's write transaction (BEGIN IMMEDIATE) and Apply's executing
+// claim keep two applies from both missing them.
+func (db *DB) PersonalItemsForProposalTx(tx *sql.Tx, proposalID string, n int) (map[int]int64, error) {
 	out := map[int]int64{}
-	if actionID <= 0 || connID == "" || n <= 0 {
+	if proposalID == "" || n <= 0 {
 		return out, nil
 	}
 	sources := make([]string, n)
 	index := make(map[string]int, n)
 	for i := range n {
-		src := PersonalItemSourceID(connID, actionID, i)
+		src := PersonalItemSourceID(proposalID, i)
 		sources[i], index[src] = src, i
 	}
 	list, err := json.Marshal(sources)
 	if err != nil {
-		return nil, fmt.Errorf("reading the targets of action #%d: %w", actionID, err)
+		return nil, fmt.Errorf("reading the targets of proposal %s: %w", proposalID, err)
 	}
 	rows, err := tx.Query(`SELECT id, source_id FROM targets WHERE source_type = 'chat'
 		AND source_id IN (SELECT value FROM json_each(?))`, string(list))
 	if err != nil {
-		return nil, fmt.Errorf("reading the targets of action #%d: %w", actionID, err)
+		return nil, fmt.Errorf("reading the targets of proposal %s: %w", proposalID, err)
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var id int64
 		var src string
 		if err := rows.Scan(&id, &src); err != nil {
-			return nil, fmt.Errorf("reading the targets of action #%d: %w", actionID, err)
+			return nil, fmt.Errorf("reading the targets of proposal %s: %w", proposalID, err)
 		}
 		out[index[src]] = id
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("reading the targets of action #%d: %w", actionID, err)
+		return nil, fmt.Errorf("reading the targets of proposal %s: %w", proposalID, err)
 	}
 	return out, nil
 }

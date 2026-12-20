@@ -1508,7 +1508,7 @@
   {
     "name": "personal_target_create_folder_with_moves",
     "tool": "create_personal_targets",
-    "args": "{\"reason\": \"grouping the hiring targets\", \"items\": [{\"key\": \"hiring\", \"text\": \"Hiring\", \"move_ids\": [12, 13]}], \"titles\": {\"12\": \"Offer letter\", \"13\": \"Interview loop\", \"40\": \"Hiring\"}, \"client\": \"Claude Code\"}",
+    "args": "{\"reason\": \"grouping the hiring targets\", \"items\": [{\"key\": \"hiring\", \"text\": \"Hiring\", \"move_ids\": [12, 13]}], \"titles\": {\"12\": \"Offer letter\", \"13\": \"Interview loop\", \"40\": \"Hiring\"}, \"client\": \"Claude Code\", \"proposal_id\": \"0b1c2d3e-0000-4000-8000-000000000002\"}",
     "result": "",
     "workbench_names": {},
     "expect": {

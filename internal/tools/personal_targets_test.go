@@ -560,16 +560,23 @@ func TestAgent05_CreatePersonalTargetsReclaimDoesNotDuplicate(t *testing.T) {
 	assert.Equal(t, elsewhere, f.parentOf(t, b), "the owner's move since stays: nothing moved twice")
 }
 
-// The items' source is outside the hub journal's "action:" namespace
-// (an older build refuses an unknown tail there) and names the connection,
-// so a target synced from another host whose action has this host's
-// action's id is never read as this action's item.
-func TestCreatePersonalTargets_SourceIsPerConnection(t *testing.T) {
+// Each create proposal gets a random proposal_id at propose (an agent's
+// value is overwritten), and its items' source is keyed by it, never by
+// the row id: another host's proposal whose row has this host's row id —
+// row ids are each host's own — synced its items here, and this
+// proposal's apply still creates its own.
+func TestCreatePersonalTargets_SourceIsTheProposalsOwn(t *testing.T) {
 	f := newPersonalFixture(t)
-	id := f.propose(t, "create_personal_targets", `{"reason":"r","items":[{"text":"Mine"}]}`)
-	// Another host's item of its own action with the same id, synced here.
+	id := f.propose(t, "create_personal_targets", `{"reason":"r","proposal_id":"agent-chosen","items":[{"text":"Mine"}]}`)
+	proposal, _ := f.storedArgs(t, id)["proposal_id"].(string)
+	require.Len(t, proposal, 36, "Watchtower's UUID")
+	assert.NotEqual(t, "agent-chosen", proposal)
+	other := f.propose(t, "create_personal_targets", `{"reason":"r","items":[{"text":"Other"}]}`)
+	assert.NotEqual(t, proposal, f.storedArgs(t, other)["proposal_id"], "one per proposal")
+
+	// Another host's proposal with the same row id: its own proposal_id.
 	_, err := f.d.Exec(`INSERT INTO targets (text, period_start, period_end, source_type, source_id) VALUES ('theirs', '2026-12-01', '2026-12-31', 'chat', ?)`,
-		db.PersonalItemSourceID("conn-other-host", id, 0))
+		db.PersonalItemSourceID("0b1c2d3e-0000-4000-8000-000000000001", 0))
 	require.NoError(t, err)
 
 	row := f.approveApply(t, id)
@@ -577,8 +584,7 @@ func TestCreatePersonalTargets_SourceIsPerConnection(t *testing.T) {
 	created := personalResult(t, row)["created"].(map[string]any)
 	mine := f.get(t, int64(created["0"].(float64)))
 	assert.Equal(t, "Mine", mine.Text, "created here, not the synced row")
-	assert.Equal(t, "personal_targets:conn-1:"+fmt.Sprint(id)+":0", mine.SourceID)
-	assert.False(t, strings.HasPrefix(mine.SourceID, "action:"))
+	assert.Equal(t, "personal_targets:"+proposal+":0", mine.SourceID)
 }
 
 // A registry-less Execute (no action id) creates its items without an
