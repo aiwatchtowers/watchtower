@@ -36,6 +36,8 @@ var verbPhrases = map[string]string{
 	"approval:reject":  "reject it",
 	"approval:retry":   "try again",
 	"approval:dismiss": "dismiss it",
+	// approve_all: one agent's proposals at once.
+	"approval:approve_all": "approve them all",
 }
 
 // The reasons, one per refusal code (codeReason), and the narrower ones a

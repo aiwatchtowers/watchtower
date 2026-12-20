@@ -517,7 +517,7 @@ struct ActionStripActionsView: View {
         switch entry {
         case .approval, .builtinNotice:
             ScrollView {
-                approvalCard(entry)
+                groupedApprovalCard(entry)
                     .padding(Spacing.page)
                     .frame(maxWidth: .infinity, alignment: .topLeading)
             }
@@ -741,6 +741,24 @@ struct ActionStripActionsView: View {
             filled(.builtinNotice(notice))
         case .artifact, .brief, .legacyDay, .legacyTracks, .legacyIdeas, .legacyMessages, .watchman:
             EmptyView()
+        }
+    }
+
+    /// An approval of an external agent's group (`watchtower mcp --targets`)
+    /// under its group's header with Approve all; any other entry alone.
+    @ViewBuilder
+    private func groupedApprovalCard(_ entry: InboxFolderEntry) -> some View {
+        if case let .approval(item) = entry, case let .action(action) = item.record,
+           let header = vm.approvalGroupHeader(for: action.id) {
+            VStack(alignment: .leading, spacing: Spacing.regular) {
+                let isApproving = vm.approveAllState.running.contains(header.key)
+                InboxApprovalGroupHeaderView(header: header, isApproving: isApproving) {
+                    Task { await vm.approveAll(header) }
+                }
+                approvalCard(entry)
+            }
+        } else {
+            approvalCard(entry)
         }
     }
 

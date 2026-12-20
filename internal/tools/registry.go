@@ -70,6 +70,11 @@ const InboxSurface = "inbox"
 // its tools are AlwaysAsk and every proposal waits for the owner's Approve.
 const TargetsSurface = "targets"
 
+// TargetsContextType is the context type of every `watchtower mcp --targets`
+// proposal; its context id is the connection's random id, so one agent
+// process's proposals share it (the Inbox's Approve all group).
+const TargetsContextType = "mcp_targets"
+
 // inboxReplyTools are the tools a Reply from an Inbox row proposes (Inbox
 // builder B, asks #445 and #451): on the inbox surface, External, and never
 // approved in the same press — `actions propose --approve` refuses them, so

@@ -73,6 +73,8 @@ since: next
 
 Nothing changes until you press **Approve**. Each change is a card in the Inbox's **Needs approval**; the agent calls `get_action` to see whether you approved it. Workbench targets are never touched. For another client, add a second server with `"args": ["mcp", "--targets"]`.
 
+A reorganisation is often a dozen changes. On the Mac, the agent's cards share a header, **Targets · Claude Code · 12 changes**, and with two or more waiting it offers **Approve all (12)**. It applies them in the order the agent proposed them; a change that fails stops nothing, keeps its card with **Retry** and **Reject**, and the header says **11 applied, 1 failed**. Each agent session is its own group, and a change the agent proposes after your press waits for its own **Approve**. On the iPhone you approve card by card.
+
 ### Install for another client
 <!-- learn
 id: claude-code-other-clients

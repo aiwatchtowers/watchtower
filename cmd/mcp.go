@@ -333,7 +333,7 @@ func checkMCPTargetsFlags() error {
 
 // targetsContextType is the context of every `mcp --targets` proposal; its
 // context id is the server's connection id (mcpTargetsBinding).
-const targetsContextType = "mcp_targets"
+const targetsContextType = tools.TargetsContextType
 
 // mcpTargetsOptions is `watchtower mcp --targets` (spec
 // 2026-12-20-personal-target-hierarchy, ask #1308): the connection stays
