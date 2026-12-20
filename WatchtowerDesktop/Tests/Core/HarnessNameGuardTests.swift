@@ -246,21 +246,42 @@ final class HarnessNameGuardTests: XCTestCase {
         """
         let got = Self.hits(in: source, file: "X.swift", names: Self.names())
         XCTAssertEqual(got, [#"X.swift | literal "codex""#: 1, "X.swift | ident codexName": 1])
-        for rel in [
-            "WatchtowerDesktop/Sources/WatchtowerCore/Services/AskExplain/AskExplainPrompt.swift",
-            "WatchtowerDesktop/Sources/WatchtowerCore/Services/CodeNav/CodeQuestionContext.swift",
-            "WatchtowerDesktop/Sources/WatchtowerCore/Services/SessionDecisionDiscuss/SessionDecisionDiscuss.swift"
-        ] {
-            let text = try String(contentsOf: Self.repoRoot.appendingPathComponent(rel), encoding: .utf8)
-            let line = try XCTUnwrap(
-                text.components(separatedBy: "\n").first { $0.contains("#/`+/#") }, "\(rel) lost its regex"
-            )
-            var lexer = SwiftTokens(line)
+        // The line shapes of the three production files that carry a regex,
+        // as self-contained fixtures.
+        let line = "let longest = text.matches(of: #/`+/#).map { $0.output.count }.max() ?? 0"
+        for source in [line, line + "\nlet x = \"claude\"", "    " + line + " // tail"] {
+            var lexer = SwiftTokens(source)
             var tokens: [Token] = []
             while let token = lexer.next() { tokens.append(token) }
             let want = ["let", "longest", "text", "matches", "of", "map", "output", "count", "max"]
-            XCTAssertEqual(tokens, want.map { .identifier($0) }, rel)
+            XCTAssertEqual(Array(tokens.prefix(want.count)), want.map { .identifier($0) }, source)
         }
+        let after = Self.hits(in: line + "\nlet x = \"claude\"", file: "X.swift", names: Self.names())
+        XCTAssertEqual(after, [#"X.swift | literal "claude""#: 1])
+    }
+
+    /// An escaped `/` inside a raw regex does not close it, and the scan
+    /// after the regex stays in sync.
+    func testHARNESS03RegexEscapedSlash() {
+        let source = "let r = #/a\\/#codex/#\nlet x = \"claude\"\n"
+        let got = Self.hits(in: source, file: "X.swift", names: Self.names())
+        XCTAssertEqual(got, [#"X.swift | literal "claude""#: 1])
+    }
+
+    /// A multi-line literal opened by CR or CRLF alone drops its opening line.
+    func testHARNESS03MultilineOpenerCR() {
+        for newline in ["\r", "\r\n", "\n"] {
+            let source = "let x = \"\"\"" + newline + "codex" + newline + "\"\"\"" + newline
+            let got = Self.hits(in: source, file: "X.swift", names: Self.names())
+            XCTAssertEqual(got, [#"X.swift | literal "codex""#: 1], "newline \(newline.debugDescription)")
+        }
+    }
+
+    /// git output: a failure is no blob, a blob that is not UTF-8 is an error.
+    func testHARNESS03GitOutputDecode() {
+        XCTAssertEqual(Self.decodeGitOutput(status: 0, data: Data(" abc\n".utf8)), .text("abc"))
+        XCTAssertEqual(Self.decodeGitOutput(status: 128, data: Data("abc".utf8)), .missing)
+        XCTAssertEqual(Self.decodeGitOutput(status: 0, data: Data([0xff, 0xfe, 0x41])), .invalidUTF8)
     }
 
     /// A line comment ends at "\r\n" and "\r" as well as "\n".
@@ -650,7 +671,7 @@ final class HarnessNameGuardTests: XCTestCase {
             if count > 0, byte(index + count) == Self.slash {
                 index += count + 1
                 while index < bytes.count, !(bytes[index] == Self.slash && hashes(count, at: index + 1)) {
-                    index += 1
+                    index += bytes[index] == Self.backslash ? 2 : 1
                 }
                 index = min(index + 1 + count, bytes.count)
                 return
@@ -687,8 +708,10 @@ final class HarnessNameGuardTests: XCTestCase {
                 var lower = part.lowerBound
                 var upper = part.upperBound
                 if offset == 0 {
-                    while lower < upper, bytes[lower] != Self.lf { lower += 1 }
-                    lower = min(lower + 1, upper)
+                    while lower < upper, !Self.isNewline(bytes[lower]) { lower += 1 }
+                    if lower < upper {
+                        lower += bytes[lower] == Self.cr && lower + 1 < upper && bytes[lower + 1] == Self.lf ? 2 : 1
+                    }
                 }
                 if offset == parts.count - 1 { upper = max(lower, min(upper, lastLineEnd)) }
                 let decoded = decode(lower..<upper, state: state, indent: indent, atLineStart: atLineStart)
@@ -864,8 +887,23 @@ final class HarnessNameGuardTests: XCTestCase {
         do { try process.run() } catch { return nil }
         let data = out.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
-        guard process.terminationStatus == 0 else { return nil }
-        return String(bytes: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch decodeGitOutput(status: process.terminationStatus, data: data) {
+        case .text(let text): return text
+        case .missing: return nil
+        case .invalidUTF8:
+            XCTFail("git \(args.joined(separator: " ")) printed bytes that are not UTF-8: the guard cannot read it")
+            return nil
+        }
+    }
+
+    enum GitOutput: Equatable { case text(String), missing, invalidUTF8 }
+
+    /// A failed git is `missing`; a successful one whose output is not UTF-8
+    /// is `invalidUTF8`, never mistaken for a missing blob.
+    static func decodeGitOutput(status: Int32, data: Data) -> GitOutput {
+        guard status == 0 else { return .missing }
+        guard let text = String(bytes: data, encoding: .utf8) else { return .invalidUTF8 }
+        return .text(text.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
     nonisolated(unsafe) private static var cachedHits: [String: Int]?
