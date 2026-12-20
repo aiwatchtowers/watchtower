@@ -70,9 +70,9 @@ const frames = [
  ["D3 — Deleting (Home Mac's unlink, then the call)", head(macs) + `<div class="card">${paying}<div class="del off change"><span class="spin"></span>Deleting…</div></div>`],
  ["D4 — Deleted: the free phone's card, the result line and Manage while Apple still bills", head(macsAfter) + `<div class="card"><div class="r"><span>Relay</span><span class="v">Not subscribed</span></div>
   <div class="line change">Relay account deleted. Your Apple subscription is still active.</div><div class="act change">Manage Subscription</div></div>`],
- ["D5 — Refused: Relay answered with an error, nothing deleted", head(`
+ ["D5 — Refused: Relay refused, or did not confirm after a repeat", head(`
 <div class="mac"><div class="ico"></div><div><div class="n">Work Mac</div><div class="s"><span class="dot"></span>Online</div><div class="s">iCloud</div></div></div>`) + `<div class="card">${paying.replace("1 of 3","0 of 3")}
-  <div class="line red change">Relay didn't delete your account. Home Mac was unlinked.</div><div class="act change">Try Again</div><div class="del">Delete Relay Account</div></div>`],
+  <div class="line red change">Relay didn't confirm the deletion. Home Mac was unlinked.</div><div class="act change">Try Again</div><div class="del">Delete Relay Account</div></div>`],
  ["D6 — Waiting: no answer (offline); resumes by itself at launch and on return", head(`
 <div class="mac"><div class="ico"></div><div><div class="n">Work Mac</div><div class="s"><span class="dot"></span>Online</div><div class="s">iCloud</div></div></div>`) + `<div class="card">${paying.replace("1 of 3","0 of 3")}
   <div class="line change">Your account will be deleted when Relay is reachable.</div><div class="act change">Try Again</div></div>`],
