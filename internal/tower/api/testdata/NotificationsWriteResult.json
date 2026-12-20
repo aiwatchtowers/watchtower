@@ -1,0 +1,56 @@
+{
+  "state": {
+    "categories": [
+      {
+        "id": "agents",
+        "title": "Agents & Workbench"
+      },
+      {
+        "id": "briefing",
+        "title": "Briefing & Decisions"
+      }
+    ],
+    "kinds": [
+      {
+        "id": "agent.ask",
+        "category": "agents",
+        "title": "Agent asks a question or opens an ask",
+        "caption": "",
+        "mac_capable": true,
+        "phone_capable": true,
+        "locked_mac": false,
+        "hub_native": true,
+        "default_mac": true,
+        "default_phone": true,
+        "mac": true,
+        "phone": true
+      },
+      {
+        "id": "briefing.ready",
+        "category": "briefing",
+        "title": "Briefing ready",
+        "caption": "",
+        "mac_capable": true,
+        "phone_capable": true,
+        "locked_mac": false,
+        "hub_native": false,
+        "default_mac": true,
+        "default_phone": false,
+        "mac": false,
+        "phone": true
+      }
+    ],
+    "settings": {
+      "paused_mac": false,
+      "paused_phone": true,
+      "quiet_enabled": true,
+      "quiet_start_min": 1320,
+      "quiet_end_min": 480,
+      "phone_mode": "away",
+      "reminder_minutes": 5,
+      "imported_at": "2026-12-20T09:30:00.000Z"
+    },
+    "linked_phones": 2,
+    "phone_limited_to_agents": true
+  }
+}

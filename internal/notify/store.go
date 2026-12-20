@@ -29,6 +29,8 @@ var (
 	ErrNotCapable = errors.New("notify: kind cannot reach that device")
 	// ErrQuietEmpty: the quiet hours would start and end at the same minute.
 	ErrQuietEmpty = errors.New("notify: quiet hours start and end at the same minute")
+	// ErrEmptyKey: an outbox event has no idempotency key.
+	ErrEmptyKey = errors.New("notify: an event needs a key")
 )
 
 // ErrOutOfRange names the settings field whose value is outside its range.
@@ -300,7 +302,7 @@ type Event struct {
 // one write transaction so the insert and the prune commit together.
 func Emit(ctx context.Context, q db.Querier, e Event, now time.Time) error {
 	if e.Key == "" {
-		return errors.New("notify: an event needs a key")
+		return ErrEmptyKey
 	}
 	if _, err := q.ExecContext(ctx, `INSERT OR IGNORE INTO notification_events
 		(key, kind_id, title, body, deeplink, created_at) VALUES (?, ?, ?, ?, ?, ?)`,

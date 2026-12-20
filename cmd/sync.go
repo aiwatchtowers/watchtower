@@ -56,6 +56,7 @@ import (
 	"watchtower/internal/llmusage"
 	"watchtower/internal/logredact"
 	"watchtower/internal/media"
+	"watchtower/internal/notify"
 	"watchtower/internal/oauthclient"
 	"watchtower/internal/ownerconfirm"
 	"watchtower/internal/platform"
@@ -1392,9 +1393,15 @@ func runSyncDaemon(ctx context.Context, cfg *config.Config, database *db.DB, log
 	bg := &towerBackground{}
 	defer bg.wait()
 	act := towerActDeps(cfg, database, d.WakeAutomations, bg.run, d.AutomationsWriter())
+	// The phone side of the notification settings: the hub sets both while
+	// it runs (the linked phones, the MobileSync scope); until then they
+	// read 0 and false.
+	phones := notifyPhones{Counter: &notify.PhoneCounter{}, Scope: &notify.PhoneScope{}}
 	tw := newDaemonTower(ws, database, reads, noSync, commands.Deps{
-		DisabledFeatures: towerDisabledFeatures(cfg, logger),
-		Act:              act,
+		DisabledFeatures:     towerDisabledFeatures(cfg, logger),
+		Act:                  act,
+		LinkedPhones:         phones.Counter.Count,
+		PhoneLimitedToAgents: phones.Scope.LimitedToAgents,
 	}, d.LeaseHolder(), logger)
 	// The chat engine before the Go hub, stopped after it (unified chat §7):
 	// chat.sock is served whatever the hub does. The hub gets the tower too
@@ -1409,6 +1416,14 @@ func runSyncDaemon(ctx context.Context, cfg *config.Config, database *db.DB, log
 		defer serveTower(ctx, ws, tw, logger)()
 		return d.Run(ctx)
 	}))
+}
+
+// notifyPhones are the late-bound phone facts the tower's notifications.get
+// reports and the hub sets while it runs: one of each per daemon, shared by
+// pointer.
+type notifyPhones struct {
+	Counter *notify.PhoneCounter
+	Scope   *notify.PhoneScope
 }
 
 // The daemon's chat engine and Go hub starters (test seams).
