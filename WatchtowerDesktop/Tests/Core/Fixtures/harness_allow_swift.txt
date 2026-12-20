@@ -31,20 +31,21 @@ WatchtowerDesktop/Sources/Services/SessionBackgroundProber.swift | ident codexCh
 WatchtowerDesktop/Sources/Services/SessionBackgroundProber.swift | ident codexTurnCheckEvery | 2
 WatchtowerDesktop/Sources/Services/TargetExtractErrorMapping.swift | literal "claude" | 1
 WatchtowerDesktop/Sources/Services/TargetExtractErrorMapping.swift | literal "codex" | 1
-WatchtowerDesktop/Sources/Services/TerminalCenter.swift | ident ClaudeTranscript | 1
-WatchtowerDesktop/Sources/Services/TerminalCenter.swift | ident codexHome | 2
-WatchtowerDesktop/Sources/Services/TerminalCenter.swift | ident CodexRollout | 1
-WatchtowerDesktop/Sources/Services/TerminalCenter.swift | ident rowsForCodexScreen | 1
 WatchtowerDesktop/Sources/Services/TerminalCenter+HostLink.swift | ident codexIDs | 2
 WatchtowerDesktop/Sources/Services/TerminalCenter+HostLink.swift | ident codexPermissionPrompt | 1
 WatchtowerDesktop/Sources/Services/TerminalCenter+HostLink.swift | ident codexPermissionPrompts | 1
 WatchtowerDesktop/Sources/Services/TerminalCenter+HostLink.swift | ident codexScreenReports | 1
 WatchtowerDesktop/Sources/Services/TerminalCenter+HostLink.swift | ident rowsForCodexScreen | 2
+WatchtowerDesktop/Sources/Services/TerminalCenter.swift | ident ClaudeTranscript | 1
+WatchtowerDesktop/Sources/Services/TerminalCenter.swift | ident CodexRollout | 1
+WatchtowerDesktop/Sources/Services/TerminalCenter.swift | ident codexHome | 2
+WatchtowerDesktop/Sources/Services/TerminalCenter.swift | ident rowsForCodexScreen | 1
+WatchtowerDesktop/Sources/Services/WorkbenchCLI.swift | ident Codex | 8
+WatchtowerDesktop/Sources/Services/WorkbenchCLI.swift | ident CodexSetupNotice | 6
 WatchtowerDesktop/Sources/Services/WorkbenchCLI.swift | ident canSetUpCodex | 3
 WatchtowerDesktop/Sources/Services/WorkbenchCLI.swift | ident claudeFound | 14
 WatchtowerDesktop/Sources/Services/WorkbenchCLI.swift | ident claudeNeedsRepair | 2
 WatchtowerDesktop/Sources/Services/WorkbenchCLI.swift | ident codex | 28
-WatchtowerDesktop/Sources/Services/WorkbenchCLI.swift | ident Codex | 8
 WatchtowerDesktop/Sources/Services/WorkbenchCLI.swift | ident codexID | 3
 WatchtowerDesktop/Sources/Services/WorkbenchCLI.swift | ident codexLines | 2
 WatchtowerDesktop/Sources/Services/WorkbenchCLI.swift | ident codexNeedsRepair | 2
@@ -54,10 +55,10 @@ WatchtowerDesktop/Sources/Services/WorkbenchCLI.swift | ident codexPart | 3
 WatchtowerDesktop/Sources/Services/WorkbenchCLI.swift | ident codexRowStep | 2
 WatchtowerDesktop/Sources/Services/WorkbenchCLI.swift | ident codexSetUpHelp | 1
 WatchtowerDesktop/Sources/Services/WorkbenchCLI.swift | ident codexSetupNotice | 1
-WatchtowerDesktop/Sources/Services/WorkbenchCLI.swift | ident CodexSetupNotice | 6
 WatchtowerDesktop/Sources/Services/WorkbenchCLI.swift | ident installCodex | 1
 WatchtowerDesktop/Sources/Services/WorkbenchCLI.swift | literal "claude-code" | 1
 WatchtowerDesktop/Sources/Services/WorkbenchCLI.swift | literal "codex" | 3
+WatchtowerDesktop/Sources/ViewModels/WorkbenchesViewModel+Sessions.swift | ident CodexHomeUnresolved | 2
 WatchtowerDesktop/Sources/ViewModels/WorkbenchesViewModel.swift | ident claudeNeedsRepair | 1
 WatchtowerDesktop/Sources/ViewModels/WorkbenchesViewModel.swift | ident codex | 7
 WatchtowerDesktop/Sources/ViewModels/WorkbenchesViewModel.swift | ident codexID | 7
@@ -70,7 +71,6 @@ WatchtowerDesktop/Sources/ViewModels/WorkbenchesViewModel.swift | ident installC
 WatchtowerDesktop/Sources/ViewModels/WorkbenchesViewModel.swift | ident setUpCodex | 1
 WatchtowerDesktop/Sources/ViewModels/WorkbenchesViewModel.swift | ident setUpCodexPart | 3
 WatchtowerDesktop/Sources/ViewModels/WorkbenchesViewModel.swift | ident setUpCodexPartAfterCreate | 2
-WatchtowerDesktop/Sources/ViewModels/WorkbenchesViewModel+Sessions.swift | ident CodexHomeUnresolved | 2
 WatchtowerDesktop/Sources/Views/Chat/Embedded/EmbeddedChatView.swift | ident builtinsNeedClaudeLine | 1
 WatchtowerDesktop/Sources/Views/Settings/ImportExternalConnectionsView.swift | literal "codex" | 1
 WatchtowerDesktop/Sources/Views/Settings/ProviderSettings.swift | ident aiOllamaURL | 4
@@ -112,13 +112,13 @@ WatchtowerDesktop/Sources/Views/Workbench/WorkbenchHeaderControls.swift | ident 
 WatchtowerDesktop/Sources/Views/Workbench/WorkbenchHeaderControls.swift | ident setUpCodex | 1
 WatchtowerDesktop/Sources/Views/Workbench/WorkbenchHeaderControls.swift | literal "Claude Code" | 1
 WatchtowerDesktop/Sources/Views/Workbench/WorkbenchHeaderControls.swift | literal "Codex" | 1
+WatchtowerDesktop/Sources/Views/Workbench/WorkbenchInstallStatusIcons.swift | ident CodexSetupNotice | 1
 WatchtowerDesktop/Sources/Views/Workbench/WorkbenchInstallStatusIcons.swift | ident canSetUpCodex | 1
 WatchtowerDesktop/Sources/Views/Workbench/WorkbenchInstallStatusIcons.swift | ident claudeFound | 2
 WatchtowerDesktop/Sources/Views/Workbench/WorkbenchInstallStatusIcons.swift | ident claudeNotFoundIcon | 2
 WatchtowerDesktop/Sources/Views/Workbench/WorkbenchInstallStatusIcons.swift | ident codexID | 1
 WatchtowerDesktop/Sources/Views/Workbench/WorkbenchInstallStatusIcons.swift | ident codexSetupMenu | 2
 WatchtowerDesktop/Sources/Views/Workbench/WorkbenchInstallStatusIcons.swift | ident codexSetupNotice | 1
-WatchtowerDesktop/Sources/Views/Workbench/WorkbenchInstallStatusIcons.swift | ident CodexSetupNotice | 1
 WatchtowerDesktop/Sources/Views/Workbench/WorkbenchInstallStatusIcons.swift | ident setUpCodex | 1
 WatchtowerDesktop/Sources/WatchtowerCore/Models/AgentReport.swift | ident claudeMDBytes | 2
 WatchtowerDesktop/Sources/WatchtowerCore/Models/AgentReport.swift | ident claudeMDLines | 2
@@ -129,11 +129,11 @@ WatchtowerDesktop/Sources/WatchtowerCore/Models/ManagedPolicy.swift | literal "c
 WatchtowerDesktop/Sources/WatchtowerCore/Models/SessionAgentStatus.swift | ident showingCodexPrompt | 1
 WatchtowerDesktop/Sources/WatchtowerCore/Models/SessionCleanup.swift | ident claudeHome | 1
 WatchtowerDesktop/Sources/WatchtowerCore/Models/WorkbenchMethodology.swift | ident installCodexFlow | 3
-WatchtowerDesktop/Sources/WatchtowerCore/Services/AIModelCatalog.swift | literal "claude" | 1
 WatchtowerDesktop/Sources/WatchtowerCore/Services/AIModelCatalog.swift | literal "Claude" | 1
-WatchtowerDesktop/Sources/WatchtowerCore/Services/AIModelCatalog.swift | literal "codex" | 1
 WatchtowerDesktop/Sources/WatchtowerCore/Services/AIModelCatalog.swift | literal "Codex" | 1
 WatchtowerDesktop/Sources/WatchtowerCore/Services/AIModelCatalog.swift | literal "Ollama / Local" | 1
+WatchtowerDesktop/Sources/WatchtowerCore/Services/AIModelCatalog.swift | literal "claude" | 1
+WatchtowerDesktop/Sources/WatchtowerCore/Services/AIModelCatalog.swift | literal "codex" | 1
 WatchtowerDesktop/Sources/WatchtowerCore/Services/AIModelCatalog.swift | literal "ollama" | 1
 WatchtowerDesktop/Sources/WatchtowerCore/Services/Automations/AutomationCardPresentation.swift | literal "claude" | 1
 WatchtowerDesktop/Sources/WatchtowerCore/Services/Automations/AutomationCardPresentation.swift | literal "codex" | 1
@@ -144,8 +144,8 @@ WatchtowerDesktop/Sources/WatchtowerCore/Services/ClaudeTranscript.swift | ident
 WatchtowerDesktop/Sources/WatchtowerCore/Services/CodeNav/CodeQuestionAnchor.swift | ident handToClaudeCode | 1
 WatchtowerDesktop/Sources/WatchtowerCore/Services/CodeNav/OpenQuicklyModel.swift | ident handToClaude | 2
 WatchtowerDesktop/Sources/WatchtowerCore/Services/CodeNav/OpenQuicklyModel.swift | ident handToClaudeEnabled | 7
-WatchtowerDesktop/Sources/WatchtowerCore/Services/CodexRollout.swift | ident codexHome | 3
 WatchtowerDesktop/Sources/WatchtowerCore/Services/CodexRollout.swift | ident CodexRollout | 1
+WatchtowerDesktop/Sources/WatchtowerCore/Services/CodexRollout.swift | ident codexHome | 3
 WatchtowerDesktop/Sources/WatchtowerCore/Services/ConnectionTest.swift | ident classifyCodexTurn | 3
 WatchtowerDesktop/Sources/WatchtowerCore/Services/ConnectionTest.swift | ident codexTurnError | 1
 WatchtowerDesktop/Sources/WatchtowerCore/Services/ConnectionTest.swift | ident codexTurnMessage | 3
@@ -178,17 +178,17 @@ WatchtowerKit/Sources/WatchtowerKit/Models/TerminalSessionState.swift | literal 
 WatchtowerKit/Sources/WatchtowerKit/Models/TerminalSessionState.swift | literal "codex_cli" | 1
 WatchtowerKit/Sources/WatchtowerSync/Relay/ActionReason.swift | ident claudeNotFound | 1
 WatchtowerKit/Sources/WatchtowerSync/Relay/ActionReason.swift | ident codexNotFound | 1
-WatchtowerMobile/Sources/App/DemoSeed+Chat.swift | literal "claude" | 1
 WatchtowerMobile/Sources/App/DemoSeed+Chat.swift | literal "Claude" | 1
+WatchtowerMobile/Sources/App/DemoSeed+Chat.swift | literal "claude" | 1
 WatchtowerMobile/Sources/App/DemoSeed+ChatConversation.swift | literal "claude" | 1
 WatchtowerMobile/Sources/App/DemoSeed+SessionDetail.swift | literal "claude" | 1
 WatchtowerMobile/Sources/App/DemoSeed+Usage.swift | literal "Claude Code" | 1
-WatchtowerMobile/Sources/App/DemoSeed+Usage.swift | literal "claude" | 1
 WatchtowerMobile/Sources/App/DemoSeed+Usage.swift | literal "Claude" | 1
-WatchtowerMobile/Sources/App/DemoSeed+Usage.swift | literal "codex" | 1
 WatchtowerMobile/Sources/App/DemoSeed+Usage.swift | literal "Codex" | 2
-WatchtowerMobile/Sources/App/DemoSeed+Workbench.swift | literal "claude_code" | 1
+WatchtowerMobile/Sources/App/DemoSeed+Usage.swift | literal "claude" | 1
+WatchtowerMobile/Sources/App/DemoSeed+Usage.swift | literal "codex" | 1
 WatchtowerMobile/Sources/App/DemoSeed+Workbench.swift | literal "claude" | 2
+WatchtowerMobile/Sources/App/DemoSeed+Workbench.swift | literal "claude_code" | 1
 WatchtowerMobile/Sources/Features/Workbench/SessionInputSender.swift | ident claude | 2
 WatchtowerMobile/Sources/Features/Workbench/SessionInputSender.swift | ident claudeCode | 1
 WatchtowerMobile/Sources/Features/Workbench/SessionInputSender.swift | ident codexCLI | 1

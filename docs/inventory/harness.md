@@ -46,9 +46,11 @@
 
 ## HARNESS-03 — A harness's name stays in its module
 
-**Status:** Enforced (Go half, phase-0 baseline)
+**Status:** Enforced (Go and Swift, phase-0 baselines)
 
 **Observable:** No non-test Go file of the whole repository (hidden directories, `testdata`, `vendor`, `DerivedData`, `node_modules` and nested Go modules aside) outside `internal/harness/<id>/` and `internal/harness/all` names a registered harness beyond what `internal/harness/guard_baseline.txt` lists: a string literal equal (any case) to a registered id, label, display, product or wire name; an identifier that is a registered id or has one as one of its words (`agent2`, `codexHome`, `ClaudeFailure`, `agentkind.Codex`, a struct field or map key); an import of a module package or of a package inside one. The baseline only shrinks: a site over its count and an entry with fewer hits than listed both fail, and the sum of its counts must equal `baselineCeiling`, a constant that may only be lowered, so an added line or a raised count fails even when the hits match; and against the baseline at the merge base with a base branch, an entry the base lacks or a count above the base's fails, so a swap at the same total does too. `$WATCHTOWER_HARNESS_GUARD_BASE`, when set, is the only base tried; otherwise `feature/harness-modules`, `origin/feature/harness-modules` and `origin/main` are tried in order and the first whose merge base differs from HEAD and holds the baseline file wins (skipped, with each ref's reason logged, when git is missing or no ref qualifies). The last phase-0 task deletes the baseline, and the guard then allows nothing.
+
+**Swift half:** `HarnessNameGuardTests` scans every non-test Swift source of `WatchtowerDesktop/Sources`, `WatchtowerKit/Sources`, `WatchtowerChat/Sources`, `WatchtowerChatText/Sources`, `WatchtowerInterface/Sources` and the iPhone app (`WatchtowerMobile/Sources`, `NotifyContent`, `NotifyService`), generated files (`*.generated.swift`, `Generated/`) aside, comments skipped, for the same two forms: a plain string literal equal (any case) to a registered id, label, tag, display, product or wire name, and an identifier with a registered id as a run of its words (`.claude`, `codexHome`, `claudePath`). The names come from the generated fixture `Tests/Support/AgentFixtures.generated.swift` (`make gen-agents`), never a list of the test's own. It flags everything `LLMTransportGuardTests` flags (`testHARNESS03CoversLLMTRANSPORT01`). Its baseline `WatchtowerDesktop/Tests/Core/Fixtures/harness_allow_swift.txt` (`<file> | <kind> <name> | <count>`, no line numbers) follows the Go rules: a site over its count fails, an entry with fewer hits than listed fails, and the sum of its counts must equal `baselineCeiling`, which may only be lowered. `llmtransport_allow_swift.txt` and `LLMTransportGuardTests` stay unchanged until the last phase-0 task retires the old scanner.
 
 **Why locked:** A name outside its module is a branch the next harness silently misses (spec D4); the old LLMTRANSPORT-01 scanner caught only comparisons.
 
@@ -60,6 +62,7 @@
 - `internal/harness/guard_test.go::TestHARNESS03_GuardBase`
 - `internal/harness/guard_test.go::TestHARNESS03_CompareWithBase`
 - `internal/harness/guard_test.go::TestHARNESS03_ScansDocsGuide`
+- `WatchtowerDesktop/Tests/Core/HarnessNameGuardTests.swift::testHARNESS03NamesStayInModules`, `::testHARNESS03BaselineOnlyShrinks`, `::testHARNESS03CoversLLMTRANSPORT01`, `::testHARNESS03CatchesEveryForm`, `::testHARNESS03CatchesEveryLLMTRANSPORTForm`, `::testHARNESS03NeutralSourceHasNoHit` — the Swift half.
 
 **Locked since:** 2026-12-14
 
@@ -71,4 +74,5 @@
 - 2026-12-14 — HARNESS-03 in Task 7's second review round: merge-base comparison (`TestHARNESS03_BaselineNoWiderThanBase`), whole-identifier id match, `docs` (Go packages such as `docs/guide`) scanned, `baselineCeiling` 2139 → 2141 for the two `internal/config/agent_paths.go` literals restored with the plain `legacyAgentPathKeys` map.
 - 2026-12-14 — Task 7's third review round: HARNESS-01 gains `TestHARNESS01_RegisterTemporaryOnlyFromHarnesstest`; HARNESS-03's merge-base comparison resolves its base branch (`WATCHTOWER_HARNESS_GUARD_BASE`, `feature/harness-modules`, `origin/main`) and skips when the merge base is HEAD.
 - 2026-12-14 — Task 7's fourth review round: HARNESS-03's automatic base resolution tries every ref until one has a merge base other than HEAD holding the baseline (`TestHARNESS03_GuardBase` pins it on fake git lookups).
+- 2026-12-20 — HARNESS-03 gains its Swift half, `HarnessNameGuardTests`, with the phase-0 baseline `harness_allow_swift.txt` (187 lines, `baselineCeiling` 409) (plan 2026-12-13-harness-modules-phase0, Task 10). `LLMTransportGuardTests` keeps its assertions, names and baseline; only two of its helpers lose `private` so the new guard can compare against them.
 - 2026-12-14 — HARNESS-02 extended in Task 7's second review round: a known but unwired provider id is refused by every dispatch (`TestHARNESS02_TransportRefusesUnwiredModule`, `TestHARNESS02_UnwiredProviderRefusedByEveryDispatch`).
