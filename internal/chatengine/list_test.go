@@ -174,7 +174,10 @@ func TestReadList_PendingTitle(t *testing.T) {
 
 // A pending built-in call (builtin_tool_call) is titled as the card in the chat
 // is (Swift BuiltinCallProposal.title(kind:tool:)); the raw tool id never reaches
-// the Waiting card, whatever the args.
+// the Waiting card, whatever the args. Args that do not decode as JSON give
+// "Built-in call", while Swift's card may still find the tool by scanning the
+// clipped text (clippedHeadline); stored args are always valid JSON, so that
+// gap is accepted.
 func TestReadList_PendingTitleBuiltinCall(t *testing.T) {
 	d := openDB(t)
 	now := time.Unix(1_000_000, 0)

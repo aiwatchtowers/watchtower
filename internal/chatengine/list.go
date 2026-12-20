@@ -296,6 +296,9 @@ func chatListRows(ctx context.Context, tx *sql.Tx, now time.Time) ([]ListConvers
 
 // pendingTitle is the title of a pending approval on one line, clipped by
 // maxLabel: the approval card's (inboxfeed.ApprovalTextOf), else its tool's.
+// A builtin_tool_call row is titled by the built-in it runs
+// (inboxfeed.BuiltinCallTitle). The result is "" when the title would be the
+// tool's raw id: the Mac then shows its own line.
 func pendingTitle(tool, argsJSON string) string {
 	var title string
 	if tool == tools.BuiltinToolCallTool {

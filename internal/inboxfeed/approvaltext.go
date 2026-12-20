@@ -76,7 +76,8 @@ const builtinFallbackTitle = "Built-in call"
 // Code tool its args name. It mirrors Swift BuiltinCallProposal.title(kind:tool:)
 // and kind (WatchtowerChat/Sources/ChatWire/Actions/BuiltinCallProposal.swift);
 // change the two together. Args that are broken or name no tool give
-// "Built-in call", never the raw id.
+// "Built-in call", never the raw id (Swift may still find the tool in clipped
+// text; stored args are always valid JSON, so that gap is accepted).
 func BuiltinCallTitle(argsJSON string) string {
 	tool, _ := jsonObject(argsJSON)["tool"].(string) // a string only, as Swift reads it
 	switch tool {
