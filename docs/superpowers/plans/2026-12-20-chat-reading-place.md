@@ -193,24 +193,41 @@ In `BottomUpPlaceTests`: `testTheTopmostRowAndItsHiddenPart` (rows of 100 pt, vi
 **Depends on:** none; must land before Task 4. **Weight:** hard. **Spec:** §5.5, §5.10 (first row of the limits), §7, §8, C3, C9; P4, P13.
 
 **Files:**
-- Modify: `WatchtowerChat/Sources/ChatUI/Feed/ChatFollowingScroll.swift`, `ChatFeedView.swift`, `ChatConversationView.swift` (`feedContext(composer:partActions:)` sets `follow`, which serves the iPhone's main chat, Tune and Watchman)
-- Modify: `WatchtowerDesktop/Sources/Views/Chat/ChatThreadView.swift` (main chat and ⌘/ panel)
+- Modify: `WatchtowerChat/Sources/ChatUI/Feed/ChatFollowingScroll.swift`, `ChatFeedView.swift`, `ChatConversationView.swift` (`feedContext(composer:partActions:)` sets `follow`: the iPhone's main chat), and the screens of the table below
 - Test: create `WatchtowerChat/Tests/ChatUITests/ChatFeedOnePathTests.swift`; modify `ChatUIPhoneParityTests`, `ChatFeedScrollCostTests`, `ChatFeedReaderPlaceTests`, `ChatFeedNewestRowTests`, `ChatFeedBlankProbeTests`, and the plain-path case of `WatchtowerMobile/Tests/BottomAnchoredScrollPhoneTests.swift`
 
 **Interfaces:**
 - Consumes: nothing.
-- Produces: `ChatFeedView` always builds `ChatFollowingScroll`; a context without `follow` gets `ChatFeedFollow(conversationID: conversationID)` with `anchorsBottom = true`. The reader's own send is told apart from a turn started elsewhere by a counter:
+- Produces: `ChatFeedView` always builds `ChatFollowingScroll`; a context without `follow` gets `ChatFeedFollow(conversationID: conversationID)` with `anchorsBottom = true`. The reader's own send is told apart from a turn started elsewhere by a counter. **`reader` has no default**, so the compiler names every screen that does not pass it:
 
 ```swift
-extension ChatFeedFollow {
-    /// Counts what the reader sends by a press on this screen: a send, a retry, a regeneration, an edit. A change goes
-    /// to the end (C9).
-    public var ownSends: Int
+/// What the reader does on this screen, as counters the host's models raise. The feed notes both values when it opens
+/// and acts on a change.
+public struct ChatReaderSignals: Equatable, Sendable {
+    public var ownSends: Int     // a press that sends: send, retry, regeneration, edit; a change goes to the end (C9)
+    public var edits: Int        // the reader changed the composer's text by hand
+    public static let none: ChatReaderSignals      // a feed with no composer
+    public init(ownSends: Int, edits: Int)
 }
-extension ChatConversationModel { public private(set) var ownSends: Int }
+extension ChatFeedView { public init(messages: [ChatFeed.Message], context: ChatFeedContext, reader: ChatReaderSignals) }
+extension ChatConversationModel {
+    public private(set) var ownSends: Int
+    public func readerSignals(of composer: ChatComposerModel) -> ChatReaderSignals
+}
+extension ChatComposerModel { public private(set) var edits: Int }
 ```
 
-A **queued message** that goes out by itself when the answer ends (`ChatComposerModel.sendHead`) does not count: the reader pressed nothing at that moment and may be reading above the end. A reader at the end follows it as any new row.
+A **queued message** that goes out by itself when the answer ends (`ChatComposerModel.sendHead`) does not count: the reader pressed nothing at that moment and may be reading above the end. A reader at the end follows it as any new row. `edits` rises from the text field's binding only: a draft restored on opening, a chat switch and a queue put back in the field do not raise it.
+
+Every screen with a feed, and where its signals come from:
+
+| Screen | Source of `reader` |
+|---|---|
+| iPhone main chat (`ChatUI/Feed/ChatConversationView.swift`); Mac main chat and ⌘/ panel (`ChatThreadView.swift`) | `conversation.readerSignals(of: composer)` |
+| iPhone Tune and Watchman (`WatchtowerMobile/Sources/Features/Inbox/InboxTuneSheet.swift`; their context is built in `InboxTuneSession.swift`, not by the shared `feedContext`, so `follow` with `anchorsBottom` is set there too) | `session.conversation.readerSignals(of: session.composer)` |
+| Mac embedded chats (`EmbeddedChatView.swift`), Tune (`InboxTuningPanel.swift`), Watchman (`WatchmanChatPane.swift`) | `EmbeddedChatEngine`'s own counters, raised where it sends and in its field's binding |
+| Mac session chat (`Views/Workbench/SessionChatView.swift`) | its composer's counters |
+| Mac subagent view (`SessionChatSubagentView.swift`) | `.none`: it has no composer |
 
 - [ ] **Step 1: Measure before anything is deleted.** Add to `ChatFeedScrollCostTests` `testTheFollowingPathCostsAsMuchAsThePlainOne`: the main chat's context with `follow` + `anchorsBottom` against `plainContext()`, for opening 60 messages, 80 scroll steps, and an answer that grows by 40 lines; each the median of 3 after a warm-up, in `instructions()`; assert ratio ≤ 1.1. Add the same case to `BottomAnchoredScrollPhoneTests`. Run `make chat-test FILTER=ChatFeedScrollCostTests/testTheFollowingPathCostsAsMuchAsThePlainOne`, then the phone case. Write both rows of numbers into the task report. **Over 1.1: stop, keep `plainScroll`, report.** Commit `test(chat): the following path costs what the plain one does`.
 - [ ] **Step 2: Write the failing tests** in `ChatFeedOnePathTests`, with `open`/`settle`/`scroll` moved from `ChatFeedReaderPlaceTests` into a shared helper file `HostedFeed.swift`:
@@ -227,12 +244,14 @@ A **queued message** that goes out by itself when the answer ends (`ChatComposer
 | `testAShortMainChatSitsAtTheBottom` | 2 messages: the last row ends at the view's bottom margin |
 | `testAFocusNotLoadedYetIsWaitedFor` | a focus on message 5 with 61–120 loaded: `onFocusApplied` is not called; 1–60 arrive: message 5 is in view, called once |
 
-In `ChatUIPhoneParityTests`: `testEveryPhoneChatFollows` — the contexts of the main chat, Tune and Watchman have a `follow` with `anchorsBottom`.
+In `ChatUIPhoneParityTests`: `testTheMainChatFollows` — its context has a `follow` with `anchorsBottom`.
+
+**One test per screen, over its real view and a fake client:** scrolled 600 pt up, a message is sent through the screen's own composer, and its row or bubble is in view. `testAnOwnSendInTheMainChatGoesToTheEnd`, `testAnOwnSendInAnEmbeddedChatGoesToTheEnd`, `testAnOwnSendInASessionChatGoesToTheEnd` in the new `WatchtowerDesktop/Tests/ChatReaderSignalsTests.swift`; `testAnOwnSendInTuneGoesToTheEnd`, `testAnOwnSendInWatchmanGoesToTheEnd`, `testAnOwnSendInTheMainChatGoesToTheEnd` in the new `WatchtowerMobile/Tests/ChatReaderSignalsPhoneTests.swift` (these also check `follow` with `anchorsBottom`). `testADraftPutBackIsNotTyping` (ChatUI): a restored draft, a chat switch and a returned queue leave `edits` as it was; a typed letter raises it.
 
 - [ ] **Step 3: Run** `make chat-test FILTER='ChatFeedOnePathTests|ChatUIPhoneParityTests'`. Expected: the new tests FAIL on movement or on the missing button; the parity test on a nil `follow`.
-- [ ] **Step 4: Implement**, and delete `plainScroll` and `focusRow(in:)` once unused. The callers of `ChatConversationModel.sendTurn` that answer a press (`send`, `sendFixed`, `sendArtifactComments`, `turn`) raise `ownSends` before they send; `sendHead` does not. The Mac's embedded engine (`EmbeddedChatEngine`) and Workchat's composer raise their own counter in the same way, a queued line excepted. If `jumpToEnd` of the chat-finish branch is in main by now, merge main and move it into `ChatFollowingScroll`.
+- [ ] **Step 4: Implement**, and delete `plainScroll` and `focusRow(in:)` once unused. The callers of `ChatConversationModel.sendTurn` that answer a press (`send`, `sendFixed`, `sendArtifactComments`, `turn`) raise `ownSends` before they send; `sendHead` does not. `EmbeddedChatEngine` and the session chat's composer raise theirs in the same way, a queued line excepted. If `jumpToEnd` of the chat-finish branch is in main by now, merge main and move it into `ChatFollowingScroll`.
 - [ ] **Step 5: Move the guard tests.** The "without `follow`" half of each case runs with `follow` + `anchorsBottom`; every assertion stays. The measuring test of Step 1 now has nothing to compare with: it goes with `plainContext()`, and its numbers stay in the report.
-- [ ] **Step 6: Run** `make chat-test` (whole package, once), `make test-swift FILTER='EmbeddedChat|ChatViewModel'`, `make lint-swift`, `make mobile-test SIM='iPhone 17' MOBILE_FILTER=BottomAnchoredScrollPhoneTests`. Expected: PASS.
+- [ ] **Step 6: Run** `make chat-test` (whole package, once), `make test-swift FILTER='EmbeddedChat|ChatViewModel|ChatReaderSignalsTests'`, `make lint-swift`, `make mobile-gen`, `make mobile-test SIM='iPhone 17' MOBILE_FILTER='BottomAnchoredScrollPhoneTests|ChatReaderSignalsPhoneTests'`. Expected: PASS.
 - [ ] **Step 7: Look at the button** where it is new. Add one frame each of the Mac's main chat and ⌘/ panel (`DesignShotCatalog`) and of the iPhone's main chat, Tune and Watchman (`ScreenshotTourTests`, the `chat` and `inbox` shots), scrolled above the end. Run `make desktop-shots` and `make mobile-shots SIM='iPhone 17' SHOTS_ONLY=chat`, then `SHOTS_ONLY=inbox`. The button looks as it does in the session chat and covers neither the composer nor the Tune sheet's proposals. The frames go into the PR, beside one of the session chat's button; there is no new design to approve.
 - [ ] **Step 8: Commit** `feat(chat): one scroll path for every chat`.
 
@@ -248,7 +267,7 @@ In `ChatUIPhoneParityTests`: `testEveryPhoneChatFollows` — the contexts of the
 - Test: create `WatchtowerChat/Tests/ChatUITests/ChatFeedReadingPlaceTests.swift`, `ChatPlaceRestoreTests.swift`; modify `ChatFeedScrollCostTests.swift`
 
 **Interfaces:**
-- Consumes: Tasks 1–3.
+- Consumes: Tasks 1–3. `ChatReaderSignals.ownSends` changed since the opening is `.sent`, `edits` changed is `.typed`.
 - Produces:
 
 ```swift
@@ -258,7 +277,6 @@ extension ChatFeedContext {
     public var onFocusApplied: (() -> Void)?          // moved here from ChatFeedFollow
     public var onFocusAbandoned: (() -> Void)?
     public var liveReplyName: String?                 // the row name the answer in the footer will have
-    public var isReaderTyping: Bool                   // the composer's text changed since the opening; default false
 }
 extension ChatFeedFollow { public var focusIsPager: Bool }     // Workchat's earlierAnchor: rule 1 ignores it
 
@@ -398,7 +416,7 @@ In `RelayChatClientTests`: `testTheKeptCopyIsMarked`, `testAPageRefusedOfflineIs
 - Test: create `WatchtowerDesktop/Tests/ChatReadingPlaceMacTests.swift`; modify `ChatViewModelShellTests.swift`
 
 **Interfaces:**
-- Consumes: `ChatReadingPlaceStores`, `ChatReadingPlace`, `ChatFeedContext.readingPlace/isInSight/loadEarlierPage/onFocusApplied/onFocusAbandoned/liveReplyName`, `ChatFeedFollow.focusIsPager`.
+- Consumes: `ChatReaderSignals` (wired for every screen in Task 3), `ChatReadingPlaceStores`, `ChatReadingPlace`, `ChatFeedContext.readingPlace/isInSight/loadEarlierPage/onFocusApplied/onFocusAbandoned/liveReplyName`, `ChatFeedFollow.focusIsPager`.
 - Produces:
 
 ```swift
@@ -421,6 +439,7 @@ enum ChatFeedSight { static func isInSight(window: Bool, underHelper: Bool) -> B
   - `testACoveredWindowKeepsThePlace`: hosted feed, the probe says covered, 5 rows and a started turn come: the same record; uncovered: the old text is in view.
   - `testAnOpenHelperKeepsThePlaceOfTheChatUnderIt` (§5.7): a hosted `ChatThreadView` with a visible window; `isUnderHelper` goes true, 5 rows and a started turn come: the text in view and the record are unchanged; it goes false: the old text is in view.
   - `testRemoveEverythingClosesTheStores`: `removeEverything`'s order is `closeAll()` first; a feed still on screen writes nothing after it. Inject the directories; never touch the real preferences.
+  - `testTypingStopsALateJumpOnEveryScreen`: the main chat, an embedded chat, the session chat, each over its real view: a place 2 pages back, a letter typed in the screen's own field, then the page comes: no row in view moves.
   - `testQuittingWritesThePlace`: the app's terminate path calls `flushAll()`.
 
   In `ChatViewModelShellTests`: `testASearchHitIsClearedOnceShown` and `testASearchHitGivenUpIsCleared`, for `open(_ hit:)` and for `reviewActions`.
@@ -442,7 +461,7 @@ enum ChatFeedSight { static func isInSight(window: Bool, underHelper: Bool) -> B
 
 **Interfaces:**
 - Consumes: as Task 6, plus `ChatConversationModel.focusPatience` (set to `RelayChatClient.recordPatience` in seconds).
-- Produces: `BubbleFeed(readingPlace: ChatReadingPlace?, isInSight: Bool, rows: [BubbleFeedRow], onPlaceReached: () -> Void, items:)` with `BubbleFeedRow { name: String; writtenAt: Date? }`. The keeper and the restore are those of Tasks 2 and 4; `BubbleFeed` has no copy of their rules.
+- Produces: `BubbleFeed(readingPlace: ChatReadingPlace?, isInSight: Bool, reader: ChatReaderSignals, rows: [BubbleFeedRow], onPlaceReached: () -> Void, items:)` with `BubbleFeedRow { name: String; writtenAt: Date? }`. The keeper and the restore are those of Tasks 2 and 4; `BubbleFeed` has no copy of their rules. `reader` has no default here either: the session chat and the Workchat pass their composer's counters, raised as in Task 3, and `testTypingStopsALateMoveInASessionChat` (below) checks both.
 
 - [ ] **Step 1: Write the failing tests** in `ChatReadingPlacePhoneTests`:
 
@@ -453,8 +472,11 @@ enum ChatFeedSight { static func isInSight(window: Bool, underHelper: Bool) -> B
 | `testTheBackgroundAndBackReturnsToThePlace` | scene inactive: flushed to the defaults; rows come; active: the old text |
 | `testAScreenOverTheChatKeepsItsPlace` | a pushed screen covers the feed, rows come, popped: the old text |
 | `testASessionChatOpensAtItsPlace`, `testAWorkchatOpensAtItsPlace` | `BubbleFeed` and `WorkchatEntryRow.feedItems` with entry ids as names |
+| `testTypingStopsALateMoveInASessionChat` | the session chat and the Workchat: opened at a place, a letter typed, missed rows come: no row in view moves |
 | `testASessionPlaceOutsideItsThreeHundredEntriesOpensAtTheEnd` | no page is asked for |
 | `testTuneAndWatchmanHaveTheirPlaces` | key `chat:<id>`, the hub's store |
+| `testTypingStopsALateJump` | the main chat, over its real view: a place 2 pages back, a letter typed in its field, then the page comes: no row in view moves |
+| `testTypingInTuneAndWatchmanStopsALateMove` | their real sheet: opened at a place, a letter typed, then missed rows come: no row in view moves |
 | `testATunePlaceOlderThanItsRecordOpensAtTheEnd` | `hasEarlier` false, `loadEarlierPage` nil: no page is asked for, the end, the next capture replaces the record |
 | `testASearchHitIsUsedOnce` | the route's message is shown, the screen appears again: the place, not the hit |
 | `testTwoHubsDoNotMix` | |
