@@ -44,25 +44,12 @@ extension AppState {
         guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
         NotificationRoutesStore.shared.start(dbPool: dbPool, tower: towerClient)
         NotificationService.shared.setEmitter(TowerNoticeEmitter(tower: towerClient))
-        importLegacyNotificationSwitches(dbPool: dbPool)
-    }
-
-    /// Until the old Mac switches are imported (`imported_at` null in the
-    /// database), the gate decides with what they imply (plan deviation 10);
-    /// the import runs once per launch and clears that overlay when it lands,
-    /// else the next launch tries again. A database it cannot read starts
-    /// neither: importing again over rules the owner has since changed would
-    /// undo them.
-    private func importLegacyNotificationSwitches(dbPool: DatabasePool) {
-        guard let (settings, _) = try? dbPool.read(NotificationQueries.load), settings.importedAt == nil else { return }
-        let store = NotificationRoutesStore.shared
-        store.setOverlay(LegacyNotificationImport.overlay(.standard))
-        let tower = towerClient
-        Task {
-            guard await LegacyNotificationImport.run(tower: tower, defaults: .standard, importedAt: nil) else { return }
-            store.refresh()
-            store.setOverlay(nil)
-        }
+        // Until the old Mac switches are imported, the gate decides with what
+        // they imply; the importer retries in the session until it lands.
+        let importer = LegacyNotificationImporter(
+            store: NotificationRoutesStore.shared, tower: towerClient, defaults: .standard
+        ) { try dbPool.read(NotificationQueries.load) }
+        importer.start()
     }
 
     /// The Inbox reads its lists, counts and badge from the daemon's
