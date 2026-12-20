@@ -73,10 +73,14 @@ Composer "Message Watchman…". Tests: `WatchmanSessionScreenTests` (start param
 ## Demo chats (2026-12-21, #3353)
 
 "Try the Demo" has no Mac, so `DemoChatHub` (`WatchtowerMobile/Sources/App/DemoChatHub.swift`) answers the Chats tab
-on the device: `HubSession` builds it on the demo only (`makeDemoChats`) and hands `ChatsCenter` its `ChatSender`,
-which queues the action as usual, then writes the reply records (feed, list, search) through the demo hub's sealing
-transport and echoes `applied` with the result keys the coordinator expects. A turn appends the question plus a fixed
-demo answer; approvals settle the release chat; pin/rename/delete edit the list. A failed save echoes `failed`; the
-prefetch (id 0) and unknown kinds stay unanswered. Writers: the launch seed and this hub, through one seq allocator;
-answers run one after another. Nothing persists across a relaunch (the seed rewrites the list). Tests:
-`DemoChatHubTests`.
+on the device: `HubSession` builds it on the demo only (`makeDemoChats`) and hands `ChatsCenter` its `ChatSender` and
+its uploads. A send queues the action as usual, then the hub writes the reply records (feed, list, search) through the
+demo hub's sealing transport and echoes `applied` with the result keys the coordinator expects. A turn appends the
+question plus a fixed demo answer (edit and regenerate drop what follows the named message); Stop settles the release
+chat's waiting turn; pin/rename/delete edit the list; a staged file is taken as uploaded at once (no file is kept).
+Approvals stay unanswered: the demo grant has `permissionsAllowed` off, so the cards show no buttons.
+A failed save, a chat the demo does not have and unreadable params echo `failed` (the state is put back); the prefetch
+(id 0) and unknown kinds stay unanswered. Writers: the launch seed and this hub, through one seq allocator; answers
+run one after another. The hub's state is in memory and restarts from the seed; the replica on disk may still hold
+the last launch's feeds and searches until a chat opens or the query is asked again; new chat ids start from the
+launch time. Tests: `DemoChatHubTests`.

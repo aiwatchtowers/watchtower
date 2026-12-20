@@ -589,11 +589,11 @@ final class HubSession {
         sessionStarts = SessionStarter.sending(through: outbox, store: store)
         sessionInputs = SessionInputSender.sending(through: outbox, store: store)
         let hydrateAfterEcho = Self.hydrateAfterEcho(hydrator)
-        let chatSender: ChatSender
-        (demoSealing, demoChats, chatSender) = Self.makeDemoChats(
-            demoKeys ? transport : nil, defaults: defaults, hubID: hubID, outbox: outbox, hydrate: hydrateAfterEcho)
+        (demoSealing, demoChats) = Self.makeDemoChats(
+            demoKeys ? transport : nil, defaults: defaults, hubID: hubID, hydrate: hydrateAfterEcho)
         (chats, chatUploads) = Self.makeChats(
-            outbox, secure, sender: chatSender, hubID: hubID, copyPath: chatCopyPath, device: device?.deviceID, route, liveTransport)
+            outbox, secure, demo: demoChats, hubID: hubID, copyPath: chatCopyPath, device: device?.deviceID,
+            route, liveTransport)
         workbenchUploads = Self.makeWorkbenchUploads(secure, hubID: hubID, route: route, live: liveTransport)
         inbox = InboxCenter(transport: HubTransport(store: store, outbox: outbox))
         watchman = HubWatchman(store: store, outbox: outbox, now: now, sleep: sleep)

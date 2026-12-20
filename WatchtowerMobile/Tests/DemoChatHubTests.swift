@@ -12,6 +12,10 @@ final class DemoChatHubTests: XCTestCase {
         return try ChatFeed.decode(payload: try JSONSerialization.data(withJSONObject: DemoChatHub.feedPayload(conversation)))
     }
 
+    private func list(_ record: CloudRecord) throws -> ChatList {
+        try ChatList.decode(payload: record.payload)
+    }
+
     func testEveryListedChatHasAFeedThatDecodes() throws {
         let hub = DemoChatHub(transport: InMemoryCloudTransport())
         let list = try DemoSeed.Chat.list(now: Date())
@@ -62,6 +66,32 @@ final class DemoChatHubTests: XCTestCase {
         XCTAssertEqual(feed.messages.last?.text, DemoChatHub.demoAnswer)
     }
 
+    /// Regenerate on an earlier answer: that answer and everything after it go, the new one takes their place.
+    func testRegenerateOfAnEarlierAnswerDropsWhatFollows() throws {
+        let hub = DemoChatHub(transport: InMemoryCloudTransport())
+        let send = ChatTurnParams(conversationID: 2, mode: .send, messageID: nil, text: "And next week?", attachmentIDs: [])
+        _ = try XCTUnwrap(hub.respond(kind: .chatTurn, params: try send.wireParams()))
+        let messages = try feed(hub, 2).messages
+        let earlier = try XCTUnwrap(messages.dropLast(2).last { $0.role == "assistant" })
+        let regenerate = ChatTurnParams(conversationID: 2, mode: .regenerate, messageID: earlier.id, text: "", attachmentIDs: [])
+        _ = try XCTUnwrap(hub.respond(kind: .chatTurn, params: try regenerate.wireParams()))
+        let after = try feed(hub, 2).messages
+        XCTAssertEqual(after.count, messages.count - 2, "the later question and its answer are gone")
+        XCTAssertFalse(after.contains { $0.text == "And next week?" })
+        XCTAssertEqual(after.last?.text, DemoChatHub.demoAnswer)
+    }
+
+    func testEditReplacesTheQuestionAndWhatFollows() throws {
+        let hub = DemoChatHub(transport: InMemoryCloudTransport())
+        let question = try XCTUnwrap(try feed(hub, 2).messages.last { $0.role == "user" })
+        let edit = ChatTurnParams(conversationID: 2, mode: .edit, messageID: question.id, text: "Only Q3, please", attachmentIDs: [])
+        _ = try XCTUnwrap(hub.respond(kind: .chatTurn, params: try edit.wireParams()))
+        let messages = try feed(hub, 2).messages
+        XCTAssertFalse(messages.contains { $0.id == question.id })
+        XCTAssertEqual(messages.dropLast().last?.text, "Only Q3, please")
+        XCTAssertEqual(messages.last?.text, DemoChatHub.demoAnswer)
+    }
+
     func testNewChatTakesItsTitleFromTheFirstQuestion() throws {
         let hub = DemoChatHub(transport: InMemoryCloudTransport())
         let created = try XCTUnwrap(hub.respond(kind: .chatNew, params: try ChatNewParams(clientKey: "k").wireParams()))
@@ -70,30 +100,66 @@ final class DemoChatHubTests: XCTestCase {
         let reply = try XCTUnwrap(hub.respond(kind: .chatTurn, params: try turn.wireParams()))
         XCTAssertEqual(try feed(hub, id).conversation.title, "Plan the offsite")
         let listRecord = try XCTUnwrap(reply.records.first { $0.recordName == ChatList.recordName })
-        XCTAssertNotNil(listRecord)
+        let entry = try list(listRecord).conversations.first { $0.id == id }
+        XCTAssertEqual(entry?.title, "Plan the offsite", "the list shows the new title too")
     }
 
-    func testApprovalsSettleTheReleaseChat() throws {
+    /// Stop on the release chat: its approvals end unanswered, the answer says nothing was done, the list stops
+    /// showing it as waiting.
+    func testStopSettlesTheWaitingReleaseChat() throws {
         let hub = DemoChatHub(transport: InMemoryCloudTransport())
         let release = DemoSeed.Chat.Feeds.release
-        let approve = { (id: Int64) in
-            try ChatActionAnswerParams(actionID: id, decision: .approve, argsSHA256: "demo-\(id)").wireParams()
-        }
-        _ = try XCTUnwrap(hub.respond(kind: .chatActionAnswer, params: try approve(31)))
-        XCTAssertNotNil(try feed(hub, release).conversation.lease, "one approval still waits")
-        let last = try XCTUnwrap(hub.respond(kind: .chatActionAnswer, params: try approve(32)))
-        XCTAssertTrue(last.records.contains { $0.recordName == ChatList.recordName }, "the list stops showing the chat as waiting")
+        let cancel = try ChatCancelParams(conversationID: release, turnID: "demo-turn-release").wireParams()
+        let reply = try XCTUnwrap(hub.respond(kind: .chatCancel, params: cancel))
+        let listRecord = try XCTUnwrap(reply.records.first { $0.recordName == ChatList.recordName })
+        let entry = try XCTUnwrap(try list(listRecord).conversations.first { $0.id == release })
+        XCTAssertNotEqual(entry.state, .waiting)
         let feed = try feed(hub, release)
-        XCTAssertEqual(feed.actions.map(\.status), ["applied", "applied"])
+        XCTAssertEqual(feed.actions.map(\.status), ["rejected", "rejected"])
         XCTAssertNil(feed.conversation.lease)
-        XCTAssertEqual(feed.messages.last?.text, DemoChatHub.approvedAnswer)
-        XCTAssertEqual(feed.messages.last?.status, "complete")
+        XCTAssertEqual(feed.messages.last?.text, DemoChatHub.stoppedAnswer)
+    }
+
+    func testPinRenameAndDeleteChangeTheList() throws {
+        let hub = DemoChatHub(transport: InMemoryCloudTransport())
+        let manage = { (op: ChatManageOp, title: String?) in
+            try XCTUnwrap(hub.respond(kind: .chatManage, params: try ChatManageParams(conversationID: 3, op: op, title: title).wireParams()))
+        }
+        let pinned = try list(try XCTUnwrap(try manage(.pin, nil).records.first))
+        XCTAssertEqual(pinned.conversations.first { $0.id == 3 }?.pinned, true)
+        let renamed = try manage(.rename, "Invoices")
+        XCTAssertEqual(try list(try XCTUnwrap(renamed.records.last)).conversations.first { $0.id == 3 }?.title, "Invoices")
+        XCTAssertEqual(try feed(hub, 3).conversation.title, "Invoices")
+        let deleted = try list(try XCTUnwrap(try manage(.delete, nil).records.first))
+        XCTAssertFalse(deleted.conversations.contains { $0.id == 3 })
+        XCTAssertNil(hub.conversations[3])
+    }
+
+    func testReadClearsTheAnsweringMark() throws {
+        let hub = DemoChatHub(transport: InMemoryCloudTransport())
+        let reply = try XCTUnwrap(hub.respond(kind: .chatRead, params: try ChatReadParams(conversationID: 2, messageID: 0).wireParams()))
+        let entry = try XCTUnwrap(try list(try XCTUnwrap(reply.records.first)).conversations.first { $0.id == 2 })
+        XCTAssertEqual(entry.state, .read)
+        XCTAssertNil(entry.leaseOwner, "the roadmap chat no longer shows as answering once read")
     }
 
     func testSearchWritesTheRecordTheQueryNames() throws {
         let hub = DemoChatHub(transport: InMemoryCloudTransport())
         let reply = try XCTUnwrap(hub.respond(kind: .chatSearch, params: try ChatSearchParams(query: "billing").wireParams()))
-        XCTAssertEqual(reply.records.map(\.recordName), [ChatSearch.recordName(query: "billing")])
+        let record = try XCTUnwrap(reply.records.first)
+        XCTAssertEqual(record.recordName, ChatSearch.recordName(query: "billing"))
+        let search = try ChatSearch.decode(payload: record.payload)
+        XCTAssertTrue(search.hits.contains { $0.conversationID == 3 }, "the billing chat")
+        XCTAssertFalse(search.hits.contains { $0.conversationID == DemoSeed.Chat.Feeds.meeting }, "a chat without the word")
+    }
+
+    /// Failure: a turn for a chat the demo does not have (a search cached by an earlier launch) is refused, so the
+    /// text goes back to the composer instead of vanishing.
+    func testATurnForAnUnknownChatIsRefused() throws {
+        let hub = DemoChatHub(transport: InMemoryCloudTransport())
+        let turn = ChatTurnParams(conversationID: 99_999, mode: .send, messageID: nil, text: "Hello?", attachmentIDs: [])
+        XCTAssertEqual(hub.respond(kind: .chatTurn, params: try turn.wireParams())?.refused, true)
+        XCTAssertEqual(hub.respond(kind: .chatTurn, params: ["conversation_id": .string("x")])?.refused, true, "params it cannot read")
     }
 
     func testAKindTheDemoDoesNotKnowGetsNoAnswer() throws {
@@ -113,6 +179,14 @@ final class DemoChatHubTests: XCTestCase {
         let row = try XCTUnwrap(try store.pendingActions().first { $0.id == id })
         XCTAssertEqual(row.state, .failed)
         XCTAssertEqual(row.errorMessage, ChatSendCoordinator.couldNotSend)
+
+        // A turn whose save fails leaves the hub as it was: the phone never saw it.
+        let before = try feed(hub, 2).messages.count
+        let turn = try ChatTurnParams(conversationID: 2, mode: .send, messageID: nil, text: "Lost?", attachmentIDs: []).wireParams()
+        let turnID = try await outbox.enqueue(kind: .chatTurn, entityRecordName: nil, params: turn)
+        await hub.answer(id: turnID, kind: .chatTurn, params: turn, outbox: outbox) {}
+        XCTAssertEqual(try feed(hub, 2).messages.count, before)
+        XCTAssertEqual(try XCTUnwrap(try store.pendingActions().first { $0.id == turnID }).state, .failed)
     }
 
     /// The whole demo path: the demo session's chats open a feed and answer a turn with no Mac.
@@ -135,15 +209,20 @@ final class DemoChatHubTests: XCTestCase {
         let client = center.client
         client.setGate(ChatsGateModel(ChatsGateInputs.current(env, shot: nil, center: center, now: Date())))
 
-        var updates = client.feed(DemoSeed.Chat.Feeds.roadmap).makeAsyncIterator()
-        let opened = await updates.next()
-        XCTAssertNotNil(opened, "the chat opens")
+        let roadmap = DemoSeed.Chat.Feeds.roadmap
+        let reader = Task { @MainActor in
+            for await _ in client.feed(roadmap) {}
+        }
+        addTeardownBlock { reader.cancel() }
+        try await pollBounded({ center.snapshot.feeds[roadmap] != nil }, "the chat opens")
 
+        // A file staged in the draft goes with the turn: the demo takes the upload at once.
+        XCTAssertNil(center.attach(data: Data("notes".utf8), fileName: "notes.md", conversation: roadmap))
         let echo = try await client.send(.turn(ChatTurnRequest(
-            conversationID: DemoSeed.Chat.Feeds.roadmap, mode: .send, text: "What is due this week?", clientKey: "demo-1")))
+            conversationID: roadmap, mode: .send, text: "What is due this week?", clientKey: "demo-1")))
         guard case .applied = echo else { return XCTFail("the turn was not answered: \(echo)") }
-        try await poll({
-            center.snapshot.feeds[DemoSeed.Chat.Feeds.roadmap]?.feed.messages.last?.text == DemoChatHub.demoAnswer
+        try await pollBounded({
+            center.snapshot.feeds[roadmap]?.feed.messages.last?.text == DemoChatHub.demoAnswer
         }, "the demo answer reached the feed")
     }
 }

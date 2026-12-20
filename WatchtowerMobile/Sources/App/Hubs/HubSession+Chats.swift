@@ -7,11 +7,12 @@ private let chatsLogger = Logger(subsystem: "WatchtowerMobile", category: "HubSe
 // MARK: - The hub's chats (iPhone chat spec §6)
 
 extension HubSession {
-    /// This hub's chats: `sender` (the outbox, or the demo chat hub over it), the upload ledger (sealed files in temp) and the copy (in memory without one).
+    /// This hub's chats: their sender (the outbox), the upload ledger (sealed files in temp) and the copy (in memory
+    /// without one). On the demo, `demo` answers the sends and the uploads (the ledger then goes unused).
     static func makeChats(
         _ outbox: ActionOutbox,
         _ secure: SecureTransport,
-        sender: ChatSender,
+        demo: DemoChatHub?,
         hubID: String,
         copyPath: String?,
         device deviceID: String?,
@@ -23,7 +24,7 @@ extension HubSession {
         let ledger = ChatUploadLedger(
             transport: secure, directory: ChatUploadLedger.directory(hubID: hubID), deviceID: deviceID, sendNow: sendNow)
         let (copy, copyUnavailable) = openChatCopy(path: copyPath)
-        let uploads = ChatUploads { payload, file in try await ledger.upload(payload, file: file) }
+        let uploads = demo?.uploads ?? ChatUploads { payload, file in try await ledger.upload(payload, file: file) }
         let staging = ChatAttachmentPrep.stagingDirectory(hubID: hubID)
         let withdraw: ChatWithdraw = { id in
             do {
@@ -34,25 +35,25 @@ extension HubSession {
             }
         }
         let center = ChatsCenter(
-            sender: sender, uploads: uploads, copy: copy, copyUnavailable: copyUnavailable, withdraw: withdraw, staging: staging
+            sender: demo?.sender(outbox: outbox) ?? .through(outbox), uploads: uploads,
+            copy: copy, copyUnavailable: copyUnavailable, withdraw: withdraw, staging: staging
         )
+        demo?.center = center
         return (center, ledger)
     }
 
     /// On the demo (`demoTransport`, the in-memory transport; nil off the demo): the demo hub's sealing transport, the
-    /// demo chat hub over it and the chats' sender through that hub (#3353). Off the demo: the plain outbox sender.
+    /// demo chat hub over it (#3353), which hydrates with `hydrate` after its answers. Off the demo: neither.
     static func makeDemoChats(
         _ demoTransport: (any CloudSyncTransport & Sendable)?,
         defaults: UserDefaults,
         hubID: String,
-        outbox: ActionOutbox,
         hydrate: @escaping @Sendable () async -> Void
-    ) -> (SecureTransport?, DemoChatHub?, ChatSender) {
-        guard let demoTransport else { return (nil, nil, .through(outbox)) }
+    ) -> (SecureTransport?, DemoChatHub?) {
+        guard let demoTransport else { return (nil, nil) }
         let hub = DemoSeed.hub(id: hubID) ?? DemoSeed.primary
         let sealing = DemoSeed.hubTransport(inner: demoTransport, seq: DemoSeed.hubSeq(defaults: defaults, now: Date(), hubID: hub.hubID))
-        let chats = DemoChatHub(transport: sealing)
-        return (sealing, chats, chats.sender(outbox: outbox, hydrate: hydrate))
+        return (sealing, DemoChatHub(transport: sealing, hydrate: hydrate))
     }
 
     /// The hub's chat copy at `path`. One that does not open leaves the tab on an in-memory copy, with

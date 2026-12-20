@@ -5,16 +5,21 @@ import WatchtowerKit
 import WatchtowerSync
 
 /// The demo Mac's chat engine (#3353): with no Mac at all (App Review's "Try the Demo"), the phone answers its own chat
-/// actions, so a chat opens, a question gets an answer and an approval settles. It writes what a Mac would — the
+/// actions, so a chat opens, a question gets an answer and Stop settles a waiting turn. It writes what a Mac would — the
 /// `chat_list`, `chat_feed-<id>` and `chat_search-<hash>` records, sealed by the demo hub over the in-memory transport —
 /// hydrates them into the replica, then echoes the action `applied` with the result a Mac sends.
 ///
 /// Writers of these records: the launch seed (`DemoSeed.load`, the list only) and this hub. Both seal through the
 /// session's one demo-hub transport, so its seq allocator orders them; the seed runs at boot, before the Chats tab can
 /// send anything, and every answer here is chained behind the one before it, so a later state always carries the
-/// later seq. Nothing outlives the process: a relaunch starts from the seed again (the demo's state is not kept).
-/// A save that fails echoes the action as failed (the screen shows its usual "Couldn't send"); an action kind this hub
-/// does not know (the Inbox Tune chat) gets no echo, as before.
+/// later seq. The hub's own state lives in memory: a relaunch starts it from the seed again, while the replica on disk
+/// may still hold the last launch's feeds and searches until a chat opens (its feed is rewritten) or the query is asked
+/// again. New chat ids start from the launch time, so they never meet an id from an earlier launch.
+/// A save that fails echoes the action as failed and puts the state back (the screen shows its usual "Couldn't send");
+/// so does an action naming a chat the demo does not have, or params it cannot read. An action kind this hub does not
+/// know (the Inbox Tune chat) gets no echo, as before. Approvals stay unanswered: the demo grant keeps the approve
+/// buttons off (`permissionsAllowed` false), as on a phone the Mac has not given that right.
+/// Attachments are taken at once (`uploads`): the demo keeps no file, it answers the upload so the send goes on.
 @MainActor
 final class DemoChatHub {
     private static let logger = Logger(subsystem: "WatchtowerMobile", category: "DemoChatHub")
@@ -25,9 +30,8 @@ final class DemoChatHub {
         your Slack, Jira, calendar and documents.
         """
 
-    /// What the demo says once the approvals are answered: nothing was sent.
-    static let approvedAnswer = "Done. This is the demo, so nothing was posted or moved."
-    static let rejectedAnswer = "Stopped. Nothing was posted or moved."
+    /// What the demo says when a waiting turn is stopped: nothing was sent.
+    static let stoppedAnswer = "Stopped. This is the demo, so nothing was posted or moved."
 
     struct Message {
         let id: Int64
@@ -51,41 +55,59 @@ final class DemoChatHub {
         var messages: [Message] = []
         var actions: [Action] = []
         var artifacts: [[String: Any]] = []
-        /// The running turn's id: the chat is busy until its approvals are answered.
+        /// The running turn's id: the chat waits on its approvals until it is stopped.
         var turnID: String?
     }
 
     private let transport: any CloudSyncTransport
+    /// Hydrates the replica from what the answers wrote (the session's post-echo hydrate).
+    private let hydrate: @Sendable () async -> Void
     private let now: () -> Date
     private(set) var conversations: [Int64: Conversation]
     private var listPayload: [String: Any]
-    private var nextID: Int64 = 10_000
+    private var nextID: Int64
     /// The answer before this one: answers run one at a time, in the order the phone sent them.
     private var tail: Task<Void, Never>?
+    /// The chats the upload echoes go to; set once the session has built them.
+    weak var center: ChatsCenter?
 
     /// `transport` seals as the demo hub (`DemoSeed.hubTransport`) over the session's in-memory transport.
-    init(transport: any CloudSyncTransport, now: @escaping () -> Date = Date.init) {
+    init(transport: any CloudSyncTransport, hydrate: @escaping @Sendable () async -> Void = {}, now: @escaping () -> Date = Date.init) {
         self.transport = transport
+        self.hydrate = hydrate
         self.now = now
         let start = now()
         listPayload = DemoSeed.Chat.listPayload(now: start)
         conversations = Self.seedConversations(now: start)
+        nextID = max(10_000, Int64(start.timeIntervalSince1970))
+    }
+
+    /// The chats' uploads in the demo: each file is taken as uploaded at once (the demo keeps no file), echoed through
+    /// the chats' early-echo path, so the turn that carries it goes on.
+    var uploads: ChatUploads {
+        ChatUploads { [weak self] payload, _ in
+            guard let self else { throw ChatUploadUnavailable() }
+            var echo = payload
+            echo.status = .applied
+            echo.attachmentID = take()
+            center?.sending.receiveUpload(echo)
+        }
     }
 
     /// The chats' sender in the demo: the action is queued as on a linked phone, then this hub answers it.
-    func sender(outbox: ActionOutbox, hydrate: @escaping @Sendable () async -> Void) -> ChatSender {
+    func sender(outbox: ActionOutbox) -> ChatSender {
         ChatSender { [weak self] kind, entity, params in
             let id = try await outbox.enqueue(kind: kind, entityRecordName: entity, params: params)
-            self?.enqueueAnswer(id: id, kind: kind, params: params, outbox: outbox, hydrate: hydrate)
+            self?.enqueueAnswer(id: id, kind: kind, params: params, outbox: outbox)
             return id
         }
     }
 
     private func enqueueAnswer(
-        id: String, kind: ActionKind, params: [String: JSONValue], outbox: ActionOutbox, hydrate: @escaping @Sendable () async -> Void
+        id: String, kind: ActionKind, params: [String: JSONValue], outbox: ActionOutbox
     ) {
         let previous = tail
-        tail = Task { [weak self] in
+        tail = Task { [weak self, hydrate] in
             await previous?.value
             await self?.answer(id: id, kind: kind, params: params, outbox: outbox, hydrate: hydrate)
         }
@@ -95,9 +117,11 @@ final class DemoChatHub {
     func answer(
         id: String, kind: ActionKind, params: [String: JSONValue], outbox: ActionOutbox, hydrate: @Sendable () async -> Void
     ) async {
+        let before = (conversations, listPayload)
         guard let reply = respond(kind: kind, params: params) else { return }
         var echo = ActionRequestPayload(id: id, kind: kind, entityID: nil, params: params, createdAt: now())
         do {
+            if reply.refused { throw Refused() }
             if !reply.records.isEmpty {
                 try await transport.save(reply.records)
                 await hydrate()
@@ -106,6 +130,7 @@ final class DemoChatHub {
             echo.result = reply.result
         } catch {
             Self.logger.error("demo chat answer not saved: \(String(describing: type(of: error)), privacy: .public)")
+            (conversations, listPayload) = before
             echo.status = .failed
             echo.errorMessage = ChatSendCoordinator.couldNotSend
         }
@@ -119,7 +144,13 @@ final class DemoChatHub {
     struct Reply {
         var records: [CloudRecord] = []
         var result: [String: JSONValue]?
+        /// The action names a chat the demo does not have, or its params do not read: it echoes failed.
+        var refused = false
+
+        static let refusal = Self(refused: true)
     }
+
+    private struct Refused: Error {}
 
     /// The records and the result for one action, the state already changed; nil for a kind the demo does not answer.
     func respond(kind: ActionKind, params: [String: JSONValue]) -> Reply? {
@@ -135,14 +166,13 @@ final class DemoChatHub {
             case .chatTurn:
                 return try turn(try ChatTurnParams(wireParams: params))
             case .chatCancel:
-                let cancel = try ChatCancelParams(wireParams: params)
-                conversations[cancel.conversationID]?.turnID = nil
-                return Reply(records: try feedRecords(cancel.conversationID))
-            case .chatActionAnswer:
-                return try answerAction(try ChatActionAnswerParams(wireParams: params))
+                return try stop(try ChatCancelParams(wireParams: params).conversationID)
             case .chatRead:
                 let read = try ChatReadParams(wireParams: params)
-                updateListEntry(read.conversationID) { $0["state"] = "read" }
+                updateListEntry(read.conversationID) { entry in
+                    entry["state"] = "read"
+                    entry["lease_owner"] = nil
+                }
                 return Reply(records: [try listRecord()])
             case .chatManage:
                 return try manage(try ChatManageParams(wireParams: params))
@@ -159,7 +189,7 @@ final class DemoChatHub {
             }
         } catch {
             Self.logger.error("demo chat action not read: \(String(describing: type(of: error)), privacy: .public)")
-            return Reply()
+            return .refusal
         }
     }
 
@@ -176,12 +206,17 @@ final class DemoChatHub {
     }
 
     private func turn(_ params: ChatTurnParams) throws -> Reply {
-        guard var conversation = conversations[params.conversationID] else { return Reply() }
+        guard var conversation = conversations[params.conversationID] else { return .refusal }
         let stamp = now()
         let userID: Int64
         switch params.mode {
         case .regenerate, .retry, .continue:
-            if conversation.messages.last?.role == "assistant" { conversation.messages.removeLast() }
+            // The answer asked for (the last one when none is named) and everything after it go.
+            if let asked = params.messageID, let index = conversation.messages.firstIndex(where: { $0.id == asked }) {
+                conversation.messages.removeSubrange(index...)
+            } else if conversation.messages.last?.role == "assistant" {
+                conversation.messages.removeLast()
+            }
             userID = conversation.messages.last { $0.role == "user" }?.id ?? take()
         case .edit, .send:
             if params.mode == .edit, let edited = params.messageID,
@@ -211,34 +246,25 @@ final class DemoChatHub {
         )
     }
 
-    private func answerAction(_ params: ChatActionAnswerParams) throws -> Reply {
-        guard let (id, conversation) = conversations.first(where: { $0.value.actions.contains { $0.id == params.actionID } })
-        else { return Reply() }
-        var updated = conversation
-        guard let index = updated.actions.firstIndex(where: { $0.id == params.actionID }) else { return Reply() }
-        switch params.decision {
-        case .approve: updated.actions[index].status = "applied"
-        case .reject: updated.actions[index].status = "rejected"
-        case .retry, .dismiss: break
+    /// Stop: a waiting turn ends, its approvals unanswered (nothing was done), its answer says so.
+    private func stop(_ id: Int64) throws -> Reply {
+        guard var conversation = conversations[id] else { return .refusal }
+        guard conversation.turnID != nil else { return Reply(records: try feedRecords(id)) }
+        for index in conversation.actions.indices where conversation.actions[index].status == "pending" {
+            conversation.actions[index].status = "rejected"
         }
-        var records: [CloudRecord] = []
-        if updated.turnID != nil, !updated.actions.contains(where: { $0.status == "pending" }) {
-            let approved = updated.actions.contains { $0.status == "applied" }
-            let text = approved ? Self.approvedAnswer : Self.rejectedAnswer
-            if let last = updated.messages.indices.last, updated.messages[last].role == "assistant" {
-                updated.messages[last].text = text
-                updated.messages[last].status = "complete"
-            }
-            updated.turnID = nil
-            upsertListEntry(id) { entry in
-                entry["state"] = "read"
-                entry["last_line"] = text
-                entry["lease_owner"] = nil
-            }
-            records.append(try listRecord())
+        if let last = conversation.messages.indices.last, conversation.messages[last].role == "assistant" {
+            conversation.messages[last].text = Self.stoppedAnswer
+            conversation.messages[last].status = "complete"
         }
-        conversations[id] = updated
-        return Reply(records: try feedRecords(id) + records)
+        conversation.turnID = nil
+        conversations[id] = conversation
+        upsertListEntry(id) { entry in
+            entry["state"] = "read"
+            entry["last_line"] = Self.stoppedAnswer
+            entry["lease_owner"] = nil
+        }
+        return Reply(records: try feedRecords(id) + [try listRecord()])
     }
 
     private func manage(_ params: ChatManageParams) throws -> Reply {
@@ -247,11 +273,11 @@ final class DemoChatHub {
         case .pin: updateListEntry(id) { $0["pinned"] = true }
         case .unpin: updateListEntry(id) { $0["pinned"] = false }
         case .rename:
-            guard let title = params.title else { return Reply() }
+            guard let title = params.title else { return .refusal }
             conversations[id]?.title = title
             updateListEntry(id) { $0["title"] = title }
             return Reply(records: try feedRecords(id) + [try listRecord()])
-        case .delete, .archive:
+        case .delete:
             conversations[id] = nil
             var entries = listEntries
             entries.removeAll { Self.entryID($0) == id }
