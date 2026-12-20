@@ -10,7 +10,7 @@ Board #3351. The answers App Store Connect asks about encryption for the iPhone 
 | iCloud sync | TLS, CloudKit | iOS |
 | End-to-end sealing of records, attachments, recordings and alert pushes between the phone and the user's own Mac; relay device identity | ChaChaPoly (AEAD), Curve25519 (key agreement, signatures), HKDF, HMAC, SHA-256 | **CryptoKit** (iOS) |
 | App Attest | ECDSA, by the Secure Enclave | DeviceCheck (iOS) |
-| Encrypted local database | AES-256, HMAC-SHA512, PBKDF2 | **SQLCipher**, built against **CommonCrypto** (iOS) |
+| SQLCipher, linked through the GRDB fork (the phone opens its databases without a key today and relies on iOS Data Protection; the classification is the same either way) | AES-256, HMAC-SHA512, PBKDF2 | **SQLCipher**, built against **CommonCrypto** (iOS) |
 | Keys at rest | — | Keychain (iOS) |
 
 The SQLCipher check: the `SQLCipher.xcframework` the phone links (Zetetic's `SQLCipher.swift`, through our GRDB fork, see `WatchtowerKit/Package.swift`) imports only `CCCryptor*`, `CCHmac*`, `CCKeyDerivationPBKDF` and `SecRandomCopyBytes` and names its provider `commoncrypto`; it carries no OpenSSL or libtomcrypt code. Verify with:

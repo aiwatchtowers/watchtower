@@ -117,6 +117,10 @@ final class RelayConfigTests: XCTestCase {
                 XCTAssertNil(try Self.configSetting("WatchtowerMobile", config: config, key: key), "\(config) \(key)")
             }
         }
+        // The built app (this test's host) carries the expanded links: the `$()` trick and no include overrides them.
+        let built = RelayConfig.from(bundle: .main)
+        XCTAssertEqual(built.termsURL?.absoluteString, links[0].1)
+        XCTAssertEqual(built.privacyURL?.absoluteString, links[1].1)
         let info = try Self.read("Info.plist")
         for (key, setting) in [("WTRelayProductID", "WT_RELAY_PRODUCT_ID"), ("WTTermsURL", "WT_TERMS_URL"),
                                ("WTPrivacyURL", "WT_PRIVACY_URL")] {
