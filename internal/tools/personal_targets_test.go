@@ -372,17 +372,9 @@ func TestPersonalTargets_UpdateStatusIsTheAgents(t *testing.T) {
 	assert.Equal(t, "high", got.Priority)
 	assert.JSONEq(t, `["x"]`, got.Tags)
 	assert.Equal(t, "2030-01-02", got.DueDate)
-	var actors []string
-	rows, err := f.d.Query(`SELECT actor FROM status_actor_log`)
-	require.NoError(t, err)
-	for rows.Next() {
-		var a sql.NullString
-		require.NoError(t, rows.Scan(&a))
-		actors = append(actors, a.String)
-	}
-	require.NoError(t, rows.Err())
-	require.NoError(t, rows.Close())
-	assert.Equal(t, []string{"agent"}, actors, "the status write claims the agent")
+	var actors string
+	require.NoError(t, f.d.QueryRow(`SELECT group_concat(COALESCE(actor, '<none>'), ',') FROM status_actor_log`).Scan(&actors))
+	assert.Equal(t, "agent", actors, "one status write, claimed by the agent")
 	assert.InDelta(t, 1.0, f.get(t, p).Progress, 1e-9, "the status rolls up")
 }
 
