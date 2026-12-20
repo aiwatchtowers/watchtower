@@ -156,7 +156,7 @@ final class BrowserCommandTests: XCTestCase {
             <input aria-label=Empty><input type=checkbox aria-label=Keep checked>
             <select aria-label=Land><option selected>Norway</select>
             <table><tr><td>Cell text<td><div contenteditable=true>SECRET9</div></table>
-            <a href="/go">Go <span contenteditable=true>SECRET10</span></a>
+            <a href="/next">Go <span contenteditable=true>SECRET10</span></a>
             <iframe src="http://frames.example.org/inner"></iframe><iframe src="/same"></iframe>
             """)
         try await browser.run("document.getElementById('key').type = 'text'")
