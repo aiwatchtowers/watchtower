@@ -60,6 +60,60 @@ final class SessionChatViewTests: XCTestCase {
         }
     }
 
+    func testReturningToWorkchatKeepsTheDraftInTheSameRunButNotAfterRestart() async throws {
+        let process = FakeTerminalSession(pid: 0)
+        let center = TerminalCenter { process }
+        var row = session()
+        let args = CodexLaunchArgs(binary: "/opt/bin/codex", pathPrepend: "", args: [])
+        XCTAssertNotNil(center.start(row, fresh: true, codex: args))
+        let firstRun = try XCTUnwrap(center.runs[row.id])
+        center.setWorkchatStartupTerminal(true, sessionID: row.id, run: firstRun)
+        process.onOwnerInput?([0x0D])
+        XCTAssertEqual(center.workchatStartupRuns[row.id], firstRun, "an empty Return can be for a startup prompt")
+        process.onOwnerInput?(Array("first message".utf8))
+
+        // The pane is gone while the row acquires its new conversation ID and the hook catches up.
+        row.claudeSessionID = "known"
+        func reopen(_ state: SessionAgentStatus?) -> SessionChatView.StartupInput? {
+            SessionChatView.StartupInput.location(
+                session: row, live: center.liveIDs.contains(row.id), status: state, terminalVisible: false,
+                terminalAlreadyShown: center.workchatStartupRuns[row.id] != nil,
+                hasDraft: center.drafts[row.id]?.holdsText == true
+            )
+        }
+        let working = status(.working, at: "2026-12-05T07:00:00Z")
+        XCTAssertEqual(reopen(nil), .inWorkchat, "the row can arrive before the first hook")
+        XCTAssertEqual(reopen(working), .inWorkchat, "returning to the pane keeps the native draft visible")
+        process.onOwnerInput?([0x0D])
+        XCTAssertNil(reopen(working), "submitting releases the inline terminal")
+        process.onOwnerInput?(Array("another message".utf8))
+        XCTAssertNil(reopen(working), "a later draft in Terminal does not reopen the startup pane")
+
+        await center.close(sessionID: row.id)
+        XCTAssertNil(reopen(nil), "an exited host does not advertise an inline terminal")
+        XCTAssertNil(center.workchatStartupRuns[row.id])
+        XCTAssertNotNil(center.start(row, fresh: true, codex: args))
+        XCTAssertNotEqual(center.runs[row.id], firstRun)
+        center.setWorkchatStartupTerminal(true, sessionID: row.id, run: firstRun)
+        XCTAssertEqual(reopen(nil), .loading, "an established row in a new run waits for its own status")
+        XCTAssertEqual(reopen(status(.running, marked: true)), .inWorkchat, "the new run can need first input too")
+        center.setWorkchatStartupTerminal(true, sessionID: row.id, run: try XCTUnwrap(center.runs[row.id]))
+        process.onExit?(1)
+        XCTAssertNil(center.workchatStartupRuns[row.id], "a host exit also drops the marker")
+        XCTAssertNil(reopen(nil))
+    }
+
+    func testReturningWhileTheHostIsClosingShowsProgressUntilTheRunEnds() {
+        func reopen(live: Bool, closing: Bool) -> SessionChatView.StartupInput? {
+            SessionChatView.StartupInput.location(session: session(), live: live, status: nil,
+                                                  terminalVisible: false, terminalAlreadyShown: true,
+                                                  terminalClosing: closing, hasDraft: true)
+        }
+        XCTAssertEqual(reopen(live: true, closing: false), .inWorkchat)
+        XCTAssertEqual(reopen(live: true, closing: true), .closing, "the old run is listed but its view has detached")
+        XCTAssertNil(reopen(live: false, closing: false))
+    }
+
     func testFirstInputUsesOnlyTheVisibleTerminalOfTheSameRunAndSession() {
         let chat = WorkspacePane.sessionChat(1)
         var layout = WorkspaceLayout.default
