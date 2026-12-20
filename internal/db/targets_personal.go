@@ -3,6 +3,8 @@ package db
 import (
 	"database/sql"
 	"fmt"
+	"strconv"
+	"strings"
 )
 
 // The transaction-scoped writes of the personal target tools
@@ -17,6 +19,51 @@ func (db *DB) GetTargetByIDTx(tx *sql.Tx, id int64) (*Target, error) {
 		return nil, fmt.Errorf("getting target %d: %w", id, err)
 	}
 	return t, nil
+}
+
+// PersonalItemSourceID is the source_id (source_type 'chat') of item i of
+// create_personal_targets action actionID: "action:<actionID>:<i>". It sits
+// inside idx_targets_action_source, so one action creates each of its items
+// at most once (AGENT-05), and never equals create_target's
+// "action:<actionID>" nor a 00181 duplicate's "action:<id>:dup<n>".
+// actionID must be > 0.
+func PersonalItemSourceID(actionID int64, i int) string {
+	return "action:" + strconv.FormatInt(actionID, 10) + ":" + strconv.Itoa(i)
+}
+
+// PersonalItemsForActionTx reads, inside tx, the targets action actionID's
+// first n items already created (PersonalItemSourceID), by item index;
+// empty when the action created none — a reclaimed apply whose first run
+// committed finds them all, as that run wrote them in one transaction.
+func (db *DB) PersonalItemsForActionTx(tx *sql.Tx, actionID int64, n int) (map[int]int64, error) {
+	out := map[int]int64{}
+	if actionID <= 0 || n <= 0 {
+		return out, nil
+	}
+	args := make([]any, n)
+	index := make(map[string]int, n)
+	for i := range n {
+		src := PersonalItemSourceID(actionID, i)
+		args[i], index[src] = src, i
+	}
+	rows, err := tx.Query(`SELECT id, source_id FROM targets WHERE source_type = 'chat' AND source_id IN (`+
+		strings.TrimSuffix(strings.Repeat("?,", n), ",")+`)`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("reading the targets of action #%d: %w", actionID, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var src string
+		if err := rows.Scan(&id, &src); err != nil {
+			return nil, fmt.Errorf("reading the targets of action #%d: %w", actionID, err)
+		}
+		out[index[src]] = id
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading the targets of action #%d: %w", actionID, err)
+	}
+	return out, nil
 }
 
 // CreatePersonalTargetTx inserts t as a personal target (its WorkbenchID is

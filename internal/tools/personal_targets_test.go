@@ -511,3 +511,63 @@ func TestPersonalTargets_NullParentRefused(t *testing.T) {
 	f.refused(t, "update_personal_target", fmt.Sprintf(`{"reason":"r","target_id":%d,"parent_id":null}`, a), "null is not accepted")
 	f.refused(t, "update_personal_target", fmt.Sprintf(`{"reason":"r","target_id":%d,"text":"B","parent_id":null}`, a), "null is not accepted")
 }
+
+// TestAgent05_CreatePersonalTargetsReclaimDoesNotDuplicate: an apply whose
+// transaction committed but whose row stayed `executing` (the process died)
+// and is then reclaimed (`actions apply --force`: failed, then Apply again)
+// creates nothing twice and moves nothing twice — Execute returns the
+// first apply's ids, and a move the owner made since stays.
+func TestAgent05_CreatePersonalTargetsReclaimDoesNotDuplicate(t *testing.T) {
+	f := newPersonalFixture(t)
+	a := f.target(t, "A", "todo", 0)
+	b := f.target(t, "B", "todo", 0)
+	elsewhere := f.target(t, "Elsewhere", "todo", 0)
+	id := f.propose(t, "create_personal_targets", fmt.Sprintf(`{"reason":"r","items":[
+		{"key":"f","text":"Folder","move_ids":[%d]},
+		{"text":"Second","parent_key":"f","move_ids":[%d]}]}`, a, b))
+	ok, err := f.reg.Approve(context.Background(), id, nil)
+	require.NoError(t, err)
+	require.True(t, ok)
+	row, err := f.d.GetAgentAction(id)
+	require.NoError(t, err)
+
+	// The crashed apply: Execute committed, the row never left executing.
+	first, err := executeCreatePersonalTargets(context.Background(), f.d,
+		Call{ActionID: id, Args: json.RawMessage(row.ArgsJSON)})
+	require.NoError(t, err)
+	_, err = f.d.Exec(`UPDATE agent_actions SET status = 'executing' WHERE id = ?`, id)
+	require.NoError(t, err)
+	created := first.(map[string]any)["created"].(map[string]int64)
+	folder, second := created["f"], created["1"]
+	// The owner moves b out of the new folder before the reclaim.
+	require.NoError(t, f.d.WithTx(func(tx *sql.Tx) error {
+		return f.d.MovePersonalTargetTx(tx, b, sql.NullInt64{Int64: elsewhere, Valid: true})
+	}))
+	before := f.count(t, "targets")
+
+	// The reclaim: executing → failed, then the ordinary retry.
+	reclaimed, err := f.d.TransitionAgentAction(id, []string{"executing"}, "failed", "", "reclaimed after an interrupted apply")
+	require.NoError(t, err)
+	require.True(t, reclaimed)
+	row, err = f.reg.Apply(context.Background(), id)
+	require.NoError(t, err)
+	require.Equal(t, "applied", row.Status, row.Error)
+
+	assert.Equal(t, before, f.count(t, "targets"), "no target created twice")
+	assert.Equal(t, map[string]any{"f": float64(folder), "1": float64(second)},
+		personalResult(t, row)["created"], "the first apply's ids")
+	assert.Equal(t, folder, f.parentOf(t, a))
+	assert.Equal(t, elsewhere, f.parentOf(t, b), "the owner's move since stays: nothing moved twice")
+}
+
+// A registry-less Execute (no action id) creates its items without an
+// action source, so two such calls never collide in the unique index.
+func TestCreatePersonalTargets_NoActionIDCreatesPlainRows(t *testing.T) {
+	f := newPersonalFixture(t)
+	args := json.RawMessage(`{"reason":"r","items":[{"text":"One"},{"text":"Two"}]}`)
+	for range 2 {
+		_, err := executeCreatePersonalTargets(context.Background(), f.d, Call{Args: args})
+		require.NoError(t, err)
+	}
+	assert.Equal(t, 4, f.count(t, "targets"))
+}

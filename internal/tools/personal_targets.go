@@ -320,7 +320,11 @@ func (o *treeOverlay) under(node, id int64) (bool, error) {
 // executeCreatePersonalTargets inserts every item in order (a parent_key
 // resolved to the earlier item's new id), then moves every item's move_ids
 // under it, in one transaction: a failure anywhere leaves no created and no
-// moved row.
+// moved row. A registry row's items carry the action's source
+// (db.PersonalItemSourceID), and a reclaim of an apply that committed
+// before its process died (AGENT-05, `actions apply --force`) finds them
+// and answers the first apply's ids — creating nothing and moving nothing
+// again, so a move the owner made since stays.
 func executeCreatePersonalTargets(_ context.Context, d *db.DB, call Call) (any, error) {
 	var a storedCreatePersonalTargets
 	if err := json.Unmarshal(call.Args, &a); err != nil {
@@ -328,7 +332,17 @@ func executeCreatePersonalTargets(_ context.Context, d *db.DB, call Call) (any, 
 	}
 	created := map[string]int64{}
 	err := d.WithTx(func(tx *sql.Tx) error {
-		ids, err := insertPersonalItems(d, tx, a.Items)
+		done, err := d.PersonalItemsForActionTx(tx, call.ActionID, len(a.Items))
+		if err != nil {
+			return err
+		}
+		if len(done) > 0 {
+			for i, id := range done {
+				created[itemHandle(i, a.Items[i])] = id
+			}
+			return nil
+		}
+		ids, err := insertPersonalItems(d, tx, a.Items, call.ActionID)
 		if err != nil {
 			return err
 		}
@@ -367,7 +381,9 @@ func itemHandle(i int, it personalTargetItem) string {
 	return strconv.Itoa(i)
 }
 
-func insertPersonalItems(d *db.DB, tx *sql.Tx, items []personalTargetItem) ([]int64, error) {
+// insertPersonalItems inserts the items in order; with an action id (> 0)
+// each carries its source db.PersonalItemSourceID(actionID, i), else none.
+func insertPersonalItems(d *db.DB, tx *sql.Tx, items []personalTargetItem, actionID int64) ([]int64, error) {
 	ids := make([]int64, len(items))
 	position := map[string]int{}
 	today := time.Now().UTC().Format("2006-01-02")
@@ -375,6 +391,9 @@ func insertPersonalItems(d *db.DB, tx *sql.Tx, items []personalTargetItem) ([]in
 		t, err := personalItemTarget(it, today)
 		if err != nil {
 			return nil, fmt.Errorf("items[%d]: %w", i, err)
+		}
+		if actionID > 0 {
+			t.SourceID = db.PersonalItemSourceID(actionID, i)
 		}
 		switch {
 		case it.ParentID != 0:

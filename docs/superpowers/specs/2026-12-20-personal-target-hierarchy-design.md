@@ -51,7 +51,7 @@ Every tool takes a one-sentence `reason`, shown on the card.
 
 **Validate** (at propose, read-only): every id exists and is a personal target (`project_id IS NULL`); enums; text ≤ 200 runes; a move never puts a target under itself or its own descendant (`checkParentCycle`). Failure = a `ValidationError`, no row.
 
-**Execute** (after Approve): one write transaction; existence and cycles are re-checked against the live rows, because the tree may have changed since the proposal (an earlier card of the same pile may have applied). Parent progress is recomputed for every old and new parent, as `db.UpdateTarget` does today (needs a Tx variant reusing `checkParentCycle`). Status writes go through `UpdateTargetStatusAsTx` with actor `agent`. `create_personal_targets` returns the created ids by key.
+**Execute** (after Approve): one write transaction; existence and cycles are re-checked against the live rows, because the tree may have changed since the proposal (an earlier card of the same pile may have applied). Parent progress is recomputed for every old and new parent, as `db.UpdateTarget` does today (needs a Tx variant reusing `checkParentCycle`). Status writes go through `UpdateTargetStatusAsTx` with actor `agent`. `create_personal_targets` returns the created ids by key. Each created item carries `source_id` `action:<action id>:<index>` (inside `idx_targets_action_source`), so a reclaimed apply (`actions apply --force` after a commit whose process died) answers the first apply's ids and creates or moves nothing again (AGENT-05).
 
 `--targets` also mounts the read tool `get_action`, so the agent can see whether its proposals were approved and read the created ids before the next step.
 
