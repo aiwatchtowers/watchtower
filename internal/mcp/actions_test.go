@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"watchtower/internal/automations"
@@ -707,5 +708,36 @@ func TestGetAction_ScopedToAutomationRun(t *testing.T) {
 	res, _ := cs.CallTool(context.Background(), &mcpsdk.CallToolParams{Name: "get_action", Arguments: map[string]any{"id": own}})
 	if res.IsError {
 		t.Fatalf("run 7's session sees its own row: %s", textContent(t, res))
+	}
+}
+
+// A read tool's call knows the client's own id of it (Claude Code's
+// "claudecode/toolUseId"), the call's alone; one without it, or with
+// something else there, has none.
+func TestReadToolHandler_PassesTheCallsID(t *testing.T) {
+	database := db.OpenTestDB(t)
+	reg := tools.New(database)
+	var got []string
+	if err := reg.Register(&tools.Tool{
+		Name: "who", Description: "d", InputSchema: &jsonschema.Schema{Type: "object"},
+		Access: tools.AccessRead, Surfaces: []string{"main"},
+		Execute: func(_ context.Context, _ *db.DB, call tools.Call) (any, error) {
+			got = append(got, call.Binding.ToolUseID)
+			return "ok", nil
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cs := newChatSession(t, database, reg, tools.Binding{Surface: "main"})
+	for _, meta := range []mcpsdk.Meta{
+		{"claudecode/toolUseId": "toolu_1"}, {"claudecode/toolUseId": "toolu_2"}, nil, {"claudecode/toolUseId": 7},
+	} {
+		res, err := cs.CallTool(context.Background(), &mcpsdk.CallToolParams{Meta: meta, Name: "who", Arguments: map[string]any{}})
+		if err != nil || res.IsError {
+			t.Fatalf("calling with %v: %v %+v", meta, err, res)
+		}
+	}
+	if want := []string{"toolu_1", "toolu_2", "", ""}; !slices.Equal(got, want) {
+		t.Fatalf("ids = %q, want %q", got, want)
 	}
 }

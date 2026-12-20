@@ -42,6 +42,10 @@ const (
 	// desktopCheck is how often a wait asks whether Watchtower still runs the
 	// browser the question is for.
 	desktopCheck = 10 * time.Second
+	// askerWait is how long a chat's call waits for the hub to store the step
+	// it was made in; past it the card names nobody.
+	askerWait = 2 * time.Second
+	askerPoll = 50 * time.Millisecond
 )
 
 // Answers of Request beside "allowed: …" and "waits for the owner, ask #N".
@@ -138,6 +142,9 @@ type request struct {
 	filed  bool // this call filed the question it waits on
 	// granted is what the owner allowed, once this call's wait read it.
 	granted db.BrowserGrant
+	// asker is who in the chat made this call, looked up once.
+	asker      db.ChatCaller
+	askerAsked bool
 }
 
 func (r *request) run(ctx context.Context) (string, error) {
@@ -163,6 +170,9 @@ func (r *request) run(ctx context.Context) (string, error) {
 		if took {
 			g.CreatedAt = asked // the mark of the card's owner
 		}
+	}
+	if err := r.showWaiting(ctx); err != nil {
+		return "", r.stopped(ctx, g)
 	}
 	text, err = r.wait(ctx, g, deadline)
 	if err != nil || text == "" {
@@ -269,6 +279,9 @@ func (r *request) start(ctx context.Context) (g db.BrowserGrant, text string, er
 		if waits {
 			return nil
 		}
+		if err := r.findAsker(ctx); err != nil {
+			return err
+		}
 		g, err = r.file(instance)
 		return err
 	})
@@ -297,7 +310,7 @@ func (r *request) allowed(g db.BrowserGrant, notes []string) string {
 func (r *request) file(instance string) (db.BrowserGrant, error) {
 	g := db.BrowserGrant{InstanceKey: r.key, InstanceID: instance, Domains: r.hosts, CreatedAt: db.BrowserStamp(r.deps.Now())}
 	if r.conversationID > 0 {
-		card, err := r.deps.Chat.card(r.conversationID, r.key, r.hosts, r.reason)
+		card, err := r.deps.Chat.card(r.conversationID, r.key, r.hosts, r.reason, r.asker)
 		if err != nil {
 			return g, err
 		}
@@ -321,6 +334,49 @@ func (r *request) file(instance string) (db.BrowserGrant, error) {
 		return g, fmt.Errorf("filing the request: %w", err)
 	}
 	return g, nil
+}
+
+// findAsker looks up, once, who in the chat made this call. The hub stores a
+// helper's step from the chat's stream while this server gets the call from
+// the same process, so it may be a moment behind. A caller not found in
+// askerWait, or that cannot be read, stays unknown: nobody is named for it.
+// The error is ctx's.
+func (r *request) findAsker(ctx context.Context) error {
+	if r.askerAsked || r.conversationID == 0 || r.deps.Chat.ToolUseID == "" {
+		return nil
+	}
+	r.askerAsked = true
+	for waited := time.Duration(0); ; waited += askerPoll {
+		c, err := r.deps.DB.ChatCaller(ctx, r.conversationID, r.deps.Chat.ToolUseID)
+		switch {
+		case ctx.Err() != nil:
+			return ctx.Err()
+		case err != nil:
+			r.deps.Logf("agentbrowser: who asked for the browser in %s could not be read (%s)", r.key, errKind(err))
+			return nil
+		case c.Known:
+			r.asker = c
+			return nil
+		case waited >= askerWait:
+			return nil
+		}
+		if err := r.deps.Clock(ctx, askerPoll); err != nil {
+			return err
+		}
+	}
+}
+
+// showWaiting marks the step of the helper that made this call as waiting for
+// the owner, whoever's card it waits on. The step's own end clears the mark,
+// and so does the end of its helper or of the chat's answer.
+func (r *request) showWaiting(ctx context.Context) error {
+	if err := r.findAsker(ctx); err != nil || r.asker.HelperStepID == 0 {
+		return err
+	}
+	if err := r.deps.DB.MarkChatHelperStepWaiting(ctx, r.asker.HelperStepID); err != nil {
+		r.deps.Logf("agentbrowser: showing that a helper of %s waits failed (%s)", r.key, errKind(err))
+	}
+	return ctx.Err()
 }
 
 // wait looks at g's answer until there is one, the deadline passes, the

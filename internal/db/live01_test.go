@@ -166,6 +166,9 @@ var displayOnlyReadersAt = map[string]string{
 	"db/chat_lease.go:CloseChatHelpersTx":        "closes the running helpers of one answer (status, reason, end); reads no text",
 	"db/workspace.go:ensureWorkspaceRowSQL":      "MAX(id) for a new workspace row's ideas chat floor, a number with no text (as IdeasChatFloorTop)",
 	"db/ask_explain.go:askExplainDraftKeyTx":     "reads an ask explain chat's or a session decision Discuss chat's context_id by id to route its queued draft's key; no text",
+	// Which helper asked for the browser (#3301).
+	"db/chat_helper_asker.go:ChatCaller":                "a helper's description and its step's id, for the owner's browser card; reads no text of the chat",
+	"db/chat_helper_asker.go:MarkChatHelperStepWaiting": "marks one open helper step as waiting by id; reads no text",
 	// A deleted workbench's session decision Discuss chats.
 	"db/session_decision_discuss.go:deleteWorkbenchSessionDecisionDiscussChats": "delete only",
 	// The Watchman chats' tree (#3014 D1b-D3b).
