@@ -167,6 +167,7 @@ final class LegacyNotificationImporterTests: XCTestCase {
         }
 
         let loop = try XCTUnwrap(importer.start(), "a failed first read still starts the attempts")
+        XCTAssertFalse(defaults.bool(forKey: LegacyNotificationImporter.seenKey), "this Mac never saw the import")
         XCTAssertEqual(macAnswer(store), .paused, "the old Pause holds at once")
         await loop.value
 
@@ -177,8 +178,59 @@ final class LegacyNotificationImporterTests: XCTestCase {
         XCTAssertEqual(macAnswer(store), .ok, "the overlay is cleared")
     }
 
-    /// A failed first read over a database already imported: the overlay
-    /// holds until the first good read, which clears it without a write.
+    /// This Mac has seen the import done: a failed first read sets no
+    /// overlay, so an owner who un-paused after the import is never silenced
+    /// by the old keys.
+    func testSeenImportAndFailedFirstReadSetsNoOverlay() async throws {
+        defaults.set(true, forKey: LegacyNotificationImporter.seenKey)
+        database.withLock { $0.importedAt = Date() }
+        let store = makeStore()
+        let tower = FakeScreenTower()
+        struct Unreadable: Error {}
+        let database = database
+        let reads = OSAllocatedUnfairLock(initialState: 0)
+        let importer = LegacyNotificationImporter(
+            store: store, tower: tower, defaults: defaults, firstDelay: .milliseconds(10)
+        ) {
+            let count = reads.withLock { $0 += 1; return $0 }
+            if count == 1 { throw Unreadable() }
+            return (database.withLock { $0 }, [:])
+        }
+
+        let loop = try XCTUnwrap(importer.start())
+        XCTAssertEqual(macAnswer(store), .ok, "catalog defaults, not the old Pause")
+        await loop.value
+        XCTAssertTrue(importer.isDone)
+        XCTAssertTrue(tower.calls.isEmpty)
+    }
+
+    func testSuccessfulImportSetsTheSeenFlag() async throws {
+        let store = makeStore()
+        let tower = FakeScreenTower()
+        landWrites(tower)
+        let importer = LegacyNotificationImporter(
+            store: store, tower: tower, defaults: defaults, firstDelay: .milliseconds(10), read: reader())
+        XCTAssertFalse(defaults.bool(forKey: LegacyNotificationImporter.seenKey))
+
+        let loop = try XCTUnwrap(importer.start())
+        await loop.value
+
+        XCTAssertEqual(markImportedCalls(tower), 1)
+        XCTAssertTrue(defaults.bool(forKey: LegacyNotificationImporter.seenKey))
+        XCTAssertEqual(LegacyNotificationImporter.seenKey, "notifications.legacyImportSeen")
+    }
+
+    func testAlreadyImportedSetsTheSeenFlag() {
+        database.withLock { $0.importedAt = Date() }
+        let importer = LegacyNotificationImporter(
+            store: makeStore(), tower: FakeScreenTower(), defaults: defaults, read: reader())
+        XCTAssertNil(importer.start())
+        XCTAssertTrue(defaults.bool(forKey: LegacyNotificationImporter.seenKey))
+    }
+
+    /// A failed first read over a database already imported, on a Mac that
+    /// has not seen it (the flag absent): the overlay holds until the first
+    /// good read, which clears it without a write.
     func testFirstReadFailsOverAnImportedDatabaseWritesNothing() async throws {
         database.withLock { $0.importedAt = Date() }
         let store = makeStore()

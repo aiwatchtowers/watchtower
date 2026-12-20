@@ -6,12 +6,14 @@ import os
 /// database says the import has not run.
 ///
 /// - `start()` reads the database once. `imported_at` set: nothing to do.
-///   Otherwise, null or a failed read, it sets the overlay (the plan the old
-///   `UserDefaults` keys imply, read-only) and keeps attempting, with a
-///   backoff from `firstDelay` doubling to `maxDelay`, until an attempt is
-///   done. A failed first read so retries in the session rather than leaving
-///   an owner with the old Pause on, or kinds off, unsilenced until the next
-///   launch.
+///   Otherwise, null or a failed read, it keeps attempting, with a backoff
+///   from `firstDelay` doubling to `maxDelay`, until an attempt is done. On
+///   null it sets the overlay (the plan the old `UserDefaults` keys imply,
+///   read-only). On a failed read it sets it only while this Mac has never
+///   seen the import done (`seenKey` absent): an owner new to the module with
+///   the old Pause on, or kinds off, stays quiet, while one who changed the
+///   rules after the import is never silenced by an unreadable store.
+/// - `seenKey` is set once an import landed or a read found `imported_at`.
 /// - An attempt reads the database first, and writes nothing until a read
 ///   succeeds: importing over an unknown state could undo rules the owner
 ///   changed after a real import. `imported_at` set by anyone (a real import
@@ -24,6 +26,10 @@ import os
 ///   once. After the import is done no attempt writes again.
 package final class LegacyNotificationImporter: Sendable {
     package typealias Read = @Sendable () throws -> NotificationRoutesStore.Snapshot
+
+    /// `UserDefaults` key: this Mac has seen the import done (written by it or
+    /// read as `imported_at` set).
+    package static let seenKey = "notifications.legacyImportSeen"
 
     private struct State: Sendable {
         var running = false
@@ -70,11 +76,15 @@ package final class LegacyNotificationImporter: Sendable {
     /// (nil: nothing started).
     @discardableResult
     package func start() -> Task<Void, Never>? {
-        if let (settings, _) = try? read(), settings.importedAt != nil {
+        let first = try? read()
+        if let (settings, _) = first, settings.importedAt != nil {
+            defaults.set(true, forKey: Self.seenKey)
             state.withLock { $0.done = true }
             return nil
         }
-        store.setOverlay(LegacyNotificationImport.overlay(defaults))
+        if first != nil || !defaults.bool(forKey: Self.seenKey) {
+            store.setOverlay(LegacyNotificationImport.overlay(defaults))
+        }
         // The loop holds the importer until the import is done or `stop()`,
         // so the caller need not keep it.
         let loop = Task {
@@ -108,9 +118,11 @@ package final class LegacyNotificationImporter: Sendable {
 
     private func attemptClaimed() async -> Bool {
         guard let (settings, _) = try? read() else { return false }
-        if settings.importedAt != nil { return true }
-        guard await LegacyNotificationImport.run(tower: tower, defaults: defaults, importedAt: nil) else { return false }
-        store.refresh()
+        if settings.importedAt == nil {
+            guard await LegacyNotificationImport.run(tower: tower, defaults: defaults, importedAt: nil) else { return false }
+            store.refresh()
+        }
+        defaults.set(true, forKey: Self.seenKey)
         return true
     }
 
