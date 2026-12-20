@@ -37,7 +37,9 @@ final class NotificationsViewModel {
 
     /// `locale` words the captions' times (the user's time format).
     init(
-        tower: (any TowerSending)?, defaults: UserDefaults = .standard, locale: Locale = .current,
+        tower: (any TowerSending)?,
+        defaults: UserDefaults = .standard,
+        locale: Locale = .current,
         now: @escaping () -> Date = Date.init
     ) {
         self.tower = tower

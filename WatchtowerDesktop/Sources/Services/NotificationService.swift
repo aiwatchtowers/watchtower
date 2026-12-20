@@ -531,10 +531,11 @@ final class NotificationService: @unchecked Sendable {
         content.body = String(reason.prefix(200))
         content.sound = .default
         content.userInfo = AutomationRunNotifier.userInfo(automationID: automationID, runID: runID)
-        post(UNNotificationRequest(
+        let request = UNNotificationRequest(
             identifier: AutomationRunNotifier.disabledIdentifier(automationID: automationID, runID: runID),
-            content: content, trigger: nil), kind: .automationDisabled,
-            emitKey: AutomationRunNotifier.disabledEmitKey(automationID: automationID, runID: runID, at: now()))
+            content: content, trigger: nil)
+        post(request, kind: .automationDisabled,
+             emitKey: AutomationRunNotifier.disabledEmitKey(automationID: automationID, runID: runID, at: now()))
     }
 
     /// Several automations failed (`kind` `.automationRun`), or were
@@ -548,8 +549,9 @@ final class NotificationService: @unchecked Sendable {
         content.body = "Open Automations to see which."
         content.sound = .default
         content.userInfo = AutomationRunNotifier.userInfo(automationID: nil, runID: nil)
-        post(UNNotificationRequest(identifier: identifier, content: content, trigger: nil), kind: kind,
-             emitKey: AutomationRunNotifier.summaryEmitKey(kind: kind, at: now()))
+        post(
+            UNNotificationRequest(identifier: identifier, content: content, trigger: nil), kind: kind,
+            emitKey: AutomationRunNotifier.summaryEmitKey(kind: kind, at: now()))
     }
 
     /// Every delivered session banner goes — on launch and on quit, when

@@ -112,8 +112,12 @@ struct NotificationsSettingsScreen: Equatable {
     /// `host` words the update line a hub without the record gets; `locale` the quiet hours' times.
     @MainActor
     init(
-        model: NotificationSettingsModel, workAlerts: Bool, anyShared: Bool, lastEdited: String?,
-        host: TowerHost = .mac, locale: Locale = .current
+        model: NotificationSettingsModel,
+        workAlerts: Bool,
+        anyShared: Bool,
+        lastEdited: String?,
+        host: TowerHost = .mac,
+        locale: Locale = .current
     ) {
         let errorRow = model.lastError == nil ? nil : Self.rowShowing(lastEdited, model: model)
         let error: (String) -> String? = { errorRow == $0 ? model.lastError : nil }

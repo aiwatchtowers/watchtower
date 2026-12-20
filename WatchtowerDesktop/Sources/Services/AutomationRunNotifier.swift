@@ -110,7 +110,7 @@ final class AutomationRunNotifier: AutomationRunNotifying {
         "\(kind.rawValue):summary:\(stampMillis(at))"
     }
 
-    private nonisolated static func stampMillis(_ date: Date) -> String {
+    nonisolated private static func stampMillis(_ date: Date) -> String {
         String(Int64((date.timeIntervalSince1970 * 1000).rounded()))
     }
 
