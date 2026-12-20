@@ -34,6 +34,10 @@ Board target #1327. Approved direction (asks #1317–#1319): every notification 
   - **Automations:** run finished, automation turned off.
   - **Targets:** extraction ready or failed.
   - **Account & System:** plan limits, data removal after revoked access, update available, a phone asks to type on the Mac, Jira board settings changed.
+- **Extra Mac states** (spec review round 1). Each is one caption line in the general card, under the row it belongs to:
+  - Under **Pause all notifications**, when only this Mac is paused (an old Pause carried over): "Paused on this Mac only. Turn off, then on, to pause everywhere."
+  - Under **Send to iPhone**, after a notice could not be handed to the iPhone: "Some notices could not be sent to iPhone · <time>". It clears after the next notice goes through.
+  - Under **Quiet hours**: "In this Mac's time."
 - **The old Settings → Notifications page** is replaced by one line, "Notifications moved to the sidebar", with a button that opens the new item.
 
 ## iPhone: Settings → Notifications
