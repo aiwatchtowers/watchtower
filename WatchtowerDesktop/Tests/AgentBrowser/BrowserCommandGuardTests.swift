@@ -761,7 +761,7 @@ final class BrowserCommandGuardTests: XCTestCase {
         cancelled.cancel()
         let none = await cancelled.value
         XCTAssertNotNil(none.error)
-        browser.host.commands.budget = { _ in .seconds(2) }
+        browser.host.commands.budget = { _ in .seconds(4) }
         // Over a connection of its own: the script's still waits for its answer.
         let late = try await browser.behind("act", ["ref": "o1", "action": "click"]).value
         XCTAssertEqual(late.error?.code, .timeout, late.line)
@@ -791,7 +791,10 @@ final class BrowserCommandGuardTests: XCTestCase {
                 XCTAssertEqual(answer.error?.code, .closed)
             } else {
                 call.cancel()
-                XCTAssertEqual(awake, 1, "the script still runs")
+                // What the cancellation causes has had its turn by the page's answer.
+                let title = try await browser.text("document.title")
+                XCTAssertEqual(title, "started")
+                XCTAssertEqual([awake, begun], [1, 1], "the script still runs")
                 try await browser.endScript()
                 _ = await call.value
             }
