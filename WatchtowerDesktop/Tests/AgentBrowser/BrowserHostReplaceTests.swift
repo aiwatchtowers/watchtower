@@ -308,8 +308,10 @@ final class BrowserHostReplaceTests: XCTestCase {
                 .filter { $0.date >= start }
                 .map(\.composedMessage)
         } catch where "\(error)" == "nilError" && !Self.canReadTheLogArchive {
-            // An account outside admin (the Mac CI runner's) gets no enumerator and no
-            // error from logd (#3346); an admin one reads its lines, so a nilError there
+            // Seen on the Mac CI runner, whose account is outside admin: getEntries gives
+            // nilError, while an admin account on the same Mac and Xcode reads its lines
+            // (#3346). There only the count is checked; the names are checked wherever
+            // the archive opens (the local gate, GitHub's runners), and a nilError there
             // still fails.
             throw XCTSkip("the count is right; this account may not read the log archive")
         }

@@ -463,7 +463,7 @@ func TestRunsWithoutThePrimaryHost(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, runs, id)
 
-	d.LegacySockets = []string{absentSocket(t, "none.sock")}
+	d.LegacySockets = []string{filepath.Join(t.TempDir(), "none.sock")}
 	p2 := NewPort(d, nil)
 	t.Cleanup(func() { _ = p2.Close() })
 	_, err = p2.Runs(context.Background())
