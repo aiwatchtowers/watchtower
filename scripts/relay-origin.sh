@@ -11,7 +11,7 @@
 # appstore (make mobile-appstore; ask #2814): the App Store build talks to the
 # production relay. It has no dark mode (a dark App Store build is a plain
 # make mobile-archive). It needs the TestFlight file too, readable and valid,
-# and refuses an origin equal to it (case and an explicit :443 ignored), so
+# and refuses an origin equal to it (case and a default port ignored), so
 # the staging relay never reaches App Store review.
 #
 # The file holds one line, https://host or https://host:port, with no path.
@@ -77,9 +77,15 @@ fi
 
 origin="$(read_origin "$file")"
 
-# same_origin: one origin with the host lowercased and the default port dropped.
+# same_origin: one origin as host:port, the host lowercased and the port a
+# decimal number (443 when omitted), so :443 and :0443 match no port at all.
 same_origin() {
-	printf '%s' "$1" | tr 'A-Z' 'a-z' | sed -e 's/:443$//'
+	local h
+	h="$(printf '%s' "${1#https://}" | tr 'A-Z' 'a-z')"
+	case "$h" in
+	*:*) printf '%s:%d' "${h%:*}" "$((10#${h##*:}))" ;;
+	*) printf '%s:443' "$h" ;;
+	esac
 }
 
 if [ "$build" = appstore ]; then

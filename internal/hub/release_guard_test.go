@@ -220,8 +220,10 @@ func originAllowanceProblems(makefile, target string, a originAllowance) []strin
 	if len(vals) == 0 {
 		out = append(out, a.target+" passes no WATCHTOWER_RELAY_ORIGIN=$$origin to mobile-archive: its build would go out dark")
 	}
-	if !strings.Contains(target, a.read()) {
-		out = append(out, a.target+" does not read its origin through "+a.read())
+	// The read and the archive call share one shell: make runs each recipe
+	// line in its own, so an origin read on another line would be empty.
+	if !strings.Contains(target, a.read()+" && \\\n\t$(MAKE) mobile-archive ") {
+		out = append(out, a.target+" does not read its origin through "+a.read()+" in the same shell as $(MAKE) mobile-archive")
 	}
 	defs := makeAssignment(a.fileVar).FindAllStringSubmatch(makefile, -1)
 	if len(defs) != 1 || !strings.HasPrefix(strings.TrimSpace(defs[0][1]), "$(HOME)/") {
@@ -295,6 +297,10 @@ func TestOriginAllowanceRefusesALiteral(t *testing.T) {
 			t.Errorf("%s: a changed third script argument must be refused", a.target)
 		}
 		dark := a.target + ":\n\t" + a.read() + ` && \` + "\n\t$(MAKE) mobile-archive\n"
+		split := a.target + ":\n\t" + a.read() + "\n\t$(MAKE) mobile-archive \\\n\t\tMOBILE_ARCHIVE_SETTINGS=\"WATCHTOWER_RELAY_ORIGIN=$$origin\"\n"
+		if len(originAllowanceProblems(defs, split, a)) == 0 {
+			t.Errorf("%s: an origin read in another shell than the archive call must be refused", a.target)
+		}
 		if len(originAllowanceProblems(defs, dark, a)) == 0 {
 			t.Errorf("%s: a recipe that no longer passes the origin must be refused", a.target)
 		}
@@ -377,7 +383,7 @@ func TestRelayOriginScriptValidates(t *testing.T) {
 	if _, err := exec1("appstore", write("origin", nil), staging, "1"); err == nil {
 		t.Error("appstore has no dark mode: a missing file must fail")
 	}
-	for _, same := range []string{"https://staging.example.com", " https://Staging.Example.com \n", "https://staging.example.com:443"} {
+	for _, same := range []string{"https://staging.example.com", " https://Staging.Example.com \n", "https://staging.example.com:443", "https://staging.example.com:0443"} {
 		if got, err := exec1("appstore", write("origin", str(same)), staging); err == nil {
 			t.Errorf("appstore %q: the TestFlight (staging) origin was accepted as %q", same, got)
 		}
