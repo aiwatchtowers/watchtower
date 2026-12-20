@@ -233,8 +233,10 @@ final class UpdateService {
     var defaults: UserDefaults = .standard
 
     /// Posts the one "update available" notification for a version and
-    /// reports whether it was accepted. Instance property so tests can record
-    /// instead of posting.
+    /// reports whether the memo may be written: accepted, or consumed by the
+    /// routes (`account.update` off, quiet hours); false while the Mac is
+    /// paused, so it is announced once the pause ends. Instance property so
+    /// tests can record instead of posting.
     var announce: (String) async -> Bool = { await NotificationService.shared.sendUpdateAvailableNotification(version: $0) }
 
     /// Opens the "update available" window (bringing the app out of the

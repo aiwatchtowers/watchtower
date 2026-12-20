@@ -36,6 +36,16 @@ extension AppState {
         ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil ? towerClient : nil
     }
 
+    /// The notification gate reads its rules from `dbPool` (re-read on the
+    /// tower's watch), and Mac-detected notices reach the phone through
+    /// `notifications.emit`. Only the app: a test run never reaches a daemon
+    /// and keeps the shared store at the catalog defaults.
+    func startNotificationRoutes(dbPool: DatabasePool) {
+        guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
+        NotificationRoutesStore.shared.start(dbPool: dbPool, tower: towerClient)
+        NotificationService.shared.setEmitter(TowerNoticeEmitter(tower: towerClient))
+    }
+
     /// The Inbox reads its lists, counts and badge from the daemon's
     /// `inbox.feed` (the whole tree, no limit, no clip) and sends every
     /// write as `inbox.act`. Only the app does

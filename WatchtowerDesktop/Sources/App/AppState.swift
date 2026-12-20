@@ -815,6 +815,7 @@ final class AppState {
                     self?.homeCenter.endReading()
                     self?.learnCenter.stop()
                     self?.readinessCenter.stop()
+                    NotificationRoutesStore.shared.stop()
                 }
             }
         }
@@ -1566,6 +1567,7 @@ final class AppState {
     /// once the DB is open and splash has decided to hand off to the main UI.
     /// Pulled out of `initialize()` to keep that function under the lint limit.
     private func initFeatureViewModels(manager: DatabaseManager) {
+        startNotificationRoutes(dbPool: manager.dbPool) // before every center that posts
         initCalendar(dbPool: manager.dbPool)
         initDayPlan(dbPool: manager.dbPool)
         initCatchUp(dbPool: manager.dbPool)

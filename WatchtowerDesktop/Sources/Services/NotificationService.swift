@@ -1,4 +1,5 @@
 import Foundation
+import os
 import UserNotifications
 import WatchtowerCore
 
@@ -12,8 +13,73 @@ private func fnv1aHash(_ string: String) -> UInt64 {
     return hash
 }
 
-final class NotificationService: Sendable {
+/// Every Watchtower notification on the Mac goes through here. Each `send*`
+/// names its `NotificationKind`; `post` adds it when the routes deliver it on
+/// the Mac, and independently hands every phone-capable, non-hub-native
+/// notice to the hub's outbox (`notifications.emit`), which alone decides for
+/// the phone (deviation 13). Only `sendTestNotification` skips the routes.
+///
+/// `@unchecked Sendable`: the emit state sits behind a lock; the routes, the
+/// center and `UserDefaults` are safe to share.
+final class NotificationService: @unchecked Sendable {
     static let shared = NotificationService()
+
+    /// `UserDefaults` key of the last failed emit's time; a successful emit
+    /// removes it. The Notifications screen shows it while a phone is linked.
+    static let lastEmitFailureKey = "notifications.lastEmitFailureAt"
+
+    /// How many emitted keys are remembered: a notice a center re-detects on
+    /// every poll (held while the Mac is paused) is emitted once.
+    static let rememberedEmits = 512
+
+    private struct EmitState {
+        var emitter: NoticeEmitting?
+        var emitted: Set<String> = []
+        var emittedOrder: [String] = []
+        var pending: [Int: Task<Void, Never>] = [:]
+        var nextPending = 0
+
+        /// Remembers `key`; false when it was already emitted.
+        mutating func remember(_ key: String) -> Bool {
+            guard emitted.insert(key).inserted else { return false }
+            emittedOrder.append(key)
+            if emittedOrder.count > NotificationService.rememberedEmits {
+                emitted.remove(emittedOrder.removeFirst())
+            }
+            return true
+        }
+    }
+
+    private let routes: NotificationRouting
+    private let center: NotificationPosting
+    private let defaults: UserDefaults
+    private let now: () -> Date
+    private let emitState: OSAllocatedUnfairLock<EmitState>
+
+    init(
+        routes: NotificationRouting = NotificationRoutesStore.shared,
+        center: NotificationPosting = .live,
+        emitter: NoticeEmitting? = nil,
+        defaults: UserDefaults = .standard,
+        now: @escaping () -> Date = Date.init
+    ) {
+        self.routes = routes
+        self.center = center
+        self.defaults = defaults
+        self.now = now
+        emitState = OSAllocatedUnfairLock(initialState: EmitState(emitter: emitter))
+    }
+
+    /// The emitter from now on (the app's tower, once it has one); nil stops
+    /// emitting.
+    func setEmitter(_ emitter: NoticeEmitting?) {
+        emitState.withLock { $0.emitter = emitter }
+    }
+
+    /// When the last emit failed, if no emit has succeeded since.
+    static func lastEmitFailure(_ defaults: UserDefaults = .standard) -> Date? {
+        defaults.object(forKey: lastEmitFailureKey) as? Date
+    }
 
     // MARK: - Meeting notification categories
 
@@ -44,14 +110,63 @@ final class NotificationService: Sendable {
         UNUserNotificationCenter.current().setNotificationCategories([reminder, stopCategory])
     }
 
-    /// The one place "Pause notifications" is enforced: every push goes
-    /// through here (the async update push checks the same switch), so a
-    /// pause silences every kind — "meeting ended — still recording"
-    /// included — whatever its sender checks. Only `sendTestNotification`
-    /// skips it, so the owner can still check delivery while paused.
-    private func post(_ request: UNNotificationRequest) {
-        guard !NotificationPreferences.isPaused(.standard) else { return }
-        UNUserNotificationCenter.current().add(request)
+    // MARK: - The gate
+
+    /// The routes' Mac decision for `kind` now.
+    func macDecision(_ kind: NotificationKind) -> NotificationDecision {
+        routes.decision(kind, .mac, now: now())
+    }
+
+    /// Adds `request` when the routes deliver `kind` on the Mac (a pause
+    /// silences every kind, locked ones included: NOTIFY-01, NOTIFY-02), and
+    /// emits it for the phone whatever the Mac decided.
+    private func post(_ request: UNNotificationRequest, kind: NotificationKind) {
+        if macDecision(kind).deliver { center.add(request) }
+        emitOnly(kind: kind, request: request)
+    }
+
+    /// Hands `request` to the hub's outbox without posting it on the Mac:
+    /// key `request.identifier`, so the later `post` of a held notice is the
+    /// same row. A hub-native or Mac-only kind is not emitted; a key already
+    /// emitted is not emitted again. Never blocks: the emit runs in a task, a
+    /// failure is logged as a code and recorded under `lastEmitFailureKey`,
+    /// and is not retried.
+    func emitOnly(kind: NotificationKind, request: UNNotificationRequest) {
+        guard kind.info.phoneCapable, !kind.info.hubNative else { return }
+        let key = request.identifier
+        let title = request.content.title
+        let body = request.content.body
+        let deeplink = kind.deeplink
+        emitState.withLock { state in
+            guard let emitter = state.emitter, state.remember(key) else { return }
+            state.nextPending += 1
+            let id = state.nextPending
+            state.pending[id] = Task.detached { [weak self] in
+                do {
+                    try await emitter.emit(key: key, kind: kind, title: title, body: body, deeplink: deeplink)
+                    self?.emitEnded(id, failure: nil)
+                } catch {
+                    self?.emitEnded(id, failure: (error as? NoticeEmitError)?.code ?? "failed")
+                }
+            }
+        }
+    }
+
+    private func emitEnded(_ id: Int, failure code: String?) {
+        if let code {
+            defaults.set(now(), forKey: Self.lastEmitFailureKey)
+            NSLog("NotificationService: notice not sent to iPhone (%@)", code)
+        } else {
+            defaults.removeObject(forKey: Self.lastEmitFailureKey)
+        }
+        emitState.withLock { _ = $0.pending.removeValue(forKey: id) }
+    }
+
+    /// Returns once no emit is under way (a test seam).
+    func emitsSettled() async {
+        while let task = emitState.withLock({ $0.pending.values.first }) {
+            await task.value
+        }
     }
 
     func requestPermission() async -> Bool {
@@ -63,55 +178,119 @@ final class NotificationService: Sendable {
         }
     }
 
+    // MARK: - Requests the holding centers build at detection
+
     /// A new decision landed in the ledger (`ideas.kind = 'decision'`) —
     /// cross-source: Slack digest, Gmail, Jira, or meeting recap, wherever
     /// the consolidator mined it from. `ideaID` is already a stable, unique
     /// per-decision id, so no text hash is needed for a stable identifier.
-    func sendDecisionNotification(ideaID: Int, title: String) {
+    static func decisionRequest(ideaID: Int, title: String) -> UNNotificationRequest {
         let content = UNMutableNotificationContent()
         content.title = "New decision"
         content.body = title
         content.sound = .default
         content.userInfo = ["ideaId": ideaID, "type": "decision"]
-
-        let request = UNNotificationRequest(
-            identifier: "decision-\(ideaID)",
-            content: content,
-            trigger: nil
-        )
-        post(request)
+        return UNNotificationRequest(identifier: "decision-\(ideaID)", content: content, trigger: nil)
     }
 
-    func sendTrackUpdateNotification(text: String, channelName: String, itemID: Int) {
+    /// One identifier per briefing row, so the notice a pause held is the
+    /// same one (and the same emit key) once it is posted.
+    static func briefingRequest(briefingID: Int, attentionCount: Int) -> UNNotificationRequest {
         let content = UNMutableNotificationContent()
-        content.title = "Update on track"
-        content.body = "#\(channelName): \(String(text.prefix(200)))"
+        content.title = "Morning Briefing Ready"
+        content.body = attentionCount > 0
+            ? "\(attentionCount) items need attention"
+            : "Your daily briefing is ready"
         content.sound = .default
-        content.userInfo = ["type": "track_update", "trackId": itemID]
-
-        let request = UNNotificationRequest(
-            identifier: "track-update-\(itemID)-\(Int(Date().timeIntervalSince1970))",
-            content: content,
-            trigger: nil
-        )
-        post(request)
+        content.userInfo = ["type": "briefing"]
+        return UNNotificationRequest(identifier: "briefing-\(briefingID)", content: content, trigger: nil)
     }
 
-    func sendTrackNotification(text: String, channelName: String, priority: String) {
+    /// A Claude plan limit is close or will be hit before its reset; a click
+    /// opens Usage → Claude plan. One identifier per (kind, limit, window).
+    static func planUsageRequest(_ notice: PlanUsageNotice) -> UNNotificationRequest {
         let content = UNMutableNotificationContent()
-        let prefix = priority == "high" ? "Urgent: " : ""
-        content.title = "\(prefix)New track in #\(channelName)"
-        content.body = String(text.prefix(200))
+        content.title = String(notice.title.prefix(200))
+        content.body = String(notice.body.prefix(200))
         content.sound = .default
-        content.userInfo = ["type": "track"]
+        content.userInfo = ["type": "plan_usage"]
+        return UNNotificationRequest(identifier: notice.identifier, content: content, trigger: nil)
+    }
 
-        let stableHash = fnv1aHash(text)
-        let request = UNNotificationRequest(
-            identifier: "track-\(stableHash)",
-            content: content,
-            trigger: nil
-        )
-        post(request)
+    /// An account's data purge was scheduled or is done (board #601); a click
+    /// opens the account's connection in Settings. One identifier per row and
+    /// state (`AccountPurgeNoticePolicy`).
+    static func accountPurgeRequest(_ notice: AccountPurgeNotice) -> UNNotificationRequest {
+        let content = UNMutableNotificationContent()
+        content.title = String(notice.title.prefix(200))
+        content.body = String(notice.body.prefix(200))
+        content.sound = .default
+        content.userInfo = ["type": "account_purge", "source": notice.source]
+        return UNNotificationRequest(identifier: notice.identifier, content: content, trigger: nil)
+    }
+
+    /// Pre-meeting reminder. With a conference link the push carries the
+    /// Join / Join + Record action category; without one it is plain. The
+    /// dedup key (event id + start time) makes the identifier stable, so a
+    /// re-poll can never double-post the same reminder.
+    static func meetingReminderRequest(
+        eventID: String, title: String, body: String, conferenceURL: String, dedupKey: String
+    ) -> UNNotificationRequest {
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        content.sound = .default
+        content.userInfo = [
+            "type": "meeting_reminder",
+            "eventId": eventID,
+            "eventTitle": title,
+            "conferenceUrl": conferenceURL
+        ]
+        if !conferenceURL.isEmpty {
+            content.categoryIdentifier = meetingReminderCategoryID
+        }
+        return UNNotificationRequest(
+            identifier: "meeting-reminder-\(fnv1aHash(dedupKey))", content: content, trigger: nil)
+    }
+
+    /// "Meeting ended — still recording" push with a Stop-recording action.
+    /// The dedup key embeds the 10-minute repeat-window index, so each window
+    /// posts a fresh notification.
+    static func stopRecordingRequest(eventID: String, title: String, dedupKey: String) -> UNNotificationRequest {
+        let content = UNMutableNotificationContent()
+        content.title = "Meeting ended — still recording"
+        content.body = title
+        content.sound = .default
+        content.userInfo = ["type": "meeting_stop_recording", "eventId": eventID]
+        content.categoryIdentifier = meetingStopCategoryID
+        return UNNotificationRequest(identifier: "meeting-stop-\(fnv1aHash(dedupKey))", content: content, trigger: nil)
+    }
+
+    /// Workbench activity (spec §6.5). The identifier comes from the policy and
+    /// is stable per event, so a re-post replaces rather than stacks; the
+    /// payload deep-links to the workbench pane (`NotificationDelegate.route`).
+    static func workbenchRequest(_ notice: WorkbenchNotice) -> UNNotificationRequest {
+        let content = UNMutableNotificationContent()
+        content.title = notice.title
+        content.body = String(notice.body.prefix(200))
+        content.sound = .default
+        // Pre-rename `type`/`projectId` values: delivered pushes still route (spec 2026-10-02 A1).
+        var info: [String: Any] = [
+            // A proposal's card lives in the Inbox strip, not on the project page.
+            "type": notice.kind == .actionAwaitsApproval ? "agent_action" : "project",
+            "projectId": notice.route.projectID,
+            "pane": notice.route.pane.rawValue
+        ]
+        if let subject = notice.route.subjectID { info["subjectId"] = subject }
+        if let ask = notice.route.askID { info[NotificationForwarding.workbenchAskIDKey] = ask }
+        content.userInfo = info
+        return UNNotificationRequest(identifier: notice.identifier, content: content, trigger: nil)
+    }
+
+    // MARK: - Senders
+
+    func sendDecisionNotification(ideaID: Int, title: String) {
+        post(Self.decisionRequest(ideaID: ideaID, title: title), kind: .briefingDecision)
     }
 
     func sendTestNotification() {
@@ -122,38 +301,27 @@ final class NotificationService: Sendable {
         content.userInfo = ["type": "test"]
 
         let request = UNNotificationRequest(
-            identifier: "test-\(Int(Date().timeIntervalSince1970))",
+            identifier: "test-\(Int(now().timeIntervalSince1970))",
             content: content,
             trigger: nil
         )
-        // Not `post`: the Settings test push goes out even while paused.
-        UNUserNotificationCenter.current().add(request)
+        // Not `post`: the test push ignores every rule, a pause included.
+        center.add(request)
     }
 
-    func sendBriefingNotification(attentionCount: Int) {
-        let content = UNMutableNotificationContent()
-        content.title = "Morning Briefing Ready"
-        content.body = attentionCount > 0
-            ? "\(attentionCount) items need attention"
-            : "Your daily briefing is ready"
-        content.sound = .default
-        content.userInfo = ["type": "briefing"]
-
-        let request = UNNotificationRequest(
-            identifier: "briefing-\(Int(Date().timeIntervalSince1970))",
-            content: content,
-            trigger: nil
-        )
-        post(request)
+    func sendBriefingNotification(briefingID: Int, attentionCount: Int) {
+        post(Self.briefingRequest(briefingID: briefingID, attentionCount: attentionCount), kind: .briefingReady)
     }
 
     /// One push per update version (`UpdateService.noteAvailable` keeps the
-    /// memo); clicking it opens the Software Update window. Returns whether the system
-    /// accepted the request, so the memo is only written for a delivered push.
-    /// A pause returns false, so the memo stays unwritten and the push
-    /// comes once notifications are back on.
+    /// memo); clicking it opens the Software Update window. Returns whether
+    /// the memo may be written: true once the system accepted the request,
+    /// or when the routes turned it off or quiet hours dropped it (both
+    /// consume it); false while the Mac is paused, so the memo stays
+    /// unwritten and the push comes once notifications are back on.
     func sendUpdateAvailableNotification(version: String) async -> Bool {
-        guard !NotificationPreferences.isPaused(.standard) else { return false }
+        let decision = macDecision(.accountUpdate)
+        guard decision.deliver else { return decision.reason != .paused }
         let content = UNMutableNotificationContent()
         content.title = "Watchtower update available"
         content.body = "Version \(version) is ready to download. Click to see what's new."
@@ -166,7 +334,7 @@ final class NotificationService: Sendable {
             trigger: nil
         )
         do {
-            try await UNUserNotificationCenter.current().add(request)
+            try await center.addConfirmed(request)
             return true
         } catch {
             NSLog("NotificationService: update notification for %@ failed: %@", version, error.localizedDescription)
@@ -187,7 +355,7 @@ final class NotificationService: Sendable {
             content: content,
             trigger: nil
         )
-        post(request)
+        post(request, kind: .accountBoardConfig)
     }
 
     /// A linked phone asks to type into Claude Code sessions (mobile POC
@@ -204,7 +372,7 @@ final class NotificationService: Sendable {
             content: content,
             trigger: nil
         )
-        post(request)
+        post(request, kind: .accountPhoneTyping)
     }
 
     func sendTargetExtractReadyNotification(count: Int) {
@@ -217,11 +385,11 @@ final class NotificationService: Sendable {
         content.userInfo = ["type": "target_extract"]
 
         let request = UNNotificationRequest(
-            identifier: "target-extract-\(Int(Date().timeIntervalSince1970))",
+            identifier: "target-extract-\(Int(now().timeIntervalSince1970))",
             content: content,
             trigger: nil
         )
-        post(request)
+        post(request, kind: .targetsExtract)
     }
 
     func sendTargetExtractFailedNotification(reason: String) {
@@ -232,11 +400,11 @@ final class NotificationService: Sendable {
         content.userInfo = ["type": "target_extract"]
 
         let request = UNNotificationRequest(
-            identifier: "target-extract-\(Int(Date().timeIntervalSince1970))",
+            identifier: "target-extract-\(Int(now().timeIntervalSince1970))",
             content: content,
             trigger: nil
         )
-        post(request)
+        post(request, kind: .targetsExtract)
     }
 
     func sendTranscriptReadyNotification(title: String) {
@@ -256,7 +424,8 @@ final class NotificationService: Sendable {
             + "If people are still talking, \(callAudioOutputHint)"
         content.sound = .default
         post(
-            UNNotificationRequest(identifier: Self.callAudioSilentID, content: content, trigger: nil))
+            UNNotificationRequest(identifier: Self.callAudioSilentID, content: content, trigger: nil),
+            kind: .meetingCallAudioSilent)
     }
 
     func withdrawCallAudioSilentNotification() {
@@ -279,29 +448,11 @@ final class NotificationService: Sendable {
             content: content,
             trigger: nil
         )
-        post(request)
+        post(request, kind: .meetingVoicesToLabel)
     }
 
-    /// Workbench activity (spec §6.5). The identifier comes from the policy and
-    /// is stable per event, so a re-post replaces rather than stacks; the
-    /// payload deep-links to the workbench pane (`NotificationDelegate.route`).
     func sendWorkbenchNotice(_ notice: WorkbenchNotice) {
-        let content = UNMutableNotificationContent()
-        content.title = notice.title
-        content.body = String(notice.body.prefix(200))
-        content.sound = .default
-        // Pre-rename `type`/`projectId` values: delivered pushes still route (spec 2026-10-02 A1).
-        var info: [String: Any] = [
-            // A proposal's card lives in the Inbox strip, not on the project page.
-            "type": notice.kind == .actionAwaitsApproval ? "agent_action" : "project",
-            "projectId": notice.route.projectID,
-            "pane": notice.route.pane.rawValue
-        ]
-        if let subject = notice.route.subjectID { info["subjectId"] = subject }
-        if let ask = notice.route.askID { info[NotificationForwarding.workbenchAskIDKey] = ask }
-        content.userInfo = info
-        let request = UNNotificationRequest(identifier: notice.identifier, content: content, trigger: nil)
-        post(request)
+        post(Self.workbenchRequest(notice), kind: notice.kind.notificationKind)
     }
 
     /// A workbench session's agent waits for the owner or for approval
@@ -315,7 +466,7 @@ final class NotificationService: Sendable {
         content.sound = .default
         content.userInfo = Self.sessionAgentUserInfo(notice)
         post(
-            UNNotificationRequest(identifier: notice.identifier, content: content, trigger: nil))
+            UNNotificationRequest(identifier: notice.identifier, content: content, trigger: nil), kind: notice.kind)
     }
 
     /// The workbench push's payload (`NotificationDelegate` routes it).
@@ -328,29 +479,12 @@ final class NotificationService: Sendable {
         ]
     }
 
-    /// A Claude plan limit is close or will be hit before its reset; a click
-    /// opens Usage → Claude plan. One identifier per (kind, limit, window).
     func sendPlanUsageNotice(_ notice: PlanUsageNotice) {
-        let content = UNMutableNotificationContent()
-        content.title = String(notice.title.prefix(200))
-        content.body = String(notice.body.prefix(200))
-        content.sound = .default
-        content.userInfo = ["type": "plan_usage"]
-        post(
-            UNNotificationRequest(identifier: notice.identifier, content: content, trigger: nil))
+        post(Self.planUsageRequest(notice), kind: .accountPlanLimit)
     }
 
-    /// An account's data purge was scheduled or is done (board #601); a click
-    /// opens the account's connection in Settings. One identifier per row and
-    /// state (`AccountPurgeNoticePolicy`).
     func sendAccountPurgeNotice(_ notice: AccountPurgeNotice) {
-        let content = UNMutableNotificationContent()
-        content.title = String(notice.title.prefix(200))
-        content.body = String(notice.body.prefix(200))
-        content.sound = .default
-        content.userInfo = ["type": "account_purge", "source": notice.source]
-        post(
-            UNNotificationRequest(identifier: notice.identifier, content: content, trigger: nil))
+        post(Self.accountPurgeRequest(notice), kind: .accountPurge)
     }
 
     /// A run started from the "Run Automation…" palette or the tray ended
@@ -370,7 +504,8 @@ final class NotificationService: Sendable {
         content.sound = .default
         content.userInfo = AutomationRunNotifier.userInfo(automationID: automationID, runID: runID)
         post(
-            UNNotificationRequest(identifier: AutomationRunNotifier.identifier(runID: runID), content: content, trigger: nil))
+            UNNotificationRequest(identifier: AutomationRunNotifier.identifier(runID: runID), content: content, trigger: nil),
+            kind: .automationRun)
     }
 
     /// The daemon turned an automation off by itself (#584). With a run it
@@ -384,7 +519,7 @@ final class NotificationService: Sendable {
         content.userInfo = AutomationRunNotifier.userInfo(automationID: automationID, runID: runID)
         post(UNNotificationRequest(
             identifier: AutomationRunNotifier.disabledIdentifier(automationID: automationID, runID: runID),
-            content: content, trigger: nil))
+            content: content, trigger: nil), kind: .automationDisabled)
     }
 
     /// Several automations failed, or were disabled, in one poll (#584): one
@@ -395,7 +530,7 @@ final class NotificationService: Sendable {
         content.body = "Open Automations to see which."
         content.sound = .default
         content.userInfo = AutomationRunNotifier.userInfo(automationID: nil, runID: nil)
-        post(UNNotificationRequest(identifier: identifier, content: content, trigger: nil))
+        post(UNNotificationRequest(identifier: identifier, content: content, trigger: nil), kind: .automationRun)
     }
 
     /// Every delivered session banner goes — on launch and on quit, when
@@ -414,48 +549,15 @@ final class NotificationService: Sendable {
         UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [identifier])
     }
 
-    /// Pre-meeting reminder. With a conference link the push carries the
-    /// Join / Join + Record action category; without one it is plain. The
-    /// dedup key (event id + start time) makes the identifier stable, so a
-    /// re-poll can never double-post the same reminder.
     func sendMeetingReminderNotification(eventID: String, title: String, body: String, conferenceURL: String, dedupKey: String) {
-        let content = UNMutableNotificationContent()
-        content.title = title
-        content.body = body
-        content.sound = .default
-        content.userInfo = [
-            "type": "meeting_reminder",
-            "eventId": eventID,
-            "eventTitle": title,
-            "conferenceUrl": conferenceURL
-        ]
-        if !conferenceURL.isEmpty {
-            content.categoryIdentifier = Self.meetingReminderCategoryID
-        }
-        let request = UNNotificationRequest(
-            identifier: "meeting-reminder-\(fnv1aHash(dedupKey))",
-            content: content,
-            trigger: nil
-        )
-        post(request)
+        post(
+            Self.meetingReminderRequest(
+                eventID: eventID, title: title, body: body, conferenceURL: conferenceURL, dedupKey: dedupKey),
+            kind: .meetingReminder)
     }
 
-    /// "Meeting ended — still recording" push with a Stop-recording action.
-    /// The dedup key embeds the 10-minute repeat-window index, so each window
-    /// posts a fresh notification.
     func sendStopRecordingNotification(eventID: String, title: String, dedupKey: String) {
-        let content = UNMutableNotificationContent()
-        content.title = "Meeting ended — still recording"
-        content.body = title
-        content.sound = .default
-        content.userInfo = ["type": "meeting_stop_recording", "eventId": eventID]
-        content.categoryIdentifier = Self.meetingStopCategoryID
-        let request = UNNotificationRequest(
-            identifier: "meeting-stop-\(fnv1aHash(dedupKey))",
-            content: content,
-            trigger: nil
-        )
-        post(request)
+        post(Self.stopRecordingRequest(eventID: eventID, title: title, dedupKey: dedupKey), kind: .meetingStillRecording)
     }
 
     private func sendTranscriptNotification(title: String, body: String, hashInput: String) {
@@ -471,6 +573,6 @@ final class NotificationService: Sendable {
             content: content,
             trigger: nil
         )
-        post(request)
+        post(request, kind: .meetingTranscript)
     }
 }

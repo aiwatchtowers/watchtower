@@ -5,13 +5,13 @@ import WatchtowerCore
 struct NotificationSettings: View {
     @AppStorage("notifyDecisions") private var notifyDecisions = true
     @AppStorage(NotificationPreferences.briefingKey) private var notifyBriefing = true
-    @AppStorage(WorkbenchNotificationCenter.enabledKey) private var notifyWorkbenches = true
+    @AppStorage("projects.notifications") private var notifyWorkbenches = true
     @AppStorage(PlanUsageNoticePolicy.enabledKey) private var notifyPlanUsage = true
     @AppStorage(NotificationPreferences.pausedKey) private var paused = false
     @AppStorage("transcription.voiceRecognition") private var voiceRecognition = true
     @AppStorage("transcription.voiceNotifications") private var notifyUnknownVoices = true
-    @AppStorage(MeetingReminderCenter.remindersEnabledKey) private var notifyMeetingReminders = true
-    @AppStorage(MeetingReminderCenter.reminderMinutesKey) private var reminderMinutes = MeetingReminderCenter.defaultReminderMinutes
+    @AppStorage("notifyMeetingReminders") private var notifyMeetingReminders = true
+    @AppStorage("calendar.reminderMinutes") private var reminderMinutes = MeetingReminderCenter.defaultReminderMinutes
     @State private var testSent = false
     @State private var permissionStatus: UNAuthorizationStatus?
 

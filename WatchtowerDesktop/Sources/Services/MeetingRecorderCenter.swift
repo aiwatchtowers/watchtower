@@ -1783,7 +1783,7 @@ final class MeetingRecorderCenter {
                                 isPrivate: self.job(jobID)?.isPrivate ?? job.isPrivate)
         await save(jobID: jobID, text: rendered.text, utterances: rendered.utterances,
                    speakers: rendered.speakers, durationSec: durationSec, langStats: output.langStats,
-                   registry: rendered.registry, voiceNotifications: config.voiceNotifications)
+                   registry: rendered.registry)
     }
 
     /// Save step: the only place the `watchtower` CLI is needed. Resolves the
@@ -1798,8 +1798,7 @@ final class MeetingRecorderCenter {
                       speakers: [SpeakerEmbedding]?,
                       durationSec: Int,
                       langStats: [String: Int],
-                      registry: VoiceIdentificationOutcome? = nil,
-                      voiceNotifications: Bool = true) async {
+                      registry: VoiceIdentificationOutcome? = nil) async {
         guard let job = self.job(jobID) else { return }
         updateJob(jobID) { $0.phase = .summarizing }
         guard let runner = runnerResolver() else {
@@ -1861,8 +1860,7 @@ final class MeetingRecorderCenter {
                 notifier.sendTranscriptReadyNotification(title: title)
             }
             jobFinished(job.audioURL, result.transcriptID)
-            await persistRegistry(registry, transcriptID: result.transcriptID, title: title,
-                                  notify: voiceNotifications)
+            await persistRegistry(registry, transcriptID: result.transcriptID, title: title)
         } catch {
             failJob(jobID, error.localizedDescription)
         }
@@ -1874,12 +1872,12 @@ final class MeetingRecorderCenter {
     private func persistRegistry(
         _ outcome: VoiceIdentificationOutcome?,
         transcriptID: Int64,
-        title: String,
-        notify: Bool
+        title: String
     ) async {
         guard let outcome, !outcome.isEmpty, let registryWriter else { return }
         let queued = await registryWriter(transcriptID, outcome)
-        if queued > 0 && notify {
+        // The routes decide on `meeting.voices_to_label` in the service.
+        if queued > 0 {
             notifier.sendVoicesToLabelNotification(title: title, count: queued, transcriptID: transcriptID)
         }
     }

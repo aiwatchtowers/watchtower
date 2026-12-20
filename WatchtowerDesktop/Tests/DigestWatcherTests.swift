@@ -1,11 +1,14 @@
 import Foundation
 import GRDB
 import Testing
+import UserNotifications
 @testable import WatchtowerCore
 @testable import WatchtowerDesktop
 import WatchtowerTestSupport
 
-@Suite("DigestWatcher")
+// Serialized: every test shares the watermarks in `UserDefaults.standard`,
+// and an async test would let another run between its polls.
+@Suite("DigestWatcher", .serialized)
 @MainActor
 struct DigestWatcherTests {
     private func makePool() throws -> DatabasePool {
@@ -18,23 +21,44 @@ struct DigestWatcherTests {
     /// proper app bundle and crashes under `swift test`.
     private final class SpyNotifier: DigestWatcherNotifying {
         private(set) var decisionCalls: [(ideaID: Int, title: String)] = []
-        private(set) var briefingCalls: [Int] = []
+        private(set) var briefingCalls: [(briefingID: Int, attention: Int)] = []
+        private(set) var emitted: [(kind: NotificationKind, key: String)] = []
 
         func sendDecisionNotification(ideaID: Int, title: String) {
             decisionCalls.append((ideaID, title))
         }
 
-        func sendBriefingNotification(attentionCount: Int) {
-            briefingCalls.append(attentionCount)
+        func sendBriefingNotification(briefingID: Int, attentionCount: Int) {
+            briefingCalls.append((briefingID, attentionCount))
+        }
+
+        func emitOnly(kind: NotificationKind, request: UNNotificationRequest) {
+            emitted.append((kind, request.identifier))
+        }
+    }
+
+    /// Records the Mac's posts instead of reaching `UNUserNotificationCenter`.
+    private final class RecordingCenter: NotificationPosting, @unchecked Sendable {
+        private let lock = NSLock()
+        private var added: [String] = []
+        var identifiers: [String] { lock.withLock { added } }
+        func add(_ request: UNNotificationRequest) { lock.withLock { added.append(request.identifier) } }
+        func addConfirmed(_ request: UNNotificationRequest) async throws { add(request) }
+    }
+
+    /// Records every emit's key.
+    private final class RecordingEmitter: NoticeEmitting, @unchecked Sendable {
+        private let lock = NSLock()
+        private var emitted: [String] = []
+        var keys: [String] { lock.withLock { emitted } }
+        func emit(key: String, kind: NotificationKind, title: String, body: String, deeplink: String) async throws {
+            lock.withLock { emitted.append(key) }
         }
     }
 
     private func resetDefaults() {
         UserDefaults.standard.removeObject(forKey: "lastCheckedDecisionID")
         UserDefaults.standard.removeObject(forKey: "lastCheckedBriefingID")
-        UserDefaults.standard.removeObject(forKey: "notifyDecisions")
-        UserDefaults.standard.removeObject(forKey: "quietHoursEnabled")
-        UserDefaults.standard.removeObject(forKey: NotificationPreferences.briefingKey)
     }
 
     @Test("init seeds lastChecked from UserDefaults defaults")
@@ -93,7 +117,7 @@ struct DigestWatcherTests {
         }
 
         let spy = SpyNotifier()
-        let watcher = DigestWatcher(dbPool: pool, notificationService: spy)
+        let watcher = DigestWatcher(dbPool: pool, notificationService: spy, routes: TestNotificationRoutes().store)
         watcher.poll()
 
         #expect(spy.decisionCalls.count == 1)
@@ -111,7 +135,7 @@ struct DigestWatcherTests {
         }
 
         let spy = SpyNotifier()
-        let watcher = DigestWatcher(dbPool: pool, notificationService: spy)
+        let watcher = DigestWatcher(dbPool: pool, notificationService: spy, routes: TestNotificationRoutes().store)
         watcher.poll()
         watcher.poll()
 
@@ -135,7 +159,7 @@ struct DigestWatcherTests {
         }
 
         let spy = SpyNotifier()
-        let watcher = DigestWatcher(dbPool: pool, notificationService: spy)
+        let watcher = DigestWatcher(dbPool: pool, notificationService: spy, routes: TestNotificationRoutes().store)
         watcher.poll()
 
         #expect(spy.decisionCalls.count == 5, "expected the 5-per-cycle cap, got \(spy.decisionCalls.count)")
@@ -148,46 +172,60 @@ struct DigestWatcherTests {
         #expect(spy.decisionCalls.count == 5, "a second poll must not re-announce the capped tail")
     }
 
-    /// `notifyDecisions = false` silences the banners, but the poll still
-    /// consumes the rows — turning notifications back on must not replay
-    /// everything that happened while they were off.
-    @Test("notifyDecisions=false suppresses banners while still advancing the watermark")
-    func pollSuppressesWhenNotifyDecisionsDisabled() throws {
+    /// The decision route off on the Mac silences the banners, but the poll
+    /// still consumes the rows — turning it back on must not replay
+    /// everything that happened while it was off. The phone still gets them.
+    @Test("a Mac route off suppresses banners, emits, and still advances the watermark")
+    func pollSuppressesWhenDecisionRouteOff() throws {
         resetDefaults()
-        UserDefaults.standard.set(false, forKey: "notifyDecisions")
-        defer { UserDefaults.standard.removeObject(forKey: "notifyDecisions") }
-
         let pool = try makePool()
         let ideaID = try pool.write { db in
             try TestDatabase.insertIdea(db, kind: "decision", title: "Adopt the new vendor")
         }
 
         let spy = SpyNotifier()
-        let watcher = DigestWatcher(dbPool: pool, notificationService: spy)
+        let routes = TestNotificationRoutes(routes: [.briefingDecision: NotificationRoute(mac: false, phone: true)])
+        let watcher = DigestWatcher(dbPool: pool, notificationService: spy, routes: routes.store)
         watcher.poll()
 
         #expect(spy.decisionCalls.isEmpty)
+        #expect(spy.emitted.map(\.key) == ["decision-\(ideaID)"])
         #expect(UserDefaults.standard.integer(forKey: "lastCheckedDecisionID") == Int(ideaID))
+
+        routes.route(.briefingDecision, mac: true, phone: true)
+        watcher.poll()
+        #expect(spy.decisionCalls.isEmpty, "turning the route back on does not replay the decision")
     }
 
-    /// The `notifyDecisions` default is ON, and an unset key means "never
-    /// touched Settings" — `UserDefaults.bool(forKey:)` alone would read that
-    /// as off (the explicit `object(forKey:) == nil` workaround in `poll()`).
-    @Test("an unset notifyDecisions key still notifies")
-    func pollNotifiesWhenNotifyDecisionsKeyUnset() throws {
+    /// A Mac pause holds both kinds (the watermarks stay put) and emits
+    /// them for the phone at detection; once the pause ends the Mac posts
+    /// them, and every emit and the post carry one key (deviation 13).
+    @Test("a held notice emits once with one key and the Mac shows it after the pause")
+    func heldNoticeEmitsOnceWithOneKeyAndMacShowsItAfterUnpause() async throws {
         resetDefaults()
-        #expect(UserDefaults.standard.object(forKey: "notifyDecisions") == nil)
-
         let pool = try makePool()
-        _ = try pool.write { db in
+        let ideaID = try await pool.write { db in
             try TestDatabase.insertIdea(db, kind: "decision", title: "Adopt the new vendor")
         }
+        var paused = NotificationSettingsSnapshot.defaults
+        paused.pausedMac = true
+        let routes = TestNotificationRoutes(settings: paused)
+        let center = RecordingCenter()
+        let emitter = RecordingEmitter()
+        let service = NotificationService(routes: routes.store, center: center, emitter: emitter)
+        let watcher = DigestWatcher(dbPool: pool, notificationService: service, routes: routes.store)
 
-        let spy = SpyNotifier()
-        let watcher = DigestWatcher(dbPool: pool, notificationService: spy)
+        for _ in 0..<3 { watcher.poll() }
+        await service.emitsSettled()
+        #expect(center.identifiers.isEmpty, "paused: nothing on the Mac")
+        #expect(UserDefaults.standard.integer(forKey: "lastCheckedDecisionID") == 0, "the watermark holds")
+
+        routes.pauseMac(false)
         watcher.poll()
-
-        #expect(spy.decisionCalls.count == 1)
+        await service.emitsSettled()
+        #expect(center.identifiers == ["decision-\(ideaID)"], "the Mac shows the held decision")
+        #expect(UserDefaults.standard.integer(forKey: "lastCheckedDecisionID") == Int(ideaID))
+        #expect(emitter.keys == ["decision-\(ideaID)"], "one emit, keyed as the post, across three polls and the post")
     }
 
     @Test("poll ignores a digest's decisions JSON when it has no ledger row")
@@ -202,45 +240,44 @@ struct DigestWatcherTests {
         }
 
         let spy = SpyNotifier()
-        let watcher = DigestWatcher(dbPool: pool, notificationService: spy)
+        let watcher = DigestWatcher(dbPool: pool, notificationService: spy, routes: TestNotificationRoutes().store)
         watcher.poll()
 
         #expect(spy.decisionCalls.isEmpty)
     }
 
-    /// "Briefing notifications" off consumes new briefings without a banner,
-    /// like `notifyDecisions` — turning it back on never replays them.
-    @Test("notifyDailySummary=false suppresses the briefing banner but advances the watermark")
-    func pollSuppressesBriefingWhenBriefingNotificationsOff() throws {
+    /// The briefing route off on the Mac consumes new briefings without a
+    /// banner, like decisions — turning it back on never replays them.
+    @Test("a Mac briefing route off suppresses the banner but advances the watermark")
+    func pollSuppressesBriefingWhenRouteOff() throws {
         resetDefaults()
-        UserDefaults.standard.set(false, forKey: NotificationPreferences.briefingKey)
-        defer { UserDefaults.standard.removeObject(forKey: NotificationPreferences.briefingKey) }
-
         let pool = try makePool()
         try pool.write { try TestDatabase.insertBriefing($0) }
 
         let spy = SpyNotifier()
-        let watcher = DigestWatcher(dbPool: pool, notificationService: spy)
+        let routes = TestNotificationRoutes(routes: [.briefingReady: NotificationRoute(mac: false, phone: false)])
+        let watcher = DigestWatcher(dbPool: pool, notificationService: spy, routes: routes.store)
         watcher.poll()
 
         #expect(spy.briefingCalls.isEmpty)
         #expect(UserDefaults.standard.integer(forKey: "lastCheckedBriefingID") > 0)
 
-        UserDefaults.standard.set(true, forKey: NotificationPreferences.briefingKey)
+        routes.route(.briefingReady, mac: true, phone: false)
         watcher.poll()
-        #expect(spy.briefingCalls.isEmpty, "turning the switch back on does not replay the briefing")
+        #expect(spy.briefingCalls.isEmpty, "turning the route back on does not replay the briefing")
     }
 
-    @Test("an unset notifyDailySummary key still sends the briefing banner")
-    func pollNotifiesBriefingWhenKeyUnset() throws {
+    @Test("the default routes send the briefing banner, keyed by the briefing")
+    func pollNotifiesBriefingByDefault() throws {
         resetDefaults()
         let pool = try makePool()
         try pool.write { try TestDatabase.insertBriefing($0) }
 
         let spy = SpyNotifier()
-        let watcher = DigestWatcher(dbPool: pool, notificationService: spy)
+        let watcher = DigestWatcher(dbPool: pool, notificationService: spy, routes: TestNotificationRoutes().store)
         watcher.poll()
 
         #expect(spy.briefingCalls.count == 1)
+        #expect(spy.briefingCalls.first?.briefingID == UserDefaults.standard.integer(forKey: "lastCheckedBriefingID"))
     }
 }
