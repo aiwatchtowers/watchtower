@@ -787,7 +787,13 @@ func chatFeedActionsTx(ctx context.Context, tx *sql.Tx, conv int64, window []cha
 		// A tool failure's error may hold a whole API response; the card
 		// needs its first line's worth (maxLabel), and the Mac reads the row.
 		a.Error, _ = clipText(a.Error, maxLabel)
-		a.ArgsSHA256 = tools.ArgsSHA256(argsJSON)
+		// An edit is approved word for word. One the phone gets clipped carries
+		// no digest, and a card without one offers no Approve (AGENT-07), in a
+		// phone build that does not know the tool too. The Mac hashes the stored
+		// args of the row it reads, never this field.
+		if a.ArgsComplete || a.Tool != tools.ArtifactEditTool {
+			a.ArgsSHA256 = tools.ArgsSHA256(argsJSON)
+		}
 		if reason != "" {
 			a.Reason = &reason
 		}

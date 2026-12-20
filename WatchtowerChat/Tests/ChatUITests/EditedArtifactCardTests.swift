@@ -147,4 +147,39 @@ final class EditedArtifactCardTests: XCTestCase {
         XCTAssertFalse(action("failed").canRetry)
         XCTAssertEqual(AgentActionCard.settledOffer(for: action("failed")), .dismiss)
     }
+
+    /// A refused edit as Go settles it (`db.SettleAgentAction`): failed, its text scrubbed, `dismissed_at` stamped in the
+    /// same write. The card says what to do next and offers no button; it still waits on nobody.
+    func testASettledFailedEditSaysToAskTheChatAgain() {
+        let settled = ChatAgentAction(
+            id: 9, tool: "artifact_edit", argsJSON: #"{"key":"plan","base_version":3,"edit_count":2}"#, status: "failed",
+            error: "artifact plan changed since v3, read v5", dismissedAt: "2026-12-19T09:00:00Z"
+        )
+        let note = AgentActionCard.SettledRow.note("Ask the chat to edit the artifact again.")
+        XCTAssertFalse(settled.awaitsNoRetryDismissal)
+        XCTAssertEqual(AgentActionCard.settledOffer(for: settled), .none)
+        XCTAssertEqual(AgentActionCard.settledRow(for: settled, services: services, offersRetry: true, state: nil), note)
+        XCTAssertEqual(AgentActionCard.settledRow(for: settled, services: ChatApprovalServices(), offersRetry: true, state: nil), note)
+        XCTAssertEqual(AgentActionCard.settledRow(for: action("failed"), services: services, offersRetry: true, state: nil),
+                       .offer(.dismiss), "not settled yet: the note stands beside Dismiss")
+        XCTAssertEqual(AgentActionCard.settledRow(for: action("applied"), services: services, offersRetry: true, state: nil), .none)
+        let route = ChatAgentAction(id: 10, tool: "propose_inbox_route", argsJSON: "{}", status: "failed",
+                                    error: "the menu changed", dismissedAt: "2026-12-19T09:00:00Z")
+        XCTAssertEqual(AgentActionCard.settledRow(for: route, services: services, offersRetry: true, state: nil), .none)
+    }
+
+    /// AGENT-07: a long edit reaches a device clipped and without a digest (the server sends none), so no card that can
+    /// only read the payload offers Approve. The Mac's row keeps its stored args and their own digest.
+    func testAClippedEditIsApprovedOnlyFromItsStoredRow() {
+        let payload = ChatApprovalPayload(id: 9, tool: "artifact_edit", title: "", argsDisplay: "{\"key\": \"pl…",
+                                          argsSHA256: "", status: "pending", argsComplete: false)
+        let clipped = ChatAgentAction(payload: payload)
+        XCTAssertNil(clipped.approveDigest, "no digest, no Approve: an older phone's one rule too")
+        XCTAssertEqual(AgentActionCard.pendingApproval(for: clipped, editsSlack: false), .none)
+        XCTAssertTrue(AgentActionCard.wholeTextCut(clipped), "the card says the proposal is cut")
+        let stored = #"{"key":"plan","base_version":3,"edits":[]}"#
+        let row = ChatAgentAction(id: 9, tool: "artifact_edit", argsJSON: stored, status: "pending").withServerFlags(of: payload)
+        XCTAssertEqual(row.approveDigest, ChatAgentAction.digest(of: stored))
+        XCTAssertEqual(AgentActionCard.pendingApproval(for: row, editsSlack: false), .plain)
+    }
 }
