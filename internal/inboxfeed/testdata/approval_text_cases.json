@@ -1732,5 +1732,41 @@
       "recipe_text": "",
       "diff": []
     }
+  },
+  {
+    "name": "personal_target_delete_with_one_chat",
+    "tool": "delete_personal_target",
+    "args": "{\"reason\": \"cleanup\", \"target_id\": 15, \"children\": [16], \"chats\": 1, \"titles\": {\"15\": \"Old idea\", \"16\": \"Kid\"}}",
+    "result": "",
+    "workbench_names": {},
+    "expect": {
+      "title": "Delete a target",
+      "summary": [
+        "Delete #15 Old idea and its Watchman chat — its 1 sub-target (#16) moves to the top level",
+        "Reason: cleanup"
+      ],
+      "edit_on_mac": false,
+      "disclosure": "",
+      "recipe_text": "",
+      "diff": []
+    }
+  },
+  {
+    "name": "personal_target_delete_with_chats_no_children",
+    "tool": "delete_personal_target",
+    "args": "{\"reason\": \"cleanup\", \"target_id\": 15, \"children\": [], \"chats\": 3, \"titles\": {\"15\": \"Old idea\"}}",
+    "result": "",
+    "workbench_names": {},
+    "expect": {
+      "title": "Delete a target",
+      "summary": [
+        "Delete #15 Old idea and its 3 Watchman chats",
+        "Reason: cleanup"
+      ],
+      "edit_on_mac": false,
+      "disclosure": "",
+      "recipe_text": "",
+      "diff": []
+    }
   }
 ]

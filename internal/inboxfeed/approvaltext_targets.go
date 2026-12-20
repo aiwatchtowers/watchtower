@@ -185,10 +185,16 @@ func sameFieldValue(v, old any) bool {
 	return a == b
 }
 
-// deleteTargetLine: `Delete #15 Old idea — its 2 sub-targets (#16, #17)
-// move to the top level`, from the children NormalizeBound recorded.
+// deleteTargetLine: `Delete #15 Old idea and its 2 Watchman chats — its 2
+// sub-targets (#16, #17) move to the top level`, from the chats and
+// children NormalizeBound recorded.
 func deleteTargetLine(args map[string]any, name func(any) string) string {
 	line := "Delete " + name(args["target_id"])
+	if n, _ := stringValue(args["chats"]); n == "1" {
+		line += " and its Watchman chat"
+	} else if n != "" && n != "0" {
+		line += " and its " + n + " Watchman chats"
+	}
 	children, _ := args["children"].([]any)
 	if len(children) == 0 {
 		return line

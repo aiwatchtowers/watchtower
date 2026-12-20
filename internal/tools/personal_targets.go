@@ -765,28 +765,33 @@ type deletePersonalTargetArgs struct {
 	Reason   string `json:"reason" jsonschema:"one sentence: why, shown to the owner"`
 	TargetID int64  `json:"target_id" jsonschema:"the personal target to delete; its sub-targets move to the top level"`
 	Children any    `json:"children,omitempty" jsonschema:"set by Watchtower; any value sent is replaced"`
+	Chats    any    `json:"chats,omitempty" jsonschema:"set by Watchtower; any value sent is replaced"`
 	Titles   any    `json:"titles,omitempty" jsonschema:"set by Watchtower; any value sent is replaced"`
 	Client   any    `json:"client,omitempty" jsonschema:"set by Watchtower; any value sent is replaced"`
 }
 
 // storedDeletePersonalTarget is the args NormalizeBound stores; Children is
-// the target's direct sub-targets at propose.
+// the target's direct sub-targets at propose, Chats the number of its
+// Watchman chats the delete takes with it (display only: the card says so).
 type storedDeletePersonalTarget struct {
 	Reason   string            `json:"reason"`
 	TargetID int64             `json:"target_id"`
 	Children []int64           `json:"children"`
+	Chats    int               `json:"chats,omitempty"`
 	Titles   map[string]string `json:"titles,omitempty"`
 	Client   string            `json:"client,omitempty"`
 }
 
 // NewDeletePersonalTarget builds delete_personal_target: one personal target
 // deleted, its direct sub-targets moved to the top level (ON DELETE SET
-// NULL), as the Desktop's Delete does.
+// NULL), as the Desktop's Delete does; its Watchman chats go with it, which
+// the card says ("chats").
 func NewDeletePersonalTarget() *Tool {
 	return &Tool{
 		Name: "delete_personal_target",
 		Description: "Propose deleting one target of the owner's personal target list (not a workbench board). " +
-			"Its direct sub-targets move to the top level. Nothing changes until the owner approves.",
+			"Its direct sub-targets move to the top level; its Watchman chats are deleted with it. Nothing changes " +
+			"until the owner approves.",
 		InputSchema: mustSchema[deletePersonalTargetArgs]("delete_personal_target"),
 		Access:      AccessWrite,
 		AlwaysAsk:   true,
@@ -812,6 +817,10 @@ func NewDeletePersonalTarget() *Tool {
 			if err != nil {
 				return nil, err
 			}
+			chats, err := d.TargetWatchmanChatCount(a.TargetID)
+			if err != nil {
+				return nil, err
+			}
 			titles := personalTitles{idKey(a.TargetID): t.Text}
 			for _, c := range children {
 				if err := titles.add(d, c); err != nil {
@@ -819,7 +828,7 @@ func NewDeletePersonalTarget() *Tool {
 				}
 			}
 			return json.Marshal(storedDeletePersonalTarget{Reason: a.Reason, TargetID: a.TargetID,
-				Children: orEmpty(children), Titles: titles, Client: clientName(b)})
+				Children: orEmpty(children), Chats: chats, Titles: titles, Client: clientName(b)})
 		},
 		Execute: executeDeletePersonalTarget,
 	}

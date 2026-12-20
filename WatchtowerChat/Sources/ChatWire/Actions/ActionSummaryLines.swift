@@ -448,9 +448,15 @@ public enum ActionSummaryLines {
         return (ChatAgentAction.stringValue(value) ?? "") == (ChatAgentAction.stringValue(old) ?? "")
     }
 
-    /// `Delete #15 Old idea — its 2 sub-targets (#16, #17) move to the top level`, from the children Go recorded.
+    /// `Delete #15 Old idea and its 2 Watchman chats — its 2 sub-targets (#16, #17) move to the top level`, from the
+    /// chats and children Go recorded.
     private static func deleteTargetLine(_ args: [String: Any], name: (Any?) -> String) -> String {
-        let line = "Delete " + name(args["target_id"])
+        var line = "Delete " + name(args["target_id"])
+        switch ChatAgentAction.stringValue(args["chats"]) ?? "" {
+        case "", "0": break
+        case "1": line += " and its Watchman chat"
+        case let count: line += " and its \(count) Watchman chats"
+        }
         let children = (args["children"] as? [Any] ?? []).map { "#" + (ChatAgentAction.stringValue($0) ?? "") }
         switch children.count {
         case 0: return line

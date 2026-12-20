@@ -159,6 +159,19 @@ func targetChildIDs(q interface {
 	return ids, nil
 }
 
+// TargetWatchmanChatCount is the number of Watchman chats of target id —
+// the chats a delete of the target takes with it (trigger
+// targets_watchman_chat_ad).
+func (db *DB) TargetWatchmanChatCount(id int64) (int, error) {
+	var n int
+	err := db.QueryRow(`SELECT COUNT(*) FROM chat_conversations WHERE context_type = ? AND context_id = CAST(? AS TEXT)`,
+		WatchmanGoalContextType, id).Scan(&n)
+	if err != nil {
+		return 0, fmt.Errorf("counting target %d's Watchman chats: %w", id, err)
+	}
+	return n, nil
+}
+
 // DeleteTargetTx is DeleteTargetChats inside the caller's transaction: it
 // deletes target id (its sub-targets move to the top level, ON DELETE SET
 // NULL), recomputes its parent's progress, and answers the Watchman chats

@@ -572,6 +572,31 @@ func TestCreatePersonalTargets_NoActionIDCreatesPlainRows(t *testing.T) {
 	assert.Equal(t, 4, f.count(t, "targets"))
 }
 
+// Tags and due dates are refused at propose when the card could not show
+// them as they are: a tag with a comma (the card comma-joins tags), an
+// empty or over-long tag, too many tags, a malformed due date.
+func TestPersonalTargets_TagAndDueRefusals(t *testing.T) {
+	f := newPersonalFixture(t)
+	a := f.target(t, "A", "todo", 0)
+	tooMany := make([]string, 21)
+	for i := range tooMany {
+		tooMany[i] = fmt.Sprintf("%q", fmt.Sprintf("t%d", i))
+	}
+	for _, tc := range []struct{ tags, want string }{
+		{`["a, b"]`, "has a comma"},
+		{`[""]`, "tags entry"},
+		{`["` + strings.Repeat("x", 51) + `"]`, "at most 50 characters"},
+		{`[` + strings.Join(tooMany, ",") + `]`, "at most 20 tags"},
+	} {
+		f.refused(t, "update_personal_target", fmt.Sprintf(`{"reason":"r","target_id":%d,"tags":%s}`, a, tc.tags), tc.want)
+		f.refused(t, "create_personal_targets", fmt.Sprintf(`{"reason":"r","items":[{"text":"N","tags":%s}]}`, tc.tags), tc.want)
+	}
+	for _, due := range []string{"tomorrow", "2026-13-01", "2026-12-20T25:00"} {
+		f.refused(t, "update_personal_target", fmt.Sprintf(`{"reason":"r","target_id":%d,"due":%q}`, a, due), "due must be")
+		f.refused(t, "create_personal_targets", fmt.Sprintf(`{"reason":"r","items":[{"text":"N","due":%q}]}`, due), "due must be")
+	}
+}
+
 // An intent is printed whole on the card, so it is capped at propose.
 func TestPersonalTargets_IntentCap(t *testing.T) {
 	f := newPersonalFixture(t)
@@ -634,27 +659,23 @@ func TestPersonalTargets_UpdateFailsWhenMovedSinceProposal(t *testing.T) {
 	assert.Equal(t, c, f.parentOf(t, a), "the owner's move stays")
 }
 
-// Tags and due dates are refused at propose when the card could not show
-// them as they are: a tag with a comma (the card comma-joins tags), an
-// empty or over-long tag, too many tags, a malformed due date.
-func TestPersonalTargets_TagAndDueRefusals(t *testing.T) {
+// A delete records how many Watchman chats it takes with the target (final
+// review m3), so the card can say so; the apply deletes them with it.
+func TestPersonalTargets_DeleteRecordsItsWatchmanChats(t *testing.T) {
 	f := newPersonalFixture(t)
-	a := f.target(t, "A", "todo", 0)
-	tooMany := make([]string, 21)
-	for i := range tooMany {
-		tooMany[i] = fmt.Sprintf("%q", fmt.Sprintf("t%d", i))
+	p := f.target(t, "Old idea", "todo", 0)
+	plain := f.target(t, "Plain", "todo", 0)
+	for range 2 {
+		_, err := f.d.Exec(`INSERT INTO chat_conversations (title, context_type, context_id, created_at, updated_at) VALUES ('', ?, ?, 1, 1)`,
+			db.WatchmanGoalContextType, fmt.Sprint(p))
+		require.NoError(t, err)
 	}
-	for _, tc := range []struct{ tags, want string }{
-		{`["a, b"]`, "has a comma"},
-		{`[""]`, "tags entry"},
-		{`["` + strings.Repeat("x", 51) + `"]`, "at most 50 characters"},
-		{`[` + strings.Join(tooMany, ",") + `]`, "at most 20 tags"},
-	} {
-		f.refused(t, "update_personal_target", fmt.Sprintf(`{"reason":"r","target_id":%d,"tags":%s}`, a, tc.tags), tc.want)
-		f.refused(t, "create_personal_targets", fmt.Sprintf(`{"reason":"r","items":[{"text":"N","tags":%s}]}`, tc.tags), tc.want)
-	}
-	for _, due := range []string{"tomorrow", "2026-13-01", "2026-12-20T25:00"} {
-		f.refused(t, "update_personal_target", fmt.Sprintf(`{"reason":"r","target_id":%d,"due":%q}`, a, due), "due must be")
-		f.refused(t, "create_personal_targets", fmt.Sprintf(`{"reason":"r","items":[{"text":"N","due":%q}]}`, due), "due must be")
-	}
+	id := f.propose(t, "delete_personal_target", fmt.Sprintf(`{"reason":"r","target_id":%d,"chats":0}`, p))
+	assert.Equal(t, float64(2), f.storedArgs(t, id)["chats"], "Watchtower's count, not the agent's")
+	assert.NotContains(t, f.storedArgs(t, f.propose(t, "delete_personal_target", fmt.Sprintf(`{"reason":"r","target_id":%d}`, plain))), "chats")
+
+	require.Equal(t, "applied", f.approveApply(t, id).Status)
+	var left int
+	require.NoError(t, f.d.QueryRow(`SELECT COUNT(*) FROM chat_conversations WHERE context_type = ?`, db.WatchmanGoalContextType).Scan(&left))
+	assert.Zero(t, left, "the chats went with the target")
 }
