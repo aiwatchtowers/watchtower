@@ -13,12 +13,16 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
 
+	"watchtower/internal/agentbrowser"
+	"watchtower/internal/aiconsent"
+	"watchtower/internal/chatdir"
 	"watchtower/internal/claude"
 	"watchtower/internal/fsutil"
 	"watchtower/internal/logredact"
@@ -68,7 +72,10 @@ type ClaudeOptions struct {
 	// Notice, when set, is the first text of the session's first turn (a
 	// machine without the file sandbox: ai.SandboxlessNotice).
 	Notice string
-	Env    []string // extra environment (tests)
+	// ConversationID is the chat's row id, handed to the child as
+	// agentbrowser.ChatEnv; 0 = none.
+	ConversationID int64
+	Env            []string // extra environment (tests)
 	// Replay renders the history before turnID (BuildReplaySteps output; ""
 	// when there is none). The first turn of every child is prefixed with it:
 	// no Claude session is stored (--no-session-persistence, #604 G11), so a
@@ -405,13 +412,21 @@ func claudeArgs(o ClaudeOptions, promptFile, mcpFile string) []string {
 // ClaudeOptions.Env (a later entry of a key wins), all without any of
 // claude.GatedChildEnvDrop (CDPATH, GREP_OPTIONS, MAGIC, POSIXLY_CORRECT),
 // so a leading cd and the programs after it run as the Bash gate read them,
-// and with GIT_OPTIONAL_LOCKS=0 last (git never refreshes .git/index).
+// and with GIT_OPTIONAL_LOCKS=0 (git never refreshes .git/index). Last comes
+// the chat's own agentbrowser.ChatEnv, which names it to the CLI verbs it
+// runs ("watchtower browser …"): an inherited one is dropped, and so is a
+// terminal session's id, which those verbs would act as (#3215).
 func claudeEnv(o ClaudeOptions) []string {
 	env := append(os.Environ(), providers.ChildAPIKeyEnv("claude")...)
 	env = append(env, "PATH="+claude.AbsolutePATH(claude.RichPATH()), claude.KeepStartFolderEnv)
 	env = append(env, claudeAIEnv(o.ClaudeAI)...)
-	env = claude.WithoutEnv(append(env, o.Env...), slices.Concat(claude.GatedChildEnvDrop, []string{"GIT_OPTIONAL_LOCKS"}))
-	return append(env, claude.GitNoOptionalLocksEnv)
+	env = claude.WithoutEnv(append(env, o.Env...), slices.Concat(claude.GatedChildEnvDrop,
+		[]string{"GIT_OPTIONAL_LOCKS", agentbrowser.ChatEnv, aiconsent.TerminalSessionEnv}))
+	env = append(env, claude.GitNoOptionalLocksEnv)
+	if o.ConversationID > 0 {
+		env = append(env, agentbrowser.ChatEnv+"="+strconv.FormatInt(o.ConversationID, 10))
+	}
+	return env
 }
 
 // Start spawns the warm process.
@@ -1345,16 +1360,7 @@ func (e *WorkDirError) Error() string {
 // since the session started). Unlike a *WorkDirError it is never Watchtower's
 // to delete: the owner restores access or reopens the chat. The session maps
 // it to "workbench_folder_unavailable" (retryable once access is back).
-type WorkbenchFolderError struct {
-	Dir string
-	Err error
-}
-
-func (e *WorkbenchFolderError) Error() string {
-	return fmt.Sprintf("The workbench folder %s is unavailable (%v): restore access to it, or reopen the chat.", e.Dir, e.Err)
-}
-
-func (e *WorkbenchFolderError) Unwrap() error { return e.Err }
+type WorkbenchFolderError = chatdir.FolderError
 
 // workDirErrorEvent maps a *WorkDirError or a *WorkbenchFolderError to the
 // protocol error event.

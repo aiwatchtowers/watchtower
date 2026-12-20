@@ -218,6 +218,11 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(ReviewQuestionsShotFixtures.shots)
     }
 
+    /// The agent browser's panel, strip and switches (#3215, mockups webkit-agent-browser).
+    func testAgentBrowserShotsRender() throws {
+        try renderShots(AgentBrowserShotFixtures.shots)
+    }
+
     func testDatabaseKeyShotsRender() throws {
         try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("launch-database-key-") })
     }

@@ -13,6 +13,8 @@ extension AgentActionCard {
         /// A Slack send the owner can edit: Approve & send once a workspace is chosen and the text is sendable.
         case slack(SlackSendProposal)
         case plain
+        /// A browser card: its own buttons, each with an answer (`browserButtons`).
+        case browser
         /// No Approve: an unreadable Confluence edit (F7), a card with no digest to pin (AGENT-07), or a Watchman
         /// proposal cut on its way here (`watchmanCut`).
         case none
@@ -38,6 +40,7 @@ extension AgentActionCard {
 
     public static func pendingApproval(for action: ChatAgentAction, editsSlack: Bool) -> PendingApproval {
         if action.tool == ConnectorCallProposal.tool { return .session }
+        if action.isBrowserCard { return .browser }
         // AGENT-07: an approve pins the digest of the args the owner saw. A card with none (a payload from a daemon
         // that sends no digest) offers no Approve rather than hash its display text.
         guard action.approveDigest != nil, !watchmanCut(action) else { return .none }
@@ -222,6 +225,8 @@ extension AgentActionCard {
                     if availability != .hidden {
                         if action.tool == BuiltinCallProposal.tool {
                             builtinButtonRow(builtin)
+                        } else if action.isBrowserCard {
+                            browserButtonRow(BrowserCardProposal(action: action))
                         } else {
                             pendingButtons(connector: connector)
                         }
@@ -284,6 +289,8 @@ extension AgentActionCard {
                 services.decide(action, .approve(patch: nil))
             }
             .accessibilityIdentifier("chat.approval.approve")
+        case .browser:
+            EmptyView() // drawn by `browserButtonRow`
         case .none:
             if Self.watchmanCut(action) { approveNoteText(hostText.proposalCut) }
         }

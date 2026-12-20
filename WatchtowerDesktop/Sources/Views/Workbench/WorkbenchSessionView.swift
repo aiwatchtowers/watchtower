@@ -21,7 +21,7 @@ struct WorkbenchSessionView: View {
             let waiting = vm.asks.stack(projectID: projectID).asks.filter { $0.sessionID == sessionID }
             let notices = vm.asks.quickNotices(projectID: projectID).filter { $0.ask.sessionID == sessionID }
             let closedList = vm.asks.drawerClosedList(projectID: projectID).flatMap { $0.sessionID == sessionID ? $0 : nil }
-            OwnerAskDrawerHost(vm: vm, ask: drawerAsk, closedList: closedList) {
+            OwnerAskDrawerHost(vm: vm, ask: drawerAsk, closedList: closedList, browser: vm.browserPanel(sessionID, projectID: projectID)) {
                 VStack(spacing: 0) {
                     if drawerAsk == nil, closedList == nil, !waiting.isEmpty || !notices.isEmpty {
                         OwnerAskBanner(asks: waiting, notices: notices, vm: vm)
@@ -552,6 +552,12 @@ enum TerminalHostAttachment {
         } else if keptOff {
             container.cancelFocus()
         }
+    }
+
+    /// The terminal of `window` gives up the keyboard when it has it; a field keeps its caret.
+    @MainActor
+    static func releaseKeyboard(in window: NSWindow?) {
+        if terminalHasFocus(in: window) { window?.makeFirstResponder(nil) }
     }
 
     /// Whether the keyboard is in a session's terminal (a view inside a

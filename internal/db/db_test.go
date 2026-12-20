@@ -193,7 +193,7 @@ func TestAllTablesExist(t *testing.T) {
 		"watchman_workbenches", "watchman_precedents", "watchman_cursors", "watchman_profile", "watchman_backtests", "watchman_backtest_rows", "watchman_skipped_keys", "watchman_arming", "watchman_items", "watchman_gaps", "watchman_extra_limits", "watchman_instructions", "watchman_stalls", "watchman_relevance", "watchman_starts", "watchman_project_settings",
 		"watchman_goals", "watchman_criteria", "watchman_criterion_events", "watchman_takebacks", "watchman_cleared_goals",
 		"orchestrator_now", "orchestrator_undo", "orchestrator_turns", "orchestrator_answers",
-		"browser_grants", "browser_sign_ins", "browser_logins", "browser_audit",
+		"browser_grants", "browser_sign_ins", "browser_logins", "browser_audit", "agent_browser_settings",
 		"ext_sources", "ext_documents", "ext_comments", "ext_users",
 		"doc_links", "ext_link_state",
 		"chat_conversations", "chat_messages", "chat_turn_steps", "chat_attachments",

@@ -910,6 +910,11 @@ func externalToolToken(server, tool string) string {
 
 var nonToolNameChars = regexp.MustCompile(`[^A-Za-z0-9_-]`)
 
+// toolTimeout is how long Claude Code lets one call of the watchtower server
+// run. browser_request holds a chat's card open for chat.GateApprovalTimeout,
+// so it must be the longer one (cmd's TestChatMCPConfig_OutlivesTheOwnersCard).
+const toolTimeout = 20 * time.Minute
+
 // ChatMCPConfig renders the chat's mcp-config JSON: the watchtower server
 // (this binary as `mcp --db-path <db>` plus mcpArgs) and every external
 // server. Shared by the one-shot client and the warm `ai session` backend.
@@ -924,6 +929,7 @@ func chatMCPConfig(dbPath string, mcpArgs []string, env map[string]string, ext [
 	watchtower := map[string]any{
 		"command": watchtowerBinary(),
 		"args":    args,
+		"timeout": toolTimeout.Milliseconds(),
 	}
 	if len(env) > 0 {
 		watchtower["env"] = env
