@@ -185,6 +185,23 @@ func TestInboxAct_ApproveAllArgsChangedFailsThatRowOnly(t *testing.T) {
 	if got := r.statuses(t, 1, 2); strings.Join(got, ",") != "pending,applied" {
 		t.Errorf("rows %v, want #1 pending (args changed), #2 applied", got)
 	}
+	// The row's own words, never the whole call's "Couldn't approve them all: ".
+	if res.Results[0].ID != 1 || res.Results[0].Error != "This proposal changed on the Mac — look again before approving." {
+		t.Errorf("row #1 error %q", res.Results[0].Error)
+	}
+}
+
+// TestInboxAct_ApproveAllRowErrorIsTheRowsOwnWords: a row decided under the
+// press (rejected meanwhile) reads its reason as a sentence of its own; a
+// fault reads only FaultSentence's reason, its raw error in the log.
+func TestInboxAct_ApproveAllRowErrorIsTheRowsOwnWords(t *testing.T) {
+	a := actor{req: api.ActRequest{Verb: api.ActApproval, Params: api.ActParams{ApprovalVerb: api.ApprovalApproveAll}}}
+	if got := a.rowError(1, a.refuse(api.CodeChanged, "")); got != "This card changed — look again." {
+		t.Errorf("refusal %q", got)
+	}
+	if got := a.rowError(1, errors.New("disk I/O error: /secret/path")); got != "Something went wrong on the Mac — try again." {
+		t.Errorf("fault %q, want the generic reason without the raw error", got)
+	}
 }
 
 // TestInboxAct_ApproveAllRefusals: ids of two agents, a row of no group, a

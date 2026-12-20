@@ -2,10 +2,10 @@ import Foundation
 import WatchtowerInterface
 
 /// An Approve all's outcome as its group's header shows it, with the
-/// proposals the press sent.
+/// group's cards at the press.
 package struct ApproveAllShown: Equatable, Sendable {
     package let outcome: InboxApprovalGroupHeader.Outcome
-    package let sent: Set<Int64>
+    package let seen: Set<Int64>
 }
 
 /// Approve all per agent group (`InboxApprovalGroupHeader.key`): the presses
@@ -48,8 +48,10 @@ extension ActionStripViewModel {
         let outcome = await towerWrites.approveAll(target: "a\(first.id)", items: items)
         approveAllState.running.remove(header.key)
         if case let .answered(result) = outcome {
+            // Every card of the group at the press (a failed one it did not
+            // send included): only a proposal newer than the press voids the line.
             approveAllState.shown[header.key] = ApproveAllShown(
-                outcome: InboxApprovalGroupHeader.Outcome(result), sent: Set(items.map(\.id)))
+                outcome: InboxApprovalGroupHeader.Outcome(result), seen: Set(header.members.map(\.id)))
         }
         await refresh()
         // After the read: `refresh` clears the Inbox's line on entry.
@@ -57,10 +59,10 @@ extension ActionStripViewModel {
     }
 
     /// An outcome stays until a feed read shows its group gone or holding a
-    /// proposal the press did not send (`InboxApprovalGroupHeader.outcomeHolds`).
+    /// proposal newer than the press (`InboxApprovalGroupHeader.outcomeHolds`).
     func dropSettledApproveAll(_ feed: Feed) {
         for (key, shown) in approveAllState.shown
-        where !InboxApprovalGroupHeader.outcomeHolds(key: key, sent: shown.sent, feed: feed) {
+        where !InboxApprovalGroupHeader.outcomeHolds(key: key, seen: shown.seen, feed: feed) {
             approveAllState.shown[key] = nil
         }
     }

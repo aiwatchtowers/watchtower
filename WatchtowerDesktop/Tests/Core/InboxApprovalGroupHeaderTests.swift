@@ -78,11 +78,11 @@ final class InboxApprovalGroupHeaderTests: XCTestCase {
     /// The outcome holds while its group is what the press left; it goes
     /// once the group is gone or holds a proposal the press did not send.
     func testTheOutcomeHoldsUntilTheGroupChanges() {
-        let sent: Set<Int64> = [1, 2, 3]
+        let seen: Set<Int64> = [1, 2, 3]
         XCTAssertTrue(InboxApprovalGroupHeader.outcomeHolds(
-            key: "conn-a", sent: sent, feed: feed([card(2, group: "conn-a", status: "failed")])))
-        XCTAssertFalse(InboxApprovalGroupHeader.outcomeHolds(key: "conn-a", sent: sent, feed: feed([])))
+            key: "conn-a", seen: seen, feed: feed([card(2, group: "conn-a", status: "failed")])))
+        XCTAssertFalse(InboxApprovalGroupHeader.outcomeHolds(key: "conn-a", seen: seen, feed: feed([])))
         XCTAssertFalse(InboxApprovalGroupHeader.outcomeHolds(
-            key: "conn-a", sent: sent, feed: feed([card(2, group: "conn-a", status: "failed"), card(9, group: "conn-a")])))
+            key: "conn-a", seen: seen, feed: feed([card(2, group: "conn-a", status: "failed"), card(9, group: "conn-a")])))
     }
 }

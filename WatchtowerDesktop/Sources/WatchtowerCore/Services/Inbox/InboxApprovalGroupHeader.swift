@@ -96,13 +96,15 @@ package struct InboxApprovalGroupHeader: Equatable, Sendable {
         return members.isEmpty ? nil : Self(key: key, client: client, members: members)
     }
 
-    /// Whether an Approve all that sent `sent` still speaks for group `key`
-    /// in `feed`: the group is there and holds no proposal the press did not
-    /// send. Gone (every proposal settled) or grown (a newer proposal of the
-    /// agent), its "N applied, M failed" is about another group than the one shown.
-    package static func outcomeHolds(key: String, sent: Set<Int64>, feed: Feed) -> Bool {
+    /// Whether an Approve all pressed while group `key` held the cards
+    /// `seen` (the pending ones it sent and any failed one it did not) still
+    /// speaks for the group in `feed`: the group is there and holds no
+    /// proposal newer than the press. Gone (every proposal settled) or grown
+    /// (a newer proposal of the agent), its "N applied, M failed" is about
+    /// another group than the one shown.
+    package static func outcomeHolds(key: String, seen: Set<Int64>, feed: Feed) -> Bool {
         let ids = Set(feed.cards.compactMap { $0.approvalGroup?.key == key ? actionID(of: $0) : nil })
-        return !ids.isEmpty && ids.isSubset(of: sent)
+        return !ids.isEmpty && ids.isSubset(of: seen)
     }
 
     /// A proposal card's `agent_actions` id: the recipe's card names it in

@@ -5,8 +5,11 @@ import (
 	"errors"
 	"log"
 	"sort"
+	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"watchtower/internal/db"
 	"watchtower/internal/tools"
@@ -56,7 +59,7 @@ func (a actor) approveAll(ctx context.Context, reg *tools.Registry, target int64
 		_, res, run, err := a.decideApprove(ctx, regs[i], row.ID, items[row.ID], nil, false)
 		switch {
 		case err != nil:
-			results[i].Status, results[i].Error = statusFailed, refusalText(err)
+			results[i].Status, results[i].Error = statusFailed, a.rowError(row.ID, err)
 		case run:
 			results[i].Status = statusApplying
 			toRun = append(toRun, i)
@@ -121,15 +124,26 @@ func (a actor) approveAllRows(target int64) (map[int64]string, []*db.AgentAction
 	return digests, rows, nil
 }
 
-// refusalText is a decision's refusal as a row's error: its sentence, or
-// the fault's own text.
-func refusalText(err error) string {
+// rowError is a decision's refusal or fault as that row's error, in the
+// row's own words, not the whole call's: a refusal's sentence without its
+// "Couldn't approve them all: " lead (args_changed is its own sentence), a
+// fault only its reason (FaultSentence's; the error itself goes to the log).
+func (a actor) rowError(id int64, err error) string {
 	var r *tower.RefusalError
-	if errors.As(err, &r) {
-		return r.Sentence
+	if !errors.As(err, &r) {
+		log.Printf("inbox.act: approve all: deciding action %d: %v", id, err)
+		r = &tower.RefusalError{Sentence: FaultSentence("inbox.act", faultOf(a.req, err))}
 	}
-	log.Printf("inbox.act: approve all: deciding a row: %v", err)
-	return err.Error()
+	return upperFirst(strings.TrimPrefix(r.Sentence, "Couldn't "+phrase(a.req)+": "))
+}
+
+// upperFirst capitalises a reason that now starts its own sentence.
+func upperFirst(s string) string {
+	r, size := utf8.DecodeRuneInString(s)
+	if r == utf8.RuneError {
+		return s
+	}
+	return string(unicode.ToUpper(r)) + s[size:]
 }
 
 // applyAll applies the decided rows toRun (indexes into results) one after
@@ -137,7 +151,10 @@ func refusalText(err error) string {
 // transaction. Over the hub one Background run applies them and the call
 // answers them applying; over the socket the call waits for the whole pass
 // up to ApproveWaitCap once, then answers the rows not done yet applying
-// while the pass goes on (each outcome on its row for the next feed).
+// while the pass goes on (each outcome on its row for the next feed). Such an
+// answer's counts are of the rows done by the cap and stay as they are: the
+// Mac's header keeps "N applied, M failed" from it while the rest finish
+// (accepted for v1; the cards themselves show each row's state).
 func (a actor) applyAll(ctx context.Context, regs []*tools.Registry, results []api.ApproveAllResult,
 	toRun []int, hub bool) []api.ApproveAllResult {
 	if len(toRun) == 0 {
