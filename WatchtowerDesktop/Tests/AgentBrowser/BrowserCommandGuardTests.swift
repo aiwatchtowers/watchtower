@@ -180,6 +180,7 @@ final class BrowserCommandGuardTests: XCTestCase {
         browser.host.commands.beforeInput = { boundary.load(url, for: .owner) }
         let answer = try await browser.act("o1")
         try await assertNoSecret(answer, browser)
+        XCTAssertTrue(answer.error?.message.hasPrefix("the action is done; the browser now shows a sign-in page") ?? false, answer.line)
     }
 
     func testOpenThatEndsOnASigninPageTellsNothingOfIt() async throws {

@@ -394,7 +394,77 @@ final class BrowserCommandTests: XCTestCase {
         let three = try XCTUnwrap(outline.firstMatch(of: #/link "Three" \[(o\d+)\]/#)?.1, outline)
         let away = try await browser.act(String(three))
         XCTAssertEqual(away.error?.code, .outsideGrant)
+        assertActed(away)
         browser.assertNotContacted()
+        // This one finds the blocked page and never acts.
+        let never = try await browser.act("o1")
+        XCTAssertEqual(never.error?.code, .outsideGrant)
+        XCTAssertFalse(never.error?.message.contains("done") ?? true, never.line)
+    }
+
+    /// An error of an `act` that did its work says so first: to repeat it could do it twice.
+    private func assertActed(_ answer: CommandAnswer, line: UInt = #line) {
+        XCTAssertTrue(answer.error?.message.hasPrefix("the action is done; ") ?? false, answer.line, line: line)
+    }
+
+    /// A link, as WebKit's rules refuse a script's `window.open` before the app is asked.
+    func testActWhoseWindowIsRefusedSaysItActed() async throws {
+        let browser = try await fixture(window: true)
+        try await browser.open(html: "<a target=_blank href='http://off.example.net/pay'>Pay</a>")
+        _ = try await browser.read()
+        let answer = try await browser.act("o1")
+        XCTAssertEqual(answer.error?.code, .outsideGrant, answer.line)
+        assertActed(answer)
+        browser.assertNotContacted("off.example.net")
+    }
+
+    /// The page dies of the click, or of the last key: loaded again, it looks as if nothing was done.
+    func testActWhosePageCrashesSaysItActed() async throws {
+        let steps: [(String, String?)] = [("click", nil), ("press", "a"), ("type", "a")]
+        for (action, text) in steps {
+            let browser = try await fixture(window: true)
+            try await browser.open(html: "<input onclick=\"document.title = 'click'\" onkeyup=\"document.title = 'key'\">")
+            _ = try await browser.read()
+            let call = Task { try await browser.act("o1", action, text) }
+            await eventually("the \(action) is there") { browser.view.title == (text == nil ? "click" : "key") }
+            browser.view.perform(BrowserBoundary.endPage)
+            let answer = try await call.value
+            XCTAssertEqual(answer.error?.code, .crashed, answer.line)
+            assertActed(answer)
+        }
+    }
+
+    /// Not all of the text went out, so the action is not done, and not undone either.
+    func testTypingCutOffByACrashSaysHowFarItCame() async throws {
+        let browser = try await fixture(window: true)
+        try await browser.open(html: "<input>")
+        _ = try await browser.read()
+        var events = 0
+        browser.host.commands.beforeInput = {
+            events += 1
+            // After the click and five keys.
+            if events == 7 { browser.view.perform(BrowserBoundary.endPage) }
+        }
+        let answer = try await browser.act("o1", "type", String(repeating: "a", count: 40))
+        XCTAssertEqual(answer.error?.code, .crashed, answer.line)
+        XCTAssertTrue(answer.error?.message.hasPrefix("at least 5 of 40 characters were typed; ") ?? false, answer.line)
+    }
+
+    /// The page the click led to leaves the grant while its blocked hosts are looked for.
+    func testActIsRefusedWhenThePageLeavesTheGrantMeanwhile() async throws {
+        try WindowServerTestGate.skipIfAbsent()
+        let browser = try await fixture()
+        try await browser.holdLook("if (location.pathname === '/two') location.href = 'http://off.example.net/secret'")
+        windows.append(browser.window())
+        browser.proxy.serve("allowed.example.com/two", .html("<title>Two</title>"))
+        try await browser.open("links")
+        _ = try await browser.read()
+        let answer = try await browser.act("o2")
+        XCTAssertEqual(answer.error?.code, .outsideGrant, answer.line)
+        XCTAssertTrue(answer.error?.message.contains("off.example.net") ?? false, answer.line)
+        assertActed(answer)
+        XCTAssertTrue(browser.proxy.contacted("/two"))
+        browser.assertNotContacted("off.example.net")
     }
 
     /// An `act` that leads to a page names the hosts it may not load from, as `open` does.

@@ -87,6 +87,19 @@ extension BoundaryFixture {
         return try await command("act", args)
     }
 
+    /// A new browser whose look for blocked hosts does `first` and then never ends.
+    func holdLook(_ first: String) async throws {
+        let (begin, resource) = ("const sources = () => {", BrowserScripts.resource)
+        defer { BrowserScripts.resource = resource }
+        XCTAssertTrue(try XCTUnwrap(resource("BrowserOutline")).contains(begin))
+        BrowserScripts.resource = {
+            resource($0)?.replacingOccurrences(
+                of: begin, with: "const sources = async () => { \(first); await new Promise(done => { globalThis.heldLook = done; });"
+            )
+        }
+        try await install([Self.allowed])
+    }
+
     /// An eval that runs `first`, then waits in the page until `endScript`.
     func waitingScript(_ first: String = "", line: UInt = #line) async -> Task<CommandAnswer, Error> {
         if view.title == "started" {

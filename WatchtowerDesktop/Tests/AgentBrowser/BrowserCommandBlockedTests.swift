@@ -23,15 +23,7 @@ final class BrowserCommandBlockedTests: XCTestCase {
     /// A browser whose look at the page does `first` and then never ends.
     private func held(_ first: String = "") async throws -> BoundaryFixture {
         let browser = try await fixture()
-        let (begin, resource) = ("const sources = () => {", BrowserScripts.resource)
-        defer { BrowserScripts.resource = resource }
-        XCTAssertTrue(try XCTUnwrap(resource("BrowserOutline")).contains(begin))
-        BrowserScripts.resource = {
-            resource($0)?.replacingOccurrences(
-                of: begin, with: "const sources = async () => { \(first); await new Promise(done => { globalThis.heldLook = done; });"
-            )
-        }
-        try await browser.install([BoundaryFixture.allowed])
+        try await browser.holdLook(first)
         return browser
     }
 

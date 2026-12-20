@@ -529,6 +529,15 @@ final class BrowserCommands: BrowserCommandHandler {
         if run.boundary.loads.committed == page {
             run.instance.facts.didAct("\(args.action.rawValue) \(args.ref)", at: point, in: view.bounds.size)
         }
+        do {
+            return try await rest(settle, mayMove: mayMove, from: page, at: point, run)
+        } catch let failure as Failure {
+            throw Self.acted(failure)
+        }
+    }
+
+    /// After the click or the key: what came of it.
+    private func rest(_ settle: BrowserSettle, mayMove: Bool, from page: Int, at point: CGPoint, _ run: BrowserRun) async throws -> Answer {
         let changed = try await settle.rest(mayMove: mayMove)
         try checkActed(run)
         if let refused = settle.refusedWindow { throw outside(refused) }
@@ -544,9 +553,16 @@ final class BrowserCommands: BrowserCommandHandler {
 
     private func checkActed(_ run: BrowserRun) throws {
         if run.boundary.blockedURL == nil, run.boundary.shown != nil, !run.isOnGrantedPage {
-            throw Failure(.outsideGrant, "the action is done; the browser now shows a sign-in page, which is the owner's")
+            throw Failure(.outsideGrant, "the browser now shows a sign-in page, which is the owner's")
         }
         try checkPage(run)
+    }
+
+    /// The page that is left, blocked or loaded again, looks as if nothing was done: an
+    /// agent that is not told could send a form twice.
+    private static func acted(_ failure: Failure) -> Failure {
+        guard [.outsideGrant, .crashed].contains(failure.code) else { return failure }
+        return Failure(failure.code, "the action is done; \(failure.message)")
     }
 
     /// Asked right before each event, with nothing to wait for in between: an event
@@ -627,6 +643,10 @@ final class BrowserCommands: BrowserCommandHandler {
         } catch {
             // Anything but a refusal of the command's own is a page that left.
             let code = (error as? Failure)?.code ?? .badArgs
+            if code == .crashed, typing.sent > 0, let failure = error as? Failure {
+                if typing.sent == keys.count { throw Self.acted(failure) }
+                throw Failure(.crashed, "at least \(typing.arrived) of \(keys.count) characters were typed; \(failure.message)")
+            }
             guard typing.sent > 0, code == .badArgs || code == .timeout else { throw error }
             let typed = "\(typing.arrived) of \(keys.count) characters were typed"
             if code == .timeout { throw Failure(.timeout, "the time was up; at least \(typed)") }

@@ -115,7 +115,8 @@ The skill `watchtower-browser` (`devpack.BrowserSkillName`) and the allow line `
 | an open sign-in | Stop, the switch, the session or chat gone, Watchtower restarted | its ask is withdrawn, or its card closed, in the transaction that ends the grant; a failed write leaves both and is tried again; an answer already given stays | `BrowserHostSweepTests` |
 | a verb | the audit row cannot be written | the call does not run | `TestBrowserAudit_NoRowNoCall` |
 | `open`, `act` | the page is busy or goes on within the grant while its blocked hosts are looked for, or the command's time is nearly up | the answer stays a success without the `Blocked` line; the look has 1 s at most and leaves 1 s of the budget | `testOpenDoesNotFailWhenThePageIsBusy`, `testOpenDoesNotFailWhenThePageLeavesMeanwhile`, `testOpenWithLittleTimeLeftAnswersInTime` |
-| `open`, `act` | the page leaves the grant, crashes or closes during that look | the error it gives a moment earlier (`outside_grant`, `crashed`, `closed`) | `testOpenIsRefusedWhenThePageLeavesTheGrantMeanwhile`, `testOpenEndsWhenTheBrowserClosesMeanwhile` |
+| `open`, `act` | the page leaves the grant, crashes or closes during that look | the error it gives a moment earlier (`outside_grant`, `crashed`, `closed`) | `testOpenIsRefusedWhenThePageLeavesTheGrantMeanwhile`, `testActIsRefusedWhenThePageLeavesTheGrantMeanwhile`, `testOpenEndsWhenTheBrowserClosesMeanwhile` |
+| `act` | the click or the keys went out, then the page is blocked, opens a refused window, ends on a sign-in page or crashes | `outside_grant` or `crashed`, and the message starts "the action is done; ", so the agent does not submit a form twice; a text cut off by a crash says how many characters were typed; an `act` that never acted says neither | `testClickFollowsALink`, `testActWhoseWindowIsRefusedSaysItActed`, `testActWhosePageCrashesSaysItActed`, `testTypingCutOffByACrashSaysHowFarItCame`, `testActThatEndsOnASigninPageTellsNothingOfIt` |
 | `open`, `act` | the app or the command line is older than the other | no `Blocked` line; everything else as before | `TestBrowserBlockedHosts` |
 | `log` | unknown session | succeeds and prints "no browser calls recorded for session N"; only a missing `--session`/`--chat` is an error | `TestBrowserLogUnknownSession` |
 | `enable` / `disable` | under an agent | refused | `TestBrowserEnableRefusedUnderAnAgent`, `TestBrowserDisableRefusedUnderAnAgent` |
@@ -142,6 +143,7 @@ Every call of a known verb has one `browser_audit` row, no content. A call refus
 - Not on the phone. No Safari import. No MDM key forbids it.
 - The browser names itself as Safari does (`BrowserLockdown.userAgentSuffix`), for page compatibility only. A site that refuses embedded browsers stays refused; nothing works around it.
 - No HTTP authentication (basic, digest): nothing answers the challenge, so the site shows its 401 page.
+- A script's `window.open` to a host outside the grant is refused by WebKit's content rules before the app is asked, so `act` answers a success that does not name it; a refused `target=_blank` link is told as `outside_grant`.
 - Only the default ports (80 for http, 443 for https); `example.com:8443` is blocked.
 - A frame loads only `http(s)` pages of the grant and `about:blank`: `data:`, `blob:` and `about:srcdoc` frames stay empty.
 - A page's `confirm` is always answered no and its `prompt` gets no text, also while the owner has the wheel; `beforeunload` never holds a page.
