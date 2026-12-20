@@ -462,7 +462,7 @@ mobile-testflight-upload: asc-key-check
 		if [ "$(MOBILE_OUT)" = "$(APPSTORE_OUT)" ]; then maker="make mobile-appstore APPSTORE_ARCHIVE_ONLY=1"; else maker="make mobile-testflight TESTFLIGHT_ARCHIVE_ONLY=1 MOBILE_OUT=$(MOBILE_OUT)"; fi; \
 		echo "error: no archive at $(MOBILE_ARCHIVE); $$maker makes one"; exit 1; \
 	fi
-	@if [ "$(MOBILE_OUT)" = "$(APPSTORE_OUT)" ]; then \
+	@if [ -d "$(APPSTORE_OUT)" ] && [ "$$(cd "$(MOBILE_OUT)" && pwd -P)" = "$$(cd "$(APPSTORE_OUT)" && pwd -P)" ]; then \
 		want=$$(bash scripts/relay-origin.sh appstore "$(RELAY_APPSTORE_ORIGIN_FILE)" "$(RELAY_TESTFLIGHT_ORIGIN_FILE)") || exit 1; \
 		have=$$(/usr/libexec/PlistBuddy -c 'Print :WTRelayOrigin' "$(MOBILE_ARCHIVE)"/Products/Applications/*.app/Info.plist) || exit 1; \
 		if [ "$$have" != "$$want" ]; then \

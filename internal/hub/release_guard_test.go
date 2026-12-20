@@ -368,7 +368,7 @@ func TestRelayOriginScriptValidates(t *testing.T) {
 			}
 		}
 		for _, bad := range []string{"", "http://relay.example.com", "https://relay.example.com/", "https://relay.example.com/v1",
-			"https://relay.example.com?x=1", "https://a.example.com\nhttps://b.example.com", "relay.example.com", "https://"} {
+			"https://relay.example.com?x=1", "https://a.example.com\nhttps://b.example.com", "relay.example.com", "https://", "https://relay.example.com:0", "https://relay.example.com:65536"} {
 			if got, err := run(str(bad)); err == nil {
 				t.Errorf("%s %q: accepted as %q, want a failure", build, bad, got)
 			}

@@ -50,7 +50,10 @@ read_origin() {
 	local f="$1" o lines host='[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?'
 	o="$(sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' "$f" | grep -v '^$' || true)"
 	lines="$(printf '%s' "$o" | grep -c '' || true)"
-	if [ "$lines" != "1" ] || ! printf '%s\n' "$o" | grep -Eqx "https://${host}(:[0-9]{1,5})?"; then
+	local port=443
+	case "$o" in https://*:*) port="${o##*:}" ;; esac
+	if [ "$lines" != "1" ] || ! printf '%s\n' "$o" | grep -Eqx "https://${host}(:[0-9]{1,5})?" ||
+		[ "$((10#$port))" -lt 1 ] || [ "$((10#$port))" -gt 65535 ]; then
 		{
 			echo "error: $f must hold one origin, https://host or https://host:port, with no path,"
 			echo "  query or trailing slash (for example https://relay.example.com)."
