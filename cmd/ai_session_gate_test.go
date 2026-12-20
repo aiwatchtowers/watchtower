@@ -142,6 +142,7 @@ func TestClaudeSessionOptions_ClaudeAIModeWiring(t *testing.T) {
 
 	opts := withClaudeAI(claudeSessionOptions(w, ext), w, ext, sink)
 
+	assert.Equal(t, conv.ID, opts.ConversationID, "the browser verbs run as this chat (#3215)")
 	assert.Equal(t, w.claudeAI.mode, opts.ClaudeAI)
 	assert.Equal(t, "ToolSearch,WebSearch,Artifact,Write", opts.Tools, "the chat built-ins off: today's claude.ai set")
 	assert.Equal(t, filepath.Join(filepath.Dir(dbPath), chat.ConnectorsFileName), opts.ConnectorsFile)
@@ -190,6 +191,7 @@ func TestClaudeSessionOptions_ClaudeAIModeWiring(t *testing.T) {
 	assert.Same(t, sink, opts.Gate.Sink)
 	assert.Same(t, w.claudeAI.publish, opts.Gate.Publish, "claude.ai mode's gate, with the built-in branch on")
 	require.NotNil(t, opts.Gate.Builtin)
+	assert.Equal(t, conv.ID, opts.Gate.Builtin.ConversationID, "the gate knows the child carries the chat's id (#3215)")
 	assert.Equal(t, "/ws/chat-work/5", opts.Gate.Builtin.Cwd)
 	assert.Equal(t, "/ws/chat-work/5", opts.Gate.Builtin.OwnWorkDir, "edits in the chat's own folder need no card")
 	assert.Empty(t, opts.Gate.Builtin.WorkbenchFolder)
@@ -206,6 +208,7 @@ func TestClaudeSessionOptions_ClaudeAIModeWiring(t *testing.T) {
 	require.NotNil(t, plain.Gate)
 	assert.NotNil(t, plain.Gate.Policy.Disabled)
 	require.NotNil(t, plain.Gate.Builtin)
+	assert.Equal(t, conv.ID, plain.Gate.Builtin.ConversationID)
 	assert.Equal(t, "/repo/acme", plain.Gate.Builtin.WorkbenchFolder, "a workbench chat's edits get a card")
 	assert.Empty(t, plain.Gate.Builtin.OwnWorkDir)
 	assert.Equal(t, "/repo/acme", plain.Gate.WorkDir)
@@ -380,6 +383,13 @@ type aiSessionRun struct {
 // with claude as the fake CLI at claudePath.
 func startAISession(t *testing.T, claudePath, surface string) *aiSessionRun {
 	t.Helper()
+	return startAISessionOn(t, claudePath, surface, "")
+}
+
+// startAISessionOn is startAISession for a conversation with a context type
+// ("" = none).
+func startAISessionOn(t *testing.T, claudePath, surface, contextType string) *aiSessionRun {
+	t.Helper()
 	cleanup := setupWatchTestEnv(t)
 	t.Cleanup(cleanup)
 	resetAISessionFlags(t)
@@ -395,7 +405,8 @@ func startAISession(t *testing.T, claudePath, surface string) *aiSessionRun {
 		dbPath: filepath.Join(os.Getenv("HOME"), ".local", "share", "watchtower", "test-ws", "watchtower.db")}
 	database, err := db.Open(r.dbPath)
 	require.NoError(t, err)
-	res, err := database.Exec(`INSERT INTO chat_conversations (title, created_at, updated_at) VALUES ('', 1, 1)`)
+	res, err := database.Exec(`INSERT INTO chat_conversations (title, context_type, context_id, created_at, updated_at)
+		VALUES ('', NULLIF(?1, ''), IIF(?1 = '', NULL, '7'), 1, 1)`, contextType)
 	require.NoError(t, err)
 	r.convID, err = res.LastInsertId()
 	require.NoError(t, err)

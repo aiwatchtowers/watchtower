@@ -135,6 +135,12 @@ func TestShippedCoreDigestsAreTheFixtures(t *testing.T) {
 		sum := sha256.Sum256(b)
 		assert.Equal(t, want, hex.EncodeToString(sum[:]), fixture)
 	}
+	// The third skill carries the digest of its embedded bytes, the one its
+	// install writes beside it (PROJ-04), and the pack marker.
+	_, body := BrowserSkill()
+	sum := sha256.Sum256(body)
+	assert.Equal(t, hex.EncodeToString(sum[:]), browserSkill().SHA256)
+	assert.True(t, HasMarker(string(body)))
 }
 
 // Spec §4.3: the shipped v8 … v21 bytes count as ours even

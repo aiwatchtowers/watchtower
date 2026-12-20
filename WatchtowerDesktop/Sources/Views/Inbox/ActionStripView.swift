@@ -39,6 +39,7 @@ struct ActionStripView: View {
                     makeTuneChat: { folderID in try await appState.makeInboxTuningChat(folderID: folderID) },
                     onOpenAutomationRun: { runID in appState.openAutomationRun(runID: runID) },
                     onOpenAutomation: { id in appState.openAutomationRun(automationID: id, runID: nil) },
+                    onOpenBrowserPanel: { appState.openBrowserPanel(for: $0) },
                     onCardAction: { command in Task { await appState.perform(command) } },
                     dayPane: { dayPane($0, vm: vm) },
                     ideas: appState.ideasViewModel,
@@ -208,6 +209,8 @@ struct ActionStripActionsView: View {
     var onOpenAutomationRun: ((Int64) -> Void)?
     /// The Automation segment's **Open in Automations** (an automation id); nil (tests) hides it.
     var onOpenAutomation: ((Int64) -> Void)?
+    /// A `browser_signin` card's **Open the panel**; nil (tests) hides it.
+    var onOpenBrowserPanel: ((AgentAction) -> Void)?
     /// A press on a card's buttons (`InboxCardCommand`).
     var onCardAction: (InboxCardCommand) -> Void = { _ in }
     /// The Your day card's pane (`ActionStripView.dayPane`); nil shows its title.
@@ -860,6 +863,7 @@ struct ActionStripActionsView: View {
             onOpen: onOpen,
             onApproveEdited: { patch in Task { await vm.approve(action.id, shownArgs: action.argsJSON, patch: patch) } },
             onApproveAlways: { Task { await vm.approveAlways(action.id, shownArgs: action.argsJSON) } },
+            onOpenBrowserPanel: onOpenBrowserPanel,
             workbenchName: { [names = vm.workbenchNames] in names[$0] },
             onReconnectSlack: onReconnectSlack,
             reconnectSlackWait: reconnectSlackWait,

@@ -366,9 +366,9 @@ func TestAgent05_ScrubStrandedArtifactEditKeepsStatus(t *testing.T) {
 	assert.Empty(t, h.take())
 }
 
-// TestMigration00246_UpDownRoundTrip: the columns, the trigger and the trust
+// TestMigration00248_UpDownRoundTrip: the columns, the trigger and the trust
 // row come with Up, go with Down and come back; an owner's trust stays.
-func TestMigration00246_UpDownRoundTrip(t *testing.T) {
+func TestMigration00248_UpDownRoundTrip(t *testing.T) {
 	t.Parallel()
 	d, err := Open(filepath.Join(t.TempDir(), "artifact-edits.db"))
 	require.NoError(t, err)
@@ -397,7 +397,7 @@ func TestMigration00246_UpDownRoundTrip(t *testing.T) {
 	check(true)
 	assert.Equal(t, "main=execute", trust())
 
-	require.NoError(t, gooseDownTo(d.DB, "migrations", 245))
+	require.NoError(t, gooseDownTo(d.DB, "migrations", 247))
 	check(false)
 	assert.Empty(t, trust())
 
@@ -406,6 +406,6 @@ func TestMigration00246_UpDownRoundTrip(t *testing.T) {
 	require.NoError(t, gooseUp(d.DB, "migrations"))
 	check(true)
 	assert.Equal(t, "main=ask", trust(), "the owner's own row is kept on Up")
-	require.NoError(t, gooseDownTo(d.DB, "migrations", 245))
+	require.NoError(t, gooseDownTo(d.DB, "migrations", 247))
 	assert.Equal(t, "main=ask", trust(), "and on Down")
 }

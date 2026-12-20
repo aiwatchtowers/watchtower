@@ -1,0 +1,9 @@
+{"cmd":"direct"}
+{"cmd":"offscreen"}
+{"cmd":"apphide"}
+{"cmd":"navigate","url":"https://the-internet.herokuapp.com/login"}
+{"cmd":"type","ref":"css=#username","text":"tom"}
+{"cmd":"events"}
+{"cmd":"navigate","url":"https://github.com/microsoft/playwright"}
+{"cmd":"snapshot"}
+{"cmd":"eval","js":"const s = __pw.ariaSnapshot(document.body, {mode: 'ai'}); const m = s.match(/link \"Issues[^\\n]*\\[ref=(e\\d+)\\]/); return m && m[1];"}

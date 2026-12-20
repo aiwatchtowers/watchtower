@@ -3,9 +3,11 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"log"
 	"time"
 
 	"watchtower/internal/automations/authoring"
+	"watchtower/internal/chat"
 	"watchtower/internal/config"
 	"watchtower/internal/confluence"
 	"watchtower/internal/db"
@@ -188,6 +190,26 @@ func slackSenderFactory(cfg *config.Config, database *db.DB) tools.SlackSenderFa
 // about what exists. It also installs the approval hook on database
 // (installApprovalHook): every approval write goes through a registry.
 func buildToolRegistry(cfg *config.Config, database *db.DB) *tools.Registry {
+	return buildToolRegistryFor(cfg, database, false)
+}
+
+// browserRequestDeps is browser_request's wiring. A chat's card waits as long
+// as any other card of the chat's gate. The command it names is this binary's:
+// the registered server and the chat's one are the binary the install wrote
+// the allow rule for. A path that cannot be read names no command.
+func browserRequestDeps(bigChat bool) tools.BrowserDeps {
+	bin, err := workbenchExecutable()
+	if err != nil {
+		log.Printf("browser_request: this binary's path could not be read: %v", err)
+		bin = ""
+	}
+	return tools.BrowserDeps{Dial: browserDial, ChatWait: chat.GateApprovalTimeout, Chats: bigChat, Bin: bin}
+}
+
+// buildToolRegistryFor is buildToolRegistry; bigChat offers browser_request
+// on main too (`mcp --chat-browser`, which only a Claude big chat's server
+// gets).
+func buildToolRegistryFor(cfg *config.Config, database *db.DB, bigChat bool) *tools.Registry {
 	installApprovalHook(cfg, database)
 	reg := tools.New(database)
 	regTools := []*tools.Tool{
@@ -264,6 +286,11 @@ func buildToolRegistry(cfg *config.Config, database *db.DB) *tools.Registry {
 		OwnerTurns: sessionOwnerTurns(database), CacheFolders: cacheFolderRules(sessioncleanup.SystemGit{}),
 	})...)
 	regTools = append(regTools, tools.NewListWorkbenches())
+	// The agent browser (docs/features/agent-browser.md): the request, and
+	// the chat cards only internal/agentbrowser files (Tool.OwnerCard).
+	regTools = append(regTools,
+		tools.NewBrowserRequest(browserRequestDeps(bigChat)),
+		tools.NewBrowserGrantCard(), tools.NewBrowserSigninCard())
 	// The project's Watchman chat's writes (spec 2026-12-09 §6.2), run without
 	// a card inside an owner's turn. Its session tools are the goal chat's too,
 	// scoped to the goal's session tree (spec 2026-12-13 §3); GoalTools and

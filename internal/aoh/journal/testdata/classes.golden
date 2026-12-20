@@ -1,5 +1,6 @@
 account_purges	HostLocal
 agent_actions	JournalOwner
+agent_browser_settings	Never
 agent_log_events	Never
 agent_log_files	Never
 agent_log_sessions	Never

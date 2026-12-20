@@ -47,6 +47,7 @@ var writerLeaseInserts = map[string]bool{
 	"start_project_session": false, "stop_session": false, "restart_session": false, "message_session": false,
 	"answer_ask": false, "close_session": false,
 	"propose_tuning_edit": false, "propose_inbox_route": false, "artifact_edit": false,
+	"browser_grant": false, "browser_signin": false,
 }
 
 func TestActionsWriterLeaseToolsAreClassified(t *testing.T) {

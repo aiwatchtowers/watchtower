@@ -168,6 +168,20 @@ final class WorkbenchesViewModel {
     func sessionTitle(_ id: Int64) -> String? {
         terminalSessions.values.lazy.flatMap { $0 }.first { $0.id == id }?.title
     }
+    /// The agent browser's panels (#3215), one per session.
+    @ObservationIgnored var browserPanels = AgentBrowserHome.panels
+    /// Takes the keyboard from a terminal that a panel is about to cover.
+    @ObservationIgnored var releaseTerminalKeyboard: @MainActor () -> Void = { TerminalHostAttachment.releaseKeyboard(in: NSApp.keyWindow) }
+    /// Each workbench's **Agent browser** switch: a write in flight outlives the screen.
+    @ObservationIgnored private var browserSwitches: [Int64: BrowserSwitchModel] = [:]
+
+    func browserSwitch(projectID: Int64) -> BrowserSwitchModel {
+        if let model = browserSwitches[projectID] { return model }
+        let model = BrowserSwitchModel(scope: .workbench(projectID), pool: dbPool, runner: cli?.runner)
+        browserSwitches[projectID] = model
+        return model
+    }
+
     /// The Analytics pane's period per workbench (7 days until picked).
     var analyticsPeriod: [Int64: AgentAnalyticsCenter.Period] = [:]
     /// The Analytics pane's agent filter per workbench (All until picked;

@@ -98,7 +98,7 @@ struct ChatThreadView: View {
         return .mac(feed: chatVM.actionFeed, highlighted: { chatVM.reviewedActionIDs.contains($0.id) },
                     reconnectSlack: { id in await appState.reconnectSlack(accountID: id) },
                     reconnectSlackWait: { appState.cardSlackSignInWait(accountID: $0) },
-                    sessionHolds: chatVM.holdsSessionCall)
+                    sessionHolds: chatVM.holdsSessionCall, openBrowserPanel: chatVM.openBrowserPanel(for:))
     }
 }
 

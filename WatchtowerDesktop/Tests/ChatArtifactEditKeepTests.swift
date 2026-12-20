@@ -250,7 +250,7 @@ final class ChatArtifactEditKeepTests: XCTestCase {
         vm.openArtifact(key: "plan")
         XCTAssertNil(vm.errorMessage)
         XCTAssertNotNil(vm.artifactPanel?.errorMessage)
-        vm.preferredInspectorMode = .sources
+        vm.showInspector(.sources)
         XCTAssertEqual(vm.errorMessage, Self.unsavedLine)
         vm.artifactPanel?.cancelEdit()
         XCTAssertNil(vm.errorMessage)
@@ -379,7 +379,7 @@ final class ChatArtifactEditKeepTests: XCTestCase {
     func testOpenOnAnEditCardOnlyBringsAnOpenEditForward() throws {
         try edit("mine")
         try store("plan", "two", reply: 1)
-        vm.preferredInspectorMode = .sources
+        vm.showInspector(.sources)
         vm.openArtifact(key: "plan", version: 2)
         XCTAssertEqual(vm.preferredInspectorMode, .artifacts)
         XCTAssertEqual(vm.artifactPanel?.showsEditor, true)

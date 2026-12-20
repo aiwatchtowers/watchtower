@@ -20,6 +20,7 @@ public enum ActionHeadline {
             guard let tool = parts.first else { return clipped }
             return call(tool: tool, summary: parts.count > 1 ? parts[1] : "", diff: nil, home: home)
         }
+        if action.isBrowserCard { return BrowserCardProposal.headline(for: action) }
         let reason = firstLine(AskerReason(action.reason).reason)
         if !reason.isEmpty { return reason }
         let base = title ?? ActionToolCatalog.title(for: action.tool)
