@@ -192,6 +192,7 @@ public struct ExpandingTextInput: NSViewRepresentable {
         textView.onInlinePasteDropped = onInlinePasteDropped
         textView.livePastes = livePastes
         textView.onOptionArrowDown = onOptionArrowDown
+        textView.takesKeyboard = context.environment.isEnabled
         wireChips(textView, context: context)
 
         scrollView.documentView = textView
@@ -213,10 +214,10 @@ public struct ExpandingTextInput: NSViewRepresentable {
     }
 
     /// Next run-loop turn (the view is in its window by then): first
-    /// responder, caret at the end.
+    /// responder, caret at the end; nothing in a disabled field.
     private static func focus(_ textView: NSTextView) {
         DispatchQueue.main.async { [weak textView] in
-            guard let textView, let window = textView.window else { return }
+            guard let textView, let window = textView.window, textView.acceptsFirstResponder else { return }
             window.makeFirstResponder(textView)
             textView.setSelectedRange(NSRange(location: textView.string.utf16.count, length: 0))
         }
@@ -231,6 +232,7 @@ public struct ExpandingTextInput: NSViewRepresentable {
         textView.onInlinePasteDropped = onInlinePasteDropped
         textView.livePastes = livePastes
         textView.onOptionArrowDown = onOptionArrowDown
+        textView.takesKeyboard = context.environment.isEnabled
         wireChips(textView, context: context)
         let outside = chips?.outsideEdit
         if let outside, outside.reset, outside.id != context.coordinator.outsideEdit {
@@ -286,7 +288,7 @@ public struct ExpandingTextInput: NSViewRepresentable {
     /// Next run-loop turn (out of the view update the request came in): first responder, then the paste.
     private static func paste(into textView: NSTextView) {
         DispatchQueue.main.async { [weak textView] in
-            guard let textView else { return }
+            guard let textView, textView.acceptsFirstResponder else { return }
             textView.window?.makeFirstResponder(textView)
             textView.paste(nil)
         }
@@ -361,6 +363,8 @@ public struct ExpandingTextInput: NSViewRepresentable {
             // never intercept one (controller note: IME must not trigger the
             // picker or send).
             guard !textView.hasMarkedText() else { return false }
+            // A disabled field sends and edits nothing.
+            if let pasting = textView as? PastingTextView, !pasting.takesKeyboard { return true }
             if let handler = parent.onPickerKey, let key = Self.pickerKey(for: sel) {
                 let result = handler(key, textView.string, textView.selectedRange().location)
                 if let edit = result.edit { apply(edit, to: textView) }

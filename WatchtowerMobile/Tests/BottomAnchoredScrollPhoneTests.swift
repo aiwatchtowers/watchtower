@@ -207,8 +207,7 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
 
     @Observable final class ChatSource {
         var messages: [ChatFeed.Message] = []
-        var live: Int64?
-        var follows = true
+        var ownSends = 0
         var focus: Int64?
         /// Where the messages were last laid out, in the window, and how many views each has: a row that changes places
         /// has two for a moment.
@@ -221,9 +220,9 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
         let source: ChatSource
         var body: some View {
             var context = ChatFeedContext()
-            var follow = ChatFeedFollow(conversationID: 1, liveMessageID: source.live)
+            var follow = ChatFeedFollow(conversationID: 1)
             follow.anchorsBottom = true
-            if source.follows { context.follow = follow }
+            context.follow = follow
             context.focusMessageID = source.focus
             context.messageHeader = { [source] message in
                 AnyView(Color.blue.frame(height: 4)
@@ -231,7 +230,7 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
                     .onAppear { source.views[message.id, default: 0] += 1 }
                     .onDisappear { source.views[message.id, default: 0] -= 1 })
             }
-            return ChatFeedView(messages: source.messages, context: context)
+            return ChatFeedView(messages: source.messages, context: context, reader: ChatReaderSignals(ownSends: source.ownSends) { 0 })
         }
     }
 
@@ -430,6 +429,19 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
         XCTAssertEqual(scroll.contentOffset.y, 120)
     }
 
+    /// What moves the feed within the landing time is the jump, unless the reader's finger is on it: a reader who takes
+    /// the feed right after their send is no longer at its bubble.
+    func testAFingerIsNotAJumpsLanding() throws {
+        let (window, scroll, place) = try jumpingFeed()
+        defer { window.isHidden = true }
+        place.landing = 5
+        place.willJump(toEnd: false)
+        turn()
+        XCTAssertTrue(place.isJumpLanding)
+        scroll.isHeld = true
+        XCTAssertFalse(place.isJumpLanding)
+    }
+
     /// The feed still coasts from a flick before the jump to the newest end: the jump is the reader's last word.
     func testMomentumFromBeforeAJumpToTheEndDoesNotEndIt() throws {
         let (window, scroll, place) = try jumpingFeed()
@@ -599,42 +611,36 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
         }
     }
 
-    /// A jump to the end over rows never drawn: a turn's start in a following feed, a new last row in a plain one.
+    /// A jump to the end over rows never drawn: the reader's own send.
     func testAJumpToTheEndOverRowsNeverDrawnReachesTheNewestOne() throws {
-        for follows in [false, true] {
-            for screens in [1, 4] as [CGFloat] {
-                let source = ChatSource()
-                source.follows = follows
-                source.messages = (Int64(1)...80).map { Self.message($0) }
-                let scroll = try open(Chat(source: source))
-                scrollUp(scroll, to: scroll.bounds.height * screens)
-                source.messages += (Int64(81)...110).map { Self.message($0, lines: $0.isMultiple(of: 3) ? 30 : 2) }
-                turn()
-                source.live = 110
-                turn()
-                let name = "follows \(follows), \(screens) screens up"
-                XCTAssertEqual(scroll.contentOffset.y, 0, accuracy: 1, name)
-                let newest = try XCTUnwrap(source.drawn[110], name)
-                XCTAssertTrue(newest.minY > scroll.bounds.height / 2 && newest.minY < scroll.bounds.height, "\(name): \(newest)")
-            }
+        for screens in [1, 4] as [CGFloat] {
+            let source = ChatSource()
+            source.messages = (Int64(1)...80).map { Self.message($0) }
+            let scroll = try open(Chat(source: source))
+            scrollUp(scroll, to: scroll.bounds.height * screens)
+            source.messages += (Int64(81)...110).map { Self.message($0, lines: $0.isMultiple(of: 3) ? 30 : 2) }
+            turn()
+            source.ownSends += 1
+            turn()
+            let name = "\(screens) screens up"
+            XCTAssertEqual(scroll.contentOffset.y, 0, accuracy: 1, name)
+            let newest = try XCTUnwrap(source.drawn[110], name)
+            XCTAssertTrue(newest.minY > scroll.bounds.height / 2 && newest.minY < scroll.bounds.height, "\(name): \(newest)")
         }
     }
 
     /// A chat opened at a message with rows never drawn after it shows that message, not the newest one.
     func testAChatOpenedAtAMessageShowsIt() throws {
-        for follows in [false, true] {
-            for after in [1, 3, 30] as [Int64] {
-                let source = ChatSource()
-                source.follows = follows
-                source.focus = 80
-                source.messages = (Int64(1)...80).map { Self.message($0) }
-                    + (Int64(81)...(80 + after)).map { Self.message($0, lines: 30) }
-                let scroll = try open(Chat(source: source))
-                turn()
-                let name = "follows \(follows), \(after) after"
-                let focused = try XCTUnwrap(source.drawn[80], name)
-                XCTAssertTrue(focused.minY > 0 && focused.minY < scroll.bounds.height, "\(name): \(focused), offset \(scroll.contentOffset.y)")
-            }
+        for after in [1, 3, 30] as [Int64] {
+            let source = ChatSource()
+            source.focus = 80
+            source.messages = (Int64(1)...80).map { Self.message($0) }
+                + (Int64(81)...(80 + after)).map { Self.message($0, lines: 30) }
+            let scroll = try open(Chat(source: source))
+            turn()
+            let name = "\(after) after"
+            let focused = try XCTUnwrap(source.drawn[80], name)
+            XCTAssertTrue(focused.minY > 0 && focused.minY < scroll.bounds.height, "\(name): \(focused), offset \(scroll.contentOffset.y)")
         }
     }
 

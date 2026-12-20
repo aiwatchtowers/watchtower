@@ -353,9 +353,9 @@ final class TargetChatViewModel {
 
     // MARK: - Commands
 
-    /// Sends the composer's text as an owner turn.
-    func send() {
-        engine.sendDraft()
+    /// Sends the composer's text as an owner turn. `pressed`: false when the app sends it (a brief).
+    func send(pressed: Bool = true) {
+        engine.sendDraft(pressed: pressed)
     }
 
     /// Stops the running turn or withdraws a queued one; a turn whose rows

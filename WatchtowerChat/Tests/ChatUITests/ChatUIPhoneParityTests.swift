@@ -195,4 +195,13 @@ final class ChatUIPhoneParityTests: XCTestCase {
         XCTAssertTrue(model.older.isEmpty)
         XCTAssertTrue(ChatListSections(list, now: Self.now, query: "zzz").sections.isEmpty)
     }
+
+    /// The main chat follows as every other chat does, a short one at the bottom of its view.
+    func testTheMainChatFollows() throws {
+        let saved = composer(conversationID: 7)
+        let context = saved.conversation.feedContext(composer: saved, partActions: ChatPartActions())
+        let follow = try XCTUnwrap(context.follow)
+        XCTAssertEqual(follow.conversationID, 7)
+        XCTAssertTrue(follow.anchorsBottom)
+    }
 }

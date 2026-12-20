@@ -226,7 +226,7 @@ extension MacAgentActionCard {
             ConnectorCallProposal.canApprove(action, sessionHolds: sessionHolds)
                 && ConnectorCallProposal(action: action) != nil
         case let .slack(slack): slack.canApprove(text: slack.text, pick: nil)
-        case .plain: !ChatAgentAction.watchmanTools.contains(action.tool)
+        case .plain: !ChatAgentAction.wholeTextTools.contains(action.tool)
         case .browser, .none: false
         }
         // A chat's built-in call takes no edits (Go refuses a patch): its row opens the card read-only instead.
@@ -280,7 +280,8 @@ extension ChatApprovalServices {
             Task { await feed.approve(action.id, digest: digest, patch: patch) }
         }
         var services = ChatApprovalServices(
-            resolve: { payload in feed.rows.first { $0.id == payload.id } },
+            // The row is what the owner acts on; only the feed knows that the engine calls an edit interrupted.
+            resolve: { payload in feed.rows.first { $0.id == payload.id }?.withServerFlags(of: payload) },
             decide: { action, answer in
                 switch answer {
                 case .approve(let patch): approve(action, patch)

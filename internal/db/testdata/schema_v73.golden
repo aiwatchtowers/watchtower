@@ -1278,7 +1278,7 @@ title TEXT NOT NULL DEFAULT '',
 content TEXT NOT NULL,
 meta_json TEXT NOT NULL DEFAULT '{}',
 edited INTEGER NOT NULL DEFAULT 0,
-created_at REAL NOT NULL,
+created_at REAL NOT NULL, edit_passages INTEGER, edit_request TEXT,
 UNIQUE(conversation_id, artifact_key, version)
 )
 
@@ -1401,6 +1401,46 @@ tool TEXT NOT NULL CHECK (tool IN ('Bash','Edit','Read','WebFetch','Skill')),
 pattern TEXT NOT NULL,
 created_at TEXT NOT NULL,
 UNIQUE (tool, pattern)
+)
+
+table	chat_turn_helper_events
+CREATE TABLE chat_turn_helper_events (
+id INTEGER PRIMARY KEY AUTOINCREMENT,
+helper_id INTEGER NOT NULL REFERENCES chat_turn_helpers(id) ON DELETE CASCADE,
+seq INTEGER NOT NULL,
+event_key TEXT NOT NULL, -- "<line uuid>:<block>" or the tool call's id
+kind TEXT NOT NULL CHECK(kind IN ('text','tool')),
+text TEXT NOT NULL DEFAULT '',
+name TEXT NOT NULL DEFAULT '',
+args_json TEXT NOT NULL DEFAULT '{}',
+ok INTEGER,
+waiting INTEGER NOT NULL DEFAULT 0,
+summary TEXT NOT NULL DEFAULT '',
+sources_json TEXT NOT NULL DEFAULT '[]',
+started_at REAL NOT NULL,
+ended_at REAL,
+UNIQUE(helper_id, event_key)
+)
+
+table	chat_turn_helpers
+CREATE TABLE chat_turn_helpers (
+id INTEGER PRIMARY KEY AUTOINCREMENT,
+message_id INTEGER NOT NULL REFERENCES chat_messages(id) ON DELETE CASCADE,
+seq INTEGER NOT NULL,
+tool_id TEXT NOT NULL,
+agent_id TEXT NOT NULL DEFAULT '',
+type TEXT NOT NULL DEFAULT 'Helper',
+description TEXT NOT NULL DEFAULT '',
+task TEXT NOT NULL DEFAULT '',
+status TEXT NOT NULL DEFAULT 'running' CHECK(status IN ('running','done','failed','stopped')),
+result TEXT NOT NULL DEFAULT '',
+error TEXT NOT NULL DEFAULT '',
+dropped INTEGER NOT NULL DEFAULT 0,
+extra_sources_json TEXT NOT NULL DEFAULT '[]', -- sources of steps past the limit, no repeats, at most 200
+used_live_slack INTEGER NOT NULL DEFAULT 0,
+started_at REAL NOT NULL,
+ended_at REAL,
+UNIQUE(message_id, tool_id)
 )
 
 table	chat_turn_leases
@@ -4553,6 +4593,18 @@ synced_at TEXT, -- ISO8601 timestamp of last sync
 inbox_last_processed_ts REAL NOT NULL DEFAULT 0 -- Unix timestamp of last inbox pipeline run
 , secretary_profile TEXT NOT NULL DEFAULT '', compose_last_run_ts REAL NOT NULL DEFAULT 0, style_profile TEXT NOT NULL DEFAULT '', style_profile_updated_at TEXT NOT NULL DEFAULT '', memory_last_extracted_ts REAL NOT NULL DEFAULT 0, memory_last_ingested_situation_id INTEGER NOT NULL DEFAULT 0, memory_chat_turn_floor INTEGER NOT NULL DEFAULT 0, memory_calendar_last_extracted_ts REAL NOT NULL DEFAULT 0, memory_last_situation_feedback_id INTEGER NOT NULL DEFAULT 0, memory_focus_fingerprint TEXT NOT NULL DEFAULT '', memory_last_interaction_id INTEGER NOT NULL DEFAULT 0, ideas_digest_floor INTEGER NOT NULL DEFAULT 0, ideas_stream_digest_floor INTEGER NOT NULL DEFAULT 0, ideas_transcript_floor INTEGER NOT NULL DEFAULT 0, digest_fastforward_ts REAL NOT NULL DEFAULT 0, ideas_chat_floor INTEGER NOT NULL DEFAULT 0)
 
+trigger	agent_actions_artifact_edit_settled
+CREATE TRIGGER agent_actions_artifact_edit_settled
+AFTER UPDATE OF status ON agent_actions
+WHEN NEW.tool = 'artifact_edit' AND NEW.status IN ('applied','failed','rejected')
+BEGIN
+UPDATE agent_actions SET reason = '', args_json = CASE WHEN json_valid(NEW.args_json) THEN json_object(
+'key', json_extract(NEW.args_json, '$.key'),
+'base_version', json_extract(NEW.args_json, '$.base_version'),
+'edit_count', max(COALESCE(json_array_length(NEW.args_json, '$.edits'), json_extract(NEW.args_json, '$.edit_count'), 0), 1)
+) ELSE NEW.args_json END WHERE id = NEW.id;
+END
+
 trigger	agent_session_tombstones_bd
 CREATE TRIGGER agent_session_tombstones_bd BEFORE DELETE ON terminal_sessions
 BEGIN
@@ -5694,6 +5746,8 @@ GROUP BY up.ancestor
 8	meta_json	TEXT	notnull=1	dflt='{}'	pk=0
 9	edited	INTEGER	notnull=1	dflt=0	pk=0
 10	created_at	REAL	notnull=1	dflt=NULL	pk=0
+11	edit_passages	INTEGER	notnull=0	dflt=NULL	pk=0
+12	edit_request	TEXT	notnull=0	dflt=NULL	pk=0
 
 ## chat_attachments
 0	id	INTEGER	notnull=0	dflt=NULL	pk=1
@@ -5818,6 +5872,40 @@ GROUP BY up.ancestor
 1	tool	TEXT	notnull=1	dflt=NULL	pk=0
 2	pattern	TEXT	notnull=1	dflt=NULL	pk=0
 3	created_at	TEXT	notnull=1	dflt=NULL	pk=0
+
+## chat_turn_helper_events
+0	id	INTEGER	notnull=0	dflt=NULL	pk=1
+1	helper_id	INTEGER	notnull=1	dflt=NULL	pk=0
+2	seq	INTEGER	notnull=1	dflt=NULL	pk=0
+3	event_key	TEXT	notnull=1	dflt=NULL	pk=0
+4	kind	TEXT	notnull=1	dflt=NULL	pk=0
+5	text	TEXT	notnull=1	dflt=''	pk=0
+6	name	TEXT	notnull=1	dflt=''	pk=0
+7	args_json	TEXT	notnull=1	dflt='{}'	pk=0
+8	ok	INTEGER	notnull=0	dflt=NULL	pk=0
+9	waiting	INTEGER	notnull=1	dflt=0	pk=0
+10	summary	TEXT	notnull=1	dflt=''	pk=0
+11	sources_json	TEXT	notnull=1	dflt='[]'	pk=0
+12	started_at	REAL	notnull=1	dflt=NULL	pk=0
+13	ended_at	REAL	notnull=0	dflt=NULL	pk=0
+
+## chat_turn_helpers
+0	id	INTEGER	notnull=0	dflt=NULL	pk=1
+1	message_id	INTEGER	notnull=1	dflt=NULL	pk=0
+2	seq	INTEGER	notnull=1	dflt=NULL	pk=0
+3	tool_id	TEXT	notnull=1	dflt=NULL	pk=0
+4	agent_id	TEXT	notnull=1	dflt=''	pk=0
+5	type	TEXT	notnull=1	dflt='Helper'	pk=0
+6	description	TEXT	notnull=1	dflt=''	pk=0
+7	task	TEXT	notnull=1	dflt=''	pk=0
+8	status	TEXT	notnull=1	dflt='running'	pk=0
+9	result	TEXT	notnull=1	dflt=''	pk=0
+10	error	TEXT	notnull=1	dflt=''	pk=0
+11	dropped	INTEGER	notnull=1	dflt=0	pk=0
+12	extra_sources_json	TEXT	notnull=1	dflt='[]'	pk=0
+13	used_live_slack	INTEGER	notnull=1	dflt=0	pk=0
+14	started_at	REAL	notnull=1	dflt=NULL	pk=0
+15	ended_at	REAL	notnull=0	dflt=NULL	pk=0
 
 ## chat_turn_leases
 0	conversation_id	INTEGER	notnull=0	dflt=NULL	pk=1

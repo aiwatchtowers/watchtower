@@ -5,8 +5,8 @@ import WatchtowerCore
 /// appears only by an explicit click and never changes the chat's layout.
 /// While no turn runs the row keeps only the 👥 button, and only when the tab
 /// has finished agents to list (#2065 spec §2).
-struct WorkchatLiveLine: View {
-    let snapshot: SessionFeedLive?
+struct LiveWorkLine: View {
+    let snapshot: LiveWorkSnapshot?
     let error: String?
     let loaded: Bool
     /// The session is busy (`WorkchatLivePresentation.busy`: a turn, background
@@ -19,6 +19,9 @@ struct WorkchatLiveLine: View {
     let stateAt: Date?
     /// The finished subagents of this pane, ordered (`WorkchatLivePresentation.done(from:)`).
     var done: [SessionFeedSubagent] = []
+    /// The big chat's finished helpers: their rows say how each ended, and the line names the action alone, as its
+    /// mock draws it. nil (Workchat): the Done rows come from `done`.
+    var finished: WorkchatLivePresentation.FinishedHelpers?
     /// The pane's key in `memory` (`"session-<id>"`, `"session-<id>/<toolUseID>"`).
     let paneKey: String
     let memory: WorkchatPaneMemory
@@ -51,7 +54,7 @@ struct WorkchatLiveLine: View {
             VStack(spacing: 0) {
                 if stepsOpen, let steps {
                     // Another pane starts pinned to its newest step, not at this one's scroll.
-                    WorkchatStepsList(slot: steps).id(paneKey)
+                    LiveStepsList(slot: steps).id(paneKey)
                 }
                 line(row: row, now: now)
             }
@@ -115,14 +118,18 @@ struct WorkchatLiveLine: View {
                     .frame(width: IconSize.header)
                     .symbolEffect(.pulse, isActive: row.pulse && !reduceMotion)
             }
-            Text(row.text)
-                .lineLimit(1)
-                .truncationMode(row.stepSummary == nil ? .middle : .tail)
-                .fixedSize(horizontal: row.stepSummary != nil, vertical: false)
-                .help(row.text)
+            if finished == nil || row.stepSummary == nil {
+                Text(row.text)
+                    .lineLimit(1)
+                    .truncationMode(row.stepSummary == nil ? .middle : .tail)
+                    .fixedSize(horizontal: row.stepSummary != nil, vertical: false)
+                    .help(row.text)
+            }
             if let step = row.stepSummary {
-                Text("·").foregroundStyle(.tertiary).accessibilityHidden(true)
-                ProgressView().controlSize(.mini)
+                if finished == nil {
+                    Text("·").foregroundStyle(.tertiary).accessibilityHidden(true)
+                    ProgressView().controlSize(.mini)
+                }
                 Text(step).lineLimit(1).truncationMode(.middle).foregroundStyle(.primary).help(step)
                 if let time = row.stepElapsed { Text(time).monospacedDigit().foregroundStyle(.tertiary).fixedSize() }
             }
@@ -133,7 +140,8 @@ struct WorkchatLiveLine: View {
         let label = WorkchatLivePresentation.agentsLabel(row) ?? WorkchatLivePresentation.listTitle
         return Button { agentsOpen.toggle() } label: {
             HStack(spacing: Spacing.small) {
-                Image(systemName: row.agentsSymbol)
+                // In the big chat the helpers that ended may have failed: no checkmark over them.
+                Image(systemName: finished == nil ? row.agentsSymbol : "person.2")
                 Text(badge).monospacedDigit()
             }
             .foregroundStyle(row.agentsDimmed ? .tertiary : .secondary)
@@ -149,10 +157,11 @@ struct WorkchatLiveLine: View {
         .help(label)
         .accessibilityLabel(label)
         .popover(isPresented: $agentsOpen, arrowEdge: .bottom) {
-            WorkchatAgentsPopover(
+            LiveAgentsList(
                 list: WorkchatLivePresentation.agentsList(snapshot: snapshot, error: error, feedLoaded: feedLoaded,
                                                           feedError: feedError, done: done, idle: !working, now: now),
                 agentsMore: snapshot?.agentsMore ?? 0,
+                finished: finished,
                 paneKey: paneKey,
                 memory: memory,
                 onRetry: onRetryList
@@ -160,162 +169,8 @@ struct WorkchatLiveLine: View {
                 agentsOpen = false
                 onOpenAgent($0)
             }
+            // The list does not draw the popover's surface: the file that owns the `.popover` applies it.
+            .popoverSurface()
         }
-    }
-}
-
-/// The 👥 list's popover body: WORKING rows (or a note), then the collapsible
-/// Done section. Shared with the registered design shots.
-struct WorkchatAgentsPopover: View {
-    let list: WorkchatLivePresentation.AgentsList
-    var agentsMore = 0
-    let paneKey: String
-    let memory: WorkchatPaneMemory
-    var onRetry: () -> Void = {}
-    let onOpenAgent: (SessionFeedSubagent) -> Void
-
-    private static let twoLineRow: CGFloat = ListLayout.rowMinHeight + Spacing.large
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: Spacing.regular) {
-            Text(WorkchatLivePresentation.listTitle).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-            switch list.state {
-            case .loading:
-                HStack(spacing: Spacing.regular) {
-                    ProgressView().controlSize(.small)
-                    Text(WorkchatLivePresentation.listLoading).font(.caption).foregroundStyle(.secondary)
-                }
-                .padding(.vertical, Spacing.regular)
-            case .error:
-                HStack(spacing: Spacing.regular) {
-                    Image(systemName: "exclamationmark.circle")
-                    Text(WorkchatLivePresentation.listError)
-                    Spacer(minLength: Spacing.regular)
-                    Button(WorkchatLivePresentation.retryTitle, action: onRetry).buttonStyle(.kitSecondary).controlSize(.small)
-                }
-                .font(.caption)
-                .foregroundStyle(Tone.warning)
-                .padding(.vertical, Spacing.small)
-            case .ready:
-                workingSection
-                if !list.done.isEmpty { doneSection }
-            }
-        }
-        .padding(Spacing.medium)
-        .frame(width: PaneWidth.sideListMax, alignment: .leading)
-        .popoverSurface()
-    }
-
-    private var workingSection: some View {
-        VStack(alignment: .leading, spacing: Spacing.tight) {
-            Text(WorkchatLivePresentation.workingTitle)
-                .font(.caption2.weight(.semibold))
-                .tracking(Tracking.caps)
-                .foregroundStyle(.tertiary)
-                .padding(.horizontal, Spacing.regular)
-                .padding(.top, Spacing.small)
-            if let note = list.workingNote {
-                HStack(spacing: Spacing.compact) {
-                    if note == WorkchatLivePresentation.unknownAgents {
-                        Image(systemName: "questionmark.circle").frame(width: IconSize.header)
-                    }
-                    Text(note)
-                }
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, Spacing.regular)
-                .padding(.vertical, Spacing.small)
-            }
-            capped(count: list.working.count) {
-                ForEach(list.working) { row in
-                    agentRow(symbol: row.agent.action.map { WorkchatActivityPresenter.symbol(for: $0.tool) } ?? "person.2",
-                             tint: nil, title: row.heading, subtitle: row.subtitle, trailing: row.elapsed) {
-                        onOpenAgent(row.agent.ref)
-                    }
-                    .disabled(!row.agent.canOpen)
-                }
-            }
-            if agentsMore > 0 {
-                Text(WorkchatLivePresentation.moreAgents(agentsMore))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, Spacing.regular)
-            }
-        }
-    }
-
-    private var doneSection: some View {
-        let open = memory.doneOpen(paneKey, default: list.doneOpenByDefault)
-        return VStack(alignment: .leading, spacing: Spacing.tight) {
-            Button {
-                memory.setDoneOpen(paneKey, !open)
-            } label: {
-                HStack(spacing: Spacing.compact) {
-                    Image(systemName: open ? "chevron.down" : "chevron.right")
-                        .font(.system(size: IconSize.chevron, weight: .semibold))
-                        .frame(width: IconSize.header)
-                    Text(list.doneTitle)
-                    Spacer(minLength: 0)
-                }
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .kitRow(isSelected: false)
-            }
-            .buttonStyle(.plain)
-            if open {
-                capped(count: list.done.count) {
-                    ForEach(list.done) { row in
-                        agentRow(symbol: "checkmark.circle", tint: Tone.success, title: row.title, subtitle: row.subtitle,
-                                 trailing: nil) {
-                            onOpenAgent(row.ref)
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    /// At most `maxDoneRows` rows tall; the rest scroll.
-    @ViewBuilder
-    private func capped(count: Int, @ViewBuilder rows: () -> some View) -> some View {
-        if count > WorkchatLivePresentation.maxDoneRows {
-            let shown = CGFloat(WorkchatLivePresentation.maxDoneRows)
-            ScrollView {
-                VStack(alignment: .leading, spacing: Spacing.tight) { rows() }
-            }
-            .frame(height: shown * Self.twoLineRow + (shown - 1) * Spacing.tight)
-        } else {
-            VStack(alignment: .leading, spacing: Spacing.tight) { rows() }
-        }
-    }
-
-    private func agentRow(
-        symbol: String,
-        tint: Color?,
-        title: String,
-        subtitle: String,
-        trailing: String?,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            HStack(alignment: .center, spacing: Spacing.regular) {
-                Image(systemName: symbol)
-                    .font(.caption)
-                    .foregroundStyle(tint ?? .secondary)
-                    .frame(width: IconSize.header)
-                VStack(alignment: .leading, spacing: Spacing.tight) {
-                    Text(title).font(.callout).foregroundStyle(.primary).lineLimit(1)
-                    if !subtitle.isEmpty {
-                        Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
-                    }
-                }
-                Spacer(minLength: Spacing.small)
-                if let trailing { Text(trailing).font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
-                Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary)
-            }
-            .kitRow(isSelected: false)
-        }
-        // A full-width list row: the quiet style would fix its intrinsic size.
-        .buttonStyle(.plain)
     }
 }

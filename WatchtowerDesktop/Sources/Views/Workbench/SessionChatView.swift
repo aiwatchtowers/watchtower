@@ -362,8 +362,9 @@ struct SessionChatView: View {
         let view = self, store = store, memory = vm.paneMemory, pane = paneKey
         return {
             Self.toggleSteps(memory: memory, pane: pane) {
-                WorkchatLivePresentation.stepsSlot(snapshot: view.activityHidden ? nil : store.live, error: store.liveError,
-                                                   working: view.busy, now: .now)
+                WorkchatLivePresentation.stepsSlot(
+                    snapshot: view.activityHidden ? nil : store.live.map(LiveWorkSnapshot.init), error: store.liveError,
+                    working: view.busy, now: .now)
             }
         }
     }
@@ -383,16 +384,16 @@ struct SessionChatView: View {
     /// The caption row over the composer (or under the ended line): the agent's
     /// step and the 👥 list.
     private func liveLine(working: Bool) -> some View {
-        WorkchatLiveLine(snapshot: store.live, error: store.liveError,
-                         loaded: store.liveLoaded, working: working,
+        LiveWorkLine(snapshot: store.live.map(LiveWorkSnapshot.init), error: store.liveError,
+                     loaded: store.liveLoaded, working: working,
                          // An approval (its card, or the state before the card is read) hides the step only.
-                         activityHidden: activityHidden,
-                         stateAt: SessionFeedEntry.parseDate(vm.sessionStatuses[sessionID]?.at),
-                         done: done, paneKey: paneKey, memory: vm.paneMemory,
-                         feedLoaded: store.feedLoaded, feedError: store.error,
-                         onRetry: { Task { await store.poller.refresh() } },
-                         onRetryList: { Task { await store.poller.refresh() } },
-                         onOpenAgent: { path.push($0) })
+                     activityHidden: activityHidden,
+                     stateAt: SessionFeedEntry.parseDate(vm.sessionStatuses[sessionID]?.at),
+                     done: done, paneKey: paneKey, memory: vm.paneMemory,
+                     feedLoaded: store.feedLoaded, feedError: store.error,
+                     onRetry: { Task { await store.poller.refresh() } },
+                     onRetryList: { Task { await store.poller.refresh() } },
+                     onOpenAgent: { path.push($0) })
     }
 
     /// One subagent in place of the feed: the path bar, its run, and the
@@ -427,11 +428,7 @@ struct SessionChatView: View {
             .id(path.stack.map(\.toolUseID))
             .overlay(alignment: .top) { copiedLine }
             Divider()
-            Text("Subagents are read-only. Write to the agent in the main Workchat.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity)
-                .padding(Spacing.cozy)
+            AgentFeedFooter(text: "Subagents are read-only. Write to the agent in the main Workchat.")
         }
         // Esc and ⌘[ pop one level while the pane has focus; it takes focus when
         // a subagent opens, so Esc works without another click.
@@ -528,7 +525,7 @@ struct SessionChatView: View {
         let messages = workchatFeed.messages
         // Only a feed with messages is the open's adapter step: a permission card or an ask can render it empty first.
         if !messages.isEmpty { store.openTrace?.mark(.adapter) }
-        return ChatUI.ChatFeedView(messages: messages, context: context)
+        return ChatUI.ChatFeedView(messages: messages, context: context, reader: workchat?.readerSignals ?? .none)
             .macChatStyle(hooks: .app, look: .workchat)
             // The first non-empty paint: on appear, or when the first message arrives after it.
             .onAppear { if !messages.isEmpty { store.openTrace?.mark(.paint) } }

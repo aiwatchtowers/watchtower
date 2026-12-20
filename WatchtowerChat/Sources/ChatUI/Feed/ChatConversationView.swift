@@ -52,7 +52,8 @@ public struct ChatConversationView: View {
 
     public var body: some View {
         VStack(spacing: 0) {
-            ChatFeedView(messages: conversation.messages, context: feedContext)
+            ChatFeedView(messages: conversation.messages, context: feedContext,
+                         reader: conversation.readerSignals(of: composer))
             ChatComposerView(model: composer,
                              field: ChatComposerFieldConfig(placeholder: composer.placeholder, chipsKey: Self.chipsKey),
                              attachButton: attachButton, routing: routing, onPasteData: onPasteData,
@@ -102,6 +103,9 @@ extension ChatConversationModel {
             runningTurnID: conversation.runningTurnID
         )
         context.conversationID = conversation.conversationID
+        var follow = ChatFeedFollow(conversationID: conversation.conversationID)
+        follow.anchorsBottom = true
+        context.follow = follow
         context.isWaitingForSlot = conversation.feed?.conversation.lease?.waitingSlot == true
         context.provisional = provisional(of: composer)
         return context

@@ -52,7 +52,7 @@ struct InboxTuningPanel: View {
                                 onSwitch: { chat.switchTo($0) }, onNew: { Task { await chat.startNew() } },
                                 onClose: onClose, leading: listToggle)
             Divider()
-            ChatUI.ChatFeedView(messages: feed.messages, context: feedContext)
+            ChatUI.ChatFeedView(messages: feed.messages, context: feedContext, reader: engine.readerSignals)
             if !isEmpty, toolsState == .off { noToolsCard.padding(.horizontal, Spacing.medium) }
             if let error = chat.loadError {
                 Label(error, systemImage: "exclamationmark.triangle")

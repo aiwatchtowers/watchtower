@@ -82,6 +82,10 @@ public struct ChatFeedContext {
     public var header: AnyView?
     /// A message to scroll to once it is loaded (a search hit); nil follows the newest message.
     public var focusMessageID: Int64?
+    /// Each new value scrolls to the end and turns following on, wherever the reader is, also at a focused message. The
+    /// value a feed opens with and a switch of chat are no jump. The host clears `focusMessageID` with it, or a feed
+    /// built anew opens at that message.
+    public var jumpToEnd = 0
     /// The line under a message, after its actions (the Mac's embedded chats: "model · time"; Workchat: the time and
     /// "via Watchtower"); nil draws none.
     public var caption: ((ChatFeed.Message) -> String?)?
@@ -101,8 +105,8 @@ public struct ChatFeedContext {
     public var compact = false
     /// The widest the message column grows (centred); nil fills the width.
     public var columnMaxWidth: CGFloat?
-    /// Follows the newest content only while the reader is at the bottom, stops when they scroll up and offers "Jump
-    /// to latest" (`ChatFollowTracker`); nil keeps the plain behaviour (every new message scrolls into view).
+    /// What the feed follows: the newest content while the reader is at the bottom; it stops when they scroll up and
+    /// offers "Jump to latest" (`ChatFollowTracker`). Nil follows `conversationID`, a short feed at the bottom.
     public var follow: ChatFeedFollow?
     /// Colours the agent's refs, hashes, commands, dates and, with a resolver, file paths as an IDE colours code
     /// (Workchat, spec 2026-11-24-workchat-polish §2, spec 2026-11-26-chat-text-highlights); nil keeps the agent's
@@ -158,7 +162,7 @@ public struct ChatFeedProvisional: Equatable {
 }
 
 /// What the feed follows (`ChatFeedContext.follow`): the conversation (a switch lands at the bottom) and the message a
-/// running turn streams into (its start pins the feed to the bottom again).
+/// running turn streams into (a reader at the bottom stays there as it starts).
 public struct ChatFeedFollow {
     public var conversationID: Int64?
     public var liveMessageID: Int64?
@@ -177,79 +181,60 @@ public struct ChatFeedFollow {
     }
 }
 
+/// What the reader does on this screen, as counters the host's models raise. The feed notes the values it opened with
+/// and acts on a change.
+public struct ChatReaderSignals: Sendable {
+    /// Presses that send: a send, a retry, a regeneration, an edit. A change takes the feed to the end.
+    public var ownSends: Int
+    /// Changes the reader made to the composer's text by hand. A view that reads it runs again on every letter, so only
+    /// a small view of its own reads it: never the host's body or the feed's.
+    public let edits: @MainActor @Sendable () -> Int
+
+    /// A feed with no composer.
+    public static let none = Self(ownSends: 0) { 0 }
+
+    public init(ownSends: Int, edits: @escaping @MainActor @Sendable () -> Int) {
+        self.ownSends = ownSends
+        self.edits = edits
+    }
+}
+
 /// The scrolling feed, driven by messages alone (ruling F19): the main chat passes its conversation model's messages,
 /// embedded chats and Workchat pass theirs. It follows the newest message while the reader is at the bottom.
 public struct ChatFeedView: View {
     let messages: [ChatFeed.Message]
     let context: ChatFeedContext
+    let reader: ChatReaderSignals
     /// The messages' parts from the last pass: a streaming update re-derives only the message it changed.
     @State private var partsCache = ChatMessagePartsCache()
 
-    @State private var plainPlace = BottomUpPlace()
-    @State private var plainNewest = NewestRows()
-
-    public init(messages: [ChatFeed.Message], context: ChatFeedContext) {
+    /// `reader` has no default: a chat whose composer is not wired would stop going to the reader's own send.
+    public init(messages: [ChatFeed.Message], context: ChatFeedContext, reader: ChatReaderSignals) {
         self.messages = messages
         self.context = context
+        self.reader = reader
     }
 
     public var body: some View {
         let rows = ChatFeedLayout.rows(messages: messages, actions: context.actions, cache: partsCache)
-        Group {
-            if let follow = context.follow {
-                ChatFollowingScroll(rows: rows, messages: messages, context: context, follow: follow)
-            } else {
-                plainScroll(rows)
-            }
-        }
-        .modifier(ChatFeedBlankProbe(
-            conversation: context.shownConversationID ?? messages.first?.id,
-            itemsConversation: context.shownConversationID,
-            messageCount: messages.count,
-            follows: context.follow != nil, anchorsBottom: context.follow?.anchorsBottom ?? true,
-            compact: context.compact
-        ))
-        .modifier(ChatFeedQuoteSupport(onQuote: context.rowActions.quote))
-        .accessibilityIdentifier("chat.feed")
+        let follow = follow
+        ChatFollowingScroll(rows: rows, messages: messages, context: context, follow: follow, reader: reader)
+            .modifier(ChatFeedBlankProbe(
+                conversation: context.shownConversationID ?? messages.first?.id,
+                itemsConversation: context.shownConversationID,
+                messageCount: messages.count,
+                follows: true, anchorsBottom: follow.anchorsBottom,
+                compact: context.compact
+            ))
+            .modifier(ChatFeedQuoteSupport(onQuote: context.rowActions.quote))
+            .accessibilityIdentifier("chat.feed")
     }
 
-    private static let bottomID = "chat-feed-plain-bottom"
-
-    private func plainScroll(_ rows: [ChatFeedLayout.Row]) -> some View {
-        let newest = plainNewest.count(of: rows.map(\.id), at: plainPlace)
-        return ScrollViewReader { proxy in
-            BottomUpScroll(endID: Self.bottomID, shortAtBottom: true, scrollSpace: "chat-feed-plain-scroll", place: plainPlace) {
-                ChatFeedColumn(context: context, hasOlder: rows.count > newest) {
-                    ChatFeedRows(rows: rows, messages: messages, context: context, part: .newest(newest))
-                } older: {
-                    ChatFeedRows(rows: rows, messages: messages, context: context, part: .older(than: newest))
-                }
-            }
-            .onChange(of: rows.last?.id) { _, last in
-                guard last != nil, focusRow(in: rows) == nil else { return }
-                plainPlace.willJump(toEnd: true)
-                proxy.scrollTo(Self.bottomID, anchor: .top)
-            }
-            // A new send's bubble is drawn after the last row, which stays the same: follow it to the bottom. A footer
-            // under it may be taller than the view: then the bubble, not the end, is what the owner looks for.
-            .onChange(of: context.provisional?.turn.clientKey) { _, key in
-                guard key != nil, focusRow(in: rows) == nil else { return }
-                plainPlace.willJump(toEnd: context.footer == nil)
-                proxy.scrollTo(context.footer == nil ? Self.bottomID : ChatProvisionalBubble.rowID, anchor: .top)
-            }
-            .onChange(of: focusRow(in: rows), initial: true) { _, focus in
-                guard let focus else { return }
-                plainPlace.willJump(toEnd: false)
-                proxy.scrollTo(focus, anchor: .center)
-            }
-        }
-    }
-
-    /// The focused message's row id, once that message is loaded.
-    private func focusRow(in rows: [ChatFeedLayout.Row]) -> String? {
-        guard let focusMessageID = context.focusMessageID else { return nil }
-        let id = ChatFeedLayout.rowID(focusMessageID)
-        return rows.contains { $0.id == id } ? id : nil
+    private var follow: ChatFeedFollow {
+        if let follow = context.follow { return follow }
+        var follow = ChatFeedFollow(conversationID: context.conversationID)
+        follow.anchorsBottom = true
+        return follow
     }
 }
 

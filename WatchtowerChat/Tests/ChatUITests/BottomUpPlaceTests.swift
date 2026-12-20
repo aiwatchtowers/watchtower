@@ -256,6 +256,32 @@ final class BottomUpPlaceTests: XCTestCase {
         XCTAssertEqual(place.offset, 600)
     }
 
+    /// Without a display nothing runs the animation of a jump: the feed is where it was when its time is over.
+    func testAnAnimatedJumpThatNeverMovedIsAskedForAgain() {
+        for (moved, toEnd, expected) in [(false, true, 1), (true, true, 0), (false, false, 0)] {
+            let (place, _) = open()
+            var asked = 0
+            place.willJump(toEnd: toEnd, lasting: 0.05) { asked += 1 }
+            XCTAssertEqual(asked, 0, "its time is not over")
+            if moved { place.scroll?.contentView.scroll(to: NSPoint(x: 0, y: 300)) }
+            turn(0.15)
+            XCTAssertEqual(asked, expected, "moved \(moved), to the end \(toEnd)")
+            XCTAssertEqual(place.offset, moved ? 300 : 480)
+            window?.close()
+        }
+    }
+
+    /// The reader who took the feed back where the jump began is not led to the end: the jump did move.
+    func testAnAnimatedJumpTakenBackIsNotAskedForAgain() {
+        let (place, _) = open()
+        var asked = 0
+        place.willJump(toEnd: true, lasting: 0.05) { asked += 1 }
+        for y in [300.0, 480] { place.scroll?.contentView.scroll(to: NSPoint(x: 0, y: y)) }
+        turn(0.15)
+        XCTAssertEqual(asked, 0)
+        XCTAssertEqual(place.offset, 480)
+    }
+
     /// A second jump is not cut short by the first one's end.
     func testALaterJumpOutlastsTheFirst() {
         let (place, _) = open()

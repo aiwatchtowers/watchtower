@@ -15,8 +15,8 @@ extension AgentActionCard {
         case plain
         /// A browser card: its own buttons, each with an answer (`browserButtons`).
         case browser
-        /// No Approve: an unreadable Confluence edit (F7), a card with no digest to pin (AGENT-07), or a Watchman
-        /// proposal cut on its way here (`watchmanCut`).
+        /// No Approve: an unreadable Confluence edit (F7), a card with no digest to pin (AGENT-07), or one approved
+        /// word for word and cut on its way here (`wholeTextCut`).
         case none
     }
 
@@ -43,16 +43,17 @@ extension AgentActionCard {
         if action.isBrowserCard { return .browser }
         // AGENT-07: an approve pins the digest of the args the owner saw. A card with none (a payload from a daemon
         // that sends no digest) offers no Approve rather than hash its display text.
-        guard action.approveDigest != nil, !watchmanCut(action) else { return .none }
+        guard action.approveDigest != nil, !wholeTextCut(action) else { return .none }
         // A Slack send still waiting for its workspace on a screen that cannot pick: Go would refuse the approve.
         if slackNeedsPick(action, editsSlack: editsSlack) { return .none }
         if editsSlack, let slack = SlackSendProposal(action: action) { return .slack(slack) }
         return ConfluenceEdit.canApprove(action) ? .plain : .none
     }
 
-    /// A Watchman proposal whose args did not reach this device whole: the digest would pin words the owner never saw.
-    static func watchmanCut(_ action: ChatAgentAction) -> Bool {
-        ChatAgentAction.watchmanTools.contains(action.tool) && !action.argsStored && !action.argsComplete
+    /// A proposal approved word for word (Watchman's, an artifact edit) whose args did not reach this device
+    /// whole: the digest would pin words the owner never saw.
+    static func wholeTextCut(_ action: ChatAgentAction) -> Bool {
+        ChatAgentAction.wholeTextTools.contains(action.tool) && !action.argsStored && !action.argsComplete
     }
 
     public static func settledOffer(for action: ChatAgentAction) -> SettledOffer {
@@ -79,7 +80,7 @@ extension AgentActionCard {
     }
 
     /// What a row no longer pending draws: its offer, the note that says where to act instead (no grant, an older hub;
-    /// mobile Inbox spec §12.4), or nothing.
+    /// mobile Inbox spec §12.4) or, for a refused artifact edit with no button left, what to do next; or nothing.
     public enum SettledRow: Equatable {
         case offer(SettledOffer)
         case note(String)
@@ -95,7 +96,8 @@ extension AgentActionCard {
         }
         if offered != .none, let note = state?.settledNote { return .note(note) }
         let shown = shownSettledOffer(for: action, services: services, offersRetry: offersRetry)
-        return shown == .none ? .none : .offer(shown)
+        if shown != .none { return .offer(shown) }
+        return action.editWasRefused ? .note(action.askAgainNote) : .none
     }
 
     /// The state line under the row: on a pending row, and on a settled one that offers (or notes) Retry or Dismiss.
@@ -292,7 +294,7 @@ extension AgentActionCard {
         case .browser:
             EmptyView() // drawn by `browserButtonRow`
         case .none:
-            if Self.watchmanCut(action) { approveNoteText(hostText.proposalCut) }
+            if Self.wholeTextCut(action) { approveNoteText(hostText.proposalCut) }
         }
     }
 

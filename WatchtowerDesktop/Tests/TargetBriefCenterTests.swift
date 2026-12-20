@@ -109,7 +109,8 @@ final class TargetBriefCenterTests: XCTestCase {
         center.startBrief(target: target, text: "Ship feature\n\nWalk the transcripts and break it down.")
 
         XCTAssertEqual(center.phase, .briefing(targetID: target.id))
-        _ = try await startedVM(center, for: target.id)
+        let chatVM = try await startedVM(center, for: target.id)
+        XCTAssertEqual(chatVM.engine.ownSends, 0, "the app sends the brief, the reader pressed nothing")
         // The detail view for this target adopts the center's VM …
         XCTAssertNotNil(center.adoptVM(for: target.id))
         // … while any other target gets nil (fresh VM as today).

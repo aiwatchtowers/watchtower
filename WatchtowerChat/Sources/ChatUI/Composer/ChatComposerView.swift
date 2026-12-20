@@ -48,6 +48,9 @@ public struct ChatComposerView: View {
     var onSend: (() -> Void)?
     /// The shell's own attachment error (the Mac's staging of a paste).
     var attachmentError: String?
+    /// The shell's own use of Esc, asked first: true when it closed something (the Mac's live steps), so Esc does not
+    /// stop the answer.
+    var onEscape: (() -> Bool)?
     /// The caret at the last edit (UTF-16 offset): a mouse pick resolves the active `@`/`/` trigger at it.
     @State private var lastCursor = 0
     @Environment(\.chatUIStyle) private var style
@@ -61,6 +64,7 @@ public struct ChatComposerView: View {
         onPasteData: ((Data, String) async -> Bool)? = nil,
         shellFiles: ChatComposerShellFiles? = nil,
         onSend: (() -> Void)? = nil,
+        onEscape: (() -> Bool)? = nil,
         attachmentError: String? = nil
     ) {
         self.model = model
@@ -72,6 +76,7 @@ public struct ChatComposerView: View {
         self.shellFiles = shellFiles
         self.onSend = onSend
         self.attachmentError = attachmentError
+        self.onEscape = onEscape
     }
 
     private var conversation: ChatConversationModel { model.conversation }
@@ -149,12 +154,15 @@ public struct ChatComposerView: View {
         let config = Self.fieldConfig(field, model: model)
         let canStop = conversation.canStop
         return ChatComposerField(
-            text: $model.draft,
+            text: $model.typedDraft,
             isStreaming: conversation.isTurnRunning || model.isSending,
             config: config,
             onSend: send,
             onStop: canStop ? { Task { await conversation.cancelTurn() } } : nil,
-            onEscape: { Task { await conversation.cancelTurn() } },
+            onEscape: {
+                if onEscape?() == true { return }
+                Task { await conversation.cancelTurn() }
+            },
             onArrowUpWhenEmpty: { model.beginEditingLast() },
             attachments: shellFiles?.attachments ?? model.attachments,
             attachmentProgress: shellFiles?.progress ?? AttachmentProgress(

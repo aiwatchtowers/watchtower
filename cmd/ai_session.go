@@ -205,13 +205,16 @@ func sessionMCPArgs(surface string, conv *db.ChatConversation, turnFile string, 
 // sessionPromptOptions selects the session's system-prompt blocks. The memory
 // block follows the owner's memory.surfaces.chat gate (and memory.enabled);
 // claudeAI is resolveClaudeAI's prompt side.
-func sessionPromptOptions(cfg *config.Config, surface string, projectID int64, now time.Time, claudeAI chat.ClaudeAIPrompt) chat.PromptOptions {
+func sessionPromptOptions(cfg *config.Config, surface string, projectID int64, now time.Time, claudeAI chat.ClaudeAIPrompt, conv *db.ChatConversation) chat.PromptOptions {
 	return chat.PromptOptions{
 		Surface: surface, ProjectID: projectID, ToolsAvailable: true,
 		Provider: cfg.AI.Provider, SkillsDir: skills.Dir(cfg.WorkspaceDir()), VaultDir: memoryVaultPath(cfg),
 		MemoryChat: cfg.Memory.Enabled && cfg.Memory.Surfaces.Chat, Now: now,
 		WebSearch: providers.CapsOf(cfg.AI.Provider).WebSearch, // the capability row
 		ClaudeAI:  claudeAI,
+		// A chat with a context type is refused by artifact_edit, so the
+		// prompt does not offer it (nil conv = no context).
+		ContextChat: conv != nil && conv.ContextType != "",
 	}
 }
 
@@ -276,6 +279,7 @@ func claudeSessionOptions(w sessionWiring, ext []ai.ExternalMCPServer) chat.Clau
 		Tools:           builtins.Tools,
 		AllowedTools:    ai.AllowedTools(ext) + "," + builtins.PreAllowed,
 		DisallowedTools: ai.WithExternalDisallowed(builtins.Disallowed, ext),
+		ForwardHelpers:  aiSessionFlagSurface == "main",
 		// Claude only: codex/ollama would reject an image/PDF as
 		// attachment_unsupported; their prompt still lists the files.
 		ProjectAttachments: chat.ProjectAttachments(w.project, w.warn),

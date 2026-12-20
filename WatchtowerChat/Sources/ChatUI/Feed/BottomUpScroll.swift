@@ -139,6 +139,9 @@ final class BottomUpPlace {
     private var isMoving = false
     private var isJumping = false
     private var jumps = 0
+    /// Where the jump under way began, and whether the offset ever left it.
+    private var jumpStart: CGFloat?
+    private var jumpMoved = false
     private var isLayingOutAgain = false
     /// The reader scrolled, or a jump went to a message, since the feed opened or last rested at its newest end. At
     /// that end it tells one who ran out of room on the way there, and whose text is held, from a feed that stays.
@@ -392,6 +395,16 @@ final class BottomUpPlace {
         rest()
     }
 
+    /// What moves the feed now is the jump it was last asked for, not the reader. The Mac lands a jump in the turn it was
+    /// asked in; on the iPhone, where that may take some layouts more, the reader's finger tells.
+    var isJumpLanding: Bool {
+        #if os(macOS)
+        isJumping
+        #else
+        (isJumping || Date() < landsBy) && scroll?.isDragging != true
+        #endif
+    }
+
     private var isScrolledByReader: Bool {
         #if os(macOS)
         false
@@ -469,7 +482,11 @@ final class BottomUpPlace {
 
     /// The caller is about to scroll somewhere on purpose: for this turn of the run loop, or as long as the scroll's
     /// animation lasts, the offset is its own. `toEnd`: to the newest end, where it then stays.
-    func willJump(toEnd: Bool, lasting seconds: TimeInterval = 0) {
+    /// `ifStalled`: nothing moved the offset at any moment of that time, as without a display to run it, so the jump to the end is
+    /// still to be made.
+    func willJump(toEnd: Bool, lasting seconds: TimeInterval = 0, ifStalled: (() -> Void)? = nil) {
+        jumpStart = offset
+        jumpMoved = false
         pass = nil
         isJumping = true
         isScrolled = !toEnd
@@ -483,6 +500,7 @@ final class BottomUpPlace {
             // A busy main thread may have come here late.
             if landsBy > .distantPast { landsBy = max(landsBy, Date().addingTimeInterval(landing)) }
             landAtEnd()
+            if isLanding, !jumpMoved, let offset, offset > 1 { ifStalled?() }
             if isScrolledByReader { putStartRight() } else { layOutAgain() }
             rest()
             // The steps of a jump do not count as scrolling, and it may have ended with no layout change.
@@ -493,6 +511,7 @@ final class BottomUpPlace {
     /// A move inside a pass is the lazy stack's: the reader's scrolling comes in a later turn, and a jump is announced.
     private func offsetChanged() {
         defer { checkReturn() }
+        if isJumping, offset != jumpStart { jumpMoved = true }
         yieldToReader()
         landAtEnd()
         if pass == nil, !isMoving, !isJumping { scrolled() }

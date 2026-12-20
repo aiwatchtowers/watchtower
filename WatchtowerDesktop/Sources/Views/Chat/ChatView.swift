@@ -22,15 +22,13 @@ struct ChatView: View {
 }
 
 /// Holds view-local layout state; the VMs live on AppState and survive tab switches.
-/// Two columns by default (app sidebar + conversation/landing): the chat
-/// history is opt-in, and the owner's show/hide choice is remembered.
+/// The chats panel is open by default beside the conversation (or landing);
+/// the owner's show/hide choice is remembered.
 struct ChatSplitView: View {
-    static let historyWidth: CGFloat = 260
-
     @Environment(AppState.self) private var appState
     @Bindable var chatVM: ChatViewModel
     @Bindable var historyVM: ChatPanelModel
-    @AppStorage("chat.historyVisible") private var showSidebar = false
+    @AppStorage(ChatPanelLayout.visibleKey) private var showSidebar = ChatPanelLayout.visibleByDefault
     /// The conversation last on screen (0 = the landing), when it last was,
     /// and in which workspace database — `ChatLandingPolicy`'s inputs after a
     /// relaunch; ignored when the workspace differs.
@@ -48,15 +46,13 @@ struct ChatSplitView: View {
         GeometryReader { geo in
             HStack(spacing: 0) {
                 if showSidebar {
-                    ChatSidebarView(
-                        historyVM: historyVM, chatVM: chatVM,
-                        onNewChat: createNewChat, onArchive: archive, onDelete: delete,
-                        onQuickDelete: quickDeleted
-                    )
-                        .frame(width: Self.historyWidth)
-                        // Its edge line lies under the tabs, so the chat on
-                        // screen runs on into the conversation (`panelTab`).
-                        .panelSurface()
+                    ChatPanelColumn(roomWidth: geo.size.width) { width in
+                        ChatSidebarView(
+                            historyVM: historyVM, chatVM: chatVM,
+                            onNewChat: createNewChat, onArchive: archive, onDelete: delete,
+                            onQuickDelete: quickDeleted, panelWidth: width
+                        )
+                    }
                 }
                 VStack(spacing: 0) {
                     toolbar
@@ -88,13 +84,17 @@ struct ChatSplitView: View {
                             maxComposerHeight: max(120, geo.size.height * 0.4)
                         ) { historyVM.selectedConversationID = $0 }
                     } else {
-                        ChatThreadView(chatVM: chatVM, ownerName: appState.owner.displayName)
-                        MainChatComposer(
-                            chatVM: chatVM,
-                            maxHeight: max(120, geo.size.height * 0.4)
-                        )
-                        .frame(maxWidth: 760)
-                        .frame(maxWidth: .infinity)
+                        ChatHelperCover(chatVM: chatVM) {
+                            ChatThreadView(chatVM: chatVM, ownerName: appState.owner.displayName)
+                            ChatLiveLine(chatVM: chatVM)
+                                .frame(maxWidth: 760)
+                            MainChatComposer(
+                                chatVM: chatVM,
+                                maxHeight: max(120, geo.size.height * 0.4)
+                            )
+                            .frame(maxWidth: 760)
+                            .frame(maxWidth: .infinity)
+                        }
                     }
                 }
             }
