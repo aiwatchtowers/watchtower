@@ -113,17 +113,29 @@ final class NotificationsSettingsWiringTests: XCTestCase {
         XCTAssertEqual(unread.sharedFooter, "These settings are shared with your Mac.", "nothing read yet")
 
         model.apply(record: nil)
-        let mac = NotificationsSettingsScreen(model: model, workAlerts: true, anyShared: false, lastEdited: nil)
+        // An empty replica, nothing fetched from the hub yet: no record says nothing about its version.
+        let empty = NotificationsSettingsScreen(model: model, workAlerts: true, anyShared: false, lastEdited: nil)
+        XCTAssertEqual(empty.sharedFooter, "These settings are shared with your Mac.")
+        XCTAssertFalse(empty.showsKinds)
+        model.online = false
+        let offline = NotificationsSettingsScreen(model: model, workAlerts: true, anyShared: false, lastEdited: nil)
+        XCTAssertEqual(offline.sharedFooter, "Connect to your Mac to change these.")
+        model.online = true
+
+        let mac = NotificationsSettingsScreen(
+            model: model, workAlerts: true, anyShared: false, lastEdited: nil, hubDataArrived: true)
         XCTAssertEqual(mac.sharedFooter, "Update Watchtower on your Mac")
         XCTAssertFalse(mac.showsKinds)
         XCTAssertEqual([mac.pause, mac.quiet, mac.sendTo].map(\.enabled), [false, false, false])
         XCTAssertTrue(mac.device.enabled, "the device switch is this phone's own")
         let server = NotificationsSettingsScreen(
-            model: model, workAlerts: true, anyShared: false, lastEdited: nil, host: .server(device: nil))
+            model: model, workAlerts: true, anyShared: false, lastEdited: nil, hubDataArrived: true,
+            host: .server(device: nil))
         XCTAssertEqual(server.sharedFooter, "Update Watchtower on your tower")
 
         model.apply(record: DemoSeed.notificationSettings())
-        let updated = NotificationsSettingsScreen(model: model, workAlerts: true, anyShared: false, lastEdited: nil)
+        let updated = NotificationsSettingsScreen(
+            model: model, workAlerts: true, anyShared: false, lastEdited: nil, hubDataArrived: true)
         XCTAssertEqual(updated.sharedFooter, "These settings are shared with your Mac.")
         XCTAssertTrue(updated.showsKinds)
     }
