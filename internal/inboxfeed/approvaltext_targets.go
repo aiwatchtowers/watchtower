@@ -7,7 +7,8 @@ import (
 
 // The personal-target tools of `watchtower mcp --targets` (internal/tools):
 // their cards name every target as "#id text" from the stored args' titles,
-// one line per change, never clipped.
+// one line per change, never clipped (Swift
+// ChatAgentAction.personalTargetTools, approvedAsShownTools).
 const (
 	toolCreatePersonalTargets = "create_personal_targets"
 	toolUpdatePersonalTarget  = "update_personal_target"
@@ -100,26 +101,39 @@ func createTargetLines(args map[string]any, name func(any) string) []string {
 	return lines
 }
 
-// updateTargetLine: only the fields the update sets, "; "-joined, each with
-// its old value from was — `Rename #14 "Q1 stuff" → "Q1 planning"; status
-// todo → done`, `Move #12 Offer letter under #40 Hiring`, or `Change #14 Q1
-// stuff: priority medium → high` when it neither renames nor moves. A
-// parent_id of 0 or null moves it to the top level.
+// updateTargetLine: only the fields the update changes, "; "-joined, each
+// with its old value from was — `Rename #14 "Q1 stuff" → "Q1 planning";
+// status todo → done`, `Move #12 Offer letter under #40 Hiring`, or `Change
+// #14 Q1 stuff: priority medium → high` when it neither renames nor moves.
+// was holds every field the update names, so a field whose old value equals
+// the new one is left out; with nothing left the line says "no change". A
+// parent_id of 0 (or null) moves it to the top level.
 func updateTargetLine(args map[string]any, name func(any) string) string {
 	was, _ := args["was"].(map[string]any)
+	// changed: the update sets key to a value other than its old one; old
+	// is that value, hasOld whether was carries it.
+	changed := func(key string) (v, old any, hasOld, ok bool) {
+		v, ok = args[key]
+		old, hasOld = was[key]
+		if ok && hasOld {
+			newText, _ := stringValue(v)
+			oldText, _ := stringValue(old)
+			ok = newText != oldText
+		}
+		return v, old, hasOld, ok
+	}
 	target := name(args["target_id"])
 	var parts []string
-	renamed := false
-	if text, ok := args["text"]; ok {
-		renamed = true
+	text, oldText, hasOldText, renamed := changed("text")
+	if renamed {
 		old := ""
-		if w, ok := was["text"]; ok {
-			old = " " + fieldValue(w, true)
+		if hasOldText {
+			old = " " + fieldValue(oldText, true)
 		}
 		id, _ := stringValue(args["target_id"])
 		parts = append(parts, "Rename #"+id+old+" → "+fieldValue(text, true))
 	}
-	if parent, ok := args["parent_id"]; ok {
+	if parent, _, _, ok := changed("parent_id"); ok {
 		where := "to the top level"
 		if id, ok := stringValue(parent); ok && id != "0" {
 			where = "under " + name(parent)
@@ -132,20 +146,23 @@ func updateTargetLine(args map[string]any, name func(any) string) string {
 	}
 	var changes []string
 	for _, f := range personalTargetFields {
-		v, ok := args[f.key]
+		v, old, hasOld, ok := changed(f.key)
 		if !ok {
 			continue
 		}
 		change := f.key + " "
-		if w, ok := was[f.key]; ok {
-			change += fieldValue(w, f.quoted) + " "
+		if hasOld {
+			change += fieldValue(old, f.quoted) + " "
 		}
 		changes = append(changes, change+"→ "+fieldValue(v, f.quoted))
 	}
-	if len(parts) == 0 {
+	switch {
+	case len(parts) > 0:
+		return strings.Join(append(parts, changes...), "; ")
+	case len(changes) > 0:
 		return "Change " + target + ": " + strings.Join(changes, "; ")
 	}
-	return strings.Join(append(parts, changes...), "; ")
+	return "Change " + target + ": no change"
 }
 
 // deleteTargetLine: `Delete #15 Old idea — its 2 sub-targets (#16, #17)

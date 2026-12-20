@@ -401,31 +401,41 @@ public enum ActionSummaryLines {
         }
     }
 
-    /// Only the fields the update sets, "; "-joined, each with its old value from `was` — `Rename #14 "Q1 stuff" →
+    /// Only the fields the update changes, "; "-joined, each with its old value from `was` — `Rename #14 "Q1 stuff" →
     /// "Q1 planning"; status todo → done`, `Move #12 Offer letter under #40 Hiring`, or `Change #14 Q1 stuff:
-    /// priority medium → high` when it neither renames nor moves. A `parent_id` of 0 or null is the top level.
+    /// priority medium → high` when it neither renames nor moves. `was` holds every field the update names, so a field
+    /// whose old value equals the new one is left out; with nothing left the line says "no change". A `parent_id` of 0
+    /// (or null) is the top level.
     private static func updateTargetLine(_ args: [String: Any], name: (Any?) -> String) -> String {
         let was = args["was"] as? [String: Any] ?? [:]
+        /// The new value of a field the update changes, and its old one when `was` carries it; nil when unchanged.
+        func changed(_ key: String) -> (value: Any, old: Any?)? {
+            guard let value = args[key] else { return nil }
+            guard let old = was[key] else { return (value, nil) }
+            let same = (ChatAgentAction.stringValue(value) ?? "") == (ChatAgentAction.stringValue(old) ?? "")
+            if same { return nil }
+            return (value: value, old: old)
+        }
         let target = name(args["target_id"])
         var parts: [String] = []
-        let renamed = args["text"] != nil
-        if let text = args["text"] {
-            let old = was["text"].map { " " + fieldValue($0, quoted: true) } ?? ""
+        let rename = changed("text")
+        if let rename {
+            let old = rename.old.map { " " + fieldValue($0, quoted: true) } ?? ""
             let id = ChatAgentAction.stringValue(args["target_id"]) ?? ""
-            parts.append("Rename #\(id)\(old) → " + fieldValue(text, quoted: true))
+            parts.append("Rename #\(id)\(old) → " + fieldValue(rename.value, quoted: true))
         }
-        if let parent = args["parent_id"] {
+        if let parent = changed("parent_id")?.value {
             var place = "to the top level"
             if let id = ChatAgentAction.stringValue(parent), id != "0" { place = "under " + name(parent) }
-            parts.append(renamed ? "move \(place)" : "Move \(target) \(place)")
+            parts.append(rename != nil ? "move \(place)" : "Move \(target) \(place)")
         }
         let changes = personalTargetFields.compactMap { field -> String? in
-            guard let value = args[field.key] else { return nil }
-            let old = was[field.key].map { fieldValue($0, quoted: field.quoted) + " " } ?? ""
-            return "\(field.key) \(old)→ " + fieldValue(value, quoted: field.quoted)
+            guard let change = changed(field.key) else { return nil }
+            let old = change.old.map { fieldValue($0, quoted: field.quoted) + " " } ?? ""
+            return "\(field.key) \(old)→ " + fieldValue(change.value, quoted: field.quoted)
         }
-        if parts.isEmpty { return "Change \(target): " + changes.joined(separator: "; ") }
-        return (parts + changes).joined(separator: "; ")
+        if !parts.isEmpty { return (parts + changes).joined(separator: "; ") }
+        return "Change \(target): " + (changes.isEmpty ? "no change" : changes.joined(separator: "; "))
     }
 
     /// `Delete #15 Old idea — its 2 sub-targets (#16, #17) move to the top level`, from the children Go recorded.

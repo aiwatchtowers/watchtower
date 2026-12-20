@@ -1472,7 +1472,7 @@
   {
     "name": "personal_target_move_and_status",
     "tool": "update_personal_target",
-    "args": "{\"reason\": \"grouping the hiring targets\", \"target_id\": 12, \"parent_id\": 40, \"status\": \"in_progress\", \"titles\": {\"12\": \"Offer letter\", \"13\": \"Interview loop\", \"40\": \"Hiring\"}, \"was\": {\"status\": \"todo\"}}",
+    "args": "{\"reason\": \"grouping the hiring targets\", \"target_id\": 12, \"parent_id\": 40, \"status\": \"in_progress\", \"titles\": {\"12\": \"Offer letter\", \"13\": \"Interview loop\", \"40\": \"Hiring\"}, \"was\": {\"status\": \"todo\", \"parent_id\": 0}}",
     "result": "",
     "workbench_names": {},
     "expect": {
@@ -1636,6 +1636,42 @@
       "title": "Delete a target",
       "summary": [
         "Delete #15 Old idea"
+      ],
+      "edit_on_mac": false,
+      "disclosure": "",
+      "recipe_text": "",
+      "diff": []
+    }
+  },
+  {
+    "name": "personal_target_update_drops_unchanged",
+    "tool": "update_personal_target",
+    "args": "{\"reason\": \"planning\", \"target_id\": 14, \"text\": \"Q1 stuff\", \"parent_id\": 40, \"status\": \"todo\", \"priority\": \"high\", \"tags\": [\"q1\"], \"titles\": {\"14\": \"Q1 stuff\", \"40\": \"Hiring\"}, \"was\": {\"text\": \"Q1 stuff\", \"parent_id\": 40, \"status\": \"todo\", \"priority\": \"medium\", \"tags\": [\"q1\"]}}",
+    "result": "",
+    "workbench_names": {},
+    "expect": {
+      "title": "Update a target",
+      "summary": [
+        "Change #14 Q1 stuff: priority medium → high",
+        "Reason: planning"
+      ],
+      "edit_on_mac": false,
+      "disclosure": "",
+      "recipe_text": "",
+      "diff": []
+    }
+  },
+  {
+    "name": "personal_target_update_no_change",
+    "tool": "update_personal_target",
+    "args": "{\"reason\": \"planning\", \"target_id\": 14, \"status\": \"todo\", \"titles\": {\"14\": \"Q1 stuff\"}, \"was\": {\"status\": \"todo\"}}",
+    "result": "",
+    "workbench_names": {},
+    "expect": {
+      "title": "Update a target",
+      "summary": [
+        "Change #14 Q1 stuff: no change",
+        "Reason: planning"
       ],
       "edit_on_mac": false,
       "disclosure": "",
