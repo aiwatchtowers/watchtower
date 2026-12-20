@@ -5,24 +5,45 @@ import UIKit
 import XCTest
 @testable import WatchtowerMobile
 
-/// A chat taller than the screen, under the navigation bar, as it is drawn. From iOS 26 on the system blurs a scroll
-/// view's edge under the bar; on the flipped feed (`BottomUpScroll`) that blur covered every message.
+/// Feeds taller than the screen as they are drawn between the bars. From iOS 26 on the system blurs a scroll view's edges
+/// under the bars; on the flipped feed (`BottomUpScroll`) that blur covered every message.
 @MainActor
 final class BottomUpScrollBarEdgeTests: XCTestCase {
     private static let text = "The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog."
+    /// Taller than any gap between two lines of text in these feeds, so each band has a whole line in it.
+    private static let band: CGFloat = 80
 
+    /// A feed in a tab's navigation stack, as the chat screens put it.
     private struct Screen<Feed: View>: View {
         let feed: Feed
+        /// A title over the feed, outside it: the feed then has no bar over its top (its top inset is 0).
+        let header: Bool
+        let composer: Bool
+        /// What the bars leave of the feed, in the window.
+        let visible: (CGRect) -> Void
+
         var body: some View {
             TabView {
                 NavigationStack {
-                    feed
-                        .navigationTitle("Title")
-                        .navigationBarTitleDisplayMode(.inline)
-                        .safeAreaInset(edge: .bottom, spacing: 0) { PhoneSurface.page.frame(height: 80) }
+                    VStack(alignment: .leading, spacing: 0) {
+                        if header { Text("Session").font(.title2).padding() }
+                        feed.onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { visible($0) }
+                    }
+                    .background(PhoneSurface.page)
+                    .navigationTitle("Title")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .safeAreaInset(edge: .bottom, spacing: 0) {
+                        if composer { PhoneSurface.page.frame(height: 80) }
+                    }
                 }
                 .tabItem { Label("Chats", systemImage: "hammer") }
             }
+        }
+    }
+
+    private var rows: some View {
+        BubbleFeed {
+            ForEach(0..<40) { _ in Text(Self.text).bottomUpItem() }
         }
     }
 
@@ -32,58 +53,108 @@ final class BottomUpScrollBarEdgeTests: XCTestCase {
         }
         var context = ChatFeedContext()
         context.follow = ChatFeedFollow(conversationID: 1, liveMessageID: nil)
-        try await assertSharp("chat", ChatFeedView(messages: messages, context: context))
+        try await assertSharp("chat", ChatFeedView(messages: messages, context: context), header: false, composer: true)
+    }
+
+    func testALongSubagentChatIsDrawnSharp() async throws {
+        try await assertSharp("subagent", rows, header: false, composer: false)
     }
 
     func testALongWorkchatIsDrawnSharp() async throws {
-        try await assertSharp("workchat", BubbleFeed {
-            ForEach(0..<40) { _ in Text(Self.text).bottomUpItem() }
-        })
+        try await assertSharp("workchat", rows, header: true, composer: true)
     }
 
-    private func assertSharp(_ name: String, _ feed: some View) async throws {
+    func testALongWorkchatWithoutAComposerIsDrawnSharp() async throws {
+        try await assertSharp("workchat without a composer", rows, header: true, composer: false)
+    }
+
+    private func assertSharp(_ name: String, _ feed: some View, header: Bool, composer: Bool) async throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         for style in [UIUserInterfaceStyle.light, .dark] {
+            var visible = CGRect.zero
             let window = UIWindow(windowScene: scene)
             window.frame = scene.screen.bounds
             window.overrideUserInterfaceStyle = style
-            window.rootViewController = UIHostingController(rootView: Screen(feed: feed))
+            window.rootViewController = UIHostingController(
+                rootView: Screen(feed: feed, header: header, composer: composer) { visible = $0 }
+            )
             window.makeKeyAndVisible()
             defer {
                 window.isHidden = true
                 window.rootViewController = nil
             }
-            try await Task.sleep(for: .milliseconds(600))
-            let scroll = try XCTUnwrap(ScreenshotHost.tallScrollView(in: window), name)
-            let bar = try XCTUnwrap(navigationBar(in: window), name)
             for place in ["newest", "back", "oldest"] {
                 let label = "\(name), \(style == .dark ? "dark" : "light"), \(place)"
-                let end = scroll.contentSize.height - scroll.bounds.height
-                XCTAssertGreaterThan(end, 400, label)
-                if place != "newest" { scroll.contentOffset.y = place == "back" ? 400 : end }
-                try await Task.sleep(for: .milliseconds(400))
-                let shot = try Shot(window)
-                let feedArea = bar.convert(bar.bounds, to: window).maxY..<(scroll.convert(scroll.bounds, to: window).maxY)
-                let third = (feedArea.upperBound - feedArea.lowerBound) / 3
-                // Text at full contrast in the top, the middle and the bottom of what the bars leave visible.
-                for part in 0..<3 {
-                    let top = feedArea.lowerBound + CGFloat(part) * third
-                    XCTAssertGreaterThan(shot.contrast(x: 0..<window.bounds.width, y: top..<top + third), 0.8, "\(label), part \(part)")
-                }
-                // No message shows through beside the status bar and the title.
-                XCTAssertLessThan(shot.contrast(x: 0..<100, y: 0..<feedArea.lowerBound - 2), 0.1, "\(label), under the bar")
+                let shot = try await settled(window, at: place, label)
+                try assertSharp(shot, visible, window, label)
             }
         }
     }
 
-    private func navigationBar(in view: UIView) -> UINavigationBar? {
-        if let bar = view as? UINavigationBar { return bar }
-        for sub in view.subviews { if let bar = navigationBar(in: sub) { return bar } }
+    private func assertSharp(_ shot: Shot, _ visible: CGRect, _ window: UIWindow, _ label: String) throws {
+        let width = 0..<window.bounds.width
+        let bar = try XCTUnwrap(view(UINavigationBar.self, in: window), label)
+        let barEnd = bar.convert(bar.bounds, to: window).maxY
+        XCTAssertGreaterThanOrEqual(visible.minY, barEnd - 1, label)
+        XCTAssertGreaterThan(visible.height, 4 * Self.band, label)
+        // Text at full contrast all the way, the first band right under what is over the feed, the last right above what is
+        // under it.
+        let count = Int((visible.height / Self.band).rounded(.up))
+        let step = (visible.height - Self.band) / CGFloat(count - 1)
+        for index in 0..<count {
+            let top = visible.minY + CGFloat(index) * step
+            XCTAssertGreaterThan(shot.contrast(x: width, y: top..<top + Self.band), 0.8, "\(label), band \(index) of \(count)")
+        }
+        // No message shows beside the title, nor below the tab bar.
+        XCTAssertLessThan(shot.contrast(x: 0..<100, y: 0..<barEnd - 2), 0.1, "\(label), under the bar")
+        let end = window.bounds.maxY
+        XCTAssertLessThan(shot.contrast(x: width, y: end - 18..<end), 0.1, "\(label), under the tab bar")
+    }
+
+    /// The window once the feed has come to rest at `place`.
+    private func settled(_ window: UIWindow, at place: String, _ label: String) async throws -> Shot {
+        var shot = try await atRest(window, label)
+        guard place != "newest" else { return shot }
+        let scroll = try XCTUnwrap(ScreenshotHost.tallScrollView(in: window), label)
+        XCTAssertGreaterThan(scroll.contentSize.height - scroll.bounds.height, 900, label)
+        if place == "back" {
+            scroll.contentOffset.y = 400
+            return try await atRest(window, label)
+        }
+        // Rows measured on the way to the end move it, so it is set again after the first settle.
+        for _ in 0..<2 {
+            scroll.contentOffset.y = scroll.contentSize.height - scroll.bounds.height
+            shot = try await atRest(window, label)
+        }
+        XCTAssertEqual(scroll.contentOffset.y, scroll.contentSize.height - scroll.bounds.height, accuracy: 1, label)
+        return shot
+    }
+
+    /// Draws the window until its feed's size, its offset and the picture stay the same for five draws running.
+    private func atRest(_ window: UIWindow, _ label: String) async throws -> Shot {
+        let deadline = ContinuousClock.now + .seconds(10)
+        var last: (size: CGSize, offset: CGFloat, shot: Shot)?
+        var same = 0
+        while ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(40))
+            guard let scroll = ScreenshotHost.tallScrollView(in: window) else { continue }
+            let now = (size: scroll.contentSize, offset: scroll.contentOffset.y, shot: try Shot(window))
+            same = last.map { $0 == now } == true ? same + 1 : 0
+            if same == 5 { return now.shot }
+            last = now
+        }
+        XCTFail("\(label): the feed did not come to rest")
+        return try XCTUnwrap(last, label).shot
+    }
+
+    private func view<Found: UIView>(_ type: Found.Type, in root: UIView) -> Found? {
+        if let found = root as? Found { return found }
+        for sub in root.subviews { if let found = view(type, in: sub) { return found } }
         return nil
     }
 
     /// The window in grey levels.
-    private struct Shot {
+    private struct Shot: Equatable {
         let width: Int
         let height: Int
         let scale: CGFloat
@@ -95,15 +166,18 @@ final class BottomUpScrollBarEdgeTests: XCTestCase {
                 _ = window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
             }
             let drawn = try XCTUnwrap(image.cgImage)
-            width = drawn.width
-            height = drawn.height
-            scale = image.scale
+            let (width, height) = (drawn.width, drawn.height)
             var pixels = [UInt8](repeating: 0, count: width * height)
-            let context = try XCTUnwrap(CGContext(
-                data: &pixels, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width,
-                space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue
-            ))
-            context.draw(drawn, in: CGRect(x: 0, y: 0, width: width, height: height))
+            try pixels.withUnsafeMutableBytes { bytes in
+                let context = try XCTUnwrap(CGContext(
+                    data: bytes.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width,
+                    space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue
+                ))
+                context.draw(drawn, in: CGRect(x: 0, y: 0, width: width, height: height))
+            }
+            self.width = width
+            self.height = height
+            scale = image.scale
             self.pixels = pixels
         }
 

@@ -61,31 +61,43 @@ public struct BottomUpScroll<Content: View>: View {
             .contentMargins(.top, insets.bottom, for: .scrollIndicators)
             .contentMargins(.bottom, insets.top, for: .scrollIndicators)
             .ignoresSafeArea(edges: .vertical)
-            .modifier(UprightBarEdge(height: insets.top))
+            .modifier(UprightBarEdges(insets: insets))
         }
     }
 }
 
-/// Flips the scroll view, and on the iPhone backs the bar over its top with the page's colour. From iOS 26 on the
-/// system blurs a scroll view's edge under the navigation bar, but takes the flipped view's other end for that edge: the
-/// blur reached from the bar down to the composer, over the whole feed. So it is off, and the messages end at the bar.
-private struct UprightBarEdge: ViewModifier {
-    /// The top safe area's: the bar and what hangs under it.
-    let height: CGFloat
+/// Flips the scroll view, and on the iPhone lays the page's colour over both its ends, under the navigation bar and
+/// under the composer or the tab bar.
+///
+/// From iOS 26 on the system blurs a scroll view's edges under the bars. It takes the navigation bar for a bar over the
+/// flipped view's own top, which is drawn at the screen's bottom: the blur reached from the bar down to the composer,
+/// over the whole feed. Hiding that one edge is enough; the other draws nothing here, so all are off and neither can come
+/// back. The colour is what the app's opaque bottom bars have: without it messages are read through the title, and, on a
+/// screen with no composer, through the tab bar's labels.
+private struct UprightBarEdges: ViewModifier {
+    /// The safe area's: the bars and what hangs on them.
+    let insets: EdgeInsets
 
     #if os(macOS)
     func body(content: Content) -> some View { content.scaleEffect(y: -1) }
     #else
     func body(content: Content) -> some View {
-        withoutSystemEdge(content)
+        withoutSystemEdges(content)
             .scaleEffect(y: -1)
-            .overlay(alignment: .top) {
-                Rectangle().fill(.background).frame(height: height).ignoresSafeArea(edges: .top).allowsHitTesting(false)
+            .overlay {
+                // One column over the whole feed: a band alone in the safe area is not moved out of it on iOS 26.
+                VStack(spacing: 0) {
+                    Rectangle().fill(.background).frame(height: insets.top)
+                    Spacer(minLength: 0)
+                    Rectangle().fill(.background).frame(height: insets.bottom)
+                }
+                .ignoresSafeArea(edges: .vertical)
+                .allowsHitTesting(false)
             }
     }
 
     @ViewBuilder
-    private func withoutSystemEdge(_ content: Content) -> some View {
+    private func withoutSystemEdges(_ content: Content) -> some View {
         if #available(iOS 26, *) { content.scrollEdgeEffectHidden() } else { content }
     }
     #endif
