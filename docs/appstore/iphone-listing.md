@@ -146,7 +146,7 @@ Apple's questionnaire (2025–2026 version: 4+/9+/13+/16+/18+) has no separate A
 | Section | Answer |
 |---|---|
 | In-App Controls: Parental Controls / Age Assurance | No / No |
-| Capabilities: Unrestricted Web Access | **No** — the artifact view loads nothing from the network; links open in Safari, outside the app |
+| Capabilities: Unrestricted Web Access | **No** — the artifact view loads nothing from the network; links open in the default browser, outside the app |
 | Capabilities: User-Generated Content | No — nothing is shared with other users |
 | Capabilities: Social Media / Messaging and Chat | No / No — chat is with the user's own AI, not with other people |
 | Capabilities: Shared Location / Advertising | No / No |
