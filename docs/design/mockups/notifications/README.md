@@ -43,3 +43,6 @@ Board target #1327. Approved direction (asks #1317–#1319): every notification 
 - **Notifications on this iPhone.** This is today's **When work stops** switch, renamed and widened to every kind. It is per phone, and turning it off affects nothing else.
 - **For all devices.** Pause, quiet hours and the Send to iPhone mode. These are shared with the Mac, and a change made here applies there too.
 - **By kind.** Category rows show how many kinds are on, for example "5 of 7". The drill-in screen has one **iPhone** switch per kind. Mac delivery is set on the Mac.
+- **Two read-only states.** In both, the shared rows show their last known values, disabled, and the device switch stays editable. Each has its own footer under **For all devices**:
+  - No live connection to the Mac: "Connect to your Mac to change these."
+  - The phone lacks the `permissions` grant: "This iPhone can view these settings but not change them."
