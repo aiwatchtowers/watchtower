@@ -1,14 +1,15 @@
 import ChatUI
+import Network
 import SwiftUI
 import UIKit
-import WatchtowerChatText
 import WebKit
 import XCTest
 @testable import WatchtowerMobile
 
-/// CHAT-05 on the phone, in a real web view: an html artifact gets no WebRTC, in its own frame or in an
-/// `about:blank` iframe its script creates (peer connections are not loads the content rules can block). The page is
-/// the phone's artifact viewer, `ChatUI`'s `SandboxedArtifactWebView`, hosted as the sheet hosts it.
+/// CHAT-05 on the phone, in a real web view: an html artifact runs no script of its own (#3347, ask #2819), and WebRTC
+/// is removed in its frame and in an `about:blank` iframe besides (peer connections are not loads the content rules can
+/// block). The page is the phone's artifact viewer, `ChatUI`'s `SandboxedArtifactWebView`, hosted as the sheet hosts
+/// it.
 @MainActor
 final class PhoneArtifactWebRTCTests: XCTestCase {
     private static let page = """
@@ -51,44 +52,72 @@ final class PhoneArtifactWebRTCTests: XCTestCase {
     }
 
     func testNoPeerConnectionInThePageOrAScriptMadeIframe() async throws {
-        // The control: a plain web view has WebRTC, so "undefined" below is the sandbox's doing.
+        // The control: a plain web view runs the page's script and has WebRTC, so the results below are the sandbox's.
         let plain = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
         plain.loadHTMLString(Self.page, baseURL: nil)
         let control = await result(of: plain)
         XCTAssertEqual(control.split(separator: ",").first, "function", "a plain web view exposes RTCPeerConnection")
 
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
-        window.rootViewController = UIHostingController(rootView: SandboxedArtifactWebView(html: Self.page))
-        window.makeKeyAndVisible()
-        defer { window.isHidden = true }
-        var found: WKWebView?
-        for _ in 0..<2_000 where found == nil {
-            window.layoutIfNeeded()
-            found = Self.webView(in: window)
-            await Task.yield()
-        }
-        let webView = try XCTUnwrap(found, "the viewer hosts a web view")
+        let webView = try await Self.hostedViewer(html: Self.page)
         let sandboxed = await result(of: webView)
-        XCTAssertEqual(sandboxed, "undefined,undefined,undefined,undefined,undefined")
+        XCTAssertEqual(sandboxed, "", "the page's own script does not run")
+        // WebRTC stays removed too: the app's script makes the iframe and reads what the page's script would have.
+        let probe = try await webView.evaluateJavaScript("""
+            (() => { const frame = document.createElement('iframe'); document.body.appendChild(frame);
+              return [typeof RTCPeerConnection, typeof webkitRTCPeerConnection, typeof RTCDataChannel,
+                typeof frames[0].RTCPeerConnection, typeof frame.contentWindow.RTCDataChannel].join(','); })()
+            """) as? String
+        XCTAssertEqual(probe, "undefined,undefined,undefined,undefined,undefined")
     }
 
-    /// #1203 (CHAT-05): link preconnect is off in the viewer, so a script's link click (even a cancelled one)
-    /// connects to no host; this also pins that the phone's WebKit has the switch. Link previews are off too.
-    func testLinkPreconnectIsOff() async throws {
+    /// #1203, #3347 (CHAT-05, ask #2819): a script's link click preconnects to the link's host even when the navigation
+    /// is cancelled, and the phone has no public switch for it, so the viewer runs no page script: the page's own
+    /// `a.click()` reaches no server. The control (a plain web view running the same page, aimed at a second listener)
+    /// shows the click does connect, and its connection is the barrier: it is made after the viewer's page loaded.
+    /// Link previews are off too.
+    func testNoPageScriptLinkClickReachesTheNetwork() async throws {
+        let counter = try await HitCounter.start()
+        defer { counter.stop() }
+        let webView = try await Self.hostedViewer(html: Self.clickPage(counter.base))
+        XCTAssertFalse(webView.configuration.defaultWebpagePreferences.allowsContentJavaScript)
+        XCTAssertFalse(webView.allowsLinkPreview)
+        let sandboxed = await result(of: webView)
+        XCTAssertEqual(sandboxed, "", "the page's own script does not run")
+
+        let control = try await HitCounter.start()
+        defer { control.stop() }
+        let plain = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
+        plain.loadHTMLString(Self.clickPage(control.base), baseURL: nil)
+        await control.firstHit()
+        XCTAssertEqual(counter.hits, 0, "no page script's link click reached a server")
+    }
+
+    private static func clickPage(_ base: String) -> String {
+        "<html><body><script>const a = document.createElement('a'); a.href = '\(base)/l?d=secret'; "
+            + "document.body.appendChild(a); a.click(); document.title = 'clicked';</script></body></html>"
+    }
+
+    /// The viewer hosted as the sheet hosts it, and its web view.
+    private static func hostedViewer(html: String) async throws -> WKWebView {
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
-        window.rootViewController = UIHostingController(rootView: SandboxedArtifactWebView(html: Self.page))
+        window.rootViewController = UIHostingController(rootView: SandboxedArtifactWebView(html: html))
         window.makeKeyAndVisible()
-        defer { window.isHidden = true }
+        hostWindows.append(window)
         var found: WKWebView?
         for _ in 0..<2_000 where found == nil {
             window.layoutIfNeeded()
-            found = Self.webView(in: window)
+            found = webView(in: window)
             await Task.yield()
         }
-        let webView = try XCTUnwrap(found, "the viewer hosts a web view")
-        XCTAssertEqual(WebKitLinkPreconnect.isEnabled(in: webView.configuration.preferences), false)
-        XCTAssertTrue(webView.configuration.defaultWebpagePreferences.allowsContentJavaScript, "the switch held, scripts run")
-        XCTAssertFalse(webView.allowsLinkPreview)
+        return try XCTUnwrap(found, "the viewer hosts a web view")
+    }
+
+    private static var hostWindows: [UIWindow] = []
+
+    override func tearDown() async throws {
+        Self.hostWindows.forEach { $0.isHidden = true }
+        Self.hostWindows = []
+        try await super.tearDown()
     }
 
     private static func webView(in view: UIView) -> WKWebView? {
@@ -98,4 +127,77 @@ final class PhoneArtifactWebRTCTests: XCTestCase {
         }
         return nil
     }
+}
+
+/// A loopback listener that counts every connection made to it and answers each with an empty 200.
+private final class HitCounter: @unchecked Sendable {
+    private let listener: NWListener
+    private let queue = DispatchQueue(label: "test.hit-counter")
+    private let lock = NSLock()
+    private var connections = 0
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    let base: String
+
+    var hits: Int { lock.withLock { connections } }
+
+    private init(listener: NWListener, port: UInt16) {
+        self.listener = listener
+        base = "http://127.0.0.1:\(port)"
+    }
+
+    static func start() async throws -> HitCounter {
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: .any)
+        let listener = try NWListener(using: parameters)
+        let port: UInt16 = try await withCheckedThrowingContinuation { continuation in
+            let lock = NSLock()
+            var pending: CheckedContinuation<UInt16, Error>? = continuation
+            func resume(_ result: Result<UInt16, Error>) {
+                lock.withLock {
+                    pending?.resume(with: result)
+                    pending = nil
+                }
+            }
+            listener.stateUpdateHandler = { state in
+                switch state {
+                case .ready: resume(.success(listener.port?.rawValue ?? 0))
+                case let .failed(error): resume(.failure(error))
+                default: break
+                }
+            }
+            listener.newConnectionHandler = { _ in }
+            listener.start(queue: .global())
+        }
+        let counter = HitCounter(listener: listener, port: port)
+        listener.newConnectionHandler = { [counter] connection in counter.accept(connection) }
+        return counter
+    }
+
+    /// Returns once a connection has come in (at once if one already has).
+    func firstHit() async {
+        await withCheckedContinuation { continuation in
+            let now = lock.withLock { () -> Bool in
+                if connections > 0 { return true }
+                waiters.append(continuation)
+                return false
+            }
+            if now { continuation.resume() }
+        }
+    }
+
+    private func accept(_ connection: NWConnection) {
+        let woken = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+            connections += 1
+            defer { waiters = [] }
+            return waiters
+        }
+        woken.forEach { $0.resume() }
+        connection.start(queue: queue)
+        let reply = Data("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8)
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { _, _, _, _ in
+            connection.send(content: reply, completion: .contentProcessed { _ in connection.cancel() })
+        }
+    }
+
+    func stop() { listener.cancel() }
 }

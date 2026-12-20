@@ -6,8 +6,10 @@ import WebKit
 
 /// An html artifact (mockup 3b, CHAT-05): a `WKWebView` with a non-persistent store, the content rules above
 /// installed before anything loads (if they cannot be compiled the page is never shown), no script message
-/// handlers, every navigation away from the page cancelled, WebKit's link preconnect off (`WebKitLinkPreconnect`), no
-/// new windows, no camera or microphone.
+/// handlers, every navigation away from the page cancelled, no JavaScript in the page, no new windows, no camera or
+/// microphone. No page script (#3347, ask #2819): WebKit preconnects to a link's host when a script clicks it, before
+/// the navigation is cancelled (#1203); the Mac turns that off through a private `WKPreferences` switch App Store
+/// review refuses (guideline 2.5.1), and no public setting holds it (CSP, Lockdown Mode and a dead proxy were tried).
 public struct SandboxedArtifactWebView: UIViewRepresentable {
     /// The compiled content-rule list's name (the rules: `HTMLPreviewPolicy.contentRules(allowFiles: false)`, the
     /// Mac's chat-artifact rules — no network of any scheme).
@@ -35,14 +37,9 @@ public struct SandboxedArtifactWebView: UIViewRepresentable {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
-        config.defaultWebpagePreferences.allowsContentJavaScript = true
+        // A page script's link click preconnects to the link's host even when the navigation is cancelled (#1203).
+        config.defaultWebpagePreferences.allowsContentJavaScript = false
         config.allowsInlineMediaPlayback = false
-        // A cancelled link navigation still preconnected to the link's host (#1203).
-        if let failure = WebKitLinkPreconnect.disable(in: config.preferences) {
-            // Fail safe: with preconnect on, a script's link click would connect to the link's host.
-            Coordinator.logger.error("Link preconnect stays on (\(failure, privacy: .public)); the page runs without JavaScript")
-            config.defaultWebpagePreferences.allowsContentJavaScript = false
-        }
         config.userContentController.addUserScript(
             WKUserScript(source: HTMLPreviewPolicy.removeWebRTC, injectionTime: .atDocumentStart, forMainFrameOnly: false)
         )
