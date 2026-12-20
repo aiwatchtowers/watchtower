@@ -23,7 +23,8 @@ struct ChatThreadView: View {
                 ChatEmptyState(ownerName: ownerName, onPrompt: usePrompt)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                ChatUI.ChatFeedView(messages: chatVM.messages, context: feedContext)
+                ChatUI.ChatFeedView(messages: chatVM.messages, context: feedContext,
+                                    reader: chatVM.conversation.readerSignals(of: chatVM.composer))
             }
             ChatErrorStrip(chatVM: chatVM)
                 .padding(.horizontal, Spacing.cozy)

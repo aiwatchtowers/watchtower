@@ -21,7 +21,7 @@ final class BottomUpScrollInputTests: XCTestCase {
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 600), styleMask: [.titled],
                           backing: .buffered, defer: true)
         window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: ChatFeedView(messages: messages, context: ChatFeedContext()))
+        window.contentView = NSHostingView(rootView: ChatFeedView(messages: messages, context: ChatFeedContext(), reader: .none))
         settle()
         scroll = try XCTUnwrap(views(NSScrollView.self).first)
         put(at: 1000)

@@ -1,0 +1,233 @@
+#if os(macOS)
+import AppKit
+import ChatWire
+import SwiftUI
+import XCTest
+@testable import ChatUI
+
+/// A feed hosted in a window that is never shown, its messages' tops marked: what the tests of the reader's place share.
+@MainActor
+class HostedFeedTestCase: XCTestCase {
+    @Observable final class Source {
+        var messages: [ChatFeed.Message] = []
+        var footer: [Line]?
+        var headerLines: [Line]?
+        var focus: Int64?
+        var conversation: Int64 = 1
+        var live: Int64?
+        var hasEarlier = false
+        var provisional: ChatFeedProvisional?
+        var isTurnRunning = false
+        var ownSends = 0
+        /// Told when the feed starts or stops following.
+        @ObservationIgnored var onFollowing: (Bool) -> Void = { _ in }
+        @ObservationIgnored var onFocusApplied: () -> Void = {}
+    }
+
+    struct Line: Identifiable {
+        let id: String
+        var height: CGFloat = 30
+    }
+
+    /// Frames in the window, y down.
+    final class Frames {
+        var byID: [String: CGRect] = [:]
+        /// The view each frame is from: a row that moves is drawn anew before the old view goes.
+        var owners: [String: UUID] = [:]
+        /// How many times each row was built from scratch: a rebuilt row has lost its state.
+        var built: [String: Int] = [:]
+    }
+
+    /// Counts in `built` once for the life of its state.
+    struct Built: View {
+        let id: String
+        let frames: Frames
+        @State private var counted = false
+        var body: some View {
+            // Each row's own width: it tells the rows apart in what is drawn (`DrawnRows`).
+            Color.blue.frame(width: 100 + (Double(id.dropFirst()) ?? 0), height: 4).onAppear {
+                guard !counted else { return }
+                counted = true
+                frames.built[id, default: 0] += 1
+            }
+        }
+    }
+
+    struct Marked<Content: View>: View {
+        let id: String
+        let frames: Frames
+        @ViewBuilder let content: () -> Content
+        @State private var owner = UUID()
+        var body: some View {
+            content().background(GeometryReader { geo in
+                Color.clear.onChange(of: geo.frame(in: .global), initial: true) { _, frame in
+                    frames.byID[id] = frame
+                    frames.owners[id] = owner
+                }
+            })
+            .onDisappear { if frames.owners[id] == owner { frames.byID[id] = nil } }
+        }
+    }
+
+    /// Marks each message's top in `frames`.
+    static func marks(_ frames: Frames) -> (ChatFeed.Message) -> AnyView? {
+        { message in
+            AnyView(Marked(id: "m\(message.id)", frames: frames) { Built(id: "m\(message.id)", frames: frames) })
+        }
+    }
+
+    /// What the host's context says of following.
+    enum Follow {
+        /// The main chat and Workchat: a short chat stands at the bottom.
+        case anchored
+        /// An embedded chat: a short chat stands at the top.
+        case embedded
+        /// Nothing: the feed takes the main chat's way.
+        case none
+    }
+
+    struct Feed: View {
+        let source: Source
+        let follow: Follow
+        let frames: Frames
+
+        func lines(_ lines: [Line]) -> AnyView {
+            AnyView(ForEach(lines) { line in
+                Marked(id: line.id, frames: frames) { Color.red.frame(height: line.height) }
+            })
+        }
+
+        var body: some View {
+            var context = ChatFeedContext()
+            context.conversationID = source.conversation
+            if follow != .none {
+                var following = ChatFeedFollow(conversationID: source.conversation)
+                following.anchorsBottom = follow == .anchored
+                following.liveMessageID = source.live
+                following.onFollowingChange = { [source] in source.onFollowing($0) }
+                following.onFocusApplied = { [source] in source.onFocusApplied() }
+                context.follow = following
+            }
+            if let footer = source.footer { context.footer = lines(footer) }
+            if let header = source.headerLines { context.header = lines(header) }
+            context.focusMessageID = source.focus
+            context.hasEarlier = source.hasEarlier
+            context.provisional = source.provisional
+            context.isTurnRunning = source.isTurnRunning
+            context.messageHeader = HostedFeedTestCase.marks(frames)
+            return ChatFeedView(messages: source.messages, context: context,
+                                reader: ChatReaderSignals(ownSends: source.ownSends, edits: 0))
+        }
+    }
+
+    struct Hosted {
+        let source: Source
+        let frames: Frames
+        let window: NSWindow
+        let scroll: NSScrollView
+        var fromEnd: CGFloat { scroll.contentView.bounds.origin.y }
+        func top(_ id: String) -> CGFloat? { frames.byID[id]?.minY }
+    }
+
+    var windows: [NSWindow] = []
+    override func tearDown() {
+        windows.forEach { $0.close() }
+        windows = []
+        super.tearDown()
+    }
+
+    func open(
+        _ follow: Follow = .anchored, messages: [ChatFeed.Message], footer: [Line]? = nil, header: [Line]? = nil
+    ) throws -> Hosted {
+        let source = Source(), frames = Frames()
+        source.messages = messages
+        source.footer = footer
+        source.headerLines = header
+        return try host(Feed(source: source, follow: follow, frames: frames), source: source, frames: frames)
+    }
+
+    /// Hosts any view with a feed whose messages are marked in `frames`.
+    func host(_ view: some View, source: Source = Source(), frames: Frames) throws -> Hosted {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 600), styleMask: [.titled],
+                              backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        let host = NSHostingView(rootView: view)
+        window.contentView = host
+        windows.append(window)
+        settle()
+        return Hosted(source: source, frames: frames, window: window, scroll: try XCTUnwrap(Self.scrollView(in: host)))
+    }
+
+    static func scrollView(in view: NSView) -> NSScrollView? {
+        if let scroll = view as? NSScrollView, scroll.documentView != nil { return scroll }
+        return view.subviews.lazy.compactMap(scrollView(in:)).first
+    }
+
+    /// Lays the windows out without showing them.
+    func settle() {
+        for _ in 0..<40 {
+            for window in windows {
+                window.contentView?.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+            }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.005))
+        }
+    }
+
+    /// Lays the windows out until nothing has moved for ten turns, with no clock: a test of many steps would take minutes
+    /// on a runner. Not for a feed on its way to its end, which rests by the clock.
+    func settleUntilStill(_ hosted: Hosted) {
+        func look() -> [String: CGRect] {
+            let more = ["offset": hosted.scroll.contentView.bounds, "content": hosted.scroll.documentView?.frame ?? .zero]
+            return hosted.frames.byID.merging(more) { $1 }
+        }
+        var last = look(), still = 0
+        for _ in 0..<500 where still < 10 {
+            hosted.window.contentView?.layoutSubtreeIfNeeded()
+            hosted.window.displayIfNeeded()
+            RunLoop.main.run(until: Date())
+            let now = look()
+            still = now == last ? still + 1 : 0
+            last = now
+        }
+        XCTAssertEqual(still, 10, "the feed never comes to rest")
+    }
+
+    func scroll(_ hosted: Hosted, up points: CGFloat) {
+        let clip = hosted.scroll.contentView
+        for _ in 0..<5 {
+            clip.scroll(to: NSPoint(x: 0, y: clip.bounds.origin.y + points / 5))
+            hosted.scroll.reflectScrolledClipView(clip)
+            if points > 0 { settleUntilStill(hosted) } else { settle() }
+        }
+    }
+
+    /// One scroll event.
+    func step(_ hosted: Hosted, up points: CGFloat) {
+        let clip = hosted.scroll.contentView
+        clip.scroll(to: NSPoint(x: 0, y: max(0, clip.bounds.origin.y + points)))
+        hosted.scroll.reflectScrolledClipView(clip)
+        for _ in 0..<6 { hosted.window.contentView?.layoutSubtreeIfNeeded(); RunLoop.main.run(until: Date()) }
+    }
+
+    /// The rows that start between two heights and are drawn there: see `DrawnRows`.
+    func shown(_ hosted: Hosted, from top: CGFloat, to bottom: CGFloat) -> [String: CGRect] {
+        guard let view = hosted.window.contentView else { return [:] }
+        let drawn = DrawnRows.frames(in: view, of: hosted.scroll)
+        let viewTop = hosted.window.frame.height - view.frame.height
+        return hosted.frames.byID.filter {
+            $0.value.minY > top && $0.value.minY < bottom
+                && DrawnRows.draws($0.value, drawn: drawn, viewTop: viewTop, sameWidth: true)
+        }
+    }
+
+    static func messages(_ ids: ClosedRange<Int64>) -> [ChatFeed.Message] {
+        ids.map { ChatUIFixtures.message($0, role: $0.isMultiple(of: 2) ? "user" : "assistant", text: "Message \($0)") }
+    }
+
+    static func reply(_ id: Int64, lines: Int) -> ChatFeed.Message {
+        ChatUIFixtures.message(id, role: "assistant",
+                               text: (1...lines).map { "Line \($0) of the reply." }.joined(separator: "\n\n"))
+    }
+}
+#endif

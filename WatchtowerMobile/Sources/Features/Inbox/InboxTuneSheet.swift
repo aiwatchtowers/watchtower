@@ -245,7 +245,8 @@ struct TuneChatPane<Header: View>: View {
         var context = session.feedContext(openURL: { openURL($0) }, copy: { UIPasteboard.general.string = $0 })
         context.messageAccessory = messageAccessory
         return VStack(spacing: 0) {
-            ChatFeedView(messages: conversation.messages, context: context)
+            ChatFeedView(messages: conversation.messages, context: context,
+                         reader: conversation.readerSignals(of: session.composer))
             ForEach([session.notice, tune?.notice, fileLine].compactMap { $0 }.filter { !$0.isEmpty }, id: \.self) { line in
                 Text(line)
                     .font(TypeScale.meta)

@@ -149,7 +149,7 @@ public struct ChatComposerView: View {
         let config = Self.fieldConfig(field, model: model)
         let canStop = conversation.canStop
         return ChatComposerField(
-            text: $model.draft,
+            text: $model.typedDraft,
             isStreaming: conversation.isTurnRunning || model.isSending,
             config: config,
             onSend: send,

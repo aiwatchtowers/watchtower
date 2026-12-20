@@ -148,7 +148,7 @@ final class ChatScrollBenchmarkTests: XCTestCase {
         var context = ChatFeedContext()
         context.follow = ChatFeedFollow(conversationID: 1)
         try scrollBench("ChatFeedView", ChatUI.ChatFeedView(messages: EmbeddedChatFeedAdapter.messages(rows: items, live: nil),
-                                                            context: context)
+                                                            context: context, reader: .none)
             .macChatStyle(hooks: ChatMacArtifactHooks()))
     }
 

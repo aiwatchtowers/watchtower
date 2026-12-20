@@ -26,7 +26,7 @@ struct HelpChatPanel: View {
             }
             // Refusals and the queue's lines, as the main chat's composer shows them.
             ChatComposerBar(status: chatVM.composer.statusNotice.map(ChatComposerStatus.error), input: ChatComposerField(
-                text: Binding(get: { chatVM.composer.draft }, set: { chatVM.composer.draft = $0 }),
+                text: Binding(get: { chatVM.composer.typedDraft }, set: { chatVM.composer.typedDraft = $0 }),
                 isStreaming: chatVM.isBusy,
                 config: ChatComposerFieldConfig(
                     placeholder: "Ask how Watchtower works…",

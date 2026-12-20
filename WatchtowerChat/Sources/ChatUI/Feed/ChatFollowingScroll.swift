@@ -3,10 +3,10 @@ import SwiftUI
 import WatchtowerChatText
 import WatchtowerDesign
 
-/// The feed's scroll with `ChatFeedContext.follow` set: it follows the newest content (a new row, streamed text, a
-/// tool step) while the reader is at the bottom, stops when they scroll up and offers "Jump to latest", lands at the
-/// bottom on a switch of conversation and on a turn's start, and on a focused message once it is loaded
-/// (`ChatFollowTracker`, `ChatAutoScrollPolicy`).
+/// The feed's scroll: it follows the newest content (a new row, streamed text, a tool step) while the reader is at the
+/// bottom, stops when they scroll up and offers "Jump to latest", lands at the bottom on a switch of conversation and on
+/// the reader's own send, and on a focused message once it is loaded (`ChatFollowTracker`, `ChatAutoScrollPolicy`). A
+/// turn the reader did not start here leaves one above the end in place.
 struct ChatFollowingScroll: View {
     static let jumpLabel = "Jump to latest"
     static let loadingEarlierLabel = "Loading earlier messages…"
@@ -15,6 +15,7 @@ struct ChatFollowingScroll: View {
     let messages: [ChatFeed.Message]
     let context: ChatFeedContext
     let follow: ChatFeedFollow
+    let reader: ChatReaderSignals
 
     /// Mirrors `box.tracker.following`; starts `true` so opening a conversation lands at the bottom.
     @State private var isFollowing = true
@@ -89,6 +90,33 @@ struct ChatFollowingScroll: View {
         var contentHeight: CGFloat = 0
         private var shifted: CGFloat = 0
         private var viewportHeight: CGFloat?
+        /// The content's top where a jump to the bubble of an own send left it: nil for none.
+        private var bubbleTop: CGFloat?
+        private var bubbleLandsBy = Date.distantPast
+
+        /// The view goes to the bubble of an own send, short of the end.
+        func willJumpToBubble() {
+            place.willJump(toEnd: false)
+            tracker.restartTracking(following: false)
+            bubbleTop = nil
+            bubbleLandsBy = Date().addingTimeInterval(place.landing)
+        }
+
+        func leaveBubble() {
+            bubbleTop = nil
+            bubbleLandsBy = .distantPast
+        }
+
+        /// What moves the view until the jump has landed is the jump.
+        func noteBubble() {
+            if Date() < bubbleLandsBy { bubbleTop = tracker.lastMetrics?.contentTop }
+        }
+
+        /// The reader is where that jump left them: they wait for what answers their send.
+        var isAtBubble: Bool {
+            guard let bubbleTop, let top = tracker.lastMetrics?.contentTop else { return false }
+            return abs(top - bubbleTop) <= ChatAutoScrollPolicy.scrollEpsilon
+        }
 
         /// The upright metrics of a flipped feed `distance` away from its newest end, where `shifted` is the part of
         /// that distance layout changes made (`BottomUpPlace.shifted`). The content's own height is no use to the
@@ -106,7 +134,25 @@ struct ChatFollowingScroll: View {
 
     private var state: ChatAutoScrollPolicy.ThreadState {
         .init(conversationID: follow.conversationID, lastMessageID: messages.last?.id,
-              scrollTarget: context.focusMessageID, liveMessageID: follow.liveMessageID)
+              scrollTarget: loadedFocus, liveMessageID: follow.liveMessageID)
+    }
+
+    /// The focused message, once it is loaded: its row is what the feed can scroll to.
+    private var loadedFocus: Int64? {
+        guard let focus = context.focusMessageID else { return nil }
+        let id = ChatFeedLayout.rowID(focus)
+        return rows.contains { $0.id == id } ? focus : nil
+    }
+
+    /// The reader's own sends, and the bubble drawn for one (some time after the press on the Mac).
+    private struct Sends: Equatable {
+        let conversationID: Int64?
+        let count: Int
+        let bubble: String?
+    }
+
+    private var sends: Sends {
+        Sends(conversationID: follow.conversationID, count: reader.ownSends, bubble: context.provisional?.turn.clientKey)
     }
 
     var body: some View {
@@ -180,6 +226,7 @@ struct ChatFollowingScroll: View {
                         : ChatAutoScrollPolicy.threadChange(from: old, to: new)
                     handle(change, proxy: proxy)
                 }
+                .onChange(of: sends) { old, new in followSend(from: old, to: new, proxy: proxy) }
             }
         }
     }
@@ -216,6 +263,7 @@ struct ChatFollowingScroll: View {
     private func handle(_ change: ChatAutoScrollPolicy.ThreadChange, proxy: ScrollViewProxy) {
         switch change {
         case let .jumpToMessage(target):
+            box.leaveBubble()
             box.tracker.restartTracking(following: false)
             sync()
             box.place.willJump(toEnd: false)
@@ -230,18 +278,38 @@ struct ChatFollowingScroll: View {
             box.blankCheck = nil
             box.blankBudget.restart()
             scheduleBlankCheck(proxy: proxy)
-        case .turnStarted:
-            box.tracker.repinToLatest()
-            sync()
-            jumpToEnd(proxy)
-        case .newLastRow:
-            if isFollowing { jumpToEnd(proxy) }
+        case .turnStarted, .newLastRow:
+            // The reader's own press is `followSend`'s: a turn started elsewhere moves only a reader at the end.
+            if isFollowing || box.isAtBubble { followToEnd(proxy) }
         case .none:
             break
         }
     }
 
+    /// The reader's own send takes them to it from wherever they were; the bubble of a queued message that goes by
+    /// itself only a reader at the end.
+    private func followSend(from old: Sends, to new: Sends, proxy: ScrollViewProxy) {
+        guard old.conversationID == new.conversationID else { return }
+        let isNewBubble = new.bubble != nil && new.bubble != old.bubble
+        guard new.count > old.count || (isNewBubble && isFollowing) else { return }
+        // A footer under the bubble may be taller than the view: then the bubble, not the end, is what they look for.
+        if new.bubble != nil, context.footer != nil {
+            box.willJumpToBubble()
+            sync()
+            proxy.scrollTo(ChatProvisionalBubble.rowID, anchor: .top)
+        } else {
+            followToEnd(proxy)
+        }
+    }
+
+    private func followToEnd(_ proxy: ScrollViewProxy) {
+        box.tracker.repinToLatest()
+        sync()
+        jumpToEnd(proxy)
+    }
+
     private func jumpToEnd(_ proxy: ScrollViewProxy, lasting seconds: TimeInterval = 0) {
+        box.leaveBubble()
         box.place.willJump(toEnd: true, lasting: seconds)
         proxy.scrollTo(Self.bottomID, anchor: .top)
     }
@@ -255,6 +323,7 @@ struct ChatFollowingScroll: View {
         let wasFollowing = box.tracker.following
         // With the newest row still to be laid out the offset near the end is a guess (`NewestRows`).
         let pull = box.tracker.observeMeasurement(current, endIsKnown: !box.place.endIsGuessed)
+        box.noteBubble()
         sync()
         if pull { jumpToEnd(proxy) }
         guard follow.loadsEarlierAtTop, context.hasEarlier else { return }

@@ -19,7 +19,7 @@ struct WatchmanChatPane: View {
         let shown = WatchmanFeed.messages(feed.messages, marks: chat.marks, reached: reached,
                                           checkinTriggers: chat.checkinTriggers)
         VStack(spacing: 0) {
-            ChatUI.ChatFeedView(messages: shown, context: context(feed))
+            ChatUI.ChatFeedView(messages: shown, context: context(feed), reader: chat.engine.readerSignals)
             if let live = model.liveLine {
                 liveLine(live)
             }

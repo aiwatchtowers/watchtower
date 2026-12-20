@@ -207,8 +207,7 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
 
     @Observable final class ChatSource {
         var messages: [ChatFeed.Message] = []
-        var live: Int64?
-        var follows = true
+        var ownSends = 0
         var focus: Int64?
         /// Where the messages were last laid out, in the window, and how many views each has: a row that changes places
         /// has two for a moment.
@@ -221,9 +220,9 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
         let source: ChatSource
         var body: some View {
             var context = ChatFeedContext()
-            var follow = ChatFeedFollow(conversationID: 1, liveMessageID: source.live)
+            var follow = ChatFeedFollow(conversationID: 1)
             follow.anchorsBottom = true
-            if source.follows { context.follow = follow }
+            context.follow = follow
             context.focusMessageID = source.focus
             context.messageHeader = { [source] message in
                 AnyView(Color.blue.frame(height: 4)
@@ -231,7 +230,7 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
                     .onAppear { source.views[message.id, default: 0] += 1 }
                     .onDisappear { source.views[message.id, default: 0] -= 1 })
             }
-            return ChatFeedView(messages: source.messages, context: context)
+            return ChatFeedView(messages: source.messages, context: context, reader: ChatReaderSignals(ownSends: source.ownSends, edits: 0))
         }
     }
 
@@ -599,102 +598,37 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
         }
     }
 
-    /// A jump to the end over rows never drawn: a turn's start in a following feed, a new last row in a plain one.
+    /// A jump to the end over rows never drawn: the reader's own send.
     func testAJumpToTheEndOverRowsNeverDrawnReachesTheNewestOne() throws {
-        for follows in [false, true] {
-            for screens in [1, 4] as [CGFloat] {
-                let source = ChatSource()
-                source.follows = follows
-                source.messages = (Int64(1)...80).map { Self.message($0) }
-                let scroll = try open(Chat(source: source))
-                scrollUp(scroll, to: scroll.bounds.height * screens)
-                source.messages += (Int64(81)...110).map { Self.message($0, lines: $0.isMultiple(of: 3) ? 30 : 2) }
-                turn()
-                source.live = 110
-                turn()
-                let name = "follows \(follows), \(screens) screens up"
-                XCTAssertEqual(scroll.contentOffset.y, 0, accuracy: 1, name)
-                let newest = try XCTUnwrap(source.drawn[110], name)
-                XCTAssertTrue(newest.minY > scroll.bounds.height / 2 && newest.minY < scroll.bounds.height, "\(name): \(newest)")
-            }
+        for screens in [1, 4] as [CGFloat] {
+            let source = ChatSource()
+            source.messages = (Int64(1)...80).map { Self.message($0) }
+            let scroll = try open(Chat(source: source))
+            scrollUp(scroll, to: scroll.bounds.height * screens)
+            source.messages += (Int64(81)...110).map { Self.message($0, lines: $0.isMultiple(of: 3) ? 30 : 2) }
+            turn()
+            source.ownSends += 1
+            turn()
+            let name = "\(screens) screens up"
+            XCTAssertEqual(scroll.contentOffset.y, 0, accuracy: 1, name)
+            let newest = try XCTUnwrap(source.drawn[110], name)
+            XCTAssertTrue(newest.minY > scroll.bounds.height / 2 && newest.minY < scroll.bounds.height, "\(name): \(newest)")
         }
     }
 
     /// A chat opened at a message with rows never drawn after it shows that message, not the newest one.
     func testAChatOpenedAtAMessageShowsIt() throws {
-        for follows in [false, true] {
-            for after in [1, 3, 30] as [Int64] {
-                let source = ChatSource()
-                source.follows = follows
-                source.focus = 80
-                source.messages = (Int64(1)...80).map { Self.message($0) }
-                    + (Int64(81)...(80 + after)).map { Self.message($0, lines: 30) }
-                let scroll = try open(Chat(source: source))
-                turn()
-                let name = "follows \(follows), \(after) after"
-                let focused = try XCTUnwrap(source.drawn[80], name)
-                XCTAssertTrue(focused.minY > 0 && focused.minY < scroll.bounds.height, "\(name): \(focused), offset \(scroll.contentOffset.y)")
-            }
+        for after in [1, 3, 30] as [Int64] {
+            let source = ChatSource()
+            source.focus = 80
+            source.messages = (Int64(1)...80).map { Self.message($0) }
+                + (Int64(81)...(80 + after)).map { Self.message($0, lines: 30) }
+            let scroll = try open(Chat(source: source))
+            turn()
+            let name = "\(after) after"
+            let focused = try XCTUnwrap(source.drawn[80], name)
+            XCTAssertTrue(focused.minY > 0 && focused.minY < scroll.bounds.height, "\(name): \(focused), offset \(scroll.contentOffset.y)")
         }
-    }
-
-    /// The main chat's feed on the following path costs what it costs on the plain one, opening, scrolling and while an
-    /// answer grows, in retired instructions. Each path's first run warms its caches and does not count.
-    func testTheFollowingPathCostsAsMuchAsThePlainOne() throws {
-        guard Self.instructions() > 0 else { throw XCTSkip("this machine does not count retired instructions") }
-        var runs: [(plain: PathCost, following: PathCost)] = []
-        for _ in 0..<4 { runs.append((try pathCost(follows: false), try pathCost(follows: true))) }
-        runs.removeFirst()
-        for (name, cost) in [("open", \.open), ("scroll", \.scroll), ("growth", \.growth)] as [(String, KeyPath<PathCost, UInt64>)] {
-            let plain = runs.map { $0.plain[keyPath: cost] }.sorted()[1]
-            let following = runs.map { $0.following[keyPath: cost] }.sorted()[1]
-            let ratio = Double(following) / Double(plain)
-            print("ChatFeedPathCost phone \(name) plain=\(plain / 1_000_000)M following=\(following / 1_000_000)M ratio=\(ratio)")
-            XCTAssertLessThanOrEqual(ratio, 1.1, "\(name): following \(following) vs plain \(plain)")
-        }
-    }
-
-    private struct PathCost {
-        var open: UInt64 = 0
-        var scroll: UInt64 = 0
-        var growth: UInt64 = 0
-    }
-
-    private func pathCost(follows: Bool) throws -> PathCost {
-        var cost = PathCost()
-        let source = ChatSource()
-        source.follows = follows
-        let base = (Int64(1)...59).map { Self.message($0, lines: Int($0 % 7) + 1) }
-        source.messages = base + [Self.message(60)]
-        var start = Self.instructions()
-        let scroll = try open(Chat(source: source))
-        cost.open = Self.instructions() - start
-        // A jump lasts by the clock; the scroll below must not fall into it.
-        RunLoop.main.run(until: Date().addingTimeInterval(1))
-        start = Self.instructions()
-        for step in 0..<80 {
-            scroll.contentOffset.y = max(0, scroll.contentOffset.y + (step < 40 ? 24 : -24))
-            turn(5)
-        }
-        cost.scroll = Self.instructions() - start
-        XCTAssertEqual(scroll.contentOffset.y, 0, accuracy: 1)
-        start = Self.instructions()
-        for lines in 2...41 {
-            source.messages = base + [Self.message(60, lines: lines)]
-            turn(5)
-        }
-        cost.growth = Self.instructions() - start
-        XCTAssertEqual(scroll.contentOffset.y, 0, accuracy: 1)
-        return cost
-    }
-
-    /// The process's retired instructions. The phone's SDK does not declare the call; the simulator has it.
-    private static func instructions() -> UInt64 {
-        typealias Usage = @convention(c) (pid_t, Int32, UnsafeMutableRawPointer) -> Int32
-        guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "proc_pid_rusage") else { return 0 }
-        var info = rusage_info_v4()
-        let status = unsafeBitCast(symbol, to: Usage.self)(getpid(), RUSAGE_INFO_V4, &info)
-        return status == 0 ? info.ri_instructions : 0
     }
 
     private func scrollUp(_ scroll: UIScrollView, to offset: CGFloat) {

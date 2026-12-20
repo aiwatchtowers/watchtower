@@ -123,20 +123,14 @@ final class ChatFeedScrollCostTests: XCTestCase {
         return context
     }
 
-    private func plainContext() -> ChatFeedContext {
-        var context = ChatFeedContext()
-        context.conversationID = 7
-        return context
-    }
-
     func testPlainFeedOpensAtBottom() throws {
-        let hosted = try open(ChatFeedView(messages: Self.messages(120), context: plainContext()))
+        let hosted = try open(ChatFeedView(messages: Self.messages(120), context: ChatFeedContext(), reader: .none))
         XCTAssertGreaterThan(hosted.overflow, 0)
         XCTAssertEqual(hosted.fromEnd, 0, accuracy: 1)
     }
 
     func testFollowingFeedOpensAtBottom() throws {
-        let hosted = try open(ChatFeedView(messages: Self.messages(120), context: followContext()))
+        let hosted = try open(ChatFeedView(messages: Self.messages(120), context: followContext(), reader: .none))
         XCTAssertGreaterThan(hosted.overflow, 0)
         XCTAssertEqual(hosted.fromEnd, 0, accuracy: 1)
     }
@@ -158,21 +152,20 @@ final class ChatFeedScrollCostTests: XCTestCase {
         var body: some View {
             var context = context
             if let focus = source.focus { context.focusMessageID = focus }
-            return ChatFeedView(messages: source.messages, context: context)
+            return ChatFeedView(messages: source.messages, context: context, reader: .none)
         }
     }
 
     /// A chat whose messages load after it appeared still lands at the bottom: the feed scrolls to its bottom marker
     /// when a new last row shows up.
     func testFeedWhoseMessagesArriveLateLandsAtBottom() throws {
-        for context in [plainContext(), followContext()] {
-            let source = Source()
-            let hosted = try open(LateFeed(source: source, context: context))
-            source.messages = Self.messages(120)
-            for _ in 0..<60 { pump(hosted.window, hosted.view) }
-            XCTAssertGreaterThan(hosted.overflow, 0)
-            XCTAssertEqual(hosted.fromEnd, 0, accuracy: 1, "follows: \(context.follow != nil)")
-        }
+        let context = followContext()
+        let source = Source()
+        let hosted = try open(LateFeed(source: source, context: context))
+        source.messages = Self.messages(120)
+        for _ in 0..<60 { pump(hosted.window, hosted.view) }
+        XCTAssertGreaterThan(hosted.overflow, 0)
+        XCTAssertEqual(hosted.fromEnd, 0, accuracy: 1)
     }
 
     /// Only the system's move after the overflow is undone: a reader's step up from the bottom, or any move of a
@@ -189,62 +182,58 @@ final class ChatFeedScrollCostTests: XCTestCase {
     /// A chat whose last message grows after it opened (a reply streams in) keeps its bottom in view: the last row
     /// stays the same, so only the size-change role holds the bottom.
     func testFeedThatGrowsAfterTheOpenStaysAtBottom() throws {
-        for context in [plainContext(), followContext()] {
-            let source = Source()
-            source.messages = Self.messages(60)
-            let hosted = try open(LateFeed(source: source, context: context))
-            XCTAssertEqual(hosted.fromEnd, 0, accuracy: 1, "follows: \(context.follow != nil)")
-            let before = hosted.overflow
-            let longer = String(repeating: "Ещё одна строка ответа, который приходит потоком.\n\n", count: 30)
-            source.messages[59] = ChatUIFixtures.message(60, role: "assistant", text: longer)
-            for _ in 0..<60 { pump(hosted.window, hosted.view) }
-            XCTAssertGreaterThan(hosted.overflow, before + 200, "follows: \(context.follow != nil)")
-            XCTAssertEqual(hosted.fromEnd, 0, accuracy: 1, "follows: \(context.follow != nil)")
-        }
+        let context = followContext()
+        let source = Source()
+        source.messages = Self.messages(60)
+        let hosted = try open(LateFeed(source: source, context: context))
+        XCTAssertEqual(hosted.fromEnd, 0, accuracy: 1)
+        let before = hosted.overflow
+        let longer = String(repeating: "Ещё одна строка ответа, который приходит потоком.\n\n", count: 30)
+        source.messages[59] = ChatUIFixtures.message(60, role: "assistant", text: longer)
+        for _ in 0..<60 { pump(hosted.window, hosted.view) }
+        XCTAssertGreaterThan(hosted.overflow, before + 200)
+        XCTAssertEqual(hosted.fromEnd, 0, accuracy: 1)
     }
 
     /// A reader who scrolled up keeps their place while the last message grows; a chat that crosses from fitting its
     /// view to overflowing it as the last message grows still ends at the bottom.
     func testGrowthLeavesAReaderWhoScrolledUpAndFollowsAFeedThatStartsShort() throws {
         let longer = String(repeating: "Ещё одна строка ответа, который приходит потоком.\n\n", count: 30)
-        for base in [plainContext(), followContext()] {
-            // Just above the end (the growing reply is on screen), and far up, where its row is not laid out.
-            for up in [300, 3000] as [CGFloat] {
-                let name = "follows: \(base.follow != nil), \(up) up"
-                let tops = Tops()
-                var context = base
-                context.messageAccessory = { tops.marker($0.id) }
-                let source = Source()
-                source.messages = Self.messages(60)
-                let hosted = try open(LateFeed(source: source, context: context))
-                // In steps: a lazy stack lays out on the way, as it does under a wheel.
-                for _ in 0..<100 where hosted.fromEnd < up - 1 { scroll(hosted, to: min(up, hosted.fromEnd + 100)) }
-                XCTAssertEqual(hosted.fromEnd, up, accuracy: 1, name)
-                for _ in 0..<60 { pump(hosted.window, hosted.view) }
-                let before = tops.onScreen(hosted.view.bounds.height, except: 60)
-                XCTAssertFalse(before.isEmpty, name)
-                source.messages[59] = ChatUIFixtures.message(60, role: "assistant", text: longer)
-                for _ in 0..<60 { pump(hosted.window, hosted.view) }
-                for (id, y) in before {
-                    XCTAssertEqual(try XCTUnwrap(tops.values[id], name), y, accuracy: 1, "message \(id), \(name)")
-                }
+        let context = followContext()
+        // Just above the end (the growing reply is on screen), and far up, where its row is not laid out.
+        for up in [300, 3000] as [CGFloat] {
+            let name = "\(up) up"
+            let tops = Tops()
+            var context = context
+            context.messageAccessory = { tops.marker($0.id) }
+            let source = Source()
+            source.messages = Self.messages(60)
+            let hosted = try open(LateFeed(source: source, context: context))
+            // In steps: a lazy stack lays out on the way, as it does under a wheel.
+            for _ in 0..<100 where hosted.fromEnd < up - 1 { scroll(hosted, to: min(up, hosted.fromEnd + 100)) }
+            XCTAssertEqual(hosted.fromEnd, up, accuracy: 1, name)
+            for _ in 0..<60 { pump(hosted.window, hosted.view) }
+            let before = tops.onScreen(hosted.view.bounds.height, except: 60)
+            XCTAssertFalse(before.isEmpty, name)
+            source.messages[59] = ChatUIFixtures.message(60, role: "assistant", text: longer)
+            for _ in 0..<60 { pump(hosted.window, hosted.view) }
+            for (id, y) in before {
+                XCTAssertEqual(try XCTUnwrap(tops.values[id], name), y, accuracy: 1, "message \(id), \(name)")
             }
-            let context = base
-
-            let short = Source()
-            short.messages = Self.messages(2)
-            let crossing = try open(LateFeed(source: short, context: context))
-            short.messages[1] = ChatUIFixtures.message(2, role: "user", text: longer)
-            for _ in 0..<60 { pump(crossing.window, crossing.view) }
-            XCTAssertGreaterThan(crossing.overflow, 0, "follows: \(context.follow != nil)")
-            XCTAssertEqual(crossing.fromEnd, 0, accuracy: 1, "follows: \(context.follow != nil)")
         }
+        let short = Source()
+        short.messages = Self.messages(2)
+        let crossing = try open(LateFeed(source: short, context: context))
+        short.messages[1] = ChatUIFixtures.message(2, role: "user", text: longer)
+        for _ in 0..<60 { pump(crossing.window, crossing.view) }
+        XCTAssertGreaterThan(crossing.overflow, 0)
+        XCTAssertEqual(crossing.fromEnd, 0, accuracy: 1)
     }
 
     /// A search hit that arrives with an older page, while the feed sits at its bottom, stays in view: the growth that
     /// page brings does not pull the feed back down past the hit.
     func testFocusThatArrivesWithAnOlderPageIsNotPulledBackDown() throws {
-        var context = plainContext()
+        var context = followContext()
         context.focusMessageID = 10
         let source = Source()
         source.messages = Array(Self.messages(100).suffix(60))
@@ -261,7 +250,7 @@ final class ChatFeedScrollCostTests: XCTestCase {
         let longer = String(repeating: "Ещё одна строка ответа, который приходит потоком.\n\n", count: 30)
         let source = Source()
         source.messages = Self.messages(60)
-        let hosted = try open(LateFeed(source: source, context: plainContext()))
+        let hosted = try open(LateFeed(source: source, context: followContext()))
         source.messages[59] = ChatUIFixtures.message(60, role: "assistant", text: longer)
         for _ in 0..<60 { pump(hosted.window, hosted.view) }
         XCTAssertEqual(hosted.fromEnd, 0, accuracy: 1)
@@ -296,20 +285,18 @@ final class ChatFeedScrollCostTests: XCTestCase {
 
     /// A chat shorter than its view sits at the view's bottom, by the composer: the alignment role.
     func testShortFeedSitsAtTheBottomOfItsView() throws {
-        for follows in [false, true] {
-            let probe = Probe()
-            var context = follows ? followContext() : plainContext()
-            context.messageAccessory = { _ in
-                AnyView(GeometryReader { geo in
-                    Color.clear.onAppear { probe.bottom = geo.frame(in: .global).maxY }
-                        .onChange(of: geo.frame(in: .global).maxY) { _, y in probe.bottom = y }
-                }.frame(height: 1))
-            }
-            let hosted = try open(ChatFeedView(messages: Self.messages(2), context: context))
-            let bottom = try XCTUnwrap(probe.bottom, "follows: \(follows)")
-            // The last row ends in the lower part of the view, by the composer, not right under the top.
-            XCTAssertGreaterThan(bottom, hosted.view.bounds.height * 0.75, "follows: \(follows)")
+        let probe = Probe()
+        var context = followContext()
+        context.messageAccessory = { _ in
+            AnyView(GeometryReader { geo in
+                Color.clear.onAppear { probe.bottom = geo.frame(in: .global).maxY }
+                    .onChange(of: geo.frame(in: .global).maxY) { _, y in probe.bottom = y }
+            }.frame(height: 1))
         }
+        let hosted = try open(ChatFeedView(messages: Self.messages(2), context: context, reader: .none))
+        let bottom = try XCTUnwrap(probe.bottom)
+        // The last row ends in the lower part of the view, by the composer, not right under the top.
+        XCTAssertGreaterThan(bottom, hosted.view.bounds.height * 0.75)
     }
 
     /// The bottom anchor's initial-offset role, left on after the open, made each scroll step about four times
@@ -336,61 +323,12 @@ final class ChatFeedScrollCostTests: XCTestCase {
         let bareCost = scrollCost(try open(bareRows), bottomUp: false)
         // A virtual machine (the CI runners) reports no retired instructions: nothing to compare there.
         guard bareCost > 0 else { throw XCTSkip("this machine does not count retired instructions") }
-        for context in [plainContext(), followContext()] {
-            let feed = try open(ChatFeedView(messages: messages, context: context))
-            let feedCost = scrollCost(feed)
-            XCTAssertLessThan(Double(feedCost), Double(bareCost) * 2,
-                              "feed \(feedCost) vs bare rows \(bareCost), follows: \(context.follow != nil)")
-            print("ChatFeedScrollCost follows=\(context.follow != nil) feed=\(feedCost / 1_000_000)M bare=\(bareCost / 1_000_000)M")
-        }
-    }
-
-    /// The main chat's feed on the following path costs what it costs on the plain one, opening, scrolling and while an
-    /// answer grows. Each path's first run warms its caches and does not count.
-    func testTheFollowingPathCostsAsMuchAsThePlainOne() throws {
-        var runs: [(plain: PathCost, following: PathCost)] = []
-        for _ in 0..<4 { runs.append((try pathCost(plainContext()), try pathCost(followContext()))) }
-        runs.removeFirst()
-        guard runs.allSatisfy({ $0.plain.open > 0 }) else { throw XCTSkip("this machine does not count retired instructions") }
-        for (name, cost) in [("open", \.open), ("scroll", \.scroll), ("growth", \.growth)] as [(String, KeyPath<PathCost, UInt64>)] {
-            let plain = runs.map { $0.plain[keyPath: cost] }.sorted()[1]
-            let following = runs.map { $0.following[keyPath: cost] }.sorted()[1]
-            let ratio = Double(following) / Double(plain)
-            print("ChatFeedPathCost \(name) plain=\(plain / 1_000_000)M following=\(following / 1_000_000)M ratio=\(ratio)")
-            XCTAssertLessThanOrEqual(ratio, 1.1, "\(name): following \(following) vs plain \(plain)")
-        }
-    }
-
-    private struct PathCost {
-        var open: UInt64 = 0
-        var scroll: UInt64 = 0
-        var growth: UInt64 = 0
-    }
-
-    private func pathCost(_ context: ChatFeedContext) throws -> PathCost {
-        var cost = PathCost()
-        let source = Source()
-        source.messages = Self.messages(59) + [Self.answer(lines: 1)]
-        var start = Self.instructions()
-        let hosted = try open(LateFeed(source: source, context: context))
-        cost.open = Self.instructions() - start
-        cost.scroll = scrollCost(hosted)
-        XCTAssertEqual(hosted.fromEnd, 0, accuracy: 1)
-        start = Self.instructions()
-        for lines in 2...41 {
-            source.messages[59] = Self.answer(lines: lines)
-            for _ in 0..<5 { pump(hosted.window, hosted.view) }
-        }
-        cost.growth = Self.instructions() - start
-        XCTAssertEqual(hosted.fromEnd, 0, accuracy: 1)
-        hosted.window.close()
-        windows.removeLast()
-        return cost
-    }
-
-    private static func answer(lines: Int) -> ChatFeed.Message {
-        ChatUIFixtures.message(60, role: "assistant",
-                               text: String(repeating: "Ещё одна строка ответа, который приходит потоком.\n\n", count: lines))
+        let context = followContext()
+        let feed = try open(ChatFeedView(messages: messages, context: context, reader: .none))
+        let feedCost = scrollCost(feed)
+        XCTAssertLessThan(Double(feedCost), Double(bareCost) * 2,
+                          "feed \(feedCost) vs bare rows \(bareCost)")
+        print("ChatFeedScrollCost feed=\(feedCost / 1_000_000)M bare=\(bareCost / 1_000_000)M")
     }
 }
 #endif

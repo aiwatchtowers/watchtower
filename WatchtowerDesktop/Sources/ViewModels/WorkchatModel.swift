@@ -1,3 +1,4 @@
+import ChatUI
 import Foundation
 import Observation
 import UniformTypeIdentifiers
@@ -37,6 +38,19 @@ final class WorkchatModel {
     var draft = "" {
         didSet { prunePastes() }
     }
+    /// The draft as the text field binds it: a change through here is the reader's typing.
+    var typedDraft: String {
+        get { draft }
+        set {
+            if newValue != draft { edits += 1 }
+            draft = newValue
+        }
+    }
+    /// How many times the reader changed the text by hand, for the feed (`ChatReaderSignals`).
+    private(set) var edits = 0
+    /// Lines the reader put in the feed. One held for a busy agent counts here, at its press, not when it goes.
+    private(set) var ownSends = 0
+    var readerSignals: ChatReaderSignals { ChatReaderSignals(ownSends: ownSends, edits: edits) }
     /// Files and pasted images waiting to go with the next line, as the
     /// composer's chips; in memory only (negative ids, `path` absolute).
     private(set) var attachments: [ChatAttachment] = []
@@ -202,6 +216,7 @@ final class WorkchatModel {
         let id = UUID()
         sentAttachments[id] = sent
         self.sentPastes[id] = sentPastes
+        ownSends += 1
         outgoing.append(WorkchatOutgoing(
             id: id, text: text, sentAt: now(), state: .sending, typedText: typed, attachmentPaths: paths
         ))

@@ -63,6 +63,9 @@ public final class ChatConversationModel {
     @ObservationIgnored private var reachabilityTask: Task<Void, Never>?
     /// A send waiting for a lost answer: it is shown as "Reconnecting…".
     public private(set) var isReconnecting = false
+    /// Presses that sent a turn into this chat from this screen (`ChatReaderSignals.ownSends`). A queued message that
+    /// goes by itself is none: the reader pressed nothing then and may be reading above the end.
+    public private(set) var ownSends = 0
     @ObservationIgnored private var reconnectWaiters: [UUID: CheckedContinuation<ReconnectOutcome, Never>] = [:]
     @ObservationIgnored let clock: any ChatUIClock
     @ObservationIgnored private var running = false
@@ -324,11 +327,22 @@ public final class ChatConversationModel {
         }
     }
 
+    /// What the reader did in this chat and in its composer, for the feed.
+    public func readerSignals(of composer: ChatComposerModel) -> ChatReaderSignals {
+        ChatReaderSignals(ownSends: ownSends, edits: composer.edits)
+    }
+
     private func turn(_ mode: ChatTurnMode, messageID: Int64, text: String = "") async {
         guard let conversationID else { return }
         let request = ChatTurnRequest(conversationID: conversationID, mode: mode, messageID: messageID, text: text,
                                       clientKey: UUID().uuidString)
+        countOwnSend()
         report(await sendTurn(request))
+    }
+
+    /// The reader pressed something that sends a turn (the composer counts its own presses through this).
+    func countOwnSend() {
+        ownSends += 1
     }
 
     /// Sends a turn. A send whose answer is lost to a dropped connection (`ChatConnectionError`) goes again at once

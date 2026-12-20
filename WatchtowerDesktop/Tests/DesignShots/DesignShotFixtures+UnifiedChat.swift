@@ -55,7 +55,7 @@ enum UnifiedChatShotFixtures {
             },
             DesignShot(name: "owner-ask-question-card", size: NSSize(width: 440, height: 520)) { ownerAskQuestion() },
             DesignShot(name: "chat-sidebar-rows", size: NSSize(width: 300, height: 320)) { sidebarRows() }
-        ]
+        ] + scrolledBackShots
     }
 
     // MARK: - The Chats panel's rows (final review I5)
@@ -128,7 +128,8 @@ enum UnifiedChatShotFixtures {
             return AnyView(VStack(alignment: .leading, spacing: Spacing.medium) {
                 Text(feed.conversation.title).font(.headline)
                 ChatUI.ChatFeedView(messages: vm.messages,
-                                    context: vm.conversation.feedContext(composer: vm.composer, partActions: ChatPartActions()))
+                                    context: vm.conversation.feedContext(composer: vm.composer, partActions: ChatPartActions()),
+                                    reader: .none)
                 MainChatComposer(chatVM: vm, maxHeight: 120)
             }
             .padding(Spacing.large)
@@ -248,6 +249,113 @@ enum UnifiedChatShotFixtures {
             return AnyView(OwnerAskDrawer(vm: vm, ask: ask).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top))
         } catch {
             return DesignShotFixtures.failure(error)
+        }
+    }
+}
+
+// MARK: - Scrolled above the end
+
+/// The main chat, the ⌘/ panel and the session chat with the reader above the newest end: "Jump to latest" over the feed.
+extension UnifiedChatShotFixtures {
+    private static var scrolledBackShots: [DesignShot] {
+        [
+            DesignShot(name: "chat-scrolled-back", size: NSSize(width: 720, height: 560)) {
+                scrolledBack { vm in
+                    VStack(spacing: 0) {
+                        ChatThreadView(chatVM: vm, ownerName: "Alex")
+                        MainChatComposer(chatVM: vm, maxHeight: 120).padding(Spacing.medium)
+                    }
+                    .macChatStyle(hooks: ChatMacArtifactHooks())
+                    .detailBackground()
+                }
+            },
+            DesignShot(name: "chat-panel-scrolled-back", size: NSSize(width: 460, height: 600)) {
+                scrolledBack { vm in
+                    HelpChatPanel(chatVM: vm).frame(maxWidth: .infinity, maxHeight: .infinity).detailBackground()
+                }
+            },
+            DesignShot(name: "session-chat-scrolled-back", size: NSSize(width: 720, height: 560)) { sessionScrolledBack }
+        ]
+    }
+
+    /// The session chat's button, which the other two repeat.
+    private static var sessionScrolledBack: AnyView {
+        let entries = longChat.map {
+            SessionFeedEntry(id: "\($0.id)", kind: $0.role == "user" ? "owner" : "agent", at: $0.createdAt, text: $0.text)
+        }
+        let feed = WorkchatFeed(entries: entries, markdown: SessionFeedMarkdownCache(), expandedEvents: []) { _ in }
+        var context = feed.context()
+        var follow = ChatFeedFollow(conversationID: 1)
+        follow.anchorsBottom = true
+        context.follow = follow
+        return AnyView(
+            VStack(spacing: 0) {
+                ChatUI.ChatFeedView(messages: feed.messages, context: context, reader: .none)
+                    .macChatStyle(hooks: .app, look: .workchat)
+                Divider()
+                WorkchatComposer(model: WorkchatPolishRealShotFixtures.model(), working: false)
+            }
+            .detailBackground()
+            .background(ScrollsBack())
+        )
+    }
+
+    private static func scrolledBack(_ view: (ChatViewModel) -> some View) -> AnyView {
+        do {
+            let (pool, path) = try TestDatabase.createPool()
+            poolPaths.append(path)
+            let vm = ChatViewModel(client: ShotChatClient(), dbPool: pool)
+            chats.append(vm)
+            vm.select(conversationID: 7)
+            vm.conversation.stop()
+            vm.conversation.store.apply(.snapshot(ChatFeed(
+                conversation: ChatFeed.Conversation(id: 7, title: "Q3 roadmap summary"), messages: longChat
+            )))
+            vm.conversation.reachability = .connected
+            return AnyView(view(vm).environment(AppState()).background(ScrollsBack()))
+        } catch {
+            return DesignShotFixtures.failure(error)
+        }
+    }
+
+    private static let longChat = (Int64(1)...20).map { id in
+        let asks = !id.isMultiple(of: 2)
+        return ChatFeed.Message(
+            id: id, role: asks ? "user" : "assistant",
+            text: asks ? "What is still open in week \(id) of the plan?"
+                : "Two items are open: the SSO deadline and the export API. Both have an owner, and neither blocks the release.",
+            createdAt: Date(timeIntervalSince1970: 1_794_000_000 + Double(id) * 60)
+        )
+    }
+
+    /// Scrolls the window's feed, the scroll view with the tallest content, 480 pt above its newest end (offset 0): one
+    /// step a run-loop turn, as a wheel does, inside the time a shot gives its view to settle.
+    private struct ScrollsBack: NSViewRepresentable {
+        func makeNSView(context: Context) -> NSView { Probe() }
+        func updateNSView(_ view: NSView, context: Context) {}
+
+        private final class Probe: NSView {
+            override func viewDidMoveToWindow() {
+                super.viewDidMoveToWindow()
+                if window != nil { step(12) }
+            }
+
+            private func step(_ left: Int) {
+                guard left > 0 else { return }
+                DispatchQueue.main.async { [weak self] in
+                    guard let root = self?.window?.contentView else { return }
+                    root.layoutSubtreeIfNeeded()
+                    func all(_ view: NSView) -> [NSScrollView] {
+                        ((view as? NSScrollView).map { [$0] } ?? []) + view.subviews.flatMap(all)
+                    }
+                    let tallest = all(root).max { ($0.documentView?.frame.height ?? 0) < ($1.documentView?.frame.height ?? 0) }
+                    if let feed = tallest {
+                        feed.contentView.scroll(to: NSPoint(x: 0, y: feed.contentView.bounds.origin.y + 40))
+                        feed.reflectScrolledClipView(feed.contentView)
+                    }
+                    self?.step(left - 1)
+                }
+            }
         }
     }
 }

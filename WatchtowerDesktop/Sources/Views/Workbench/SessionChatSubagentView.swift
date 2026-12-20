@@ -130,7 +130,7 @@ struct SessionChatSubagentView: View {
                 AnyView(Text(title).font(.caption.weight(.semibold)).foregroundStyle(.secondary))
             }
         }
-        return ChatUI.ChatFeedView(messages: feed.messages, context: context)
+        return ChatUI.ChatFeedView(messages: feed.messages, context: context, reader: .none)
             .macChatStyle(hooks: .app, look: .workchat)
             .embeddedArtifactSheet($artifact)
     }

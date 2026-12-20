@@ -71,6 +71,19 @@ package final class EmbeddedChatEngine {
     private var parked = false
     /// Survives navigation along with the engine.
     package var draft = ""
+    /// The draft as the text field binds it: a change through here is the reader's typing.
+    package var typedDraft: String {
+        get { draft }
+        set {
+            if newValue != draft { edits += 1 }
+            draft = newValue
+        }
+    }
+    /// How many times the reader changed the text by hand, for the feed (`ChatReaderSignals`).
+    package private(set) var edits = 0
+    /// Presses whose turn began at once, for the feed. A message that waits for a slot is none, nor when it goes by
+    /// itself: the reader may be reading above the end by then.
+    package private(set) var ownSends = 0
     /// The quoted passages waiting for the next owner message (#3014 C1): they join it through
     /// `ChatQuoteReply.compose` and go once that turn started, so a refused send keeps them.
     package private(set) var quotes: [ChatQuoteDraft] = []
@@ -413,7 +426,7 @@ package final class EmbeddedChatEngine {
             request.typedText = typed
             request.quoteIDs = taken.map(\.id)
         }
-        start(request)
+        start(request, pressed: true)
         return true
     }
 
@@ -533,7 +546,7 @@ package final class EmbeddedChatEngine {
         request.regeneratesReplyID = replyID
         // A Retry after a failed regenerate of a message of files only resends those files, as send's and Retry's.
         request.retriesFiles = holdsFiles(owner)
-        start(request)
+        start(request, pressed: true)
     }
 
     /// Shows another version (`chat.select_branch`) and reads the chat again. The daemon applies the select that
@@ -561,7 +574,7 @@ package final class EmbeddedChatEngine {
                                   retriesReplyID: spec.compose == nil ? nil : retryReplyID)
         request.retriesFiles = last.retriesFiles || !last.attachmentIDs.isEmpty
         guard request.hasContent else { return }
-        start(request)
+        start(request, pressed: true)
     }
 
     /// A reopened chat whose latest reply ended `partial` or in an `error`
@@ -854,7 +867,8 @@ package final class EmbeddedChatEngine {
 
     // MARK: - Turn lifecycle
 
-    private func start(_ request: TurnRequest) {
+    /// `pressed`: the reader's own press, not a turn the app starts.
+    private func start(_ request: TurnRequest, pressed: Bool = false) {
         // The surface holds its turns (a pick being stored): the turn waits as queued, out of the gate, and
         // `turnsReleased` starts it.
         if spec.holdsTurns() {
@@ -862,6 +876,7 @@ package final class EmbeddedChatEngine {
             return
         }
         if gate.tryAcquire(request.slot) {
+            if pressed { ownSends += 1 }
             begin(request)
             return
         }

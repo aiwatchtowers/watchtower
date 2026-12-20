@@ -52,7 +52,7 @@ struct EmbeddedChatView<Accessory: View, Footer: View>: View {
     var body: some View {
         let feed = EmbeddedChatFeed(engine: engine, density: density, accessory: accessory) { artifact = $0 }
         VStack(spacing: 0) {
-            ChatUI.ChatFeedView(messages: feed.messages, context: feed.context(follows: true))
+            ChatUI.ChatFeedView(messages: feed.messages, context: feed.context(follows: true), reader: engine.readerSignals)
             footer()
             if showsComposer {
                 EmbeddedChatComposer(engine: engine, placeholder: placeholder,
@@ -398,7 +398,7 @@ struct EmbeddedChatComposer: View {
             status: Self.status(of: engine, hidesError: hidesError),
             onCancelQueued: { engine.cancelQueued() },
             input: ChatComposerField(
-                text: $engine.draft,
+                text: $engine.typedDraft,
                 isStreaming: engine.isBusy,
                 config: ChatComposerFieldConfig(
                     placeholder: engine.visibleQuotes.isEmpty ? placeholder : ChatComposerModel.quotePlaceholder,
