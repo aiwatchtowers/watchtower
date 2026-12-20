@@ -204,3 +204,100 @@ func TestBrowserRequest_StoppedWhileLookingUpTheHelper(t *testing.T) {
 	require.True(t, errors.Is(err, context.Canceled), "%v", err)
 	assert.Zero(t, a.count(t, "agent_actions"))
 }
+
+// What the owner does while the caller is looked up counts: the state read
+// before the lookup is not the one the card is filed on.
+func TestBrowserRequest_OwnerActsDuringTheLookup(t *testing.T) {
+	t.Run("Stop", func(t *testing.T) {
+		a := newChatAsker(t)
+		message := a.answering(t)
+		a.rd.Chat.ToolUseID, a.rd.Chat.WithAsker = "call-1", askedBy
+		stopped := false
+		a.tick = func(time.Duration) {
+			if !stopped {
+				stopped = true
+				a.desk.Stop()
+				a.helper(t, message, 1, "Read the acme notes", "call-1")
+				return
+			}
+			if a.filed(t) {
+				assert.Equal(t, "opened-again-1", a.latest(t).InstanceID, "not the browser that was closed")
+				a.approve(t, `{"answer":`+grantAnswer(optNone, "")+`}`)
+			}
+		}
+		text, err := a.ask(context.Background(), "example.com")
+		require.NoError(t, err)
+		assert.Equal(t, "allowed: example.com", text)
+		assert.Equal(t, 1, a.count(t, "agent_actions"))
+	})
+	t.Run("Allow of a request at the same time", func(t *testing.T) {
+		a := newChatAsker(t)
+		message := a.answering(t)
+		a.rd.Chat.ToolUseID, a.rd.Chat.WithAsker = "call-1", askedBy
+		other := false
+		a.tick = func(time.Duration) {
+			if other {
+				return
+			}
+			other = true
+			rd := a.rd
+			rd.Deps, rd.Chat.ToolUseID = a.deps, ""
+			rd.Clock = func(ctx context.Context, _ time.Duration) error {
+				a.approve(t, `{"answer":`+grantAnswer(optNone, "")+`}`)
+				return ctx.Err()
+			}
+			_, err := Request(context.Background(), rd, a.caller(), []string{"example.com"}, "compare them")
+			require.NoError(t, err)
+			a.helper(t, message, 1, "Read the acme notes", "call-1")
+		}
+		text, err := a.ask(context.Background(), "example.com")
+		require.NoError(t, err)
+		assert.True(t, other)
+		assert.Equal(t, "allowed: example.com", text)
+		assert.Equal(t, 1, a.count(t, "agent_actions"), "no second card")
+		assert.Empty(t, a.waiting(t))
+	})
+}
+
+// A mark that cannot be written costs the helper's row its wait, never the
+// card; the log holds none of the chat's words.
+func TestBrowserRequest_MarkFails(t *testing.T) {
+	a := newChatAsker(t)
+	a.helper(t, a.answering(t), 1, "Read the acme notes", "call-1")
+	_, err := a.d.Exec(`CREATE TRIGGER no_mark BEFORE UPDATE OF waiting ON chat_turn_helper_events
+		BEGIN SELECT RAISE(ABORT, 'Read the acme notes'); END`)
+	require.NoError(t, err)
+	var log strings.Builder
+	a.deps.Logf = func(format string, args ...any) { fmt.Fprintf(&log, format+"\n", args...) }
+	a.rd.Chat.ToolUseID, a.rd.Chat.WithAsker = "call-1", askedBy
+	a.tick = func(time.Duration) { a.approve(t, `{"answer":`+grantAnswer(optNone, "")+`}`) }
+	text, err := a.ask(context.Background(), "example.com")
+	require.NoError(t, err)
+	assert.Equal(t, "allowed: example.com", text)
+	assert.Equal(t, "read the acme docs\nAsked by: Read the acme notes", a.card(t).Reason)
+	assert.Empty(t, a.waiting(t))
+	assert.Contains(t, log.String(), "waits failed")
+	assert.NotContains(t, log.String(), "acme")
+}
+
+// A chat stopped between the card and the mark withdraws the card and marks
+// nothing.
+func TestBrowserRequest_StoppedBeforeTheMark(t *testing.T) {
+	a := newChatAsker(t)
+	a.helper(t, a.answering(t), 1, "Read the acme notes", "call-1")
+	var log strings.Builder
+	a.deps.Logf = func(format string, args ...any) { fmt.Fprintf(&log, format+"\n", args...) }
+	ctx, cancel := context.WithCancel(context.Background())
+	a.rd.Chat.ToolUseID = "call-1"
+	a.rd.Chat.WithAsker = func(reason, description string) string { // the card is being filed
+		cancel()
+		return askedBy(reason, description)
+	}
+	_, err := a.ask(ctx, "example.com")
+	require.ErrorIs(t, err, context.Canceled)
+	card := a.card(t)
+	assert.Equal(t, "failed", card.Status)
+	assert.Equal(t, grantCardWithdrawn, card.Error)
+	assert.Empty(t, a.waiting(t))
+	assert.Empty(t, log.String(), "a stop is no failure")
+}

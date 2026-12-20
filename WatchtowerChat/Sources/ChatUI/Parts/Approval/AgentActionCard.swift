@@ -102,10 +102,12 @@ public struct AgentActionCard: View {
 
     /// Which helper asked for the browser. Go adds the line to the row's reason and leaves the args the agent's own
     /// words, on one line (`agentbrowser.CardChat`), so a line already in the args is the agent's text and names nobody.
+    /// The row is compared as Go writes it, untrimmed: `AskerReason.reason` is trimmed by Foundation, which also takes
+    /// characters Go keeps (U+200B).
     private static func browserAskedByLine(_ action: ChatAgentAction) -> String? {
-        let row = AskerReason(action.reason)
-        guard !row.reason.isEmpty, row.reason == BrowserCardProposal(action: action)?.reason else { return nil }
-        return row.askedByLine
+        guard let line = AskerReason(action.reason).askedByLine, let reason = BrowserCardProposal(action: action)?.reason,
+              !reason.isEmpty, action.reason == reason + "\n" + line else { return nil }
+        return line
     }
 
     /// The owner's unsent edits on one row: the Slack text and workspace pick, the connector input, a browser

@@ -48,6 +48,10 @@ const (
 	askerPoll = 50 * time.Millisecond
 )
 
+// errWhoAsked ends settle before it files a card whose caller is not looked
+// up yet.
+var errWhoAsked = errors.New("who asked is not looked up yet")
+
 // Answers of Request beside "allowed: …" and "waits for the owner, ask #N".
 const (
 	requestOff     = "off"
@@ -232,10 +236,24 @@ func (r *request) connected(ctx context.Context, cmd string, f func(instance str
 	return f(instance)
 }
 
-// start settles what is live for the Desktop's current browser: the answer
+// start is settle, with the caller looked up before a card is filed. The
+// lookup may wait, and the owner may stop the browser or answer another
+// request meanwhile, so what is live is read again after it.
+func (r *request) start(ctx context.Context) (db.BrowserGrant, string, error) {
+	g, text, err := r.settle(ctx)
+	if !errors.Is(err, errWhoAsked) {
+		return g, text, err
+	}
+	if err := r.findAsker(ctx); err != nil {
+		return g, "", err
+	}
+	return r.settle(ctx)
+}
+
+// settle settles what is live for the Desktop's current browser: the answer
 // when a grant in force covers the hosts, else the row to wait on, filed
 // now unless one already waits.
-func (r *request) start(ctx context.Context) (g db.BrowserGrant, text string, err error) {
+func (r *request) settle(ctx context.Context) (g db.BrowserGrant, text string, err error) {
 	err = r.connected(ctx, browserwire.CmdEnsure, func(instance string) error {
 		gs, err := r.grants(ctx, instance)
 		if err != nil {
@@ -279,8 +297,8 @@ func (r *request) start(ctx context.Context) (g db.BrowserGrant, text string, er
 		if waits {
 			return nil
 		}
-		if err := r.findAsker(ctx); err != nil {
-			return err
+		if r.asksWho() {
+			return errWhoAsked
 		}
 		g, err = r.file(instance)
 		return err
@@ -336,13 +354,18 @@ func (r *request) file(instance string) (db.BrowserGrant, error) {
 	return g, nil
 }
 
+// asksWho is whether the caller can be looked up and was not yet.
+func (r *request) asksWho() bool {
+	return !r.askerAsked && r.conversationID != 0 && r.deps.Chat.ToolUseID != ""
+}
+
 // findAsker looks up, once, who in the chat made this call. The hub stores a
 // helper's step from the chat's stream while this server gets the call from
 // the same process, so it may be a moment behind. A caller not found in
 // askerWait, or that cannot be read, stays unknown: nobody is named for it.
 // The error is ctx's.
 func (r *request) findAsker(ctx context.Context) error {
-	if r.askerAsked || r.conversationID == 0 || r.deps.Chat.ToolUseID == "" {
+	if !r.asksWho() {
 		return nil
 	}
 	r.askerAsked = true
@@ -373,7 +396,7 @@ func (r *request) showWaiting(ctx context.Context) error {
 	if err := r.findAsker(ctx); err != nil || r.asker.HelperStepID == 0 {
 		return err
 	}
-	if err := r.deps.DB.MarkChatHelperStepWaiting(ctx, r.asker.HelperStepID); err != nil {
+	if err := r.deps.DB.MarkChatHelperStepWaiting(ctx, r.asker.HelperStepID); err != nil && ctx.Err() == nil {
 		r.deps.Logf("agentbrowser: showing that a helper of %s waits failed (%s)", r.key, errKind(err))
 	}
 	return ctx.Err()
