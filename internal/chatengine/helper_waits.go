@@ -31,7 +31,6 @@ func helperWaitStepsTx(ctx context.Context, tx *sql.Tx, msgs []FeedMessage) (map
 		return nil, nil
 	}
 	in, args := inList(ids)
-	//nolint:gosec // G202: in is "?,?,…" placeholders only
 	steps, err := scanHelperWaits(tx.QueryContext(ctx, `SELECT id, waiting FROM chat_turn_helper_events
 		WHERE helper_id IN (`+in+`) AND kind = 'tool' AND name = ? AND waiting = 0 AND ended_at IS NULL`, append(args, tools.BrowserRequestTool)...))
 	out := map[int64]struct{}{}
@@ -90,7 +89,6 @@ func (e *Engine) checkHelperWaits() error {
 		ids = append(ids, id)
 	}
 	in, args := inList(ids)
-	//nolint:gosec // G202: in is "?,?,…" placeholders only
 	open, err := scanHelperWaits(e.c.Read.QueryContext(e.stopCtx, `SELECT e.id, e.waiting
 		FROM chat_turn_helper_events e JOIN chat_turn_helpers h ON h.id = e.helper_id
 		WHERE e.id IN (`+in+`) AND e.ended_at IS NULL AND h.status = 'running'`, args...))
