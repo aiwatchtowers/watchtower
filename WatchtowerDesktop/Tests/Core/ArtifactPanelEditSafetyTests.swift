@@ -230,6 +230,28 @@ final class ArtifactPanelEditSafetyTests: XCTestCase {
         }
     }
 
+    /// The line of a save that did not go is the edit's: Cancel takes it away with the edit. A failed read's stays.
+    func testCancelTakesTheSavesLineAway() async throws {
+        let model = try editing("mine", over: "one")
+        try store("one, changed", answer: 0)
+        model.reload()
+        writer.beforeWrite = { throw Lost() }
+        await model.saveEdit()
+        writer.beforeWrite = nil
+        try store("one, changed twice", answer: 0)
+        await model.saveEdit()
+        XCTAssertEqual(model.errorMessage, "v1 was changed again. Save once more to keep your text.")
+        model.cancelEdit()
+        XCTAssertNil(model.errorMessage)
+
+        model.beginEdit()
+        try await dbQueue.write { try $0.execute(sql: "ALTER TABLE chat_artifacts RENAME TO gone") }
+        model.reload()
+        let unread = try XCTUnwrap(model.errorMessage)
+        model.cancelEdit()
+        XCTAssertEqual(model.errorMessage, unread, "the version shown may be old")
+    }
+
     /// A change the owner has looked at ("See v2") does not stop the retry.
     func testARetryOverAChangeLookedAtWrites() async throws {
         let model = try editing("mine", over: "one")

@@ -553,6 +553,13 @@ final class ChatViewModel {
         composerFocusRequest = UUID()
     }
 
+    /// `prefill` joins the draft from outside the chat (a hint's Discuss); text the owner typed is kept. An open helper
+    /// closes, so the composer that holds the draft is on screen.
+    func prefillComposer(_ prefill: String) {
+        composer.draft = HelpChatPrefill.merge(draft: composer.draft, prefill: prefill)
+        requestComposerFocus()
+    }
+
     /// "Ask about this" on a selected passage: it joins the next message's quotes.
     func addQuote(_ quote: String) {
         composer.addQuote(quote)
@@ -1071,9 +1078,10 @@ final class ChatViewModel {
         }
         model.onRunningReplyChanged = changed
         model.onMessagesChanged = changed
-        model.onConversationCreated = { [weak self] id in
+        model.onConversationCreated = { [weak self, weak model] id in
             guard let self else { return }
-            self.actionFeed.start(conversationID: id)
+            // The answer may come after the owner went to another chat, whose own actions are on screen.
+            if let model, self.conversation === model { self.actionFeed.start(conversationID: id) }
             self.landingDraftText = ""
         }
     }

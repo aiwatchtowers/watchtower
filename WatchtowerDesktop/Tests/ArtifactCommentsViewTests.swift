@@ -70,6 +70,25 @@ final class ArtifactCommentsViewTests: XCTestCase {
         XCTAssertEqual(other.comments.draft, "", "the text stays with its artifact")
     }
 
+    /// A version rewritten in place (a second edit in the same answer) is other text: the selection made on the old one
+    /// goes (a new content id), the typed comment stays.
+    func testAVersionRewrittenInPlaceIsAnotherText() async throws {
+        let panel = ArtifactPanelModel(db: queue, writer: DatabaseArtifactWriter(db: queue), conversationID: conversationID, key: "plan")
+        try makeView(panel).composerText.wrappedValue = "typed"
+        let before = try makeView(panel).commentable.contentID
+        panel.reload()
+        XCTAssertEqual(try makeView(panel).commentable.contentID, before, "read again, not changed")
+
+        let version = panel.comments.artifact?.version
+        try await queue.write { try $0.execute(sql: "UPDATE chat_artifacts SET content = 'Other text.' WHERE content = 'Answer A.'") }
+        panel.reload()
+        let after = try makeView(panel)
+        XCTAssertEqual(panel.comments.artifact?.version, version)
+        XCTAssertTrue(after.commentable.text.string.contains("Other text."))
+        XCTAssertNotEqual(after.commentable.contentID, before)
+        XCTAssertEqual(after.composerText.wrappedValue, "typed")
+    }
+
     /// Built again while its comment is being stored, the composer does not offer Comment for the same text.
     func testARebuiltComposerDoesNotOfferCommentWhileOneIsBeingStored() async throws {
         let writer = DatabaseArtifactWriter(db: queue)

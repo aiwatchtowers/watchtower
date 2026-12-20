@@ -201,6 +201,11 @@ public struct ChatAgentAction: Identifiable, Equatable, Sendable {
         status == "failed" && dismissedAt.isEmpty && Self.noRetryTools.contains(tool)
     }
 
+    /// A failed artifact edit, dismissed or not: Go settles a refused one in the same write (`db.SettleAgentAction`
+    /// stamps `dismissed_at`), so it waits on nobody (`awaitsNoRetryDismissal` is false) and yet its card says
+    /// `askAgainNote`.
+    public var editWasRefused: Bool { status == "failed" && tool == "artifact_edit" }
+
     /// Beside Dismiss on a failed no-retry row: the chat that does it again (Go `inboxfeed.noRetryReason`). The row's
     /// surface decides (a goal chat's `message_session` is Watchman's, the console's is not); a payload from an older
     /// tower carries none, and then the three `watchman_*` tools name Watchman. An artifact edit always names its chat.

@@ -147,11 +147,11 @@ func TestApply_Attributes(t *testing.T) {
 	before := maps.Clone(event.Attributes)
 
 	_, _, err := Apply(event, Change{Attributes: map[string]string{"color": "red"}})
-	if err == nil || err.Error() != `an event artifact has no attribute "color"; allowed: start, end, attendees, location` {
+	if err == nil || err.Error() != `an event artifact has no such attribute; allowed: start, end, attendees, location` {
 		t.Errorf("unknown name: err = %v", err)
 	}
 	_, _, err = Apply(doc("a"), Change{Attributes: map[string]string{"start": "x"}})
-	if err == nil || err.Error() != `a document artifact has no attribute "start"; allowed: none` {
+	if err == nil || err.Error() != `a document artifact has no such attribute; allowed: none` {
 		t.Errorf("a kind with none: err = %v", err)
 	}
 

@@ -83,8 +83,9 @@ struct ArtifactCommentsView: View {
         )
     }
 
+    /// The text is part of it: a second edit in one answer rewrites its version in place.
     private var contentID: String {
-        "\(comments.conversationID)/\(comments.key)/\(comments.artifact?.version ?? -1)"
+        "\(comments.conversationID)/\(comments.key)/\(comments.artifact?.version ?? -1)/\(comments.artifact?.content ?? "")"
     }
 
     private var list: some View {

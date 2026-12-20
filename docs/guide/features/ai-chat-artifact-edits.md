@@ -12,7 +12,7 @@ Under the answer a card reads "Updated · v4 · 2 passages changed" with **Open*
 
 Edits apply at once by default. To approve each one, untick **Run without approval in:** for the artifact edit in **Settings → Profile → Assistant tools**; its card then shows the exact passages, and you approve them word for word. **Approve all** skips it. On the iPhone, in its Inbox and in the chat there, a long edit (about 4000 characters with its wrapping) is shown clipped and has no **Approve**: approve it on the Mac.
 
-If the artifact changed first (you saved a version, or a later answer made one), the edit is refused, and a refused edit never waits on you. While the answer still runs, the assistant normally reads the new version and tries again. If you approve later, the edit fails with "changed since v3, read v5" and nothing restarts the assistant: ask the chat to edit the artifact again.
+If the artifact changed first (you saved a version, or a later answer made one), the edit is refused, and a refused edit never waits on you. While the answer still runs, the assistant normally reads the new version and tries again. If you approve later, the edit fails with "changed since v3, read v5" and nothing restarts the assistant. The opened row then says "Ask the chat to edit the artifact again."
 
 ## Using it
 <!-- learn

@@ -192,8 +192,13 @@ func TestReadList_NoScanOfArtifacts(t *testing.T) {
 	}
 	require.NoError(t, rows.Err())
 	require.NotEmpty(t, plan)
-	artifactSearches, actionSearches := 0, 0
+	artifactSearches, actionSearches, listScans := 0, 0, 0
 	for i, st := range plan {
+		// "listed" is stored, not run again for each of its readers: the chats
+		// are sorted once ("c" is "listed" itself, "leaf" a lookup by id).
+		if strings.HasPrefix(st.detail, "SCAN chat_conversations") || strings.HasPrefix(st.detail, "SEARCH chat_conversations") {
+			listScans++
+		}
 		for _, table := range []string{"chat_artifacts", "chat_turn_helpers"} {
 			assert.False(t, strings.HasPrefix(st.detail, "SCAN "+table), "plan scans %s: %s", table, st.detail)
 		}
@@ -219,6 +224,7 @@ func TestReadList_NoScanOfArtifacts(t *testing.T) {
 	}
 	assert.Positive(t, artifactSearches)
 	assert.Positive(t, actionSearches)
+	assert.Equal(t, 1, listScans, "chat_conversations is read once")
 	for _, st := range plan {
 		t.Log(st.detail)
 	}

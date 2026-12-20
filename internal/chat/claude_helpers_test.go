@@ -278,6 +278,26 @@ func TestClaudeTranslator_BackgroundHelperOutlivesItsCall(t *testing.T) {
 	}
 }
 
+// A step's result that comes after its helper's end still ends the step, once;
+// the helper stays ended, and a call it never started ends nothing.
+func TestClaudeTranslator_ResultAfterTheHelpersEnd(t *testing.T) {
+	tr := NewClaudeTranslator(fixedTurn("t1"))
+	feedAll(t, tr, append(agentStartLines("a1", "x"), taskStarted("a1", "x"),
+		helperLine("a1", "u1", "assistant", useBlock("r1", "Read", map[string]any{"file_path": "/tmp/acme/a.txt"})),
+		taskEnded("a1", "failed", "no access"))...)
+	evs := feedAll(t, tr, helperLine("a1", "u2", "user", resultBlock("r1", "three lines", false)))
+	require.Equal(t, []string{EventHelperToolEnd}, types(evs))
+	assert.Equal(t, []any{"a1", "r1", true}, []any{evs[0].HelperID, evs[0].ID, *evs[0].OK})
+	for name, line := range map[string]string{
+		"twice":   helperLine("a1", "u3", "user", resultBlock("r1", "again", false)),
+		"unknown": helperLine("a1", "u4", "user", resultBlock("r9", "what", false)),
+		"text":    helperLine("a1", "u5", "assistant", textBlock("late"), useBlock("r2", "Read", map[string]any{})),
+	} {
+		assert.Empty(t, feedAll(t, tr, line), name)
+	}
+	assert.Empty(t, ofType(feedAll(t, tr, taskEnded("a1", "completed", "late")), EventHelperEnd, ""))
+}
+
 // A turn that ended by itself fails a helper without an end; an interrupted
 // one leaves it to the store, which knows whether the owner pressed Stop —
 // the CLI's own "stopped" notice on an interrupt included.

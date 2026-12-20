@@ -607,7 +607,7 @@ func TestApproval01_RefusedArtifactEditNeverWaits(t *testing.T) {
 	e.refused(t, passageArgs(3, "zzz", "x"), "edit 1: old_text matches 0 times")
 	e.refused(t, passageArgs(2, "two", "x"), "changed since v2, read v3")
 	e.refused(t, passageArgs(3, "two", "two"), "nothing to change")
-	e.refused(t, `{"key":"q4","base_version":3,"attributes":{"start":"x"},"reason":"r"}`, "has no attribute")
+	e.refused(t, `{"key":"q4","base_version":3,"attributes":{"start":"x"},"reason":"r"}`, "has no such attribute; allowed: ")
 	e.refused(t, passageArgs(3, "one\ntwo\nthree\n", " "), "cannot be empty")
 	e.exec(t, `UPDATE chat_conversations SET active_leaf_message_id = ? WHERE id = ?`, e.earlier, e.conv)
 	e.refused(t, passageArgs(3, "two", "x"), "no longer shown")

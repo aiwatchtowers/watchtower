@@ -60,6 +60,21 @@ final class ChatApprovalCardModelTests: XCTestCase {
         XCTAssertEqual(running.line, "Approved — running")
     }
 
+    /// A refused artifact edit as Go settles it (failed and dismissed in one write): the card says to ask the chat again,
+    /// with or without the grant, and has no button.
+    func testASettledFailedEditSaysToAskTheChatAgain() {
+        let settled = ChatFeed.Action(id: 43, tool: "artifact_edit", title: "Edit an artifact",
+                                      argsDisplay: #"{"key":"plan","base_version":3,"edit_count":2}"#, argsSHA256: "e5",
+                                      status: "failed", error: "artifact plan changed since v3, read v5",
+                                      dismissedAt: "2026-12-19T09:00:00Z")
+        for permissions in [true, false] {
+            let model = card(settled, permissions: permissions)
+            XCTAssertEqual(model.settledOffer, .none)
+            XCTAssertEqual(row(model), .note("Ask the chat to edit the artifact again."))
+            XCTAssertNil(model.state.line)
+        }
+    }
+
     func testWithoutTheGrantOrTheCapabilityTheCardSaysWhere() {
         XCTAssertEqual(row(card(Self.failed, permissions: false)), .note("Retry on the Mac"))
         XCTAssertEqual(row(card(Self.failed, retryDismiss: false)), .note("Retry on the Mac"), "an older hub")

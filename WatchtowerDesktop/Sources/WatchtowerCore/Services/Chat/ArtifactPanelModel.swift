@@ -367,6 +367,8 @@ package final class ArtifactPanelModel {
         editBase = nil
         setConflict(nil)
         unconfirmedSave = nil
+        // The save's own line goes with the edit; a failed read's stays.
+        if errorMessage == saveError { errorMessage = nil }
         saveError = nil
     }
 

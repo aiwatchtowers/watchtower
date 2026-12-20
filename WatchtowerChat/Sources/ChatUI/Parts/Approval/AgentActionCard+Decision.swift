@@ -77,7 +77,7 @@ extension AgentActionCard {
     }
 
     /// What a row no longer pending draws: its offer, the note that says where to act instead (no grant, an older hub;
-    /// mobile Inbox spec §12.4), or nothing.
+    /// mobile Inbox spec §12.4) or, for a refused artifact edit with no button left, what to do next; or nothing.
     public enum SettledRow: Equatable {
         case offer(SettledOffer)
         case note(String)
@@ -93,7 +93,8 @@ extension AgentActionCard {
         }
         if offered != .none, let note = state?.settledNote { return .note(note) }
         let shown = shownSettledOffer(for: action, services: services, offersRetry: offersRetry)
-        return shown == .none ? .none : .offer(shown)
+        if shown != .none { return .offer(shown) }
+        return action.editWasRefused ? .note(action.askAgainNote) : .none
     }
 
     /// The state line under the row: on a pending row, and on a settled one that offers (or notes) Retry or Dismiss.

@@ -113,7 +113,9 @@ func withAttributes(base Artifact, set map[string]string) (map[string]string, er
 			if len(allowed) > 0 {
 				list = strings.Join(allowed, ", ")
 			}
-			return nil, fmt.Errorf("%s artifact has no attribute %q; allowed: %s", withArticle(base.Kind), name, list)
+			// Never the name itself: a model wrote it, so it may hold text of a
+			// private source, and the error is stored with the action (LIVE-01).
+			return nil, fmt.Errorf("%s artifact has no such attribute; allowed: %s", withArticle(base.Kind), list)
 		}
 		if set[name] != "" {
 			out[name] = set[name]

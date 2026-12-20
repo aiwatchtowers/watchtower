@@ -115,6 +115,20 @@ final class MainChatHelperReachTests: XCTestCase {
         XCTAssertTrue(window?.firstResponder === field)
     }
 
+    /// A hint's Discuss with a helper open: the composer it fills is on screen, with the keyboard.
+    func testAPrefillClosesTheHelper() async throws {
+        showAnswer()
+        vm.composer.draft = "Mine"
+        let field = try composer(in: await hostChat())
+        await open()
+        await spin(0.3)
+        vm.prefillComposer("Why is this slow?")
+        await spin(0.3)
+        XCTAssertNil(vm.openHelperID)
+        XCTAssertEqual(vm.composer.draft, "Mine\nWhy is this slow?")
+        XCTAssertTrue(window?.firstResponder === field)
+    }
+
     func testTheCoveredComposerTakesNoKeyboardAndSendsNothing() async throws {
         showAnswer()
         vm.composer.draft = "Not this one"
