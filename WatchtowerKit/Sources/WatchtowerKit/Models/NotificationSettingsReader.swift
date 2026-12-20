@@ -9,7 +9,7 @@ private let notificationSettingsLogger = Logger(subsystem: "WatchtowerKit", cate
 /// Reads `notification_settings-tower` (the `notifications.get` result the hub publishes) from the replica for
 /// `NotificationSettingsModel.apply(record:)`. The current record comes at once, each later one as it lands; no record
 /// reads nil. A record that does not open or decode delivers nothing, so the screen keeps the last one it had; that,
-/// and an observation that fails, goes to `report` (the log), never silently.
+/// and an observation that fails, goes to `report` (the log), never silently, and once while the failure stays the same.
 @MainActor
 public final class NotificationSettingsReader {
     private let store: ReplicaStore
@@ -20,21 +20,32 @@ public final class NotificationSettingsReader {
         self.report = report ?? { notificationSettingsLogger.error("\($0, privacy: .public)") }
     }
 
-    /// Calls `onChange` with the current record, then with each later one, until the returned token is released.
-    public func observe(onChange: @escaping @MainActor (NotificationsState?) -> Void) -> AnyObject {
+    /// Calls `onChange` with the current record, then with each later one, until the returned token is released. An
+    /// observation that fails stops for good: it is reported, then `onError` tells the caller, which may start a new one.
+    public func observe(
+        onError: @escaping @MainActor () -> Void = {},
+        onChange: @escaping @MainActor (NotificationsState?) -> Void
+    ) -> AnyObject {
         let (store, report) = (store, report)
+        let failures = FailureLog(report: report)
         let observation = ValueObservation.tracking(regions: [ReplicaStore.kindVersionsRegion]) { db -> Read in
+            let read: Read
             do {
-                return try Self.read(from: db, store: store, report: report)
+                read = try Self.read(from: db, store: store, report: failures.report)
             } catch {
-                report("notification_settings does not read: \(error)")
+                failures.report("notification_settings does not read: \(error)")
                 return .unreadable
             }
+            if read != .unreadable { failures.clear() }
+            return read
         }
         .removeDuplicates()
         let cancellable = observation.start(
             in: store.reader, scheduling: .immediate,
-            onError: { report("watching notification_settings stopped: \($0)") },
+            onError: { error in
+                report("watching notification_settings stopped: \(error)")
+                MainActor.assumeIsolated { onError() }
+            },
             onChange: { read in
                 if case let .record(state) = read { onChange(state) }
             }
@@ -44,7 +55,7 @@ public final class NotificationSettingsReader {
 
     /// The record from an ALREADY-OPEN database. The hub publishes one record; a second one would be a newer hub's,
     /// so the first that decodes wins.
-    /// A record that does not decode goes to `report`, once per read.
+    /// A record that does not decode goes to `report`, once per read (`observe` drops repeats).
     nonisolated static func read(
         from db: Database, store: ReplicaStore, report: @Sendable (String) -> Void
     ) throws -> Read {
@@ -86,6 +97,29 @@ public final class NotificationSettingsReader {
         }
         let path = context.codingPath.map(\.stringValue).joined(separator: ".")
         return path.isEmpty ? "data corrupted" : "bad value at \(path)"
+    }
+
+    /// The fetch runs at every replica change, so one that keeps failing the same way would log once per change:
+    /// a line goes out only when it differs from the last one, and a good read makes the next failure log again.
+    private final class FailureLog: Sendable {
+        private let last = OSAllocatedUnfairLock<String?>(initialState: nil)
+        private let sink: @Sendable (String) -> Void
+
+        init(report: @escaping @Sendable (String) -> Void) {
+            sink = report
+        }
+
+        @Sendable func report(_ line: String) {
+            let fresh = last.withLock { last in
+                defer { last = line }
+                return last != line
+            }
+            if fresh { sink(line) }
+        }
+
+        func clear() {
+            last.withLock { $0 = nil }
+        }
     }
 
     enum Read: Equatable {

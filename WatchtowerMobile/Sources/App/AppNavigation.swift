@@ -109,12 +109,17 @@ final class AppNavigation {
         openedAlert = (destination, workbenchPath.count)
     }
 
-    /// A tapped notice: its tab, and on the Apps tab its tile's screen on the root. No alert screen is recorded: a
-    /// notice has none, so a later one is never quieted as "already on screen".
+    /// A tapped notice: its tab at the root, and on the Apps tab its tile's screen on the root. No alert screen is
+    /// recorded: a notice has none, so a later one is never quieted as "already on screen".
     private func show(notice deeplink: String) {
         let route = NoticeTab.route(deeplink)
         tab = route.tab
-        if let apps = route.apps { appsPath = NavigationPath([apps]) }
+        switch route.tab {
+        case .apps: appsPath = route.apps.map { NavigationPath([$0]) } ?? NavigationPath()
+        case .inbox: inboxPath = NavigationPath()
+        case .workbench: workbenchPath = NavigationPath()
+        case .chats: chatsPath = []
+        }
     }
 
     /// The Chats tab with one conversation on top, from the root (a chat push, a search hit); `messageID` is the

@@ -368,6 +368,47 @@ final class NotificationSettingsReaderTests: XCTestCase {
         XCTAssertEqual(lines.all, ["notification_settings does not decode: bad value at settings"])
         withExtendedLifetime(held) {}
     }
+
+    /// A record that stays undecodable is reported once, not again at each later replica change; a good record in
+    /// between makes the next failure report again.
+    func testAPersistentFailureIsReportedOnlyWhenItChanges() throws {
+        let store = try ReplicaStore.inMemory(opener: TestE2E.opener())
+        let bad = Data(#"{"settings":"acme"}"#.utf8)
+        try Self.seal(bad, seq: 1, into: store)
+        let lines = ReportedLines()
+        var seen: [NotificationsState?] = []
+        let held = NotificationSettingsReader(store: store) { lines.add($0) }.observe { seen.append($0) }
+        try Self.seal(Data(#"{"settings":"example"}"#.utf8), seq: 2, into: store)
+        try Self.seal(Data(#"{"settings":"acme-again"}"#.utf8), seq: 3, into: store)
+        XCTAssertEqual(lines.all, ["notification_settings does not decode: bad value at settings"], "one line, three reads")
+        XCTAssertEqual(seen, [])
+
+        let state = NotificationSettingsModelTests.defaults()
+        try Self.seal(try JSONEncoder().encode(state), seq: 4, into: store)
+        // A later value reaches `onChange` on the main queue's next turn.
+        let deadline = Date().addingTimeInterval(5)
+        while seen.isEmpty, Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        XCTAssertEqual(seen, [state])
+        try Self.seal(bad, seq: 5, into: store)
+        XCTAssertEqual(lines.all.count, 2, "a failure after a good record reports again")
+        try Self.seal(Data(#"{}"#.utf8), seq: 6, into: store)
+        XCTAssertEqual(lines.all.last, "notification_settings does not decode: key not found: settings", "a new code reports")
+        XCTAssertEqual(lines.all.count, 3)
+        withExtendedLifetime(held) {}
+    }
+
+    private static func seal(_ payload: Data, seq: UInt64, into store: ReplicaStore) throws {
+        let kind = SliceKind.notificationSettings
+        let record = try TestE2E.sealedDataRecord(
+            CloudRecord(
+                recordName: kind.recordName(id: "tower"), zone: .data, kind: kind.rawValue,
+                modifiedAt: Date(timeIntervalSince1970: 1_765_000_000 + Double(seq)), payload: payload),
+            seq: seq)
+        try store.apply(CloudChangeBatch(changed: [record], deletedRecordNames: [], newToken: CloudChangeToken(value: Int(seq))))
+        _ = try store.indexPending()
+    }
 }
 
 /// Lines the reader reported, from any thread.

@@ -201,6 +201,8 @@ final class HubSession {
     /// This hub's Inbox (mobile Inbox spec §7): the tab's tower client over the replica and the outbox.
     let inbox: InboxCenter
     let watchman: HubWatchman
+    /// Settings → Notifications: the shared settings and the phone's writes to them.
+    let notificationSettings: NotificationSettingsCenter
     /// The chat uploads waiting for their echo (the Kit's uploader keeps no ledger).
     @ObservationIgnored let chatUploads: ChatUploadLedger
     /// The workbench images uploading for a workchat line, a session start or a new target (`stagedImages`).
@@ -591,7 +593,7 @@ final class HubSession {
         (chats, chatUploads) = Self.makeChats(outbox, secure, hubID: hubID, copyPath: chatCopyPath, device: device?.deviceID, route, liveTransport)
         workbenchUploads = Self.makeWorkbenchUploads(secure, hubID: hubID, route: route, live: liveTransport)
         inbox = InboxCenter(transport: HubTransport(store: store, outbox: outbox))
-        watchman = HubWatchman(store: store, outbox: outbox, now: now, sleep: sleep)
+        (watchman, notificationSettings) = Self.makeSettings(store: store, outbox: outbox, now: now, sleep: sleep)
         // An `applied` echo clears the queued row; hydrating right behind it
         // (from what the same fetch buffered) lands the Mac's authoritative
         // change at the same moment.
@@ -689,7 +691,7 @@ final class HubSession {
     }
 
     /// Posts a shared-scope hub's new work alerts after a fetch or engine apply, in the background too (a silent
-    /// push is when they matter); the phone's "When work stops" switch decides.
+    /// push is when they matter); the phone's "Notifications on this iPhone" switch decides.
     private func postSharedAlerts() async {
         await sharedAlerts?.postNew(enabled: deviceSettings.workAlerts)
     }
@@ -904,7 +906,7 @@ final class HubSession {
         await outbox.setAppliedObserver(
             Self.appliedObserver(
                 askAnswerer: askAnswerer, sessionStarts: sessionStarts, sessionInputs: sessionInputs, boardWriter: boardWriter,
-                chats: chats, inbox: inbox, watchman: watchman, overlays: overlays
+                chats: chats, inbox: inbox, watchman: watchman, notifications: notificationSettings, overlays: overlays
             )
         )
         // The chats' prefetch asks this session whether the hub answers, never a screen.
