@@ -107,7 +107,7 @@ Published on `https://aiwatchtowers.com/privacy/` (repo `lending`, `public/priva
 
 The rest of the page scopes its Mac-only claims: "the Mac app collects nothing", no proxy of ours for the Mac's provider calls, "from the Mac app we retain nothing", and a phone chat "travels encrypted through Relay to your Mac, and your Mac makes the request". Your rights gain unlinking, cancelling Relay and asking for deletion.
 
-**Open point (#3352):** the relay has no account-deletion operation today and keeps the device, account and subscription rows with no expiry; the policy promises deletion on request by email. Whether that holds for guideline 5.1.1(v), or the phone needs an in-app "Delete Relay data", is the owner's call (ask filed with this change).
+**Open point (#3352):** the relay has no account-deletion operation today and keeps the device, account and subscription rows with no expiry; the policy promises deletion on request by email. Guideline 5.1.1(v) wants deletion inside the app: target #3349 adds a relay delete operation and a button in Settings. When it ships, this text and the site's policy point at the button instead of the email.
 
 ## App Privacy (#180)
 
