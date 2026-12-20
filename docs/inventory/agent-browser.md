@@ -165,7 +165,7 @@ A host the owner allows for signing in gets a row of its own (`tool` `owner_allo
 
 **Status:** Enforced
 
-**Observable:** The browser panel opens by itself once per browser, on the first page the agent opens. In a session only where there is room beside the terminal (the rule of a new ask): a narrow pane, a session seen late or one that is off screen gets the chip alone. In a chat it opens in front of the conversation. After the owner closes it, it stays closed, and the next browser (after a Stop) opens it again. A new ask does not take the page away from the owner, and the browser does not cover an open ask. `login` does not open the panel.
+**Observable:** The browser panel opens by itself once per browser, on the first page the agent opens. In a session only where there is room beside the terminal (the rule of a new ask): a narrow pane, a session seen late or one that is off screen gets the chip alone. In a chat it opens in front of the conversation, but behind an artifact edit the owner has open there: the panel stays on the editor and gets the **Browser** tab. After the owner closes it, it stays closed, and the next browser (after a Stop) opens it again. A new ask does not take the page away from the owner, and the browser does not cover an open ask. `login` does not open the panel.
 
 **Why locked:** The owner decides what is on the screen. A panel that returned after a close, or covered a question the agent is waiting on, would take the owner's place or hide what blocks the agent.
 
@@ -178,6 +178,7 @@ A host the owner allows for signing in gets a row of its own (`tool` `owner_allo
 - `WatchtowerDesktop/Tests/AgentBrowser/BrowserSessionPanelTests.swift::testDoesNotOpenForASessionOffScreen`
 - `WatchtowerDesktop/Tests/AgentBrowser/BrowserSessionPanelTests.swift::testNewAskStaysBehindTheBrowser`
 - `WatchtowerDesktop/Tests/AgentBrowser/BrowserSessionPanelTests.swift::testFirstPageStaysBehindAnOpenAsk`
+- `WatchtowerDesktop/Tests/AgentBrowser/ChatInspectorBrowserTests.swift::testTheFirstPageOpensBehindAnOpenEdit`
 
 **Locked since:** 2026-12-19
 
@@ -255,3 +256,4 @@ A host the owner allows for signing in gets a row of its own (`tool` `owner_allo
 - 2026-12-19 (#3215 T13, spec `docs/superpowers/specs/2026-12-18-webkit-agent-browser-design.md` §16): no contract weakened, no guard removed or renamed. BROWSER-02 guards added for "a verb that ends outside the grant answers `outside_grant`": `testOpenRefusesARedirectToAnotherHost`, `testClickFollowsALink`, `testActThatEndsOnASigninPageTellsNothingOfIt`, `testOpenThatEndsOnASigninPageTellsNothingOfIt`. BROWSER-03's no-row list adds a failed read of the caller's session or chat. BROWSER-04's description no longer names the removed `browser_login` tool. New contracts, guards that existed already: BROWSER-05 (the panel opens by itself once, an ask is never pushed out), BROWSER-06 (Stop, the switch and Done/Cancel), BROWSER-07 (Allow for sign-in never overrides the owner).
 - 2026-12-19 (#3215 final fix wave): BROWSER-01: a browser's end also withdraws the open question of its sign-in. BROWSER-03: a call with no answer in time has an unknown outcome, so its row stays `ok=NULL` (was `ok=0`); one that never ran stays `ok=0`. BROWSER-07: the server's redirect of the page a sign-in starts with is offered to the owner (the owner's agent browser ruling for a first sign-in through another host); nothing loads before Allow. `testLoginSentToAnotherHostIsBlockedAndNotOffered`, which was no guard here, became `testLoginSentToAnotherHostIsBlockedAndOffered`. Guards added, none removed or relaxed.
 - 2026-12-20 (#3215 T14): BROWSER-07's text names all three ends of a sign-in its guard covers (Done, Cancel, withdrawn); no code change. BROWSER-07 widened: the offer of a sign-in ends with it, also when the owner takes over again after Done. Guards added `testAllowLoadsNothingAfterDoneAndTakeOver`, `testTakeOverAfterASigninOpensNothingOfItsOffer`.
+- 2026-12-20: BROWSER-05 Observable narrowed for the chat: behind an open artifact edit the browser opens behind, with its tab (board #3301). Guard added `testTheFirstPageOpensBehindAnOpenEdit`; no guard changed.

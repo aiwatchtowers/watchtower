@@ -139,6 +139,24 @@ final class ChatViewModel {
         didSet { collapseInspectorIfClosed() }
     }
     private(set) var preferredInspectorMode: ChatInspectorMode = .artifacts
+    /// The right panel is open, in every chat and after a restart. The browser that opened by itself does not set it: that
+    /// panel is its own chat's.
+    private(set) var isInspectorOpen: Bool {
+        didSet {
+            guard isInspectorOpen != oldValue else { return }
+            if isInspectorOpen {
+                defaults.set(true, forKey: inspectorOpenKey)
+            } else {
+                defaults.removeObject(forKey: inspectorOpenKey)
+            }
+        }
+    }
+    private var inspectorOpenKey: String { Self.inspectorOpenKey(dbPool) }
+    private static func inspectorOpenKey(_ pool: DatabasePool) -> String { "chat.inspectorOpen.\(pool.path)" }
+    /// What the Artifacts tab shows in each chat (memory only); none is the list.
+    private var artifactsPlaces: [Int64: ChatArtifactsPlace] = [:]
+    /// The artifacts of the chat on screen.
+    let artifactList: ChatArtifactListModel
     /// The open panel takes the conversation's place. Never without a panel: the browser's closes with its
     /// browser too, and another chat has its own.
     var isInspectorExpanded: Bool { wantsExpandedInspector && inspectorMode != nil }
@@ -235,6 +253,8 @@ final class ChatViewModel {
                                    onRefresh: { await owner.vm?.refreshRoutingStatus() })
         actionFeed = AgentActionFeed(dbPool: dbPool, cliRunner: cliRunner)
         artifactWriter = ChatArtifactWriter(client: client)
+        artifactList = ChatArtifactListModel(db: dbPool)
+        isInspectorOpen = defaults.bool(forKey: Self.inspectorOpenKey(dbPool))
         owner.vm = self
         routing.configuredPreferred = preferredProvider.rawValue
         routing.catalog = routingCatalog(status: nil, statusError: nil)
@@ -665,19 +685,55 @@ final class ChatViewModel {
     /// following the latest version, or on `version` (an edit card's). An open edit is only brought forward.
     func openArtifact(key: String, version: Int? = nil) {
         guard let conversationID else { return }
+        artifactsPlaces[conversationID] = .artifact(key: key)
         showInspector(.artifacts)
-        if artifactPanel?.key != key {
-            artifactPanel = keptEdits.take(conversationID: conversationID, key: key)
-                ?? ArtifactPanelModel(db: dbPool, writer: artifactWriter, conversationID: conversationID, key: key)
-            // Opened mid-write (the card, or the auto-open): the panel shows the draft at once, not at the next update.
-            if let reply = runningReply() { streamToPanel(reply) }
-        }
         if let version { artifactPanel?.show(version: version) }
+    }
+
+    /// Puts the artifact the chat was left on into the tab; one this branch has no version of gives way to the list.
+    private func restoreArtifact() {
+        guard let conversationID, case .artifact(let key)? = artifactsPlaces[conversationID], artifactPanel?.key != key else { return }
+        let panel = keptEdits.take(conversationID: conversationID, key: key)
+            ?? ArtifactPanelModel(db: dbPool, writer: artifactWriter, conversationID: conversationID, key: key)
+        panel.onSaved = { [weak self] in self?.readArtifactList() }
+        artifactPanel = panel
+        // Opened mid-write (the card, or the auto-open): the panel shows the draft at once, not at the next update.
+        if let reply = runningReply() { streamToPanel(reply) }
+    }
+
+    /// Back to the list, an open edit kept (`artifactPanel`).
+    private func leaveArtifact() {
+        if let conversationID { artifactsPlaces[conversationID] = .list }
+        artifactPanel = nil
+    }
+
+    /// "‹ All N": the list in place of the artifact; a still-streaming turn does not bring it back.
+    func showArtifactsList() {
+        if let key = artifactPanel?.key { dismissedArtifactKeys.insert(key) }
+        leaveArtifact()
+        showInspector(.artifacts)
+    }
+
+    /// The chat header's button: the list, or the panel closed where the Artifacts tab shows.
+    func toggleArtifactsList() {
+        if ChatInspectorPolicy.headerButtonCloses(showing: inspectorMode) {
+            closeInspector()
+        } else {
+            showArtifactsList()
+        }
+    }
+
+    /// What the Artifacts tab shows in the chat on screen.
+    var artifactsPlace: ChatArtifactsPlace { conversationID.flatMap { artifactsPlaces[$0] } ?? .list }
+
+    func readArtifactList() {
+        artifactList.load(conversationID: isChatOnScreen ? conversationID : nil)
     }
 
     /// The chat was deleted: an edit of its artifacts goes with it, on screen or kept.
     private func dropEdits(conversationID id: Int64) {
         if artifactPanel?.conversationID == id { artifactPanel?.cancelEdit() }
+        artifactsPlaces[id] = nil
         keptEdits.forget(conversationID: id)
     }
 
@@ -723,12 +779,6 @@ final class ChatViewModel {
         artifactPanel?.applyStreaming(reply.drafts, liveTextCut: reply.message.textCut, messageID: reply.message.id)
     }
 
-    /// The owner closed the panel: a still-streaming turn does not reopen it.
-    func closeArtifactPanel() {
-        if let key = artifactPanel?.key { dismissedArtifactKeys.insert(key) }
-        artifactPanel = nil
-    }
-
     /// "Send N comments": the unsent comments go as the owner's message (CHAT-05); the engine composes them and
     /// marks exactly those sent with the owner row. A refused send leaves them unsent.
     func sendArtifactComments() async {
@@ -743,26 +793,36 @@ final class ChatViewModel {
 
     // MARK: - Inspector
 
+    /// A chat, not the landing or a project's page: only a chat has the right panel.
+    var isChatOnScreen: Bool { !isOnLanding && openProjectID == nil && conversationID != nil }
+
+    /// The tab on screen; nil with the panel closed.
     var inspectorMode: ChatInspectorMode? {
+        guard isChatOnScreen else { return nil }
         let browser = browserPanel
-        return ChatInspectorPolicy.visibleMode(
-            preferred: browser?.isInFront == true ? .browser : preferredInspectorMode,
-            artifactOpen: artifactPanel != nil, sourcesOpen: sourcesPanel != nil, browserOpen: browser?.isOpen == true
-        )
+        let showsBrowser = browser?.isOpen == true && browser?.isInFront == true
+        return ChatInspectorPolicy.visibleMode(isOpen: isInspectorOpen || showsBrowser,
+                                               preferred: showsBrowser ? .browser : preferredInspectorMode,
+                                               offersBrowser: browser?.isOffered == true)
     }
 
-    var openInspectorModes: [ChatInspectorMode] {
-        ChatInspectorPolicy.openModes(artifactOpen: artifactPanel != nil, sourcesOpen: sourcesPanel != nil,
-                                      browserOpen: browserPanel?.isOpen == true)
+    /// The tabs of the right panel.
+    var inspectorModes: [ChatInspectorMode] {
+        ChatInspectorPolicy.modes(offersBrowser: browserPanel?.isOffered == true)
     }
 
-    /// Brings a panel in front of the others that are open.
+    /// Opens the right panel on a tab: the one way to bring a tab forward.
     func showInspector(_ mode: ChatInspectorMode) {
         if mode == .browser {
-            browserPanel?.bringToFront()
-        } else {
-            browserPanel?.showBehind()
-            preferredInspectorMode = mode
+            browserPanel?.open()
+            return
+        }
+        browserPanel?.showBehind()
+        preferredInspectorMode = mode
+        isInspectorOpen = true
+        if mode == .artifacts {
+            restoreArtifact()
+            readArtifactList()
         }
     }
 
@@ -774,9 +834,18 @@ final class ChatViewModel {
             guard let self else { return "the chat was closed" }
             return await answerSignin(ref, end, chat: conversationID)
         }
+        panel?.opensBehind = { [weak self] in self?.isEditingArtifact(chat: conversationID) == true }
         // Closed by its host as well: the next panel must not come expanded.
         panel?.onClose = { [weak self] in self?.collapseInspectorIfClosed() }
         return panel
+    }
+
+    /// An artifact's edit is open where the owner left it in this chat's panel: nothing comes in front of it by itself.
+    private func isEditingArtifact(chat id: Int64) -> Bool {
+        guard isInspectorOpen else { return false }
+        if let artifactPanel, artifactPanel.conversationID == id { return artifactPanel.isEditing }
+        guard case .artifact(let key)? = artifactsPlaces[id] else { return false }
+        return keptEdits.hasEdit(conversationID: id, key: key)
     }
 
     /// What the browser's start page calls this chat.
@@ -790,13 +859,13 @@ final class ChatViewModel {
         showInspector(.sources)
     }
 
-    func closeSourcesPanel() {
-        sourcesPanel = nil
-    }
-
+    /// Hides the right panel and ends nothing: the browser goes on, an open edit is kept. A still-streaming turn does not
+    /// open it again.
     func closeInspector() {
-        closeArtifactPanel()
-        closeSourcesPanel()
+        if let key = artifactPanel?.key { dismissedArtifactKeys.insert(key) }
+        isInspectorOpen = false
+        artifactPanel = nil
+        sourcesPanel = nil
         closeBrowserPanel()
     }
 
@@ -806,8 +875,9 @@ final class ChatViewModel {
 
     var showsInspectorColumn: Bool { inspectorMode != nil && !isInspectorExpanded }
 
+    /// The owner dragged the column shut. SwiftUI says the same for a column that went with its chat: that is no choice.
     func inspectorColumnDismissed() {
-        guard !isInspectorExpanded else { return }
+        guard showsInspectorColumn else { return }
         closeInspector()
     }
 
@@ -830,6 +900,7 @@ final class ChatViewModel {
         }
         let hasNewRows = seenFeed.map { $0.rows != feed.rows } ?? false
         let hasNewMessages = messages != seenFeed?.messages ?? []
+        let hasNewArtifactEdits = messages.map(\.editedArtifacts) != (seenFeed?.messages ?? []).map(\.editedArtifacts)
         seenFeed = feed
         let reply = runningReply()
         let endedTurn = endArtifactTurnIfOver(reply, messages: messages)
@@ -842,6 +913,9 @@ final class ChatViewModel {
         panelEdits = edits
         let readsRows = reply == nil || isNewReply || hasNewEdits || hasNewRows
         if readsRows, !endedTurn { artifactPanel?.reload() }
+        if readsRows || hasNewArtifactEdits { readArtifactList() }
+        // Never from under an open edit while an answer runs: it may be writing this artifact's next version.
+        if let panel = artifactPanel, panel.hasLeftTheBranch, reply == nil || !panel.isEditing { leaveArtifact() }
         if readsRows, let id = conversationID { keptEdits.recheckFailedSaves(conversationID: id) }
         if let reply {
             // Never over an open edit, also one behind "See v5": the owner is at work in that panel.
@@ -1061,6 +1135,8 @@ final class ChatViewModel {
         closeHelper()
         artifactPanel = nil
         sourcesPanel = nil
+        wantsExpandedInspector = false
+        preferredInspectorMode = .artifacts
         dismissedArtifactKeys = []
         errorMessage = nil
         fullTexts = [:]
@@ -1070,6 +1146,12 @@ final class ChatViewModel {
         messageTurnIDs = []
         seenFeed = nil
         if let id { actionFeed.start(conversationID: id) } else { actionFeed.stop() }
+        if isInspectorOpen, isChatOnScreen {
+            restoreArtifact()
+            // Its branch changed while the chat was away.
+            if let panel = artifactPanel, panel.versions.isEmpty, panel.liveDraft == nil { leaveArtifact() }
+        }
+        readArtifactList()
     }
 
     // MARK: - Agent actions (the Mac's cards, D12)

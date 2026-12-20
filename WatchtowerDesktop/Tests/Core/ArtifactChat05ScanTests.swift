@@ -28,6 +28,11 @@ final class ArtifactChat05ScanTests: XCTestCase {
             "WatchtowerCore/Services/Chat/ArtifactPrint.swift",
             "Views/Chat/ArtifactPrinter.swift",
             "Views/Chat/ChatInspectorContent.swift",
+            // The list of the chat's artifacts: it reads, and a click opens the panel.
+            "Views/Chat/ArtifactListView.swift",
+            "WatchtowerCore/Services/Chat/ArtifactListPresentation.swift",
+            "WatchtowerCore/Services/Chat/ChatArtifactListModel.swift",
+            "WatchtowerCore/Database/Queries/ChatArtifactQueries.swift",
             // The embedded chats' artifact sheet (ChatUI's viewer) and the Mac's hooks under ChatUI's cards.
             "Views/Chat/Embedded/EmbeddedArtifactSheet.swift",
             "Views/Chat/DesignKitChatStyle.swift",

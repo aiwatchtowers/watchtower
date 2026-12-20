@@ -14,7 +14,11 @@ package final class ArtifactPanelModel {
     /// The key's highest version on any branch: the next one written is the number after it.
     private var highestVersion: Int?
     /// nil = follow the latest version (and a live draft while a turn writes this key).
-    package var selectedVersion: Int?
+    package var selectedVersion: Int? {
+        didSet { latestWhenSelected = versions.last?.version }
+    }
+    /// The current version when `selectedVersion` was set: only a later one is news to the owner.
+    private var latestWhenSelected: Int?
     package private(set) var liveDraft: ArtifactDraft?
     /// The reply's live text stopped at the feed's cap (`textCut`) while this key's draft was being written: the
     /// draft stops growing until the answer ends.
@@ -85,6 +89,8 @@ package final class ArtifactPanelModel {
     package private(set) var keepDisabledReason: String?
     /// Called after a keep / unkeep landed, so the card badges follow.
     @ObservationIgnored package var onKnowledgeChanged: (() -> Void)?
+    /// Called after the owner's edit was stored, also when the panel left the screen meanwhile: the chat's list changed.
+    @ObservationIgnored package var onSaved: (() -> Void)?
     /// Reads the panel's rows; every write goes through `writer` (the engine, D19).
     @ObservationIgnored private let db: any DatabaseReader
     @ObservationIgnored private let writer: any ChatArtifactWriting
@@ -179,6 +185,34 @@ package final class ArtifactPanelModel {
     package var selectedArtifact: ChatArtifact? {
         guard let selectedVersion else { return versions.last }
         return versions.first { $0.version == selectedVersion }
+    }
+
+    // MARK: - Following the newest
+
+    /// The current version, when it came while the owner looked at an older one ("v5 is ready"). While an edit is open its
+    /// own line (`editConflict`) says so.
+    package var readyVersion: Int? {
+        guard !isEditing, let selectedVersion, let latest = versions.last?.version,
+              latest > max(selectedVersion, latestWhenSelected ?? 0) else { return nil }
+        return latest
+    }
+
+    /// **Show** on that line: the newest, followed from now on.
+    package func showReadyVersion() {
+        guard readyVersion != nil else { return }
+        selectedVersion = nil
+    }
+
+    /// The version menu; nil and the newest version follow the newest. A version chosen while the next one is being
+    /// written stays chosen, also the newest of now: the owner asked for that text, not for the draft over it.
+    package func choose(_ version: Int?) {
+        selectedVersion = version == versions.last?.version && liveDraft == nil ? nil : version
+    }
+
+    /// The branch on screen has no version of this artifact (another one has), and the panel has nothing else of it to
+    /// say: it gives way to the list.
+    package var hasLeftTheBranch: Bool {
+        versions.isEmpty && highestVersion != nil && liveDraft == nil && turnNote == nil && savedElsewhere == nil
     }
 
     /// The draft the panel follows: none while a version is chosen, or while it stands in for the editor with the
@@ -432,6 +466,7 @@ package final class ArtifactPanelModel {
             }
             isSavingEdit = false
             reload()
+            onSaved?()
         } catch {
             isSavingEdit = false
             unconfirmedSave = UnconfirmedSave(content: text, after: after)

@@ -227,7 +227,8 @@ produce is a `copy`, an `open` of a compose/deep-link URL, or a
 `copyThenOpen`, never a value that could perform a network or CLI write.
 Nothing is sent, posted or created in an external system from an artifact.
 The artifact-side source files (`ArtifactParser`, `ArtifactActions`,
-`ArtifactPanelModel`, the panel/card views) contain no reference to
+`ArtifactPanelModel`, the panel/card views, the list of a chat's artifacts with its
+reads) contain no reference to
 `Process(`, `CLIRunner`, `URLSession`, `findCLIPath`, `WatchtowerAIService`
 or `ChatSessionPool` — a source scan, not just a behavioral test. Every
 external write anywhere in the chat instead goes through the tool

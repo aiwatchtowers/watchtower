@@ -126,8 +126,7 @@ final class ChatArtifactQueriesTests: XCTestCase {
         let want: [Want]
     }
 
-    /// The trees Go reads too (`TestCurrentChatArtifacts_Cases`): the last of `versions` is the current version.
-    func testCurrentVersionCases() throws {
+    private func currentCases() throws -> [CurrentCase] {
         let file = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()  // …/Tests/Core
             .deletingLastPathComponent()  // …/Tests
@@ -136,25 +135,36 @@ final class ChatArtifactQueriesTests: XCTestCase {
             .appendingPathComponent("internal/db/testdata/current_artifacts_cases.json")
         let cases = try JSONDecoder().decode([CurrentCase].self, from: Data(contentsOf: file))
         XCTAssertEqual(cases.count, 9)
-        for item in cases {
+        return cases
+    }
+
+    /// The case's chat; each artifact is written one second after the one before it.
+    private func insert(_ item: CurrentCase, _ db: Database) throws -> Int64 {
+        let conversation = try TestDatabase.insertChatConversation(db)
+        for message in item.messages {
+            try db.execute(sql: """
+                INSERT INTO chat_messages (id, conversation_id, parent_id, role, text, turn_id, created_at)
+                VALUES (?, ?, ?, ?, 'x', '', 1)
+                """, arguments: [message.id, conversation, message.parent, message.role])
+        }
+        try db.execute(sql: "UPDATE chat_conversations SET active_leaf_message_id = ? WHERE id = ?",
+                       arguments: [item.leaf, conversation])
+        for (index, artifact) in item.artifacts.enumerated() {
+            try db.execute(sql: """
+                INSERT INTO chat_artifacts (conversation_id, message_id, artifact_key, version, kind, title, content,
+                                            meta_json, edited, created_at)
+                VALUES (?, ?, ?, ?, 'document', 'Plan', 'body', '{}', ?, ?)
+                """, arguments: [conversation, artifact.message, artifact.key, artifact.version, artifact.edited, index + 1])
+        }
+        return conversation
+    }
+
+    /// The trees Go reads too (`TestCurrentChatArtifacts_Cases`): the last of `versions` is the current version.
+    func testCurrentVersionCases() throws {
+        for item in try currentCases() {
             let queue = try TestDatabase.create()
             try queue.write { db in
-                let conversation = try TestDatabase.insertChatConversation(db)
-                for message in item.messages {
-                    try db.execute(sql: """
-                        INSERT INTO chat_messages (id, conversation_id, parent_id, role, text, turn_id, created_at)
-                        VALUES (?, ?, ?, ?, 'x', '', 1)
-                        """, arguments: [message.id, conversation, message.parent, message.role])
-                }
-                try db.execute(sql: "UPDATE chat_conversations SET active_leaf_message_id = ? WHERE id = ?",
-                               arguments: [item.leaf, conversation])
-                for artifact in item.artifacts {
-                    try db.execute(sql: """
-                        INSERT INTO chat_artifacts (conversation_id, message_id, artifact_key, version, kind, title, content,
-                                                    meta_json, edited, created_at)
-                        VALUES (?, ?, ?, ?, 'document', 'Plan', 'body', '{}', ?, 1)
-                        """, arguments: [conversation, artifact.message, artifact.key, artifact.version, artifact.edited])
-                }
+                let conversation = try insert(item, db)
                 let want = Dictionary(uniqueKeysWithValues: item.want.map { ($0.key, $0.version) })
                 for (key, all) in Dictionary(grouping: item.artifacts, by: \.key) {
                     let versions = try ChatArtifactQueries.versions(db, conversationID: conversation, key: key).map(\.version)
@@ -166,6 +176,53 @@ final class ChatArtifactQueriesTests: XCTestCase {
                 XCTAssertNil(try ChatArtifactQueries.highestVersion(db, conversationID: conversation, key: "no such key"))
             }
         }
+    }
+
+    /// The same trees as a list: each key once, by its current version, the newest first.
+    func testCurrentListCases() throws {
+        for item in try currentCases() {
+            let queue = try TestDatabase.create()
+            try queue.write { db in
+                let conversation = try insert(item, db)
+                let rows = try ChatArtifactQueries.currentList(db, conversationID: conversation)
+                XCTAssertEqual(Dictionary(uniqueKeysWithValues: rows.map { ($0.key, $0.version) }),
+                               Dictionary(uniqueKeysWithValues: item.want.map { ($0.key, $0.version) }), item.name)
+                XCTAssertEqual(rows.map(\.createdAt), rows.map(\.createdAt).sorted(by: >), item.name)
+                for row in rows {
+                    let current = try XCTUnwrap(try ChatArtifactQueries.versions(db, conversationID: conversation, key: row.key).last)
+                    XCTAssertEqual([row.id, row.edited ? 1 : 0], [current.id, current.edited ? 1 : 0], item.name)
+                }
+            }
+        }
+    }
+
+    /// What the row tells: the answer it changed in, the owner's edit, a table's rows without its header.
+    func testCurrentListFacts() throws {
+        func list() throws -> [ChatArtifactRow] {
+            try dbQueue.read { try ChatArtifactQueries.currentList($0, conversationID: conversationID) }
+        }
+        XCTAssertEqual(try list(), [])
+        let m1 = try insertAssistantMessage()
+        _ = try save(doc("a"), message: m1)
+        for (key, csv) in [("two", "a,b\n1,\"x\ny\"\n3,4\n"), ("none", "a,b"), ("blank", "")] {
+            _ = try save(ArtifactDraft(key: key, kind: "table", title: "", meta: [:], content: csv, isComplete: true), message: m1)
+        }
+        let m2 = try insertAssistantMessage()
+        _ = try save(doc("b"), message: m2)
+        let rows = Dictionary(uniqueKeysWithValues: try list().map { ($0.key, $0) })
+        XCTAssertEqual(rows["q3"]?.inLastAnswer, true)
+        XCTAssertNil(try XCTUnwrap(rows["q3"]).rowCount)
+        XCTAssertEqual(rows["two"]?.inLastAnswer, false)
+        XCTAssertEqual(["two", "none", "blank"].map { rows[$0]?.rowCount }, [2, 0, 0])
+        XCTAssertEqual(rows["two"]?.title, "two", "an artifact without a title goes by its key")
+        _ = try save(doc("c"), message: m2, edited: true)
+        XCTAssertEqual(try list().first?.edited, true)
+        // Another chat's newest answer is not this one's.
+        let m3 = try dbQueue.write { db in
+            try TestDatabase.insertChatMessage(db, conversationID: try TestDatabase.insertChatConversation(db), role: "assistant", text: "")
+        }
+        XCTAssertGreaterThan(m3, m2)
+        XCTAssertEqual(try list().first?.inLastAnswer, true)
     }
 
     // MARK: - Kept artifacts (chat knowledge)

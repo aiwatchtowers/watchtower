@@ -10,6 +10,9 @@ struct ArtifactPanelView: View {
     /// No answer is streaming (the chat refuses a second turn anyway).
     let canSendComments: Bool
     var expand: ChatInspectorExpandButton?
+    /// "All 4": back to the list of the chat's artifacts.
+    var back = ArtifactListPresentation.backTitle(nil)
+    var onBack: (() -> Void)?
     /// "Send N comments" — the chat sends them as the owner's message.
     let onSendComments: () -> Void
     var onClose: () -> Void
@@ -82,6 +85,14 @@ struct ArtifactPanelView: View {
 
     private var header: some View {
         HStack(spacing: 8) {
+            if let onBack {
+                Button(action: onBack) { Label(back, systemImage: "chevron.left") }
+                    .buttonStyle(.kitQuiet)
+                    .controlSize(.small)
+                    .fixedSize()
+                    .help("All artifacts of this chat")
+                    .accessibilityIdentifier("chat.artifactPanel.back")
+            }
             Image(systemName: ArtifactViewer.icon(for: model.displayed?.kind ?? "document"))
             Text(model.displayed?.title ?? model.key)
                 .font(.headline)
@@ -109,7 +120,7 @@ struct ArtifactPanelView: View {
                 .accessibilityLabel("Comments")
             }
             if model.versions.count > 1 {
-                Picker("Version", selection: $model.selectedVersion) {
+                Picker("Version", selection: Binding(get: { model.selectedVersion }, set: { model.choose($0) })) {
                     Text("Latest").tag(Int?.none)
                     ForEach(model.versions) { version in
                         Text("v\(version.version)").tag(Optional(version.version))
@@ -135,6 +146,16 @@ struct ArtifactPanelView: View {
             Label(saved, systemImage: "info.circle")
                 .modifier(PanelBannerStyle())
                 .accessibilityIdentifier("chat.artifactPanel.savedElsewhere")
+        }
+        if let ready = model.readyVersion {
+            HStack(spacing: Spacing.compact) {
+                Text("v\(ready) is ready").monospacedDigit()
+                Button("Show") { model.showReadyVersion() }
+                    .buttonStyle(.kitQuiet)
+                    .controlSize(.small)
+            }
+            .modifier(PanelBannerStyle())
+            .accessibilityIdentifier("chat.artifactPanel.ready")
         }
         if let writing = model.writing, writing.previousVersion != nil {
             VStack(alignment: .leading, spacing: Spacing.tight) {

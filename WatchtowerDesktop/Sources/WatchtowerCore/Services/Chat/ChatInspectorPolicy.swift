@@ -28,36 +28,31 @@ package struct ChatSourcesSelection: Equatable, Sendable {
     }
 }
 
-/// The rule for sharing the one `.inspector` slot between the artifact panel,
-/// the sources panel and the agent browser's:
-/// - they are independent — opening one never closes the other, so an
-///   artifact that was open (with its version pick) is still there when the
-///   owner switches back from Sources, and vice versa;
-/// - the tab the owner (or a streaming artifact) opened last is shown;
-/// - closing the shown panel falls back to another one that is open;
-/// - dismissing the whole inspector closes them all.
+/// What the Artifacts tab shows in one chat.
+package enum ChatArtifactsPlace: Equatable, Sendable {
+    case list
+    case artifact(key: String)
+}
+
+/// The rule for the one `.inspector` slot of the Chats tab. "Open" and "something is selected" are two things:
+/// - the panel opens and closes as a whole; what is in its tabs stays, so an artifact (with its version pick) is still
+///   there when the owner comes back from Sources, or opens the panel again;
+/// - Artifacts and Sources are always there, with nothing selected too; Browser while this chat has one to show;
+/// - the tab the owner (or an artifact being written) opened last is shown.
 package enum ChatInspectorPolicy {
-    /// The panel to show, or nil when the inspector is closed.
-    package static func visibleMode(
-        preferred: ChatInspectorMode,
-        artifactOpen: Bool,
-        sourcesOpen: Bool,
-        browserOpen: Bool = false
-    ) -> ChatInspectorMode? {
-        let open = openModes(artifactOpen: artifactOpen, sourcesOpen: sourcesOpen, browserOpen: browserOpen)
-        return open.contains(preferred) ? preferred : open.first
+    /// The tab to show, or nil when the panel is closed.
+    package static func visibleMode(isOpen: Bool, preferred: ChatInspectorMode, offersBrowser: Bool) -> ChatInspectorMode? {
+        guard isOpen else { return nil }
+        return modes(offersBrowser: offersBrowser).contains(preferred) ? preferred : .artifacts
     }
 
-    /// The open panels, in the order of their tabs.
-    package static func openModes(artifactOpen: Bool, sourcesOpen: Bool, browserOpen: Bool) -> [ChatInspectorMode] {
-        let panels: [(mode: ChatInspectorMode, isOpen: Bool)] = [
-            (.artifacts, artifactOpen), (.sources, sourcesOpen), (.browser, browserOpen)
-        ]
-        return panels.filter(\.isOpen).map(\.mode)
+    /// The tabs, in their order.
+    package static func modes(offersBrowser: Bool) -> [ChatInspectorMode] {
+        offersBrowser ? [.artifacts, .sources, .browser] : [.artifacts, .sources]
     }
 
-    /// Tabs appear only when more than one panel is open.
-    package static func showsTabs(artifactOpen: Bool, sourcesOpen: Bool, browserOpen: Bool = false) -> Bool {
-        openModes(artifactOpen: artifactOpen, sourcesOpen: sourcesOpen, browserOpen: browserOpen).count > 1
+    /// The header's button opens the list; where the Artifacts tab shows already it closes the panel.
+    package static func headerButtonCloses(showing mode: ChatInspectorMode?) -> Bool {
+        mode == .artifacts
     }
 }

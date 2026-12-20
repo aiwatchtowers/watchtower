@@ -24,6 +24,10 @@ package final class KeptArtifactEdits {
         panels[Place(conversationID: panel.conversationID, key: panel.key)] = panel
     }
 
+    package func hasEdit(conversationID: Int64, key: String) -> Bool {
+        panels[Place(conversationID: conversationID, key: key)]?.isEditing == true
+    }
+
     /// A kept edit of the chat whose last save failed, the same one at every look; nil when there is none.
     package func failedSave(conversationID: Int64) -> ArtifactPanelModel? {
         failedSaves(conversationID: conversationID).min { $0.key < $1.key }
