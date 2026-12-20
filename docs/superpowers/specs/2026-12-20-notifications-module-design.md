@@ -1,6 +1,6 @@
 # Notifications module — design
 
-**Board:** #1327 · **Layout:** [docs/design/mockups/notifications/README.md](../../design/mockups/notifications/README.md) · **Status:** draft
+**Board:** #1327 · **Layout:** [docs/design/mockups/notifications/README.md](../../design/mockups/notifications/README.md) · **Status:** for review
 
 ## Intent
 
@@ -302,7 +302,7 @@ Existing entries are untouched. PROJ-11 keeps its rule, posting only while the a
 - Product feature for all users, flexible settings per kind and category — ask #1317.
 - v1 is "kind → where" plus global rules; no rules inside a kind — ask #1318.
 - Approach A: catalog and settings in Go, shared by the Mac and the phone — ask #1319.
-- The layout: two chips per row, a rail item in the tools group, the iPhone editing its own column and the global rules — ask #1321 (pending).
+- The layout: two chips per row, a rail item in the tools group, the iPhone editing its own column and the global rules — ask #1321 (approved).
 - Automation notices get routes like every kind, overturning R-P3-17 — ask #1320.
 - Mac-detected kinds reach the phone only while the Mac app runs; moving detection into the daemon is later work — ask #1320.
 - Locked on the Mac (only Pause silences them): `meeting.still_recording` and `account.purge` — ask #1320.
