@@ -20,7 +20,7 @@ private func fnv1aHash(_ string: String) -> UInt64 {
 /// the phone (deviation 13). Only `sendTestNotification` skips the routes.
 ///
 /// `@unchecked Sendable`: the emit state sits behind a lock; the routes, the
-/// center and `UserDefaults` are safe to share.
+/// center, `UserDefaults` and the `@Sendable` clock are safe to share.
 final class NotificationService: @unchecked Sendable {
     static let shared = NotificationService()
 
@@ -53,7 +53,7 @@ final class NotificationService: @unchecked Sendable {
     private let routes: NotificationRouting
     private let center: NotificationPosting
     private let defaults: UserDefaults
-    private let now: () -> Date
+    private let now: @Sendable () -> Date
     private let emitState: OSAllocatedUnfairLock<EmitState>
 
     init(
@@ -61,7 +61,7 @@ final class NotificationService: @unchecked Sendable {
         center: NotificationPosting = .live,
         emitter: NoticeEmitting? = nil,
         defaults: UserDefaults = .standard,
-        now: @escaping () -> Date = Date.init
+        now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.routes = routes
         self.center = center
