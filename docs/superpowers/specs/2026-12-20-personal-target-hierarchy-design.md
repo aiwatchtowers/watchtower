@@ -42,8 +42,10 @@ Workbench boards are out of scope: they already have **Move to** on the card (#1
 Three write tools, `AccessWrite`, `AlwaysAsk` (never `execute` trust; never applied without Approve), `Surfaces: ["targets"]` — a new surface `tools.TargetsSurface = "targets"`, mounted only by `watchtower mcp --targets`; not a trust place (`SetTrust` refuses it, like `inbox` and `project`). Names differ from the workbench ones because the registry keys tools by name:
 
 - **`create_personal_targets`** — `items[]` of `{key?, text, intent?, priority?, tags?, due?, parent_id?, parent_key?, move_ids?}`, at most 100 per call, all-or-nothing. `parent_key` nests under an earlier item of the call; `move_ids` lists existing personal targets to move under the new one. This is what lets an agent create a folder and fill it in one proposal, without waiting for the new id.
-- **`update_personal_target`** — `{target_id, text?, intent?, priority?, status?, tags?, due?, parent_id?}`. `parent_id` 0 = top level. `status` is one of todo, in_progress, blocked, done, dismissed (never `in_review` or `snoozed`). `tags` replaces the list.
-- **`delete_personal_target`** — `{target_id}`. Its children move to the top level (`ON DELETE SET NULL`, as the Desktop's Delete does today).
+- **`update_personal_target`** — `{target_id, text?, intent?, priority?, status?, tags?, due?, parent_id?}`. `parent_id` 0 = top level. `status` is one of todo, in_progress, blocked, done, dismissed — never `in_review` (workbench-only) and never `snoozed`: snoozing stays the owner's own gesture (ask #1311). A closed (done/dismissed) target is a valid `parent_id`. `tags` replaces the list.
+- **`delete_personal_target`** — `{target_id}`. Its children move to the top level (`ON DELETE SET NULL`, as the Desktop's Delete does today). At propose, `NormalizeBound` records the target's direct children (`children: [ids]`) into the stored args, so the card says what happens to them; Execute fails the row ("the target's sub-targets changed since the proposal") when the live children differ from the recorded ones, instead of silently scattering a subtree the owner did not see.
+
+The card must show every line it approves: nothing is clipped. `create_personal_targets` is capped at 30 items (and 30 `move_ids` per item) so one card stays readable; a larger reorganisation is several cards, approved together with Approve all.
 
 Every tool takes a one-sentence `reason`, shown on the card.
 
@@ -62,17 +64,68 @@ Every tool takes a one-sentence `reason`, shown on the card.
 
 ### Inbox: cards and Approve all
 
-- `inboxfeed.ApprovalTextOf` gets a case per tool: "Move #12 Offer letter under #40 Hiring", "Create 3 targets under #40 Hiring", "Delete #15 Old idea", "Rename #14 …", with the reason. Desktop and phone render it through the existing approval card.
-- **Approve all:** in Needs approval, when two or more `targets`-surface proposals are pending, the Mac shows one **Approve all (N)** button above them. It approves and applies them in the order they were proposed (oldest first), through the same owner-only path a single Approve uses (`inbox.act` approval, AGENT-07). Each row's own args hash is checked as today. A row that fails stops nothing: the others still apply; the failed one stays with its error and Retry/Reject, and the button reports "N applied, M failed".
+- Card text has two implementations that change together: Go `inboxfeed.ApprovalTextOf` (Inbox feed, phone) and Swift `ChatWire.ActionSummaryLines` (the Mac's `MacAgentActionCard`), pinned by the shared fixture `internal/inboxfeed/testdata/approval_text_cases.json` (`TestInboxFeedCases`/`approvaltext_test.go` in Go, `ApprovalTextParityTests` on the Mac). Each tool gets a case there, one line per change, targets named `#id text`, no clipping:
+
+```
+Move #12 Offer letter under #40 Hiring
+Rename #14 "Q1 stuff" → "Q1 planning"; status todo → done
+Create "Hiring" at top level, with #12 Offer letter, #13 Interview loop moved into it
+Delete #15 Old idea — its 2 sub-targets (#16, #17) move to the top level
+Reason: grouping the hiring targets
+```
+- **Approve all** — layout: one secondary button in the header of the group of these cards, the cards' own Approve stays the primary action of each card, so the screen keeps one prominent action per card:
+
+```
+Needs approval
+┌ Targets · Claude Code · 12 changes ──── [Approve all (12)] ┐
+│ Move #12 Offer letter under #40 Hiring   [Reject] [Approve] │
+│ Delete #15 Old idea — its 2 sub-targets… [Reject] [Approve] │
+│ …                                                           │
+└─────────────────────────────────────────────────────────────┘
+```
+
+  Approve all covers **one agent's** proposals (ask #1311): each `watchtower mcp --targets` process makes a random connection id at start and binds every proposal with `ContextType: "mcp_targets"`, `ContextID: <connection id>`; the group header names the client from the MCP `initialize` `clientInfo.name` (stored in the args' display, never trusted for anything else). Proposals of two agents are two groups with two buttons. In Needs approval, when a group has two or more pending proposals, the Mac shows its **Approve all (N)**. It approves and applies them in the order they were proposed (oldest first), through the same owner-only path a single Approve uses (`inbox.act` approval, AGENT-07). Each row's own args hash is checked as today. A row that fails stops nothing (ask #1311): the others still apply; the failed one stays with its error and Retry/Reject, and the button reports "N applied, M failed".
 - Implementation choice left to the builder: a new `inbox.act` verb `approve_all` taking the ids and their args hashes, or the client calling `approve` per row. The server-side verb is preferred (one owner gesture, one round trip), and must apply in proposal order.
 
 ### Targets tab: Move to
 
-In `TargetsListView`'s row context menu: **Move to ▸** listing the open personal targets (excluding the row itself and its descendants), plus **Move to Top Level** when it has a parent. The write goes through Go with the cycle check (an existing tower command for target edits if one fits, else a new `targets.move`). The list reloads; the tree already renders.
+In `TargetsListView`'s row context menu: **Move to…** and, when the row has a parent, **Move to Top Level**. **Move to…** opens a small sheet: a search field over a tree of personal targets (the row itself and its descendants left out), so a list of hundreds stays usable. A **Show closed** toggle adds done/dismissed targets (dimmed) as possible folders (ask #1311). Return or a click picks; Esc cancels. Built from DesignKit components (sheet, search field, list), one primary button.
+
+```
+┌ Move "Offer letter" to… ──────────────────┐
+│ 🔍 hir                                     │
+│ ▾ Team                                     │
+│     Hiring                        ← match  │
+│ ▸ Personal                                 │
+│                                            │
+│                       [Cancel]  [Move]     │
+└────────────────────────────────────────────┘
+```
+
+The write is a new tower screen command `targets.move {id, parent_id|null}` next to `targets.set_status` (`RegisterScreens`, guarded, added to `screen_writes.json`), called from `TargetsViewModel` through `TowerPresses`; Go does the cycle check and the progress recompute. The list reloads; the tree already renders.
 
 ### CLI
 
 `watchtower targets update <id> --parent N` (`0` = top level), cycle-checked, refused for a workbench target.
+
+## Acceptance and tests
+
+| Promise | Test |
+|---|---|
+| Plain `watchtower mcp` still read-only | `TestDev06_PlainMCPStaysReadOnly` unchanged and green |
+| `--targets` mounts exactly the plain read tools + the three tools + `get_action` | new `TestMCP_TargetsModeMountsExactSet` (`cmd`) |
+| Read tools on `--targets` write nothing | AGENT-06 guard extended to a `--targets` connection |
+| Propose writes no target row; Apply only after Approve; never `execute` trust | per-tool tests in `internal/tools/personal_targets_test.go`; `SetTrust` refuses `targets` |
+| A workbench target id is refused | same file, one case per tool |
+| A move under itself or a descendant is refused at propose and at apply (tree changed in between) | cycle cases, incl. "valid at propose, cyclic at apply" |
+| `create_personal_targets` with `move_ids` is all-or-nothing | a failing item mid-call leaves no created row and no moved row |
+| Delete fails when the children changed since propose | delete case with a child added after propose |
+| Parent progress recomputed on both old and new parent | move case checks both parents' progress |
+| Card text equal in Go and Swift | new cases in `approval_text_cases.json` |
+| Approve all applies in proposal order, failure handling as decided, owner-only (AGENT-07 refusal under agent markers) | `inbox.act` tests + `inbox_writes.json` cases |
+| Move to refuses a cycle, recomputes progress | `targets.move` cases in `screen_writes.json` (Go + Mac fake replay) |
+| Move to sheet lists no self/descendants, filters by search | Swift unit test on the sheet's model |
+| `targets update --parent` moves, `0` to top, refuses cycle and workbench ids | `cmd/targets_test.go` |
 
 ## Contracts
 
@@ -91,6 +144,10 @@ In `TargetsListView`'s row context menu: **Move to ▸** listing the open person
 - Cut-down v1: no drag-and-drop or multi-select — ask #1308.
 - Ordinary create / update / delete tools, not a batch tool with its own format — conversation.
 - Approve all in the Inbox for a pile of these proposals — conversation.
+- `move_ids`: create a folder and move existing targets into it in one card — ask #1311.
+- Approve all applies the rest when one fails — ask #1311.
+- Approve all covers one agent's proposals (one connection), not every targets proposal — ask #1311.
+- Closed targets are valid folders (Move to's Show closed); the agent never snoozes — ask #1311.
 
 ## Left to the builder
 
