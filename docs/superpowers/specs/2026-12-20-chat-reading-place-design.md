@@ -81,7 +81,7 @@ The key reaches the feed as `ChatFeedContext.readingPlace: ChatReadingPlace?` (k
 
 `ChatReadingPlaceKeeper` (one per feed) reads the place from `BottomUpPlace` 0.3 s after the last scroll or layout change, never on a scroll step. It stores into memory only when all of these hold:
 
-1. The feed is on screen, and on the iPhone the app is active. A covered iPhone feed goes on laying out; what came there was not seen.
+1. The feed is on screen and not covered (§5.7), and on the iPhone the app is active. A covered iPhone feed goes on laying out; what came there was not seen.
 2. The topmost named row belongs to the messages shown now. macOS 26 keeps hidden rows of the previous conversation that still report frames.
 3. No restore is under way (§5.4).
 
@@ -89,7 +89,7 @@ Memory is written to `UserDefaults` 2 s after the last change and at once when t
 
 ### 5.4 Restore
 
-It runs when a feed is mounted, when its conversation changes, and when the iPhone app returns from the background. In order:
+It runs when a feed is mounted, when its conversation changes, when it is uncovered (§5.7), and when the iPhone app returns from the background. In order:
 
 1. `focusMessageID` is set (a search hit, a Watchman link) → the focus wins; the record is left alone until the next capture.
 2. No record → open at the end.
@@ -114,7 +114,11 @@ The four surfaces of the plain path set `follow`, and `plainScroll` is deleted. 
 
 Known gap of #3251: when a feed is covered, its rows report that they left and `BottomUpPlace` drops their frames, so the first growth after each cover moves the text. The frames are kept while the whole feed is off screen.
 
-### 5.7 Writers and races
+### 5.7 A feed under a helper
+
+On the chat-finish branch the main chat's feed stays mounted under an open helper, transparent and disabled. SwiftUI does not report it as gone, so the host says so: `ChatFeedContext.isCovered`. While it is set the feed captures nothing, and neither a new row nor a started turn (a queued message sent, a message from another device) scrolls it. When it is cleared, the feed goes through §5.4 as if it had just opened. `jumpToEnd` still works on a covered feed and drops the place: the helper's Show button closes the helper and leads to the card.
+
+### 5.8 Writers and races
 
 All writers are in one process per device, on the main actor.
 
@@ -126,7 +130,7 @@ All writers are in one process per device, on the main actor.
 | "Remove everything" on the Mac and a feed still on screen | Removal: the store is closed before the files go, since the app still runs until it quits. |
 | Two copies of the Mac app on one preferences domain | The last write of the whole value; the other copy's places of that moment are lost. Accepted. |
 
-### 5.8 Failures
+### 5.9 Failures
 
 | Failure | Result |
 |---|---|
@@ -139,7 +143,7 @@ All writers are in one process per device, on the main actor.
 | The chat is shorter than the view | Opens as today; there is nothing to restore. |
 | The value in `UserDefaults` is damaged | Empty store; every chat opens at its end once. |
 
-### 5.9 Speed
+### 5.10 Speed
 
 Measured on the development Mac (M3 Max), a debug build of the feed in a test window, median of 3 runs; a range is the two scroll paths:
 
@@ -171,6 +175,7 @@ A scroll step gains one timestamp and no measuring (§5.3).
 | P5 | Opens at the same text, inside a long answer too; unchanged chat at the end → end; an answer that grew → the text last seen | 4 | `ChatFeedReadingPlaceTests` |
 | P6 | Feed removed and built anew, and a switch A → B → A, return to the place | 4 | `ChatFeedReadingPlaceTests` |
 | P7 | A search hit wins over the place; the pager's own focus does not | 4 | `ChatFeedReadingPlaceTests` |
+| P7a | A covered feed keeps its place through a new row and a started turn; `jumpToEnd` on it goes to the end | 4, 6 | `ChatFeedReadingPlaceTests`, `ChatReadingPlaceMacTests` |
 | P8 | A place further back is loaded, at most 300 messages; deleted, too far or a failed page → end; a failed page keeps the record | 5 | `ChatReadingPlaceLoadTests` |
 | P9 | A restore ends when the reader scrolls or sends, or after 10 s | 5 | `ChatReadingPlaceLoadTests` |
 | P10 | Every Mac surface of §5.2 passes its key, those in the non-goals none; "Remove everything" closes the store | 6 | `ChatReadingPlaceMacTests` |
