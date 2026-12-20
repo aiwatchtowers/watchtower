@@ -896,9 +896,9 @@ jobs:
       # suite took ~5 min (2026-10-13).
       # The watchdog stops an over-budget lane and prints its log; it must
       # fire before the step's own timeout. GitHub's three lanes outgrew 15
-      # minutes (#2737 had them past 10): since the agent browser the suite
-      # takes ~2530 s there, lanes 773-959 s (2026-12-20). They get 20 minutes
-      # within the 30-minute step. Six local lanes keep 10.
+      # minutes (#2737 had them past 10): since the agent browser the tests
+      # add up to ~2530 s there, 773-959 s per lane (2026-12-20). They get 20
+      # minutes within the 30-minute step. Six local lanes keep 10.
       - name: Test
         timeout-minutes: 30
         env:
