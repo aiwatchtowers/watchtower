@@ -126,7 +126,8 @@ CREATE TABLE notification_routes (
 ```sql
 CREATE TABLE notification_settings (
   id               INTEGER PRIMARY KEY CHECK (id = 1),
-  paused           INTEGER NOT NULL DEFAULT 0 CHECK (paused IN (0,1)),
+  paused_mac       INTEGER NOT NULL DEFAULT 0 CHECK (paused_mac IN (0,1)),
+  paused_phone     INTEGER NOT NULL DEFAULT 0 CHECK (paused_phone IN (0,1)),
   quiet_enabled    INTEGER NOT NULL DEFAULT 0 CHECK (quiet_enabled IN (0,1)),
   quiet_start_min  INTEGER NOT NULL DEFAULT 1320 CHECK (quiet_start_min BETWEEN 0 AND 1439),
   quiet_end_min    INTEGER NOT NULL DEFAULT 480  CHECK (quiet_end_min BETWEEN 0 AND 1439),
@@ -152,13 +153,15 @@ CREATE TABLE notification_events (
 );
 ```
 
-The key is the producer's idempotency key. Rows are pruned after 7 days.
+The key is the producer's idempotency key. **Pruning:** `notifications.emit` deletes rows older than 7 days in the same transaction as its insert, so the table never outgrows a week of notices, whether or not a hub reads it. The Desktop calls `emit` only while `linked_phones > 0`.
+
+**Pause has a device scope.** The old Pause silenced only the Mac. Importing it into one shared flag would silently stop the phone's agent pushes after an upgrade, the anti-goal above. So pause is stored per device. **Pause all notifications** on either screen sets or clears both flags. When only `paused_mac` is set (an imported old Pause), the row reads on, with the caption "Paused on this Mac only. Turn off, then on, to pause everywhere."
 
 ### 3. The rule (`notify.Resolve`)
 
 The rule is a pure function: `Resolve(kind, device, now, settings, routes) → Decision{Deliver bool, Reason}`. The reason is one of `paused`, `route_off`, `quiet`, `not_capable` or `ok`. The checks run in order:
 
-1. **Pause.** If paused, the answer is `paused`. This holds for every kind, locked kinds included.
+1. **Pause.** If the device's pause flag (`paused_mac` or `paused_phone`) is set, the answer is `paused`. This holds for every kind, locked kinds included.
 2. **Capability.** If the kind cannot go to this device, the answer is `not_capable`.
 3. **Locked kinds.** If the device is the Mac and the kind is `LockedMac`, the answer is `ok`. Quiet hours do not apply.
 4. **Route.** If the route for this device is off, the answer is `route_off`.
@@ -185,7 +188,7 @@ Reading (`notifications.get`) is open to every linked phone. The `set_*` and `re
   - It is refused for a locked kind on the Mac and for a device the kind does not support. The phone may set only `device: phone`.
   - It upserts the row from the effective values, so the other column keeps its current value.
 - **`notifications.set_category {category, device, on}`.** One transaction over every capable, unlocked kind in the category.
-- **`notifications.set_settings {paused?, quiet_enabled?, quiet_start_min?, quiet_end_min?, phone_mode?, reminder_minutes?}`.**
+- **`notifications.set_settings {paused_mac?, paused_phone?, quiet_enabled?, quiet_start_min?, quiet_end_min?, phone_mode?, reminder_minutes?}`.**
   - It takes a partial update.
   - It refuses quiet hours with `start == end`, and values out of range.
 - **`notifications.reset`.** Deletes every route row. The settings are kept.
@@ -248,7 +251,7 @@ With `phone_mode = 'always'` all three are skipped. The pusher reads the current
 **One-time import of the old switches**, on the first launch of the new version:
 
 1. If `imported_at` is null, the app reads the old keys.
-2. It sends one `set_settings` plus one `set_route` per switch that is off. `projects.notifications` maps to every `agent.*` Mac route.
+2. It sends one `set_settings` plus one `set_route` per switch that is off. `projects.notifications` maps to every `agent.*` Mac route. The old Pause (`quietHoursEnabled`) maps to `paused_mac` only; `paused_phone` stays off, so phone pushes continue as before the upgrade.
 3. It then writes `imported_at`.
 4. If the import fails, it retries at the next launch. The old keys stay until a later release.
 5. The phone's `notifications.workAlerts` is not imported. It stays as that phone's master switch.
@@ -271,20 +274,21 @@ With `phone_mode = 'always'` all three are skipped. The pusher reads the current
 |---|---|---|
 | A `set_*` fails: the socket is down or the command is refused | The Mac screen reverts the control and shows a `WriteErrorBanner`; the phone shows an inline error and reverts | Swift VM tests with a failing client, both apps |
 | The phone and the Mac write the same kind at once | Last write wins; both screens refresh from the watch | Go test with two concurrent `set_route` calls; the row is consistent |
-| `emit` fails: the daemon is down | Logged as a code; the Mac banner is unaffected; nothing is retried, so the phone misses that notice | Swift test: the emit failure does not block `post` |
+| `emit` fails: the daemon is down | Logged as a code; the Mac banner is unaffected; not retried. A retry would land past the 5-minute freshness and be dropped anyway, and with the daemon down the hub cannot push either. The Notifications screen shows "Some notices could not be sent to iPhone" with the time of the last failure until the next success | Swift test: the failure does not block `post`, and it sets the screen's notice |
+| The old Pause was on before the upgrade | `paused_mac` set, `paused_phone` off; the phone's agent pushes continue exactly as before | Swift import test; Go vector: `paused_mac` alone does not stop a phone alert |
 | `emit` is repeated for one event | `INSERT OR IGNORE`, so there is one alert | Go test |
 | The hub restarts with outbox rows | Rows past 5 minutes are skipped; the watermark is persisted in hub meta | Go test |
 | A route row for an unknown kind | Ignored and kept | Go and Swift vectors |
 | The routes cannot be read on the Mac | Defaults are used, the error is logged once, nothing is silenced | Swift test |
 | The import fails part-way | `imported_at` is not set; it retries at the next launch; the upserts are idempotent | Swift test with a failing client on the second call |
 | A phone on an older app version gets `notice` | Generic text (the existing fallback) | Existing Kit decode test, plus a `notice` case on the new version |
-| Quiet hours crossing midnight, or a time-zone change | Evaluated at send time in the Mac's local time | Vectors |
+| Quiet hours crossing midnight, or a time-zone change | Evaluated at send time in the Mac's local time; both screens caption the window "in this Mac's time". A phone travelling in another time zone sees the window shifted, which is a v1 limit | Vectors |
 
 ## Behaviour inventory
 
 New file `docs/inventory/notifications.md`:
 
-- **NOTIFY-01:** Pause silences every kind on every device. Only the test notification passes.
+- **NOTIFY-01:** A device's pause silences every kind on that device. Only the test notification passes. An imported old Pause covers the Mac only.
 - **NOTIFY-02:** A locked kind posts on the Mac whatever its route or quiet hours say.
 - **NOTIFY-03:** After an upgrade, the effective routes equal the pre-module behaviour. Guard: an import test over every old key.
 - **NOTIFY-04:** The Go `Resolve` and the Swift `NotificationRule` agree on every vector.
@@ -314,10 +318,18 @@ Existing entries are untouched. PROJ-11 keeps its rule, posting only while the a
 - The deeplink format (`tab:<destination>`), as long as the phone maps every value it does not know to Home.
 - How the second input is factored inside the `ask_alert` source.
 
+**Screens follow the style guide's review step:** the new Mac screen and its states (normal, permission denied, emit failure, Mac-only pause) get `DesignShotCatalog` entries, and `make desktop-shots` images go with the PR. The iPhone screens (normal, offline, no grant) get simulator shots.
+
 ## Calls made while writing (check these)
+
+The author made these calls; they are listed for the owner in spec review ask #1322, whose approval adopts them as decisions.
+
 
 - `phone_mode = 'always'` skips all three away gates. A switch flip is not retroactive.
 - A suppressed alert is dropped, not held until quiet hours end.
 - Phones read the settings freely. Edits need the `permissions` grant.
 - Notices are published on CloudKit hubs too, with signals.
 - Defaults for the quiet-hours window are 22:00–08:00. The switch is off.
+- A failed `emit` is not retried; the screen shows the failure.
+- Pause is stored per device. The old Mac Pause imports as Mac-only.
+- Quiet hours use the Mac's time zone (v1).
