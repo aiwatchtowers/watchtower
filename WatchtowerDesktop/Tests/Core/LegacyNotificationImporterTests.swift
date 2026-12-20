@@ -147,15 +147,59 @@ final class LegacyNotificationImporterTests: XCTestCase {
         XCTAssertEqual(tower.calls(.notificationsSetSettings).count, 2, "one import: settings, then mark_imported")
     }
 
-    func testUnreadableDatabaseStartsNothing() {
+    /// A failed first read sets the overlay from the old keys at once and
+    /// writes nothing; the import lands in the session once a read succeeds.
+    func testFirstReadFailsThenSucceedsOverlayAtOnceImportLandsInSession() async throws {
+        let store = makeStore()
+        let tower = FakeScreenTower()
+        landWrites(tower)
+        struct Unreadable: Error {}
+        let database = database
+        let reads = OSAllocatedUnfairLock(initialState: 0)
+        // Reads 1 (start's) and 2 (the first attempt's) fail.
+        let importer = LegacyNotificationImporter(
+            store: store, tower: tower, defaults: defaults,
+            firstDelay: .milliseconds(10), maxDelay: .milliseconds(20)
+        ) {
+            let count = reads.withLock { $0 += 1; return $0 }
+            if count <= 2 { throw Unreadable() }
+            return (database.withLock { $0 }, [:])
+        }
+
+        let loop = try XCTUnwrap(importer.start(), "a failed first read still starts the attempts")
+        XCTAssertEqual(macAnswer(store), .paused, "the old Pause holds at once")
+        await loop.value
+
+        XCTAssertTrue(importer.isDone)
+        XCTAssertGreaterThanOrEqual(reads.withLock { $0 }, 3)
+        XCTAssertEqual(markImportedCalls(tower), 1, "the import landed in the session")
+        XCTAssertEqual(tower.calls(.notificationsSetSettings).count, 2, "nothing written before a good read")
+        XCTAssertEqual(macAnswer(store), .ok, "the overlay is cleared")
+    }
+
+    /// A failed first read over a database already imported: the overlay
+    /// holds until the first good read, which clears it without a write.
+    func testFirstReadFailsOverAnImportedDatabaseWritesNothing() async throws {
+        database.withLock { $0.importedAt = Date() }
         let store = makeStore()
         let tower = FakeScreenTower()
         struct Unreadable: Error {}
+        let database = database
+        let reads = OSAllocatedUnfairLock(initialState: 0)
         let importer = LegacyNotificationImporter(
-            store: store, tower: tower, defaults: defaults) { throw Unreadable() }
-        XCTAssertNil(importer.start())
-        XCTAssertEqual(macAnswer(store), .ok, "no overlay")
+            store: store, tower: tower, defaults: defaults, firstDelay: .milliseconds(10)
+        ) {
+            let count = reads.withLock { $0 += 1; return $0 }
+            if count == 1 { throw Unreadable() }
+            return (database.withLock { $0 }, [:])
+        }
+
+        let loop = try XCTUnwrap(importer.start())
+        await loop.value
+
+        XCTAssertTrue(importer.isDone)
         XCTAssertTrue(tower.calls.isEmpty)
+        XCTAssertEqual(macAnswer(store), .ok, "the overlay is cleared")
     }
 
     func testAlreadyImportedStartsNothing() {

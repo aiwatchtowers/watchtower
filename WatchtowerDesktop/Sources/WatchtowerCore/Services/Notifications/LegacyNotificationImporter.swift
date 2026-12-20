@@ -5,16 +5,21 @@ import os
 /// and keeps the gate's overlay (plan deviation 10) exactly as long as the
 /// database says the import has not run.
 ///
-/// - `start()` reads the database once. A failed read starts nothing (no
-///   overlay, no import): importing over an unknown state could undo rules
-///   the owner changed after a real import. `imported_at` set: nothing to do.
-///   Otherwise it sets the overlay and keeps attempting, with a backoff from
-///   `firstDelay` doubling to `maxDelay`, until an attempt is done.
-/// - An attempt reads the database first: `imported_at` set by anyone (an
-///   earlier attempt whose answer was lost, another process) clears the
-///   overlay and ends the import without a write. Otherwise it runs the
-///   import; when every write landed it re-reads the store and clears the
-///   overlay. A failed read or write leaves the overlay and tries again later.
+/// - `start()` reads the database once. `imported_at` set: nothing to do.
+///   Otherwise, null or a failed read, it sets the overlay (the plan the old
+///   `UserDefaults` keys imply, read-only) and keeps attempting, with a
+///   backoff from `firstDelay` doubling to `maxDelay`, until an attempt is
+///   done. A failed first read so retries in the session rather than leaving
+///   an owner with the old Pause on, or kinds off, unsilenced until the next
+///   launch.
+/// - An attempt reads the database first, and writes nothing until a read
+///   succeeds: importing over an unknown state could undo rules the owner
+///   changed after a real import. `imported_at` set by anyone (a real import
+///   the failed first read hid, an earlier attempt whose answer was lost,
+///   another process) clears the overlay and ends the import without a
+///   write. Otherwise it runs the import; when every write landed it
+///   re-reads the store and clears the overlay. A failed read or write
+///   leaves the overlay and tries again later.
 /// - Attempts never overlap: one that starts while another runs returns at
 ///   once. After the import is done no attempt writes again.
 package final class LegacyNotificationImporter: Sendable {
@@ -60,13 +65,12 @@ package final class LegacyNotificationImporter: Sendable {
         state.withLock { $0.done }
     }
 
-    /// Sets the overlay and starts the attempts when the database reads
-    /// `imported_at` null; the returned task ends when the import is done
+    /// Sets the overlay and starts the attempts unless the database reads
+    /// `imported_at` set; the returned task ends when the import is done
     /// (nil: nothing started).
     @discardableResult
     package func start() -> Task<Void, Never>? {
-        guard let (settings, _) = try? read() else { return nil }
-        guard settings.importedAt == nil else {
+        if let (settings, _) = try? read(), settings.importedAt != nil {
             state.withLock { $0.done = true }
             return nil
         }

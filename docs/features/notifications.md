@@ -203,8 +203,10 @@ Detail in [go-hub.md](go-hub.md) ("Notification settings from the phone") and
   `paused_phone` stays off. The phone's `notifications.workAlerts` is not imported. Until the import lands the gate
   decides with an overlay built from the same mapping (plan deviation 10), so the first launch neither drops nor adds a
   notice. A failed attempt retries **within the session** (backoff 5 s doubling to 60 s) and again at the next launch;
-  the writes are upserts. A failed first database read starts nothing (importing over an unknown state could undo the
-  owner's edits). The old keys stay until a later release.
+  the writes are upserts. A failed first database read sets the same overlay at once (read-only, from the old keys
+  alone) and moves the read into the retry loop; nothing is written until a read succeeds (importing over an unknown
+  state could undo the owner's edits), and a good read that finds `imported_at` set clears the overlay. The old keys
+  stay until a later release.
 - **The screen.** `SidebarDestination.notifications` (icon `bell`), last in `toolItems` after MCP Server (plan
   deviation 1), built from DesignKit per the layout: a General card (Pause all notifications with the Mac-only
   caption "Paused on this Mac only. Turn off, then on, to pause everywhere.", Quiet hours with "In this Mac's time.",
