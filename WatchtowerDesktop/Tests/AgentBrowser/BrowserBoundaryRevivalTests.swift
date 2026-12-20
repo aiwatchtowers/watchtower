@@ -8,6 +8,8 @@ import XCTest
 @MainActor
 final class BrowserBoundaryRevivalTests: XCTestCase {
     private var page: BoundaryFixture!
+    /// How often the boundary was asked about a download.
+    private var downloads = 0
 
     private static let second = "second.example.org"
     private let login = "http://login.example.net"
@@ -15,7 +17,12 @@ final class BrowserBoundaryRevivalTests: XCTestCase {
 
     /// The page is where the app has it while nobody looks, and not hidden to WebKit.
     override func setUp() async throws {
-        page = try await BoundaryFixture([BoundaryFixture.allowed, Self.second], placement: BrowserPlacement())
+        downloads = 0
+        let redirect: (WKNavigationAction) -> BrowserBoundary.Redirect = { [weak self] in
+            if $0.shouldPerformDownload { self?.downloads += 1 }
+            return $0.redirect
+        }
+        page = try await BoundaryFixture([BoundaryFixture.allowed, Self.second], placement: BrowserPlacement(), redirect: redirect)
     }
 
     override func tearDown() async throws {
@@ -288,12 +295,14 @@ final class BrowserBoundaryRevivalTests: XCTestCase {
         try await openSignin()
         page.proxy.serve("allowed.example.com/r", .init(status: 302, headers: ["Location": login + "/entry"], held: true))
         page.proxy.serve("login.example.net/entry", .html("sign in"))
-        // What the page does, what shows that it has happened, and whether the load goes on
-        // with every WebKit. Measured: for a "#" it was given up, for the download on CI's
-        // macOS 26 and not on macOS 27.
+        // What the page does, what shows that it has happened, and whether the load must go
+        // on. Measured: for a "#" WebKit gave it up on macOS 26 and 27; for the download it
+        // did not on 27, and on CI's 26 the log points to it.
+        var isDownloadBeside = false
+        if #available(macOS 27, *) { isDownloadBeside = true }
         let moves = [
             (script: "const a = document.createElement('a'); a.href = '/file'; a.download = 'f'; document.body.append(a); "
-                + "a.onclick = () => { done = 'clicked' }; a.click()", done: "clicked /start", goesOn: false),
+                + "a.onclick = () => { done = 'clicked' }; a.click()", done: "clicked /start", goesOn: isDownloadBeside),
             (script: "location.hash = 'x'; done = 'moved'", done: "moved /start#x", goesOn: false),
             (script: "onpopstate = () => { done = 'went back' }; history.pushState({}, '', '#y'); history.back()",
              done: "went back /start", goesOn: true)
@@ -317,27 +326,39 @@ final class BrowserBoundaryRevivalTests: XCTestCase {
             try page.go("http://allowed.example.com/r")
             await eventually("it is asked for") { page.proxy.requests.dropFirst(asked).contains("GET allowed.example.com/r") }
             step("ask")
-            let failures = try page.boundary.loads.failures
+            let (failures, downloadsBefore) = (try page.boundary.loads.failures, downloads)
             // Asked of the page itself, where a new one knows no `done`. A request would not
             // do: on CI's macOS 26 all of the old page's fail from `history.back()` on, while
             // it still answers scripts. Why is not known.
             try await page.run("window.done = 'not yet'; \(script)")
             step("run \(script)")
             let state = "window.done + ' ' + location.pathname + location.hash"
-            var seen = ""
-            for _ in 0..<500 where seen != done {
-                seen = try await page.text(state)
-                if seen != done { try await Task.sleep(for: .milliseconds(10)) }
+            let isHash = script.contains("hash")
+            // The old page. WebKit loads a page of http anew when its "#" changes, by itself
+            // and at any time: then the new one at that address, which the proxy was asked for.
+            func isOld(_ seen: String) -> Bool {
+                seen == done || isHash && seen == "undefined /start#x"
+                    && page.proxy.requests.dropFirst(asked).contains("GET allowed.example.com/start")
             }
-            XCTAssertEqual(seen, done, script)
+            var seen = ""
+            for _ in 0..<500 where !isOld(seen) {
+                seen = try await page.text(state)
+                if !isOld(seen) { try await Task.sleep(for: .milliseconds(10)) }
+            }
+            XCTAssertTrue(isOld(seen), "\(seen), not \(done): \(script)")
+            if script.contains("download") {
+                await eventually("the boundary is asked about the download") { downloads > downloadsBefore }
+            }
             step("its effect")
             try await Task.sleep(for: .milliseconds(200))
-            // Before the answer comes: the view is back at the old page, or the load has failed.
-            let isGivenUp = try page.view.url?.path() != "/r" || page.boundary.loads.failures > failures
-            if goesOn {
-                seen = try await page.text(state)
-                XCTAssertEqual(seen, done, "the old page is still there")
-            }
+            seen = try await page.text(state)
+            XCTAssertTrue(isOld(seen), "the old page is gone: \(seen), not \(done): \(script)")
+            // Before the answer comes: the view has the old page's address again, or it has
+            // the load's still and the load was cancelled.
+            let old = start + (isHash ? "#x" : "")
+            let (address, loads) = (page.view.url?.absoluteString, try page.boundary.loads)
+            let isCancelled = loads.failures > failures && (loads.failure as? NSError)?.code == NSURLErrorCancelled
+            let isGivenUp = address == old || address == "http://allowed.example.com/r" && isCancelled
             page.proxy.release()
             await eventually("it has ended") { !page.view.isLoading }
             step("end")
@@ -348,6 +369,8 @@ final class BrowserBoundaryRevivalTests: XCTestCase {
             // Refused as the agent's, unless WebKit had given it up before the answer.
             let blocked = try page.boundary.blockedURL?.host()
             if goesOn || !isGivenUp || blocked != nil { XCTAssertEqual(blocked, "login.example.net", script) }
+            let outcome = blocked != nil ? "refused" : isGivenUp ? "given up by WebKit" : "lost"
+            print("The agent's load was \(outcome), at \(address ?? "nothing") before its answer, after: \(script)")
         }
         isDone = true
     }
