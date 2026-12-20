@@ -135,6 +135,10 @@ Detail in [go-hub.md](go-hub.md) ("Notification settings from the phone") and
   `muted-<key>` (seen, never pushed) and never pushed later: **suppressed means dropped**, not held until quiet hours
   end. The payload gains `kind_id` (omitempty).
 - **`agent.chat_answer`** is gated in `chatPushWatch` (`internal/hub/chat_turn_watch.go`) before `Pusher.Enqueue`.
+  Its `approval` event (a main-chat action waiting for the owner) never overlaps the Mac's `agent.action_approval`:
+  the hub reads pending actions of a main chat (conversation `context_type` NULL, a turn id), the Mac's
+  `WorkbenchNotificationCenter` only rows with `agent_actions.context_type = 'project'`, which `newProposalRow` writes
+  only for a call off the chat surfaces (a workbench session's); a chat's row keeps the chat's own context.
 - **`phone_mode`** governs all three away gates: the slice's `awaySince`, the 30-minute departure window of
   `pushesWhileAway`, and the pusher's `owner_back` re-check (`modeAway`, read at each send). Under `always` the owner
   reads away from the mode's first pass (`hub_meta` `notify_always_since`); only stops that begin at or after it push,
