@@ -1,12 +1,16 @@
 import XCTest
 import GRDB
+import UserNotifications
 @testable import WatchtowerDesktop
 import WatchtowerCore
 import WatchtowerTestSupport
 
 final class RecordingWorkbenchNotifier: WorkbenchNotifying, @unchecked Sendable {
     private(set) var sent: [WorkbenchNotice] = []
+    /// What went to the phone only: (kind, request identifier).
+    private(set) var emitted: [(kind: NotificationKind, key: String)] = []
     func sendWorkbenchNotice(_ notice: WorkbenchNotice) { sent.append(notice) }
+    func emitOnly(kind: NotificationKind, request: UNNotificationRequest) { emitted.append((kind, request.identifier)) }
 }
 
 /// Fails one named project's read and delegates every other one to the real
@@ -52,7 +56,6 @@ final class WorkbenchPersistedKeysTests: XCTestCase {
         XCTAssertEqual(WorkspaceLayout.key(workbenchID: 7), "projects.layout.7")
         XCTAssertEqual(TerminalSessionOrder.key(workbenchID: 7), "projects.sessionOrder.7")
         XCTAssertEqual(TerminalSessionOrder.key(workbenchID: nil), "projects.sessionOrder.standalone")
-        XCTAssertEqual(WorkbenchNotificationCenter.enabledKey, "projects.notifications")
         XCTAssertEqual(WorkbenchNotificationCenter.snapshotKey(7), "projects.notificationSnapshot.7")
         XCTAssertEqual(NotificationForwarding.workbenchIDKey, "projectId")
     }
@@ -93,8 +96,12 @@ final class WorkbenchNotificationCenterTests: XCTestCase {
         super.tearDown()
     }
 
-    private func makeCenter(activityReader: WorkbenchActivityReading = DefaultWorkbenchActivityReader()) -> WorkbenchNotificationCenter {
-        WorkbenchNotificationCenter(dbPool: pool, notifier: notifier, activityReader: activityReader, defaults: defaults)
+    private func makeCenter(
+        activityReader: WorkbenchActivityReading = DefaultWorkbenchActivityReader(),
+        routes: TestNotificationRoutes = TestNotificationRoutes()
+    ) -> WorkbenchNotificationCenter {
+        WorkbenchNotificationCenter(
+            dbPool: pool, notifier: notifier, activityReader: activityReader, defaults: defaults, routes: routes.store)
     }
 
     private func write(_ body: @escaping (Database) throws -> Void) async throws {
@@ -152,23 +159,38 @@ final class WorkbenchNotificationCenterTests: XCTestCase {
         XCTAssertEqual(notifier.sent.map(\.title), ["Task 1 done"])
     }
 
-    func testDisabledOrQuietHoursSendNothingButStillAdvanceTheWatermark() async throws {
-        let center = makeCenter()
+    func testRouteOffOrPauseSendNothingButStillAdvanceTheWatermark() async throws {
+        let routes = TestNotificationRoutes()
+        let center = makeCenter(routes: routes)
         await center.poll()
-        defaults.set(false, forKey: WorkbenchNotificationCenter.enabledKey)
+        routes.route(.agentAsk, mac: false, phone: true)
+        try await write { _ = try TestDatabase.insertWorkbenchComment($0, projectID: self.projectID, targetID: self.targetID) }
+        await center.poll()
+        XCTAssertTrue(notifier.sent.isEmpty)
+        XCTAssertEqual(notifier.emitted.map(\.kind), [.agentAsk],
+                       "handed on for the phone; the service drops a hub-native kind (NotificationServiceGateTests)")
+
+        routes.route(.agentAsk, mac: true, phone: true)
+        routes.pauseMac(true)
         try await write { _ = try TestDatabase.insertWorkbenchComment($0, projectID: self.projectID, targetID: self.targetID) }
         await center.poll()
         XCTAssertTrue(notifier.sent.isEmpty)
 
-        defaults.set(true, forKey: WorkbenchNotificationCenter.enabledKey)
-        defaults.set(true, forKey: "quietHoursEnabled")
-        try await write { _ = try TestDatabase.insertWorkbenchComment($0, projectID: self.projectID, targetID: self.targetID) }
-        await center.poll()
-        XCTAssertTrue(notifier.sent.isEmpty)
-
-        defaults.set(false, forKey: "quietHoursEnabled")
+        routes.pauseMac(false)
         await center.poll()
         XCTAssertTrue(notifier.sent.isEmpty, "turning notifications back on never replays what happened while off")
+    }
+
+    func testRefusedTargetDoneIsEmittedForThePhone() async throws {
+        let routes = TestNotificationRoutes(routes: [.agentTargetDone: NotificationRoute(mac: false, phone: true)])
+        let center = makeCenter(routes: routes)
+        await center.poll()
+        try await write {
+            try $0.execute(sql: "UPDATE targets SET status = 'done', status_actor = 'agent' WHERE id = ?", arguments: [self.targetID])
+        }
+        await center.poll()
+        XCTAssertTrue(notifier.sent.isEmpty, "the Mac route is off")
+        XCTAssertEqual(notifier.emitted.map(\.kind), [.agentTargetDone])
     }
 
     /// Spec 2026-10-03 Part 8: a new open ask is announced once, routed to

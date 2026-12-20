@@ -53,7 +53,7 @@ final class SessionAgentStateCenter {
     @ObservationIgnored private let terminalCenter: TerminalCenter
     @ObservationIgnored private let read: Reader
     @ObservationIgnored private let notifier: SessionAgentNotifying
-    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let routes: NotificationRouting
     @ObservationIgnored private let notificationCenter: NotificationCenter
     /// The time a resolve judges the background count at; every poll
     /// re-resolves, so a count that ages out shows within a tick, with no
@@ -112,7 +112,7 @@ final class SessionAgentStateCenter {
         terminalCenter: TerminalCenter,
         interval: Duration = SessionAgentStateCenter.pollInterval,
         notifier: SessionAgentNotifying = NotificationService.shared,
-        defaults: UserDefaults = .standard,
+        routes: NotificationRouting = NotificationRoutesStore.shared,
         notificationCenter: NotificationCenter = .default,
         read: Reader? = nil,
         clock: @escaping @Sendable () -> Date = { Date() },
@@ -121,7 +121,7 @@ final class SessionAgentStateCenter {
         self.terminalCenter = terminalCenter
         self.interval = interval
         self.notifier = notifier
-        self.defaults = defaults
+        self.routes = routes
         self.notificationCenter = notificationCenter
         self.clock = clock
         self.read = read ?? { ids in
@@ -261,10 +261,14 @@ final class SessionAgentStateCenter {
         displayStatuses = shown
         statuses = controls
         onChange?()
-        let canPost = !isAppActive() && WorkbenchNotificationCenter.sending(defaults)
+        // PROJ-11 on top of the routes: only while the app is inactive. A
+        // notice either refuses is consumed (its kinds are the hub's own, so
+        // there is nothing to emit).
+        let canPost = !isAppActive()
         for action in notices.update(shown, canPost: canPost) {
             switch action {
-            case let .post(notice): notifier.sendSessionAgentNotice(notice)
+            case let .post(notice):
+                if routes.decision(notice.kind, .mac, now: clock()).deliver { notifier.sendSessionAgentNotice(notice) }
             case let .withdraw(identifier): notifier.withdrawSessionAgentNotice(identifier: identifier)
             }
         }

@@ -220,7 +220,8 @@ final class SessionAgentStateCenterTests: XCTestCase {
         ticks: LoopTicker? = nil,
         read: SessionAgentStateCenter.Reader? = nil,
         clock: @escaping @Sendable () -> Date = { Date() },
-        probeRunner: (any CLIRunnerProtocol)? = nil
+        probeRunner: (any CLIRunnerProtocol)? = nil,
+        routes: NotificationRouting = TestNotificationRoutes().store
     ) -> SessionAgentStateCenter {
         let ticks = ticks ?? LoopTicker()
         let reader: SessionAgentStateCenter.Reader = read ?? { [pool, log] ids in
@@ -229,7 +230,7 @@ final class SessionAgentStateCenterTests: XCTestCase {
             return try await pool.read { try TerminalSessionQueries.fetchAgentStates($0, liveIDs: ids) }
         }
         let center = SessionAgentStateCenter(
-            dbPool: pool, terminalCenter: terminals, notifier: notifier, defaults: defaults,
+            dbPool: pool, terminalCenter: terminals, notifier: notifier, routes: routes,
             notificationCenter: activations, read: reader, clock: clock, probeRunner: probeRunner
         )
         center.sleep = ticks.sleep
@@ -922,7 +923,7 @@ final class SessionAgentStateCenterTests: XCTestCase {
         await center.poll()
         await center.poll()
         XCTAssertEqual(notifier.posted, [.init(sessionID: row.id, workbenchID: try XCTUnwrap(row.projectID),
-                                               title: "Release work is idle", body: "acme")])
+                                               title: "Release work is idle", body: "acme", kind: .agentSessionStopped)])
         XCTAssertEqual(notifier.posted.first?.identifier, "workbench-session-\(row.id)")
         try hookWrites(row.id, "approval", at: 2)
         await center.poll()
@@ -945,16 +946,22 @@ final class SessionAgentStateCenterTests: XCTestCase {
         XCTAssertEqual(notifier.posted.count, 1, "the next transition is announced")
     }
 
-    func testNotificationsOffOrQuietHoursPostNothing() async throws {
-        for (key, value) in [(WorkbenchNotificationCenter.enabledKey, false), ("quietHoursEnabled", true)] {
-            defaults.set(value, forKey: key)
-            let center = makeCenter()
+    func testRouteOffOrPausePostsNothing() async throws {
+        let off = NotificationRoute(mac: false, phone: true)
+        var paused = NotificationSettingsSnapshot.defaults
+        paused.pausedMac = true
+        let cases = [
+            ("route off", TestNotificationRoutes(routes: [.agentPermission: off, .agentSessionStopped: off,
+                                                          .agentSessionFailed: off])),
+            ("paused", TestNotificationRoutes(settings: paused))
+        ]
+        for (label, routes) in cases {
+            let center = makeCenter(routes: routes.store)
             let row = try await session()
             terminals.start(row, fresh: true)
             try hookWrites(row.id, "waiting", at: 1)
             await center.poll()
-            XCTAssertEqual(notifier.posted, [], "\(key)")
-            defaults.removeObject(forKey: key)
+            XCTAssertEqual(notifier.posted, [], label)
             center.stop()
         }
     }
@@ -1002,7 +1009,7 @@ final class SessionAgentStateCenterTests: XCTestCase {
         XCTAssertEqual(center.statuses[row.id]?.at, stamp(1))
         XCTAssertEqual(changes, 1)
         XCTAssertEqual(notifier.posted, [.init(sessionID: row.id, workbenchID: try XCTUnwrap(row.projectID),
-                                               title: "Release work is idle", body: "acme")])
+                                               title: "Release work is idle", body: "acme", kind: .agentSessionStopped)])
         await center.poll()
         XCTAssertEqual(notifier.posted.count, 1, "announced once")
     }
@@ -1024,7 +1031,7 @@ final class SessionAgentStateCenterTests: XCTestCase {
         await center.poll()
         XCTAssertEqual(center.statuses[row.id]?.state, .live(.background, backgroundShells: 1))
         XCTAssertEqual(notifier.posted, [.init(sessionID: row.id, workbenchID: try XCTUnwrap(row.projectID),
-                                               title: "Release work is idle", body: "acme")],
+                                               title: "Release work is idle", body: "acme", kind: .agentSessionStopped)],
                        "the turn end is announced while the shell runs")
 
         clock.now = started.addingTimeInterval(1 + SessionBackgroundPolicy.shellCap + 1)
@@ -1076,7 +1083,7 @@ final class SessionAgentStateCenterTests: XCTestCase {
         ]])
         XCTAssertEqual(center.statuses[row.id]?.at, stamp(1))
         XCTAssertEqual(notifier.posted, [.init(sessionID: row.id, workbenchID: try XCTUnwrap(row.projectID),
-                                               title: "Release work is idle", body: "acme")])
+                                               title: "Release work is idle", body: "acme", kind: .agentSessionStopped)])
         clock.now = clock.now.addingTimeInterval(3600)
         await center.poll()
         XCTAssertEqual(notifier.posted.count, 1, "announced once")
@@ -1107,7 +1114,7 @@ final class SessionAgentStateCenterTests: XCTestCase {
         XCTAssertEqual(center.statuses[row.id]?.state, .live(.stopped), "two failed probes show the count over")
         XCTAssertEqual(stored.row, backgroundRow(row), "nothing written")
         XCTAssertEqual(notifier.posted, [.init(sessionID: row.id, workbenchID: try XCTUnwrap(row.projectID),
-                                               title: "Release work is idle", body: "acme")])
+                                               title: "Release work is idle", body: "acme", kind: .agentSessionStopped)])
         clock.now = clock.now.addingTimeInterval(SessionBackgroundProber.retryAfter)
         await center.poll()
         await center.settled()

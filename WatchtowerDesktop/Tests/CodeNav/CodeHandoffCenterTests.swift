@@ -95,7 +95,7 @@ final class CodeHandoffCenterTests: XCTestCase {
         terminals.transcriptExists = { _ in false }
         let stored = stored
         agentStates = SessionAgentStateCenter(
-            dbPool: pool, terminalCenter: terminals, notifier: RecordingSessionNotifier(), defaults: defaults
+            dbPool: pool, terminalCenter: terminals, notifier: RecordingSessionNotifier()
         ) { try stored.agentStateRows($0) }
     }
 
@@ -395,7 +395,7 @@ final class CodeHandoffCenterTests: XCTestCase {
     /// each across such a move, still gets the answer its Return.
     func testProj12_ACompactWhileIdleKeepsTheReturn() async throws {
         agentStates = SessionAgentStateCenter(
-            dbPool: pool, terminalCenter: terminals, notifier: RecordingSessionNotifier(), defaults: defaults
+            dbPool: pool, terminalCenter: terminals, notifier: RecordingSessionNotifier()
         )
         let (_, vm, project) = try await makeHandoffFixture()
         let session = try await runningSession(vm, project)
