@@ -157,24 +157,35 @@ func updateTargetTextOn(q targetsQuerier, id int, text, intent string) error {
 // (mirroring UpdateTargetStatus semantics for leaf targets), and propagates
 // progress to both old and new parents when parent_id changes.
 func (db *DB) UpdateTarget(t Target) error {
-	if err := checkParentBoard(db, t.ParentID, t.WorkbenchID); err != nil {
+	return updateTargetOn(db, t)
+}
+
+// UpdateTargetTx is UpdateTarget inside tx, for a caller that pairs it with
+// another write (targets update --parent moves a personal target first).
+func (db *DB) UpdateTargetTx(tx *sql.Tx, t Target) error {
+	return updateTargetOn(tx, t)
+}
+
+func updateTargetOn(q targetsQuerier, t Target) error {
+	if err := checkParentBoard(q, t.ParentID, t.WorkbenchID); err != nil {
 		return err
 	}
-	if err := checkChildrenBoard(db, int64(t.ID), t.WorkbenchID); err != nil {
+	if err := checkChildrenBoard(q, int64(t.ID), t.WorkbenchID); err != nil {
 		return err
 	}
 
 	// Capture old parent before mutating.
 	var oldParentID sql.NullInt64
-	if err := db.QueryRow(`SELECT parent_id FROM targets WHERE id = ?`, t.ID).Scan(&oldParentID); err != nil &&
+	if err := q.QueryRow(`SELECT parent_id FROM targets WHERE id = ?`, t.ID).Scan(&oldParentID); err != nil &&
 		!errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("loading target %d's parent: %w", t.ID, err)
 	}
 	// Only a parent change is checked, so a row already in a cycle can still
-	// be edited. Checked before the write, outside a transaction: best-effort
-	// against a concurrent move (MoveWorkbenchTargetTx checks in its tx).
+	// be edited. Through UpdateTarget it is checked before the write, outside a
+	// transaction: best-effort against a concurrent move (MoveWorkbenchTargetTx
+	// and UpdateTargetTx check in their tx).
 	if t.ParentID.Valid && t.ParentID != oldParentID {
-		if err := checkParentCycle(db, int64(t.ID), t.ParentID); err != nil {
+		if err := checkParentCycle(q, int64(t.ID), t.ParentID); err != nil {
 			return err
 		}
 	}
@@ -182,7 +193,7 @@ func (db *DB) UpdateTarget(t Target) error {
 	// Derive progress from status (applied when target has no non-dismissed children).
 	progress := statusToProgress(t.Status)
 
-	_, err := db.Exec(`UPDATE targets SET
+	_, err := q.Exec(`UPDATE targets SET
 		text = ?, intent = ?, level = ?, custom_label = ?, period_start = ?, period_end = ?,
 		parent_id = ?, status = ?, priority = ?, ownership = ?,
 		ball_on = ?, due_date = ?, snooze_until = ?, blocking = ?,
@@ -200,17 +211,17 @@ func (db *DB) UpdateTarget(t Target) error {
 	}
 
 	// Update own progress when it has no non-dismissed children (leaf semantics).
-	_, _ = db.Exec(`UPDATE targets SET progress = ? WHERE id = ? AND
+	_, _ = q.Exec(`UPDATE targets SET progress = ? WHERE id = ? AND
 		NOT EXISTS (SELECT 1 FROM targets c WHERE c.parent_id = targets.id AND c.status != 'dismissed')`,
 		progress, t.ID)
 
 	// Propagate progress to parent(s). Always recompute new parent.
 	if t.ParentID.Valid {
-		_ = db.RecomputeParentProgress(t.ParentID.Int64)
+		_ = recomputeParentProgressOn(q, t.ParentID.Int64)
 	}
 	// If parent changed, also recompute old parent (so its average no longer includes this target).
 	if oldParentID.Valid && oldParentID.Int64 != t.ParentID.Int64 {
-		_ = db.RecomputeParentProgress(oldParentID.Int64)
+		_ = recomputeParentProgressOn(q, oldParentID.Int64)
 	}
 	return nil
 }

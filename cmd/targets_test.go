@@ -962,7 +962,10 @@ func TestTargetsUpdate_ParentCycleRefused(t *testing.T) {
 	assert.Equal(t, "Folder", target.Text, "a refused move changes no other field either")
 }
 
-func TestTargetsUpdate_ParentWorkbenchRefused(t *testing.T) {
+// A workbench target keeps the generic reparent: --parent moves it within its
+// own board (UpdateTarget's board and cycle checks), not through the
+// personal-only move.
+func TestTargetsUpdate_ParentWorkbenchMovesWithinItsBoard(t *testing.T) {
 	cleanup := setupTargetsTestEnv(t)
 	defer cleanup()
 	database, err := openDBFromConfig()
@@ -981,10 +984,42 @@ func TestTargetsUpdate_ParentWorkbenchRefused(t *testing.T) {
 	database.Close()
 	personal := createTestTarget(t, "Personal", "medium", "todo")
 
+	require.NoError(t, runTargetsUpdateArgs(t, strconv.FormatInt(boardChild, 10), "--parent",
+		strconv.FormatInt(boardParent, 10)))
+	assert.Equal(t, sql.NullInt64{Int64: boardParent, Valid: true}, targetParentID(t, boardChild))
+
+	require.NoError(t, runTargetsUpdateArgs(t, strconv.FormatInt(boardChild, 10), "--parent", "0"))
+	assert.False(t, targetParentID(t, boardChild).Valid)
+
 	require.ErrorIs(t, runTargetsUpdateArgs(t, strconv.FormatInt(personal, 10), "--parent",
-		strconv.FormatInt(boardParent, 10)), db.ErrNotPersonalTarget, "a workbench parent")
+		strconv.FormatInt(boardParent, 10)), db.ErrNotPersonalTarget, "a personal target never goes under a board one")
 	require.ErrorIs(t, runTargetsUpdateArgs(t, strconv.FormatInt(boardChild, 10), "--parent",
-		strconv.FormatInt(boardParent, 10)), db.ErrNotPersonalTarget, "a workbench target")
+		strconv.FormatInt(personal, 10)), db.ErrParentOtherBoard, "nor a board target under a personal one")
 	assert.False(t, targetParentID(t, personal).Valid)
 	assert.False(t, targetParentID(t, boardChild).Valid)
+}
+
+// The move and the field writes are one transaction: a field the database
+// refuses undoes the move too.
+func TestTargetsUpdate_ParentWithInvalidFieldChangesNothing(t *testing.T) {
+	cleanup := setupTargetsTestEnv(t)
+	defer cleanup()
+	folder := createTestTarget(t, "Folder", "medium", "todo")
+	child := createTestTarget(t, "Child", "medium", "done")
+
+	err := runTargetsUpdateArgs(t, strconv.FormatInt(child, 10), "--parent", strconv.FormatInt(folder, 10),
+		"--priority", "urgent", "--text", "Renamed")
+
+	require.Error(t, err)
+	assert.False(t, targetParentID(t, child).Valid, "the move was rolled back")
+	database, err := openDBFromConfig()
+	require.NoError(t, err)
+	defer database.Close()
+	got, err := database.GetTargetByID(int(child))
+	require.NoError(t, err)
+	assert.Equal(t, "Child", got.Text)
+	assert.Equal(t, "medium", got.Priority)
+	parent, err := database.GetTargetByID(int(folder))
+	require.NoError(t, err)
+	assert.InDelta(t, 0.0, parent.Progress, 1e-9, "the folder's progress was not recomputed for a child it never got")
 }

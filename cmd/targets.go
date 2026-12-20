@@ -295,7 +295,7 @@ func init() {
 	targetsUpdateCmd.Flags().StringVar(&targetsFlagLevel, "level", "", "new level (quarter, month, week, day, custom)")
 	targetsUpdateCmd.Flags().StringVar(&targetsFlagPeriodStart, "period-start", "", "new period start date (YYYY-MM-DD)")
 	targetsUpdateCmd.Flags().StringVar(&targetsFlagPeriodEnd, "period-end", "", "new period end date (YYYY-MM-DD)")
-	targetsUpdateCmd.Flags().IntVar(&targetsFlagParent, "parent", 0, "move under this personal target ID (0 = top level)")
+	targetsUpdateCmd.Flags().IntVar(&targetsFlagParent, "parent", 0, "new parent target ID (0 = clear)")
 
 	// generate flags
 	targetsGenerateCmd.Flags().StringVar(&targetsFlagText, "text", "", "target description (required)")
@@ -855,27 +855,39 @@ func runTargetsUpdate(cmd *cobra.Command, args []string) error {
 	if cmd.Flags().Changed("period-end") {
 		target.PeriodEnd = targetsFlagPeriodEnd
 	}
-	if cmd.Flags().Changed("parent") {
-		// The move goes first, in its own transaction: a refused one (a
-		// cycle, a workbench target or parent) leaves every field as it was.
-		parent := sql.NullInt64{Int64: int64(targetsFlagParent), Valid: targetsFlagParent != 0}
-		if err := database.WithTx(func(tx *sql.Tx) error {
-			return database.MovePersonalTargetTx(tx, int64(id), parent)
-		}); err != nil {
-			return fmt.Errorf("moving target #%d: %w", id, err)
-		}
-		target.ParentID = parent
+	moveParent := cmd.Flags().Changed("parent")
+	if moveParent {
+		target.ParentID = sql.NullInt64{Int64: int64(targetsFlagParent), Valid: targetsFlagParent != 0}
 	}
 	if cmd.Flags().Changed("tags") {
 		target.Tags = parseTagsFlag(targetsFlagTags)
 	}
 
-	if err := database.UpdateTarget(*target); err != nil {
-		return fmt.Errorf("updating target: %w", err)
+	if err := saveTargetUpdate(database, *target, moveParent); err != nil {
+		return err
 	}
 
 	fmt.Fprintf(cmd.OutOrStdout(), "Target #%d updated\n", id)
 	return nil
+}
+
+// saveTargetUpdate writes target in one transaction: a personal target whose
+// parent changes moves through MovePersonalTargetTx first (personal parent,
+// cycle checked in the tx, both parents' progress recomputed), then every
+// field is written. A failure anywhere leaves the row as it was. A workbench
+// target keeps the generic path, UpdateTarget's own board and cycle checks.
+func saveTargetUpdate(database *db.DB, target db.Target, moveParent bool) error {
+	return database.WithTx(func(tx *sql.Tx) error {
+		if moveParent && !target.WorkbenchID.Valid {
+			if err := database.MovePersonalTargetTx(tx, int64(target.ID), target.ParentID); err != nil {
+				return fmt.Errorf("moving target #%d: %w", target.ID, err)
+			}
+		}
+		if err := database.UpdateTargetTx(tx, target); err != nil {
+			return fmt.Errorf("updating target: %w", err)
+		}
+		return nil
+	})
 }
 
 func runTargetsNoteAdd(cmd *cobra.Command, args []string) error {
