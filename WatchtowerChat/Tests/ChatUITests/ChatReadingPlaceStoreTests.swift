@@ -153,6 +153,7 @@ final class ChatReadingPlaceStoreTests: XCTestCase {
         var bad = record("bad")
         bad.hidden = .nan
         store.keep(bad, for: "chat:1")
+        XCTAssertEqual(store.record(for: "chat:1"), record("good"), "the earlier record stays")
         bad.hidden = .infinity
         store.keep(bad, for: "chat:2")
         store.keep(record("other"), for: "chat:3")
@@ -186,5 +187,18 @@ final class ChatReadingPlaceStoreTests: XCTestCase {
         defaults.set(Data([1]), forKey: key)
         ChatReadingPlaceStores(defaults: defaults, schedule: clock.schedule).remove(scope: scope)
         XCTAssertNil(defaults.object(forKey: key))
+    }
+
+    /// A menu or a tracked list runs the main loop in another of its common modes. The one wait on a real timer.
+    func testTheRealTimerFiresInEveryCommonModeUnlessCancelled() {
+        let mode = RunLoop.Mode("ChatReadingPlaceStoreTests")
+        CFRunLoopAddCommonMode(CFRunLoopGetMain(), CFRunLoopMode(mode.rawValue as CFString))
+        var fired: [String] = []
+        _ = ChatPlaceTimer.main(0.01) { fired.append("kept") }
+        let cancel = ChatPlaceTimer.main(0.01) { fired.append("cancelled") }
+        cancel()
+        let end = Date().addingTimeInterval(0.1)
+        while Date() < end { RunLoop.main.run(mode: mode, before: end) }
+        XCTAssertEqual(fired, ["kept"])
     }
 }
