@@ -155,7 +155,7 @@ CREATE TABLE notification_events (
 
 The key is the producer's idempotency key. **Pruning:** `notifications.emit` deletes rows older than 7 days in the same transaction as its insert, so the table never outgrows a week of notices, whether or not a hub reads it. The Desktop calls `emit` only while `linked_phones > 0`.
 
-**Pause has a device scope.** The old Pause silenced only the Mac. Importing it into one shared flag would silently stop the phone's agent pushes after an upgrade, the anti-goal above. So pause is stored per device. **Pause all notifications** on either screen sets or clears both flags. When only `paused_mac` is set (an imported old Pause), the row reads on, with the caption "Paused on this Mac only. Turn off, then on, to pause everywhere."
+**Pause has a device scope.** The old Pause silenced only the Mac. Importing it into one shared flag would silently stop the phone's agent pushes after an upgrade, the anti-goal above. So pause is stored per device. **Pause all notifications** on either screen sets or clears both flags. When only `paused_mac` is set (an imported old Pause), the row reads on, with the caption "Paused on this Mac only. Turn off, then on, to pause everywhere." The iPhone's **Pause all** row follows the same rule. It reads on when either flag is set; when only one is set, it carries the caption "Paused on the Mac only." or "Paused on iPhones only.", and turning it off clears both flags.
 
 ### 3. The rule (`notify.Resolve`)
 
@@ -274,7 +274,7 @@ With `phone_mode = 'always'` all three are skipped. The pusher reads the current
 |---|---|---|
 | A `set_*` fails: the socket is down or the command is refused | The Mac screen reverts the control and shows a `WriteErrorBanner`; the phone shows an inline error and reverts | Swift VM tests with a failing client, both apps |
 | The phone and the Mac write the same kind at once | Last write wins; both screens refresh from the watch | Go test with two concurrent `set_route` calls; the row is consistent |
-| `emit` fails: the daemon is down | Logged as a code; the Mac banner is unaffected; not retried. A retry would land past the 5-minute freshness and be dropped anyway, and with the daemon down the hub cannot push either. The Notifications screen shows "Some notices could not be sent to iPhone" with the time of the last failure until the next success | Swift test: the failure does not block `post`, and it sets the screen's notice |
+| `emit` fails: the daemon is down | Logged as a code; the Mac banner is unaffected; not retried. A retry would land past the 5-minute freshness and be dropped anyway, and with the daemon down the hub cannot push either. The Notifications screen shows "Some notices could not be sent to iPhone" with the time of the last failure until the next success. The failure time is kept in the Desktop's `UserDefaults` (`notifications.lastEmitFailureAt`), so it survives a restart, and a successful `emit` clears it | Swift test: the failure does not block `post`, and it sets the screen's notice |
 | The old Pause was on before the upgrade | `paused_mac` set, `paused_phone` off; the phone's agent pushes continue exactly as before | Swift import test; Go vector: `paused_mac` alone does not stop a phone alert |
 | `emit` is repeated for one event | `INSERT OR IGNORE`, so there is one alert | Go test |
 | The hub restarts with outbox rows | Rows past 5 minutes are skipped; the watermark is persisted in hub meta | Go test |
