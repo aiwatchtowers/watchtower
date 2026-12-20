@@ -10,7 +10,7 @@ You ask for a long comparison and walk away. The panel has a **WAITING FOR YOU**
 
 **Helpers.** On Claude, in the main chat, the assistant may send short helpers to work on part of an answer. Other providers, other chats and the iPhone show none. A helper has no **Stop** of its own: **Stop** on the answer stops its helpers too. Its view is read-only: you write in the chat itself.
 
-**Approvals.** A helper may ask for approval, and its proposal is a card in the chat, not in the helper's view. When a helper makes a claude.ai connector call or a built-in tool call, its reason ends with an **Asked by** line naming the helper's task. The chat's own calls and Watchtower's own write tools have none. In the iPhone Inbox list the row is titled by the first line of the reason (the tool's name when there is none), never by the **Asked by** line; the opened card is headed by the tool and shows the whole reason in italics under its body. The Mac Inbox row shows the tool and what it does.
+**Approvals.** A helper may ask for approval, and its proposal is a card in the chat, not in the helper's view. When a helper makes a claude.ai connector call or a built-in tool call, its reason ends with an **Asked by** line naming the helper's task. The chat's own calls and Watchtower's own write tools have none. In the iPhone Inbox list the row is titled by the first line of the reason (the tool's name when there is none), never by the **Asked by** line; the opened card is headed by the tool. A connector call's card shows the whole reason in italics under its body; a built-in tool's card adds only the **Asked by** line. The Mac Inbox row shows the tool and what it does.
 
 **The left panel.** It is open until you hide it, 300 pt wide; drag its edge to resize it between 200 and 480 pt. In a narrow window it is drawn narrower and your width is kept. Under 240 pt a row drops its project name. **WAITING FOR YOU** comes first, only while something waits, the oldest wait first. A chat that waits is a card there and nowhere else, with no dot.
 
@@ -18,7 +18,7 @@ You ask for a long comparison and walk away. The panel has a **WAITING FOR YOU**
 <!-- learn
 id: helpers-waiting-card
 title: Answer a waiting chat from the panel
-text: A chat that needs approval is a card in the left panel; press **Open** to reach its approval card.
+text: A chat that needs approval is a card in the left panel; **Open** opens it, and the approval card is near the end.
 area: assistant
 level: next
 kind: tip
@@ -33,7 +33,7 @@ action: nav:chat
 
 **Approve a helper's request.** The helper's view says **Waiting for your approval in the chat**. Press **Show**: it takes you to the end of the chat, where the approval card normally is. With many proposals under the answer you may have to scroll up a little.
 
-**Use the waiting card.** It shows the title, what waits, how long, and **Open**. It never approves or rejects: you decide on the proposal's own card in the chat. The header reads **WAITING FOR YOU · 2**: the number of cards, that is chats.
+**Use the waiting card.** It shows the title, what waits, how long, and **Open**, which opens the chat; you may have to scroll to the approval card. It never approves or rejects: you decide on the proposal's own card in the chat. The header reads **WAITING FOR YOU · 2**: the number of cards, that is chats.
 
 **Counts.** An ordinary row can show small numbers after its title: an icon and the number of helpers working, then of artifacts. Hover one to read "2 helpers working" or "3 artifacts". Zero is not drawn, and a waiting card has none.
 
