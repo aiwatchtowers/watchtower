@@ -10,7 +10,7 @@
 	<key>NSPrivacyTrackingDomains</key>
 	<array/>
 	<!-- What the Relay server keeps (App Privacy answers and reasoning: docs/appstore/iphone-listing.md).
-	     Content is sealed end to end and is not collected; a phone that never registers with Relay (Subscribe, Restore, or a pairing code that offers Relay) sends none of these. -->
+	     Content is sealed end to end and is not collected; a phone that never registers with Relay (Subscribe, Restore, or a linked Mac that offers Relay) sends none of these. -->
 	<key>NSPrivacyCollectedDataTypes</key>
 	<array>
 		<!-- The relay account id (also the StoreKit appAccountToken). -->
