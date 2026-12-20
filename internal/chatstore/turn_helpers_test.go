@@ -255,6 +255,36 @@ func TestTurn_HelperClosedWinsOverLateEvent(t *testing.T) {
 	assert.Len(t, rowsOf(t, d, allHelpers), 1)
 }
 
+// TestTurn_LateStepResultThroughTheTranslator: the session's own lines, a
+// step's result after its helper's end: the stored step gets its outcome, the
+// helper stays as it ended.
+func TestTurn_LateStepResultThroughTheTranslator(t *testing.T) {
+	d, s, _ := newStore(t)
+	st := send(t, s, newConversation(t, d), "q")
+	turn := s.Turn(st)
+	tr := chat.NewClaudeTranslator(func() string { return st.TurnID })
+	feed := func(lines ...string) {
+		t.Helper()
+		for _, l := range lines {
+			evs, err := tr.Feed([]byte(l))
+			require.NoError(t, err)
+			applyAll(t, turn, evs...)
+		}
+	}
+	feed(`{"type":"system","subtype":"task_started","task_id":"task-a1","tool_use_id":"a1","task_type":"local_agent","subagent_type":"Explore","description":"Read acme","prompt":"Look"}`,
+		`{"type":"assistant","parent_tool_use_id":"a1","uuid":"u1","message":{"role":"assistant","content":[{"type":"tool_use","id":"r1","name":"Read","input":{"file_path":"/tmp/acme/a.txt"}}]}}`,
+		`{"type":"system","subtype":"task_notification","task_id":"task-a1","tool_use_id":"a1","status":"failed","summary":"no access"}`)
+	ended := readHelper(t, d, st.AssistantMessageID, "a1")
+	assert.Equal(t, "failed", ended.Status)
+	require.False(t, readHelperEvents(t, d, st.AssistantMessageID, "a1")[0].OK.Valid, "no outcome yet")
+
+	feed(`{"type":"user","parent_tool_use_id":"a1","uuid":"u2","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"r1","content":"three lines","is_error":false}]}}`)
+	steps := readHelperEvents(t, d, st.AssistantMessageID, "a1")
+	require.Len(t, steps, 1)
+	assert.Equal(t, sql.NullBool{Bool: true, Valid: true}, steps[0].OK)
+	assert.Equal(t, ended, readHelper(t, d, st.AssistantMessageID, "a1"))
+}
+
 // TestTurn_HelperEndUnknownStatus: a status this engine does not know is a
 // failure, not a lost end.
 func TestTurn_HelperEndUnknownStatus(t *testing.T) {

@@ -471,7 +471,7 @@ func (t *ClaudeTranslator) helperStepEnd(h *helper, c claudeContent) ([]Event, t
 	end, res := readToolResult(c, step.toolCall, displayToolName(step.raw))
 	res.newLink = "" // a helper's page is not one the session published
 	events = append(events, t.helperCallResult(c.ToolUseID, res.text, res.isError)...)
-	if known && !h.ended {
+	if known { // a helper already ended stays so; its open step still ends
 		end.Type, end.DroppedStep = EventHelperToolEnd, step.over
 		events = append(events, t.helperEvent(h, end))
 	}
