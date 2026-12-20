@@ -1397,6 +1397,32 @@ func TestWorkAlert_AlwaysModePushesAtTheMac(t *testing.T) {
 	}
 }
 
+// Entering always mode removes the away stamp, so a switch back to away
+// while away is a fresh departure stamped at the switch.
+func TestWorkAlert_AlwaysModeDropsTheAwayStamp(t *testing.T) {
+	r := newAlertRig(t)
+	r.rule = &fakeNotifyRule{}
+	r.rule.set(notifyrules.PhoneModeAway, nil)
+	r.alerts()
+	if _, ok, err := r.st.Meta(state.MetaWorkAlertsAwaySince); err != nil || !ok {
+		t.Fatalf("no away stamp while away (%v, %v)", ok, err)
+	}
+	r.advance(time.Hour)
+	r.rule.set(notifyrules.PhoneModeAlways, nil)
+	r.alerts()
+	if _, ok, err := r.st.Meta(state.MetaWorkAlertsAwaySince); err != nil || ok {
+		t.Fatalf("away stamp kept in always mode (%v, %v)", ok, err)
+	}
+	r.advance(time.Hour)
+	r.rule.set(notifyrules.PhoneModeAway, nil)
+	r.alerts()
+	// Stored already, so EnsureMetaTime only reads it.
+	since, err := r.st.EnsureMetaTime(context.Background(), state.MetaWorkAlertsAwaySince, time.Time{})
+	if err != nil || !since.Equal(r.clock()) {
+		t.Fatalf("away stamp after the switch back %v (%v), want %v", since, err, r.clock())
+	}
+}
+
 func TestWorkAlert_AlwaysModeIsNotRetroactive(t *testing.T) {
 	r := newAlertRig(t)
 	r.setAway(false)

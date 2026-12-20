@@ -524,11 +524,16 @@ func firstLine(text string) string {
 // awaySince is when the owner left the Mac and whether they are away: the
 // first pass that reads them away stores its stamp, the first pass that
 // reads them back removes it. Under phone mode always (always) the owner
-// reads away from the first pass of that mode, whose stamp it returns; a
-// pass of mode away removes that stamp, so the next switch is not
-// retroactive either.
+// reads away from the first pass of that mode, whose stamp it returns, and
+// the away stamp goes: switching back to away while away then starts a
+// fresh departure (its 30-minute window counts from the switch), not one
+// left over from before the mode. A pass of mode away removes the always
+// stamp, so the next switch is not retroactive either.
 func (s *workAlertSource) awaySince(ctx context.Context, stamp time.Time, always bool) (time.Time, bool, error) {
 	if always {
+		if err := s.deleteMetaIfSet(state.MetaWorkAlertsAwaySince); err != nil {
+			return time.Time{}, false, err
+		}
 		since, err := s.c.Store.EnsureMetaTime(ctx, state.MetaNotifyAlwaysSince, stamp)
 		return since, true, err
 	}
