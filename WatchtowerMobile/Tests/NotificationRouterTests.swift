@@ -377,6 +377,17 @@ final class NotificationRouterTests: XCTestCase {
         XCTAssertEqual(ResolvedAlerts.noticeLifetime, 7 * day)
     }
 
+    /// The age rule needs no replica data: an owner with no workbench still loses a notice after 7 days, while
+    /// every other alert waits for a loaded replica.
+    func testNoticeAgeRuleRunsWithoutWorkbenches() {
+        let day: TimeInterval = 24 * 60 * 60
+        let empty = WorkbenchReplicaSnapshot()
+        let old = alert("ntc-briefing-1", id: "old", at: now.addingTimeInterval(-8 * day))
+        let young = alert("ntc-briefing-2", id: "young", at: now.addingTimeInterval(-day))
+        let ask = alert("ask-99999", id: "ask", at: now.addingTimeInterval(-8 * day))
+        XCTAssertEqual(sweep([old, young, ask], empty), ["old"])
+    }
+
     func testNoticeKeyWithDashesParsed() throws {
         let snapshot = try snapshot()
         let day: TimeInterval = 24 * 60 * 60

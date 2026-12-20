@@ -84,26 +84,26 @@ enum ResolvedAlerts {
     /// open, the request is not pending) also needs `fetchedAt`, the hub's last successful fetch, to be later than
     /// the delivery; so does a stop alert's session that works again, unless its state is newer than the stop.
     /// `fetchedAt` is when the fetch ended, so a replica read still in flight can lag it, which the grace age covers.
-    /// An unknown key stays, and so does everything while the replica has not loaded.
+    /// An unknown key stays, and so does every alert but a notice while the replica has not loaded (no workbench):
+    /// a notice goes by its age alone, which needs no replica data, so it goes for an owner with no workbench too.
     static func keysToRemove(
         delivered: [DeliveredAlert], snapshot: WorkbenchReplicaSnapshot, fetchedAt: Date?, now: Date
     ) -> [String] {
-        guard !snapshot.workbenches.isEmpty else { return [] }
+        let replicaLoaded = !snapshot.workbenches.isEmpty
         return delivered
             .filter { now.timeIntervalSince($0.deliveredAt) >= graceAge }
             .filter { alert in
-                isResolved(
-                    alert, snapshot: snapshot, fetchedAfterDelivery: fetchedAt.map { $0 > alert.deliveredAt } ?? false, now: now)
+                // A notice key carries the Mac's own key after the prefix, dashes and all (`ntc-meeting-reminder-123`).
+                if alert.key.hasPrefix("ntc-") { return now.timeIntervalSince(alert.deliveredAt) >= noticeLifetime }
+                guard replicaLoaded else { return false }
+                return isResolved(
+                    alert, snapshot: snapshot, fetchedAfterDelivery: fetchedAt.map { $0 > alert.deliveredAt } ?? false)
             }
             .map(\.id)
             .sorted()
     }
 
-    private static func isResolved(
-        _ alert: DeliveredAlert, snapshot: WorkbenchReplicaSnapshot, fetchedAfterDelivery: Bool, now: Date
-    ) -> Bool {
-        // A notice key carries the Mac's own key after the prefix, dashes and all (`ntc-meeting-reminder-123`).
-        if alert.key.hasPrefix("ntc-") { return now.timeIntervalSince(alert.deliveredAt) >= noticeLifetime }
+    private static func isResolved(_ alert: DeliveredAlert, snapshot: WorkbenchReplicaSnapshot, fetchedAfterDelivery: Bool) -> Bool {
         let parts = alert.key.split(separator: "-")
         switch (parts.first, parts.count) {
         case ("ask", 2):
