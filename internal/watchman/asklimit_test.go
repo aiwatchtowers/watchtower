@@ -28,6 +28,7 @@ func TestAskParkedBy(t *testing.T) {
 		{"git tag", "Shall I run git tag v1.4.0?", LimitTag},
 		{"html tag", "Should the title use an h2 tag?", ""},
 		{"testflight", "Upload the build to TestFlight?", LimitTestFlight},
+		{"appstore make", "May I run make mobile-appstore VERSION=1.2.3?", LimitTestFlight},
 		{"flight data", "Should the test fly through the flight table?", ""},
 		{"slack message", "Send a summary to the team on Slack?", LimitOutward},
 		{"slack thread read", "Should I read the Slack thread for context?", ""},

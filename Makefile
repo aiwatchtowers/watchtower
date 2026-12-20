@@ -446,7 +446,7 @@ mobile-appstore:
 	origin=$$(bash scripts/relay-origin.sh appstore "$(RELAY_APPSTORE_ORIGIN_FILE)" "$(RELAY_TESTFLIGHT_ORIGIN_FILE)") && \
 	$(MAKE) mobile-archive MOBILE_OUT=$(APPSTORE_OUT) MOBILE_BUILD_NUMBER=$(MOBILE_BUILD_NUMBER) MOBILE_VERSION=$(MOBILE_VERSION) MOBILE_ARCHIVE_AUTH='$(ASC_AUTH)' MOBILE_NO_EXPORT=1 \
 		MOBILE_ARCHIVE_SETTINGS="WATCHTOWER_RELAY_ORIGIN=$$origin"
-	$(if $(APPSTORE_ARCHIVE_ONLY),@echo "Archived for the App Store (not uploaded); make mobile-testflight-upload MOBILE_OUT=$(APPSTORE_OUT) APPSTORE_OUT=$(APPSTORE_OUT) MOBILE_VERSION=$(MOBILE_VERSION) uploads it.",$(MAKE) mobile-testflight-upload MOBILE_OUT=$(APPSTORE_OUT) APPSTORE_OUT=$(APPSTORE_OUT) SKIP_CLOUDKIT_CHECK=1)
+	$(if $(APPSTORE_ARCHIVE_ONLY),@echo "Archived for the App Store (not uploaded); make mobile-testflight-upload MOBILE_OUT=$(APPSTORE_OUT) APPSTORE_OUT=$(APPSTORE_OUT) RELAY_APPSTORE_ORIGIN_FILE=$(RELAY_APPSTORE_ORIGIN_FILE) RELAY_TESTFLIGHT_ORIGIN_FILE=$(RELAY_TESTFLIGHT_ORIGIN_FILE) MOBILE_VERSION=$(MOBILE_VERSION) uploads it.",$(MAKE) mobile-testflight-upload MOBILE_OUT=$(APPSTORE_OUT) APPSTORE_OUT=$(APPSTORE_OUT) SKIP_CLOUDKIT_CHECK=1)
 	@echo "App Store build: $(MOBILE_VERSION) ($(MOBILE_BUILD_NUMBER)). Submit this build number for review, never a TestFlight one."
 
 # Uploads the archive mobile-testflight (MOBILE_OUT) or mobile-appstore

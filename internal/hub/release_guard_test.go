@@ -220,9 +220,13 @@ func originAllowanceProblems(makefile, target string, a originAllowance) []strin
 	if len(vals) == 0 {
 		out = append(out, a.target+" passes no WATCHTOWER_RELAY_ORIGIN=$$origin to mobile-archive: its build would go out dark")
 	}
-	// The read and the archive call share one shell: make runs each recipe
-	// line in its own, so an origin read on another line would be empty.
-	if !strings.Contains(target, a.read()+" && \\\n\t$(MAKE) mobile-archive ") {
+	// The read, the archive call and its origin setting are one logical
+	// recipe line: make runs each line in its own shell, so an origin read on
+	// another line is empty, and a setting on its own line is a shell
+	// assignment, not an argument of mobile-archive.
+	logical := strings.ReplaceAll(target, "\\\n", " ")
+	oneShell := regexp.MustCompile(regexp.QuoteMeta(a.read()) + `\s*&&\s*\$\(MAKE\) mobile-archive [^\n]*MOBILE_ARCHIVE_SETTINGS="WATCHTOWER_RELAY_ORIGIN=\$\$origin"`)
+	if !oneShell.MatchString(logical) {
 		out = append(out, a.target+" does not read its origin through "+a.read()+" in the same shell as $(MAKE) mobile-archive")
 	}
 	defs := makeAssignment(a.fileVar).FindAllStringSubmatch(makefile, -1)
@@ -300,6 +304,10 @@ func TestOriginAllowanceRefusesALiteral(t *testing.T) {
 		split := a.target + ":\n\t" + a.read() + "\n\t$(MAKE) mobile-archive \\\n\t\tMOBILE_ARCHIVE_SETTINGS=\"WATCHTOWER_RELAY_ORIGIN=$$origin\"\n"
 		if len(originAllowanceProblems(defs, split, a)) == 0 {
 			t.Errorf("%s: an origin read in another shell than the archive call must be refused", a.target)
+		}
+		detached := strings.Replace(good, "mobile-archive \\\n", "mobile-archive\n", 1)
+		if len(originAllowanceProblems(defs, detached, a)) == 0 {
+			t.Errorf("%s: a setting on its own recipe line is no argument of mobile-archive and must be refused", a.target)
 		}
 		if len(originAllowanceProblems(defs, dark, a)) == 0 {
 			t.Errorf("%s: a recipe that no longer passes the origin must be refused", a.target)
