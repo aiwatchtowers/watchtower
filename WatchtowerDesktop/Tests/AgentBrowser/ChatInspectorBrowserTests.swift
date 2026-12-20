@@ -150,7 +150,10 @@ final class ChatInspectorBrowserTests: XCTestCase {
         try await browser.open(html: "One")
         await eventually("the browser is in front") { chat.inspectorMode == .browser }
         for exit in [{ chat.closeInspector() }, { chat.select(conversationID: other) }, { chat.showLanding() }] {
+            // closeInspector() closed the browser on the first round: open it again so every exit leaves it in front.
+            chat.browserPanel?.open()
             chat.showInspector(.browser)
+            XCTAssertEqual(chat.inspectorMode, .browser)
             exit()
             XCTAssertNil(chat.artifactPanel)
             if chat.conversationID != id || chat.isOnLanding { chat.select(conversationID: id) }
