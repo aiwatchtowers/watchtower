@@ -280,6 +280,22 @@ final class ChatFeedOnePathTests: HostedFeedTestCase {
         }
     }
 
+    /// The reader takes the feed back in the middle of the jump and ends where they began: that is their place.
+    func testAJumpTheReaderTookBackIsNotMadeAgain() throws {
+        setScreenReader(true)
+        defer { setScreenReader(false) }
+        let feed = try open(messages: Self.messages(1...60))
+        scroll(feed, up: 600)
+        let start = feed.fromEnd
+        let button = try XCTUnwrap(try jumpButton(in: feed))
+        XCTAssertEqual(button.accessibilityPerformPress?(), true)
+        step(feed, up: -200)
+        step(feed, up: start - feed.fromEnd)
+        XCTAssertEqual(feed.fromEnd, start, accuracy: 1)
+        for _ in 0..<4 { settle() }
+        XCTAssertEqual(feed.fromEnd, start, accuracy: 1, "not led to the end")
+    }
+
     // MARK: - The host's jump to the end
 
     func testAJumpOfTheHostGoesToTheEndAndFollows() throws {

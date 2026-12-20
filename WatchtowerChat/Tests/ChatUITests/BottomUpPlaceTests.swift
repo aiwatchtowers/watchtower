@@ -268,6 +268,17 @@ final class BottomUpPlaceTests: XCTestCase {
         }
     }
 
+    /// The reader who took the feed back where the jump began is not led to the end: the jump did move.
+    func testAnAnimatedJumpTakenBackIsNotAskedForAgain() {
+        let (place, _) = open()
+        var asked = 0
+        place.willJump(toEnd: true, lasting: 0.05) { asked += 1 }
+        for y in [300.0, 480] { place.scroll?.contentView.scroll(to: NSPoint(x: 0, y: y)) }
+        turn(0.15)
+        XCTAssertEqual(asked, 0)
+        XCTAssertEqual(place.offset, 480)
+    }
+
     /// A second jump is not cut short by the first one's end.
     func testALaterJumpOutlastsTheFirst() {
         let (place, _) = open()
