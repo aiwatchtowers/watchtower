@@ -553,6 +553,13 @@ final class ChatViewModel {
         composerFocusRequest = UUID()
     }
 
+    /// `prefill` joins the draft from outside the chat (a hint's Discuss); text the owner typed is kept. An open helper
+    /// closes, so the composer that holds the draft is on screen.
+    func prefillComposer(_ prefill: String) {
+        composer.draft = HelpChatPrefill.merge(draft: composer.draft, prefill: prefill)
+        requestComposerFocus()
+    }
+
     /// "Ask about this" on a selected passage: it joins the next message's quotes.
     func addQuote(_ quote: String) {
         composer.addQuote(quote)
