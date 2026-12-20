@@ -141,18 +141,22 @@ func (a actor) approve(ctx context.Context, reg *tools.Registry, id int64, hub b
 	}
 	var ok bool
 	var ruleNote string
+	patch, err := reg.OwnerPatch(id, a.req.Params.Patch)
+	if err != nil {
+		return api.ActResult{}, err
+	}
 	if a.req.Params.Always {
 		// Allow always (#2595): the rule lands with the approval; one that
 		// cannot be saved still allows the call once, its error on the row
 		// (Approval.RuleError).
 		var ruleErr error
-		ok, ruleErr, err = reg.ApproveSeenAlways(ctx, id, a.req.Params.Patch, a.req.Params.ArgsSHA256)
+		ok, ruleErr, err = reg.ApproveSeenAlways(ctx, id, patch, a.req.Params.ArgsSHA256)
 		if ruleErr != nil {
 			log.Printf("inbox: action %d allowed once, its rule not saved: %v", id, ruleErr)
 			ruleNote = ruleNotSavedNote(ruleErr)
 		}
 	} else {
-		ok, err = reg.ApproveSeen(ctx, id, a.req.Params.Patch, a.req.Params.ArgsSHA256)
+		ok, err = reg.ApproveSeen(ctx, id, patch, a.req.Params.ArgsSHA256)
 	}
 	var v *tools.ValidationError
 	switch {

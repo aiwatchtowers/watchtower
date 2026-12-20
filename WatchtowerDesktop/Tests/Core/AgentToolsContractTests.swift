@@ -1,3 +1,4 @@
+import ChatWire
 import XCTest
 import GRDB
 @testable import WatchtowerCore
@@ -63,6 +64,17 @@ final class AgentToolsContractTests: XCTestCase {
             .appendingPathComponent("internal/chat/testdata/actions_contract_\(surface).txt")
         let raw = try String(contentsOf: path, encoding: .utf8)
         return raw.hasSuffix("\n") ? String(raw.dropLast()) : raw
+    }
+
+    /// The Swift twin of Go's `TestActionsContractPin_BrowserCardsAreNotProposable` (#3215): Watchtower files the agent
+    /// browser's cards itself, so no chat's contract names them to the model.
+    func testContractPinBrowserCardsAreNotProposable() {
+        for tool in [BrowserCardProposal.grantTool, BrowserCardProposal.signinTool] {
+            for surface in [AgentSurface.main, .target, .automationEditor] {
+                XCTAssertFalse(AgentToolsContract.promptBlock(surface: surface).contains(tool))
+            }
+            XCTAssertNotNil(ActionToolCatalog.info(for: tool), "its card has a title")
+        }
     }
 
     func testPromptBlocksMatchTheGoFixturesByteForByte() throws {

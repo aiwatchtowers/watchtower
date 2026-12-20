@@ -159,6 +159,19 @@ public enum ActionToolCatalog {
             destination: "Slack",
             alwaysAsks: true
         ),
+        // The agent browser's cards (#3215): filed by Watchtower, answered on their own card.
+        BrowserCardProposal.grantTool: ReactionToolInfo(
+            title: "Open sites in the agent's browser",
+            summary: "Lets the agent open the named sites in its own browser",
+            destination: "Browser",
+            alwaysAsks: true
+        ),
+        BrowserCardProposal.signinTool: ReactionToolInfo(
+            title: "Sign in in the agent's browser",
+            summary: "Waits for you to sign in to a site in the browser panel",
+            destination: "Browser",
+            alwaysAsks: true
+        ),
         // The inbox Tune chat only (FOLDER-02) — local but AlwaysAsk: a
         // route is written only after the owner's Approve.
         "propose_inbox_route": ReactionToolInfo(

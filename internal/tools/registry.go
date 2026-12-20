@@ -380,6 +380,14 @@ type Tool struct {
 	// ExpireSessionCall (each bound to the row's session token), and
 	// ExpireSessionCalls fails what a dead session left behind.
 	AppliedBySession bool
+	// OwnerCard marks a card Watchtower files itself for the owner
+	// (browser_grant, browser_signin): never listed and refused by Propose,
+	// so no model files one; the owner's approve and reject run as usual.
+	OwnerCard bool
+	// WaitsForOwner marks a tool whose call blocks until the owner answers
+	// (browser_request): mcp.Server.ServeStdio ends such a call as soon as its
+	// client leaves, while every other call runs to its end.
+	WaitsForOwner bool
 
 	// resolved is InputSchema prepared for validation. Unexported: a tool
 	// author declares the schema, the registry prepares it once in Register
@@ -578,13 +586,13 @@ func (r *Registry) Get(name string) (*Tool, bool) {
 }
 
 // List returns the tools visible on surface, in registration order. An
-// AppliedBySession tool is never listed: no MCP server or tool loop offers it
-// to a model on any surface.
+// AppliedBySession or OwnerCard tool is never listed: no MCP server or tool
+// loop offers it to a model on any surface.
 func (r *Registry) List(surface string) []*Tool {
 	var out []*Tool
 	for _, name := range r.order {
 		t := r.tools[name]
-		if visibleOn(t, surface) && !t.AppliedBySession {
+		if visibleOn(t, surface) && !t.AppliedBySession && !t.OwnerCard {
 			out = append(out, t)
 		}
 	}
@@ -811,7 +819,7 @@ func (r *Registry) propose(ctx context.Context, name string, args json.RawMessag
 	if session && !t.AppliedBySession {
 		return Receipt{}, fmt.Errorf("%s is not a session-applied tool", t.Name)
 	}
-	if !session && t.AppliedBySession {
+	if t.OwnerCard || !session && t.AppliedBySession {
 		// Worded like any tool the surface does not offer: the model was
 		// never shown this one.
 		return Receipt{}, &ValidationError{Msg: fmt.Sprintf("%s is not available on the %s surface", t.Name, b.Surface)}

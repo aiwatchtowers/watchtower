@@ -80,6 +80,10 @@ public enum ActionSummaryLines {
             if let l = action.argString("labels"), !l.isEmpty { lines.append("Labels: \(l)") }
             if let p = action.argString("priority"), !p.isEmpty { lines.append("Priority: \(p)") }
             return lines
+        case BrowserCardProposal.grantTool, BrowserCardProposal.signinTool:
+            guard let browser = BrowserCardProposal(action: action) else { return [] }
+            let reason = action.tool == BrowserCardProposal.grantTool ? browser.reason : ""
+            return [browser.hosts.joined(separator: ", ")] + (reason.isEmpty ? [] : ["“\(reason)”"])
         default:
             // The Confluence edit first: its args carry the whole new page
             // storage, and every other branch would decode them per render.

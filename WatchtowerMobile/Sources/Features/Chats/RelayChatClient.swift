@@ -525,7 +525,7 @@ final class RelayChatClient: ChatClient {
         defer { answering.remove(action.id) }
         let fingerprint = Self.fingerprint(status: action.status, error: action.error, dismissedAt: action.dismissedAt)
         let params = ChatActionAnswerParams(actionID: action.id, decision: Self.wire(decision), argsSHA256: digest,
-                                            always: decision == .approveAlways ? true : nil)
+                                            always: decision == .approveAlways ? true : nil, answer: Self.browserAnswer(decision))
         switch await sender.request(params) {
         case .applied:
             break
@@ -542,7 +542,12 @@ final class RelayChatClient: ChatClient {
     /// takes them.
     static func mayAnswer(_ action: ChatAgentAction, _ decision: ChatApprovalDecision, retryDismiss: Bool) -> Bool {
         switch decision {
-        case .approve: action.isPending && action.approveDigest != nil
+        // A browser card never goes as a plain approve: its answer carries the owner's option (#3215).
+        case .approve: action.isPending && action.approveDigest != nil && !action.isBrowserCard
+        // The phone answers a grant card it can read; a sign-in is done on the Mac.
+        case .answer:
+            action.tool == BrowserCardProposal.grantTool && action.isPending && action.approveDigest != nil
+                && BrowserCardProposal(action: action) != nil
         // Only where the card offers a rule: a built-in call whose args reached this phone readable.
         case .approveAlways:
             action.isPending && action.approveDigest != nil && BuiltinCallProposal(action: action)?.alwaysLabel != nil
@@ -552,9 +557,14 @@ final class RelayChatClient: ChatClient {
         }
     }
 
+    /// The option and sites of a browser card's answer; nil (no key on the wire) for every other decision.
+    private static func browserAnswer(_ decision: ChatApprovalDecision) -> BrowserCardAnswer? {
+        if case .answer(let answer) = decision { answer } else { nil }
+    }
+
     static func wire(_ decision: ChatApprovalDecision) -> ChatActionDecision {
         switch decision {
-        case .approve, .approveAlways: .approve
+        case .approve, .approveAlways, .answer: .approve
         case .reject: .reject
         case .retry: .retry
         case .dismiss: .dismiss

@@ -8,13 +8,16 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
+	"watchtower/internal/agentbrowser"
 	"watchtower/internal/agentkind"
 	"watchtower/internal/automations"
 	"watchtower/internal/chat"
@@ -76,13 +79,6 @@ func mcpPreRun(cmd *cobra.Command, args []string) error {
 		// schema hook either.
 		return checkMCPConnectFlags(cmd)
 	}
-	if mcpFlagBrowser {
-		// Before the schema hook: a refused flag set never opens or
-		// migrates the database.
-		if err := checkMCPBrowserCmd(cmd); err != nil {
-			return err
-		}
-	}
 	return ensureSchemaFormat(cmd, args)
 }
 
@@ -141,8 +137,12 @@ var (
 	// no context names (the "New automation" chat's), the hint of
 	// tools.ResolveChatWorkbench.
 	mcpFlagChatWorkbench int64
-	mcpFlagWorkbench     int64
-	mcpFlagAgent         string
+	// mcpFlagChatBrowser is `--chat-browser`: the chat is the big one and
+	// Claude's, which has the shell `watchtower browser` runs in
+	// (claudeSessionOptions). Any other chat is not offered the tool.
+	mcpFlagChatBrowser bool
+	mcpFlagWorkbench   int64
+	mcpFlagAgent       string
 	// mcpFlagAutomationRun / mcpFlagAutomationTools bind `--chat --surface
 	// automation` to one automation run's agent() call and the tools it asked
 	// for (mcpAutomationOptions).
@@ -168,12 +168,12 @@ func init() {
 	mcpCmd.Flags().StringVar(&mcpFlagContextID, "context-id", "", "chat context id for --chat")
 	mcpCmd.Flags().Int64Var(&mcpFlagChatProject, "chat-project", 0, "chat project for --chat: search_knowledge prefers its pinned sources")
 	mcpCmd.Flags().Int64Var(&mcpFlagChatWorkbench, chatWorkbenchFlag, 0, "workbench for --chat when the chat's context names none (the New automation chat's): its workbench tools act there")
+	mcpCmd.Flags().BoolVar(&mcpFlagChatBrowser, "chat-browser", false, "offer browser_request to --chat's big chat: --surface main without --context-type (a Claude chat)")
 	mcpCmd.Flags().Int64Var(&mcpFlagAutomationRun, "automation-run", 0, "--surface automation: the running automation run whose agent() child this server serves")
 	mcpCmd.Flags().StringVar(&mcpFlagAutomationReadyFile, "automation-ready-file", "", "--surface automation: a file created once the server accepted the run's binding and serves")
 	mcpCmd.Flags().StringSliceVar(&mcpFlagAutomationTools, "automation-tools", nil, "--surface automation: the tools the agent() call asked for (comma-separated)")
 	mcpCmd.Flags().StringVar(&mcpFlagAgent, "agent", "", "workbench mode: the coding agent of the session ("+agentkind.Choices("|")+"); labels its comments when no terminal session names it")
 	mcpCmd.Flags().StringVar(&mcpFlagConnect, "connect", "", "connect assistant mode: only the connect tools of this service's playbooks, forwarded to the Watchtower app's connect run (never for external clients)")
-	mcpCmd.Flags().BoolVar(&mcpFlagBrowser, "browser", false, "agent browser mode: only the browser tools, for the terminal session it runs in (its workbench comes from that session; registered by 'watchtower browser enable')")
 	mcpCmd.Flags().Int64Var(&mcpFlagWorkbench, workbenchFlag, 0, "workbench mode: bind to workbench N and apply its workbench tools directly (installed by 'integrate claude-code --workbench N')")
 }
 
@@ -240,6 +240,9 @@ func checkMCPModeFlags() error {
 	if mcpFlagChatWorkbench != 0 && !mcpFlagChat {
 		return errors.New("--" + chatWorkbenchFlag + " requires --chat")
 	}
+	if mcpFlagChatBrowser && !mcpFlagChat {
+		return errors.New("--chat-browser requires --chat")
+	}
 	if err := checkChatWorkbenchFlag(mcpFlagChatWorkbench); err != nil {
 		return err
 	}
@@ -281,7 +284,8 @@ func mcpChatOptions(cfg *config.Config, database *db.DB, turn string, turnFunc f
 	if err != nil {
 		return nil, err
 	}
-	return []internalmcp.ServerOption{internalmcp.WithRegistry(buildToolRegistry(cfg, database), binding)}, nil
+	browser := mcpFlagChatBrowser && agentbrowser.BigChat(binding.Surface, binding.ContextType)
+	return []internalmcp.ServerOption{internalmcp.WithRegistry(buildToolRegistryFor(cfg, database, browser), binding)}, nil
 }
 
 // checkedChatBinding is the chat binding the flags name, checked against the
@@ -701,18 +705,6 @@ func runMCP(cmd *cobra.Command, args []string) error {
 	}
 	defer database.Close()
 
-	if mcpFlagBrowser {
-		// The browser server writes audit rows and grant rows; it is closed
-		// inside serveMCPBrowser, before the deferred database.Close.
-		if err := database.SetBusyTimeout(ownerWriteBusyTimeout); err != nil {
-			return err
-		}
-		// The session is trusted only for the folder the server runs in;
-		// an unreadable cwd is none.
-		cwd, _ := os.Getwd()
-		return serveMCPBrowser(cmd.Context(), database, os.Getenv, cwd, os.Stdin, stdoutCloser{os.Stdout}, mcpStderr)
-	}
-
 	opts := []internalmcp.ServerOption{
 		internalmcp.WithSkillsDir(skills.Dir(cfg.WorkspaceDir())),
 		// One read budget per agent session (READ-01): chat and automation
@@ -740,7 +732,17 @@ func runMCP(cmd *cobra.Command, args []string) error {
 	if err := writeAutomationReadyFile(); err != nil {
 		return err
 	}
-	return srv.ServeStdio(cmd.Context())
+	// Told to stop (chat.stopProc's SIGTERM, Claude Code's SIGINT and then
+	// SIGTERM), the server ends the calls that wait for the owner, which
+	// withdraw their card, and gives the others a few seconds. A second signal changes
+	// nothing, so it cannot cut that off; only SIGKILL does.
+	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	err = srv.ServeStdio(ctx)
+	if ctx.Err() != nil && cmd.Context().Err() == nil {
+		return nil // stopped as asked
+	}
+	return err
 }
 
 // writeAutomationReadyFile writes --automation-ready-file, when given, once

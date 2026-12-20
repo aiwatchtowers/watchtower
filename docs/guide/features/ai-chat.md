@@ -1,6 +1,6 @@
 # Chats
 
-The **Chats** tab is the assistant you talk to about your work: it searches what Watchtower has synced, keeps long conversations organized, takes files, and returns documents. It can also propose changes, but only [you approve them](ai-chat-actions.md).
+The **Chats** tab is the assistant you talk to about your work: it searches what Watchtower has synced, keeps long conversations organized, takes files, and returns documents. It can propose changes, but only [you approve them](ai-chat-actions.md).
 
 ## Why use it
 
@@ -65,9 +65,9 @@ since: 0.24.0
 action: chat:How do I make an automation that runs every Monday?
 -->
 
-**Where answers come from.** The assistant searches everything Watchtower synced and indexed (Slack, mail, Jira with comments, calendar, transcripts and recaps, digests, decisions, ideas). That search follows the Knowledge search feature switch. Each answer folds its steps into "Worked for 12s · 4 steps"; a line below it opens the **Sources** panel.
+**Where answers come from.** The assistant searches what Watchtower synced and indexed (Slack, mail, Jira with comments, calendar, transcripts and recaps, digests, decisions, ideas). That search follows the Knowledge search feature switch. Each answer folds its steps into "Worked for 12s · 4 steps"; a line below it opens the **Sources** panel.
 
-**The web.** On Claude and Codex the assistant can search the public web and lists each page under **Web** in **Sources**. Your private data never goes into a search, and a link you give is never fetched; Codex's search index can miss a very recent page. Ollama has no web search. Web addresses in answers are links.
+**The web.** On Claude and Codex the assistant can search the public web and lists each page under **Web** in **Sources**. Your private data never goes into a search, and a link you give is never fetched; Codex's search index can miss a recent page. Ollama has no web search. Web addresses in answers are links.
 
 **Providers.** Choose **Preferred + reserve · Auto** or **Only** a provider. See [limits, pins and recovery](../concepts/ai-providers-and-cost.md#a-reserve-provider-for-quota-limits).
 
@@ -79,9 +79,9 @@ action: chat:How do I make an automation that runs every Monday?
 
 **Other assistant chats.** The same chat appears in a target's **Assistant** tab, a track, idea, decision, recording or automation, and the setup assistant in Settings, without attachments, @-mentions or branches. All but the setup assistant act through proposals; on Codex, one that reads a folder only reads. At most three replies across all of them run at once; a fourth shows **Queued**.
 
-**Questions about Watchtower itself.** The assistant searches this guide and links the section it used. An answer can also link a screen shown in your sidebar, such as **Inbox**; the link opens that tab.
+**Questions about Watchtower itself.** The assistant searches this guide and links the section it used. An answer can link a screen shown in your sidebar, such as **Inbox**; the link opens that tab.
 
-Messages sent from the ⌘/ panel also tell the assistant your tab and item; that note is never stored.
+Messages sent from the ⌘/ panel tell the assistant your tab and item; that note is never stored.
 
 ## Using it
 <!-- learn
@@ -234,5 +234,6 @@ Provider not signed in? See [The Claude or Codex tool is not found or not signed
 - [Chat projects](ai-chat-projects.md)
 - [Memory](memory.md)
 - [Quick Connections](quick-connections.md)
+- [Agent browser](workbench/agent-browser.md): browse sites you allow
 
 For developers: [docs/features/chat-redesign.md](../../features/chat-redesign.md), [docs/features/embedded-chat.md](../../features/embedded-chat.md)

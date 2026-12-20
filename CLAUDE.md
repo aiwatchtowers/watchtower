@@ -100,7 +100,7 @@ Per-feature notes — architecture, contracts, dual paths, v1 limits — live in
 - Chats with workbench parity (tools, built-ins behind a card, own folder under a file sandbox) — `chat-workbench-parity.md`
 - Session decisions journal — `session-decisions.md`
 - Agent bus — directory, channels, claims and wakes between a workbench's sessions — `agent-bus.md`
-- Agent browser — an isolated Chrome for workbench agents behind an owner grant — `agent-browser.md`
+- Agent browser — a WebKit browser inside the Mac app for workbench sessions and the main chat, behind an owner grant — `agent-browser.md`
 - Always-on hub — `always-on-hub.md`
 
 ---

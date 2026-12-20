@@ -324,9 +324,9 @@ VALUES (?, 0, ?, 'tool', ?, 1, ?)`, helper, key, waiting, ended)
 	}
 }
 
-// TestMigration00247_UpDownRoundTrip: both helper tables come with Up, go
+// TestMigration00249_UpDownRoundTrip: both helper tables come with Up, go
 // with Down (also with rows in them) and come back.
-func TestMigration00247_UpDownRoundTrip(t *testing.T) {
+func TestMigration00249_UpDownRoundTrip(t *testing.T) {
 	d := openTestDB(t)
 	tables := func() (n int) {
 		require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name LIKE 'chat_turn_helper%'`).Scan(&n))
@@ -338,7 +338,7 @@ func TestMigration00247_UpDownRoundTrip(t *testing.T) {
 INSERT INTO chat_turn_helpers (id, message_id, seq, tool_id, started_at) VALUES (3, 7, 0, 'h1', 1);
 INSERT INTO chat_turn_helper_events (helper_id, seq, event_key, kind, started_at) VALUES (3, 0, 'k', 'text', 1);`, conv)
 	require.NoError(t, err)
-	require.NoError(t, gooseDownTo(d.DB, "migrations", 246))
+	require.NoError(t, gooseDownTo(d.DB, "migrations", 248))
 	require.Zero(t, tables())
 	require.NoError(t, gooseUp(d.DB, "migrations"))
 	require.Equal(t, 2, tables())

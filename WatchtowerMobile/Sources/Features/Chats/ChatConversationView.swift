@@ -279,6 +279,7 @@ struct ChatConversationView: View {
             decide: { action, answer in
                 switch answer {
                 case .approve(nil): Task { await client.decide(action, .approve, permissions: permissions) }
+                case .answer(let browser): Task { await client.decide(action, .answer(browser), permissions: permissions) }
                 case .reject: Task { await client.decide(action, .reject, permissions: permissions, retryDismiss: retryDismiss) }
                 // The relay answer carries no patch: an edited approve is never sent as a plain one.
                 case .approve(_?): break
@@ -294,6 +295,7 @@ struct ChatConversationView: View {
         )
         // Reject on a failed row only to a hub that takes Retry and Dismiss (`chat_actions`) — an older one never asked.
         services.rejectsFailures = retryDismiss
+        services.answersBrowserGrant = true
         return services
     }
 
