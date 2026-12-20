@@ -8,7 +8,7 @@ This version is for the first App Store release **with Relay and its subscriptio
 
 - A Release archive with the production relay origin (#3348): today Release forces `WATCHTOWER_RELAY_ORIGIN` empty, so `make mobile-archive` has no Relay, no paywall and no chat. Test the sandbox purchase on that archive, not on the staging TestFlight build.
 - Account deletion in the app (#3349), for guideline 5.1.1(v): Relay gives the phone an account id, and the purchase screen gets one before StoreKit opens.
-- The reviewer reaches the paywall: "Try the Demo" builds no Relay account center, so the demo shows no Relay card. Check that a fresh install of the production archive shows Apps → Towers → Relay without a linked Mac; if it does not, the demo needs the card.
+- The reviewer reaches the paywall: "Try the Demo" builds no Relay account center today, so the demo shows no Relay card. #3353 (the reviewer demo) opens the paywall from the demo; the App Review notes then name that path.
 
 What the release contains, as the texts below describe it:
 
