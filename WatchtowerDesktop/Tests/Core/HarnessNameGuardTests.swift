@@ -71,9 +71,9 @@ final class HarnessNameGuardTests: XCTestCase {
     /// missing or no ref gives a merge base other than HEAD that holds the
     /// baseline — the case until this file first reaches a base branch.
     func testHARNESS03BaselineNoWiderThanBase() throws {
-        guard let head = Self.runGit(["rev-parse", "HEAD"]) else { throw XCTSkip("no git or no HEAD") }
+        guard let head = try Self.runGit(["rev-parse", "HEAD"]) else { throw XCTSkip("no git or no HEAD") }
         let explicit = ProcessInfo.processInfo.environment["WATCHTOWER_HARNESS_GUARD_BASE"] ?? ""
-        let found = Self.guardBase(git: Self.runGit, head: head, explicit: explicit)
+        let found = try Self.guardBase(git: Self.runGit, head: head, explicit: explicit)
         guard !found.ref.isEmpty else { throw XCTSkip(found.why) }
         let base = Self.parseBaseline(found.raw, name: "\(found.rev):\(Self.baselinePath)")
         let cur = try Self.readBaseline()
@@ -249,13 +249,18 @@ final class HarnessNameGuardTests: XCTestCase {
         // The line shapes of the three production files that carry a regex,
         // as self-contained fixtures.
         let line = "let longest = text.matches(of: #/`+/#).map { $0.output.count }.max() ?? 0"
-        for source in [line, line + "\nlet x = \"claude\"", "    " + line + " // tail"] {
+        func tokens(_ source: String) -> [Token] {
             var lexer = SwiftTokens(source)
-            var tokens: [Token] = []
-            while let token = lexer.next() { tokens.append(token) }
-            let want = ["let", "longest", "text", "matches", "of", "map", "output", "count", "max"]
-            XCTAssertEqual(Array(tokens.prefix(want.count)), want.map { .identifier($0) }, source)
+            var out: [Token] = []
+            while let token = lexer.next() { out.append(token) }
+            return out
         }
+        let want: [Token] = ["let", "longest", "text", "matches", "of", "map", "output", "count", "max"]
+            .map { .identifier($0) }
+        let tail = "let x = \"claude\""
+        XCTAssertEqual(tokens(line), want)
+        XCTAssertEqual(tokens(line + "\n" + tail), want + tokens(tail))
+        XCTAssertEqual(tokens("    " + line + " // tail"), want)
         let after = Self.hits(in: line + "\nlet x = \"claude\"", file: "X.swift", names: Self.names())
         XCTAssertEqual(after, [#"X.swift | literal "claude""#: 1])
     }
@@ -343,6 +348,15 @@ final class HarnessNameGuardTests: XCTestCase {
                 XCTAssertEqual(got.raw, "baseline", tc.name)
             }
         }
+        // Output git cannot decode stops base selection: no next ref, no skip.
+        var tried: [String] = []
+        let broken: ([String]) throws -> String? = { args in
+            tried.append(args[2 < args.count ? 2 : 1])
+            if args.first == "show" { throw GitOutputError(args: args) }
+            return "a"
+        }
+        XCTAssertThrowsError(try Self.guardBase(git: broken, head: head, explicit: ""))
+        XCTAssertEqual(tried.count, 2, "base selection went past the undecodable output: \(tried)")
     }
 
     /// Only the listed generated files are out of the scan, and each one
@@ -838,11 +852,11 @@ final class HarnessNameGuardTests: XCTestCase {
     /// whose merge base differs from HEAD and holds the baseline wins. With
     /// none, `ref` is empty and `why` says what each ref lacked.
     static func guardBase(
-        git: ([String]) -> String?, head: String, explicit: String
-    ) -> (ref: String, rev: String, raw: String, why: String) {
+        git: ([String]) throws -> String?, head: String, explicit: String
+    ) rethrows -> (ref: String, rev: String, raw: String, why: String) {
         var reasons: [String] = []
         for ref in explicit.isEmpty ? guardBaseRefs : [explicit] {
-            guard let rev = git(["merge-base", "HEAD", ref]) else {
+            guard let rev = try git(["merge-base", "HEAD", ref]) else {
                 reasons.append("\(ref): no merge base")
                 continue
             }
@@ -850,7 +864,7 @@ final class HarnessNameGuardTests: XCTestCase {
                 reasons.append("\(ref): the merge base is HEAD itself")
                 continue
             }
-            guard let raw = git(["show", "\(rev):\(baselinePath)"]) else {
+            guard let raw = try git(["show", "\(rev):\(baselinePath)"]) else {
                 reasons.append("\(ref): merge base \(rev) has no \(baselinePath)")
                 continue
             }
@@ -875,8 +889,10 @@ final class HarnessNameGuardTests: XCTestCase {
     }
 
     /// `git <args>` in the repository root, its trimmed output, or nil
-    /// when git is missing or fails.
-    static func runGit(_ args: [String]) -> String? {
+    /// when git is missing or fails. Throws when git succeeds but prints
+    /// bytes that are not UTF-8, so base selection stops there instead of
+    /// taking it for a missing blob.
+    static func runGit(_ args: [String]) throws -> String? {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
         process.arguments = ["git"] + args
@@ -890,9 +906,14 @@ final class HarnessNameGuardTests: XCTestCase {
         switch decodeGitOutput(status: process.terminationStatus, data: data) {
         case .text(let text): return text
         case .missing: return nil
-        case .invalidUTF8:
-            XCTFail("git \(args.joined(separator: " ")) printed bytes that are not UTF-8: the guard cannot read it")
-            return nil
+        case .invalidUTF8: throw GitOutputError(args: args)
+        }
+    }
+
+    struct GitOutputError: Error, CustomStringConvertible {
+        let args: [String]
+        var description: String {
+            "git \(args.joined(separator: " ")) printed bytes that are not UTF-8: the guard cannot read it"
         }
     }
 
