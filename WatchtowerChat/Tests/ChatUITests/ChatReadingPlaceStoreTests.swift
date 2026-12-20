@@ -146,4 +146,45 @@ final class ChatReadingPlaceStoreTests: XCTestCase {
         XCTAssertNotNil(defaults.data(forKey: ChatReadingPlaceStore.defaultsKey(scope: "a")))
         XCTAssertNotNil(defaults.data(forKey: ChatReadingPlaceStore.defaultsKey(scope: "b")))
     }
+
+    func testARecordWithANonFiniteDistanceIsDropped() {
+        let store = makeStore()
+        store.keep(record("good"), for: "chat:1")
+        var bad = record("bad")
+        bad.hidden = .nan
+        store.keep(bad, for: "chat:1")
+        bad.hidden = .infinity
+        store.keep(bad, for: "chat:2")
+        store.keep(record("other"), for: "chat:3")
+        store.flush()
+        let second = makeStore()
+        XCTAssertEqual(second.record(for: "chat:1")?.item, "good")
+        XCTAssertNil(second.record(for: "chat:2"))
+        XCTAssertEqual(second.record(for: "chat:3")?.item, "other")
+    }
+
+    func testANegativeDistanceIsClampedToZero() {
+        let store = makeStore()
+        var negative = record()
+        negative.hidden = -4
+        store.keep(negative, for: "chat:1")
+        XCTAssertEqual(store.record(for: "chat:1")?.hidden, 0)
+    }
+
+    func testClosingTwiceLeavesASuccessorsRecords() {
+        let stores = ChatReadingPlaceStores(defaults: defaults, schedule: clock.schedule)
+        let old = stores.store(scope: scope)
+        stores.remove(scope: scope)
+        let next = stores.store(scope: scope)
+        next.keep(record("y"), for: "chat:1")
+        next.flush()
+        old.close()
+        XCTAssertEqual(makeStore().record(for: "chat:1")?.item, "y")
+    }
+
+    func testRemovingAnUnknownScopeClearsItsKey() {
+        defaults.set(Data([1]), forKey: key)
+        ChatReadingPlaceStores(defaults: defaults, schedule: clock.schedule).remove(scope: scope)
+        XCTAssertNil(defaults.object(forKey: key))
+    }
 }

@@ -27,9 +27,11 @@ public typealias ChatPlaceSchedule = @MainActor (TimeInterval, @escaping @MainAc
 public enum ChatPlaceTimer {
     /// On the main run loop.
     public static let main: ChatPlaceSchedule = { seconds, work in
-        let timer = Timer.scheduledTimer(withTimeInterval: seconds, repeats: false) { _ in
+        // Common modes, so a menu or a tracked list does not hold the write back.
+        let timer = Timer(timeInterval: seconds, repeats: false) { _ in
             MainActor.assumeIsolated { work() }
         }
+        RunLoop.main.add(timer, forMode: .common)
         return { timer.invalidate() }
     }
 }
@@ -64,6 +66,10 @@ public final class ChatReadingPlaceStore {
 
     public func keep(_ record: ChatReadingPlaceRecord, for key: String) {
         guard !closed else { return }
+        // A non-finite distance cannot be encoded, and one such record would stop every later write.
+        guard record.hidden.isFinite else { return }
+        var record = record
+        record.hidden = max(0, record.hidden)
         records[key] = record
         if records.count > Self.limit,
            let oldest = records.min(by: { $0.value.savedAt < $1.value.savedAt })?.key {
@@ -80,12 +86,15 @@ public final class ChatReadingPlaceStore {
         cancelWrite?()
         cancelWrite = nil
         guard dirty, !closed else { return }
+        guard let data = try? JSONEncoder().encode(records) else { return }
         dirty = false
-        if let data = try? JSONEncoder().encode(records) { defaults.set(data, forKey: key) }
+        defaults.set(data, forKey: key)
     }
 
     /// Drops the records, cancels the write, removes the defaults key and refuses later writes.
     public func close() {
+        // A second close must not wipe what a successor store of the same scope has written.
+        guard !closed else { return }
         closed = true
         cancelWrite?()
         cancelWrite = nil
@@ -121,9 +130,11 @@ public final class ChatReadingPlaceStores {
 
     /// Closes the scope's store; the next `store(scope:)` is new and empty.
     public func remove(scope: String) {
-        let store = stores.removeValue(forKey: scope) ?? ChatReadingPlaceStore(
-            defaults: defaults, scope: scope, schedule: schedule)
-        store.close()
+        if let store = stores.removeValue(forKey: scope) {
+            store.close()
+        } else {
+            defaults.removeObject(forKey: ChatReadingPlaceStore.defaultsKey(scope: scope))
+        }
     }
 
     /// "Remove everything": every store is closed, and so are the ones made later.
