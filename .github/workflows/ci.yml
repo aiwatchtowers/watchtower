@@ -772,7 +772,7 @@ jobs:
     # A hang must fail the job, not run to GitHub's 6 h default (seen
     # 2026-10-02: a pool-starved test run sat 45+ min). In the cloud it takes
     # 23-39 min (a cold Build alone 20); with the steps' own caps (Go cache 10
-    # + Test 25 + strict pool 10 + editor bridge 10) that is ~80 min at worst,
+    # + Test 30 + strict pool 10 + editor bridge 10) that is ~85 min at worst,
     # so 90, as in release.yml, never cuts a step short (#3235).
     timeout-minutes: 90
     # The key a main push saves its build under; prune-spm-cache keeps it.
@@ -894,13 +894,15 @@ jobs:
       # Three concurrent xctest processes (six on the Mac's 16 cores) over
       # round-robin slices of the test classes (see the script): serially the
       # suite took ~5 min (2026-10-13).
-      # The watchdog stops an over-budget lane and prints its log. GitHub's
-      # three lanes were still finishing tests at the 600s cutoff (#2737).
-      # Give them 15 minutes within the 25-minute step. Six local lanes keep 10.
+      # The watchdog stops an over-budget lane and prints its log; it must
+      # fire before the step's own timeout. GitHub's three lanes outgrew 15
+      # minutes (#2737 had them past 10): since the agent browser the tests
+      # add up to ~2530 s there, 773-959 s per lane (2026-12-20). They get 20
+      # minutes within the 30-minute step. Six local lanes keep 10.
       - name: Test
-        timeout-minutes: 25
+        timeout-minutes: 30
         env:
-          LANE_TIMEOUT: ${{ runner.environment == 'self-hosted' && '600' || '900' }}
+          LANE_TIMEOUT: ${{ runner.environment == 'self-hosted' && '600' || '1200' }}
           # SQLCipherInteropTests fail instead of skipping without Go (#603).
           WATCHTOWER_REQUIRE_GO: "1"
         run: ../scripts/swift-test-sharded.sh ${{ runner.environment == 'self-hosted' && 6 || 3 }}
