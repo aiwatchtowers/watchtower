@@ -14,7 +14,7 @@ Board target #1327. Approved direction (asks #1317–#1319): every notification 
 
 ![Mac mockup](mac-notifications.png) ([HTML](mac-notifications.html))
 
-- **Placement.** A bell item sits after Workbench in the tools group (`SidebarDestination.toolItems`).
+- **Placement.** A bell item sits last in the tools group (`SidebarDestination.toolItems`), after MCP Server. Workbench belongs to the main group, so "after Workbench" was not possible; the mockup already drew the bell last.
 - **Permission banner.** When macOS has notifications turned off for Watchtower, a banner at the top offers **Open Settings**. This is the existing banner, moved here.
 - **General card:**
   - **Pause all notifications.** Existing behaviour: it silences everything, including always-on alerts.
@@ -38,6 +38,7 @@ Board target #1327. Approved direction (asks #1317–#1319): every notification 
   - Under **Pause all notifications**, when only this Mac is paused (an old Pause carried over): "Paused on this Mac only. Turn off, then on, to pause everywhere."
   - Under **Send to iPhone**, after a notice could not be handed to the iPhone: "Some notices could not be sent to iPhone · <time>". It clears after the next notice goes through.
   - Under **Quiet hours**: "In this Mac's time."
+- **Limited by the organization** (pending ask #1325). When the company policy MobileSync = `workbench_only` is set, every non-agent kind's **iPhone** chip is disabled and its category card carries the caption "Your organization limits iPhone notifications to agent alerts." The iPhone's drill-in screens disable those switches and show the same sentence as their footer.
 - **The old Settings → Notifications page** is replaced by one line, "Notifications moved to the sidebar", with a button that opens the new item.
 
 ## iPhone: Settings → Notifications

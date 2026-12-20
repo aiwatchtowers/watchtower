@@ -19,13 +19,16 @@ Code reality forces these; each keeps the spec's decision and changes only the m
 1. **Rail position.** `SidebarDestination.toolItems` is `[.connections, .usage, .mcpServer]`; Workbench lives in `rootItems`. The bell goes **last in `toolItems`**, after MCP Server — where the approved mockup draws it.
 2. **The phone reads and writes through the hub, not by calling tower commands.** The phone has no generic tower call. It reads a new slice kind **`notification_settings`** (one record, `notification_settings-tower`, payload = the `notifications.get` result, built by the hub through `Tower.Call`) and writes through a new hub action kind **`notifications_act`** (`{command, params}`, the `watchman_act` pattern), which lists `notifications.set_route`, `notifications.set_category` and `notifications.set_settings`. `notifications.reset` is not listed (the phone has no Reset); the tower still checks the grant for a hub caller.
 3. **The Mac store refreshes on the tower watch, not on GRDB observation.** Every write goes through the daemon (another process), and GRDB's `ValueObservation` never sees a cross-process write (add-desktop-feature gotcha). `NotificationRoutesStore` reads the tables with GRDB, re-reads on each `notifications.watch` changed event and on a 60 s backstop.
-4. **`linked_phones` comes from the hub's sidecar.** The tower process has no phone table. `notify.PhoneCounter` (late-bound) is set by the hub while it runs; it reads 0 when the hub is off. The Mac's store refreshes the count with `notifications.get` on start and on its 60 s backstop.
+4. **`linked_phones` comes from the hub's sidecar.** The tower process has no phone table. `notify.PhoneCounter` (late-bound) is set by the hub while it runs; it reads 0 when the hub is off. The Mac's store refreshes the count with `notifications.get` on start and on its 60 s backstop; the count is used **for the screen caption only**. The Mac emits whenever the phone decision is `ok`, without checking `linked_phones` (deviation 12).
 5. **`Kind` gains `HubNative bool`** (true for `agent.ask`, `agent.permission`, `agent.session_stopped`, `agent.session_failed`, `agent.chat_answer`). `notifications.emit` refuses a hub-native kind and the Mac never emits one, so a hub-pushed kind is never pushed twice.
 6. **`notifications.set_settings` gains `mark_imported` (socket only)**, the import's last write of `imported_at`. A hub caller may set only `paused_mac`, `paused_phone`, `quiet_*` and `phone_mode` (the phone's "global rules"); `reminder_minutes` and `mark_imported` from the hub are refused.
 7. **Watermark by `(created_at, key)`, not rowid.** `notification_events` is pruned to 7 days, so SQLite can reuse rowids after a full prune; the hub keeps `created_at` + key in hub meta.
 8. **Under MobileSync `workbench_only`** the notice input publishes only kinds of category `agents` (others carry company data: meeting titles, briefings). The `notification_settings` slice is published under both modes. Visible to the user (pending ask #1325): under `workbench_only`, `notifications.get` reports `phone_limited_to_agents: true`. The Mac screen (Task 11) and the iPhone screen (Task 13) show the iPhone control of every non-`agents` kind disabled, with the caption "Your organization limits iPhone notifications to agent alerts."
 9. **`DeliveredAlertCleaner` removes a delivered `ntc-` notice by age** (7 days, `WorkAlertLifetime`): the replica snapshot it reads holds no alert records, and the hub publishes a notice for exactly that lifetime.
 10. **Before the import has run** (`imported_at` null), the Mac gate evaluates with the routes and pause the old `UserDefaults` keys imply (the same mapping the import writes), so the launch window before the import lands neither drops nor adds a notification.
+11. **Phone deeplinks map to the phone's tabs.** The iPhone has no Home or Automations tab, so `tab:home`, empty and unknown deeplinks open **Inbox**, its first tab, and `tab:automations` opens **Workbench**, where automation runs appear on the phone. `tab:calendar` opens Calendar and `tab:inbox` opens Inbox.
+12. **No `linked_phones` gate on emit.** The spec's "emit only while `linked_phones > 0`" kept the outbox small. `emit`'s own 7-day prune already bounds it, and the Mac's count can be up to 60 s stale after a phone links or the hub starts, which would drop notices silently. So the Mac emits whenever the phone decision is `ok`.
+13. **A held notice still reaches the phone at once.** A center that holds while the Mac is paused (`DigestWatcher`, `MeetingReminderCenter`, `UpdateService`, `PlanUsageCenter`, `AccountPurgeCenter`) keeps holding for the Mac exactly as today, so the Mac shows the backlog after the pause ends. It also emits to the phone at detection time when the phone decision is `ok`. Re-detection on each poll repeats the same `emit` key, and `INSERT OR IGNORE` makes the repeat a no-op, so the phone gets it once.
 
 ## Global Constraints
 
@@ -37,7 +40,7 @@ Code reality forces these; each keeps the spec's decision and changes only the m
 - Suppressed means dropped: an alert or notice `Resolve` refuses when it would push is never pushed later.
 - The test notification ignores every rule.
 - A phone's `set_*` needs the `permissions` grant; reads are open. Phone writes only `device: phone` and the global rules.
-- `notifications.emit` is socket-only, `INSERT OR IGNORE` on `key`, and prunes rows older than 7 days in the same transaction. The Mac emits only while `linked_phones > 0`; a failed emit is not retried, is logged as a code and sets `UserDefaults` `notifications.lastEmitFailureAt`, which a successful emit clears.
+- `notifications.emit` is socket-only, `INSERT OR IGNORE` on `key`, and prunes rows older than 7 days in the same transaction. The Mac emits whenever the phone decision is `ok` (no `linked_phones` check: the 7-day prune bounds the table); a failed emit is not retried, is logged as a code and sets `UserDefaults` `notifications.lastEmitFailureAt`, which a successful emit clears.
 - Write transactions are one short `BEGIN IMMEDIATE` (`Ctx.Write`): no network or render inside.
 - The repository is public: fixtures use `acme`, `example.com`, "colleague A". No live data.
 - UI strings are English and exact as written in this plan (from the spec and the layout).
@@ -177,7 +180,7 @@ Omitted settings fields take `DefaultSettings()`. At least 32 cases, named: `def
 **Interfaces:**
 - Consumes: Task 2 store.
 - Produces (`internal/tower/api/notifications.go`):
-  - `NotificationsGetRequest struct{}`; `NotificationsState{ Categories []NotificationCategory "categories"; Kinds []NotificationKindState "kinds"; Settings NotificationSettings "settings"; LinkedPhones int "linked_phones" }`.
+  - `NotificationsGetRequest struct{}`; `NotificationsState{ Categories []NotificationCategory "categories"; Kinds []NotificationKindState "kinds"; Settings NotificationSettings "settings"; LinkedPhones int "linked_phones"; PhoneLimitedToAgents bool "phone_limited_to_agents" }` (true under MobileSync `workbench_only`, from a late-bound `notify.PhoneScope` the hub sets; false when the hub is off). Test `TestGet_PhoneLimitedToAgentsUnderWorkbenchOnly`.
   - `NotificationCategory{ID "id", Title "title"}`; `NotificationKindState{ID, Category, Title, Caption string; MacCapable, PhoneCapable, LockedMac, HubNative, DefaultMac, DefaultPhone, Mac, Phone bool}` (snake_case tags; `Mac`/`Phone` are the effective route).
   - `NotificationSettings{PausedMac "paused_mac", PausedPhone, QuietEnabled bool; QuietStartMin, QuietEndMin int; PhoneMode string; ReminderMinutes int; ImportedAt *string "imported_at,omitempty"}`.
   - `NotificationsSetRouteRequest{WriteParams; KindID "kind_id"; Device "device"; On "on"}`, `NotificationsSetCategoryRequest{WriteParams; Category; Device; On}`, `NotificationsSetSettingsRequest{WriteParams; PausedMac, PausedPhone, QuietEnabled *bool; QuietStartMin, QuietEndMin *int; PhoneMode *string; ReminderMinutes *int; MarkImported bool "mark_imported,omitempty"}` (pointers `omitempty`), `NotificationsResetRequest{WriteParams}`, `NotificationsEmitRequest{WriteParams; Key, KindID, Title, Body, Deeplink string}`.
@@ -428,7 +431,7 @@ Input rules:
   - `static let lastEmitFailureKey = "notifications.lastEmitFailureAt"`; a throw sets it to `now()` and logs `NSLog("NotificationService: notice not sent to iPhone (%@)", code)` (code only); a success removes it.
   - Kind map (each `send*`): decision → `briefingDecision`; briefing → `briefingReady`; update → `accountUpdate`; board config → `accountBoardConfig`; typing request → `accountPhoneTyping`; target extract ready/failed → `targetsExtract`; transcript ready/failed → `meetingTranscript`; call audio → `meetingCallAudioSilent`; voices → `meetingVoicesToLabel`; workbench notice `agentAsks`/`askOpened` → `agentAsk`, `targetDone` → `agentTargetDone`, `actionAwaitsApproval` → `agentActionApproval`; session notice `needsApproval` → `agentPermission`, `failed` → `agentSessionFailed`, `stopped`/`finished` → `agentSessionStopped`; plan usage → `accountPlanLimit`; purge → `accountPurge`; automation run + summary → `automationRun`; disabled → `automationDisabled`; meeting reminder → `meetingReminder`; stop recording → `meetingStillRecording`.
   - Deeplinks: `meeting.*` → `tab:calendar`; `automation.*` → `tab:automations`; `briefing.*`, `agent.target_done`, `agent.action_approval`, `account.plan_limit`, `account.purge` → `tab:inbox`; anything else `tab:home`.
-  - Centers: each pre-check (`isPaused`, the old keys) becomes `routes.decision(kind, .mac)` plus the phone decision; a center that today **holds** while paused (`DigestWatcher`, `MeetingReminderCenter`, `UpdateService`, `PlanUsageCenter`, `AccountPurgeCenter`) holds when the Mac reason is `paused` and the phone would not deliver; a center that today **consumes** (`WorkbenchNotificationCenter`, `SessionAgentStateCenter`) keeps consuming. PROJ-11's `!isAppActive()` stays in `SessionAgentStateCenter` on top.
+  - Centers: each pre-check (`isPaused`, the old keys) becomes `routes.decision(kind, .mac)` plus the phone decision; a center that today **holds** while paused (`DigestWatcher`, `MeetingReminderCenter`, `UpdateService`, `PlanUsageCenter`, `AccountPurgeCenter`) keeps holding while the Mac reason is `paused`, exactly as today, and emits to the phone at detection when the phone decision is `ok`, with a stable key (`<kind>:<source id>`) so each poll's re-emit is ignored (deviation 13). Test `testHeldNoticeEmitsOnceAndMacShowsItAfterUnpause`; a center that today **consumes** (`WorkbenchNotificationCenter`, `SessionAgentStateCenter`) keeps consuming. PROJ-11's `!isAppActive()` stays in `SessionAgentStateCenter` on top.
   - `MeetingReminderCenter.reminderMinutes` reads `routes`' `reminder_minutes` (exposed as `NotificationRouting.reminderMinutes: Int`); `reminderMinutesKey` and `remindersEnabledKey` go.
   - Removed: `sendTrackNotification` and `sendTrackUpdateNotification` (no callers); `fnv1aHash` stays (other senders use it).
 
@@ -493,7 +496,7 @@ Input rules:
 
 **Files:**
 - Create: `WatchtowerDesktop/Sources/Views/Notifications/NotificationsView.swift`, `NotificationsKindCard.swift`, `WatchtowerDesktop/Sources/ViewModels/NotificationsViewModel.swift`, `WatchtowerDesktop/Sources/DesignKit/ToggleChip.swift` (+ its `CatalogPage` entry in `Sources/DesignKitCatalog/`), `WatchtowerDesktop/Tests/NotificationsViewModelTests.swift`, `Tests/DesignShots/DesignShotFixtures+Notifications.swift`
-- Modify: `Sources/App/SidebarDestination.swift` (`case notifications`, title "Notifications", icon `bell`, last in `toolItems`), `Sources/App/Navigation.swift`, `Sources/App/AppState.swift` (`notificationsViewModel`), `Sources/Views/Settings/NotificationSettings.swift` (one row), `Tests/DesignShots/DesignShotCatalog.swift`, `Tests/NotificationSettingsViewTests.swift`
+- Modify: `Sources/App/SidebarDestination.swift` (`case notifications`, title "Notifications", icon `bell`, last in `toolItems`; `requiredFeatures` returns nil for it, so no feature hides it, pinned by `testNotificationsDestinationHasNoFeatureGate`), `Sources/App/Navigation.swift`, `Sources/App/AppState.swift` (`notificationsViewModel`), `Sources/Views/Settings/NotificationSettings.swift` (one row), `Tests/DesignShots/DesignShotCatalog.swift`, `Tests/NotificationSettingsViewTests.swift`
 
 **Interfaces:**
 - Consumes: `notifications.get`/`set_*`/`reset` via `TowerSending.perform`; `NotificationRoutesStore` (refresh on watch); `NotificationService.lastEmitFailureKey`; `NotificationService.sendTestNotification`.
@@ -505,7 +508,7 @@ Input rules:
   - Quiet time pickers refuse equal start/end (Save disabled, caption "Pick different start and end times.").
 
 - [ ] **Step 1: Write the failing tests** (`NotificationsViewModelTests`, fake tower):
-  - `testLoadShowsSixCategories`, `testFailedSetRevertsAndShowsBanner` (fake tower throws → chip back, `writeError` = the refusal sentence), `testPauseAllSetsBoth`, `testMacOnlyPauseCaption`, `testEmitFailureCaptionFromDefaults` and `testNoCaptionAfterSuccess`, `testCategoryChipMixed`, `testLockedRowHasNoMacChip`, `testQuietEqualRefused`, `testResetCallsReset`.
+  - `testLoadShowsSixCategories`, `testFailedSetRevertsAndShowsBanner` (fake tower throws → chip back, `writeError` = the refusal sentence), `testPauseAllSetsBoth`, `testMacOnlyPauseCaption`, `testEmitFailureCaptionFromDefaults` and `testNoCaptionAfterSuccess`, `testCategoryChipMixed`, `testLockedRowHasNoMacChip`, `testQuietEqualRefused`, `testResetCallsReset`, `testWorkbenchOnlyDisablesIPhoneChipOfNonAgentKindsWithCaption` (`phone_limited_to_agents: true` → every non-`agents` iPhone chip disabled and the category card captioned "Your organization limits iPhone notifications to agent alerts."; `agents` chips stay enabled).
   - `NotificationSettingsViewTests.testOldPageIsOneRowOpeningTheRailItem`.
   - `SidebarDestination` test: `toolItems == [.connections, .usage, .mcpServer, .notifications]`.
 
@@ -513,7 +516,7 @@ Input rules:
 
 - [ ] **Step 3: Implement** the VM, the view from DesignKit (`SettingsSection`, `SettingRow`, `KitSegmentedPicker`, `ToggleChip`), the nav wiring.
 
-- [ ] **Step 4: Shots.** Add `DesignShotCatalog` entries `notifications-normal`, `notifications-permission-denied`, `notifications-emit-failure`, `notifications-mac-only-pause` on fixture state. Run `make desktop-shots DESKTOP_SHOTS=<scratch dir>` and look at every light and dark PNG against `docs/design/mockups/notifications/mac-notifications.png`.
+- [ ] **Step 4: Shots.** Add `DesignShotCatalog` entries `notifications-normal`, `notifications-permission-denied`, `notifications-emit-failure`, `notifications-mac-only-pause`, `notifications-phone-limited` on fixture state. Run `make desktop-shots DESKTOP_SHOTS=<scratch dir>` and look at every light and dark PNG against `docs/design/mockups/notifications/mac-notifications.png`.
 
 - [ ] **Step 5: Run** the Step 2 command and `make lint-diff` — Expected: PASS / clean.
 
@@ -562,13 +565,13 @@ Input rules:
 - Produces: screens per the layout — "Notifications on this iPhone" switch (bound to `DeviceSettings.workAlerts`, always editable); section "For all devices": "Pause all" (+ caption), "Quiet hours" (`HH:mm – HH:mm`, caption "In this Mac's time."), "Send to iPhone" ("When away from Mac" / "Always"), footer `sharedFooter`; section "By kind": category rows with `value`; drill-in titled with the category, header "Send to iPhone", one switch per kind, footer "Where these show on the Mac is set in Watchtower on the Mac."; inline error text under a reverted row.
 
 - [ ] **Step 1: Write the failing tests** (`NotificationsSettingsWiringTests`, demo replica + fake link):
-  - `testDeviceSwitchEditableOffline`, `testSharedRowsDisabledOfflineWithFooter`, `testSharedRowsDisabledWithoutGrantWithFooter`, `testCategoryDrillInSendsSetRoutePhone` (params `{command: "notifications.set_route", params: {kind_id, device: "phone", on}}`), `testRelabelledSwitchCopy`.
+  - `testDeviceSwitchEditableOffline`, `testSharedRowsDisabledOfflineWithFooter`, `testSharedRowsDisabledWithoutGrantWithFooter`, `testCategoryDrillInSendsSetRoutePhone` (params `{command: "notifications.set_route", params: {kind_id, device: "phone", on}}`), `testRelabelledSwitchCopy`, `testWorkbenchOnlyDisablesNonAgentSwitchesWithFooter` (non-`agents` drill-in switches disabled, footer "Your organization limits iPhone notifications to agent alerts.").
 
 - [ ] **Step 2: Run** `make mobile-test MOBILE_FILTER=NotificationsSettingsWiringTests` — Expected: FAIL.
 
 - [ ] **Step 3: Implement.** Run `make mobile-gen` if `project.yml` needs the new files listed.
 
-- [ ] **Step 4: Run** the same — Expected: PASS. Simulator shots of the three states (normal, offline, no grant) saved for the PR. `make lint-diff` clean.
+- [ ] **Step 4: Run** the same — Expected: PASS. Simulator shots of the four states (normal, offline, no grant, limited to agents) saved for the PR. `make lint-diff` clean.
 
 - [ ] **Step 5: Commit** `feat(mobile): Settings → Notifications`.
 
