@@ -61,9 +61,34 @@ public struct BottomUpScroll<Content: View>: View {
             .contentMargins(.top, insets.bottom, for: .scrollIndicators)
             .contentMargins(.bottom, insets.top, for: .scrollIndicators)
             .ignoresSafeArea(edges: .vertical)
-            .scaleEffect(y: -1)
+            .modifier(UprightBarEdge(height: insets.top))
         }
     }
+}
+
+/// Flips the scroll view, and on the iPhone backs the bar over its top with the page's colour. From iOS 26 on the
+/// system blurs a scroll view's edge under the navigation bar, but takes the flipped view's other end for that edge: the
+/// blur reached from the bar down to the composer, over the whole feed. So it is off, and the messages end at the bar.
+private struct UprightBarEdge: ViewModifier {
+    /// The top safe area's: the bar and what hangs under it.
+    let height: CGFloat
+
+    #if os(macOS)
+    func body(content: Content) -> some View { content.scaleEffect(y: -1) }
+    #else
+    func body(content: Content) -> some View {
+        withoutSystemEdge(content)
+            .scaleEffect(y: -1)
+            .overlay(alignment: .top) {
+                Rectangle().fill(.background).frame(height: height).ignoresSafeArea(edges: .top).allowsHitTesting(false)
+            }
+    }
+
+    @ViewBuilder
+    private func withoutSystemEdge(_ content: Content) -> some View {
+        if #available(iOS 26, *) { content.scrollEdgeEffectHidden() } else { content }
+    }
+    #endif
 }
 
 /// Leaves a scroll bar that is always shown (a mouse is connected, or the system setting says so) its strip of the view
