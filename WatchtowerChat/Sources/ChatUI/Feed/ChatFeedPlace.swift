@@ -33,6 +33,8 @@ final class ChatFeedPlace {
         /// What it does on opening without a place.
         case end
         case place(item: String, hidden: CGFloat)
+        /// The feed stands at its place already.
+        case here
         case focus(Int64)
     }
 
@@ -47,11 +49,19 @@ final class ChatFeedPlace {
     private let now: () -> Date
     private let content: Content
     private let keeper: ChatReadingPlaceKeeper
+    private let read: () -> ChatReadingPlaceKeeper.Reading?
     private var place: ChatReadingPlace?
     /// The opening under way or done; nil for a feed nobody sees.
     private var restore: ChatPlaceRestore?
     /// The hold the keeper was given last: it may end an unfinished one by itself.
     private var hold = ChatReadingPlaceKeeper.Hold.none
+    /// The row the feed is on its way to. Until it is there nothing is captured, whatever the restore allows then.
+    private var landingOn: String? {
+        didSet { if oldValue != nil, landingOn == nil { endedLanding = true } }
+    }
+    /// A landing ended and the keeper does not know yet.
+    private var endedLanding = false
+    var isLanding: Bool { landingOn != nil }
     private var isAtEnd = false
     /// The feed left the screen and has not opened since.
     private(set) var hasLeft = false
@@ -61,11 +71,13 @@ final class ChatFeedPlace {
         self.scroll = scroll
         self.content = content
         now = clock.now
-        keeper = ChatReadingPlaceKeeper(schedule: clock.schedule, now: clock.now) { [weak scroll] in
+        let read = { [weak scroll] () -> ChatReadingPlaceKeeper.Reading? in
             guard let newest = content.newest, let scroll, let offset = scroll.offset,
                   let top = scroll.topmost(among: content.names, newest: newest) else { return nil }
             return .init(item: top.name, hidden: top.hidden, newest: newest, atEnd: offset <= 1 && !content.isTurnRunning)
         }
+        self.read = read
+        keeper = ChatReadingPlaceKeeper(schedule: clock.schedule, now: clock.now, read: read)
         scroll.onChange = { [weak self] in
             self?.keeper.changed()
             self?.noteEnd()
@@ -84,6 +96,7 @@ final class ChatFeedPlace {
             keeper.isInSight = false
             scroll.holdsAtEnd = true
             restore = nil
+            landingOn = nil
             guard isNewChat else { return .nothing }
             keeper.show(place)
             return .end
@@ -92,7 +105,11 @@ final class ChatFeedPlace {
         let isFresh = isNewChat || restore == nil
         guard isFresh || (new.focus != nil && new.focus != old?.focus) else {
             keeper.changed()
-            return answer(restore?.step(input(new, at: now())), isFresh: false)
+            let rows = input(new, at: now())
+            var step = restore?.step(rows)
+            if let row = landingOn, !content.names.contains(row) { step = restore?.rowWent(rows) }
+            defer { giveHold() }
+            return answer(step, isFresh: false)
         }
         keeper.show(place)
         keeper.isInSight = true
@@ -102,7 +119,13 @@ final class ChatFeedPlace {
         let openedAt = now()
         restore = ChatPlaceRestore(record: place.store.record(for: place.key), openedAt: openedAt)
         let step = restore?.step(input(new, at: openedAt))
-        let answer = answer(step, isFresh: isFresh)
+        var answer = answer(step, isFresh: isFresh)
+        // The same feed back in sight, and nothing moved it. In a tall footer the place does not tell how far down the
+        // reader was, so a restore would move the text.
+        if !isNewChat, case let .place(item, hidden) = answer, let now = read(), now.item == item, abs(now.hidden - hidden) < 1 {
+            answer = .here
+            landingOn = nil
+        }
         isAtEnd = answer == .end || (scroll.offset ?? 0) <= 1
         keeper.atEndChanged(isAtEnd)
         giveHold()
@@ -110,19 +133,37 @@ final class ChatFeedPlace {
     }
 
     private func answer(_ step: ChatPlaceRestore.Step?, isFresh: Bool) -> Answer {
-        defer { giveHold() }
         switch step {
-        case let .place(item, hidden): return .place(item: item, hidden: hidden)
-        case let .focus(id): return .focus(id)
-        case .end, .loadEarlier: return .end
-        case .wait, .stay, nil: return isFresh ? .end : .asUsual
+        case let .place(item, hidden):
+            landingOn = item
+            return .place(item: item, hidden: hidden)
+        case let .focus(id):
+            landingOn = ChatFeedLayout.rowID(id)
+            return .focus(id)
+        case .end, .loadEarlier:
+            landingOn = nil
+            return .end
+        case .wait, .stay, nil:
+            guard isFresh else { return .asUsual }
+            landingOn = nil
+            return .end
         }
+    }
+
+    /// The jump to the place or the hit is over. True when the feed could not get there and is to go to its end.
+    func ended(_ landing: BottomUpPlace.Landing) -> Bool {
+        guard landingOn != nil else { return false }
+        landingOn = nil
+        if landing == .failed { restore?.failed() }
+        giveHold()
+        return landing == .failed
     }
 
     /// True when the reader gave up a focus that was still loading.
     @discardableResult
     func reader(_ act: ChatPlaceRestore.ReaderAct) -> Bool {
         guard let before = restore else { return false }
+        if act != .typed { landingOn = nil }
         // Typing leaves the text where it is.
         if act != .typed { keeper.readerActed() }
         restore?.reader(act)
@@ -139,7 +180,9 @@ final class ChatFeedPlace {
     /// The feed leaves the screen; `change` opens it again.
     func leave() {
         keeper.leave()
+        scroll.stopLanding()
         restore = nil
+        landingOn = nil
         hasLeft = true
     }
 
@@ -152,9 +195,15 @@ final class ChatFeedPlace {
     }
 
     private func giveHold() {
-        guard let restore, restore.hold != hold else { return }
-        hold = restore.hold
-        keeper.hold = restore.hold
+        guard let restore else { return }
+        let next = landingOn == nil ? restore.hold : .restoring
+        if next != hold {
+            hold = next
+            keeper.hold = next
+        }
+        // Nothing was scheduled during the landing.
+        if endedLanding { keeper.changed() }
+        endedLanding = false
     }
 
     private func noteEnd() {

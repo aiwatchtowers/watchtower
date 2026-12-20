@@ -85,6 +85,8 @@ final class ChatFeedReadingPlaceTests: HostedFeedTestCase {
         return (first.key, first.value.minY)
     }
 
+    private func go(_ feed: Hosted, to offset: CGFloat) { scroll(feed, up: offset - feed.fromEnd) }
+
     private func isFollowing(_ feed: Hosted) throws -> Bool {
         setScreenReader(true)
         defer { setScreenReader(false) }
@@ -275,6 +277,51 @@ final class ChatFeedReadingPlaceTests: HostedFeedTestCase {
         try assertTop(place.id, place.top, in: feed, "nothing was captured at the hit")
     }
 
+    func testASearchHitThatLoadsLateWinsOverThePlace() throws {
+        let store = try makeStore()
+        let first = try open(source(Self.messages(41...100), store))
+        _ = try leaveAbove(first)
+        close(first)
+        let record = try XCTUnwrap(store.record(for: "a"))
+        let hit = source(Self.messages(41...100), store)
+        hit.focus = 10
+        var applied = 0
+        hit.onFocusApplied = { [weak hit] in applied += 1; hit?.focus = nil }
+        let feed = try open(hit)
+        rest()
+        XCTAssertEqual(applied, 0, "it waits for its row")
+        XCTAssertEqual(store.record(for: "a"), record, "the wait keeps nothing")
+        hit.messages = Self.messages(1...100)
+        settle()
+        XCTAssertEqual(applied, 1)
+        XCTAssertNotNil(shown(feed, from: 0, to: 600)["m10"], "the hit is on screen")
+        rest()
+        let top = try topmost(feed)
+        close(feed)
+        let again = try open(source(Self.messages(1...100), store))
+        try assertTop(top.id, top.top, in: again, "from then on it is the place")
+    }
+
+    func testTheNextReturnAfterAFocusGivenUpRestoresThePlace() throws {
+        let store = try makeStore()
+        let first = try open(source(Self.messages(41...100), store))
+        let place = try leaveAbove(first)
+        close(first)
+        let waiting = source(Self.messages(41...100), store)
+        waiting.focus = 10
+        waiting.onFocusAbandoned = { [weak waiting] in waiting?.focus = nil }
+        let feed = try open(waiting)
+        waiting.edits += 1
+        rest()
+        XCTAssertNil(waiting.focus)
+        XCTAssertEqual(feed.fromEnd, 0, accuracy: 1)
+        waiting.isInSight = false
+        settle()
+        waiting.isInSight = true
+        settle()
+        try assertTop(place.id, place.top, in: feed)
+    }
+
     func testASearchHitInAnOpenChatIsShown() throws {
         let store = try makeStore()
         let feed = try open(source(Self.messages(1...60), store))
@@ -393,7 +440,183 @@ final class ChatFeedReadingPlaceTests: HostedFeedTestCase {
         XCTAssertEqual(feed.fromEnd, 0, accuracy: 1)
     }
 
+    /// The chat closes before anything is captured at the end: the place the reader was led away from is gone.
+    func testAJumpThatComesWithTheReturnDropsThePlace() throws {
+        let store = try makeStore()
+        let feed = try open(source(Self.messages(1...60), store))
+        _ = try leaveAbove(feed)
+        feed.source.isInSight = false
+        settle()
+        feed.source.isInSight = true
+        feed.source.jumpToEnd += 1
+        settle()
+        close(feed)
+        let again = try open(source(Self.messages(1...60), store))
+        XCTAssertEqual(again.fromEnd, 0, accuracy: 1)
+    }
+
+    func testAnOwnSendOutOfSightDropsThePlace() throws {
+        let store = try makeStore()
+        let feed = try open(source(Self.messages(1...60), store))
+        _ = try leaveAbove(feed)
+        feed.source.isInSight = false
+        settle()
+        feed.source.ownSends += 1
+        feed.source.messages.append(live(61))
+        settle()
+        XCTAssertEqual(feed.fromEnd, 0, accuracy: 1)
+        feed.source.isInSight = true
+        settle()
+        XCTAssertEqual(feed.fromEnd, 0, accuracy: 1, "it opens at the end")
+    }
+
+    /// The host takes the feed off the screen and puts the same one back, with its state.
+    func testTheSameFeedShownAgainReturns() throws {
+        let store = try makeStore()
+        let feed = try open(source(Self.messages(1...60), store))
+        let view = try XCTUnwrap(feed.window.contentView)
+        let place = try leaveAbove(feed)
+        close(feed)
+        feed.source.messages.append(Self.reply(61, lines: 30))
+        rest()
+        XCTAssertEqual(store.record(for: "a")?.newest, "m60", "nothing is kept off screen")
+        feed.window.contentView = view
+        settle()
+        try assertTop(place.id, place.top, in: feed)
+        rest()
+        XCTAssertEqual(store.record(for: "a")?.newest, "m61", "its place is kept again")
+    }
+
+    // MARK: - The landing
+
+    /// A pane that slides open has no height when its feed is mounted.
+    func testAFeedWithNoHeightYetOpensAtThePlaceOnceItHasOne() throws {
+        let store = try makeStore()
+        let first = try open(source(Self.messages(1...60), store))
+        let place = try leaveAbove(first)
+        let record = try XCTUnwrap(store.record(for: "a"))
+        close(first)
+        let feed = try openWithNoHeight(source(Self.messages(1...60), store))
+        rest()
+        XCTAssertEqual(store.record(for: "a"), record, "there is nothing to keep yet")
+        feed.window.setContentSize(NSSize(width: 800, height: 600))
+        rest()
+        try assertTop(place.id, place.top, in: feed)
+        let after = try XCTUnwrap(store.record(for: "a"))
+        XCTAssertEqual(after.item, record.item)
+        XCTAssertEqual(after.hidden, record.hidden, accuracy: 2)
+        scroll(feed, up: 300)
+        rest()
+        XCTAssertNotEqual(store.record(for: "a")?.item, record.item, "the reader's place is kept as ever")
+    }
+
+    func testARowThatGoesDuringTheLandingLeavesTheFeedAtItsEnd() throws {
+        let store = try makeStore()
+        store.keep(ChatReadingPlaceRecord(item: "m30", hidden: 0, newest: "m60", atEnd: false, savedAt: now), for: "a")
+        let feed = try openWithNoHeight(source(Self.messages(1...60), store))
+        feed.source.messages.removeAll { $0.id == 30 }
+        settle()
+        feed.window.setContentSize(NSSize(width: 800, height: 600))
+        rest()
+        XCTAssertEqual(feed.fromEnd, 0, accuracy: 1)
+        XCTAssertTrue(try isFollowing(feed))
+        XCTAssertEqual(store.record(for: "a")?.atEnd, true)
+    }
+
+    func testAnOwnSendEndsALandingThatWaitsForItsHeight() throws {
+        let store = try makeStore()
+        store.keep(ChatReadingPlaceRecord(item: "m30", hidden: 0, newest: "m60", atEnd: false, savedAt: now), for: "a")
+        let feed = try openWithNoHeight(source(Self.messages(1...60), store))
+        feed.source.ownSends += 1
+        settle()
+        feed.window.setContentSize(NSSize(width: 800, height: 600))
+        rest()
+        XCTAssertEqual(feed.fromEnd, 0, accuracy: 1)
+        XCTAssertEqual(store.record(for: "a")?.atEnd, true, "captures go on")
+    }
+
+    private func openWithNoHeight(_ source: Source) throws -> Hosted {
+        let frames = Frames()
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 0), styleMask: [.titled],
+                              backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        windows.append(window)
+        let view = NSHostingView(rootView: Feed(source: source, follow: .anchored, frames: frames))
+        view.sizingOptions = []
+        window.contentView = view
+        window.setContentSize(NSSize(width: 800, height: 0))
+        settle()
+        let scroll = try XCTUnwrap(Self.scrollView(in: view))
+        XCTAssertEqual(scroll.contentView.bounds.height, 0, "the bench")
+        return Hosted(source: source, frames: frames, window: window, scroll: scroll)
+    }
+
     // MARK: - The footer
+
+    /// With the newest row more than two views away it is in the lazy stack, which does not lay it out.
+    func testAReaderDeepInATallStackOfCardsStaysThere() throws {
+        for count in [8, 20] {
+            let store = try makeStore()
+            let carded = source(Self.messages(1...60), store)
+            carded.footer = (0..<count).map { Line(id: "card\($0)", height: 400) }
+            let feed = try open(carded, .embedded)
+            let height = CGFloat(count) * 400
+            go(feed, to: height + 600)
+            // The first big step out of a tall footer may not take.
+            go(feed, to: height + 600)
+            XCTAssertEqual(feed.fromEnd, height + 600, accuracy: 100, "the bench")
+            rest()
+            XCTAssertNotEqual(store.record(for: "a")?.item, "m60")
+            go(feed, to: 900)
+            // Any change draws the feed anew, and the newest row goes into the lazy stack.
+            carded.isTurnRunning = true
+            settle()
+            carded.isTurnRunning = false
+            settle()
+            go(feed, to: 800)
+            rest()
+            XCTAssertNil(feed.top("m60"), "the bench: the newest row is not laid out")
+            XCTAssertEqual(store.record(for: "a")?.item, "m60", "\(count) cards: the end of the newest row")
+            let offset = feed.fromEnd
+            carded.isInSight = false
+            settle()
+            carded.isInSight = true
+            rest()
+            XCTAssertEqual(feed.fromEnd, offset, accuracy: 2, "\(count) cards: nothing came, nothing moves")
+            carded.isInSight = false
+            settle()
+            carded.messages.append(live(61, lines: 3))
+            settle()
+            carded.isInSight = true
+            settle()
+            let viewTop = feed.window.frame.height - (feed.window.contentView?.frame.height ?? 0)
+            XCTAssertEqual(try XCTUnwrap(feed.top("m61")), viewTop, accuracy: 40, "\(count) cards: the missed row is at the top")
+        }
+    }
+
+    func testTheEndOfALongAnswerInTheFooterIsFollowedAgain() throws {
+        let store = try makeStore()
+        let writing = source(Self.messages(1...60), store)
+        writing.footer = [Line(id: "m61", height: 2_400)]
+        writing.liveReplyName = "m61"
+        writing.isTurnRunning = true
+        let feed = try open(writing, .embedded)
+        go(feed, to: 300)
+        XCTAssertFalse(try isFollowing(feed))
+        go(feed, to: 0)
+        XCTAssertTrue(try isFollowing(feed), "no \"Jump to latest\" at the end")
+        writing.footer = [Line(id: "m61", height: 2_600)]
+        settle()
+        XCTAssertEqual(feed.fromEnd, 0, accuracy: 1, "it follows")
+        rest()
+        XCTAssertEqual(store.record(for: "a")?.atEnd, false, "the answer is still being written")
+        writing.isInSight = false
+        settle()
+        writing.isInSight = true
+        settle()
+        XCTAssertEqual(feed.fromEnd, 0, accuracy: 1)
+        XCTAssertTrue(try isFollowing(feed), "also after a return to that end")
+    }
 
     func testAnAnswerInTheFooterStaysThePlaceWhenItBecomesARow() throws {
         let store = try makeStore()

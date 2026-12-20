@@ -303,6 +303,7 @@ public struct ChatFeedRows: View {
 
     private let part: Part
     private var newestFirst: Bool { if case .all = part { false } else { true } }
+    private var isNewestPart: Bool { if case .newest = part { true } else { false } }
     @State private var partsCache = ChatMessagePartsCache()
 
     public init(messages: [ChatFeed.Message], context: ChatFeedContext) {
@@ -422,7 +423,7 @@ public struct ChatFeedRows: View {
     }
 
     private func item(_ view: some View, name: String? = nil) -> some View {
-        view.bottomUpItem(newestFirst, name: name).chatFeedItemFrame(of: context.shownConversationID)
+        view.bottomUpItem(newestFirst, name: name, isBelowRows: isNewestPart).chatFeedItemFrame(of: context.shownConversationID)
     }
 
     /// A caller's header or footer may be several views: each is an item, and newest first they go in reverse.

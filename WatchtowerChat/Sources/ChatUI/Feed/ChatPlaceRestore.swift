@@ -48,7 +48,7 @@ struct ChatPlaceRestore {
     /// No new row has come since the opening: one without a time counts as missed.
     private var isFirstChange = true
 
-    /// What the keeper may capture meanwhile.
+    /// What the keeper may capture once the feed has landed where the last step sent it.
     private(set) var hold = ChatReadingPlaceKeeper.Hold.restoring
     /// The reader left while the focus was loading: the host lets it go.
     private(set) var abandonsFocus = false
@@ -73,6 +73,18 @@ struct ChatPlaceRestore {
             return .stay
         }
     }
+
+    /// The row the feed was on its way to has gone: decides anew, with the rows there are.
+    mutating func rowWent(_ input: Input) -> Step {
+        guard case .open = phase else {
+            hold = .unfinished
+            return .end
+        }
+        return open(input)
+    }
+
+    /// The feed could not get to the place or the hit: the old record stays.
+    mutating func failed() { hold = .unfinished }
 
     mutating func reader(_ act: ReaderAct) {
         if case .waitingForFocus = phase {

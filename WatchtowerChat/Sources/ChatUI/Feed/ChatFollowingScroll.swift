@@ -183,20 +183,23 @@ struct ChatFollowingScroll: View {
         let conversationID: Int64?
         let count: Int
         let bubble: String?
+        let isInSight: Bool
     }
 
     private var sends: Sends {
-        Sends(conversationID: follow.conversationID, count: reader.ownSends, bubble: context.provisional?.turn.clientKey)
+        Sends(conversationID: follow.conversationID, count: reader.ownSends, bubble: context.provisional?.turn.clientKey,
+              isInSight: context.isInSight)
     }
 
     /// The host's counter of jumps to the end is not the chat's own: it may differ from chat to chat.
     private struct HostJump: Equatable {
         let conversationID: Int64?
         let count: Int
+        let isInSight: Bool
     }
 
     private var hostJump: HostJump {
-        HostJump(conversationID: follow.conversationID, count: context.jumpToEnd)
+        HostJump(conversationID: follow.conversationID, count: context.jumpToEnd, isInSight: context.isInSight)
     }
 
     var body: some View {
@@ -272,8 +275,8 @@ struct ChatFollowingScroll: View {
                 .onChange(of: sends) { old, new in followSend(from: old, to: new, proxy: proxy) }
                 // After `state`, so a focus of the same update gives way to it.
                 .onChange(of: hostJump) { old, new in
-                    guard old.conversationID == new.conversationID else { return }
-                    if box.isOutOfSight { box.reading?.forget() } else { readerDid(.jumped) }
+                    guard old.conversationID == new.conversationID, old.count != new.count else { return }
+                    readerWentToEnd(.jumped, wasInSight: old.isInSight)
                     followToEnd(proxy)
                 }
                 .background {
@@ -338,17 +341,33 @@ struct ChatFollowingScroll: View {
         case .nothing: break
         case .end: handle(.switchedConversation, proxy: proxy)
         case let .focus(id): handle(.jumpToMessage(id), proxy: proxy)
-        case let .place(item, hidden): showPlace(item, hidden: hidden, proxy: proxy)
+        case let .place(item, hidden):
+            standAtPlace(proxy) {
+                let isLaidOut = box.place.show(item, hidden: hidden) { landingEnded($0, proxy: proxy) }
+                if !isLaidOut { proxy.scrollTo(item, anchor: .bottom) }
+            }
+        case .here: standAtPlace(proxy) {}
         }
     }
 
-    private func showPlace(_ item: String, hidden: CGFloat, proxy: ScrollViewProxy) {
+    private func standAtPlace(_ proxy: ScrollViewProxy, going go: () -> Void) {
         box.leaveBubble()
         box.tracker.restartTracking(following: false)
         sync()
-        if !box.place.show(item, hidden: hidden) { proxy.scrollTo(item, anchor: .bottom) }
+        go()
         // A place at the end is followed, and a jump that moves nothing brings no measurement of its own.
         box.place.whenSettled { measure(distance: box.distance, viewportHeight: box.viewport.height, proxy: proxy) }
+    }
+
+    private func landingEnded(_ landing: BottomUpPlace.Landing, proxy: ScrollViewProxy) {
+        if box.reading?.ended(landing) == true { handle(.switchedConversation, proxy: proxy) }
+    }
+
+    /// The host's jump or the reader's send takes the feed to its end. A feed nobody saw until this update drops its
+    /// place too: the chat may close before the end is captured.
+    private func readerWentToEnd(_ act: ChatPlaceRestore.ReaderAct, wasInSight: Bool) {
+        if box.isOutOfSight || !wasInSight { box.reading?.forget() }
+        readerDid(act)
     }
 
     private func readerDid(_ act: ChatPlaceRestore.ReaderAct) {
@@ -361,7 +380,11 @@ struct ChatFollowingScroll: View {
             box.leaveBubble()
             box.tracker.restartTracking(following: false)
             sync()
-            box.place.willJump(toEnd: false)
+            if box.reading?.isLanding == true {
+                box.place.willJump(to: ChatFeedLayout.rowID(target)) { landingEnded($0, proxy: proxy) }
+            } else {
+                box.place.willJump(toEnd: false)
+            }
             proxy.scrollTo(ChatFeedLayout.rowID(target), anchor: follow.loadsEarlierAtTop ? .bottom : .center)
             context.onFocusApplied?()
         case .switchedConversation:
@@ -386,7 +409,7 @@ struct ChatFollowingScroll: View {
     private func followSend(from old: Sends, to new: Sends, proxy: ScrollViewProxy) {
         guard old.conversationID == new.conversationID else { return }
         let isNewBubble = new.bubble != nil && new.bubble != old.bubble
-        if new.count > old.count { readerDid(.sent) }
+        if new.count > old.count { readerWentToEnd(.sent, wasInSight: old.isInSight) }
         guard new.count > old.count || (isNewBubble && isFollowing && !box.isOutOfSight) else { return }
         // A footer under the bubble may be taller than the view: then the bubble, not the end, is what they look for.
         if new.bubble != nil, context.footer != nil {

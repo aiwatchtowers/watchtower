@@ -393,7 +393,114 @@ final class BottomUpPlaceTests: XCTestCase {
         let place = openRows(3, footer: 500, offset: 130)
         let topmost = try XCTUnwrap(place.topmost(among: ["row0", "row1", "row2"], newest: "row0"))
         XCTAssertEqual(topmost.name, "row0")
-        XCTAssertEqual(topmost.hidden, 100)
+        XCTAssertEqual(topmost.hidden, BottomUpPlace.wholeRow, "all of it, whatever height it gets")
+    }
+
+    /// Far from the reader the newest row is in the lazy stack, which does not lay it out.
+    func testAFooterThatFillsTheViewNeedsNoRowLaidOut() throws {
+        let place = openRows(0, offset: 900)
+        place.itemAppeared(UUID(), frame: CGRect(x: 0, y: 0, width: 100, height: 950), isBelowRows: true)
+        let card = UUID()
+        place.itemAppeared(card, frame: CGRect(x: 0, y: 950, width: 100, height: 1_000), isBelowRows: true)
+        let topmost = try XCTUnwrap(place.topmost(among: ["row0"], newest: "row0"))
+        XCTAssertEqual(topmost.name, "row0")
+        XCTAssertEqual(topmost.hidden, BottomUpPlace.wholeRow)
+        XCTAssertNil(place.topmost(among: [], newest: "row0"), "not a row of this chat")
+        // The view's top is above the footer now, where the stack has no row yet.
+        place.itemDisappeared(card)
+        XCTAssertNil(place.topmost(among: ["row0"], newest: "row0"))
+    }
+
+    func testTheEndIsKnownWithTheAnswerInTheFooterOnScreen() {
+        let place = openRows(0, offset: 0)
+        place.awaitReturn(to: "row0")
+        XCTAssertTrue(place.endIsGuessed, "nothing is laid out")
+        place.itemAppeared(UUID(), frame: CGRect(x: 0, y: 0, width: 100, height: 1_000), name: "live", isBelowRows: true)
+        XCTAssertFalse(place.endIsGuessed)
+        place.itemAppeared(UUID(), frame: CGRect(x: 0, y: 200, width: 100, height: 100), name: "row9")
+        XCTAssertTrue(place.endIsGuessed, "a row of the lazy stack")
+    }
+
+    // MARK: - How a landing ends
+
+    func testALandingIsReportedOnceItHasSettled() {
+        let (place, _) = open()
+        place.itemAppeared(id2, frame: frame(900), name: "row")
+        var ends: [BottomUpPlace.Landing] = []
+        place.show("row", hidden: 10) { ends.append($0) }
+        XCTAssertEqual(ends, [], "it is only asked for")
+        turn()
+        XCTAssertEqual(ends, [.landed])
+        XCTAssertEqual(place.offset, 840)
+    }
+
+    func testAViewWithNoHeightLandsOnceItHasOne() throws {
+        let (place, _) = open()
+        place.itemAppeared(id2, frame: frame(900), name: "row")
+        let scroll = try XCTUnwrap(place.scroll)
+        scroll.setFrameSize(NSSize(width: 100, height: 0))
+        var ends: [BottomUpPlace.Landing] = []
+        place.show("row", hidden: 10) { ends.append($0) }
+        turn()
+        XCTAssertEqual(ends, [], "it waits")
+        scroll.setFrameSize(NSSize(width: 100, height: 100))
+        turn()
+        XCTAssertEqual(ends, [.landed])
+        XCTAssertEqual(place.offset, 840)
+    }
+
+    func testARowThatIsNowhereFailsTheLanding() {
+        let (place, _) = open()
+        var ends: [BottomUpPlace.Landing] = []
+        place.show("gone", hidden: 10) { ends.append($0) }
+        turn()
+        XCTAssertEqual(ends, [.failed])
+    }
+
+    func testAnotherJumpInterruptsTheLanding() {
+        let (place, _) = open()
+        place.itemAppeared(id2, frame: frame(900), name: "row")
+        var ends: [BottomUpPlace.Landing] = []
+        place.show("row", hidden: 10) { ends.append($0) }
+        place.willJump(toEnd: true)
+        XCTAssertEqual(ends, [.interrupted])
+        turn()
+        XCTAssertEqual(ends, [.interrupted], "once")
+    }
+
+    /// The feed leaves the screen while its view has no height: the layouts after that are handled as ever.
+    func testAStoppedLandingLeavesThePlaceWorking() throws {
+        let (place, _) = open()
+        place.itemAppeared(id2, frame: frame(500), name: "row")
+        let scroll = try XCTUnwrap(place.scroll)
+        scroll.setFrameSize(NSSize(width: 100, height: 0))
+        place.show("row", hidden: 10) { _ in XCTFail("nobody waits for it") }
+        turn()
+        place.stopLanding()
+        scroll.setFrameSize(NSSize(width: 100, height: 100))
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: 480))
+        turn()
+        XCTAssertEqual(place.offset, 480)
+        place.itemMoved(id2, to: frame(520))
+        turn()
+        XCTAssertEqual(place.offset, 500, "the text is held")
+    }
+
+    func testAJumpToARowByTheCallersScrollIsReported() {
+        let (place, _) = open()
+        place.itemAppeared(id2, frame: frame(900), name: "row")
+        var ends: [BottomUpPlace.Landing] = []
+        place.willJump(to: "row") { ends.append($0) }
+        place.scroll?.contentView.scroll(to: NSPoint(x: 0, y: 870))
+        turn()
+        XCTAssertEqual(ends, [.landed])
+        XCTAssertEqual(place.offset, 870, "the caller's scroll stands")
+        // This time the scroll does not bring it.
+        place.willJump(to: "row") { ends.append($0) }
+        place.scroll?.contentView.scroll(to: .zero)
+        turn()
+        XCTAssertEqual(ends, [.landed, .landed])
+        XCTAssertEqual(place.offset, 850, "the row's top is at the view's top")
     }
 
     /// The lazy stack has not laid out the rows for this offset yet: the nearest one above was never on screen.
@@ -414,6 +521,19 @@ final class BottomUpPlaceTests: XCTestCase {
         changes = 0
         scroll.setFrameSize(NSSize(width: 100, height: 80))
         XCTAssertEqual(changes, 0, "a scroll view let go is not watched")
+    }
+
+    func testTheFirstChangeWithNoStepIsNotTheReadersScroll() throws {
+        let place = openRows(3, offset: 0)
+        let clip = try XCTUnwrap(place.scroll?.contentView)
+        var (steps, changes) = (0, 0)
+        place.onReaderScroll = { steps += 1 }
+        place.onChange = { changes += 1 }
+        NotificationCenter.default.post(name: NSView.boundsDidChangeNotification, object: clip)
+        XCTAssertEqual(steps, 0)
+        XCTAssertEqual(changes, 1)
+        clip.scroll(to: NSPoint(x: 0, y: 20))
+        XCTAssertEqual(steps, 1)
     }
 
     func testRowsThatComeAndGoAreReported() {

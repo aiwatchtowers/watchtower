@@ -135,6 +135,8 @@ final class BottomUpPlace {
     private var frames: [UUID: CGRect] = [:]
     /// The items that have a name, by it.
     private var named: [String: UUID] = [:]
+    /// The items between the newest end and the rows (a footer). They are in no lazy stack, so their frames are true.
+    private var belowRows: Set<UUID> = []
     private var pass: Pass?
     private var isMoving = false
     private var isJumping = false
@@ -173,6 +175,20 @@ final class BottomUpPlace {
     /// The row a jump to a place is going to, and how much of it is to be above the view.
     private var wanted: (name: String, hidden: CGFloat)?
 
+    /// How a jump to a row ended.
+    enum Landing {
+        case landed
+        /// The row was nowhere to be found.
+        case failed
+        /// The reader or another jump took the feed over.
+        case interrupted
+    }
+
+    /// Told once how the jump to a row under way ends.
+    private var onLanding: ((Landing) -> Void)?
+    /// The jump to a place could not land: the view has no window or no height yet.
+    private var waitsForSize = false
+
     let returns = Returns()
     private var awaited: String?
 
@@ -182,13 +198,13 @@ final class BottomUpPlace {
     }
 
     /// The offset is a guess: the awaited item has not come into view, and the items on screen are rows of the lazy
-    /// stack. With only items that have no name on screen (a footer taller than the view) it is exact: they stand
-    /// between the newest end and the rows.
+    /// stack. With only other items on screen (a footer taller than the view) it is exact: they stand between the
+    /// newest end and the rows. The answer being written is one of them, though it has a name.
     var endIsGuessed: Bool {
         guard awaited != nil else { return false }
         guard let offset else { return true }
         let onScreen = placeNow(at: offset).onScreen
-        return onScreen.isEmpty || onScreen.contains { $0.name != nil }
+        return onScreen.isEmpty || onScreen.contains { $0.name != nil && !belowRows.contains($0.id) }
     }
 
     private func checkReturn() {
@@ -210,6 +226,7 @@ final class BottomUpPlace {
     private func observe() {
         observers.forEach(NotificationCenter.default.removeObserver)
         observers = []
+        lastOffset = offset
         guard let clip = scroll?.contentView else { return }
         goToWanted()
         clip.postsBoundsChangedNotifications = true
@@ -224,7 +241,10 @@ final class BottomUpPlace {
             NotificationCenter.default.addObserver(
                 forName: NSView.frameDidChangeNotification, object: clip, queue: nil
             ) { [weak self] _ in
-                MainActor.assumeIsolated { self?.onChange?() }
+                MainActor.assumeIsolated {
+                    self?.landWhenSized()
+                    self?.onChange?()
+                }
             }
         ]
         guard let content = scroll?.documentView else { return }
@@ -248,6 +268,7 @@ final class BottomUpPlace {
 
     private func observe() {
         observers = []
+        lastOffset = offset
         guard let scroll else { return }
         // Another height is reported here too: the offset is the bounds' origin, and setting the bounds sets it.
         observers = [
@@ -261,8 +282,9 @@ final class BottomUpPlace {
     }
     #endif
 
-    func itemAppeared(_ id: UUID, frame: CGRect, name: String? = nil) {
+    func itemAppeared(_ id: UUID, frame: CGRect, name: String? = nil, isBelowRows: Bool = false) {
         let isNew = frames[id] == nil
+        if isBelowRows { belowRows.insert(id) }
         if isNew { frames[id] = frame }
         // `itemMoved` may have brought the frame first.
         let isNamed = name.map { named[$0] != id } ?? false
@@ -284,6 +306,7 @@ final class BottomUpPlace {
 
     func itemDisappeared(_ id: UUID, name: String? = nil) {
         let wasThere = frames.removeValue(forKey: id) != nil
+        belowRows.remove(id)
         if let name, named[name] == id { named[name] = nil }
         if wasThere { onChange?() }
     }
@@ -296,8 +319,8 @@ final class BottomUpPlace {
 
     /// The named row at the top of the view and how many points of it are above the view; only names in `names` count:
     /// macOS 26 keeps hidden rows of the previous conversation that still report frames. When a footer item fills the
-    /// view it is the `newest` row, just above, hidden by its whole height. Any other view without a row is one the
-    /// lazy stack has not filled yet: nil.
+    /// view it is the `newest` row, all of it above (`wholeRow`), laid out or not. Any other view without a row is one
+    /// the lazy stack has not filled yet: nil.
     func topmost(among names: Set<String>, newest: String) -> (name: String, hidden: CGFloat)? {
         guard viewHeight > 0, let offset else { return nil }
         let top = offset + viewHeight
@@ -306,8 +329,15 @@ final class BottomUpPlace {
         if let row = inView.max(by: { $0.frame.minY < $1.frame.minY }) {
             return (row.name, max(0, row.frame.maxY - top))
         }
-        return rows.first { $0.name == newest && $0.frame.minY >= top }.map { ($0.name, $0.frame.height) }
+        guard names.contains(newest) else { return nil }
+        let isUnderNewest = rows.contains { $0.name == newest && $0.frame.minY >= top }
+        // Far from the reader the newest row is in the lazy stack, with no frame: then the footer itself tells.
+        let isInFooter = belowRows.contains { id in frames[id].map { $0.minY < top && $0.maxY >= top } ?? false }
+        return isUnderNewest || isInFooter ? (newest, Self.wholeRow) : nil
     }
+
+    /// Above the view by more than any row is tall: the place is the row's end, whatever height it has by then.
+    static let wholeRow: CGFloat = 1_000_000
 
     func itemMoved(_ id: UUID, to frame: CGRect) {
         if pass == nil { openPass() }
@@ -433,6 +463,7 @@ final class BottomUpPlace {
 
     /// The feed is on screen again: what came meanwhile may wait for `layOutAgain`. Also after a jump under the finger.
     func putStartRight() {
+        landWhenSized()
         frames.values.min { $0.minY < $1.minY }.map(layOutAgainSoon)
     }
 
@@ -493,18 +524,83 @@ final class BottomUpPlace {
 
     /// Puts the top of the view `hidden` points below the row's top, or at its end when the row is shorter, before the
     /// next frame is drawn. A row that is not laid out is brought in by the caller's `scrollTo` in the same update, or
-    /// looked for from the newest end; false then.
+    /// looked for from the newest end; false then. `onLanding` is told how it ended, unless another jump to a row takes
+    /// its place or the feed leaves (`stopLanding`). A view with no height yet lands as soon as it has one.
     @discardableResult
-    func show(_ name: String, hidden: CGFloat) -> Bool {
+    func show(_ name: String, hidden: CGFloat, onLanding: ((Landing) -> Void)? = nil) -> Bool {
         var hidden = hidden
         // The view's top is in the gap above the row, which a place does not tell: a feed that is there stays.
         if hidden == 0, let offset, let top = placeNow(at: offset).onScreen.first, top.name == name {
             hidden = min(0, top.frame.maxY - offset - viewHeight)
         }
+        self.onLanding = nil
         willJump(toEnd: false)
         wanted = (name, hidden)
+        self.onLanding = onLanding
         goToWanted()
         return wantedOffset != nil
+    }
+
+    /// The caller scrolls to the named row by itself: `onLanding` is told once the row is on screen. A row that the
+    /// scroll did not bring there is shown as a place.
+    func willJump(to name: String, onLanding: @escaping (Landing) -> Void) {
+        self.onLanding = nil
+        willJump(toEnd: false)
+        self.onLanding = onLanding
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.landsAgain(landing)) { [weak self, jumps] in
+            guard let self, self.jumps == jumps else { return }
+            // The scroll may be waiting for the next layout.
+            if screensAway(name) != 0 { layOut() }
+            guard self.jumps == jumps else { return }
+            if screensAway(name) == 0 { endLanding(.landed) } else { show(name, hidden: 0, onLanding: onLanding) }
+        }
+    }
+
+    /// Nobody waits for the landing any more, and the feed stays where it is.
+    func stopLanding() {
+        onLanding = nil
+        guard wanted != nil else { return }
+        (wanted, afterPass, waitsForSize) = (nil, nil, false)
+        jumps += 1
+        isJumping = false
+    }
+
+    private func endLanding(_ landing: Landing) {
+        let told = onLanding
+        onLanding = nil
+        told?(landing)
+    }
+
+    private var canLand: Bool { scroll?.window != nil && viewHeight > 0 }
+
+    private func landWhenSized() {
+        guard waitsForSize, canLand else { return }
+        waitsForSize = false
+        // Not in the middle of a layout.
+        DispatchQueue.main.async { [weak self, jumps] in self?.land(jumps) }
+    }
+
+    /// SwiftUI lands its own jump to a row once more: the Mac in the next turn, the iPhone maybe some layouts later.
+    private static func landsAgain(_ landing: TimeInterval) -> TimeInterval {
+        #if os(macOS)
+        0
+        #else
+        landing
+        #endif
+    }
+
+    private func land(_ jump: Int) {
+        guard jumps == jump else { return }
+        landOnWanted()
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.landsAgain(landing)) { [weak self] in
+            guard let self, jumps == jump else { return }
+            landOnWanted()
+            guard jumps == jump else { return }
+            guard canLand else { return waitsForSize = true }
+            let hasLanded = wantedOffset != nil
+            endJump()
+            if jumps == jump { endLanding(hasLanded ? .landed : .failed) }
+        }
     }
 
     /// The offset of the wanted place; nil while its row is not laid out.
@@ -523,7 +619,7 @@ final class BottomUpPlace {
     /// Ends a jump to a place: in the layouts that brought the row its frame may have been a guess, and SwiftUI did not
     /// see the moves made inside them.
     private func landOnWanted() {
-        guard wanted != nil, scroll?.window != nil, viewHeight > 0 else { return }
+        guard wanted != nil, canLand else { return }
         let jump = jumps
         for step in 0..<Self.walk where wantedOffset == nil && jumps == jump {
             let next = CGFloat(step) * viewHeight
@@ -568,6 +664,7 @@ final class BottomUpPlace {
         jumpMoved = false
         pass = nil
         if wanted != nil { (wanted, afterPass) = (nil, nil) }
+        waitsForSize = false
         isJumping = true
         isScrolled = !toEnd
         isLanding = toEnd
@@ -575,21 +672,9 @@ final class BottomUpPlace {
         jumps += 1
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self, jumps] in
             guard let self, self.jumps == jumps else { return }
-            guard wanted != nil else { return endJump(ifStalled: ifStalled) }
-            landOnWanted()
-            // SwiftUI lands its own jump to the row once more: the Mac in the next turn, the iPhone maybe some layouts
-            // later.
-            #if os(macOS)
-            let again = 0.0
-            #else
-            let again = landing
-            #endif
-            DispatchQueue.main.asyncAfter(deadline: .now() + again) { [weak self] in
-                guard let self, self.jumps == jumps else { return }
-                landOnWanted()
-                if self.jumps == jumps { endJump() }
-            }
+            if wanted != nil { land(jumps) } else { endJump(ifStalled: ifStalled) }
         }
+        endLanding(.interrupted)
     }
 
     private func endJump(ifStalled: (() -> Void)? = nil) {
@@ -620,8 +705,10 @@ final class BottomUpPlace {
         if wanted != nil, scroll?.isDragging == true {
             jumps += 1
             endJump()
+            endLanding(.interrupted)
         }
         #endif
+        landWhenSized()
         // SwiftUI lands the caller's `scrollTo` at the row's top, and once more after the place was reached.
         if !isMoving { goToWanted() }
         yieldToReader()
@@ -758,6 +845,7 @@ private struct BottomUpItem: ViewModifier {
     /// Not an object's address: a later item could get the same one while the place still looks for this.
     @State private var id = UUID()
     let name: String?
+    let isBelowRows: Bool
 
     func body(content: Content) -> some View {
         let id = id
@@ -766,7 +854,7 @@ private struct BottomUpItem: ViewModifier {
             .background(GeometryReader { geo in
                 let frame = geo.frame(in: .named(BottomUpPlace.contentSpace))
                 Color.clear
-                    .onAppear { place?.itemAppeared(id, frame: frame, name: name) }
+                    .onAppear { place?.itemAppeared(id, frame: frame, name: name, isBelowRows: isBelowRows) }
                     .onDisappear { place?.itemDisappeared(id, name: name) }
                     .onChange(of: frame) { _, frame in place?.itemMoved(id, to: frame) }
                     .onChange(of: name) { old, new in place?.itemRenamed(id, from: old, to: new) }
@@ -796,8 +884,13 @@ struct BottomUpItems<Content: View, Item: View>: View {
 extension View {
     /// Turns an item of a `BottomUpScroll` the right way up; `flipped` off leaves it alone. A message has a `name`: the
     /// feed holds the place of one on screen rather than that of a button or a card (`BottomUpPlace`).
-    @ViewBuilder
     public func bottomUpItem(_ flipped: Bool = true, name: String? = nil) -> some View {
-        if flipped { modifier(BottomUpItem(name: name)) } else { self }
+        bottomUpItem(flipped, name: name, isBelowRows: false)
+    }
+
+    /// `isBelowRows`: it stands between the newest end and the rows, outside the lazy stack.
+    @ViewBuilder
+    func bottomUpItem(_ flipped: Bool, name: String?, isBelowRows: Bool) -> some View {
+        if flipped { modifier(BottomUpItem(name: name, isBelowRows: isBelowRows)) } else { self }
     }
 }
