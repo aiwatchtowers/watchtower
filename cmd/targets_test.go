@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/assert"
@@ -871,4 +872,119 @@ func TestRunTargets_LinearBadge(t *testing.T) {
 	resetTargetsFlags()
 	require.NoError(t, targetsCmd.RunE(targetsCmd, nil))
 	assert.Contains(t, buf.String(), "[ENG-3 In Review]")
+}
+
+// runTargetsUpdateArgs runs `targets update` with argv, starting from unset
+// flags and leaving them unset (pflag's Changed outlives one test).
+func runTargetsUpdateArgs(t *testing.T, argv ...string) error {
+	t.Helper()
+	reset := func() {
+		targetsUpdateCmd.Flags().VisitAll(func(f *pflag.Flag) {
+			_ = f.Value.Set(f.DefValue)
+			f.Changed = false
+		})
+	}
+	reset()
+	t.Cleanup(reset)
+	require.NoError(t, targetsUpdateCmd.ParseFlags(argv[1:]))
+	targetsUpdateCmd.SetOut(new(bytes.Buffer))
+	return targetsUpdateCmd.RunE(targetsUpdateCmd, argv[:1])
+}
+
+func targetParentID(t *testing.T, id int64) sql.NullInt64 {
+	t.Helper()
+	database, err := openDBFromConfig()
+	require.NoError(t, err)
+	defer database.Close()
+	target, err := database.GetTargetByID(int(id))
+	require.NoError(t, err)
+	return target.ParentID
+}
+
+func TestTargetsUpdate_Parent(t *testing.T) {
+	cleanup := setupTargetsTestEnv(t)
+	defer cleanup()
+	folder := createTestTarget(t, "Folder", "medium", "todo")
+	child := createTestTarget(t, "Child", "medium", "done")
+
+	require.NoError(t, runTargetsUpdateArgs(t, strconv.FormatInt(child, 10), "--parent", strconv.FormatInt(folder, 10)))
+
+	assert.Equal(t, sql.NullInt64{Int64: folder, Valid: true}, targetParentID(t, child))
+	database, err := openDBFromConfig()
+	require.NoError(t, err)
+	defer database.Close()
+	parent, err := database.GetTargetByID(int(folder))
+	require.NoError(t, err)
+	assert.InDelta(t, 1.0, parent.Progress, 1e-9, "the folder's progress follows its done child")
+}
+
+func TestTargetsUpdate_ParentZeroTopLevel(t *testing.T) {
+	cleanup := setupTargetsTestEnv(t)
+	defer cleanup()
+	folder := createTestTarget(t, "Folder", "medium", "todo")
+	child := createTestTarget(t, "Child", "medium", "todo")
+	require.NoError(t, runTargetsUpdateArgs(t, strconv.FormatInt(child, 10), "--parent", strconv.FormatInt(folder, 10)))
+
+	require.NoError(t, runTargetsUpdateArgs(t, strconv.FormatInt(child, 10), "--parent", "0"))
+
+	assert.False(t, targetParentID(t, child).Valid)
+}
+
+func TestTargetsUpdate_ParentUnsetKeepsParent(t *testing.T) {
+	cleanup := setupTargetsTestEnv(t)
+	defer cleanup()
+	folder := createTestTarget(t, "Folder", "medium", "todo")
+	child := createTestTarget(t, "Child", "medium", "todo")
+	require.NoError(t, runTargetsUpdateArgs(t, strconv.FormatInt(child, 10), "--parent", strconv.FormatInt(folder, 10)))
+
+	require.NoError(t, runTargetsUpdateArgs(t, strconv.FormatInt(child, 10), "--text", "Renamed"))
+
+	assert.Equal(t, sql.NullInt64{Int64: folder, Valid: true}, targetParentID(t, child), "no --parent, no move")
+}
+
+func TestTargetsUpdate_ParentCycleRefused(t *testing.T) {
+	cleanup := setupTargetsTestEnv(t)
+	defer cleanup()
+	folder := createTestTarget(t, "Folder", "medium", "todo")
+	child := createTestTarget(t, "Child", "medium", "todo")
+	require.NoError(t, runTargetsUpdateArgs(t, strconv.FormatInt(child, 10), "--parent", strconv.FormatInt(folder, 10)))
+
+	err := runTargetsUpdateArgs(t, strconv.FormatInt(folder, 10), "--parent", strconv.FormatInt(child, 10),
+		"--text", "Renamed")
+
+	require.ErrorIs(t, err, db.ErrParentCycle)
+	assert.False(t, targetParentID(t, folder).Valid)
+	database, err := openDBFromConfig()
+	require.NoError(t, err)
+	defer database.Close()
+	target, err := database.GetTargetByID(int(folder))
+	require.NoError(t, err)
+	assert.Equal(t, "Folder", target.Text, "a refused move changes no other field either")
+}
+
+func TestTargetsUpdate_ParentWorkbenchRefused(t *testing.T) {
+	cleanup := setupTargetsTestEnv(t)
+	defer cleanup()
+	database, err := openDBFromConfig()
+	require.NoError(t, err)
+	wb, err := database.CreateWorkbench("acme", t.TempDir())
+	require.NoError(t, err)
+	today := time.Now().Format("2006-01-02")
+	board := func(text string) int64 {
+		id, cerr := database.CreateTarget(db.Target{Text: text, Level: "day", PeriodStart: today, PeriodEnd: today,
+			Status: "todo", Priority: "medium", Ownership: "mine", SourceType: "manual",
+			WorkbenchID: sql.NullInt64{Int64: wb, Valid: true}})
+		require.NoError(t, cerr)
+		return id
+	}
+	boardParent, boardChild := board("board parent"), board("board child")
+	database.Close()
+	personal := createTestTarget(t, "Personal", "medium", "todo")
+
+	require.ErrorIs(t, runTargetsUpdateArgs(t, strconv.FormatInt(personal, 10), "--parent",
+		strconv.FormatInt(boardParent, 10)), db.ErrNotPersonalTarget, "a workbench parent")
+	require.ErrorIs(t, runTargetsUpdateArgs(t, strconv.FormatInt(boardChild, 10), "--parent",
+		strconv.FormatInt(boardParent, 10)), db.ErrNotPersonalTarget, "a workbench target")
+	assert.False(t, targetParentID(t, personal).Valid)
+	assert.False(t, targetParentID(t, boardChild).Valid)
 }

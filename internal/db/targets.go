@@ -215,6 +215,28 @@ func (db *DB) UpdateTarget(t Target) error {
 	return nil
 }
 
+// MovePersonalTargetTx nests personal target id under parent, or moves it to
+// the top level when parent is not Valid. Both must exist (sql.ErrNoRows
+// otherwise) and be personal targets (ErrNotPersonalTarget for a workbench
+// one); parent must not be the target or one of its sub-targets
+// (ErrParentCycle). A closed (done/dismissed) parent is allowed. An unchanged
+// parent writes nothing. The old and new parents' progress is recomputed in
+// tx, as UpdateTarget does on a re-parent.
+func (db *DB) MovePersonalTargetTx(tx *sql.Tx, id int64, parent sql.NullInt64) error {
+	if err := checkPersonalTarget(tx, id); err != nil {
+		return err
+	}
+	if parent.Valid {
+		if err := checkPersonalTarget(tx, parent.Int64); err != nil {
+			return err
+		}
+		if err := checkParentCycle(tx, id, parent); err != nil {
+			return err
+		}
+	}
+	return reparentTargetOn(tx, id, parent)
+}
+
 // GetTargetByID returns a single target by ID.
 func (db *DB) GetTargetByID(id int) (*Target, error) {
 	row := db.QueryRow(`SELECT `+targetSelectCols+` FROM targets WHERE id = ?`, id)

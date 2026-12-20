@@ -950,11 +950,13 @@ its Scope, before any write, and the write re-checks them in its
 transaction. A move to the parent the target already has writes nothing. A
 move re-derives the status of both the old and the new parent chain through
 the PROJ-05 triggers (recorded as `system` in the status history, PROJ-06) and
-recomputes both parents' progress. The generic reparent — `watchtower targets
-update --parent` (`db.UpdateTarget`) and the Desktop's Suggest Links
-(`TargetQueries.updateParent`) — refuses a cycle too, checked only when the
-parent changes (in Go before the write, outside a transaction, so a
-concurrent move is not serialised against it). The rule lives in Go `db.MoveWorkbenchTargetTx` and Swift
+recomputes both parents' progress. The generic reparent — `db.UpdateTarget`
+and the Desktop's Suggest Links (`TargetQueries.updateParent`) — refuses a
+cycle too, checked only when the parent changes (in Go before the write,
+outside a transaction, so a concurrent move is not serialised against it).
+`watchtower targets update --parent` moves personal targets only, through
+`db.MovePersonalTargetTx` (cycle re-checked in its transaction; a workbench
+target or parent is refused with `db.ErrNotPersonalTarget`). The rule lives in Go `db.MoveWorkbenchTargetTx` and Swift
 `WorkbenchQueries.moveTarget`, which are kept in step by name.
 
 **Why locked:** Owner request (board target #186): related tickets must be
@@ -3250,6 +3252,7 @@ owner never saw.
 
 ## Changelog
 
+- 2026-12-20 (personal target hierarchy, spec `docs/superpowers/specs/2026-12-20-personal-target-hierarchy-design.md`): note only, PROJ-09's rule and guards unchanged. `watchtower targets update --parent` now moves through `db.MovePersonalTargetTx` (personal targets only, cycle checked in the transaction, both parents' progress recomputed in it) instead of `db.UpdateTarget`; a workbench target is moved by `update_target` or the board, as before. `MoveWorkbenchTargetTx` and `MovePersonalTargetTx` share the write (`reparentTargetOn`).
 - 2026-12-18 (database encryption Stage 3, board #1279; Stage 2 parked item, approved with the spec in ask #1282): **PROJ-13 text unchanged, nothing relaxed or renamed.** The Codex `PreToolUse` ask guard (`workbench ask-guard --agent codex --pre-tool-use`) now prints nothing on stderr either when it cannot read its row (a missing, locked or unreadable database, a bad row, unreadable input), as PROJ-13's "nothing on stdout or stderr" already required; its Stop path keeps its stderr lines. New supporting guard `cmd/workbench_codex_hooks_test.go::TestProj13_CodexPreToolUseSilentOnFailure`; the non-guard `cmd/workbench_hook_row_test.go` now expects an empty stderr from the PreToolUse hook on unreadable input too (stricter).
 - 2026-12-17 (workbench skill on demand, target #3174, **owner approved in ask #2718**): no PROJ contract change. The installed `watchtower-workbench` skill (pack v31) is shorter; its rare sections are served by `load_skill` with `section` (see `dev-surface.md`). The Codex copy is still the same bytes. PROJ-07's Stop hook reason now sends the agent to `load_skill watchtower-workbench, section "Keeping the board in step with git"`; `TestProj07_StopHookBlocksOnceWithTheDrift` asserts that wording, plus `TestStopHookReason_NamesTheBoardSection` (the guide serves that section).
 - 2026-12-15 (board #3134, **owner approved in ask #2687**): strengthening, no guard relaxed. **PROJ-20 amended for darwin.** Incident: a CLI inside an agent session (no TMPDIR) resolved the host socket under `/tmp` while the Desktop used its TMPDIR folder, so two `watchtower session-host` daemons ran; sub-sessions lived in the `/tmp` one and the Desktop's #1086 relaunch gate, asking only its own host, launched `claude --resume` beside a live agent. The Observable's "darwin is unchanged" is replaced: the darwin host socket is in the `confstr(_CS_DARWIN_USER_TEMP_DIR)` folder, never TMPDIR, in Go and Swift (the twin stays pinned by `internal/sessionhost/testdata/paths.json`, which gains `host_dir` and `legacy` cases); the override is unchanged; Linux is unchanged. Transition: every live-run reader also asks an earlier darwin host at `/tmp`'s or the process TMPDIR's socket (only when it differs from the primary and a socket file is there); a live run there is refused, not adopted (the owner's option), stopped by Start fresh and the stop paths, and counted live by cleanup and placement; one that does not answer counts as live-unknown (nothing starts, stops or is removed). Guard changes: the supporting `TestSocketDirDarwinUnchanged` (`internal/sessionhost/paths_test.go`) (ask #827: darwin = the TMPDIR-derived temp folder) is replaced by `TestSocketDirDarwinIsThePerUserFolderNotTMPDIR` (darwin = the per-user folder whatever TMPDIR says, `/tmp` without one) — stricter, same guarded property that one stable folder is used; the non-guard `TestDefaultSocket` follows. New supporting guards are listed under PROJ-20 ("the darwin host folder and earlier hosts"). Note `docs/features/workbench.md`, `docs/features/go-hub.md`, guide `docs/guide/features/workbench/updates-and-quitting.md`.

@@ -295,7 +295,7 @@ func init() {
 	targetsUpdateCmd.Flags().StringVar(&targetsFlagLevel, "level", "", "new level (quarter, month, week, day, custom)")
 	targetsUpdateCmd.Flags().StringVar(&targetsFlagPeriodStart, "period-start", "", "new period start date (YYYY-MM-DD)")
 	targetsUpdateCmd.Flags().StringVar(&targetsFlagPeriodEnd, "period-end", "", "new period end date (YYYY-MM-DD)")
-	targetsUpdateCmd.Flags().IntVar(&targetsFlagParent, "parent", 0, "new parent target ID (0 = clear)")
+	targetsUpdateCmd.Flags().IntVar(&targetsFlagParent, "parent", 0, "move under this personal target ID (0 = top level)")
 
 	// generate flags
 	targetsGenerateCmd.Flags().StringVar(&targetsFlagText, "text", "", "target description (required)")
@@ -856,11 +856,15 @@ func runTargetsUpdate(cmd *cobra.Command, args []string) error {
 		target.PeriodEnd = targetsFlagPeriodEnd
 	}
 	if cmd.Flags().Changed("parent") {
-		if targetsFlagParent == 0 {
-			target.ParentID = sql.NullInt64{}
-		} else {
-			target.ParentID = sql.NullInt64{Int64: int64(targetsFlagParent), Valid: true}
+		// The move goes first, in its own transaction: a refused one (a
+		// cycle, a workbench target or parent) leaves every field as it was.
+		parent := sql.NullInt64{Int64: int64(targetsFlagParent), Valid: targetsFlagParent != 0}
+		if err := database.WithTx(func(tx *sql.Tx) error {
+			return database.MovePersonalTargetTx(tx, int64(id), parent)
+		}); err != nil {
+			return fmt.Errorf("moving target #%d: %w", id, err)
 		}
+		target.ParentID = parent
 	}
 	if cmd.Flags().Changed("tags") {
 		target.Tags = parseTagsFlag(targetsFlagTags)
