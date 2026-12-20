@@ -274,6 +274,10 @@ type FeedStep struct {
 	OK      *bool         `json:"ok,omitempty"`
 	Summary string        `json:"summary"`
 	Sources []chat.Source `json:"sources"`
+	// Browser: the step is one plain `watchtower browser` call
+	// (isBrowserStep). For the Mac's live line; never sent to the phone
+	// (WithoutHelpers), absent from an engine one version behind.
+	Browser bool `json:"browser,omitempty"`
 	// toolID is the call's id (linkHelperSteps); not on the wire.
 	toolID string
 }
@@ -612,7 +616,8 @@ func chatFeedAttachmentsTx(ctx context.Context, tx *sql.Tx, in string, args []an
 
 func chatFeedStepsTx(ctx context.Context, tx *sql.Tx, in string, args []any, byID map[int64]*FeedMessage) error {
 	//nolint:gosec // G202: in is "?,?,…" placeholders only
-	rows, err := tx.QueryContext(ctx, `SELECT message_id, tool_id, name, ok, summary, sources_json FROM chat_turn_steps
+	rows, err := tx.QueryContext(ctx, `SELECT message_id, tool_id, name, ok, summary, sources_json,
+		CASE WHEN name = 'Bash' THEN args_json ELSE '' END FROM chat_turn_steps
 		WHERE message_id IN (`+in+`) ORDER BY message_id, seq, id`, args...)
 	if err != nil {
 		return fmt.Errorf("reading chat steps: %w", err)
@@ -620,14 +625,15 @@ func chatFeedStepsTx(ctx context.Context, tx *sql.Tx, in string, args []any, byI
 	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var (
-			msg     int64
-			s       FeedStep
-			ok      sql.NullBool
-			sources string
+			msg           int64
+			s             FeedStep
+			ok            sql.NullBool
+			sources, args string
 		)
-		if err := rows.Scan(&msg, &s.toolID, &s.Name, &ok, &s.Summary, &sources); err != nil {
+		if err := rows.Scan(&msg, &s.toolID, &s.Name, &ok, &s.Summary, &sources, &args); err != nil {
 			return fmt.Errorf("reading chat steps: %w", err)
 		}
+		s.Browser = isBrowserStep(s.Name, args)
 		if ok.Valid {
 			s.OK = &ok.Bool
 		}
@@ -683,7 +689,8 @@ func applyLiveText(msgs []FeedMessage, turnID, text string, steps []chatstore.St
 		m.setText(text)
 		m.Steps = make([]FeedStep, 0, len(steps))
 		for _, st := range steps {
-			s := FeedStep{Name: st.Name, Summary: st.Summary, Sources: st.Sources, toolID: st.ToolID}
+			s := FeedStep{Name: st.Name, Summary: st.Summary, Sources: st.Sources, toolID: st.ToolID,
+				Browser: st.State != chatstore.StepWaiting && isBrowserStep(st.Name, st.ArgsJSON)}
 			switch st.State {
 			case chatstore.StepSucceeded:
 				s.OK = boolPtr(true)

@@ -50,13 +50,11 @@ package enum ChatLiveWork {
         return WorkchatActivityPresenter.label(forTool: step.name, summary: step.summary.isEmpty ? step.name : step.summary)
     }
 
-    /// The index of the newest open step when it is a browser step the owner is not asked about.
+    /// The index of the newest open step when the engine marks it a browser step and the owner is not asked about it.
     private static func openBrowserStep(in reply: ChatFeed.Message) -> Int? {
         guard let index = reply.steps.lastIndex(where: { $0.outcome == .running }) else { return nil }
         let step = reply.steps[index]
-        guard !step.isWaiting, ChatBrowserActivity.isBrowserStep(name: step.name, summary: step.summary, argsJSON: step.argsJSON)
-        else { return nil }
-        return index
+        return step.isBrowser && !step.isWaiting ? index : nil
     }
 
     /// One helper's own work for the line under its feed; nil once it ended.

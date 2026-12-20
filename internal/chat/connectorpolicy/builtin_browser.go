@@ -46,12 +46,8 @@ func (b *BuiltinContext) browserCall(line string) (run string, secret, ok bool) 
 	if b.ConversationID <= 0 {
 		return "", false, false
 	}
-	prog, rest, ok := cutProgram(line)
+	prog, rest, words, ok := plainBrowserCall(line)
 	if !ok {
-		return "", false, false
-	}
-	words, ok := browserWords(rest)
-	if !ok || !browserVerbLine(prog, words) {
 		return "", false, false
 	}
 	self, err := selfBinary()
@@ -78,6 +74,37 @@ func (b *BuiltinContext) browserCall(line string) (run string, secret, ok bool) 
 		return "", true, false
 	}
 	return run, false, true
+}
+
+// plainBrowserCall reads a line that is exactly one plain browser verb, by
+// its words alone: whose program it is, and whether a word names a secret,
+// is the gate's to say.
+func plainBrowserCall(line string) (prog, rest string, words []string, ok bool) {
+	if prog, rest, ok = cutProgram(line); !ok {
+		return "", "", nil, false
+	}
+	if words, ok = browserWords(rest); !ok || !browserVerbLine(prog, words) {
+		return "", "", nil, false
+	}
+	return prog, rest, words, true
+}
+
+// IsBrowserCall reports a Bash call's input whose whole command is one plain
+// "watchtower browser <verb>", as the gate reads it (plainBrowserCall). It
+// decides nothing and touches no file, so it names a program by its path's
+// last part: a program that is not ours runs only past the owner's card.
+func IsBrowserCall(input json.RawMessage) bool {
+	in, err := parseObject(input)
+	if err != nil {
+		return false
+	}
+	line, ok, err := in.str("command")
+	if err != nil || !ok {
+		return false
+	}
+	prog, _, _, ok := plainBrowserCall(line)
+	return ok && (prog == "watchtower" ||
+		filepath.IsAbs(prog) && filepath.Clean(prog) == prog && filepath.Base(prog) == "watchtower")
 }
 
 // browserVerbLine reports a program word and the words after it as one plain

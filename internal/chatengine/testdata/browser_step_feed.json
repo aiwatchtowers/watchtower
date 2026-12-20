@@ -1,0 +1,60 @@
+{
+  "conversation": {
+    "id": 1,
+    "title": "",
+    "routing": {
+      "mode": "auto"
+    },
+    "actual_provider": "",
+    "actual_model": "",
+    "routing_reason": "",
+    "lease": {
+      "owner": "hub",
+      "turn_id": "t1",
+      "waiting_slot": false
+    }
+  },
+  "messages": [
+    {
+      "id": 1,
+      "role": "assistant",
+      "text": "",
+      "text_cut": false,
+      "status": "partial",
+      "created_at": 1,
+      "siblings": {
+        "index": 1,
+        "count": 1
+      },
+      "attachments": [],
+      "steps": [
+        {
+          "name": "Bash",
+          "summary": "",
+          "sources": [],
+          "browser": true
+        }
+      ],
+      "parts": [
+        {
+          "kind": "steps",
+          "payload": {
+            "steps": [
+              {
+                "name": "Bash",
+                "summary": ""
+              }
+            ]
+          },
+          "fallback": {
+            "text": "Steps:\n- Bash",
+            "actions": []
+          }
+        }
+      ]
+    }
+  ],
+  "has_more": false,
+  "artifacts": [],
+  "actions": []
+}
