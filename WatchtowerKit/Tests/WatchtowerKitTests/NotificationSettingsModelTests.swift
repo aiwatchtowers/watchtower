@@ -22,6 +22,7 @@ final class NotificationSettingsModelTests: XCTestCase {
     private final class Phone {
         var sent: [Sent] = []
         var dismissed: [String] = []
+        var withdrawn: [String] = []
         var failing = false
         var clock = Date(timeIntervalSince1970: 1_765_000_000)
         lazy var model = NotificationSettingsModel(
@@ -33,6 +34,7 @@ final class NotificationSettingsModelTests: XCTestCase {
                     sent.append(Sent(id: id, command: command, params: object))
                 },
                 dismiss: { [weak self] in self?.dismissed.append($0) },
+                withdraw: { [weak self] in self?.withdrawn.append($0) },
                 sendError: { _ in "Couldn't reach your tower." },
                 undelivered: { "Not delivered." }
             ),
@@ -252,6 +254,41 @@ final class NotificationSettingsModelTests: XCTestCase {
         XCTAssertEqual(phone.model.lastError, NotificationSettingsModel.noAnswer)
     }
 
+    /// A write given up at the window is taken back from the outbox; a late refusal of one the tower already had is
+    /// dismissed without being shown.
+    func testGivenUpWriteIsWithdrawn() async throws {
+        let phone = Phone()
+        phone.model.setPhoneMode(.always)
+        await phone.model.sending?.value
+        let id = try XCTUnwrap(phone.sent.first?.id)
+        phone.clock.addTimeInterval(600)
+        phone.model.receive(rows: [row(id, state: .pending)])
+        await phone.model.withdrawing?.value
+        XCTAssertEqual(phone.withdrawn, [id])
+        XCTAssertEqual(phone.model.phoneModeTitle, "When away from Mac")
+        phone.model.receive(rows: [row(id, state: .failed, message: "Refused late")])
+        XCTAssertEqual(phone.dismissed, [id])
+        XCTAssertEqual(phone.model.lastError, NotificationSettingsModel.noAnswer, "the late refusal is not shown")
+    }
+
+    /// A refused write's row that the Not delivered list sends again and that then leaves the outbox is not counted
+    /// as applied: the value stays reverted.
+    func testReturnedRowLeavingIsNotApplied() async throws {
+        let phone = Phone()
+        phone.model.setPauseAll(true)
+        await phone.model.sending?.value
+        let id = try XCTUnwrap(phone.sent.first?.id)
+        phone.model.receive(rows: [row(id, state: .pending)])
+        phone.model.receive(rows: [row(id, state: .failed, message: "Refused")])
+        XCTAssertFalse(phone.model.pauseAllOn)
+        phone.model.receive(rows: [row(id, state: .pending)])
+        phone.model.receive(rows: [])
+        phone.model.receiveApplied(ActionRequestPayload(
+            id: id, kind: .notificationsAct, entityID: nil, createdAt: Date(timeIntervalSince1970: 1_765_000_000)))
+        XCTAssertFalse(phone.model.pauseAllOn, "the record decides, not the returned row")
+        XCTAssertEqual(phone.model.lastError, "Refused")
+    }
+
     func testAppliedWriteShowsUntilTheNextRecord() async throws {
         let phone = Phone()
         phone.model.setPauseAll(true)
@@ -312,4 +349,33 @@ final class NotificationSettingsReaderTests: XCTestCase {
         XCTAssertEqual(seen, [state])
         withExtendedLifetime(held) {}
     }
+
+    /// A record that opens but does not decode delivers nothing and is reported once, without its content.
+    func testUndecodableRecordIsReportedNotDelivered() throws {
+        let store = try ReplicaStore.inMemory(opener: TestE2E.opener())
+        let kind = SliceKind.notificationSettings
+        let record = try TestE2E.sealedDataRecord(
+            CloudRecord(
+                recordName: kind.recordName(id: "tower"), zone: .data, kind: kind.rawValue,
+                modifiedAt: Date(timeIntervalSince1970: 1_765_000_000), payload: Data(#"{"settings":"acme-secret"}"#.utf8)),
+            seq: 1)
+        try store.apply(CloudChangeBatch(changed: [record], deletedRecordNames: [], newToken: CloudChangeToken(value: 1)))
+        _ = try store.indexPending()
+        let lines = ReportedLines()
+        var seen: [NotificationsState?] = []
+        let held = NotificationSettingsReader(store: store) { lines.add($0) }.observe { seen.append($0) }
+        XCTAssertEqual(seen, [], "nothing delivered")
+        XCTAssertEqual(lines.all, ["notification_settings does not decode: bad value at settings"])
+        withExtendedLifetime(held) {}
+    }
+}
+
+/// Lines the reader reported, from any thread.
+private final class ReportedLines: @unchecked Sendable {
+    private let lock = NSLock()
+    private var lines: [String] = []
+
+    var all: [String] { lock.withLock { lines } }
+
+    func add(_ line: String) { lock.withLock { lines.append(line) } }
 }

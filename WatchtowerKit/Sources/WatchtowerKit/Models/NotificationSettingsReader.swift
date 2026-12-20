@@ -25,7 +25,7 @@ public final class NotificationSettingsReader {
         let (store, report) = (store, report)
         let observation = ValueObservation.tracking(regions: [ReplicaStore.kindVersionsRegion]) { db -> Read in
             do {
-                return try Self.read(from: db, store: store)
+                return try Self.read(from: db, store: store, report: report)
             } catch {
                 report("notification_settings does not read: \(error)")
                 return .unreadable
@@ -44,13 +44,26 @@ public final class NotificationSettingsReader {
 
     /// The record from an ALREADY-OPEN database. The hub publishes one record; a second one would be a newer hub's,
     /// so the first that decodes wins.
-    nonisolated static func read(from db: Database, store: ReplicaStore) throws -> Read {
+    /// A record that does not decode goes to `report`, once per read.
+    nonisolated static func read(
+        from db: Database, store: ReplicaStore, report: @Sendable (String) -> Void
+    ) throws -> Read {
         let payloads = try store.payloads(of: .notificationSettings, from: db)
+        var failures: [Error] = []
         for payload in payloads {
-            if let state = try? decode(payload) { return .record(state) }
+            do {
+                return .record(try decode(payload))
+            } catch {
+                failures.append(error)
+            }
+        }
+        if let first = failures.first {
+            report("notification_settings does not decode: \(Self.code(first))")
+            return .unreadable
         }
         // `payloads` skips a record that does not open: one that is there but unreadable is not "no record".
         if payloads.isEmpty, try store.recordSeqs(of: .notificationSettings, from: db).isEmpty { return .record(nil) }
+        report("notification_settings does not open")
         return .unreadable
     }
 
@@ -61,6 +74,18 @@ public final class NotificationSettingsReader {
         return NotificationsState(
             categories: wire.categories ?? [], kinds: wire.kinds ?? [], settings: wire.settings,
             linkedPhones: wire.linkedPhones ?? 0, phoneLimitedToAgents: wire.phoneLimitedToAgents ?? false)
+    }
+
+    /// Where the decode failed, by key path only: a DecodingError's description could quote the payload.
+    nonisolated static func code(_ error: Error) -> String {
+        let context: DecodingError.Context
+        switch error as? DecodingError {
+        case let .typeMismatch(_, ctx), let .valueNotFound(_, ctx), let .dataCorrupted(ctx): context = ctx
+        case let .keyNotFound(key, ctx): return "key not found: \((ctx.codingPath + [key]).map(\.stringValue).joined(separator: "."))"
+        default: return "unexpected"
+        }
+        let path = context.codingPath.map(\.stringValue).joined(separator: ".")
+        return path.isEmpty ? "data corrupted" : "bad value at \(path)"
     }
 
     enum Read: Equatable {

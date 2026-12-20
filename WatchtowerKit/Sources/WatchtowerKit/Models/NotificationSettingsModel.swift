@@ -30,6 +30,8 @@ public final class NotificationSettingsModel {
         let send: @MainActor (_ id: String, _ command: TowerCommand, _ params: Data) async throws -> Void
         /// Removes a failed row from the outbox.
         let dismiss: @MainActor (_ id: String) -> Void
+        /// Takes an unanswered write back from the outbox if the tower cannot have it yet.
+        let withdraw: @MainActor (_ id: String) async -> Void
         /// The sentence for a `send` that threw.
         let sendError: @MainActor (Error) -> String
         /// The sentence for a write the tower never got.
@@ -38,11 +40,13 @@ public final class NotificationSettingsModel {
         public init(
             send: @escaping @MainActor (_ id: String, _ command: TowerCommand, _ params: Data) async throws -> Void,
             dismiss: @escaping @MainActor (_ id: String) -> Void,
+            withdraw: @escaping @MainActor (_ id: String) async -> Void,
             sendError: @escaping @MainActor (Error) -> String,
             undelivered: @escaping @MainActor () -> String
         ) {
             self.send = send
             self.dismiss = dismiss
+            self.withdraw = withdraw
             self.sendError = sendError
             self.undelivered = undelivered
         }
@@ -101,12 +105,13 @@ public final class NotificationSettingsModel {
     /// Why the last write did not land; a new write clears it.
     public private(set) var lastError: String?
     private var writes: [Write] = []
-    /// Writes past `answerWindow`: a late failure of one is dismissed unseen.
+    /// Writes past `answerWindow`: withdrawn, and a late failure of one the tower already had is dismissed unseen.
     @ObservationIgnored private var givenUp: Set<String> = []
     @ObservationIgnored private let link: Link
     @ObservationIgnored private let now: @MainActor () -> Date
     @ObservationIgnored private let wait: @MainActor (Date) async throws -> Void
     @ObservationIgnored private(set) var sending: Task<Void, Never>?
+    @ObservationIgnored private(set) var withdrawing: Task<Void, Never>?
     /// Wakes the model when the oldest write's window ends.
     @ObservationIgnored private(set) var timer: Task<Void, Never>?
 
@@ -257,6 +262,8 @@ public final class NotificationSettingsModel {
             let id = writes[index].id
             if let row = rows.first(where: { $0.id == id }) {
                 if row.state == .failed {
+                    // The write goes at once: when the Not delivered list later dismisses the row or sends it again,
+                    // there is no write left to count as applied (WatchmanSettingsModel's `returnedRows` case).
                     writes.remove(at: index)
                     lastError = Self.isUndelivered(row) ? link.undelivered() : row.failureText(fallback: Self.saveFailed)
                     link.dismiss(id)
@@ -320,6 +327,12 @@ public final class NotificationSettingsModel {
             givenUp.formUnion(late.map(\.id))
             writes.removeAll { write in late.contains { $0.id == write.id } }
             lastError = Self.noAnswer
+            let ids = late.map(\.id)
+            withdrawing = Task { [link] in
+                for id in ids {
+                    await link.withdraw(id)
+                }
+            }
         }
         timer?.cancel()
         timer = nil
