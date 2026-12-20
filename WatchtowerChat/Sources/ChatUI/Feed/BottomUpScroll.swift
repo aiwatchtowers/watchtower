@@ -188,6 +188,8 @@ final class BottomUpPlace {
     private var onLanding: ((Landing) -> Void)?
     /// The jump to a place could not land: the view has no window or no height yet.
     private var waitsForSize = false
+    /// The look at a row the caller scrolled to (`willJump(to:)`), queued until SwiftUI has landed its scroll.
+    private var rowCheck: DispatchWorkItem?
 
     let returns = Returns()
     private var awaited: String?
@@ -547,22 +549,40 @@ final class BottomUpPlace {
         self.onLanding = nil
         willJump(toEnd: false)
         self.onLanding = onLanding
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.landsAgain(landing)) { [weak self, jumps] in
+        let check = DispatchWorkItem { [weak self, jumps] in
             guard let self, self.jumps == jumps else { return }
+            rowCheck = nil
             // The scroll may be waiting for the next layout.
-            if screensAway(name) != 0 { layOut() }
+            if !isOnScreen(name) { layOut() }
             guard self.jumps == jumps else { return }
-            if screensAway(name) == 0 { endLanding(.landed) } else { show(name, hidden: 0, onLanding: onLanding) }
+            if isOnScreen(name) { endLanding(.landed) } else { show(name, hidden: 0, onLanding: onLanding) }
         }
+        rowCheck = check
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.landsAgain(landing), execute: check)
     }
+
+    /// Some of the row is in the view; one that only touches its edge is not.
+    private func isOnScreen(_ name: String) -> Bool {
+        guard viewHeight > 0, let offset, let frame = named[name].flatMap({ frames[$0] }) else { return false }
+        return frame.maxY > offset && frame.minY < offset + viewHeight
+    }
+
+    /// A jump to a row is under way: to a place, or the caller's own scroll to it.
+    private var isGoingToRow: Bool { wanted != nil || rowCheck != nil }
 
     /// Nobody waits for the landing any more, and the feed stays where it is.
     func stopLanding() {
         onLanding = nil
-        guard wanted != nil else { return }
+        guard isGoingToRow else { return }
+        dropRowCheck()
         (wanted, afterPass, waitsForSize) = (nil, nil, false)
         jumps += 1
         isJumping = false
+    }
+
+    private func dropRowCheck() {
+        rowCheck?.cancel()
+        rowCheck = nil
     }
 
     private func endLanding(_ landing: Landing) {
@@ -665,6 +685,7 @@ final class BottomUpPlace {
         pass = nil
         if wanted != nil { (wanted, afterPass) = (nil, nil) }
         waitsForSize = false
+        dropRowCheck()
         isJumping = true
         isScrolled = !toEnd
         isLanding = toEnd
@@ -701,8 +722,9 @@ final class BottomUpPlace {
         }
         if isJumping, offset != jumpStart { jumpMoved = true }
         #if !os(macOS)
-        // The reader's finger ends a jump to a place.
-        if wanted != nil, scroll?.isDragging == true {
+        // The reader's finger ends a jump to a place or to a row.
+        if isGoingToRow, scroll?.isDragging == true {
+            dropRowCheck()
             jumps += 1
             endJump()
             endLanding(.interrupted)

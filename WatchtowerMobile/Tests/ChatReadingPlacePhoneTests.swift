@@ -195,6 +195,32 @@ final class ChatReadingPlacePhoneTests: XCTestCase {
         XCTAssertNotEqual(kept.item, record.item, "the reader's place is kept")
     }
 
+    private final class HeldScroll: UIScrollView {
+        var isHeld = false
+        override var isDragging: Bool { isHeld }
+    }
+
+    /// A jump to a search hit looks once more after SwiftUI's late landing; a finger before that keeps the feed.
+    func testTheReadersFingerEndsAJumpToARow() throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.isHidden = false
+        defer { window.isHidden = true }
+        let scroll = HeldScroll(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
+        scroll.contentSize = CGSize(width: 100, height: 3_000)
+        window.addSubview(scroll)
+        let place = BottomUpPlace()
+        place.scroll = scroll
+        place.itemAppeared(UUID(), frame: CGRect(x: 0, y: 900, width: 100, height: 50), name: "row")
+        var ends: [BottomUpPlace.Landing] = []
+        place.willJump(to: "row") { ends.append($0) }
+        scroll.isHeld = true
+        scroll.contentOffset.y = 200
+        land {}
+        XCTAssertEqual(ends, [.interrupted])
+        XCTAssertEqual(scroll.contentOffset.y, 200, "the reader's place")
+    }
+
     /// The composer grows or a bar comes: the offset is the same, the top of the view is not.
     func testAnotherHeightOfTheViewIsKept() throws {
         _ = try keepPlace()

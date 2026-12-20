@@ -503,6 +503,28 @@ final class BottomUpPlaceTests: XCTestCase {
         XCTAssertEqual(place.offset, 850, "the row's top is at the view's top")
     }
 
+    /// The feed leaves before the caller's scroll has been checked: nothing brings it to the row after that.
+    func testAStoppedJumpToARowMovesNothing() {
+        let (place, _) = open()
+        place.itemAppeared(id2, frame: frame(900), name: "row")
+        place.willJump(to: "row") { _ in XCTFail("nobody waits for it") }
+        place.stopLanding()
+        turn()
+        XCTAssertEqual(place.offset, 480, "where it was")
+    }
+
+    /// A row whose edge only touches the view's is not on screen.
+    func testARowAtTheViewsEdgeIsNotLanded() {
+        let (place, _) = open()
+        place.itemAppeared(id2, frame: frame(900), name: "row")
+        var ends: [BottomUpPlace.Landing] = []
+        place.willJump(to: "row") { ends.append($0) }
+        place.scroll?.contentView.scroll(to: NSPoint(x: 0, y: 800))
+        turn()
+        XCTAssertEqual(ends, [.landed])
+        XCTAssertEqual(place.offset, 850, "the row's top is at the view's top")
+    }
+
     /// The lazy stack has not laid out the rows for this offset yet: the nearest one above was never on screen.
     func testABlankViewHasNoTopmostRow() {
         let place = openRows(3, footer: 500, offset: 130)

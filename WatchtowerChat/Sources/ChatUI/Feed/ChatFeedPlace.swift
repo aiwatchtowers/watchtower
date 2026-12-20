@@ -94,6 +94,8 @@ final class ChatFeedPlace {
             scroll.holdsAtEnd = true
             restore = nil
             landingOn = nil
+            // A covered pane does not move; the next return decides afresh.
+            scroll.stopLanding()
             guard isNewChat else { return .nothing }
             keeper.show(place)
             return .end

@@ -31,6 +31,7 @@ final class ChatFeedPlaceTests: XCTestCase {
     /// A feed of nine rows that stands at "m5", short of the place it was just sent to.
     private struct Bench {
         let feed: ChatFeedPlace
+        let scroll: BottomUpPlace
         let store: ChatReadingPlaceStore
         let place: ChatReadingPlace
         @MainActor var kept: String? { store.record(for: "a")?.item }
@@ -49,7 +50,7 @@ final class ChatFeedPlaceTests: XCTestCase {
         }
         view.contentView.scroll(to: NSPoint(x: 0, y: 400))
         let feed = ChatFeedPlace(scroll: scroll, clock: ChatPlaceClock(schedule: clock.schedule) { [clock] in clock.date })
-        let bench = Bench(feed: feed, store: store, place: ChatReadingPlace(key: "a", store: store))
+        let bench = Bench(feed: feed, scroll: scroll, store: store, place: ChatReadingPlace(key: "a", store: store))
         XCTAssertEqual(feed.change(from: nil, to: shown(bench, focus: focus), at: bench.place, isOpening: true), answer)
         return bench
     }
@@ -143,6 +144,16 @@ final class ChatFeedPlaceTests: XCTestCase {
         XCTAssertFalse(bench.feed.ended(.landed))
         rest()
         XCTAssertEqual(bench.kept, "m5")
+    }
+
+    /// A covered pane does not move: its next return decides afresh.
+    func testCoveringTheFeedStopsItsScroll() throws {
+        let bench = try bench(focus: 3, expecting: .focus(3))
+        bench.scroll.willJump(to: "m3") { _ in XCTFail("nobody waits for it") }
+        _ = bench.feed.change(from: shown(bench, focus: 3), to: shown(bench, focus: 3, isInSight: false), at: bench.place,
+                              isOpening: false)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertEqual(bench.scroll.offset, 400)
     }
 
     func testAFeedCoveredOnTheWayOpensAnew() throws {
