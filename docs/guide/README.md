@@ -140,10 +140,11 @@ Every page of the guide is listed below, once, grouped by what it helps with.
 - [iPhone: images](features/iphone-images.md) — paste or attach pictures to a session line, a new session or a new target from your phone
 - [iPhone: close a session](features/iphone-close-session.md) — stop a session and remove its worktree and branch from your phone, when nothing unsaved is left
 - [iPhone: changes that are not delivered](features/iphone-not-delivered.md) — what Waiting to send and Not delivered mean on the phone, Retry and Dismiss All
-- [iPhone: work alerts](features/iphone-alerts.md) — alerts when work stops while you are away from your Mac; tap one to open its ask or session
+- [iPhone: work alerts](features/iphone-alerts.md) — alerts on your iPhone when work stops or a notice you chose comes; tap one to open its ask, session or screen
 - [iPhone: Relay](features/iphone-relay.md) — Relay isn't in the current version of Watchtower for iPhone.
 - [Headless host](features/headless-host.md) — run your workbenches on a Linux box or a Mac without the app, as a service. Relay isn't in the current version of Watchtower for iPhone, and a host links a phone only over Relay
 - [Menu bar and updates](features/menu-bar-and-updates.md) — what the menu shows, what closing and quitting do, and how updates arrive
+- [Notifications](features/notifications.md) — choose where each kind of notification goes, Mac, iPhone or both, with pause, quiet hours and when the iPhone gets them
 - [Claude Code integration](features/claude-code-integration.md) — let your coding agent query Watchtower through a read-only MCP server and three skills
 
 ## Connect with an agent

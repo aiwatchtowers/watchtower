@@ -1064,6 +1064,32 @@ never shown.
   `not_supported`. The tower checks the grant again and keeps the phone to its own routes and the global rules; its
   refusals pass through as for `inbox_act`. The window is `watchmanActMaxAge` (10 min); the applied echo has no result
   and the kind nudges `notification_settings`.
+- **`linked_phones` in the `notification_settings` record refreshes on a settings change or a hub restart** (a link or
+  unlink alone does not republish it).
+- **The phone rules** (`internal/hub/notify_rule.go`, `sources.NotifyRule`): `Phone(kind, now)` is `notify.Resolve` for
+  the phone in the Mac's local time, `Mode` the settings' `phone_mode`, `Snapshot` both read once for a whole pass. The
+  tables are read on every call, so a change on the Mac or the phone applies to the next alert; an unreadable store
+  answers the defaults (deliver, mode `away`) and logs once per run.
+- **`phone_mode` in the away gates.** `always` skips all three: the `ask_alert` slice's `awaySince` (the owner reads
+  away from the mode's first pass, `hub_meta` `notify_always_since`, so only stops beginning at or after it push — not
+  retroactive), the 30-minute departure window of `pushesWhileAway`, and the pusher's `owner_back` re-check (the
+  pusher's and `Publisher.Resignal`'s `Away` is `modeAway`, which reads the mode at each send). A pass in mode `away`
+  removes `notify_always_since`, so the next switch is not retroactive either; back in `away` while away, still-open
+  never-muted asks push as on a normal departure.
+- **The muted ledger.** An alert `Resolve` refuses when it would push (`paused`, `route_off`, `quiet`) is noted in the
+  `work_alerts` ledger as `muted-<key>` (seen, never pushed) and is never pushed later; `agent.chat_answer` is gated the
+  same way in `chatPushWatch` before `Pusher.Enqueue`. `WipeSyncState` keeps `muted-` rows.
+- **The notice input** (`sources/notice_input.go`, the `ask_alert` source's second input; the publisher works per slice
+  kind, so it is not a source of its own): reads `notification_events` page by page (200 rows) after the watermark
+  `hub_meta` `notice_watermark` = `(created_at, key)` (rowids can be reused after the 7-day prune), from 5 minutes
+  before it (`noticeLookback` = `alerts.Freshness`: a row committed late by another process is still read; the ledger
+  keeps each `ntc-<key>` decided once). At first sight a row is skipped when its kind is unknown, not phone-capable, or
+  not of category `agents` under `workbench_only`; noted seen-only when older than 5 minutes, refused by the phone
+  rules, or met while the owner is at the Mac in mode `away`; else pushed. Pushed rows within 7 days of the current
+  generation are records `ask_alert-ntc-<key>`, event `notice`. An unreadable watermark restarts at now less the
+  lookback (logged once); a failing notice input keeps the published `ntc-` records (`keptNotices`) instead of
+  withdrawing them. `WipeSyncState` moves a `ntc-` row pushed within the freshness window before the wipe and never
+  saved into the new generation; older ones stay.
 
 ## A failing publish is visible (2026-11-16, #1873, asks #1396/#1398)
 

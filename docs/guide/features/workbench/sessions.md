@@ -138,7 +138,7 @@ Workchat is a session's second mode: its dialog as a chat you can write to, in p
 
 ### Get notified
 
-While Watchtower is in the background, a running session that turns idle, needs approval, hits an error or finishes sends one notice, background command or not; asks and busy helpers send none. **Settings → Features → Notifications → Workbench notifications** turns this on and off; it is on by default.
+While Watchtower is in the background, a running session that turns idle, needs approval, hits an error or finishes sends one notice, background command or not; asks and busy helpers send none. [Notifications](../notifications.md) → **Agents & Workbench** turns them on and off; on by default.
 
 ## When it's empty or wrong
 
