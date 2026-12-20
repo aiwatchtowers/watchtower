@@ -178,10 +178,12 @@ Detail in [go-hub.md](go-hub.md) ("Notification settings from the phone") and
   unreadable store never silences the Mac (failure logged once).
 - **Emit at detection** (plan deviations 12, 13). Every phone-capable, non-hub-native notice is emitted once, when the
   Mac first detects it, whatever the Mac decided: key = the notice's `request.identifier`, deeplink from the kind
-  (`NotificationKind.deeplink`: `tab:calendar`, `tab:inbox`, `tab:automations`, `tab:home`). Centers that hold a notice
-  for the Mac while paused (`DigestWatcher`, `MeetingReminderCenter`, `UpdateService`, `PlanUsageCenter`,
-  `AccountPurgeCenter`) emit through `emitOnly(kind:request:)` and keep holding for the Mac; every re-detection and
-  the later `post` repeat the key, so `INSERT OR IGNORE` and an in-memory set of the last 512 keys keep it one row.
+  (`NotificationKind.deeplink`: `tab:calendar`, `tab:inbox`, `tab:automations`, `tab:home`). Centers that hand a notice
+  to the phone without posting it on the Mac (`DigestWatcher`, `MeetingReminderCenter` for the reminder and the
+  still-recording notice, `PlanUsageCenter`, `AccountPurgeCenter`, `WorkbenchNotificationCenter`) emit through
+  `emitOnly(kind:request:)` and keep holding for the Mac where they hold; `UpdateService` emits nothing
+  (`account.update` is Mac-only). Every re-detection and the later `post` repeat the key, so `INSERT OR IGNORE` and
+  an in-memory set of the last 512 keys keep it one row.
   `DigestWatcher`'s 5-per-poll Mac cap does not cap the phone: the tail is emitted too. There is no `linked_phones`
   check: the 7-day prune bounds the outbox. The Mac never evaluates the phone decision.
 - **A failed emit** is logged as a code, not retried (it would land past the 5-minute freshness), and recorded in
