@@ -2,9 +2,9 @@ package db
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"strconv"
-	"strings"
 )
 
 // The transaction-scoped writes of the personal target tools
@@ -40,14 +40,18 @@ func (db *DB) PersonalItemsForActionTx(tx *sql.Tx, actionID int64, n int) (map[i
 	if actionID <= 0 || n <= 0 {
 		return out, nil
 	}
-	args := make([]any, n)
+	sources := make([]string, n)
 	index := make(map[string]int, n)
 	for i := range n {
 		src := PersonalItemSourceID(actionID, i)
-		args[i], index[src] = src, i
+		sources[i], index[src] = src, i
 	}
-	rows, err := tx.Query(`SELECT id, source_id FROM targets WHERE source_type = 'chat' AND source_id IN (`+
-		strings.TrimSuffix(strings.Repeat("?,", n), ",")+`)`, args...)
+	list, err := json.Marshal(sources)
+	if err != nil {
+		return nil, fmt.Errorf("reading the targets of action #%d: %w", actionID, err)
+	}
+	rows, err := tx.Query(`SELECT id, source_id FROM targets WHERE source_type = 'chat'
+		AND source_id IN (SELECT value FROM json_each(?))`, string(list))
 	if err != nil {
 		return nil, fmt.Errorf("reading the targets of action #%d: %w", actionID, err)
 	}
