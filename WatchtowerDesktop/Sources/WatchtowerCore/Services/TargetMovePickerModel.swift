@@ -4,7 +4,7 @@ import Foundation
 /// moving one may go under, as a tree, narrowed by a search and by Show
 /// closed. The write is Go's (`targets.move`, `TargetsViewModel.move`),
 /// which checks the cycle again.
-package struct TargetMovePickerModel: Equatable, Sendable {
+package struct TargetMovePickerModel: Identifiable, Equatable, Sendable {
     /// A personal target the sheet may list (`TargetQueries.fetchMoveCandidates`).
     package struct Candidate: Equatable, Sendable {
         package let id: Int
@@ -40,7 +40,16 @@ package struct TargetMovePickerModel: Equatable, Sendable {
     }
 
     package let movingID: Int
-    package var query = ""
+    /// The search; a new one selects its first pickable match, so typing
+    /// and Return picks it (none: no selection). Clearing it keeps the
+    /// selection.
+    package var query = "" {
+        didSet {
+            guard query != oldValue,
+                  !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+            selection = rows.first { $0.isMatch && $0.isPickable }?.id
+        }
+    }
     package var showClosed = false
     package var selection: Int?
     private let candidates: [Candidate]
@@ -51,6 +60,9 @@ package struct TargetMovePickerModel: Equatable, Sendable {
         movingID = id
         self.candidates = candidates
     }
+
+    /// The sheet's identity (`sheet(item:)`): the moving target.
+    package var id: Int { movingID }
 
     /// The sheet's title, the moving target's text in quotes.
     package var title: String {

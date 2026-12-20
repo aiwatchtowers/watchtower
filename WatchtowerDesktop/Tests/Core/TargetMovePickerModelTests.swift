@@ -77,6 +77,35 @@ final class TargetMovePickerModelTests: XCTestCase {
         XCTAssertEqual(model.rows.first { $0.id == 8 }?.isPickable, true)
     }
 
+    func testAClosedMatchIsHiddenWithShowClosedOffUnlessItIsContext() {
+        var model = TargetMovePickerModel(moving: 6, candidates: tree)
+        model.query = "budget"
+        XCTAssertEqual(model.rows, [], "a done match alone is hidden")
+        model.query = "tax"
+        XCTAssertEqual(ids(model), [7, 8], "a dismissed folder of an open match stays as context")
+        XCTAssertEqual(model.rows.first?.isPickable, false)
+        model.showClosed = true
+        model.query = "budget"
+        XCTAssertEqual(ids(model), [1, 5])
+    }
+
+    func testTypingSelectsTheFirstPickableMatch() {
+        var model = TargetMovePickerModel(moving: 3, candidates: tree)
+        model.query = "a"
+        // Team (context, a match) is the first pickable match; Archive is not pickable.
+        XCTAssertEqual(model.selection, 1)
+        model.query = "tax"
+        XCTAssertEqual(model.selection, 8, "Taxes, the only match")
+        XCTAssertEqual(model.submit(), 8, "type, then Return picks")
+        model.query = "hir"
+        XCTAssertNil(model.selection, "Hiring is the current parent, not pickable")
+        model.query = "zzz"
+        XCTAssertNil(model.selection)
+        model.selection = 6
+        model.query = ""
+        XCTAssertEqual(model.selection, 6, "clearing the search keeps the selection")
+    }
+
     func testShowClosedOnOffersClosedTargetsDimmed() {
         var model = TargetMovePickerModel(moving: 6, candidates: tree)
         model.showClosed = true
@@ -104,8 +133,8 @@ final class TargetMovePickerModelTests: XCTestCase {
 
     func testSubmitRefusesASelectionNoLongerListed() {
         var model = TargetMovePickerModel(moving: 3, candidates: tree)
-        model.selection = 6
         model.query = "team"
+        model.selection = 6
         XCTAssertNil(model.submit(), "the selection is filtered out")
         model.selection = 4
         XCTAssertNil(model.submit(), "a descendant is never offered")

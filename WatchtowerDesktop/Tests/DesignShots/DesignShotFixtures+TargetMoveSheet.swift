@@ -24,7 +24,7 @@ enum TargetMoveSheetShotFixtures {
     static var shots: [DesignShot] {
         [
             shot("target-move-sheet", model { $0.selection = 6 }),
-            shot("target-move-sheet-search", model { $0.query = "hir"; $0.selection = 9 }),
+            shot("target-move-sheet-search", model { $0.query = "hir" }),
             shot("target-move-sheet-show-closed", model { $0.showClosed = true; $0.selection = 5 }),
             shot("target-move-sheet-no-match", model { $0.query = "zzz" })
         ]

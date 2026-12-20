@@ -105,20 +105,22 @@ struct TargetMoveSheet: View {
                     .foregroundStyle(.secondary)
             }
         }
+        // The text dims, never the selection behind it.
+        .opacity(row.isPickable && !row.isClosed ? 1 : 0.5)
         .padding(.leading, CGFloat(min(row.depth, 6)) * Spacing.large)
         .padding(.horizontal, Spacing.regular)
         .frame(minHeight: ListLayout.rowMinHeight)
         .kitRow(isSelected: model.selection == row.id)
-        .opacity(row.isPickable && !row.isClosed ? 1 : 0.5)
         .contentShape(Rectangle())
-        .onTapGesture(count: 2) {
-            guard row.isPickable else { return }
-            model.selection = row.id
-            pick()
-        }
+        // A click selects at once; the second click of a double-click picks.
         .onTapGesture {
             if row.isPickable { model.selection = row.id }
         }
+        .simultaneousGesture(TapGesture(count: 2).onEnded {
+            guard row.isPickable else { return }
+            model.selection = row.id
+            pick()
+        })
         .accessibilityAddTraits(model.selection == row.id ? [.isButton, .isSelected] : .isButton)
     }
 
