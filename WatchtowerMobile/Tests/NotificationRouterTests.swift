@@ -117,6 +117,23 @@ final class NotificationRouterTests: XCTestCase {
         XCTAssertEqual(navigation.appsPath, NavigationPath([AppsRoute.calendar]), "the Calendar on the Apps root, once")
     }
 
+    /// Inbox and Workbench open at their root, as the Calendar does on Apps: a notice never lands on a screen
+    /// left open there.
+    func testNoticeInboxAndAutomationsOpenTheirTabsRoot() {
+        let navigation = AppNavigation()
+        navigation.inboxPath.append(UsageRoute())
+        navigation.show(.notice(hubID: "hub-a", deeplink: "tab:inbox"))
+        XCTAssertEqual(navigation.tab, .inbox)
+        XCTAssertTrue(navigation.inboxPath.isEmpty, "the Inbox at its root")
+
+        navigation.workbenchPath.append(UsageRoute())
+        navigation.inboxPath.append(UsageRoute())
+        navigation.show(.notice(hubID: "hub-a", deeplink: "tab:automations"))
+        XCTAssertEqual(navigation.tab, .workbench)
+        XCTAssertTrue(navigation.workbenchPath.isEmpty, "the Workbench at its root")
+        XCTAssertEqual(navigation.inboxPath.count, 1, "another tab's stack is kept")
+    }
+
     // MARK: - The tap (completion on the main thread)
 
     func testOnlyTheDefaultActionOfAWorkAlertIsATap() {
