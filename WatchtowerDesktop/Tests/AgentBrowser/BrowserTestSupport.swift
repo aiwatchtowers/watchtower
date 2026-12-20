@@ -261,12 +261,15 @@ func ending(_ what: String, file: StaticString = #filePath, line: UInt = #line, 
 
 /// Waits for a condition another thread or process brings about.
 @MainActor
+@discardableResult
 func eventually(
     _ what: String, file: StaticString = #filePath, line: UInt = #line, _ condition: () throws -> Bool
-) async rethrows {
+) async rethrows -> Bool {
+    let start = ContinuousClock.now
     for _ in 0..<1000 {
-        if try condition() { return }
+        if try condition() { return true }
         try? await Task.sleep(for: .milliseconds(10))
     }
-    XCTFail("never happened: \(what)", file: file, line: line)
+    XCTFail("never happened: \(what) (waited \(start.duration(to: .now)))", file: file, line: line)
+    return false
 }

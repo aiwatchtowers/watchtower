@@ -292,7 +292,7 @@ final class BrowserBoundaryRevivalTests: XCTestCase {
             try page.go("http://allowed.example.com/r")
             await eventually("it is asked for") { page.proxy.requests.dropFirst(asked).contains("GET allowed.example.com/r") }
             try await page.run(script)
-            try await page.settle()
+            try await page.settle(after: script)
             page.proxy.release()
             await eventually("it has ended") { !page.view.isLoading }
             try await Task.sleep(for: .milliseconds(200))

@@ -24,7 +24,17 @@ final class BrowserCommands: BrowserCommandHandler {
     var signinAddress: (String) -> URL? = { URL(string: "https://\($0)/") }
     /// How long a command may take. The CLI waits 5 s longer.
     var budget: (String) -> Duration = { $0 == BrowserWire.Command.open ? .seconds(30) : .seconds(15) }
+    /// Keeps the app out of App Nap until the answer is called (a seam for tests).
+    var stayAwake: () -> (() -> Void) = {
+        let activity = ProcessInfo.processInfo.beginActivity(options: awake, reason: "a command of the agent's browser")
+        return { ProcessInfo.processInfo.endActivity(activity) }
+    }
     var writeFile: @Sendable (Data, _ folder: String, _ name: String, _ ext: String) throws -> String = BrowserResultFile.write
+
+    /// macOS lets an app in the background nap: a pause of 2 ms then takes about 0.1 s,
+    /// and typing, which waits for the page after each few keys, runs out of its time.
+    /// `latencyCritical` because without it the pauses stay several times too long.
+    static let awake: ProcessInfo.ActivityOptions = [.userInitiatedAllowingIdleSystemSleep, .latencyCritical]
 
     /// The most text `type` takes.
     static let typeLimit = 10_000
@@ -34,6 +44,8 @@ final class BrowserCommands: BrowserCommandHandler {
     typealias Fields = [String: BrowserWire.JSON]
 
     func handle(_ req: BrowserWire.Request, on instance: BrowserInstance) async -> BrowserWire.Response {
+        let rest = stayAwake()
+        defer { rest() }
         do {
             guard let op = try operation(req) else { throw Failure(.badArgs, "unknown command \(req.cmd)") }
             guard BrowserScripts.areThere else { throw BrowserScripts.missing }

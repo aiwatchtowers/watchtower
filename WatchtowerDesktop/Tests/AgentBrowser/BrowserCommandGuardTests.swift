@@ -659,10 +659,16 @@ final class BrowserCommandGuardTests: XCTestCase {
     func testTextIsTypedWhereThePageNoLongerCountsItsKeys() async throws {
         let browser = try await opened("<input aria-label=Item>")
         let text = String(repeating: "pear ", count: 60)
+        let start = ContinuousClock.now
+        var sent: [String] = []
+        browser.host.commands.beforeInput = { sent.append(start.duration(to: .now).formatted(.units(allowed: [.milliseconds]))) }
         let answer = try await browser.act("o1", "type", text)
+        browser.host.commands.beforeInput = {}
+        let end = start.duration(to: .now)
         // Read at once: a success means that no key is still on its way.
         let value = try await browser.text("document.querySelector('input').value")
-        XCTAssertNil(answer.error, answer.line)
+        // When each was sent tells a page that stopped from one that is slow all along.
+        XCTAssertNil(answer.error, "\(answer.line); the click and the keys were sent at \(sent), the end came after \(end)")
         XCTAssertEqual(value, text)
     }
 
@@ -686,6 +692,40 @@ final class BrowserCommandGuardTests: XCTestCase {
         let answer = try await type("pear and plum", in: browser, atKey: [5: script])
         XCTAssertEqual(answer.error?.code, .failed, answer.line)
         XCTAssertTrue(answer.error?.message.contains("; 4 of 13 characters") ?? false, answer.line)
+    }
+
+    /// In App Nap each pause of a command takes about 0.1 s, so a text of some length
+    /// would not end in its time. However a command ends, the app may nap again.
+    func testAppDoesNotNapDuringACommand() async throws {
+        let browser = try await fixture(html: "<input aria-label=Item>")
+        var (awake, begun) = (0, 0)
+        browser.host.commands.stayAwake = {
+            (awake, begun) = (awake + 1, begun + 1)
+            return { awake -= 1 }
+        }
+        var atKeys: [Int] = []
+        browser.host.commands.beforeInput = { atKeys.append(awake) }
+        _ = try await browser.read()
+        let typed = try await browser.act("o1", "type", "pear")
+        XCTAssertNil(typed.error, typed.line)
+        XCTAssertEqual(atKeys, [1, 1, 1, 1, 1])
+        XCTAssertEqual([awake, begun], [0, 2])
+
+        let gone = try await browser.act("o9", "click")
+        XCTAssertNotNil(gone.error)
+        XCTAssertEqual([awake, begun], [0, 3])
+
+        browser.host.commands.budget = { _ in .seconds(1) }
+        let late = try await browser.command("eval", ["js": "new Promise(() => {})"])
+        XCTAssertEqual(late.error?.code, .timeout, late.line)
+        XCTAssertEqual([awake, begun], [0, 4])
+    }
+
+    /// Without it the pauses stay several times too long.
+    func testCommandsKeepTheTimersExact() {
+        XCTAssertTrue(BrowserCommands.awake.isSuperset(of: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical]))
+        // The Mac itself may go to sleep.
+        XCTAssertFalse(BrowserCommands.awake.contains(.idleSystemSleepDisabled))
     }
 
     func testTypingWhoseTimeIsUpClaimsNoMoreThanItKnows() async throws {

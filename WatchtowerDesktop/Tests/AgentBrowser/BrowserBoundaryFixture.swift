@@ -168,10 +168,18 @@ final class BoundaryFixture {
 
     /// What the page asked for has had its time: a later request of the same page
     /// has come and gone.
-    func settle(line: UInt = #line) async throws {
+    /// `what` the page did before, for the failure to name.
+    func settle(after what: String = "", file: StaticString = #filePath, line: UInt = #line) async throws {
         let mark = "/mark-\(UUID().uuidString)"
-        try await run("fetch('\(mark)')")
-        await eventually("the page still loads", line: line) { proxy.contacted(mark) }
+        try await run("window.mark = 'is on its way'; fetch('\(mark)').then(() => mark = 'ended', error => mark = String(error))")
+        let hasCome = await eventually("the page still loads \(what)", file: file, line: line) { proxy.contacted(mark) }
+        if !hasCome {
+            let fetched = (try? await text("window.mark + ' on ' + location.href")) ?? "no answer"
+            XCTFail("""
+                the request \(fetched); the view is at \(view.url?.absoluteString ?? "nothing"), loading: \(view.isLoading), \
+                blocked: \((try? boundary.blockedURL)?.absoluteString ?? "no"); \(proxy.log.suffix(8))
+                """, file: file, line: line)
+        }
         try await Task.sleep(for: .milliseconds(200))
     }
 
