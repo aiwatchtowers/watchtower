@@ -94,8 +94,9 @@ func endKind(status string) string {
 }
 
 // send pushes one (turn, event) unless the owner's phone is looking at the
-// chat, the hub is not on the relay or the notification rules refuse it. A Discuss chat (context_type set) is
-// not a main chat and never pushes (iPhone chat spec §1).
+// chat, the hub is not on the relay or the notification rules refuse it. A
+// Discuss chat (context_type set) is not a main chat and never pushes
+// (iPhone chat spec §1).
 func (c *chatPushWatch) send(ctx context.Context, conv int64, turnID, kind string) {
 	if turnID == "" || c.enqueue == nil || (c.onRelay != nil && !c.onRelay()) {
 		return

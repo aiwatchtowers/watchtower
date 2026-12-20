@@ -8,12 +8,14 @@ import (
 
 	"watchtower/internal/db"
 	"watchtower/internal/hub/platform"
+	"watchtower/internal/hub/slices/sources"
 	"watchtower/internal/notify"
 )
 
 // notifyRule is the owner's notification rules for the phone
-// (sources.NotifyRule): the routes and settings are read on every call, so
-// a change on the Mac or the phone applies to the next alert. An unreadable
+// (sources.NotifyRule): the routes and settings are read on every call (a
+// Snapshot reads them once for a whole pass), so a change on the Mac or the
+// phone applies to the next alert. An unreadable
 // store answers the defaults (deliver as today, phone mode away) and logs
 // once per run.
 type notifyRule struct {
@@ -45,11 +47,38 @@ func (r *notifyRule) Phone(ctx context.Context, kindID string, now time.Time) no
 
 // Mode is the phone mode; anything but always reads as away.
 func (r *notifyRule) Mode(ctx context.Context) string {
-	if s, _ := r.load(ctx); s.PhoneMode == notify.PhoneModeAlways {
+	s, _ := r.load(ctx)
+	return phoneMode(s)
+}
+
+// Snapshot reads the settings and routes once: the work alert source's pass
+// asks it for every candidate.
+func (r *notifyRule) Snapshot(ctx context.Context) sources.NotifyRule {
+	s, routes := r.load(ctx)
+	return notifySnapshot{settings: s, routes: routes}
+}
+
+// phoneMode is s's phone mode; anything but always reads as away.
+func phoneMode(s notify.Settings) string {
+	if s.PhoneMode == notify.PhoneModeAlways {
 		return notify.PhoneModeAlways
 	}
 	return notify.PhoneModeAway
 }
+
+// notifySnapshot is the notification rules as one load read them.
+type notifySnapshot struct {
+	settings notify.Settings
+	routes   map[string]notify.Route
+}
+
+func (n notifySnapshot) Phone(_ context.Context, kindID string, now time.Time) notify.Decision {
+	return notify.Resolve(kindID, notify.DevicePhone, now.Local(), n.settings, n.routes)
+}
+
+func (n notifySnapshot) Mode(context.Context) string { return phoneMode(n.settings) }
+
+func (n notifySnapshot) Snapshot(context.Context) sources.NotifyRule { return n }
 
 // modeAway is the owner-away input under the phone mode: always away while
 // the mode is always (the phone gets every alert at the Mac too), else the

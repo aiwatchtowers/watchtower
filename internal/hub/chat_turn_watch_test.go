@@ -330,6 +330,8 @@ func (c *chatRule) Phone(_ context.Context, kindID string, _ time.Time) notify.D
 
 func (*chatRule) Mode(context.Context) string { return notify.PhoneModeAway }
 
+func (c *chatRule) Snapshot(context.Context) sources.NotifyRule { return c }
+
 func TestChatPush_RefusedByRule(t *testing.T) {
 	r := newChatPushRig(t)
 	rule := &chatRule{}

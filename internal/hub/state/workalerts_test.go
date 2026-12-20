@@ -268,3 +268,19 @@ func TestWipeSyncStateKeepsMutedMarks(t *testing.T) {
 		t.Fatalf("an unconfirmed row of the wiped generation is kept: %+v", marks)
 	}
 }
+
+func TestWorkAlertMarks_ReadsTheLedgerAndGeneration(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	t0 := time.Unix(1_800_000_000, 0).UTC()
+	if _, _, err := s.NoteWorkAlerts(ctx, []string{"ntc-k1", "ntc-k2"}, map[string]bool{"ntc-k1": true}, t0); err != nil {
+		t.Fatal(err)
+	}
+	gen, marks, err := s.WorkAlertMarks(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gen != 0 || len(marks) != 2 || !marks["ntc-k1"].PushedAt.Equal(t0) || marks["ntc-k2"].Pushed() {
+		t.Fatalf("gen %d marks %+v", gen, marks)
+	}
+}

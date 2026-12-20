@@ -50,6 +50,36 @@ func TestNotifyRule_ReadsTheStore(t *testing.T) {
 	}
 }
 
+// A snapshot answers from its one read: a write after it applies to the
+// next snapshot only.
+func TestNotifyRule_SnapshotReadsOnce(t *testing.T) {
+	d, _ := fileDB(t)
+	ctx := context.Background()
+	now := time.Now()
+	r := newNotifyRule(d)
+	snap := r.Snapshot(ctx)
+	always := notify.PhoneModeAlways
+	if err := notify.ApplySettings(ctx, d, notify.SettingsPatch{PhoneMode: &always}, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := notify.SetRoute(ctx, d, "agent.ask", notify.DevicePhone, false, now); err != nil {
+		t.Fatal(err)
+	}
+	if m := snap.Mode(ctx); m != notify.PhoneModeAway {
+		t.Fatalf("snapshot Mode = %q after a later write, want away", m)
+	}
+	if dec := snap.Phone(ctx, "agent.ask", now); !dec.Deliver {
+		t.Fatalf("snapshot agent.ask after a later write: %+v", dec)
+	}
+	next := r.Snapshot(ctx)
+	if m := next.Mode(ctx); m != notify.PhoneModeAlways {
+		t.Fatalf("next snapshot Mode = %q, want always", m)
+	}
+	if dec := next.Phone(ctx, "agent.ask", now); dec.Deliver || dec.Reason != notify.ReasonRouteOff {
+		t.Fatalf("next snapshot agent.ask: %+v", dec)
+	}
+}
+
 func TestNotifyRule_UnreadableFailsOpenLogsOnce(t *testing.T) {
 	d, _ := fileDB(t)
 	logs := logcanary.Capture(t)

@@ -26,11 +26,15 @@ const (
 	// always (an alert pushes when its work began at or after it); absent
 	// under phone mode away.
 	MetaNotifyAlwaysSince = "notify_always_since"
+	// MetaNoticeWatermark is the last notification_events row the notice
+	// input read: its created_at (notify.EventTimeLayout), a NUL and its
+	// key. Rows at or before it were decided once and are never read again.
+	MetaNoticeWatermark = "notice_watermark"
 )
 
 // WorkAlertMark is what the hub remembers of one alert key (ask-<id>,
 // perm-<id>, stop-<session>-<ms>, goal-<target>-<ms>, cover-<stop key>,
-// muted-<alert key>): when it was first seen,
+// muted-<alert key>, ntc-<notice key>): when it was first seen,
 // when its push was raised (zero while only seen) and in which sync
 // generation. The ledger holds keys and times only, never alert text.
 type WorkAlertMark struct {
@@ -74,6 +78,25 @@ func (s *Store) NoteWorkAlerts(ctx context.Context, keys []string, pushing map[s
 		marks, err = workAlertMarks(tx)
 		return err
 	})
+	if err != nil {
+		return 0, nil, err
+	}
+	return gen, marks, nil
+}
+
+// WorkAlertMarks is the current sync generation and every remembered key,
+// read in one read-only transaction (no write lock).
+func (s *Store) WorkAlertMarks(ctx context.Context) (int64, map[string]WorkAlertMark, error) {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return 0, nil, fmt.Errorf("reading work alerts: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	gen, err := syncGeneration(tx)
+	if err != nil {
+		return 0, nil, err
+	}
+	marks, err := workAlertMarks(tx)
 	if err != nil {
 		return 0, nil, err
 	}

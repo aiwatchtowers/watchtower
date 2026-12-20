@@ -51,15 +51,20 @@ type WorkAlertConfig struct {
 	// Notify (nil = deliver every alert, phone mode away) is the owner's
 	// notification rules for the phone.
 	Notify NotifyRule
+	// WorkbenchOnly is MobileSync workbench_only: the notice input publishes
+	// only kinds of category agents.
+	WorkbenchOnly bool
 }
 
 // NotifyRule is the owner's notification rules for the phone: Phone is
 // notify.Resolve of kindID for the phone at now, Mode the phone mode
 // (notify.PhoneModeAway or notify.PhoneModeAlways). An unreadable store
-// answers the defaults.
+// answers the defaults. Snapshot is the rules as read once now: a pass asks
+// it for every candidate without reading the store again.
 type NotifyRule interface {
 	Phone(ctx context.Context, kindID string, now time.Time) notifyrules.Decision
 	Mode(ctx context.Context) string
+	Snapshot(ctx context.Context) NotifyRule
 }
 
 // KindOfEvent is the notification kind of a work alert's event ("" for an
@@ -84,12 +89,19 @@ func KindOfEvent(event string) string {
 // WorkAlert is the ask_alert slice (WorkAlertSlice, workbench-remote spec
 // §5.2), record ask_alert-<key>: one alert per stop of work in a published
 // workbench — a new open ask, a pending permission request, a session that
-// finished, waits for input or failed, a goal Watchman reached — pushed only while the owner is away
-// (a stop left open at the Mac pushes once when the owner leaves; a session
-// stop only when it began within 30 minutes before the departure), never
-// twice, and published for 7 days after its push or until the stop resolves.
-// The publisher seals it under K_alert (Sealer.Alert). The sidecar's
-// work_alerts ledger holds keys and times only, never alert text.
+// finished, waits for input or failed, a goal Watchman reached — pushed
+// only while the owner is away (a stop left open at the Mac pushes once
+// when the owner leaves; a session stop only when it began within 30
+// minutes before the departure), never twice, and published for 7 days
+// after its push or until the stop resolves. Under phone mode always the
+// owner reads away at the Mac too, from the mode's first pass on (not
+// retroactive). The owner's notification rules (Notify: route, pause, quiet
+// hours) gate each alert when it would push; a refused one is dropped
+// (muted-<key>), never pushed later. Its second input is the notice outbox
+// (noticeItems): notifications the Mac detected, as event notice, record
+// ask_alert-ntc-<key>. The publisher seals it under K_alert (Sealer.Alert).
+// The sidecar's work_alerts ledger holds keys and times only, never alert
+// text.
 func WorkAlert(c WorkAlertConfig) slices.Source {
 	if c.Now == nil {
 		c.Now = time.Now
@@ -213,6 +225,10 @@ func (s *workAlertSource) Items(ctx context.Context) ([]slices.Item, error) {
 			candidates = append(candidates, cand)
 		}
 	}
+	// One read of the notification rules for the whole pass.
+	if c.Notify != nil {
+		c.Notify = c.Notify.Snapshot(ctx)
+	}
 	always := c.Notify != nil && c.Notify.Mode(ctx) == notifyrules.PhoneModeAlways
 	since, away, err := s.awaySince(ctx, stamp, always)
 	if err != nil {
@@ -249,7 +265,14 @@ func (s *workAlertSource) Items(ctx context.Context) ([]slices.Item, error) {
 	if err != nil {
 		return nil, err
 	}
+	notices, err := noticeItems(ctx, c, c.WorkbenchOnly, away, stamp)
+	if err != nil {
+		return nil, err
+	}
 	keeping := map[string]bool{}
+	for _, n := range notices {
+		keeping[n.ID] = true
+	}
 	for _, cand := range all {
 		keeping[cand.key] = true
 		keeping[coverKey(cand.key)] = true
@@ -281,6 +304,14 @@ func (s *workAlertSource) Items(ctx context.Context) ([]slices.Item, error) {
 			return nil, fmt.Errorf("encoding a work alert: %w", err)
 		}
 		out = append(out, slices.Item{ID: cand.key, Payload: b})
+	}
+	for _, n := range notices {
+		if inZone != nil {
+			if _, ok := inZone[string(slices.KindAskAlert)+"-"+n.ID]; !ok {
+				continue
+			}
+		}
+		out = append(out, n)
 	}
 	return out, nil
 }
