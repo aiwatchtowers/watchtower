@@ -27,6 +27,7 @@ area: setup
 level: next
 kind: feature
 since: next
+action: nav:notifications
 -->
 
 1. Open **Notifications** in the sidebar.
@@ -44,6 +45,7 @@ area: setup
 level: next
 kind: tip
 since: next
+action: nav:notifications
 replaces: [settings-pause-notifications]
 -->
 
