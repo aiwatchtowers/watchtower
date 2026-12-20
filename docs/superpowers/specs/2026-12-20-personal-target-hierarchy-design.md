@@ -106,7 +106,7 @@ The write is a new tower screen command `targets.move {id, parent_id|null}` next
 
 ### CLI
 
-`watchtower targets update <id> --parent N` (`0` = top level), cycle-checked, refused for a workbench target.
+`watchtower targets update <id> --parent N` (`0` = top level), cycle-checked, in one transaction (a failure changes nothing). For a personal target it moves through the personal path only (`MovePersonalTargetTx`: a workbench parent is refused). A workbench target keeps the CLI's existing within-board move (PROJ-09's board checks; controller ruling on Task 1, so no inventory contract changes): it is never moved through the personal path, and a personal parent is refused for it. Do not "fix" this back to refusing workbench targets outright without an owner ask.
 
 ## Acceptance and tests
 
@@ -127,7 +127,7 @@ The write is a new tower screen command `targets.move {id, parent_id|null}` next
 | Approve all applies in proposal order, failure handling as decided, owner-only (AGENT-07 refusal under agent markers) | `inbox.act` tests + `inbox_writes.json` cases |
 | Move to refuses a cycle, recomputes progress | `targets.move` cases in `screen_writes.json` (Go + Mac fake replay) |
 | Move to sheet lists no self/descendants, filters by search | Swift unit test on the sheet's model |
-| `targets update --parent` moves, `0` to top, refuses cycle and workbench ids | `cmd/targets_test.go` |
+| `targets update --parent` moves, `0` to top, refuses a cycle; a personal target never goes under a workbench one, and a workbench target moves only within its own board | `cmd/targets_test.go` (`TestTargetsUpdate_ParentWorkbenchMovesWithinItsBoard`) |
 
 ## Contracts
 
