@@ -113,7 +113,7 @@ The write is a new tower screen command `targets.move {id, parent_id|null}` next
 | Promise | Test |
 |---|---|
 | Plain `watchtower mcp` still read-only | `TestDev06_PlainMCPStaysReadOnly` unchanged and green |
-| `--targets` mounts exactly the plain read tools + the three tools + `get_action` | new `TestMCP_TargetsModeMountsExactSet` (`cmd`) |
+| `--targets` mounts exactly the plain read tools + the three tools + `get_action` | `TestAgent08_TargetsModeMountsExactSet` (`cmd`) |
 | Read tools on `--targets` write nothing | AGENT-06 guard extended to a `--targets` connection |
 | Propose writes no target row; Apply only after Approve; never `execute` trust | per-tool tests in `internal/tools/personal_targets_test.go`; `SetTrust` refuses `targets` |
 | A workbench target id is refused | same file, one case per tool |
