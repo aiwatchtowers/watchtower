@@ -262,6 +262,106 @@ func TestBrowserVerbs_KeyErrorShowsTheSentence(t *testing.T) {
 	}
 }
 
+// holdDatabaseFile holds the file as the one-time encryption does at the app's
+// launch (dbencrypt's openSource), until the test ends.
+func holdDatabaseFile(t *testing.T, path string) {
+	t.Helper()
+	d, err := db.OpenExistingRW(path, time.Second)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = d.Close() })
+	conn, err := d.Conn(context.Background())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	for _, pragma := range []string{"journal_mode = DELETE", "locking_mode = EXCLUSIVE"} {
+		var mode string
+		require.NoError(t, conn.QueryRowContext(context.Background(), "PRAGMA "+pragma).Scan(&mode))
+		require.Contains(t, strings.ToLower(pragma), mode)
+	}
+	tx, err := conn.BeginTx(context.Background(), nil)
+	require.NoError(t, err)
+	require.NoError(t, tx.Commit())
+}
+
+// TestBrowserVerbs_LockedDatabase: while the app encrypts the database at its
+// launch the file is locked and the socket not there yet: the verb answers as
+// for a Watchtower that is not running. With the app there, it is to be tried
+// again. Neither names the file.
+func TestBrowserVerbs_LockedDatabase(t *testing.T) {
+	w := newKeyWorkspace(t)
+	w.writePlaintext(t)
+	holdDatabaseFile(t, w.dbPath)
+	t.Cleanup(resetBrowserFlags)
+	prev := browserDial
+	t.Cleanup(func() { browserDial = prev })
+	noDesktop := &browserwire.Error{Code: browserwire.CodeNoDesktop, Message: browserwire.MsgNoDesktop}
+	cases := []struct {
+		name       string
+		dial       func(context.Context, string, browserwire.Hello) (*browserwire.Client, error)
+		exit       int
+		code, want string
+	}{
+		{"no Desktop", func(context.Context, string, browserwire.Hello) (*browserwire.Client, error) { return nil, noDesktop },
+			3, browserwire.CodeNoDesktop, browserwire.MsgNoDesktop},
+		{"Desktop running", wiretest.New(t, "inst-a").Dial, 1, browserwire.CodeFailed, msgBrowserDatabaseBusy},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			browserDial = c.dial
+			code, stdout, stderr := execKeyCLI(t, browserCmd.Commands(), "", "browser", "read", "--json")
+			assert.Equal(t, c.exit, code)
+			assert.Contains(t, stderr, c.want)
+			assert.NotContains(t, stderr+stdout, "watchtower.db")
+			var refused struct{ Code, Message string }
+			require.NoError(t, json.Unmarshal([]byte(stdout), &refused), stdout)
+			assert.Equal(t, c.code, refused.Code)
+			assert.Equal(t, c.want, refused.Message)
+		})
+	}
+}
+
+// TestBrowserVerbs_OldSchemaFormat: with an old db.schema_format the root's
+// pre-run opens the database before the verb does. A failure there is the
+// same answer, in JSON too.
+func TestBrowserVerbs_OldSchemaFormat(t *testing.T) {
+	noDesktop := &browserwire.Error{Code: browserwire.CodeNoDesktop, Message: browserwire.MsgNoDesktop}
+	prev := browserDial
+	t.Cleanup(func() { browserDial = prev })
+	t.Cleanup(resetBrowserFlags)
+	browserDial = func(context.Context, string, browserwire.Hello) (*browserwire.Client, error) { return nil, noDesktop }
+	cases := []struct {
+		name  string
+		setup func(t *testing.T, w keyWorkspace)
+		exit  int
+		code  string
+		want  string
+	}{
+		{"locked file", func(t *testing.T, w keyWorkspace) {
+			w.writePlaintext(t)
+			holdDatabaseFile(t, w.dbPath)
+		}, 3, browserwire.CodeNoDesktop, browserwire.MsgNoDesktop},
+		{"missing key", func(t *testing.T, w keyWorkspace) {
+			w.writeEncrypted(t, devKeyStore(), "watchtower.db")
+			require.NoError(t, os.Remove(filepath.Join(w.dir, dbkey.DevKeyFile)))
+			withTestKeyStore(t, devKeyStore())
+		}, 1, browserwire.CodeFailed, keySentenceKeyMissing},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			w := newKeyWorkspace(t)
+			c.setup(t, w)
+			require.NoError(t, os.WriteFile(w.cfgPath, []byte("active_workspace: "+keyWorkspaceName+"\n"), 0o600))
+			code, stdout, stderr := execKeyCLI(t, browserCmd.Commands(), "", "browser", "read", "--json")
+			assert.Equal(t, c.exit, code)
+			assert.Contains(t, stderr, c.want)
+			assert.NotContains(t, stderr+stdout, "watchtower.db")
+			var refused struct{ Code, Message string }
+			require.NoError(t, json.Unmarshal([]byte(stdout), &refused), stdout)
+			assert.Equal(t, c.code, refused.Code)
+			assert.Equal(t, c.want, refused.Message)
+		})
+	}
+}
+
 // TestBrowserVerbs_EncryptedDatabase: the verbs open an encrypted workspace
 // with the key of the command line's own source.
 func TestBrowserVerbs_EncryptedDatabase(t *testing.T) {

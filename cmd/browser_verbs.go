@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,8 +28,21 @@ var (
 func init() {
 	verb := func(use, short string, args cobra.PositionalArgs, name string, read func(args []string) agentbrowser.VerbArgs) *cobra.Command {
 		c := &cobra.Command{Use: use, Short: short, Args: args, RunE: func(cmd *cobra.Command, args []string) error {
-			return runBrowserVerb(cmd, name, read(args))
+			res, err := callBrowser(cmd, name, read(args))
+			return answerBrowser(cmd, name, res, err)
 		}}
+		// In place of the root's, which it runs (as config does): with an old
+		// db.schema_format that one opens the database before the verb.
+		c.PersistentPreRunE = func(cmd *cobra.Command, args []string) error {
+			err := ensureSchemaFormat(cmd, args)
+			if err == nil {
+				return nil
+			}
+			if cfg, cerr := workspaceConfigFromFlags(); cerr == nil {
+				err = browserOpenError(cmd.Context(), cfg.DBPath(), err)
+			}
+			return answerBrowser(cmd, name, agentbrowser.Result{}, err)
+		}
 		c.Flags().BoolVar(&flagBrowserJSON, "json", false, "output JSON")
 		browserCmd.AddCommand(c)
 		return c
@@ -60,10 +74,13 @@ func init() {
 		func(a []string) agentbrowser.VerbArgs { return agentbrowser.VerbArgs{Host: a[0]} })
 }
 
-// runBrowserVerb runs one verb as the session or chat it is called from and
-// prints the answer; a refusal's exit code is agentbrowser.ExitCode.
-func runBrowserVerb(cmd *cobra.Command, verb string, args agentbrowser.VerbArgs) error {
-	res, err := callBrowser(cmd, verb, args)
+// msgBrowserDatabaseBusy is a verb's answer when another process holds the
+// database while Watchtower runs.
+const msgBrowserDatabaseBusy = "Watchtower's database is busy; nothing was done. Try again in a moment."
+
+// answerBrowser prints a verb's answer; a refusal's exit code is
+// agentbrowser.ExitCode.
+func answerBrowser(cmd *cobra.Command, verb string, res agentbrowser.Result, err error) error {
 	out := cmd.OutOrStdout()
 	if flagBrowserJSON {
 		if perr := printBrowserJSON(out, verb, res, err); perr != nil {
@@ -78,6 +95,7 @@ func runBrowserVerb(cmd *cobra.Command, verb string, args agentbrowser.VerbArgs)
 	return nil
 }
 
+// callBrowser runs one verb as the session or chat it is called from.
 func callBrowser(cmd *cobra.Command, verb string, args agentbrowser.VerbArgs) (agentbrowser.Result, error) {
 	ctx := cmd.Context()
 	cwd, err := os.Getwd()
@@ -90,16 +108,7 @@ func callBrowser(cmd *cobra.Command, verb string, args agentbrowser.VerbArgs) (a
 	}
 	database, err := db.Open(cfg.DBPath())
 	if err != nil {
-		// A sandbox that blocks the socket blocks the database too, and
-		// the socket's answer names it (F12).
-		var we *browserwire.Error
-		cl, derr := browserDial(ctx, browserwire.SocketPath(cfg.DBPath()), browserwire.Hello{Cwd: cwd, PID: os.Getpid(), V: browserwire.Version})
-		if derr == nil {
-			_ = cl.Close()
-		} else if errors.As(derr, &we) && we.Message == browserwire.MsgCodexSandbox {
-			return agentbrowser.Result{}, we
-		}
-		return agentbrowser.Result{}, fmt.Errorf("opening database: %w", err)
+		return agentbrowser.Result{}, browserOpenError(ctx, cfg.DBPath(), fmt.Errorf("opening database: %w", err))
 	}
 	defer database.Close()
 	key, _, err := agentbrowser.ResolveKey(ctx, database, os.Getenv, cwd)
@@ -109,6 +118,29 @@ func callBrowser(cmd *cobra.Command, verb string, args agentbrowser.VerbArgs) (a
 	installApprovalHook(cfg, database) // login files a chat's sign-in card
 	return agentbrowser.Run(ctx, agentbrowser.Deps{DB: database, Dial: browserDial, Cwd: cwd, PID: os.Getpid(),
 		SigninCard: agentbrowser.ChatSigninCard(database)}, key, verb, args)
+}
+
+// browserOpenError is the answer to a database that did not open. The socket
+// knows two reasons better: a sandbox that blocks the one blocks the other
+// too (F12), and at its launch the app encrypts or migrates the file, locked,
+// before it listens. Another locked file is one to try again.
+func browserOpenError(ctx context.Context, dbPath string, err error) error {
+	cwd, cerr := os.Getwd()
+	if cerr != nil {
+		return err
+	}
+	isBusy := db.IsBusy(err) || errors.Is(err, db.ErrMigrationInProgress)
+	var we *browserwire.Error
+	cl, derr := browserDial(ctx, browserwire.SocketPath(dbPath), browserwire.Hello{Cwd: cwd, PID: os.Getpid(), V: browserwire.Version})
+	if derr == nil {
+		_ = cl.Close()
+	} else if errors.As(derr, &we) && (we.Message == browserwire.MsgCodexSandbox || isBusy && we.Code == browserwire.CodeNoDesktop) {
+		return we
+	}
+	if isBusy {
+		return &browserwire.Error{Code: browserwire.CodeFailed, Message: msgBrowserDatabaseBusy}
+	}
+	return err
 }
 
 // printBrowserJSON prints a verb's answer, or its refusal as code and
