@@ -243,23 +243,6 @@ final class ChatFeedOnePathTests: HostedFeedTestCase {
 
     // MARK: - Jump to latest
 
-    /// The button as a screen reader finds it, when it is there.
-    private func jumpButton(in hosted: Hosted) throws -> AnyObject? {
-        func find(_ element: AnyObject) -> AnyObject? {
-            if element.accessibilityRole?() == .button, element.accessibilityLabel?() == ChatFollowingScroll.jumpLabel {
-                return element
-            }
-            return (element.accessibilityChildren?() ?? []).lazy.compactMap { find($0 as AnyObject) }.first
-        }
-        return find(try XCTUnwrap(hosted.window.contentView))
-    }
-
-    /// SwiftUI builds its accessibility tree only for a screen reader; with one it needs no window on screen.
-    private func setScreenReader(_ on: Bool) {
-        NSApplication.shared.perform(NSSelectorFromString("accessibilitySetValue:forAttribute:"),
-                                     with: on as NSNumber, with: "AXEnhancedUserInterface")
-    }
-
     func testJumpToLatestShowsAboveTheEndAndLeads() throws {
         setScreenReader(true)
         defer { setScreenReader(false) }

@@ -142,6 +142,7 @@ final class BottomUpPlace {
     /// Where the jump under way began, and whether the offset ever left it.
     private var jumpStart: CGFloat?
     private var jumpMoved = false
+    private var lastOffset: CGFloat?
     private var isLayingOutAgain = false
     /// The reader scrolled, or a jump went to a message, since the feed opened or last rested at its newest end. At
     /// that end it tells one who ran out of room on the way there, and whose text is held, from a feed that stays.
@@ -165,6 +166,12 @@ final class BottomUpPlace {
 
     /// After a scroll step, a layout change, another height of the view or a jump. It runs on every step, so it may only note the time.
     var onChange: (() -> Void)?
+    /// In place of `onChange` for a scroll step of the reader's own.
+    var onReaderScroll: (() -> Void)?
+    /// Also at the newest end the text on screen is held: nobody sees what comes there.
+    var holdsAtEnd = false
+    /// The row a jump to a place is going to, and how much of it is to be above the view.
+    private var wanted: (name: String, hidden: CGFloat)?
 
     let returns = Returns()
     private var awaited: String?
@@ -204,6 +211,7 @@ final class BottomUpPlace {
         observers.forEach(NotificationCenter.default.removeObserver)
         observers = []
         guard let clip = scroll?.contentView else { return }
+        goToWanted()
         clip.postsBoundsChangedNotifications = true
         clip.postsFrameChangedNotifications = true
         observers = [
@@ -219,6 +227,13 @@ final class BottomUpPlace {
                 MainActor.assumeIsolated { self?.onChange?() }
             }
         ]
+        guard let content = scroll?.documentView else { return }
+        content.postsFrameChangedNotifications = true
+        observers.append(NotificationCenter.default.addObserver(
+            forName: NSView.frameDidChangeNotification, object: content, queue: nil
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.goToWanted() }
+        })
     }
 
     deinit { observers.forEach(NotificationCenter.default.removeObserver) }
@@ -227,7 +242,6 @@ final class BottomUpPlace {
         didSet { if scroll !== oldValue { observe() } }
     }
     private var observers: [NSKeyValueObservation] = []
-    private var watchedHeight: CGFloat = 0
     var offset: CGFloat? { scroll?.contentOffset.y }
     private var viewHeight: CGFloat { scroll?.bounds.height ?? 0 }
     private var contentHeight: CGFloat { scroll?.contentSize.height ?? 0 }
@@ -235,34 +249,37 @@ final class BottomUpPlace {
     private func observe() {
         observers = []
         guard let scroll else { return }
-        watchedHeight = viewHeight
+        // Another height is reported here too: the offset is the bounds' origin, and setting the bounds sets it.
         observers = [
             scroll.observe(\.contentOffset) { [weak self] _, _ in
                 MainActor.assumeIsolated { self?.offsetChanged() }
             },
-            scroll.observe(\.bounds) { [weak self] _, _ in
-                MainActor.assumeIsolated { self?.boundsChanged() }
+            scroll.observe(\.contentSize) { [weak self] _, _ in
+                MainActor.assumeIsolated { self?.goToWanted() }
             }
         ]
-    }
-
-    /// The bounds change with every scroll step too, which `offsetChanged` reports.
-    private func boundsChanged() {
-        guard viewHeight != watchedHeight else { return }
-        watchedHeight = viewHeight
-        onChange?()
     }
     #endif
 
     func itemAppeared(_ id: UUID, frame: CGRect, name: String? = nil) {
         let isNew = frames[id] == nil
         if isNew { frames[id] = frame }
+        // `itemMoved` may have brought the frame first.
+        let isNamed = name.map { named[$0] != id } ?? false
         if let name { named[name] = id }
         layOutAgainSoon(for: frame)
         checkReturn()
+        goToWanted(movedBy: id)
         // The lazy stack may build the rows on screen anew in the middle of a pass.
         follow(id)
-        if isNew { onChange?() }
+        if isNew || isNamed { onChange?() }
+    }
+
+    /// The footer's first view becomes the answer being written, or stops being it.
+    func itemRenamed(_ id: UUID, from old: String?, to new: String?) {
+        if let old, named[old] == id { named[old] = nil }
+        if let new { named[new] = id }
+        onChange?()
     }
 
     func itemDisappeared(_ id: UUID, name: String? = nil) {
@@ -297,6 +314,7 @@ final class BottomUpPlace {
         frames[id] = frame
         layOutAgainSoon(for: frame)
         checkReturn()
+        goToWanted(movedBy: id)
         follow(id)
         onChange?()
     }
@@ -321,7 +339,7 @@ final class BottomUpPlace {
 
     /// Moves the place with the item held, if that is `id` (nil: whichever it is). At the newest end it stays there.
     private func follow(_ id: UUID? = nil) {
-        guard let before = pass?.before, before.offset > 1, let anchor = anchor(of: before) else { return }
+        guard let before = pass?.before, before.offset > 1 || holdsAtEnd, let anchor = anchor(of: before) else { return }
         if let id, id != anchor.id { return }
         setTarget(max(0, before.offset + anchor.moved))
     }
@@ -428,7 +446,7 @@ final class BottomUpPlace {
         guard !isJumping, let offset, scroll?.window != nil, viewHeight > 0,
               frames.values.contains(where: { $0.minY < -1 }) else { return }
         let before = placeToFind(at: offset)
-        let atEnd = offset <= 1 && !isScrolled
+        let atEnd = offset <= 1 && !isScrolled && !holdsAtEnd
         let jump = jumps
         isJumping = true
         // From somewhere without the rows laid out now: the stack would go on from them.
@@ -470,7 +488,68 @@ final class BottomUpPlace {
     /// Runs `work` now, or after the layout pass under way: in the middle of one the offset may be a passing value.
     /// Only the last `work` of a pass runs.
     func whenSettled(_ work: @escaping () -> Void) {
-        if pass == nil, afterPass == nil { work() } else { afterPass = work }
+        if pass == nil, afterPass == nil, wanted == nil { work() } else { afterPass = work }
+    }
+
+    /// Puts the top of the view `hidden` points below the row's top, or at its end when the row is shorter, before the
+    /// next frame is drawn. A row that is not laid out is brought in by the caller's `scrollTo` in the same update, or
+    /// looked for from the newest end; false then.
+    @discardableResult
+    func show(_ name: String, hidden: CGFloat) -> Bool {
+        var hidden = hidden
+        // The view's top is in the gap above the row, which a place does not tell: a feed that is there stays.
+        if hidden == 0, let offset, let top = placeNow(at: offset).onScreen.first, top.name == name {
+            hidden = min(0, top.frame.maxY - offset - viewHeight)
+        }
+        willJump(toEnd: false)
+        wanted = (name, hidden)
+        goToWanted()
+        return wantedOffset != nil
+    }
+
+    /// The offset of the wanted place; nil while its row is not laid out.
+    private var wantedOffset: CGFloat? {
+        guard let wanted, scroll != nil, viewHeight > 0, let frame = named[wanted.name].flatMap({ frames[$0] }) else { return nil }
+        // A point of the row stays in view: the lazy stack drops one that is all above it.
+        let offset = frame.maxY - min(wanted.hidden, frame.height - 1) - viewHeight
+        return max(0, min(offset, contentHeight - viewHeight))
+    }
+
+    private func goToWanted(movedBy id: UUID? = nil) {
+        guard isJumping, let wanted, id == nil || named[wanted.name] == id, let target = wantedOffset else { return }
+        move(to: target)
+    }
+
+    /// Ends a jump to a place: in the layouts that brought the row its frame may have been a guess, and SwiftUI did not
+    /// see the moves made inside them.
+    private func landOnWanted() {
+        guard wanted != nil, scroll?.window != nil, viewHeight > 0 else { return }
+        let jump = jumps
+        for step in 0..<Self.walk where wantedOffset == nil && jumps == jump {
+            let next = CGFloat(step) * viewHeight
+            guard next < contentHeight else { break }
+            move(to: next)
+            layOut()
+        }
+        // The rows around it get their true heights there, which may move it: a few rounds at most.
+        for _ in 0..<5 {
+            guard jumps == jump, let target = wantedOffset else { return }
+            move(to: target + 1)
+            layOut()
+            guard jumps == jump, let now = wantedOffset else { return }
+            move(to: now)
+            layOut()
+            if abs(now - target) < 0.5, wantedOffset == offset { return }
+        }
+    }
+
+    /// The jump to a place is over: from here on the row is held like any other, and what was put off meanwhile is done.
+    private func endWanted() {
+        guard wanted != nil else { return }
+        wanted = nil
+        let work = afterPass
+        afterPass = nil
+        work?()
     }
 
     private func setTarget(_ target: CGFloat) {
@@ -488,6 +567,7 @@ final class BottomUpPlace {
         jumpStart = offset
         jumpMoved = false
         pass = nil
+        if wanted != nil { (wanted, afterPass) = (nil, nil) }
         isJumping = true
         isScrolled = !toEnd
         isLanding = toEnd
@@ -495,26 +575,58 @@ final class BottomUpPlace {
         jumps += 1
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self, jumps] in
             guard let self, self.jumps == jumps else { return }
-            isJumping = false
-            yieldToReader()
-            // A busy main thread may have come here late.
-            if landsBy > .distantPast { landsBy = max(landsBy, Date().addingTimeInterval(landing)) }
-            landAtEnd()
-            if isLanding, !jumpMoved, let offset, offset > 1 { ifStalled?() }
-            if isScrolledByReader { putStartRight() } else { layOutAgain() }
-            rest()
-            // The steps of a jump do not count as scrolling, and it may have ended with no layout change.
-            onChange?()
+            guard wanted != nil else { return endJump(ifStalled: ifStalled) }
+            landOnWanted()
+            // SwiftUI lands its own jump to the row once more: the Mac in the next turn, the iPhone maybe some layouts
+            // later.
+            #if os(macOS)
+            let again = 0.0
+            #else
+            let again = landing
+            #endif
+            DispatchQueue.main.asyncAfter(deadline: .now() + again) { [weak self] in
+                guard let self, self.jumps == jumps else { return }
+                landOnWanted()
+                if self.jumps == jumps { endJump() }
+            }
         }
+    }
+
+    private func endJump(ifStalled: (() -> Void)? = nil) {
+        isJumping = false
+        endWanted()
+        yieldToReader()
+        // A busy main thread may have come here late.
+        if landsBy > .distantPast { landsBy = max(landsBy, Date().addingTimeInterval(landing)) }
+        landAtEnd()
+        if isLanding, !jumpMoved, let offset, offset > 1 { ifStalled?() }
+        if isScrolledByReader { putStartRight() } else { layOutAgain() }
+        rest()
+        // The steps of a jump do not count as scrolling, and it may have ended with no layout change.
+        onChange?()
     }
 
     /// A move inside a pass is the lazy stack's: the reader's scrolling comes in a later turn, and a jump is announced.
     private func offsetChanged() {
-        defer { checkReturn() }
+        // On the iPhone another height of the view comes here too, with the offset as it was.
+        let isStep = offset != lastOffset
+        defer {
+            lastOffset = offset
+            checkReturn()
+        }
         if isJumping, offset != jumpStart { jumpMoved = true }
+        #if !os(macOS)
+        // The reader's finger ends a jump to a place.
+        if wanted != nil, scroll?.isDragging == true {
+            jumps += 1
+            endJump()
+        }
+        #endif
+        // SwiftUI lands the caller's `scrollTo` at the row's top, and once more after the place was reached.
+        if !isMoving { goToWanted() }
         yieldToReader()
         landAtEnd()
-        if pass == nil, !isMoving, !isJumping { scrolled() }
+        if pass == nil, !isMoving, !isJumping { scrolled(isStep: isStep) }
         guard !isMoving, let pass, let offset, abs(offset - pass.target) > 0.5 else { return }
         self.pass?.putRight = true
         move(to: pass.target)
@@ -543,10 +655,10 @@ final class BottomUpPlace {
         #endif
     }
 
-    private func scrolled() {
+    private func scrolled(isStep: Bool) {
         if let offset, offset > 1, Date() > landsBy { isScrolled = true }
         rest()
-        onChange?()
+        if isStep, let onReaderScroll, !isJumpLanding { onReaderScroll() } else { onChange?() }
     }
 
     /// At the newest end, however the feed got there, it is soon at rest. Not at once: rows laid out for this place may
@@ -657,6 +769,7 @@ private struct BottomUpItem: ViewModifier {
                     .onAppear { place?.itemAppeared(id, frame: frame, name: name) }
                     .onDisappear { place?.itemDisappeared(id, name: name) }
                     .onChange(of: frame) { _, frame in place?.itemMoved(id, to: frame) }
+                    .onChange(of: name) { old, new in place?.itemRenamed(id, from: old, to: new) }
             })
     }
 }
@@ -664,12 +777,14 @@ private struct BottomUpItem: ViewModifier {
 /// The views of `content` as items of their own, last one first: a footer of several views in a newest-first stack.
 struct BottomUpItems<Content: View, Item: View>: View {
     let content: Content
-    @ViewBuilder let item: (AnyView) -> Item
+    /// Draws one view; the flag is true for the first one of `content`.
+    @ViewBuilder let item: (AnyView, Bool) -> Item
 
     private struct Root: _VariadicView_MultiViewRoot {
-        let item: (AnyView) -> Item
+        let item: (AnyView, Bool) -> Item
         func body(children: _VariadicView.Children) -> some View {
-            ForEach(children.reversed()) { item(AnyView($0)) }
+            let first = children.first?.id
+            ForEach(children.reversed()) { item(AnyView($0), $0.id == first) }
         }
     }
 

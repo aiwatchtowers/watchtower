@@ -23,6 +23,15 @@ class HostedFeedTestCase: XCTestCase {
         /// Told when the feed starts or stops following.
         @ObservationIgnored var onFollowing: (Bool) -> Void = { _ in }
         @ObservationIgnored var onFocusApplied: () -> Void = {}
+        @ObservationIgnored var onFocusAbandoned: () -> Void = {}
+        var readingPlace: ChatReadingPlace?
+        var isInSight = true
+        var focusIsPager = false
+        var liveReplyName: String?
+        var edits = 0
+        /// Told each time a view reads `edits`.
+        @ObservationIgnored var onEditsRead: () -> Void = {}
+        @ObservationIgnored var clock: ChatPlaceClock?
     }
 
     struct Line: Identifiable {
@@ -106,19 +115,28 @@ class HostedFeedTestCase: XCTestCase {
                 following.anchorsBottom = follow == .anchored
                 following.liveMessageID = source.live
                 following.onFollowingChange = { [source] in source.onFollowing($0) }
-                following.onFocusApplied = { [source] in source.onFocusApplied() }
+                following.focusIsPager = source.focusIsPager
                 context.follow = following
             }
             if let footer = source.footer { context.footer = lines(footer) }
             if let header = source.headerLines { context.header = lines(header) }
             context.focusMessageID = source.focus
+            context.onFocusApplied = { [source] in source.onFocusApplied() }
+            context.onFocusAbandoned = { [source] in source.onFocusAbandoned() }
+            context.readingPlace = source.readingPlace
+            context.isInSight = source.isInSight
+            context.liveReplyName = source.liveReplyName
             context.jumpToEnd = source.jumpToEnd
             context.hasEarlier = source.hasEarlier
             context.provisional = source.provisional
             context.isTurnRunning = source.isTurnRunning
             context.messageHeader = HostedFeedTestCase.marks(frames)
             return ChatFeedView(messages: source.messages, context: context,
-                                reader: ChatReaderSignals(ownSends: source.ownSends) { 0 })
+                                reader: ChatReaderSignals(ownSends: source.ownSends) {
+                                    source.onEditsRead()
+                                    return source.edits
+                                })
+                .environment(\.chatPlaceClock, source.clock)
         }
     }
 
@@ -221,6 +239,23 @@ class HostedFeedTestCase: XCTestCase {
             $0.value.minY > top && $0.value.minY < bottom
                 && DrawnRows.draws($0.value, drawn: drawn, viewTop: viewTop, sameWidth: true)
         }
+    }
+
+    /// The button as a screen reader finds it, when it is there.
+    func jumpButton(in hosted: Hosted) throws -> AnyObject? {
+        func find(_ element: AnyObject) -> AnyObject? {
+            if element.accessibilityRole?() == .button, element.accessibilityLabel?() == ChatFollowingScroll.jumpLabel {
+                return element
+            }
+            return (element.accessibilityChildren?() ?? []).lazy.compactMap { find($0 as AnyObject) }.first
+        }
+        return find(try XCTUnwrap(hosted.window.contentView))
+    }
+
+    /// SwiftUI builds its accessibility tree only for a screen reader; with one it needs no window on screen.
+    func setScreenReader(_ on: Bool) {
+        NSApplication.shared.perform(NSSelectorFromString("accessibilitySetValue:forAttribute:"),
+                                     with: on as NSNumber, with: "AXEnhancedUserInterface")
     }
 
     static func messages(_ ids: ClosedRange<Int64>) -> [ChatFeed.Message] {

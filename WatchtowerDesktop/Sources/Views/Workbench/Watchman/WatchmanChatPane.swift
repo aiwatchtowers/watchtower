@@ -51,7 +51,7 @@ struct WatchmanChatPane: View {
         }
         context.systemRow = { message in AnyView(systemRow(message)) }
         context.focusMessageID = model.focusMessage
-        context.follow?.onFocusApplied = { model.focusMessage = nil }
+        context.onFocusApplied = { model.focusMessage = nil }
         return context
     }
 

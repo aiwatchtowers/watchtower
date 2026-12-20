@@ -330,5 +330,90 @@ final class ChatFeedScrollCostTests: XCTestCase {
                           "feed \(feedCost) vs bare rows \(bareCost)")
         print("ChatFeedScrollCost feed=\(feedCost / 1_000_000)M bare=\(bareCost / 1_000_000)M")
     }
+
+    // MARK: - The reading place
+
+    /// The median cost of three runs of each case, after one of each that warms the text caches. The cases take turns,
+    /// so what else the process does falls on all of them.
+    private func medians(_ cases: [() throws -> UInt64]) throws -> [Double] {
+        try cases.forEach { _ = try $0() }
+        var costs = cases.map { _ in [UInt64]() }
+        for _ in 0..<3 {
+            for (index, run) in cases.enumerated() { costs[index].append(try run()) }
+        }
+        let medians = costs.map { Double($0.sorted()[1]) }
+        // A virtual machine (the CI runners) reports no retired instructions.
+        guard medians.allSatisfy({ $0 > 0 }) else { throw XCTSkip("this machine does not count retired instructions") }
+        return medians
+    }
+
+    /// A store with a place in it, or an empty one.
+    private func place(_ record: ChatReadingPlaceRecord? = nil) throws -> ChatReadingPlace {
+        let name = "ChatFeedScrollCostTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        addTeardownBlock { defaults.removePersistentDomain(forName: name) }
+        let store = ChatReadingPlaceStore(defaults: defaults, scope: "cost")
+        if let record { store.keep(record, for: "chat") }
+        return ChatReadingPlace(key: "chat", store: store)
+    }
+
+    private func costOfOpening(_ messages: [ChatFeed.Message], at place: ChatReadingPlace?, isAtEnd: Bool = true) throws -> UInt64 {
+        var context = followContext()
+        context.readingPlace = place
+        let start = Self.instructions()
+        let hosted = try open(ChatFeedView(messages: messages, context: context, reader: .none))
+        let cost = Self.instructions() - start
+        XCTAssertEqual(hosted.fromEnd <= 1, isAtEnd)
+        hosted.window.contentView = nil
+        return cost
+    }
+
+    func testOpeningAtAPlaceCostsAtMostTwice() throws {
+        let messages = Self.messages(60)
+        let record = ChatReadingPlaceRecord(item: "m31", hidden: 40, newest: "m60", atEnd: false, savedAt: ChatUIFixtures.date)
+        let costs = try medians([
+            { try self.costOfOpening(messages, at: self.place()) },
+            { try self.costOfOpening(messages, at: self.place(record), isAtEnd: false) }
+        ])
+        print("ChatFeedPlaceCost end=\(costs[0] / 1_000_000)M place=\(costs[1] / 1_000_000)M ratio=\(costs[1] / costs[0])")
+        XCTAssertLessThanOrEqual(costs[1], costs[0] * 2)
+    }
+
+    func testAStoreCostsNextToNothing() throws {
+        let messages = Self.messages(60)
+        let longer = String(repeating: "Ещё одна строка ответа, который приходит потоком.\n\n", count: 30)
+        func feed(_ place: ChatReadingPlace?) throws -> (Hosted, Source) {
+            var context = followContext()
+            context.readingPlace = place
+            let source = Source()
+            source.messages = messages
+            return (try open(LateFeed(source: source, context: context)), source)
+        }
+        func scrolling(_ place: ChatReadingPlace?) throws -> UInt64 {
+            let (hosted, _) = try feed(place)
+            defer { hosted.window.contentView = nil }
+            return scrollCost(hosted)
+        }
+        func growth(_ place: ChatReadingPlace?) throws -> UInt64 {
+            let (hosted, source) = try feed(place)
+            defer { hosted.window.contentView = nil }
+            let start = Self.instructions()
+            for part in 1...10 {
+                source.messages[59] = ChatUIFixtures.message(60, role: "assistant", text: String(longer.prefix(longer.count * part / 10)))
+                for _ in 0..<6 { pump(hosted.window, hosted.view) }
+            }
+            return Self.instructions() - start
+        }
+        let costs = try medians([
+            { try self.costOfOpening(messages, at: nil) }, { try self.costOfOpening(messages, at: self.place()) },
+            { try scrolling(nil) }, { try scrolling(self.place()) },
+            { try growth(nil) }, { try growth(self.place()) }
+        ])
+        for (index, name) in ["open", "scroll", "growth"].enumerated() {
+            let (without, with) = (costs[index * 2], costs[index * 2 + 1])
+            print("ChatFeedStoreCost \(name) without=\(without / 1_000_000)M with=\(with / 1_000_000)M ratio=\(with / without)")
+            XCTAssertLessThanOrEqual(with, without * 1.1, name)
+        }
+    }
 }
 #endif

@@ -75,6 +75,16 @@ public final class ChatReadingPlaceStore {
            let oldest = records.min(by: { $0.value.savedAt < $1.value.savedAt })?.key {
             records[oldest] = nil
         }
+        writeLater()
+    }
+
+    /// The chat's place is its end from now on.
+    func forget(_ key: String) {
+        guard !closed, records.removeValue(forKey: key) != nil else { return }
+        writeLater()
+    }
+
+    private func writeLater() {
         dirty = true
         // Every change starts the delay anew, so a reader who is scrolling writes once, after stopping.
         cancelWrite?()

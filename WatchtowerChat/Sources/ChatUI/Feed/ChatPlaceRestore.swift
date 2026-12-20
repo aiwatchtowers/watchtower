@@ -1,4 +1,3 @@
-import CoreGraphics
 import Foundation
 
 /// Decides what an opening feed shows: a search hit, the place its reader left, or the end. One value per opening; the

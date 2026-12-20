@@ -430,6 +430,17 @@ final class BottomUpPlaceTests: XCTestCase {
         XCTAssertEqual(changes, 2, "it was gone already")
     }
 
+    /// A frame may be known before the name it is asked for by: an answer in the footer gets its name later.
+    func testANameForAKnownRowIsReported() {
+        let (place, _) = open()
+        var changes = 0
+        place.onChange = { changes += 1 }
+        place.itemAppeared(id, frame: frame(500), name: "row")
+        XCTAssertEqual(changes, 1)
+        place.itemAppeared(id, frame: frame(500), name: "row")
+        XCTAssertEqual(changes, 1, "it has the name already")
+    }
+
     func testAScrollAndALayoutChangeAreReported() {
         let (place, _) = open()
         var changes = 0

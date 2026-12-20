@@ -519,8 +519,9 @@ struct SessionChatView: View {
         follow.anchorsBottom = true
         follow.loadsEarlierAtTop = Self.loadsEarlierAtTop(pagingStalled: pagingStalled)
         follow.onFollowingChange = followingChanged
-        follow.onFocusApplied = { earlierAnchor = nil }
+        follow.focusIsPager = true
         context.follow = follow
+        context.onFocusApplied = { earlierAnchor = nil }
         context.footer = AnyView(pending)
         let messages = workchatFeed.messages
         // Only a feed with messages is the open's adapter step: a permission card or an ask can render it empty first.

@@ -54,6 +54,18 @@ final class ChatReadingPlaceStoreTests: XCTestCase {
         XCTAssertEqual(makeStore().record(for: "chat:1")?.item, "m2")
     }
 
+    func testAForgottenChatHasNoRecordAfterARestart() {
+        let store = makeStore()
+        store.keep(record(), for: "chat:1")
+        store.keep(record("m2"), for: "chat:2")
+        store.flush()
+        store.forget("chat:1")
+        XCTAssertNil(store.record(for: "chat:1"))
+        clock.advance(2)
+        XCTAssertNil(makeStore().record(for: "chat:1"))
+        XCTAssertEqual(makeStore().record(for: "chat:2")?.item, "m2")
+    }
+
     func testFlushWritesAtOnce() {
         let store = makeStore()
         store.keep(record(), for: "chat:1")

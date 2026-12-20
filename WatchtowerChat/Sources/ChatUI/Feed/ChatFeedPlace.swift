@@ -1,0 +1,211 @@
+import ChatWire
+import Foundation
+import SwiftUI
+
+/// One feed's reading place: `ChatPlaceRestore` says where the feed opens, `ChatReadingPlaceKeeper` notes where its
+/// reader is. `ChatFollowingScroll` tells it of each change and carries out the answer.
+@MainActor
+final class ChatFeedPlace {
+    /// What a feed with a place watches.
+    struct Shown: Equatable {
+        struct Message: Equatable {
+            let id: Int64
+            let writtenAt: Date?
+        }
+
+        let key: String
+        let store: ObjectIdentifier
+        let isInSight: Bool
+        /// A search hit; the pager's focus is none.
+        let focus: Int64?
+        /// The messages that have a row, oldest first. The approvals row is left out: it is always the last one, so it
+        /// says nothing of what is new.
+        let messages: [Message]
+        let hasEarlier: Bool
+        let isTurnRunning: Bool
+        let liveReplyName: String?
+    }
+
+    enum Answer: Equatable {
+        /// What the feed does without a place.
+        case asUsual
+        case nothing
+        /// What it does on opening without a place.
+        case end
+        case place(item: String, hidden: CGFloat)
+        case focus(Int64)
+    }
+
+    /// What the keeper reads the place against.
+    private final class Content {
+        var names: Set<String> = []
+        var newest: String?
+        var isTurnRunning = false
+    }
+
+    private let scroll: BottomUpPlace
+    private let now: () -> Date
+    private let content: Content
+    private let keeper: ChatReadingPlaceKeeper
+    private var place: ChatReadingPlace?
+    /// The opening under way or done; nil for a feed nobody sees.
+    private var restore: ChatPlaceRestore?
+    /// The hold the keeper was given last: it may end an unfinished one by itself.
+    private var hold = ChatReadingPlaceKeeper.Hold.none
+    private var isAtEnd = false
+    /// The feed left the screen and has not opened since.
+    private(set) var hasLeft = false
+
+    init(scroll: BottomUpPlace, clock: ChatPlaceClock) {
+        let content = Content()
+        self.scroll = scroll
+        self.content = content
+        now = clock.now
+        keeper = ChatReadingPlaceKeeper(schedule: clock.schedule, now: clock.now) { [weak scroll] in
+            guard let newest = content.newest, let scroll, let offset = scroll.offset,
+                  let top = scroll.topmost(among: content.names, newest: newest) else { return nil }
+            return .init(item: top.name, hidden: top.hidden, newest: newest, atEnd: offset <= 1 && !content.isTurnRunning)
+        }
+        scroll.onChange = { [weak self] in
+            self?.keeper.changed()
+            self?.noteEnd()
+        }
+    }
+
+    var isInSight: Bool { keeper.isInSight }
+
+    /// The feed was mounted, shown again or changed. `isOpening`: it has no state before this one.
+    func change(from old: Shown?, to new: Shown, at place: ChatReadingPlace, isOpening: Bool) -> Answer {
+        hasLeft = false
+        self.place = place
+        note(new)
+        let isNewChat = isOpening || old?.key != new.key || old?.store != new.store
+        guard new.isInSight else {
+            keeper.isInSight = false
+            scroll.holdsAtEnd = true
+            restore = nil
+            guard isNewChat else { return .nothing }
+            keeper.show(place)
+            return .end
+        }
+        scroll.holdsAtEnd = false
+        let isFresh = isNewChat || restore == nil
+        guard isFresh || (new.focus != nil && new.focus != old?.focus) else {
+            keeper.changed()
+            return answer(restore?.step(input(new, at: now())), isFresh: false)
+        }
+        keeper.show(place)
+        keeper.isInSight = true
+        // It also drops a capture that is waiting: the feed is leaving that place.
+        keeper.hold = .restoring
+        hold = .restoring
+        let openedAt = now()
+        restore = ChatPlaceRestore(record: place.store.record(for: place.key), openedAt: openedAt)
+        let step = restore?.step(input(new, at: openedAt))
+        let answer = answer(step, isFresh: isFresh)
+        isAtEnd = answer == .end || (scroll.offset ?? 0) <= 1
+        keeper.atEndChanged(isAtEnd)
+        giveHold()
+        return answer
+    }
+
+    private func answer(_ step: ChatPlaceRestore.Step?, isFresh: Bool) -> Answer {
+        defer { giveHold() }
+        switch step {
+        case let .place(item, hidden): return .place(item: item, hidden: hidden)
+        case let .focus(id): return .focus(id)
+        case .end, .loadEarlier: return .end
+        case .wait, .stay, nil: return isFresh ? .end : .asUsual
+        }
+    }
+
+    /// True when the reader gave up a focus that was still loading.
+    @discardableResult
+    func reader(_ act: ChatPlaceRestore.ReaderAct) -> Bool {
+        guard let before = restore else { return false }
+        // Typing leaves the text where it is.
+        if act != .typed { keeper.readerActed() }
+        restore?.reader(act)
+        giveHold()
+        noteEnd()
+        return !before.abandonsFocus && restore?.abandonsFocus == true
+    }
+
+    /// The host took the feed to its end with nobody looking: there the reader finds it.
+    func forget() {
+        place.map { $0.store.forget($0.key) }
+    }
+
+    /// The feed leaves the screen; `change` opens it again.
+    func leave() {
+        keeper.leave()
+        restore = nil
+        hasLeft = true
+    }
+
+    /// The host keeps no place any more.
+    func end() {
+        leave()
+        scroll.onChange = nil
+        scroll.onReaderScroll = nil
+        scroll.holdsAtEnd = false
+    }
+
+    private func giveHold() {
+        guard let restore, restore.hold != hold else { return }
+        hold = restore.hold
+        keeper.hold = restore.hold
+    }
+
+    private func noteEnd() {
+        guard let offset = scroll.offset, (offset <= 1) != isAtEnd else { return }
+        isAtEnd.toggle()
+        keeper.atEndChanged(isAtEnd)
+    }
+
+    private func note(_ new: Shown) {
+        content.names = Set(new.messages.map { ChatFeedLayout.rowID($0.id) })
+        if let name = new.liveReplyName { content.names.insert(name) }
+        content.newest = new.liveReplyName ?? new.messages.last.map { ChatFeedLayout.rowID($0.id) }
+        content.isTurnRunning = new.isTurnRunning
+    }
+
+    private func input(_ new: Shown, at now: Date) -> ChatPlaceRestore.Input {
+        var rows = new.messages.map {
+            ChatPlaceRestore.Row(name: ChatFeedLayout.rowID($0.id), id: $0.id, writtenAt: $0.writtenAt)
+        }
+        if let name = new.liveReplyName, !rows.contains(where: { $0.name == name }) {
+            rows.append(.init(name: name, id: nil, writtenAt: now))
+        }
+        return .init(rows: rows, hasEarlier: new.hasEarlier, focus: new.focus)
+    }
+}
+
+/// What a feed's reading place takes the time from (tests drive it by hand).
+struct ChatPlaceClock {
+    var schedule: ChatPlaceSchedule
+    var now: () -> Date
+}
+
+private struct ChatPlaceClockKey: EnvironmentKey {
+    static let defaultValue: ChatPlaceClock? = nil
+}
+
+extension EnvironmentValues {
+    /// Nil: the main run loop and the system's clock.
+    var chatPlaceClock: ChatPlaceClock? {
+        get { self[ChatPlaceClockKey.self] }
+        set { self[ChatPlaceClockKey.self] = newValue }
+    }
+}
+
+/// Watches the reader's typing in a view of its own: reading the counter in the feed would draw the feed again on every
+/// letter.
+struct ChatEditsWatcher: View {
+    let reader: ChatReaderSignals
+    let onEdit: () -> Void
+
+    var body: some View {
+        Color.clear.onChange(of: reader.edits()) { onEdit() }
+    }
+}

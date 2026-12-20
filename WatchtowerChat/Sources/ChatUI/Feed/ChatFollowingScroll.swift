@@ -23,6 +23,7 @@ struct ChatFollowingScroll: View {
     /// The loading row at the top is on screen (`follow.loadsEarlierAtTop`).
     @State private var earlierRowVisible = false
     @Environment(\.chatFeedBlankHooks) private var blankHooks
+    @Environment(\.chatPlaceClock) private var placeClock
     @State private var activations = 0
     private static let bottomID = "chat-feed-bottom"
     private static let scrollSpace = "chat-feed-scroll"
@@ -84,6 +85,10 @@ struct ChatFollowingScroll: View {
         /// The scroll's offset (the distance to the newest end) and what layout changes moved it by.
         let place = BottomUpPlace()
         let newest = NewestRows()
+        /// Nil for a feed whose host keeps no reading place.
+        var reading: ChatFeedPlace?
+        /// Nobody sees the feed: nothing moves it but its host.
+        var isOutOfSight: Bool { reading?.isInSight == false }
         /// The distance last measured, and the height the tracker is told.
         var distance: CGFloat = 0
         var trackedHeight: CGFloat = 1_000_000
@@ -138,9 +143,32 @@ struct ChatFollowingScroll: View {
         }
     }
 
-    private var state: ChatAutoScrollPolicy.ThreadState {
-        .init(conversationID: follow.conversationID, lastMessageID: messages.last?.id,
-              scrollTarget: loadedFocus, liveMessageID: follow.liveMessageID)
+    /// What the feed answers: the thread, and with a reading place what that looks at.
+    private struct FeedState: Equatable {
+        let thread: ChatAutoScrollPolicy.ThreadState
+        let shown: ChatFeedPlace.Shown?
+    }
+
+    private var state: FeedState {
+        // With a reading place a search hit is its restore's to go to.
+        let target = context.readingPlace == nil || follow.focusIsPager ? loadedFocus : nil
+        return FeedState(
+            thread: .init(conversationID: follow.conversationID, lastMessageID: messages.last?.id,
+                          scrollTarget: target, liveMessageID: follow.liveMessageID),
+            shown: context.readingPlace.map(shown(at:))
+        )
+    }
+
+    private func shown(at place: ChatReadingPlace) -> ChatFeedPlace.Shown {
+        .init(
+            key: place.key, store: ObjectIdentifier(place.store), isInSight: context.isInSight,
+            focus: follow.focusIsPager ? nil : context.focusMessageID,
+            messages: rows.compactMap { row in
+                guard case let .message(message, _) = row else { return nil }
+                return .init(id: message.id, writtenAt: message.createdAt)
+            },
+            hasEarlier: context.hasEarlier, isTurnRunning: context.isTurnRunning, liveReplyName: context.liveReplyName
+        )
     }
 
     /// The focused message, once it is loaded: its row is what the feed can scroll to.
@@ -208,7 +236,10 @@ struct ChatFollowingScroll: View {
                 // `following` is part of the blank rule: coming back to the bottom (Jump to latest) checks again.
                 .onChange(of: isFollowing) { scheduleBlankCheck(proxy: proxy) }
                 // A pane shown again (it may keep its box) or the app coming back starts a new blank spell.
-                .onAppear { restartBlankSpell(proxy: proxy) }
+                .onAppear {
+                    restartBlankSpell(proxy: proxy)
+                    if box.reading?.hasLeft == true { update(from: state, to: state, proxy: proxy) }
+                }
                 // A counter, as in the probe: the activation stream keeps its closure from the first render, so it
                 // holds only the counter's binding, not this view's messages.
                 .onAppActivation { [activations = $activations] in activations.wrappedValue += 1 }
@@ -216,6 +247,7 @@ struct ChatFollowingScroll: View {
                 .onDisappear {
                     box.blankCheck?.cancel()
                     box.blankCheck = nil
+                    box.reading?.leave()
                 }
                 .onPreferenceChange(ContentFrameKey.self) { frame in
                     guard let frame else { return }
@@ -236,16 +268,19 @@ struct ChatFollowingScroll: View {
                 }
                 .overlay(alignment: .bottom) { jumpButton(proxy: proxy) }
                 // One handler for switch, focus, turn start and new row, whatever order separate ones would fire in.
-                .onChange(of: state, initial: true) { old, new in
-                    let change = old == new
-                        ? ChatAutoScrollPolicy.mountChange(new)
-                        : ChatAutoScrollPolicy.threadChange(from: old, to: new)
-                    handle(change, proxy: proxy)
-                }
+                .onChange(of: state, initial: true) { old, new in update(from: old, to: new, proxy: proxy) }
                 .onChange(of: sends) { old, new in followSend(from: old, to: new, proxy: proxy) }
                 // After `state`, so a focus of the same update gives way to it.
                 .onChange(of: hostJump) { old, new in
-                    if old.conversationID == new.conversationID { followToEnd(proxy) }
+                    guard old.conversationID == new.conversationID else { return }
+                    if box.isOutOfSight { box.reading?.forget() } else { readerDid(.jumped) }
+                    followToEnd(proxy)
+                }
+                .background {
+                    // Another chat has a composer, and a count, of its own.
+                    if let place = context.readingPlace {
+                        ChatEditsWatcher(reader: reader) { readerDid(.typed) }.id(place.key)
+                    }
                 }
             }
         }
@@ -280,6 +315,46 @@ struct ChatFollowingScroll: View {
         viewportHeight > 0 && box.contentHeight < viewportHeight
     }
 
+    /// `old == new`: the feed is mounted or shown again.
+    private func update(from old: FeedState, to new: FeedState, proxy: ScrollViewProxy) {
+        let change = old == new
+            ? ChatAutoScrollPolicy.mountChange(new.thread)
+            : ChatAutoScrollPolicy.threadChange(from: old.thread, to: new.thread)
+        guard let shown = new.shown, let place = context.readingPlace else {
+            box.reading?.end()
+            box.reading = nil
+            return handle(change, proxy: proxy)
+        }
+        let reading = box.reading ?? ChatFeedPlace(
+            scroll: box.place, clock: placeClock ?? ChatPlaceClock(schedule: ChatPlaceTimer.main, now: Date.init)
+        )
+        box.reading = reading
+        // Not through `readerDid`: this view holds the box, and the box would hold this view.
+        box.place.onReaderScroll = { [weak reading, abandoned = context.onFocusAbandoned] in
+            if reading?.reader(.scrolled) == true { abandoned?() }
+        }
+        switch reading.change(from: old.shown, to: shown, at: place, isOpening: old == new) {
+        case .asUsual: handle(change, proxy: proxy)
+        case .nothing: break
+        case .end: handle(.switchedConversation, proxy: proxy)
+        case let .focus(id): handle(.jumpToMessage(id), proxy: proxy)
+        case let .place(item, hidden): showPlace(item, hidden: hidden, proxy: proxy)
+        }
+    }
+
+    private func showPlace(_ item: String, hidden: CGFloat, proxy: ScrollViewProxy) {
+        box.leaveBubble()
+        box.tracker.restartTracking(following: false)
+        sync()
+        if !box.place.show(item, hidden: hidden) { proxy.scrollTo(item, anchor: .bottom) }
+        // A place at the end is followed, and a jump that moves nothing brings no measurement of its own.
+        box.place.whenSettled { measure(distance: box.distance, viewportHeight: box.viewport.height, proxy: proxy) }
+    }
+
+    private func readerDid(_ act: ChatPlaceRestore.ReaderAct) {
+        if box.reading?.reader(act) == true { context.onFocusAbandoned?() }
+    }
+
     private func handle(_ change: ChatAutoScrollPolicy.ThreadChange, proxy: ScrollViewProxy) {
         switch change {
         case let .jumpToMessage(target):
@@ -288,7 +363,7 @@ struct ChatFollowingScroll: View {
             sync()
             box.place.willJump(toEnd: false)
             proxy.scrollTo(ChatFeedLayout.rowID(target), anchor: follow.loadsEarlierAtTop ? .bottom : .center)
-            follow.onFocusApplied?()
+            context.onFocusApplied?()
         case .switchedConversation:
             box.tracker.restartTracking(following: true)
             sync()
@@ -311,7 +386,8 @@ struct ChatFollowingScroll: View {
     private func followSend(from old: Sends, to new: Sends, proxy: ScrollViewProxy) {
         guard old.conversationID == new.conversationID else { return }
         let isNewBubble = new.bubble != nil && new.bubble != old.bubble
-        guard new.count > old.count || (isNewBubble && isFollowing) else { return }
+        if new.count > old.count { readerDid(.sent) }
+        guard new.count > old.count || (isNewBubble && isFollowing && !box.isOutOfSight) else { return }
         // A footer under the bubble may be taller than the view: then the bubble, not the end, is what they look for.
         if new.bubble != nil, context.footer != nil {
             box.willJumpToBubble()
@@ -336,7 +412,7 @@ struct ChatFollowingScroll: View {
 
     /// Feeds one measurement to the tracker and pulls a following view down when the content grew under it.
     private func measure(distance: CGFloat, viewportHeight: CGFloat, proxy: ScrollViewProxy) {
-        guard viewportHeight > 0 else { return }
+        guard viewportHeight > 0, !box.isOutOfSight else { return }
         // The scroll's own offset: the measured one may be from before a move `shifted` already counts.
         let current = box.metrics(distance: box.place.offset ?? distance, shifted: box.place.shifted,
                                   viewportHeight: viewportHeight)
@@ -354,7 +430,7 @@ struct ChatFollowingScroll: View {
     }
 
     private var isBlankWhileFollowing: Bool {
-        Self.isBlankWhileFollowing(following: box.tracker.following, messageCount: box.messageCount,
+        Self.isBlankWhileFollowing(following: box.tracker.following && !box.isOutOfSight, messageCount: box.messageCount,
                                    viewport: box.viewport, items: box.shown.frames)
     }
 
@@ -418,6 +494,7 @@ struct ChatFollowingScroll: View {
     private func jumpButton(proxy: ScrollViewProxy) -> some View {
         if !isFollowing {
             Button {
+                readerDid(.jumped)
                 box.tracker.repinToLatest()
                 sync()
                 // A little longer than the animation.

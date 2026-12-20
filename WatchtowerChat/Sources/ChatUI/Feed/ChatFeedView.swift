@@ -86,6 +86,19 @@ public struct ChatFeedContext {
     /// value a feed opens with and a switch of chat are no jump. The host clears `focusMessageID` with it, or a feed
     /// built anew opens at that message.
     public var jumpToEnd = 0
+    /// The feed went to `focusMessageID`: the host lets the focus go.
+    public var onFocusApplied: (() -> Void)?
+    /// The reader scrolled, sent, typed or jumped while the feed waited for `focusMessageID`: the host lets it go. Only
+    /// a feed with a `readingPlace` calls it.
+    public var onFocusAbandoned: (() -> Void)?
+    /// Where this chat's reading place is kept; nil keeps none, and the feed opens at its end.
+    public var readingPlace: ChatReadingPlace?
+    /// Whether the reader can see the feed. Out of sight a feed with a `readingPlace` moves and keeps nothing; back in
+    /// sight it goes to its place as if it had just opened.
+    public var isInSight = true
+    /// The row name (`m<message id>`) the answer drawn as the footer's first view will have once it is a message: the
+    /// reading place outlives the change. Nil while the footer holds no answer.
+    public var liveReplyName: String?
     /// The line under a message, after its actions (the Mac's embedded chats: "model · time"; Workchat: the time and
     /// "via Watchtower"); nil draws none.
     public var caption: ((ChatFeed.Message) -> String?)?
@@ -172,8 +185,9 @@ public struct ChatFeedFollow {
     public var loadsEarlierAtTop = false
     /// The reader came back to the newest content (or left it): Workchat lets its window go when it follows again.
     public var onFollowingChange: ((Bool) -> Void)?
-    /// The feed scrolled to `ChatFeedContext.focusMessageID`: the screen may let the focus go.
-    public var onFocusApplied: (() -> Void)?
+    /// `ChatFeedContext.focusMessageID` is the pager's, which holds the text while a page loads, and no search hit: an
+    /// opening feed goes to its reading place all the same.
+    public var focusIsPager = false
 
     public init(conversationID: Int64?, liveMessageID: Int64? = nil) {
         self.conversationID = conversationID
@@ -396,7 +410,7 @@ public struct ChatFeedRows: View {
     }
 
     @ViewBuilder private var footerItem: some View {
-        if let footer = context.footer { items(footer) }
+        if let footer = context.footer { items(footer, firstName: context.liveReplyName) }
     }
 
     @ViewBuilder private var staleItem: some View {
@@ -407,15 +421,15 @@ public struct ChatFeedRows: View {
         if let notice = context.notice { item(SystemRow(kind: .notice(notice))) }
     }
 
-    private func item(_ view: some View) -> some View {
-        view.bottomUpItem(newestFirst).chatFeedItemFrame(of: context.shownConversationID)
+    private func item(_ view: some View, name: String? = nil) -> some View {
+        view.bottomUpItem(newestFirst, name: name).chatFeedItemFrame(of: context.shownConversationID)
     }
 
     /// A caller's header or footer may be several views: each is an item, and newest first they go in reverse.
     @ViewBuilder
-    private func items(_ view: AnyView) -> some View {
+    private func items(_ view: AnyView, firstName: String? = nil) -> some View {
         if newestFirst {
-            BottomUpItems(content: view) { item($0) }
+            BottomUpItems(content: view) { view, isFirst in item(view, name: isFirst ? firstName : nil) }
         } else {
             item(view)
         }
