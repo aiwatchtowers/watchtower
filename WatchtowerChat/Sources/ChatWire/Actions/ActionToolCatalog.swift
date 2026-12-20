@@ -58,6 +58,12 @@ public enum ActionToolCatalog {
             destination: "Ideas",
             alwaysAsks: false
         ),
+        "artifact_edit": ReactionToolInfo(
+            title: "Update artifact",
+            summary: "Changes passages of an artifact in the chat",
+            destination: "Chat",
+            alwaysAsks: false
+        ),
         "remind_me": ReactionToolInfo(
             title: "Remind me",
             summary: "Resurfaces the message later (tomorrow 09:00 unless the message names a time)",

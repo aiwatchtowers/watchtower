@@ -22,11 +22,13 @@ final class ChatInspectorBrowserTests: XCTestCase {
         (made, chats) = ([], [])
     }
 
-    private func fixture(_ runner: FakeCLIRunner = FakeCLIRunner()) async throws -> (browser: BoundaryFixture, chat: ChatViewModel, id: Int64) {
+    private func fixture(
+        _ runner: FakeCLIRunner = FakeCLIRunner(), client: RecordingChatClient = RecordingChatClient()
+    ) async throws -> (browser: BoundaryFixture, chat: ChatViewModel, id: Int64) {
         let browser = try await BoundaryFixture(chat: true)
         made.append(browser)
         guard case let .chat(id) = browser.key else { throw BrowserWire.Failure(.failed, "no chat") }
-        let chat = ChatViewModel(client: RecordingChatClient(), dbPool: browser.space.pool, cliRunner: runner)
+        let chat = ChatViewModel(client: client, dbPool: browser.space.pool, cliRunner: runner)
         chats.append(chat)
         chat.browserPanels = BrowserPanelCenter(host: browser.host)
         chat.select(conversationID: id)
@@ -98,6 +100,86 @@ final class ChatInspectorBrowserTests: XCTestCase {
         chat.openSources(messageID: 1, sources: sources)
         XCTAssertEqual(chat.inspectorMode, .sources)
         XCTAssertFalse(chat.isInspectorExpanded)
+    }
+
+    // MARK: - An artifact edit beside the browser
+
+    private static let unsavedLine = "Couldn't save your edit of “plan”. Open the artifact to try again."
+
+    /// An open edit of the chat's artifact, not saved yet.
+    private func editing(
+        _ client: RecordingChatClient = RecordingChatClient()
+    ) async throws -> (browser: BoundaryFixture, chat: ChatViewModel, id: Int64) {
+        let (browser, chat, id) = try await fixture(client: client)
+        let draft = ArtifactDraft(key: "plan", kind: "document", title: "plan", meta: [:], content: "one", isComplete: true)
+        try await browser.space.pool.write { db in
+            let reply = try TestDatabase.insertChatMessage(db, conversationID: id, role: "assistant", text: "")
+            _ = try ChatArtifactQueries.saveVersion(db, conversationID: id, messageID: reply, draft: draft, edited: false)
+        }
+        chat.openArtifact(key: "plan")
+        let panel = try XCTUnwrap(chat.artifactPanel)
+        panel.beginEdit()
+        panel.editText = "mine"
+        return (browser, chat, id)
+    }
+
+    /// The agent's browser comes in front of an open edit: the same panel waits behind it with the text, also after the
+    /// browser is closed, and an artifact opened meanwhile comes in front of the browser.
+    func testTheBrowserInFrontKeepsTheEdit() async throws {
+        let (browser, chat, _) = try await editing()
+        let panel = try XCTUnwrap(chat.artifactPanel)
+        try await browser.open(html: "One")
+        await eventually("the browser is in front") { chat.inspectorMode == .browser }
+        XCTAssertEqual(chat.openInspectorModes, [.artifacts, .browser])
+        XCTAssertTrue(chat.artifactPanel === panel)
+        chat.openArtifact(key: "plan")
+        XCTAssertEqual(chat.inspectorMode, .artifacts)
+        XCTAssertEqual(panel.editText, "mine")
+
+        chat.showInspector(.browser)
+        chat.closeBrowserPanel()
+        XCTAssertEqual(chat.inspectorMode, .artifacts)
+        XCTAssertTrue(chat.artifactPanel === panel && panel.showsEditor)
+        XCTAssertEqual(panel.editText, "mine")
+    }
+
+    /// The whole inspector closed, or another chat opened, with the browser in front of the edit: kept like any other exit.
+    func testLeavingWithTheBrowserInFrontKeepsTheEdit() async throws {
+        let (browser, chat, id) = try await editing()
+        let other = try browser.space.chat()
+        try await browser.open(html: "One")
+        await eventually("the browser is in front") { chat.inspectorMode == .browser }
+        for exit in [{ chat.closeInspector() }, { chat.select(conversationID: other) }, { chat.showLanding() }] {
+            // closeInspector() closed the browser on the first round: open it again so every exit leaves it in front.
+            chat.browserPanel?.open()
+            chat.showInspector(.browser)
+            XCTAssertEqual(chat.inspectorMode, .browser)
+            exit()
+            XCTAssertNil(chat.artifactPanel)
+            if chat.conversationID != id || chat.isOnLanding { chat.select(conversationID: id) }
+            chat.openArtifact(key: "plan")
+            XCTAssertEqual(chat.inspectorMode, .artifacts)
+            XCTAssertEqual(chat.artifactPanel?.showsEditor, true)
+            XCTAssertEqual(chat.artifactPanel?.editText, "mine")
+        }
+    }
+
+    /// A save that failed behind the browser is told in the chat until the artifact is in front again.
+    func testAFailedSaveBehindTheBrowserIsTold() async throws {
+        let client = RecordingChatClient()
+        let (browser, chat, _) = try await editing(client)
+        client.answer = { _ in .refused(code: "closed", message: "") }
+        try await browser.open(html: "One")
+        await eventually("the browser is in front") { chat.inspectorMode == .browser }
+        await chat.artifactPanel?.saveEdit()
+        XCTAssertEqual(chat.errorMessage, Self.unsavedLine)
+        chat.showInspector(.artifacts)
+        XCTAssertNil(chat.errorMessage, "the panel says it now")
+        chat.showInspector(.browser)
+        XCTAssertEqual(chat.errorMessage, Self.unsavedLine)
+        chat.closeBrowserPanel()
+        XCTAssertNil(chat.errorMessage)
+        XCTAssertEqual(chat.artifactPanel?.editText, "mine")
     }
 
     // MARK: - The answer to a sign-in card

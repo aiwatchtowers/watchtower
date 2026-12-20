@@ -15,6 +15,11 @@ import (
 // Approve (spec 2026-10-16-chat-claude-ai-tools-design D5).
 const ClaudeAIConnectorCallTool = "claude_ai_connector_call"
 
+// AskedByPrefix starts the last line of a session call's reason when a helper
+// of the answer asked. The model wrote what follows. The Swift twin is
+// AskerReason in WatchtowerChat; change both together.
+const AskedByPrefix = "Asked by: "
+
 // connectorCallArgs is the schema shape only (jsonschema.For makes input an
 // object); Validate and Revise decode into storedConnectorCall.
 type connectorCallArgs struct {

@@ -1,10 +1,12 @@
+import AppKit
 import ChatUI
 import ChatWire
+import Combine
 import SwiftUI
 import WatchtowerCore
 
-/// History on the left (spec 2026-10-26 §6): Pinned / Recent / the folded
-/// "▸ N older", with rename, pin, archive, delete. The header switches
+/// History on the left (spec 2026-10-26 §6): Waiting for you (cards) /
+/// Pinned / Recent / the folded "▸ N older", with rename, pin, archive, delete. The header switches
 /// between All chats and one project (§4); a project's first row is its
 /// Project overview.
 /// Shaped like the Workbench sessions panel: section labels in the app
@@ -21,6 +23,9 @@ struct ChatSidebarView: View {
     /// Undo (`ChatPanelModel.deleteWithUndo`); the split view lands
     /// when it was the chat on screen.
     var onQuickDelete: (Int64) -> Void = { _ in }
+    /// The width the panel is drawn at: a narrow row drops its project's name.
+    var panelWidth = ChatPanelLayout.defaultWidth
+    @Environment(\.controlActiveState) private var controlActiveState
     @State private var renaming: ChatList.Conversation?
     @State private var renameText = ""
     @State private var deleting: ChatList.Conversation?
@@ -52,6 +57,11 @@ struct ChatSidebarView: View {
                             ForEach(historyVM.olderExpanded ? section.items : historyVM.pinnedOlderRow.map { [$0] } ?? []) {
                                 chatRow($0)
                             }
+                        } else if section.kind == .waiting {
+                            let waiting = section.items.filter { !historyVM.isAnswered($0.id) }.count
+                            let title = section.kind.title.uppercased()
+                            sectionLabel(Text(waiting == 0 ? title : "\(title) · \(waiting)"))
+                            ForEach(section.items) { waitingCard($0) }
                         } else {
                             sectionLabel(Text(section.kind.title.uppercased()))
                             ForEach(section.items) { chatRow($0) }
@@ -90,8 +100,23 @@ struct ChatSidebarView: View {
                 Text(error).font(.caption).foregroundStyle(.red).padding(8)
             }
         }
+        // The rows hold still under the pointer (`ChatPanelModel.pointerInside`), in the key window only: a window
+        // that closes, hides or goes to the back may never see the pointer leave.
+        .onContinuousHover { phase in
+            switch phase {
+            case .active: if controlActiveState == .key { historyVM.pointerInside = true }
+            case .ended: historyVM.pointerInside = false
+            }
+        }
+        .onChange(of: controlActiveState) { _, state in
+            if state != .key { historyVM.releaseFreeze() }
+        }
+        .onReceive(Self.windowLeft) { _ in historyVM.releaseFreeze() }
         // The tab left (or the panel hidden): the waiting delete commits.
-        .onDisappear { Task { await historyVM.list.commitPendingDelete() } }
+        .onDisappear {
+            historyVM.releaseFreeze()
+            Task { await historyVM.list.commitPendingDelete() }
+        }
         .alert("Rename Chat", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField("Title", text: $renameText)
             Button("Save") {
@@ -111,6 +136,13 @@ struct ChatSidebarView: View {
             Text("This conversation will be permanently deleted.")
         }
     }
+
+    /// A window resigned key or closes, or the app hides. Any window's: one release too many only lets the rows
+    /// settle, and the next move freezes them again.
+    private static let windowLeft = Publishers.MergeMany(
+        [NSWindow.didResignKeyNotification, NSWindow.willCloseNotification, NSApplication.didHideNotification]
+            .map { NotificationCenter.default.publisher(for: $0) }
+    )
 
     /// The level's project name; nil at All chats. A project not (yet) in
     /// `chatVM.projects` — just created, reloading — still reads as one.
@@ -145,14 +177,42 @@ struct ChatSidebarView: View {
             .id("project-overview-\(projectID)")
     }
 
-    /// A chat's row (ChatUI's list row, which the Mac's style draws as the panel's own row, `ChatSidebarRow`: its
-    /// state dot, title, the line under it and its age). The ✕ shows while the row is hovered or under the panel
+    /// A chat that waits for an approval, as a card: a click or Open opens it; the menu and the keys are a row's.
+    private func waitingCard(_ conv: ChatList.Conversation) -> some View {
+        let hasCursor = hasKeyboard && historyVM.panelCursor == conv.id
+        let content = ChatWaitingCardContent(conv, answered: historyVM.isAnswered(conv.id), now: historyVM.now())
+        return ChatWaitingCard(content: content, isSelected: historyVM.selectedConversationID == conv.id) { select(conv.id) }
+            .overlay { if hasCursor { cursorRing(radius: Radius.row) } }
+            .onTapGesture { select(conv.id) }
+            .accessibilityAddTraits(hasCursor ? .isSelected : [])
+            .accessibilityAction(named: "Delete") { quickDelete(conv) }
+            .contextMenu { menu(conv) }
+            // The list keeps its own margin at the sides: the card's edges lie on the tabs'.
+            .listRowInsets(EdgeInsets(top: Spacing.tight, leading: 0, bottom: Spacing.tight, trailing: 0))
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+    }
+
+    /// The panel cursor's outline.
+    private func cursorRing(radius: CGFloat) -> some View {
+        RoundedRectangle(cornerRadius: radius)
+            .strokeBorder(Color.accentColor, lineWidth: 2)
+            .allowsHitTesting(false)
+    }
+
+    /// A chat's row (`ChatSidebarRow`: its state dot, title and counts, the line under it and its age). The ✕ shows while the row is hovered or under the panel
     /// cursor, and only when the chat neither answers nor waits (spec §5.3).
     private func chatRow(_ conv: ChatList.Conversation) -> some View {
         let hasCursor = hasKeyboard && historyVM.panelCursor == conv.id
         let quickDeletable = conv.state != .answering && conv.state != .waiting
         return HStack(alignment: .firstTextBaseline, spacing: Spacing.compact) {
-            ChatListRow(content: ChatSidebarRow.content(conv, now: historyVM.now(), showsProject: historyVM.level == .all))
+            ChatSidebarRow(
+                content: ChatSidebarRow.content(
+                    conv, now: historyVM.now(),
+                    showsProject: historyVM.level == .all && ChatPanelLayout.showsProject(width: panelWidth)
+                ),
+                counts: ChatRowCounts(conv)
+            )
             if quickDeletable, hasCursor || hoveredRow == conv.id {
                 ChatRowDeleteButton {
                     historyVM.requestPanelKeyboard()
@@ -160,13 +220,7 @@ struct ChatSidebarView: View {
                 }
             }
         }
-            .overlay {
-                if hasCursor {
-                    RoundedRectangle(cornerRadius: Radius.control)
-                        .strokeBorder(Color.accentColor, lineWidth: 2)
-                        .allowsHitTesting(false)
-                }
-            }
+            .overlay { if hasCursor { cursorRing(radius: Radius.control) } }
             .panelTab(isSelected: historyVM.selectedConversationID == conv.id)
             .onTapGesture { select(conv.id) }
             .onHover { inside in
@@ -269,7 +323,7 @@ struct ChatSidebarView: View {
             renameText = conv.title
             renaming = conv
         }
-        Button(conv.pinned ? "Unpin" : "Pin") { Task { await historyVM.list.pin(conv.id) } }
+        Button(conv.pinned ? "Unpin" : "Pin") { Task { await historyVM.pin(conv.id) } }
         if !chatVM.projects.isEmpty || conv.project != nil {
             Menu("Move to Project") {
                 Button("None") { Task { await chatVM.moveConversation(conv.id, toProject: nil) } }
@@ -283,5 +337,39 @@ struct ChatSidebarView: View {
         Button("Archive") { onArchive(conv.id) }
         Divider()
         Button("Delete…", role: .destructive) { deleting = conv }
+    }
+}
+
+/// The panel's column beside the conversation, resized by its edge as the Workbench's sessions panel is. A window
+/// without the room draws it narrower (`ChatPanelLayout.width`); the owner's width stays stored.
+struct ChatPanelColumn<Panel: View>: View {
+    /// What the panel and the conversation share.
+    let roomWidth: CGFloat
+    @ViewBuilder let panel: (_ width: Double) -> Panel
+
+    @AppStorage(ChatPanelLayout.widthKey) private var storedWidth = ChatPanelLayout.defaultWidth
+    /// The width under an edge drag; nil otherwise.
+    @State private var dragWidth: Double?
+
+    private var available: Double {
+        Double(roomWidth - PanelResizeHandle.thickness) - ChatPanelLayout.conversationMinimum
+    }
+
+    var body: some View {
+        let width = ChatPanelLayout.width(stored: dragWidth ?? storedWidth, available: available)
+        panel(width)
+            .frame(width: width)
+            // Its edge line lies under the tabs, so the chat on screen runs on into the conversation (`panelTab`).
+            .panelSurface()
+        // A drag starts at the width drawn, whatever is stored.
+        PanelResizeHandle(
+            width: Binding(get: { width }, set: { dragged in
+                if let chosen = ChatPanelLayout.widthToStore(draggedTo: dragged, stored: storedWidth, available: available) {
+                    storedWidth = chosen
+                }
+            }),
+            liveWidth: $dragWidth,
+            range: ChatPanelLayout.dragRange(available: available)
+        )
     }
 }

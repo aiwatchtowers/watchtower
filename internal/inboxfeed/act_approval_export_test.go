@@ -215,3 +215,19 @@ func TestRetryAction_SettledRowIsChanged(t *testing.T) {
 		t.Fatal("the refusal changed the row")
 	}
 }
+
+// A failed artifact edit is asked of its own chat again, not of Tune.
+func TestRetryAction_ArtifactEditNamesTheChat(t *testing.T) {
+	d, _, reg := approvalRig(t, nil)
+	if err := reg.Register(tools.NewArtifactEdit()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`UPDATE agent_actions SET tool = 'artifact_edit', surface = 'main', status = 'failed', error = 'disk full' WHERE id = 1`); err != nil {
+		t.Fatal(err)
+	}
+	_, _, run, err := RetryAction(d, reg, 1, actNow)
+	var r *ActionRefusal
+	if !errors.As(err, &r) || r.Code != api.CodeUnsupported || r.Reason != "ask the chat to edit the artifact again." || run {
+		t.Fatalf("run %v err %v", run, err)
+	}
+}

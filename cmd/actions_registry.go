@@ -256,6 +256,9 @@ func buildToolRegistryFor(cfg *config.Config, database *db.DB, bigChat bool) *to
 	// The chat's own history and artifacts: the replay keeps only the newest
 	// part of a long chat, so these open the rest of the bound conversation.
 	regTools = append(regTools, tools.NewGetChatHistory(), tools.NewListChatArtifacts(), tools.NewGetChatArtifact())
+	// Listed on every full chat as main's whole set is (AGENT-04); works in a
+	// main chat only, elsewhere the call is refused.
+	regTools = append(regTools, tools.NewArtifactEdit())
 	// The Inbox menu's folders (inbox builder B, Task 15): the editor chat
 	// only, so its folder suggestion reuses an existing folder.
 	regTools = append(regTools, tools.NewListInboxFolders())

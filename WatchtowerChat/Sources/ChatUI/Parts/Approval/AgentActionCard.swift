@@ -92,10 +92,12 @@ public struct AgentActionCard: View {
 
     /// The italic reason line under the body: outside the feed and in a row's details always (the row's one-line
     /// headline may cut it); on the feed's card only when the headline could not carry the whole reason (it has more
-    /// than one line).
-    static func showsReasonLine(_ action: ChatAgentAction, presentation: Presentation) -> Bool {
-        guard !action.reason.isEmpty, !action.isBrowserCard else { return false }
-        return presentation != .feed || !ActionHeadline.reasonIsHeadline(action)
+    /// than one line). Which helper asked is never in the headline, so there its line stands alone. A browser card quotes
+    /// the agent's reason itself (`browserLines`).
+    static func reasonLine(_ action: ChatAgentAction, presentation: Presentation) -> String? {
+        if action.isBrowserCard { return nil }
+        if presentation == .feed, ActionHeadline.reasonIsHeadline(action) { return AskerReason(action.reason).askedByLine }
+        return action.reason.isEmpty ? nil : action.reason
     }
 
     /// The owner's unsent edits on one row: the Slack text and workspace pick, the connector input, a browser
@@ -187,9 +189,9 @@ public struct AgentActionCard: View {
     }
 
     /// How far one body line runs. A payload's raw args can run to 4000 characters: bounded, as the phone's card always
-    /// was, but for a Watchman proposal, approved word for word.
+    /// was, but for a tool approved word for word (`wholeTextTools`).
     static func bodyLineLimit(for action: ChatAgentAction) -> Int? {
-        action.argsStored || ChatAgentAction.watchmanTools.contains(action.tool) ? nil : payloadLineLimit
+        action.argsStored || ChatAgentAction.wholeTextTools.contains(action.tool) ? nil : payloadLineLimit
     }
 
     static let payloadLineLimit = 12
@@ -208,6 +210,7 @@ public struct AgentActionCard: View {
     var editsSlack: Bool { Self.editsSlack(action, services: services) }
 
     static func statusLabel(for action: ChatAgentAction, sessionHolds: Bool) -> String {
+        if action.isInterrupted { return "Interrupted" }
         if action.tool == ConnectorCallProposal.tool {
             return ConnectorCallProposal.statusLabel(for: action, sessionHolds: sessionHolds)
         }
@@ -236,6 +239,10 @@ public struct AgentActionCard: View {
         default: .neutral
         }
     }
+
+    /// An edit of an artifact whose end is not known (`ChatAgentAction.isInterrupted`): nothing here can settle it, so
+    /// the card offers no action.
+    public static let interruptedLine = "Interrupted. Check the artifact's current version."
 
     public var body: some View {
         // One args decode per render for a connector card and for a built-in call's card.
@@ -281,8 +288,14 @@ public struct AgentActionCard: View {
                     .disabled(inFlight)
             }
             // A built-in card words its reason itself (`builtinLines`).
-            if !isBuiltin, Self.showsReasonLine(action, presentation: presentation) {
-                Text(action.reason).font(.caption).foregroundStyle(.secondary).italic()
+            if !isBuiltin, let reason = Self.reasonLine(action, presentation: presentation) {
+                Text(verbatim: reason).font(.caption).foregroundStyle(.secondary).italic()
+            }
+            if action.isInterrupted {
+                Text(Self.interruptedLine)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("agentAction.interrupted")
             }
             outcome
             links

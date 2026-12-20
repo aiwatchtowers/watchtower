@@ -54,14 +54,15 @@ final class ReplicaWiringTests: XCTestCase {
         }
     }
 
-    /// Stops the environment's loop on teardown, so no test leaves a fetch
-    /// loop running into the next one.
+    /// Ends the session on teardown, its databases closed: `stop()` alone
+    /// leaves its boot writing the replica, and the app's own demo replica
+    /// is the next test's too (it would fail with "database is locked").
     private func managed(_ session: HubSession) -> HubSession {
-        addTeardownBlock { @MainActor in session.stop() }
+        addTeardownBlock { @MainActor in await self.endBeforeReopening(session) }
         return session
     }
 
-    /// The app's environment over `session`, stopped on teardown.
+    /// The app's environment over `session`, ended on teardown.
     private func managed(_ env: AppEnvironment) -> AppEnvironment {
         for session in env.sessions.values {
             _ = managed(session)
@@ -236,6 +237,9 @@ final class ReplicaWiringTests: XCTestCase {
                 let rows = try await count(kind, in: store)
                 XCTAssertEqual(rows, expected, "launch \(launch): unexpected \(kind.rawValue) count")
             }
+            // A real relaunch ends the old process first. `lastSyncAt` comes
+            // before the boot's last writes, so the next launch waits for them.
+            await endBeforeReopening(env)
         }
     }
 

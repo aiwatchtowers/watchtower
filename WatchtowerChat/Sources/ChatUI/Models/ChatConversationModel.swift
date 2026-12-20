@@ -54,6 +54,19 @@ public final class ChatConversationModel {
     /// A message to show first (a search hit): `followFocus` pages back until it is loaded, and the feed scrolls to it.
     public var focusMessageID: Int64?
     private var ownTurnID: String?
+    /// The newest reply as the last turn left it: the next turn's lease does not set it running again.
+    private var stoppedReply: ChatFeed.Message?
+    /// The last lease seen, and whether it is held now.
+    @ObservationIgnored private var leaseTurnID: String?
+    @ObservationIgnored private var holdsLease = false
+    @ObservationIgnored private var runningReplyID: Int64?
+    /// `runningReply` became another reply, or none: a lease that comes or goes changes it with no message changed.
+    @ObservationIgnored public var onRunningReplyChanged: (() -> Void)?
+    /// The loaded messages changed, whatever view shows them.
+    @ObservationIgnored public var onMessagesChanged: (() -> Void)? {
+        didSet { toldMessages = messages }
+    }
+    @ObservationIgnored private var toldMessages: [ChatFeed.Message] = []
     /// An older page loaded, and its `hasMore`: from then on the pages, not the feed, say whether more exists.
     private var earlierPageLoaded = false
     private var earlierHasMore = false
@@ -125,10 +138,24 @@ public final class ChatConversationModel {
         messages.last { $0.role == "assistant" && $0.status == ChatMessageStatus.complete }?.id
     }
 
-    /// A turn runs in this conversation, whoever started it (G6): the engine's lock is shown as the lease, and the
-    /// running reply is `pending`.
+    /// A turn runs in this conversation, whoever started it (G6): the engine's lock is shown as the lease (a client
+    /// may give the running reply as `pending` instead).
     public var isTurnRunning: Bool {
         feed?.conversation.lease != nil || messages.last { $0.role == "assistant" }?.status == ChatMessageStatus.pending
+    }
+
+    /// A reply with `status` is being written: `pending`, or `partial` while the turn that writes it runs. The engine
+    /// writes `partial` from the start, and a stopped reply keeps it. Pure.
+    static func isBeingWritten(status: String, isTurnRunning: Bool) -> Bool {
+        status == ChatMessageStatus.pending || (status == ChatMessageStatus.partial && isTurnRunning)
+    }
+
+    /// The reply being written now: the newest one, after the owner's last message, and not one an earlier turn left
+    /// stopped (the next turn's lease arrives before its messages).
+    public var runningReply: ChatFeed.Message? {
+        guard let newest = messages.last(where: { $0.role != "system" }), newest.role == "assistant", newest != stoppedReply,
+              Self.isBeingWritten(status: newest.status, isTurnRunning: feed?.conversation.lease != nil) else { return nil }
+        return newest
     }
 
     /// The running turn's id: the engine's, else the one this client's send got back.
@@ -193,7 +220,39 @@ public final class ChatConversationModel {
     /// Hears every change of the feed (the subscription's and any other `store.apply`): the composer's queue reads
     /// the turn's state from it.
     private func watchTurn() {
-        store.onApply = { [weak self] in self?.onQueueSignal?(.feedChanged) }
+        store.onApply = { [weak self] in
+            self?.followRunningReply()
+            self?.tellMessages()
+            self?.onQueueSignal?(.feedChanged)
+        }
+    }
+
+    /// Keeps `stoppedReply`: without a lease in a whole read, or once the lease went, the newest reply is over. A reply
+    /// that arrives just before its lease is not, nor one whose own lease comes back (a late heartbeat hides it).
+    private func followRunningReply() {
+        let newest = messages.last { $0.role == "assistant" }
+        if let lease = feed?.conversation.lease {
+            if store.lastWasSnapshot || lease.turnID == leaseTurnID { stoppedReply = nil }
+            leaseTurnID = lease.turnID
+            holdsLease = true
+        } else {
+            if store.lastWasSnapshot || holdsLease || newest?.id == stoppedReply?.id {
+                stoppedReply = newest?.status == ChatMessageStatus.partial ? newest : nil
+            }
+            holdsLease = false
+        }
+        let running = runningReply?.id
+        guard running != runningReplyID else { return }
+        runningReplyID = running
+        onRunningReplyChanged?()
+    }
+
+    private func tellMessages() {
+        guard let onMessagesChanged else { return }
+        let messages = messages
+        guard messages != toldMessages else { return }
+        toldMessages = messages
+        onMessagesChanged()
     }
 
     private func subscribeFeed() {
@@ -273,6 +332,7 @@ public final class ChatConversationModel {
             report(echo)
             return
         }
+        defer { tellMessages() }
         guard !page.messages.isEmpty else {
             // The message the page was asked before left the active branch (another device switched it): the pages
             // stitched so far belong to the old branch, so they go and the feed's own `hasMore` decides again.
