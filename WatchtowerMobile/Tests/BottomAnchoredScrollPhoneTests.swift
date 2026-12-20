@@ -638,6 +638,65 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
         }
     }
 
+    /// The main chat's feed on the following path costs what it costs on the plain one, opening, scrolling and while an
+    /// answer grows, in retired instructions. Each path's first run warms its caches and does not count.
+    func testTheFollowingPathCostsAsMuchAsThePlainOne() throws {
+        guard Self.instructions() > 0 else { throw XCTSkip("this machine does not count retired instructions") }
+        var runs: [(plain: PathCost, following: PathCost)] = []
+        for _ in 0..<4 { runs.append((try pathCost(follows: false), try pathCost(follows: true))) }
+        runs.removeFirst()
+        for (name, cost) in [("open", \.open), ("scroll", \.scroll), ("growth", \.growth)] as [(String, KeyPath<PathCost, UInt64>)] {
+            let plain = runs.map { $0.plain[keyPath: cost] }.sorted()[1]
+            let following = runs.map { $0.following[keyPath: cost] }.sorted()[1]
+            let ratio = Double(following) / Double(plain)
+            print("ChatFeedPathCost phone \(name) plain=\(plain / 1_000_000)M following=\(following / 1_000_000)M ratio=\(ratio)")
+            XCTAssertLessThanOrEqual(ratio, 1.1, "\(name): following \(following) vs plain \(plain)")
+        }
+    }
+
+    private struct PathCost {
+        var open: UInt64 = 0
+        var scroll: UInt64 = 0
+        var growth: UInt64 = 0
+    }
+
+    private func pathCost(follows: Bool) throws -> PathCost {
+        var cost = PathCost()
+        let source = ChatSource()
+        source.follows = follows
+        let base = (Int64(1)...59).map { Self.message($0, lines: Int($0 % 7) + 1) }
+        source.messages = base + [Self.message(60)]
+        var start = Self.instructions()
+        let scroll = try open(Chat(source: source))
+        cost.open = Self.instructions() - start
+        // A jump lasts by the clock; the scroll below must not fall into it.
+        RunLoop.main.run(until: Date().addingTimeInterval(1))
+        start = Self.instructions()
+        for step in 0..<80 {
+            scroll.contentOffset.y = max(0, scroll.contentOffset.y + (step < 40 ? 24 : -24))
+            turn(5)
+        }
+        cost.scroll = Self.instructions() - start
+        XCTAssertEqual(scroll.contentOffset.y, 0, accuracy: 1)
+        start = Self.instructions()
+        for lines in 2...41 {
+            source.messages = base + [Self.message(60, lines: lines)]
+            turn(5)
+        }
+        cost.growth = Self.instructions() - start
+        XCTAssertEqual(scroll.contentOffset.y, 0, accuracy: 1)
+        return cost
+    }
+
+    /// The process's retired instructions. The phone's SDK does not declare the call; the simulator has it.
+    private static func instructions() -> UInt64 {
+        typealias Usage = @convention(c) (pid_t, Int32, UnsafeMutableRawPointer) -> Int32
+        guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "proc_pid_rusage") else { return 0 }
+        var info = rusage_info_v4()
+        let status = unsafeBitCast(symbol, to: Usage.self)(getpid(), RUSAGE_INFO_V4, &info)
+        return status == 0 ? info.ri_instructions : 0
+    }
+
     private func scrollUp(_ scroll: UIScrollView, to offset: CGFloat) {
         while scroll.contentOffset.y < offset - 1 {
             let before = scroll.contentOffset.y

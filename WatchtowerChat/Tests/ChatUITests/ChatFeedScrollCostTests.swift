@@ -344,5 +344,53 @@ final class ChatFeedScrollCostTests: XCTestCase {
             print("ChatFeedScrollCost follows=\(context.follow != nil) feed=\(feedCost / 1_000_000)M bare=\(bareCost / 1_000_000)M")
         }
     }
+
+    /// The main chat's feed on the following path costs what it costs on the plain one, opening, scrolling and while an
+    /// answer grows. Each path's first run warms its caches and does not count.
+    func testTheFollowingPathCostsAsMuchAsThePlainOne() throws {
+        var runs: [(plain: PathCost, following: PathCost)] = []
+        for _ in 0..<4 { runs.append((try pathCost(plainContext()), try pathCost(followContext()))) }
+        runs.removeFirst()
+        guard runs.allSatisfy({ $0.plain.open > 0 }) else { throw XCTSkip("this machine does not count retired instructions") }
+        for (name, cost) in [("open", \.open), ("scroll", \.scroll), ("growth", \.growth)] as [(String, KeyPath<PathCost, UInt64>)] {
+            let plain = runs.map { $0.plain[keyPath: cost] }.sorted()[1]
+            let following = runs.map { $0.following[keyPath: cost] }.sorted()[1]
+            let ratio = Double(following) / Double(plain)
+            print("ChatFeedPathCost \(name) plain=\(plain / 1_000_000)M following=\(following / 1_000_000)M ratio=\(ratio)")
+            XCTAssertLessThanOrEqual(ratio, 1.1, "\(name): following \(following) vs plain \(plain)")
+        }
+    }
+
+    private struct PathCost {
+        var open: UInt64 = 0
+        var scroll: UInt64 = 0
+        var growth: UInt64 = 0
+    }
+
+    private func pathCost(_ context: ChatFeedContext) throws -> PathCost {
+        var cost = PathCost()
+        let source = Source()
+        source.messages = Self.messages(59) + [Self.answer(lines: 1)]
+        var start = Self.instructions()
+        let hosted = try open(LateFeed(source: source, context: context))
+        cost.open = Self.instructions() - start
+        cost.scroll = scrollCost(hosted)
+        XCTAssertEqual(hosted.fromEnd, 0, accuracy: 1)
+        start = Self.instructions()
+        for lines in 2...41 {
+            source.messages[59] = Self.answer(lines: lines)
+            for _ in 0..<5 { pump(hosted.window, hosted.view) }
+        }
+        cost.growth = Self.instructions() - start
+        XCTAssertEqual(hosted.fromEnd, 0, accuracy: 1)
+        hosted.window.close()
+        windows.removeLast()
+        return cost
+    }
+
+    private static func answer(lines: Int) -> ChatFeed.Message {
+        ChatUIFixtures.message(60, role: "assistant",
+                               text: String(repeating: "Ещё одна строка ответа, который приходит потоком.\n\n", count: lines))
+    }
 }
 #endif
