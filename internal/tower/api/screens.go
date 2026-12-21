@@ -239,6 +239,14 @@ type TargetStatusRequest struct {
 	Status string `json:"status"`
 }
 
+// TargetMoveRequest nests personal target ID under ParentID, or moves it to
+// the top level when ParentID is nil (targets.move).
+type TargetMoveRequest struct {
+	WriteParams
+	ID       int64  `json:"id"`
+	ParentID *int64 `json:"parent_id,omitempty"`
+}
+
 // TargetColumnRequest moves a target's card to board column ColumnID of
 // Status, nil for the status's first column (targets.set_column).
 type TargetColumnRequest struct {

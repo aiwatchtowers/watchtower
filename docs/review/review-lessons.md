@@ -3933,4 +3933,26 @@ Entry format:
 - rule-gap (candidate, dim 6/9): *a destructive step gated on "file X and file Y are both absent" reads them under the lock their writer takes, or in the order the writer's rename cannot fake (destination last); a second proof of the same fact in the package is the auto-flag to compare against.*
 - rule-gap (candidate, dim 7, recurrence of 2026-12-13): *a set-aside or resume path that derives a name from the clock is tested with the clock advanced between the failed run and the retry; a frozen clock in a part-way test is the tell.*
 - rule-gap (useful, existing): Go↔Swift dual-path bullet 1. Three lanes independently caught the messages_fts table-exists divergence.
+
+## 2026-12-21 — wt/3353-mac (iPhone demo: `DemoChatHub` answers chat actions on the device so App Review's "Try the Demo" chats work without a Mac; 6 files +642/−14; panel: prosecutor (11) + codex (8); pr-review-toolkit unavailable; judge verified by reading, no runs) — verdict: changes-needed
+
+- contested: codex C1 (the demo `DeviceGrant` has no `permissionsAllowed`, so `RelayChatClient.decide` returns before sending and the release chat's card has no buttons). Upheld as major, not blocker. The turn path is proven end to end, but the approval path the note advertises ("approvals settle the release chat") cannot be reached: its only test calls `hub.respond` directly and skips the client gate. Whether the demo should grant permissions (which also changes the Workbench and Inbox demo cards) goes to Needs human. [6/7]
+- contested: F1/C2 (attachments wait 120 s for an upload echo nobody sends). Held as major. The demo list advertises `images`/`pdf`, so the composer offers files, and the upload goes through `chatUploads`, not the demo sender. [6]
+- false-positive: C6 (a cached search still shows a deleted chat). `localAnswer` serves `snapshot.searches` first whatever the hub is, so a real Mac behaves the same way. This branch did not introduce it. [6]
+- miss: only codex checked the stand-in engine against the client's own send gates (grant, capability). The prosecutor checked the engine's state machine but not whether the UI can reach it. Same shape as the 2026-12-08 `mayAnswer` miss.
+- weak-dimension: 7. Every hub-level test calls `respond` directly; only the turn has an end-to-end test through `RelayChatClient`.
+- rule-gap (candidate, dim 6/7): *a local stand-in for a remote peer (demo hub, fake Mac) has one end-to-end test per feature it advertises, run through the real client and its gates (grant, heartbeat capability, `localAnswer`). Each feature it serves also has a sender path that reaches it: uploads go through their own channel.*
+- rule-gap (candidate, dim 9): *a stand-in that answers `applied` for an unknown id or an undecodable payload is a silent failure. The coordinator then drops the record and settles the draft, so the user's text vanishes. Echo `failed` instead.*
+- outcome: TBD
+
+## 2026-12-20 — wt/session-6-3 (personal target hierarchy umbrella: `mcp --targets`, three AlwaysAsk personal-target tools, Approve all per agent group, Move to…, `targets update --parent`; panel: prosecutor (12) + codex (3) + pr-test-analyzer + silent-failure-hunter + code-reviewer (0 counted); judge verified by reading, no runs) — verdict: changes-needed
+
+- contested: prosecutor F1 (Approve all group keyed on context_type only). Upheld as major. `mcpChatBinding` reserves the automation context type but not `mcp_targets`, and neither `approveAllRows` nor `approvalGroupOf` checks surface or tool. A group defined by "one connection" must also be defined by its surface and tool set. [9]
+- contested: prosecutor F5 (Watchman chat folders). Downgraded. The claim "no orphan sweep exists" was refuted: `chatstore.removeOrphanConversationDirs` runs on a Watchman turn. What remains is the card not saying the chats go (silent-failure-hunter). [9/6]
+- false-positive: none dismissed outright. silent #8 was dropped as the house pattern of status presses. [9]
+- miss: only codex and silent-failure-hunter saw that the Mac drops `approve_all`'s per-row errors. The Go side and its commit message promised "row errors in their own words", and the per-task reviewer accepted it from the Go tests alone. [8]
+- weak-dimension: 8 (Go→Swift). A new field in a socket answer (`results[].error`) was produced and tested in Go and never read in Swift. Green Go tests plus a Swift test of the counts masked it.
+- rule-gap (candidate, dim 8): *a new field a Go `api` answer carries for the owner (an error, a note) has a Swift reader in the same change; grep the generated type's property in Sources, not only in Tests.*
+- rule-gap (candidate, dim 5, recurrence of AGENT-05 parity): *a new tool that creates rows checks its sibling creator's reclaim guard (`SourceID "action:<id>"` + `TargetForAction`) and copies it; "all-or-nothing in one tx" is not reclaim-safety.*
+- rule-gap (useful, existing): §9 swallowed error plus Review process "invariant asserted in a comment". This caught the pre-existing swallow in `updateTargetOn`, now inside a Tx whose doc promises all-or-nothing.
 - outcome: TBD

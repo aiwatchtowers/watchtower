@@ -253,9 +253,19 @@ jobs:
     needs: gate
     if: needs.gate.outputs.run == 'true' && needs.gate.outputs.go == 'true'
     runs-on: ${{ fromJSON(needs.gate.outputs.linux) }}
+    # A hang must fail the job, not run to GitHub's 6 h default.
+    timeout-minutes: 40
     env:
       # No -trimpath for golangci-lint: cgo files cached by another checkout keep //line paths into it (#2403).
       GOFLAGS: -trimpath=false
+      # Less garbage collection within a memory limit, as in scripts/lint-go.sh.
+      GOGC: 400
+      GOMEMLIMIT: 6GiB
+      # On the Mac the lint runs beside the three go-test shards and the
+      # owner's own work, so it gets a shard's 4 cores (see go-test), not
+      # all 16. This caps the go commands it starts; --concurrency below
+      # caps the linters. Empty in the cloud, where the runtime ignores it.
+      GOMAXPROCS: ${{ contains(needs.gate.outputs.linux, 'self-hosted') && '4' || '' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -285,13 +295,15 @@ jobs:
         uses: golangci/golangci-lint-action@v7
         with:
           version: "v2.11.4"
-          # 10m on both: the Mac's cores are shared with the other jobs and
-          # the owner's own work, and a hosted runner's full lint takes
-          # 4.5–6 min (5m timed out with 0 issues, #2584) — a slow lint is
-          # not a broken one. The Mac's general runners share the ci user's
-          # lint lock, so a second lint there would fail at once ("parallel
-          # golangci-lint is running").
-          args: --timeout=10m${{ runner.environment == 'self-hosted' && ' --allow-parallel-runners' || '' }}
+          # A slow lint is not a broken one. A hosted runner's full lint
+          # takes 4.5–6 min (5m timed out with 0 issues, #2584), so 10m.
+          # The Mac's cores are shared with the other jobs and the owner's
+          # own work: on 4 cores a cold lint took 7 min at a load of 20–60,
+          # and beside a full CI run 10m kept timing out with 0 issues even
+          # uncapped (#3433), so 25m there. The Mac's general runners share
+          # the ci user's lint lock, so a second lint there would fail at
+          # once ("parallel golangci-lint is running").
+          args: ${{ runner.environment == 'self-hosted' && '--timeout=25m --allow-parallel-runners --concurrency=4' || '--timeout=10m' }}
           # The Mac keeps golangci-lint's own cache in the ci user's home.
           skip-cache: ${{ runner.environment == 'self-hosted' }}
 
@@ -395,10 +407,10 @@ jobs:
     # pass runs in go-test-race.
     timeout-minutes: 60
     # On the Mac the three shards share its 16 cores, so 4 each instead of
-    # the unsharded job's 8. GOMAXPROCS is per process: shard 1 runs cmd's 4
-    # slices (serial tests, about a core each) and a db slice; shards 2 and 3
-    # run up to 4 test binaries at once (go test's -p follows GOMAXPROCS)
-    # and a db slice — about 5 busy cores a shard. All three at 8 beside
+    # the unsharded job's 8. GOMAXPROCS is per process: shard 1 runs cmd's 6
+    # slices (serial tests, about a core each) and a db slice, about 7 busy
+    # cores; shards 2 and 3 run up to 4 test binaries at once (go test's -p
+    # follows GOMAXPROCS) and a db slice, about 5. All three at 8 beside
     # other work pushed the load past 200 in a local trial (2026-11-19) and
     # git- and hook-timing tests failed. Empty in the cloud, where the
     # runtime ignores it.
@@ -895,14 +907,14 @@ jobs:
       # round-robin slices of the test classes (see the script): serially the
       # suite took ~5 min (2026-10-13).
       # The watchdog stops an over-budget lane and prints its log; it must
-      # fire before the step's own timeout. GitHub's three lanes outgrew 15
-      # minutes (#2737 had them past 10): since the agent browser the tests
-      # add up to ~2530 s there, 773-959 s per lane (2026-12-20). They get 20
-      # minutes within the 30-minute step. Six local lanes keep 10.
+      # fire before the step's own timeout. Since the agent browser the tests add
+      # up to ~2530 s: 773-959 s per lane on GitHub's three lanes (2026-12-20),
+      # and the Mac's six lanes hit 600 s in every run. Both get 20 minutes
+      # within the 30-minute step.
       - name: Test
         timeout-minutes: 30
         env:
-          LANE_TIMEOUT: ${{ runner.environment == 'self-hosted' && '600' || '1200' }}
+          LANE_TIMEOUT: '1200'
           # SQLCipherInteropTests fail instead of skipping without Go (#603).
           WATCHTOWER_REQUIRE_GO: "1"
         run: ../scripts/swift-test-sharded.sh ${{ runner.environment == 'self-hosted' && 6 || 3 }}
@@ -1054,4 +1066,36 @@ jobs:
       - name: Test
         timeout-minutes: 30
         run: make mobile-test SIM="$SIM"
+
+      # A StoreKit purchase sometimes answers after minutes (seen on four runs),
+      # and the job's log does not say who waited for what. The result bundle
+      # holds the spindump XCTest takes when a test runs over its limit.
+      - name: Keep the test result bundle
+        if: failure()
+        timeout-minutes: 5
+        run: |
+          mkdir -p mobile-diagnostics
+          for bundle in WatchtowerMobile/DerivedData/Logs/Test/*.xcresult; do
+            [ -e "$bundle" ] && ditto -c -k --keepParent "$bundle" "mobile-diagnostics/$(basename "$bundle").zip"
+          done
+          ls -l mobile-diagnostics
+
+      # Its own step after the bundle: a simulator that hangs here must not cost the bundle.
+      - name: Keep storekitd's log
+        if: failure()
+        timeout-minutes: 5
+        run: |
+          mkdir -p mobile-diagnostics
+          xcrun simctl spawn "$SIM" log show --last 45m --info --debug --style compact \
+            --predicate 'process == "storekitd" OR subsystem CONTAINS[c] "storekit"' \
+            > mobile-diagnostics/storekit.log 2>&1
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: mobile-diagnostics
+          path: mobile-diagnostics/
+          if-no-files-found: warn
+          retention-days: 14
+          overwrite: true
 

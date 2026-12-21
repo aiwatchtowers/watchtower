@@ -484,7 +484,7 @@ for fw_name in $(otool -L "$APP_EXECUTABLE" | sed -n 's|^[[:space:]]*@rpath/\([^
         exit 1
     fi
 done
-if ! otool -l "$APP_EXECUTABLE" | grep -qF 'path @executable_path/../Frameworks '; then
+if ! grep -qF 'path @executable_path/../Frameworks ' <<<"$(otool -l "$APP_EXECUTABLE")"; then
     install_name_tool -add_rpath "@executable_path/../Frameworks" "$APP_EXECUTABLE"
 fi
 # END embed-frameworks
@@ -581,7 +581,7 @@ if [ -n "$BRIDGE_PROFILE" ]; then
     /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${VERSION#v}" "$BRIDGE_APP/Contents/Info.plist"
     /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${VERSION#v}" "$BRIDGE_APP/Contents/Info.plist"
     cp "$BRIDGE_PROFILE" "$BRIDGE_APP/Contents/embedded.provisionprofile"
-    if ! otool -l "$BRIDGE_EXECUTABLE" | grep -qF 'path @executable_path/../../../../Frameworks '; then
+    if ! grep -qF 'path @executable_path/../../../../Frameworks ' <<<"$(otool -l "$BRIDGE_EXECUTABLE")"; then
         install_name_tool -add_rpath "@executable_path/../../../../Frameworks" "$BRIDGE_EXECUTABLE"
     fi
     echo "    Embedded helper: Contents/Helpers/WatchtowerCloudBridge.app"
@@ -843,7 +843,7 @@ if [ "$FIND_IDENTITY_RC" -ne 0 ]; then
         exit 1
     fi
     ADHOC_REASON="keychain identity lookup failed (security find-identity exit $FIND_IDENTITY_RC — locked or broken keychain?): $FIND_IDENTITY_OUTPUT"
-elif [ -n "${CODESIGN_IDENTITY:-}" ] && printf '%s\n' "$FIND_IDENTITY_OUTPUT" | grep -qF "$CODESIGN_IDENTITY"; then
+elif [ -n "${CODESIGN_IDENTITY:-}" ] && grep -qF -- "$CODESIGN_IDENTITY" <<<"$FIND_IDENTITY_OUTPUT"; then
     SIGN_IDENTITY="$CODESIGN_IDENTITY"
 else
     # Reaching this branch with CODESIGN_IDENTITY set means the lookup

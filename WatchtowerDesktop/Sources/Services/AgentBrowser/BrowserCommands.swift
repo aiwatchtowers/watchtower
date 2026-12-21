@@ -20,10 +20,14 @@ final class BrowserCommands: BrowserCommandHandler {
     static let wheelWait: Duration = .seconds(60)
     /// Right before an event of the agent's (a seam for tests).
     var beforeInput: () -> Void = {}
+    /// After a second in vain for the end of keys that had come (a seam for tests).
+    var waitedInVain: () -> Void = {}
     /// Where a sign-in starts (a seam for tests, which have no https).
     var signinAddress: (String) -> URL? = { URL(string: "https://\($0)/") }
     /// How long a command may take. The CLI waits 5 s longer.
     var budget: (String) -> Duration = { $0 == BrowserWire.Command.open ? .seconds(30) : .seconds(15) }
+    /// The longest answer that goes into a line (a seam for tests).
+    var maxLine = BrowserWire.maxLine
     /// Keeps the app out of App Nap until the answer is called (a seam for tests).
     var stayAwake: () -> (() -> Void) = {
         let activity = ProcessInfo.processInfo.beginActivity(options: awake, reason: "a command of the agent's browser")
@@ -248,7 +252,7 @@ final class BrowserCommands: BrowserCommandHandler {
     }
 
     func fits(_ response: BrowserWire.Response) throws -> Bool {
-        try BrowserWire.line(response).count - 1 <= BrowserWire.maxLine
+        try BrowserWire.line(response).count - 1 <= maxLine
     }
 
     private static func dialogs(_ instance: BrowserInstance) -> BrowserWire.JSON? {
@@ -713,6 +717,7 @@ final class BrowserCommands: BrowserCommandHandler {
                     guard isRight else { throw Self.gone }
                     // It went to a frame of another origin, or the page dropped its listeners.
                     typing.waitsForEnd = false
+                    waitedInVain()
                     return
                 }
             } else {

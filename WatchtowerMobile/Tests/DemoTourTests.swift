@@ -100,7 +100,7 @@ final class DemoTourTests: XCTestCase {
     /// A tour that cannot start says so instead of doing nothing.
     func testATourThatCannotStartLeavesAFailure() async throws {
         let live = try AppRoot.demo(AppEnvironment(backend: .inMemoryDemo, defaults: try makeDefaults()), defaults: try makeDefaults())
-        let tour = DemoTour { throw CocoaError(.fileWriteNoPermission) }
+        let tour = DemoTour { _ in throw CocoaError(.fileWriteNoPermission) }
 
         await tour.start(over: live)
 
@@ -108,6 +108,42 @@ final class DemoTourTests: XCTestCase {
         XCTAssertNotNil(tour.failure)
         tour.dismissFailure()
         XCTAssertNil(tour.failure)
+    }
+
+    /// The tour lends the live app's Relay account (#3353, ask #2821): App Review has no Mac, so the card and the
+    /// subscription screen are the live ones; the demo Macs stay on iCloud (a transport line, no Mac
+    /// screen). Exit leaves the live center as it was.
+    func testTheTourShowsTheLiveRelayCardButKeepsItsMacsOnICloud() async throws {
+        let relay = RelaySpies().relay()
+        guard case .available = relay.availability else { return XCTFail("the relay is on") }
+        let liveEnv = AppEnvironment(backend: .live, defaults: try makeDefaults(), relay: relay)
+        let center = RelayAccountCenter(
+            link: RelayAccountLink(hasIdentity: { false }, account: { nil }, events: { nil }), store: FakeSubscriptionStore(),
+            defaults: try makeDefaults()
+        ) { [] }
+        liveEnv.relayAccount = center
+        let live = try AppRoot.demo(liveEnv, defaults: try makeDefaults())
+        let tour = managed(DemoTour())
+
+        await tour.start(over: live)
+        let env = try XCTUnwrap(tour.root).env
+
+        XCTAssertTrue(env.relayAccount === center, "the card and the subscription screen read the live account")
+        XCTAssertEqual(env.relay.availability, relay.availability)
+        let items = env.hubListItems(try XCTUnwrap(tour.root).linking.links, now: Date())
+        XCTAssertEqual(items.count, 2)
+        XCTAssertTrue(items.allSatisfy { $0.transportLine != nil }, "each demo Mac shows its transport, so the card shows")
+        for item in items {
+            let row = try XCTUnwrap(tour.root).linking.links.first { $0.hubID == item.id }
+            XCTAssertFalse(
+                MacsView.opensDetail(account: env.relayAccount, availability: env.relay.availability, row: row, session: env.session(item.id)),
+                "a demo Mac never opens its transport screen"
+            )
+        }
+
+        tour.exit()
+        await tour.ending?.value
+        XCTAssertTrue(live.env.relayAccount === center, "the live app keeps its account")
     }
 
     /// A kill mid-tour leaves its files: the live launch and the next tour

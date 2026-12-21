@@ -1433,7 +1433,10 @@ final class TargetChatViewModelTests: XCTestCase {
         chat.send()
         await chat.engine.finished()
         let turnID = try XCTUnwrap(chat.messages.last?.turnID)
-        let otherPool = try DatabasePool(path: path)
+        // Like the subprocess, it waits for the write lock: the app's own pool may be writing the turn's rows.
+        var config = Configuration()
+        config.busyMode = .timeout(30)
+        let otherPool = try DatabasePool(path: path, configuration: config)
         try TestDatabase.insertAgentActionSync(otherPool, conversationID: convID, turnID: turnID)
         mock.release()
         await untilObserved { !chat.isStreaming }
