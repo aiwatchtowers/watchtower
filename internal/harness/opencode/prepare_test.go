@@ -326,6 +326,20 @@ func TestOpenCodeSkillsV1Object(t *testing.T) {
 	assert.Equal(t, []any{"~/mine", "https://example.com/s", "/ours"}, readConfig(t, dir)["skills"])
 	put(t, filepath.Join(owner, "opencode.json"), `{"skills": {"paths": "x"}}`)
 	_, env = prepare(t, in)
+	assert.Contains(t, noticeOf(env), `"skills.paths" in your OpenCode config`)
+	assert.Equal(t, []any{"/ours"}, readConfig(t, dir)["skills"])
+	// The valid field stays; only the malformed one is left out and named.
+	put(t, filepath.Join(owner, "opencode.json"), `{"skills": {"paths": "x", "urls": ["https://example.com/s"]}}`)
+	_, env = prepare(t, in)
+	assert.Contains(t, noticeOf(env), `"skills.paths" in your OpenCode config`)
+	assert.NotContains(t, noticeOf(env), `"skills.urls"`)
+	assert.Equal(t, []any{"https://example.com/s", "/ours"}, readConfig(t, dir)["skills"])
+	put(t, filepath.Join(owner, "opencode.json"), `{"skills": {"paths": ["~/mine"], "urls": 1}}`)
+	_, env = prepare(t, in)
+	assert.Contains(t, noticeOf(env), `"skills.urls" in your OpenCode config`)
+	assert.Equal(t, []any{"~/mine", "/ours"}, readConfig(t, dir)["skills"])
+	put(t, filepath.Join(owner, "opencode.json"), `{"skills": 3}`)
+	_, env = prepare(t, in)
 	assert.Contains(t, noticeOf(env), `"skills" in your OpenCode config`)
 	assert.Equal(t, []any{"/ours"}, readConfig(t, dir)["skills"])
 }
@@ -722,6 +736,13 @@ func TestOwnerConfigDir(t *testing.T) {
 	assert.Equal(t, "/h/.config/opencode", ownerConfigDir(func() map[string]string { return map[string]string{"HOME": "/h"} }),
 		"the profile's environment is the whole environment")
 	assert.Equal(t, "/mine/oc", ownerConfigDir(func() map[string]string { return nil }))
+	// The login shell's HOME, not the process's, is where the owner's folder is.
+	assert.Equal(t, "/login-home/.config/opencode", ownerConfigDir(func() map[string]string {
+		return map[string]string{"HOME": "/login-home"}
+	}))
+	assert.Equal(t, "/h/.config/opencode", ownerConfigDir(func() map[string]string {
+		return map[string]string{"HOME": "relative"}
+	}), "no usable login HOME: the process's")
 }
 
 // The owner's config folder named in a login profile only is the source of

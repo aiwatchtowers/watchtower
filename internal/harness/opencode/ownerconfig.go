@@ -60,9 +60,12 @@ func ownerConfigDir(loginEnv func() map[string]string) string {
 	if v := get("XDG_CONFIG_HOME"); filepath.IsAbs(v) {
 		return filepath.Join(v, bareName)
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return ""
+	home := get("HOME")
+	if !filepath.IsAbs(home) {
+		var err error
+		if home, err = os.UserHomeDir(); err != nil {
+			return ""
+		}
 	}
 	return filepath.Join(home, ".config", bareName)
 }

@@ -296,9 +296,10 @@ func sessionConfig(docs []document, s harness.PrepareInput) ([]document, []strin
 	if len(s.SkillDirs) > 0 {
 		var skills []json.RawMessage
 		if raw, there := last.get("skills"); there {
-			var ok bool
-			if skills, ok = ownerSkills(raw); !ok {
-				bad("skills")
+			var unusable []string
+			skills, unusable = ownerSkills(raw)
+			for _, key := range unusable {
+				bad(key)
 			}
 		}
 		for _, dir := range s.SkillDirs {
@@ -310,26 +311,27 @@ func sessionConfig(docs []document, s harness.PrepareInput) ([]document, []strin
 }
 
 // ownerSkills is the owner's "skills" as a list: OpenCode also takes the
-// first version's {"paths": […], "urls": […]}.
-func ownerSkills(raw json.RawMessage) ([]json.RawMessage, bool) {
+// first version's {"paths": […], "urls": […]}. unusable names what is left
+// out ("skills", or the one field of the object that is not a list).
+func ownerSkills(raw json.RawMessage) (all []json.RawMessage, unusable []string) {
 	if items, ok := parseList(raw); ok {
-		return items, true
+		return items, nil
 	}
 	o, off := parseObject(raw)
 	if off >= 0 {
-		return nil, false
+		return nil, []string{"skills"}
 	}
-	var all []json.RawMessage
 	for _, key := range []string{"paths", "urls"} {
 		if v, there := o.get(key); there {
 			items, ok := parseList(v)
 			if !ok {
-				return nil, false
+				unusable = append(unusable, "skills."+key)
+				continue
 			}
 			all = append(all, items...)
 		}
 	}
-	return all, true
+	return all, unusable
 }
 
 var _ harness.SessionPreparer = module{}
