@@ -86,8 +86,11 @@ func TestFeedShowsNativeLines(t *testing.T) {
 	}
 }
 
-// One line written in both forms (the queue-operation of a busy session, then
-// the attachment or the record) gives one entry (P19).
+// Each delivery is written in one displayable form (a record when the session
+// was idle, an attachment when busy) between queue-operation records, which the
+// parser ignores: either sequence gives one entry (P19). It does not cover a
+// line in both forms at once; matching those by text would swallow a real
+// repeat of the same line.
 func TestFeedNativeLineInBothFormsIsOneEntry(t *testing.T) {
 	const text = "run the migration now"
 	for name, in := range map[string]string{
@@ -124,4 +127,65 @@ func TestOwnerQuoteRefusesAPeerRecord(t *testing.T) {
 	}
 	assert.ErrorIs(t, MatchOwnerQuote(words, texts), ErrQuoteNotFound)
 	assert.NoError(t, MatchOwnerQuote("hello there", texts))
+}
+
+func subagentOrigin(extra map[string]any) map[string]any {
+	o := map[string]any{"kind": "peer", "senderTaskId": "task-1"}
+	for k, v := range extra {
+		o[k] = v
+	}
+	return o
+}
+
+func peerUserWith(uuid string, origin map[string]any, content string) string {
+	return jsonLine(map[string]any{"type": "user", "uuid": uuid, "timestamp": "2026-10-01T10:00:00Z", "isMeta": true,
+		"origin": origin, "message": map[string]any{"role": "user", "content": content}})
+}
+
+func peerQueuedWith(uuid string, origin map[string]any, prompt string) string {
+	return queuedRec(uuid, map[string]any{"isMeta": true}, map[string]any{"origin": origin, "prompt": prompt, "isMeta": true, "humanTurn": nil})
+}
+
+// The hand-back of the session's own background subagent is no message from
+// another session: the feed drops it, in both forms, with or without the
+// handback flag (it names its task).
+func TestFeedDropsOwnSubagentHandBack(t *testing.T) {
+	const msg = `<agent-message from="helper">build is green</agent-message>`
+	for name, origin := range map[string]map[string]any{
+		"handback":             subagentOrigin(map[string]any{"handback": true}),
+		"task id, no handback": subagentOrigin(nil),
+		"handback, no task id": {"kind": "peer", "handback": true},
+	} {
+		idle := parseStr(t, peerUserWith("u1", origin, peerEnvelope(msg)), 0)
+		busy := parseStr(t, peerQueuedWith("q1", origin, msg), 0)
+		assert.Empty(t, idle.Entries, name+" idle")
+		assert.Empty(t, busy.Entries, name+" busy")
+		assert.Empty(t, idle.Unknown, name)
+	}
+}
+
+// A queued attachment holds the sent line verbatim: a line that starts with
+// the header or quotes the trailer is not cut.
+func TestFeedBusyLineIsNotUnwrapped(t *testing.T) {
+	line := "Another Claude session sent a message:\nquoted\n\nThis came from another Claude session, see above"
+	res := parseStr(t, peerQueuedRec("q1", line), 0)
+	require.Len(t, res.Entries, 1)
+	assert.Equal(t, KindPeer, res.Entries[0].Kind)
+	assert.Equal(t, line, res.Entries[0].Text)
+}
+
+// Claude's own SendMessage from another session: the inner text shows, never
+// the tag with its socket path.
+func TestFeedShowsCrossSessionMessageWithoutTheTag(t *testing.T) {
+	msg := `<cross-session-message from="uds:/tmp/x/peer.sock" name="peer">please check the docs</cross-session-message>`
+	origin := map[string]any{"kind": "peer", "name": "peer", "body": "please check the docs", "msg_id": "m1"}
+	for name, in := range map[string]string{
+		"idle": peerUserWith("u1", origin, peerEnvelope(msg)),
+		"busy": peerQueuedWith("q1", origin, msg),
+	} {
+		res := parseStr(t, in, 0)
+		require.Len(t, res.Entries, 1, name)
+		assert.Equal(t, KindPeer, res.Entries[0].Kind, name)
+		assert.Equal(t, "please check the docs", res.Entries[0].Text, name)
+	}
 }

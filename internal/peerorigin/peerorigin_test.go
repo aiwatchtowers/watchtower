@@ -42,3 +42,23 @@ func TestUnwrap(t *testing.T) {
 		})
 	}
 }
+
+func TestIsOwnSubagent(t *testing.T) {
+	cases := map[string]bool{
+		`{"kind":"peer","senderTaskId":"t1","handback":true}`:     true,
+		`{"kind":"peer","senderTaskId":"t1"}`:                     true,
+		`{"kind":"peer","handback":true}`:                         true,
+		`{"kind":"peer","senderTaskId":""}`:                       false,
+		`{"kind":"peer","handback":false}`:                        false,
+		`{"kind":"peer","from":"unknown","verifiedPeerPid":4242}`: false,
+		`{"kind":"human","senderTaskId":"t1"}`:                    false,
+		`{"kind":`:                                                false,
+		``:                                                        false,
+	}
+	for origin, want := range cases {
+		assert.Equal(t, want, IsOwnSubagent(json.RawMessage(origin)), origin)
+		if want {
+			assert.True(t, IsPeer(json.RawMessage(origin)), origin)
+		}
+	}
+}

@@ -269,7 +269,7 @@ func (st *state) handle(rec record, decodeErr error) {
 		}
 		st.assistant(rec, at)
 	case "attachment":
-		if e, ok := st.queuedOwnerEntry(rec); ok {
+		if e, ok := st.queuedPromptEntry(rec); ok {
 			e.At, e.Conversation = at, conv
 			res.Entries = append(res.Entries, e)
 			return
@@ -322,11 +322,12 @@ func (st *state) handleUser(rec record, at time.Time) {
 	}
 }
 
-// queuedOwnerEntry turns a queued_command attachment (an owner line Claude
-// Code took mid-turn; no user record is written for it) into the owner entry
-// a user record would have produced. Other origins and meta records are not
-// owner lines.
-func (st *state) queuedOwnerEntry(rec record) (Entry, bool) {
+// queuedPromptEntry turns a queued_command attachment (a line Claude Code took
+// mid-turn; no user record is written for it) into the entry a user record
+// would have produced: the owner's line, or, for a peer origin, a native line
+// from another session. Other origins and meta records are not shown. The
+// prompt is the sent line verbatim, so it is never unwrapped.
+func (st *state) queuedPromptEntry(rec record) (Entry, bool) {
 	if rec.IsSidechain != st.sidechain {
 		return Entry{}, false
 	}
@@ -345,7 +346,7 @@ func (st *state) queuedOwnerEntry(rec record) (Entry, bool) {
 		return Entry{}, false
 	}
 	if peerorigin.IsPeer(att.Origin) { // a native line taken mid-turn
-		return peerEntry(rec.UUID, att.Origin, text)
+		return peerEntry(rec.UUID, att.Origin, text, false)
 	}
 	var kind struct {
 		Kind string `json:"kind"`
@@ -370,13 +371,29 @@ func peerRecordEntry(rec record) (Entry, bool) {
 	if !ok {
 		return Entry{}, false
 	}
-	return peerEntry(rec.UUID, rec.Origin, strings.Join(c.texts, "\n"))
+	return peerEntry(rec.UUID, rec.Origin, strings.Join(c.texts, "\n"), true)
 }
 
-func peerEntry(uuid string, origin json.RawMessage, text string) (Entry, bool) {
-	line, ok := peerorigin.Unwrap(origin, text)
-	if !ok {
+// peerEntry classifies one peer line. wrapped is true for a user record (the
+// harness wraps the line in its envelope) and false for a queued attachment
+// (the line verbatim). The session's own subagent hand-back is no message from
+// another session and gives no entry; a <cross-session-message> shows its
+// inner text, never its tag with the socket path.
+func peerEntry(uuid string, origin json.RawMessage, text string, wrapped bool) (Entry, bool) {
+	if peerorigin.IsOwnSubagent(origin) {
 		return Entry{}, false
+	}
+	line, ok := strings.TrimSpace(text), true
+	if wrapped {
+		line, ok = peerorigin.Unwrap(origin, text)
+	}
+	if !ok || line == "" {
+		return Entry{}, false
+	}
+	if m := crossSessionPattern.FindStringSubmatch(line); m != nil {
+		if line = strings.TrimSpace(m[1]); line == "" {
+			return Entry{}, false
+		}
 	}
 	e, ok := classifyUserText(uuid, line)
 	if ok && e.Kind == KindOwner {
@@ -385,6 +402,10 @@ func peerEntry(uuid string, origin json.RawMessage, text string) (Entry, bool) {
 	}
 	return e, ok
 }
+
+// crossSessionPattern is Claude's own SendMessage from another session: the
+// whole line is one tag whose attribute holds a socket path.
+var crossSessionPattern = regexp.MustCompile(`(?s)\A<cross-session-message\b[^>]*>(.*)</cross-session-message>\z`)
 
 // unknownPeerTitle names the sender of a native line no marker identifies.
 const unknownPeerTitle = "another session"

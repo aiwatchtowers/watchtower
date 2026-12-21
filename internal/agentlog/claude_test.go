@@ -585,9 +585,15 @@ func TestAgentlogPeerPromptIsNotTheOwners(t *testing.T) {
 		attachLine(t, "s1", "queued_command", map[string]any{"commandMode": "prompt", "origin": peer}, "native3") +
 		line(t, assistant("s1", "u2", "m2", "r2", 5))
 	r := parse(t, s, ParseOptions{})
+	var turns []string
 	for _, e := range r.Events {
-		assert.NotEqual(t, "owner_turn", e.Kind, "a peer line is no owner turn")
+		if e.Kind == "owner_turn" {
+			turns = append(turns, e.Trigger)
+		}
 	}
+	// The two peer user records wake the session like a notification; the
+	// queued attachment is an insert only. None is the owner's.
+	assert.Equal(t, []string{"notification", "notification"}, turns)
 	calls := callsOf(r)
 	require.Len(t, calls, 2)
 	assert.Equal(t, map[string]int64{"notifications": int64(len(idle) + len("native 2") + len("native3"))},
