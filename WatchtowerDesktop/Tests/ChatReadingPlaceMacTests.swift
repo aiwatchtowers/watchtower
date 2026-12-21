@@ -514,7 +514,10 @@ final class ChatReadingPlaceMacTests: XCTestCase {
         try await bench.scrollUp(first, by: 60, of: 200)
         XCTAssertEqual(runner.page.asked, 1)
         bench.store.keep(record("m\(WorkchatFeedAdapter.messageID("e25"))", newest: "m1"), for: "session:5")
+        var asks: [Bool] = []
+        vm.feedStores[5]?.earlierPageAskProbe = { asks.append($0) }
         let second = await bench.open(SessionChatView(vm: vm, sessionID: 5, projectID: 1))
+        XCTAssertEqual(asks, [true], "the second pane asked for its place, while the reader's page loads")
         runner.page.release()
         await bench.settle()
         XCTAssertNotNil(vm.feedStores[5]?.earlierPageError)
@@ -811,12 +814,13 @@ final class ChatReadingPlaceMacTests: XCTestCase {
         addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
         let agentStates = SessionAgentStateCenter(
             dbPool: pool, terminalCenter: center, interval: .seconds(3600), notifier: RecordingSessionNotifier(),
-            defaults: defaults, notificationCenter: NotificationCenter(), read: { _ in
-                guard state == .working else { return [] }
-                return [SessionAgentStateRow(id: 5, projectID: 1, title: "Plan", agentState: "working",
-                                             agentStateAt: SessionAgentStatus.formatStamp(Date(timeIntervalSinceNow: 1)),
-                                             workbenchName: "acme", agentCwdAt: nil)]
-            })
+            defaults: defaults, notificationCenter: NotificationCenter()
+        ) { _ in
+            guard state == .working else { return [] }
+            return [SessionAgentStateRow(id: 5, projectID: 1, title: "Plan", agentState: "working",
+                                         agentStateAt: SessionAgentStatus.formatStamp(Date(timeIntervalSinceNow: 1)),
+                                         workbenchName: "acme", agentCwdAt: nil)]
+        }
         let vm = WorkbenchesViewModel(dbPool: pool, cli: nil, defaults: defaults, terminalCenter: center,
                                       agentStates: agentStates)
         let store = SessionFeedStore(sessionID: 5, runner: runner)

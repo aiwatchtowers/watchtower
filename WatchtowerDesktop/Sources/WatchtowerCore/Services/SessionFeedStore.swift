@@ -20,7 +20,8 @@ package final class SessionFeedStore: ObservableObject {
     @Published package private(set) var hasEarlierPage = false
     /// The last earlier-page read failed (kept apart from a poll's `error`,
     /// which an `--after` read clears). Until `retryEarlierPage()` the page
-    /// is not asked for again, so a layout pass never respawns the CLI.
+    /// is not asked for again, so a layout pass never respawns the CLI. The
+    /// reader's own ask (`askEarlierPage`) releases a failure nobody was told of.
     @Published package private(set) var earlierPageError: String?
     /// False while only the feed's reading place asked for that page (`askEarlierPage`): the pane shows no error then,
     /// and the reader's own ask at the top reads the page again.
@@ -63,6 +64,8 @@ package final class SessionFeedStore: ObservableObject {
     package private(set) var loadingEarlierPage = false
     /// The panes' asks for earlier pages that have not ended, those whose read has not started included.
     private var earlierPageAsks = 0
+    /// Tests: each ask as it comes, quiet or not.
+    package var earlierPageAskProbe: ((_ quietly: Bool) -> Void)?
     /// An earlier page is held: a later tail read (cursor still empty) must
     /// not move `before` back to the tail.
     private var heldEarlierPage = false
@@ -176,7 +179,8 @@ package final class SessionFeedStore: ObservableObject {
     /// (`WorkchatFeedAdapter.dialog`) this page added, never counting what a
     /// poll appended meanwhile. A no-op (0) without an
     /// earlier page, while one is being read, or after a failed one (until
-    /// `retryEarlierPage()`). Goes through the pane's serial read, so it never
+    /// `retryEarlierPage()`, or the reader's `askEarlierPage` when nobody was
+    /// told of it). Goes through the pane's serial read, so it never
     /// overlaps a poll. A failure keeps the entries and sets
     /// `earlierPageError`; the page stays asked for (`hasEarlierPage`), except
     /// when the CLI refuses its `before` id for good, which ends the paging
@@ -218,6 +222,7 @@ package final class SessionFeedStore: ObservableObject {
     /// ask makes a failure untold only when no other ask is on its way and no failure is held. The reader's ask makes
     /// it told at any time, and an untold failure from before goes with it: that page is read again.
     package func askEarlierPage(quietly: Bool) {
+        earlierPageAskProbe?(quietly)
         if !quietly {
             if !tellsEarlierPageError {
                 // First the error, so the pane never shows the old one.
