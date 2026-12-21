@@ -21,6 +21,7 @@ final class OnboardingAgentOfferTests: XCTestCase {
             row.id = kind.rawValue
             row.roles.session = true
             row.roles.llm = llm
+            row.displayName = "Sample \(kind.rawValue)"
             snapshot.rows.append(row)
         }
         AgentRegistry.shared.replace(snapshot)
@@ -60,9 +61,11 @@ final class OnboardingAgentOfferTests: XCTestCase {
     /// like any other provider the section does not offer.
     func testASessionOnlyConfiguredProviderIsAnotherProvider() async {
         let result = await OnboardingAgentCheck.run(probes(configured: sessionOnly.rawValue))
-        XCTAssertNotNil(result.otherProvider)
+        XCTAssertEqual(result.otherProvider, "Sample sample-session", "the registry row's name, not the raw id")
         XCTAssertNotNil(result.otherProviderFailure)
         XCTAssertNil(result.statuses[sessionOnly])
+        let unknown = await OnboardingAgentCheck.run(probes(configured: "no-such-provider"))
+        XCTAssertEqual(unknown.otherProvider, "no-such-provider", "no row: the id itself")
     }
 
     private func probes(configured: String?) -> OnboardingAgentProbes {

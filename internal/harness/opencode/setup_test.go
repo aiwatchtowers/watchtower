@@ -27,6 +27,14 @@ const (
 
 var v2 = opencodetest.Step{Stdout: "opencode v2.5.1\n"}
 
+// shortGrace is the pipe grace the tests use: a child a call left holds its
+// output open for this long, not the production second.
+const shortGrace = 20 * time.Millisecond
+
+func quick(ctx context.Context) context.Context {
+	return context.WithValue(ctx, graceKey{}, shortGrace)
+}
+
 func envFor(bin string) harness.Env {
 	return harness.Env{Overrides: map[harness.ID]harness.Override{ID: {Binary: func() (string, error) {
 		if bin == "" {
@@ -92,7 +100,7 @@ func TestOpenCodeAuthStatus(t *testing.T) {
 				calls = append(calls, modelsCall)
 			}
 			bin := opencodetest.FakeBinary(t, script)
-			assert.Equal(t, tc.want, setup{}.AuthStatus(t.Context(), envFor(bin)))
+			assert.Equal(t, tc.want, setup{}.AuthStatus(quick(t.Context()), envFor(bin)))
 			assert.Equal(t, calls, opencodetest.Calls(t, bin), "every call stays off the shared service")
 			if tc.auth.LeaveChild {
 				opencodetest.WaitChildGone(t, bin)
@@ -130,6 +138,18 @@ func TestOpenCodeAuthStatusHangIsUnknownAndReaped(t *testing.T) {
 			h.WaitGone()
 		})
 	}
+}
+
+// A version call that fails is asked once per AuthStatus, by the lookup or
+// the check, not by both; nothing is remembered past the call, so the next
+// one asks again. The path is the configured one, which the lookup checks.
+func TestOpenCodeAuthStatusAsksAFailingVersionOnce(t *testing.T) {
+	bin := opencodetest.FakeBinary(t, opencodetest.Script{versionCall: {Stderr: "boom\n", Exit: 1}})
+	env := harness.Env{Config: &config.Config{Agents: map[string]config.AgentConfig{string(ID): {Path: bin}}}}
+	assert.Equal(t, harness.AuthUnknown, setup{}.AuthStatus(t.Context(), env))
+	assert.Equal(t, []string{versionCall}, opencodetest.Calls(t, bin))
+	assert.Equal(t, harness.AuthUnknown, setup{}.AuthStatus(t.Context(), env))
+	assert.Equal(t, []string{versionCall, versionCall}, opencodetest.Calls(t, bin), "a failure is not remembered")
 }
 
 // A call has 5 s, which ends it the way a cancel does.
@@ -346,15 +366,15 @@ func TestOpenCodeLoginShellPATH(t *testing.T) {
 		require.NoError(t, os.WriteFile(shell, []byte("#!/bin/sh\n"+body), 0o700))
 	}
 	write("echo Welcome\necho /x:/y\n")
-	assert.Equal(t, "/x:/y", loginShellPATH(shell))
+	assert.Equal(t, "/x:/y", loginShellPATH(t.Context(), shell))
 	write("echo /x\nexit 1\n")
-	assert.Empty(t, loginShellPATH(shell))
-	assert.Empty(t, loginShellPATH(filepath.Join(t.TempDir(), "none")))
+	assert.Empty(t, loginShellPATH(t.Context(), shell))
+	assert.Empty(t, loginShellPATH(t.Context(), filepath.Join(t.TempDir(), "none")))
 
 	// A profile that starts a background job: its output stays open.
 	bg := opencodetest.FakeBinary(t, opencodetest.Script{
 		"-l -c /usr/bin/printenv PATH": {Stdout: "/x:/y\n", LeaveChild: true}})
-	assert.Equal(t, "/x:/y", loginShellPATH(bg))
+	assert.Equal(t, "/x:/y", loginShellPATH(quick(t.Context()), bg))
 	opencodetest.WaitChildGone(t, bg)
 }
 

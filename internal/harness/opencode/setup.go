@@ -28,13 +28,24 @@ const (
 	// npmPackage is the v2 package; `opencode-ai` is the v1 line and is
 	// never offered (L0-11).
 	npmPackage = "@opencode/cli"
-	// callTimeout bounds one CLI call (spec P15); the caller's context
-	// bounds an AuthStatus as a whole.
+	// callTimeout bounds one CLI call (spec P15). AuthStatus's context
+	// bounds it as a whole; Binary has no context, so its version calls
+	// have this timeout alone.
 	callTimeout = 5 * time.Second
 	// pipeGrace bounds the wait for a call's output once it exited (a child
 	// it left can hold the output open) or was killed.
 	pipeGrace = time.Second
 )
+
+// graceKey carries a shorter pipe grace in a context, for tests.
+type graceKey struct{}
+
+func pipeGraceOf(ctx context.Context) time.Duration {
+	if d, ok := ctx.Value(graceKey{}).(time.Duration); ok {
+		return d
+	}
+	return pipeGrace
+}
 
 // pathKey is OpenCode's binary path key, agents.opencode.path.
 var pathKey = config.AgentPathKey(string(ID))
@@ -46,6 +57,8 @@ type setup struct{}
 // the Env's finder (findBinary by default); "" when none finds it. OpenCode
 // 1 is passed over at both, as if it were not installed. A relative path is
 // passed over too: run starts the CLI from another folder than the caller's.
+// Binary takes no context: the `--version` calls of its search are bounded
+// by callTimeout alone.
 func (s setup) Binary(e harness.Env) (string, string) {
 	return s.binary(context.Background(), e), bareName
 }
@@ -85,8 +98,10 @@ func (setup) LoginArgv() []string { return []string{"opencode", "auth", "login"}
 // unknown, never a guess. No credential is read: only the integrations' ids
 // and the models' provider names. Every call runs
 // --standalone, so none starts or joins OpenCode's shared background
-// service (P9).
+// service (P9). One call asks a candidate path `--version` at most once,
+// a failure included; a later call asks again.
 func (s setup) AuthStatus(ctx context.Context, e harness.Env) harness.AuthState {
+	ctx = withVersionMemo(ctx)
 	bin := s.binary(ctx, e)
 	if bin == "" {
 		return harness.AuthNotInstalled
@@ -157,9 +172,53 @@ type versionCache struct {
 
 var versions = &versionCache{majors: map[versionKey]int{}}
 
+// memoKey carries a versionMemo in a context.
+type memoKey struct{}
+
+// versionMemo is what one AuthStatus call learned of each path's version,
+// a failure included, so the lookup's answer is not asked for again. It
+// ends with the call: a failure is never remembered past it.
+type versionMemo struct {
+	mu      sync.Mutex
+	results map[string]versionResult
+}
+
+type versionResult struct {
+	major int
+	ok    bool
+}
+
+func withVersionMemo(ctx context.Context) context.Context {
+	return context.WithValue(ctx, memoKey{}, &versionMemo{results: map[string]versionResult{}})
+}
+
+func memoOf(ctx context.Context) *versionMemo {
+	m, _ := ctx.Value(memoKey{}).(*versionMemo)
+	return m
+}
+
 // major is bin's major version, asked once per installed file; false when
-// the call fails or its answer is no version, which is not remembered.
+// the call fails or its answer is no version, which is not remembered
+// beyond the AuthStatus call that asked (versionMemo).
 func (c *versionCache) major(ctx context.Context, bin string) (int, bool) {
+	if m := memoOf(ctx); m != nil {
+		m.mu.Lock()
+		r, ok := m.results[bin]
+		m.mu.Unlock()
+		if ok {
+			return r.major, r.ok
+		}
+	}
+	n, ok := c.ask(ctx, bin)
+	if m := memoOf(ctx); m != nil {
+		m.mu.Lock()
+		m.results[bin] = versionResult{n, ok}
+		m.mu.Unlock()
+	}
+	return n, ok
+}
+
+func (c *versionCache) ask(ctx context.Context, bin string) (int, bool) {
 	key, keyed := keyOf(bin)
 	if keyed {
 		c.mu.Lock()
@@ -244,7 +303,7 @@ func run(ctx context.Context, bin string, args ...string) ([]byte, error) {
 	cmd.Env = append(os.Environ(), "PATH="+strings.Join(dirs, string(filepath.ListSeparator)))
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return killGroup(cmd) }
-	cmd.WaitDelay = pipeGrace
+	cmd.WaitDelay = pipeGraceOf(ctx)
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	if err := cmd.Start(); err != nil {
@@ -277,14 +336,14 @@ var loginPATH = sync.OnceValue(func() string {
 	if shell == "" {
 		shell = "/bin/sh"
 	}
-	return loginShellPATH(shell)
+	return loginShellPATH(context.Background(), shell)
 })
 
 // loginShellPATH is the last line the login shell prints, after whatever
 // its startup files do; "" when the shell fails. printenv prints it the
 // same way under every shell (fish's $PATH is a list).
-func loginShellPATH(shell string) string {
-	out, err := run(context.Background(), shell, "-l", "-c", "/usr/bin/printenv PATH")
+func loginShellPATH(ctx context.Context, shell string) string {
+	out, err := run(ctx, shell, "-l", "-c", "/usr/bin/printenv PATH")
 	if err != nil {
 		return ""
 	}

@@ -28,11 +28,12 @@ func init() {
 		"capability rows, setup (whether its binary is found, where, install, login, sign-in state),\n" +
 		"session profile, launch recipe, plan-usage row, copy and tool classes. A config that cannot be\n" +
 		"read leaves the defaults; nothing opens the database. --skip-auth leaves the sign-in state (auth)\n" +
-		"out of the document: asking for it can start an agent's CLI."
+		"out of the document: that question runs an agent's CLI. Finding a binary may still ask a CLI\n" +
+		"its version (OpenCode does, to skip v1)."
 	agentsCmd.Args = cobra.NoArgs
 	agentsCmd.RunE = runAgentsList
 	agentsCmd.Flags().BoolVar(&flagAgentsListJSON, "json", false, "print the registry as JSON")
-	agentsCmd.Flags().BoolVar(&flagAgentsListSkipAuth, "skip-auth", false, "with --json, leave out each agent's sign-in state")
+	agentsCmd.Flags().BoolVar(&flagAgentsListSkipAuth, "skip-auth", false, "with --json, leave out each agent's sign-in state (the binary lookup may still run a CLI's --version)")
 	// The registry reads no database: skip the root's schema check for the
 	// parent only; the analytics subcommands keep it.
 	agentsCmd.PersistentPreRunE = func(cmd *cobra.Command, args []string) error {

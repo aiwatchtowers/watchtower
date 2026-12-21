@@ -143,13 +143,15 @@ package final class AIModelCatalog {
 
     /// The display name shown before the catalog is read: a presentation
     /// fallback only, pinned to the Go catalog's `display_name` by
-    /// `ProviderCatalogRegistryTests`; an id it does not know shows as itself.
+    /// `ProviderCatalogRegistryTests`; a session-only agent shows under its
+    /// registry row's name, and an id nothing knows as itself.
     nonisolated package static func fallbackDisplayName(_ id: String) -> String {
         switch id {
         case "claude": "Claude"
         case "codex": "Codex"
         case "ollama": "Ollama / Local"
-        default: id
+        default:
+            AgentRegistry.shared.row(id).map(\.displayName).flatMap { $0.isEmpty ? nil : $0 } ?? id
         }
     }
 
