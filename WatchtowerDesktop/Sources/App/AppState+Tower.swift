@@ -44,21 +44,13 @@ extension AppState {
     }
 
     /// The notification gate reads its rules from `dbPool` (re-read on the
-    /// tower's watch), and Mac-detected notices reach the phone through
-    /// `notifications.emit`. Only the app: a test run never reaches a daemon
-    /// and keeps the shared store at the catalog defaults.
+    /// tower's watch), the old Mac switches are imported, and Mac-detected
+    /// notices reach the phone through `notifications.emit`
+    /// (`NotificationRoutesLauncher`). Only the app: a test run never
+    /// reaches a daemon and keeps the shared store at the catalog defaults.
     func startNotificationRoutes(dbPool: DatabasePool) {
         guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
-        // Until the old Mac switches are imported, the gate decides with what
-        // they imply; the importer retries in the session until it lands. It
-        // starts first, so its overlay is in place before the store's first
-        // read wakes a decision waiting for the rules (the update banner).
-        let importer = LegacyNotificationImporter(
-            store: NotificationRoutesStore.shared, tower: towerClient, defaults: .standard
-        ) { try dbPool.read(NotificationQueries.load) }
-        importer.start()
-        NotificationRoutesStore.shared.start(dbPool: dbPool, tower: towerClient)
-        NotificationService.shared.setEmitter(TowerNoticeEmitter(tower: towerClient))
+        NotificationRoutesLauncher.shared.start(dbPool: dbPool, watcher: towerClient, tower: towerClient)
     }
 
     /// The Notifications screen's ties to the app: the notification
