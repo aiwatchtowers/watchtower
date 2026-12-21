@@ -575,21 +575,28 @@ final class ChatReadingPlaceLoadTests: HostedFeedTestCase {
         try assertAtPlace("m245", in: feed, "loaded again")
     }
 
-    /// A capture before the fresh feed replaced the record the chat opened with; the page must not take it for a newer one.
+    /// A capture before the fresh feed replaced the record the chat opened with. Pages that come after the 3 s go on
+    /// for the next opening only while the store holds the record the load began with: that is the captured one.
     func testAFreshFeedLoadsBackAfterACaptureToo() throws {
         let store = try makeStore()
         keep(245, newest: 295, in: store)
-        serve(Array(1...320))
+        let gate = Gate()
+        serve(Array(1...460), gate: gate)
         model.store.apply(.keptCopy(chat(241...300, hasMore: true)))
         let feed = try open(store)
         land(feed)
         hand.advance(1)
         settle()
         XCTAssertEqual(store.record(for: "a")?.newest, "m300", "captured")
-        model.store.apply(.snapshot(chat(261...320, hasMore: true)))
+        model.store.apply(.snapshot(chat(401...460, hasMore: true)))
         land(feed)
         XCTAssertEqual(pagesAsked, 1)
-        try assertAtPlace("m245", in: feed)
+        hand.advance(3)
+        Task { await gate.release() }
+        land(feed)
+        XCTAssertEqual(pagesAsked, 3, "the pages go on for the next opening")
+        assertAtEnd(feed, "too late to move")
+        XCTAssertEqual(model.messages.first?.id, 221, "the place is loaded")
     }
 
     func testAFreshFeedWhosePageFailsKeepsThePlaceForTheNextOpening() throws {
