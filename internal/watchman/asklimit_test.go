@@ -29,6 +29,7 @@ func TestAskParkedBy(t *testing.T) {
 		{"html tag", "Should the title use an h2 tag?", ""},
 		{"testflight", "Upload the build to TestFlight?", LimitTestFlight},
 		{"app store upload", "May I upload the App Store build?", LimitTestFlight},
+		{"app store version", "May I submit 1.2.3 for App Store review?", LimitTestFlight},
 		{"app store screenshots", "Should the App Store screenshots use the dark theme?", ""},
 		{"appstore make", "May I run make mobile-appstore VERSION=1.2.3?", LimitTestFlight},
 		{"flight data", "Should the test fly through the flight table?", ""},
