@@ -1057,3 +1057,28 @@ jobs:
         timeout-minutes: 30
         run: make mobile-test SIM="$SIM"
 
+      # A StoreKit purchase sometimes answers after minutes (seen on four runs),
+      # and the job's log does not say who waited for what. The result bundle
+      # holds the spindump XCTest takes when a test runs over its limit.
+      - name: Collect diagnostics
+        if: failure()
+        timeout-minutes: 5
+        run: |
+          mkdir -p mobile-diagnostics
+          xcrun simctl spawn "$SIM" log show --last 45m --info --debug --style compact \
+            --predicate 'process == "storekitd" OR subsystem CONTAINS[c] "storekit"' \
+            > mobile-diagnostics/storekit.log 2>&1 || true
+          for bundle in WatchtowerMobile/DerivedData/Logs/Test/*.xcresult; do
+            [ -e "$bundle" ] && ditto -c -k --keepParent "$bundle" "mobile-diagnostics/$(basename "$bundle").zip"
+          done
+          ls -l mobile-diagnostics
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: mobile-diagnostics
+          path: mobile-diagnostics/
+          if-no-files-found: warn
+          retention-days: 14
+          overwrite: true
+
