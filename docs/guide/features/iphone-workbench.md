@@ -137,7 +137,7 @@ kind: feature
 since: 0.26.2
 -->
 
-Workbenches with automations get an **Automations** tab. **Run** runs one on the Mac now; a form opens first ([Start form](automations-start-form.md)), a recipe that asks first asks here. Rows show the last run or **Running**; yours reads **Sending…**, then **Received by your tower** (**Waiting for your tower** offline). Confirm or edit recipes, and read results in **Inbox**, on the Mac. Run needs the same allow as sessions ([Let the phone do more](iphone.md#let-the-phone-do-more)).
+Workbenches with automations get an **Automations** tab. **Run** runs one on the Mac now; a form opens first ([Start form](automations-start-form.md)), a recipe that asks first asks here. Rows show the last run or **Running**; yours reads **Sending…**, then **Received by your tower** (**Waiting for your tower** offline). Confirm, edit or switch recipes on the Mac; results land in its **Inbox**. Run needs the same allow as sessions ([Let the phone do more](iphone.md#let-the-phone-do-more)).
 
 ### Keep the Mac awake for the phone
 <!-- learn

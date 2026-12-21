@@ -122,6 +122,55 @@ func TestMigration00250_RerunAfterUnrecordedCommit(t *testing.T) {
 	assert.Equal(t, 1, countWhere(t, d, `PRAGMA foreign_keys`))
 }
 
+// A rebuild that fails after the old table was dropped and the new one renamed
+// (here on the unique index, over rows a file without that index could hold)
+// rolls back whole: the old table, its rows and their children stay, both
+// pragmas are restored, and the next open succeeds once the cause is gone.
+func TestMigration00250_FailurePartWayRollsBack(t *testing.T) {
+	d := openTestDB(t)
+	require.NoError(t, gooseDownTo(d.DB, "migrations", automationInputsPrevVersion))
+	a := seedOldSchemaAutomationRow(t, d, "digest", "/acme/automations/digest.md", "h1")
+	_, err := d.Exec(`DROP INDEX idx_automation_runs_queued_trigger`)
+	require.NoError(t, err)
+	_, err = d.Exec(`INSERT INTO automation_runs (id, automation_id, trigger, status) VALUES (1, ?, 'manual', 'queued'), (2, ?, 'manual', 'queued')`, a, a)
+	require.NoError(t, err)
+	_, err = d.Exec(`INSERT INTO automation_run_steps (run_id, seq, kind, status) VALUES (1, 1, 'llm', 'ok')`)
+	require.NoError(t, err)
+	before := automationRunObjects(t, d)
+
+	require.ErrorContains(t, gooseUp(d.DB, "migrations"), "UNIQUE constraint failed")
+
+	assert.Equal(t, 2, countWhere(t, d, `SELECT COUNT(*) FROM automation_runs`))
+	assert.Equal(t, 1, countWhere(t, d, `SELECT COUNT(*) FROM automation_run_steps WHERE run_id = 1`))
+	assert.Equal(t, 0, countWhere(t, d, `SELECT COUNT(*) FROM pragma_table_info('automation_runs') WHERE name = 'input_json'`))
+	assert.Equal(t, 0, countWhere(t, d, `SELECT COUNT(*) FROM sqlite_master WHERE name = 'automation_runs_rebuild'`))
+	assert.Equal(t, before, automationRunObjects(t, d))
+	assert.Equal(t, 1, countWhere(t, d, `PRAGMA foreign_keys`))
+	assert.Equal(t, 0, countWhere(t, d, `PRAGMA legacy_alter_table`))
+
+	_, err = d.Exec(`UPDATE automation_runs SET status = 'cancelled' WHERE id = 2`)
+	require.NoError(t, err)
+	require.NoError(t, gooseUp(d.DB, "migrations"))
+	assert.Equal(t, 2, countWhere(t, d, `SELECT COUNT(*) FROM automation_runs WHERE input_json IS NULL`))
+}
+
+// A column the rebuild does not know is refused, never dropped with its data.
+func TestMigration00250_RefusesUnknownColumn(t *testing.T) {
+	d := openTestDB(t)
+	require.NoError(t, gooseDownTo(d.DB, "migrations", automationInputsPrevVersion))
+	a := seedOldSchemaAutomationRow(t, d, "digest", "/acme/automations/digest.md", "h1")
+	_, err := d.Exec(`ALTER TABLE automation_runs ADD COLUMN extra TEXT`)
+	require.NoError(t, err)
+	_, err = d.Exec(`INSERT INTO automation_runs (id, automation_id, trigger, extra) VALUES (1, ?, 'manual', 'keep')`, a)
+	require.NoError(t, err)
+
+	require.ErrorContains(t, gooseUp(d.DB, "migrations"), `unknown column "extra"`)
+
+	assert.Equal(t, 1, countWhere(t, d, `SELECT COUNT(*) FROM automation_runs WHERE id = 1 AND extra = 'keep'`))
+	assert.Equal(t, 1, countWhere(t, d, `PRAGMA foreign_keys`))
+	assert.Equal(t, 0, countWhere(t, d, `PRAGMA legacy_alter_table`))
+}
+
 // Down keeps every row: an input failure reads as not_runnable, and of the
 // queued runs of one (automation, trigger) only the oldest stays queued, the
 // others are cancelled, so the old one-queued-run index can be built.

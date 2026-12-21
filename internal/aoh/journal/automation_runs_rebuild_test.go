@@ -47,6 +47,9 @@ func TestAOHTriggersSurviveAutomationRunsRebuild(t *testing.T) {
 			require.NoError(t, err)
 			_, err = d.Exec(`INSERT INTO automation_run_steps (run_id, seq, kind, status) VALUES (?, 1, 'llm', 'ok')`, run)
 			require.NoError(t, err)
+			for _, tbl := range []string{"automation_runs", "automation_run_steps"} {
+				assert.Equal(t, 1, count(t, d.DB, `SELECT COUNT(*) FROM handback_log WHERE tbl = '`+tbl+`'`), "the %s trigger fires", tbl)
+			}
 		})
 	}
 }
