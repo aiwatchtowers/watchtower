@@ -68,6 +68,7 @@ Live probes with disposable sessions, on a loaded Mac, each with text in the pro
 | Agent busy, draft | Taken into the running turn, draft intact | Shown and steered into the turn, draft intact |
 | Permission dialog open | Dialog untouched, line queued | Dialog untouched, line queued |
 | Acknowledgement | None on the socket; the transcript shows it | `turn/start` returns a turn id |
+| `UserPromptSubmit` hook for a line, with a draft | Runs when the agent takes the line (2–10 s) | Runs when the agent takes the line (5–8 s) |
 | First prompt on launch, session hooks and MCP servers | As today | Work; both run in the app-server's environment |
 | Resume of a conversation | As today | The conversation and the MCP servers come back; the session hook was not seen (below) |
 
@@ -121,7 +122,7 @@ Our existing SessionStart hook (`workbench brief`) sends it. Rules:
 - **Which run.** The token finds the run. A late hook of an earlier run has an old token and is refused.
 - **Re-registering.** `/clear`, a compaction and a resume run the hook again. The last registration replaces the earlier one, in one step under the session's lock.
 - **Where it is kept.** Only in the host's memory, for as long as the run lives. Never in the database, a file, a log or an error text.
-- **The socket.** The host connects only to a unix socket owned by the same user, checked with `lstat` before each connection.
+- **The socket.** The host connects only to a unix socket owned by the same user, checked with `lstat` before each connection. A symlink is refused, with one exception: Codex makes its `--listen` path a symlink to a socket in its own 0700 folder. For Codex the host resolves the link once per connection, makes the same check on the resolved path and connects to that path.
 - **Failure.** The hook waits at most 1 s for the host. Any failure is logged as a code, and the session brief is printed as today. The session then uses the paste.
 
 ### 3. Claude Code
@@ -144,10 +145,14 @@ A Codex terminal starts today as `codex <flags> [resume <id>] [-- <prompt>]`. `C
 
 `workbench codex-run`:
 
-1. Starts `codex app-server --listen unix://<socket> <the same -c flags>`. The socket is in a per-user folder with mode 0700, chosen by the rule the session host uses for its own socket, and its name is short and random.
+1. Starts `codex app-server --listen unix://<socket> <the same -c flags>`. The socket is in a per-user folder with mode 0700, chosen by the rule the session host uses for its own socket, and its name is short and random. Codex makes that path a symlink to its own socket (section 2).
 2. Waits until the socket accepts a connection, at most 10 s.
 3. Starts the normal Codex screen on the same terminal with `--remote unix://<socket>`, the update check off, and the resume id or first prompt. The MCP and hook flags go only to the app-server, which runs both.
-4. When the screen exits, stops the app-server, removes the socket and exits with the screen's code.
+4. When the screen exits, stops the app-server, removes the link and the socket behind it, and exits with the screen's code.
+
+A `codex-run` killed with SIGKILL leaves the link and the socket. The next `codex-run` removes such leftovers: only its own `cx-` names, older than 1 minute, whose socket no longer accepts.
+
+If the app-server dies during the session, `codex-run` stops the screen and prints on the owner's terminal the server's exit code or signal and the last 4 KiB of its output. Nothing of it goes into a Watchtower log.
 
 If step 1 or 2 fails, it starts plain Codex exactly as today, and lines go by paste.
 
@@ -182,6 +187,8 @@ With `allow_native`, in this order:
 | The line was written, no confirmation | `unknown` (new) | Never pasted; the route is off for this run (C3) |
 
 The empty-prompt check applies only to the paste.
+
+A connection that breaks, or a caller's own limit that runs out, after a request with `allow_native` went out is `unknown` for the caller too: never "no session", and never "press Return".
 
 **The route comes back after a late confirmation.** The two harnesses differ:
 
@@ -222,6 +229,8 @@ This needs a change in the session port too. `sessionstart.Port` holds one conne
 The deliverer does not tell this error from the others today: it marks the row `failed`, `delivery_unknown`. It will put such a row back in the queue instead, whatever its kind, and the next tick tries again. Nobody is told, because nothing is lost; the error is logged once per row until it changes. The row's usual lifetime still applies (7 days for a message; a finish line does not expire). Every other error stays final. Ask answers keep today's handling of this error (`no_session`, and the stored answer is in the next brief).
 
 `Warm` still makes sure that a host runs, and closing the port closes the open deliveries. What remains: a message that arrives during a tick waits for that tick, about 7 s in the slowest probe and 25 s at most.
+
+**The app and the hub** must not wait either. In the app a pasted line of a session does not wait for a native send of the same session; native lines keep their order. The hub retries held answers outside the loop that reads the session states, sessions in parallel.
 
 An answered ask is stored before its line is sent, so nothing is lost: until the agent reads it with `get_ask`, the next session brief lists it.
 
