@@ -561,22 +561,23 @@ func (s *Server) setPayingLocked(phone string, paying bool) {
 
 // hold is the gate Hold puts in front of an op.
 type hold struct {
-	open    chan struct{}
-	waiting int
+	open   chan struct{}
+	parked chan struct{} // closed when the first request parks
+	once   sync.Once
 }
 
 // Hold makes every request of op (over HTTPS or the WebSocket) wait before
-// it is served, until the returned release runs; Held counts the waiting
-// ones. A test that has to do something between a hub's request and its
+// it is served, until the returned release runs; Parked says when the first
+// one waits. A test that has to do something between a hub's request and its
 // answer uses it. No clock moves meanwhile: a waiting request is parked on
-// a channel.
+// a channel. One Hold of an op at a time: a second panics.
 func (s *Server) Hold(op string) (release func()) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.holds[op] != nil {
 		panic("relaytest: Hold(" + op + ") while a Hold of it is active; release the first")
 	}
-	h := &hold{open: make(chan struct{})}
+	h := &hold{open: make(chan struct{}), parked: make(chan struct{})}
 	s.holds[op] = h
 	return func() {
 		s.mu.Lock()
@@ -588,30 +589,28 @@ func (s *Server) Hold(op string) (release func()) {
 	}
 }
 
-// Held is how many requests of op wait at Hold's gate now.
-func (s *Server) Held(op string) int {
+// Parked is closed once a request of op waits at the active Hold's gate. It
+// needs no clock, so a test waits on it with a select that also has a
+// deadline. No Hold of op active: nil (blocks forever).
+func (s *Server) Parked(op string) <-chan struct{} {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if h := s.holds[op]; h != nil {
-		return h.waiting
+		return h.parked
 	}
-	return 0
+	return nil
 }
 
 // waitHold parks the caller at op's gate while one stands; s.mu is not held.
 func (s *Server) waitHold(op string) {
 	s.mu.Lock()
 	h := s.holds[op]
+	s.mu.Unlock()
 	if h == nil {
-		s.mu.Unlock()
 		return
 	}
-	h.waiting++
-	s.mu.Unlock()
+	h.once.Do(func() { close(h.parked) })
 	<-h.open
-	s.mu.Lock()
-	h.waiting--
-	s.mu.Unlock()
 }
 
 // AccountStateOf is the account state the relay answers device now.

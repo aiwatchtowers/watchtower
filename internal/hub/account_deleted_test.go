@@ -273,9 +273,17 @@ func TestHubAfterPhoneAccountDeleted_FarewellReadAfterDeletion(t *testing.T) {
 		deletePhoneAccount(t, l)
 		r.srv.SetWebSocketDown(false)
 		// No synctest.Wait here: a mailbox event may wait on the mailbox
-		// mutex the parked pass holds, which is not a durable block. The hub's
-		// read is parked at the relay: the row cannot have gone.
-		awaitTrue(t, "the hub's read parked at the relay", func() bool { return r.srv.Held("changes") > 0 })
+		// mutex the parked pass holds (actions.Processor.zones), which is not a
+		// durable block. The hub's read is parked at the relay: the row cannot
+		// have gone.
+		// Parked is closed by the relay, with no clock involved (a clock wait
+		// would never end if the hub's goroutines stood on that mutex).
+		parked := r.srv.Parked("changes")
+		select {
+		case <-parked:
+		case <-time.After(waitSpan):
+			t.Fatal("the hub never read after the deletion: no read parked at the relay")
+		}
 		if got := deviceCount(t, r); got != 1 {
 			t.Fatalf("devices %d: the hub read the farewell before the deletion was done", got)
 		}
