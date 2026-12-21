@@ -187,6 +187,60 @@ final class ChatPlaceRestoreTests: XCTestCase {
         XCTAssertEqual(restore.hold, .none, "the place is the reader's again")
     }
 
+    // MARK: - A fresh feed without the place
+
+    /// The iPhone's kept copy opened, and the tower's feed replaced it with rows that no longer reach back to message 3.
+    private func replaced(
+        atEnd: Bool = true,
+        at: TimeInterval = 1,
+        act: ChatPlaceRestore.ReaderAct? = nil,
+        with rows: [Row]? = nil,
+        hasEarlier: Bool = true
+    ) -> (restore: ChatPlaceRestore, step: Step) {
+        var restore = restore(record(atEnd: atEnd))
+        _ = restore.step(input(self.rows(1...5), hasEarlier: true))
+        act.map { restore.reader($0) }
+        let step = restore.step(input(rows ?? self.rows(100...160), hasEarlier: hasEarlier, at: at))
+        return (restore, step)
+    }
+
+    func testAFreshFeedWithoutThePlaceLoadsBackToIt() {
+        for atEnd in [true, false] {
+            var (restore, step) = replaced(atEnd: atEnd)
+            XCTAssertEqual(step, .loadEarlier)
+            XCTAssertEqual(restore.hold, .unfinished, "no capture at the end replaces the record")
+            restore.paged(.loaded)
+            XCTAssertEqual(restore.step(input(rows(1...160), at: 2)), place)
+            XCTAssertEqual(restore.hold, .none)
+        }
+    }
+
+    /// The 3 s count from the opening, not from the fresh feed (C6).
+    func testAFreshFeedAfterThreeSecondsMovesNothingAndKeepsTheRecord() {
+        var (restore, step) = replaced(at: 3.1)
+        XCTAssertEqual(step, .stay)
+        XCTAssertEqual(restore.hold, .unfinished)
+        XCTAssertEqual(restore.step(input(rows(1...161), at: 4)), .stay)
+    }
+
+    func testAFreshFeedWithoutThePlaceNeverMovesAReaderWhoActed() {
+        for act in [ChatPlaceRestore.ReaderAct.scrolled, .sent, .jumped, .typed] {
+            let (restore, step) = replaced(act: act)
+            XCTAssertEqual(step, .stay, "\(act)")
+            XCTAssertEqual(restore.hold, act == .typed ? .unfinished : .none, "\(act)")
+        }
+    }
+
+    /// Deleted, or on the branch the reader has just left: today's behaviour.
+    func testAFreshFeedWhosePagesCannotBringThePlaceIsFollowed() {
+        for (why, rows, hasEarlier) in [("nothing earlier", rows(100...160), false), ("300 loaded", rows(100...399), true),
+                                        ("reaches back past it", rows(1...2) + rows(100...160), true)] {
+            let (restore, step) = replaced(with: rows, hasEarlier: hasEarlier)
+            XCTAssertEqual(step, .stay, why)
+            XCTAssertEqual(restore.hold, .none, why)
+        }
+    }
+
     // MARK: - Earlier pages
 
     /// The place, message 3, is a page back from the 60 loaded.

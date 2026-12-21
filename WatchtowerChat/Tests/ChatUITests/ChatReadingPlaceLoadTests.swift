@@ -517,6 +517,157 @@ final class ChatReadingPlaceLoadTests: HostedFeedTestCase {
         XCTAssertEqual(pagesAsked, 1)
     }
 
+    // MARK: - The iPhone's kept copy, then a fresh feed without the place
+
+    /// The reader read messages 241-300 to the end and left. The chat opens again from the kept copy, at its end and still
+    /// long enough for a capture. Returns the row the reader left at the top and where it was.
+    private func openKeptCopy(_ store: ChatReadingPlaceStore) throws -> (feed: Hosted, item: String, top: CGFloat) {
+        model.store.apply(.snapshot(chat(241...300, hasMore: true)))
+        let read = try open(store)
+        land(read)
+        hand.advance(1)
+        close(read)
+        XCTAssertEqual(store.record(for: "a")?.atEnd, true)
+        fresh()
+        model.store.apply(.keptCopy(chat(241...300, hasMore: true)))
+        let feed = try open(store)
+        land(feed)
+        assertAtEnd(feed, "the copy brought nothing new")
+        hand.advance(1)
+        settle()
+        let item = try XCTUnwrap(store.record(for: "a")?.item)
+        return (feed, item, try XCTUnwrap(feed.top(item)))
+    }
+
+    func testAFreshFeedWithoutThePlaceLoadsBackToIt() throws {
+        let store = try makeStore()
+        let (feed, item, top) = try openKeptCopy(store)
+        let gate = Gate()
+        serve(Array(1...460), gate: gate)
+        // 160 missed messages: the tower's 60 do not reach the copy, so the model drops the copy's rows.
+        model.store.apply(.snapshot(chat(401...460, hasMore: true)))
+        land(feed)
+        XCTAssertEqual(model.messages.first?.id, 401)
+        XCTAssertEqual(pagesAsked, 1)
+        assertAtEnd(feed, "the end is shown while the pages load")
+        hand.advance(1)
+        settle()
+        XCTAssertEqual(store.record(for: "a")?.newest, "m300", "no capture at the end replaces the record")
+        Task { await gate.release() }
+        land(feed)
+        XCTAssertEqual(pagesAsked, 2, "341-400, then 281-340 with the place")
+        XCTAssertEqual(try XCTUnwrap(feed.top(item)), top, accuracy: 2, "the text last seen, where it was")
+        XCTAssertGreaterThan(feed.fromEnd, 0)
+    }
+
+    /// The window slid by a few messages: the copy's newer rows are still there, its place is not.
+    func testAFreshFeedThatOverlapsTheCopyLoadsBackToThePlaceToo() throws {
+        let store = try makeStore()
+        keep(245, newest: 300, in: store)
+        serve(Array(1...320))
+        model.store.apply(.keptCopy(chat(241...300, hasMore: true)))
+        let feed = try open(store)
+        land(feed)
+        try assertAtPlace("m245", in: feed)
+        model.store.apply(.snapshot(chat(261...320, hasMore: true)))
+        land(feed)
+        XCTAssertEqual(pagesAsked, 1)
+        try assertAtPlace("m245", in: feed, "loaded again")
+    }
+
+    func testAFreshFeedWhosePageFailsKeepsThePlaceForTheNextOpening() throws {
+        for (why, echo) in [("failed", ChatEcho.refused(code: "internal", message: "")),
+                            ("offline", .refused(code: ChatConversationModel.unreachableCode, message: ""))] {
+            fresh()
+            let store = try makeStore()
+            let (feed, item, top) = try openKeptCopy(store)
+            client.respond { _ in echo }
+            model.store.apply(.snapshot(chat(341...400, hasMore: true)))
+            land(feed)
+            XCTAssertEqual(pagesAsked, 1, why)
+            assertAtEnd(feed, why)
+            XCTAssertNil(model.notice, why)
+            hand.advance(5)
+            settle()
+            XCTAssertEqual(store.record(for: "a")?.newest, "m300", why)
+            close(feed)
+            serve(Array(1...400))
+            let again = try open(store)
+            land(again)
+            XCTAssertEqual(try XCTUnwrap(again.top(item), why), top, accuracy: 2, why)
+            close(again)
+        }
+    }
+
+    func testAFreshFeedsPageNeverMovesAReaderWhoScrolled() throws {
+        let store = try makeStore()
+        let (feed, _, _) = try openKeptCopy(store)
+        let gate = Gate()
+        serve(Array(1...400), gate: gate)
+        model.store.apply(.snapshot(chat(341...400, hasMore: true)))
+        land(feed)
+        XCTAssertEqual(pagesAsked, 1)
+        scroll(feed, up: 300)
+        land(feed)
+        let before = rowsInView(feed)
+        Task { await gate.release() }
+        land(feed)
+        XCTAssertEqual(model.messages.first?.id, 281, "the page came")
+        XCTAssertEqual(pagesAsked, 1)
+        try assertStill(before, in: feed)
+    }
+
+    func testAChatClosedWhileTheFreshFeedsPageLoadsOpensAtThePlace() throws {
+        let store = try makeStore()
+        let (feed, item, top) = try openKeptCopy(store)
+        let gate = Gate()
+        serve(Array(1...400), gate: gate)
+        model.store.apply(.snapshot(chat(341...400, hasMore: true)))
+        land(feed)
+        close(feed)
+        XCTAssertEqual(store.record(for: "a")?.newest, "m300")
+        let again = try open(store)
+        land(again)
+        Task { await gate.release() }
+        land(again)
+        XCTAssertEqual(try XCTUnwrap(again.top(item)), top, accuracy: 2)
+        XCTAssertEqual(pagesAsked, 1)
+    }
+
+    func testAFreshFeedMoreThanThreeHundredPastThePlaceEndsAtTheEnd() throws {
+        let store = try makeStore()
+        let (feed, _, _) = try openKeptCopy(store)
+        serve(Array(1...760))
+        model.store.apply(.snapshot(chat(701...760, hasMore: true)))
+        land(feed)
+        XCTAssertEqual(pagesAsked, 4)
+        XCTAssertEqual(model.messages.count, 300)
+        assertAtEnd(feed)
+        hand.advance(1)
+        settle()
+        XCTAssertEqual(store.record(for: "a")?.newest, "m760", "the end is the place now")
+    }
+
+    /// The reader has been at the copy's end for longer than the 3 s: no late jump, and the next opening goes to the place.
+    func testAFreshFeedAfterThreeSecondsKeepsThePlaceForTheNextOpening() throws {
+        let store = try makeStore()
+        let (feed, item, top) = try openKeptCopy(store)
+        serve(Array(1...400))
+        hand.advance(3)
+        model.store.apply(.snapshot(chat(341...400, hasMore: true)))
+        land(feed)
+        assertAtEnd(feed)
+        hand.advance(5)
+        settle()
+        assertAtEnd(feed)
+        XCTAssertEqual(pagesAsked, 0)
+        XCTAssertEqual(store.record(for: "a")?.newest, "m300")
+        close(feed)
+        let again = try open(store)
+        land(again)
+        XCTAssertEqual(try XCTUnwrap(again.top(item)), top, accuracy: 2)
+    }
+
     // MARK: - A search hit further back
 
     func testGivingUpAHitLeavesANewerOne() {
@@ -588,7 +739,8 @@ final class ChatReadingPlaceLoadTests: HostedFeedTestCase {
     }
 
     /// Over the real screen, whose task starts again on every first id it sees: the copy's page moves it back, the empty
-    /// page before that one puts it where it was.
+    /// page before that one puts it where it was. The order of its asks is not fixed here;
+    /// `testAHeldPageThenAnEmptyOneOfAKeptCopyWaitsForTheMacsFeed` is the deterministic guard.
     func testTheScreenDoesNotPageAKeptCopyAgainByItsOwnPaging() throws {
         fresh(focusPatience: 30)
         let gate = Gate()

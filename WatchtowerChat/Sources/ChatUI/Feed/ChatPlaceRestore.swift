@@ -100,7 +100,7 @@ struct ChatPlaceRestore {
         case .loadingForNextOpening:
             return loadForNextOpening(input)
         case .open:
-            return answerNewRows(input.rows)
+            return answerNewRows(input)
         case .over:
             return .stay
         }
@@ -157,12 +157,17 @@ struct ChatPlaceRestore {
             return .end
         }
         if let place = place(in: input.rows) { return place }
-        guard !isFarEnough(input) else { return .end }
+        return loadBack(input) ?? .end
+    }
+
+    /// Asks for the page toward a place that is not among the rows; nil when none may bring it, or none may be asked for.
+    private mutating func loadBack(_ input: Input) -> Step? {
+        guard !isFarEnough(input) else { return nil }
         // The rows themselves came too late for a jump, or a page would move them under the owner's typing: none is
         // asked for.
         guard isInTime(input), !hasTyped else {
             stop(.unfinished)
-            return .end
+            return nil
         }
         phase = .loading
         hold = .unfinished
@@ -255,13 +260,17 @@ struct ChatPlaceRestore {
     }
 
     /// Rows written before the opening are the ones the reader missed: they go below the place, however late they come.
-    private mutating func answerNewRows(_ rows: [Row]) -> Step {
+    private mutating func answerNewRows(_ input: Input) -> Step {
+        let rows = input.rows
         let fresh = rows[newerRows(of: rows)...].filter { !seen.contains($0.name) }
         seen.formUnion(rows.map(\.name))
         guard !fresh.isEmpty else { return .stay }
         defer { isFirstChange = false }
         guard fresh.contains(where: { isMissed($0, untimed: isFirstChange) }) else { return .stay }
-        return place(in: rows) ?? .stay
+        guard record != nil else { return .stay }
+        // The tower's feed may replace a kept copy with rows that do not reach back to the place: the feed goes on as if
+        // it had opened on them.
+        return place(in: rows) ?? loadBack(input) ?? .stay
     }
 
     /// Where the rows newer than the place's newest begin; an earlier page is not one of them.

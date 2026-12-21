@@ -147,12 +147,17 @@ final class ChatFeedPlace {
         guard isFresh || (new.focus != nil && new.focus != old?.focus) else {
             keeper.changed()
             let rows = input(new, at: now())
+            let wasLoading = restore?.isLoading == true
             var step = restore?.step(rows)
+            // The rows that came no longer reach back to the place. A capture may have replaced the record since the
+            // opening; from here on it is this one that a page must find unchanged.
+            let startsLoading = step == .loadEarlier && !wasLoading
+            if startsLoading { openedRecord = place.store.record(for: place.key) }
             // Its row went on the way: the feed goes to its end, also while the page that may bring it back loads.
-            let rowWent = landingOn.map { !content.names.contains($0) } ?? false
+            let rowWent = !startsLoading && landingOn.map { !content.names.contains($0) } ?? false
             if rowWent { step = restore?.rowWent(rows) }
             defer { giveHold() }
-            return answer(step, isFresh: rowWent)
+            return answer(step, isFresh: rowWent || startsLoading)
         }
         keeper.show(place)
         keeper.isInSight = true
