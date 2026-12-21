@@ -39,6 +39,7 @@ extension HubSession {
             copy: copy, copyUnavailable: copyUnavailable, withdraw: withdraw, staging: staging
         )
         demo?.center = center
+        center.prefetches = demo == nil
         return (center, ledger)
     }
 

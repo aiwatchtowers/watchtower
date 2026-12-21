@@ -142,7 +142,9 @@ final class DemoChatHubTests: XCTestCase {
         let renamed = try manage(.rename, "Invoices")
         XCTAssertEqual(try list(try XCTUnwrap(renamed.records.last)).conversations.first { $0.id == 3 }?.title, "Invoices")
         XCTAssertEqual(try feed(hub, 3).conversation.title, "Invoices")
-        let deleted = try list(try XCTUnwrap(try manage(.delete, nil).records.first))
+        let deletion = try manage(.delete, nil)
+        XCTAssertEqual(deletion.deleted, [ChatFeed.recordName(conversationID: 3)], "its feed goes too")
+        let deleted = try list(try XCTUnwrap(deletion.records.first))
         XCTAssertFalse(deleted.conversations.contains { $0.id == 3 })
         XCTAssertNil(hub.conversations[3])
     }
@@ -221,6 +223,7 @@ final class DemoChatHubTests: XCTestCase {
         XCTAssertNotNil(env.activeSession.demoChats, "the demo session answers its chats")
         let center = env.activeSession.chats
         try await poll({ center.snapshot.list != nil && env.workbenchReplica.snapshot.heartbeat != nil }, "the demo list")
+        XCTAssertFalse(center.prefetches, "the demo writes a feed only when its chat opens")
         let client = center.client
         client.setGate(ChatsGateModel(ChatsGateInputs.current(env, shot: nil, center: center, now: Date())))
 
@@ -242,6 +245,11 @@ final class DemoChatHubTests: XCTestCase {
         }, "the demo answer reached the feed")
         let question = try XCTUnwrap(center.snapshot.feeds[roadmap]?.feed.messages.last { $0.role == "user" })
         XCTAssertEqual(question.attachments.map(\.name), ["notes.md"], "the staged file went with the turn and shows as a pill")
+
+        // A deleted chat takes its feed record along: a stale search hit cannot show the old transcript.
+        let hub = try XCTUnwrap(env.activeSession.demoChats)
+        _ = try await hub.sender(outbox: env.activeSession.outbox)(ChatManageParams(conversationID: roadmap, op: .delete))
+        try await pollBounded({ center.snapshot.feeds[roadmap] == nil }, "the deleted chat's feed is gone")
     }
 
     /// A chat the demo does not have (a stale hit, a deleted chat) is refused not_found: the screen says it is gone at once.

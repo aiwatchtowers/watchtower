@@ -130,6 +130,8 @@ final class DemoChatHub {
         do {
             if reply.refused { throw Refused() }
             if !reply.records.isEmpty {
+                // The delete goes first: a failure between the two leaves the chat listed, and its next open rebuilds the feed.
+                if !reply.deleted.isEmpty { try await transport.delete(recordNames: reply.deleted, in: .data) }
                 try await transport.save(reply.records)
                 await hydrate()
             }
@@ -151,6 +153,8 @@ final class DemoChatHub {
 
     struct Reply {
         var records: [CloudRecord] = []
+        /// Record names that go: a deleted chat's feed, so a stale search hit never shows its transcript.
+        var deleted: [String] = []
         var result: [String: JSONValue]?
         /// The action names a chat the demo does not have, or its params do not read: it echoes failed.
         var refused = false
@@ -301,6 +305,7 @@ final class DemoChatHub {
             var entries = listEntries
             entries.removeAll { Self.entryID($0) == id }
             listPayload["conversations"] = entries
+            return Reply(records: [try listRecord()], deleted: [ChatFeed.recordName(conversationID: id)])
         default:
             // A move between projects and the rest change nothing the demo shows.
             return Reply()

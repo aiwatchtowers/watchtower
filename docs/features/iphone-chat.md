@@ -90,8 +90,8 @@ demo hub's sealing transport and echoes `applied` with the result keys the coord
 question plus a fixed demo answer (edit and regenerate drop what follows the named message); Stop settles the release
 chat's waiting turn; pin/rename/delete edit the list; a staged file is taken as uploaded at once and shows as a pill on its question (name, type and size only; no bytes are kept).
 Approvals stay unanswered: the demo grant has `permissionsAllowed` off, so the cards show no buttons.
-A failed save, a chat the demo does not have (`not_found`, so the screen says it is gone at once) and unreadable params echo `failed` (the state is put back); a prefetch
-is answered like an open, conversation 0 with the list, and a chat kind the demo cannot answer (the Tune kinds) is refused at once. A new chat keeps its project. Writers: the launch seed and this hub, through one seq allocator; answers
+A failed save, a chat the demo does not have (`not_found`, so the screen says it is gone at once) and unreadable params echo `failed` (the state is put back); the demo runs no
+prefetch (`ChatsCenter.prefetches`), a request for conversation 0 answers with the list, and a chat kind the demo cannot answer (the Tune kinds) is refused at once. A new chat keeps its project. Writers: the launch seed and this hub, through one seq allocator; answers
 run one after another. The hub's state is in memory and restarts from the seed; the replica on disk may still hold
 the last launch's feeds and searches until a chat opens or the query is asked again (a repeated query is served from that record, as on a linked phone); new chat ids start from the
 launch time. Tests: `DemoChatHubTests`.
