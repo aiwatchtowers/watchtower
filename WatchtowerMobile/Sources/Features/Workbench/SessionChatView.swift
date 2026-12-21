@@ -119,13 +119,14 @@ struct BubbleFeed<Items: View>: View {
     let reader: ChatReaderSignals
     let rows: [BubbleFeedRow]
     var isPartial = false
+    var isTurnRunning = false
     let onPlaceReached: () -> Void
     @ViewBuilder let items: () -> Items
 
     var body: some View {
         BottomUpRowsScroll(
             readingPlace: readingPlace, isInSight: isInSight, reader: reader, rows: rows, isPartial: isPartial,
-            onPlaceReached: onPlaceReached
+            isTurnRunning: isTurnRunning, onPlaceReached: onPlaceReached
         ) {
             LazyVStack(alignment: .leading, spacing: Spacing.medium) { items() }
                 .padding(.horizontal, Spacing.large)

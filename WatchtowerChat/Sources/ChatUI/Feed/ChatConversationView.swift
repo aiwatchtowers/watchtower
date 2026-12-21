@@ -72,6 +72,8 @@ public struct ChatConversationView: View {
             tookFocus = true
             conversation.start()
         }
+        // The shell shows another hit in the chat that is already open.
+        .onChange(of: focusMessageID) { _, hit in if let hit { conversation.focusMessageID = hit } }
         .task(id: conversation.focusKey) { await conversation.followFocus() }
         .onDisappear { conversation.stop() }
         .task(id: conversation.readKey) { await conversation.markRead() }

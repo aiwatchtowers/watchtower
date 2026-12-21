@@ -60,10 +60,12 @@ struct ChatConversationView: View {
                 .navigationTitle(artifact.title)
                 .navigationBarTitleDisplayMode(.inline)
             }
+            .coversChat()
         }
         .sheet(isPresented: Binding(get: { sources != nil }, set: { if !$0 { sources = nil } })) {
-            ChatSourcesList(sources: sources ?? []) { openURL($0) }
+            ChatSourcesList(sources: sources ?? []) { openURL($0) }.coversChat()
         }
+        .chatCoverScope()
         .onChange(of: composer.draft) { keepDraft() }
         .onChange(of: composer.quotes) { keepDraft() }
         // A new chat saved by its first turn: its late returns now come under the conversation's id.

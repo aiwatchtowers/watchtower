@@ -20,6 +20,7 @@ public struct BottomUpRowsScroll<Content: View>: View {
     let reader: ChatReaderSignals
     let rows: [BottomUpRow]
     let isPartial: Bool
+    let isTurnRunning: Bool
     let onPlaceReached: () -> Void
     let content: () -> Content
 
@@ -35,14 +36,16 @@ public struct BottomUpRowsScroll<Content: View>: View {
     }
 
     /// `rows` oldest first, without the host's own items around them (cards, lines on their way). `isPartial`: only the
-    /// newest ones so far, and the earlier ones follow by themselves. `onPlaceReached`: the feed opened at a place, so
-    /// its newest row may never come on screen.
+    /// newest ones so far, and the earlier ones follow by themselves. `isTurnRunning`: the newest row's text may still
+    /// grow, so a reader at its end has not read it all. `onPlaceReached`: the feed opened at a place, so its newest
+    /// row may never come on screen.
     public init(
         readingPlace: ChatReadingPlace?,
         isInSight: Bool,
         reader: ChatReaderSignals,
         rows: [BottomUpRow],
         isPartial: Bool = false,
+        isTurnRunning: Bool = false,
         onPlaceReached: @escaping () -> Void,
         @ViewBuilder content: @escaping () -> Content
     ) {
@@ -51,6 +54,7 @@ public struct BottomUpRowsScroll<Content: View>: View {
         self.reader = reader
         self.rows = rows
         self.isPartial = isPartial
+        self.isTurnRunning = isTurnRunning
         self.onPlaceReached = onPlaceReached
         self.content = content
     }
@@ -87,7 +91,7 @@ public struct BottomUpRowsScroll<Content: View>: View {
             .init(
                 key: place.key, store: ObjectIdentifier(place.store), isInSight: isInSight, focus: nil,
                 messages: rows.map { .init(name: $0.name, writtenAt: $0.writtenAt) },
-                hasEarlier: isPartial, isTurnRunning: false, liveReplyName: nil, hasOrderedIDs: false
+                hasEarlier: isPartial, isTurnRunning: isTurnRunning, liveReplyName: nil, hasOrderedIDs: false
             )
         }
     }

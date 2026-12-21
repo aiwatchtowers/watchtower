@@ -137,7 +137,8 @@ final class BottomUpPlace {
     private var named: [String: UUID] = [:]
     /// Items that left with the whole feed (`isCovered`): their frames tell what grew once they are back.
     private var covered: Set<UUID> = []
-    /// The items between the newest end and the rows (a footer). They are in no lazy stack, so their frames are true.
+    /// The items between the newest end and the rows (a footer, or a host's cards). A lazy stack takes its own off
+    /// this list as it drops them.
     private var belowRows: Set<UUID> = []
     private var pass: Pass?
     private var isMoving = false
@@ -948,9 +949,10 @@ extension View {
         bottomUpItem(flipped, name: name, isBelowRows: false)
     }
 
-    /// `isBelowRows`: it stands between the newest end and the rows, outside the lazy stack.
+    /// `isBelowRows`: it stands between the newest end and the rows (a footer, a card, a line on its way), so a reader
+    /// whose view it fills has read the newest row.
     @ViewBuilder
-    func bottomUpItem(_ flipped: Bool, name: String?, isBelowRows: Bool) -> some View {
+    public func bottomUpItem(_ flipped: Bool = true, name: String? = nil, isBelowRows: Bool) -> some View {
         if flipped { modifier(BottomUpItem(name: name, isBelowRows: isBelowRows)) } else { self }
     }
 }

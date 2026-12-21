@@ -118,7 +118,8 @@ final class SessionChatTimingTests: XCTestCase {
         sleeps.releaseAll()
     }
 
-    /// Its newest bubble never comes on screen: the reader's place does.
+    /// Its newest bubble never comes on screen, not even in the layout before the jump: a line on its way, taller than
+    /// what the lazy stack draws at once, stands below it.
     func testAChatOpenedAtAPlaceEndsItsMeasurementThere() async throws {
         let demo = try await DemoReplica.make(self, now: now)
         let entries: [[String: Any]] = (1...100).map { id in
@@ -129,6 +130,9 @@ final class SessionChatTimingTests: XCTestCase {
         try await demo.sync()
         let root = try await WorkbenchHostedDemo.root(self)
         let env = root.env
+        let line = String(repeating: "Check the export of settings again. ", count: 110)
+        let isSent = try await env.sessionInputs.send(sessionID: 10, text: line)
+        XCTAssertTrue(isSent)
         let places = ChatReadingPlaceStore(defaults: try makeDefaults(), scope: "hub")
         places.keep(ChatReadingPlaceRecord(item: "e30", hidden: 0, newest: "e99", atEnd: false, savedAt: now), for: "session:10")
         let timings = SessionChatOpenTimings()

@@ -123,6 +123,32 @@ final class ChatPlaceRestoreTests: XCTestCase {
         XCTAssertEqual(restore.step(input(rows(1...7))), place)
     }
 
+    /// The feed has shown nothing yet, so it may still open at the place; but a place that is not in the first rows
+    /// would move them under the owner's typing later.
+    func testALetterBeforeTheFirstRowsAllowsOnlyAPlaceAmongThem() {
+        var among = restore(record())
+        XCTAssertEqual(among.step(input([])), .wait)
+        among.reader(.typed)
+        XCTAssertEqual(among.step(input(rows(1...5))), place)
+        XCTAssertEqual(among.hold, .none)
+
+        var further = restore(record())
+        XCTAssertEqual(further.step(input([])), .wait)
+        further.reader(.typed)
+        XCTAssertEqual(further.step(input(rows(4...5), hasEarlier: true)), .end, "no page is asked for")
+        XCTAssertEqual(further.hold, .unfinished, "the record stays")
+        XCTAssertEqual(further.step(input(rows(1...5), at: 1)), .stay)
+    }
+
+    /// The row the feed was on its way to went after a letter: a page would move what is shown instead.
+    func testALetterThenTheRowGoneLoadsNoPage() {
+        var restore = restore(record())
+        XCTAssertEqual(restore.step(input(rows(1...5), hasEarlier: true)), place)
+        restore.reader(.typed)
+        XCTAssertEqual(restore.rowWent(input(rows(4...5), hasEarlier: true)), .end)
+        XCTAssertEqual(restore.hold, .unfinished)
+    }
+
     // MARK: - A search hit
 
     func testAFocusWinsOnce() {

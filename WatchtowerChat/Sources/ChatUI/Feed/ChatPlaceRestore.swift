@@ -61,6 +61,8 @@ struct ChatPlaceRestore {
     private var isFirstChange = true
     /// A page asked for has not answered yet.
     private var isPaging = false
+    /// A letter came before the feed had a row, or since: rows on screen may not move under it.
+    private var hasTyped = false
     /// The messages loaded when the last page was asked for: the next is asked once that page's rows are there.
     private var messagesAtAsk = 0
 
@@ -129,7 +131,8 @@ struct ChatPlaceRestore {
             // A late page moves nothing; a letter leaves the place unreached, so its record stays.
             hold = act == .typed ? .unfinished : .none
         } else if act == .typed {
-            // A letter does not move the text: the place still stands.
+            // A letter does not move the text: the place still stands, if it is among the rows.
+            hasTyped = true
             return
         } else {
             hold = .none
@@ -147,8 +150,9 @@ struct ChatPlaceRestore {
         }
         if let place = place(in: input.rows) { return place }
         guard !isFarEnough(input) else { return .end }
-        // The rows themselves came too late for a jump: no page is asked for.
-        guard isInTime(input) else {
+        // The rows themselves came too late for a jump, or a page would move them under the owner's typing: none is
+        // asked for.
+        guard isInTime(input), !hasTyped else {
             stop(.unfinished)
             return .end
         }

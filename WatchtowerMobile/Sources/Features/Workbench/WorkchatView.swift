@@ -141,8 +141,10 @@ struct WorkchatView: View {
                 StartSessionSheet(workbenchID: session.workbenchID, target: target, fixed: target != nil) {
                     openSession = SessionRoute(id: $0)
                 }
+                .coversChat()
             }
         }
+        .chatCoverScope()
         .confirmationDialog(SessionStartText.stopConfirm, isPresented: $confirmingStop, titleVisibility: .visible) {
             Button("Stop", role: .destructive) { stop() }
             Button("Cancel", role: .cancel) {}
@@ -294,32 +296,34 @@ struct WorkchatView: View {
             rows: model.entries.map { BubbleFeedRow(name: $0.id, writtenAt: $0.at) },
             // A cold open's tail: the full chat follows, and the place may be in it.
             isPartial: chat.chat?.partial == true,
+            // Its newest line may be growing under the same id.
+            isTurnRunning: session.live && session.stateKind == .working,
             onPlaceReached: { chat.newestBubbleAppeared() },
             items: {
                 ForEach(model.inlineAsks.reversed()) { ask in
-                    inlineAsk(ask, model).bottomUpItem(name: "ask-\(ask.id)")
+                    inlineAsk(ask, model).bottomUpItem(name: "ask-\(ask.id)", isBelowRows: true)
                 }
                 if let card = model.permission {
-                    permissionCard(card).bottomUpItem()
+                    permissionCard(card).bottomUpItem(isBelowRows: true)
                 }
                 if let notice = model.finishNotice {
-                    ChatBubble(role: .watchtower, text: notice).bottomUpItem()
+                    ChatBubble(role: .watchtower, text: notice).bottomUpItem(isBelowRows: true)
                 }
                 if let notice = model.answerNotice {
-                    ChatBubble(role: .watchtower, text: notice).bottomUpItem()
+                    ChatBubble(role: .watchtower, text: notice).bottomUpItem(isBelowRows: true)
                 }
-                ForEach(model.answerRows.reversed()) { AnswerRowView(row: $0, onDismiss: dismissLine).bottomUpItem() }
+                ForEach(model.answerRows.reversed()) { AnswerRowView(row: $0, onDismiss: dismissLine).bottomUpItem(isBelowRows: true) }
                 if let kept = actions.keptNotice {
-                    KeptNoticeView(notice: kept) { env.sessionStarts.dismissKept(sessionID: sessionID) }.bottomUpItem()
+                    KeptNoticeView(notice: kept) { env.sessionStarts.dismissKept(sessionID: sessionID) }.bottomUpItem(isBelowRows: true)
                 }
                 ForEach((actions.stopRows + actions.interruptRows + actions.closeRows).reversed()) {
-                    StopRowView(row: $0, onDismiss: dismissStop).bottomUpItem()
+                    StopRowView(row: $0, onDismiss: dismissStop).bottomUpItem(isBelowRows: true)
                 }
                 ForEach(lines.reversed()) { row in
                     PendingLineView(row: row, images: draft.sentImages[row.id] ?? [], onCancel: cancelLine, onDismiss: dismissLine)
                         .onAppear { chat.localRowAppeared(.pending(row.id)) }
                         .onDisappear { chat.localRowDisappeared(.pending(row.id)) }
-                        .bottomUpItem(name: "pending-\(row.id)")
+                        .bottomUpItem(name: "pending-\(row.id)", isBelowRows: true)
                 }
                 ForEach(chat.sentLines.reversed()) { line in
                     VStack(alignment: .trailing, spacing: Spacing.small) {
@@ -332,7 +336,7 @@ struct WorkchatView: View {
                     }
                     .onAppear { chat.localRowAppeared(.sent(line.id)) }
                     .onDisappear { chat.localRowDisappeared(.sent(line.id)) }
-                    .bottomUpItem(name: "sent-\(line.id)")
+                    .bottomUpItem(name: "sent-\(line.id)", isBelowRows: true)
                 }
                 dialog(model, hasOwnLines: !lines.isEmpty)
                 if let earlier = chat.earlierText {

@@ -9,15 +9,60 @@ enum ChatReadingPlaceKey {
     static func session(_ id: Int64) -> String { "session:\(id)" }
 }
 
-/// Tells its content whether the reader can see it: the scene is active and no other screen covers this one (a push,
-/// another tab, a full-screen cover; a sheet leaves the feed's top in view).
+/// The sheets over a chat that hide its text. UIKit reports no cover for a sheet, so each says so itself
+/// (`coversChat`): its content has the environment of the view that presents it.
+@MainActor
+@Observable
+final class ChatCover {
+    private var sheets: Set<UUID> = []
+    var isUp: Bool { !sheets.isEmpty }
+
+    func mark(_ sheet: UUID, isUp: Bool) {
+        if isUp { sheets.insert(sheet) } else { sheets.remove(sheet) }
+    }
+}
+
+/// One `ChatCover` for a screen and what is in it: the outermost scope's.
+private struct ChatCoverScope: ViewModifier {
+    @Environment(ChatCover.self) private var outer: ChatCover?
+    @State private var own = ChatCover()
+
+    func body(content: Content) -> some View { content.environment(outer ?? own) }
+}
+
+/// The marks come while the chat under the sheet still has its rows.
+private struct ChatCoverMark: ViewModifier {
+    let isCovering: Bool
+    @Environment(ChatCover.self) private var cover: ChatCover?
+    @State private var id = UUID()
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear { cover?.mark(id, isUp: isCovering) }
+            .onChange(of: isCovering) { _, isCovering in cover?.mark(id, isUp: isCovering) }
+            .onDisappear { cover?.mark(id, isUp: false) }
+    }
+}
+
+extension View {
+    /// Around a screen with a chat, outside its `.sheet` modifiers: the sheets marked `coversChat` cover that chat.
+    func chatCoverScope() -> some View { modifier(ChatCoverScope()) }
+
+    /// On a sheet's content, or on the view that presents a system picker: it hides the text of the chat under it. A
+    /// sheet at its medium height leaves that text in view and is no cover.
+    func coversChat(while isCovering: Bool = true) -> some View { modifier(ChatCoverMark(isCovering: isCovering)) }
+}
+
+/// Tells its content whether the reader can see it: the scene is active, and neither another screen (a push, another
+/// tab, a full-screen cover) nor a sheet marked `coversChat` covers this one.
 struct ChatScreenSight<Content: View>: View {
     @ViewBuilder let content: (Bool) -> Content
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(ChatCover.self) private var cover: ChatCover?
     @State private var isCovered = false
 
     var body: some View {
-        content(RootTabView.isActive(in: scenePhase) && !isCovered)
+        content(RootTabView.isActive(in: scenePhase) && !isCovered && cover?.isUp != true)
             .background(ChatCoverWatcher { if isCovered != $0 { isCovered = $0 } })
     }
 }
