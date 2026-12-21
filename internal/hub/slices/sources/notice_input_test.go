@@ -405,3 +405,32 @@ func TestNoticeInput_AtTheMacKeepsOnlyWhatReachedTheZone(t *testing.T) {
 		t.Fatalf("notices on the next departure %+v, want both", got)
 	}
 }
+
+// TestNoticePush_MaxEmitFieldsFit: a notice at notifications.emit's caps
+// (the key and deeplink go into the push unclipped) still seals as a push
+// for every kind the Mac may emit, the key and deeplink intact.
+func TestNoticePush_MaxEmitFieldsFit(t *testing.T) {
+	r := newAlertRig(t)
+	s := secure.NewSealer(r.kr)
+	heavy := "\U0001F468\u200d\U0001F469\u200d\U0001F467\u200d\U0001F466" // one grapheme, 25 bytes
+	e := notifyrules.Event{
+		Key:      strings.Repeat("k", notifyrules.MaxEmitKeyBytes),
+		Title:    strings.Repeat(heavy, notifyrules.MaxEmitTitleRunes/7),
+		Body:     strings.Repeat(heavy, notifyrules.MaxEmitBodyRunes/7),
+		Deeplink: strings.Repeat("d", notifyrules.MaxEmitDeeplinkBytes),
+	}
+	for _, k := range notifyrules.Kinds() {
+		if !k.PhoneCapable || k.HubNative {
+			continue
+		}
+		e.KindID = k.ID
+		key := noticeKey(e.Key)
+		p, err := s.AlertPush(key, noticePayload(e, k, key))
+		if err != nil {
+			t.Fatalf("%s: a notice at the caps does not seal: %v", k.ID, err)
+		}
+		if !p.Sealed() || p.Key() != key {
+			t.Errorf("%s: push sealed=%v key=%q", k.ID, p.Sealed(), p.Key())
+		}
+	}
+}

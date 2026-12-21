@@ -110,11 +110,11 @@ camelCase case names (`agentAsk`, `briefingDecision`, `meetingCallAudioSilent`, 
 |---|---|---|
 | `notifications.get` | everyone | `NotificationsState`: categories, every kind with its catalog flags and effective `mac`/`phone`, the settings, `linked_phones`, `phone_limited_to_agents` |
 | `notifications.watch` | everyone | change events on `notification_routes`, `notification_settings` |
-| `notifications.set_route {kind_id, device, on}` | Mac; phone with `permissions`, `device: phone` only | upserts the row from the effective values (the other column keeps its value); refused for a locked kind on the Mac and a device the kind cannot reach |
+| `notifications.set_route {kind_id, device, on}` | the signed Desktop on the socket (`Origin.Desktop`; any other socket caller, such as an agent's process, is refused, as `watchmanact.ownerAllowed`); phone with `permissions`, `device: phone` only | upserts the row from the effective values (the other column keeps its value); refused for a locked kind on the Mac and a device the kind cannot reach |
 | `notifications.set_category {category, device, on}` | same | one transaction over every capable kind of the category (locked kinds skipped for the Mac) |
 | `notifications.set_settings {…?}` | same | partial update; a hub caller may set only `paused_*`, `quiet_*`, `phone_mode`; `reminder_minutes` and `mark_imported` are the Mac's |
 | `notifications.reset` | Mac (a hub caller with the grant is allowed, the phone has no Reset) | deletes every route row; settings kept |
-| `notifications.emit {key, kind_id, title, body, deeplink}` | socket only | `INSERT OR IGNORE` + 7-day prune; refused for an unknown, non-phone-capable or hub-native kind and an empty key |
+| `notifications.emit {key, kind_id, title, body, deeplink}` | the signed Desktop on the socket only | `INSERT OR IGNORE` + 7-day prune; refused for an unknown, non-phone-capable or hub-native kind, an empty key and a field over its cap (`MaxEmitKeyBytes` 160, `MaxEmitDeeplinkBytes` 200 — both go into the push unclipped, so a notice at the caps still fits the 1 KiB push frame —, `MaxEmitTitleRunes` 512, `MaxEmitBodyRunes` 4096) |
 
 Refusal sentences are English and name the cause ("Couldn't change this notification: it is always on for the Mac.",
 "Couldn't save quiet hours: the start and end are the same.", …). Concurrent writes from the Mac and a phone: last

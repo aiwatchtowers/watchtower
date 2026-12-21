@@ -42,7 +42,7 @@ Code reality forces these; each keeps the spec's decision and changes only the m
 - Suppressed means dropped: an alert or notice `Resolve` refuses when it would push is never pushed later.
 - The test notification ignores every rule.
 - A phone's `set_*` needs the `permissions` grant; reads are open. Phone writes only `device: phone` and the global rules.
-- `notifications.emit` is socket-only, `INSERT OR IGNORE` on `key`, and prunes rows older than 7 days in the same transaction. The Mac emits every phone-capable, non-hub-native notice once at detection, key = `request.identifier` (deviation 13; no `linked_phones` check, the 7-day prune bounds the table); a failed emit is not retried, is logged as a code and sets `UserDefaults` `notifications.lastEmitFailureAt`, which a successful emit clears.
+- `notifications.emit` is the signed Desktop's only (`Origin.Desktop` on the socket; review fix of PR #1280, with field caps), `INSERT OR IGNORE` on `key`, and prunes rows older than 7 days in the same transaction. The Mac emits every phone-capable, non-hub-native notice once at detection, key = `request.identifier` (deviation 13; no `linked_phones` check, the 7-day prune bounds the table); a failed emit is not retried, is logged as a code and sets `UserDefaults` `notifications.lastEmitFailureAt`, which a successful emit clears.
 - Write transactions are one short `BEGIN IMMEDIATE` (`Ctx.Write`): no network or render inside.
 - The repository is public: fixtures use `acme`, `example.com`, "colleague A". No live data.
 - UI strings are English and exact as written in this plan (from the spec and the layout).
@@ -219,7 +219,7 @@ Refusals (exact sentences):
 
 - [ ] **Step 2: Run** `go test ./internal/notify -run 'TestGet|TestSet|TestReset|TestEmit|TestWrites'` — Expected: FAIL.
 
-- [ ] **Step 3: Implement** the api types, the handlers (origin check like `watchmanact.ownerAllowed` for hub callers; socket callers are the Mac), `PhoneCounter`, the registration and `Deps`. Add one golden JSON per new type with fields under `internal/tower/api/testdata/` (synthetic values).
+- [ ] **Step 3: Implement** the api types, the handlers (origin check like `watchmanact.ownerAllowed`: hub callers by their grant, socket callers only as the signed Desktop, `Origin.Desktop` — review fix of PR #1280), `PhoneCounter`, the registration and `Deps`. Add one golden JSON per new type with fields under `internal/tower/api/testdata/` (synthetic values).
 
 - [ ] **Step 4: Regenerate.** Run: `make gen-interface && make gen-interface-check && go test ./internal/notify ./internal/tower/... && make interface-test FILTER=GoldenRoundTripTests`
   Expected: PASS; the generated Swift has `TowerCommand.notificationsGet`… and the new types.
