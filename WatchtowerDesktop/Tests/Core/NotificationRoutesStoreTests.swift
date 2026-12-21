@@ -277,6 +277,20 @@ final class NotificationRoutesStoreTests: XCTestCase {
         XCTAssertTrue(unknown, "phoneCount = \(store.phoneCount), want unknown")
     }
 
+    /// An answer without `linked_phones` (the hub's count failed) is
+    /// unknown, never zero.
+    @MainActor
+    func testAbsentLinkedPhonesIsUnknown() async throws {
+        let transport = NotificationsTowerTransport(linkedPhones: nil)
+        let store = NotificationRoutesStore(read: { throw CancellationError() }, log: { _ in })
+        store.start(dbPool: try XCTUnwrap(pool), tower: transport.client())
+        defer { store.stop() }
+
+        let unknown = await settles { store.phoneCount == .unknown }
+        XCTAssertTrue(unknown, "phoneCount = \(store.phoneCount), want unknown")
+        XCTAssertGreaterThanOrEqual(transport.getCalls, 1)
+    }
+
     /// A changed count tells the watchers; the same count again does not.
     func testPhoneCountChangesYieldOnChangeOnly() async {
         let store = NotificationRoutesStore(read: { (.defaults, [:]) }, log: { _ in })
@@ -307,10 +321,10 @@ private final class NotificationsTowerTransport: TowerTransport, @unchecked Send
     }
 
     private let state = OSAllocatedUnfairLock(initialState: State())
-    private let linkedPhones: Int
+    private let linkedPhones: Int?
     private let refuseGet: Bool
 
-    init(linkedPhones: Int = 0, refuseGet: Bool = false) {
+    init(linkedPhones: Int? = 0, refuseGet: Bool = false) {
         self.linkedPhones = linkedPhones
         self.refuseGet = refuseGet
     }

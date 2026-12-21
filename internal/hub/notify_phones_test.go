@@ -35,8 +35,8 @@ func TestPhoneCounter_SetByHub(t *testing.T) {
 		o.PhoneCounter, o.PhoneScope = counter, scope
 		r.start(o)
 		r.waitState(StateRunning, "")
-		if n := counter.Count(); n != 2 {
-			t.Fatalf("Count() = %d while the hub runs, want 2", n)
+		if n, ok := counter.Count(); n != 2 || !ok {
+			t.Fatalf("Count() = %d, %v while the hub runs, want 2, true", n, ok)
 		}
 		if scope.LimitedToAgents() {
 			t.Fatal("no policy: the phone is not limited to agent alerts")
@@ -44,8 +44,8 @@ func TestPhoneCounter_SetByHub(t *testing.T) {
 		if err := r.stop(); err != nil {
 			t.Fatal(err)
 		}
-		if n := counter.Count(); n != 0 {
-			t.Fatalf("Count() = %d after the stop, want 0", n)
+		if n, ok := counter.Count(); n != 0 || !ok {
+			t.Fatalf("Count() = %d, %v after the stop, want 0, true", n, ok)
 		}
 	})
 }
@@ -119,7 +119,7 @@ func TestPhoneScope_FollowsMobileSyncAndRepublishes(t *testing.T) {
 			t.Fatal("workbench_only: the scope is not set")
 		}
 		st := published()
-		if !st.PhoneLimitedToAgents || st.LinkedPhones != 1 {
+		if !st.PhoneLimitedToAgents || st.LinkedPhones == nil || *st.LinkedPhones != 1 {
 			t.Fatalf("workbench_only: notifications.get %+v", summary(st))
 		}
 
@@ -130,15 +130,15 @@ func TestPhoneScope_FollowsMobileSyncAndRepublishes(t *testing.T) {
 		})
 		r.waitState(StateRunning, "")
 		st = published()
-		if st.PhoneLimitedToAgents || st.LinkedPhones != 1 {
+		if st.PhoneLimitedToAgents || st.LinkedPhones == nil || *st.LinkedPhones != 1 {
 			t.Fatalf("allowed: notifications.get %+v", summary(st))
 		}
 
 		if err := r.stop(); err != nil {
 			t.Fatal(err)
 		}
-		if scope.LimitedToAgents() || counter.Count() != 0 {
-			t.Fatalf("a stopped hub leaves scope %v, count %d", scope.LimitedToAgents(), counter.Count())
+		if n, ok := counter.Count(); scope.LimitedToAgents() || n != 0 || !ok {
+			t.Fatalf("a stopped hub leaves scope %v, count %d, %v", scope.LimitedToAgents(), n, ok)
 		}
 	})
 }

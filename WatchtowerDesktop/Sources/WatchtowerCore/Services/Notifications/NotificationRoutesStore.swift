@@ -278,11 +278,12 @@ package final class NotificationRoutesStore: NotificationRouting {
         state.withLock { $0.overlay ?? ($0.settings, $0.routes) }
     }
 
-    /// Counts the linked phones through `notifications.get`; a failed read
+    /// Counts the linked phones through `notifications.get`; a failed read,
+    /// or an answer without `linked_phones` (the hub could not count them),
     /// makes the count unknown, never zero.
     private func readLinkedPhones(_ tower: TowerClient) async {
         let answer: NotificationsState? = await tower.readAside(.notificationsGet, params: NotificationsGetRequest())
-        setPhoneCount(answer.map { .known($0.linkedPhones) } ?? .unknown)
+        setPhoneCount(answer?.linkedPhones.map(PhoneCount.known) ?? .unknown)
     }
 
     /// Sets the count and tells the watchers when it changed.

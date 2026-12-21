@@ -123,7 +123,9 @@ write wins; both screens follow the watch.
 
 **`linked_phones` and `phone_limited_to_agents`** come from the hub (plan deviation 4, 8): the tower process has no
 phone table, so the hub sets `PhoneCounter` (the sidecar's linked devices) and `PhoneScope` (`true` under MobileSync
-`workbench_only`) while it runs; a stopped hub reads 0 and `false`. The Mac uses the count for a caption only.
+`workbench_only`) while it runs; a stopped hub reads 0 and `false`. A count that fails is unknown, not 0:
+`PhoneCounter.Count()` returns `(n, ok)` and `notifications.get` then leaves `linked_phones` out (the Mac reads that
+as `PhoneCount.unknown`). The Mac uses the count for a caption only.
 
 ## The hub (phone side)
 

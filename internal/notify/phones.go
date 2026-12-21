@@ -22,22 +22,23 @@ func (p *PhoneCounter) Set(fn func() (int, error)) {
 	p.fn.Store(&fn)
 }
 
-// Count returns the number of linked phones: 0 when no count is set or it
+// Count returns the number of linked phones and whether it is known: 0 and
+// true when no count is set (the hub is off), 0 and false when the count
 // fails. A failure is logged once per run of failures.
-func (p *PhoneCounter) Count() int {
+func (p *PhoneCounter) Count() (n int, ok bool) {
 	fn := p.fn.Load()
 	if fn == nil {
-		return 0
+		return 0, true
 	}
 	n, err := (*fn)()
 	if err != nil {
 		if !p.failing.Swap(true) {
 			log.Printf("notify: counting the linked phones failed: %v", err)
 		}
-		return 0
+		return 0, false
 	}
 	p.failing.Store(false)
-	return n
+	return n, true
 }
 
 // PhoneScope says whether the phone gets only kinds of category agents

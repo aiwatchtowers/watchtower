@@ -216,6 +216,10 @@ final class NotificationsViewModelTests: XCTestCase {
         XCTAssertEqual(one.phonesCaption, "1 iPhone linked")
         let (two, _) = await model(NotificationsShotFixtures.state(linkedPhones: 2))
         XCTAssertEqual(two.phonesCaption, "2 iPhones linked")
+        // The hub could not count them: neither "none" nor a number.
+        let (unknown, _) = await model(NotificationsShotFixtures.state(linkedPhones: nil))
+        XCTAssertNil(unknown.linkedPhones)
+        XCTAssertNil(unknown.phonesCaption)
     }
 
     /// The routes store's count wins over the answer's (fresher while the

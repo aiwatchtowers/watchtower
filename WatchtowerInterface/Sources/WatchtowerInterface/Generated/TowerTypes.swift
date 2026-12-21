@@ -2391,14 +2391,14 @@ public struct NotificationsState: Codable, Hashable, Sendable {
     public var categories: [NotificationCategory]
     public var kinds: [NotificationKindState]
     public var settings: NotificationSettings
-    public var linkedPhones: Int
+    public var linkedPhones: Int?
     public var phoneLimitedToAgents: Bool
 
     public init(
         categories: [NotificationCategory],
         kinds: [NotificationKindState],
         settings: NotificationSettings,
-        linkedPhones: Int,
+        linkedPhones: Int? = nil,
         phoneLimitedToAgents: Bool
     ) {
         self.categories = categories
@@ -2421,7 +2421,7 @@ public struct NotificationsState: Codable, Hashable, Sendable {
         self.categories = try container.decodeIfPresent([NotificationCategory].self, forKey: .categories) ?? []
         self.kinds = try container.decodeIfPresent([NotificationKindState].self, forKey: .kinds) ?? []
         self.settings = try container.decode(NotificationSettings.self, forKey: .settings)
-        self.linkedPhones = try container.decode(Int.self, forKey: .linkedPhones)
+        self.linkedPhones = try container.decodeIfPresent(Int.self, forKey: .linkedPhones)
         self.phoneLimitedToAgents = try container.decode(Bool.self, forKey: .phoneLimitedToAgents)
     }
 }

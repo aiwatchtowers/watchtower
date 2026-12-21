@@ -14,8 +14,8 @@ type NotificationsState struct {
 	Kinds      []NotificationKindState `json:"kinds"`
 	Settings   NotificationSettings    `json:"settings"`
 	// LinkedPhones is the number of phones linked to the hub; 0 when the hub
-	// is off.
-	LinkedPhones int `json:"linked_phones"`
+	// is off, absent when the hub could not count them.
+	LinkedPhones *int `json:"linked_phones,omitempty"`
 	// PhoneLimitedToAgents is true while MobileSync is workbench_only: the
 	// phone gets only kinds of category agents. False when the hub is off.
 	PhoneLimitedToAgents bool `json:"phone_limited_to_agents"`

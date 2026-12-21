@@ -22,9 +22,9 @@ type Deps struct {
 	// executor's wake, the hub's Background); a missing one answers
 	// unsupported for the verbs that need it.
 	Act inboxfeed.ActDeps
-	// LinkedPhones counts the phones linked to the hub (notifications.get);
-	// nil means 0.
-	LinkedPhones func() int
+	// LinkedPhones counts the phones linked to the hub (notifications.get)
+	// and says whether the count is known; nil means a known 0.
+	LinkedPhones func() (int, bool)
 	// PhoneLimitedToAgents reports whether the hub gives the phone only
 	// agent kinds (MobileSync workbench_only); nil means false.
 	PhoneLimitedToAgents func() bool

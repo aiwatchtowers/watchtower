@@ -63,7 +63,7 @@ func (f *commandsFixture) changes() [][]string {
 	return slices.Clone(f.changed)
 }
 
-func newCommandsFixture(t *testing.T, linkedPhones func() int, limited func() bool) *commandsFixture {
+func newCommandsFixture(t *testing.T, linkedPhones func() (int, bool), limited func() bool) *commandsFixture {
 	t.Helper()
 	d := openStore(t)
 	// The daemon's pool: a handler that used the DB inside its own
@@ -135,7 +135,7 @@ func routeParams(id, kind, device string, on bool) api.NotificationsSetRouteRequ
 
 func TestGet_ReturnsCatalogEffectiveRoutesSettingsAndPhones(t *testing.T) {
 	t.Parallel()
-	f := newCommandsFixture(t, func() int { return 2 }, nil)
+	f := newCommandsFixture(t, func() (int, bool) { return 2, true }, nil)
 	require.NoError(t, SetRoute(context.Background(), f.d, "briefing.decision", DevicePhone, true, storeNow))
 
 	// Reads are open: a phone without grants reads.
@@ -154,12 +154,37 @@ func TestGet_ReturnsCatalogEffectiveRoutesSettingsAndPhones(t *testing.T) {
 	assert.True(t, kindState(t, st, "meeting.still_recording").LockedMac)
 	assert.True(t, kindState(t, st, "agent.ask").HubNative)
 
-	assert.Equal(t, 2, st.LinkedPhones)
+	require.NotNil(t, st.LinkedPhones)
+	assert.Equal(t, 2, *st.LinkedPhones)
 	assert.False(t, st.PhoneLimitedToAgents)
 	assert.Equal(t, api.NotificationSettings{QuietStartMin: 1320, QuietEndMin: 480, PhoneMode: "away", ReminderMinutes: 5}, st.Settings)
 
-	// No count wired: 0.
-	assert.Zero(t, readState(t, newCommandsFixture(t, nil, nil), macSocket).LinkedPhones)
+	// No count wired: a known 0.
+	none := readState(t, newCommandsFixture(t, nil, nil), macSocket).LinkedPhones
+	require.NotNil(t, none)
+	assert.Zero(t, *none)
+}
+
+// TestGet_FailedPhoneCountOmitsLinkedPhones: a count that failed is not a
+// 0 — the reply leaves linked_phones out, so the screens say the count is
+// unknown; the writes' state carries the same.
+func TestGet_FailedPhoneCountOmitsLinkedPhones(t *testing.T) {
+	t.Parallel()
+	var p PhoneCounter
+	p.Set(func() (int, error) { return 0, errors.New("sidecar gone") })
+	f := newCommandsFixture(t, p.Count, nil)
+
+	resp := f.call(t, macSocket, "notifications.get", api.NotificationsGetRequest{})
+	require.Equal(t, api.StatusOK, resp.Status, resp.Refusal)
+	var raw map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(resp.Result, &raw))
+	assert.NotContains(t, raw, "linked_phones")
+	assert.Contains(t, raw, "phone_limited_to_agents")
+
+	p.Set(func() (int, error) { return 0, nil })
+	zero := readState(t, f, macSocket).LinkedPhones
+	require.NotNil(t, zero, "a working count of 0 is sent")
+	assert.Zero(t, *zero)
 }
 
 func TestGet_PhoneLimitedToAgentsUnderWorkbenchOnly(t *testing.T) {
@@ -398,16 +423,17 @@ func TestEmit_EmptyKeyIsErrEmptyKey(t *testing.T) {
 	assert.True(t, errors.Is(err, ErrEmptyKey), "%v", err)
 }
 
-func TestPhoneCounter_UnsetOrFailingCountsZero(t *testing.T) {
+func TestPhoneCounter_UnsetCountsZeroFailingIsUnknown(t *testing.T) {
 	t.Parallel()
 	var p PhoneCounter
-	assert.Zero(t, p.Count(), "unset")
+	count := func() []any { n, ok := p.Count(); return []any{n, ok} }
+	assert.Equal(t, []any{0, true}, count(), "unset: a known 0")
 	p.Set(func() (int, error) { return 3, nil })
-	assert.Equal(t, 3, p.Count())
+	assert.Equal(t, []any{3, true}, count())
 	p.Set(func() (int, error) { return 3, errors.New("sidecar gone") })
-	assert.Zero(t, p.Count(), "a failing count reads 0")
+	assert.Equal(t, []any{0, false}, count(), "a failing count is unknown")
 	p.Set(nil)
-	assert.Zero(t, p.Count(), "cleared")
+	assert.Equal(t, []any{0, true}, count(), "cleared")
 }
 
 // TestCommands_SocketCallerMustBeTheDesktop: over the socket only the signed

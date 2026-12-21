@@ -53,16 +53,17 @@ const (
 
 // commands are the handlers' call-time dependencies.
 type commands struct {
-	linkedPhones    func() int
+	linkedPhones    func() (int, bool)
 	limitedToAgents func() bool
 }
 
 // RegisterCommands registers notifications.get, notifications.watch, the
 // settings writes and notifications.emit. linkedPhones counts the phones
-// linked to the hub and limited reports whether the phone gets only agent
-// kinds (MobileSync workbench_only); both are read at each call, and nil reads
-// as 0 and false (the hub is off).
-func RegisterCommands(r *tower.Registry, linkedPhones func() int, limited func() bool) {
+// linked to the hub (and says whether the count is known) and limited reports
+// whether the phone gets only agent kinds (MobileSync workbench_only); both
+// are read at each call, and nil reads as a known 0 and false (the hub is
+// off).
+func RegisterCommands(r *tower.Registry, linkedPhones func() (int, bool), limited func() bool) {
 	c := commands{linkedPhones: linkedPhones, limitedToAgents: limited}
 	tower.Register(r, "notifications.get", c.get, tower.Spec{Read: true, ChangeTables: ChangeTables})
 	tower.Register(r, "notifications.watch", func(context.Context, *tower.Ctx, api.WatchRequest) (api.WatchResponse, error) {
@@ -77,7 +78,8 @@ func RegisterCommands(r *tower.Registry, linkedPhones func() int, limited func()
 }
 
 // State reads the catalog with every kind's effective route and the settings.
-func State(ctx context.Context, q db.Querier, linkedPhones int, limitedToAgents bool) (api.NotificationsState, error) {
+// A nil linkedPhones (the count failed) leaves linked_phones out of the reply.
+func State(ctx context.Context, q db.Querier, linkedPhones *int, limitedToAgents bool) (api.NotificationsState, error) {
 	s, routes, err := Load(ctx, q)
 	if err != nil {
 		return api.NotificationsState{}, err
@@ -115,15 +117,22 @@ func State(ctx context.Context, q db.Querier, linkedPhones int, limitedToAgents 
 	return st, nil
 }
 
-func (c commands) phones() (int, bool) {
-	n, limited := 0, false
+// phones is the phone facts for a reply: the linked phones (nil when the
+// count failed) and the agents-only scope.
+func (c commands) phones() (*int, bool) {
+	n, ok := 0, true
 	if c.linkedPhones != nil {
-		n = c.linkedPhones()
+		n, ok = c.linkedPhones()
 	}
+	var count *int
+	if ok {
+		count = &n
+	}
+	limited := false
 	if c.limitedToAgents != nil {
 		limited = c.limitedToAgents()
 	}
-	return n, limited
+	return count, limited
 }
 
 func (c commands) state(ctx context.Context, q db.Querier) (api.NotificationsState, error) {

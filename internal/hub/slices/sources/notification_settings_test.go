@@ -18,7 +18,7 @@ import (
 func notifyTower(t *testing.T, limited bool) *tower.Tower {
 	t.Helper()
 	var r tower.Registry
-	notifyrules.RegisterCommands(&r, func() int { return 2 }, func() bool { return limited })
+	notifyrules.RegisterCommands(&r, func() (int, bool) { return 2, true }, func() bool { return limited })
 	return tower.New(openDB(t), tower.Options{Registry: &r})
 }
 
@@ -41,8 +41,8 @@ func TestNotificationSettingsSource_OneRecordFromTower(t *testing.T) {
 	if len(st.Kinds) != 22 || len(st.Categories) != 6 {
 		t.Fatalf("%d kinds, %d categories; want 22 and 6", len(st.Kinds), len(st.Categories))
 	}
-	if st.LinkedPhones != 2 || !st.PhoneLimitedToAgents {
-		t.Fatalf("linked_phones %d, phone_limited_to_agents %v", st.LinkedPhones, st.PhoneLimitedToAgents)
+	if st.LinkedPhones == nil || *st.LinkedPhones != 2 || !st.PhoneLimitedToAgents {
+		t.Fatalf("linked_phones %v, phone_limited_to_agents %v", st.LinkedPhones, st.PhoneLimitedToAgents)
 	}
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(items[0].Payload, &raw); err != nil {

@@ -42,7 +42,7 @@ enum NotificationsShotFixtures {
 
     /// The shipped defaults: every kind on its default routes, the default
     /// settings, `linkedPhones` iPhones.
-    nonisolated static func state(linkedPhones: Int = 2, phoneLimitedToAgents: Bool = false) -> NotificationsState {
+    nonisolated static func state(linkedPhones: Int? = 2, phoneLimitedToAgents: Bool = false) -> NotificationsState {
         NotificationsState(
             categories: NotificationKindCategory.allCases.map { NotificationCategory(id: $0.rawValue, title: $0.title) },
             kinds: NotificationKind.allCases.map { kind in
