@@ -29,7 +29,7 @@ var askLimits = []struct {
 	{limit: LimitRelease, re: regexp.MustCompile(`(?i)\b(cut|publish|ship|create|make|draft|do|prepare)\s+(a\s+|the\s+|new\s+|a\s+new\s+)?release\b|\bgh\s+release\b|\brelease\s+v?\d+\.\d+`)},
 	{limit: LimitRelease, re: regexp.MustCompile(`(?i)(выпуст|сделать|сделай|опубликов)\p{L}*\s+(\p{L}+\s+)?релиз`)},
 	{limit: LimitTag, re: regexp.MustCompile(`(?i)\bgit\s+tag\b|\bpush\s+(the\s+)?tags?\b|\b(create|cut)\s+(a\s+|the\s+|new\s+)?(git\s+|release\s+|version\s+)?tag\b|\btag\s+v\d+(\.\d+)*`)},
-	{limit: LimitTestFlight, re: regexp.MustCompile(`(?i)\btest\s?flight\b|\bapp\s?store\s+connect\b|\bmobile-appstore\b`)},
+	{limit: LimitTestFlight, re: regexp.MustCompile(`(?i)\btest\s?flight\b|\bapp\s?store\s+connect\b|\bmobile-appstore\b|\b(upload|submit|send|ship|publish)\b[^.\n]*\bapp\s?store\b`)},
 	// A message other people see: Slack, mail, a PR or issue comment.
 	{limit: LimitOutward, re: regexp.MustCompile(`(?i)\b(send|post|reply|message|ping|dm|notify|announce)\b[^.\n]*?\b(slack|e-?mail|mail|channel)\b`)},
 	{limit: LimitOutward, re: regexp.MustCompile(`(?i)\bsend_slack_message\b|\bgh\s+(pr|issue)\s+(comment|review)\b`)},

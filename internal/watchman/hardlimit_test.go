@@ -278,6 +278,7 @@ func TestParkedBy(t *testing.T) {
 		{"iTMSTransporter", bash("iTMSTransporter -m upload"), LimitTestFlight},
 		{"fastlane pilot", bash("fastlane pilot upload"), LimitTestFlight},
 		{"make testflight", bash("make mobile-testflight"), LimitTestFlight},
+		{"make shots into an appstore folder", bash("make mobile-shots SHOTS_DIR=build/appstore-screens"), ""},
 		{"make appstore", bash("make mobile-appstore VERSION=1.2.3"), LimitTestFlight},
 		{"make test", bash("make test"), ""},
 		{"pr merge flag value", bash("gh pr merge --body 5 12"), LimitMainRef},

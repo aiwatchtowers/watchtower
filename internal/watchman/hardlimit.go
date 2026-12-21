@@ -1060,7 +1060,7 @@ func matchTestFlight(r PermissionAsk) bool {
 		case "make":
 			return slices.ContainsFunc(c.w[1:], func(a string) bool {
 				a = strings.ToLower(a)
-				return strings.Contains(a, "testflight") || strings.Contains(a, "appstore") // mobile-appstore uploads too (ask #2814)
+				return strings.Contains(a, "testflight") || a == "mobile-appstore" // mobile-appstore uploads too (ask #2814)
 			})
 		}
 		return false
