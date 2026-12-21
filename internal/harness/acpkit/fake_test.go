@@ -107,6 +107,8 @@ type fakeAgent struct {
 	dropped  bool // mode is not offered any more
 	model    string
 	effort   string
+	sessions int
+	usr1     chan os.Signal
 }
 
 func (a *fakeAgent) has(what string) bool {
@@ -147,9 +149,15 @@ type inbound struct {
 	ID     json.RawMessage `json:"id"`
 	Method string          `json:"method"`
 	Params struct {
-		ConfigID string `json:"configId"`
-		Value    string `json:"value"`
+		ConfigID  string `json:"configId"`
+		Value     string `json:"value"`
+		SessionID string `json:"sessionId"`
+		Prompt    []struct {
+			Text string `json:"text"`
+		} `json:"prompt"`
 	} `json:"params"`
+
+	line string
 }
 
 func (a *fakeAgent) receive() inbound {
@@ -162,7 +170,44 @@ func (a *fakeAgent) receive() inbound {
 	if err := json.Unmarshal([]byte(line), &m); err != nil {
 		panic(err)
 	}
+	m.line = line
 	return m
+}
+
+// play does what the prompt says, a line each: an update to send, or one of
+// the words below. After "answer" and "error" the turn is over.
+func (a *fakeAgent) play(m inbound) {
+	for step := range strings.SplitSeq(m.Params.Prompt[0].Text, "\n") {
+		word, rest, _ := strings.Cut(step, " ")
+		switch word {
+		case "answer":
+			a.send(`{"jsonrpc":"2.0","id":%s,"result":%s}`, m.ID, rest)
+		case "error":
+			a.send(`{"jsonrpc":"2.0","id":%s,"error":%s}`, m.ID, rest)
+		case "raw":
+			a.send("%s", rest)
+		case "await": // a line of the host with rest in it
+			for !strings.Contains(a.receive().line, rest) {
+			}
+		case "exit":
+			code, _ := strconv.Atoi(rest)
+			os.Exit(code)
+		case "outlive":
+			outlive()
+		case "signal": // waits for SIGUSR1, with stdin unread
+			<-a.usr1
+		case "forever": // the update rest
+			for {
+				a.update(m.Params.SessionID, rest)
+			}
+		default:
+			a.update(m.Params.SessionID, step)
+		}
+	}
+}
+
+func (a *fakeAgent) update(session, update string) {
+	a.send(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":%q,"update":%s}}`, session, update)
 }
 
 func (a *fakeAgent) options() string {
@@ -186,7 +231,8 @@ func (a *fakeAgent) options() string {
 
 // runAgent serves scenario, a "+" list of oddities, until its stdin ends.
 func runAgent(scenario string) {
-	a := &fakeAgent{scenario: scenario, in: bufio.NewReader(os.Stdin), fifo: report(), mode: "build", model: "small", effort: "low"}
+	a := &fakeAgent{scenario: scenario, in: bufio.NewReader(os.Stdin), fifo: report(), mode: "build", model: "small", effort: "low", usr1: make(chan os.Signal, 1)}
+	signal.Notify(a.usr1, syscall.SIGUSR1)
 	fmt.Fprintf(a.fifo, "agent %d\n", os.Getpid())
 	if a.has("child") {
 		spawnGrandchild(false)
@@ -195,12 +241,19 @@ func runAgent(scenario string) {
 		spawnGrandchild(true)
 	}
 	for {
+		if a.has("hasty") && a.sessions > 0 { // answers a prompt it does not read
+			_, _ = a.in.Peek(1)
+			a.send(`{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}`)
+			outlive()
+		}
 		m := a.receive()
 		switch m.Method {
 		case "initialize":
 			a.initialize(m)
 		case "session/new":
 			a.newSession(m)
+		case "session/prompt":
+			a.play(m)
 		case "session/set_config_option":
 			for name, options := range map[string]string{"noanswer": `{}`, "nulloptions": `{"configOptions":null}`, "nooptions": `{"configOptions":[]}`} {
 				if a.has(name) {
@@ -256,8 +309,8 @@ func (a *fakeAgent) initialize(m inbound) {
 		os.Stdout.Close()
 		outlive()
 	default:
-		a.send(`{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentCapabilities":{"mcpCapabilities":{"http":%t}}}}`,
-			m.ID, !a.has("nohttp"))
+		a.send(`{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentCapabilities":{"mcpCapabilities":{"http":%t},"promptCapabilities":{"image":%t,"embeddedContext":%t}}}}`,
+			m.ID, !a.has("nohttp"), !a.has("noimage"), !a.has("nofiles"))
 	}
 	if a.has("deaf") {
 		outlive()
@@ -272,17 +325,10 @@ func (a *fakeAgent) newSession(m inbound) {
 	case a.has("hangsup"):
 		os.Stdout.Close()
 		outlive()
-	case a.has("flood"):
-		a.send(`{"jsonrpc":"2.0","method":"session/update","params":{}}`)
-		a.receive()  // the test says that the update is with its handler
-		more := 1025 // the SDK's queue and one: nothing comes after the drop
-		if a.has("talkative") {
-			more = burst
+	case a.has("talkative"): // to the SDK, which reads it at once
+		for {
+			a.send(`{"jsonrpc":"2.0","method":"$/cancel_request","params":{"requestId":"x"}}`)
 		}
-		for range more {
-			a.send(`{"jsonrpc":"2.0","method":"session/update","params":{}}`)
-		}
-		return
 	case a.has("lastanswer"), a.has("lasterror"):
 		answer := `"result":{"sessionId":"s"}`
 		if a.has("lasterror") {
@@ -331,7 +377,11 @@ func (a *fakeAgent) newSession(m inbound) {
 			a.send(`{"jsonrpc":"2.0","method":"_vendor/news","params":{}}`)
 		}
 	}
-	a.send(`{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"s","configOptions":%s}}`, m.ID, a.options())
+	id := "s"
+	if a.sessions++; a.sessions > 1 {
+		id += strconv.Itoa(a.sessions)
+	}
+	a.send(`{"jsonrpc":"2.0","id":%s,"result":{"sessionId":%q,"configOptions":%s}}`, m.ID, id, a.options())
 }
 
 // watch is the test's end of the FIFO.

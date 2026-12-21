@@ -3,7 +3,6 @@ package acpkit
 import (
 	"bufio"
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
@@ -374,108 +373,74 @@ func TestACPKitRefusesClientRequests(t *testing.T) {
 	}
 }
 
-// An update waits for a free slot, and the kill ends the wait.
-func TestACPKitUpdatesAreHeldBack(t *testing.T) {
-	c := &Conn{slots: make(chan struct{}, 1), kill: make(chan struct{})}
-	c.slots <- struct{}{}
-	close(c.kill)
-	r, w := io.Pipe()
-	passed := make(chan []byte, 1)
-	go func() {
-		b, _ := io.ReadAll(r)
-		passed <- b
-	}()
-	if c.forward(w, message{Method: "session/update"}, []byte("{}\n")) {
-		t.Error("forward went on after the kill")
-	}
-	_ = w.Close()
-	if b := <-passed; len(b) != 0 {
-		t.Errorf("%q passed with every slot taken", b)
-	}
-}
-
-// More updates than the SDK queues slow the agent down: while the first one
-// is held every slot fills and the connection stays, and then all of them
-// come, in order.
+// Far more notifications than the SDK queues, and it never gets one of them:
+// the connection stays.
 func TestACPKitUpdateBurst(t *testing.T) {
-	w := newWatch(t)
-	s := w.spec("burst")
-	c := newConn(s)
-	var got []int
-	c.onUpdate = func(params json.RawMessage) {
-		var p struct {
-			N int `json:"n"`
+	alone := newConn(Spec{})
+	_, alone.toSDK = io.Pipe() // nobody reads: a write would block for good
+	for _, method := range []string{"session/update", "_vendor/news"} {
+		if !alone.forward(message{Method: method, Params: []byte(`{}`)}, []byte("{}\n")) {
+			t.Errorf("%s ended the connection", method)
 		}
-		if err := json.Unmarshal(params, &p); err != nil {
-			t.Error(err)
-		}
-		if p.N == 0 {
-			for len(c.slots) < cap(c.slots) { // the pump is about to wait
-				select {
-				case <-c.rpc.Done():
-					t.Error("the SDK gave the connection up")
-					return
-				default:
-					runtime.Gosched()
-				}
-			}
-		}
-		got = append(got, p.N)
 	}
-	if err := c.run(t.Context(), s); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = c.Close() })
+	c := start(t, newWatch(t), "burst")
 	if _, err := c.NewSession(t.Context(), "/", nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	for i, n := range got {
-		if i != n {
-			t.Fatalf("update %d came as number %d", n, i)
-		}
+	if n := c.Ignored(); n != burst {
+		t.Errorf("%d updates of no turn, want %d", n, burst)
 	}
-	if len(got) != burst {
-		t.Errorf("%d updates, want %d", len(got), burst)
+	if _, err := c.NewSession(t.Context(), "/", nil, nil); err != nil {
+		t.Errorf("the connection is gone: %v", err)
 	}
 }
 
-// The agent's last answer counts although it exits right behind it. The
-// update before the answer is held until the agent is gone, so the SDK
-// always reports the lost connection and never the answer.
+// The agent's last answer counts although it exits right behind it.
 func TestACPKitAnswerThenExit(t *testing.T) {
-	newSession := func(t *testing.T, scenario string) error {
-		w := newWatch(t)
-		s := w.spec(scenario)
-		c := newConn(s)
-		returned := make(chan struct{})
-		c.onUpdate = func(json.RawMessage) { <-returned }
-		if err := c.run(t.Context(), s); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = c.Close() })
-		_, err := c.NewSession(t.Context(), "/", nil, nil)
-		close(returned)
-		_ = c.Close()
-		w.gone()
-		return err
+	for scenario, fails := range map[string]bool{"lastanswer": false, "lasterror": true, "lasterror+respelled": true} {
+		t.Run(scenario, func(t *testing.T) {
+			w := newWatch(t)
+			c := start(t, w, scenario)
+			_, err := c.NewSession(t.Context(), "/", nil, nil)
+			wantLastAnswer(t, err, fails)
+			<-c.done
+			w.gone()
+		})
 	}
-	t.Run("error", func(t *testing.T) {
-		var rpcErr *RPCError
-		if err := newSession(t, "lasterror"); !errors.As(err, &rpcErr) || rpcErr.Message != "database is locked" {
-			t.Errorf("error = %v, want the agent's own", err)
-		}
-	})
-	t.Run("respelled id", func(t *testing.T) {
-		var rpcErr *RPCError
-		if err := newSession(t, "lasterror+respelled"); !errors.As(err, &rpcErr) {
-			t.Errorf("error = %v, want the agent's own", err)
-		}
-	})
-	t.Run("result", func(t *testing.T) {
-		if err := newSession(t, "lastanswer"); err != nil {
-			t.Error(err)
-		}
-	})
+	// The same when the SDK reports the lost connection instead.
+	for answer, fails := range map[string]bool{
+		`{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s"}}`:                             false,
+		`{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"database is locked"}}`: true,
+		`{"jsonrpc":"2.0","id":2.0,"error":{"code":1,"message":"database is locked"}}`:    true,
+	} {
+		t.Run(answer, func(t *testing.T) {
+			w := newWatch(t)
+			c := start(t, w, "silentsession")
+			returned := make(chan error, 1)
+			go func() {
+				_, err := c.NewSession(t.Context(), "/", nil, nil)
+				returned <- err
+			}()
+			w.until("session/new")
+			m, err := parseMessage([]byte(answer))
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.answered(m)
+			_ = c.toSDK.Close()
+			wantLastAnswer(t, <-returned, fails)
+			<-c.done
+			w.gone()
+		})
+	}
+}
+
+func wantLastAnswer(t *testing.T, err error, fails bool) {
+	t.Helper()
+	var rpcErr *RPCError
+	if !fails && err != nil || fails && (!errors.As(err, &rpcErr) || rpcErr.Message != "database is locked") {
+		t.Errorf("error = %v, want the agent's own: %t", err, fails)
+	}
 }
 
 // 2.0 is the id 2, to the SDK and so to us.
@@ -504,30 +469,24 @@ func TestACPKitRespelledID(t *testing.T) {
 	}
 }
 
-// The SDK can drop the connection with the agent alive, silent or not. Slots
-// without a bound let its queue overflow here.
+// The SDK can drop the connection with the agent alive, silent or not. No
+// line of an agent gets it there any more, so the test hands it one over its
+// 10 MiB.
 func TestACPKitDroppedBySDK(t *testing.T) {
-	for _, scenario := range []string{"flood", "flood+talkative"} {
+	for _, scenario := range []string{"silentsession", "talkative"} {
 		t.Run(scenario, func(t *testing.T) {
 			w := newWatch(t)
-			s := w.spec(scenario)
-			c := newConn(s)
-			c.slots = make(chan struct{}, 2*burst)
-			returned := make(chan struct{})
-			var once sync.Once
-			c.onUpdate = func(json.RawMessage) {
-				once.Do(func() {
-					if _, err := c.stdin.WriteString("{}\n"); err != nil {
-						t.Error(err)
-					}
-				})
-				<-returned
+			c := start(t, w, scenario)
+			returned := make(chan error, 1)
+			go func() {
+				_, err := c.NewSession(t.Context(), "/", nil, nil)
+				returned <- err
+			}()
+			w.until("session/new")
+			if _, err := c.toSDK.Write(make([]byte, 11<<20)); err == nil {
+				t.Error("the SDK took the line")
 			}
-			if err := c.run(t.Context(), s); err != nil {
-				t.Fatal(err)
-			}
-			_, err := c.NewSession(t.Context(), "/", nil, nil)
-			close(returned)
+			err := <-returned
 			wantCategory(t, err, providers.Transport)
 			wantText(t, err, "broke off")
 			w.gone()
