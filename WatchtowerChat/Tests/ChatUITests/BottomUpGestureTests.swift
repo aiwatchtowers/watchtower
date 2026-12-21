@@ -89,7 +89,8 @@ final class BottomUpGestureTests: XCTestCase {
     func testAFollowingFeedGoesToTheNewRowOnceLetGo() throws {
         try gesture(4, .began)
         for _ in 0..<10 { try gesture(10, .changed); turn() }
-        while offset > 30 { try gesture(-10, .changed); turn() }
+        for _ in 0..<40 where offset > 30 { try gesture(-10, .changed); turn() }
+        XCTAssertLessThanOrEqual(offset, 30)
         XCTAssertGreaterThan(offset, 1)
         source.ids.append(101)
         turn(3)
@@ -99,14 +100,15 @@ final class BottomUpGestureTests: XCTestCase {
         XCTAssertEqual(offset, 0, accuracy: 1)
     }
 
-    /// Who scrolled away in the gesture stays there.
+    /// The row came while the feed still followed. Who scrolled away later in the same gesture stays there.
     func testAReaderWhoLeftTheEndInTheGestureIsNotTakenBack() throws {
-        try gesture(4, .began)
-        try gesture(10, .changed)
-        turn()
+        try gesture(-20, .began)
+        for _ in 0..<4 { try gesture(-30, .changed); turn() }
+        XCTAssertLessThan(offset, 0)
         source.ids.append(101)
-        turn()
-        for _ in 0..<10 { try gesture(80, .changed); turn() }
+        turn(3)
+        for _ in 0..<20 { try gesture(80, .changed); turn() }
+        XCTAssertGreaterThan(offset, 300)
         try gesture(0, .ended)
         turn(80)
         XCTAssertGreaterThan(offset, 300)

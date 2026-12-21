@@ -200,10 +200,10 @@ final class BottomUpPlace {
     }
     private var observer: NSObjectProtocol?
     private var liveObservers: [NSObjectProtocol] = []
-    /// When the trackpad gesture under way, or its momentum, last moved the feed; nil with none. A wheel without
-    /// gestures has no such time: each of its steps is over at once.
+    /// When the scroll under way (a trackpad gesture, its momentum, steps of a mouse wheel) last moved the feed; nil
+    /// with none.
     private var liveSince: TimeInterval?
-    /// A gesture silent for so long is taken for over: its end may never be told (the view left its window).
+    /// A gesture silent for so long is taken for over, should its end never be told.
     static let liveLasts: TimeInterval = 5
     var offset: CGFloat? { scroll?.contentView.bounds.origin.y }
     private var viewHeight: CGFloat { scroll?.contentView.bounds.height ?? 0 }
@@ -234,8 +234,8 @@ final class BottomUpPlace {
             })
         }
         on(NSScrollView.willStartLiveScrollNotification) { $0.liveSince = $0.clock() }
-        // A mouse wheel's steps are told by this one alone, with no start and no end.
-        on(NSScrollView.didLiveScrollNotification) { if $0.liveSince != nil { $0.liveSince = $0.clock() } }
+        // Alone it starts nothing, nor brings back a gesture taken for over: no end might follow.
+        on(NSScrollView.didLiveScrollNotification) { if $0.isScrolledByReader { $0.liveSince = $0.clock() } }
         on(NSScrollView.didEndLiveScrollNotification) { $0.liveSince = nil }
     }
 
@@ -374,7 +374,7 @@ final class BottomUpPlace {
     private func layOutAgainWhenStill() {
         let wait = isScrolledByReader ? 0.1 : relayouts.wait(at: clock())
         if wait > 0 {
-            if !isScrolledByReader { note(.held) }
+            if !isScrolledByReader, startIsPassed { note(.held) }
             DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in self?.layOutAgainWhenStill() }
             return
         }
@@ -412,7 +412,8 @@ final class BottomUpPlace {
 
     private func note(_ move: BottomUpSelfMoves.Move) {
         #if os(macOS)
-        // Rows that wrap anew while the window is dragged wider move the feed at every frame.
+        // Rows that wrap anew while the window is dragged wider move the feed at every frame. A pane's divider does it
+        // too and is reported: a width that changes by itself would look the same, and the line tells the width.
         if scroll?.inLiveResize == true { return }
         #endif
         guard let counts = selfMoves.made(move, at: clock()) else { return }
@@ -426,6 +427,9 @@ final class BottomUpPlace {
         frames.values.min { $0.minY < $1.minY }.map(layOutAgainSoon)
     }
 
+    /// Rows laid out before the content's start.
+    private var startIsPassed: Bool { frames.values.contains { $0.minY < -1 } }
+
     /// The lazy stack guesses rows it has never drawn, and a reader who comes back over taller ones runs out of room:
     /// the stack puts them before the content's start, and the newest rows cannot be reached. Laid out from the newest
     /// end on, every row has its true place: so go there and walk back until a row that was on screen is laid out, all
@@ -434,7 +438,7 @@ final class BottomUpPlace {
         // A pass still open would hold its own place on the way; a jump under way ends with this (`willJump`).
         if pass != nil { closePass() }
         guard !isJumping, let offset, scroll?.window != nil, viewHeight > 0,
-              frames.values.contains(where: { $0.minY < -1 }) else { return }
+              startIsPassed else { return }
         relayouts.made(at: clock())
         note(.relayout)
         let before = placeToFind(at: offset)
