@@ -267,7 +267,7 @@ func unregisterMCPWithClaudeCode() error {
 		for _, srv := range claudeMCPServers {
 			fmt.Printf("  claude mcp remove %s\n", srv.name)
 		}
-		return nil //nolint:nilerr // a missing claude CLI is reported, not a failure
+		return nil // a missing claude CLI is reported, not a failure
 	}
 	for _, srv := range claudeMCPServers {
 		out, err := exec.Command(claudeBin, "mcp", "remove", srv.name).CombinedOutput()
@@ -389,7 +389,7 @@ func registerMCPWithClaudeCode() error {
 		for _, srv := range claudeMCPServers {
 			fmt.Printf("  %s\n", claudeMCPAddLine(srv, bin))
 		}
-		return nil //nolint:nilerr // a missing claude CLI is reported, not a failure
+		return nil // a missing claude CLI is reported, not a failure
 	}
 	for _, srv := range claudeMCPServers {
 		if err := registerOneMCPServer(claudeBin, bin, srv); err != nil {
