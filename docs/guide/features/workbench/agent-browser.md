@@ -67,7 +67,9 @@ The switches: in the workbench's header, the ⋯ menu, **Project Setup…**, gro
 - **The agent waits.** You have the wheel, or a sign-in is open. Press **Give back to agent** or **Done**.
 - **"The page did not open: …".** The panel names the reason. Open the address again, or **Stop** and ask anew.
 - **The panel says "The page crashed twice in a minute, so the browser was closed."** The grant ended with it. The agent has to ask for the sites again.
+- **Chrome cookies were not imported.** If macOS blocked it, turn on Watchtower in System Settings → Privacy & Security → Full Disk Access, then grant again.
 - **A site shows a login page after a cookie import.** Some sites refuse copied cookies. Sign in in the panel.
+- **A passkey does not work.** Pick another way to sign in, or sign in in Chrome and grant with its cookies.
 - **A site says the browser is not supported, or refuses the sign-in.** Some sites turn away browsers built into an app. Watchtower does not work around that. Use your own browser for such a site.
 - **A site wants a name and password in a browser window of its own (HTTP login).** The panel cannot show that window, so the site answers that you are not authorized.
 - **A site on another port does not open.** Only the usual web ports work, so an address such as `example.com:8443` is blocked.
