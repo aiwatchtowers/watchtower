@@ -435,6 +435,76 @@ func TestNativeWriteGoesToTheCheckedAddress(t *testing.T) {
 	}
 }
 
+// The real Codex route: a /clear registers thread-b once the route has
+// dialled (after the last look) and before turn/start is written; the turn
+// still goes to thread-a, the conversation that was checked.
+func TestNativeCodexWritesTheCheckedThread(t *testing.T) {
+	var h *nativeHost
+	f := newCodex(t, func(p *codexPeer) {
+		p.read() // initialize: Send is past every look
+		h.register("thread-b")
+		p.send(codexInitOK)
+		p.read() // initialized
+		p.read() // turn/start
+		p.send(codexTurnOK)
+	})
+	h = &nativeHost{
+		routes: &routeLog{},
+		clock:  &fakeClock{now: time.Date(2026, 1, 1, 9, 0, 0, 0, time.UTC)},
+		timers: &timerLog{asked: make(chan fakeTimer, 64)},
+	}
+	realRoute := func(string, func() (RegisterRouteMsg, bool), <-chan struct{}) lineRoute { return f.route }
+	h.stubSession = newStub(t, Options{newRoute: realRoute, Now: h.clock.Now, after: h.timers.after}, "codex", nativeScript)
+	h.started()
+	h.register("thread-a")
+
+	wantOutcome(t, h.deliver(h.hub(), h.nreq("for a"), nil), OutcomeSubmitted, "")
+	<-f.peer.gone
+	if got := f.peer.methods(); got != "initialize initialized turn/start" {
+		t.Fatalf("client sent %q", got)
+	}
+	params, _ := f.peer.got[2]["params"].(map[string]any)
+	if got := params["threadId"]; got != "thread-a" {
+		t.Fatalf("turn/start threadId = %v, want thread-a", got)
+	}
+	if a, _ := h.sess.routeAddress(); a.Conversation != "thread-b" {
+		t.Fatalf("registered %q, want thread-b", a.Conversation)
+	}
+	wantBytes(t, h.written(), nil, "the PTY")
+}
+
+// A registration flip A -> B -> A: the address chosen for A's line is
+// refused unless it is A's, even when the live registration is A again.
+func TestStillForRefusesAnotherConversationsAddress(t *testing.T) {
+	a := RegisterRouteMsg{Socket: "/tmp/acme/c.sock", Conversation: "thread-a"}
+	b := a
+	b.Conversation = "thread-b"
+	s := &session{}
+	s.native.addr = &a
+	if out, ok := s.stillFor(b, "thread-a"); ok || out.Outcome != OutcomeHeld || out.Reason != TypedCheckFailed {
+		t.Fatalf("stillFor(B's address) = %+v, %v, want held/check_failed", out, ok)
+	}
+	if _, ok := s.stillFor(a, "thread-a"); !ok {
+		t.Fatal("stillFor(A's address) refused")
+	}
+}
+
+// The flip during the re-check ends on A: the line goes to A, which was
+// chosen with the check of its conversation.
+func TestNativeFlipBackDuringTheRecheckSendsToTheChecked(t *testing.T) {
+	h := newNative(t, "codex")
+	h.register("thread-a")
+	flip := func(context.Context) DeliverCheckReplyMsg {
+		h.register("thread-b")
+		h.register("thread-a")
+		return okCheck(context.Background())
+	}
+	wantOutcome(t, h.deliver(h.hub(), h.nreq("for a"), flip), OutcomeSubmitted, "")
+	if got := h.route().conversations(); !slices.Equal(got, []string{"thread-a"}) {
+		t.Fatalf("the line went to %q, want thread-a", got)
+	}
+}
+
 // A run reaped between current() and the last look is no_session, not a
 // hold that would be tried again (the address is gone with the run).
 func TestStillForEndedRunIsNoSession(t *testing.T) {

@@ -224,23 +224,24 @@ func refuseRoute(c *conn, code string) {
 }
 
 // channelFor reports whether a line of conversation may take the run's own
-// channel (registered for that conversation, not switched off for good), and
-// whether it waits for the late confirmation of an earlier line.
-func (s *session) channelFor(conversation string) (usable, unconfirmed bool) {
+// channel (registered for that conversation, not switched off for good),
+// whether it waits for the late confirmation of an earlier line, and the
+// address it was registered at, read in the same look.
+func (s *session) channelFor(conversation string) (usable, unconfirmed bool, addr RegisterRouteMsg) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	n := &s.native
 	if n.route == nil || n.addr == nil || conversation == "" || n.addr.Conversation != conversation ||
 		s.exited || s.reaped {
-		return false, false
+		return false, false, RegisterRouteMsg{}
 	}
 	switch n.off {
 	case "":
-		return true, false
+		return true, false, *n.addr
 	case offUnknown:
-		return true, true
+		return true, true, *n.addr
 	default:
-		return false, false
+		return false, false, RegisterRouteMsg{}
 	}
 }
 
@@ -274,7 +275,7 @@ func (s *session) lateConfirmed() bool {
 // false: nothing was written, the line takes the paste.
 func (s *Server) deliverNative(c *conn, sess *session, req DeliverReq, text string,
 	replies <-chan DeliverCheckReplyMsg, start time.Time) (out DeliveredMsg, done bool) {
-	usable, unconfirmed := sess.channelFor(req.Conversation)
+	usable, unconfirmed, _ := sess.channelFor(req.Conversation)
 	if !usable {
 		return DeliveredMsg{}, false
 	}
@@ -302,13 +303,15 @@ func (s *Server) deliverNative(c *conn, sess *session, req DeliverReq, text stri
 	}
 	defer func() { <-turn }()
 	// The line before this one may have switched the channel off meanwhile.
-	if usable, unconfirmed = sess.channelFor(req.Conversation); !usable || unconfirmed && !sess.lateConfirmed() {
+	// chosen is the address of the conversation checked here, read under
+	// the same lock: the line is written there or nowhere.
+	usable, unconfirmed, chosen := sess.channelFor(req.Conversation)
+	if !usable || unconfirmed && !sess.lateConfirmed() {
 		return DeliveredMsg{}, false
 	}
 	if sess.dialogUp() {
 		return heldFor(HeldDialog), true
 	}
-	chosen, _ := sess.routeAddress()
 	reply := s.recheck(c, req.ID, replies)
 	switch {
 	case !reply.Fresh:
@@ -380,7 +383,8 @@ func (s *session) stillFor(chosen RegisterRouteMsg, conversation string) (Delive
 		return DeliveredMsg{Outcome: OutcomeNoSession}, false
 	case s.prompt.dialog:
 		return heldFor(HeldDialog), false
-	case s.native.addr == nil || s.native.addr.Conversation != conversation ||
+	case chosen.Conversation != conversation || s.native.addr == nil ||
+		s.native.addr.Conversation != conversation ||
 		s.native.addr.Socket != chosen.Socket || s.native.addr.Secret != chosen.Secret:
 		return heldFor(TypedCheckFailed), false
 	default:
