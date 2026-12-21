@@ -532,6 +532,7 @@ func TestIndexer_ChangedTracksFolder(t *testing.T) {
 		{"file rewritten in place", func() { f.write(t, "a.md", recipeText("longer description", "1")) }, true},
 		{"rescanned again", func() { f.rescan(t) }, false},
 		{"file chmod only (ctime)", func() {
+			waitForFSClockTick(t, f.ws, filepath.Join(f.dir, "a.md"))
 			if err := os.Chmod(filepath.Join(f.dir, "a.md"), 0o600); err != nil {
 				t.Fatal(err)
 			}

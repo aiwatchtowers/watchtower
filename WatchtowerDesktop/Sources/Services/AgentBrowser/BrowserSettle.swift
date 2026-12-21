@@ -1,0 +1,259 @@
+import Foundation
+import WebKit
+
+/// One command at work on the page: its time, and every way it can end early.
+/// All its waiting goes through here, so nothing of a command that is over waits
+/// on and acts later.
+@MainActor
+final class BrowserRun {
+    let instance: BrowserInstance
+    let boundary: BrowserBoundary
+    private let deadline: ContinuousClock.Instant
+    private let replacements: Int
+    private let crashes: Int
+    private let signinOpenings: Int
+    private let duringSignin: DuringSignin
+    private var script: Int?
+
+    /// What a command may do while sign-in hosts are in force: the agent never
+    /// works, looks or listens where the owner's own account is open.
+    enum DuringSignin {
+        /// It is held back by the owner's wheel, or touches no page.
+        case allowed
+        /// Reading a page of the grant: frames of sign-in hosts stay blocked to it.
+        case onGrantedPage
+        case never
+    }
+
+    init(
+        _ instance: BrowserInstance,
+        _ boundary: BrowserBoundary,
+        until deadline: ContinuousClock.Instant,
+        duringSignin: DuringSignin = .allowed
+    ) {
+        self.duringSignin = duringSignin
+        signinOpenings = boundary.signinOpenings
+        self.instance = instance
+        self.boundary = boundary
+        self.deadline = deadline
+        (replacements, crashes) = (boundary.replacements, instance.crashes)
+    }
+
+    var left: Duration { ContinuousClock.now.duration(to: deadline) }
+
+    /// A script of the agent's is about to run in the page. Over with the command.
+    func beginScript() { script = boundary.scriptBegins() }
+
+    func endScript() {
+        if let script { boundary.scriptEnds(script) }
+        script = nil
+    }
+
+    /// Whether a page of the grant is shown, no blocked one and none of a sign-in.
+    var isOnGrantedPage: Bool {
+        boundary.blockedURL == nil && covers(boundary.shown)
+    }
+
+    func covers(_ url: URL?) -> Bool {
+        url?.host(percentEncoded: true).map { instance.grant?.covers(host: $0) ?? false } ?? false
+    }
+
+    /// Throws when the command must not go on. A page that was replaced is not one
+    /// that crashed, though WebKit calls both the end of its process.
+    func check() throws {
+        if let closed = instance.closed { throw closed }
+        try checkSignin()
+        if boundary.replacements != replacements {
+            // What acts may have done its work: to repeat it blindly could do it twice.
+            throw BrowserWire.Failure(.failed, "a sign-in closed and the page was loaded again; read it before you go on")
+        }
+        if instance.crashes != crashes {
+            throw BrowserWire.Failure(.crashed, "the page crashed and was loaded again; read it before you go on")
+        }
+        if ContinuousClock.now >= deadline { throw Self.late }
+    }
+
+    /// For the commands that look at the page. A sign-in that opened since the
+    /// command began counts: nobody can tell what the result has seen.
+    func checkSignin() throws {
+        guard duringSignin != .allowed else { return }
+        if boundary.replacements != replacements {
+            throw BrowserWire.Failure(.failed, "a sign-in closed and the page was loaded again; repeat the command")
+        }
+        if boundary.signinOpenings != signinOpenings { throw Self.signingIn }
+        guard instance.signin?.state == .open || boundary.isSigninInForce else { return }
+        if duringSignin == .never || !isOnGrantedPage { throw Self.signingIn }
+    }
+
+    static let signingIn = BrowserWire.Failure(.ownerWheel, "the owner is signing in; try again when that is done")
+
+    static let late = BrowserWire.Failure(.timeout, "the page did not answer in time; what the command did is not known")
+
+    func pause(_ time: Duration) async throws {
+        _ = try await wait(time) { (_: @escaping (Result<Void, Error>) -> Void) in }
+        try check()
+    }
+
+    /// The first answer `start` gives, or nil after `limit`; throws at the
+    /// command's own end.
+    func wait<T>(_ limit: Duration? = nil, _ start: (@escaping (Result<T, Error>) -> Void) -> Void) async throws -> T? {
+        try check()
+        let end = min(deadline, limit.map { .now + $0 } ?? deadline)
+        var timer: Task<Void, Never>?
+        defer { timer?.cancel() }
+        return try await withCheckedThrowingContinuation { continuation in
+            let answer = OneAnswer<T?>(continuation)
+            let late = end >= deadline
+            timer = Task {
+                guard (try? await Task.sleep(until: end, clock: .continuous)) != nil else { return }
+                answer.give(late ? .failure(Self.late) : .success(nil))
+            }
+            start { answer.give($0.map(Optional.some)) }
+        }
+    }
+
+    /// Runs a function body in the agent's world. Nil after `limit`, or when the
+    /// page went away under it.
+    func script(
+        _ body: String, _ arguments: [String: Any] = [:], in frame: WKFrameInfo? = nil, limit: Duration? = nil
+    ) async throws -> Any? {
+        let view = instance.webView
+        do {
+            let value: Any? = try await wait(limit) { done in
+                view.callAsyncJavaScript(body, arguments: arguments, in: frame, in: BrowserScripts.world) { done($0) }
+            }
+            try check()
+            return value
+        } catch let failure as BrowserWire.Failure {
+            throw failure
+        } catch {
+            // The end of a process shows here before the delegate tells.
+            if (error as? WKError)?.code == .webContentProcessTerminated { try await pause(.milliseconds(200)) }
+            try check()
+            throw error
+        }
+    }
+}
+
+/// Waits until the page has taken in what was done to it.
+@MainActor
+struct BrowserSettle {
+    static let quiet: Duration = .milliseconds(500)
+    static let cap: Duration = .seconds(10)
+    /// What a command keeps of its time for its answer: one that has acted says so.
+    static let margin: Duration = .seconds(1)
+    /// How long after a click a page may still change its address by itself, with
+    /// nothing that tells (GitHub does).
+    static let lateAddress: Duration = .milliseconds(2200)
+    private static let step: Duration = .milliseconds(50)
+
+    private let run: BrowserRun
+    private let url: URL?
+    private let loads: BrowserBoundary.Loads
+    private let before: Activity?
+
+    /// How often a document changed, and how long ago it last did.
+    struct Activity {
+        let document: String
+        let count: Int
+        let quiet: Duration
+    }
+
+    /// Taken before the action; `watched` is what `activity` said then, nil when the
+    /// document before does not matter.
+    init(_ run: BrowserRun, watched: Activity?) {
+        self.run = run
+        before = watched
+        url = run.instance.webView.url
+        loads = run.boundary.loads
+    }
+
+    /// Nil where the agent's script is not: a page on its way out or in.
+    static func activity(_ run: BrowserRun, start: Bool, limit: Duration) async throws -> Activity? {
+        let value: Any?
+        do {
+            value = try await run.script(
+                "return globalThis.__wt?.ready === true ? __wt.quiet(start) : null", ["start": start], limit: min(limit, .seconds(2))
+            )
+        } catch let failure as BrowserWire.Failure {
+            throw failure
+        } catch {
+            return nil
+        }
+        guard let now = value as? [String: Any], let document = now["id"] as? String, let count = now["count"] as? Int,
+              let quiet = now["quiet"] as? Double, let quiet = Int(exactly: quiet.rounded()) else { return nil }
+        return Activity(document: document, count: count, quiet: .milliseconds(quiet))
+    }
+
+    /// A window the page asked for since, to a host that may not open.
+    var refusedWindow: URL? {
+        run.boundary.loads.refusedWindows == loads.refusedWindows ? nil : run.boundary.loads.refusedWindow
+    }
+
+    /// After an address was asked for, in the call `id` of `load`: until it is there.
+    /// Throws what kept it from coming, or at the command's end. A page that came in
+    /// its place is a failure, whoever opened it: the agent must not take it for its own.
+    func loaded(_ id: Int) async throws {
+        var idle = 0
+        waiting: while true {
+            try run.check()
+            let now = run.boundary.loads
+            // A blocked page from before stays until the new one is there.
+            if now.blocked != loads.blocked { return }
+            guard now.asked.id == id else { throw Self.replaced }
+            switch now.asked.fate {
+            case .shown: break waiting
+            case .failed(let error): throw Self.failure(error)
+            case .lost: throw Self.replaced
+            case .coming: break
+            }
+            idle = run.instance.webView.isLoading || run.boundary.isComing ? 0 : idle + 1
+            if idle > 2, run.boundary.isMove { break }
+            if idle > 20 { throw Self.noPage }
+            try await run.pause(Self.step)
+        }
+        _ = try await rest(mayMove: false)
+        guard run.boundary.loads.asked.id == id else { throw Self.replaced }
+    }
+
+    private static let replaced = BrowserWire.Failure(
+        .failed, "another page took the place of the one asked for; read what is there, or open the address again"
+    )
+    private static let noPage = BrowserWire.Failure(.failed, "the address gave no page to show; the browser saves no files")
+
+    private static func failure(_ error: Error) -> BrowserWire.Failure {
+        let code = error as NSError
+        if code.domain == "WebKitErrorDomain" { return noPage }
+        return .init(.failed, "the page did not load: \(error.localizedDescription)")
+    }
+
+    /// After an action: until a page it led to is there, or the address changed,
+    /// and nothing moves for a while; `cap` at most, and never up to the command's
+    /// own end. Whether anything changed.
+    func rest(mayMove: Bool) async throws -> Bool {
+        let start = ContinuousClock.now
+        let end = start + min(Self.cap, run.left - Self.margin)
+        var last = before
+        var isSeen = false
+        while .now < end {
+            try await run.pause(Self.step)
+            if run.boundary.blockedURL != nil { break }
+            isSeen = false
+            if run.instance.webView.isLoading { continue }
+            // A sign-in page is not the agent's to look at.
+            if !run.isOnGrantedPage { break }
+            let hasMoved = hasMoved
+            guard let seen = try await Self.activity(run, start: false, limit: ContinuousClock.now.duration(to: end)) else { continue }
+            (last, isSeen) = (seen, true)
+            let mayStillMove = mayMove && !hasMoved && start.duration(to: .now) < Self.lateAddress
+            if seen.quiet >= Self.quiet, !mayStillMove { break }
+        }
+        // A page that never ends loading may have changed all the same.
+        if !isSeen, run.isOnGrantedPage, run.left > .zero {
+            last = try await Self.activity(run, start: false, limit: run.left / 2) ?? last
+        }
+        return hasMoved || last?.document != before?.document || last?.count != before?.count
+    }
+
+    private var hasMoved: Bool { run.boundary.loads.committed != loads.committed || run.instance.webView.url != url }
+}

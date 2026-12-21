@@ -15,6 +15,7 @@ import (
 	"strings"
 	"syscall"
 
+	"watchtower/internal/db"
 	"watchtower/internal/fsutil"
 	"watchtower/internal/workbenchcheck"
 )
@@ -316,7 +317,8 @@ func verdict(it Item) bool {
 		return false
 	}
 	switch it.Reason {
-	case ReasonNotAttempted, ReasonNotSelected, ReasonNotInPlan, ReasonCheckFailed, ReasonDefaultBranchUnknown:
+	case ReasonNotAttempted, ReasonNotSelected, ReasonNotInPlan, ReasonCheckFailed, ReasonDefaultBranchUnknown,
+		ReasonCleanupSetting: // the mode may change back: the entry stays
 		return false
 	}
 	return true
@@ -355,6 +357,12 @@ func (ad AutoDeps) finishPending(ctx context.Context, d Deps, r Request, rp pass
 	b, err := newBuilder(ctx, d, r)
 	if err != nil {
 		return nil, err
+	}
+	// Pending branches go only while every workbench of the repository is
+	// remove_merged (#2987 §3.1); otherwise they stay recorded for a pass
+	// after the mode returns.
+	if mode, _ := b.settingsOf(worktree{}); mode != db.CleanupRemoveMerged {
+		return nil, nil
 	}
 	p := b.evaluate(ctx)
 	var only []string

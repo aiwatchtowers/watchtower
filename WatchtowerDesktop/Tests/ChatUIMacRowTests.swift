@@ -114,6 +114,23 @@ final class ChatUIMacRowTests: XCTestCase {
         XCTAssertThrowsError(try owner.inspect().find(button: "Edit"))
     }
 
+    /// The feed draws each row's controls off `locksControls`, not `isTurnRunning` alone: a surface holding its turns
+    /// (the Mac's Watchman chat while a pick is stored) runs nothing, yet its Edit and Regenerate are off (#3014).
+    func testAHoldTakesTheRowControlsOffInTheFeed() throws {
+        let owner = ChatFeed.Message(id: 3, role: "user", text: "hi", createdAt: .distantPast)
+        let rows = [owner, reply()]
+        var context = ChatFeedContext()
+        func feed() throws -> InspectableView<ViewType.ClassifiedView> {
+            try ChatUI.ChatFeedRows(messages: rows, context: context).inspect()
+        }
+        XCTAssertNoThrow(try feed().find(button: "Edit"))
+        XCTAssertNoThrow(try feed().find(button: "Regenerate"))
+        context.holdsTurns = true
+        XCTAssertFalse(context.isTurnRunning)
+        XCTAssertThrowsError(try feed().find(button: "Edit"))
+        XCTAssertThrowsError(try feed().find(button: "Regenerate"))
+    }
+
     func testCopyTakesAQuestionCardAsTextNotJSON() throws {
         let text = """
         Which one?

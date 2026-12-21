@@ -4,36 +4,26 @@ import WatchtowerCore
 import WatchtowerInterface
 
 extension AppState {
-    /// The one way to the Watchman's journal (spec 2026-12-09 §4.4, D17):
-    /// the project console — the Watchman pane of a workbench, whose feed
-    /// holds the twin's items with OK / Correct…. `workbenchID` opens that
-    /// workbench; else `session`'s workbench; else the workbench of the
-    /// newest twin item; with none, the plain Workbench tab. Home's
-    /// "Journal ›", the strip menu's Journal and any later caller come here.
-    /// An owner who left for another tab during the read stays there.
-    func openWatchmanConsole(workbenchID: Int64? = nil, session: Int64? = nil) async {
-        let origin = selectedDestination
-        let pool = workbenchesViewModel?.dbPool ?? databaseManager?.dbPool
-        var target = workbenchID
-        if target == nil, let session {
-            target = workbenchesViewModel?.terminalSessions.values.lazy.flatMap { $0 }
-                .first { $0.id == session }?.projectID
-            if target == nil, let pool {
-                target = try? await pool.read { db in
-                    try Int64.fetchOne(db, sql: "SELECT project_id FROM terminal_sessions WHERE id = ? AND delete_requested_at IS NULL",
-                                       arguments: [session])
-                }
-            }
-        }
-        if target == nil, let pool {
-            target = try? await pool.read(OrchestratorFeedQueries.newestTwinWorkbench)
-        }
-        guard selectedDestination == origin else { return }
-        if let target {
-            navigateToWorkbench(WorkbenchRoute(projectID: target, pane: .watchman))
+    /// The one way to the Watchman's journal: the Inbox's Watchman entry
+    /// (the project console is gone, #3058). Home's "Journal ›" (nil: every
+    /// session), the strip menu's Journal and a goal-less session's Journal ›
+    /// (its session: the journal narrows to it) come here. Home's opens it
+    /// whole: no session filter and no workbench scope left from before, so
+    /// it shows every merge Home counted.
+    func openWatchmanJournal(session: Int64?) async {
+        if let session {
+            watchmanJournal?.filter(session: WatchmanJournalViewModel.SessionFilter(
+                id: session, title: Self.journalSessionTitle(session, title: workbenchesViewModel?.sessionTitle(session))))
         } else {
-            selectedDestination = .workbench
+            watchmanJournal?.pick(scope: nil)
         }
+        await openInbox(InboxRoute(entry: .watchman))?.value
+    }
+
+    /// The scope menu's name of a session's journal: its title, else "Session N".
+    static func journalSessionTitle(_ id: Int64, title: String?) -> String {
+        if let title, !title.isEmpty { return title }
+        return "Session \(id)"
     }
 
     /// The arm sheet's session titles and its instruction pre-fill, read
@@ -46,7 +36,7 @@ extension AppState {
         // The Watchman goal chat takes files through chat.sock (#3001).
         embeddedChats.chatClient = { [weak self] in self?.chatClient }
         watchmanCenter?.openJournal = { [weak self] session in
-            Task { await self?.openWatchmanConsole(session: session) }
+            Task { await self?.openWatchmanJournal(session: session) }
         }
         wireWatchmanSessionView(dbPool: dbPool)
         watchmanCenter?.sessionTitle = { [weak self] in self?.workbenchesViewModel?.sessionTitle($0) }
@@ -57,9 +47,7 @@ extension AppState {
             try await dbPool.read { try WatchmanGoalQueries.snapshot($0, scope: scope, shown: shown) }
         }
         watchmanCenter?.readTrayStandings = { try await dbPool.read(WatchmanGoalQueries.trayStandings) }
-        watchmanCenter?.openProjectSettings = { [weak self] workbench in
-            self?.navigateToWorkbench(WorkbenchRoute(projectID: workbench, pane: .watchman))
-        }
+        wireWatchmanProjectLinks()
         watchmanCenter?.readGoal = { workbench in
             try await dbPool.read { try WatchmanInstructionQueries.workbenchText($0, workbenchID: workbench) }
         }
@@ -97,10 +85,13 @@ extension AppState {
         }
         watchmanCenter?.journal = { [weak self] in self?.watchmanJournal }
         let writes = chatWrites
+        let policy = managedPolicy
         watchmanCenter?.chats = WatchmanChats(
             find: { try await WatchmanChatSurface.conversation(target: $0, dbPool: dbPool, writes: writes) },
             make: { [center = embeddedChatCenter, remember = embeddedChats.rememberCenter, weak self] target, conversation in
                 WatchmanChat(targetID: target, conversationID: conversation, dbPool: dbPool, center: center,
+                             writes: writes,
+                             providerAllowed: { policy.policy.providerAllowed($0) },
                              decide: { [weak self] decision, id in
                                  guard let inbox = self?.actionStripViewModel else { return TowerText.daemonDown }
                                  return await inbox.decide(decision, id)
@@ -114,7 +105,8 @@ extension AppState {
     /// session, the target's start path for a new one — in the owner's
     /// name, so never armed — and the Workbench page. `write` is the
     /// journal's own (its database init replaces it); Undo is Go's
-    /// `watchman.undo_relevance` over the screens' tower (`watchmanUndo`).
+    /// `watchman.undo_relevance` over the screens' tower (`watchmanUndo`);
+    /// a merge card's buttons are `watchman.merged` over it (`watchmanMerged`).
     func watchmanJournalActions() -> WatchmanJournalViewModel.Actions {
         WatchmanJournalViewModel.Actions(
             write: { _ in false },
@@ -145,8 +137,20 @@ extension AppState {
                 return await Self.courierLine(line, itemID: itemID, sessionID: sessionID, delivery: delivery,
                                               control: control, center: terminalCenter, mayType: mayType)
             },
-            sessionRun: { [weak self] in self?.sessionLineDelivery?.run($0) }
+            sessionRun: { [weak self] in self?.sessionLineDelivery?.run($0) },
+            merged: Self.watchmanMerged(tower: screenTower)
         )
+    }
+
+    /// A merge card's I merged it / Check again / Settle anyway (#3058): Go's
+    /// `watchman.merged` over the screens' tower, as the project console sent it.
+    static func watchmanMerged(tower: (any TowerSending)?) -> @Sendable (Int64, Bool) async throws -> Void {
+        { itemID, anyway in
+            guard let tower else { throw TowerWriteError(TowerText.didntConfirmMac) }
+            let _: WatchmanMergedResult = try await tower.perform(
+                .watchmanMerged, key: "watchman.merged:\(itemID):\(anyway)"
+            ) { WatchmanMergedRequest(requestID: $0, item: itemID, anyway: anyway) }
+        }
     }
 
     /// The courier's line (#2732): PROJ-12's delivery with bracketed paste only (never the clipboard), behind
@@ -216,4 +220,24 @@ extension AppState {
             throw WatchmanCorrectionError(reason: WatchmanJournalViewModel.startFailure(error, targetID: item.targetID))
         }
     }
+
+    /// Where the center's Project links go: Project setup at Watchman.
+    func wireWatchmanProjectLinks() {
+        watchmanCenter?.openProjectSettings = { [weak self] in self?.openWatchmanProjectSetup(workbench: $0) }
+    }
+
+    /// `WatchmanCenter.openProjectSettings`: the session view's `Project ›`,
+    /// the arm sheet's project-settings button and its leave-for-settings path.
+    /// Project setup opens over the workbench at its Watchman section; the
+    /// panes behind it stay as they were (the project console is gone, #3058).
+    func openWatchmanProjectSetup(workbench: Int64) {
+        guard let vm = workbenchesViewModel else { return }
+        vm.selectedWorkbenchID = workbench
+        // The latest click wins: a session switch still pending here must not
+        // land later, close the sheet and put its session on screen.
+        vm.beginSwitch(projectID: workbench)
+        vm.openProjectSetup(projectID: workbench, section: .watchman)
+        selectedDestination = .workbench
+    }
+
 }

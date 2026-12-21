@@ -31,3 +31,7 @@ func CanonicalToolName(name string) string {
 	}
 	return name
 }
+
+// SetCacheFolderTool is the agent's add or remove of a folder in its
+// workbench's cache list (spec 2026-12-13-worktree-cleanup-settings §4.4).
+const SetCacheFolderTool = "set_cache_folder"

@@ -1,0 +1,1 @@
+{"restored":false,"files":["agentlog.db"],"set_aside":["agentlog.db.unreadable-20261212T100000Z"],"error":"key_works","message":"Restored the unencrypted copy of agentlog.db. Set aside, never deleted: agentlog.db.unreadable-20261212T100000Z. The rest opens with its key, so it was not restored. Watchtower finishes the encryption at its next launch."}

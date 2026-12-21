@@ -1,0 +1,19 @@
+{
+  "comment": "The chat's browser cards as Go files and reads them, and the answers the Mac and the iPhone send. Go: TestChatCards_SharedFixture; Swift: BrowserCardProposalTests (WatchtowerChat).",
+  "tools": ["browser_grant", "browser_signin"],
+  "grant": {
+    "args": {"hosts": ["app.example.com", "example.net"], "reason": "check the invoice export", "instance_key": "chat:7"},
+    "options": [
+      {"label": "Allow, saved logins", "description": "Logins saved by earlier sessions or sign-ins"},
+      {"label": "Allow, cookies from Chrome", "description": "Saved logins plus these domains' cookies from your Chrome (asks the Keychain)"},
+      {"label": "Allow, cookies from Firefox", "description": "Saved logins plus these domains' cookies from your Firefox"},
+      {"label": "Allow, no cookies", "description": "A clean browser, signed in nowhere"}
+    ],
+    "answer": {"answers": [{"id": "access", "labels": ["Allow, saved logins"], "other": ""}]},
+    "edited_answer": {"answers": [{"id": "access", "labels": ["Allow, no cookies"], "other": "example.net, example.org"}]}
+  },
+  "signin": {
+    "args": {"hosts": ["app.example.com"], "reason": "The agent's browser is open on app.example.com for you to sign in. Done saves the login; Cancel saves nothing.", "instance_key": "chat:7"},
+    "answer": {"answers": [{"id": "signin", "labels": ["Done"], "other": ""}]}
+  }
+}

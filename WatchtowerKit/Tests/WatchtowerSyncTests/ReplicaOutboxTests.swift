@@ -210,6 +210,21 @@ final class ReplicaOutboxTests: XCTestCase {
         XCTAssertEqual(try phone.store.dismissAllUndelivered(), 0)
     }
 
+    func testDismissUndeliveredRemovesOnlyAStillUndeliveredRow() async throws {
+        let phone = try makePhone()
+        try await insertOrdered(3, phone)
+        try phone.store.markUndelivered(actionIDs: ["a1", "a2", "a3"], reason: .noAnswer, message: "x")
+        // The hub's late failure echo settles a2 between the list's render and the tap.
+        try phone.store.settleFailedAction(id: "a2", errorMessage: "refused", reason: .conflict, result: nil)
+
+        XCTAssertTrue(try phone.store.dismissUndelivered(id: "a1"))
+        XCTAssertFalse(try phone.store.dismissUndelivered(id: "a2"), "settled: the hub's answer stays")
+        XCTAssertFalse(try phone.store.dismissUndelivered(id: "a1"), "gone already")
+        XCTAssertFalse(try phone.store.dismissUndelivered(id: "missing"))
+        XCTAssertEqual(try phone.store.pendingActions().map(\.id), ["a2", "a3"])
+        XCTAssertEqual(try deliveries(phone.store)["a2"], .settled)
+    }
+
     func testDismissRefusesARowOnItsWay() async throws {
         let phone = try makePhone()
         try await insertOrdered(3, phone)

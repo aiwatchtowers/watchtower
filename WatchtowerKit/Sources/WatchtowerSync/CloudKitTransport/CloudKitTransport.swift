@@ -156,8 +156,9 @@ public actor CloudKitTransport: CloudSyncTransport, CompactingTransport, Sweepin
     var refetchFetchInFlight = false
     /// The running pull, error handling included. A `pull()` arriving
     /// meanwhile joins it (awaits it, gets its outcome) instead of starting
-    /// a second fetch, so the flag and parked events below belong to it.
-    var pullTask: Task<Void, Error>?
+    /// a second fetch, so the flag and parked events below belong to it. Its value says whether every zone was read
+    /// (board #3119), so a joined pull reports the same verdict.
+    var pullTask: Task<PullReach, Error>?
     /// Pulls that joined a running one (observable in tests).
     var pullJoins = 0
     /// The running pull's `fetchChanges(scope:)` is awaiting the engine (cleared

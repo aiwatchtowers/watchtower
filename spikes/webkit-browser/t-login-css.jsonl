@@ -1,0 +1,9 @@
+# native input without the injected script: CSS-located clicks and typing on a public test login page
+{"cmd":"navigate","url":"https://the-internet.herokuapp.com/login"}
+{"cmd":"type","ref":"css=#username","text":"tomsmith"}
+{"cmd":"type","ref":"css=#password","text":"SuperSecretPassword!"}
+{"cmd":"events"}
+{"cmd":"click","ref":"css=button[type=submit]"}
+{"cmd":"url"}
+{"cmd":"text"}
+{"cmd":"events"}

@@ -145,11 +145,21 @@ assistant a "secretary", is the tell. [5/6]
 
 ### Scrolling
 
-- A scroll view that opens at its bottom (a chat, a feed, a log) uses `.bottomAnchoredScroll()` from ChatUI, never
+- A chat over a lazy stack uses `BottomUpScroll` from ChatUI: items listed newest first, each with `.bottomUpItem()`,
+  the newest end reached with `scrollTo(endID, anchor: .top)`. With rows in reading order the bottom is a sum of
+  guessed heights, and a jump there can show an empty chat until the reader scrolls up. A row that grows
+  while it is on screen makes the stack guess every old row again, so `ChatFeedView` keeps its newest rows outside the
+  stack (`NewestRows`); a row moves between the two only off screen, since the move builds it anew
+  (aside from a catch-up of 24 rows at once, and the newest row, which comes out again once in view). On the iPhone a
+  bubble of a message has a name (`bottomUpItem(name:)`): the place of a named item is held first. (#3251)
+- Any other scroll view that opens at its bottom (an eager stack) uses `.bottomAnchoredScroll()` from ChatUI, never
   `.defaultScrollAnchor(.bottom)`: the plain anchor's initial-offset role stays live after the open and makes each
   scroll step of a lazy stack about four times dearer (`ChatFeedScrollCostTests`). A `ForEach` in a lazy stack yields
   one view per element: an element that yields a varying number of views (an `if` beside the row) makes the stack
   build rows off screen on every step. (#2997) [4]
+- The content of a `.bottomAnchoredScroll()` carries `.bottomAlignedInScroll()`, outermost, so a short chat sits at the
+  bottom. Never a scroll anchor with the `.alignment` role over a lazy stack: on macOS 26 it can lay the content out
+  again and again for seconds with the main thread blocked (`ShortChatLayoutTests`). (#3234)
 
 ### Tests
 

@@ -426,7 +426,7 @@ CREATE TABLE IF NOT EXISTS pipeline_runs (
     started_at       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
     finished_at      TEXT,
     duration_seconds REAL NOT NULL DEFAULT 0
-, cache_read_tokens INTEGER NOT NULL DEFAULT 0, cache_creation_tokens INTEGER NOT NULL DEFAULT 0);
+, cache_read_tokens INTEGER NOT NULL DEFAULT 0, cache_creation_tokens INTEGER NOT NULL DEFAULT 0, host TEXT NOT NULL DEFAULT '', origin_id INTEGER);
 CREATE TABLE IF NOT EXISTS pipeline_steps (
     id               INTEGER PRIMARY KEY AUTOINCREMENT,
     run_id           INTEGER NOT NULL REFERENCES pipeline_runs(id) ON DELETE CASCADE,
@@ -444,7 +444,7 @@ CREATE TABLE IF NOT EXISTS pipeline_steps (
     period_to        REAL,
     duration_seconds REAL NOT NULL DEFAULT 0,
     created_at       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
-);
+, host TEXT NOT NULL DEFAULT '', origin_id INTEGER);
 CREATE TABLE IF NOT EXISTS calendar_calendars (
     id          TEXT PRIMARY KEY,
     name        TEXT NOT NULL,
@@ -931,7 +931,7 @@ CREATE TABLE IF NOT EXISTS agent_actions (
     created_at      TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
     decided_at      TEXT    NOT NULL DEFAULT '',
     applied_at      TEXT    NOT NULL DEFAULT ''
-, session_token TEXT NOT NULL DEFAULT '', dismissed_at TEXT NOT NULL DEFAULT '');
+, session_token TEXT NOT NULL DEFAULT '', dismissed_at TEXT NOT NULL DEFAULT '', host TEXT NOT NULL DEFAULT '', origin_id INTEGER);
 CREATE TABLE IF NOT EXISTS reaction_command_map (
     emoji      TEXT PRIMARY KEY,
     kind       TEXT    NOT NULL DEFAULT 'builtin_tool'
@@ -1108,7 +1108,7 @@ CREATE TABLE IF NOT EXISTS chat_conversations (
     created_at   REAL NOT NULL,
     updated_at   REAL NOT NULL
 , pinned INTEGER NOT NULL DEFAULT 0, archived_at REAL, title_source TEXT NOT NULL DEFAULT 'prefix'
-    CHECK(title_source IN ('prefix','ai','user')), provider TEXT, model TEXT, project_id INTEGER REFERENCES chat_projects(id) ON DELETE SET NULL, active_leaf_message_id INTEGER, read_at REAL, routing_mode TEXT NOT NULL DEFAULT 'preferred_reserve' CHECK(routing_mode IN ('pinned','preferred_reserve')), actual_provider TEXT NOT NULL DEFAULT '', actual_model TEXT NOT NULL DEFAULT '', routing_reason TEXT NOT NULL DEFAULT '', live_slack_since INTEGER);
+    CHECK(title_source IN ('prefix','ai','user')), provider TEXT, model TEXT, project_id INTEGER REFERENCES chat_projects(id) ON DELETE SET NULL, active_leaf_message_id INTEGER, read_at REAL, routing_mode TEXT NOT NULL DEFAULT 'preferred_reserve' CHECK(routing_mode IN ('pinned','preferred_reserve')), actual_provider TEXT NOT NULL DEFAULT '', actual_model TEXT NOT NULL DEFAULT '', routing_reason TEXT NOT NULL DEFAULT '', live_slack_since INTEGER, tail_floor INTEGER);
 CREATE TABLE IF NOT EXISTS chat_messages (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
     conversation_id INTEGER NOT NULL REFERENCES chat_conversations(id) ON DELETE CASCADE,
@@ -1224,7 +1224,8 @@ CREATE TABLE IF NOT EXISTS projects (
 , board_language TEXT NOT NULL DEFAULT '', archive_after_days INTEGER NOT NULL DEFAULT 14
     CHECK (archive_after_days BETWEEN 0 AND 365), archived_through TEXT NULL
     CHECK (archived_through IS NULL OR julianday(archived_through) IS NOT NULL), worktree_setup TEXT NOT NULL DEFAULT '', agent_analytics INTEGER NOT NULL DEFAULT 0
-  CHECK (agent_analytics IN (0, 1)), methodology_preset TEXT NULL CHECK (methodology_preset IS NULL OR methodology_preset IN ('watchtower-flow','none')), ask_guard_mode TEXT NULL CHECK (ask_guard_mode IS NULL OR ask_guard_mode IN ('strict','soft','off')), finish_check TEXT NULL CHECK (finish_check IS NULL OR finish_check IN ('on','off')), board_hidden_statuses TEXT NULL, methodology_carry_pending INTEGER NOT NULL DEFAULT 0 CHECK (methodology_carry_pending IN (0, 1)), ask_guard_carried_at TEXT NULL, finish_check_carried_at TEXT NULL, session_instructions TEXT NULL, target_procedure TEXT NULL);
+  CHECK (agent_analytics IN (0, 1)), methodology_preset TEXT NULL CHECK (methodology_preset IS NULL OR methodology_preset IN ('watchtower-flow','none')), ask_guard_mode TEXT NULL CHECK (ask_guard_mode IS NULL OR ask_guard_mode IN ('strict','soft','off')), finish_check TEXT NULL CHECK (finish_check IS NULL OR finish_check IN ('on','off')), board_hidden_statuses TEXT NULL, methodology_carry_pending INTEGER NOT NULL DEFAULT 0 CHECK (methodology_carry_pending IN (0, 1)), ask_guard_carried_at TEXT NULL, finish_check_carried_at TEXT NULL, session_instructions TEXT NULL, target_procedure TEXT NULL, worktree_cleanup TEXT NULL
+  CHECK (worktree_cleanup IS NULL OR worktree_cleanup IN ('remove_merged','caches_only','leave')), agent_browser INTEGER NOT NULL DEFAULT 1 CHECK (agent_browser IN (0,1)));
 CREATE TABLE IF NOT EXISTS project_sources (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -1387,7 +1388,7 @@ CREATE TABLE IF NOT EXISTS "terminal_sessions" (
     agent_turns       TEXT,
     agent_transcript_path TEXT, agent_cwd TEXT, agent_cwd_at TEXT, cleanup_result TEXT, cleanup_at TEXT, worktree_branch TEXT, worktree_base TEXT, automation_run_id INTEGER REFERENCES automation_runs(id) ON DELETE SET NULL, target_bound_at TEXT, agent_watch_issue TEXT
     CHECK(agent_watch_issue IN ('missing','permission','compressed','unreadable')), agent_watch_issue_at TEXT, start_notice TEXT, agent_background_shells INTEGER
-    CHECK (agent_background_shells IS NULL OR agent_background_shells >= 0), delete_requested_at TEXT, workbench_folder_id INTEGER REFERENCES workbench_folders(id) ON DELETE SET NULL, parent_session_id INTEGER REFERENCES terminal_sessions(id) ON DELETE SET NULL,
+    CHECK (agent_background_shells IS NULL OR agent_background_shells >= 0), delete_requested_at TEXT, workbench_folder_id INTEGER REFERENCES workbench_folders(id) ON DELETE SET NULL, parent_session_id INTEGER REFERENCES terminal_sessions(id) ON DELETE SET NULL, launch_gen INTEGER NOT NULL DEFAULT 0,
     CHECK (title != '' AND folder_path != ''),
     CHECK (kind <> 'claude' OR claude_session_id IS NOT NULL)
 );
@@ -1447,7 +1448,7 @@ CREATE TABLE IF NOT EXISTS automation_outputs (
     created_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
     read_at       TEXT,                                      -- Desktop-written
     dismissed_at  TEXT                                       -- Desktop-written
-, link TEXT NOT NULL DEFAULT '', actions_json TEXT NOT NULL DEFAULT '[]', done_at TEXT, pressed_action INTEGER, pressed_run_id INTEGER REFERENCES automation_runs(id) ON DELETE SET NULL, pressed_at TEXT, blocks_json TEXT NOT NULL DEFAULT '', output_key TEXT, content_hash TEXT NOT NULL DEFAULT '', written_at TEXT, changed_at TEXT, folder_id INTEGER REFERENCES inbox_folders(id) ON DELETE SET NULL);
+, link TEXT NOT NULL DEFAULT '', actions_json TEXT NOT NULL DEFAULT '[]', done_at TEXT, pressed_action INTEGER, pressed_run_id INTEGER REFERENCES automation_runs(id) ON DELETE SET NULL, pressed_at TEXT, blocks_json TEXT NOT NULL DEFAULT '', output_key TEXT, content_hash TEXT NOT NULL DEFAULT '', written_at TEXT, changed_at TEXT, folder_id INTEGER REFERENCES inbox_folders(id) ON DELETE SET NULL, host TEXT NOT NULL DEFAULT '', origin_id INTEGER);
 CREATE TABLE IF NOT EXISTS plan_usage_samples (
     taken_at   TEXT NOT NULL,
     limit_key  TEXT NOT NULL,
@@ -1818,7 +1819,7 @@ CREATE TABLE IF NOT EXISTS "chat_artifacts" (
     content         TEXT NOT NULL,
     meta_json       TEXT NOT NULL DEFAULT '{}',
     edited          INTEGER NOT NULL DEFAULT 0,
-    created_at      REAL NOT NULL,
+    created_at      REAL NOT NULL, edit_passages INTEGER, edit_request TEXT,
     UNIQUE(conversation_id, artifact_key, version)
 );
 CREATE TABLE IF NOT EXISTS permission_requests (
@@ -1900,7 +1901,7 @@ CREATE TABLE IF NOT EXISTS "targets" (
     next_step_attempted_at TEXT NOT NULL DEFAULT '',
     project_id          INTEGER REFERENCES projects(id) ON DELETE CASCADE,
     status_actor        TEXT DEFAULT NULL
-                        CHECK(status_actor IS NULL OR status_actor IN ('agent','owner','system')), branch TEXT NOT NULL DEFAULT '', pr TEXT NOT NULL DEFAULT '', board_column_id INTEGER NULL REFERENCES workbench_board_columns(id) ON DELETE SET NULL, workbench_folder_id INTEGER REFERENCES workbench_folders(id) ON DELETE SET NULL,
+                        CHECK(status_actor IS NULL OR status_actor IN ('agent','owner','system')), branch TEXT NOT NULL DEFAULT '', pr TEXT NOT NULL DEFAULT '', board_column_id INTEGER NULL REFERENCES workbench_board_columns(id) ON DELETE SET NULL, workbench_folder_id INTEGER REFERENCES workbench_folders(id) ON DELETE SET NULL, host TEXT NOT NULL DEFAULT '', origin_id INTEGER,
     CHECK(status != 'in_review' OR project_id IS NOT NULL)
 );
 CREATE TABLE IF NOT EXISTS "day_plan_items" (
@@ -2099,7 +2100,7 @@ CREATE TABLE IF NOT EXISTS "automation_runs" (
     resume_pending    INTEGER NOT NULL DEFAULT 0 CHECK (resume_pending IN (0, 1)),
     not_resumable     INTEGER NOT NULL DEFAULT 0 CHECK (not_resumable IN (0, 1)),
     random_seed       INTEGER NOT NULL DEFAULT 0
-, live_slack INTEGER NOT NULL DEFAULT 0);
+, live_slack INTEGER NOT NULL DEFAULT 0, host TEXT NOT NULL DEFAULT '', origin_id INTEGER);
 CREATE TABLE IF NOT EXISTS builtin_migrations (
     builtin_id TEXT PRIMARY KEY,
     status     TEXT NOT NULL CHECK (status IN ('done','failed')),
@@ -2290,7 +2291,7 @@ CREATE TABLE IF NOT EXISTS llm_calls (
     ok                    INTEGER NOT NULL DEFAULT 1,
     automation_id         INTEGER,
     automation_run_id     INTEGER
-, operation_id TEXT NOT NULL DEFAULT '', attempt INTEGER NOT NULL DEFAULT 0, config_revision TEXT NOT NULL DEFAULT '');
+, operation_id TEXT NOT NULL DEFAULT '', attempt INTEGER NOT NULL DEFAULT 0, config_revision TEXT NOT NULL DEFAULT '', host TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS ideas_extraction_windows (
     source TEXT NOT NULL CHECK (source IN ('gmail', 'imap', 'jira')),
     account_id INTEGER NOT NULL,
@@ -2614,7 +2615,7 @@ CREATE TABLE IF NOT EXISTS session_messages (
     reason            TEXT NOT NULL DEFAULT '',
     delivered_at      TEXT,
     prompt_cleared_at TEXT
-);
+, goal_target_id INTEGER, goal_armed INTEGER NOT NULL DEFAULT 0, notice INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS session_outside_touches (
     session_id INTEGER NOT NULL REFERENCES terminal_sessions(id) ON DELETE CASCADE,
     repo_root  TEXT NOT NULL,
@@ -2789,7 +2790,7 @@ CREATE TABLE IF NOT EXISTS watchman_goals (
     judge_runs     INTEGER NOT NULL DEFAULT 0, -- runs on judge_runs_day; cap 12 a day per goal
     judged_at      TEXT,
     reached_at     TEXT                        -- set by goal reached (spec §5), cleared by any owner write of the goal
-);
+, checkin_due_at TEXT, checkin_slot TEXT, checkin_failures INTEGER NOT NULL DEFAULT 0, checkin_at TEXT, checkin_ask_id INTEGER, checkin_reply_id INTEGER, checkin_armed_at TEXT);
 CREATE TABLE IF NOT EXISTS watchman_criteria (
     id        INTEGER PRIMARY KEY,
     target_id INTEGER NOT NULL REFERENCES watchman_goals(target_id) ON DELETE CASCADE,
@@ -2855,33 +2856,318 @@ CREATE TABLE IF NOT EXISTS watchman_cleared_goals (
     target_id INTEGER PRIMARY KEY REFERENCES targets(id) ON DELETE CASCADE,
     revision  INTEGER NOT NULL
 );
-CREATE TABLE IF NOT EXISTS browser_grants (
-    ask_id          INTEGER PRIMARY KEY REFERENCES owner_asks(id) ON DELETE CASCADE,
-    session_id      INTEGER NOT NULL,
-    server_instance TEXT NOT NULL,
-    domains         TEXT NOT NULL,
-    created_at      TEXT NOT NULL,
-    ended_at        TEXT
-);
 CREATE TABLE IF NOT EXISTS browser_logins (
     domain        TEXT PRIMARY KEY,
     storage_state TEXT NOT NULL,
     source        TEXT NOT NULL CHECK (source IN ('signin','session','chrome','firefox')),
     updated_at    TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS browser_audit (
-    id         INTEGER PRIMARY KEY,
-    session_id INTEGER NOT NULL,
-    ask_id     INTEGER,
-    tool       TEXT NOT NULL,
-    host       TEXT NOT NULL DEFAULT '',
-    bytes_out  INTEGER NOT NULL DEFAULT 0,
-    ok         INTEGER NOT NULL,
-    created_at TEXT NOT NULL
-);
 CREATE TABLE IF NOT EXISTS browser_sign_ins (
     ask_id     INTEGER PRIMARY KEY REFERENCES owner_asks(id) ON DELETE CASCADE,
     created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS workbench_cache_folders (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  workbench_id  INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  path          TEXT NOT NULL COLLATE NOCASE, -- added: relative path; off: a cacheKinds name (NOCASE: APFS)
+  state         TEXT NOT NULL CHECK (state IN ('added','off')),
+  added_by      TEXT NOT NULL CHECK (added_by IN ('owner','agent')),
+  session_label TEXT NULL,                    -- agent rows: the session's title when it was added
+  created_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+  UNIQUE (workbench_id, path)
+);
+CREATE TABLE IF NOT EXISTS channel_posts (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    workbench_id    INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    channel         TEXT NOT NULL,
+    from_session_id INTEGER REFERENCES terminal_sessions(id) ON DELETE SET NULL,
+    text            TEXT NOT NULL,
+    created_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+);
+CREATE TABLE IF NOT EXISTS channel_cursors (
+    session_id INTEGER NOT NULL REFERENCES terminal_sessions(id) ON DELETE CASCADE,
+    channel    TEXT NOT NULL,
+    last_id    INTEGER NOT NULL,
+    PRIMARY KEY (session_id, channel)
+);
+CREATE TABLE IF NOT EXISTS session_claims (
+    workbench_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    key          TEXT NOT NULL,
+    session_id   INTEGER NOT NULL REFERENCES terminal_sessions(id) ON DELETE CASCADE,
+    note         TEXT,
+    created_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+    PRIMARY KEY (workbench_id, key)
+);
+CREATE TABLE IF NOT EXISTS session_wakes (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id   INTEGER NOT NULL REFERENCES terminal_sessions(id) ON DELETE CASCADE,
+    workbench_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    state        TEXT NOT NULL CHECK (state IN ('waking','resumed','failed')),
+    reason       TEXT,
+    created_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+    finished_at  TEXT
+, cause_message_id INTEGER);
+CREATE TABLE IF NOT EXISTS workbench_bus_settings (
+    workbench_id INTEGER PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+    agent_wakes  TEXT NOT NULL CHECK (agent_wakes IN ('on','off')),
+    updated_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+);
+CREATE TABLE IF NOT EXISTS llm_daily (
+  day TEXT NOT NULL, surface TEXT NOT NULL, purpose TEXT NOT NULL, calls INTEGER NOT NULL,
+  input_tokens INTEGER NOT NULL, cache_read_tokens INTEGER NOT NULL, cache_write_tokens INTEGER NOT NULL,
+  output_tokens INTEGER NOT NULL, cost_usd REAL NOT NULL, written_at TEXT NOT NULL,
+  PRIMARY KEY (day, surface, purpose));
+CREATE TABLE IF NOT EXISTS "browser_grants" (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    ask_id          INTEGER REFERENCES owner_asks(id) ON DELETE CASCADE,
+    action_id       INTEGER REFERENCES agent_actions(id) ON DELETE CASCADE,
+    instance_key    TEXT NOT NULL CHECK (instance_key GLOB 'session:[0-9]*' OR instance_key GLOB 'chat:[0-9]*'),
+    instance_id     TEXT NOT NULL,
+    domains         TEXT NOT NULL,
+    granted_domains TEXT NOT NULL DEFAULT '',
+    signin_domains  TEXT NOT NULL DEFAULT '',
+    cookie_source   TEXT NOT NULL DEFAULT '' CHECK (cookie_source IN ('','logins','chrome','firefox','none')),
+    created_at      TEXT NOT NULL,
+    granted_at      TEXT NOT NULL DEFAULT '',
+    ended_at        TEXT,
+    CHECK ((ask_id IS NULL) <> (action_id IS NULL))
+);
+CREATE TABLE IF NOT EXISTS "browser_audit" (
+    id              INTEGER PRIMARY KEY,
+    session_id      INTEGER NOT NULL,
+    conversation_id INTEGER,
+    ask_id          INTEGER,
+    tool            TEXT NOT NULL,
+    host            TEXT NOT NULL DEFAULT '',
+    bytes_out       INTEGER NOT NULL DEFAULT 0,
+    ok              INTEGER CHECK (ok IN (0,1)),
+    created_at      TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS agent_browser_settings (
+    id    INTEGER PRIMARY KEY CHECK (id = 1),
+    chats INTEGER NOT NULL DEFAULT 1 CHECK (chats IN (0,1))
+);
+CREATE TABLE IF NOT EXISTS chat_turn_helpers (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  message_id INTEGER NOT NULL REFERENCES chat_messages(id) ON DELETE CASCADE,
+  seq INTEGER NOT NULL,
+  tool_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL DEFAULT '',
+  type TEXT NOT NULL DEFAULT 'Helper',
+  description TEXT NOT NULL DEFAULT '',
+  task TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'running' CHECK(status IN ('running','done','failed','stopped')),
+  result TEXT NOT NULL DEFAULT '',
+  error TEXT NOT NULL DEFAULT '',
+  dropped INTEGER NOT NULL DEFAULT 0,
+  extra_sources_json TEXT NOT NULL DEFAULT '[]',   -- sources of steps past the limit, no repeats, at most 200
+  used_live_slack INTEGER NOT NULL DEFAULT 0,
+  started_at REAL NOT NULL,
+  ended_at REAL,
+  UNIQUE(message_id, tool_id)
+);
+CREATE TABLE IF NOT EXISTS chat_turn_helper_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  helper_id INTEGER NOT NULL REFERENCES chat_turn_helpers(id) ON DELETE CASCADE,
+  seq INTEGER NOT NULL,
+  event_key TEXT NOT NULL,          -- "<line uuid>:<block>" or the tool call's id
+  kind TEXT NOT NULL CHECK(kind IN ('text','tool')),
+  text TEXT NOT NULL DEFAULT '',
+  name TEXT NOT NULL DEFAULT '',
+  args_json TEXT NOT NULL DEFAULT '{}',
+  ok INTEGER,
+  waiting INTEGER NOT NULL DEFAULT 0,
+  summary TEXT NOT NULL DEFAULT '',
+  sources_json TEXT NOT NULL DEFAULT '[]',
+  started_at REAL NOT NULL,
+  ended_at REAL,
+  UNIQUE(helper_id, event_key)
+);
+CREATE TABLE IF NOT EXISTS handback_log (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    tbl            TEXT NOT NULL,
+    op             TEXT NOT NULL CHECK (op IN ('upsert','delete')),
+    nkey           TEXT NOT NULL,
+    account_id     INTEGER,
+    account_source TEXT NOT NULL DEFAULT '',
+    baseline_id    TEXT NOT NULL DEFAULT '',
+    shipped_seq    INTEGER,
+    payload        TEXT,
+    created_at     TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+CREATE TABLE IF NOT EXISTS handback_applying (
+    id INTEGER PRIMARY KEY CHECK (id = 1)
+);
+CREATE TABLE IF NOT EXISTS handback_applied (
+    writer_host TEXT NOT NULL,
+    baseline_id TEXT NOT NULL,
+    applied_seq INTEGER NOT NULL,
+    PRIMARY KEY (writer_host, baseline_id)
+);
+CREATE TABLE IF NOT EXISTS handback_account_map (
+    account_key    TEXT PRIMARY KEY,
+    account_source TEXT NOT NULL,
+    account_id     INTEGER NOT NULL,
+    generation     INTEGER NOT NULL DEFAULT 1,
+    verified_at    TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS handback_row_order (
+    tbl      TEXT NOT NULL,
+    nkey     TEXT NOT NULL,
+    zone_seq INTEGER NOT NULL,
+    pos      INTEGER NOT NULL,
+    PRIMARY KEY (tbl, nkey)
+);
+CREATE TABLE IF NOT EXISTS handback_ship_state (
+    baseline_id  TEXT PRIMARY KEY,
+    reserved_seq INTEGER NOT NULL DEFAULT 0,
+    shipped_seq  INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS handback_batches (
+    baseline_id TEXT NOT NULL,
+    seq         INTEGER NOT NULL,
+    epoch       INTEGER NOT NULL,
+    host        TEXT NOT NULL,
+    tags        TEXT NOT NULL,
+    shipped     INTEGER NOT NULL DEFAULT 0 CHECK (shipped IN (0, 1)),
+    created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+    PRIMARY KEY (baseline_id, seq)
+);
+CREATE TABLE IF NOT EXISTS handback_batch_rows (
+    baseline_id    TEXT NOT NULL,
+    seq            INTEGER NOT NULL,
+    ord            INTEGER NOT NULL,
+    tbl            TEXT NOT NULL,
+    nkey           TEXT NOT NULL,
+    acct_tag       TEXT NOT NULL,
+    account_id     INTEGER,
+    account_source TEXT NOT NULL DEFAULT '',
+    fenced         INTEGER NOT NULL DEFAULT 0 CHECK (fenced IN (0, 1)),
+    written_at     TEXT NOT NULL,
+    log_ids        TEXT NOT NULL,
+    row            TEXT NOT NULL,
+    PRIMARY KEY (baseline_id, seq, ord)
+);
+CREATE TABLE IF NOT EXISTS handback_skipped (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    tbl            TEXT NOT NULL,
+    nkey           TEXT NOT NULL,
+    reason         TEXT NOT NULL CHECK (reason IN ('oversize', 'fenced_void', 'unresolved_account', 'unresolved_delete_dropped')),
+    bytes          INTEGER NOT NULL DEFAULT 0,
+    account_id     INTEGER,
+    account_source TEXT NOT NULL DEFAULT '',
+    log_id         INTEGER NOT NULL DEFAULT 0,
+    occurrence     TEXT NOT NULL DEFAULT '',
+    checked_at     TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+    created_at     TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+CREATE TABLE IF NOT EXISTS handback_apply_skipped (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    writer_host    TEXT NOT NULL,
+    baseline_id    TEXT NOT NULL,
+    seq            INTEGER NOT NULL,
+    tbl            TEXT NOT NULL,
+    nkey           TEXT NOT NULL,
+    reason         TEXT NOT NULL CHECK (reason IN ('row_error', 'orphan', 'task21')),
+    detail         TEXT NOT NULL DEFAULT '',
+    account_id     INTEGER,
+    account_source TEXT NOT NULL DEFAULT '',
+    created_at     TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+CREATE TABLE IF NOT EXISTS handback_ship_saving (
+    baseline_id TEXT NOT NULL,
+    seq         INTEGER NOT NULL,
+    PRIMARY KEY (baseline_id, seq)
+);
+CREATE TABLE IF NOT EXISTS handback_ship_replace (
+    baseline_id TEXT NOT NULL,
+    seq         INTEGER NOT NULL,
+    tag         TEXT NOT NULL,
+    PRIMARY KEY (baseline_id, seq, tag)
+);
+CREATE TABLE IF NOT EXISTS handback_account_stall (
+    account_key    TEXT PRIMARY KEY,
+    account_source TEXT NOT NULL,
+    writer_host    TEXT NOT NULL,
+    first_seen_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+    last_seen_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+CREATE TABLE IF NOT EXISTS handback_batch_directory (
+    baseline_id TEXT NOT NULL,
+    seq         INTEGER NOT NULL,
+    accounts    TEXT NOT NULL,
+    PRIMARY KEY (baseline_id, seq)
+);
+CREATE TABLE IF NOT EXISTS handback_account_seen (
+    account_source TEXT NOT NULL,
+    key_hash       TEXT NOT NULL,
+    PRIMARY KEY (account_source, key_hash)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS handback_host_secret (
+    id     INTEGER PRIMARY KEY CHECK (id = 1),
+    secret BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS owner_actions (
+    sender     TEXT NOT NULL,
+    n          INTEGER NOT NULL,
+    kind       TEXT NOT NULL,
+    result_id  INTEGER NOT NULL DEFAULT 0,
+    refusal    TEXT NOT NULL DEFAULT '',
+    applied_by TEXT NOT NULL,
+    applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+    PRIMARY KEY (sender, n)
+);
+CREATE TABLE IF NOT EXISTS handback_action_outbox (
+    n          INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind       TEXT NOT NULL,
+    payload    TEXT NOT NULL,
+    local      TEXT NOT NULL DEFAULT '',
+    saved      INTEGER NOT NULL DEFAULT 0,
+    saved_at   TEXT NOT NULL DEFAULT '',
+    done       INTEGER NOT NULL DEFAULT 0,
+    done_at    TEXT NOT NULL DEFAULT '',
+    result_id  INTEGER NOT NULL DEFAULT 0,
+    refusal    TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+CREATE TABLE IF NOT EXISTS handback_purge_generation (
+    account_source TEXT NOT NULL,
+    key_hash       TEXT NOT NULL,
+    generation     INTEGER NOT NULL,
+    PRIMARY KEY (account_source, key_hash)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS handback_purge_pending (
+    account_key    TEXT NOT NULL,
+    account_source TEXT NOT NULL,
+    generation     INTEGER NOT NULL,
+    created_at     TEXT NOT NULL,
+    PRIMARY KEY (account_key, generation)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS handback_map_rekey (
+    one INTEGER PRIMARY KEY CHECK (one = 1)
+);
+CREATE TABLE IF NOT EXISTS handback_purge_relay (
+    tag          TEXT PRIMARY KEY,
+    origin       TEXT NOT NULL CHECK (origin IN ('self', 'peer')),
+    id_tag       TEXT NOT NULL DEFAULT '',
+    id_epoch     INTEGER NOT NULL DEFAULT 0,
+    generation   INTEGER NOT NULL DEFAULT 0,
+    record_saved INTEGER NOT NULL DEFAULT 0 CHECK (record_saved IN (0, 1)),
+    deleted      INTEGER NOT NULL DEFAULT 0 CHECK (deleted IN (0, 1)),
+    created_at   TEXT NOT NULL
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS handback_purge_peer (
+    name       TEXT PRIMARY KEY,
+    handled_at TEXT NOT NULL
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS handback_watermarks (
+    tbl            TEXT NOT NULL,
+    nkey           TEXT NOT NULL,
+    account_id     INTEGER,
+    account_source TEXT NOT NULL DEFAULT '',
+    safe           TEXT NOT NULL DEFAULT '{}',
+    voided_at      TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (tbl, nkey)
 );
 CREATE VIEW IF NOT EXISTS tracker_issues AS
 SELECT 'jira' AS tracker, ji.account_id, ji.id AS issue_id, ji.key, ji.project_key,
@@ -3268,7 +3554,29 @@ CREATE INDEX IF NOT EXISTS idx_orchestrator_turns_created ON orchestrator_turns(
 CREATE UNIQUE INDEX IF NOT EXISTS idx_chat_conversations_orchestrator
     ON chat_conversations(context_id) WHERE context_type = 'orchestrator';
 CREATE INDEX IF NOT EXISTS idx_watchman_items_session ON watchman_items(session_id, state);
+CREATE INDEX IF NOT EXISTS idx_channel_posts_channel ON channel_posts(workbench_id, channel, id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_session_wakes_one_waking ON session_wakes(session_id) WHERE state = 'waking';
+CREATE INDEX IF NOT EXISTS idx_session_wakes_day ON session_wakes(workbench_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_messages_channel_user_live ON messages(channel_id, user_id, ts) WHERE is_deleted = 0;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_browser_grants_ask ON browser_grants(ask_id) WHERE ask_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_browser_grants_action ON browser_grants(action_id) WHERE action_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_browser_grants_instance ON browser_grants(instance_key, ended_at);
 CREATE INDEX IF NOT EXISTS idx_browser_audit_session ON browser_audit(session_id);
+CREATE INDEX IF NOT EXISTS idx_browser_audit_conversation ON browser_audit(conversation_id) WHERE conversation_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_handback_log_shipped_seq ON handback_log(shipped_seq);
+CREATE INDEX IF NOT EXISTS idx_handback_log_account ON handback_log(account_source, account_id);
+CREATE INDEX IF NOT EXISTS idx_handback_log_key ON handback_log(tbl, nkey, id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_pipeline_runs_host_origin ON pipeline_runs(host, origin_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_automation_runs_host_origin ON automation_runs(host, origin_id);
+CREATE INDEX IF NOT EXISTS idx_handback_batch_rows_account ON handback_batch_rows(account_source, account_id);
+CREATE INDEX IF NOT EXISTS idx_handback_skipped_account ON handback_skipped(account_source, account_id);
+CREATE INDEX IF NOT EXISTS idx_handback_skipped_key ON handback_skipped(tbl, nkey, reason);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_targets_host_origin ON targets(host, origin_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_automation_outputs_host_origin ON automation_outputs(host, origin_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_pipeline_steps_host_origin ON pipeline_steps(host, origin_id);
+CREATE INDEX IF NOT EXISTS idx_handback_apply_skipped_account ON handback_apply_skipped(account_source, account_id);
+CREATE INDEX IF NOT EXISTS idx_handback_apply_skipped_key ON handback_apply_skipped(tbl, nkey, reason);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_actions_host_origin ON agent_actions(host, origin_id);
 CREATE TRIGGER IF NOT EXISTS kb_chunks_ai AFTER INSERT ON kb_chunks BEGIN
     INSERT INTO kb_fts(rowid, title, body, meta) VALUES (NEW.id, NEW.title, NEW.body, NEW.meta);
 END;
@@ -3693,12 +4001,26 @@ CREATE TRIGGER IF NOT EXISTS chat_attachments_media AFTER INSERT ON chat_attachm
 WHEN NEW.conversation_id IS NOT NULL
  AND NEW.mime IN ('image/png','image/jpeg','image/gif','image/webp')
  AND NOT EXISTS (SELECT 1 FROM chat_conversations c
-                 WHERE c.id = NEW.conversation_id AND c.context_type = 'watchman_goal')
+                 WHERE c.id = NEW.conversation_id AND c.context_type IN ('watchman_goal', 'orchestrator'))
 BEGIN
     INSERT INTO media_items (kind, parent_kind, parent_key, chat_attachment_id, locator, name,
                              media_type, size_bytes, scope, from_owner, content_at)
     VALUES ('image', 'chat', 'chat:' || NEW.id, NEW.id, NEW.path, NEW.name,
             NEW.mime, NEW.size, 'owner', 1, strftime('%Y-%m-%dT%H:%M:%SZ','now'));
+END;
+CREATE TRIGGER IF NOT EXISTS chat_conversations_detach_bd BEFORE DELETE ON chat_conversations
+BEGIN
+    UPDATE chat_messages SET parent_id = NULL WHERE conversation_id = OLD.id AND parent_id IS NOT NULL;
+END;
+CREATE TRIGGER IF NOT EXISTS agent_actions_artifact_edit_settled
+AFTER UPDATE OF status ON agent_actions
+WHEN NEW.tool = 'artifact_edit' AND NEW.status IN ('applied','failed','rejected')
+BEGIN
+    UPDATE agent_actions SET reason = '', args_json = CASE WHEN json_valid(NEW.args_json) THEN json_object(
+        'key', json_extract(NEW.args_json, '$.key'),
+        'base_version', json_extract(NEW.args_json, '$.base_version'),
+        'edit_count', max(COALESCE(json_array_length(NEW.args_json, '$.edits'), json_extract(NEW.args_json, '$.edit_count'), 0), 1)
+    ) ELSE NEW.args_json END WHERE id = NEW.id;
 END;
 """#
 }

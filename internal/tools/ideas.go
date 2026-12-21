@@ -111,10 +111,11 @@ func NewCreateIdea() *Tool {
 		panic("create_idea schema: " + err.Error())
 	}
 	return &Tool{
-		Name:        "create_idea",
-		Description: "Capture an idea in the ideas registry.",
-		InputSchema: schema,
-		Access:      AccessWrite,
+		Name:             "create_idea",
+		Description:      "Capture an idea in the ideas registry.",
+		InputSchema:      schema,
+		Access:           AccessWrite,
+		NeedsWriterLease: true,
 		// The reaction path (REACT-02 binds the reacted message), the main
 		// chat, where the owner asks for it directly — every chat since spec
 		// 2026-12-03 §1, each call a proposal the owner approves — and

@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -295,6 +297,41 @@ const NotWatchmanNoteSQL = `(m.client_key IS NULL OR m.client_key NOT LIKE '` + 
 // line.
 func WatchmanItemChatKey(itemID int64) string {
 	return fmt.Sprintf("%sitem:%d", WatchmanChatKeyPrefix, itemID)
+}
+
+// CheckinTriggerText is the text of a Watchman check-in's trigger row: the
+// owner message the check-in's reply answers (#3048 §3).
+const CheckinTriggerText = "Плановая проверка"
+
+// CheckinTriggerKey is the client_key of the trigger row of goal goalID's
+// check-in for slot: one per slot (the key is unique per conversation), and a
+// Watchman note, so no replay reads it as the owner's words.
+func CheckinTriggerKey(goalID int64, slot time.Time) string {
+	return fmt.Sprintf("%s%d:%s", CheckinTriggerKeyPrefix, goalID, slot.UTC().Format(time.RFC3339))
+}
+
+// CheckinTriggerKeyPrefix starts every check-in trigger's client_key.
+const CheckinTriggerKeyPrefix = WatchmanChatKeyPrefix + "checkin:"
+
+// ParseCheckinTriggerKey reads the goal and the slot back from a check-in
+// trigger's key (CheckinTriggerKey); ok is false for any other key.
+func ParseCheckinTriggerKey(key string) (goalID int64, slot time.Time, ok bool) {
+	rest, found := strings.CutPrefix(key, CheckinTriggerKeyPrefix)
+	if !found {
+		return 0, time.Time{}, false
+	}
+	goal, at, found := strings.Cut(rest, ":")
+	if !found {
+		return 0, time.Time{}, false
+	}
+	id, err := strconv.ParseInt(goal, 10, 64)
+	if err != nil || id <= 0 {
+		return 0, time.Time{}, false
+	}
+	if slot, err = time.Parse(time.RFC3339, at); err != nil {
+		return 0, time.Time{}, false
+	}
+	return id, slot.UTC(), true
 }
 
 // roundFolderSQL is the workbench folder of round alias's session (0 = the

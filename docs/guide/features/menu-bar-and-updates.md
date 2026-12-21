@@ -34,6 +34,10 @@ Installing replaces the app in place and restarts it. Before it swaps anything, 
 
 The first launch of a new version opens the **Software Update** window once more, on **What's New in Watchtower <version>**, so you see what changed.
 
+After an update from version 0.34 or older, press **Re-run Setup** once in each workbench's header ⋯ menu: its agents get the new [agent browser](workbench/agent-browser.md) only then.
+
+The first launch after an update from a version without database encryption also encrypts your database once ([what happens](../concepts/privacy.md#your-existing-database-is-encrypted-once)). After that, those older versions cannot open it, so you cannot go back to one with the same data.
+
 Some releases are required: older versions stop working with the services Watchtower connects to. Then the window title reads **Update required: Watchtower <version>**, it opens at every launch and every check, and it has no **Later**. Its close button is off; **Quit Watchtower** still works.
 
 ## Using it

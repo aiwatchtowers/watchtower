@@ -71,7 +71,17 @@ const (
 	// RangeError, or, when the script then stayed stuck in a native call,
 	// as an abandoned interrupt; the run ends failed).
 	InterruptMemory InterruptReason = "memory"
+	// InterruptConnectionUnavailable: on the always-on host an mcp() call
+	// named a Quick Connection not signed in there (AOH spec §3, Task 21).
+	// The run ends failed/backend with ConnectionUnavailablePrefix; the
+	// script cannot catch it, so it never goes on as if the call returned.
+	InterruptConnectionUnavailable InterruptReason = "connection_unavailable"
 )
+
+// ConnectionUnavailablePrefix starts the error of a run that ended
+// InterruptConnectionUnavailable: the class the Inbox and the run list read
+// (error_kind stays backend, no CHECK change).
+const ConnectionUnavailablePrefix = "connection_unavailable: "
 
 // RunInterrupted is what Sandbox.Run returns when an interrupt stopped the
 // script. An SDK function may also return it (the Waiter on an expired

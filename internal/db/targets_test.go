@@ -253,6 +253,57 @@ func TestUpdateTargetStatus_ParentRecomputeFailureSurfaces(t *testing.T) {
 	assert.Equal(t, "done", tgt.Status)
 }
 
+// TestUpdateTarget_RollupFailureLeavesTheRow (final review M4): a failed
+// progress rollup — the leaf's own, the new parent's or the old parent's —
+// fails UpdateTarget and UpdateTargetTx, and the transaction leaves the row
+// as it was: never a committed move with stale progress.
+func TestUpdateTarget_RollupFailureLeavesTheRow(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		fail func(oldParent, newParent, child int64) int64
+	}{
+		{"leaf", func(_, _, child int64) int64 { return child }},
+		{"new_parent", func(_, newParent, _ int64) int64 { return newParent }},
+		{"old_parent", func(oldParent, _, _ int64) int64 { return oldParent }},
+	} {
+		for _, viaTx := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/tx=%v", tc.name, viaTx), func(t *testing.T) {
+				db := openTestDB(t)
+				oldParent, err := db.CreateTarget(makeTarget("Old", "todo", "medium"))
+				require.NoError(t, err)
+				newParent, err := db.CreateTarget(makeTarget("New", "todo", "medium"))
+				require.NoError(t, err)
+				// A done child: the old parent's progress changes when it
+				// leaves, so every rollup writes.
+				child := makeTarget("Child", "done", "medium")
+				child.ParentID = sql.NullInt64{Int64: oldParent, Valid: true}
+				childID, err := db.CreateTarget(child)
+				require.NoError(t, err)
+				_, err = db.Exec(fmt.Sprintf(`CREATE TRIGGER fail_progress
+					BEFORE UPDATE OF progress ON targets WHEN NEW.id = %d
+					BEGIN SELECT RAISE(ABORT, 'simulated rollup failure'); END`, tc.fail(oldParent, newParent, childID)))
+				require.NoError(t, err)
+
+				moved, err := db.GetTargetByID(int(childID))
+				require.NoError(t, err)
+				moved.ParentID = sql.NullInt64{Int64: newParent, Valid: true}
+				moved.Status = "in_progress"
+				if viaTx {
+					err = db.WithTx(func(tx *sql.Tx) error { return db.UpdateTargetTx(tx, *moved) })
+				} else {
+					err = db.UpdateTarget(*moved)
+				}
+				require.ErrorContains(t, err, "simulated rollup failure")
+
+				got, err := db.GetTargetByID(int(childID))
+				require.NoError(t, err)
+				assert.Equal(t, oldParent, got.ParentID.Int64, "the move rolled back")
+				assert.Equal(t, "done", got.Status, "the fields rolled back")
+			})
+		}
+	}
+}
+
 // ── DeleteTarget / ON DELETE SET NULL on parent_id ───────────────────────────
 
 func TestDeleteTarget_Basic(t *testing.T) {

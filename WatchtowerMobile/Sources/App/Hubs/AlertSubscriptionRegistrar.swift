@@ -125,6 +125,9 @@ final class AlertSubscriptionRegistrar {
 enum WorkAlertsCopy {
     static let title = "When work stops"
     static let footer = "Asks, approvals and finished or failed sessions, only while you're away from your tower."
+    /// The line in Settings while iOS notifications are off for the app, and its button.
+    static let notificationsOff = "Notifications are off for Watchtower in iOS Settings, so alerts can't show."
+    static let openSettings = "Open Settings"
     static let sharedFootnote = "Alerts may be late on this phone."
 
     static func footer(anyShared: Bool) -> String {

@@ -1,4 +1,5 @@
 import Foundation
+import GRDB
 import os
 
 /// What one flush pass did: records written (controls and actions), the refusal it stopped on (the next pass starts
@@ -70,7 +71,8 @@ extension ActionOutbox {
         entityRecordName: String?,
         params: [String: JSONValue],
         deviceID: String,
-        id: String = UUID().uuidString
+        id: String = UUID().uuidString,
+        alongside: (@Sendable (Database) throws -> Void)? = nil
     ) async throws -> String {
         guard let device = UUID(uuidString: deviceID) else { throw ActionOutboxError.notLinked }
         let action = ActionRequestPayload(
@@ -88,7 +90,7 @@ extension ActionOutbox {
                 for: action, actionSeq: seq, deviceID: device, modifiedAt: action.createdAt))
             let epoch = try Envelope.parse(sealed.payload).header.epoch
             if try store.insertOrderedAction(
-                action, entityRecordName: entityRecordName, sealed: sealed, epoch: epoch, seq: seq) {
+                action, entityRecordName: entityRecordName, sealed: sealed, epoch: epoch, seq: seq, alongside: alongside) {
                 requestFlush()
                 return action.id
             }

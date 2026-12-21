@@ -42,10 +42,12 @@ const (
 	// deliveryNoticePattern is the lines the agent-message deliverer types
 	// into a sender's session about its message, in their exact producer
 	// formats: sessionmsg.FailureLine ("[Message to #N not delivered: …",
-	// "[Message to a deleted session not delivered: …") and TypedLine
-	// ("[Message to #N was typed into the session but not submitted…").
+	// "[Message to a deleted session not delivered: …"; FolderGoneLine and
+	// WakeFailedLine are FailureLines), TypedLine ("[Message to #N was
+	// typed into the session but not submitted…") and WaitingLine
+	// ("[Message to #N waits for its next run: …").
 	// Watchtower's words; "[Message to #release] …" is the owner's.
-	deliveryNoticePattern = `\[Message to (?:#\d+|a deleted session) (?:not delivered: |was typed into the session but not submitted)`
+	deliveryNoticePattern = `\[Message to (?:#\d+|a deleted session) (?:not delivered: |was typed into the session but not submitted|waits for its next run: )`
 	briefPrefix           = "Watchtower workbench #"
 	interruptStart        = "[Request interrupted"
 	// askAnswerPattern is the ask answer line (asks.DeliveryLine).

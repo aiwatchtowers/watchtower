@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -232,6 +234,34 @@ func TestInboxAct_PatchFromTheHubIsNotPermitted(t *testing.T) {
 	}
 }
 
+// BROWSER-04: the Mac's press on a browser card is the owner's answer, and is
+// stored as such though the card's buttons do not say so.
+func TestInboxAct_BrowserCardAnswerIsTheOwners(t *testing.T) {
+	d, _, reg := approvalRig(t, nil)
+	if err := reg.Register(tools.NewBrowserGrantCard()); err != nil {
+		t.Fatal(err)
+	}
+	args := `{"hosts":["example.com"],"reason":"r","instance_key":"chat:1"}`
+	id, err := d.InsertAgentAction(db.AgentAction{Tool: db.BrowserGrantCardTool, Surface: "main", ArgsJSON: args})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tw := actTower(d, actNow, ActDeps{Registry: reg, Background: func(fn func()) { fn() }})
+	patch := api.ActParams{ApprovalVerb: api.ApprovalApprove, ArgsSHA256: tools.ArgsSHA256(args),
+		Patch: json.RawMessage(`{"answer":{"answers":[{"id":"access","labels":["Allow, no cookies"],"other":""}]}}`)}
+	resp := callAct(t, tw, actParams(t, fmt.Sprintf("a%d", id), api.ActApproval, patch), socket)
+	if res := actResult(t, resp); res.Status != "applied" {
+		t.Fatalf("result %+v, want applied", res)
+	}
+	row, err := d.GetAgentAction(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(row.ArgsJSON, `"answered_by":"owner"`) {
+		t.Errorf("args %s, want the owner's mark", row.ArgsJSON)
+	}
+}
+
 func TestInboxAct_RejectAndRetryAndDismiss(t *testing.T) {
 	d, _, reg := approvalRig(t, nil)
 	tw := actTower(d, actNow, ActDeps{Registry: reg})
@@ -345,7 +375,7 @@ func TestInboxAct_ReplyPressQueuesTheRun(t *testing.T) {
 		t.Errorf("%d wakes, want 1", wakes)
 	}
 	// The same request again answers its stored result; a new press is already.
-	if again := actResult(t, callAct(t, tw, p, socket)); again != res {
+	if again := actResult(t, callAct(t, tw, p, socket)); !reflect.DeepEqual(again, res) {
 		t.Errorf("resend %+v, want the stored %+v", again, res)
 	}
 	second := actResult(t, callAct(t, tw, actParams(t, "o1", api.ActPress, api.ActParams{ContentHash: "h1", Index: &index, ActionKind: "reply"}), socket))
@@ -488,6 +518,7 @@ func TestActIdempotentAndGrantTables(t *testing.T) {
 		{api.ActApproval, api.ActParams{ApprovalVerb: api.ApprovalRetry}, false, "permissions"},
 		{api.ActApproval, api.ActParams{ApprovalVerb: api.ApprovalDismiss}, true, "permissions"},
 		{api.ActApproval, api.ActParams{ApprovalVerb: api.ApprovalReject}, true, ""},
+		{api.ActApproval, api.ActParams{ApprovalVerb: api.ApprovalApproveAll}, false, "permissions"},
 	}
 	// Every ref verb: guarded; only make_task (actions propose --approve)
 	// needs a grant.
