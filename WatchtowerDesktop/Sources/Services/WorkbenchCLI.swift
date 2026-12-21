@@ -181,6 +181,11 @@ struct WorkbenchResynced: Decodable, Equatable {
     let legacyMCPRemoved: Bool
     let legacyHooksReplaced: Bool
     let legacyPermissionRules: Int
+    /// The MCP entry of the old agent browser, which the CLI no longer serves: taken
+    /// out, or what kept it there (an agent then sees a failed server). A CLI from
+    /// before that sends neither.
+    let oldBrowserRemoved: Bool
+    let oldBrowserError: String
     /// The workbench folder files' search index (#89). A CLI older than it sends
     /// none of these keys: nothing was indexed, nothing failed.
     let indexOK: Bool
@@ -243,6 +248,8 @@ struct WorkbenchResynced: Decodable, Equatable {
         case legacyMCPRemoved = "legacy_mcp_removed"
         case legacyHooksReplaced = "legacy_hooks_replaced"
         case legacyPermissionRules = "legacy_permission_rules"
+        case oldBrowserRemoved = "old_browser_removed"
+        case oldBrowserError = "old_browser_error"
         case folders
         case foldersError = "folders_error"
     }
@@ -266,6 +273,8 @@ struct WorkbenchResynced: Decodable, Equatable {
         legacyMCPRemoved = try c.decodeIfPresent(Bool.self, forKey: .legacyMCPRemoved) ?? false
         legacyHooksReplaced = try c.decodeIfPresent(Bool.self, forKey: .legacyHooksReplaced) ?? false
         legacyPermissionRules = try c.decodeIfPresent(Int.self, forKey: .legacyPermissionRules) ?? 0
+        oldBrowserRemoved = try c.decodeIfPresent(Bool.self, forKey: .oldBrowserRemoved) ?? false
+        oldBrowserError = try c.decodeIfPresent(String.self, forKey: .oldBrowserError) ?? ""
         codex = try c.decodeIfPresent(Codex.self, forKey: .codex)
         folders = try c.decodeIfPresent([Folder].self, forKey: .folders) ?? []
         foldersError = try c.decodeIfPresent(String.self, forKey: .foldersError) ?? ""
@@ -379,6 +388,10 @@ struct WorkbenchResynced: Decodable, Equatable {
         }
         if legacyMCPRemoved {
             lines.append(Line(text: "Removed the old \(oldName) MCP server", problem: false))
+        }
+        if oldBrowserRemoved { lines.append(Line(text: "Removed the old watchtower-browser MCP server", problem: false)) }
+        if !oldBrowserError.isEmpty {
+            lines.append(Line(text: "Removing the old agent browser failed: \(oldBrowserError)", problem: true))
         }
         return lines
     }

@@ -1,5 +1,6 @@
 account_purges	HostLocal
 agent_actions	JournalOwner
+agent_browser_settings	Never
 agent_log_events	Never
 agent_log_files	Never
 agent_log_sessions	Never
@@ -40,6 +41,8 @@ chat_projects	Never
 chat_queued_drafts	Never
 chat_title_fts	Never
 chat_tool_rules	Never
+chat_turn_helper_events	Never
+chat_turn_helpers	Never
 chat_turn_leases	Never
 chat_turn_steps	Never
 coach_proposals	Never

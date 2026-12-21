@@ -179,7 +179,7 @@ func TestInstallCodex_Idempotent(t *testing.T) {
 	assert.Equal(t, 1, strings.Count(exclude, "/.agents/skills/"+FlowSkillName+"/"))
 	entries, err := os.ReadDir(filepath.Join(folder, ".agents", "skills"))
 	require.NoError(t, err)
-	assert.Len(t, entries, 2, "one copy each of the core and the preset")
+	assert.Len(t, entries, 3, "one copy each of the core, the preset and the browser skill")
 }
 
 func ptrTrue() *bool  { v := true; return &v }
@@ -194,6 +194,12 @@ func TestInstallCodex_SkillBytesEqualClaudeCopy(t *testing.T) {
 	_, body := WorkbenchSkill()
 	assert.Equal(t, string(body), readTestFile(t, codexSkillFile(folder)))
 	assert.Equal(t, readTestFile(t, workbenchSkillFile(folder)), readTestFile(t, codexSkillFile(folder)), "I7")
+	// The third skill: the same bytes in both copies.
+	_, err = installSkill(filepath.Join(folder, ".claude", "skills"), browserSkill())
+	require.NoError(t, err)
+	_, browser := BrowserSkill()
+	assert.Equal(t, string(browser), readTestFile(t, codexBrowserSkillFile(folder)))
+	assert.Equal(t, readTestFile(t, browserSkillFile(folder)), readTestFile(t, codexBrowserSkillFile(folder)), "I7")
 }
 
 func TestInstallCodex_MissingCodexStillInstallsSkillAndReportsNotFound(t *testing.T) {
@@ -392,6 +398,7 @@ func TestRemoveCodex_RemovesSkillExcludeAndNeverTrust(t *testing.T) {
 	sk, err := RemoveCodex(context.Background(), codexOpts(folder))
 	require.NoError(t, err)
 	assert.Equal(t, StateRemoved, sk.State)
+	assert.NoDirExists(t, filepath.Join(folder, ".agents", "skills", BrowserSkillName), "the browser skill copy goes too")
 	assert.NoDirExists(t, filepath.Join(folder, ".agents"), "an empty .agents goes")
 	assert.NotContains(t, readTestFile(t, filepath.Join(folder, ".git", "info", "exclude")), ".agents")
 	assert.Equal(t, stateBefore, fmt.Sprint(f.state), "removal never touches the shared hook trust (C4)")
@@ -404,6 +411,7 @@ func TestRemoveCodex_RemovesSkillExcludeAndNeverTrust(t *testing.T) {
 	_, err = RemoveCodex(context.Background(), codexOpts(folder))
 	require.NoError(t, err)
 	assert.NoDirExists(t, filepath.Join(folder, ".agents", "skills", WorkbenchSkillName))
+	assert.NoDirExists(t, filepath.Join(folder, ".agents", "skills", BrowserSkillName))
 	assert.FileExists(t, filepath.Join(folder, ".agents", "skills", "mine", "SKILL.md"))
 }
 

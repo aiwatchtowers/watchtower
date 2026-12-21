@@ -1330,3 +1330,28 @@ func TestClaudeBackend_OverlongLineIsSkipped(t *testing.T) {
 		assert.True(t, f.cli.last().alive(), "the child is still up for the next turn")
 	})
 }
+
+// TestClaudeEnv_ChatConversationID (#3215 spec §9.2): Claude's child names
+// its own chat, and only the chat process says which: an inherited or extra
+// value is replaced, never kept beside it. A terminal session's id is
+// dropped, or the browser would act as that session.
+func TestClaudeEnv_ChatConversationID(t *testing.T) {
+	values := func(env []string, key string) []string {
+		var got []string
+		for _, kv := range env {
+			if strings.HasPrefix(kv, key+"=") {
+				got = append(got, kv)
+			}
+		}
+		return got
+	}
+	const key = "WATCHTOWER_CHAT_CONVERSATION_ID"
+	assert.Equal(t, []string{key + "=42"}, values(claudeEnv(ClaudeOptions{ConversationID: 42}), key))
+
+	t.Setenv(key, "7")
+	t.Setenv("WATCHTOWER_TERMINAL_SESSION_ID", "9")
+	env := claudeEnv(ClaudeOptions{ConversationID: 42, Env: []string{key + "=8"}})
+	assert.Equal(t, []string{key + "=42"}, values(env, key), "one value, the chat's own")
+	assert.Empty(t, values(env, "WATCHTOWER_TERMINAL_SESSION_ID"), "a chat is no terminal session")
+	assert.Empty(t, values(claudeEnv(ClaudeOptions{}), key), "no conversation: no variable, an inherited one included")
+}

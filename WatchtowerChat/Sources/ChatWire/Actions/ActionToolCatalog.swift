@@ -58,6 +58,12 @@ public enum ActionToolCatalog {
             destination: "Ideas",
             alwaysAsks: false
         ),
+        "artifact_edit": ReactionToolInfo(
+            title: "Update artifact",
+            summary: "Changes passages of an artifact in the chat",
+            destination: "Chat",
+            alwaysAsks: false
+        ),
         "remind_me": ReactionToolInfo(
             title: "Remind me",
             summary: "Resurfaces the message later (tomorrow 09:00 unless the message names a time)",
@@ -151,6 +157,39 @@ public enum ActionToolCatalog {
             title: "Send to Slack",
             summary: "Sends a message as you to a channel, a thread or a person",
             destination: "Slack",
+            alwaysAsks: true
+        ),
+        // The agent browser's cards (#3215): filed by Watchtower, answered on their own card.
+        BrowserCardProposal.grantTool: ReactionToolInfo(
+            title: "Open sites in the agent's browser",
+            summary: "Lets the agent open the named sites in its own browser",
+            destination: "Browser",
+            alwaysAsks: true
+        ),
+        BrowserCardProposal.signinTool: ReactionToolInfo(
+            title: "Sign in in the agent's browser",
+            summary: "Waits for you to sign in to a site in the browser panel",
+            destination: "Browser",
+            alwaysAsks: true
+        ),
+        // `watchtower mcp --targets` only (personal target hierarchy) — local but AlwaysAsk: an external agent's
+        // change to the owner's personal targets is written only after Approve. Go `inboxfeed.toolTitles` names them too.
+        "create_personal_targets": ReactionToolInfo(
+            title: "Create targets",
+            summary: "Creates personal targets, and may move existing ones under them",
+            destination: "Targets",
+            alwaysAsks: true
+        ),
+        "update_personal_target": ReactionToolInfo(
+            title: "Update a target",
+            summary: "Renames, moves or changes a personal target",
+            destination: "Targets",
+            alwaysAsks: true
+        ),
+        "delete_personal_target": ReactionToolInfo(
+            title: "Delete a target",
+            summary: "Deletes a personal target; its sub-targets move to the top level",
+            destination: "Targets",
             alwaysAsks: true
         ),
         // The inbox Tune chat only (FOLDER-02) — local but AlwaysAsk: a

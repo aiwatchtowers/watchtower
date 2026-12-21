@@ -27,6 +27,8 @@ The assistant needs no card for searching the web, planning steps, reading files
 - **Read outside this chat's folder**.
 - **Use a skill**. The card warns that a skill can run its own allowed tools without asking again.
 
+One command skips its card: the main chat's `watchtower browser` steps (open a page, read it, click) run at once. The sites come first, on their own card: see [Agent browser](workbench/agent-browser.md).
+
 Chats also have a file sandbox. Your private folders (SSH and cloud keys, the `gh` and Docker logins) are blocked outright, and macOS never shows a stray permission prompt for Documents, Desktop or Downloads. The assistant's file tools can't read or edit the default locations of Watchtower's settings and data (`~/.config/watchtower`, `~/.local/share/watchtower`, `~/Library/Application Support/Watchtower`) or the assistants' logins (`~/.claude/.credentials*`, `~/.claude.json`, `~/.codex/auth.json`, the Keychains folder). Data you moved elsewhere isn't covered. If you approve a command that names one, the card marks it "touches Watchtower's or the assistant's credentials" and offers no **Allow always**.
 
 ## Using it

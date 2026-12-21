@@ -847,6 +847,7 @@ func (d *Daemon) runSync(ctx, fetchCtx context.Context) {
 	if d.leaseAllows("approval-sweep") {
 		d.phaseApprovalSweep(ctx)
 	}
+	d.phaseArtifactEditScrub()
 	d.phaseTranscriptAudioCleanup()
 	// Before the index, so this cycle's descriptions are searchable now.
 	d.aiPhase(ctx, "media", d.phaseMediaDescribe)

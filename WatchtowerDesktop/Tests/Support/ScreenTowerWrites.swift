@@ -72,7 +72,8 @@ struct ScreenTowerWrites {
         .ideasUndoChat: "undo it", .dayplanDone: "check it off", .dayplanPending: "uncheck it",
         .dayplanDelete: "delete it", .dayplanReorder: "reorder the plan", .dayplanAdd: "add it to the plan",
         .targetsSetStatus: "change the status", .targetsSetColumn: "move it", .targetsSnooze: "snooze it",
-        .targetsWorkOn: "start it", .catchupAcknowledge: "mark it caught up", .digestsRead: "mark it read",
+        .targetsWorkOn: "start it", .targetsMove: "move it", .catchupAcknowledge: "mark it caught up",
+        .digestsRead: "mark it read",
         .digestsStreamRead: "mark it read", .digestsDecisionRead: "mark it read",
         .digestsDecisionsReadAll: "mark them read", .watchmanUndoRelevance: "undo it"
     ]
@@ -87,6 +88,8 @@ struct ScreenTowerWrites {
         static let unsupported = Self(code: .unsupported, reason: "this card doesn't offer that here.")
         static let notReady = Self(code: .changed, reason: "this recap isn't ready.")
         static let columnMismatch = Self(code: .unsupported, reason: "board column does not match the target.")
+        static let notPersonal = Self(code: .unsupported, reason: "only a personal target moves here, not a workbench one.")
+        static let cycle = Self(code: .unsupported, reason: "a target cannot be nested under itself or its own sub-target.")
     }
 
     private static let iso: DateFormatter = {
@@ -250,6 +253,8 @@ struct ScreenTowerWrites {
             else { return ["moved": false, "rolled_up": [Int64]()] }
             let rolled = try rolledUp(db, p.id()) { try setTargetStatus(db, p.id(), "in_progress", column: nil) }
             return ["moved": true, "rolled_up": rolled]
+        case .targetsMove:
+            return try moveTarget(db, p.id(), under: p.int("parent_id"))
         case .watchmanUndoRelevance:
             return try undoRelevance(db, p.id())
         // Catch-Up and Digests.
@@ -657,6 +662,33 @@ struct ScreenTowerWrites {
                            arguments: [value, id, value])
             current = try Int64.fetchOne(db, sql: "SELECT parent_id FROM targets WHERE id = ?", arguments: [id])
         }
+    }
+
+    /// `MovePersonalTargetTx` behind `targets.move`: both personal, no
+    /// cycle, the old and the new parent's progress recomputed; an
+    /// unchanged parent answers already.
+    private func moveTarget(_ db: Database, _ id: Int64, under parent: Int64?) throws -> [String: Any] {
+        func personal(_ target: Int64) throws -> Row {
+            guard let row = try Row.fetchOne(db, sql: "SELECT parent_id, project_id FROM targets WHERE id = ?",
+                                             arguments: [target]) else { throw Refusal.gone }
+            guard (row["project_id"] as Int64?) == nil else { throw Refusal.notPersonal }
+            return row
+        }
+        let old: Int64? = try personal(id)["parent_id"]
+        if let parent {
+            _ = try personal(parent)
+            var visited: Set<Int64> = []
+            var current: Int64? = parent
+            while let step = current, visited.insert(step).inserted {
+                if step == id { throw Refusal.cycle }
+                current = try Int64.fetchOne(db, sql: "SELECT parent_id FROM targets WHERE id = ?", arguments: [step])
+            }
+        }
+        guard old != parent else { return Self.already }
+        try db.execute(sql: "UPDATE targets SET parent_id = ?, updated_at = \(Self.now) WHERE id = ?", arguments: [parent, id])
+        if let old { try recomputeParentProgress(db, old) }
+        if let parent { try recomputeParentProgress(db, parent) }
+        return [:]
     }
 
     /// The ancestors the PROJ-05 triggers moved during `write`, sorted (Go's

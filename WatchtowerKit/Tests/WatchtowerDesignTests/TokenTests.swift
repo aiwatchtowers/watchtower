@@ -87,9 +87,15 @@ final class TokenTests: XCTestCase {
     func testPaneWidths() {
         XCTAssertEqual(
             [PaneWidth.sideListMin, PaneWidth.sideListIdeal, PaneWidth.sideListMax,
-             PaneWidth.detailMin, PaneWidth.narrowPage, PaneWidth.gridCardMin, PaneWidth.noticeColumn],
-            [170, 220, 360, 260, 420, 240, 480]
+             PaneWidth.detailMin, PaneWidth.narrowPage, PaneWidth.gridCardMin, PaneWidth.noticeColumn,
+             PaneWidth.pickerSheet],
+            [170, 220, 360, 260, 420, 240, 480, 440]
         )
+    }
+
+    func testPickerListLayout() {
+        XCTAssertEqual(ListLayout.pickerListHeight, 300)
+        XCTAssertEqual(ListLayout.maxIndentLevels, 6)
     }
 
     /// Watchman's button over two places is as wide as the two it replaces.

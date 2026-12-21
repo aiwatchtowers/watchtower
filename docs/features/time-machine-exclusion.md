@@ -31,6 +31,7 @@ Everything beside a workspace's database lives under the data root and is covere
 
 - `watchtower workspace init` (`initWorkspace`), right after it creates the workspace folder;
 - `watchtower db migrate` — the Desktop runs it at every launch (`DatabaseManager.runCLIMigrations`), so no Swift code is needed;
+- after a move to a new Mac (database encryption Stage 2): Migration Assistant may drop the attribute, and the first launch on the new Mac puts it back, because `db migrate` applies it before it opens the database, so also while the database key is still missing and the key screen shows ([db-encryption.md](db-encryption.md));
 - the daemon start (`runSyncDaemon`), for a CLI-only install.
 
 Hooks, MCP servers and other commands never call it. The check is one `getxattr` per folder.
@@ -39,6 +40,7 @@ Hooks, MCP servers and other commands never call it. The check is one `getxattr`
 
 ## Not covered
 
+- Moving Watchtower with a Time Machine backup: a backup holds no Watchtower data, so restoring or migrating from one brings none; a move has to go Mac to Mac with Migration Assistant, and the database key then follows through a recovery phrase ([db-encryption.md](db-encryption.md)).
 - Other backup tools (Backblaze, Arq, Carbon Copy Cloner, corporate agents): some honour the flag, most keep their own lists; the guide tells the owner which two folders to exclude by hand.
 - Backups made before this change: the guide gives the deletion steps (Q3 (a)); nothing automatic. Time Machine's **Delete All Backups of "…"** exists only on HFS+ backup disks (`tmutil delete -p` is HFS-only too); an APFS backup disk (the default since macOS 11) deletes whole backups only (`sudo tmutil delete -d <disk> -t <timestamp>`, root and Full Disk Access), so the guide offers that or erasing the disk.
 - APFS local snapshots (whole-volume, on the FileVault disk, kept ≤ 24 h), UserDefaults (`cfprefsd` rewrites the plist, so an exclusion would not stick; #604 moves its content out), the Claude CLI's `~/.claude/projects`, the owner's repositories and worktrees.

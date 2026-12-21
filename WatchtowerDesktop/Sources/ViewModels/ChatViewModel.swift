@@ -76,11 +76,22 @@ final class ChatViewModel {
     private(set) var landingProjectID: Int64?
     /// A new value puts the keyboard in the composer.
     private(set) var composerFocusRequest: UUID?
+    /// A new value takes the chat's feed to its end.
+    private(set) var feedEndJumps = 0
     /// A project New Project… just made: its page opens with the name field focused.
     var projectNameFocusRequest: Int64?
     /// The shell's own error line (a failed project write, an attachment that could not be staged).
+    private(set) var shellError: String? {
+        didSet { if shellError != nil { wantsExpandedInspector = false } }
+    }
+    /// What the chat's error strip says: the shell's own error, and that an edit out of sight is not saved. Setting it
+    /// sets the shell's error; the other follows from the edits.
     var errorMessage: String? {
-        didSet { if errorMessage != nil { isInspectorExpanded = false } }
+        get {
+            let lines = [shellError, unsavedEditLine].compactMap { $0 }
+            return lines.isEmpty ? nil : lines.joined(separator: "\n")
+        }
+        set { shellError = newValue }
     }
 
     // MARK: Routing
@@ -94,16 +105,46 @@ final class ChatViewModel {
     private var preferredProvider: AIProvider { preferredProviderSource?() ?? configuredPreferred }
     @ObservationIgnored private var readingRoutingStatus = false
 
+    // MARK: Helpers
+
+    /// The helper whose feed stands in place of the chat's (spec 2026-12-19-chat-finish §6). In memory only: the app
+    /// opens on the chat.
+    private(set) var openedHelper: OpenedHelper?
+    /// What the owner opened on the live line: the answer's steps, the list's finished part.
+    let livePanes = WorkchatPaneMemory()
+
     // MARK: Inspector
 
+    /// The reply being written that the panel's rows were last read for; nil with none.
+    @ObservationIgnored private var panelReplyID: Int64?
+    /// The passage edits (`artifact_edit`) of the panel's artifact its rows were last read for, of every reply.
+    @ObservationIgnored private var panelEdits: [PanelEdit] = []
+    /// What `feedChanged()` last worked from; nil after a chat switch.
+    @ObservationIgnored private var seenFeed: SeenFeed?
+    /// The edits left open in panels no longer shown.
+    @ObservationIgnored private let keptEdits = KeptArtifactEdits()
+
+    /// Every way out of the panel sets this, and the rule lives here: an edit left open is kept for its chat and
+    /// artifact, and `openArtifact` brings it back.
     private(set) var artifactPanel: ArtifactPanelModel? {
-        didSet { collapseInspectorIfClosed() }
+        didSet {
+            if oldValue !== artifactPanel {
+                if let oldValue { keptEdits.keep(oldValue) }
+                panelEdits = editsOfPanel()
+            }
+            collapseInspectorIfClosed()
+        }
     }
     private(set) var sourcesPanel: ChatSourcesSelection? {
         didSet { collapseInspectorIfClosed() }
     }
-    var preferredInspectorMode: ChatInspectorMode = .artifacts
-    private(set) var isInspectorExpanded = false
+    private(set) var preferredInspectorMode: ChatInspectorMode = .artifacts
+    /// The open panel takes the conversation's place. Never without a panel: the browser's closes with its
+    /// browser too, and another chat has its own.
+    var isInspectorExpanded: Bool { wantsExpandedInspector && inspectorMode != nil }
+    private var wantsExpandedInspector = false
+    /// The agent browser's panels (#3215); a chat's is its own, so it is as it was after another chat.
+    @ObservationIgnored var browserPanels = AgentBrowserHome.panels
     private(set) var gmailConnected = false
     private(set) var slackLinks: SlackLinkResolver?
     /// Keys the owner closed the panel for during the current turn: a streaming turn does not reopen them.
@@ -112,6 +153,8 @@ final class ChatViewModel {
     /// The whole text of a reply the feed cut at its 40 000-character cap (`textCut`): the Mac shows whole answers,
     /// as before the engine. Read from the database once the reply is final.
     private(set) var fullTexts: [Int64: String] = [:]
+    /// The reply as it was when its whole text was asked for.
+    @ObservationIgnored private var fullTextSources: [Int64: ChatFeed.Message] = [:]
     /// The last read of cut replies' whole texts (tests await it).
     @ObservationIgnored private(set) var fullTextLoad: Task<Void, Never>?
     /// The drafts of the chats left with something in the composer, whole (text, quotes, files, mentions, skill;
@@ -158,7 +201,7 @@ final class ChatViewModel {
     /// The turn ids of the chat's stored messages: a proposal whose turn has none is from an interrupted turn.
     private(set) var messageTurnIDs: Set<String> = []
 
-    @ObservationIgnored private let dbPool: DatabasePool
+    @ObservationIgnored let dbPool: DatabasePool
     @ObservationIgnored private let cliRunner: CLIRunnerProtocol?
     @ObservationIgnored private let uiClock: any ChatUIClock
     /// Retry / Start on the state line: the app's start chain.
@@ -196,6 +239,8 @@ final class ChatViewModel {
         routing.configuredPreferred = preferredProvider.rawValue
         routing.catalog = routingCatalog(status: nil, statusError: nil)
         wire(conversation)
+        list.onDeleted = { [weak self] id in self?.dropEdits(conversationID: id) }
+        actionFeed.onRowsChanged = { [weak self] in self?.feedChanged() }
     }
 
     // MARK: - Derived state
@@ -388,6 +433,7 @@ final class ChatViewModel {
     /// makes the chat.
     func showLanding(inProject projectID: Int64? = nil) {
         if let draft = landingDraftID, conversationID == draft, composer.projectID == projectID {
+            closeHelper()
             // The landing's own draft in this project stays its draft.
             openProjectID = nil
             isOnLanding = true
@@ -406,6 +452,7 @@ final class ChatViewModel {
 
     /// A project page; its composer is the landing's, in this project.
     func openProject(_ id: Int64) {
+        closeHelper()
         let keepsDraft = conversationID != nil && conversationID == landingDraftID && composer.projectID == id
         if !keepsDraft {
             discardLandingDraft()
@@ -467,6 +514,7 @@ final class ChatViewModel {
     /// `followFocus`, run by the thread view whenever the loaded messages change) pages back until it is loaded.
     func open(_ hit: ChatSearch.Hit) {
         select(conversationID: hit.conversationID)
+        closeHelper()
         conversation.focusMessageID = hit.messageID
     }
 
@@ -504,8 +552,17 @@ final class ChatViewModel {
         composer.beginEditingLast()
     }
 
+    /// Puts the keyboard in the composer: an open helper, which covers it, closes first.
     func requestComposerFocus() {
+        closeHelper()
         composerFocusRequest = UUID()
+    }
+
+    /// `prefill` joins the draft from outside the chat (a hint's Discuss); text the owner typed is kept. An open helper
+    /// closes, so the composer that holds the draft is on screen.
+    func prefillComposer(_ prefill: String) {
+        composer.draft = HelpChatPrefill.merge(draft: composer.draft, prefill: prefill)
+        requestComposerFocus()
     }
 
     /// "Ask about this" on a selected passage: it joins the next message's quotes.
@@ -604,21 +661,60 @@ final class ChatViewModel {
 
     // MARK: - Artifacts
 
-    /// Opens (or re-focuses) the panel for `key` in the chat on screen.
-    func openArtifact(key: String) {
+    /// Opens (or re-focuses) the panel for `key` in the chat on screen: with the edit the owner left open there, else
+    /// following the latest version, or on `version` (an edit card's). An open edit is only brought forward.
+    func openArtifact(key: String, version: Int? = nil) {
         guard let conversationID else { return }
-        preferredInspectorMode = .artifacts
-        guard artifactPanel?.key != key else { return }
-        artifactPanel = ArtifactPanelModel(db: dbPool, writer: artifactWriter, conversationID: conversationID, key: key)
-        // Opened mid-write (the card, or the auto-open): the panel shows the draft at once, not at the next update.
-        if let reply = pendingReply() { streamToPanel(reply) }
+        showInspector(.artifacts)
+        if artifactPanel?.key != key {
+            artifactPanel = keptEdits.take(conversationID: conversationID, key: key)
+                ?? ArtifactPanelModel(db: dbPool, writer: artifactWriter, conversationID: conversationID, key: key)
+            // Opened mid-write (the card, or the auto-open): the panel shows the draft at once, not at the next update.
+            if let reply = runningReply() { streamToPanel(reply) }
+        }
+        if let version { artifactPanel?.show(version: version) }
+    }
+
+    /// The chat was deleted: an edit of its artifacts goes with it, on screen or kept.
+    private func dropEdits(conversationID id: Int64) {
+        if artifactPanel?.conversationID == id { artifactPanel?.cancelEdit() }
+        keptEdits.forget(conversationID: id)
+    }
+
+    /// An edit of the chat on screen whose save failed, in a panel the owner does not see (left, or behind the sources):
+    /// one line however many there are; the panel itself says why.
+    private var unsavedEditLine: String? {
+        guard let id = conversationID else { return nil }
+        let hidden = inspectorMode == .artifacts ? nil : artifactPanel.flatMap { $0.hasFailedSave ? $0 : nil }
+        guard let panel = hidden ?? keptEdits.failedSave(conversationID: id) else { return nil }
+        return "Couldn't save your edit of “\(panel.title)”. Open the artifact to try again."
+    }
+
+    private struct SeenFeed: Equatable {
+        let messages: [ChatFeed.Message]
+        let replyID: Int64?
+        let rows: [AgentAction]
+        let panelKey: String?
+        let isEditing: Bool
+    }
+
+    private struct PanelEdit: Equatable {
+        let messageID: Int64
+        let artifact: ChatFeed.EditedArtifact
+    }
+
+    /// The passage edits of the panel's artifact in the loaded replies: an earlier reply's edit may run long after it
+    /// ended (the owner approves its card), also while a new reply is being written.
+    private func editsOfPanel() -> [PanelEdit] {
+        guard let key = artifactPanel?.key else { return [] }
+        return conversation.messages.flatMap { message in
+            message.editedArtifacts.filter { $0.key == key }.map { PanelEdit(messageID: message.id, artifact: $0) }
+        }
     }
 
     /// The reply being written in the chat on screen, with its artifact drafts so far.
-    private func pendingReply() -> (message: ChatFeed.Message, drafts: [ArtifactDraft])? {
-        guard let live = conversation.messages.last(where: {
-            $0.role == "assistant" && $0.status == ChatMessageStatus.pending
-        }) else { return nil }
+    private func runningReply() -> (message: ChatFeed.Message, drafts: [ArtifactDraft])? {
+        guard let live = conversation.runningReply else { return nil }
         return (live, ArtifactParser.parse(live.text, final: false).artifacts)
     }
 
@@ -637,7 +733,7 @@ final class ChatViewModel {
     /// marks exactly those sent with the owner row. A refused send leaves them unsent.
     func sendArtifactComments() async {
         guard let comments = artifactPanel?.comments, let outgoing = comments.outgoing() else { return }
-        isInspectorExpanded = false
+        wantsExpandedInspector = false
         guard !isBusy else {
             errorMessage = "Wait for the current answer to finish, then send the comments."
             return
@@ -648,14 +744,50 @@ final class ChatViewModel {
     // MARK: - Inspector
 
     var inspectorMode: ChatInspectorMode? {
-        ChatInspectorPolicy.visibleMode(preferred: preferredInspectorMode, artifactOpen: artifactPanel != nil,
-                                        sourcesOpen: sourcesPanel != nil)
+        let browser = browserPanel
+        return ChatInspectorPolicy.visibleMode(
+            preferred: browser?.isInFront == true ? .browser : preferredInspectorMode,
+            artifactOpen: artifactPanel != nil, sourcesOpen: sourcesPanel != nil, browserOpen: browser?.isOpen == true
+        )
     }
+
+    var openInspectorModes: [ChatInspectorMode] {
+        ChatInspectorPolicy.openModes(artifactOpen: artifactPanel != nil, sourcesOpen: sourcesPanel != nil,
+                                      browserOpen: browserPanel?.isOpen == true)
+    }
+
+    /// Brings a panel in front of the others that are open.
+    func showInspector(_ mode: ChatInspectorMode) {
+        if mode == .browser {
+            browserPanel?.bringToFront()
+        } else {
+            browserPanel?.showBehind()
+            preferredInspectorMode = mode
+        }
+    }
+
+    /// The agent browser of the chat on screen; nil on the landing and on a project's page.
+    var browserPanel: BrowserPanelModel? {
+        guard !isOnLanding, openProjectID == nil, let conversationID else { return nil }
+        let panel = browserPanels.model(for: .chat(conversationID))
+        panel?.answer = { [weak self] ref, end in
+            guard let self else { return "the chat was closed" }
+            return await answerSignin(ref, end, chat: conversationID)
+        }
+        // Closed by its host as well: the next panel must not come expanded.
+        panel?.onClose = { [weak self] in self?.collapseInspectorIfClosed() }
+        return panel
+    }
+
+    /// What the browser's start page calls this chat.
+    var browserTitle: String { title.flatMap { $0.isEmpty ? nil : $0 } ?? "New Chat" }
+
+    func closeBrowserPanel() { browserPanel?.close() }
 
     func openSources(messageID: Int64, sources: [ChatSource]) {
         guard !sources.isEmpty else { return }
         sourcesPanel = ChatSourcesSelection(messageID: messageID, sources: sources)
-        preferredInspectorMode = .sources
+        showInspector(.sources)
     }
 
     func closeSourcesPanel() {
@@ -665,10 +797,11 @@ final class ChatViewModel {
     func closeInspector() {
         closeArtifactPanel()
         closeSourcesPanel()
+        closeBrowserPanel()
     }
 
     func toggleInspectorExpanded() {
-        isInspectorExpanded = inspectorMode != nil && !isInspectorExpanded
+        wantsExpandedInspector = inspectorMode != nil && !isInspectorExpanded
     }
 
     var showsInspectorColumn: Bool { inspectorMode != nil && !isInspectorExpanded }
@@ -679,25 +812,48 @@ final class ChatViewModel {
     }
 
     private func collapseInspectorIfClosed() {
-        if inspectorMode == nil { isInspectorExpanded = false }
+        if inspectorMode == nil { wantsExpandedInspector = false }
     }
 
     /// The feed changed: a streaming reply's artifact opens the panel and feeds it its draft; a reply that ended
-    /// shows the stored version; a cut reply's whole text is read; the sources panel follows the active branch.
+    /// shows the stored version; a cut reply's whole text is read; the sources panel follows the active branch. The
+    /// models call it (`wire`), whichever view is on screen; a second call for the same change does nothing.
     func feedChanged() {
         let messages = conversation.messages
-        let reply = pendingReply()
+        followOpenHelper(in: messages)
+        let feed = SeenFeed(messages: messages, replyID: conversation.runningReply?.id, rows: actionFeed.rows,
+                            panelKey: artifactPanel?.key, isEditing: artifactPanel?.isEditing == true)
+        guard feed != seenFeed else {
+            // Only a read that failed is tried again.
+            loadFullTexts(messages)
+            return
+        }
+        let hasNewRows = seenFeed.map { $0.rows != feed.rows } ?? false
+        let hasNewMessages = messages != seenFeed?.messages ?? []
+        seenFeed = feed
+        let reply = runningReply()
         let endedTurn = endArtifactTurnIfOver(reply, messages: messages)
+        // A new reply may stand on another branch (Regenerate): the panel's rows are read once for it, not per update.
+        let isNewReply = panelReplyID != reply?.message.id
+        panelReplyID = reply?.message.id
+        // A passage edit stores its version mid-answer, with no draft in the text to stream.
+        let edits = editsOfPanel()
+        let hasNewEdits = edits != panelEdits
+        panelEdits = edits
+        let readsRows = reply == nil || isNewReply || hasNewEdits || hasNewRows
+        if readsRows, !endedTurn { artifactPanel?.reload() }
+        if readsRows, let id = conversationID { keptEdits.recheckFailedSaves(conversationID: id) }
         if let reply {
-            if let key = ArtifactPanelModel.keyToAutoOpen(drafts: reply.drafts, currentKey: artifactPanel?.key,
+            // Never over an open edit, also one behind "See v5": the owner is at work in that panel.
+            if artifactPanel?.isEditing != true,
+               let key = ArtifactPanelModel.keyToAutoOpen(drafts: reply.drafts, currentKey: artifactPanel?.key,
                                                           dismissedKeys: dismissedArtifactKeys) {
                 openArtifact(key: key)
             }
             streamToPanel(reply)
-        } else if !endedTurn {
-            artifactPanel?.reload()
         }
-        if let selection = sourcesPanel, !messages.contains(where: { $0.id == selection.messageID }) {
+        // Only the thread takes an answer's sources away: the rows of the chat's actions come on their own.
+        if hasNewMessages, let selection = sourcesPanel, !messages.contains(where: { $0.id == selection.messageID }) {
             sourcesPanel = nil
         }
         loadFullTexts(messages)
@@ -705,14 +861,22 @@ final class ChatViewModel {
     }
 
     /// Ends the panel's turn when its draft's reply is no longer the one being written (it finished, or a new turn
-    /// started, or the pending reply no longer writes the key), with that reply's final status. True when it did.
+    /// started, or the running reply no longer writes the key), with that reply's status. True when it did. The lease
+    /// may go before the final status is here (the reply then looks stopped): that status corrects the end.
     private func endArtifactTurnIfOver(_ reply: (message: ChatFeed.Message, drafts: [ArtifactDraft])?,
                                        messages: [ChatFeed.Message]) -> Bool {
-        guard let panel = artifactPanel,
-              panel.draftOutlivedItsTurn(pendingMessageID: reply?.message.id, drafts: reply?.drafts ?? []) else { return false }
-        let finished = panel.liveMessageID.flatMap { id in messages.first { $0.id == id } }
-        panel.turnFinished(Self.artifactOutcome(status: finished?.status))
-        return true
+        guard let panel = artifactPanel else { return false }
+        // A reply that writes on is not stopped, whatever its status says.
+        func outcome(of id: Int64?) -> ArtifactTurnOutcome {
+            let status = messages.first { $0.id == id }?.status
+            return id != nil && id == reply?.message.id ? .complete : Self.artifactOutcome(status: status)
+        }
+        if panel.draftOutlivedItsTurn(pendingMessageID: reply?.message.id, drafts: reply?.drafts ?? []) {
+            panel.turnFinished(outcome(of: panel.liveMessageID))
+            return true
+        }
+        guard let ended = panel.endedMessageID, messages.contains(where: { $0.id == ended }) else { return false }
+        return panel.correctEnd(outcome(of: ended))
     }
 
     /// How the reply that wrote an artifact ended, from its message status (partial: stopped; error: nothing stored).
@@ -724,9 +888,17 @@ final class ChatViewModel {
         }
     }
 
+    /// Once per reply as it is now: a reply being written is not read, and what was read of it before the feed told it
+    /// was running goes; one that changed since (its final status came) is read again.
     private func loadFullTexts(_ messages: [ChatFeed.Message]) {
-        let cut = messages.filter { $0.textCut && $0.status != ChatMessageStatus.pending && fullTexts[$0.id] == nil }
+        let running = conversation.runningReply?.id
+        if let running {
+            fullTexts[running] = nil
+            fullTextSources[running] = nil
+        }
+        let cut = messages.filter { $0.textCut && $0.id != running && fullTextSources[$0.id] != $0 }
         guard !cut.isEmpty else { return }
+        for message in cut { fullTextSources[message.id] = message }
         let ids = cut.map(\.id)
         let pool = dbPool
         fullTextLoad = Task { [weak self] in
@@ -734,8 +906,14 @@ final class ChatViewModel {
                 try Row.fetchAll(db, sql: "SELECT id, text FROM chat_messages WHERE id IN (\(ids.map { _ in "?" }.joined(separator: ",")))",
                                  arguments: StatementArguments(ids))
             }
-            guard let self, let rows else { return }
-            for row in rows { self.fullTexts[row["id"]] = row["text"] }
+            guard let self else { return }
+            // Not for a reply that changed, or went on running, while this read was on its way.
+            let current = Set(cut.filter { self.fullTextSources[$0.id] == $0 }.map(\.id))
+            guard let rows else {
+                for id in current { self.fullTextSources[id] = nil }
+                return
+            }
+            for row in rows where current.contains(row["id"]) { self.fullTexts[row["id"]] = row["text"] }
         }
     }
 
@@ -748,6 +926,86 @@ final class ChatViewModel {
             gmailConnected = read.0
             slackLinks = read.1
         }
+    }
+
+    // MARK: - Helpers and the live line
+
+    var openHelperID: Int64? { openedHelper?.helper.id }
+
+    /// Shows the feed of a helper the loaded messages hold, from its step or from the live line's list.
+    func openHelper(_ id: Int64) {
+        guard let conversationID, openHelperID != id, let (message, helper) = Self.helper(id, in: conversation.messages) else { return }
+        closeHelper()
+        let client = client
+        let feed = ChatHelperFeedModel(conversationID: conversationID, helperID: id) { after in
+            let op = ChatOperation.chatHelper(conversationID: conversationID, helperID: id, afterSeq: after)
+            guard case .applied(.helper(let page)) = try await client.send(op) else { throw HelperReadRefused() }
+            return page
+        }
+        openedHelper = OpenedHelper(helper: helper, messageID: message.id, feed: feed)
+        Task { await feed.refresh(rev: helper.rev) }
+    }
+
+    func closeHelper() {
+        guard let openedHelper else { return }
+        openedHelper.feed.close()
+        self.openedHelper = nil
+    }
+
+    /// **Show** on a helper that waits for the owner: back to the chat, at its end, where the running answer's approval
+    /// card is. A search hit's place is let go, so the feed follows the answer from there.
+    func showHelperApproval() {
+        guard openedHelper != nil else { return }
+        conversation.focusMessageID = nil
+        feedEndJumps += 1
+        requestComposerFocus()
+    }
+
+    /// Esc and ‹: closes the open helper, else the steps above the live line. False when neither was open.
+    @discardableResult
+    func closeHelperOrSteps() -> Bool {
+        if openedHelper != nil {
+            requestComposerFocus()
+            return true
+        }
+        guard showsLiveSteps else { return false }
+        livePanes.toggleSteps(livePaneKey)
+        return true
+    }
+
+    /// Opening a helper or the steps is this answer's: the next one starts closed.
+    var livePaneKey: String { "chat-\(conversationID ?? 0)-\(liveMessages.last?.id ?? 0)" }
+
+    var showsLiveSteps: Bool { conversation.isTurnRunning && livePanes.stepsOpen(livePaneKey) }
+
+    /// The messages the live line speaks for. A turn's lease arrives before its messages: the newest answer is then
+    /// the one before it, and is over.
+    var liveMessages: [ChatFeed.Message] {
+        conversation.isTurnRunning && conversation.runningReply == nil && ChatLiveWork.reply(in: conversation.messages) != nil
+            ? [] : conversation.messages
+    }
+
+    /// Follows the open helper in the feed: a new `rev` reads its events, and its feed closes with its answer (the chat
+    /// or the answer is gone, or the answer was written again). An answer that only left the loaded page keeps it.
+    private func followOpenHelper(in messages: [ChatFeed.Message]) {
+        guard let opened = openedHelper else { return }
+        if conversation.isGone { return closeHelper() }
+        guard conversation.feed != nil else { return }
+        guard let (message, helper) = Self.helper(opened.helper.id, in: messages) else {
+            let slidOff = conversation.hasEarlier && (messages.first?.id ?? 0) > opened.messageID
+            if !slidOff { closeHelper() }
+            return
+        }
+        guard helper != opened.helper else { return }
+        openedHelper = OpenedHelper(helper: helper, messageID: message.id, feed: opened.feed)
+        Task { await opened.feed.refresh(rev: helper.rev) }
+    }
+
+    private static func helper(_ id: Int64, in messages: [ChatFeed.Message]) -> (ChatFeed.Message, ChatFeed.Helper)? {
+        for message in messages.reversed() {
+            if let helper = message.helpers.first(where: { $0.id == id }) { return (message, helper) }
+        }
+        return nil
     }
 
     // MARK: - Private
@@ -800,15 +1058,18 @@ final class ChatViewModel {
         composer.routing = id == nil ? routing : nil
         wire(next)
         next.start()
+        closeHelper()
         artifactPanel = nil
         sourcesPanel = nil
         dismissedArtifactKeys = []
         errorMessage = nil
         fullTexts = [:]
+        fullTextSources = [:]
         reviewedMessageID = nil
         reviewedActionIDs = []
         messageTurnIDs = []
-        if let id { actionFeed.start(conversationID: id) }
+        seenFeed = nil
+        if let id { actionFeed.start(conversationID: id) } else { actionFeed.stop() }
     }
 
     // MARK: - Agent actions (the Mac's cards, D12)
@@ -822,7 +1083,8 @@ final class ChatViewModel {
         actionFeed.refresh()
         reviewedMessageID = messageID
         reviewedActionIDs = actionFeed.rows.filter { $0.turnID == turn }.map(\.id)
-        isInspectorExpanded = false
+        wantsExpandedInspector = false
+        closeHelper()
         conversation.focusMessageID = messageID
     }
 
@@ -852,9 +1114,18 @@ final class ChatViewModel {
 
     private func wire(_ model: ChatConversationModel) {
         model.onStartDaemon = onStartDaemon
-        model.onConversationCreated = { [weak self] id in
+        // Not from the thread view: the expanded inspector takes it away. A lease that comes or goes alone changes no
+        // message. A chat left behind tells nothing more.
+        let changed: () -> Void = { [weak self, weak model] in
+            guard let self, let model, self.conversation === model else { return }
+            self.feedChanged()
+        }
+        model.onRunningReplyChanged = changed
+        model.onMessagesChanged = changed
+        model.onConversationCreated = { [weak self, weak model] id in
             guard let self else { return }
-            self.actionFeed.start(conversationID: id)
+            // The answer may come after the owner went to another chat, whose own actions are on screen.
+            if let model, self.conversation === model { self.actionFeed.start(conversationID: id) }
             self.landingDraftText = ""
         }
     }
@@ -869,9 +1140,21 @@ final class ChatViewModel {
         return ChatFeed.Message(
             id: message.id, role: message.role, text: text, textCut: false, status: message.status,
             errorCode: message.errorCode, errorMessage: message.errorMessage, createdAt: message.createdAt,
-            siblings: message.siblings, attachments: message.attachments, steps: message.steps, parts: parts
+            siblings: message.siblings, attachments: message.attachments, steps: message.steps, parts: parts,
+            editedArtifacts: message.editedArtifacts, helpers: message.helpers, helpersMore: message.helpersMore
         )
     }
+}
+
+extension ChatViewModel {
+    /// A helper on screen: as the feed last gave it, the message it belongs to, and its own feed.
+    struct OpenedHelper {
+        let helper: ChatFeed.Helper
+        let messageID: Int64
+        let feed: ChatHelperFeedModel
+    }
+
+    private struct HelperReadRefused: Error {}
 }
 
 /// The routing model's way back to the chat's current composer and refresh, without a strong cycle.

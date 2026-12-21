@@ -41,6 +41,26 @@ const (
 	EventSaveError = "save_error"
 )
 
+// A helper's events (a short sub-agent of the turn). HelperID is the chat's
+// Agent call that started it, on every one of them; any may carry Dropped.
+// The tool events are the chat's own with ID = the helper's tool call, so
+// they never become steps of the answer (CHAT-02).
+const (
+	EventHelperStart     = "helper_start"      // AgentID, HelperType, Description, Task
+	EventHelperText      = "helper_text"       // EventKey, Text
+	EventHelperToolStart = "helper_tool_start" // as tool_start
+	EventHelperToolWait  = "helper_tool_wait"  // as tool_wait
+	EventHelperToolEnd   = "helper_tool_end"   // as tool_end
+	EventHelperEnd       = "helper_end"        // Status, Summary (the result), Error
+)
+
+// helper_end statuses.
+const (
+	HelperDone    = "done"
+	HelperFailed  = "failed"
+	HelperStopped = "stopped"
+)
+
 // The `ai session --listen` socket's own events (unified chat spec §7):
 // the greeting the session sends before the client may write, and the
 // line that ends an attach's replay, naming the turn the replay held ("" =
@@ -169,6 +189,19 @@ type Event struct {
 	ConversationID     int64 `json:"conversation_id,omitempty"`
 	OwnerMessageID     int64 `json:"owner_message_id,omitempty"`
 	AssistantMessageID int64 `json:"assistant_message_id,omitempty"`
+	// A helper's fields. EventKey names a text ("<line uuid>:<block>"), so a
+	// replay stores it once. Dropped counts the helper's events not kept so
+	// far; DroppedStep marks a tool event over the limit, which comes without
+	// arguments.
+	HelperID    string `json:"helper_id,omitempty"`
+	AgentID     string `json:"agent_id,omitempty"`
+	HelperType  string `json:"helper_type,omitempty"`
+	Description string `json:"description,omitempty"`
+	Task        string `json:"task,omitempty"`
+	EventKey    string `json:"event_key,omitempty"`
+	Dropped     int    `json:"dropped,omitempty"`
+	DroppedStep bool   `json:"dropped_step,omitempty"`
+	Error       string `json:"error,omitempty"`
 	// Capabilities is the actual provider's capability row on a
 	// session_ready (EventWriter fills it from Provider): what this
 	// session's transport offers, a fallback route's included.

@@ -146,7 +146,8 @@ func TestApprovalHook_EveryWriterNotifies(t *testing.T) {
 		"ApproveAgentActionWithArgs", "SettleSaveAutomationFromDraft", "SettleAgentActionsTx", "ClaimSessionAgentAction", "ApproveAgentActionWithRule", "ExpireAgentActionKeepingRule",
 		"InsertInboxButtonProposal", "InsertInboxReplyProposal", "closeOrchestratorActionsTx", "InsertReminder", "MarkReminderDone",
 		"SnoozeReminder", "RejectAgentAction", "closeStale",
-		"SettleStrandedEffectUnknown", "SettleStrandedEffectApplied", "TransitionAgentActionFenced", "ClaimAgentAction"}, writers, "the writers the scan found")
+		"SettleStrandedEffectUnknown", "SettleStrandedEffectApplied", "TransitionAgentActionFenced", "ClaimAgentAction",
+		"ScrubStrandedArtifactEdits"}, writers, "the writers the scan found")
 }
 
 // nodeWrites reports whether n holds a string literal matching write, or

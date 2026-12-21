@@ -3,9 +3,11 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"log"
 	"time"
 
 	"watchtower/internal/automations/authoring"
+	"watchtower/internal/chat"
 	"watchtower/internal/config"
 	"watchtower/internal/confluence"
 	"watchtower/internal/db"
@@ -188,6 +190,26 @@ func slackSenderFactory(cfg *config.Config, database *db.DB) tools.SlackSenderFa
 // about what exists. It also installs the approval hook on database
 // (installApprovalHook): every approval write goes through a registry.
 func buildToolRegistry(cfg *config.Config, database *db.DB) *tools.Registry {
+	return buildToolRegistryFor(cfg, database, false)
+}
+
+// browserRequestDeps is browser_request's wiring. A chat's card waits as long
+// as any other card of the chat's gate. The command it names is this binary's:
+// the registered server and the chat's one are the binary the install wrote
+// the allow rule for. A path that cannot be read names no command.
+func browserRequestDeps(bigChat bool) tools.BrowserDeps {
+	bin, err := workbenchExecutable()
+	if err != nil {
+		log.Printf("browser_request: this binary's path could not be read: %v", err)
+		bin = ""
+	}
+	return tools.BrowserDeps{Dial: browserDial, ChatWait: chat.GateApprovalTimeout, Chats: bigChat, Bin: bin}
+}
+
+// buildToolRegistryFor is buildToolRegistry; bigChat offers browser_request
+// on main too (`mcp --chat-browser`, which only a Claude big chat's server
+// gets).
+func buildToolRegistryFor(cfg *config.Config, database *db.DB, bigChat bool) *tools.Registry {
 	installApprovalHook(cfg, database)
 	reg := tools.New(database)
 	regTools := []*tools.Tool{
@@ -234,6 +256,9 @@ func buildToolRegistry(cfg *config.Config, database *db.DB) *tools.Registry {
 	// The chat's own history and artifacts: the replay keeps only the newest
 	// part of a long chat, so these open the rest of the bound conversation.
 	regTools = append(regTools, tools.NewGetChatHistory(), tools.NewListChatArtifacts(), tools.NewGetChatArtifact())
+	// Listed on every full chat as main's whole set is (AGENT-04); works in a
+	// main chat only, elsewhere the call is refused.
+	regTools = append(regTools, tools.NewArtifactEdit())
 	// The Inbox menu's folders (inbox builder B, Task 15): the editor chat
 	// only, so its folder suggestion reuses an existing folder.
 	regTools = append(regTools, tools.NewListInboxFolders())
@@ -249,6 +274,10 @@ func buildToolRegistry(cfg *config.Config, database *db.DB) *tools.Registry {
 	// inbox surface only, which no MCP server or chat mounts; `actions
 	// propose --approve` is its one way in.
 	regTools = append(regTools, tools.NewApplyTrackAction())
+	// The personal target tools (spec 2026-12-20-personal-target-hierarchy):
+	// the targets surface only, which `watchtower mcp --targets` mounts;
+	// AlwaysAsk, so every proposal waits for the owner's Approve.
+	regTools = append(regTools, tools.NewCreatePersonalTargets(), tools.NewUpdatePersonalTarget(), tools.NewDeletePersonalTarget())
 	// The workbench tools (spec 2026-10-02 A1): mounted by `mcp --workbench
 	// N`, which applies them directly under Binding.DirectApply (DEV-06), and
 	// — all but the ones acting for the calling terminal session — by every
@@ -261,6 +290,11 @@ func buildToolRegistry(cfg *config.Config, database *db.DB) *tools.Registry {
 		OwnerTurns: sessionOwnerTurns(database), CacheFolders: cacheFolderRules(sessioncleanup.SystemGit{}),
 	})...)
 	regTools = append(regTools, tools.NewListWorkbenches())
+	// The agent browser (docs/features/agent-browser.md): the request, and
+	// the chat cards only internal/agentbrowser files (Tool.OwnerCard).
+	regTools = append(regTools,
+		tools.NewBrowserRequest(browserRequestDeps(bigChat)),
+		tools.NewBrowserGrantCard(), tools.NewBrowserSigninCard())
 	// The project's Watchman chat's writes (spec 2026-12-09 §6.2), run without
 	// a card inside an owner's turn. Its session tools are the goal chat's too,
 	// scoped to the goal's session tree (spec 2026-12-13 §3); GoalTools and

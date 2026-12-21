@@ -9,7 +9,9 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"strings"
 	"sync/atomic"
@@ -34,6 +36,8 @@ import (
 	"watchtower/internal/daemon"
 	"watchtower/internal/dayplan"
 	"watchtower/internal/db"
+	"watchtower/internal/dbencrypt"
+	"watchtower/internal/dbkey"
 	"watchtower/internal/digest"
 	"watchtower/internal/extsync"
 	"watchtower/internal/features"
@@ -60,6 +64,7 @@ import (
 	"watchtower/internal/prompts"
 	"watchtower/internal/providerhealth"
 	"watchtower/internal/providerrouting"
+	"watchtower/internal/service"
 	"watchtower/internal/sessioncleanup"
 	"watchtower/internal/sessionmsg/delivery"
 	"watchtower/internal/sessionstart"
@@ -692,12 +697,6 @@ func runSync(cmd *cobra.Command, args []string) error {
 		defer unlock()
 	}
 
-	database, err := db.Open(cfg.DBPath())
-	if err != nil {
-		return fmt.Errorf("opening database: %w", err)
-	}
-	defer database.Close()
-
 	// Every log line goes to watchtower.log, which the rotating writer keeps
 	// under maxLogSize while the daemon runs; stderr is added only under
 	// --verbose (see logWriterFor for why a detached child must not get it).
@@ -717,6 +716,33 @@ func runSync(cmd *cobra.Command, args []string) error {
 	defer cancel()
 	ctx, stopRestart := withAOHRestart(ctx)
 	defer stopRestart()
+
+	var database *db.DB
+	if syncFlagDaemon {
+		var unpublish func()
+		if unpublish, err = publishWaitingDaemon(pidFilePath(cfg)); err != nil {
+			return err
+		}
+		defer unpublish()
+		database, err = openDaemonDatabase(ctx, cfg.DBPath(), logger)
+		// A clean stop, returned before aohRestartExit looks at ctx's cause:
+		// only a shutdown signal can end the wait, since the config applier
+		// that cancels ctx with errAOHRestart is wired after the database
+		// opens (aohSettings). Should it ever run earlier, this return must
+		// go through aohRestartExit too.
+		if errors.Is(err, errStoppedWaitingForKey) {
+			return nil
+		}
+		if err != nil {
+			return daemonOpenFailed(logger, err)
+		}
+	} else {
+		database, err = db.Open(cfg.DBPath())
+	}
+	if err != nil {
+		return fmt.Errorf("opening database: %w", err)
+	}
+	defer database.Close()
 
 	// Seed slack_accounts from a pre-multi-account legacy token (config.yaml)
 	// before wiring, so a single-account install keeps syncing without a
@@ -816,6 +842,126 @@ func runSync(cmd *cobra.Command, args []string) error {
 		runPostSyncPipelines(ctx, database, cfg, logger)
 	}
 	return nil
+}
+
+// publishWaitingDaemon writes daemon.pid before the daemon opens its
+// database, so `sync stop`, `db start-fresh` and the app see a daemon that
+// waits for a locked key and can stop it. From here on the sync-trigger and
+// automation-wake signals are caught and dropped until daemon.Run installs
+// its own handlers: their default action would end the process. daemon.Run
+// writes the same file again and removes it when it returns; the returned
+// func removes it on every exit path while it still names this process (a
+// no-op once Run has, and never a successor's file).
+func publishWaitingDaemon(pidPath string) (unpublish func(), err error) {
+	sink := make(chan os.Signal, 1)
+	signal.Notify(sink, daemon.TriggerSignal, daemon.AutomationWakeSignal)
+	if err := daemon.WritePID(pidPath); err != nil {
+		signal.Stop(sink)
+		return nil, fmt.Errorf("writing pid file: %w", err)
+	}
+	return func() {
+		daemon.RemoveOwnPID(pidPath)
+		signal.Stop(sink)
+	}, nil
+}
+
+// daemonKeyRetry is how long the daemon waits before it opens its database
+// again while the key is locked (before the first login after a restart).
+// A var for tests.
+var daemonKeyRetry = 30 * time.Second
+
+// errStoppedWaitingForKey: the daemon was stopped while it waited for a
+// locked key, a clean exit.
+var errStoppedWaitingForKey = errors.New("stopped while waiting for the database key")
+
+// openDaemonDatabase opens the daemon's database, after the schema upgrade
+// the root's pre-run deferred on a locked key (schemaUpgradeDeferred). A
+// locked key is retried every daemonKeyRetry, with one log line in all,
+// until ctx ends (errStoppedWaitingForKey), and one more line when the key
+// comes. Any other error — every other key failure, db.ErrNoKeySource
+// included — is returned at once and never retried (daemonOpenFailed).
+func openDaemonDatabase(ctx context.Context, path string, logger *log.Logger) (*db.DB, error) {
+	w := keyWait{logger: logger}
+	if schemaUpgradeDeferred.Load() {
+		if err := w.retry(ctx, upgradeSchemaFormat); err != nil {
+			return nil, fmt.Errorf("schema upgrade: %w", err)
+		}
+		schemaUpgradeDeferred.Store(false)
+	}
+	var database *db.DB
+	err := w.retry(ctx, func() (err error) {
+		database, err = db.Open(path)
+		return err
+	})
+	return database, err
+}
+
+// daemonKeyWaitOver ends a locked-key wait in the daemon's log.
+const daemonKeyWaitOver = "Watchtower's database key is available; opening the database."
+
+// daemonKeyStopHint follows a permanent key failure in the daemon's log. It
+// names a command that starts the stopped service: after a clean exit the
+// LaunchAgent stays loaded but not running, and `service install` kickstarts
+// such an agent (O14 (a)); on Linux the systemd unit is restarted.
+func daemonKeyStopHint(goos string) string {
+	if goos == "darwin" {
+		return "The background sync stays stopped. Once the database key is fixed, run " +
+			"`watchtower service install`, or open the Watchtower app."
+	}
+	return "The background sync stays stopped. Once the database key is fixed, restart it with " +
+		"`systemctl --user restart " + service.SystemdUnitName + "`."
+}
+
+// daemonOpenFailed is the daemon's answer to a failed open. A key failure's
+// sentence goes to the log first (a LaunchAgent's stderr goes nowhere). A
+// permanent one (key missing, wrong key, a damaged database, no entitlement,
+// no key source) is a clean exit with a hint, so launchd's KeepAlive
+// (SuccessfulExit false) stops relaunching a daemon that can only fail
+// again; a retryable one (a Keychain error, a damaged key file, a busy key)
+// still exits 1.
+func daemonOpenFailed(logger *log.Logger, err error) error {
+	ke, ok := classifyKeyError(err)
+	if !ok {
+		return fmt.Errorf("opening database: %w", err)
+	}
+	logger.Println(ke.msg)
+	switch ke.code {
+	case "key_missing", "wrong_key", "damaged", "no_entitlement", "no_key_source":
+		logger.Println(daemonKeyStopHint(runtime.GOOS))
+		return nil
+	}
+	return fmt.Errorf("opening database: %w", err)
+}
+
+// keyWait retries an operation while the database key is locked, logging
+// the wait once and its end once.
+type keyWait struct {
+	logger *log.Logger
+	logged bool
+}
+
+// retry runs op until it succeeds or fails with anything but a locked key;
+// ctx ending while it waits is errStoppedWaitingForKey.
+func (w *keyWait) retry(ctx context.Context, op func() error) error {
+	for {
+		err := op()
+		if err == nil || !errors.Is(err, dbkey.ErrLocked) {
+			if w.logged && err == nil {
+				w.logger.Println(daemonKeyWaitOver)
+				w.logged = false
+			}
+			return err
+		}
+		if !w.logged {
+			w.logger.Printf("%s Retrying every %s.", keySentenceLocked, daemonKeyRetry)
+			w.logged = true
+		}
+		select {
+		case <-ctx.Done():
+			return errStoppedWaitingForKey
+		case <-time.After(daemonKeyRetry):
+		}
+	}
 }
 
 // acquireSyncLock takes the workspace's exclusive sync.lock flock, refusing
@@ -1012,12 +1158,18 @@ func runSyncDaemon(ctx context.Context, cfg *config.Config, database *db.DB, log
 	}
 	// A CLI-only install has no Desktop launch to run db migrate (BACKUP-01).
 	applyBackupExclusion()
+	// O13 (a): the step never runs under the daemon (it holds the file); a
+	// CLI-only install learns here that it is due.
+	logEncryptionDue(logger, filepath.Dir(cfg.DBPath()), keyStore())
 	// Name the stored API keys (`aoh llm set-key`) the provider children
 	// get, and the refused key files, by class only.
 	checkAOHLLMKeys(logger)
 	// The daemon's one connection holds the page cache every cycle reads
 	// through; other long-lived processes let theirs close when idle.
 	database.KeepConnectionWarm()
+	// That cache is sized to the file (64–512 MiB) on an encrypted database,
+	// whose reads the OS cache would decrypt again every cycle (spec §5.5).
+	database.SetCacheBudget(db.CacheDaemon)
 	// The daemon writes its own LLM calls straight to llm_calls; every other
 	// process spools them for phaseLLMLedger to import.
 	llmusage.SetSink(db.LLMCallSink{DB: database})
@@ -2626,6 +2778,39 @@ func newMediaPipeline(cfg *config.Config, database *db.DB, gen digest.Generator,
 func liveSessions(port *sessionstart.Port) func(context.Context) (map[int64]bool, error) {
 	return func(ctx context.Context) (map[int64]bool, error) {
 		return sessioncleanup.LiveRows(port.Runs(ctx))
+	}
+}
+
+// encryptionDueLogLine is the daemon's start line while the database is
+// due for encryption on a Mac (O13 (a)).
+const encryptionDueLogLine = "The database is not encrypted yet. Stop the background sync and run `watchtower db encrypt` to encrypt it."
+
+// logEncryptionDue logs encryptionDueLogLine once when dbencrypt.CheckDir
+// says the step is due and store makes mac keys; nothing for a dev or
+// unsupported store (Linux, a dev build) or when not due. A capability
+// check that fails (the Keychain unreadable) logs one line instead. The check reads
+// only: it takes no lock and writes nothing beside the daemon's open file.
+func logEncryptionDue(logger *log.Logger, dir string, store *dbkey.Store) {
+	if store == nil {
+		return
+	}
+	kind, err := store.Capability()
+	if errors.Is(err, dbkey.ErrUnsupported) {
+		return
+	}
+	if err != nil {
+		logger.Printf("database encryption: could not read this build's key capability: %v", err)
+		return
+	}
+	if kind != dbkey.KindMac {
+		return
+	}
+	c, err := dbencrypt.CheckDir(dir, dbencrypt.Options{Store: store, Version: Version})
+	switch {
+	case err != nil:
+		logger.Printf("database encryption: could not check whether it is due: %v", err)
+	case c.Due:
+		logger.Println(encryptionDueLogLine)
 	}
 }
 

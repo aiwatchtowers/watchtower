@@ -64,6 +64,17 @@ const AutomationEditorSurface = "automation_editor"
 // button and the InboxReplyTools a row's Reply, both proposed only.
 const InboxSurface = "inbox"
 
+// TargetsSurface is `watchtower mcp --targets` (spec
+// 2026-12-20-personal-target-hierarchy): an external agent's proposals to
+// change the owner's personal targets. Like the inbox it is no trust place:
+// its tools are AlwaysAsk and every proposal waits for the owner's Approve.
+const TargetsSurface = "targets"
+
+// TargetsContextType is the context type of every `watchtower mcp --targets`
+// proposal; its context id is the connection's random id, so one agent
+// process's proposals share it (the Inbox's Approve all group).
+const TargetsContextType = "mcp_targets"
+
 // inboxReplyTools are the tools a Reply from an Inbox row proposes (Inbox
 // builder B, asks #445 and #451): on the inbox surface, External, and never
 // approved in the same press — `actions propose --approve` refuses them, so
@@ -80,8 +91,10 @@ func IsInboxReplyTool(name string) bool { return slices.Contains(inboxReplyTools
 
 // Binding is where a proposal came from: the chat surface, conversation and
 // turn the Desktop passed to the chat-mode server. TurnIDFunc, when set, is
-// read at propose time and wins over TurnID — a warm `ai session` spans many
-// turns and publishes the running one through a turn file (spec §1.2).
+// read once at the start of every registry call (live) into TurnID and wins
+// over it — a warm `ai session` spans many turns and publishes the running
+// one through a turn file (spec §1.2). TurnID is empty or stale in a live
+// chat, so a tool reads the turn from the Binding of its call, after live.
 //
 // WorkbenchID binds the session to one workbench (`watchtower mcp --workbench
 // N`): every call first checks the workbench still exists, and workbench tools
@@ -102,8 +115,10 @@ type Binding struct {
 	ContextType    string
 	ContextID      string
 	TurnID         string
-	TurnIDFunc     func() string
-	WorkbenchID    int64
+	// TurnIDFunc is read once per registry call (live) into TurnID; "" (a
+	// turn file gone or unreadable) means no turn.
+	TurnIDFunc  func() string
+	WorkbenchID int64
 	// WorkbenchIDFunc, when set, is read once at the start of every registry
 	// call (ListFor, Propose, CallRead, WorkbenchAlive) and wins over
 	// WorkbenchID: a chat re-resolves its workbench per call, so one deleted
@@ -160,6 +175,11 @@ type Binding struct {
 	// the claimed row's id. Not persisted: a later Apply of the row (the
 	// owner's) runs without it.
 	BeforeEffect func(ctx context.Context, actionID int64) error
+	// ClientName is the MCP client's name (`initialize` clientInfo.name) of a
+	// `watchtower mcp --targets` connection. A personal target tool stores it,
+	// clipped, as its args' "client" for the Inbox card — display only, never
+	// part of a key or a check. Not persisted on the row itself.
+	ClientName string
 	// Fence, set by the automations executor with BeforeEffect, is asked
 	// inside the transaction of Apply's write of the claimed row's end
 	// after Execute (db.TransitionAgentActionFenced): an error — the run's
@@ -172,10 +192,15 @@ type Binding struct {
 	Fence func() error
 }
 
-// live is b with WorkbenchIDFunc read into WorkbenchID: the binding one
-// registry call runs under. Its error fails that call.
+// live is b with TurnIDFunc read into TurnID and WorkbenchIDFunc into
+// WorkbenchID: the binding one registry call runs under, so the bound check,
+// the stored row and Execute see one read of the running turn. The workbench
+// read's error fails that call.
 func (b Binding) live() (Binding, error) {
 	b.GoalTargetID = goalTargetOf(b.ContextType, b.ContextID)
+	if b.TurnIDFunc != nil {
+		b.TurnID, b.TurnIDFunc = b.TurnIDFunc(), nil
+	}
 	if b.WorkbenchIDFunc == nil {
 		return b, nil
 	}
@@ -216,14 +241,6 @@ func effectMayHaveLanded(d *db.DB, call Call) (bool, error) {
 		return false, fmt.Errorf("action #%d not found", call.ActionID)
 	}
 	return !strings.HasPrefix(row.Error, EffectNeverMadePrefix), nil
-}
-
-// turnID is the turn a proposal attaches to right now.
-func (b Binding) turnID() string {
-	if b.TurnIDFunc != nil {
-		return b.TurnIDFunc()
-	}
-	return b.TurnID
 }
 
 // Call is what Execute receives: the recorded row id (0 for RunDirect), the
@@ -380,6 +397,14 @@ type Tool struct {
 	// ExpireSessionCall (each bound to the row's session token), and
 	// ExpireSessionCalls fails what a dead session left behind.
 	AppliedBySession bool
+	// OwnerCard marks a card Watchtower files itself for the owner
+	// (browser_grant, browser_signin): never listed and refused by Propose,
+	// so no model files one; the owner's approve and reject run as usual.
+	OwnerCard bool
+	// WaitsForOwner marks a tool whose call blocks until the owner answers
+	// (browser_request): mcp.Server.ServeStdio ends such a call as soon as its
+	// client leaves, while every other call runs to its end.
+	WaitsForOwner bool
 
 	// resolved is InputSchema prepared for validation. Unexported: a tool
 	// author declares the schema, the registry prepares it once in Register
@@ -578,13 +603,13 @@ func (r *Registry) Get(name string) (*Tool, bool) {
 }
 
 // List returns the tools visible on surface, in registration order. An
-// AppliedBySession tool is never listed: no MCP server or tool loop offers it
-// to a model on any surface.
+// AppliedBySession or OwnerCard tool is never listed: no MCP server or tool
+// loop offers it to a model on any surface.
 func (r *Registry) List(surface string) []*Tool {
 	var out []*Tool
 	for _, name := range r.order {
 		t := r.tools[name]
-		if visibleOn(t, surface) && !t.AppliedBySession {
+		if visibleOn(t, surface) && !t.AppliedBySession && !t.OwnerCard {
 			out = append(out, t)
 		}
 	}
@@ -714,7 +739,8 @@ func CheckTrustable(t *Tool) error {
 }
 
 // trustSurfaceErr refuses a surface that is no trust place for t: one t is
-// not on, the workbench (DEV-06), the inbox (the owner's own press) and, for
+// not on, the workbench (DEV-06), the inbox (the owner's own press), the
+// targets surface (its tools are AlwaysAsk) and, for
 // one of its own Inbox tools, the inbox Tune chat (a route or a recipe change
 // always waits for the owner's Approve, plan P8). The
 // automation surface is a trust place like main (spec 2026-10-14-automations-design §6.2 step 4); its auto grants
@@ -725,6 +751,8 @@ func trustSurfaceErr(t *Tool, surface string) error {
 		return fmt.Errorf("%w: workbench tools always apply in their own workbench", ErrSurfaceNotOffered)
 	case surface == InboxSurface:
 		return fmt.Errorf("%w: inbox tools run only on the owner's press, which is the approval", ErrSurfaceNotOffered)
+	case surface == TargetsSurface:
+		return fmt.Errorf("%w: personal target proposals always wait for the owner's Approve", ErrSurfaceNotOffered)
 	case surface == SurfaceInboxTuning && isInboxTuningOwnTool(t):
 		return fmt.Errorf("%w: inbox tuning tools only file an approval card, and the owner's Approve is the approval", ErrSurfaceNotOffered)
 	case strings.TrimSpace(surface) == "" || !visibleOn(t, surface):
@@ -738,7 +766,8 @@ func trustSurfaceErr(t *Tool, surface string) error {
 // write tools apply under DirectApply and never read trust (DEV-06, target
 // 167) — a workbench tool's chat surfaces do take one, so the owner can set,
 // say, update_target to execute on main (spec 2026-12-03 §1) — the inbox,
-// whose press is the owner's approval, and — for one of its own Inbox tools — the inbox Tune chat, whose route and recipe changes
+// whose press is the owner's approval, the targets surface (`mcp --targets`,
+// every proposal approved), and — for one of its own Inbox tools — the inbox Tune chat, whose route and recipe changes
 // always wait for the owner's Approve (P8). A tool the Tune chat shares with
 // main takes trust there as on main (spec 2026-12-03 §1). The automation
 // surface is one (spec §6.2 step 4).
@@ -748,7 +777,7 @@ func TrustSurfaces(t *Tool) []string {
 		return out
 	}
 	for _, s := range t.Surfaces {
-		if s == WorkbenchSurface || s == InboxSurface || (s == SurfaceInboxTuning && isInboxTuningOwnTool(t)) || !visibleOn(t, s) {
+		if s == WorkbenchSurface || s == InboxSurface || s == TargetsSurface || (s == SurfaceInboxTuning && isInboxTuningOwnTool(t)) || !visibleOn(t, s) {
 			continue
 		}
 		out = append(out, s)
@@ -811,7 +840,7 @@ func (r *Registry) propose(ctx context.Context, name string, args json.RawMessag
 	if session && !t.AppliedBySession {
 		return Receipt{}, fmt.Errorf("%s is not a session-applied tool", t.Name)
 	}
-	if !session && t.AppliedBySession {
+	if t.OwnerCard || !session && t.AppliedBySession {
 		// Worded like any tool the surface does not offer: the model was
 		// never shown this one.
 		return Receipt{}, &ValidationError{Msg: fmt.Sprintf("%s is not available on the %s surface", t.Name, b.Surface)}
@@ -1038,6 +1067,10 @@ func (r *Registry) admitProposal(ctx context.Context, t *Tool, args json.RawMess
 	if err := directApplyGate(t, b); err != nil {
 		return nil, b, err
 	}
+	// Before anything decodes or rewrites the arguments.
+	if err := refuseRepeatedKeys(args); err != nil {
+		return nil, b, err
+	}
 	args, b, err = workbenchArgOf(ctx, r.db, t, args, b)
 	if err != nil {
 		return nil, b, err
@@ -1198,7 +1231,7 @@ func (r *Registry) resolveTrust(ctx context.Context, t *Tool, args json.RawMessa
 	// The inbox, and the inbox Tune chat for its own Inbox tools, are no
 	// trust places (trustSurfaceErr): a stray tool_trust row there is never
 	// read, so those proposals always wait for Approve.
-	if t.External || t.AlwaysAsk || b.Surface == InboxSurface ||
+	if t.External || t.AlwaysAsk || b.Surface == InboxSurface || b.Surface == TargetsSurface ||
 		(b.Surface == SurfaceInboxTuning && isInboxTuningOwnTool(t)) {
 		return TrustAsk, false, nil
 	}
@@ -1283,7 +1316,7 @@ func newProposalRow(t *Tool, args json.RawMessage, trust Trust, b Binding) db.Ag
 	row := db.AgentAction{
 		Tool: t.Name, External: t.External, ArgsJSON: string(args), Reason: reasonOf(args),
 		Surface: b.Surface, ConversationID: b.ConversationID,
-		ContextType: ctxType, ContextID: ctxID, TurnID: b.turnID(),
+		ContextType: ctxType, ContextID: ctxID, TurnID: b.TurnID,
 		Status: "pending", TrustAtCreate: string(trust), SessionToken: b.SessionToken,
 	}
 	if trust == TrustExecute {
@@ -1350,6 +1383,50 @@ func (t *Tool) scope(ctx context.Context, d *db.DB, args json.RawMessage, b Bind
 		return nil
 	}
 	return t.Scope(ctx, d, args, b)
+}
+
+// refuseRepeatedKeys refuses arguments where one object, at any depth, has
+// the same key twice. Go's decoder keeps the last value and the app's the
+// first, so the owner could approve one text and another would be written.
+// Text that is not JSON passes: prepareProposalArgs refuses it.
+func refuseRepeatedKeys(args json.RawMessage) error {
+	type level struct {
+		keys    map[string]bool // nil in an array
+		wantKey bool
+	}
+	var open []level
+	dec := json.NewDecoder(bytes.NewReader(args))
+	dec.UseNumber()
+	for {
+		tok, err := dec.Token()
+		if err != nil { // the end, or not JSON
+			return nil //nolint:nilerr // invalid JSON is refused by its own check
+		}
+		delim, _ := tok.(json.Delim)
+		if delim == '}' || delim == ']' {
+			open = open[:len(open)-1]
+			continue
+		}
+		if n := len(open); n > 0 && open[n-1].keys != nil {
+			top := &open[n-1]
+			if top.wantKey {
+				key, _ := tok.(string)
+				if top.keys[key] {
+					return &ValidationError{Msg: fmt.Sprintf("the key %q is given twice in one object; give each key once", key)}
+				}
+				top.keys[key] = true
+				top.wantKey = false
+				continue
+			}
+			top.wantKey = true // after this value
+		}
+		switch delim {
+		case '{':
+			open = append(open, level{keys: map[string]bool{}, wantKey: true})
+		case '[':
+			open = append(open, level{})
+		}
+	}
 }
 
 // prepareProposalArgs validates a write-tool call's arguments (JSON, schema,

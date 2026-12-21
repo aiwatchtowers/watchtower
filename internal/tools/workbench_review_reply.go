@@ -44,8 +44,8 @@ func boundedText(field, s string, limit int) (string, error) {
 func NewReplyReviewComment() *Tool {
 	return &Tool{
 		Name: "reply_review_comment",
-		Description: "Answer one comment of a review round the owner sent (see get_review): say what you did, or why " +
-			"not. Pass resolved true once it is fixed; the owner can reopen it. Applied immediately.",
+		Description: "Answer one comment of a review round the owner sent (get_review): what you did, or why not. " +
+			"Applied immediately.",
 		InputSchema: mustSchema[replyReviewCommentArgs]("reply_review_comment"),
 		Access:      AccessWrite,
 		Surfaces:    workbenchSurfaces,

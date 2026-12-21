@@ -237,7 +237,7 @@ func (e *Engine) loseLease(conv int64) error {
 	if err != nil || l == nil || l.Owner != db.ChatLeaseHub || l.OwnerID != LeaseOwnerID {
 		return err
 	}
-	if _, err := e.c.DB.MarkChatTurnSessionLost(conv, l.TurnID); err != nil {
+	if _, err := e.c.DB.MarkChatTurnSessionLost(conv, l.TurnID, e.c.Clock()); err != nil {
 		return err
 	}
 	return e.c.DB.WithTx(func(tx *sql.Tx) error { return db.ReleaseChatLeaseTx(tx, conv, l.TurnID) })

@@ -123,7 +123,7 @@ func TestWorkbenchSkill_AsksReplaceDocuments(t *testing.T) {
 }
 
 // Spec 2026-10-03-workbench-session-report Part 5: the skill teaches
-// finishing a session (pack v3); the marker is now v31 (v4: spec 2026-10-08,
+// finishing a session (pack v3); the marker is now v32 (v4: spec 2026-10-08,
 // Working a target / Working a group; v5: board #499, in_progress from the
 // first prompt; v6: spec 2026-10-10-owner-asks-v2 Part 7, Asking the owner;
 // v7: spec 2026-10-12-codex-workbench-agent §6.5, both agents' tool spellings;
@@ -149,12 +149,13 @@ func TestWorkbenchSkill_AsksReplaceDocuments(t *testing.T) {
 // never opens links; v29: spec 2026-12-10 checkpoints §4, doc_type design and
 // the order design, spec, plan; v30: spec 2026-12-13 agent bus, channels,
 // claims and wakes; v31: spec 2026-12-17, a short body with rare sections
-// read on demand through load_skill).
+// read on demand through load_skill; v32: #3123, the body shrinks to 14,000
+// characters and the full wording joins the on-demand sections).
 func TestWorkbenchSkill_TeachesFinishingASession(t *testing.T) {
 	_, body := WorkbenchSkill()
 	content := string(body)
-	if !strings.Contains(content, "\n"+MarkerKey+": v31\n") {
-		t.Fatalf("the skill must carry %s: v31", MarkerKey)
+	if !strings.Contains(content, "\n"+MarkerKey+": v32\n") {
+		t.Fatalf("the skill must carry %s: v32", MarkerKey)
 	}
 	start := strings.Index(content, "## Finishing a session")
 	if start < 0 {
@@ -164,10 +165,14 @@ func TestWorkbenchSkill_TeachesFinishingASession(t *testing.T) {
 	if next := strings.Index(section[1:], "\n## "); next >= 0 {
 		section = section[:next+1]
 	}
-	for _, want := range []string{"`finish_session`", `"session finished"`, "`ask #", "Do not call it after every task"} {
+	for _, want := range []string{"`finish_session`", `"session finished"`, "Do not call it after every task"} {
 		if !strings.Contains(section, want) {
 			t.Errorf("the Finishing a session section never says %q", want)
 		}
+	}
+	// Pack v32: the summary's ask line is in the guide's full section.
+	if !strings.Contains(FinishingAsDelivered(t), "`ask #") {
+		t.Error("the Finishing a session section never says \"`ask #\"")
 	}
 }
 
@@ -177,16 +182,9 @@ func TestWorkbenchSkill_TeachesFinishingASession(t *testing.T) {
 // line, and keeps the finish_session schema's limit (2–3 lines, at most 4)
 // with the cleanup line counted within it.
 func TestWorkbenchSkill_FinishingSectionNamesTheCleanupStep(t *testing.T) {
-	_, body := WorkbenchSkill()
-	content := string(body)
-	start := strings.Index(content, "## Finishing a session")
-	if start < 0 {
-		t.Fatal("the skill has no Finishing a session section")
-	}
-	section := content[start:]
-	if next := strings.Index(section[1:], "\n## "); next >= 0 {
-		section = section[:next+1]
-	}
+	_, core := WorkbenchSkill()
+	body, guide := skillSection(t, string(core), "Finishing a session"), GuideSection(t, "Finishing a session")
+	section := FinishingAsDelivered(t) // the steps moved to the guide (pack v32)
 	for _, want := range []string{
 		"**Clean up first.**", "the brief's `Cleanup:` command", "`--apply` only when that plan marks something removable",
 		"run the plan again with `--worktree`/`--branch` for it first", "Kept items are not a failure",
@@ -199,7 +197,11 @@ func TestWorkbenchSkill_FinishingSectionNamesTheCleanupStep(t *testing.T) {
 			t.Errorf("the Finishing a session section never says %q", want)
 		}
 	}
-	cleanup, finish := strings.Index(section, "`Cleanup:`"), strings.Index(section, "**The summary**")
+	if !strings.Contains(body, "never remove a worktree or branch by hand") {
+		t.Error("the body must keep the cleanup's hard rule")
+	}
+	// The order is checked where both steps live.
+	cleanup, finish := strings.Index(guide, "`Cleanup:`"), strings.Index(guide, "**The summary**")
 	if cleanup < 0 || finish < cleanup {
 		t.Error("the cleanup step must come before the summary")
 	}
@@ -257,11 +259,11 @@ func TestWorkbenchSkill_AskingTheOwnerTeachesLevelsAndDiscipline(t *testing.T) {
 	}
 }
 
-// DEV-04 across every previous version (v1..v30 → v31): a copy we wrote
+// DEV-04 across every previous version (v1..v31 → v32): a copy we wrote
 // and the owner never touched is upgraded; an edited one is kept,
 // byte-identical, as drifted.
 func TestWorkbenchSkill_UpgradesAnUneditedPreviousVersionAndKeepsAnEditedOne(t *testing.T) {
-	for _, fixture := range []string{"watchtower-workbench-v1.md", "watchtower-workbench-v2.md", "watchtower-workbench-v3.md", "watchtower-workbench-v4.md", "watchtower-workbench-v5.md", "watchtower-workbench-v6.md", "watchtower-workbench-v7.md", "watchtower-workbench-v8.md", "watchtower-workbench-v9.md", "watchtower-workbench-v10.md", "watchtower-workbench-v11.md", "watchtower-workbench-v12.md", "watchtower-workbench-v13.md", "watchtower-workbench-v14.md", "watchtower-workbench-v15.md", "watchtower-workbench-v16.md", "watchtower-workbench-v17.md", "watchtower-workbench-v18.md", "watchtower-workbench-v19.md", "watchtower-workbench-v20.md", "watchtower-workbench-v21.md", "watchtower-workbench-v22.md", "watchtower-workbench-v23.md", "watchtower-workbench-v24.md", "watchtower-workbench-v25.md", "watchtower-workbench-v26.md", "watchtower-workbench-v27.md", "watchtower-workbench-v28.md", "watchtower-workbench-v29.md", "watchtower-workbench-v30.md"} {
+	for _, fixture := range []string{"watchtower-workbench-v1.md", "watchtower-workbench-v2.md", "watchtower-workbench-v3.md", "watchtower-workbench-v4.md", "watchtower-workbench-v5.md", "watchtower-workbench-v6.md", "watchtower-workbench-v7.md", "watchtower-workbench-v8.md", "watchtower-workbench-v9.md", "watchtower-workbench-v10.md", "watchtower-workbench-v11.md", "watchtower-workbench-v12.md", "watchtower-workbench-v13.md", "watchtower-workbench-v14.md", "watchtower-workbench-v15.md", "watchtower-workbench-v16.md", "watchtower-workbench-v17.md", "watchtower-workbench-v18.md", "watchtower-workbench-v19.md", "watchtower-workbench-v20.md", "watchtower-workbench-v21.md", "watchtower-workbench-v22.md", "watchtower-workbench-v23.md", "watchtower-workbench-v24.md", "watchtower-workbench-v25.md", "watchtower-workbench-v26.md", "watchtower-workbench-v27.md", "watchtower-workbench-v28.md", "watchtower-workbench-v29.md", "watchtower-workbench-v30.md", "watchtower-workbench-v31.md"} {
 		prev, err := os.ReadFile(filepath.Join("testdata", fixture))
 		if err != nil {
 			t.Fatal(err)
@@ -314,7 +316,8 @@ func assertUpgradeLayout(t *testing.T, fixture, folder string, want State, rep W
 		fixture == "watchtower-workbench-v22.md" || fixture == "watchtower-workbench-v23.md" ||
 		fixture == "watchtower-workbench-v24.md" || fixture == "watchtower-workbench-v25.md" ||
 		fixture == "watchtower-workbench-v26.md" || fixture == "watchtower-workbench-v27.md" ||
-		fixture == "watchtower-workbench-v28.md" || fixture == "watchtower-workbench-v29.md" || fixture == "watchtower-workbench-v30.md"
+		fixture == "watchtower-workbench-v28.md" || fixture == "watchtower-workbench-v29.md" || fixture == "watchtower-workbench-v30.md" ||
+		fixture == "watchtower-workbench-v31.md"
 	if want == StateUpdated || splitCore {
 		if rep.Flow.State != StateInstalled || rep.SingleFileLayout {
 			t.Fatalf("%s %s: flow %+v single=%v, want the preset installed", want, fixture, rep.Flow, rep.SingleFileLayout)
@@ -460,6 +463,9 @@ func TestInstallProjectInstallsSkillHookExcludeAndMCP(t *testing.T) {
 	if rep.Skill.State != StateInstalled || rep.Skill.Path != workbenchSkillFile(folder) {
 		t.Fatalf("skill: %+v", rep.Skill)
 	}
+	if rep.Browser.State != StateInstalled || rep.Browser.Path != browserSkillFile(folder) || !rep.BrowserPermissionChanged {
+		t.Fatalf("browser skill and allow line: %+v changed=%v", rep.Browser, rep.BrowserPermissionChanged)
+	}
 	_, body := WorkbenchSkill()
 	if readTestFile(t, workbenchSkillFile(folder)) != string(body) {
 		t.Fatalf("the installed skill differs from the embedded one")
@@ -470,8 +476,8 @@ func TestInstallProjectInstallsSkillHookExcludeAndMCP(t *testing.T) {
 	if ok, err := HasSessionStartHook(folder, 7); err != nil || !ok {
 		t.Fatalf("hook not installed: ok=%v err=%v", ok, err)
 	}
-	if len(rep.Excluded) != 3 {
-		t.Fatalf("expected the three exclude lines added, got %v", rep.Excluded)
+	if len(rep.Excluded) != 4 {
+		t.Fatalf("expected the four exclude lines added, got %v", rep.Excluded)
 	}
 	want := []string{"mcp", "add", "--scope", "local", "watchtower-workbench", "--", "/tmp/acme bin/watchtower", "mcp", "--workbench", "7"}
 	if got := f.registered[folder]; strings.Join(got, "\x00") != strings.Join(want, "\x00") {
@@ -570,6 +576,8 @@ func TestProj02_RemoveProjectLeavesNothingInstalled(t *testing.T) {
 	for _, p := range []string{
 		workbenchSkillFile(folder),
 		filepath.Join(folder, ".claude", "skills", WorkbenchSkillName, shippedDigestFile),
+		browserSkillFile(folder),
+		filepath.Join(folder, ".claude", "skills", BrowserSkillName, shippedDigestFile),
 		settingsFile(folder),
 		filepath.Join(folder, ".claude"),
 	} {
@@ -583,8 +591,8 @@ func TestProj02_RemoveProjectLeavesNothingInstalled(t *testing.T) {
 	if len(f.registered) != 0 {
 		t.Fatalf("PROJ-02: the MCP registration survived: %v", f.registered)
 	}
-	if st, err := StatusWorkbench(context.Background(), o); err != nil || st.CleanupPermission {
-		t.Fatalf("PROJ-02: the cleanup permission survived the removal: %+v err=%v", st, err)
+	if st, err := StatusWorkbench(context.Background(), o); err != nil || st.CleanupPermission || st.BrowserPermission {
+		t.Fatalf("PROJ-02: the cleanup or browser permission survived the removal: %+v err=%v", st, err)
 	}
 	if err := RemoveWorkbench(context.Background(), o); err != nil {
 		t.Fatalf("a second removal must be a clean no-op: %v", err)
@@ -600,6 +608,9 @@ func assertEverySettingInstalled(t *testing.T, o WorkbenchInstallOptions) {
 	}
 	if st, err := StatusWorkbench(context.Background(), o); err != nil || !st.CleanupPermission {
 		t.Fatalf("fixture: the cleanup permission must be installed before the removal: %+v err=%v", st, err)
+	}
+	if st, err := StatusWorkbench(context.Background(), o); err != nil || !st.BrowserPermission || st.Browser.State != StateUnchanged {
+		t.Fatalf("fixture: the browser skill and its allow line must be installed before the removal: %+v err=%v", st, err)
 	}
 }
 
@@ -883,8 +894,7 @@ func TestInstallWorkbenchNewFolderRegistersWithOneAdd(t *testing.T) {
 // Pack v15 (branch review polish): an approved round tells the agent to
 // finish the branch without asking for another review.
 func TestWorkbenchSkill_ApprovedReviewRoundMeansFinish(t *testing.T) {
-	_, body := WorkbenchSkill()
-	rounds := skillSection(t, string(body), "Review rounds")
+	rounds := GuideSection(t, "Review rounds") // moved whole to the guide (pack v32)
 	for _, want := range []string{"Review round #N approved", "Outcome: approved", "`finish_session`"} {
 		if !strings.Contains(rounds, want) {
 			t.Errorf("the Review rounds section never says %q", want)
@@ -938,12 +948,12 @@ func TestWorkbenchSkill_TeachesAnswerReviewQuestion(t *testing.T) {
 // background; busy means Branch review is describing it; a re-run redoes
 // only the missing chapters.
 func TestWorkbenchSkill_TeachesTheBigBranchOverview(t *testing.T) {
-	_, core := WorkbenchSkill()
+	finishing := FinishingAsDelivered(t) // the overview step moved to the guide (pack v32)
 	for _, want := range []string{"run the overview command in the background",
 		"redoes only the missing chapters", "If it answers `busy`, Branch review is describing this branch",
 		"nothing is lost"} {
-		if !strings.Contains(string(core), want) {
-			t.Errorf("the core skill lacks %q", want)
+		if !strings.Contains(finishing, want) {
+			t.Errorf("the skill's Finishing a session (body and guide) lacks %q", want)
 		}
 	}
 }
@@ -1001,8 +1011,11 @@ func TestWorkbenchSkill_TeachesChannelsAndClaims(t *testing.T) {
 func TestWorkbenchSkill_WatchmanMergeRule(t *testing.T) {
 	_, core := WorkbenchSkill()
 	rule := "In a session handed to Watchman, merge a task branch into its umbrella locally and push the umbrella, as before, but never merge a PR yourself: finish the session; Watchman merges the PR into the default branch (and the umbrella into it) after its Approve and green CI."
-	if !strings.Contains(string(core), rule) {
-		t.Errorf("the core skill lacks the Watchman merge rule")
+	if !strings.Contains(string(core), "In a session handed to Watchman, never merge a PR yourself; Watchman or the owner does.") {
+		t.Errorf("the core skill lacks the short Watchman merge rule")
+	}
+	if !strings.Contains(GuideSection(t, "Review rounds"), rule) { // moved with Review rounds (pack v32)
+		t.Errorf("the skill lacks the Watchman merge rule")
 	}
 }
 

@@ -4,9 +4,12 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/db"
 )
 
 // AgentActionKeptLocal agrees with the capture triggers: a row it calls kept
@@ -98,4 +101,27 @@ func TestAOHAgentActionKeptLocalPeerRowStaysFenced(t *testing.T) {
 	local, err := AgentActionKeptLocal(ctx, d, 100)
 	require.NoError(t, err)
 	assert.False(t, local)
+}
+
+// The scrub of stranded artifact edits runs without the writer lease, so it
+// writes only rows the journal keeps on their host: it logs no change, and
+// leaves alone a row that would ship.
+func TestAOHStrandedArtifactEditScrubStaysLocal(t *testing.T) {
+	ctx := context.Background()
+	d := journalDB(t)
+	const args = `{"key":"plan","base_version":1,"edits":[{"old_text":"a","new_text":"b"}]}`
+	for id, conv := range map[int]int{100: 7, 101: 0} {
+		mustExec(t, d, `INSERT INTO agent_actions (id, tool, args_json, surface, status, created_at, conversation_id)
+			VALUES (?, 'artifact_edit', ?, 'main', 'executing', '2026-01-01T00:00:00Z', ?)`, id, args, conv)
+	}
+	local, err := AgentActionKeptLocal(ctx, d, 100)
+	require.NoError(t, err)
+	assert.True(t, local)
+	logged := count(t, d, `SELECT COUNT(*) FROM handback_log WHERE tbl = 'agent_actions'`)
+
+	n, err := (&db.DB{DB: d}).ScrubStrandedArtifactEdits(time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC))
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, n)
+	assert.Equal(t, logged, count(t, d, `SELECT COUNT(*) FROM handback_log WHERE tbl = 'agent_actions'`), "nothing to ship")
+	assert.Equal(t, 1, count(t, d, `SELECT COUNT(*) FROM agent_actions WHERE id = 101 AND args_json = ?`, args))
 }

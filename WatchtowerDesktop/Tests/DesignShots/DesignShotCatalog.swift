@@ -44,7 +44,7 @@ struct DesignShot {
 /// rendered over a transparent, white-looking page.
 enum DesignShotCatalog {
     @MainActor static var all: [DesignShot] {
-        PlansShotFixtures.shots + WorktreeCleanupShotFixtures.shots + [
+        PlansShotFixtures.shots + WorktreeCleanupShotFixtures.shots + AgentBrowserShotFixtures.shots + [
             DesignShot(name: "workbench-header", size: NSSize(width: 760, height: 44)) {
                 AnyView(DesignShotFixtures.workbenchHeader().padding(8).shotFrame().detailBackground())
             },
@@ -343,6 +343,11 @@ enum DesignShotCatalog {
             DesignShot(name: "settings-organization-policy", size: NSSize(width: 640, height: 760)) {
                 AnyView(HomeShotFixtures.organizationPolicy().shotFrame().detailBackground())
             },
+            // The launch screen the database key screen shares its place with (db encryption Stage 2, #1277).
+            DesignShot(name: "launch-ambiguous-workspace", size: NSSize(width: 900, height: 560)) {
+                AnyView(AmbiguousWorkspaceView(candidates: ["acme", "acme-labs"]) {}.detailBackground())
+            }
+        ] + DatabaseKeyShotFixtures.shots + DatabaseSettingsShotFixtures.shots + DatabaseEncryptionShotFixtures.shots + [
             DesignShot(name: "connections-blocked", size: NSSize(width: 900, height: 520)) {
                 AnyView(HomeShotFixtures.connectionsBlocked().shotFrame().detailBackground())
             },
@@ -812,6 +817,8 @@ enum DesignShotCatalog {
             + SlackFullLiveShotFixtures.shots // Slack Full / Live screens spec (#1779), design only.
             + SlackAdaptiveSyncShotFixtures.shots // Adaptive Slack sync, Statistics → Channels (#1709).
             + JiraBoardSearchShotFixtures.shots // Jira board search and filters (spec 2026-12-01 §2).
+            + EditedArtifactShotFixtures.shots // Artifacts changed in passages (spec 2026-12-19-chat-finish).
+            + ChatHelperShotFixtures.shots // The chat's live line and its helpers (spec 2026-12-19-chat-finish §6).
             + CompactActionCardsShotFixtures.shots // Chat action cards as compact rows (spec 2026-12-06).
             + SlackPolicyShotFixtures.shots // Slack Developer Policy hygiene (#1769): People frames real, the rest design only.
             + PlanLimitsNoTokenShotFixtures.shots // Plan limits without a token spec (#1885), design only.
@@ -849,6 +856,7 @@ enum DesignShotCatalog {
             + SignInWaitBuiltShots.shots // the same, as built (#2132 T8).
             + CompanyInviteShots.shots // Invite colleagues on a stored company (#2184).
             + WelcomeTourShotFixtures.shots // The welcome tour screen: toolbar, Explore, fallback (spec 2026-12-10).
+            + TargetMoveSheetShotFixtures.shots // The Targets tab's Move to… sheet (spec 2026-12-20).
     }
 }
 
@@ -889,6 +897,7 @@ enum DesignShotFixtures {
         AutoCleanupShotFixtures.cleanUp()
         AgentSettingsShotFixtures.cleanUp()
         WorktreeCleanupShotFixtures.cleanUp()
+        AgentBrowserShotFixtures.cleanUp()
         CoachShotFixtures.cleanUp()
         CoachRepoPRsShotFixtures.cleanUp()
         CoachSignalsShotFixtures.cleanUp()
@@ -899,6 +908,8 @@ enum DesignShotFixtures {
         ProjectPageShotFixtures.cleanUp()
         ReportProblemShotFixtures.cleanUp()
         ClosedAsksShotFixtures.cleanUp()
+        EditedArtifactShotFixtures.cleanUp()
+        ChatHelperShotFixtures.cleanUp()
         ReviewQuestionsShotFixtures.cleanUp()
         WatchmanArmingShotFixture.cleanUp()
         WatchmanSessionShotFixtures.cleanUp()

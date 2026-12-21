@@ -5,11 +5,11 @@ import WatchtowerChatText
 /// version the panel keeps showing it under a banner, without one it shows a placeholder. Pure.
 package struct ArtifactWritingState: Equatable {
     package let title: String
-    /// The latest stored version of the key, `nil` when the turn writes its first.
+    /// The current version on the visible branch, `nil` when the turn writes the first one there.
     package let previousVersion: Int?
+    /// The number being written: the next over the key's versions on every branch.
+    package let nextVersion: Int
     package let progress: ArtifactWritingProgress
-
-    package var nextVersion: Int { (previousVersion ?? 0) + 1 }
 
     /// The banner over the stored version: "Writing v4… · 34 KB".
     package var bannerText: String { "Writing v\(nextVersion)… · \(progress.sizeLabel)" }
@@ -40,8 +40,8 @@ package enum ArtifactTurnNote: Equatable {
     case updated(version: Int)
     /// The answer stopped before its end; the stored version holds the text so far.
     case stopped(version: Int)
-    /// The answer failed while writing the next version over a stored one, which is unchanged.
-    case failedOver(kept: Int)
+    /// The answer failed while writing version `next` over a stored one, which is unchanged.
+    case failedOver(kept: Int, next: Int)
     /// The answer failed before the key's first version was stored.
     case failedFirst(title: String)
 
@@ -49,7 +49,7 @@ package enum ArtifactTurnNote: Equatable {
         switch self {
         case .updated(let version): "Updated to v\(version)"
         case .stopped(let version): "Stopped — v\(version) holds what was written so far"
-        case .failedOver(let kept): "The answer failed before v\(kept + 1) was saved — v\(kept) is unchanged"
+        case let .failedOver(kept, next): "The answer failed before v\(next) was saved — v\(kept) is unchanged"
         case .failedFirst(let title): "The answer failed before \(title) was saved"
         }
     }
@@ -62,16 +62,16 @@ package enum ArtifactTurnNote: Equatable {
         }
     }
 
-    /// The latest stored version the note speaks of (0 before a first version): a newer one makes it stale.
+    /// The current version the note speaks of (0 before a first version): another one makes it stale.
     package var latestVersion: Int {
         switch self {
         case .updated(let version), .stopped(let version): version
-        case .failedOver(let kept): kept
+        case .failedOver(let kept, _): kept
         case .failedFirst: 0
         }
     }
 
-    /// Only the "Updated" note goes by itself after a moment; the others stay until the next turn writes the key or a newer version is stored.
+    /// Only the "Updated" note goes by itself after a moment; the others stay until the next turn writes the key or another version is the current one.
     package var clearsItself: Bool {
         if case .updated = self { return true }
         return false

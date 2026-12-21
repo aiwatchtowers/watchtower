@@ -54,14 +54,18 @@ func resetMCPFlags(t *testing.T) {
 	t.Helper()
 	chat, project, chatProject, agent := mcpFlagChat, mcpFlagWorkbench, mcpFlagChatProject, mcpFlagAgent
 	surface, run, runTools, ready := mcpFlagSurface, mcpFlagAutomationRun, mcpFlagAutomationTools, mcpFlagAutomationReadyFile
-	chatWorkbench := mcpFlagChatWorkbench
+	chatWorkbench, chatBrowser, targets := mcpFlagChatWorkbench, mcpFlagChatBrowser, mcpFlagTargets
+	conv, turn, turnFile, ctxType, ctxID := mcpFlagConversation, mcpFlagTurn, mcpFlagTurnFile, mcpFlagContextType, mcpFlagContextID
 	t.Cleanup(func() {
 		mcpFlagChat, mcpFlagWorkbench, mcpFlagChatProject, mcpFlagAgent = chat, project, chatProject, agent
 		mcpFlagSurface, mcpFlagAutomationRun, mcpFlagAutomationTools, mcpFlagAutomationReadyFile = surface, run, runTools, ready
-		mcpFlagChatWorkbench = chatWorkbench
+		mcpFlagChatWorkbench, mcpFlagChatBrowser, mcpFlagTargets = chatWorkbench, chatBrowser, targets
+		mcpFlagConversation, mcpFlagTurn, mcpFlagTurnFile, mcpFlagContextType, mcpFlagContextID = conv, turn, turnFile, ctxType, ctxID
 	})
 	mcpFlagChat, mcpFlagWorkbench, mcpFlagChatProject, mcpFlagAgent, mcpFlagChatWorkbench = false, 0, 0, "", 0
 	mcpFlagSurface, mcpFlagAutomationRun, mcpFlagAutomationTools, mcpFlagAutomationReadyFile = "main", 0, nil, ""
+	mcpFlagChatBrowser, mcpFlagTargets = false, false
+	mcpFlagConversation, mcpFlagTurn, mcpFlagTurnFile, mcpFlagContextType, mcpFlagContextID = 0, "", "", "", ""
 }
 
 func openMCPTestDB(t *testing.T) *db.DB {
@@ -287,6 +291,21 @@ func TestMCPChatMode_RefusesAutomationRunContext(t *testing.T) {
 	mcpFlagContextType = "target"
 	_, err = mcpModeOptions(&config.Config{ActiveWorkspace: "test-ws"}, database, "t1", nil)
 	require.NoError(t, err, "an ordinary chat context still starts")
+}
+
+// Only `mcp --targets` binds the mcp_targets context: a chat-mode server
+// started with it is refused, so a chat's write proposals never join one
+// agent's Approve all group (AGENT-08).
+func TestAgent08_MCPChatModeRefusesTargetsContext(t *testing.T) {
+	resetMCPFlags(t)
+	ctxType, ctxID, surface := mcpFlagContextType, mcpFlagContextID, mcpFlagSurface
+	t.Cleanup(func() { mcpFlagContextType, mcpFlagContextID, mcpFlagSurface = ctxType, ctxID, surface })
+	database := openMCPTestDB(t)
+	mcpFlagChat, mcpFlagSurface = true, "main"
+	mcpFlagContextType = tools.TargetsContextType
+	mcpFlagContextID = "11111111-2222-3333-4444-555555555555"
+	_, err := mcpModeOptions(&config.Config{ActiveWorkspace: "test-ws"}, database, "t1", nil)
+	require.ErrorContains(t, err, "reserved for `watchtower mcp --targets`")
 }
 
 // resetMCPChatBindingFlags restores the chat binding flags a test parses.

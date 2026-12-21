@@ -428,7 +428,9 @@ rulings asks #827, #881, #883). The hub leaves the test workspace for real data 
   publishes `capabilities.recordings: "off"` (`hub desktop heartbeat` is refused off darwin).
 - **Builds**: `.github/workflows/linux-build.yml` on native `ubuntu-22.04` / `ubuntu-22.04-arm` (glibc floor 2.35,
   `scripts/check-glibc.sh`, `libcrypto.so.3`) → `watchtower-<v>-linux-<arch>.tar.gz` + `.sha256`; `build-app.sh` adds
-  `Watchtower-CLI-<v>-arm64.zip` after notarization. Supported Linux: 64-bit, glibc ≥ 2.35, `libssl3`.
+  `Watchtower-CLI-<v>-arm64.zip` after notarization. Since database encryption Stage 2 that zip holds the stapled
+  helper bundle `Watchtower CLI.app` (the CLI needs its embedded profile for the Keychain access group): the owner links
+  `Watchtower CLI.app/Contents/MacOS/watchtower` onto `PATH`. A Linux host stays plaintext (no key kind off darwin, O1 (a)). Supported Linux: 64-bit, glibc ≥ 2.35, `libssl3`.
 - **Short link retry after pairing** (`internal/hub/runtime.go`): a link change (a phone linked or unlinked) opens a
   window in which the link check runs every 2 s (`linkSoonEvery`) for at most 2 min (`linkSoonFor`) until every linked
   phone holds the hub in a slot — `SLOT_ADDED` is best effort, so otherwise a missed one waited for the next
@@ -462,7 +464,9 @@ decisions asks #843, #851, #956; the plan's Global Constraints are the contract)
   Swift hub state and the owner turned Mobile on. A `MobileHub/` that appears after `adopted_at` is logged and never
   read, imported or deleted.
 - **CloudKit bridge.** `WatchtowerCloudBridge.app` (an `LSUIElement` helper the daemon launches directly and restarts
-  with backoff 1 s → 60 s) carries sealed envelopes and metadata over `<hub dir>/bridge.sock` (0600, peer UID
+  with backoff 1 s → 60 s; `findBridge` in `internal/hub/desktop.go` looks in the outermost `.app` on the daemon's
+  executable path first, so a CLI in the nested helper `Watchtower.app/Contents/Helpers/Watchtower CLI.app` finds its
+  own app's bridge, then in `/Applications` and `~/Applications`) carries sealed envelopes and metadata over `<hub dir>/bridge.sock` (0600, peer UID
   checked, u32 BE length ‖ protobuf, 4 MiB max); assets travel as file paths only. It holds no hub key and opens no
   envelope. Its CloudKit state is `<hub dir>/cloudkit/`. It keeps running while the hub is on the relay, to poll the
   CloudKit mailboxes for a switch back (decision 4). One frame's saves or deletes reach CloudKit in modify requests of
@@ -1012,7 +1016,7 @@ The hub publishes the Inbox the Mac draws (mobile Inbox spec §6; `docs/features
 - **Legacy cards.** A legacy card keeps its typed section (`legacy.items` with UTC `stamp`/`end`: the phone draws plan times in its own zone) and carries it as a block document too; a card past the budget keeps only the document. `inboxlegacy.Project(section)` turns a legacy section into a block document validated with `blocks.Options{BuiltIn: true, PlanItemRefs: true}` (`PlanItemRefs` admits the `plan_item` ref, hub only, never a script): Morning brief as a "Plan · done of all" heading with its items (`plan_item` refs, "✓ " on a done one, no clock time) and an "Attention" heading with its lines (danger when high); Track my threads as the active tracks (`track` refs, "N new" as an accent badge) and a "Stopped · N" list; Idea finder as "To judge · N" and "Recent"; Thread briefs as one row per brief (its `action` ref); Messages as "N waiting · Mentions, DMs and replies" and "On your Mac". A list past the caps keeps its first rows and adds "N more on your Mac"; a section that does not project carries "Open it on your Mac." (`inboxlegacy.Unprojected`).
 - **Capability.** The heartbeat's `capabilities.inbox` is `on` under `allowed`, else `policy_off` with `inbox_reason: policy`; a hub without a tower sends no key (an older hub).
 - **`inbox_act`.** Params are the generated `inbox.act` request. The handler checks the grant `inboxfeed.ActGrant` names (`permissions` → `PermissionsAllowed`, `typing` → `TypingAllowed`, refusals worded through `withServerAllowStep`), then calls `inbox.act` with `Origin{Transport: "hub", Device}` — never the socket's signed-Desktop gate. `ok` is applied with the act's result; `refused` is failed with the tower's sentence and `result.code` (`not_found`; `changed`/`args_changed`/`reply_waiting` → `conflict`; `not_permitted`/`unsupported` → `not_supported`); `unknown` is `outcome_unknown`. It nudges `inbox_card`, `inbox_folder` and `inbox_brief_day`, and is refused `not_supported` under `workbench_only` or without a tower.
-- **Exactly once.** `actions.KindOptions.NonIdempotentFor` decides per action from its params: `inbox_act` claims approve, retry, every press and Run Now begun before the handler (`inboxfeed.ActIdempotent`), so a hub stopped mid-apply answers `outcome_unknown` and never runs them again; a guarded verb is dispatched again after a restart and the tower's ledger answers its stored result. The table is pinned in `hub_contract_cases.json` (`inbox_act_idempotency`, read by Go and the Kit).
+- **Exactly once.** `actions.KindOptions.NonIdempotentFor` decides per action from its params: `inbox_act` claims approve, approve_all, retry, every press and Run Now begun before the handler (`inboxfeed.ActIdempotent`), so a hub stopped mid-apply answers `outcome_unknown` and never runs them again; a guarded verb is dispatched again after a restart and the tower's ledger answers its stored result. The table is pinned in `hub_contract_cases.json` (`inbox_act_idempotency`, read by Go and the Kit).
 - **Background applies.** A phone approve answers `applying` after the decision; the tool runs on the daemon's `towerBackground` (`ActDeps.Background`), which the daemon waits for, at most 30 s, after the hub and the socket stopped and before the database closes.
 
 ## Watchman from the phone: `watchman_act` (2026-12-10, #2730)

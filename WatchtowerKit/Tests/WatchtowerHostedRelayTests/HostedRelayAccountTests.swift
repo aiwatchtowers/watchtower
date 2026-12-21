@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 @testable import WatchtowerHostedRelay
 import WatchtowerHostedRelayTesting
@@ -176,6 +177,116 @@ final class HostedRelayAccountTests: HostedRelayScenarioCase {
 
         await assertRelayError(.undecodable(status: 200)) { _ = try await phone.account.accountID() }
         XCTAssertNil(phone.keychain.item("relay.account"), "a refused id is never stored")
+    }
+
+    // MARK: - Another relay (#3357)
+
+    /// This phone's keys and Keychain in a build that talks to another relay (TestFlight, then the App Store).
+    private func moved(_ old: Phone, seed: UInt8, to relay: FakeHostedRelay, wrapHTTP: ((any RelayHTTP) -> any RelayHTTP)? = nil) throws -> Phone {
+        let key = try Curve25519.Signing.PrivateKey(rawRepresentation: Data(repeating: seed, count: 32))
+        let client = HostedRelayClient(
+            origin: try RelayOrigin(relay.origin), signer: Ed25519RelaySigner(key), kind: .phone,
+            attestor: RelayAttestor(attest: FakeAppAttest(), keys: InMemoryAppAttestKeyStore(), clock: try clock),
+            http: wrapHTTP?(relay.http) ?? relay.http, sockets: relay.sockets, clock: try clock)
+        let identity = KeychainRelayIdentity(backend: old.keychain, group: Self.group)
+        return Phone(
+            client: client, keychain: old.keychain,
+            account: HostedRelayAccount(session: HostedRelaySession(client: client), identity: identity))
+    }
+
+    private func production() throws -> FakeHostedRelay {
+        FakeHostedRelay(origin: "https://production.example.com", attest: .off, clock: try clock)
+    }
+
+    private func registers(at relay: FakeHostedRelay) -> Int {
+        relay.log.filter { if case .register = $0 { true } else { false } }.count
+    }
+
+    func testAnotherRelayGetsItsOwnAccountID() async throws {
+        let old = try await phone(seed: 60)
+        let oldID = try await old.account.accountID()
+        let production = try production()
+        let phone = try moved(old, seed: 60, to: production)
+
+        let id = try await phone.account.accountID()
+
+        XCTAssertNotEqual(id, oldID, "the purchase never carries the old relay's token")
+        let given = try await production.accountID(ofPhone: phone.client.deviceID)
+        XCTAssertEqual(id.uuidString.lowercased(), given)
+        // A relaunch reads the stored one.
+        let again = try await moved(old, seed: 60, to: production).account.accountID()
+        XCTAssertEqual(again, id)
+        XCTAssertEqual(registers(at: production), 1)
+    }
+
+    /// An older build's bare id, on the relay that gave it: one more register, the same account.
+    func testAnIDStoredWithoutItsRelayRegistersOnceMoreForTheSameAccount() async throws {
+        let phone = try await phone(seed: 61)
+        _ = try await phone.client.register()
+        let stored = try await stand.accountID(ofPhone: phone.client.deviceID)
+        try phone.keychain.write(
+            Data(stored.utf8), account: "relay.account", access: .afterFirstUnlock, group: Self.group, dataProtection: true)
+        let relaunched = try moved(phone, seed: 61, to: try relay)
+
+        let id = try await relaunched.account.accountID()
+
+        XCTAssertEqual(id.uuidString.lowercased(), stored)
+        XCTAssertEqual(registers(), 2)
+        XCTAssertEqual(phone.keychain.item("relay.account"), Data("\(stored) \(try relay.origin)".utf8))
+    }
+
+    /// The register did not go through: no id, the old record stays, and the next use recovers.
+    func testAFailedRegisterAtAnotherRelayThrowsAndTheNextUseRecovers() async throws {
+        let old = try await phone(seed: 62)
+        let oldID = try await old.account.accountID()
+        let before = old.keychain.item("relay.account")
+        let production = try production()
+        let phone = try moved(old, seed: 62, to: production) { RewritingAccountHTTP(inner: $0, times: 1) }
+
+        await assertRelayError(.undecodable(status: 200)) { _ = try await phone.account.accountID() }
+        XCTAssertEqual(old.keychain.item("relay.account"), before)
+
+        // A relaunch after the relay registered the phone and before the id was saved: the same account.
+        let id = try await moved(old, seed: 62, to: production).account.accountID()
+        XCTAssertNotEqual(id, oldID)
+        let given = try await production.accountID(ofPhone: phone.client.deviceID)
+        XCTAssertEqual(id.uuidString.lowercased(), given)
+    }
+
+    /// Each call may be the first one at the new relay: it registers the phone instead of failing its login.
+    func testTheFirstCallAtAnotherRelayRegistersFirst() async throws {
+        let calls: [(String, (HostedRelayAccount) async throws -> Void)] = [
+            ("state", { _ = try await $0.state() }),
+            ("push", { try await $0.registerPush(token: "ab", environment: .production) }),
+            // Another account's purchase: the relay knows the phone and refuses the transaction, not the login.
+            ("submit", { account in
+                await self.assertRefusal(.invalidTransaction) { _ = try await account.submit(jws: try self.jws(UUID())) }
+            })
+        ]
+        for (index, (name, call)) in calls.enumerated() {
+            let seed = UInt8(63 + index)
+            let old = try await phone(seed: seed)
+            _ = try await old.account.accountID()
+            let production = try production()
+            let phone = try moved(old, seed: seed, to: production)
+
+            try await call(phone.account)
+
+            XCTAssertEqual(registers(at: production), 1, name)
+        }
+    }
+
+    /// An account item that cannot be read stops no call of a registered phone.
+    func testACorruptAccountIDDoesNotStopTheState() async throws {
+        let phone = try await phone(seed: 66)
+        _ = try await phone.client.register()
+        try phone.keychain.write(
+            Data("junk".utf8), account: "relay.account", access: .afterFirstUnlock, group: Self.group, dataProtection: true)
+
+        let state = try await phone.account.state()
+
+        XCTAssertEqual(state.entitlement, .none)
+        XCTAssertEqual(phone.keychain.item("relay.account"), Data("junk".utf8))
     }
 
     // MARK: - State

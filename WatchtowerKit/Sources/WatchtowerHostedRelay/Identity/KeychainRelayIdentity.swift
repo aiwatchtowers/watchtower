@@ -5,8 +5,8 @@ import WatchtowerSync
 
 /// The phone's relay identity in the Keychain: the `relay_auth` Ed25519 private
 /// key (`relay.auth`, raw 32 bytes), the App Attest key id (`relay.attestkey`,
-/// UTF-8) and the relay account id (`relay.account`, the UUID string, which
-/// StoreKit's `appAccountToken` carries). All three items are `afterFirstUnlock` (`ThisDeviceOnly`), data-protection
+/// UTF-8) and the relay account id with the origin of the relay that gave it
+/// (`relay.account`, "<uuid> <origin>"; StoreKit's `appAccountToken` carries the UUID). All three items are `afterFirstUnlock` (`ThisDeviceOnly`), data-protection
 /// keychain, never synchronizable, in the app's private access group — never the
 /// alerts group the NotifyService extension reads. Nothing is ever logged but op
 /// names and error codes.
@@ -93,35 +93,43 @@ public final class KeychainRelayIdentity: AppAttestKeyStore, @unchecked Sendable
         }
     }
 
-    /// The stored relay account id; nil when none exists. A locked device throws
-    /// `KeyStoreError.locked`; a stored value that is no UUID throws `KeyStoreError.corrupt` and is kept.
-    public func accountID() throws -> UUID? {
+    /// The account id this phone registered at `origin`; nil when none is stored, when the stored one belongs to
+    /// another relay, or when an older build stored it without its relay (#3357): the caller registers again. A locked
+    /// device throws `KeyStoreError.locked`; a stored value with no UUID throws `KeyStoreError.corrupt` and is kept.
+    public func accountID(origin: RelayOrigin) throws -> UUID? {
         try lock.withLock {
             guard let raw = try backend.read(account: Self.accountAccount, group: group) else { return nil }
-            return try Self.parseAccount(raw)
+            let stored = try Self.parseAccount(raw)
+            return stored.origin == origin.string ? stored.id : nil
         }
     }
 
-    /// Keeps `id` as the relay account id (`add`, never `write`: a lost race reads the winner's, which
-    /// is returned; the winner is the same account when the relay registered the same key twice).
-    public func keepAccountID(_ id: UUID) throws -> UUID {
+    /// Keeps `id` as the account id at `origin`. The first one is added (a lost race reads the winner's); one already
+    /// kept for `origin` stays and is returned; another relay's, or one without its relay, is replaced.
+    public func keepAccountID(_ id: UUID, origin: RelayOrigin) throws -> UUID {
         try lock.withLock {
+            let record = Data("\(id.uuidString.lowercased()) \(origin.string)".utf8)
             let added = try backend.add(
-                Data(id.uuidString.lowercased().utf8), account: Self.accountAccount, access: .afterFirstUnlock,
-                group: group, dataProtection: true)
+                record, account: Self.accountAccount, access: .afterFirstUnlock, group: group, dataProtection: true)
             if added { return id }
-            guard let winner = try backend.read(account: Self.accountAccount, group: group) else {
+            guard let raw = try backend.read(account: Self.accountAccount, group: group) else {
                 throw KeyStoreError.corrupt("relay account id vanished after a lost create race")
             }
-            return try Self.parseAccount(winner)
+            let stored = try Self.parseAccount(raw)
+            if stored.origin == origin.string { return stored.id }
+            try backend.write(
+                record, account: Self.accountAccount, access: .afterFirstUnlock, group: group, dataProtection: true)
+            return id
         }
     }
 
-    private static func parseAccount(_ raw: Data) throws -> UUID {
-        guard let text = String(data: raw, encoding: .utf8), let id = UUID(uuidString: text) else {
+    /// "<uuid> <origin>"; a bare UUID (before #3357) has no origin.
+    private static func parseAccount(_ raw: Data) throws -> (id: UUID, origin: String?) {
+        let parts = String(data: raw, encoding: .utf8)?.split(separator: " ", maxSplits: 1).map(String.init) ?? []
+        guard let text = parts.first, let id = UUID(uuidString: text) else {
             throw KeyStoreError.corrupt("relay account id is not a UUID")
         }
-        return id
+        return (id, parts.count == 2 ? parts[1] : nil)
     }
 
     private static func parse(_ raw: Data) throws -> any RelaySigner {

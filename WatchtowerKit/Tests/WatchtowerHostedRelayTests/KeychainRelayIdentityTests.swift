@@ -9,6 +9,7 @@ import XCTest
 /// add-only creation and the locked and corrupt paths.
 final class KeychainRelayIdentityTests: XCTestCase {
     private let group = "TEAM.com.example.app"
+    private let origin = try! RelayOrigin("https://relay.example.com") // swiftlint:disable:this force_try
 
     func testSignerIsCreatedOnceAndReused() throws {
         let backend = RecordingRelayKeychain()
@@ -112,9 +113,9 @@ final class KeychainRelayIdentityTests: XCTestCase {
         let identity = KeychainRelayIdentity(backend: backend, group: group)
         let id = UUID()
 
-        XCTAssertNil(try identity.accountID())
-        XCTAssertEqual(try identity.keepAccountID(id), id)
-        XCTAssertEqual(try identity.accountID(), id)
+        XCTAssertNil(try identity.accountID(origin: origin))
+        XCTAssertEqual(try identity.keepAccountID(id, origin: origin), id)
+        XCTAssertEqual(try identity.accountID(origin: origin), id)
 
         let adds = backend.calls.filter { $0.op == "add" }
         XCTAssertEqual(adds.map(\.account), ["relay.account"])
@@ -122,17 +123,37 @@ final class KeychainRelayIdentityTests: XCTestCase {
         XCTAssertEqual(adds.first?.group, group, "the private group, never the alerts group")
         XCTAssertEqual(adds.first?.dataProtection, true)
         XCTAssertFalse(backend.calls.contains { $0.op == "write" })
-        XCTAssertEqual(backend.item("relay.account", group: group), Data(id.uuidString.lowercased().utf8))
+        XCTAssertEqual(backend.item("relay.account", group: group), Data("\(id.uuidString.lowercased()) https://relay.example.com".utf8))
     }
 
     func testALostAccountIDRaceReadsTheWinner() throws {
         let backend = RecordingRelayKeychain()
         let winner = UUID()
-        backend.raceOnAdd("relay.account", planting: Data(winner.uuidString.utf8), group: group)
+        let record = Data("\(winner.uuidString.lowercased()) https://relay.example.com".utf8)
+        backend.raceOnAdd("relay.account", planting: record, group: group)
         let identity = KeychainRelayIdentity(backend: backend, group: group)
 
-        XCTAssertEqual(try identity.keepAccountID(UUID()), winner)
-        XCTAssertEqual(backend.item("relay.account", group: group), Data(winner.uuidString.utf8), "never clobbered")
+        XCTAssertEqual(try identity.keepAccountID(UUID(), origin: origin), winner)
+        XCTAssertEqual(backend.item("relay.account", group: group), record, "never clobbered")
+    }
+
+    /// #3357: an id of another relay, or an older build's without its relay, is never handed out and is replaced.
+    func testAnotherRelaysAccountIDIsNoneAndIsReplaced() throws {
+        let old = UUID().uuidString.lowercased()
+        for stored in ["\(old) https://staging.example.com", old, "\(old) http://relay.example.com", "\(old) "] {
+            let backend = RecordingRelayKeychain()
+            backend.plant("relay.account", Data(stored.utf8), group: group)
+            let identity = KeychainRelayIdentity(backend: backend, group: group)
+
+            XCTAssertNil(try identity.accountID(origin: origin), stored)
+            XCTAssertEqual(backend.item("relay.account", group: group), Data(stored.utf8), "a read changes nothing")
+            let id = UUID()
+            XCTAssertEqual(try identity.keepAccountID(id, origin: origin), id, stored)
+            XCTAssertEqual(try identity.accountID(origin: origin), id, stored)
+            let write = try XCTUnwrap(backend.calls.last { $0.op == "write" })
+            XCTAssertEqual(write.access, .afterFirstUnlock)
+            XCTAssertEqual(write.group, group)
+        }
     }
 
     func testAnAccountIDThatIsNoUUIDIsCorruptAndKept() throws {
@@ -140,7 +161,7 @@ final class KeychainRelayIdentityTests: XCTestCase {
         backend.plant("relay.account", Data("not-a-uuid".utf8), group: group)
         let identity = KeychainRelayIdentity(backend: backend, group: group)
 
-        XCTAssertThrowsError(try identity.accountID()) { error in
+        XCTAssertThrowsError(try identity.accountID(origin: origin)) { error in
             guard case KeyStoreError.corrupt = error else { return XCTFail("expected corrupt, got \(error)") }
         }
         XCTAssertEqual(backend.item("relay.account", group: group), Data("not-a-uuid".utf8))
@@ -152,8 +173,8 @@ final class KeychainRelayIdentityTests: XCTestCase {
         backend.isLocked = true
         let identity = KeychainRelayIdentity(backend: backend, group: group)
 
-        XCTAssertThrowsError(try identity.accountID()) { XCTAssertEqual($0 as? KeyStoreError, .locked) }
-        XCTAssertThrowsError(try identity.keepAccountID(UUID())) { XCTAssertEqual($0 as? KeyStoreError, .locked) }
+        XCTAssertThrowsError(try identity.accountID(origin: origin)) { XCTAssertEqual($0 as? KeyStoreError, .locked) }
+        XCTAssertThrowsError(try identity.keepAccountID(UUID(), origin: origin)) { XCTAssertEqual($0 as? KeyStoreError, .locked) }
         backend.isLocked = false
         XCTAssertNil(backend.item("relay.account", group: group))
     }

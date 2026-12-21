@@ -78,8 +78,20 @@ WHERE origin = 'owner'
 index	idx_briefings_user_date
 CREATE INDEX idx_briefings_user_date ON briefings(user_id, date DESC)
 
+index	idx_browser_audit_conversation
+CREATE INDEX idx_browser_audit_conversation ON browser_audit(conversation_id) WHERE conversation_id IS NOT NULL
+
 index	idx_browser_audit_session
 CREATE INDEX idx_browser_audit_session ON browser_audit(session_id)
+
+index	idx_browser_grants_action
+CREATE UNIQUE INDEX idx_browser_grants_action ON browser_grants(action_id) WHERE action_id IS NOT NULL
+
+index	idx_browser_grants_ask
+CREATE UNIQUE INDEX idx_browser_grants_ask ON browser_grants(ask_id) WHERE ask_id IS NOT NULL
+
+index	idx_browser_grants_instance
+CREATE INDEX idx_browser_grants_instance ON browser_grants(instance_key, ended_at)
 
 index	idx_calendar_events_calendar
 CREATE INDEX idx_calendar_events_calendar ON calendar_events(calendar_id)
@@ -477,6 +489,9 @@ CREATE INDEX idx_memory_retrieve_shadow_surface ON memory_retrieve_shadow(surfac
 index	idx_messages_channel_ts_unix
 CREATE INDEX idx_messages_channel_ts_unix ON messages(channel_id, ts_unix)
 
+index	idx_messages_channel_user_live
+CREATE INDEX idx_messages_channel_user_live ON messages(channel_id, user_id, ts) WHERE is_deleted = 0
+
 index	idx_messages_synced_at
 CREATE INDEX idx_messages_synced_at ON messages(CASE WHEN synced_at = 0 THEN ts_unix ELSE synced_at END)
 
@@ -814,6 +829,12 @@ decided_at TEXT NOT NULL DEFAULT '',
 applied_at TEXT NOT NULL DEFAULT ''
 , session_token TEXT NOT NULL DEFAULT '', dismissed_at TEXT NOT NULL DEFAULT '', host TEXT NOT NULL DEFAULT '', origin_id INTEGER)
 
+table	agent_browser_settings
+CREATE TABLE agent_browser_settings (
+id INTEGER PRIMARY KEY CHECK (id = 1),
+chats INTEGER NOT NULL DEFAULT 1 CHECK (chats IN (0,1))
+)
+
 table	agent_log_events
 CREATE TABLE agent_log_events (
 id INTEGER PRIMARY KEY,
@@ -1063,25 +1084,33 @@ UNIQUE(user_id, date)
 )
 
 table	browser_audit
-CREATE TABLE browser_audit (
+CREATE TABLE "browser_audit" (
 id INTEGER PRIMARY KEY,
 session_id INTEGER NOT NULL,
+conversation_id INTEGER,
 ask_id INTEGER,
 tool TEXT NOT NULL,
 host TEXT NOT NULL DEFAULT '',
 bytes_out INTEGER NOT NULL DEFAULT 0,
-ok INTEGER NOT NULL,
+ok INTEGER CHECK (ok IN (0,1)),
 created_at TEXT NOT NULL
 )
 
 table	browser_grants
-CREATE TABLE browser_grants (
-ask_id INTEGER PRIMARY KEY REFERENCES owner_asks(id) ON DELETE CASCADE,
-session_id INTEGER NOT NULL,
-server_instance TEXT NOT NULL,
+CREATE TABLE "browser_grants" (
+id INTEGER PRIMARY KEY AUTOINCREMENT,
+ask_id INTEGER REFERENCES owner_asks(id) ON DELETE CASCADE,
+action_id INTEGER REFERENCES agent_actions(id) ON DELETE CASCADE,
+instance_key TEXT NOT NULL CHECK (instance_key GLOB 'session:[0-9]*' OR instance_key GLOB 'chat:[0-9]*'),
+instance_id TEXT NOT NULL,
 domains TEXT NOT NULL,
+granted_domains TEXT NOT NULL DEFAULT '',
+signin_domains TEXT NOT NULL DEFAULT '',
+cookie_source TEXT NOT NULL DEFAULT '' CHECK (cookie_source IN ('','logins','chrome','firefox','none')),
 created_at TEXT NOT NULL,
-ended_at TEXT
+granted_at TEXT NOT NULL DEFAULT '',
+ended_at TEXT,
+CHECK ((ask_id IS NULL) <> (action_id IS NULL))
 )
 
 table	browser_logins
@@ -1249,7 +1278,7 @@ title TEXT NOT NULL DEFAULT '',
 content TEXT NOT NULL,
 meta_json TEXT NOT NULL DEFAULT '{}',
 edited INTEGER NOT NULL DEFAULT 0,
-created_at REAL NOT NULL,
+created_at REAL NOT NULL, edit_passages INTEGER, edit_request TEXT,
 UNIQUE(conversation_id, artifact_key, version)
 )
 
@@ -1372,6 +1401,46 @@ tool TEXT NOT NULL CHECK (tool IN ('Bash','Edit','Read','WebFetch','Skill')),
 pattern TEXT NOT NULL,
 created_at TEXT NOT NULL,
 UNIQUE (tool, pattern)
+)
+
+table	chat_turn_helper_events
+CREATE TABLE chat_turn_helper_events (
+id INTEGER PRIMARY KEY AUTOINCREMENT,
+helper_id INTEGER NOT NULL REFERENCES chat_turn_helpers(id) ON DELETE CASCADE,
+seq INTEGER NOT NULL,
+event_key TEXT NOT NULL, -- "<line uuid>:<block>" or the tool call's id
+kind TEXT NOT NULL CHECK(kind IN ('text','tool')),
+text TEXT NOT NULL DEFAULT '',
+name TEXT NOT NULL DEFAULT '',
+args_json TEXT NOT NULL DEFAULT '{}',
+ok INTEGER,
+waiting INTEGER NOT NULL DEFAULT 0,
+summary TEXT NOT NULL DEFAULT '',
+sources_json TEXT NOT NULL DEFAULT '[]',
+started_at REAL NOT NULL,
+ended_at REAL,
+UNIQUE(helper_id, event_key)
+)
+
+table	chat_turn_helpers
+CREATE TABLE chat_turn_helpers (
+id INTEGER PRIMARY KEY AUTOINCREMENT,
+message_id INTEGER NOT NULL REFERENCES chat_messages(id) ON DELETE CASCADE,
+seq INTEGER NOT NULL,
+tool_id TEXT NOT NULL,
+agent_id TEXT NOT NULL DEFAULT '',
+type TEXT NOT NULL DEFAULT 'Helper',
+description TEXT NOT NULL DEFAULT '',
+task TEXT NOT NULL DEFAULT '',
+status TEXT NOT NULL DEFAULT 'running' CHECK(status IN ('running','done','failed','stopped')),
+result TEXT NOT NULL DEFAULT '',
+error TEXT NOT NULL DEFAULT '',
+dropped INTEGER NOT NULL DEFAULT 0,
+extra_sources_json TEXT NOT NULL DEFAULT '[]', -- sources of steps past the limit, no repeats, at most 200
+used_live_slack INTEGER NOT NULL DEFAULT 0,
+started_at REAL NOT NULL,
+ended_at REAL,
+UNIQUE(message_id, tool_id)
 )
 
 table	chat_turn_leases
@@ -3304,7 +3373,7 @@ updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
 CHECK (archive_after_days BETWEEN 0 AND 365), archived_through TEXT NULL
 CHECK (archived_through IS NULL OR julianday(archived_through) IS NOT NULL), worktree_setup TEXT NOT NULL DEFAULT '', agent_analytics INTEGER NOT NULL DEFAULT 0
 CHECK (agent_analytics IN (0, 1)), methodology_preset TEXT NULL CHECK (methodology_preset IS NULL OR methodology_preset IN ('watchtower-flow','none')), ask_guard_mode TEXT NULL CHECK (ask_guard_mode IS NULL OR ask_guard_mode IN ('strict','soft','off')), finish_check TEXT NULL CHECK (finish_check IS NULL OR finish_check IN ('on','off')), board_hidden_statuses TEXT NULL, methodology_carry_pending INTEGER NOT NULL DEFAULT 0 CHECK (methodology_carry_pending IN (0, 1)), ask_guard_carried_at TEXT NULL, finish_check_carried_at TEXT NULL, session_instructions TEXT NULL, target_procedure TEXT NULL, worktree_cleanup TEXT NULL
-CHECK (worktree_cleanup IS NULL OR worktree_cleanup IN ('remove_merged','caches_only','leave')))
+CHECK (worktree_cleanup IS NULL OR worktree_cleanup IN ('remove_merged','caches_only','leave')), agent_browser INTEGER NOT NULL DEFAULT 1 CHECK (agent_browser IN (0,1)))
 
 table	prompt_additions
 CREATE TABLE prompt_additions (
@@ -4524,6 +4593,18 @@ synced_at TEXT, -- ISO8601 timestamp of last sync
 inbox_last_processed_ts REAL NOT NULL DEFAULT 0 -- Unix timestamp of last inbox pipeline run
 , secretary_profile TEXT NOT NULL DEFAULT '', compose_last_run_ts REAL NOT NULL DEFAULT 0, style_profile TEXT NOT NULL DEFAULT '', style_profile_updated_at TEXT NOT NULL DEFAULT '', memory_last_extracted_ts REAL NOT NULL DEFAULT 0, memory_last_ingested_situation_id INTEGER NOT NULL DEFAULT 0, memory_chat_turn_floor INTEGER NOT NULL DEFAULT 0, memory_calendar_last_extracted_ts REAL NOT NULL DEFAULT 0, memory_last_situation_feedback_id INTEGER NOT NULL DEFAULT 0, memory_focus_fingerprint TEXT NOT NULL DEFAULT '', memory_last_interaction_id INTEGER NOT NULL DEFAULT 0, ideas_digest_floor INTEGER NOT NULL DEFAULT 0, ideas_stream_digest_floor INTEGER NOT NULL DEFAULT 0, ideas_transcript_floor INTEGER NOT NULL DEFAULT 0, digest_fastforward_ts REAL NOT NULL DEFAULT 0, ideas_chat_floor INTEGER NOT NULL DEFAULT 0)
 
+trigger	agent_actions_artifact_edit_settled
+CREATE TRIGGER agent_actions_artifact_edit_settled
+AFTER UPDATE OF status ON agent_actions
+WHEN NEW.tool = 'artifact_edit' AND NEW.status IN ('applied','failed','rejected')
+BEGIN
+UPDATE agent_actions SET reason = '', args_json = CASE WHEN json_valid(NEW.args_json) THEN json_object(
+'key', json_extract(NEW.args_json, '$.key'),
+'base_version', json_extract(NEW.args_json, '$.base_version'),
+'edit_count', max(COALESCE(json_array_length(NEW.args_json, '$.edits'), json_extract(NEW.args_json, '$.edit_count'), 0), 1)
+) ELSE NEW.args_json END WHERE id = NEW.id;
+END
+
 trigger	agent_session_tombstones_bd
 CREATE TRIGGER agent_session_tombstones_bd BEFORE DELETE ON terminal_sessions
 BEGIN
@@ -5261,6 +5342,10 @@ GROUP BY up.ancestor
 19	host	TEXT	notnull=1	dflt=''	pk=0
 20	origin_id	INTEGER	notnull=0	dflt=NULL	pk=0
 
+## agent_browser_settings
+0	id	INTEGER	notnull=0	dflt=NULL	pk=1
+1	chats	INTEGER	notnull=1	dflt=1	pk=0
+
 ## agent_log_events
 0	id	INTEGER	notnull=0	dflt=NULL	pk=1
 1	session_uuid	TEXT	notnull=1	dflt=NULL	pk=0
@@ -5490,20 +5575,27 @@ GROUP BY up.ancestor
 ## browser_audit
 0	id	INTEGER	notnull=0	dflt=NULL	pk=1
 1	session_id	INTEGER	notnull=1	dflt=NULL	pk=0
-2	ask_id	INTEGER	notnull=0	dflt=NULL	pk=0
-3	tool	TEXT	notnull=1	dflt=NULL	pk=0
-4	host	TEXT	notnull=1	dflt=''	pk=0
-5	bytes_out	INTEGER	notnull=1	dflt=0	pk=0
-6	ok	INTEGER	notnull=1	dflt=NULL	pk=0
-7	created_at	TEXT	notnull=1	dflt=NULL	pk=0
+2	conversation_id	INTEGER	notnull=0	dflt=NULL	pk=0
+3	ask_id	INTEGER	notnull=0	dflt=NULL	pk=0
+4	tool	TEXT	notnull=1	dflt=NULL	pk=0
+5	host	TEXT	notnull=1	dflt=''	pk=0
+6	bytes_out	INTEGER	notnull=1	dflt=0	pk=0
+7	ok	INTEGER	notnull=0	dflt=NULL	pk=0
+8	created_at	TEXT	notnull=1	dflt=NULL	pk=0
 
 ## browser_grants
-0	ask_id	INTEGER	notnull=0	dflt=NULL	pk=1
-1	session_id	INTEGER	notnull=1	dflt=NULL	pk=0
-2	server_instance	TEXT	notnull=1	dflt=NULL	pk=0
-3	domains	TEXT	notnull=1	dflt=NULL	pk=0
-4	created_at	TEXT	notnull=1	dflt=NULL	pk=0
-5	ended_at	TEXT	notnull=0	dflt=NULL	pk=0
+0	id	INTEGER	notnull=0	dflt=NULL	pk=1
+1	ask_id	INTEGER	notnull=0	dflt=NULL	pk=0
+2	action_id	INTEGER	notnull=0	dflt=NULL	pk=0
+3	instance_key	TEXT	notnull=1	dflt=NULL	pk=0
+4	instance_id	TEXT	notnull=1	dflt=NULL	pk=0
+5	domains	TEXT	notnull=1	dflt=NULL	pk=0
+6	granted_domains	TEXT	notnull=1	dflt=''	pk=0
+7	signin_domains	TEXT	notnull=1	dflt=''	pk=0
+8	cookie_source	TEXT	notnull=1	dflt=''	pk=0
+9	created_at	TEXT	notnull=1	dflt=NULL	pk=0
+10	granted_at	TEXT	notnull=1	dflt=''	pk=0
+11	ended_at	TEXT	notnull=0	dflt=NULL	pk=0
 
 ## browser_logins
 0	domain	TEXT	notnull=0	dflt=NULL	pk=1
@@ -5654,6 +5746,8 @@ GROUP BY up.ancestor
 8	meta_json	TEXT	notnull=1	dflt='{}'	pk=0
 9	edited	INTEGER	notnull=1	dflt=0	pk=0
 10	created_at	REAL	notnull=1	dflt=NULL	pk=0
+11	edit_passages	INTEGER	notnull=0	dflt=NULL	pk=0
+12	edit_request	TEXT	notnull=0	dflt=NULL	pk=0
 
 ## chat_attachments
 0	id	INTEGER	notnull=0	dflt=NULL	pk=1
@@ -5778,6 +5872,40 @@ GROUP BY up.ancestor
 1	tool	TEXT	notnull=1	dflt=NULL	pk=0
 2	pattern	TEXT	notnull=1	dflt=NULL	pk=0
 3	created_at	TEXT	notnull=1	dflt=NULL	pk=0
+
+## chat_turn_helper_events
+0	id	INTEGER	notnull=0	dflt=NULL	pk=1
+1	helper_id	INTEGER	notnull=1	dflt=NULL	pk=0
+2	seq	INTEGER	notnull=1	dflt=NULL	pk=0
+3	event_key	TEXT	notnull=1	dflt=NULL	pk=0
+4	kind	TEXT	notnull=1	dflt=NULL	pk=0
+5	text	TEXT	notnull=1	dflt=''	pk=0
+6	name	TEXT	notnull=1	dflt=''	pk=0
+7	args_json	TEXT	notnull=1	dflt='{}'	pk=0
+8	ok	INTEGER	notnull=0	dflt=NULL	pk=0
+9	waiting	INTEGER	notnull=1	dflt=0	pk=0
+10	summary	TEXT	notnull=1	dflt=''	pk=0
+11	sources_json	TEXT	notnull=1	dflt='[]'	pk=0
+12	started_at	REAL	notnull=1	dflt=NULL	pk=0
+13	ended_at	REAL	notnull=0	dflt=NULL	pk=0
+
+## chat_turn_helpers
+0	id	INTEGER	notnull=0	dflt=NULL	pk=1
+1	message_id	INTEGER	notnull=1	dflt=NULL	pk=0
+2	seq	INTEGER	notnull=1	dflt=NULL	pk=0
+3	tool_id	TEXT	notnull=1	dflt=NULL	pk=0
+4	agent_id	TEXT	notnull=1	dflt=''	pk=0
+5	type	TEXT	notnull=1	dflt='Helper'	pk=0
+6	description	TEXT	notnull=1	dflt=''	pk=0
+7	task	TEXT	notnull=1	dflt=''	pk=0
+8	status	TEXT	notnull=1	dflt='running'	pk=0
+9	result	TEXT	notnull=1	dflt=''	pk=0
+10	error	TEXT	notnull=1	dflt=''	pk=0
+11	dropped	INTEGER	notnull=1	dflt=0	pk=0
+12	extra_sources_json	TEXT	notnull=1	dflt='[]'	pk=0
+13	used_live_slack	INTEGER	notnull=1	dflt=0	pk=0
+14	started_at	REAL	notnull=1	dflt=NULL	pk=0
+15	ended_at	REAL	notnull=0	dflt=NULL	pk=0
 
 ## chat_turn_leases
 0	conversation_id	INTEGER	notnull=0	dflt=NULL	pk=1
@@ -7435,6 +7563,7 @@ GROUP BY up.ancestor
 18	session_instructions	TEXT	notnull=0	dflt=NULL	pk=0
 19	target_procedure	TEXT	notnull=0	dflt=NULL	pk=0
 20	worktree_cleanup	TEXT	notnull=0	dflt=NULL	pk=0
+21	agent_browser	INTEGER	notnull=1	dflt=1	pk=0
 
 ## prompt_additions
 0	id	INTEGER	notnull=0	dflt=NULL	pk=1

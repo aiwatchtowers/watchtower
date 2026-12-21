@@ -39,6 +39,7 @@ struct ActionStripView: View {
                     makeTuneChat: { folderID in try await appState.makeInboxTuningChat(folderID: folderID) },
                     onOpenAutomationRun: { runID in appState.openAutomationRun(runID: runID) },
                     onOpenAutomation: { id in appState.openAutomationRun(automationID: id, runID: nil) },
+                    onOpenBrowserPanel: { appState.openBrowserPanel(for: $0) },
                     onCardAction: { command in Task { await appState.perform(command) } },
                     dayPane: { dayPane($0, vm: vm) },
                     ideas: appState.ideasViewModel,
@@ -208,6 +209,8 @@ struct ActionStripActionsView: View {
     var onOpenAutomationRun: ((Int64) -> Void)?
     /// The Automation segment's **Open in Automations** (an automation id); nil (tests) hides it.
     var onOpenAutomation: ((Int64) -> Void)?
+    /// A `browser_signin` card's **Open the panel**; nil (tests) hides it.
+    var onOpenBrowserPanel: ((AgentAction) -> Void)?
     /// A press on a card's buttons (`InboxCardCommand`).
     var onCardAction: (InboxCardCommand) -> Void = { _ in }
     /// The Your day card's pane (`ActionStripView.dayPane`); nil shows its title.
@@ -514,7 +517,7 @@ struct ActionStripActionsView: View {
         switch entry {
         case .approval, .builtinNotice:
             ScrollView {
-                approvalCard(entry)
+                groupedApprovalCard(entry)
                     .padding(Spacing.page)
                     .frame(maxWidth: .infinity, alignment: .topLeading)
             }
@@ -741,6 +744,32 @@ struct ActionStripActionsView: View {
         }
     }
 
+    /// An approval of an external agent's group (`watchtower mcp --targets`)
+    /// under its group's header with Approve all; any other entry alone.
+    @ViewBuilder
+    private func groupedApprovalCard(_ entry: InboxFolderEntry) -> some View {
+        if case let .approval(item) = entry, case let .action(action) = item.record,
+           let header = vm.approvalGroupHeader(for: action.id) {
+            VStack(alignment: .leading, spacing: Spacing.regular) {
+                let isApproving = vm.approveAllState.running.contains(header.key)
+                InboxApprovalGroupHeaderView(header: header, isApproving: isApproving) {
+                    Task { await vm.approveAll(header) }
+                }
+                if let reason = header.rowError(for: action.id) {
+                    // Approve all could not approve this one: why, above
+                    // its own Approve.
+                    Label(reason, systemImage: "exclamationmark.triangle")
+                        .font(.caption)
+                        .foregroundStyle(Tone.error)
+                        .accessibilityIdentifier("inbox.approvalGroupRowError")
+                }
+                approvalCard(entry)
+            }
+        } else {
+            approvalCard(entry)
+        }
+    }
+
     /// **Edit…** was pressed on this proposal's recipe card.
     private func isEditing(_ item: NeedsApprovalItem) -> Bool {
         guard case let .action(action) = item.record else { return false }
@@ -860,6 +889,7 @@ struct ActionStripActionsView: View {
             onOpen: onOpen,
             onApproveEdited: { patch in Task { await vm.approve(action.id, shownArgs: action.argsJSON, patch: patch) } },
             onApproveAlways: { Task { await vm.approveAlways(action.id, shownArgs: action.argsJSON) } },
+            onOpenBrowserPanel: onOpenBrowserPanel,
             workbenchName: { [names = vm.workbenchNames] in names[$0] },
             onReconnectSlack: onReconnectSlack,
             reconnectSlackWait: reconnectSlackWait,

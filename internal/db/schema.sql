@@ -95,6 +95,9 @@ CREATE INDEX IF NOT EXISTS idx_messages_user_id ON messages(user_id);
 CREATE INDEX IF NOT EXISTS idx_messages_thread ON messages(channel_id, thread_ts);
 CREATE INDEX IF NOT EXISTS idx_messages_ts_unix ON messages(ts_unix);
 CREATE INDEX IF NOT EXISTS idx_messages_channel_ts_unix ON messages(channel_id, ts_unix);
+-- Channel stats read it: live-message counts and latest times per channel and author, without the text (see 00245).
+-- ts, not ts_unix: a query reading a generated column never uses a covering index.
+CREATE INDEX IF NOT EXISTS idx_messages_channel_user_live ON messages(channel_id, user_id, ts) WHERE is_deleted = 0;
 -- Slack inbox detection reads synced_at, an unstamped 0 as the post time (see 00190).
 CREATE INDEX IF NOT EXISTS idx_messages_synced_at ON messages(CASE WHEN synced_at = 0 THEN ts_unix ELSE synced_at END);
 
@@ -2179,6 +2182,18 @@ CREATE INDEX IF NOT EXISTS idx_agent_actions_status ON agent_actions(status);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_actions_open_context ON agent_actions(context_type, context_id)
     WHERE context_type = 'automation_output' AND status IN ('pending','approved','executing');
 CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_actions_host_origin ON agent_actions(host, origin_id);
+-- A settled artifact_edit row keeps no text, its reason included (00248): the
+-- artifact's version holds it. A rebuild of agent_actions recreates the trigger.
+CREATE TRIGGER IF NOT EXISTS agent_actions_artifact_edit_settled
+AFTER UPDATE OF status ON agent_actions
+WHEN NEW.tool = 'artifact_edit' AND NEW.status IN ('applied','failed','rejected')
+BEGIN
+    UPDATE agent_actions SET reason = '', args_json = CASE WHEN json_valid(NEW.args_json) THEN json_object(
+        'key', json_extract(NEW.args_json, '$.key'),
+        'base_version', json_extract(NEW.args_json, '$.base_version'),
+        'edit_count', max(COALESCE(json_array_length(NEW.args_json, '$.edits'), json_extract(NEW.args_json, '$.edit_count'), 0), 1)
+    ) ELSE NEW.args_json END WHERE id = NEW.id;
+END;
 
 -- Owner's standing trust per (tool, chat surface) (migration 00112): no row
 -- = ask; an execute on one surface (e.g. reaction) never covers another.
@@ -2556,6 +2571,45 @@ CREATE TABLE IF NOT EXISTS chat_turn_steps (
     UNIQUE(message_id, tool_id)
 );
 
+-- The helpers (short sub-agents) of an answer and the events of each one's feed.
+CREATE TABLE IF NOT EXISTS chat_turn_helpers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    message_id INTEGER NOT NULL REFERENCES chat_messages(id) ON DELETE CASCADE,
+    seq INTEGER NOT NULL,
+    tool_id TEXT NOT NULL,
+    agent_id TEXT NOT NULL DEFAULT '',
+    type TEXT NOT NULL DEFAULT 'Helper',
+    description TEXT NOT NULL DEFAULT '',
+    task TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'running' CHECK(status IN ('running','done','failed','stopped')),
+    result TEXT NOT NULL DEFAULT '',
+    error TEXT NOT NULL DEFAULT '',
+    dropped INTEGER NOT NULL DEFAULT 0,
+    extra_sources_json TEXT NOT NULL DEFAULT '[]',   -- sources of steps past the limit, no repeats, at most 200
+    used_live_slack INTEGER NOT NULL DEFAULT 0,
+    started_at REAL NOT NULL,
+    ended_at REAL,
+    UNIQUE(message_id, tool_id)
+);
+
+CREATE TABLE IF NOT EXISTS chat_turn_helper_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    helper_id INTEGER NOT NULL REFERENCES chat_turn_helpers(id) ON DELETE CASCADE,
+    seq INTEGER NOT NULL,
+    event_key TEXT NOT NULL,          -- "<line uuid>:<block>" or the tool call's id
+    kind TEXT NOT NULL CHECK(kind IN ('text','tool')),
+    text TEXT NOT NULL DEFAULT '',
+    name TEXT NOT NULL DEFAULT '',
+    args_json TEXT NOT NULL DEFAULT '{}',
+    ok INTEGER,
+    waiting INTEGER NOT NULL DEFAULT 0,
+    summary TEXT NOT NULL DEFAULT '',
+    sources_json TEXT NOT NULL DEFAULT '[]',
+    started_at REAL NOT NULL,
+    ended_at REAL,
+    UNIQUE(helper_id, event_key)
+);
+
 CREATE TABLE IF NOT EXISTS chat_attachments (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
     conversation_id INTEGER REFERENCES chat_conversations(id) ON DELETE CASCADE,
@@ -2584,6 +2638,8 @@ CREATE TABLE IF NOT EXISTS chat_artifacts (
     meta_json       TEXT NOT NULL DEFAULT '{}',
     edited          INTEGER NOT NULL DEFAULT 0,
     created_at      REAL NOT NULL,
+    edit_passages   INTEGER,  -- passages artifact_edit changed; NULL = not made by it (00248)
+    edit_request    TEXT,     -- sha256 of the last edit's arguments; NULL as above
     UNIQUE(conversation_id, artifact_key, version)
 );
 
@@ -2683,7 +2739,8 @@ CREATE TABLE IF NOT EXISTS projects (
     finish_check_carried_at TEXT NULL, -- when finish_check was carried over from the folder file; NULL = the owner's pick, or never carried (00133)
     session_instructions TEXT NULL, -- the owner's instructions for sessions in this workbench; NULL = none (00137)
     target_procedure TEXT NULL, -- the owner's procedure for working a target in this workbench; NULL = none (00137)
-    worktree_cleanup TEXT NULL CHECK (worktree_cleanup IS NULL OR worktree_cleanup IN ('remove_merged','caches_only','leave')) -- what happens to a finished session's worktree: remove_merged (remove it once merged, prune caches), caches_only (prune caches, keep the worktree), leave (touch nothing); NULL = remove_merged (00235)
+    worktree_cleanup TEXT NULL CHECK (worktree_cleanup IS NULL OR worktree_cleanup IN ('remove_merged','caches_only','leave')), -- what happens to a finished session's worktree: remove_merged (remove it once merged, prune caches), caches_only (prune caches, keep the worktree), leave (touch nothing); NULL = remove_merged (00235)
+    agent_browser INTEGER NOT NULL DEFAULT 1 CHECK (agent_browser IN (0,1)) -- the workbench's agent browser switch; 1 = on, the default for existing workbenches too (00247)
 );
 
 -- The cache folders of a workbench's worktree cleanup (00235, #2987). One row
@@ -4482,18 +4539,35 @@ CREATE TABLE IF NOT EXISTS orchestrator_answers (
 CREATE UNIQUE INDEX IF NOT EXISTS idx_chat_conversations_orchestrator
     ON chat_conversations(context_id) WHERE context_type = 'orchestrator';
 
--- Agent browser (00230): a session's browser grant. The row links an
--- ordinary owner ask to the browser server process that filed it; only the
--- owner's answer grants it (the Watchman chat and twin refuse such an ask).
--- domains is a JSON array; ended_at is set when the grant ends.
+-- Agent browser grants (00230, rebuilt by 00246). A grant belongs to an
+-- owner ask (a workbench session) or an agent_actions card (a chat), exactly
+-- one, and to one Desktop browser instance: instance_key 'session:N' or
+-- 'chat:N', instance_id the instance's UUID. Only the owner's answer grants
+-- it (the Watchman chat and twin refuse such an ask). domains is the JSON
+-- array asked for; granted_domains (JSON, '' = not decided), cookie_source
+-- and granted_at are written once by the first reader of the answer, while
+-- granted_at = '' and ended_at IS NULL; signin_domains (JSON or '') are hosts
+-- the owner allowed from the panel. ended_at is set when the grant ends
+-- (an open grant has ended_at IS NULL). Stamps are fixed-width UTC
+-- ("2006-01-02T15:04:05.000000000Z"), so they compare as text.
 CREATE TABLE IF NOT EXISTS browser_grants (
-    ask_id          INTEGER PRIMARY KEY REFERENCES owner_asks(id) ON DELETE CASCADE,
-    session_id      INTEGER NOT NULL,
-    server_instance TEXT NOT NULL,
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    ask_id          INTEGER REFERENCES owner_asks(id) ON DELETE CASCADE,
+    action_id       INTEGER REFERENCES agent_actions(id) ON DELETE CASCADE,
+    instance_key    TEXT NOT NULL CHECK (instance_key GLOB 'session:[0-9]*' OR instance_key GLOB 'chat:[0-9]*'),
+    instance_id     TEXT NOT NULL,
     domains         TEXT NOT NULL,
+    granted_domains TEXT NOT NULL DEFAULT '',
+    signin_domains  TEXT NOT NULL DEFAULT '',
+    cookie_source   TEXT NOT NULL DEFAULT '' CHECK (cookie_source IN ('','logins','chrome','firefox','none')),
     created_at      TEXT NOT NULL,
-    ended_at        TEXT
+    granted_at      TEXT NOT NULL DEFAULT '',
+    ended_at        TEXT,
+    CHECK ((ask_id IS NULL) <> (action_id IS NULL))
 );
+CREATE UNIQUE INDEX IF NOT EXISTS idx_browser_grants_ask ON browser_grants(ask_id) WHERE ask_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_browser_grants_action ON browser_grants(action_id) WHERE action_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_browser_grants_instance ON browser_grants(instance_key, ended_at);
 
 -- Agent browser (00231): a browser_login sign-in ask, owner-only like a
 -- grant ask (IsBrowserGrantAsk matches either row).
@@ -4511,18 +4585,31 @@ CREATE TABLE IF NOT EXISTS browser_logins (
     updated_at    TEXT NOT NULL
 );
 
--- One row per agent browser tool call: ids and sizes only, never page text.
+-- One row per agent browser call: ids and sizes only, never page text
+-- (00230, rebuilt by 00246). ok is NULL while the call runs (a killed CLI
+-- leaves it NULL: "unfinished"); conversation_id is a chat's call, NULL for a
+-- workbench session's.
 CREATE TABLE IF NOT EXISTS browser_audit (
-    id         INTEGER PRIMARY KEY,
-    session_id INTEGER NOT NULL,
-    ask_id     INTEGER,
-    tool       TEXT NOT NULL,
-    host       TEXT NOT NULL DEFAULT '',
-    bytes_out  INTEGER NOT NULL DEFAULT 0,
-    ok         INTEGER NOT NULL,
-    created_at TEXT NOT NULL
+    id              INTEGER PRIMARY KEY,
+    session_id      INTEGER NOT NULL,
+    conversation_id INTEGER,
+    ask_id          INTEGER,
+    tool            TEXT NOT NULL,
+    host            TEXT NOT NULL DEFAULT '',
+    bytes_out       INTEGER NOT NULL DEFAULT 0,
+    ok              INTEGER CHECK (ok IN (0,1)),
+    created_at      TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_browser_audit_session ON browser_audit(session_id);
+CREATE INDEX IF NOT EXISTS idx_browser_audit_conversation ON browser_audit(conversation_id) WHERE conversation_id IS NOT NULL;
+
+-- Agent browser in chats (00247): the workspace switch for chats bound to no
+-- workbench (a bound chat follows projects.agent_browser). At most one row;
+-- no row = on. Writer: the CLI (`watchtower browser enable|disable --chats`).
+CREATE TABLE IF NOT EXISTS agent_browser_settings (
+    id    INTEGER PRIMARY KEY CHECK (id = 1),
+    chats INTEGER NOT NULL DEFAULT 1 CHECK (chats IN (0,1))
+);
 
 -- Agent bus (#2965): channels, claims and wakes between the sessions of one
 -- workbench. All rows are keyed by the workbench or by a session.

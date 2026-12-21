@@ -61,7 +61,7 @@ var workbenchSessionStateCmd = &cobra.Command{
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		agent, err := hookAgentFor(cmd, workbenchSessionStateFlagAgent)
 		if err != nil {
-			fmt.Fprintf(cmd.ErrOrStderr(), "watchtower: session state not recorded: %v\n", err)
+			fmt.Fprintf(cmd.ErrOrStderr(), "watchtower: session state not recorded: %s\n", hookErrorText(err))
 			return nil
 		}
 		if launchHooks(agent) {
@@ -216,7 +216,7 @@ func reportStateHookError(stderr io.Writer, err error) {
 		case errors.As(e, &cwd):
 			fmt.Fprintf(stderr, "watchtower: %v\n", cwd)
 		default:
-			fmt.Fprintf(stderr, "watchtower: session state not recorded: %v\n", e)
+			fmt.Fprintf(stderr, "watchtower: session state not recorded: %s\n", hookErrorText(e))
 		}
 	}
 }

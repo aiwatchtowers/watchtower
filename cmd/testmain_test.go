@@ -17,10 +17,13 @@ import (
 	"watchtower/internal/aiconsent"
 	"watchtower/internal/aiconsent/aiconsenttest"
 	"watchtower/internal/auditlog"
+	"watchtower/internal/browserwire"
+	"watchtower/internal/browserwire/wiretest"
 	"watchtower/internal/calendar"
 	"watchtower/internal/chat/listenstub"
 	"watchtower/internal/codex"
 	"watchtower/internal/db"
+	"watchtower/internal/dbkey"
 	"watchtower/internal/devpack"
 	"watchtower/internal/externalmcp"
 	"watchtower/internal/extract"
@@ -71,13 +74,14 @@ func TestMain(m *testing.M) {
 	auditlog.SetSinkForTest(func(string) {})
 	// Background AI reads allowed unless a test injects a consent reader.
 	aiconsenttest.AllowByDefault()
+	// No cmd test (nor the test binary run as the CLI) reaches the real
+	// Keychain: no key source unless a test installs a fake store
+	// (withTestKeyStore), so every file a test creates stays plaintext.
+	keyStore = func() *dbkey.Store { return nil }
 	// No cmd test runs the real claude or codex through the workbench
 	// install/removal runner: a test that needs them sets its own fake;
 	// one that forgets gets this error instead of the machine's CLI.
 	workbenchCommandRunner = refuseAgentCLIRunner
-	// The browser server's SIGPIPE ignore is the process's; in-process
-	// tests keep the default disposition (a test records the call).
-	mcpBrowserIgnoreSIGPIPE = func() {}
 	// The `ai session --listen` stand-in (sync stop's chat tests).
 	if os.Getenv(listenstub.Env) == "1" {
 		listenstub.Main()
@@ -100,6 +104,13 @@ func TestMain(m *testing.M) {
 		// the signed app: its subprocess trusts the peer (test binary only).
 		if os.Getenv(trustTestPeerEnv) == "1" {
 			ownerconfirm.VerifyPeer = func(context.Context, int) error { return nil }
+		}
+		// The browser call tests' Desktop is their fake, which no signature
+		// check would pass (test binary only).
+		if sock := os.Getenv(testBrowserSockEnv); sock != "" {
+			browserDial = func(ctx context.Context, _ string, h browserwire.Hello) (*browserwire.Client, error) {
+				return wiretest.DialSock(ctx, sock, h)
+			}
 		}
 		// The source-guard Execute test's policy (test binary only; the
 		// shipped CLI reads managed preferences alone).
@@ -145,6 +156,14 @@ func TestMain(m *testing.M) {
 					os.Exit(1)
 				}
 			}
+		}
+		// The waiting-daemon test's CLI: a Keychain that stays locked
+		// (test binary only).
+		if os.Getenv(lockedKeychainEnv) == "1" {
+			kc := newFakeKeychain()
+			kc.Fail("GetWrapped", dbkey.ErrLocked)
+			s := dbkey.NewStore(kc)
+			keyStore = func() *dbkey.Store { return s }
 		}
 		// The chat's leaf moved after compose, before the start commit.
 		if leaf := os.Getenv(composeLeafBeforeStartEnv); leaf != "" {

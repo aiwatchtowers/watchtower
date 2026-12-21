@@ -18,30 +18,15 @@ struct ArtifactPartView: View {
 
     var body: some View {
         Button { context.actions.openArtifact(ChatArtifactContent(draft: draft, stored: stored)) } label: {
-            HStack(spacing: Spacing.cozy) {
-                Image(systemName: Self.icon(for: draft.kind))
-                    .font(.title3)
-                    .frame(width: IconSize.tile)
-                VStack(alignment: .leading, spacing: Spacing.tight) {
-                    Text(isWriting ? "Writing \(draft.title)…" : draft.title)
-                        .font(.callout.weight(.medium))
-                        .lineLimit(1)
-                    Text(subtitle).font(.caption).foregroundStyle(.secondary)
-                    if isWriting && liveTextCut {
-                        Text(ArtifactWritingProgress.feedCutNotice).font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-                Spacer(minLength: Spacing.regular)
+            ArtifactCardLayout(icon: Self.icon(for: draft.kind), title: isWriting ? "Writing \(draft.title)…" : draft.title,
+                               subtitle: subtitle,
+                               note: isWriting && liveTextCut ? ArtifactWritingProgress.feedCutNotice : nil) {
                 if isWriting {
                     ProgressView().controlSize(.small)
                 } else {
                     Image(systemName: "chevron.right").foregroundStyle(.secondary)
                 }
             }
-            .padding(Spacing.cozy)
-            .frame(maxWidth: PaneWidth.narrowPage, alignment: .leading)
-            .background(Fill.card, in: RoundedRectangle(cornerRadius: Radius.container))
-            .contentShape(RoundedRectangle(cornerRadius: Radius.container))
         }
         .buttonStyle(.plain)
         .disabled(!Self.opensWhile(writing: isWriting, followsLive: context.actions.followsLiveArtifacts))

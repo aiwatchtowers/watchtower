@@ -171,3 +171,50 @@ func TestExtractWithRealOCRHelper(t *testing.T) {
 func TestPDFHelperDeadlineIsTimeoutPlusMargin(t *testing.T) {
 	assert.Equal(t, 70*time.Second, PDFHelperDeadline())
 }
+
+// nestedApp lays out <root>/Watchtower.app with the CLI in the nested helper
+// bundle and the OCR helper in the main app's Contents/MacOS; it returns the
+// app and the CLI's path.
+func nestedApp(t *testing.T) (app, cli string) {
+	t.Helper()
+	app = filepath.Join(t.TempDir(), "Watchtower.app")
+	helperMacOS := filepath.Join(app, "Contents", "Helpers", "Watchtower CLI.app", "Contents", "MacOS")
+	require.NoError(t, os.MkdirAll(helperMacOS, 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(app, "Contents", "MacOS"), 0o755))
+	cli = filepath.Join(helperMacOS, "watchtower")
+	require.NoError(t, os.WriteFile(cli, []byte("#!/bin/sh\n"), 0o700))                                                       // test executable
+	require.NoError(t, os.WriteFile(filepath.Join(app, "Contents", "MacOS", "watchtower-ocr"), []byte("#!/bin/sh\n"), 0o700)) // test executable
+	return app, cli
+}
+
+func sameFile(t *testing.T, want, got string) {
+	t.Helper()
+	require.NotEmpty(t, got)
+	w, err := filepath.EvalSymlinks(want)
+	require.NoError(t, err)
+	g, err := filepath.EvalSymlinks(got)
+	require.NoError(t, err)
+	assert.Equal(t, w, g)
+}
+
+// TestResolveHelperPath_FromNestedHelper: a CLI running from
+// Watchtower.app/Contents/Helpers/Watchtower CLI.app/Contents/MacOS finds the
+// OCR helper in the main app's Contents/MacOS.
+func TestResolveHelperPath_FromNestedHelper(t *testing.T) {
+	app, cli := nestedApp(t)
+	got := resolveHelperPath(func(string) string { return "" }, func() (string, error) { return cli, nil })
+	sameFile(t, filepath.Join(app, "Contents", "MacOS", "watchtower-ocr"), got)
+}
+
+// TestResolveHelperPath_StoreSymlink: a CLI started through a symlink into
+// the helper bundle (the binary store, or the old Contents/MacOS/watchtower)
+// still finds the main app's OCR helper.
+func TestResolveHelperPath_StoreSymlink(t *testing.T) {
+	app, cli := nestedApp(t)
+	store := filepath.Join(t.TempDir(), "bin")
+	require.NoError(t, os.MkdirAll(store, 0o755))
+	link := filepath.Join(store, "watchtower")
+	require.NoError(t, os.Symlink(cli, link))
+	got := resolveHelperPath(func(string) string { return "" }, func() (string, error) { return link, nil })
+	sameFile(t, filepath.Join(app, "Contents", "MacOS", "watchtower-ocr"), got)
+}
