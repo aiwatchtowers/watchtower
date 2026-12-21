@@ -554,6 +554,8 @@ final class ChatViewModel {
             isOnLanding = false
             openProjectID = nil
             landingProjectID = nil
+            // Its answer may have begun before the send was over, while the landing still had no list.
+            readArtifactList()
             onConversationCreated?(id)
         }
     }

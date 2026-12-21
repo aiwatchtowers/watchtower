@@ -126,7 +126,7 @@ struct ArtifactPanelHeader: View {
     }
 
     @ViewBuilder private var versionPicker: some View {
-        if model.versions.count > 1 {
+        if model.offersVersions {
             Picker("Version", selection: Binding(get: { model.selectedVersion }, set: { model.choose($0) })) {
                 Text("Latest").tag(Int?.none)
                 ForEach(model.versions) { version in

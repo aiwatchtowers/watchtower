@@ -57,7 +57,9 @@ package enum ArtifactDiff {
             header = [removed, added]
         }
         let (oldRows, newRows) = (Array(old.dropFirst()), Array(new.dropFirst()))
-        return header + merge(oldRows, newRows, keys: (oldRows.map(columns.oldKey), newRows.map(columns.newKey)), line: row, pair: pair)
+        // The result of a cancelled comparison is not shown.
+        guard let oldKeys = columns.oldKeys(oldRows), let newKeys = columns.newKeys(newRows) else { return [] }
+        return header + merge(oldRows, newRows, keys: (oldKeys, newKeys), line: row, pair: pair)
     }
 
     /// The reader takes any text; one that ends inside a quoted field is no table.
@@ -139,21 +141,30 @@ package enum ArtifactDiff {
             return places
         }
 
-        /// What a row holds in each column, the same for two rows that differ only in where their columns stand. An empty cell
-        /// is no cell.
-        func oldKey(_ row: [String]) -> [String] { key(row, oldKeyPlaces) }
-        func newKey(_ row: [String]) -> [String] { key(row, Array(inOld.indices)) }
+        /// A cell of a row's key: its text and the column it is in.
+        struct Cell: Hashable { let place: Int, text: String }
 
-        private func key(_ row: [String], _ places: [Int]) -> [String] {
-            var key = row
-            if !places.isEmpty {
-                key = [String](repeating: "", count: pastHeader + max(0, row.count - places.count))
-                for (index, text) in row.enumerated() {
-                    key[index < places.count ? places[index] : pastHeader + index - places.count] = text
-                }
+        /// What each row holds in each column, the same for two rows that differ only in where their columns stand. An empty
+        /// cell is no cell, so a key is as long as the row has text, however wide the header is. Nil: cancelled.
+        func oldKeys(_ rows: [[String]]) -> [[Cell]]? {
+            keys(rows) { index in
+                index < oldKeyPlaces.count ? oldKeyPlaces[index] : pastHeader + index - oldKeyPlaces.count
             }
-            while key.last?.isEmpty == true { key.removeLast() }
-            return key
+        }
+
+        func newKeys(_ rows: [[String]]) -> [[Cell]]? {
+            keys(rows) { index in index < inOld.count ? index : pastHeader + index - inOld.count }
+        }
+
+        private func keys(_ rows: [[String]], place: (Int) -> Int) -> [[Cell]]? {
+            var keys: [[Cell]] = []
+            keys.reserveCapacity(rows.count)
+            for row in rows {
+                if Task.isCancelled { return nil }
+                let cells = row.enumerated().compactMap { $1.isEmpty ? nil : Cell(place: place($0), text: $1) }
+                keys.append(cells.sorted { $0.place < $1.place })
+            }
+            return keys
         }
 
         /// A cell is changed where the other row has another text in that column; no cell there is an empty one. Cells past

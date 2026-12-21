@@ -117,6 +117,26 @@ final class ArtifactPanelModelTests: XCTestCase {
         XCTAssertEqual(model.readyVersion, 2)
     }
 
+    /// With one stored version there is a choice only while the next one is written: v1, or what is being written.
+    func testTheVersionPickerIsThereWhileTheSecondVersionIsWritten() throws {
+        let model = newModel()
+        model.applyStreaming([doc("half", complete: false)])
+        XCTAssertFalse(model.offersVersions, "a first draft, nothing stored")
+        model.turnFinished(.failed)
+        try storeVersions(1...1)
+        model.reload()
+        XCTAssertFalse(model.offersVersions, "one version, no draft")
+        model.applyStreaming([doc("half", complete: false)])
+        XCTAssertTrue(model.offersVersions)
+        model.choose(1)
+        XCTAssertTrue(model.offersVersions)
+        try storeVersions(2...2)
+        model.turnFinished()
+        XCTAssertEqual(model.displayed?.content, "v1")
+        XCTAssertEqual(model.readyVersion, 2)
+        XCTAssertTrue(model.offersVersions)
+    }
+
     /// Another answer chosen with the artifact open: its version there, else the panel has nothing of it to show.
     func testBranchSwitchWithOpenArtifact() throws {
         let (first, second) = try dbQueue.write { db in

@@ -62,9 +62,9 @@ final class ChatInspectorArtifactsTests: XCTestCase {
         }
     }
 
-    private func feed(_ answer: Int, _ text: String = "Done", running: Bool = false) {
+    private func feed(_ answer: Int, _ text: String = "Done", running: Bool = false, status: String = ChatMessageStatus.complete) {
         let message = ChatFeed.Message(id: answers[answer], role: "assistant", text: text,
-                                       status: running ? ChatMessageStatus.partial : ChatMessageStatus.complete, createdAt: .distantPast)
+                                       status: running ? ChatMessageStatus.partial : status, createdAt: .distantPast)
         let conversation = ChatFeed.Conversation(id: chat, title: "", lease: running ? ChatFeed.Lease(owner: "hub", turnID: "t1") : nil)
         vm.conversation.store.apply(.snapshot(ChatFeed(conversation: conversation, messages: [message])))
         vm.feedChanged()
@@ -243,6 +243,59 @@ final class ChatInspectorArtifactsTests: XCTestCase {
         feed(0, "No luck")
         XCTAssertNil(vm.artifactPanel)
         XCTAssertEqual(vm.artifactsPlace, .list)
+    }
+
+    /// The first writing of an artifact failed. The note is that answer's: another one, which has no such artifact, has the
+    /// list, and there the note is over, as every note is.
+    func testAFailedFirstWritingStaysWithItsAnswer() async throws {
+        client.answer = { [pool, chat] op in
+            guard case .branchSelect(let id) = op else { return nil }
+            try? pool?.write {
+                try $0.execute(sql: "UPDATE chat_conversations SET active_leaf_message_id = ? WHERE id = ?", arguments: [id, chat])
+            }
+            return nil
+        }
+        vm.select(conversationID: chat)
+        feed(0, Self.writing("plan"), running: true)
+        feed(0, Self.writing("plan"), status: ChatMessageStatus.error)
+        XCTAssertEqual(vm.artifactPanel?.turnNote, .failedFirst(title: "plan"))
+        feed(0, Self.writing("plan") + " ", status: ChatMessageStatus.error)
+        XCTAssertEqual(vm.artifactPanel?.turnNote, .failedFirst(title: "plan"), "it stays on its own answer")
+
+        await vm.conversation.selectBranch(answers[1])
+        feed(1)
+        XCTAssertNil(vm.artifactPanel)
+        XCTAssertEqual(vm.artifactsPlace, .list)
+        await vm.conversation.selectBranch(answers[0])
+        feed(0, Self.writing("plan"), status: ChatMessageStatus.error)
+        XCTAssertNil(vm.artifactPanel)
+    }
+
+    /// ‹ › pressed while the answer still writes: how it ends is not told on the other one, which has the list.
+    func testAnAnswerLeftWhileItWritesSaysNothingOnAnother() throws {
+        vm.select(conversationID: chat)
+        feed(0, Self.writing("plan"), running: true)
+        XCTAssertNotNil(vm.artifactPanel?.liveDraft)
+        try switchBranch(to: 1)
+        feed(1)
+        XCTAssertNil(vm.artifactPanel)
+        XCTAssertEqual(vm.artifactsPlace, .list)
+    }
+
+    /// The same over a version both answers have: the version stays, the other answer's failure does not.
+    func testAFailureOverASharedVersionStaysWithItsAnswer() throws {
+        let draft = ArtifactDraft(key: "plan", kind: "document", title: "plan", meta: [:], content: "shared", isComplete: true)
+        try pool.write { [chat, answers] db in
+            let question = try XCTUnwrap(Int64.fetchOne(db, sql: "SELECT parent_id FROM chat_messages WHERE id = ?", arguments: [answers[0]]))
+            _ = try ChatArtifactQueries.saveVersion(db, conversationID: chat, messageID: question, draft: draft, edited: false)
+        }
+        vm.select(conversationID: chat)
+        feed(0, Self.writing("plan"), running: true)
+        feed(0, Self.writing("plan"), status: ChatMessageStatus.error)
+        XCTAssertEqual(vm.artifactPanel?.turnNote, .failedOver(kept: 1, next: 2))
+        try switchBranch(to: 1)
+        XCTAssertNil(vm.artifactPanel?.turnNote)
+        XCTAssertEqual(vm.artifactPanel?.displayed?.content, "shared")
     }
 
     /// ‹ › pressed while the save runs: the panel waits for its end, then says where it went, or leaves with the edit kept.
@@ -578,6 +631,29 @@ final class ChatInspectorArtifactsTests: XCTestCase {
     }
 
     // MARK: - The list's reads
+
+    /// The landing's first send makes the chat, and its answer comes before the send is over: the list is read once the
+    /// chat is on screen, so the opened artifact's "‹ All" has its number.
+    func testTheListOfANewChatIsReadWhenItsAnswerCameFirst() async throws {
+        try store("notes", "one")
+        client.answer = { [chat] op in
+            switch op {
+            case .new: .applied(.conversation(id: chat))
+            case .turn: .applied(.turn(ChatTurnStarted(userMessageID: 1, assistantMessageID: 2, turnID: "t1")))
+            default: nil
+            }
+        }
+        client.beforeAnswer = { [weak self] op in
+            guard case .turn = op else { return }
+            await MainActor.run { self?.feed(0, Self.writing("plan"), running: true) }
+        }
+        vm.composer.draft = "Plan?"
+        await vm.sendDraft()
+        XCTAssertFalse(vm.isOnLanding)
+        XCTAssertEqual(vm.artifactPanel?.key, "plan", "opened by the answer")
+        await listed(["notes"])
+        XCTAssertEqual(ArtifactListPresentation.backTitle(vm.artifactList.count), "All 1")
+    }
 
     /// The list follows the answer, the branch, the owner's own save (the panel may be gone by then) and the chat.
     func testTheListFollowsTheChat() async throws {

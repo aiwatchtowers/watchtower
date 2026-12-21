@@ -16,12 +16,12 @@ final class ArtifactPanelFooterTests: XCTestCase {
     }
 
     /// The second version of an artifact the owner edited; `kept`: the one in Knowledge.
-    private func model(_ kind: String, kept: Int? = nil) throws -> ArtifactPanelModel {
+    private func model(_ kind: String, versions: Int = 2, kept: Int? = nil) throws -> ArtifactPanelModel {
         let db = try TestDatabase.create()
         let draft = ArtifactDraft(key: "plan", kind: kind, title: "Launch plan for May", meta: [:], content: "One", isComplete: true)
         let chat = try db.write { db -> Int64 in
             let chat = try TestDatabase.insertChatConversation(db)
-            for version in 1...2 {
+            for version in 1...versions {
                 let message = try TestDatabase.insertChatMessage(db, conversationID: chat, role: "assistant", text: "")
                 _ = try ChatArtifactQueries.saveVersion(db, conversationID: chat, messageID: message, draft: draft, edited: version == 2)
             }
@@ -64,6 +64,14 @@ final class ArtifactPanelFooterTests: XCTestCase {
         XCTAssertNoThrow(try narrow.find(ViewType.Image.self) { try $0.accessibilityLabel().string() == "Edited by you" })
         XCTAssertThrowsError(try narrow.find(text: "edited"))
         XCTAssertNoThrow(try header.row(namesComments: true).inspect().find(text: "edited"))
+    }
+
+    func testTheHeaderOffersTheOneVersionWhileTheNextIsWritten() throws {
+        let model = try model("document", versions: 1)
+        let header = ArtifactPanelHeader(model: model, showComments: .constant(false)) {}
+        XCTAssertThrowsError(try header.narrow.inspect().find(ViewType.Picker.self))
+        model.applyStreaming([ArtifactDraft(key: "plan", kind: "document", title: "Plan", meta: [:], content: "Tw", isComplete: false)])
+        XCTAssertNoThrow(try header.narrow.inspect().find(ViewType.Picker.self).find(text: "v1"))
     }
 
     /// Where there is something to compare, and says that it is on.

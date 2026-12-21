@@ -264,6 +264,36 @@ final class ArtifactDiffTests: XCTestCase {
         XCTAssertFalse(rows.contains { $0.cells.contains(where: \.isChanged) })
     }
 
+    /// Thousands of columns over many short rows: a row is matched by its own few cells, wherever their columns went.
+    func testAWideHeaderOverManyShortRows() {
+        let (columns, count) = (5_000, 4_000)
+        let header = (0..<columns).map { "c\($0)" }
+        func table(_ header: [String], _ row: (Int) -> String) -> String {
+            ([header.joined(separator: ",")] + (0..<count).map(row)).joined(separator: "\n")
+        }
+        let old = table(header) { "r\($0),x" }
+        let new = table(["New"] + header) { $0 == 7 ? ",r7,y" : ",r\($0),x" }
+        let rows = ArtifactDiff.table(oldCSV: old, newCSV: new)
+        XCTAssertEqual(rows.map(\.kind),
+                       [.removed, .added] + Array(repeating: .same, count: 7) + [.removed, .added] + Array(repeating: .same, count: count - 8))
+        XCTAssertEqual(signs(Array(rows[9...11])), ["−r7|[x]", "+|r7|[y]", " |r8|x"])
+    }
+
+    /// The same text in another column, or past the header, is another row; the columns' order in the file is not.
+    func testAPlaceIsPartOfWhatARowHolds() {
+        XCTAssertEqual(signs(ArtifactDiff.table(oldCSV: "A,B,Old\nx,,\n,,x\n,,,x\n1,2,3", newCSV: "B,A\nx\n,,x\n,x\n2,1,3")),
+                       ["−A|B|[Old]", "+B|A", "−[x]|[]|", "−||x", "+[x]", " ||x", "−[1]|[2]|[3]", "+[]|[x]", "+2|1|3"])
+    }
+
+    /// Cancelled before its rows are matched: no result, also where nothing is to be paired.
+    func testACancelledTableStopsAtItsKeys() async {
+        let rows = await Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return ArtifactDiff.table(oldCSV: "Month,Cost\nMay,10", newCSV: "Cost,Month\n10,May")
+        }.value
+        XCTAssertEqual(rows, [])
+    }
+
     /// A cell the other row has no place for is changed; the cells past the header go by their place after it.
     func testRowsShorterAndLongerThanTheHeader() {
         XCTAssertEqual(signs(ArtifactDiff.table(oldCSV: "One,Two\nA,B", newCSV: "One,Two\nA")), [" One|Two", "−A|[B]", "+A"])

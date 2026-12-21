@@ -144,7 +144,8 @@ package final class ArtifactPanelModel {
                  } ?? true)
             }
             if !isSameBranch {
-                newVersion = nil
+                // What was told is about the answer that was left.
+                (newVersion, turnNote, endedTurn) = (nil, nil, nil)
             } else if let latest = versions.last?.version, latest > known {
                 newVersion = latest
             }
@@ -281,6 +282,9 @@ package final class ArtifactPanelModel {
         selectedVersion = version == versions.last?.version && liveDraft == nil ? nil : version
     }
 
+    /// The version menu is there: there is more than one text to choose from, the one being written included.
+    package var offersVersions: Bool { versions.count > 1 || (versions.count == 1 && liveDraft != nil) }
+
     /// The branch on screen has no version of this artifact (another one has), and the panel has nothing else of it to
     /// say: it gives way to the list. Not after a failed read, which tells nothing of the branch, and not while a save
     /// runs: how it ends is said here.
@@ -384,8 +388,18 @@ package final class ArtifactPanelModel {
         return true
     }
 
+    /// The answer is on the visible branch, as last read. An answer that is not known, or a read that failed, says nothing
+    /// against it.
+    private func isOnScreen(_ messageID: Int64?) -> Bool {
+        guard let messageID, leafID != nil else { return true }
+        return (try? db.read { try ChatArtifactQueries.isOnBranch($0, conversationID: conversationID, leaf: messageID) }) ?? true
+    }
+
     private func noteEnd() {
+        // This read may be the first on another branch: the one the turn wrote on, or one the owner chose meanwhile.
+        let told = endedTurn
         reload()
+        endedTurn = told.flatMap { isOnScreen($0.messageID) ? $0 : nil }
         guard selectedVersion == nil, let ended = endedTurn else { return }
         let (before, shown) = (ended.before, ended.shown)
         let after = versions.last?.version
