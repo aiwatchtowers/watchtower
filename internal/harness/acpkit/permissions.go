@@ -15,19 +15,24 @@ import (
 // a nil error allows it, and only this once; an error or a panic rejects.
 //
 // ctx ends with the turn: with the ctx of Prompt or of the Conn, the agent's
-// answer or exit, or when the agent takes the request back. Decide returns
-// then; whatever it says is no allow any more. The kit does not wait for one
-// that stays, and only the goroutine it runs in is left until it returns. The
-// kit sets no time limit of its own.
+// answer or exit, or when the agent takes the request back. It has no values
+// and no deadline of the ctx of Prompt, and its error is always Canceled.
+// Decide returns then; whatever it says is no allow any more. The kit does not
+// wait for one that stays, and only the goroutine it runs in is left until it
+// returns. The kit sets no time limit of its own.
 //
-// Decide is called from many goroutines at once, one for each open request.
+// Decide is called from many goroutines at once, one for each open request. It
+// does not hear of a request with the id null: JSON-RPC has no answer to that
+// one, and the kit drops it as a notification.
 type PermissionGate interface {
 	Decide(ctx context.Context, req PermissionRequest) (allow bool, err error)
 }
 
 // PermissionRequest is the agent's own claim of what it is about to do, as it
-// sent it: nothing checks that the call it runs is this one. What the agent
-// left out is empty; only the ids are always there.
+// sent it: nothing checks that the call it runs is this one, or that the
+// tool_call update before it said the same. What the agent left out is empty,
+// and only the ids are always there. The gate judges what it got: a request
+// that does not say what the call does is a reason to refuse it.
 type PermissionRequest struct {
 	SessionID  string
 	ToolCallID string
@@ -36,6 +41,9 @@ type PermissionRequest struct {
 	Kind       string
 	RawInput   json.RawMessage
 	Locations  []Location
+	// ToolCall is all of it. What has no field above is only here, such as
+	// the content with the diff of an edit.
+	ToolCall json.RawMessage
 }
 
 // Location is a file the call works on.
@@ -44,71 +52,93 @@ type Location struct {
 	Line *int   `json:"line"`
 }
 
-// permission is one open permission request of the agent.
+// permission is one open request of the agent, also one of another method.
 type permission struct {
-	req   PermissionRequest
-	turn  *turn // nil: rejected whatever happens
-	ask   bool  // the gate hears of it
-	allow acp.PermissionOptionId
+	id      json.RawMessage // as the agent spells it
+	key     string
+	size    int               // of its line
+	refusal *acp.RequestError // the answer to another method
+	req     PermissionRequest
+	allow   acp.PermissionOptionId
 	// reject refuses this one call.
 	reject acp.RequestPermissionOutcome
 
-	// allowed is the SDK's ctx of the request once an allow is on its way,
-	// under Conn.mu.
-	allowed context.Context //nolint:containedctx // only asked whether it is over, when the allow is written
+	// Of a request in a running turn only.
+	turn   *turn           // nil: rejected whatever happens
+	ask    bool            // the gate hears of it
+	ctx    context.Context //nolint:containedctx // the gate's: it begins in the pump and ends with takeBack
+	cancel context.CancelFunc
 }
 
 // admit registers a request of the agent until its answer is written, and
-// returns the line for the SDK. It runs in the pump, in wire order, so that a
-// request behind the turn's answer cannot meet the next turn. The SDK's
-// handler does not learn the id of a request, so a permission request
-// carries its key in place of its params.
+// leaves that to a goroutine. It runs in the pump, in wire order. File system
+// and terminal requests were declined at the handshake and are refused with
+// everything else unknown.
 //
-// An id that is open already, or that is none, ends the connection: the
-// agent could take the answer to one request for the answer to another.
-func (c *Conn) admit(m message, line []byte) ([]byte, error) {
+// The error ends the connection: for an id that is open already, or that is
+// none, because the agent could take the answer to one request for the answer
+// to another; and for an agent that leaves too much open.
+func (c *Conn) admit(m message, size int) error {
 	key, ok := requestKey(*m.ID)
 	if !ok {
-		return nil, errors.New("acp agent sent a request whose id is no number or string")
+		return errors.New("acp agent sent a request whose id is no number or string")
 	}
-	var p *permission // stays nil for a request that handle refuses
-	var err error
-	if m.Method == acp.ClientMethodSessionRequestPermission {
+	p := &permission{}
+	if ok = m.Method == acp.ClientMethodSessionRequestPermission; ok {
 		p, ok = readPermission(m.Params)
-		if line, err = json.Marshal(map[string]any{"jsonrpc": "2.0", "id": m.ID, "method": m.Method, "params": key}); err != nil {
-			return nil, err
-		}
-		line = append(line, '\n')
+	} else {
+		p.refusal = acp.NewMethodNotFound(m.Method)
 	}
+	p.id, p.key, p.size = *m.ID, key, size
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if _, open := c.open[key]; open {
-		return nil, errors.New("acp agent sent a request with the id of an open one")
+	switch {
+	case c.open[key] != nil:
+		return errors.New("acp agent sent a request with the id of an open one")
+	case len(c.open) >= c.maxOpen:
+		return fmt.Errorf("the acp agent has more than %d requests open", c.maxOpen)
 	}
-	if p != nil && ok {
-		if t := c.turns[p.req.SessionID]; t != nil && t.open {
-			p.turn = t
-			// A second request for an open call may say something else than
-			// the one the gate judges.
-			p.ask = c.gate != nil && p.allow != "" && !c.isAsked(t, p.req.ToolCallID)
-			if err := c.enqueue(t, startOf(p.req), len(m.Params)); err != nil {
-				return nil, err
-			}
+	c.held += size
+	if err := c.tooFar(0); err != nil {
+		return err
+	}
+	if t := c.turns[p.req.SessionID]; ok && t != nil && t.open {
+		start := startOf(p.req)
+		if err := c.enqueue(t, start, len(start)); err != nil {
+			return err
 		}
+		p.turn = t
+		p.ctx, p.cancel = context.WithCancel(t.asking) //nolint:gosec // G118: forget calls it
+		// A second request for an open call may say something else than the
+		// one the gate judges.
+		if t.calls[p.req.ToolCallID] == nil {
+			t.calls[p.req.ToolCallID] = p
+			p.ask = c.gate != nil && p.allow != ""
+		}
+	}
+	if !p.ask {
+		p.req = PermissionRequest{SessionID: p.req.SessionID, ToolCallID: p.req.ToolCallID}
 	}
 	c.open[key] = p
-	return line, nil
+	go c.reply(p)
+	return nil
 }
 
-// isAsked reports an open request for the call; the caller holds the lock.
-func (c *Conn) isAsked(t *turn, call string) bool {
-	for _, p := range c.open {
-		if p != nil && p.turn == t && p.req.ToolCallID == call {
-			return true
-		}
+// takeBack ends a permission request that the agent does not need any more.
+func (c *Conn) takeBack(params json.RawMessage) {
+	var back struct {
+		ID json.RawMessage `json:"requestId"`
 	}
-	return false
+	if json.Unmarshal(params, &back) != nil || len(back.ID) == 0 {
+		return
+	}
+	key, _ := requestKey(back.ID)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if p := c.open[key]; p != nil && p.turn != nil {
+		p.cancel()
+	}
 }
 
 // requestKey is one spelling for all of the same id. A string never has the
@@ -148,7 +178,7 @@ func readPermission(params json.RawMessage) (p *permission, ok bool) {
 
 	p = &permission{reject: acp.NewRequestPermissionOutcomeCancelled()}
 	p.req = PermissionRequest{SessionID: session, ToolCallID: call.ToolCallID, Name: call.Name, Title: call.Title,
-		Kind: call.Kind, RawInput: call.RawInput, Locations: call.Locations}
+		Kind: call.Kind, RawInput: call.RawInput, Locations: call.Locations, ToolCall: raw.ToolCall}
 	// allow_always and reject_always are never chosen: they would leave a
 	// standing rule, and the first one would keep later calls from the gate.
 	options := readOptions(raw.Options)
@@ -207,55 +237,59 @@ func startOf(req PermissionRequest) json.RawMessage {
 	return b.Bytes()
 }
 
-// permission answers the request with this key. ctx is the SDK's: it ends
-// with the connection, or when the agent takes the request back.
-func (c *Conn) permission(ctx context.Context, key string) acp.RequestPermissionOutcome {
-	c.mu.Lock()
-	p := c.open[key]
-	c.mu.Unlock()
-	if p.turn == nil {
-		return p.reject
-	}
-	allow := p.ask && !c.isOver(ctx, p.turn) && c.decide(ctx, p)
+// reply decides p and writes the answer. Whether an allow still counts is
+// asked with writing held, right before the write: what waited there until
+// its turn was over goes out as cancelled, a reject too. Behind that check
+// nothing is taken back: an allow whose write a full pipe holds up reaches an
+// agent that reads on, as one that is in the pipe already does.
+func (c *Conn) reply(p *permission) {
+	allow := p.ask && !c.isOver(p) && c.decide(p)
 
-	c.mu.Lock()
-	over := c.isOver(ctx, p.turn)
-	if allow && !over {
-		p.allowed = ctx
-	}
-	c.mu.Unlock()
+	c.writing.Lock()
+	defer c.writing.Unlock()
+	outcome := p.reject
 	switch {
-	case over:
+	case p.turn == nil:
+	case c.isOver(p):
+		outcome = acp.NewRequestPermissionOutcomeCancelled()
 		// The agent hears of session/cancel first: the other way round it
 		// could take the outcome for that of one call, and go on.
 		if p.turn.ctx.Err() != nil {
-			select {
-			case <-p.turn.told:
-			case <-ctx.Done():
-			case <-c.life.Done():
-			}
+			c.tell(p.req.SessionID, p.turn)
 		}
-		return acp.NewRequestPermissionOutcomeCancelled()
 	case allow:
-		return acp.NewRequestPermissionOutcomeSelected(p.allow)
+		outcome = acp.NewRequestPermissionOutcomeSelected(p.allow)
 	}
-	return p.reject
+	c.forget(p) // before the write: the agent can be fast
+	if p.refusal != nil {
+		c.send(map[string]any{"id": p.id, "error": p.refusal})
+		return
+	}
+	c.send(map[string]any{"id": p.id, "result": acp.RequestPermissionResponse{Outcome: outcome}})
 }
 
-// isOver reports whether an allow for a request of t comes too late.
-func (c *Conn) isOver(ctx context.Context, t *turn) bool {
-	return ctx.Err() != nil || t.ctx.Err() != nil || t.asking.Err() != nil || c.life.Err() != nil
+func (c *Conn) forget(p *permission) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.open, p.key)
+	c.held -= p.size
+	if p.turn != nil {
+		p.cancel()
+		if p.turn.calls[p.req.ToolCallID] == p {
+			delete(p.turn.calls, p.req.ToolCallID)
+		}
+	}
 }
 
-// decide asks the gate, and leaves it alone when ctx, the turn or the Conn
-// ends first. What it logs has no text of the gate's: that can quote the
-// call's input.
-func (c *Conn) decide(ctx context.Context, p *permission) bool {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	defer context.AfterFunc(p.turn.asking, cancel)()
-	defer context.AfterFunc(c.life, cancel)()
+// isOver reports whether an allow for p, of a turn, comes too late. The ends
+// of the ctx of Prompt and of Start reach p.ctx a moment later.
+func (c *Conn) isOver(p *permission) bool {
+	return p.ctx.Err() != nil || p.turn.ctx.Err() != nil || c.life.Err() != nil
+}
 
+// decide asks the gate, and leaves it alone when its ctx ends first. What it
+// logs has no text of the gate's: that can quote the call's input.
+func (c *Conn) decide(p *permission) bool {
 	said := make(chan bool, 1) // nobody may be left to read it
 	go func() {
 		allow, failure := false, "ended its goroutine"
@@ -268,12 +302,12 @@ func (c *Conn) decide(ctx context.Context, p *permission) bool {
 			}
 			said <- allow
 		}()
-		ok, err := c.gate.Decide(ctx, p.req)
+		ok, err := c.gate.Decide(p.ctx, p.req)
 		failure = ""
 		switch {
 		case err == nil:
 			allow = ok
-		case ctx.Err() != nil: // it was told to leave
+		case p.ctx.Err() != nil: // it was told to leave
 		case errors.Is(err, context.DeadlineExceeded):
 			failure = "timed out"
 		default:
@@ -283,24 +317,7 @@ func (c *Conn) decide(ctx context.Context, p *permission) bool {
 	select {
 	case allow := <-said:
 		return allow
-	case <-ctx.Done():
+	case <-p.ctx.Done():
 		return false
 	}
-}
-
-// answering ends the request that the response m, encoded in line, answers,
-// and returns the line to write. An allow can have waited for its place in
-// the agent's stdin until its turn was over: it is a cancelled then.
-func (c *Conn) answering(m message, line []byte) []byte {
-	key, _ := requestKey(*m.ID)
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	p := c.open[key]
-	delete(c.open, key) // before the write: the agent can be fast
-	if p == nil || p.allowed == nil || !c.isOver(p.allowed, p.turn) {
-		return line
-	}
-	canceled, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": m.ID, // both encode always
-		"result": acp.RequestPermissionResponse{Outcome: acp.NewRequestPermissionOutcomeCancelled()}})
-	return append(canceled, '\n')
 }

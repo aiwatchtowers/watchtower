@@ -38,8 +38,10 @@ const (
 	maxLine = 8 << 20
 
 	// defaultMaxUnread bounds the bytes of updates in memory that wait for
-	// the consumer of one turn.
+	// the consumer of one turn, together with all open requests of the agent.
 	defaultMaxUnread = 64 << 20
+	// defaultMaxOpen bounds the agent's requests that wait for their answer.
+	defaultMaxOpen = 64
 
 	// Agent text in an error: what is kept of stderr, and what is shown of
 	// any text once the secrets are out.
@@ -115,7 +117,8 @@ type Conn struct {
 	signalGroup func(pid int)
 	after       func(time.Duration) <-chan time.Time // the waits of Prompt
 
-	ending chan struct{} // the connection is over; the agent may still run
+	ending context.Context // over with the connection; the agent may still run
+	end    context.CancelFunc
 	kill   chan struct{} // the agent must not be waited for
 	done   chan struct{} // everything is gone; reason and state are final
 	// life ends when the host is done with the Conn, by Close (ErrClosed is
@@ -127,14 +130,19 @@ type Conn struct {
 
 	secrets redactor
 
+	// writing is held for one line to the agent, also while a full pipe holds
+	// that up: never by the pump, and never with mu held.
+	writing sync.Mutex
 	sending chan *pending // the call whose request is written next
 
 	mu        sync.Mutex
 	reason    error                  // the first one wins
 	asked     map[string]*pending    // by idKey, until call returns
 	turns     map[string]*turn       // by session id, while its Prompt runs
-	open      map[string]*permission // the agent's requests by requestKey, until the answer is written; nil for other methods
+	open      map[string]*permission // the agent's requests by requestKey, until they are answered
+	held      int                    // the bytes of their lines
 	maxUnread int
+	maxOpen   int
 
 	ignored atomic.Int64
 }
@@ -171,14 +179,15 @@ func newConn(s Spec) *Conn {
 		gate:        s.Gate,
 		sending:     make(chan *pending, 1),
 		asked:       map[string]*pending{},
-		ending:      make(chan struct{}),
 		kill:        make(chan struct{}),
 		done:        make(chan struct{}),
 		turns:       map[string]*turn{},
 		open:        map[string]*permission{},
 		maxUnread:   defaultMaxUnread,
+		maxOpen:     defaultMaxOpen,
 		signalGroup: func(pid int) { _ = syscall.Kill(-pid, syscall.SIGKILL) }, // ESRCH: nobody left
 	}
+	c.ending, c.end = context.WithCancel(context.Background())
 	if c.grace <= 0 {
 		c.grace = defaultGrace
 	}
@@ -199,7 +208,7 @@ func (c *Conn) run(ctx context.Context, s Spec) error {
 	c.life, c.release = context.WithCancelCause(ctx)
 	fromAgent, toSDK := io.Pipe()
 	c.toSDK = toSDK
-	c.rpc = acp.NewConnection(c.handle, agentStdin{c}, fromAgent)
+	c.rpc = acp.NewConnection(nil, agentStdin{c}, fromAgent)
 	c.rpc.SetLogger(slog.New(slog.DiscardHandler)) // it logs raw agent lines
 	var readers sync.WaitGroup
 	readers.Go(func() { c.pump() })
@@ -207,7 +216,7 @@ func (c *Conn) run(ctx context.Context, s Spec) error {
 		<-c.rpc.Done()
 		c.setReason(errDropped) // there is one already, unless the SDK gave up by itself
 		select {
-		case <-c.ending:
+		case <-c.ending.Done():
 		default: // the agent does not know
 			c.stop(errDropped)
 		}
@@ -298,17 +307,13 @@ func (c *Conn) stop(reason error) {
 	c.setReason(reason)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	closeOnce(c.ending)
+	c.end()
 	closeOnce(c.kill)
 }
 
 // leaving ends the connection of an agent that closed a pipe: it is on its
 // way out, and its exit status is worth the grace.
-func (c *Conn) leaving() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	closeOnce(c.ending)
-}
+func (c *Conn) leaving() { c.end() }
 
 func (c *Conn) setReason(reason error) {
 	c.mu.Lock()
@@ -339,7 +344,7 @@ func (c *Conn) supervise(readers *sync.WaitGroup) {
 	select {
 	case <-exited:
 	case <-c.kill:
-	case <-c.ending:
+	case <-c.ending.Done():
 		select {
 		case <-exited:
 		case <-c.kill:
@@ -443,6 +448,12 @@ func (c *Conn) pump() {
 // compares ids. Our own ids are numbers, so a string is never one of them.
 func idKey(raw string) string {
 	mantissa, exp, scientific := strings.Cut(strings.ToLower(raw), "e")
+	mantissa, minus := strings.CutPrefix(mantissa, "-")
+	whole, frac, _ := strings.Cut(mantissa, ".")
+	digits := strings.TrimLeft(whole+frac, "0")
+	if digits == "" {
+		return "0"
+	}
 	e := 0
 	if scientific {
 		var err error
@@ -450,10 +461,12 @@ func idKey(raw string) string {
 			return raw // a string, or out of all range
 		}
 	}
-	whole, frac, _ := strings.Cut(mantissa, ".")
-	digits := strings.TrimLeft(whole+frac, "0")
 	short := strings.TrimRight(digits, "0")
-	return fmt.Sprintf("%se%d", short, e-len(frac)+len(digits)-len(short))
+	key := fmt.Sprintf("%se%d", short, e-len(frac)+len(digits)-len(short))
+	if minus {
+		key = "-" + key
+	}
+	return key
 }
 
 // answered leaves a response with the call that waits for it.
@@ -465,34 +478,29 @@ func (c *Conn) answered(m message) {
 		if p.turn != nil {
 			p.turn.open = false
 			p.turn.late = p.turn.ctx.Err() != nil
-			p.turn.settle()
+			p.turn.unasking()
 		}
 	}
 }
 
-// forward gives an update to its turn and a request to the SDK; false when
-// the connection is over. The turn is chosen here, in wire order, so an
-// update behind the answer cannot meet the next prompt. Nothing that goes to
-// the SDK enters its queue of notifications, which it gives the connection up
-// for at 1024: it handles $/cancel_request at once.
+// forward gives an update to its turn and takes in a request; false when the
+// connection is over. The turn is chosen here, in wire order, so an update
+// or a request behind the answer cannot meet the next prompt. The SDK gets
+// none of it: it gives the connection up at 1024 notifications in its queue,
+// and it cannot order the answers with session/cancel.
 func (c *Conn) forward(m message, line []byte) bool {
+	var err error
 	switch {
-	case m.ID == nil && m.Method == acp.ClientMethodSessionUpdate:
-		if err := c.claim(m.Params, len(line)); err != nil {
-			c.stop(err)
-			return false
-		}
-		return true
-	case m.ID == nil && m.Method != "$/cancel_request":
-		return true // a notification nobody handles
 	case m.ID != nil:
-		var err error
-		if line, err = c.admit(m, line); err != nil {
-			c.stop(err)
-			return false
-		}
+		err = c.admit(m, len(line))
+	case m.Method == acp.ClientMethodSessionUpdate:
+		err = c.claim(m.Params, len(line))
+	case m.Method == "$/cancel_request":
+		c.takeBack(m.Params)
 	}
-	_, err := c.toSDK.Write(line)
+	if err != nil {
+		c.stop(err)
+	}
 	return err == nil
 }
 
@@ -510,18 +518,14 @@ func readLine(r *bufio.Reader) ([]byte, error) {
 	}
 }
 
-// agentStdin is the agent's stdin for the SDK, which writes one message at a
-// time.
+// agentStdin is the agent's stdin for the SDK.
 type agentStdin struct{ c *Conn }
 
 func (w agentStdin) Write(p []byte) (int, error) {
+	w.c.writing.Lock()
+	defer w.c.writing.Unlock()
 	var call *pending
-	line := p
-	switch m := (message{}); {
-	case json.Unmarshal(p, &m) != nil || m.ID == nil:
-	case m.Method == "":
-		line = w.c.answering(m, p)
-	default:
+	if m := (message{}); json.Unmarshal(p, &m) == nil && m.Method != "" && m.ID != nil {
 		// A request: only call sends those, and it has left itself here.
 		call = <-w.c.sending
 		w.c.mu.Lock()
@@ -531,27 +535,23 @@ func (w agentStdin) Write(p []byte) (int, error) {
 		}
 		w.c.mu.Unlock()
 	}
-	_, err := w.c.stdin.Write(line)
+	n, err := w.c.stdin.Write(p)
 	if err != nil {
 		w.c.leaving()
 	}
 	if call != nil && call.written != nil {
 		close(call.written)
 	}
-	return len(p), err
+	return n, err
 }
 
-// handle answers the agent. File system and terminal requests were declined
-// at the handshake and are refused here with everything else unknown.
-func (c *Conn) handle(ctx context.Context, method string, params json.RawMessage) (any, *acp.RequestError) {
-	if method == acp.ClientMethodSessionRequestPermission {
-		var key string
-		if err := json.Unmarshal(params, &key); err != nil { // admit wrote it
-			return nil, acp.NewInternalError(nil)
-		}
-		return acp.RequestPermissionResponse{Outcome: c.permission(ctx, key)}, nil
+// send writes a message of the kit's own; the caller holds writing.
+func (c *Conn) send(m map[string]any) {
+	m["jsonrpc"] = "2.0"
+	line, _ := json.Marshal(m) // ids, and types of the SDK
+	if _, err := c.stdin.Write(append(line, '\n')); err != nil {
+		c.leaving()
 	}
-	return nil, acp.NewMethodNotFound(method)
 }
 
 // call sends one request and returns the raw result, ctx's error, the

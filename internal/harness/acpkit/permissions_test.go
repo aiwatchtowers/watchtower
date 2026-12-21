@@ -110,6 +110,10 @@ func TestACPKitPermissionOnCapture(t *testing.T) {
 			wantAnswer(t, w, 0, `"result":{"outcome":{"optionId":"`+option+`","outcome":"selected"}}`)
 			want := []PermissionRequest{{SessionID: "s", ToolCallID: call, Name: "shell", Title: "touch l0-permission-probe.txt",
 				Kind: "execute", RawInput: json.RawMessage(args), Locations: []Location{{Path: "$SCRATCH/work"}}}}
+			if len(asked) != 1 || !strings.Contains(strings.Join(steps, ""), `"toolCall":`+string(asked[0].ToolCall)) {
+				t.Fatalf("asked about %+v", asked)
+			}
+			want[0].ToolCall = asked[0].ToolCall
 			if !reflect.DeepEqual(asked, want) {
 				t.Errorf("asked about %+v, want %+v", asked, want)
 			}
@@ -306,7 +310,7 @@ func TestACPKitPermissionEndsWithTheTurn(t *testing.T) {
 				t.Fatalf("Prompt = %+v, %v", e.res, e.err)
 			}
 			<-ended
-			wantAnswer(t, w, 903+i, canceled)
+			wantCanceled(t, w, 903+i)
 		}
 	})
 	t.Run("ctx is over when the request comes", func(t *testing.T) {
@@ -369,43 +373,67 @@ func TestACPKitPermissionEndsWithTheTurn(t *testing.T) {
 	})
 }
 
-// An allow can wait long for its place in the agent's stdin. When ctx ends
-// meanwhile it is no allow any more.
-func TestACPKitPermissionAllowComesTooLate(t *testing.T) {
-	w := newWatch(t)
-	asked, decide := make(chan struct{}), make(chan struct{})
-	c := startGated(t, w, gateFunc(func(context.Context, PermissionRequest) (bool, error) {
-		close(asked)
-		<-decide
-		return true, nil
-	}))
-	expire(c)
-	s, s2 := session(t, c), session(t, c)
-	ctx, cancel := context.WithCancel(t.Context())
-	out, end := begin(ctx, s, script(askAbout(903, "s", "1"), "signal", answered(903), "outlive"))
-	<-asked
-	_, end2 := begin(t.Context(), s2, script(strings.Repeat("x", 1<<20))) // fills the pipe
-	spinUntil(func() bool { return inFlight(c) == 2 })
-	close(decide)
-	buf := make([]byte, 1<<20)
-	spinUntil(func() bool { // the answer is behind that prompt
-		for stack := range strings.SplitSeq(string(buf[:runtime.Stack(buf, true)]), "\n\n") {
-			if strings.Contains(stack, "handleInbound") && strings.Contains(stack, "sync.(*Mutex)") && strings.Contains(stack, "sendMessage") {
-				return true
+// An answer can wait long for its place in the agent's stdin. When ctx ends
+// meanwhile it is a cancelled one, and the agent hears of the end first.
+func TestACPKitPermissionAnswerComesTooLate(t *testing.T) {
+	for name, allow := range map[string]bool{"allow": true, "reject": false} {
+		t.Run(name, func(t *testing.T) {
+			w := newWatch(t)
+			asked, decide := make(chan struct{}), make(chan struct{})
+			c := startGated(t, w, gateFunc(func(context.Context, PermissionRequest) (bool, error) {
+				close(asked)
+				<-decide
+				return allow, nil
+			}))
+			expire(c)
+			s, s2 := session(t, c), session(t, c)
+			ctx, cancel := context.WithCancel(t.Context())
+			out, end := begin(ctx, s, script(askAbout(903, "s", "1"), "signal", answered(903), "outlive"))
+			<-asked
+			_, end2 := begin(t.Context(), s2, script(strings.Repeat("x", 1<<20))) // fills the pipe
+			spinUntil(func() bool { return inFlight(c) == 2 })
+			close(decide)
+			buf := make([]byte, 1<<20)
+			spinUntil(func() bool { // the answer is behind that prompt
+				for stack := range strings.SplitSeq(string(buf[:runtime.Stack(buf, true)]), "\n\n") {
+					if strings.Contains(stack, "sync.(*Mutex)") && strings.Contains(stack, "(*Conn).reply") {
+						return true
+					}
+				}
+				return false
+			})
+			cancel()
+			if w.until("session/prompt"); syscall.Kill(w.agent, syscall.SIGUSR1) != nil {
+				t.Fatal("no agent")
 			}
+			wantCanceled(t, w, 903)
+			_ = c.Close()
+			for range out {
+			}
+			<-end
+			<-end2
+		})
+	}
+}
+
+// wantCanceled reads on to the host's answer to request id, and wants
+// session/cancel once before it.
+func wantCanceled(t *testing.T, w *watch, id int) {
+	t.Helper()
+	told := 0
+	for line := range w.lines {
+		w.note(line)
+		if strings.Contains(line, `"method":"session/cancel"`) {
+			told++
 		}
-		return false
-	})
-	cancel()
-	if w.until("session/prompt"); syscall.Kill(w.agent, syscall.SIGUSR1) != nil {
-		t.Fatal("no agent")
+		if strings.Contains(line, fmt.Sprintf(`"id":%d`, id)) {
+			if told != 1 || !strings.Contains(line, canceled) {
+				t.Errorf("answer %s, %d times session/cancel before it", line, told)
+			}
+			return
+		}
 	}
-	wantAnswer(t, w, 903, canceled)
-	_ = c.Close()
-	for range out {
-	}
-	<-end
-	<-end2
+	t.Fatalf("no answer to %d", id)
 }
 
 // The host closes the chat while the gate waits, and the gate does not mind
@@ -570,4 +598,299 @@ func TestACPKitPermissionStartsTheCall(t *testing.T) {
 	}
 	wantAnswer(t, w, 903, allowed)
 	wantChunks(t, got, "a", "|", `+1:shell:{"c":"<ls>"}`, "\n\nb", "-1:shell:true:x")
+}
+
+// An edit comes with its diff in the content, which has no field of its own:
+// the gate gets the call as it was sent.
+func TestACPKitPermissionOfAnEdit(t *testing.T) {
+	const call = `{"toolCallId":"1","title":"notes.txt","kind":"edit","status":"pending","locations":[{"path":"notes.txt","line":3}],` +
+		`"content":[{"type":"diff","path":"notes.txt","oldText":"a < b","newText":"a > b"}]}`
+	w := newWatch(t)
+	var got PermissionRequest
+	c := startGated(t, w, gateFunc(func(_ context.Context, req PermissionRequest) (bool, error) {
+		got = req
+		return true, nil
+	}))
+	if _, _, err := prompt(t.Context(), session(t, c), ask(903, `{"sessionId":"s","toolCall":`+call+`,"options":`+usual+`}`), answered(903), endTurn); err != nil {
+		t.Fatal(err)
+	}
+	wantAnswer(t, w, 903, allowed)
+	line := 3
+	want := PermissionRequest{SessionID: "s", ToolCallID: "1", Title: "notes.txt", Kind: "edit",
+		Locations: []Location{{Path: "notes.txt", Line: &line}}, ToolCall: json.RawMessage(call)}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("asked about %+v, want %+v", got, want)
+	}
+}
+
+// What the agent leaves open is bounded, by number and by size, in a turn and
+// outside of one, and with it what a turn has unread.
+func TestACPKitPermissionTooMuchOpen(t *testing.T) {
+	// The agent is gone, or its turn got to the end.
+	over := func(c *Conn) {
+		spinUntil(func() bool {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			t := c.turns["s"]
+			return isClosed(c.done) || t == nil || !t.open
+		})
+	}
+	big := strings.Repeat("x", 600)
+	bigAsk := func(id int, session string) string {
+		return ask(id, fmt.Sprintf(`{"sessionId":%q,"toolCall":{"toolCallId":"%d","rawInput":%q},"options":%s}`, session, id, big, usual))
+	}
+	for name, tc := range map[string]struct {
+		open, bytes int
+		steps       []string
+		want        string
+	}{
+		"number":          {2, 1 << 20, []string{askAbout(1, "s", "1"), askAbout(2, "s", "2"), askAbout(3, "s", "3")}, "2 requests"},
+		"number, no turn": {2, 1 << 20, []string{askAbout(1, "x", "1"), `raw {"jsonrpc":"2.0","id":2,"method":"fs/read_text_file"}`, askAbout(3, "x", "3")}, "2 requests"},
+		// A line is some 1000 bytes, the start of its call and an update 700.
+		// Prompt has taken the first update.
+		"size, no turn":       {9, 1500, []string{bigAsk(1, "x"), bigAsk(2, "x")}, "1500 bytes"},
+		"size with a start":   {9, 1500, []string{bigAsk(1, "s")}, "1500 bytes"},
+		"size with an update": {9, 2000, []string{say(big), say(big), bigAsk(1, "s")}, "2000 bytes"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWatch(t)
+			gate, _, _ := pendingGate()
+			c := startGated(t, w, gate)
+			s := session(t, c)
+			c.mu.Lock()
+			c.maxOpen, c.maxUnread = tc.open, tc.bytes
+			c.mu.Unlock()
+			out, end := begin(t.Context(), s, script(append([]string{"signal"}, append(tc.steps, endTurn)...)...))
+			w.until("session/prompt")
+			c.writing.Lock() // no answer leaves
+			if err := syscall.Kill(w.agent, syscall.SIGUSR1); err != nil {
+				t.Fatal(err)
+			}
+			over(c)
+			c.writing.Unlock()
+			for range out {
+			}
+			e := <-end
+			if !errors.Is(e.err, ErrCrashed) {
+				t.Fatalf("Prompt = %v", e.err)
+			}
+			wantText(t, e.err, tc.want)
+		})
+	}
+	// The gate has answered: only the starts nobody reads are left.
+	t.Run("starts alone", func(t *testing.T) {
+		w := newWatch(t)
+		c := startGated(t, w, gateFunc(allowAll))
+		s := session(t, c)
+		c.mu.Lock()
+		c.maxUnread = 3000
+		c.mu.Unlock()
+		var steps []string
+		for id := 1; id < 9; id++ {
+			steps = append(steps, bigAsk(id, "s"), answered(id))
+		}
+		out, end := begin(t.Context(), s, script(append(steps, endTurn)...))
+		w.until("session/prompt")
+		over(c)
+		for range out {
+		}
+		e := <-end
+		if !errors.Is(e.err, ErrCrashed) {
+			t.Fatalf("Prompt = %v", e.err)
+		}
+		wantText(t, e.err, "3000 bytes")
+	})
+	t.Run("an answer makes room", func(t *testing.T) {
+		w := newWatch(t)
+		c := startGated(t, w, gateFunc(allowAll))
+		s := session(t, c)
+		c.mu.Lock()
+		c.maxOpen, c.maxUnread = 1, 1500
+		c.mu.Unlock()
+		var steps []string
+		for id := 1; id < 9; id++ {
+			steps = append(steps, bigAsk(id, "x"), answered(id))
+		}
+		if _, _, err := prompt(t.Context(), s, append(steps, endTurn)...); err != nil {
+			t.Error(err)
+		}
+	})
+}
+
+// Nobody judges a request that is rejected outright, so its input is not kept
+// while its answer waits for a full pipe.
+func TestACPKitPermissionRejectedKeepsNoInput(t *testing.T) {
+	for name, tc := range map[string]struct {
+		gate    PermissionGate
+		session string
+	}{"no gate": {nil, "s"}, "no turn": {notAsked(t), "x"}} {
+		t.Run(name, func(t *testing.T) {
+			w := newWatch(t)
+			c := startGated(t, w, tc.gate)
+			out, end := begin(t.Context(), session(t, c), script("signal",
+				ask(903, `{"sessionId":"`+tc.session+`","toolCall":{"toolCallId":"1","title":"t","rawInput":{"c":"x"}},"options":`+usual+`}`), answered(903), endTurn))
+			w.until("session/prompt")
+			c.writing.Lock()
+			if err := syscall.Kill(w.agent, syscall.SIGUSR1); err != nil {
+				t.Fatal(err)
+			}
+			open := func() *permission {
+				c.mu.Lock()
+				defer c.mu.Unlock()
+				return c.open[idKey("903")]
+			}
+			spinUntil(func() bool { return open() != nil })
+			if want := (PermissionRequest{SessionID: tc.session, ToolCallID: "1"}); !reflect.DeepEqual(open().req, want) {
+				t.Errorf("kept %+v", open().req)
+			}
+			c.writing.Unlock()
+			for range out {
+			}
+			if e := <-end; e.err != nil {
+				t.Error(e.err)
+			}
+			wantAnswer(t, w, 903, rejected)
+		})
+	}
+}
+
+// "903" and 903 are two requests: each has its own answer, and the agent
+// takes back the one it names.
+func TestACPKitPermissionStringID(t *testing.T) {
+	w := newWatch(t)
+	asked, decide, ended := make(chan bool), make(chan bool), make(chan string, 1)
+	c := startGated(t, w, gateFunc(func(ctx context.Context, req PermissionRequest) (bool, error) {
+		asked <- true
+		select {
+		case allow := <-decide:
+			return allow, nil
+		case <-ctx.Done():
+			ended <- req.ToolCallID
+			return true, nil
+		}
+	}))
+	out, end := begin(t.Context(), session(t, c), script(askAbout(903, "s", "number"),
+		strings.Replace(askAbout(903, "s", "string"), `"id":903`, `"id":"903"`, 1), "signal",
+		`raw {"jsonrpc":"2.0","method":"$/cancel_request","params":{"requestId":"903"}}`, `await "id":"903"`, answered(903), endTurn))
+	go func() {
+		for range out {
+		}
+	}()
+	for range 2 {
+		select {
+		case <-asked:
+		case <-c.done:
+			t.Fatal("the agent is gone")
+		}
+	}
+	w.until("session/prompt")
+	if err := syscall.Kill(w.agent, syscall.SIGUSR1); err != nil {
+		t.Fatal(err)
+	}
+	if line := w.until(`"id":"903"`); !strings.Contains(line, canceled) {
+		t.Errorf("answer %s", line)
+	}
+	if call := <-ended; call != "string" {
+		t.Errorf("the gate of the %s ended", call)
+	}
+	decide <- true
+	wantAnswer(t, w, 903, allowed)
+	if e := <-end; e.err != nil {
+		t.Error(e.err)
+	}
+}
+
+// An agent can use an id again as soon as it has the answer, and take that
+// request back as well.
+func TestACPKitPermissionReusedID(t *testing.T) {
+	w := newWatch(t)
+	c := startGated(t, w, gateFunc(func(ctx context.Context, req PermissionRequest) (bool, error) {
+		if req.ToolCallID == "waits" {
+			<-ctx.Done()
+		}
+		return true, nil
+	}))
+	var steps []string
+	const times = 200
+	for range times {
+		steps = append(steps, askAbout(903, "s", "1"), answered(903), askAbout(903, "s", "waits"),
+			`raw {"jsonrpc":"2.0","method":"$/cancel_request","params":{"requestId":903}}`, answered(903))
+	}
+	if _, _, err := prompt(t.Context(), session(t, c), append(steps, endTurn)...); err != nil {
+		t.Fatal(err)
+	}
+	for range times {
+		wantAnswer(t, w, 903, allowed)
+		wantAnswer(t, w, 903, canceled)
+	}
+}
+
+// unnoticed is a ctx that has ended while nobody was told yet.
+type unnoticed struct {
+	context.Context
+	over atomic.Bool
+}
+
+func (u *unnoticed) Err() error {
+	if u.over.Load() {
+		return context.Canceled
+	}
+	return u.Context.Err()
+}
+
+// The gate's yes is worth nothing the moment the host is done, also before
+// the end has reached the gate's ctx.
+func TestACPKitPermissionYesAfterTheEnd(t *testing.T) {
+	t.Run("ctx", func(t *testing.T) {
+		w := newWatch(t)
+		ctx := &unnoticed{Context: t.Context()}
+		c := startGated(t, w, gateFunc(func(context.Context, PermissionRequest) (bool, error) {
+			ctx.over.Store(true)
+			return true, nil
+		}))
+		out, end := begin(ctx, session(t, c), script(askAbout(903, "s", "1"), answered(903), `answer {"stopReason":"cancelled"}`))
+		for range out {
+		}
+		if e := <-end; !errors.Is(e.err, context.Canceled) {
+			t.Errorf("Prompt = %v", e.err)
+		}
+		wantCanceled(t, w, 903)
+	})
+	t.Run("the ctx of Start", func(t *testing.T) {
+		w := newWatch(t)
+		var c *Conn
+		c = startGated(t, w, gateFunc(func(context.Context, PermissionRequest) (bool, error) {
+			c.release(context.Canceled)
+			return true, nil
+		}))
+		expire(c)
+		out, end := begin(t.Context(), session(t, c), script(askAbout(903, "s", "1"), answered(903), endTurn))
+		for range out {
+		}
+		<-end
+		wantAnswer(t, w, 903, canceled)
+	})
+	t.Run("Close", func(t *testing.T) {
+		w := newWatch(t)
+		asked, closing := make(chan struct{}), make(chan struct{})
+		c := startGated(t, w, gateFunc(func(context.Context, PermissionRequest) (bool, error) {
+			close(asked)
+			<-closing
+			return true, nil
+		}))
+		out, end := begin(t.Context(), session(t, c), script(askAbout(903, "s", "1"), answered(903), "outlive"))
+		<-asked
+		// The agent still reads: it is killed once the answer is there.
+		kill := c.signalGroup
+		c.signalGroup = func(pid int) {
+			close(closing)
+			wantAnswer(t, w, 903, canceled)
+			kill(pid)
+		}
+		_ = c.Close()
+		for range out {
+		}
+		<-end
+		w.gone()
+	})
 }
