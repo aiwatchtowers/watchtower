@@ -473,8 +473,8 @@ public final class ChatConversationModel {
     /// first loaded message. A copy kept from before the opening, or on the phone a feed whose newest message is older
     /// than it, judges nothing: the focus waits for the next feed. A page refused offline waits for the reconnect; a
     /// failed one gives the focus up. Both waits share one deadline, `focusPatience` after the focus was set; a page on
-    /// its way has its client's own limit. Called whenever `focusKey` changes; a call while one runs leaves it to that one, which goes on
-    /// with the focus as it is then.
+    /// its way has its client's own limit. Called whenever `focusKey` changes; a call while one runs leaves it to that
+    /// one, which goes on with the focus as it is then.
     public func followFocus() async {
         guard conversationID != nil, !isFollowingFocus else { return }
         isFollowingFocus = true
