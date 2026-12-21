@@ -397,10 +397,10 @@ jobs:
     # pass runs in go-test-race.
     timeout-minutes: 60
     # On the Mac the three shards share its 16 cores, so 4 each instead of
-    # the unsharded job's 8. GOMAXPROCS is per process: shard 1 runs cmd's 4
-    # slices (serial tests, about a core each) and a db slice; shards 2 and 3
-    # run up to 4 test binaries at once (go test's -p follows GOMAXPROCS)
-    # and a db slice — about 5 busy cores a shard. All three at 8 beside
+    # the unsharded job's 8. GOMAXPROCS is per process: shard 1 runs cmd's 6
+    # slices (serial tests, about a core each) and a db slice, about 7 busy
+    # cores; shards 2 and 3 run up to 4 test binaries at once (go test's -p
+    # follows GOMAXPROCS) and a db slice, about 5. All three at 8 beside
     # other work pushed the load past 200 in a local trial (2026-11-19) and
     # git- and hook-timing tests failed. Empty in the cloud, where the
     # runtime ignores it.

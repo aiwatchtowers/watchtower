@@ -193,11 +193,38 @@ func TestSyncDaemon_WaitingDaemonIsVisibleAndStops(t *testing.T) {
 }
 
 // runDaemonCLI runs `sync --daemon` as the detached child (stderr is
-// daemon.log) through Execute.
+// daemon.log) through Execute. The child points file descriptor 2 at
+// watchtower.log for good (followStderr); here that is the test process's
+// own, so it is put back: otherwise a later panic, go test's "test timed
+// out" included, is written to a log in a deleted temp folder.
 func runDaemonCLI(t *testing.T) (code int, stdout, stderr string) {
 	t.Helper()
 	t.Setenv(daemon.DetachEnvKey, "1")
+	fd, err := syscall.Dup(2)
+	require.NoError(t, err)
+	syscall.CloseOnExec(fd)
+	saved := os.NewFile(uintptr(fd), "saved-stderr")
+	defer func() {
+		assert.NoError(t, redirectStderr(saved))
+		assert.NoError(t, saved.Close())
+	}()
 	return execKeyCLI(t, []*cobra.Command{syncCmd}, "", "sync", "--daemon")
+}
+
+// TestRunDaemonCLI_PutsStderrBack: the test process's file descriptor 2 is
+// the same file after an in-process detached child as before it.
+func TestRunDaemonCLI_PutsStderrBack(t *testing.T) {
+	w := newKeyWorkspace(t)
+	w.writeEncrypted(t, devKeyStore(), "watchtower.db")
+	withTestKeyStore(t, nil)
+	setDaemonKeyRetry(t, time.Millisecond)
+
+	var before, after syscall.Stat_t
+	require.NoError(t, syscall.Fstat(2, &before))
+	runDaemonCLI(t)
+	require.NoError(t, syscall.Fstat(2, &after))
+	assert.Equal(t, before.Dev, after.Dev)
+	assert.Equal(t, before.Ino, after.Ino)
 }
 
 // stopHint is this machine's daemonKeyStopHint.
