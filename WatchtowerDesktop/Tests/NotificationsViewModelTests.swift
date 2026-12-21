@@ -1,3 +1,4 @@
+import os
 import SwiftUI
 import ViewInspector
 import XCTest
@@ -107,6 +108,71 @@ final class NotificationsViewModelTests: XCTestCase {
 
         XCTAssertEqual(vm.kindChip(try kind(vm, .briefingReady), .phone), .on)
         XCTAssertNil(vm.writeError)
+    }
+
+    private func state(_ macOff: NotificationKind...) throws -> NotificationsState {
+        var state = NotificationsShotFixtures.state()
+        for kind in macOff {
+            let index = try XCTUnwrap(state.kinds.firstIndex { $0.id == kind.rawValue })
+            state.kinds[index].mac = false
+        }
+        return state
+    }
+
+    /// Runs `first`, then `second` once the first command went out, with the
+    /// first answer held until the second edit ended (it arrives last).
+    private func editTwiceFirstAnswerLast(
+        _ fake: FakeScreenTower,
+        first: @escaping @MainActor (NotificationsViewModel) async -> Void,
+        second: @MainActor (NotificationsViewModel) async -> Void
+    ) async -> NotificationsViewModel {
+        let tower = HoldFirstAnswerTower(fake, command: .notificationsSetRoute)
+        let vm = NotificationsViewModel(tower: tower, defaults: defaults)
+        await vm.load()
+        let older = Task { await first(vm) }
+        let sent = await settles { fake.calls(.notificationsSetRoute).count == 1 }
+        XCTAssertTrue(sent, "the first edit never went out")
+        await second(vm)
+        tower.open()
+        await older.value
+        return vm
+    }
+
+    /// Two quick edits of one switch whose first answer arrives last: the
+    /// newer value stays.
+    func testOlderAnswerNeverOverwritesANewerEdit() async throws {
+        let fake = NotificationsShotFixtures.tower(try state())
+        fake.next(.notificationsSetRoute, .ok(NotificationsShotFixtures.writeJSON(try state(.briefingReady))))
+        fake.next(.notificationsSetRoute, .ok(NotificationsShotFixtures.writeJSON(try state())))
+        let id = NotificationKind.briefingReady.rawValue
+
+        let vm = await editTwiceFirstAnswerLast(fake, first: { await $0.setRoute(id, .mac, false) },
+                                                second: { await $0.setRoute(id, .mac, true) })
+
+        XCTAssertEqual(vm.kindChip(try kind(vm, .briefingReady), .mac), .on, "the newer edit stays")
+        XCTAssertNil(vm.writeError)
+    }
+
+    /// The first edit is refused after the second landed: its rollback does
+    /// not undo the newer edit (even when the re-read fails), and its
+    /// sentence still shows.
+    func testOlderRollbackNeverOverwritesANewerEdit() async throws {
+        let refusal = "Couldn't change this notification."
+        let fake = NotificationsShotFixtures.tower(try state())
+        fake.next(.notificationsSetRoute, .refused(refusal))
+        fake.next(.notificationsSetRoute, .ok(NotificationsShotFixtures.writeJSON(try state(.briefingDecision))))
+
+        let vm = await editTwiceFirstAnswerLast(fake, first: { vm in
+            await vm.setRoute(NotificationKind.briefingReady.rawValue, .mac, false)
+        }, second: { vm in
+            // The re-read after the refusal fails: what shows is the edits' own.
+            fake.always(.notificationsGet, .failed("Watchtower isn't running."))
+            await vm.setRoute(NotificationKind.briefingDecision.rawValue, .mac, false)
+        })
+
+        XCTAssertEqual(vm.kindChip(try kind(vm, .briefingDecision), .mac), .off, "the newer edit stays")
+        XCTAssertEqual(vm.kindChip(try kind(vm, .briefingReady), .mac), .on, "the refused edit is gone")
+        XCTAssertEqual(vm.writeError, refusal)
     }
 
     func testPauseAllSetsBoth() async throws {
@@ -315,5 +381,37 @@ final class NotificationsViewModelTests: XCTestCase {
 
         let (open, _) = await model()
         XCTAssertNil(open.categoryCaption("briefing"))
+    }
+}
+
+/// Passes every call to `fake`, but holds the first answer of `command`
+/// until `open()`.
+private final class HoldFirstAnswerTower: TowerSending, @unchecked Sendable {
+    private let fake: FakeScreenTower
+    private let command: TowerCommand
+    private let gate: AsyncStream<Void>
+    private let opener: AsyncStream<Void>.Continuation
+    private let seen = OSAllocatedUnfairLock(initialState: false)
+
+    init(_ fake: FakeScreenTower, command: TowerCommand) {
+        self.fake = fake
+        self.command = command
+        (gate, opener) = AsyncStream<Void>.makeStream()
+    }
+
+    func open() { opener.finish() }
+
+    func act<Resp: Decodable & Sendable, Params: Encodable & Sendable>(
+        _ command: TowerCommand,
+        key: String,
+        params: (String) -> Params
+    ) async -> TowerActOutcome<Resp> {
+        let outcome: TowerActOutcome<Resp> = await fake.act(command, key: key, params: params)
+        let hold = command == self.command && seen.withLock { seen in
+            defer { seen = true }
+            return !seen
+        }
+        if hold { for await _ in gate {} }
+        return outcome
     }
 }

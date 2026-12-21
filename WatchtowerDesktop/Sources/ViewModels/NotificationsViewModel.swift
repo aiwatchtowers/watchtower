@@ -32,6 +32,13 @@ final class NotificationsViewModel {
     @ObservationIgnored private let locale: Locale
     /// The last read failed: the next failure is not logged again.
     @ObservationIgnored private var loadFailing = false
+    /// Writes started so far: an answer or a rollback lands only while its
+    /// write is the newest, so it never overwrites a newer edit.
+    @ObservationIgnored private var writesStarted = 0
+    @ObservationIgnored private var writesInFlight = 0
+    /// A write failed or an answer was dropped: once no write is in flight
+    /// the state is read again.
+    @ObservationIgnored private var rereadAfterWrites = false
 
     private static let logger = Logger(subsystem: "com.watchtower.desktop", category: "notifications")
 
@@ -67,8 +74,12 @@ final class NotificationsViewModel {
             if state == nil { loadError = Self.towerMissing }
             return
         }
+        let writesBefore = writesStarted
         do {
             let answer: NotificationsState = try await tower.perform(.notificationsGet) { _ in NotificationsGetRequest() }
+            // A write started meanwhile shows a newer edit, and its own
+            // answer (or the re-read after it) will settle the state.
+            guard writesInFlight == 0, writesStarted == writesBefore else { return }
             state = answer
             loadError = nil
             refreshError = nil
@@ -160,9 +171,12 @@ final class NotificationsViewModel {
         }, params: { NotificationsResetRequest(requestID: $0) })
     }
 
-    /// Shows `change` at once and sends the command. The answer's state
-    /// replaces it; a write that did not land puts the old state back, reads
-    /// again and keeps the tower's sentence in `writeError`.
+    /// Shows `change` at once and sends the command. Edits apply in order:
+    /// the answer's state replaces the shown one only while this is the
+    /// newest write; a write that did not land puts the old state back
+    /// (again only while newest) and keeps the tower's sentence in
+    /// `writeError`. Once the last write in flight ends after a failure or a
+    /// dropped answer, the state is read again.
     private func write<Params: Encodable & Sendable>(
         _ command: TowerCommand,
         change: (inout NotificationsState) -> Void,
@@ -172,6 +186,9 @@ final class NotificationsViewModel {
             writeError = Self.towerMissing
             return
         }
+        writesStarted += 1
+        let generation = writesStarted
+        writesInFlight += 1
         let before = state
         if var changed = state {
             change(&changed)
@@ -179,11 +196,20 @@ final class NotificationsViewModel {
         }
         do {
             let result: NotificationsWriteResult = try await tower.perform(command, params)
-            state = result.state
-            writeError = nil
+            if generation == writesStarted {
+                state = result.state
+                writeError = nil
+            } else {
+                rereadAfterWrites = true
+            }
         } catch {
-            state = before
+            if generation == writesStarted { state = before }
             writeError = error.localizedDescription
+            rereadAfterWrites = true
+        }
+        writesInFlight -= 1
+        if writesInFlight == 0, rereadAfterWrites {
+            rereadAfterWrites = false
             await load()
         }
     }
