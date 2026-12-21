@@ -40,23 +40,17 @@ extension AppState {
     /// The Notifications rail item's model (`notificationsViewModel`, built
     /// once): tower-only, no database (plan Task 11).
     func makeNotificationsViewModel() -> NotificationsViewModel {
-        NotificationsViewModel(tower: screenTower)
+        NotificationsViewModel(tower: screenTower, phones: NotificationRoutesStore.shared)
     }
 
     /// The notification gate reads its rules from `dbPool` (re-read on the
-    /// tower's watch), and Mac-detected notices reach the phone through
-    /// `notifications.emit`. Only the app: a test run never reaches a daemon
-    /// and keeps the shared store at the catalog defaults.
+    /// tower's watch), the old Mac switches are imported, and Mac-detected
+    /// notices reach the phone through `notifications.emit`
+    /// (`NotificationRoutesLauncher`). Only the app: a test run never
+    /// reaches a daemon and keeps the shared store at the catalog defaults.
     func startNotificationRoutes(dbPool: DatabasePool) {
         guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
-        NotificationRoutesStore.shared.start(dbPool: dbPool, tower: towerClient)
-        NotificationService.shared.setEmitter(TowerNoticeEmitter(tower: towerClient))
-        // Until the old Mac switches are imported, the gate decides with what
-        // they imply; the importer retries in the session until it lands.
-        let importer = LegacyNotificationImporter(
-            store: NotificationRoutesStore.shared, tower: towerClient, defaults: .standard
-        ) { try dbPool.read(NotificationQueries.load) }
-        importer.start()
+        NotificationRoutesLauncher.shared.start(dbPool: dbPool, watcher: towerClient, tower: towerClient)
     }
 
     /// The Notifications screen's ties to the app: the notification
@@ -71,12 +65,19 @@ extension AppState {
             },
             changes: {
                 let events = await tower.watch(.notificationsWatch)
+                let phones = NotificationRoutesStore.shared.phoneCountChanges()
                 return AsyncStream { continuation in
                     let task = Task {
                         for await _ in events { continuation.yield() }
                         continuation.finish()
                     }
-                    continuation.onTermination = { _ in task.cancel() }
+                    let phoneTask = Task {
+                        for await _ in phones { continuation.yield() }
+                    }
+                    continuation.onTermination = { _ in
+                        task.cancel()
+                        phoneTask.cancel()
+                    }
                 }
             },
             sendTest: {

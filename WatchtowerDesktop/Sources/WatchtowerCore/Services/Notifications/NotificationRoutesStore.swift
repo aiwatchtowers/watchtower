@@ -8,11 +8,29 @@ import WatchtowerInterface
 package protocol NotificationRouting: Sendable {
     func decision(_ kind: NotificationKind, _ device: NotificationDevice, now: Date) -> NotificationDecision
     /// iPhones linked to the hub, for the screen's caption only (deviation 4).
-    var linkedPhones: Int { get }
+    var phoneCount: PhoneCount { get }
     var reminderMinutes: Int { get }
     /// When the old preferences were imported (the database's, never the
     /// overlay's); nil until then.
     var importedAt: Date? { get }
+    /// Waits until the rules are known (a read of the tables applied, or the
+    /// legacy overlay set), at most `timeout`; true when they are. A caller
+    /// that decides once, not on every poll, waits here first.
+    func waitUntilLoaded(timeout: Duration) async -> Bool
+}
+
+extension NotificationRouting {
+    /// A test's fixed rules are known from the start.
+    package func waitUntilLoaded(timeout: Duration) async -> Bool { true }
+}
+
+/// How many iPhones the hub has linked, as the Mac last counted them.
+package enum PhoneCount: Equatable, Sendable {
+    /// Not counted yet.
+    case unread
+    case known(Int)
+    /// The last count failed: neither "none" nor a number may be shown.
+    case unknown
 }
 
 /// Reads the notification tables (`notification_settings`,
@@ -86,13 +104,24 @@ package final class NotificationRoutesStore: NotificationRouting {
         var settings = NotificationSettingsSnapshot.defaults
         var routes: [String: NotificationRoute] = [:]
         var overlay: Snapshot?
-        var linkedPhones = 0
+        var phoneCount = PhoneCount.unread
+        var phoneWatchers: [UUID: AsyncStream<Void>.Continuation] = [:]
         var failing = false
         /// The last read started and the newest one applied: a read that
         /// finishes after a newer one never overwrites it.
         var readsStarted = 0
         var readApplied = 0
         var tasks: [Task<Void, Never>] = []
+        /// The rules are known: a read applied, or an overlay set.
+        var loaded = false
+        var loadWaiters: [UUID: AsyncStream<Void>.Continuation] = [:]
+
+        /// Marks the rules known; returns the waiters to wake.
+        mutating func markLoaded() -> [AsyncStream<Void>.Continuation] {
+            loaded = true
+            defer { loadWaiters = [:] }
+            return Array(loadWaiters.values)
+        }
     }
 
     private let state: OSAllocatedUnfairLock<State>
@@ -115,8 +144,20 @@ package final class NotificationRoutesStore: NotificationRouting {
                                         calendar: .autoupdatingCurrent, settings: settings, routes: routes)
     }
 
-    package var linkedPhones: Int {
-        state.withLock { $0.linkedPhones }
+    package var phoneCount: PhoneCount {
+        state.withLock { $0.phoneCount }
+    }
+
+    /// One element each time `phoneCount` changes (a phone linked or
+    /// unlinked, a count that failed), so an open screen re-reads.
+    package func phoneCountChanges() -> AsyncStream<Void> {
+        let (stream, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let id = UUID()
+        state.withLock { $0.phoneWatchers[id] = continuation }
+        continuation.onTermination = { [weak self] _ in
+            self?.state.withLock { $0.phoneWatchers[id] = nil }
+        }
+        return stream
     }
 
     package var reminderMinutes: Int {
@@ -130,30 +171,34 @@ package final class NotificationRoutesStore: NotificationRouting {
     // MARK: - Reading
 
     /// Reads the tables now. A failure keeps the last good state; a read
-    /// that finishes after a newer one is dropped.
-    package func refresh() {
+    /// that finishes after a newer one is dropped. True when this read
+    /// succeeded and its state is the one the store now decides with.
+    @discardableResult
+    package func refresh() -> Bool {
         let (read, generation) = state.withLock { state in
             state.readsStarted += 1
             return (state.read, state.readsStarted)
         }
         let result = Result { try read() }
-        let firstFailure: Error? = state.withLock { state in
-            guard generation > state.readApplied else { return nil }
+        let (applied, firstFailure, woken): (Bool, Error?, [AsyncStream<Void>.Continuation]) = state.withLock { state in
+            guard generation > state.readApplied else { return (false, nil, []) }
             state.readApplied = generation
             switch result {
             case .success(let (settings, routes)):
                 state.settings = settings
                 state.routes = routes
                 state.failing = false
-                return nil
+                return (true, nil, state.markLoaded())
             case .failure(let error):
                 defer { state.failing = true }
-                return state.failing ? nil : error
+                return (false, state.failing ? nil : error, [])
             }
         }
+        woken.forEach { $0.finish() }
         if let firstFailure {
             log("notification routes unreadable, deciding with the last known rules: \(firstFailure)")
         }
+        return applied
     }
 
     /// Reads from `dbPool` from now on: once at once, again on every
@@ -201,16 +246,52 @@ package final class NotificationRoutesStore: NotificationRouting {
     /// (nil). The legacy import sets it before its first write lands, so
     /// the launch before the import neither drops nor adds a notification.
     package func setOverlay(_ overlay: Snapshot?) {
-        state.withLock { $0.overlay = overlay }
+        let woken = state.withLock { state in
+            state.overlay = overlay
+            return overlay == nil ? [] : state.markLoaded()
+        }
+        woken.forEach { $0.finish() }
+    }
+
+    package func waitUntilLoaded(timeout: Duration) async -> Bool {
+        let (stream, continuation) = AsyncStream<Void>.makeStream()
+        let id = UUID()
+        let known = state.withLock { state -> Bool in
+            if state.loaded { return true }
+            state.loadWaiters[id] = continuation
+            return false
+        }
+        if known { return true }
+        let timer = Task {
+            try? await Task.sleep(for: timeout)
+            continuation.finish()
+        }
+        for await _ in stream {}
+        timer.cancel()
+        return state.withLock { state in
+            state.loadWaiters[id] = nil
+            return state.loaded
+        }
     }
 
     private func effective() -> Snapshot {
         state.withLock { $0.overlay ?? ($0.settings, $0.routes) }
     }
 
+    /// Counts the linked phones through `notifications.get`; a failed read
+    /// makes the count unknown, never zero.
     private func readLinkedPhones(_ tower: TowerClient) async {
         let answer: NotificationsState? = await tower.readAside(.notificationsGet, params: NotificationsGetRequest())
-        guard let answer else { return }
-        state.withLock { $0.linkedPhones = answer.linkedPhones }
+        setPhoneCount(answer.map { .known($0.linkedPhones) } ?? .unknown)
+    }
+
+    /// Sets the count and tells the watchers when it changed.
+    package func setPhoneCount(_ count: PhoneCount) {
+        let watchers = state.withLock { state -> [AsyncStream<Void>.Continuation] in
+            guard state.phoneCount != count else { return [] }
+            state.phoneCount = count
+            return Array(state.phoneWatchers.values)
+        }
+        watchers.forEach { $0.yield() }
     }
 }

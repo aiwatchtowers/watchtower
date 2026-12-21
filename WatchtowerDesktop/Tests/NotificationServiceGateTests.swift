@@ -1,4 +1,5 @@
 import Foundation
+import os
 import UserNotifications
 @testable import WatchtowerCore
 import WatchtowerInterface
@@ -128,7 +129,7 @@ final class NotificationServiceGateTests: XCTestCase {
 
     func testEmitsWithZeroLinkedPhones() async {
         let routes = TestNotificationRoutes()
-        XCTAssertEqual(routes.store.linkedPhones, 0)
+        XCTAssertNotEqual(routes.store.phoneCount, .known(1), "no phone counted")
         let emitter = RecordingNoticeEmitter()
         let service = service(routes.store, emitter: emitter)
 
@@ -351,6 +352,45 @@ final class NotificationServiceGateTests: XCTestCase {
         routes.route(.accountUpdate, mac: true, phone: false)
         let onAnswer = await service.sendUpdateAvailableNotification(version: "1.2.3")
         XCTAssertTrue(onAnswer)
+        XCTAssertEqual(center.identifiers.count, 1)
+    }
+
+    /// The launch's update check can run before the store's first read: it
+    /// waits for the rules, so a paused Mac is not announced to.
+    func testUpdateWaitsForTheRulesFirstRead() async throws {
+        let tables = OSAllocatedUnfairLock(initialState: NotificationSettingsSnapshot?.none)
+        struct NotYet: Error {}
+        let store = NotificationRoutesStore(read: {
+            guard let settings = tables.withLock({ $0 }) else { throw NotYet() }
+            return (settings, [:])
+        }, log: { _ in })
+        let at = now
+        let service = NotificationService(routes: store, center: center, defaults: defaults,
+                                          rulesWait: .seconds(30)) { at }
+
+        let answer = Task { await service.sendUpdateAvailableNotification(version: "1.2.3") }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(center.identifiers, [], "nothing is decided before the rules are read")
+
+        tables.withLock { $0 = Self.paused }
+        store.refresh()
+        let held = await answer.value
+        XCTAssertFalse(held, "decided with the paused rules: the memo stays unwritten")
+        XCTAssertEqual(center.identifiers, [])
+    }
+
+    /// Rules that never load: the update check decides with the defaults
+    /// after `rulesWait` (fail open).
+    func testUpdateFailsOpenWhenTheRulesNeverLoad() async {
+        struct Unreadable: Error {}
+        let store = NotificationRoutesStore(read: { throw Unreadable() }, log: { _ in })
+        let at = now
+        let service = NotificationService(routes: store, center: center, defaults: defaults,
+                                          rulesWait: .milliseconds(20)) { at }
+
+        let answer = await service.sendUpdateAvailableNotification(version: "1.2.3")
+
+        XCTAssertTrue(answer)
         XCTAssertEqual(center.identifiers.count, 1)
     }
 

@@ -647,7 +647,8 @@ final class MeetingRecorderCenter {
 
     // MARK: - Warm engine policy
 
-    /// Preload toggle, absent = true (the `remindersEnabledKey` convention).
+    /// Preload toggle, absent = true (the convention the removed
+    /// `remindersEnabledKey` used; the reminders are a notification route now).
     private var preloadEnabled: Bool {
         defaults.object(forKey: Self.preloadBeforeMeetingsKey) == nil
             || defaults.bool(forKey: Self.preloadBeforeMeetingsKey)

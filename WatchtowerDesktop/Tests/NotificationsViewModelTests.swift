@@ -1,3 +1,4 @@
+import os
 import SwiftUI
 import ViewInspector
 import XCTest
@@ -68,6 +69,34 @@ final class NotificationsViewModelTests: XCTestCase {
         XCTAssertEqual(tower.calls(.notificationsGet).count, 2, "the state is read again")
     }
 
+    /// A failed re-read keeps the screen and says it may be stale; the next
+    /// good read clears the line (rule §9: no swallowed read).
+    func testFailedRefreshKeepsTheStateAndShowsALine() async throws {
+        let (vm, tower) = await model()
+        tower.next(.notificationsGet, .failed("Watchtower isn't running."))
+
+        await vm.load()
+
+        XCTAssertNotNil(vm.state, "the last answer stays on screen")
+        XCTAssertNil(vm.loadError)
+        XCTAssertEqual(vm.refreshError, "Couldn't refresh notification settings.")
+
+        await vm.load()
+        XCTAssertNil(vm.refreshError, "a good read clears the line")
+    }
+
+    func testFailedFirstReadSetsLoadErrorNotRefreshError() async throws {
+        let tower = FakeScreenTower()
+        tower.always(.notificationsGet, .failed("Watchtower isn't running."))
+        let vm = NotificationsViewModel(tower: tower, defaults: defaults)
+
+        await vm.load()
+
+        XCTAssertNil(vm.state)
+        XCTAssertNotNil(vm.loadError)
+        XCTAssertNil(vm.refreshError)
+    }
+
     func testSuccessfulSetTakesTheAnswer() async throws {
         let (vm, tower) = await model()
         var answer = NotificationsShotFixtures.state()
@@ -79,6 +108,71 @@ final class NotificationsViewModelTests: XCTestCase {
 
         XCTAssertEqual(vm.kindChip(try kind(vm, .briefingReady), .phone), .on)
         XCTAssertNil(vm.writeError)
+    }
+
+    private func state(_ macOff: NotificationKind...) throws -> NotificationsState {
+        var state = NotificationsShotFixtures.state()
+        for kind in macOff {
+            let index = try XCTUnwrap(state.kinds.firstIndex { $0.id == kind.rawValue })
+            state.kinds[index].mac = false
+        }
+        return state
+    }
+
+    /// Runs `first`, then `second` once the first command went out, with the
+    /// first answer held until the second edit ended (it arrives last).
+    private func editTwiceFirstAnswerLast(
+        _ fake: FakeScreenTower,
+        first: @escaping @MainActor (NotificationsViewModel) async -> Void,
+        second: @MainActor (NotificationsViewModel) async -> Void
+    ) async -> NotificationsViewModel {
+        let tower = HoldFirstAnswerTower(fake, command: .notificationsSetRoute)
+        let vm = NotificationsViewModel(tower: tower, defaults: defaults)
+        await vm.load()
+        let older = Task { await first(vm) }
+        let sent = await settles { fake.calls(.notificationsSetRoute).count == 1 }
+        XCTAssertTrue(sent, "the first edit never went out")
+        await second(vm)
+        tower.open()
+        await older.value
+        return vm
+    }
+
+    /// Two quick edits of one switch whose first answer arrives last: the
+    /// newer value stays.
+    func testOlderAnswerNeverOverwritesANewerEdit() async throws {
+        let fake = NotificationsShotFixtures.tower(try state())
+        fake.next(.notificationsSetRoute, .ok(NotificationsShotFixtures.writeJSON(try state(.briefingReady))))
+        fake.next(.notificationsSetRoute, .ok(NotificationsShotFixtures.writeJSON(try state())))
+        let id = NotificationKind.briefingReady.rawValue
+
+        let vm = await editTwiceFirstAnswerLast(fake, first: { await $0.setRoute(id, .mac, false) },
+                                                second: { await $0.setRoute(id, .mac, true) })
+
+        XCTAssertEqual(vm.kindChip(try kind(vm, .briefingReady), .mac), .on, "the newer edit stays")
+        XCTAssertNil(vm.writeError)
+    }
+
+    /// The first edit is refused after the second landed: its rollback does
+    /// not undo the newer edit (even when the re-read fails), and its
+    /// sentence still shows.
+    func testOlderRollbackNeverOverwritesANewerEdit() async throws {
+        let refusal = "Couldn't change this notification."
+        let fake = NotificationsShotFixtures.tower(try state())
+        fake.next(.notificationsSetRoute, .refused(refusal))
+        fake.next(.notificationsSetRoute, .ok(NotificationsShotFixtures.writeJSON(try state(.briefingDecision))))
+
+        let vm = await editTwiceFirstAnswerLast(fake, first: { vm in
+            await vm.setRoute(NotificationKind.briefingReady.rawValue, .mac, false)
+        }, second: { vm in
+            // The re-read after the refusal fails: what shows is the edits' own.
+            fake.always(.notificationsGet, .failed("Watchtower isn't running."))
+            await vm.setRoute(NotificationKind.briefingDecision.rawValue, .mac, false)
+        })
+
+        XCTAssertEqual(vm.kindChip(try kind(vm, .briefingDecision), .mac), .off, "the newer edit stays")
+        XCTAssertEqual(vm.kindChip(try kind(vm, .briefingReady), .mac), .on, "the refused edit is gone")
+        XCTAssertEqual(vm.writeError, refusal)
     }
 
     func testPauseAllSetsBoth() async throws {
@@ -122,6 +216,32 @@ final class NotificationsViewModelTests: XCTestCase {
         XCTAssertEqual(one.phonesCaption, "1 iPhone linked")
         let (two, _) = await model(NotificationsShotFixtures.state(linkedPhones: 2))
         XCTAssertEqual(two.phonesCaption, "2 iPhones linked")
+    }
+
+    /// The routes store's count wins over the answer's (fresher while the
+    /// screen stays open); an unknown count hides the linked caption but
+    /// keeps the emit-failure warning.
+    func testPhoneCountFromTheStore() async throws {
+        let store = NotificationRoutesStore(read: { (.defaults, [:]) }, log: { _ in })
+        store.setPhoneCount(.known(3))
+        defaults.set(Date(), forKey: NotificationService.lastEmitFailureKey)
+        let vm = NotificationsViewModel(
+            tower: NotificationsShotFixtures.tower(NotificationsShotFixtures.state(linkedPhones: 0)),
+            defaults: defaults, phones: store)
+
+        await vm.load()
+        XCTAssertEqual(vm.phonesCaption, "3 iPhones linked")
+        XCTAssertNotNil(vm.emitFailureCaption)
+
+        store.setPhoneCount(.unknown)
+        await vm.load()
+        XCTAssertNil(vm.phonesCaption, "a failed count is not \"No iPhone linked\"")
+        XCTAssertNotNil(vm.emitFailureCaption, "the warning stays while the count is unknown")
+
+        store.setPhoneCount(.unread)
+        await vm.load()
+        XCTAssertEqual(vm.phonesCaption, "No iPhone linked", "not counted yet: the answer's count")
+        XCTAssertNil(vm.emitFailureCaption)
     }
 
     /// A fixed local noon, so "today" never crosses midnight mid-test.
@@ -287,5 +407,37 @@ final class NotificationsViewModelTests: XCTestCase {
 
         let (open, _) = await model()
         XCTAssertNil(open.categoryCaption("briefing"))
+    }
+}
+
+/// Passes every call to `fake`, but holds the first answer of `command`
+/// until `open()`.
+private final class HoldFirstAnswerTower: TowerSending, @unchecked Sendable {
+    private let fake: FakeScreenTower
+    private let command: TowerCommand
+    private let gate: AsyncStream<Void>
+    private let opener: AsyncStream<Void>.Continuation
+    private let seen = OSAllocatedUnfairLock(initialState: false)
+
+    init(_ fake: FakeScreenTower, command: TowerCommand) {
+        self.fake = fake
+        self.command = command
+        (gate, opener) = AsyncStream<Void>.makeStream()
+    }
+
+    func open() { opener.finish() }
+
+    func act<Resp: Decodable & Sendable, Params: Encodable & Sendable>(
+        _ command: TowerCommand,
+        key: String,
+        params: (String) -> Params
+    ) async -> TowerActOutcome<Resp> {
+        let outcome: TowerActOutcome<Resp> = await fake.act(command, key: key, params: params)
+        let hold = command == self.command && seen.withLock { seen in
+            defer { seen = true }
+            return !seen
+        }
+        if hold { for await _ in gate {} }
+        return outcome
     }
 }

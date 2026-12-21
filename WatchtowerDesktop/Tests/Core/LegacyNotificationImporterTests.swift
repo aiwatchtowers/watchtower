@@ -204,6 +204,72 @@ final class LegacyNotificationImporterTests: XCTestCase {
         XCTAssertTrue(tower.calls.isEmpty)
     }
 
+    /// Rule §9: a failed read is logged, once per run of failures; a good
+    /// read starts a new run.
+    func testFailedReadsAreLoggedOncePerRun() async {
+        let store = makeStore()
+        let tower = FakeScreenTower()
+        tower.always(.notificationsSetSettings, .failed("Watchtower isn't running."))
+        struct Unreadable: Error {}
+        let database = database
+        let reads = OSAllocatedUnfairLock(initialState: 0)
+        let lines = OSAllocatedUnfairLock(initialState: [String]())
+        // Reads 1, 2, 4 and 5 fail; read 3 succeeds (its import write fails).
+        let importer = LegacyNotificationImporter(
+            store: store, tower: tower, defaults: defaults,
+            log: { line in lines.withLock { $0.append(line) } },
+            read: {
+                let count = reads.withLock { $0 += 1; return $0 }
+                if count != 3 { throw Unreadable() }
+                return (database.withLock { $0 }, [:])
+            }
+        )
+
+        await importer.attempt()
+        await importer.attempt()
+        XCTAssertEqual(lines.withLock { $0.count }, 1, "the second failure in a row is not logged")
+        await importer.attempt()
+        await importer.attempt()
+        await importer.attempt()
+
+        XCTAssertEqual(reads.withLock { $0 }, 5)
+        XCTAssertEqual(lines.withLock { $0.count }, 2, "a good read starts a new run")
+        XCTAssertTrue(lines.withLock { $0 }.allSatisfy { $0.contains("unreadable") })
+        XCTAssertFalse(importer.isDone)
+    }
+
+    /// NOTIFY-03: the import landed but the store's re-read failed, so the
+    /// store would decide with rules older than the import; the overlay
+    /// holds until a re-read succeeds, and the import is not sent again.
+    func testOverlayHoldsWhenTheRefreshAfterTheImportFails() async {
+        let database = database
+        let storeReadable = OSAllocatedUnfairLock(initialState: false)
+        struct Unreadable: Error {}
+        let store = NotificationRoutesStore(read: {
+            guard storeReadable.withLock({ $0 }) else { throw Unreadable() }
+            return (database.withLock { $0 }, [:])
+        }, log: { _ in })
+        let tower = FakeScreenTower()
+        landWrites(tower)
+        let importer = LegacyNotificationImporter(
+            store: store, tower: tower, defaults: defaults, firstDelay: .seconds(60), read: reader())
+
+        // What `start` sets; the attempts are driven by hand.
+        store.setOverlay(LegacyNotificationImport.overlay(defaults))
+        await importer.attempt()
+
+        XCTAssertEqual(markImportedCalls(tower), 1, "the import landed")
+        XCTAssertFalse(importer.isDone)
+        XCTAssertEqual(macAnswer(store), .paused, "the overlay holds while the store cannot read")
+
+        storeReadable.withLock { $0 = true }
+        await importer.attempt()
+
+        XCTAssertTrue(importer.isDone)
+        XCTAssertEqual(macAnswer(store), .ok, "the overlay is cleared after a good read")
+        XCTAssertEqual(markImportedCalls(tower), 1, "the import is not sent again")
+    }
+
     func testSuccessfulImportSetsTheSeenFlag() async throws {
         let store = makeStore()
         let tower = FakeScreenTower()

@@ -19,11 +19,14 @@ import os
 ///   changed after a real import. `imported_at` set by anyone (a real import
 ///   the failed first read hid, an earlier attempt whose answer was lost,
 ///   another process) clears the overlay and ends the import without a
-///   write. Otherwise it runs the import; when every write landed it
-///   re-reads the store and clears the overlay. A failed read or write
-///   leaves the overlay and tries again later.
+///   write. Otherwise it runs the import. Either way it then re-reads the
+///   store, and clears the overlay only when that read succeeded. A failed
+///   read, write or re-read leaves the overlay and tries again later; the
+///   import counts as done only once the overlay is cleared.
 /// - Attempts never overlap: one that starts while another runs returns at
 ///   once. After the import is done no attempt writes again.
+/// - A failed read is logged once per run of failures (the first after a
+///   good read, or the first ever).
 package final class LegacyNotificationImporter: Sendable {
     package typealias Read = @Sendable () throws -> NotificationRoutesStore.Snapshot
 
@@ -31,9 +34,17 @@ package final class LegacyNotificationImporter: Sendable {
     /// read as `imported_at` set).
     package static let seenKey = "notifications.legacyImportSeen"
 
+    private static let logger = Logger(subsystem: "com.watchtower.desktop", category: "notifications")
+
+    package static let logError: @Sendable (String) -> Void = { line in
+        logger.error("\(line, privacy: .public)")
+    }
+
     private struct State: Sendable {
         var running = false
         var done = false
+        /// The last read failed: the next failure is not logged again.
+        var failing = false
         var loop: Task<Void, Never>?
     }
 
@@ -44,6 +55,7 @@ package final class LegacyNotificationImporter: Sendable {
     private let read: Read
     private let firstDelay: Duration
     private let maxDelay: Duration
+    private let log: @Sendable (String) -> Void
     private let state = OSAllocatedUnfairLock(initialState: State())
 
     package init(
@@ -52,9 +64,11 @@ package final class LegacyNotificationImporter: Sendable {
         defaults: UserDefaults,
         firstDelay: Duration = .seconds(5),
         maxDelay: Duration = .seconds(60),
+        log: @escaping @Sendable (String) -> Void = LegacyNotificationImporter.logError,
         read: @escaping Read
     ) {
         self.store = store
+        self.log = log
         self.tower = tower
         self.defaults = defaults
         self.read = read
@@ -76,7 +90,7 @@ package final class LegacyNotificationImporter: Sendable {
     /// (nil: nothing started).
     @discardableResult
     package func start() -> Task<Void, Never>? {
-        let first = try? read()
+        let first = readLogged()
         if let (settings, _) = first, settings.importedAt != nil {
             defaults.set(true, forKey: Self.seenKey)
             state.withLock { $0.done = true }
@@ -117,13 +131,32 @@ package final class LegacyNotificationImporter: Sendable {
     }
 
     private func attemptClaimed() async -> Bool {
-        guard let (settings, _) = try? read() else { return false }
+        guard let (settings, _) = readLogged() else { return false }
         if settings.importedAt == nil {
             guard await LegacyNotificationImport.run(tower: tower, defaults: defaults, importedAt: nil) else { return false }
-            store.refresh()
         }
         defaults.set(true, forKey: Self.seenKey)
-        return true
+        // The overlay goes only once the store decides with a good read of
+        // the tables; a failed one keeps it, and the next attempt (which
+        // finds `imported_at` set and writes nothing) tries again.
+        return store.refresh()
+    }
+
+    /// One read of the database; a failure is logged when it starts a run
+    /// of failures.
+    private func readLogged() -> NotificationRoutesStore.Snapshot? {
+        do {
+            let snapshot = try read()
+            state.withLock { $0.failing = false }
+            return snapshot
+        } catch {
+            let first = state.withLock { state -> Bool in
+                defer { state.failing = true }
+                return !state.failing
+            }
+            if first { log("notification tables unreadable, the legacy import retries in this session: \(error)") }
+            return nil
+        }
     }
 
     /// Stops the attempts; the overlay stays as it is.

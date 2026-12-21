@@ -150,6 +150,32 @@ final class NotificationRoutesStoreTests: XCTestCase {
         XCTAssertEqual(store.reminderMinutes, 10)
     }
 
+    /// The rules count as known after a good read or an overlay, never
+    /// after a failed read; a waiter past its timeout gets false.
+    func testWaitUntilLoaded() async {
+        struct Unreadable: Error {}
+        let readable = OSAllocatedUnfairLock(initialState: false)
+        let store = NotificationRoutesStore(read: {
+            guard readable.withLock({ $0 }) else { throw Unreadable() }
+            return (.defaults, [:])
+        }, log: { _ in })
+
+        store.refresh()
+        let afterFailure = await store.waitUntilLoaded(timeout: .milliseconds(20))
+        XCTAssertFalse(afterFailure, "a failed read leaves the rules unknown")
+
+        async let waited = store.waitUntilLoaded(timeout: .seconds(30))
+        readable.withLock { $0 = true }
+        store.refresh()
+        let afterRead = await waited
+        XCTAssertTrue(afterRead, "a good read wakes the waiter")
+
+        let overlaid = NotificationRoutesStore(read: { throw Unreadable() }, log: { _ in })
+        overlaid.setOverlay((.defaults, [:]))
+        let afterOverlay = await overlaid.waitUntilLoaded(timeout: .milliseconds(20))
+        XCTAssertTrue(afterOverlay, "the legacy overlay counts as known rules")
+    }
+
     /// `start` with no tower reads the database at once.
     func testStartWithoutTowerReadsTheDatabase() throws {
         try pool.write { db in
@@ -162,7 +188,7 @@ final class NotificationRoutesStoreTests: XCTestCase {
         store.start(dbPool: pool, tower: nil)
         defer { store.stop() }
         XCTAssertEqual(store.decision(.briefingReady, .mac, now: noon).reason, .routeOff)
-        XCTAssertEqual(store.linkedPhones, 0)
+        XCTAssertEqual(store.phoneCount, .unread, "no tower, no count")
     }
 
     /// A read that started first but finishes last never overwrites the
@@ -234,9 +260,38 @@ final class NotificationRoutesStoreTests: XCTestCase {
         store.start(dbPool: try XCTUnwrap(pool), tower: transport.client())
         defer { store.stop() }
 
-        let filled = await settles { store.linkedPhones == 2 }
-        XCTAssertTrue(filled, "linkedPhones = \(store.linkedPhones), want 2")
+        let filled = await settles { store.phoneCount == .known(2) }
+        XCTAssertTrue(filled, "phoneCount = \(store.phoneCount), want 2")
         XCTAssertGreaterThanOrEqual(transport.getCalls, 1)
+    }
+
+    /// A count that fails is unknown, never zero (silent-failure M1).
+    @MainActor
+    func testFailedPhoneCountIsUnknown() async throws {
+        let transport = NotificationsTowerTransport(linkedPhones: 2, refuseGet: true)
+        let store = NotificationRoutesStore(read: { throw CancellationError() }, log: { _ in })
+        store.start(dbPool: try XCTUnwrap(pool), tower: transport.client())
+        defer { store.stop() }
+
+        let unknown = await settles { store.phoneCount == .unknown }
+        XCTAssertTrue(unknown, "phoneCount = \(store.phoneCount), want unknown")
+    }
+
+    /// A changed count tells the watchers; the same count again does not.
+    func testPhoneCountChangesYieldOnChangeOnly() async {
+        let store = NotificationRoutesStore(read: { (.defaults, [:]) }, log: { _ in })
+        let changes = store.phoneCountChanges()
+        var iterator = changes.makeAsyncIterator()
+
+        store.setPhoneCount(.known(1))
+        store.setPhoneCount(.known(1))
+        let first: Void? = await iterator.next()
+        XCTAssertNotNil(first)
+
+        store.setPhoneCount(.unknown)
+        let second: Void? = await iterator.next()
+        XCTAssertNotNil(second)
+        XCTAssertEqual(store.phoneCount, .unknown)
     }
 }
 
@@ -253,9 +308,11 @@ private final class NotificationsTowerTransport: TowerTransport, @unchecked Send
 
     private let state = OSAllocatedUnfairLock(initialState: State())
     private let linkedPhones: Int
+    private let refuseGet: Bool
 
-    init(linkedPhones: Int = 0) {
+    init(linkedPhones: Int = 0, refuseGet: Bool = false) {
         self.linkedPhones = linkedPhones
+        self.refuseGet = refuseGet
     }
 
     var getCalls: Int { state.withLock { $0.getCalls } }
@@ -278,6 +335,9 @@ private final class NotificationsTowerTransport: TowerTransport, @unchecked Send
                 interfaceVersion: InterfaceVersion.current, build: "test", syncPaused: false, noSync: false))
         case TowerCommand.notificationsGet.rawValue:
             state.withLock { $0.getCalls += 1 }
+            if refuseGet {
+                return Response(id: request.id, status: .refused, refusal: Refusal(code: .unsupported, sentence: "no"))
+            }
             let settings = NotificationSettings(pausedMac: false, pausedPhone: false, quietEnabled: false,
                                                 quietStartMin: 1320, quietEndMin: 480, phoneMode: "away",
                                                 reminderMinutes: 5)

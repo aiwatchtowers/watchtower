@@ -123,6 +123,15 @@ final class LegacyNotificationImportTests: XCTestCase {
         ))
     }
 
+    /// An always-on kind is never planned off, so the import can never be
+    /// refused for it and repeat forever.
+    func testPlanNeverTurnsOffALockedKind() {
+        for key in Self.oldSwitches.map(\.key) { defaults.set(false, forKey: key) }
+        let plan = LegacyNotificationImport.plan(defaults)
+        XCTAssertFalse(plan.macOff.isEmpty)
+        XCTAssertEqual(plan.macOff.filter(\.info.lockedMac), [])
+    }
+
     func testReminderMinutesClamped() {
         defaults.set(99, forKey: "calendar.reminderMinutes")
         XCTAssertEqual(LegacyNotificationImport.plan(defaults).reminderMinutes, 60)
@@ -161,7 +170,7 @@ final class LegacyNotificationImportTests: XCTestCase {
             "notifications.set_settings paused_mac=false reminder_minutes=5",
             "notifications.set_route device=mac kind_id=briefing.decision on=false",
             "notifications.set_settings mark_imported=true"
-        ], "the next launch sends everything again")
+        ], "the next attempt sends everything again")
     }
 
     func testOldPauseImportsAsMacOnly() async {
