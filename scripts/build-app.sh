@@ -843,7 +843,7 @@ if [ "$FIND_IDENTITY_RC" -ne 0 ]; then
         exit 1
     fi
     ADHOC_REASON="keychain identity lookup failed (security find-identity exit $FIND_IDENTITY_RC — locked or broken keychain?): $FIND_IDENTITY_OUTPUT"
-elif [ -n "${CODESIGN_IDENTITY:-}" ] && printf '%s\n' "$FIND_IDENTITY_OUTPUT" | grep -qF "$CODESIGN_IDENTITY"; then
+elif [ -n "${CODESIGN_IDENTITY:-}" ] && grep -qF -- "$CODESIGN_IDENTITY" <<<"$FIND_IDENTITY_OUTPUT"; then
     SIGN_IDENTITY="$CODESIGN_IDENTITY"
 else
     # Reaching this branch with CODESIGN_IDENTITY set means the lookup

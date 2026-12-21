@@ -157,8 +157,9 @@ MY_PKGS="$(echo "$ALL_PKGS" | awk -v shard="$SHARD" -v cmd="$CMD_PKG" -v cmdw="$
     }')"
 
 # A list is searched with `grep -q … <<<"$LIST"`, never `echo "$LIST" | grep -q`:
-# grep leaves at the first match, echo may then die of SIGPIPE on a loaded
-# machine, and under pipefail the package that is there reads as missing.
+# grep leaves at the first match (awk at its exit), echo may then die of SIGPIPE
+# on a loaded machine, and under pipefail the package that is there reads as
+# missing.
 
 # This shard's slice of SPREAD_PKG ("K N"), when the run is sharded.
 SPREAD_SLICE=""
@@ -309,7 +310,7 @@ ACTUAL=$(echo "$OUTPUT" | awk '
 
 lookup_actual() {
     local pkg="$1"
-    echo "$ACTUAL" | awk -v p="$pkg" '$1 == p { print $2; exit }'
+    awk -v p="$pkg" '$1 == p { print $2; exit }' <<<"$ACTUAL"
 }
 
 failed=0
