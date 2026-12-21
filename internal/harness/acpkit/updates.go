@@ -19,7 +19,8 @@ var (
 	// ErrBusy is what a Prompt returns while the session's last one runs.
 	ErrBusy = errors.New("acp: the session has a prompt running")
 	// ErrCrashed is in the error of every call that lost its agent without
-	// the host asking for it.
+	// the host asking for it, by itself or killed by the kit for what it
+	// did: this Conn is over, and a new one can go on.
 	ErrCrashed = errors.New("acp agent crashed")
 )
 
@@ -52,12 +53,23 @@ type Result struct {
 }
 
 // turn is one Prompt's inbox, under Conn.mu. The pump puts an update here in
-// wire order, with its slot, until it sees the prompt's answer; the update
-// leaves, and gives the slot back, once its chunks are sent.
+// wire order and never waits for the consumer. It is open from the moment the
+// request is written until the pump sees the answer. An update names only its
+// session: one of the turn before that the agent sends after it has the next
+// prompt lands there.
 type turn struct {
-	queue  []json.RawMessage
-	more   chan struct{} // the queue has grown
-	sealed bool          // the answer is in: what comes now is late
+	ctx    context.Context //nolint:containedctx // only asked whether it is over, when the answer comes
+	queue  []unread
+	unread int           // the bytes in queue
+	more   chan struct{} // has a token while there is something in queue
+	open   bool
+	late   bool // ctx was over when the answer came
+}
+
+// unread is one update and the size of its line.
+type unread struct {
+	update json.RawMessage
+	size   int
 }
 
 // Prompt runs one turn and sends it to out as it comes: text, and for each
@@ -66,16 +78,24 @@ type turn struct {
 // owns out and closes it, after Prompt has returned: nothing is sent then.
 //
 // Everything the agent sent before its answer goes to out first, also when
-// the agent is gone by then. A consumer that does not read holds the agent
-// back, and every session of the Conn with it. Once ctx is over or the agent
-// gone, a chunk nobody takes for the Spec's Grace ends the Prompt with an
-// error.
+// the agent is gone by then, for as long as the consumer takes. What it has
+// not read waits in memory and holds nobody else up; an agent that gets too
+// far ahead (defaultMaxUnread) is killed, and every session of the Conn with
+// it. Only the end of ctx or of the Conn (Close, or the ctx of Start) ends the
+// delivery early: once the turn is over the consumer has one Grace for all of
+// the rest.
 //
-// The end of ctx cancels the turn. An agent that answers within Grace decides
-// the Result (its StopReason says that it was cancelled) and stays usable;
-// any other is killed, and the error is ctx's. The agent's own error is an
-// *RPCError, a lost agent ErrCrashed, a closed Conn ErrClosed. Usage and
-// UsageUpdate are filled as far as known also next to an error.
+// The end of ctx cancels the turn. An agent that has answered and taken the
+// cancel within Grace stays usable; any other is killed. If ctx ends before the
+// answer is in, or before all is delivered, the error wraps ctx's, together
+// with the *RPCError if that was the answer. The Result is filled all the same,
+// and a StopReason says that the agent answered.
+//
+// Else the error is nil for every answer, so StopReason decides whether it is a
+// success: "cancelled", "refusal" and "max_tokens" come without an error too.
+// The agent's own error is an *RPCError, a lost agent ErrCrashed, a closed Conn
+// ErrClosed. Usage and UsageUpdate are filled as far as known also next to an
+// error.
 func (s *Session) Prompt(ctx context.Context, blocks []ContentBlock, out chan<- ai.StreamChunk) (Result, error) {
 	c := s.conn
 	if err := ctx.Err(); err != nil {
@@ -85,11 +105,11 @@ func (s *Session) Prompt(ctx context.Context, blocks []ContentBlock, out chan<- 
 	if err != nil {
 		return Result{}, err
 	}
-	t := &turn{more: make(chan struct{}, 1)}
+	t := &turn{ctx: ctx, more: make(chan struct{}, 1)}
 	if !c.beginTurn(s.ID, t) {
 		return Result{}, ErrBusy
 	}
-	defer c.endTurn(s.ID, t)
+	defer c.endTurn(s.ID)
 
 	// The request does not end with ctx: the SDK would forget it, and with
 	// it the answer to the cancel.
@@ -104,102 +124,110 @@ func (s *Session) Prompt(ctx context.Context, blocks []ContentBlock, out chan<- 
 	}()
 
 	var (
-		st                    = translator{ignore: func() { c.ignored.Add(1) }}
-		ctxDone               = ctx.Done()
-		connDone              = c.done
-		answering             = returned       // nil once the request is over
-		canceling             chan struct{}    // nil unless a cancel is being written
-		agentWait             <-chan time.Time // for the answer to the cancel
-		giveUp                <-chan time.Time // for the consumer to take one chunk
-		cancelled, gone, lost bool             // ctx is over; the agent is; so are chunks
-		holding, closed       bool             // the queue's head is in st; so are the last ends
+		st        = translator{ignore: func() { c.ignored.Add(1) }}
+		ctxDone   = ctx.Done()
+		lifeDone  = c.life.Done()
+		answering = returned       // nil once the request is over
+		canceling chan struct{}    // nil unless a cancel is being written
+		agentWait <-chan time.Time // for the answer to the cancel
+		giveUp    <-chan time.Time // for the consumer to take the rest
+		hurry     bool             // ctx or the Conn is over
+		closed    bool             // the last ends are in st
+		lost      bool             // so are chunks
 	)
-	for {
+	for !lost {
 		over := answering == nil && canceling == nil // the queue does not grow any more
-		if len(st.chunks) == 0 {
-			if holding {
-				c.release(t)
-				holding = false
-			}
-			if update, ok := c.nextUpdate(t); ok {
-				st.update(update)
-				holding = true
-				continue
-			}
-			if over && closed {
-				break
-			}
-			if over {
-				reason := noResult
-				if cancelled {
-					reason = stopped
-				}
-				st.close(reason)
-				closed = true
-				continue
-			}
-		}
-
 		var to chan<- ai.StreamChunk
 		var next ai.StreamChunk
-		if len(st.chunks) > 0 {
+		var more <-chan struct{}
+		switch {
+		case len(st.chunks) > 0:
 			to, next = out, st.chunks[0]
-			if over && (cancelled || gone) && giveUp == nil {
+			if over && hurry && giveUp == nil {
 				giveUp = c.after(c.grace)
 			}
+		case !over || c.waiting(t):
+			more = t.more
+		case !closed:
+			reason := noResult
+			if ctx.Err() != nil {
+				reason = stopped
+			}
+			st.close(reason)
+			closed = true
+			continue
+		default:
+			return c.result(ctx, t, p, raw, callErr, st.usage, false)
 		}
+		// Every pass comes here, also one without a chunk: ctx is not missed.
 		select {
 		case to <- next:
 			st.chunks = st.chunks[1:]
-			giveUp = nil
-		case <-t.more:
+		case <-more:
+			if update, ok := c.nextUpdate(t); ok {
+				st.update(update)
+			}
 		case <-answering:
 			answering = nil
 		case <-canceling:
 			canceling = nil
-		case <-connDone:
-			connDone, gone = nil, true
+		case <-lifeDone:
+			lifeDone, hurry = nil, true
 		case <-ctxDone:
-			ctxDone, cancelled = nil, true
-			if answering != nil && !c.isSealed(t) {
+			ctxDone, hurry = nil, true
+			if answering == nil {
+				continue
+			}
+			answered := c.hasAnswer(p)
+			if !answered {
 				canceling = make(chan struct{})
 				go c.cancelTurn(context.WithoutCancel(ctx), s.ID, p, returned, canceling)
+			}
+			if !answered || !isClosed(p.written) {
 				agentWait = c.after(c.grace)
 			}
 		case <-agentWait:
 			agentWait = nil
-			if !over {
+			// It may have complied just now.
+			if !c.hasAnswer(p) || !isClosed(p.written) || canceling != nil && !isClosed(canceling) {
 				c.stop(errors.New("the agent did not end its cancelled turn"))
 			}
 		case <-giveUp:
 			lost = true
 		}
-		if lost {
-			break
-		}
 	}
+	return c.result(ctx, t, p, raw, callErr, st.usage, true)
+}
 
-	res := Result{UsageUpdate: st.usage}
-	var rpcErr *RPCError
-	switch {
-	case callErr == nil:
+// result is what Prompt returns once its request is over; lost when the
+// consumer did not get everything.
+func (c *Conn) result(ctx context.Context, t *turn, p *pending, raw json.RawMessage, err error, usage json.RawMessage, lost bool) (Result, error) {
+	res := Result{UsageUpdate: usage}
+	if err == nil {
 		err = c.readAnswer(raw, &res)
-	case cancelled && !errors.As(callErr, &rpcErr):
-		err = promptError(ctx.Err())
-	default:
-		err = callErr
 	}
-	switch {
-	case err != nil || !lost:
-	case cancelled:
-		err = promptError(ctx.Err())
-	default:
-		err = c.failure()
+	answered := c.hasAnswer(p)
+	switch ctxErr := ctx.Err(); {
+	case ctxErr != nil && !answered:
+		err = promptError(ctxErr)
+	case ctxErr != nil && (lost || t.late):
+		err = promptError(errors.Join(ctxErr, err))
+	case lost && err == nil:
+		err = promptError(context.Cause(c.life))
 	}
 	return res, err
 }
 
 func promptError(err error) error { return fmt.Errorf("acp %s: %w", acp.AgentMethodSessionPrompt, err) }
+
+func isClosed(ch <-chan struct{}) bool {
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
+	}
+}
 
 func (c *Conn) readAnswer(raw json.RawMessage, res *Result) error {
 	var answer struct {
@@ -242,63 +270,75 @@ func (c *Conn) beginTurn(id string, t *turn) bool {
 	return true
 }
 
-// endTurn gives back the slots of what was not sent.
-func (c *Conn) endTurn(id string, t *turn) {
+func (c *Conn) endTurn(id string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	delete(c.turns, id)
-	for range t.queue {
-		<-c.slots
-	}
 }
 
-// claim gives an update, which has its slot, to the turn it belongs to; false
-// when there is none.
-func (c *Conn) claim(params json.RawMessage) bool {
+// claim gives an update, from a line of size bytes, to the turn it belongs to,
+// or counts it. The error is that of a turn with too much in its queue.
+func (c *Conn) claim(params json.RawMessage, size int) error {
 	var p struct {
 		SessionID string          `json:"sessionId"`
 		Update    json.RawMessage `json:"update"`
 	}
-	if json.Unmarshal(params, &p) != nil {
-		return false
-	}
+	bad := json.Unmarshal(params, &p)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	t := c.turns[p.SessionID]
-	if t == nil || t.sealed {
-		return false
+	if bad != nil || t == nil || !t.open {
+		c.ignored.Add(1)
+		return nil
 	}
-	t.queue = append(t.queue, p.Update)
+	if t.unread+size > c.maxUnread {
+		return fmt.Errorf("the acp agent is more than %d bytes of updates ahead of their reader", c.maxUnread)
+	}
+	t.unread += size
+	t.queue = append(t.queue, unread{p.Update, size})
+	t.signal()
+	return nil
+}
+
+// signal leaves the token in more; the caller holds the lock.
+func (t *turn) signal() {
 	select {
 	case t.more <- struct{}{}:
 	default:
 	}
-	return true
 }
 
+// nextUpdate takes the token's update; the caller has taken the token.
 func (c *Conn) nextUpdate(t *turn) (json.RawMessage, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if len(t.queue) == 0 {
 		return nil, false
 	}
-	return t.queue[0], true
+	head := t.queue[0]
+	t.queue[0] = unread{}
+	t.queue = t.queue[1:]
+	t.unread -= head.size
+	if len(t.queue) > 0 {
+		t.signal()
+	}
+	return head.update, true
 }
 
-func (c *Conn) release(t *turn) {
+func (c *Conn) waiting(t *turn) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	t.queue = slices.Delete(t.queue, 0, 1)
-	<-c.slots
+	return len(t.queue) > 0
 }
 
-func (c *Conn) isSealed(t *turn) bool {
+func (c *Conn) hasAnswer(p *pending) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return t.sealed
+	return p.answer != nil
 }
 
 // promptBlocks refuses what the agent did not offer to take at the handshake.
+// An image with a URI goes as that file: an image block would lose the URI.
 func (c *Conn) promptBlocks(blocks []ContentBlock) ([]acp.ContentBlock, error) {
 	content := []acp.ContentBlock{}
 	for _, b := range blocks {
@@ -308,11 +348,6 @@ func (c *Conn) promptBlocks(blocks []ContentBlock) ([]acp.ContentBlock, error) {
 		}
 		data := base64.StdEncoding.EncodeToString(b.Data)
 		switch {
-		case len(b.Data) > 0 && strings.HasPrefix(b.MIMEType, "image/"):
-			if !c.prompts.Image {
-				return nil, capabilityError("the agent takes no images")
-			}
-			content = append(content, acp.ImageBlock(data, b.MIMEType))
 		case b.URI != "":
 			if !c.prompts.EmbeddedContext {
 				return nil, capabilityError("the agent takes no files in a prompt")
@@ -322,6 +357,11 @@ func (c *Conn) promptBlocks(blocks []ContentBlock) ([]acp.ContentBlock, error) {
 				file = acp.EmbeddedResourceResource{BlobResourceContents: &acp.BlobResourceContents{Uri: b.URI, MimeType: mime, Blob: data}}
 			}
 			content = append(content, acp.ResourceBlock(file))
+		case len(b.Data) > 0 && strings.HasPrefix(b.MIMEType, "image/"):
+			if !c.prompts.Image {
+				return nil, capabilityError("the agent takes no images")
+			}
+			content = append(content, acp.ImageBlock(data, b.MIMEType))
 		case len(b.Data) > 0:
 			return nil, capabilityError("a prompt cannot carry %q data", b.MIMEType)
 		default:
@@ -351,7 +391,8 @@ type textContent struct {
 	Text string `json:"text"`
 }
 
-// toolCall is one call of the turn, with the last value of each field.
+// toolCall is one call of the turn, with the last value of each field; only
+// the id once it has ended, to know a repeat.
 type toolCall struct {
 	id, name, title, text string
 	input, output         json.RawMessage
@@ -446,9 +487,13 @@ func (t *translator) tool(u sessionUpdate) {
 }
 
 func (t *translator) start(c *toolCall) {
-	if c.started {
-		return
+	if !c.started {
+		t.chunks = append(t.chunks, ai.StreamChunk{ToolBoundary: true})
+		t.announce(c)
 	}
+}
+
+func (t *translator) announce(c *toolCall) {
 	c.started, t.apart = true, true
 	if c.name == "" { // the name is an extension, the title is not
 		c.name = c.title
@@ -456,20 +501,24 @@ func (t *translator) start(c *toolCall) {
 	if c.input == nil {
 		c.input = json.RawMessage(`{}`)
 	}
-	t.chunks = append(t.chunks, ai.StreamChunk{ToolBoundary: true},
-		ai.StreamChunk{Tool: &ai.ToolEvent{ID: c.id, Name: c.name, Args: c.input}})
+	t.chunks = append(t.chunks, ai.StreamChunk{Tool: &ai.ToolEvent{ID: c.id, Name: c.name, Args: c.input}})
 }
 
 func (t *translator) end(c *toolCall, ok bool, result string) {
 	t.start(c)
-	c.ended = true
 	t.chunks = append(t.chunks, ai.StreamChunk{Tool: &ai.ToolEvent{ID: c.id, Name: c.name, Done: true, OK: ok, Result: result}})
+	*c = toolCall{id: c.id, ended: true}
 }
 
-// close ends the calls the agent left open.
+// close ends the calls the agent left open. One that never started gets no
+// ToolBoundary: no text comes behind it, and a reader that drops the text
+// before a boundary would drop the answer.
 func (t *translator) close(reason string) {
 	for _, c := range t.calls {
 		if !c.ended {
+			if !c.started {
+				t.announce(c)
+			}
 			t.end(c, false, reason)
 		}
 	}

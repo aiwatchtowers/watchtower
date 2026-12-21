@@ -9,6 +9,8 @@ import (
 	"reflect"
 	"runtime"
 	"strings"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -230,8 +232,8 @@ func TestACPKitToolCalls(t *testing.T) {
 			[]string{"|", start, "-1:shell:false:no such file"}, 0},
 		"text sent before the end": {[]string{run, `{"sessionUpdate":"tool_call_update","toolCallId":"1","content":[{"type":"content","content":{"type":"text","text":"so far"}}]}`,
 			`{"sessionUpdate":"tool_call_update","toolCallId":"1","status":"completed"}`}, []string{"|", start, "-1:shell:true:so far"}, 0},
-		"open at the end of the turn": {[]string{run, `{"sessionUpdate":"tool_call","toolCallId":"2","name":"read","status":"pending","rawInput":{"p":1}}`},
-			[]string{"|", start, "-1:shell:false:" + noResult, "|", `+2:read:{"p":1}`, "-2:read:false:" + noResult}, 0},
+		"open at the end of the turn": {[]string{run, `{"sessionUpdate":"tool_call","toolCallId":"2","name":"read","status":"pending","rawInput":{"p":1}}`, say("the answer")},
+			[]string{"|", start, "the answer", "-1:shell:false:" + noResult, `+2:read:{"p":1}`, "-2:read:false:" + noResult}, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := startIn(t, "ok")
@@ -244,6 +246,23 @@ func TestACPKitToolCalls(t *testing.T) {
 				t.Errorf("%d updates ignored, want %d", n, tc.ignored)
 			}
 		})
+	}
+}
+
+// A long turn does not keep what its finished calls read and wrote.
+func TestACPKitFinishedCallIsForgotten(t *testing.T) {
+	ignored := 0
+	st := translator{ignore: func() { ignored++ }}
+	call := json.RawMessage(`{"sessionUpdate":"tool_call","toolCallId":"1","name":"t","title":"T","status":"completed","rawInput":{"p":1},` +
+		`"rawOutput":"o","content":[{"content":{"type":"text","text":"x"}}]}`)
+	st.update(call)
+	wantChunks(t, st.chunks, "|", `+1:t:{"p":1}`, "-1:t:true:x")
+	if want := (toolCall{id: "1", ended: true}); len(st.calls) != 1 || !reflect.DeepEqual(*st.calls[0], want) {
+		t.Errorf("kept %+v", *st.calls[0])
+	}
+	st.update(call)
+	if ignored != 1 || len(st.chunks) != 3 {
+		t.Errorf("a repeat: %d ignored, chunks %q", ignored, show(st.chunks))
 	}
 }
 
@@ -287,24 +306,33 @@ func TestACPKitIgnoredUpdates(t *testing.T) {
 	}
 }
 
-// Everything before the answer reaches the consumer, in order, although the
-// agent is long gone when it starts to read.
-func TestACPKitPromptAnswerThenExit(t *testing.T) {
-	c := startIn(t, "ok")
-	var steps, want []string
-	for i := range maxQueuedUpdates - 4 {
-		steps, want = append(steps, say(fmt.Sprint(i))), append(want, fmt.Sprint(i))
+// Everything the agent sent reaches the consumer, in order, although the
+// agent is long gone when it starts to read: no clock runs against it.
+func TestACPKitPromptThenExit(t *testing.T) {
+	for name, tail := range map[string][]string{"with an answer": {endTurn, "exit 0"}, "without": {"exit 3"}} {
+		t.Run(name, func(t *testing.T) {
+			c := startIn(t, "ok")
+			c.after = func(time.Duration) <-chan time.Time {
+				t.Error("a wait began")
+				return nil
+			}
+			var steps, want []string
+			for i := range burst {
+				steps, want = append(steps, say(fmt.Sprint(i))), append(want, fmt.Sprint(i))
+			}
+			out, end := begin(t.Context(), session(t, c), script(append(steps, tail...)...))
+			<-c.done
+			var got []ai.StreamChunk
+			for chunk := range out {
+				got = append(got, chunk)
+			}
+			e := <-end
+			if answered := len(tail) == 2; answered && (e.err != nil || e.res.StopReason != "end_turn") || !answered && !errors.Is(e.err, ErrCrashed) {
+				t.Errorf("Prompt = %+v, %v", e.res, e.err)
+			}
+			wantChunks(t, got, want...)
+		})
 	}
-	out, end := begin(t.Context(), session(t, c), script(append(steps, endTurn, "exit 3")...))
-	<-c.done
-	var got []ai.StreamChunk
-	for chunk := range out {
-		got = append(got, chunk)
-	}
-	if e := <-end; e.err != nil || e.res.StopReason != "end_turn" {
-		t.Errorf("Prompt = %+v, %v", e.res, e.err)
-	}
-	wantChunks(t, got, want...)
 }
 
 // The same with garbage behind the answer, which kills the agent at once.
@@ -346,61 +374,114 @@ func expire(c *Conn) <-chan chan time.Time {
 	return waits
 }
 
+// drain takes the waits nobody ends.
+func drain(t *testing.T, waits <-chan chan time.Time) {
+	done := make(chan struct{})
+	t.Cleanup(func() { close(done) })
+	go func() {
+		for {
+			select {
+			case <-waits:
+			case <-done:
+				return
+			}
+		}
+	}()
+}
+
+// queued is how many updates wait for the consumer of session id.
+func queued(c *Conn, id string) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if t := c.turns[id]; t != nil {
+		return len(t.queue)
+	}
+	return 0
+}
+
+// inFlight counts the requests without an answer or an end.
+func inFlight(c *Conn) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.asked)
+}
+
 func TestACPKitConsumerStopsReading(t *testing.T) {
-	t.Run("the agent is held back", func(t *testing.T) {
+	t.Run("the rest of the Conn goes on", func(t *testing.T) {
+		w := newWatch(t)
+		c := start(t, w, "ok")
+		s, s2 := session(t, c), session(t, c)
+		var steps []string
+		for range burst {
+			steps = append(steps, say("x"))
+		}
+		ask := `raw {"jsonrpc":"2.0","id":903,"method":"session/request_permission","params":{"sessionId":"s","toolCall":{"toolCallId":"t"},"options":[]}}`
+		out, end := begin(t.Context(), s, script(append(steps, ask, `await "id":903`, endTurn)...))
+		w.until(`"id":903`)
+		session(t, c)
+		got, _, err := prompt(t.Context(), s2, say("other"), endTurn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantChunks(t, got, "other")
+		for range burst {
+			<-out
+		}
+		if e := <-end; e.err != nil {
+			t.Error(e.err)
+		}
+	})
+	t.Run("ctx ends and the agent does not answer", func(t *testing.T) {
 		w := newWatch(t)
 		c := start(t, w, "child")
 		waits := expire(c)
-		var steps []string
-		for range 3 * maxQueuedUpdates {
-			steps = append(steps, say("x"))
-		}
 		s := session(t, c)
 		ctx, cancel := context.WithCancel(t.Context())
-		_, end := begin(ctx, s, script(append(steps, endTurn)...))
-		spinUntil(func() bool { return len(c.slots) == cap(c.slots) })
+		_, end := begin(ctx, s, script(say("x"), say("x"), say("x"), "await never"))
+		spinUntil(func() bool { return queued(c, "s") == 2 })
 		cancel()
-		close(<-waits) // the agent's answer is behind the updates: killed
+		close(<-waits) // the agent is killed
 		close(<-waits) // the consumer still does not read
 		if e := <-end; !errors.Is(e.err, context.Canceled) {
 			t.Errorf("Prompt = %v", e.err)
 		}
-		_ = c.Close()
 		w.gone()
 	})
-	t.Run("the agent has answered", func(t *testing.T) {
-		c := startIn(t, "ok")
-		waits := expire(c)
-		s := session(t, c)
-		ctx, cancel := context.WithCancel(t.Context())
-		_, end := begin(ctx, s, script(say("a"), say("b"), `answer {"stopReason":"end_turn","usage":{"n":1}}`))
-		spinUntil(func() bool {
-			c.mu.Lock()
-			defer c.mu.Unlock()
-			t := c.turns["s"]
-			return t != nil && t.sealed
+	// The agent has answered before ctx ends.
+	for name, all := range map[string]bool{"ctx ends": false, "ctx ends and it reads on": true} {
+		t.Run(name, func(t *testing.T) {
+			c := startIn(t, "ok")
+			waits := expire(c)
+			s := session(t, c)
+			ctx, cancel := context.WithCancel(t.Context())
+			out, end := begin(ctx, s, script(say("a"), say("b"), say("c"), `answer {"stopReason":"end_turn","usage":{"n":1}}`))
+			spinUntil(func() bool { return queued(c, "s") == 2 && inFlight(c) == 0 })
+			cancel()
+			over := <-waits // one for all of them: a second would block here
+			<-out
+			if all {
+				<-out
+				<-out
+			} else {
+				close(over)
+			}
+			e := <-end
+			if errors.Is(e.err, context.Canceled) == all || e.res.StopReason != "end_turn" || string(e.res.Usage) != `{"n":1}` {
+				t.Errorf("Prompt = %+v, %v", e.res, e.err)
+			}
+			got, _, err := prompt(t.Context(), s, say("next"), endTurn)
+			if err != nil {
+				t.Fatalf("the Conn is not usable: %v", err)
+			}
+			wantChunks(t, got, "next")
 		})
-		cancel()
-		close(<-waits)
-		e := <-end
-		if !errors.Is(e.err, context.Canceled) || string(e.res.Usage) != `{"n":1}` {
-			t.Errorf("Prompt = %+v, %v", e.res, e.err)
-		}
-		got, _, err := prompt(t.Context(), s, say("next"), endTurn)
-		if err != nil {
-			t.Fatalf("the Conn is not usable: %v", err)
-		}
-		wantChunks(t, got, "next")
-		if n := len(c.slots); n != 0 {
-			t.Errorf("%d slots are still taken", n)
-		}
-	})
+	}
 	t.Run("the host closes", func(t *testing.T) {
 		w := newWatch(t)
 		c := start(t, w, "child")
 		waits := expire(c)
 		_, end := begin(t.Context(), session(t, c), script(say("a"), say("b"), endTurn))
-		spinUntil(func() bool { return len(c.slots) > 0 })
+		spinUntil(func() bool { return queued(c, "s") > 0 })
 		_ = c.Close()
 		w.gone()
 		close(<-waits)
@@ -408,6 +489,110 @@ func TestACPKitConsumerStopsReading(t *testing.T) {
 			t.Errorf("Prompt = %v", e.err)
 		}
 	})
+	// The end of the agent alone ends nothing.
+	for name, want := range map[string]error{"the host closes after the agent's exit": ErrClosed, "the ctx of Start ends after it": context.Canceled} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			c, err := Start(ctx, newWatch(t).spec("ok"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			waits := expire(c)
+			_, end := begin(t.Context(), session(t, c), script(say("a"), say("b"), endTurn, "exit 0"))
+			<-c.done
+			spinUntil(func() bool { return inFlight(c) == 0 })
+			if errors.Is(want, ErrClosed) {
+				_ = c.Close()
+			} else {
+				cancel()
+			}
+			close(<-waits)
+			if e := <-end; !errors.Is(e.err, want) || errors.Is(e.err, ErrCrashed) {
+				t.Errorf("Prompt = %v, want %v", e.err, want)
+			}
+		})
+	}
+}
+
+// Over the limit the agent is killed; what is queued is still delivered.
+func TestACPKitTooMuchUnread(t *testing.T) {
+	limit := func(c *Conn, n int) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.maxUnread = n
+	}
+	t.Run("over", func(t *testing.T) {
+		w := newWatch(t)
+		c := start(t, w, "child")
+		limit(c, 1000)
+		s, s2 := session(t, c), session(t, c)
+		out, end := begin(t.Context(), s, script("forever "+say("x")))
+		spinUntil(func() bool { return inFlight(c) == 1 || isClosed(c.done) })
+		_, other := begin(t.Context(), s2, script(endTurn)) // never read
+		<-c.done
+		w.gone()
+		n := 0
+		for chunk := range out {
+			if n++; chunk.Text != "x" {
+				t.Errorf("chunk %+v", chunk)
+			}
+		}
+		if n < 3 || n > 10 {
+			t.Errorf("%d updates delivered", n)
+		}
+		e := <-end
+		wantCategory(t, e.err, providers.Transport)
+		wantText(t, e.err, "1000 bytes")
+		if !errors.Is(e.err, ErrCrashed) {
+			t.Errorf("%v does not say that the Conn is over", e.err)
+		}
+		if e := <-other; !errors.Is(e.err, ErrCrashed) {
+			t.Errorf("the other Prompt = %v", e.err)
+		}
+	})
+	t.Run("what is read does not count", func(t *testing.T) {
+		c := newConn(Spec{})
+		limit(c, 100)
+		x := &turn{more: make(chan struct{}, 1), open: true}
+		if !c.beginTurn("s", x) {
+			t.Fatal("busy")
+		}
+		for range 10 {
+			if err := c.claim(json.RawMessage(`{"sessionId":"s","update":{}}`), 60); err != nil {
+				t.Fatal(err)
+			}
+			c.nextUpdate(x)
+		}
+	})
+}
+
+// An update of the turn before does not land in a turn whose prompt still
+// waits to be written.
+func TestACPKitUpdateBeforeThePrompt(t *testing.T) {
+	w := newWatch(t)
+	c := start(t, w, "ok")
+	s, s2, s3 := session(t, c), session(t, c), session(t, c)
+	late := `raw {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":` + say("late") + `}}`
+	begin(t.Context(), s3, script("signal", late, "exit 0"))
+	w.until("session/prompt")
+	begin(t.Context(), s2, script(strings.Repeat("x", 1<<20)))
+	spinUntil(func() bool { return inFlight(c) == 2 }) // its write holds up the next one
+	out, end := begin(t.Context(), s, script(endTurn))
+	spinUntil(func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return c.turns["s"] != nil
+	})
+	if err := syscall.Kill(w.agent, syscall.SIGUSR1); err != nil {
+		t.Fatal(err)
+	}
+	for chunk := range out {
+		t.Errorf("chunk %+v", chunk)
+	}
+	if e := <-end; !errors.Is(e.err, ErrCrashed) || c.Ignored() != 1 {
+		t.Errorf("Prompt = %v, %d updates ignored", e.err, c.Ignored())
+	}
 }
 
 func TestACPKitCrashMidTurn(t *testing.T) {
@@ -428,6 +613,9 @@ func TestACPKitCrashMidTurn(t *testing.T) {
 			if _, _, err := prompt(t.Context(), s, endTurn); !errors.Is(err, ErrCrashed) {
 				t.Errorf("a Prompt after the crash = %v", err)
 			}
+			pending := strings.Replace(tool, "in_progress", "pending", 1)
+			got, _, _ = prompt(t.Context(), session(t, startIn(t, "ok")), pending, say("a"), step)
+			wantChunks(t, got, "a", "+1:t:{}", "-1:t:false:"+noResult) // no "|" behind the text
 
 			got, _, err = prompt(t.Context(), session(t, startIn(t, "ok")), say("back"), endTurn)
 			if err != nil {
@@ -469,10 +657,7 @@ func TestACPKitHangCancels(t *testing.T) {
 			t.Errorf("cancel = %s", line)
 		}
 		close(over)
-		go func() { // the wait for the consumer, which reads
-			for range waits {
-			}
-		}()
+		drain(t, waits) // the wait for the consumer, which reads
 		for chunk := range out {
 			got = append(got, chunk)
 		}
@@ -481,9 +666,40 @@ func TestACPKitHangCancels(t *testing.T) {
 		}
 		wantChunks(t, got, "a", "|", "+1:t:{}", "-1:t:false:"+stopped)
 		w.gone() // nobody called Close
-		if _, _, err := prompt(t.Context(), s, endTurn); !errors.Is(err, ErrCrashed) {
+		if _, _, err := prompt(t.Context(), s, endTurn); !errors.Is(err, ErrCrashed) ||
+			strings.Contains(err.Error(), "crash") || !strings.Contains(err.Error(), "cancelled turn") {
 			t.Errorf("a Prompt after it = %v", err)
 		}
+	})
+	t.Run("the agent only thinks", func(t *testing.T) {
+		w := newWatch(t)
+		c := start(t, w, "child")
+		waits := expire(c)
+		ctx, cancel := context.WithCancel(t.Context())
+		out, end := begin(ctx, session(t, c), script(say("a"), `forever {"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"hm"}}`))
+		<-out
+		cancel()
+		close(<-waits)
+		if e := <-end; !errors.Is(e.err, context.Canceled) {
+			t.Errorf("Prompt = %v", e.err)
+		}
+		w.gone()
+	})
+	t.Run("the agent answers and does not read", func(t *testing.T) {
+		w := newWatch(t)
+		c := start(t, w, "hasty")
+		waits := expire(c)
+		s := session(t, c)
+		ctx, cancel := context.WithCancel(t.Context())
+		_, end := begin(ctx, s, script(strings.Repeat("x", 1<<20)))
+		spinUntil(func() bool { return answerIn(c) })
+		cancel()
+		close(<-waits)
+		if e := <-end; e.err != nil || e.res.StopReason != "end_turn" { // before ctx ended
+			t.Errorf("Prompt = %+v, %v", e.res, e.err)
+		}
+		<-c.done
+		w.gone()
 	})
 	t.Run("the agent does not read", func(t *testing.T) {
 		w := newWatch(t)
@@ -524,7 +740,7 @@ func TestACPKitHangCancels(t *testing.T) {
 			got = append(got, chunk)
 		}
 		e := <-end
-		if e.err != nil || e.res.StopReason != "cancelled" || string(e.res.Usage) != `{"n":1}` {
+		if !errors.Is(e.err, context.Canceled) || errors.Is(e.err, ErrCrashed) || e.res.StopReason != "cancelled" || string(e.res.Usage) != `{"n":1}` {
 			t.Errorf("Prompt = %+v, %v", e.res, e.err)
 		}
 		wantChunks(t, got, "a", "|", "+1:t:{}", "\n\nb", "-1:t:false:"+stopped)
@@ -535,6 +751,23 @@ func TestACPKitHangCancels(t *testing.T) {
 			t.Fatalf("the Conn is not usable: %v", err)
 		}
 		wantChunks(t, got, "next")
+	})
+	t.Run("the agent answers with an error", func(t *testing.T) {
+		s := session(t, startIn(t, "ok"))
+		ctx, cancel := context.WithCancel(t.Context())
+		out, end := begin(ctx, s, script(say("a"), "await session/cancel", `error {"code":-32603,"message":"aborted"}`))
+		<-out
+		cancel()
+		for range out {
+		}
+		e := <-end
+		var rpcErr *RPCError
+		if !errors.Is(e.err, context.Canceled) || !errors.As(e.err, &rpcErr) || rpcErr.Message != "aborted" {
+			t.Errorf("Prompt = %v", e.err)
+		}
+		if _, _, err := prompt(t.Context(), s, endTurn); err != nil {
+			t.Errorf("the Conn is not usable: %v", err)
+		}
 	})
 	t.Run("ctx is over before", func(t *testing.T) {
 		w := newWatch(t)
@@ -554,15 +787,54 @@ func TestACPKitHangCancels(t *testing.T) {
 	})
 }
 
+// answerIn reports whether the answer to a request in flight has come.
+func answerIn(c *Conn) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, p := range c.asked {
+		if p.answer != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// The wait for the agent ends together with the answer: it complied, and
+// lives on whichever of the two Prompt sees first.
+func TestACPKitAnswerAtTheLastMoment(t *testing.T) {
+	c := startIn(t, "ok")
+	s := session(t, c)
+	c.after = func(time.Duration) <-chan time.Time {
+		buf := make([]byte, 1<<20)
+		spinUntil(func() bool {
+			stacks := string(buf[:runtime.Stack(buf, true)])
+			return !strings.Contains(stacks, "(*Conn).cancelTurn") && !strings.Contains(stacks, "Prompt.func")
+		})
+		over := make(chan time.Time)
+		close(over)
+		return over
+	}
+	over, cancel := context.WithCancel(t.Context())
+	cancel()
+	for range 50 {
+		_, res, err := prompt(&lateContext{Context: over}, s, "await session/cancel", `answer {"stopReason":"cancelled"}`)
+		if !errors.Is(err, context.Canceled) || res.StopReason != "cancelled" {
+			t.Fatalf("Prompt = %+v, %v", res, err)
+		}
+	}
+	if _, _, err := prompt(t.Context(), s, endTurn); err != nil {
+		t.Errorf("the agent was killed: %v", err)
+	}
+}
+
 // lateContext ends right behind the first look at it.
 type lateContext struct {
 	context.Context
-	looked bool
+	looked atomic.Bool
 }
 
 func (c *lateContext) Err() error {
-	if !c.looked {
-		c.looked = true
+	if !c.looked.Swap(true) {
 		return nil
 	}
 	return c.Context.Err()
@@ -578,7 +850,7 @@ func TestACPKitCancelComesBehindItsPrompt(t *testing.T) {
 	cancel()
 	const turns = 50
 	for range turns {
-		if _, res, err := prompt(&lateContext{Context: over}, s, "await session/cancel", `answer {"stopReason":"cancelled"}`); err != nil || res.StopReason != "cancelled" {
+		if _, res, err := prompt(&lateContext{Context: over}, s, "await session/cancel", `answer {"stopReason":"cancelled"}`); !errors.Is(err, context.Canceled) || res.StopReason != "cancelled" {
 			t.Fatalf("Prompt = %+v, %v", res, err)
 		}
 	}
@@ -605,13 +877,11 @@ func TestACPKitCancelComesBehindItsPrompt(t *testing.T) {
 // still there, and does not take it.
 func TestACPKitUpdateBehindTheAnswer(t *testing.T) {
 	c := startIn(t, "ok")
-	out, end := begin(t.Context(), session(t, c), script(say("a"), endTurn, say("late")))
-	spinUntil(func() bool {
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		turn := c.turns["s"]
-		return c.Ignored() == 1 || turn != nil && len(turn.queue) == 2
-	})
+	out, end := begin(t.Context(), session(t, c), script(say("a"), endTurn, say("late"), "exit 0"))
+	<-c.done
+	if n := c.Ignored(); n != 1 {
+		t.Errorf("%d updates ignored, want the late one", n)
+	}
 	var got []ai.StreamChunk
 	for chunk := range out {
 		got = append(got, chunk)
@@ -630,31 +900,20 @@ func TestACPKitPromptWaitsForItsCancel(t *testing.T) {
 	c := start(t, w, "ok")
 	waits := expire(c)
 	s, s2 := session(t, c), session(t, c)
-	steps := make([]string, 0, burst+2)
-	for range burst { // holds the agent back until out is read
-		steps = append(steps, say("x"))
-	}
 	ctx, cancel := context.WithCancel(t.Context())
-	out, end := begin(ctx, s, script(append(steps, endTurn, "outlive")...))
+	out, end := begin(ctx, s, script(say("x"), "signal", endTurn, "outlive"))
 	<-out
 	_, end2 := begin(t.Context(), s2, script(strings.Repeat("x", 1<<20)))
-	spinUntil(func() bool { // s2's prompt is being written, and stays so
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		return len(c.asked) == 2
-	})
+	spinUntil(func() bool { return inFlight(c) == 2 }) // s2's prompt is being written, and stays so
 	cancel()
 	over := <-waits
-	for range burst - 1 {
-		<-out
+	w.until("session/prompt")
+	if err := syscall.Kill(w.agent, syscall.SIGUSR1); err != nil {
+		t.Fatal(err)
 	}
-	spinUntil(func() bool {
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		return len(c.asked) == 1 // the answer is with s
-	})
+	spinUntil(func() bool { return inFlight(c) == 1 }) // the answer is with s
 	close(over)
-	if e := <-end; e.err != nil || e.res.StopReason != "end_turn" {
+	if e := <-end; !errors.Is(e.err, context.Canceled) || e.res.StopReason != "end_turn" {
 		t.Errorf("Prompt = %+v, %v", e.res, e.err)
 	}
 	c.mu.Lock()
@@ -728,9 +987,10 @@ func TestACPKitPromptBlocks(t *testing.T) {
 	image := ContentBlock{Data: []byte("img"), MIMEType: "image/png"}
 	pdf := ContentBlock{Data: []byte("pdf"), MIMEType: "application/pdf", URI: "file:///a.pdf"}
 	note := ContentBlock{Text: "note", URI: "file:///a.md"}
+	shot := ContentBlock{Data: []byte("img"), MIMEType: "image/png", URI: "file:///a.png"}
 	t.Run("sent", func(t *testing.T) {
 		w := newWatch(t)
-		out, end := begin(t.Context(), session(t, start(t, w, "ok")), append(script(endTurn), image, pdf, note))
+		out, end := begin(t.Context(), session(t, start(t, w, "ok")), append(script(endTurn), image, pdf, note, shot))
 		for range out {
 		}
 		if e := <-end; e.err != nil {
@@ -740,6 +1000,7 @@ func TestACPKitPromptBlocks(t *testing.T) {
 		for _, want := range []string{
 			`{"data":"aW1n","mimeType":"image/png","type":"image"}`,
 			`{"resource":{"blob":"cGRm","mimeType":"application/pdf","uri":"file:///a.pdf"},"type":"resource"}`,
+			`{"resource":{"blob":"aW1n","mimeType":"image/png","uri":"file:///a.png"},"type":"resource"}`,
 			`{"resource":{"text":"note","uri":"file:///a.md"},"type":"resource"}`,
 		} {
 			if !strings.Contains(line, want) {
@@ -752,10 +1013,11 @@ func TestACPKitPromptBlocks(t *testing.T) {
 		block    ContentBlock
 		category providers.ErrorCategory
 	}{
-		"image not offered":     {"noimage", image, providers.Capability},
-		"file not offered":      {"nofiles", pdf, providers.Capability},
-		"text file not offered": {"nofiles", note, providers.Capability},
-		"data that is no image": {"ok", ContentBlock{Data: []byte("x"), MIMEType: "audio/wav"}, providers.Capability},
+		"image not offered":      {"noimage", image, providers.Capability},
+		"file not offered":       {"nofiles", pdf, providers.Capability},
+		"image file not offered": {"nofiles", shot, providers.Capability},
+		"text file not offered":  {"nofiles", note, providers.Capability},
+		"data that is no image":  {"ok", ContentBlock{Data: []byte("x"), MIMEType: "audio/wav"}, providers.Capability},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := newWatch(t)
@@ -792,7 +1054,7 @@ func TestACPKitPromptLeavesNoGoroutine(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	_, end := begin(ctx, s, script(say("a"), say("b"), "await never"))
-	spinUntil(func() bool { return len(c.slots) > 0 })
+	spinUntil(func() bool { return queued(c, "s") == 1 })
 	cancel()
 	close(<-waits)
 	close(<-waits)

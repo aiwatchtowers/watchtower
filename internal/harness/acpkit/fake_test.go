@@ -108,6 +108,7 @@ type fakeAgent struct {
 	model    string
 	effort   string
 	sessions int
+	usr1     chan os.Signal
 }
 
 func (a *fakeAgent) has(what string) bool {
@@ -193,10 +194,20 @@ func (a *fakeAgent) play(m inbound) {
 			os.Exit(code)
 		case "outlive":
 			outlive()
+		case "signal": // waits for SIGUSR1, with stdin unread
+			<-a.usr1
+		case "forever": // the update rest
+			for {
+				a.update(m.Params.SessionID, rest)
+			}
 		default:
-			a.send(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":%q,"update":%s}}`, m.Params.SessionID, step)
+			a.update(m.Params.SessionID, step)
 		}
 	}
+}
+
+func (a *fakeAgent) update(session, update string) {
+	a.send(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":%q,"update":%s}}`, session, update)
 }
 
 func (a *fakeAgent) options() string {
@@ -220,7 +231,8 @@ func (a *fakeAgent) options() string {
 
 // runAgent serves scenario, a "+" list of oddities, until its stdin ends.
 func runAgent(scenario string) {
-	a := &fakeAgent{scenario: scenario, in: bufio.NewReader(os.Stdin), fifo: report(), mode: "build", model: "small", effort: "low"}
+	a := &fakeAgent{scenario: scenario, in: bufio.NewReader(os.Stdin), fifo: report(), mode: "build", model: "small", effort: "low", usr1: make(chan os.Signal, 1)}
+	signal.Notify(a.usr1, syscall.SIGUSR1)
 	fmt.Fprintf(a.fifo, "agent %d\n", os.Getpid())
 	if a.has("child") {
 		spawnGrandchild(false)
@@ -229,6 +241,11 @@ func runAgent(scenario string) {
 		spawnGrandchild(true)
 	}
 	for {
+		if a.has("hasty") && a.sessions > 0 { // answers a prompt it does not read
+			_, _ = a.in.Peek(1)
+			a.send(`{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}`)
+			outlive()
+		}
 		m := a.receive()
 		switch m.Method {
 		case "initialize":
@@ -308,17 +325,10 @@ func (a *fakeAgent) newSession(m inbound) {
 	case a.has("hangsup"):
 		os.Stdout.Close()
 		outlive()
-	case a.has("flood"):
-		a.send(`{"jsonrpc":"2.0","method":"session/update","params":{}}`)
-		a.receive()  // the test says that the update is with its handler
-		more := 1025 // the SDK's queue and one: nothing comes after the drop
-		if a.has("talkative") {
-			more = burst
+	case a.has("talkative"): // to the SDK, which reads it at once
+		for {
+			a.send(`{"jsonrpc":"2.0","method":"$/cancel_request","params":{"requestId":"x"}}`)
 		}
-		for range more {
-			a.send(`{"jsonrpc":"2.0","method":"session/update","params":{}}`)
-		}
-		return
 	case a.has("lastanswer"), a.has("lasterror"):
 		answer := `"result":{"sessionId":"s"}`
 		if a.has("lasterror") {
