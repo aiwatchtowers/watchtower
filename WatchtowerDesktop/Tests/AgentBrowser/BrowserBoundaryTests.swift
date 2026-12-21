@@ -3,13 +3,17 @@ import WebKit
 import XCTest
 @testable import WatchtowerDesktop
 
-/// BROWSER-02: the page loads and contacts only the hosts the owner granted.
+/// BROWSER-02: the page goes only to the hosts the owner granted, and loads from
+/// these and from public sites, never from an address on this Mac or its network.
 @MainActor
 final class BrowserBoundaryTests: XCTestCase {
     private var page: BoundaryFixture!
 
     private let other = "http://other.example.net"
     private let allowed = "http://allowed.example.com"
+    /// Neither public nor granted: two names of the owner's network, an IP address, another
+    /// port. None is of this Mac itself: WebKit would send that past the proxy, unseen.
+    private let closed = ["http://nas", "http://printer.local", "http://192.0.2.1", "http://other.example.net:8443"]
 
     override func setUp() async throws { page = try await BoundaryFixture() }
 
@@ -90,14 +94,33 @@ final class BrowserBoundaryTests: XCTestCase {
         page.assertNotContacted()
     }
 
-    /// A frame stays empty; the page around it stays.
+    /// A frame of a public site loads and the agent does not see into it. One of a closed
+    /// address stays empty. The page around them stays.
     func testFrameOutsideBlocked() async throws {
-        page.proxy.serve("allowed.example.com/frame-redirect", .redirect(other + "/f2"))
-        try await page.show("/frames", "<iframe src='\(other)/f1'></iframe><iframe src='/frame-redirect'></iframe><iframe src='/in'></iframe>")
+        page.proxy.serve("cdn.example.net/frame", .html("<p>Foreign text</p><button>Foreign button</button><iframe src='/deeper'></iframe>"))
+        page.proxy.serve("allowed.example.com/public-redirect", .redirect("http://cdn.example.net/redirected"))
+        var frames = "<iframe src='http://cdn.example.net/frame'></iframe><iframe src='/public-redirect'></iframe><iframe src='/in'></iframe>"
+        for (index, address) in closed.enumerated() {
+            page.proxy.serve("allowed.example.com/redirect\(index)", .redirect(address + "/redirected"))
+            frames += "<iframe src='\(address)/frame'></iframe><iframe src='/redirect\(index)'></iframe>"
+        }
+        try await page.show("/frames", "<button>Own text</button>" + frames)
         try await page.settle()
-        XCTAssertTrue(page.proxy.requests.contains("GET allowed.example.com/in"))
+        for request in ["cdn.example.net/frame", "cdn.example.net/deeper", "cdn.example.net/redirected", "allowed.example.com/in"] {
+            XCTAssertTrue(page.proxy.requests.contains("GET " + request), "\(request): \(page.proxy.log)")
+        }
+        for index in closed.indices { XCTAssertTrue(page.proxy.contacted("/redirect\(index)")) }
+        assertNothingClosedContacted()
         XCTAssertEqual(page.view.url?.path(), "/frames")
-        page.assertNotContacted()
+        for mode in ["outline", "text"] {
+            let text = try await page.read(mode)
+            XCTAssertTrue(text.contains("Own text"), text)
+            XCTAssertFalse(text.contains("Foreign"), text)
+        }
+    }
+
+    private func assertNothingClosedContacted(line: UInt = #line) {
+        for host in [" nas", "printer.local", "192.0.2.1", ":8443"] { page.assertNotContacted(host, line: line) }
     }
 
     func testNonHTTPSchemeRefused() async throws {
@@ -122,29 +145,53 @@ final class BrowserBoundaryTests: XCTestCase {
 
     // MARK: - Subresources
 
+    /// Every way a page has to ask for something: a public site is reached, a closed
+    /// address is not.
     func testSubresourceOutsideBlocked() async throws {
-        page.proxy.serve("allowed.example.com/img-redirect", .redirect(other + "/redirected"))
-        page.proxy.serve("allowed.example.com/worker.js", .init(type: "text/javascript", body: """
-            fetch('\(other)/worker').catch(() => {}); new WebSocket('ws://other.example.net/worker-ws');
-            fetch('/worker-in');
-            """))
+        var (body, script, worker) = ("", "", "")
+        for (index, base) in ([other] + closed).enumerated() {
+            let socket = base.replacingOccurrences(of: "http:", with: "ws:")
+            page.proxy.serve("allowed.example.com/img-redirect\(index)", .redirect(base + "/redirected"))
+            body += """
+                <img src='\(base)/img'><img src='/img-redirect\(index)'><script src='\(base)/script'></script>
+                <link rel=stylesheet href='\(base)/css'><link rel=preload as=image href='\(base)/preload'>
+                <link rel=prefetch href='\(base)/prefetch'><link rel=preconnect href='\(base)'>
+                <link rel=dns-prefetch href='\(base)'><object data='\(base)/object'></object>
+                """
+            script += """
+                fetch('\(base)/fetch').catch(() => {}); navigator.sendBeacon('\(base)/beacon', 'x');
+                new EventSource('\(base)/events'); new WebSocket('\(socket)/ws');
+                """
+            worker += "fetch('\(base)/worker').catch(() => {}); new WebSocket('\(socket)/worker-ws');"
+        }
+        page.proxy.serve("allowed.example.com/worker.js", .init(type: "text/javascript", body: worker + "fetch('/worker-in')"))
         try await page.show("/sub", """
-            <img src='\(other)/img'><img src='/img-redirect'><script src='\(other)/script'></script>
-            <link rel=stylesheet href='\(other)/css'><link rel=preload as=image href='\(other)/preload'>
-            <link rel=prefetch href='\(other)/prefetch'><link rel=preconnect href='\(other)'>
-            <link rel=dns-prefetch href='\(other)'><object data='\(other)/object'></object>
-            <script>
-            fetch('\(other)/fetch').catch(() => {}); navigator.sendBeacon('\(other)/beacon', 'x');
-            new EventSource('\(other)/events'); new WebSocket('ws://other.example.net/ws');
-            new WebSocket('ws://allowed.example.com/ws-in'); new Worker('/worker.js');
-            </script>
+            \(body)<script>\(script)new WebSocket('ws://allowed.example.com/ws-in'); new Worker('/worker.js')</script>
             """)
-        // The layer lets the granted host through, sockets and workers included.
-        await eventually("the granted host is reached") {
-            page.proxy.contacted("/ws-in") && page.proxy.contacted("/worker-in") && page.proxy.contacted("/img-redirect")
+        // Sockets and workers included.
+        let reached = ["allowed.example.com/ws-in", "allowed.example.com/worker-in"]
+            + ["img", "redirected", "script", "css", "fetch", "ws", "worker", "worker-ws"].map { "other.example.net/" + $0 }
+        for request in reached {
+            await eventually("\(request) is reached") { page.proxy.requests.contains("GET " + request) }
+        }
+        for index in closed.indices {
+            await eventually("the redirect is asked for") { page.proxy.contacted("/img-redirect\(index + 1)") }
         }
         try await page.settle()
-        page.assertNotContacted()
+        assertNothingClosedContacted()
+    }
+
+    /// A public site cannot send the page's own request on to a closed address (F2).
+    func testSubresourceRedirectToAClosedAddressBlocked() async throws {
+        var body = ""
+        for (index, address) in closed.enumerated() {
+            page.proxy.serve("cdn.example.net/r\(index)", .redirect(address + "/redirected"))
+            body += "<img src='http://cdn.example.net/r\(index)'>"
+        }
+        try await page.show("/images", body)
+        for index in closed.indices { XCTAssertTrue(page.proxy.contacted("cdn.example.net/r\(index)"), "\(page.proxy.log)") }
+        try await page.settle()
+        assertNothingClosedContacted()
     }
 
     /// `data:` and `blob:` contact nobody and pages need them.
@@ -168,7 +215,7 @@ final class BrowserBoundaryTests: XCTestCase {
             .init(type: "application/vnd.apple.mpegurl", body: "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\n\(url)\n#EXT-X-ENDLIST\n")
         }
         page.proxy.serve("allowed.example.com/in.m3u8", playlist(allowed + "/in.ts"))
-        page.proxy.serve("allowed.example.com/out.m3u8", playlist(other + "/out.ts"))
+        page.proxy.serve("allowed.example.com/out.m3u8", playlist(other + ":8443/out.ts"))
         // Media loads only in a window; it is never put on the screen.
         let window = page.window()
         defer { window.close() }
@@ -188,7 +235,7 @@ final class BrowserBoundaryTests: XCTestCase {
             await eventually("a granted segment loads") { page.proxy.contacted("/in.ts") && page.proxy.contacted("/out.m3u8") }
         }
         try await page.settle()
-        page.assertNotContacted()
+        assertNothingClosedContacted()
     }
 
     // MARK: - The spelling of a host
@@ -218,14 +265,21 @@ final class BrowserBoundaryTests: XCTestCase {
 
     // MARK: - Where the rules come from
 
+    /// An intranet name is no public one: only the grant opens it.
     func testRuleListCompiledFromDatabaseNotSocket() async throws {
-        let response = try await page.install(["allowed.example.com"], also: #","domains":["other.example.net"]"#)
+        let socket = #","domains":["other.example.net","wiki.corp.internal"]"#
+        let response = try await page.install(["allowed.example.com"], also: socket)
         XCTAssertNil(response.error)
-        try await page.show("/start", "<img src='\(other)/img'>")
+        try await page.show("/start", "<img src='http://wiki.corp.internal/img'>")
         try await page.settle()
+        page.assertNotContacted("wiki.corp.internal")
         try page.go(other + "/a")
         try await page.assertBlocked()
         page.assertNotContacted()
+
+        try await page.install(["allowed.example.com", "wiki.corp.internal"])
+        try await page.show("/start", "<img src='http://wiki.corp.internal/img'>")
+        await eventually("the image loads") { page.proxy.requests.contains("GET wiki.corp.internal/img") }
     }
 
     // MARK: - Windows, files, dialogs
@@ -302,36 +356,39 @@ final class BrowserBoundaryTests: XCTestCase {
 
     // MARK: - Each layer alone
 
-    /// The content rules without the delegate: they stop every request, documents
-    /// included.
+    /// The content rules without the delegate: they stop every request to a closed
+    /// address, documents included.
     func testRulesAloneStopEveryPath() async throws {
         let open = OpenDelegate()
         page.view.navigationDelegate = open
-        page.proxy.serve("allowed.example.com/r", .redirect(other + "/redirect"))
-        let links = """
-            <form id=f method=post action='\(other)/post'></form><iframe src='\(other)/frame'></iframe>
-            <img src='\(other)/img'><script>fetch('\(other)/fetch').catch(() => {})</script>
-            """
-        for (count, script) in ["f.submit()", "location.href='/r'", "location.href='\(other)/js'"].enumerated() {
-            try await page.show("/sub", links)
-            try await page.settle()
-            try await page.run(script)
-            await eventually("\(script) fails") { open.failures == count + 1 }
+        for address in closed {
+            page.proxy.serve("allowed.example.com/r", .redirect(address + "/redirect"))
+            let links = """
+                <form id=f method=post action='\(address)/post'></form><iframe src='\(address)/frame'></iframe>
+                <img src='\(address)/img'><script>fetch('\(address)/fetch').catch(() => {})</script>
+                """
+            for script in ["f.submit()", "location.href='/r'", "location.href='\(address)/js'"] {
+                try await page.show("/sub", links)
+                try await page.settle()
+                let failures = open.failures
+                try await page.run(script)
+                await eventually("\(script) fails") { open.failures == failures + 1 }
+            }
         }
-        XCTAssertFalse(page.proxy.requests.contains { $0.contains("other.example.net") }, "\(page.proxy.log)")
-        XCTAssertTrue(page.proxy.contacted("/r"))
+        assertNothingClosedContacted()
+        XCTAssertEqual(page.proxy.requests.filter { $0 == "GET allowed.example.com/r" }.count, closed.count)
     }
 
-    /// The delegate without the rules: documents are stopped, subresources are not.
-    /// So both are needed.
+    /// The delegate without the rules: documents of a closed address are stopped,
+    /// subresources are not. So both are needed.
     func testDelegateAloneStopsDocumentsOnly() async throws {
         page.view.configuration.userContentController.removeAllContentRuleLists()
-        try await page.show("/sub", "<iframe src='\(other)/frame'></iframe><img src='\(other)/img'>")
+        try await page.show("/sub", "<iframe src='http://192.0.2.1/frame'></iframe><img src='http://192.0.2.1/img'>")
         await eventually("the image loads") { page.proxy.contacted("/img") }
-        page.proxy.serve("allowed.example.com/r", .redirect(other + "/redirect"))
+        page.proxy.serve("allowed.example.com/r", .redirect("http://192.0.2.1/redirect"))
         try page.go(allowed + "/r")
-        try await page.assertBlocked()
-        XCTAssertEqual(page.proxy.requests.filter { $0.contains("other.example.net") }, ["GET other.example.net/img"])
+        try await page.assertBlocked("192.0.2.1")
+        XCTAssertEqual(page.proxy.requests.filter { $0.contains("192.0.2.1") }, ["GET 192.0.2.1/img"])
     }
 
     // MARK: - Side doors

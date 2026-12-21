@@ -1,13 +1,15 @@
 import Foundation
 import WebKit
 
-/// The network boundary of one browser: the page loads and contacts only the
-/// hosts the owner granted, whoever or whatever starts the request.
+/// The network boundary of one browser: the page goes only to the hosts the owner
+/// granted, and loads from these and from public sites (`BrowserAddress`), whoever
+/// or whatever starts the request.
 ///
-/// Two layers. The content rules (`BrowserRules`) refuse a load to any other host
+/// Two layers. The content rules (`BrowserRules`) refuse a load to any other address
 /// before it connects: subresources, fetch, WebSocket, workers, redirects of all
-/// those. The navigation delegate refuses a document of any other host, in the
-/// page or a frame, and puts the blocked page in the main frame's place.
+/// those. The navigation delegate refuses a page of a host that is not granted, and
+/// puts the blocked page in its place; a frame inside the page it lets go to a public
+/// site as well.
 ///
 /// The view is never without a boundary: until `prepare`'s step runs, the
 /// instance's own delegate refuses everything but the empty page.
@@ -541,29 +543,27 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
 
     static func isWeb(_ url: URL) -> Bool { ["https", "http"].contains(url.scheme?.lowercased()) }
 
-    /// Whether `url` names a port that is not its scheme's own. WebKit drops that
-    /// one from an address, but `load` gets it as it was written.
-    private static func hasOtherPort(_ url: URL) -> Bool {
-        guard let port = url.port else { return false }
-        return port != (url.scheme?.lowercased() == "https" ? 443 : 80)
-    }
-
     /// Whether the grant itself has `url`, without what a sign-in adds.
     func isGranted(_ url: URL) -> Bool { allows(url, for: .agent) }
 
     private func allows(_ url: URL, for starter: Starter) -> Bool {
         if url.absoluteString == "about:blank" { return true }
-        guard let force, Self.isWeb(url), !Self.hasOtherPort(url), let host = url.host(percentEncoded: true) else { return false }
+        guard let force, Self.isWeb(url), !BrowserAddress.hasOtherPort(url),
+              let host = url.host(percentEncoded: true) else { return false }
         if BrowserDomain.allowed(host, in: force.domains) { return true }
         return signinOpen && starter != .agent && BrowserDomain.allowed(host, in: signinHosts)
     }
+
+    /// Whether a frame inside the page may go to `url`, whoever has the wheel: the
+    /// content rules let the page load from there as well.
+    private func allowsInFrame(_ url: URL) -> Bool { allows(url, for: pageStarter) || BrowserAddress.isPublic(url) }
 
     private func decide(_ action: WKNavigationAction, in view: WKWebView) -> Bool {
         guard let url = action.request.url else { return false }
         guard view === instance?.webView, instance?.closed == nil else { return false }
         let isWindow = action.targetFrame == nil
         if let frame = action.targetFrame, !frame.isMainFrame {
-            guard !action.shouldPerformDownload, allows(url, for: pageStarter) else { return false }
+            guard !action.shouldPerformDownload, allowsInFrame(url) else { return false }
             frames.append(frame)
             if frames.count > Self.frameLimit { frames.removeFirst() }
             return true
@@ -645,7 +645,7 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
             loads.refusedWindow = url
         }
         let isSignins = starter == .signin && isRedirect && signinOpen && view != nil
-        guard starter == .owner || isSignins, Self.isWeb(url), !Self.hasOtherPort(url),
+        guard starter == .owner || isSignins, Self.isWeb(url), !BrowserAddress.hasOtherPort(url),
               let host = url.host(percentEncoded: true).flatMap(BrowserDomain.normalized) else { return }
         // The gesture is used up, also for what it let through and is still on its way.
         ownerGestureAt = nil
@@ -667,7 +667,7 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
     /// The host, with a port that is in the way; the scheme of an address without one.
     private static func name(_ url: URL) -> String {
         guard let host = url.host(percentEncoded: true), !host.isEmpty else { return (url.scheme ?? "") + ":" }
-        return hasOtherPort(url) ? "\(host):\(url.port ?? 0)" : host
+        return BrowserAddress.hasOtherPort(url) ? "\(host):\(url.port ?? 0)" : host
     }
 
     static func blockedPage(_ host: String) -> String {
@@ -705,9 +705,9 @@ extension BrowserBoundary: WKNavigationDelegate {
         let response = navigationResponse.response
         let disposition = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Disposition") ?? ""
         let isFile = disposition.trimmingCharacters(in: .whitespaces).lowercased().hasPrefix("attachment")
-        let starter = navigationResponse.isForMainFrame ? lastMain?.starter ?? .page : pageStarter
-        let isAllowed = webView === instance?.webView && instance?.closed == nil
-            && response.url.map { allows($0, for: starter) } ?? false
+        let isAllowed = webView === instance?.webView && instance?.closed == nil && response.url.map {
+            navigationResponse.isForMainFrame ? allows($0, for: lastMain?.starter ?? .page) : allowsInFrame($0)
+        } ?? false
         decisionHandler(isAllowed && navigationResponse.canShowMIMEType && !isFile ? .allow : .cancel)
     }
 
