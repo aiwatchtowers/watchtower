@@ -256,7 +256,8 @@ func (d *Deliverer) deliver(ctx context.Context, m db.SessionMessage, runs map[i
 	// tried: a try claims the row and requeues it, two commits a tick that
 	// make the hub re-read its database for the phone. The first try is always
 	// the host's to answer (it may be cannot_type), and so is every one after
-	// the text went. Read before the state below, so the gate sees a fresh row.
+	// the text went — so a run that stops taking pastes under a held row fails
+	// it only then, or at its expiry. Read before the state below, so the gate sees a fresh row.
 	stillHeld := d.heldOverPrompt(m.ID) && d.promptHolds(ctx, to, live.Run)
 	now := d.now()
 	_, row, err := sessionline.Load(ctx, d.DB, target.ID, live.StartedAt, now)
