@@ -20,6 +20,7 @@ import (
 
 	"watchtower/internal/db"
 	"watchtower/internal/logredact"
+	"watchtower/internal/workbenchfolders"
 )
 
 // restartEnv is a stallEnv whose target is armed and whose twin can stop and
@@ -1319,4 +1320,26 @@ func TestStall_RestartDefersWhenTheCarriedAsksCannotBeRead(t *testing.T) {
 	e.check(at.Add(time.Second))
 	require.Len(t, e.placed(), 1, "the next tick starts it")
 	require.Contains(t, e.placed()[0].Brief, "handover_ask_id "+strconv.FormatInt(ask, 10))
+}
+
+// A restart refused for good (nothing guards the agent) writes one card; a
+// later stall on the target past StartRetryAfter starts nothing more and
+// writes no second card.
+func TestStall_UnguardedRestartRefusalIsFinal(t *testing.T) {
+	e := newRestartEnv(t)
+	e.startErr = &workbenchfolders.Refusal{Code: workbenchfolders.CodeAgentUnguarded, Detail: "Watchman can't start sessions of Acme"}
+	at := e.decide(e.stalledAfterThreePings())
+	require.Len(t, e.placed(), 1)
+	require.Equal(t, 1, e.capCards(), "the start-failure card")
+	require.NotNil(t, e.rowOf(e.session).ParkedAt)
+
+	e.now = at.Add(StartRetryAfter + time.Minute)
+	req := StartReq{WorkbenchID: e.wb, TargetID: e.target, Cause: db.WatchmanStartRestart, Replacing: e.session, CapCause: "stalled"}
+	ok, carded, err := e.twin.canStartCarded(context.Background(), req)
+	require.NoError(t, err)
+	require.False(t, ok)
+	require.False(t, carded)
+	require.Len(t, e.placed(), 1)
+	require.Equal(t, 1, e.startRows())
+	require.Equal(t, 1, e.capCards())
 }

@@ -382,6 +382,35 @@ func (db *DB) FailWatchmanStart(id, sessionID int64) error {
 	return nil
 }
 
+// RefuseWatchmanStart is FailWatchmanStart for a refusal no retry changes
+// (an agent nothing guards): failed = 2, which WatchmanStartRefused reads.
+// Every reader of failed as "the launch failed" (failed != 0) still sees it.
+func (db *DB) RefuseWatchmanStart(id, sessionID int64) error {
+	if _, err := db.Exec(`UPDATE watchman_starts SET failed = 2, session_id = CASE WHEN ? != 0 THEN ? ELSE session_id END WHERE id = ?`,
+		sessionID, sessionID, id); err != nil {
+		return fmt.Errorf("marking watchman start %d refused: %w", id, err)
+	}
+	return nil
+}
+
+// WatchmanStartRefused reports whether a start of the (target, cause, item)
+// key was refused for good (RefuseWatchmanStart) after its latest successful
+// start and since rootID's arming: such a key starts nothing more, over any
+// window, until the armed target rootID is armed again (a new arming row,
+// the owner's way to say the agent changed).
+func (db *DB) WatchmanStartRefused(targetID int64, cause string, itemID, rootID int64) (bool, error) {
+	var refused bool
+	err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM watchman_starts s
+		WHERE s.target_id = ? AND s.cause = ? AND s.item_id = ? AND s.failed = 2
+		  AND s.id > COALESCE((SELECT MAX(id) FROM watchman_starts WHERE target_id = ? AND cause = ? AND item_id = ? AND ok = 1), 0)
+		  AND s.started_at >= (SELECT armed_at FROM watchman_arming WHERE scope = 'target' AND ref_id = ?))`,
+		targetID, cause, itemID, targetID, cause, itemID, rootID).Scan(&refused)
+	if err != nil {
+		return false, fmt.Errorf("reading refused watchman starts on target %d: %w", targetID, err)
+	}
+	return refused, nil
+}
+
 // CountWatchmanStartsUnder counts the starts claimed on rootID or anywhere in
 // its own subtree (watchmanOwnSubtreeCTE: a nested target armed itself keeps
 // its own budget, D3) at or after since (made or not: a failed start still

@@ -77,7 +77,10 @@ change beyond its capability row.
    (`sessionstart.SweepSessionDirs`), which covers the Desktop's deletes. A
    running session's folder is never removed. Until its hooks map tool
    calls for the guard, the module sets `Caps.Unguarded`: Watchman takes
-   none of its sessions and refuses to start one (`agent_unguarded`).
+   none of its sessions and refuses to start one (`agent_unguarded`). The
+   refusal is final at once: one card (or the requesting item parked), the
+   claim marked `failed = 2`, and the same (target, cause, item) starts
+   nothing more until its armed target is armed again.
 6. **Schema**: nothing. Since migration 00232 `terminal_sessions.kind`
    names no agent; the kind validator that `internal/harness/all` installs
    (`db.ValidateKind`) admits every registered module with a session and

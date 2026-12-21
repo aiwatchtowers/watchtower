@@ -228,6 +228,11 @@ func (t *Twin) canStartUnder(ctx context.Context, r StartReq, root int64) (ok, c
 			return false, false, nil
 		}
 	}
+	// A key refused for good starts nothing and writes no second card: its
+	// card (or park) was written with the refusal.
+	if refused, err := t.d.DB.WatchmanStartRefused(r.TargetID, r.Cause, r.ItemID, root); err != nil || refused {
+		return false, false, err
+	}
 	now := t.d.Clock()
 	since := now.Add(-startWindow)
 	n, err := t.d.DB.CountWatchmanStartsUnder(root, since)
@@ -370,7 +375,11 @@ func (t *Twin) startForTarget(ctx context.Context, r StartReq) (started bool, si
 	// leaves an unlinked claim, read as "may have started", never a linked
 	// one read as a success.
 	if err != nil {
-		if ferr := t.d.DB.FailWatchmanStart(id, sid); ferr != nil {
+		fail := t.d.DB.FailWatchmanStart
+		if finalStartRefusal(err) {
+			fail = t.d.DB.RefuseWatchmanStart
+		}
+		if ferr := fail(id, sid); ferr != nil {
 			log.Printf("watchman start on target %d: %v", r.TargetID, ferr)
 		}
 		return false, 0, t.startFailed(ctx, r, id, err)

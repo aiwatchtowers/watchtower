@@ -796,6 +796,40 @@ func TestStart_UnguardedAgentRefusalIsFinal(t *testing.T) {
 		require.Len(t, cards, 1)
 		assert.Equal(t, startFailedPrefix+refusal.Error(), cards[0].ParkReason)
 	})
+	// A request with no item (a drive of the target) has nothing the card
+	// supersedes: the refused claim itself settles it, past StartRetryAfter
+	// and past the day's window, until the target is armed again.
+	t.Run("no item", func(t *testing.T) {
+		e := newStartEnv(t)
+		e.startErr = refusal
+		_, err := e.start(e.req(0))
+		require.NoError(t, err)
+		for _, later := range []time.Duration{StartRetryAfter, startWindow + time.Hour} {
+			e.now = e.now.Add(later)
+			assert.False(t, e.mustStart(e.req(0)), "after %s", later)
+		}
+		assert.Equal(t, 1, e.calls)
+		assert.Len(t, e.driveCards(db.WatchmanCardStartFailed), 1)
+
+		// Armed again (the owner set another agent): the next drive starts.
+		e.disarm()
+		e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: e.target, ArmedAt: e.now.Add(time.Minute), ArmedBy: "cli"}))
+		e.now = e.now.Add(2 * time.Minute)
+		e.startErr = nil
+		assert.True(t, e.mustStart(e.req(0)))
+		assert.Equal(t, 2, e.calls)
+	})
+	// Another failure stays a failure: the key is retried after StartRetryAfter.
+	t.Run("other failures retry", func(t *testing.T) {
+		e := newStartEnv(t)
+		e.startErr = errors.New("host refused")
+		_, err := e.start(e.req(0))
+		require.Error(t, err)
+		e.now = e.now.Add(StartRetryAfter)
+		e.startErr = nil
+		assert.True(t, e.mustStart(e.req(0)))
+		assert.Equal(t, 2, e.calls)
+	})
 	t.Run("park", func(t *testing.T) {
 		e := newStartEnv(t)
 		item := e.mergeItem(1)
