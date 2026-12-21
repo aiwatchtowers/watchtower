@@ -64,6 +64,17 @@ type turn struct {
 	more   chan struct{} // has a token while there is something in queue
 	open   bool
 	late   bool // ctx was over when the answer came
+
+	// For the permission requests of the turn.
+	asking   context.Context //nolint:containedctx // ctx until the turn is settled
+	unasking context.CancelFunc
+	told     chan struct{} // closed when the agent knows of the end of ctx, or need not
+}
+
+// settle ends the turn for the gate; the caller holds the lock.
+func (t *turn) settle() {
+	t.unasking()
+	closeOnce(t.told)
 }
 
 // unread is one update and the size of its line.
@@ -105,7 +116,9 @@ func (s *Session) Prompt(ctx context.Context, blocks []ContentBlock, out chan<- 
 	if err != nil {
 		return Result{}, err
 	}
-	t := &turn{ctx: ctx, more: make(chan struct{}, 1)}
+	t := &turn{ctx: ctx, more: make(chan struct{}, 1), told: make(chan struct{})}
+	t.asking, t.unasking = context.WithCancel(ctx)
+	defer t.unasking()
 	if !c.beginTurn(s.ID, t) {
 		return Result{}, ErrBusy
 	}
@@ -251,6 +264,11 @@ func (c *Conn) readAnswer(raw json.RawMessage, res *Result) error {
 // would be lost. Prompt waits for its end, so it never hits the next turn.
 func (c *Conn) cancelTurn(ctx context.Context, id string, p *pending, returned <-chan struct{}, sent chan<- struct{}) {
 	defer close(sent)
+	defer func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		closeOnce(p.turn.told)
+	}()
 	select {
 	case <-p.written:
 	case <-returned:
@@ -278,6 +296,7 @@ func (c *Conn) beginTurn(id string, t *turn) bool {
 func (c *Conn) endTurn(id string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.turns[id].settle()
 	delete(c.turns, id)
 }
 
@@ -296,11 +315,16 @@ func (c *Conn) claim(params json.RawMessage, size int) error {
 		c.ignored.Add(1)
 		return nil
 	}
+	return c.enqueue(t, p.Update, size)
+}
+
+// enqueue leaves an update for the Prompt of t; the caller holds the lock.
+func (c *Conn) enqueue(t *turn, update json.RawMessage, size int) error {
 	if t.unread+size > c.maxUnread {
 		return fmt.Errorf("the acp agent is more than %d bytes of updates ahead of their reader", c.maxUnread)
 	}
 	t.unread += size
-	t.queue = append(t.queue, unread{p.Update, size})
+	t.queue = append(t.queue, unread{update, size})
 	t.signal()
 	return nil
 }

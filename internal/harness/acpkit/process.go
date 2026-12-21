@@ -63,7 +63,8 @@ type Spec struct {
 	Dir string
 	// MCPServers go to every session of the process.
 	MCPServers []MCPServer
-	// Gate is not consulted yet: every permission request is rejected.
+	// Gate is asked about every tool call the agent asks about. Without one
+	// they are all rejected.
 	Gate PermissionGate
 	// Grace is how long the agent gets to finish on its own where the kit
 	// waits for it: to exit once it closed its pipes, to read a cancelled
@@ -72,14 +73,6 @@ type Spec struct {
 	// a turn after a cancel or a Close. 0 is the default.
 	Grace time.Duration
 }
-
-// PermissionGate decides one tool call of the agent.
-type PermissionGate interface {
-	Decide(ctx context.Context, req PermissionRequest) (allow bool, err error)
-}
-
-// PermissionRequest is the tool call the agent asks about.
-type PermissionRequest struct{}
 
 // RPCError is the agent's own JSON-RPC error, for the module to type. Its
 // fields are as the agent sent them and can echo a secret; Error() is safe
@@ -114,6 +107,7 @@ type Conn struct {
 	toSDK  *io.PipeWriter // the agent's lines for rpc
 	grace  time.Duration
 	mcp    []MCPServer
+	gate   PermissionGate
 	http   bool // the agent takes http MCP servers
 	// What the agent takes in a prompt.
 	prompts acp.PromptCapabilities
@@ -136,9 +130,10 @@ type Conn struct {
 	sending chan *pending // the call whose request is written next
 
 	mu        sync.Mutex
-	reason    error               // the first one wins
-	asked     map[string]*pending // by idKey, until call returns
-	turns     map[string]*turn    // by session id, while its Prompt runs
+	reason    error                  // the first one wins
+	asked     map[string]*pending    // by idKey, until call returns
+	turns     map[string]*turn       // by session id, while its Prompt runs
+	open      map[string]*permission // the agent's requests by requestKey, until the answer is written; nil for other methods
 	maxUnread int
 
 	ignored atomic.Int64
@@ -173,12 +168,14 @@ func newConn(s Spec) *Conn {
 		after:       time.After,
 		grace:       s.Grace,
 		mcp:         s.MCPServers,
+		gate:        s.Gate,
 		sending:     make(chan *pending, 1),
 		asked:       map[string]*pending{},
 		ending:      make(chan struct{}),
 		kill:        make(chan struct{}),
 		done:        make(chan struct{}),
 		turns:       map[string]*turn{},
+		open:        map[string]*permission{},
 		maxUnread:   defaultMaxUnread,
 		signalGroup: func(pid int) { _ = syscall.Kill(-pid, syscall.SIGKILL) }, // ESRCH: nobody left
 	}
@@ -468,6 +465,7 @@ func (c *Conn) answered(m message) {
 		if p.turn != nil {
 			p.turn.open = false
 			p.turn.late = p.turn.ctx.Err() != nil
+			p.turn.settle()
 		}
 	}
 }
@@ -487,6 +485,12 @@ func (c *Conn) forward(m message, line []byte) bool {
 		return true
 	case m.ID == nil && m.Method != "$/cancel_request":
 		return true // a notification nobody handles
+	case m.ID != nil:
+		var err error
+		if line, err = c.admit(m, line); err != nil {
+			c.stop(err)
+			return false
+		}
 	}
 	_, err := c.toSDK.Write(line)
 	return err == nil
@@ -512,7 +516,12 @@ type agentStdin struct{ c *Conn }
 
 func (w agentStdin) Write(p []byte) (int, error) {
 	var call *pending
-	if m := (message{}); json.Unmarshal(p, &m) == nil && m.Method != "" && m.ID != nil {
+	line := p
+	switch m := (message{}); {
+	case json.Unmarshal(p, &m) != nil || m.ID == nil:
+	case m.Method == "":
+		line = w.c.answering(m, p)
+	default:
 		// A request: only call sends those, and it has left itself here.
 		call = <-w.c.sending
 		w.c.mu.Lock()
@@ -522,39 +531,27 @@ func (w agentStdin) Write(p []byte) (int, error) {
 		}
 		w.c.mu.Unlock()
 	}
-	n, err := w.c.stdin.Write(p)
+	_, err := w.c.stdin.Write(line)
 	if err != nil {
 		w.c.leaving()
 	}
 	if call != nil && call.written != nil {
 		close(call.written)
 	}
-	return n, err
+	return len(p), err
 }
 
 // handle answers the agent. File system and terminal requests were declined
 // at the handshake and are refused here with everything else unknown.
-func (c *Conn) handle(_ context.Context, method string, params json.RawMessage) (any, *acp.RequestError) {
-	switch method {
-	case acp.ClientMethodSessionRequestPermission:
-		var req acp.RequestPermissionRequest
-		if err := json.Unmarshal(params, &req); err != nil {
-			return nil, acp.NewInvalidParams(nil)
+func (c *Conn) handle(ctx context.Context, method string, params json.RawMessage) (any, *acp.RequestError) {
+	if method == acp.ClientMethodSessionRequestPermission {
+		var key string
+		if err := json.Unmarshal(params, &key); err != nil { // admit wrote it
+			return nil, acp.NewInternalError(nil)
 		}
-		return acp.RequestPermissionResponse{Outcome: rejection(req.Options)}, nil
+		return acp.RequestPermissionResponse{Outcome: c.permission(ctx, key)}, nil
 	}
 	return nil, acp.NewMethodNotFound(method)
-}
-
-// rejection refuses this one call. reject_always would leave a standing rule
-// nobody asked for, so without reject_once the request is cancelled.
-func rejection(options []acp.PermissionOption) acp.RequestPermissionOutcome {
-	for _, o := range options {
-		if o.Kind == acp.PermissionOptionKindRejectOnce {
-			return acp.NewRequestPermissionOutcomeSelected(o.OptionId)
-		}
-	}
-	return acp.NewRequestPermissionOutcomeCancelled()
 }
 
 // call sends one request and returns the raw result, ctx's error, the

@@ -424,7 +424,7 @@ func TestACPKitConsumerStopsReading(t *testing.T) {
 			t.Fatal(err)
 		}
 		wantChunks(t, got, "other")
-		for range burst {
+		for range burst + 3 { // the call: its boundary, start and end
 			<-out
 		}
 		if e := <-end; e.err != nil {
