@@ -20,6 +20,7 @@ import (
 	"watchtower/internal/codex"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
+	"watchtower/internal/orchestrator"
 	"watchtower/internal/providers/transport"
 	"watchtower/internal/tools"
 	"watchtower/internal/watchmangoal"
@@ -44,10 +45,18 @@ func insertGoalTarget(t *testing.T, d *db.DB) int64 {
 	return id
 }
 
-// TestWatchmanChat_MountsOnlyItsThreeTools: the real registry behind the real
-// server (with the server's own tools, get_action and the dependent reads)
-// lists the three names and refuses any other by name.
-func TestWatchmanChat_MountsOnlyItsThreeTools(t *testing.T) {
+// goalSessionTools are the session tools the Watchman goal chat shares with
+// the console (spec 2026-12-13-watchman-chat-session-control §3.1).
+var goalSessionTools = []string{"message_session", "stop_session", "restart_session", "start_project_session", "answer_ask"}
+
+// TestAgent04_WatchmanChatMountsExactlyTheSpecSet: the real registry behind
+// the real server (with the server's own tools, get_action and the dependent
+// reads) lists the goal chat's spec set (§3.1: its three cards, its session
+// reads and writes) and refuses any other by name. Since ask #2543 the three
+// watchman_* tools are no longer AlwaysAsk (trust decides, as for the session
+// tools) and stay NoRetry; every write, theirs included, passes only a
+// turn's gate. close_session is in the row and on no other surface.
+func TestAgent04_WatchmanChatMountsExactlyTheSpecSet(t *testing.T) {
 	resetMCPFlags(t)
 	resetMCPChatBindingFlags(t)
 	database := openMCPTestDB(t)
@@ -58,20 +67,31 @@ func TestWatchmanChat_MountsOnlyItsThreeTools(t *testing.T) {
 	opts, err := mcpModeOptions(cfg, database, "t1", nil)
 	require.NoError(t, err)
 	names, session := localToolNames(t, database, opts)
-	want := map[string]bool{}
-	for _, tool := range watchmangoal.ChatTools(nil) {
-		want[tool.Name] = true
-		assert.True(t, tool.AlwaysAsk && tool.NoRetry, tool.Name)
+	cards := map[string]bool{}
+	for _, tool := range watchmangoal.ChatTools(watchmangoal.ChatDeps{}) {
+		cards[tool.Name] = true
+	}
+	require.Len(t, cards, 3)
+	want := maps.Clone(cards)
+	want["get_agent_session"] = true
+	for _, name := range append(goalSessionTools, "close_session") {
+		want[name] = true
 	}
 	assert.Equal(t, want, names)
-	var row []string
-	for name := range want {
-		row = append(row, name)
-	}
-	assert.ElementsMatch(t, row, tools.NarrowSurfaceTools(tools.SurfaceWatchman))
+	assert.Equal(t, []string{
+		"watchman_goal_set", "watchman_instruction_set", "watchman_agent_line",
+		"get_agent_session", "message_session", "stop_session", "restart_session", "start_project_session",
+		"answer_ask", "close_session",
+	}, tools.NarrowSurfaceTools(tools.SurfaceWatchman))
 
 	// Every other registered tool, named through the server or the registry.
 	reg := buildToolRegistry(cfg, database)
+	for name := range cards {
+		tool, ok := reg.Get(name)
+		require.True(t, ok, name)
+		assert.False(t, tool.AlwaysAsk, "%s acts without a card (ask #2543)", name)
+		assert.True(t, tool.NoRetry, "%s never runs twice", name)
+	}
 	b := tools.Binding{Surface: tools.SurfaceWatchman, ConversationID: mcpFlagConversation, ContextType: mcpFlagContextType, ContextID: mcpFlagContextID}
 	for _, tool := range reg.All() {
 		if want[tool.Name] {
@@ -84,17 +104,28 @@ func TestWatchmanChat_MountsOnlyItsThreeTools(t *testing.T) {
 		}
 		assert.ErrorContains(t, err, "is not available on the watchman surface", tool.Name)
 	}
+	// Every write needs the turn's gate, the three watchman_* tools included:
+	// with none the turn only reads, and a stale phone turn only reads too.
+	stale := b
+	stale.TurnGate = orchestrator.WatchmanTurnGate(orchestrator.ParseAccess(orchestrator.OriginStale, ""))
+	for _, name := range append(append(slices.Sorted(maps.Keys(cards)), goalSessionTools...), "close_session") {
+		_, err = reg.Propose(context.Background(), name, json.RawMessage(`{"session_id":1}`), b)
+		assert.ErrorContains(t, err, "only reads", name)
+		_, err = reg.Propose(context.Background(), name, json.RawMessage(`{"session_id":1}`), stale)
+		assert.ErrorContains(t, err, "only reads", name)
+	}
 	_, _, err = session.Call(context.Background(), "get_action", map[string]any{"id": 1})
 	require.ErrorContains(t, err, "unknown tool")
 	var rows int
 	require.NoError(t, database.QueryRow(`SELECT COUNT(*) FROM agent_actions`).Scan(&rows))
 	assert.Zero(t, rows)
-	// No other surface has the three.
+	// No other surface has the three cards or close_session.
 	for _, surface := range append(tools.AllChatSurfaces(), tools.WorkbenchSurface, tools.AutomationSurface, tools.InboxSurface, "reaction") {
 		got := surfaceToolNames(reg, surface)
-		for name := range want {
+		for name := range cards {
 			assert.False(t, got[name], "%s on %s", name, surface)
 		}
+		assert.False(t, got["close_session"], "close_session on %s", surface)
 	}
 }
 

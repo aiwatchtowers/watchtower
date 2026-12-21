@@ -390,8 +390,16 @@ func ideaRating(ctx context.Context, c *tower.Ctx, req api.IdeaRatingRequest) (a
 	})
 }
 
+// ideaCreate saves a manual idea. A host without the always-on hub's
+// writer lease (Ctx.Holds, asked inside the write) must not pick the
+// idea's id itself: it queues an owner action for the holder
+// (internal/aoh/actions) and answers its number instead.
 func ideaCreate(ctx context.Context, c *tower.Ctx, req api.IdeaCreateRequest) (api.CreatedResult, error) {
 	return writeScreen(ctx, c, func(tx *sql.Tx) (api.CreatedResult, error) {
+		if !c.Holds() {
+			n, err := db.SubmitIdeaCreateTx(tx, req.Kind, req.Title, req.Essence)
+			return api.CreatedResult{PendingAction: n}, err
+		}
 		id, err := c.DB.CreateManualIdeaTx(tx, req.Kind, req.Title, req.Essence, c.Now())
 		return api.CreatedResult{ID: id}, err
 	})
@@ -460,8 +468,15 @@ func decisionsSeenAll(ctx context.Context, c *tower.Ctx, _ api.DecisionsSeenAllR
 	})
 }
 
+// ideaFromChat saves a chat message to knowledge; without the writer
+// lease it queues an owner action, as ideaCreate (no Undo stamp then: the
+// idea is not here yet).
 func ideaFromChat(ctx context.Context, c *tower.Ctx, req api.IdeaFromChatRequest) (api.CreatedResult, error) {
 	return writeScreen(ctx, c, func(tx *sql.Tx) (api.CreatedResult, error) {
+		if !c.Holds() {
+			n, err := db.SubmitChatIdeaTx(tx, req.Kind, req.Body, req.ConversationID, req.MessageID)
+			return api.CreatedResult{PendingAction: n}, err
+		}
 		id, err := db.CreateIdeaFromChatTx(tx, req.Kind, req.Body, req.ConversationID, req.MessageID)
 		if err != nil {
 			return api.CreatedResult{}, err

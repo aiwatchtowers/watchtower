@@ -117,7 +117,7 @@ func TestAISession_PromptOptionsClaudeAIByProvider(t *testing.T) {
 	assert.Equal(t, bare.prompt.Reason, bare.reason)
 
 	// The prompt options carry exactly the resolved section.
-	assert.Equal(t, on.prompt, sessionPromptOptions(cfgFor("claude"), "main", 0, time.Now(), on.prompt).ClaudeAI)
+	assert.Equal(t, on.prompt, sessionPromptOptions(cfgFor("claude"), "main", 0, time.Now(), on.prompt, nil).ClaudeAI)
 }
 
 func TestClaudeSessionOptions_ClaudeAIModeWiring(t *testing.T) {
@@ -142,6 +142,7 @@ func TestClaudeSessionOptions_ClaudeAIModeWiring(t *testing.T) {
 
 	opts := withClaudeAI(claudeSessionOptions(w, ext), w, ext, sink)
 
+	assert.Equal(t, conv.ID, opts.ConversationID, "the browser verbs run as this chat (#3215)")
 	assert.Equal(t, w.claudeAI.mode, opts.ClaudeAI)
 	assert.Equal(t, "ToolSearch,WebSearch,Artifact,Write", opts.Tools, "the chat built-ins off: today's claude.ai set")
 	assert.Equal(t, filepath.Join(filepath.Dir(dbPath), chat.ConnectorsFileName), opts.ConnectorsFile)
@@ -190,6 +191,7 @@ func TestClaudeSessionOptions_ClaudeAIModeWiring(t *testing.T) {
 	assert.Same(t, sink, opts.Gate.Sink)
 	assert.Same(t, w.claudeAI.publish, opts.Gate.Publish, "claude.ai mode's gate, with the built-in branch on")
 	require.NotNil(t, opts.Gate.Builtin)
+	assert.Equal(t, conv.ID, opts.Gate.Builtin.ConversationID, "the gate knows the child carries the chat's id (#3215)")
 	assert.Equal(t, "/ws/chat-work/5", opts.Gate.Builtin.Cwd)
 	assert.Equal(t, "/ws/chat-work/5", opts.Gate.Builtin.OwnWorkDir, "edits in the chat's own folder need no card")
 	assert.Empty(t, opts.Gate.Builtin.WorkbenchFolder)
@@ -206,6 +208,7 @@ func TestClaudeSessionOptions_ClaudeAIModeWiring(t *testing.T) {
 	require.NotNil(t, plain.Gate)
 	assert.NotNil(t, plain.Gate.Policy.Disabled)
 	require.NotNil(t, plain.Gate.Builtin)
+	assert.Equal(t, conv.ID, plain.Gate.Builtin.ConversationID)
 	assert.Equal(t, "/repo/acme", plain.Gate.Builtin.WorkbenchFolder, "a workbench chat's edits get a card")
 	assert.Empty(t, plain.Gate.Builtin.OwnWorkDir)
 	assert.Equal(t, "/repo/acme", plain.Gate.WorkDir)
@@ -296,6 +299,42 @@ func TestAISession_RegistrySinkBindsConversationAndTurn(t *testing.T) {
 	assert.Contains(t, row.Error, "no input")
 }
 
+func TestReasonWithAsker(t *testing.T) {
+	for _, tc := range []struct{ reason, askedBy, want string }{
+		{"Send", "", "Send"},
+		{"", "", ""},
+		{"", "Read the acme notes", "Asked by: Read the acme notes"},
+		{"Send", "Read the acme notes", "Send\nAsked by: Read the acme notes"},
+		{"Send\n", "a helper", "Send\nAsked by: a helper"},
+	} {
+		assert.Equal(t, tc.want, reasonWithAsker(tc.reason, tc.askedBy))
+	}
+}
+
+// Both kinds of row keep who asked in their reason, and in nothing else.
+func TestAISession_RegistrySinkStoresWhoAsked(t *testing.T) {
+	database := db.OpenTestDB(t)
+	reg := tools.New(database)
+	require.NoError(t, reg.Register(tools.NewClaudeAIConnectorCall()))
+	require.NoError(t, reg.Register(tools.NewBuiltinToolCall()))
+	sink := newRegistrySink(reg, database, &db.ChatConversation{ID: 3}, io.Discard)
+	ctx := context.Background()
+	conn, err := sink.ProposeConnectorCall(ctx, chat.ConnectorCall{TurnID: "t", Server: "claude.ai Gmail",
+		Tool: "mcp__claude_ai_Gmail__send", Reason: "Send", AskedBy: "Read the acme notes", Input: json.RawMessage(`{}`)})
+	require.NoError(t, err)
+	builtin, err := sink.ProposeBuiltinCall(ctx, chat.BuiltinCall{TurnID: "t", Tool: "Bash",
+		Reason: "runs a command", AskedBy: "Read the acme notes", Input: json.RawMessage(`{"command":"ls"}`)})
+	require.NoError(t, err)
+	for id, want := range map[int64]string{
+		conn: "Send\nAsked by: Read the acme notes", builtin: "runs a command\nAsked by: Read the acme notes",
+	} {
+		row, err := database.GetAgentAction(id)
+		require.NoError(t, err)
+		assert.Equal(t, want, row.Reason)
+		assert.Equal(t, 1, strings.Count(row.ArgsJSON, "acme"))
+	}
+}
+
 // ExpireOrphans fails this conversation's open rows whatever their age and
 // another conversation's only past 20 minutes.
 func TestAISession_RegistrySinkExpireOrphans(t *testing.T) {
@@ -344,6 +383,13 @@ type aiSessionRun struct {
 // with claude as the fake CLI at claudePath.
 func startAISession(t *testing.T, claudePath, surface string) *aiSessionRun {
 	t.Helper()
+	return startAISessionOn(t, claudePath, surface, "")
+}
+
+// startAISessionOn is startAISession for a conversation with a context type
+// ("" = none).
+func startAISessionOn(t *testing.T, claudePath, surface, contextType string) *aiSessionRun {
+	t.Helper()
 	cleanup := setupWatchTestEnv(t)
 	t.Cleanup(cleanup)
 	resetAISessionFlags(t)
@@ -359,7 +405,8 @@ func startAISession(t *testing.T, claudePath, surface string) *aiSessionRun {
 		dbPath: filepath.Join(os.Getenv("HOME"), ".local", "share", "watchtower", "test-ws", "watchtower.db")}
 	database, err := db.Open(r.dbPath)
 	require.NoError(t, err)
-	res, err := database.Exec(`INSERT INTO chat_conversations (title, created_at, updated_at) VALUES ('', 1, 1)`)
+	res, err := database.Exec(`INSERT INTO chat_conversations (title, context_type, context_id, created_at, updated_at)
+		VALUES ('', NULLIF(?1, ''), IIF(?1 = '', NULL, '7'), 1, 1)`, contextType)
 	require.NoError(t, err)
 	r.convID, err = res.LastInsertId()
 	require.NoError(t, err)

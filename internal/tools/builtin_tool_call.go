@@ -116,7 +116,7 @@ func (r *Registry) ApproveSeenAlways(ctx context.Context, id int64, patch json.R
 		if err != nil {
 			return false, err
 		}
-		landed, rErr, err := r.db.ApproveAgentActionWithRule(row.ID, row.ArgsJSON, string(args), rules, RuleOutcomeJSON)
+		landed, rErr, err := r.wdb().ApproveAgentActionWithRule(row.ID, row.ArgsJSON, string(args), rules, RuleOutcomeJSON)
 		ruleErr = rErr
 		return landed, err
 	})

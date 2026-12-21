@@ -28,7 +28,8 @@ struct MainChatComposer: View {
             onAttachFiles: { chatVM.attachFiles($0) },
             onPasteData: { await chatVM.attachPasted($0, name: $1) },
             onSend: { Task { await chatVM.sendDraft() } },
-            attachmentError: chatVM.errorMessage
+            onEscape: { chatVM.closeHelperOrSteps() },
+            attachmentError: chatVM.shellError
         )
         .macComposerStyle()
         .onChange(of: chatVM.composer.draft) { old, new in

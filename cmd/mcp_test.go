@@ -54,14 +54,15 @@ func resetMCPFlags(t *testing.T) {
 	t.Helper()
 	chat, project, chatProject, agent := mcpFlagChat, mcpFlagWorkbench, mcpFlagChatProject, mcpFlagAgent
 	surface, run, runTools, ready := mcpFlagSurface, mcpFlagAutomationRun, mcpFlagAutomationTools, mcpFlagAutomationReadyFile
-	chatWorkbench := mcpFlagChatWorkbench
+	chatWorkbench, chatBrowser := mcpFlagChatWorkbench, mcpFlagChatBrowser
 	t.Cleanup(func() {
 		mcpFlagChat, mcpFlagWorkbench, mcpFlagChatProject, mcpFlagAgent = chat, project, chatProject, agent
 		mcpFlagSurface, mcpFlagAutomationRun, mcpFlagAutomationTools, mcpFlagAutomationReadyFile = surface, run, runTools, ready
-		mcpFlagChatWorkbench = chatWorkbench
+		mcpFlagChatWorkbench, mcpFlagChatBrowser = chatWorkbench, chatBrowser
 	})
 	mcpFlagChat, mcpFlagWorkbench, mcpFlagChatProject, mcpFlagAgent, mcpFlagChatWorkbench = false, 0, 0, "", 0
 	mcpFlagSurface, mcpFlagAutomationRun, mcpFlagAutomationTools, mcpFlagAutomationReadyFile = "main", 0, nil, ""
+	mcpFlagChatBrowser = false
 }
 
 func openMCPTestDB(t *testing.T) *db.DB {
@@ -327,7 +328,7 @@ func TestMCP_SurfaceFlagRejectsUnknown(t *testing.T) {
 	for _, surface := range []string{"x", "automation_edit", "nope", "tuning", "tuning_chat"} {
 		mcpFlagSurface = surface
 		_, err := mcpModeOptions(&config.Config{ActiveWorkspace: "test-ws"}, database, "t1", nil)
-		require.ErrorContains(t, err, "--surface must be one of main, target, automation_editor, inbox_tuning, watchman, orchestrator (or automation for an automation run's agent)", surface)
+		require.ErrorContains(t, err, "--surface must be one of main, target, automation_editor, inbox_tuning, watchman (or automation for an automation run's agent)", surface)
 	}
 }
 
@@ -344,9 +345,6 @@ func TestMCPChatOptions_NoChatSurfaceBindsDirectApply(t *testing.T) {
 		}
 		if surface == tools.SurfaceWatchman {
 			mcpFlagConversation, mcpFlagContextType = 7, db.WatchmanGoalContextType
-		}
-		if surface == tools.SurfaceOrchestrator {
-			mcpFlagConversation, mcpFlagContextType = 7, db.OrchestratorContextType
 		}
 		b, err := mcpChatBinding("t1", nil)
 		require.NoError(t, err, surface)
@@ -677,8 +675,8 @@ func TestChatWorkbench_PassedToMCPAndRuntimeB(t *testing.T) {
 // limits, or answer a merge for him (spec 2026-12-08-watchman-settings-design
 // §6): an agent would loosen its own guard. Tools carry no table metadata, so
 // this pins two things: no mounted tool names those tables, and only the owner's
-// paths call their writers. The orchestrator chat's tool (#2731) adds its own
-// file here and must stay off the workbench surface.
+// paths call their writers. The project console's tools went with the console
+// (#3058); its commands.go reads only.
 func TestMCP_NoWatchmanSettingsWrite(t *testing.T) {
 	resetMCPFlags(t)
 	database := openMCPTestDB(t)
@@ -731,10 +729,6 @@ func TestMCP_NoWatchmanSettingsWrite(t *testing.T) {
 		"../internal/db/watchman_project_settings.go":  true,
 		"../internal/hub/actions/handlers/watchman.go": true, // the owner's iPhone hands over, behind the permissions grant (ask #2337)
 		"../internal/hub/slices/sources/registry.go":   true, // reads only: the change map (ask #2343)
-		"../internal/orchestrator/commands.go":         true, // reads only: the change tables (ask #2357)
-		"../internal/orchestrator/tools_handover.go":   true, // the chat's hand_over, after D22 found the choices saved; only in an owner's turn
-		"../internal/orchestrator/tools_setup.go":      true, // the chat's setting and limit edits: toward less control only on the owner's Confirm
-		"../internal/orchestrator/undo.go":             true, // the undo of the chat's own edit, compare-and-set; a loosening one on the owner's Confirm
 		"../internal/watchmanact/owner_limits.go":      true,
 		"../internal/watchmanact/settings_commands.go": true, // tower, behind the permissions grant
 		"../internal/watchmangoal/handover.go":         true, // the hand-over sheet's merge and review choices, only those the project lacks

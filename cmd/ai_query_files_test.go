@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -12,6 +13,8 @@ import (
 
 	"watchtower/internal/ai"
 	"watchtower/internal/chat"
+	"watchtower/internal/db"
+	"watchtower/internal/inboxtune"
 )
 
 // onePixelPNG is a valid 1×1 PNG.
@@ -118,19 +121,18 @@ func TestHandTurnFiles_NoFilesLeavesTheProviderAlone(t *testing.T) {
 }
 
 // TestAIQuery_AttachmentFlagNeedsAPersistedTurn: --attachment rides only a
-// persisted turn, never the project console's, and its argv carries ids only
-// (CHAT-04).
+// persisted turn, a Watchman goal's, and its argv carries ids only
+// (CHAT-04). The project console is gone (#3058).
 func TestAIQuery_AttachmentFlagNeedsAPersistedTurn(t *testing.T) {
 	cases := []struct {
 		argv []string
 		want string
 	}{
 		{[]string{"--attachment", "7"}, "--attachment needs --persist"},
-		{[]string{"--persist", "--events", "v2", "--conversation", "3", "--turn", "t1", "--compose", "orchestrator", "--attachment", "7"}, "takes no files"},
 		{[]string{"--persist", "--events", "v2", "--conversation", "3", "--turn", "t1", "--compose", "watchman_goal", "--attachment", "7", "--attachment", "8"}, ""},
 	}
 	for _, c := range cases {
-		t.Run(c.want, func(t *testing.T) {
+		t.Run(c.want+strings.Join(c.argv, " "), func(t *testing.T) {
 			resetAIQueryFlags(t)
 			require.NoError(t, aiQueryCmd.ParseFlags(c.argv))
 			err := checkQueryPersist()
@@ -148,6 +150,20 @@ func TestAIQuery_AttachmentFlagNeedsAPersistedTurn(t *testing.T) {
 // takes row ids only (CHAT-04: a file's name, path or bytes never ride
 // argv); a name or a path is refused by the flag parser itself.
 func TestChat04_AIQueryAttachmentArgvCarriesIdsOnly(t *testing.T) {
+	// The argv check holds whatever --compose names, the retired console's
+	// (#3058, refused later as gone) included; subtests run first:
+	// resetAIQueryFlags resets in its cleanup, after the subtests.
+	t.Run("console", func(t *testing.T) {
+		resetAIQueryFlags(t)
+		require.NoError(t, aiQueryCmd.ParseFlags([]string{"--persist", "--events", "v2", "--conversation", "3", "--turn", "t1",
+			"--compose", "orchestrator", "--attachment", "4", "--attachment", "5"}))
+		require.NoError(t, checkQueryPersist())
+		assert.Equal(t, []int64{4, 5}, aiFlagAttachments)
+	})
+	t.Run("console name", func(t *testing.T) {
+		resetAIQueryFlags(t)
+		assert.Error(t, aiQueryCmd.ParseFlags([]string{"--compose", "orchestrator", "--attachment", "shot.png"}))
+	})
 	resetAIQueryFlags(t)
 	assert.Equal(t, "int64Slice", aiQueryCmd.Flags().Lookup("attachment").Value.Type())
 	require.NoError(t, aiQueryCmd.ParseFlags([]string{"--attachment", "4", "--attachment", "5"}))
@@ -156,4 +172,71 @@ func TestChat04_AIQueryAttachmentArgvCarriesIdsOnly(t *testing.T) {
 		resetAIQueryFlags(t)
 		assert.Error(t, aiQueryCmd.ParseFlags([]string{"--attachment", bad}), bad)
 	}
+}
+
+// TestQueryInput_EmptyPromptNeedsFiles: an empty prompt is refused as
+// before unless the query persists a Watchman message that sends files
+// (#3014 B2), or is a persisted Retry of a chat that takes files (its
+// rerun message's files are checked in the start transaction).
+func TestQueryInput_EmptyPromptNeedsFiles(t *testing.T) {
+	t.Cleanup(func() {
+		aiFlagPromptStdin, aiFlagPersist, aiFlagAttachments, aiFlagCompose = false, false, nil, ""
+		aiQueryOwnerText, aiQueryRetryWithoutText = nil, false
+	})
+	files := `{"prompt":"","owner_text":""}`
+	retry := `{"prompt":""}`
+
+	_, _, err := queryInput(nil, strings.NewReader(""))
+	assert.ErrorContains(t, err, "a prompt is required", "no prompt and no --prompt-stdin")
+
+	aiFlagPromptStdin = true
+	for name, set := range map[string]func(){
+		"no --persist": func() {
+			aiFlagPersist, aiFlagAttachments, aiFlagCompose = false, []int64{7}, db.WatchmanGoalContextType
+		},
+		"no --attachment":          func() { aiFlagPersist, aiFlagAttachments, aiFlagCompose = true, nil, db.WatchmanGoalContextType },
+		"retry of a fileless chat": func() { aiFlagPersist, aiFlagAttachments, aiFlagCompose = true, nil, inboxtune.ContextType },
+		"retry outside compose":    func() { aiFlagPersist, aiFlagAttachments, aiFlagCompose = true, nil, "" },
+		"owner text with files": func() {
+			aiFlagPersist, aiFlagAttachments, aiFlagCompose = true, []int64{7}, db.WatchmanGoalContextType
+		},
+	} {
+		set()
+		in := files
+		switch {
+		case strings.HasPrefix(name, "retry"):
+			in = retry
+		case name == "owner text with files":
+			// The owner wrote text: an empty prompt lost it on the way.
+			in = `{"prompt":"","owner_text":"look at this"}`
+		}
+		_, _, err := queryInput(nil, strings.NewReader(in))
+		assert.ErrorContains(t, err, "the query has no prompt", name)
+	}
+
+	aiFlagPersist, aiFlagAttachments, aiFlagCompose = true, []int64{7}, db.WatchmanGoalContextType
+	prompt, _, err := queryInput(nil, strings.NewReader(files))
+	require.NoError(t, err, "files only")
+	assert.Empty(t, prompt)
+	require.NotNil(t, aiQueryOwnerText)
+	assert.Empty(t, *aiQueryOwnerText)
+	assert.False(t, aiQueryRetryWithoutText, "a new message is no Retry")
+	_, _, err = queryInput(nil, strings.NewReader(`{"prompt":"","owner_text":" \n "}`))
+	require.NoError(t, err, "files only, the owner's text blank")
+	_, _, err = queryInput(nil, strings.NewReader(retry))
+	assert.Error(t, err, "a Retry sends no new files")
+
+	aiFlagAttachments, aiFlagCompose = nil, db.WatchmanGoalContextType
+	_, _, err = queryInput(nil, strings.NewReader(retry))
+	require.NoError(t, err, "a Retry of the goal chat with no text")
+	assert.True(t, aiQueryRetryWithoutText)
+	_, _, err = queryInput(nil, strings.NewReader(`{"prompt":"hi"}`))
+	require.NoError(t, err)
+	assert.False(t, aiQueryRetryWithoutText, "a Retry with text")
+
+	// The project console was removed (#3058): its chat takes no files, so
+	// a Retry with no text is a lost prompt there.
+	aiFlagCompose = db.OrchestratorContextType
+	_, _, err = queryInput(nil, strings.NewReader(retry))
+	assert.ErrorContains(t, err, "the query has no prompt")
 }

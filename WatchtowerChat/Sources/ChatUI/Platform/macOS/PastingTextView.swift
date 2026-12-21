@@ -14,6 +14,21 @@ import WatchtowerChatText
 public final class PastingTextView: NSTextView {
     var onPasteData: ((Data, String) async -> Bool)?
     var onAttachFiles: (([URL]) -> Void)?
+    /// False while the field is disabled (the chat under an open helper): it takes no keyboard and lets go of it.
+    var takesKeyboard = true {
+        didSet { if !takesKeyboard, oldValue { letGoOfKeyboard() } }
+    }
+    override public var acceptsFirstResponder: Bool { takesKeyboard && super.acceptsFirstResponder }
+    /// `makeFirstResponder` asks this, not `acceptsFirstResponder`.
+    override public func becomeFirstResponder() -> Bool { takesKeyboard && super.becomeFirstResponder() }
+
+    /// Next run-loop turn: the change comes in a view update.
+    private func letGoOfKeyboard() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !self.takesKeyboard, self.window?.firstResponder === self else { return }
+            self.window?.makeFirstResponder(nil)
+        }
+    }
     /// Keeps a pasted image or long text and returns its token; nil → no inline tokens.
     /// Set on every SwiftUI update: only turning inline pastes on or off restyles.
     var onInlinePaste: ((InlinePaste) async -> String?)? {

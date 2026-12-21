@@ -55,7 +55,7 @@ var workbenchWatchmanGuardCmd = &cobra.Command{
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		agent, err := hookAgentFor(cmd, workbenchWatchmanGuardFlagAgent)
 		if err != nil {
-			fmt.Fprintf(cmd.ErrOrStderr(), "watchtower: watchman guard skipped: %v\n", err)
+			fmt.Fprintf(cmd.ErrOrStderr(), "watchtower: watchman guard skipped: %s\n", hookErrorText(err))
 			return nil
 		}
 		runWatchmanGuard(cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr(), agent, defaultWatchmanGuardDeps())
@@ -236,10 +236,10 @@ func runWatchmanGuard(stdin io.Reader, stdout, stderr io.Writer, agent agentkind
 	}
 	dir := in.Cwd
 	if read.err != nil {
-		fmt.Fprintf(stderr, "watchtower: watchman guard: %v; the arm sidecar decides\n", read.err)
+		fmt.Fprintf(stderr, "watchtower: watchman guard: %s; the arm sidecar decides\n", hookErrorText(read.err))
 		sc, err := deps.sidecar()
 		if err != nil { // a sidecar that is there but cannot be read: armed, unreadable
-			fmt.Fprintf(stderr, "watchtower: watchman guard: %v\n", err)
+			fmt.Fprintf(stderr, "watchtower: watchman guard: %s\n", hookErrorText(err))
 			g.armed, unreadable = true, true
 		} else {
 			g.armed = slices.Contains(sc.Sessions, rowID) || sc.TargetsArmed

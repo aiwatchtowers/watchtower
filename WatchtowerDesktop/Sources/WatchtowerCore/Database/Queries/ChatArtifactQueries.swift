@@ -4,9 +4,32 @@ import WatchtowerChatText
 
 package enum ChatArtifactQueries {
 
+    /// The key's versions on the visible branch, oldest first; the last is the current one. Versions of a regenerated
+    /// or edited-away answer are left out; a missing or foreign leaf leaves every message visible. The rule is Go's
+    /// `db.CurrentChatArtifact` (shared cases: `internal/db/testdata/current_artifacts_cases.json`).
     package static func versions(_ db: Database, conversationID: Int64, key: String) throws -> [ChatArtifact] {
         try ChatArtifact.fetchAll(db, sql: """
-            SELECT * FROM chat_artifacts WHERE conversation_id = ? AND artifact_key = ? ORDER BY version
+            WITH RECURSIVE active_path(id, parent_id) AS (
+                SELECT m.id, m.parent_id FROM chat_messages m
+                JOIN chat_conversations c ON c.id = m.conversation_id AND c.active_leaf_message_id = m.id AND c.id = ?
+                UNION ALL
+                SELECT p.id, p.parent_id FROM chat_messages p JOIN active_path a ON p.id = a.parent_id AND p.id < a.id
+            )
+            SELECT a.* FROM chat_artifacts a
+            JOIN chat_conversations c ON c.id = a.conversation_id
+            WHERE a.conversation_id = ? AND a.artifact_key = ?
+              AND (c.active_leaf_message_id IS NULL
+                   OR NOT EXISTS (SELECT 1 FROM chat_messages leaf
+                                  WHERE leaf.id = c.active_leaf_message_id AND leaf.conversation_id = c.id)
+                   OR a.message_id IN (SELECT id FROM active_path))
+            ORDER BY a.version
+            """, arguments: [conversationID, conversationID, key])
+    }
+
+    /// The key's highest version on any branch, `nil` when it has none: the next one written is the number after it.
+    package static func highestVersion(_ db: Database, conversationID: Int64, key: String) throws -> Int? {
+        try Int.fetchOne(db, sql: """
+            SELECT MAX(version) FROM chat_artifacts WHERE conversation_id = ? AND artifact_key = ?
             """, arguments: [conversationID, key])
     }
 

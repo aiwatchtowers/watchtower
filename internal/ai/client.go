@@ -266,7 +266,10 @@ func (c *Client) SetMaxTurns(n int) { c.maxTurns = n }
 // so a leading `cd` and the programs after it run as the Bash gate read them,
 // and GIT_OPTIONAL_LOCKS=0 (git never refreshes .git/index).
 func (c *Client) childEnviron() []string {
-	base := os.Environ()
+	// The stored API key (`aoh llm set-key`) rides only the inherited
+	// environment; a replaced one (a probe, agent()'s allowlist) stays
+	// exactly as its caller built it.
+	base := append(os.Environ(), providers.ChildAPIKeyEnv("claude")...)
 	if c.childEnvSet {
 		base = make([]string, 0, len(c.childEnv)+2)
 		for _, e := range c.childEnv {
@@ -622,6 +625,22 @@ func (t *turnEnd) result(event streamEvent) *streamEvent {
 	return &event
 }
 
+// outputEnded says whether readErr ends the output normally: EOF, or the
+// close the drain bound's cut caused (closedByCut).
+func (t *turnEnd) outputEnded(ctx context.Context, readErr error, last *streamEvent) bool {
+	return errors.Is(readErr, io.EOF) || t.closedByCut(ctx, readErr, last)
+}
+
+// closedByCut says whether readErr only marks the end of a run the drain
+// bound cut after last, its result. Once WaitDelay passes after the cut,
+// os/exec closes the output pipe under the read (os.ErrClosed) when its
+// copy of stderr is still pending, e.g. a descendant holds it; that close
+// races the group's SIGKILL, which would end the output with EOF. Any
+// other read error, and a run its caller cancelled (ctx), still fails.
+func (t *turnEnd) closedByCut(ctx context.Context, readErr error, last *streamEvent) bool {
+	return last != nil && t.cut.Load() && ctx.Err() == nil && errors.Is(readErr, os.ErrClosed)
+}
+
 // stop disarms the drain bound when the run is over.
 func (t *turnEnd) stop() {
 	if t.drain != nil {
@@ -907,6 +926,11 @@ func externalToolToken(server, tool string) string {
 
 var nonToolNameChars = regexp.MustCompile(`[^A-Za-z0-9_-]`)
 
+// toolTimeout is how long Claude Code lets one call of the watchtower server
+// run. browser_request holds a chat's card open for chat.GateApprovalTimeout,
+// so it must be the longer one (cmd's TestChatMCPConfig_OutlivesTheOwnersCard).
+const toolTimeout = 20 * time.Minute
+
 // ChatMCPConfig renders the chat's mcp-config JSON: the watchtower server
 // (this binary as `mcp --db-path <db>` plus mcpArgs) and every external
 // server. Shared by the one-shot client and the warm `ai session` backend.
@@ -921,6 +945,7 @@ func chatMCPConfig(dbPath string, mcpArgs []string, env map[string]string, ext [
 	watchtower := map[string]any{
 		"command": watchtowerBinary(),
 		"args":    args,
+		"timeout": toolTimeout.Milliseconds(),
 	}
 	if len(env) > 0 {
 		watchtower["env"] = env
@@ -1157,7 +1182,7 @@ func (c *Client) Query(ctx context.Context, systemPrompt, userMessage, _ string)
 				fail(errOversizedProtocolLine)
 				return
 			}
-			if errors.Is(readErr, io.EOF) {
+			if end.outputEnded(ctx, readErr, lastResult) {
 				break
 			}
 			if readErr != nil {

@@ -82,6 +82,10 @@ final class GoldenRoundTripTests: XCTestCase {
         try assertRoundTrip(ChatReviewerThreadRequest.self, golden: "ChatReviewerThreadRequest")
     }
 
+    func testChatSelectBranchRequestRoundTrip() throws {
+        try assertRoundTrip(ChatSelectBranchRequest.self, golden: "ChatSelectBranchRequest")
+    }
+
     func testChatSetModelRequestRoundTrip() throws {
         try assertRoundTrip(ChatSetModelRequest.self, golden: "ChatSetModelRequest")
     }
@@ -164,46 +168,6 @@ final class GoldenRoundTripTests: XCTestCase {
 
     func testMeetingsDeleteResponseRoundTrip() throws {
         try assertRoundTrip(MeetingsDeleteResponse.self, golden: "MeetingsDeleteResponse")
-    }
-
-    func testOrchestratorClearRequestRoundTrip() throws {
-        try assertRoundTrip(OrchestratorClearRequest.self, golden: "OrchestratorClearRequest")
-    }
-
-    func testOrchestratorConfirmRequestRoundTrip() throws {
-        try assertRoundTrip(OrchestratorConfirmRequest.self, golden: "OrchestratorConfirmRequest")
-    }
-
-    func testOrchestratorFeedRoundTrip() throws {
-        try assertRoundTrip(OrchestratorFeed.self, golden: "OrchestratorFeed")
-    }
-
-    func testOrchestratorFeedRequestRoundTrip() throws {
-        try assertRoundTrip(OrchestratorFeedRequest.self, golden: "OrchestratorFeedRequest")
-    }
-
-    func testOrchestratorNowRefreshRequestRoundTrip() throws {
-        try assertRoundTrip(OrchestratorNowRefreshRequest.self, golden: "OrchestratorNowRefreshRequest")
-    }
-
-    func testOrchestratorNowRefreshResultRoundTrip() throws {
-        try assertRoundTrip(OrchestratorNowRefreshResult.self, golden: "OrchestratorNowRefreshResult")
-    }
-
-    func testOrchestratorSetupRoundTrip() throws {
-        try assertRoundTrip(OrchestratorSetup.self, golden: "OrchestratorSetup")
-    }
-
-    func testOrchestratorSetupRequestRoundTrip() throws {
-        try assertRoundTrip(OrchestratorSetupRequest.self, golden: "OrchestratorSetupRequest")
-    }
-
-    func testOrchestratorUndoRequestRoundTrip() throws {
-        try assertRoundTrip(OrchestratorUndoRequest.self, golden: "OrchestratorUndoRequest")
-    }
-
-    func testOrchestratorUndoResultRoundTrip() throws {
-        try assertRoundTrip(OrchestratorUndoResult.self, golden: "OrchestratorUndoResult")
     }
 
     func testOutputMarkRequestRoundTrip() throws {

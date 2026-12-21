@@ -36,6 +36,7 @@ enum HubSwitcherText {
     /// 40 min ago", "offline" (never a heartbeat), "Removed this phone".
     static func status(_ item: HubListItem, now: Date) -> String {
         if item.removedByMac { return "Removed this phone" }
+        if item.workspaceRole == .removedFromWorkspace { return TowerText.aohRemoved }
         if item.online { return "online" }
         guard let heartbeat = item.lastHeartbeat else { return "offline" }
         return "asleep · \(LastSeen.phrase(heartbeat, now: now))"
@@ -84,19 +85,25 @@ struct HubSwitcherRowModel: Equatable, Identifiable {
     let lines: [String]
     let isActive: Bool
     let isEnabled: Bool
+    /// No dot for a hub that left the workspace.
+    let showsDot: Bool
+    /// The always-on host's icon (a hub of the workspace that is not its tower).
+    let isHost: Bool
 
     init(_ item: HubListItem, now: Date) {
         id = item.id
         name = item.name
         status = HubSwitcherText.status(item, now: now)
-        dotTone = item.online ? .green : item.lastHeartbeat == nil || item.removedByMac ? .secondary : .gray
+        dotTone = item.online ? .green : item.lastHeartbeat == nil || !item.showsDot ? .secondary : .gray
         flavor = item.flavor
         waiting = item.openAsks > 0 && item.asksCount ? HubSwitcherText.waiting(item.openAsks) : nil
-        lines = [item.transportLine, item.termLine, item.problem].compactMap(\.self)
+        lines = [item.workspaceLine, item.transportLine, item.termLine, item.problem].compactMap(\.self)
         isActive = item.isActive
         // A hub whose data could not be opened never goes on screen: Forget
         // it in Settings → Macs.
-        isEnabled = !item.unopened
+        isEnabled = !item.unopened && item.workspaceRole != .removedFromWorkspace
+        showsDot = item.showsDot
+        isHost = item.workspaceRole != .none
     }
 
     var toneUses: [ToneUse] {

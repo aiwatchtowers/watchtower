@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -766,6 +767,103 @@ func TestGate_LateInterruptPrecedesNextTurn(t *testing.T) {
 		interrupt, next := strings.Index(stdin, `"subtype":"interrupt"`), strings.Index(stdin, "send again")
 		assert.True(t, interrupt >= 0 && next > interrupt, "the interrupt reaches the child before t2's message")
 		assert.Len(t, fx.controlAnswers(t)["r2"], 1, "t2's call is answered once (rejected), not cut by an interrupt")
+	})
+}
+
+// t1 ends through the deny while its interrupt is stuck on a child that
+// stopped reading. The next turn waits for it at most the grace: the child is
+// killed and the turn runs on a new one, with the history.
+func TestGate_StuckInterruptDoesNotHangNextTurn(t *testing.T) {
+	for name, replay := range map[string]bool{"plain": false, "replay": true} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				fx := gateFake(t, gmailSend("r1", "tu1"))
+				fx.opts.Replay = func(string, []Attachment) (string, error) { return "HISTORY ", nil }
+				b := NewClaudeBackend(fx.opts)
+				b.(*claudeBackend).writeInterrupt = func(p *claudeProc, line []byte) error {
+					<-p.exited // stuck until the child is gone
+					return p.write(line)
+				}
+				h := startSession(t, b, nil)
+				h.next(EventSessionReady)
+				h.send(Command{Type: CommandTurn, TurnID: "t1", Text: "send"})
+				h.next(EventToolWait)
+				h.send(Command{Type: CommandCancel})
+				h.next(EventTurnDone)
+
+				fx.setRequests(t)
+				start := time.Now()
+				h.send(Command{Type: CommandTurn, TurnID: "t2", Text: "send again", Replay: replay})
+				done := h.next(EventTurnDone)
+				assert.Equal(t, "t2", done.TurnID)
+				assert.Equal(t, StatusComplete, done.Status)
+				assert.LessOrEqual(t, time.Since(start), fx.opts.InterruptGrace)
+				require.NoError(t, h.finish())
+
+				stdin := readStdin(t, fx)
+				assert.Equal(t, 1, strings.Count(stdin, "send again"), "only the new child gets the message")
+				assert.Equal(t, 2, strings.Count(stdin, "HISTORY"), "each child got the history with its first message")
+				assert.NotContains(t, stdin, `"subtype":"interrupt"`)
+			})
+		})
+	}
+}
+
+// Once the interrupt is written, its grace timer leaves a later turn's child
+// alone.
+func TestGate_WrittenInterruptSparesNextTurn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		fx := gateFake(t, gmailSend("r1", "tu1"))
+		fx.opts.Replay = func(string, []Attachment) (string, error) { return "HISTORY ", nil }
+		b := NewClaudeBackend(fx.opts).(*claudeBackend)
+		h := startSession(t, b, nil)
+		h.next(EventSessionReady)
+		h.send(Command{Type: CommandTurn, TurnID: "t1", Text: "send"})
+		h.next(EventToolWait)
+		h.send(Command{Type: CommandCancel})
+		h.next(EventTurnDone)
+
+		fx.setRequests(t, gmailSend("r2", "tu2"))
+		h.send(Command{Type: CommandTurn, TurnID: "t2", Text: "again"})
+		wait := h.next(EventToolWait)
+		time.Sleep(2 * fx.opts.InterruptGrace) // t1's timer fires while t2 runs
+		require.True(t, fx.sink.reject(wait.ActionID))
+		assert.Equal(t, StatusComplete, h.next(EventTurnDone).Status)
+		require.NoError(t, h.finish())
+		assert.Equal(t, 1, strings.Count(readStdin(t, fx), "HISTORY"), "one child served both turns")
+	})
+}
+
+// Two Stops behind a stuck write end too, and the wait is over only when the
+// killed child is gone, even when the write got through at the last moment:
+// the next message must not go to a dying child.
+func TestClaudeBackend_StuckInterruptsEndWithTheChild(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		opts, _ := fakeClaude(t, "normal")
+		b := NewClaudeBackend(opts).(*claudeBackend)
+		killed, exited := make(chan struct{}), make(chan struct{})
+		var once sync.Once
+		b.proc = &claudeProc{exited: exited, child: &claudeChild{signal: func(syscall.Signal) {
+			once.Do(func() {
+				close(killed)
+				time.AfterFunc(time.Second, func() { close(exited) })
+			})
+		}}}
+		b.writeInterrupt = func(*claudeProc, []byte) error { <-killed; return nil }
+		b.inFlight = true
+		b.curTurn.Store("t1")
+		require.NoError(t, b.Cancel())
+		require.NoError(t, b.Cancel())
+		b.curTurn.Store("t2")
+
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		require.NoError(t, b.awaitInterrupt(ctx))
+		select {
+		case <-exited:
+		default:
+			t.Error("the next message would go to a dying child")
+		}
 	})
 }
 

@@ -4,19 +4,12 @@ import WatchtowerCore
 /// `watchman settings get --json` replies and database rows of acme-web
 /// (workbench 1), shared by the setup model's tests and the design shots.
 package enum WatchmanSetupFixtures {
-    package static let lastProjectHint = "Pre-filled from your last project. Skip it and the first hand-over asks. "
-        + "Anything else — tell it in the chat below."
-    package static let firstHint = "Skip it and the first hand-over asks. Anything else — tell it in the chat below."
-    package static let armedHint = "Now: Watchman merges everything, as before. Pick another and Save to change it."
-
     /// Watchman approves all three, stored: no review row is asked.
     package static let allWatchman: [WatchmanReviewDoc: WatchmanReviewer] = [.design: .watchman, .spec: .watchman,
                                                                              .plan: .watchman]
     /// The mockup's pick: design and spec are the owner's.
     package static let mockupReviews: [WatchmanReviewDoc: WatchmanReviewer] = [.design: .me, .spec: .me, .plan: .watchman]
     package static let reviewLastHint = "Pre-filled from your last project."
-    package static let reviewArmedHint = "Now: Watchman approves all three, as before."
-    package static let reviewFirstHint = "All three are yours until you change them."
 
     /// `reviews`: the approvers the project stored; any other reads
     /// `watchman` with source `default`, as Go prints it.
@@ -24,13 +17,13 @@ package enum WatchmanSetupFixtures {
         workbench: Int64 = 1,
         autoMerge: String = "all",
         source: String = "default",
-        armed: Bool = false,
         preFill: String = "umbrella",
-        hint: String = lastProjectHint,
         learningLine: String? = nil,
         reviews: [WatchmanReviewDoc: WatchmanReviewer] = allWatchman,
         reviewPreFill: [WatchmanReviewDoc: WatchmanReviewer] = mockupReviews,
-        reviewHint: String? = nil
+        reviewHint: String? = nil,
+        checkinEvery: String = "2h",
+        checkinSource: String = "default"
     ) -> String {
         let learning = learningLine.map { #", "learning_line": "\#($0)""# } ?? ""
         let docs = WatchmanReviewDoc.allCases
@@ -39,26 +32,25 @@ package enum WatchmanSetupFixtures {
         let filled = docs.map { #""\#($0.rawValue)": "\#((reviewPreFill[$0] ?? .me).rawValue)""# }
         let why = reviewHint ?? (reviews.count == docs.count ? "" : reviewLastHint)
         return """
-            {"workbench_id": \(workbench), "auto_merge": "\(autoMerge)",
-             "sources": {"auto_merge": "\(source)", \(sources.joined(separator: ", "))},
-             "last_saved": {"auto_merge": ""}, "armed": \(armed),
-             "pre_fill": {"auto_merge": "\(preFill)", "hint": "\(hint)"},
+            {"workbench_id": \(workbench), "auto_merge": "\(autoMerge)", "checkin_every": "\(checkinEvery)",
+             "sources": {"auto_merge": "\(source)", \(sources.joined(separator: ", ")), "checkin_every": "\(checkinSource)"},
+             "last_saved": {"auto_merge": ""}, "armed": false,
+             "pre_fill": {"auto_merge": "\(preFill)", "hint": ""},
              "reviews": {\(inForce.joined(separator: ", "))},
              "review_pre_fill": {\(filled.joined(separator: ", ")), "hint": "\(why)"}\(learning)}
             """
     }
-
-    /// Sessions were handed over before the settings existed.
-    package static let armed = settings(armed: true, preFill: "all", hint: armedHint)
 
     package static func rows(
         name: String = "acme-web",
         autoMerge: String? = nil,
         goal: String = "",
         limits: [WatchmanProjectLimit] = [limit],
-        reviews: [WatchmanReviewDoc: WatchmanReviewer] = allWatchman
+        reviews: [WatchmanReviewDoc: WatchmanReviewer] = allWatchman,
+        checkinEvery: String? = nil
     ) -> WatchmanProjectRows {
-        WatchmanProjectRows(name: name, autoMerge: autoMerge, goal: goal, limits: limits, reviews: reviews)
+        WatchmanProjectRows(name: name, autoMerge: autoMerge, goal: goal, limits: limits, reviews: reviews,
+                            checkinEvery: checkinEvery)
     }
 
     package static let limit = WatchmanProjectLimit(

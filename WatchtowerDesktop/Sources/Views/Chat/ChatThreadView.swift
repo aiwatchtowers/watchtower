@@ -41,6 +41,7 @@ struct ChatThreadView: View {
         context.notice = chatVM.conversation.notice
         context.messageAccessory = { message in messageAccessory(message) }
         context.footer = unattachedCards
+        context.jumpToEnd = chatVM.feedEndJumps
         return context
     }
 
@@ -64,8 +65,8 @@ struct ChatThreadView: View {
     }
 
     private var partActions: ChatPartActions {
-        ChatPartActions(
-            openURL: open,
+        var actions = ChatPartActions(
+            openURL: appState.openChatLink,
             copy: { text in
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(text, forType: .string)
@@ -78,15 +79,11 @@ struct ChatThreadView: View {
             reviewActions: { id in Task { await chatVM.reviewActions(messageID: id) } },
             approvals: approvals
         )
-    }
-
-    /// A link in an answer: an in-app screen, else the system's handler for the schemes the chat allows.
-    private func open(_ url: URL) {
-        if url.scheme?.lowercased() == NavLink.scheme {
-            appState.openNavLink(url)
-        } else if AllowedURLSchemes.permits(url) {
-            NSWorkspace.shared.open(url)
-        }
+        // The panel follows the draft as it is written, so a card still being written opens it.
+        actions.followsLiveArtifacts = true
+        actions.openArtifactVersion = { chatVM.openArtifact(key: $0, version: $1) }
+        actions.openHelper = { chatVM.openHelper($0) }
+        return actions
     }
 
     private func usePrompt(_ prompt: ChatStarterPrompt) {
@@ -101,7 +98,18 @@ struct ChatThreadView: View {
         return .mac(feed: chatVM.actionFeed, highlighted: { chatVM.reviewedActionIDs.contains($0.id) },
                     reconnectSlack: { id in await appState.reconnectSlack(accountID: id) },
                     reconnectSlackWait: { appState.cardSlackSignInWait(accountID: $0) },
-                    sessionHolds: chatVM.holdsSessionCall)
+                    sessionHolds: chatVM.holdsSessionCall, openBrowserPanel: chatVM.openBrowserPanel(for:))
+    }
+}
+
+extension AppState {
+    /// A link in an answer: an in-app screen, else the system's handler for the schemes the chat allows.
+    func openChatLink(_ url: URL) {
+        if url.scheme?.lowercased() == NavLink.scheme {
+            openNavLink(url)
+        } else if AllowedURLSchemes.permits(url) {
+            NSWorkspace.shared.open(url)
+        }
     }
 }
 

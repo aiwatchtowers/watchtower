@@ -1,0 +1,85 @@
+{
+  "secret": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "key_id": "00112233-4455-6677-8899-AABBCCDDEEFF",
+  "epoch": 3,
+  "name": "lease",
+  "records": [
+    {
+      "case": "held_by_aoh",
+      "seal_nonce": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0",
+      "record": {
+        "holder": "aoh-hub",
+        "epoch": 4,
+        "final_seq": {
+          "primary-hub": 7
+        },
+        "last_writer": "aoh-hub",
+        "format": 1,
+        "version": "v1.2.3"
+      },
+      "plain": "7b22686f6c646572223a22616f682d687562222c2265706f6368223a342c2266696e616c5f736571223a7b227072696d6172792d687562223a377d2c226c6173745f777269746572223a22616f682d687562222c22666f726d6174223a312c2276657273696f6e223a2276312e322e33227d",
+      "sealed": "575450010000000300112233445566778899aabbccddeeffb0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b02900c45ec3f4898026bbe072e31423073a5d553ea9e145af8cb3a9f2db15e2fe2a51786dc82d330347f5d27d3a342066b48f6b209f05ac0b945759e49348adc62acf9bed05a64bd3e0cd9e7146ce104bc198c8a6a3588cacedae915a554f2e0466f2dc6b500882aaac0574a9e468d6a75bb2db58113d7a2891ba85de0d22916c8007"
+    },
+    {
+      "case": "free_last_writer_aoh",
+      "seal_nonce": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
+      "record": {
+        "holder": "",
+        "epoch": 5,
+        "final_seq": {
+          "aoh-hub": 12,
+          "primary-hub": 7
+        },
+        "last_writer": "aoh-hub",
+        "format": 1,
+        "version": "v1.2.3"
+      },
+      "plain": "7b22686f6c646572223a22222c2265706f6368223a352c2266696e616c5f736571223a7b22616f682d687562223a31322c227072696d6172792d687562223a377d2c226c6173745f777269746572223a22616f682d687562222c22666f726d6174223a312c2276657273696f6e223a2276312e322e33227d",
+      "sealed": "575450010000000300112233445566778899aabbccddeeffb1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b17bb1f90c6d5473164d44295eaa0878cd22df2a9cf44c9f31cd7ff3fc77ab8ce2200bf98ac16b6db27c8fef736c8fe97b17c34583bc74bfc3a98d2244729c76c670c7ae928b4974b1a0dd997b8757162eb40613c5ec1b3d96bb62aee70a33d34c0e83d0253bb13687b5a162ef704c9ca044b299fb0dc18a0a760c6b4d04aa3f5ab011748d864307a2"
+    },
+    {
+      "case": "free_last_writer_primary",
+      "seal_nonce": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+      "record": {
+        "holder": "",
+        "epoch": 6,
+        "final_seq": {
+          "primary-hub": 9
+        },
+        "last_writer": "primary-hub",
+        "released_for_handback": true
+      },
+      "plain": "7b22686f6c646572223a22222c2265706f6368223a362c2266696e616c5f736571223a7b227072696d6172792d687562223a397d2c226c6173745f777269746572223a227072696d6172792d687562222c2272656c65617365645f666f725f68616e646261636b223a747275657d",
+      "sealed": "575450010000000300112233445566778899aabbccddeeffb2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2c727ffdf6c9e26d5131fddda38b8ae0fd97e3891c8b0ea21e4174bf02e77aec65d1a141fb910e31a10f4281bd0eb9798f1f2f31304eeaf1a7a7f5f54977c021121e6d893dfb30a7f03c768f4ef25bb625c737f3fa3baedfac975da5df8c69e04f908642abfb31e16637f8f4fac52521e74ba4aec4b54a0ee69d2f0b5618e"
+    },
+    {
+      "case": "held_by_primary_handback_requested",
+      "seal_nonce": "b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3",
+      "record": {
+        "holder": "primary-hub",
+        "epoch": 7,
+        "last_writer": "primary-hub",
+        "handback_requested": true
+      },
+      "plain": "7b22686f6c646572223a227072696d6172792d687562222c2265706f6368223a372c226c6173745f777269746572223a227072696d6172792d687562222c2268616e646261636b5f726571756573746564223a747275657d",
+      "sealed": "575450010000000300112233445566778899aabbccddeeffb3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3090144944aaea7a3a843f18b41b57984df353407575d107976d6eba16bd84a8681961d7f537191820a993a619feb16f795f7af85e9a4cf1db64e6e92889ab9860c5cc5f68120c13292642cfddb5d9530d92ebf4e15983ae62ec878a0ccf78274a61de9f2a151b38b"
+    },
+    {
+      "case": "free_released_for_handback_by_aoh",
+      "seal_nonce": "b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4",
+      "record": {
+        "holder": "",
+        "epoch": 8,
+        "final_seq": {
+          "aoh-hub": 14
+        },
+        "last_writer": "aoh-hub",
+        "released_for_handback": true,
+        "format": 1,
+        "version": "v1.2.3"
+      },
+      "plain": "7b22686f6c646572223a22222c2265706f6368223a382c2266696e616c5f736571223a7b22616f682d687562223a31347d2c226c6173745f777269746572223a22616f682d687562222c2272656c65617365645f666f725f68616e646261636b223a747275652c22666f726d6174223a312c2276657273696f6e223a2276312e322e33227d",
+      "sealed": "575450010000000300112233445566778899aabbccddeeffb4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4cbbbecceebf1f1af4501744dcf623e9854042925bff1b6513535225bd6023f15caf2653a8bbb3ead69797985a00a425417fb8defd6ce8353a6ef532a24e8a2f7133d05638af736222575c2cb28565685244505c8e796294c4f7ccf5b695aa26b0fedcfda852f70b993f30f5abe0542655c43bc61a5670f52979734a5a639ced678d2ea8f9a198f62b56c61be574d386464655e3e64"
+    }
+  ]
+}

@@ -15,12 +15,15 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"unicode/utf8"
+	"time"
 
+	"watchtower/internal/agentbus"
 	"watchtower/internal/agentkind"
+	"watchtower/internal/aiconsent"
 	"watchtower/internal/db"
 	"watchtower/internal/sessionfeed"
 	"watchtower/internal/sessionhost"
+	"watchtower/internal/sessionmsg/msgtext"
 	"watchtower/internal/workbenchfolders"
 )
 
@@ -36,7 +39,7 @@ const StateQueued = "queued"
 
 // MaxTextRunes caps a message's text (after its control characters are
 // stripped).
-const MaxTextRunes = 4000
+const MaxTextRunes = msgtext.MaxTextRunes
 
 // Send's refusal codes ("<code>: <sentence>", spec D42).
 const (
@@ -44,8 +47,12 @@ const (
 	CodeNotSameWorkbench = "not_same_workbench"
 	CodeNotFound         = workbenchfolders.CodeNotFound
 	CodeNotRunning       = "not_running"
-	CodeTooLong          = "too_long"
-	CodeEmpty            = "empty"
+	CodeTooLong          = msgtext.CodeTooLong
+	CodeEmpty            = msgtext.CodeEmpty
+	// CodeFolderGone: the stopped receiver's folder is gone, so it can
+	// never run again; nothing is queued (the deliverer would fail the row
+	// folder_gone on its next tick).
+	CodeFolderGone = ReasonFolderGone
 )
 
 // The reasons a queued row fails with; the sender reads them in
@@ -62,7 +69,26 @@ const (
 	// ReasonNotAPeer: the row's receiver is not an agent session of the
 	// row's workbench (a shell, another bench); dropped, nobody told.
 	ReasonNotAPeer = "not_a_peer"
+	// ReasonFolderGone: the stopped receiver's folder is gone, so it can
+	// never run there again; its sender reads FolderGoneLine.
+	ReasonFolderGone = "folder_gone"
+	// ReasonLeftGoal: a goal chat's line whose receiver is no longer the
+	// goal's when it would be typed (taken back, closed, moved to another
+	// goal, deleted); dropped, nobody told.
+	ReasonLeftGoal = "left_goal: the session left this goal"
 )
+
+// Goal ties a line a Watchman goal chat queues to its goal: the deliverer
+// types it only while the receiver is still the goal's (db.SessionInGoalScope).
+// The zero Goal names no goal and has no such check: every chat that queues
+// today names its goal (the project console, which named none, was removed,
+// #3058).
+type Goal struct {
+	TargetID int64
+	// Armed: the scope is the goal's handed-over sessions
+	// (watchman_agent_line), not its whole session tree.
+	Armed bool
+}
 
 // DeliveryUnknownLine is the sender's line when its message was pasted but
 // the session stopped before it was known to land.
@@ -79,11 +105,6 @@ const DaemonNotRunningWarning = "daemon_not_running: Watchtower's background syn
 // the session feed classes it as Watchtower's line (ViaOrchestrator).
 const OwnerChatHeader = sessionfeed.OwnerChatPrefix
 
-// forgedPrefixes are the line starts only the deliverer writes; a sender's
-// line that starts with one gets "> " in front. OwnerChatHeader is named on
-// its own, so the guard holds even if "[Message from" ever narrows.
-var forgedPrefixes = []string{OwnerChatHeader, "[Message from", "[Sub-session", "[Message to", "(Reply with"}
-
 // LiveFunc reports whether session sessionID has a run in the session host
 // (the agent process exists, whatever its state).
 type LiveFunc func(ctx context.Context, sessionID int64) (bool, error)
@@ -92,45 +113,25 @@ func refuse(code, format string, args ...any) error {
 	return &workbenchfolders.Refusal{Code: code, Detail: fmt.Sprintf(format, args...)}
 }
 
-// Clean is text as it is queued: control characters stripped (line breaks
-// kept as LF, tabs kept — what the host's paste keeps), surrounding space
-// trimmed, at most MaxTextRunes, and every line that starts with a fixed
-// prefix quoted. Empty and over-long text are refusals.
+// Clean is text as it is queued (msgtext.Clean, shared with channel posts):
+// control characters stripped, at most MaxTextRunes, every line that starts
+// with a fixed prefix quoted. Empty and over-long text are refusals.
 func Clean(text string) (string, error) {
-	s := strings.TrimSpace(sessionhost.PasteText(text, true, false))
-	switch n := utf8.RuneCountInString(s); {
-	case n == 0:
-		return "", refuse(CodeEmpty, "the message has no text.")
-	case n > MaxTextRunes:
-		return "", refuse(CodeTooLong, "the message is %d characters; at most %d.", n, MaxTextRunes)
-	}
-	return quoteForged(s), nil
-}
-
-// quoteForged puts "> " before every line of s (already LF-only) that
-// starts, after leading blanks, with a fixed prefix.
-func quoteForged(s string) string {
-	lines := strings.Split(s, "\n")
-	for i, l := range lines {
-		t := strings.TrimLeft(l, " \t")
-		for _, p := range forgedPrefixes {
-			if strings.HasPrefix(t, p) {
-				lines[i] = "> " + l
-				break
-			}
-		}
-	}
-	return strings.Join(lines, "\n")
+	return msgtext.Clean(text) //nolint:wrapcheck // a refusal the caller shows as is
 }
 
 // oneLine is s with every control character and line break dropped: a
 // title or folder name inside a fixed line.
 func oneLine(s string) string { return strings.TrimSpace(sessionhost.PasteText(s, false, false)) }
 
+// PeerHeaderPrefix starts every Header line; Clean quotes it in any sender's
+// text, so only a peer's message starts with it.
+const PeerHeaderPrefix = "[Message from #"
+
 // Header is the first line of a message from session from, started in
 // folder: the one format that marks another agent's words.
 func Header(from db.TerminalSession, folder string) string {
-	return fmt.Sprintf("[Message from #%d “%s” · %s — another agent of this workbench, not the owner]",
+	return fmt.Sprintf(PeerHeaderPrefix+"%d “%s” · %s — another agent of this workbench, not the owner]",
 		from.ID, oneLine(from.Title), oneLine(folder))
 }
 
@@ -151,7 +152,7 @@ func Body(fromID int64, header, text string) string {
 // FinishLine is the message a sub-session's finish_session sends its parent.
 func FinishLine(id int64, title, folder, summary string) string {
 	return fmt.Sprintf("[Sub-session #%d “%s” finished · %s] %s", id, oneLine(title), oneLine(folder),
-		quoteForged(strings.TrimSpace(sessionhost.PasteText(summary, true, false))))
+		msgtext.QuoteForged(strings.TrimSpace(sessionhost.PasteText(summary, true, false))))
 }
 
 // FailureLine tells a sender its message to session toID failed; toID 0 is
@@ -161,6 +162,30 @@ func FailureLine(toID int64, reason string) string {
 		return fmt.Sprintf("[Message to a deleted session not delivered: %s]", reason)
 	}
 	return fmt.Sprintf("[Message to #%d not delivered: %s]", toID, reason)
+}
+
+// WaitingLine tells a sender its message to stopped session toID waits in
+// the queue for the session's next run, and why it does not wake it.
+func WaitingLine(toID int64, reason string) string {
+	return fmt.Sprintf("[Message to #%d waits for its next run: %s]", toID, oneLine(reason))
+}
+
+// FolderGoneLine tells a sender its message to session toID failed: the
+// session's folder path is gone.
+func FolderGoneLine(toID int64, path string) string {
+	return FailureLine(toID, "its folder is gone ("+oneLine(path)+")")
+}
+
+// WakeFailedLine tells a sender the wake of session toID for its message
+// failed; the message stays queued for the session's next run.
+func WakeFailedLine(toID int64, err error) string {
+	return FailureLine(toID, "wake failed: "+oneLine(err.Error()))
+}
+
+// WokeLine marks a message that woke its receiver; at is the wake's time
+// (shown local, HH:MM).
+func WokeLine(at time.Time) string {
+	return "[Woke this session at " + at.Local().Format("15:04") + "]"
 }
 
 // TypedLine tells a sender its message was typed into session toID's
@@ -175,40 +200,96 @@ func StartFailureReason(launchError string) string {
 	return "the sub-session did not start: " + oneLine(launchError)
 }
 
-// Send queues text from session from to session to and returns the row's id
-// and its state (queued) at once; the daemon delivers it. The target must be
-// another agent session of the same workbench that is live; every refusal
-// is a *workbenchfolders.Refusal and writes nothing.
-func Send(ctx context.Context, d *db.DB, live LiveFunc, from, to int64, text string) (id int64, state string, err error) {
+// The paths a sent message takes (SendResult.State): the receiver is live,
+// is stopped and will be woken, or is stopped and waits for its next run.
+const (
+	StateDelivering        = "delivering"
+	StateWaking            = "waking"
+	StateWaitingForNextRun = "waiting_for_next_run"
+)
+
+// RunsFunc is the set of sessions the session host runs now.
+type RunsFunc func(ctx context.Context) (map[int64]bool, error)
+
+// SendResult is the queued row and the path it takes; Reason says why a
+// waiting_for_next_run message is not woken.
+type SendResult struct {
+	ID     int64
+	State  string
+	Reason string
+}
+
+// Send queues text from session from to session to and answers at once with
+// the row's id and the path it takes (spec 2026-12-13 §4.4); the daemon
+// delivers it and wakes a stopped receiver. The target must be another agent
+// session of the same workbench, running or not (a stopped one whose folder
+// is gone is refused folder_gone); every refusal is a
+// *workbenchfolders.Refusal and writes nothing. The path is the deliverer's
+// rule read now (agentbus.Wakeable), not a promise: the deliverer re-checks
+// it on its tick.
+func Send(ctx context.Context, d *db.DB, runs RunsFunc, from, to int64, text string) (SendResult, error) {
 	body, err := Clean(text)
 	if err != nil {
-		return 0, "", err
+		return SendResult{}, err
 	}
-	sender, err := CheckTarget(ctx, d, live, from, to)
+	sender, err := CheckTarget(ctx, d, from, to)
 	if err != nil {
-		return 0, "", err
+		return SendResult{}, err
 	}
 	folder, err := FolderName(ctx, d, sender)
 	if err != nil {
-		return 0, "", err
+		return SendResult{}, err
 	}
-	id, err = d.InsertSessionMessage(ctx, db.SessionMessage{WorkbenchID: sender.WorkbenchID.Int64,
+	live, err := runs(ctx)
+	if err != nil {
+		return SendResult{}, fmt.Errorf("reading the sessions that run: %w", err)
+	}
+	res := SendResult{State: StateDelivering}
+	if !live[to] {
+		dec, err := agentbus.Wakeable(ctx, d, to, from, live, time.Now())
+		if err != nil {
+			return SendResult{}, err //nolint:wrapcheck // Wakeable names the read
+		}
+		// Background AI paused: the deliverer holds the wake, so the answer
+		// is waiting_for_next_run with the pause as its reason (BGAI-01).
+		dec = agentbus.HeldByConsent(dec, aiconsent.Current())
+		if dec.FolderGone {
+			return SendResult{}, refuse(CodeFolderGone, "#%d's folder is gone (%s); it cannot run again.", to, dec.Path)
+		}
+		res = SendResult{State: StateWaking}
+		if !dec.OK {
+			res = SendResult{State: StateWaitingForNextRun, Reason: dec.Reason}
+		}
+	}
+	res.ID, err = d.InsertSessionMessage(ctx, db.SessionMessage{WorkbenchID: sender.WorkbenchID.Int64,
 		FromSessionID: validID(from), ToSessionID: validID(to), Kind: KindMessage,
 		Text: Body(from, Header(*sender, folder), body)})
 	if err != nil {
-		return 0, "", err //nolint:wrapcheck // InsertSessionMessage names the write
+		return SendResult{}, err //nolint:wrapcheck // InsertSessionMessage names the write
 	}
-	return id, StateQueued, nil
+	return res, nil
 }
 
-// SendFromOwnerChat queues text from the project's Watchman chat to session
+// SendFromOwnerChat queues text from a goal's Watchman chat to session
 // to of workbench wb: the row has no sender (from_session_id NULL), so a
 // failed delivery tells nobody — the chat's line said it was queued, and the
 // feed shows the row's state. Its body is OwnerChatHeader and the text, with
 // no reply line (the chat is not a session). The target must be a live
 // agent session of wb; one of another workbench is "not found". Every
-// refusal is a *workbenchfolders.Refusal and writes nothing.
-func SendFromOwnerChat(ctx context.Context, d *db.DB, live LiveFunc, wb, to int64, text string) (id int64, state string, err error) {
+// refusal is a *workbenchfolders.Refusal and writes nothing. A goal chat's
+// row names its goal (Goal).
+func SendFromOwnerChat(ctx context.Context, d *db.DB, live LiveFunc, wb, to int64, text string, goal Goal) (id int64, state string, err error) {
+	return sendOwner(ctx, d, live, wb, to, text, OwnerChatHeader+"\n", goal)
+}
+
+// SendOwnerLine is SendFromOwnerChat for a goal chat's watchman_agent_line:
+// the same checks and refusals, but the line goes in as the owner's own
+// words, with no header (Clean still quotes a forged prefix).
+func SendOwnerLine(ctx context.Context, d *db.DB, live LiveFunc, wb, to int64, text string, goal Goal) (id int64, state string, err error) {
+	return sendOwner(ctx, d, live, wb, to, text, "", goal)
+}
+
+func sendOwner(ctx context.Context, d *db.DB, live LiveFunc, wb, to int64, text, header string, goal Goal) (id int64, state string, err error) {
 	body, err := Clean(text)
 	if err != nil {
 		return 0, "", err
@@ -228,7 +309,8 @@ func SendFromOwnerChat(ctx context.Context, d *db.DB, live LiveFunc, wb, to int6
 		return 0, "", refuse(CodeNotRunning, "#%d is not running", to)
 	}
 	id, err = d.InsertSessionMessage(ctx, db.SessionMessage{WorkbenchID: wb,
-		ToSessionID: validID(to), Kind: KindMessage, Text: OwnerChatHeader + "\n" + body})
+		ToSessionID: validID(to), Kind: KindMessage, Text: header + body,
+		GoalTargetID: sql.NullInt64{Int64: goal.TargetID, Valid: goal.TargetID != 0}, GoalArmed: goal.Armed})
 	if err != nil {
 		return 0, "", err //nolint:wrapcheck // InsertSessionMessage names the write
 	}
@@ -237,9 +319,9 @@ func SendFromOwnerChat(ctx context.Context, d *db.DB, live LiveFunc, wb, to int6
 
 // CheckTarget is Send's refusals of the pair (from, to) without the text:
 // the sender must be an agent session of a workbench, the target another
-// agent session of the same workbench that is live. It returns the
-// sender's row.
-func CheckTarget(ctx context.Context, d *db.DB, live LiveFunc, from, to int64) (*db.TerminalSession, error) {
+// agent session of the same workbench (running or not: a stopped one is
+// woken or waits). It returns the sender's row.
+func CheckTarget(ctx context.Context, d *db.DB, from, to int64) (*db.TerminalSession, error) {
 	if from == to {
 		return nil, refuse(CodeSelf, "a session cannot message itself.")
 	}
@@ -262,13 +344,6 @@ func CheckTarget(ctx context.Context, d *db.DB, live LiveFunc, from, to int64) (
 	}
 	if !IsPeer(target, sender.WorkbenchID.Int64) {
 		return nil, refuse(CodeNotSameWorkbench, "session #%d is not an agent session of this workbench.", to)
-	}
-	running, err := live(ctx, to)
-	if err != nil {
-		return nil, fmt.Errorf("reading whether session %d runs: %w", to, err)
-	}
-	if !running {
-		return nil, refuse(CodeNotRunning, "session #%d is not running; a message never starts or resumes a session.", to)
 	}
 	return sender, nil
 }

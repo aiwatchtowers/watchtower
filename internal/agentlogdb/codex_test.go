@@ -55,20 +55,22 @@ func TestMigration00003_UpgradeKeepsRowsAndCascade(t *testing.T) {
 	}
 	raw, err := db.OpenSidecar(path, v2)
 	require.NoError(t, err)
-	old := &DB{raw}
-	pid := int64(7)
-	_, err = old.ApplyAgentLogBatch(AgentLogBatch{
-		File: AgentLogFile{Path: "/t/s1.jsonl", Agent: "claude", ReadOffset: 10, ParserVersion: 4}, ExpectOffset: -1,
-		Sessions: []AgentLogSession{{SessionUUID: "s1", Agent: "claude", ProjectID: &pid, FolderPath: "/w", HomeCWD: "/w",
-			SourcePath: "/t/s1.jsonl", StartedAt: "2026-11-01T10:00:00Z", EndedAt: "2026-11-01T10:01:00Z", Model: "m"}},
-		Events: []AgentLogEvent{{SessionUUID: "s1", Key: "m1:r1", Kind: "api_call", TS: "2026-11-01T10:00:30Z",
-			OutputTokens: 5, SrcPath: "/t/s1.jsonl"}},
-		ContextParts: []AgentContextPart{{SessionUUID: "s1", Part: "system", Bytes: 100}},
-		SkillListing: []AgentSkillListed{{SessionUUID: "s1", Skill: "x", Bytes: 10}},
-		Subagents:    []AgentSubagent{{SessionUUID: "s1", AgentID: "a1", AgentType: "general-purpose", Depth: 1}},
-	})
-	require.NoError(t, err)
-	require.NoError(t, old.Close())
+	// The v2 rows go in as plain SQL: ApplyAgentLogBatch writes the columns
+	// of the current schema, which a version-2 file does not have yet.
+	for _, q := range []string{
+		`INSERT INTO agent_log_files (path, agent, read_offset, parser_version) VALUES ('/t/s1.jsonl', 'claude', 10, 4)`,
+		`INSERT INTO agent_log_sessions (session_uuid, agent, project_id, folder_path, home_cwd, source_path, started_at, ended_at, model)
+			VALUES ('s1', 'claude', 7, '/w', '/w', '/t/s1.jsonl', '2026-11-01T10:00:00Z', '2026-11-01T10:01:00Z', 'm')`,
+		`INSERT INTO agent_log_events (session_uuid, key, kind, ts, output_tokens, src_path, src_offset)
+			VALUES ('s1', 'm1:r1', 'api_call', '2026-11-01T10:00:30Z', 5, '/t/s1.jsonl', 0)`,
+		`INSERT INTO agent_log_context_parts (session_uuid, part, bytes) VALUES ('s1', 'system', 100)`,
+		`INSERT INTO agent_log_skill_listing (session_uuid, skill, bytes) VALUES ('s1', 'x', 10)`,
+		`INSERT INTO agent_log_subagents (session_uuid, agent_id, agent_type, depth) VALUES ('s1', 'a1', 'general-purpose', 1)`,
+	} {
+		_, err = raw.Exec(q)
+		require.NoError(t, err, q)
+	}
+	require.NoError(t, raw.Close())
 
 	d, err := Open(path)
 	require.NoError(t, err)
@@ -129,4 +131,45 @@ func TestMigration00003_UpgradeKeepsRowsAndCascade(t *testing.T) {
 	for _, table := range children {
 		assert.Zero(t, count(table), "%s cascades from the rebuilt sessions table", table)
 	}
+}
+
+// Migration 00004 on a populated version-3 file: the event keeps its fields
+// and reads as no thinking kept and no inserts.
+func TestMigration00004_OldRowsReadAsUnmeasured(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "agentlog.db")
+	v3 := fstest.MapFS{}
+	for _, name := range []string{"00001_init.sql", "00002_v2_facts.sql", "00003_codex_agent.sql"} {
+		b, err := migrationsFS.ReadFile("migrations/" + name)
+		require.NoError(t, err)
+		v3[name] = &fstest.MapFile{Data: b}
+	}
+	raw, err := db.OpenSidecar(path, v3)
+	require.NoError(t, err)
+	for _, q := range []string{
+		`INSERT INTO agent_log_sessions (session_uuid, agent, folder_path, home_cwd, source_path, started_at, ended_at)
+			VALUES ('s1', 'claude', '/w', '/w', '/t/s1.jsonl', '2026-11-01T10:00:00Z', '2026-11-01T10:01:00Z')`,
+		`INSERT INTO agent_log_events (session_uuid, key, kind, ts, output_tokens, thinking_tokens, src_path, src_offset)
+			VALUES ('s1', 'm1:r1', 'api_call', '2026-11-01T10:00:30Z', 5, 2, '/t/s1.jsonl', 0)`,
+		`INSERT INTO agent_log_files (path, agent, size, mtime, read_offset, parser_version, scanned_at)
+			VALUES ('/t/s1.jsonl', 'claude', 10, 'm', 10, 4, '2026-11-01T10:02:00Z')`,
+	} {
+		_, err = raw.Exec(q)
+		require.NoError(t, err, q)
+	}
+	require.NoError(t, raw.Close())
+
+	d, err := Open(path)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = d.Close() })
+	evs, err := d.AgentReportEvents([]string{"s1"})
+	require.NoError(t, err)
+	require.Len(t, evs, 1)
+	assert.Equal(t, int64(5), evs[0].OutputTokens)
+	assert.Equal(t, int64(2), evs[0].ThinkingTokens)
+	assert.False(t, evs[0].ThinkingKept)
+	assert.Nil(t, evs[0].Inserts)
+	f, err := d.GetAgentLogFile("/t/s1.jsonl")
+	require.NoError(t, err)
+	assert.Equal(t, int64(10), f.ReadOffset)
+	assert.Empty(t, f.Carry, "an old file row carries nothing")
 }

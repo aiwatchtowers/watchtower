@@ -164,12 +164,6 @@ func NewServer(database *db.DB, opts ...ServerOption) *Server {
 	return srv
 }
 
-// ServeStdio runs the server over stdio until the context is cancelled or the
-// client disconnects.
-func (srv *Server) ServeStdio(ctx context.Context) error {
-	return srv.s.Run(ctx, &mcpsdk.StdioTransport{})
-}
-
 // jsonResult marshals v to indented JSON and returns it as text content.
 // A marshal failure is a tool-level error result.
 func jsonResult(v any) *mcpsdk.CallToolResult {

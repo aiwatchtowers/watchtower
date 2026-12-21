@@ -119,6 +119,12 @@ struct InboxRootScreen: View {
         VStack(alignment: .leading, spacing: 0) {
             // A press's partial success ("Allowed once — the rule was not saved", #2595).
             InboxNoticeLine(center: center).padding(.horizontal, Spacing.large)
+            if let line = inputs.workspaceLine {
+                Text(line)
+                    .font(TypeScale.meta)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, Spacing.large)
+            }
             if case let .macAway(_, asOf) = state {
                 // The cards stay as of the hub's last publish (mockup §6 Mac away).
                 Text(InboxPhoneText.asOf(LastSeen.phrase(asOf, now: inputs.now)))

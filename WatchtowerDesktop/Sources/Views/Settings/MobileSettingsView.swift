@@ -13,9 +13,11 @@ struct MobileSettingsTab: View {
     @State private var showsDiagnostics = false
 
     var body: some View {
+        @Bindable var appState = appState
         Group {
             if let model {
-                MobileSettingsView(model: model, openDiagnostics: openDiagnostics)
+                MobileSettingsView(model: model, openDiagnostics: openDiagnostics,
+                                   scrollAnchor: $appState.settingsAnchor)
             } else {
                 Color.clear
             }
@@ -55,32 +57,70 @@ struct MobileSettingsView: View {
     typealias Copy = MobileSettingsModel
     let model: MobileSettingsModel
     var openDiagnostics: () -> Void = {}
+    /// The section an in-app link asked for (`AppState.settingsAnchor`, the
+    /// Inbox card link to `.alwaysOnHost`): scrolled to once the hub's state
+    /// is read, then cleared. The Always-on host section (Task 29) carries
+    /// `.id(SettingsAnchor.alwaysOnHost)`; while it is not drawn (not built
+    /// yet, no host linked, a hand-over running) the scroll finds nothing and
+    /// the tab stays at its top.
+    var scrollAnchor: Binding<SettingsAnchor?> = .constant(nil)
     /// Where the Settings window is; the reads repeat only while it is on
     /// screen, and an open pairing outlives a covered window.
     @State private var presence = WindowPresence.onScreen
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: Spacing.large) {
-                content
-                if let notice = model.notice {
-                    Text(notice)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: Spacing.large) {
+                    content
+                    if let notice = model.notice {
+                        Text(notice)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
+                .padding(.horizontal, Spacing.large)
+                .padding(.vertical, Spacing.medium)
+                .frame(maxWidth: .infinity, alignment: .topLeading)
             }
-            .padding(.horizontal, Spacing.large)
-            .padding(.vertical, Spacing.medium)
-            .frame(maxWidth: .infinity, alignment: .topLeading)
+            .onChange(of: scrollAnchor.wrappedValue, initial: true) { scrollToAnchor(proxy) }
+            .onChange(of: model.state) { scrollToAnchor(proxy) }
+            .onChange(of: model.alwaysOnHost?.state) { scrollToAnchor(proxy) }
+            .onChange(of: model.alwaysOnHost?.hasRead) { scrollToAnchor(proxy) }
         }
         .background(WindowVisibilityReader(presence: $presence))
         .task(id: presence) { await model.windowVisibility(presence) }
-        .onDisappear { model.disappeared() }
+        .onDisappear {
+            model.disappeared()
+            model.alwaysOnHost?.disappeared()
+        }
         .sheet(item: Binding(get: { model.pairing }, set: { if $0 == nil { model.pairingDismissed() } })) { sheet in
             MobilePairingSheet(model: sheet, settings: model) { model.pairingDismissed() }
                 .task { await sheet.start() }
         }
         .modifier(MobileSettingsDialogs(model: model))
+    }
+
+    /// Scrolls to this tab's anchor once the state is read (the sections
+    /// are drawn from it), then clears it. Another tab's anchor is left alone.
+    private func scrollToAnchor(_ proxy: ScrollViewProxy) {
+        guard let anchor = scrollAnchor.wrappedValue, anchor == .alwaysOnHost,
+              model.state != .loading,
+              // The section reads after the hub: wait for its first read
+              // (a section that stays hidden clears the anchor too).
+              model.alwaysOnHost.map({ $0.hasRead && $0.state != .loading }) ?? true else { return }
+        scrollAnchor.wrappedValue = nil
+        // After this update lays out the sections.
+        Task { @MainActor in withAnimation { proxy.scrollTo(anchor, anchor: .top) } }
+    }
+
+    /// The Always-on host section (AOH Task 29); with Mobile sync off it
+    /// draws only a linked host (D1).
+    @ViewBuilder
+    private var alwaysOnHost: some View {
+        if let host = model.alwaysOnHost {
+            AlwaysOnHostSection(model: host).id(SettingsAnchor.alwaysOnHost)
+        }
     }
 
     @ViewBuilder
@@ -107,14 +147,17 @@ struct MobileSettingsView: View {
             )
         case .off(let reason):
             MobileOffSection(model: model, copy: Copy.offCopy(reason))
+            alwaysOnHost
             MobileRecordingsSection(model: model)
         case .noPhones:
             MobileHubSection(model: model, openDiagnostics: openDiagnostics)
             MobilePhonesSection(model: model, rows: [])
+            alwaysOnHost
             MobileRecordingsSection(model: model)
         case .phones(let rows):
             MobileHubSection(model: model, openDiagnostics: openDiagnostics)
             MobilePhonesSection(model: model, rows: rows)
+            alwaysOnHost
             MobileRecordingsSection(model: model)
         }
     }

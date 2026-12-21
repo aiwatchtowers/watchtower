@@ -55,6 +55,16 @@ message Request {
     SubmitTransaction submit_transaction = 19;
     GetAccountState get_account_state = 20;
     VouchHub vouch_hub = 21;
+    // peer/<workspace_link_id> zones (see "Peer zones" in proto/README.md).
+    CreatePeerZone create_peer_zone = 22;
+    InvitePeerHost invite_peer_host = 23;
+    JoinPeerZone join_peer_zone = 24;
+    RemovePeerHost remove_peer_host = 25;
+    DemotePeerHost demote_peer_host = 26;
+    AddPeerReader add_peer_reader = 27;
+    RemovePeerReader remove_peer_reader = 28;
+    DeletePeerZone delete_peer_zone = 29;
+    DeleteByTag delete_by_tag = 30;
   }
 }
 
@@ -74,7 +84,12 @@ message Response {
     Error error = 12;
     DeleteResult delete = 13;
     AccountState account_state = 14;
+    PeerInvite peer_invite = 15;
+    DeleteByTagResult delete_by_tag = 17;
   }
+  // The relay's clock when it answered, Unix ms; set on every answer, errors included. Clients
+  // measure their skew against it (a record's age is relay_now_ms - server_saved_at_ms).
+  int64 relay_now_ms = 16;
 }
 
 // Ok is the result of operations that return no data.
@@ -89,6 +104,9 @@ message Record {
   // An attachment belongs to exactly one live record; to move it, upload again.
   string attachment_id = 6;
   bool deleted = 7;
+  // The relay's clock when the record was last written, Unix ms; set by the relay, ignored on input.
+  // Unlike client_modified_at_ms it does not depend on the writer's clock.
+  int64 server_saved_at_ms = 8;
 }
 
 // Save writes items independently. After an error response the batch may be partially written: the
@@ -108,8 +126,8 @@ message SaveItem {
 
 message SaveResult {
   // Stored records with server-assigned record_seq, in request order. They carry metadata only
-  // (zone, name, client_modified_at_ms, record_seq, attachment_id, deleted): envelope is always
-  // empty, the client already has the bytes it sent.
+  // (zone, name, client_modified_at_ms, record_seq, attachment_id, deleted, server_saved_at_ms):
+  // envelope is always empty, the client already has the bytes it sent.
   repeated Record saved = 1;
   // Items whose precondition failed; the other items of the batch were still written.
   repeated SaveConflict conflicts = 2;
@@ -179,7 +197,7 @@ message ZoneChanged {
   // (a record-less catch-up). A device can skip its own writes by comparing it with its id.
   string writer = 4;
   // The records of the writes up to seq, oldest first, when they fit the frame budget: the sum over
-  // the records of envelope + name + zone + attachment id bytes + 32 is at most 256 KiB. A larger
+  // the records of envelope + name + zone + attachment id bytes + 40 is at most 256 KiB. A larger
   // save comes as several events, split by record. Empty when they do not fit, for a deletion, or
   // over a phone's traffic budget. The records are contiguous and the last one is at seq: a client
   // whose cursor is seq minus their count applies them without a `changes` read; any other client
@@ -196,6 +214,9 @@ enum ControlKind {
   CONTROL_KIND_SESSION_EXPIRED = 5;
   // To a hub: a phone put it into a slot (detail: the phone's device id). Best effort, not retried.
   CONTROL_KIND_SLOT_ADDED = 6;
+  // To a hub: the last final APNs outcome of a phone's alert pushes changed (detail: the phone's
+  // device id); re-read get_account_state. Best effort.
+  CONTROL_KIND_PUSH_HEALTH_CHANGED = 7;
 }
 
 message Control {
@@ -454,4 +475,92 @@ message SlotHolder {
   string phone_device_id = 1;
   // The phone's account is active or in grace: the Mac may write for it.
   bool paying = 2;
+  // The last final APNs outcome of an alert push to the phone: "" when APNs accepted it (or none is
+  // known), otherwise APNs' reason (at most 64 characters), or "status_<code>" when its answer had
+  // none.
+  string push_failure = 3;
+  // Since when: the time APNs first gave the current push_failure (repeats of it keep it), Unix ms;
+  // 0 when none is known.
+  int64 push_failure_at = 4;
+}
+
+// ---- Peer zones ----
+//
+// peer/<workspace_link_id>: the hubs of one workspace are host members (save, delete, read), phones
+// and demoted hubs are readers (read only). The hub that creates the zone is its creator for good:
+// only it invites and removes host members, demotes a host member to a reader and deletes the zone.
+// Any host member adds and removes phone readers. Every op answers FORBIDDEN to a caller the rules
+// do not allow, and to anyone once the zone is deleted.
+
+// create_peer_zone (hub): creates the zone with the caller as its creator and first host member.
+// Idempotent for the creator; FORBIDDEN when another hub created it or it was deleted.
+message CreatePeerZone {
+  string zone = 1;
+}
+
+// invite_peer_host (creator): a one-time token another hub presents to join_peer_zone within 15 min.
+message InvitePeerHost {
+  string zone = 1;
+}
+
+message PeerInvite {
+  string token = 1;
+  int64 expires_at_ms = 2;
+}
+
+// join_peer_zone (hub): the caller becomes a host member; the token is consumed. FORBIDDEN for a
+// used, expired or unknown token.
+message JoinPeerZone {
+  string zone = 1;
+  string token = 2;
+}
+
+// remove_peer_host (creator): the hub is no longer a member (host member or demoted reader). The
+// creator cannot remove itself (delete the zone instead). Ok when it is not a member.
+message RemovePeerHost {
+  string zone = 1;
+  string hub_device_id = 2;
+}
+
+// demote_peer_host (creator): the host member becomes a reader: its saves and deletes are refused,
+// it still reads. Ok when it already is a reader; NOT_FOUND when it is no member.
+message DemotePeerHost {
+  string zone = 1;
+  string hub_device_id = 2;
+}
+
+// add_peer_reader (host member): a registered phone becomes a reader. Ok when it already is one.
+message AddPeerReader {
+  string zone = 1;
+  string phone_device_id = 2;
+}
+
+// remove_peer_reader (host member): the phone is no longer a reader; its next read is FORBIDDEN and
+// it gets no further ZoneChanged. Ok when it is not a member.
+message RemovePeerReader {
+  string zone = 1;
+  string phone_device_id = 2;
+}
+
+// delete_peer_zone (creator): every member loses access at once and the zone's records are dropped;
+// the zone name can never be created again. Idempotent for the creator.
+message DeletePeerZone {
+  string zone = 1;
+}
+
+// delete_by_tag (host member of a peer zone): every live record whose name ends in "/" + tag becomes
+// a tombstone, whoever wrote it, but the link's own (lease, config, applied/..., kb/...); members see
+// the deletions as after delete. The tag is non-empty, at most 256 bytes and holds no "/" or control
+// character (UNSPECIFIED otherwise); the match is exact, case-sensitive and byte-wise ("x" does not
+// match ".../xy"). Batches of 1000 commit one by one: a call cut off part way is sent again and
+// removes the rest. Readers and outsiders get FORBIDDEN; a hub not paying ENTITLEMENT_INACTIVE, one
+// not vouched HUB_NOT_VOUCHED.
+message DeleteByTag {
+  string zone = 1;
+  string tag = 2;
+}
+
+// The answer to delete_by_tag: how many live records became tombstones.
+message DeleteByTagResult {
+  uint32 removed = 1;
 }

@@ -382,7 +382,7 @@ func (s *Server) hello(c *conn) bool {
 		_ = WriteFrame(c.nc, Error, encode(ErrorMsg{Message: msg}))
 		return false
 	}
-	ok := HelloMsg{Version: ProtocolVersion, Pid: os.Getpid(), Features: []string{FeaturePromptState}}
+	ok := HelloMsg{Version: ProtocolVersion, Pid: os.Getpid(), Features: []string{FeaturePromptState, FeatureRowGuard}}
 	return WriteFrame(c.nc, HelloOK, encode(ok)) == nil
 }
 
@@ -410,6 +410,15 @@ func (s *Server) launch(c *conn, bound *session, p []byte) *session {
 		s.mu.Unlock()
 		closeStore()
 		c.sendError(fmt.Sprintf("launch: session row %d run %q already exists", req.Row, req.Run))
+		return nil
+	}
+	if live := s.liveRunLocked(req.Row, req.Scope); live != "" {
+		s.mu.Unlock()
+		closeStore()
+		c.send(Error, encode(ErrorMsg{
+			Message: fmt.Sprintf("launch: session row %d already running run %q", req.Row, live),
+			Code:    ErrorRowRunning, Run: live,
+		}))
 		return nil
 	}
 	launch := s.launches[req.Row] + 1
@@ -469,6 +478,27 @@ func (s *Server) launch(c *conn, bound *session, p []byte) *session {
 		return nil
 	}
 	return sess
+}
+
+// liveRunLocked is the run of row in scope whose process has not exited
+// (neither reaped nor its exit recorded), "" for none. One live run per
+// session row: every launch path — the Desktop's click and Restart (which
+// stops the old run and waits for its exit first), the daemon's wake, a new
+// session's first launch — ends in launch, which refuses a second. Called
+// with s.mu held.
+func (s *Server) liveRunLocked(row int64, scope string) string {
+	for k, sess := range s.sessions {
+		if k.row != row || sess.scope != scope {
+			continue
+		}
+		sess.mu.Lock()
+		live := !sess.exited && !sess.reaped
+		sess.mu.Unlock()
+		if live {
+			return k.run
+		}
+	}
+	return ""
 }
 
 // openCodexWatch opens the store of a launch whose Watch names a

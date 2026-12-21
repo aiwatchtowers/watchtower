@@ -21,8 +21,8 @@ const buildMarker = "workspace-state.json"
 func trashIn(t *testing.T, dir string) []string {
 	t.Helper()
 	var out []string
-	for _, k := range buildKinds {
-		m, err := filepath.Glob(filepath.Join(dir, k.name+trashInfix+"*"))
+	for _, k := range cacheKinds {
+		m, err := filepath.Glob(filepath.Join(dir, k.Name+trashInfix+"*"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -345,7 +345,7 @@ func TestRemoveBuildDir_UniqueTrashAndMarker(t *testing.T) {
 	writeFile(t, filepath.Join(lookalike, "precious"), "x\n")
 	old := filepath.Join(dir, ".build.removing-by-watchtower")
 	writeFile(t, filepath.Join(old, "precious"), "x\n")
-	if err := removeBuildDir(build, buildKinds[0], os.RemoveAll); err != nil {
+	if err := removeBuildDir(build, cacheKinds[0], os.RemoveAll); err != nil {
 		t.Fatal(err)
 	}
 	if exists(build) {
@@ -368,7 +368,7 @@ func TestFindBuildDirs_MarkedTrashOnly(t *testing.T) {
 	dir := t.TempDir()
 	marked := markedTrash(t, filepath.Join(dir, "DerivedData"+trashInfix+"1"))
 	writeFile(t, filepath.Join(dir, "DerivedData"+trashInfix+"2", "x"), "y\n")
-	found, err := findBuildDirs(context.Background(), dir, time.Minute)
+	found, err := findBuildDirs(context.Background(), CacheSet{}, dir, time.Minute)
 	if err != nil || len(found) != 1 || found[0].path != marked || !found[0].trash {
 		t.Fatalf("found %+v, err %v", found, err)
 	}
@@ -385,7 +385,7 @@ func TestFindBuildDirs_OverTheBudgetFails(t *testing.T) {
 		}
 	}
 	swiftBuild(t, filepath.Join(dir, ".build"))
-	if found, err := findBuildDirs(context.Background(), dir, -time.Second); err == nil {
+	if found, err := findBuildDirs(context.Background(), CacheSet{}, dir, -time.Second); err == nil {
 		t.Fatalf("found %v without an error", found)
 	}
 }
@@ -608,10 +608,10 @@ func TestHoldsGitfile_FailsClosed(t *testing.T) {
 	for i := range nestedClockEvery + 1 {
 		writeFile(t, filepath.Join(dir, "d"+strconv.Itoa(i)), "x")
 	}
-	if _, err := holdsForeignGit(context.Background(), foundBuild{path: dir, kind: buildKinds[0]}, -time.Second); err == nil {
+	if _, err := holdsForeignGit(context.Background(), foundBuild{path: dir, kind: cacheKinds[0]}, -time.Second); err == nil {
 		t.Fatal("no error over budget")
 	}
-	if holds, err := holdsForeignGit(context.Background(), foundBuild{path: dir, kind: buildKinds[0]}, time.Minute); holds != "" || err != nil {
+	if holds, err := holdsForeignGit(context.Background(), foundBuild{path: dir, kind: cacheKinds[0]}, time.Minute); holds != "" || err != nil {
 		t.Fatalf("holds %v, err %v", holds, err)
 	}
 }
@@ -686,7 +686,7 @@ func TestFinishTrash_InterruptedDeleteIsFinishedLater(t *testing.T) {
 	dir := t.TempDir()
 	build := swiftBuild(t, filepath.Join(dir, ".build"))
 	interrupted := errors.New("interrupted")
-	err := removeBuildDir(build, buildKinds[0], func(p string) error {
+	err := removeBuildDir(build, cacheKinds[0], func(p string) error {
 		_ = os.Remove(filepath.Join(p, buildMarker)) // part of it went
 		return interrupted
 	})
@@ -697,11 +697,11 @@ func TestFinishTrash_InterruptedDeleteIsFinishedLater(t *testing.T) {
 	if len(trash) != 1 || !exists(filepath.Join(trash[0], trashMarker)) {
 		t.Fatalf("trash %v, marker missing", trash)
 	}
-	found, err := findBuildDirs(context.Background(), dir, time.Minute)
+	found, err := findBuildDirs(context.Background(), CacheSet{}, dir, time.Minute)
 	if err != nil || len(found) != 1 || !found[0].trash || found[0].path != trash[0] {
 		t.Fatalf("found %+v, err %v", found, err)
 	}
-	if err := finishTrash(found[0].path, found[0].kind.name, os.RemoveAll); err != nil {
+	if err := finishTrash(found[0].path, found[0].kind.Name, os.RemoveAll); err != nil {
 		t.Fatal(err)
 	}
 	if exists(trash[0]) {
@@ -982,7 +982,7 @@ func TestPrune_RenamedDerivedDataLeftoverIsFinished(t *testing.T) {
 	dir := t.TempDir()
 	trash := markedTrash(t, filepath.Join(dir, ".derived"+trashInfix+"abc"))
 	deep := markedTrash(t, filepath.Join(dir, "a", "b", ".dd"+trashInfix+"abc"))
-	found, err := findBuildDirs(context.Background(), dir, time.Minute)
+	found, err := findBuildDirs(context.Background(), CacheSet{}, dir, time.Minute)
 	if err != nil || len(found) != 1 || !found[0].trash || found[0].path != trash {
 		t.Fatalf("found %+v, err %v", found, err)
 	}
@@ -1005,7 +1005,7 @@ func TestPrune_TrashOfADotNameIsNoLeftover(t *testing.T) {
 		writeFile(t, keep, "x\n")
 		trash := filepath.Join(dir, name)
 		writeFile(t, filepath.Join(trash, trashMarker), trashMarkerBody)
-		found, err := findBuildDirs(context.Background(), dir, time.Minute)
+		found, err := findBuildDirs(context.Background(), CacheSet{}, dir, time.Minute)
 		if err != nil || len(found) != 0 {
 			t.Fatalf("%s: found %+v, err %v", name, found, err)
 		}
@@ -1033,22 +1033,22 @@ func TestPrune_DerivedDataDotBuildLeftoverKeepsItsKind(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(build, "SourcePackages", "checkouts", "pkg", ".git"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	found, err := findBuildDirs(context.Background(), root, time.Minute)
-	if err != nil || len(found) != 1 || found[0].kind.name != derivedDataKind.name {
+	found, err := findBuildDirs(context.Background(), CacheSet{}, root, time.Minute)
+	if err != nil || len(found) != 1 || found[0].kind.Name != derivedDataKind.Name {
 		t.Fatalf("found %+v, err %v", found, err)
 	}
 	if err := removeBuildDir(build, found[0].kind, func(string) error { return errors.New("killed") }); err == nil {
 		t.Fatal("the interrupted delete succeeded")
 	}
-	left, err := findBuildDirs(context.Background(), root, time.Minute)
-	if err != nil || len(left) != 1 || !left[0].trash || left[0].kind.name != derivedDataKind.name {
+	left, err := findBuildDirs(context.Background(), CacheSet{}, root, time.Minute)
+	if err != nil || len(left) != 1 || !left[0].trash || left[0].kind.Name != derivedDataKind.Name {
 		t.Fatalf("leftover %+v, err %v", left, err)
 	}
 	if foreign, err := holdsForeignGit(context.Background(), left[0], time.Minute); foreign != "" || err != nil {
 		t.Fatalf("foreign %q, err %v", foreign, err)
 	}
 	old := markedTrash(t, filepath.Join(t.TempDir(), ".build"+trashInfix+"old"))
-	if k, _, ok := isTrashLeftover(old, filepath.Base(old), true); !ok || k.name != ".build" {
-		t.Fatalf("old marker: kind %q ok %v", k.name, ok)
+	if k, _, ok := isTrashLeftover(old, filepath.Base(old), true); !ok || k.Name != ".build" {
+		t.Fatalf("old marker: kind %q ok %v", k.Name, ok)
 	}
 }

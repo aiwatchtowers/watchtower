@@ -1,0 +1,1 @@
+{"due":false,"reason":"plaintext","files":["watchtower.db"],"db_bytes":1048576,"wal_bytes":0,"free_disk_bytes":107374182400,"needs_disk_bytes":2097152,"disk_ok":true,"skipped":"no_keychain","failures":0,"swapped":false,"restore_offered":false}

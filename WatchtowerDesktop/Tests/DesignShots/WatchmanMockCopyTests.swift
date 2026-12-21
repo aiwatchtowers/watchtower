@@ -102,7 +102,7 @@ final class WatchmanMockCopyTests: XCTestCase {
     /// pinned by `WatchmanSetupCopyTests`.
     func testProjectSetupFrames() {
         let names = Set(WatchmanShotFixtures.shots.map(\.name))
-        for name in ["watchman-setup-card", "watchman-setup-card-armed", "watchman-setup-section"] {
+        for name in ["watchman-setup-section"] {
             XCTAssertTrue(names.contains(name), name)
         }
     }
@@ -119,6 +119,10 @@ final class WatchmanMockCopyTests: XCTestCase {
         for name in ["journal-night", "journal-empty", "journal-loading", "journal-error", "journal-busy",
                      "journal-narrow", "journal-correct-sheet", "home-row", "strip-armed", "strip-unarmed",
                      "arm-first-time", "tray-menu", "target-panel-armed", "target-panel-unarmed", "journal-not-running", "journal-night-unsure"] {
+            XCTAssertTrue(names.contains("watchman-\(name)"), name)
+        }
+        // The one-Watchman frames (#3058): the journal's merge card, Home's merges part, Journal ›.
+        for name in ["journal-merge", "home-merges", "legacy-journal"] {
             XCTAssertTrue(names.contains("watchman-\(name)"), name)
         }
     }

@@ -6514,7 +6514,8 @@
             "disclosure": "",
             "recipe_text": "",
             "diff": [],
-            "recipe_clipped": false
+            "recipe_clipped": false,
+            "surface": "main"
           }
         }
       ]
@@ -6641,7 +6642,8 @@
             "recipe_text": "",
             "diff": [],
             "recipe_clipped": false,
-            "external": true
+            "external": true,
+            "surface": "main"
           }
         }
       ]
@@ -6768,7 +6770,8 @@
             "disclosure": "",
             "recipe_text": "",
             "diff": [],
-            "recipe_clipped": false
+            "recipe_clipped": false,
+            "surface": "main"
           }
         },
         {
@@ -7259,7 +7262,8 @@
             "disclosure": "",
             "recipe_text": "",
             "diff": [],
-            "recipe_clipped": false
+            "recipe_clipped": false,
+            "surface": "automation"
           }
         },
         {
@@ -10043,7 +10047,8 @@
             "disclosure": "",
             "recipe_text": "",
             "diff": [],
-            "recipe_clipped": false
+            "recipe_clipped": false,
+            "surface": "automation"
           }
         },
         {
@@ -10632,7 +10637,8 @@
             "disclosure": "",
             "recipe_text": "",
             "diff": [],
-            "recipe_clipped": false
+            "recipe_clipped": false,
+            "surface": "main"
           }
         }
       ]
@@ -10730,7 +10736,8 @@
             "disclosure": "",
             "recipe_text": "",
             "diff": [],
-            "recipe_clipped": false
+            "recipe_clipped": false,
+            "surface": "automation"
           }
         }
       ]
@@ -10818,7 +10825,8 @@
             "disclosure": "",
             "recipe_text": "",
             "diff": [],
-            "recipe_clipped": false
+            "recipe_clipped": false,
+            "surface": "main"
           }
         },
         {
@@ -10860,7 +10868,8 @@
             "disclosure": "",
             "recipe_text": "",
             "diff": [],
-            "recipe_clipped": false
+            "recipe_clipped": false,
+            "surface": "main"
           }
         }
       ]
@@ -10945,7 +10954,8 @@
             "disclosure": "",
             "recipe_text": "",
             "diff": [],
-            "recipe_clipped": false
+            "recipe_clipped": false,
+            "surface": "automation"
           }
         }
       ]
@@ -11397,7 +11407,8 @@
             "disclosure": "",
             "recipe_text": "",
             "diff": [],
-            "recipe_clipped": false
+            "recipe_clipped": false,
+            "surface": "main"
           }
         }
       ]
@@ -11625,7 +11636,8 @@
             "disclosure": "",
             "recipe_text": "",
             "diff": [],
-            "recipe_clipped": false
+            "recipe_clipped": false,
+            "surface": "main"
           }
         }
       ]
@@ -11710,7 +11722,8 @@
             "disclosure": "",
             "recipe_text": "",
             "diff": [],
-            "recipe_clipped": false
+            "recipe_clipped": false,
+            "surface": "inbox"
           }
         }
       ]
@@ -12090,7 +12103,8 @@
             "diff": [],
             "recipe_clipped": false,
             "external": true,
-            "needs_workspace": true
+            "needs_workspace": true,
+            "surface": "inbox"
           }
         }
       ]
@@ -12478,7 +12492,8 @@
                 "diff": [],
                 "recipe_clipped": false,
                 "external": true,
-                "needs_workspace": true
+                "needs_workspace": true,
+                "surface": "inbox"
               }
             }
           ]
@@ -13773,7 +13788,8 @@
             "disclosure": "",
             "recipe_text": "",
             "diff": [],
-            "recipe_clipped": false
+            "recipe_clipped": false,
+            "surface": "main"
           }
         },
         {
@@ -13814,7 +13830,8 @@
             "disclosure": "",
             "recipe_text": "",
             "diff": [],
-            "recipe_clipped": false
+            "recipe_clipped": false,
+            "surface": "main"
           }
         },
         {
@@ -14949,7 +14966,8 @@
             "disclosure": "",
             "recipe_text": "",
             "diff": [],
-            "recipe_clipped": false
+            "recipe_clipped": false,
+            "surface": "main"
           }
         }
       ]
@@ -15986,7 +16004,8 @@
             "disclosure": "",
             "recipe_text": "",
             "diff": [],
-            "recipe_clipped": false
+            "recipe_clipped": false,
+            "surface": "main"
           }
         },
         {
@@ -16028,7 +16047,8 @@
             "disclosure": "",
             "recipe_text": "",
             "diff": [],
-            "recipe_clipped": false
+            "recipe_clipped": false,
+            "surface": "main"
           }
         },
         {
@@ -16070,7 +16090,8 @@
             "disclosure": "",
             "recipe_text": "",
             "diff": [],
-            "recipe_clipped": false
+            "recipe_clipped": false,
+            "surface": "main"
           }
         },
         {
@@ -16112,7 +16133,8 @@
             "disclosure": "",
             "recipe_text": "",
             "diff": [],
-            "recipe_clipped": false
+            "recipe_clipped": false,
+            "surface": "main"
           }
         },
         {
@@ -16154,7 +16176,8 @@
             "disclosure": "",
             "recipe_text": "",
             "diff": [],
-            "recipe_clipped": false
+            "recipe_clipped": false,
+            "surface": "main"
           }
         },
         {
@@ -16196,7 +16219,8 @@
             "disclosure": "",
             "recipe_text": "",
             "diff": [],
-            "recipe_clipped": false
+            "recipe_clipped": false,
+            "surface": "main"
           }
         },
         {
@@ -16238,7 +16262,8 @@
             "disclosure": "",
             "recipe_text": "",
             "diff": [],
-            "recipe_clipped": false
+            "recipe_clipped": false,
+            "surface": "main"
           }
         },
         {
@@ -16281,7 +16306,8 @@
             "recipe_text": "",
             "diff": [],
             "recipe_clipped": false,
-            "needs_workspace": true
+            "needs_workspace": true,
+            "surface": "main"
           }
         },
         {
@@ -16324,7 +16350,8 @@
             "disclosure": "",
             "recipe_text": "",
             "diff": [],
-            "recipe_clipped": false
+            "recipe_clipped": false,
+            "surface": "main"
           }
         },
         {
@@ -16366,7 +16393,8 @@
             "disclosure": "",
             "recipe_text": "",
             "diff": [],
-            "recipe_clipped": false
+            "recipe_clipped": false,
+            "surface": "main"
           }
         }
       ]
@@ -16452,7 +16480,8 @@
             "disclosure": "",
             "recipe_text": "",
             "diff": [],
-            "recipe_clipped": false
+            "recipe_clipped": false,
+            "surface": "inbox"
           }
         },
         {
@@ -16494,7 +16523,8 @@
             "disclosure": "",
             "recipe_text": "",
             "diff": [],
-            "recipe_clipped": false
+            "recipe_clipped": false,
+            "surface": "inbox"
           }
         }
       ]
@@ -16701,7 +16731,8 @@
             "disclosure": "",
             "recipe_text": "",
             "diff": [],
-            "recipe_clipped": false
+            "recipe_clipped": false,
+            "surface": "inbox"
           }
         },
         {
@@ -16743,7 +16774,8 @@
             "disclosure": "",
             "recipe_text": "",
             "diff": [],
-            "recipe_clipped": false
+            "recipe_clipped": false,
+            "surface": "inbox"
           }
         }
       ]
@@ -16868,7 +16900,8 @@
             "disclosure": "",
             "recipe_text": "",
             "diff": [],
-            "recipe_clipped": false
+            "recipe_clipped": false,
+            "surface": "inbox"
           }
         }
       ]
@@ -16953,7 +16986,8 @@
             "disclosure": "",
             "recipe_text": "",
             "diff": [],
-            "recipe_clipped": false
+            "recipe_clipped": false,
+            "surface": "inbox"
           }
         }
       ]
@@ -17068,7 +17102,8 @@
             "disclosure": "",
             "recipe_text": "",
             "diff": [],
-            "recipe_clipped": false
+            "recipe_clipped": false,
+            "surface": "inbox"
           }
         }
       ]
@@ -17171,7 +17206,8 @@
             "disclosure": "",
             "recipe_text": "",
             "diff": [],
-            "recipe_clipped": false
+            "recipe_clipped": false,
+            "surface": "inbox"
           }
         },
         {
@@ -17692,7 +17728,8 @@
             "recipe_text": "",
             "diff": [],
             "recipe_clipped": false,
-            "external": true
+            "external": true,
+            "surface": "main"
           }
         }
       ]
@@ -17865,7 +17902,8 @@
             "recipe_text": "",
             "diff": [],
             "recipe_clipped": false,
-            "external": true
+            "external": true,
+            "surface": "main"
           }
         },
         {
@@ -17908,7 +17946,8 @@
             "recipe_text": "",
             "diff": [],
             "recipe_clipped": false,
-            "external": true
+            "external": true,
+            "surface": "automation"
           }
         },
         {
@@ -17975,7 +18014,8 @@
             "diff": [],
             "recipe_clipped": false,
             "external": true,
-            "action_id": 2
+            "action_id": 2,
+            "surface": "main"
           }
         }
       ]
@@ -18108,7 +18148,8 @@
             "recipe_text": "",
             "diff": [],
             "recipe_clipped": false,
-            "external": true
+            "external": true,
+            "surface": "automation"
           }
         },
         {
@@ -18150,7 +18191,8 @@
             "recipe_text": "",
             "diff": [],
             "recipe_clipped": false,
-            "external": true
+            "external": true,
+            "surface": "main"
           }
         }
       ]
@@ -18286,7 +18328,8 @@
             "recipe_text": "",
             "diff": [],
             "recipe_clipped": false,
-            "external": true
+            "external": true,
+            "surface": "automation"
           }
         },
         {
@@ -18328,7 +18371,8 @@
             "recipe_text": "",
             "diff": [],
             "recipe_clipped": false,
-            "external": true
+            "external": true,
+            "surface": "main"
           }
         }
       ]
@@ -18554,7 +18598,8 @@
             "diff": [],
             "recipe_clipped": false,
             "external": true,
-            "action_id": 1
+            "action_id": 1,
+            "surface": "main"
           }
         }
       ]
@@ -18758,7 +18803,8 @@
             "diff": [],
             "recipe_clipped": false,
             "external": true,
-            "action_id": 1
+            "action_id": 1,
+            "surface": "main"
           }
         }
       ]
@@ -19018,7 +19064,8 @@
             "recipe_text": "",
             "diff": [],
             "recipe_clipped": false,
-            "external": true
+            "external": true,
+            "surface": "automation"
           }
         },
         {
@@ -19060,7 +19107,8 @@
             "recipe_text": "",
             "diff": [],
             "recipe_clipped": false,
-            "external": true
+            "external": true,
+            "surface": "main"
           }
         }
       ]
@@ -19193,7 +19241,8 @@
             "recipe_text": "",
             "diff": [],
             "recipe_clipped": false,
-            "external": true
+            "external": true,
+            "surface": "automation"
           }
         },
         {
@@ -19235,7 +19284,8 @@
             "recipe_text": "",
             "diff": [],
             "recipe_clipped": false,
-            "external": true
+            "external": true,
+            "surface": "main"
           }
         }
       ]
@@ -19623,7 +19673,8 @@
             "disclosure": "",
             "recipe_text": "",
             "diff": [],
-            "recipe_clipped": false
+            "recipe_clipped": false,
+            "surface": "main"
           }
         },
         {
@@ -19664,7 +19715,8 @@
             "disclosure": "",
             "recipe_text": "",
             "diff": [],
-            "recipe_clipped": false
+            "recipe_clipped": false,
+            "surface": "main"
           }
         },
         {
@@ -19705,7 +19757,8 @@
             "disclosure": "",
             "recipe_text": "",
             "diff": [],
-            "recipe_clipped": false
+            "recipe_clipped": false,
+            "surface": "main"
           }
         }
       ]
@@ -20072,7 +20125,8 @@
                 "disclosure": "",
                 "recipe_text": "",
                 "diff": [],
-                "recipe_clipped": false
+                "recipe_clipped": false,
+                "surface": "main"
               }
             },
             {
@@ -20113,7 +20167,8 @@
                 "disclosure": "",
                 "recipe_text": "",
                 "diff": [],
-                "recipe_clipped": false
+                "recipe_clipped": false,
+                "surface": "main"
               }
             },
             {
@@ -20154,7 +20209,8 @@
                 "disclosure": "",
                 "recipe_text": "",
                 "diff": [],
-                "recipe_clipped": false
+                "recipe_clipped": false,
+                "surface": "main"
               }
             }
           ]
@@ -20430,7 +20486,8 @@
             "disclosure": "",
             "recipe_text": "",
             "diff": [],
-            "recipe_clipped": false
+            "recipe_clipped": false,
+            "surface": "main"
           }
         }
       ]
@@ -20658,7 +20715,8 @@
             "disclosure": "",
             "recipe_text": "",
             "diff": [],
-            "recipe_clipped": false
+            "recipe_clipped": false,
+            "surface": "main"
           }
         },
         {

@@ -7,11 +7,13 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strconv"
 	"time"
 
 	"github.com/spf13/cobra"
 
+	"watchtower/internal/agentbrowser"
 	"watchtower/internal/ai"
 	"watchtower/internal/chat"
 	"watchtower/internal/claude"
@@ -203,13 +205,16 @@ func sessionMCPArgs(surface string, conv *db.ChatConversation, turnFile string, 
 // sessionPromptOptions selects the session's system-prompt blocks. The memory
 // block follows the owner's memory.surfaces.chat gate (and memory.enabled);
 // claudeAI is resolveClaudeAI's prompt side.
-func sessionPromptOptions(cfg *config.Config, surface string, projectID int64, now time.Time, claudeAI chat.ClaudeAIPrompt) chat.PromptOptions {
+func sessionPromptOptions(cfg *config.Config, surface string, projectID int64, now time.Time, claudeAI chat.ClaudeAIPrompt, conv *db.ChatConversation) chat.PromptOptions {
 	return chat.PromptOptions{
 		Surface: surface, ProjectID: projectID, ToolsAvailable: true,
 		Provider: cfg.AI.Provider, SkillsDir: skills.Dir(cfg.WorkspaceDir()), VaultDir: memoryVaultPath(cfg),
 		MemoryChat: cfg.Memory.Enabled && cfg.Memory.Surfaces.Chat, Now: now,
 		WebSearch: providers.CapsOf(cfg.AI.Provider).WebSearch, // the capability row
 		ClaudeAI:  claudeAI,
+		// A chat with a context type is refused by artifact_edit, so the
+		// prompt does not offer it (nil conv = no context).
+		ContextChat: conv != nil && conv.ContextType != "",
 	}
 }
 
@@ -259,14 +264,22 @@ func sessionToolBinding(w sessionWiring) tools.Binding {
 // web search), and every external tool QC-02 denies hidden outright.
 func claudeSessionOptions(w sessionWiring, ext []ai.ExternalMCPServer) chat.ClaudeOptions {
 	builtins := ai.SessionBuiltins(false)
+	mcpArgs := w.mcpArgs
+	// The big chat only, and the browser's verbs run in the chat's shell.
+	if ai.ChatBuiltinsOn() && agentbrowser.BigChat(aiSessionFlagSurface, w.conv.ContextType) {
+		// A copy: a Codex chat's server gets w.mcpArgs too.
+		mcpArgs = append(slices.Clone(mcpArgs), "--chat-browser")
+	}
 	return chat.ClaudeOptions{
 		Binary:          claude.FindBinary(w.cfg.ClaudePath),
 		Model:           w.model,
 		SystemPrompt:    ai.WithExternalDataRule(w.prompt, ext),
-		MCPConfig:       ai.ChatMCPConfig(cmp.Or(w.mcpDBPath, w.dbPath), w.mcpArgs, ext),
+		ConversationID:  w.conv.ID,
+		MCPConfig:       ai.ChatMCPConfig(cmp.Or(w.mcpDBPath, w.dbPath), mcpArgs, ext),
 		Tools:           builtins.Tools,
 		AllowedTools:    ai.AllowedTools(ext) + "," + builtins.PreAllowed,
 		DisallowedTools: ai.WithExternalDisallowed(builtins.Disallowed, ext),
+		ForwardHelpers:  aiSessionFlagSurface == "main",
 		// Claude only: codex/ollama would reject an image/PDF as
 		// attachment_unsupported; their prompt still lists the files.
 		ProjectAttachments: chat.ProjectAttachments(w.project, w.warn),

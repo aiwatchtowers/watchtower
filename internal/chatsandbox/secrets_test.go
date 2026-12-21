@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -124,6 +125,45 @@ func TestSecrets_TildeDotDotWalksPhysically(t *testing.T) {
 	}
 	if k, ok := secretAnySpelling(list, home, p); !ok || k != GateDenied {
 		t.Errorf("%s walked: got %v, %v; want gate", p, k, ok)
+	}
+}
+
+// WalkVisited names every place the walk went through, the links and the
+// folders between them included, and ends where Walk does.
+func TestWalkVisited_NamesEveryHop(t *testing.T) {
+	home, _ := fakeHome(t)
+	homes := []string{home}
+	for _, d := range []string{"a", "mid/sub", "end"} {
+		if err := os.MkdirAll(filepath.Join(home, d), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(home, "end/f"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for link, target := range map[string]string{"a/l": "../mid/hop", "mid/hop": filepath.Join(home, "end")} {
+		if err := os.Symlink(target, filepath.Join(home, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, visited, err := WalkVisited(home+"/a/l/f", homes)
+	want, werr := Walk(home+"/a/l/f", homes)
+	if err != nil || werr != nil || got != want || got != home+"/end/f" {
+		t.Fatalf("WalkVisited = %q, %v; Walk = %q, %v", got, err, want, werr)
+	}
+	for _, p := range []string{"", "/a", "/a/l", "/mid", "/mid/hop", "/end", "/end/f"} {
+		if !slices.Contains(visited, home+p) {
+			t.Errorf("visited %q lacks %s", visited, home+p)
+		}
+	}
+	if slices.Contains(visited, home+"/mid/sub") {
+		t.Errorf("visited %q holds a folder not on the way", visited)
+	}
+	if got, visited, err := WalkVisited(home+"/a/new/f", homes); err != nil || got != home+"/a/new/f" || !slices.Contains(visited, got) {
+		t.Errorf("a missing tail = %q, %q, %v", got, visited, err)
+	}
+	if _, _, err := WalkVisited(home+"/Documents/f", homes); !errors.Is(err, ErrProtected) {
+		t.Errorf("a protected path = %v; want ErrProtected", err)
 	}
 }
 

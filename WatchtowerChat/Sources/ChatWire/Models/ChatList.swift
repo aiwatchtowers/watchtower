@@ -62,6 +62,14 @@ public struct ChatList: Decodable, Hashable, Sendable {
         public let lastAnswerAt: Date?
         /// The tool of the oldest pending approval while the chat waits (absent from an older engine).
         public let pendingTool: String?
+        /// When the oldest pending approval was proposed, and its one-line title (the approval card's, else its
+        /// tool's); nil while nothing waits or from an older engine.
+        public let pendingAt: Date?
+        public let pendingTitle: String?
+        /// Artifacts with a current version on the visible branch (0 from an older engine).
+        public let artifactCount: Int
+        /// Helpers of the running answer whose turn holds a live lease (0 from an older engine).
+        public let agentsRunning: Int
         /// A complete answer the owner has not seen, whatever `state` shows first (an `unread` state always is; an
         /// older engine sends nothing else).
         public let unread: Bool
@@ -78,6 +86,10 @@ public struct ChatList: Decodable, Hashable, Sendable {
             turnID: String? = nil,
             lastAnswerAt: Date? = nil,
             pendingTool: String? = nil,
+            pendingAt: Date? = nil,
+            pendingTitle: String? = nil,
+            artifactCount: Int = 0,
+            agentsRunning: Int = 0,
             unread: Bool = false
         ) {
             self.id = id
@@ -91,6 +103,10 @@ public struct ChatList: Decodable, Hashable, Sendable {
             self.turnID = turnID
             self.lastAnswerAt = lastAnswerAt
             self.pendingTool = pendingTool
+            self.pendingAt = pendingAt
+            self.pendingTitle = pendingTitle
+            self.artifactCount = artifactCount
+            self.agentsRunning = agentsRunning
             self.unread = unread || state == .unread
         }
 
@@ -107,11 +123,16 @@ public struct ChatList: Decodable, Hashable, Sendable {
             turnID = try c.decodeIfPresent(String.self, forKey: .turnID).flatMap { $0.isEmpty ? nil : $0 }
             lastAnswerAt = try c.decodeIfPresent(Date.self, forKey: .lastAnswerAt)
             pendingTool = try c.decodeIfPresent(String.self, forKey: .pendingTool).flatMap { $0.isEmpty ? nil : $0 }
+            pendingAt = try c.decodeIfPresent(Date.self, forKey: .pendingAt)
+            pendingTitle = try c.decodeIfPresent(String.self, forKey: .pendingTitle).flatMap { $0.isEmpty ? nil : $0 }
+            artifactCount = try c.decodeIfPresent(Int.self, forKey: .artifactCount) ?? 0
+            agentsRunning = try c.decodeIfPresent(Int.self, forKey: .agentsRunning) ?? 0
             unread = (try c.decodeIfPresent(Bool.self, forKey: .unread) ?? false) || state == .unread
         }
 
         enum CodingKeys: String, CodingKey {
             case id, title, pinned, updatedAt, project, state, lastLine, leaseOwner, lastAnswerAt, pendingTool, unread
+            case pendingAt, pendingTitle, artifactCount, agentsRunning
             case turnID = "turnId"
         }
     }

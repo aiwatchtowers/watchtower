@@ -8,7 +8,7 @@ Some chores repeat: a Monday Jira summary, a digest of new mail, a Friday team r
 
 ## How it works
 
-A recipe is one Markdown file: settings (when it runs, what it may touch, where results go, its budget) plus one short script. The daemon runs it, so the Mac must be awake with Watchtower's daemon running. A schedule fires in your local time; if the Mac was asleep, the recipe can run once on wake or skip the slot. An event trigger fires after a sync brings new Slack messages, mail, Jira or calendar changes, or Confluence pages, or when you react to a Slack message, at most once per sync cycle ([Event triggers](automations-recipes.md#event-triggers)).
+A recipe is one Markdown file: settings (when it runs, what it may touch, where results go, its budget) plus one short script. The daemon runs it, so the Mac, or an [always-on host](../start/always-on-host.md), must be awake. A schedule fires in your local time; if the Mac was asleep, the recipe can run once on wake or skip the slot. An event trigger fires after a sync brings new Slack messages, mail, Jira or calendar changes, or Confluence pages, or when you react to a Slack message, at most once per sync cycle ([Event triggers](automations-recipes.md#event-triggers)).
 
 A run that waits for your answer, an approval or a session keeps waiting through a daemon restart or an update: the question stays in your stack, and the run goes on once you answer. A run that was working when the daemon stopped ends as interrupted.
 

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -46,6 +47,63 @@ type fakeJiraWriter struct {
 	// onWrite runs inside every write call, before it returns — the seam a
 	// test needs to break a table the executor touches after the write.
 	onWrite func()
+	// effectKeys records AddCommentWithEffectKey's key per call. listed
+	// (newest first) answers ListRecentComments page by page (moreComments
+	// says "more" on every page), commentProps the watchtower.effect
+	// property by comment id; lookupErr fails both reads.
+	effectKeys   []string
+	listed       []jira.IssueComment
+	moreComments bool
+	commentProps map[string]string
+	lookupErr    error
+	statusID     string // the issue's status id GetIssue reports
+	listCalls    int
+	pagesFrom    []int
+	afterList    func() // runs after each listing: the list changing between pages
+	shortPage    int    // > 0: pages hold at most this many, whatever the limit
+	noTotal      bool   // the listing carries no total: "more" on every non-empty page
+	propsRead    []string
+}
+
+func (f *fakeJiraWriter) ListRecentComments(_ context.Context, _ string, startAt, limit int) (jira.CommentPage, error) {
+	f.listCalls++
+	f.pagesFrom = append(f.pagesFrom, startAt)
+	if f.lookupErr != nil {
+		return jira.CommentPage{}, f.lookupErr
+	}
+	if f.afterList != nil {
+		defer f.afterList()
+	}
+	var page []jira.IssueComment
+	if startAt < len(f.listed) {
+		if f.shortPage > 0 {
+			limit = min(limit, f.shortPage)
+		}
+		page = slices.Clone(f.listed[startAt:min(startAt+limit, len(f.listed))])
+	}
+	if f.noTotal {
+		// As jira.Client without a total: more while the page is not empty.
+		return jira.CommentPage{Comments: page, More: len(page) > 0}, nil
+	}
+	return jira.CommentPage{Comments: page, More: f.moreComments || startAt+len(page) < len(f.listed), Counted: true}, nil
+}
+
+func (f *fakeJiraWriter) AddCommentWithEffectKey(ctx context.Context, key, body, effectKey string) (string, error) {
+	f.effectKeys = append(f.effectKeys, effectKey)
+	return f.AddComment(ctx, key, body)
+}
+
+func (f *fakeJiraWriter) GetCommentProperty(_ context.Context, commentID, propKey string) (json.RawMessage, bool, error) {
+	f.propsRead = append(f.propsRead, commentID)
+	if propKey != jira.EffectPropertyKey {
+		return nil, false, errors.New("unexpected property " + propKey)
+	}
+	v, ok := f.commentProps[commentID]
+	if !ok {
+		return nil, false, nil
+	}
+	raw, err := json.Marshal(map[string]string{"key": v})
+	return raw, true, err
 }
 
 func (f *fakeJiraWriter) wrote() error {
@@ -81,7 +139,7 @@ func (f *fakeJiraWriter) GetIssue(_ context.Context, key string) (jira.Issue, er
 	}
 	var issue jira.Issue
 	err := json.Unmarshal([]byte(`{"id":"1","key":"`+key+`","fields":{"summary":"Fix login","issuetype":{"name":"Task"},`+
-		`"status":{"name":"`+status+`","statusCategory":{"key":"`+category+`"}},"priority":{"name":"High"},`+
+		`"status":{"id":"`+f.statusID+`","name":"`+status+`","statusCategory":{"key":"`+category+`"}},"priority":{"name":"High"},`+
 		f.customFields+`"labels":["backend"],"duedate":"2026-10-01","assignee":`+assignee+`,"resolutiondate":`+resolutionDate+`,"statuscategorychangedate":`+categoryChanged+`,`+
 		`"created":"2026-09-04T10:00:00.000+0000","updated":"2026-09-26T10:00:00.000+0000"}}`), &issue)
 	return issue, err

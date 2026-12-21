@@ -416,9 +416,9 @@ final class AppState {
     /// The Analytics pane's `agents report` runs and Turn On (#298), and its coach (#1120).
     private(set) var agentAnalyticsCenter: AgentAnalyticsCenter?
     private(set) var coachCenter: CoachCenter?
-    /// Watchman: arming and Project setup (#1823, #2730), and the Inbox's Watchman entry (the morning journal).
-    private(set) var watchmanCenter: WatchmanCenter?
-    private(set) var watchmanJournal: WatchmanJournalViewModel?
+    /// Watchman: arming, Project setup and the Inbox's journal entry (the morning journal) (#1823, #2730); tests set their own.
+    var watchmanCenter: WatchmanCenter?
+    var watchmanJournal: WatchmanJournalViewModel?
     /// Which workbench session the owner is in (owner asks v2, Part 2),
     /// written for Go's Stop guard and read by the chat question escalation.
     private(set) var ownerPresenceCenter: OwnerPresenceCenter?
@@ -501,16 +501,50 @@ final class AppState {
     let databaseCompaction: DatabaseCompactionStep
     var databaseCompactionInProgress: Bool { databaseCompaction.isRunning }
 
-    /// A quit landed before or during the compaction step: the launch skips
-    /// the step and starts no daemon (`terminateDatabaseCompactionForQuit`).
-    @ObservationIgnored var quitDuringCompaction = false
-    /// The launch's migrate → compact → open steps run (`daemonStartBlocked`).
+    /// The launch's one-time encryption step between the migration and
+    /// compaction (db encryption spec §6.1). A re-run of the launch's steps
+    /// (Try Again) gets a fresh one from `makeDatabaseEncryption`
+    /// (`renewDatabaseEncryption`).
+    var databaseEncryption: DatabaseEncryptionStep
+    @ObservationIgnored let makeDatabaseEncryption: @MainActor () -> DatabaseEncryptionStep
+    var databaseEncryptionInProgress: Bool { databaseEncryption.isRunning }
+    /// An encryption step replaced by Try Again's had stopped the daemon
+    /// (`restoreDaemonStoppedForCompaction`).
+    @ObservationIgnored var earlierEncryptionStoppedDaemon = false
+    /// The key screen's Restore Unencrypted Copy… (spec §6.3.1, R13): owned
+    /// here, so a restore that is running survives the screen.
+    let databaseRestore: DatabaseRestoreCenter
+    /// The done notice after the encryption and its plaintext backups (spec
+    /// §6.5): owned here, so the notice and a running delete outlive the view.
+    let encryptionDone: EncryptionDoneCenter
+
+    /// A quit landed before or during the launch's encryption or compaction
+    /// step: the launch skips what is left of them and starts no daemon
+    /// (`terminateLaunchDatabaseStepsForQuit`).
+    @ObservationIgnored var quitDuringLaunchDatabaseSteps = false
+    /// The launch's migrate → encrypt → compact → open steps run
+    /// (`daemonStartBlocked`).
     @ObservationIgnored var launchDatabaseStepsRunning = false
     /// A restart the launch's database steps refused (`restoreDaemonStoppedForCompaction`).
     @ObservationIgnored var deferredRestartDuringLaunch = false
     /// Quit or the data wipe is ending the chat and stopping the daemon:
     /// every daemon start is refused (`shutdownChat(forGood:)`).
     @ObservationIgnored var stoppingForGood = false
+
+    /// The key screen (spec §8; AppState+DatabaseKey.swift): the failure (it
+    /// blocks onboarding and every daemon start), the open it came from, a
+    /// running action, Start fresh's refusal, the recovery file and sheet (and Settings → System → Database's center); the CLI and Sync Now are seams.
+    var databaseKeyFailure: DatabaseKeyFailure?
+    var databaseKeyRecovery = DatabaseKeyRecovery()
+    /// The sidecar's key id when a re-run of onboarding started (nil with no
+    /// sidecar, and for a first run): its finish records only another key
+    /// (AppState+RecoveryPhraseCard.swift).
+    @ObservationIgnored var onboardingStartKeyID: String?
+    @ObservationIgnored var databaseKeyFailureSource = DatabaseKeyFailureSource.launch
+    var isDatabaseKeyActionRunning = false
+    var startFreshError: String?
+    @ObservationIgnored var startFreshRunner: @MainActor () -> (any CLIRunnerProtocol)? = { ProcessCLIRunner.makeDefault() }
+    @ObservationIgnored lazy var traySyncNow: @MainActor () async -> Void = { [daemonManager] in await daemonManager.syncNow() }
 
     /// Test seams for the two steps of finishing onboarding that spawn CLI
     /// children or ask macOS for permissions; nil runs the real thing
@@ -533,8 +567,9 @@ final class AppState {
     /// Test seams: Home's inputs, and the suite its Getting ready memory lives in.
     @ObservationIgnored var homeEnvironmentOverride: (any HomeEnvironment)?
     @ObservationIgnored var homeDefaultsOverride: UserDefaults?
-    /// Test seam: the database path the compaction step checks (no live config).
-    @ObservationIgnored var compactionDBPathOverride: (() throws -> String)?
+    /// Test seam: the database path the encryption and compaction steps
+    /// check (no live config).
+    @ObservationIgnored var launchStepsDBPathOverride: (() throws -> String)?
     /// Test seam: the CLI a custom track's activity applies actions through
     /// (design shots have no installed CLI); nil finds the installed one.
     @ObservationIgnored var trackActionRunnerOverride: (any CLIRunnerProtocol)?
@@ -546,7 +581,11 @@ final class AppState {
     /// fixture). `onboardingDefaults` backs the onboarding step and goals,
     /// `workbenchDefaults` the workbench page's state, `migrateDatabase` and
     /// `openDatabase` the database migration and open, `databaseCompaction`
-    /// the launch's compaction step (nil: the real one), `peopleRosterRun`
+    /// the launch's compaction step (nil: the real one), `databaseEncryption`
+    /// makes its encryption step (nil: the real one), `databaseRestoreCLI`
+    /// runs the key screen's restore (nil: the real CLI), `encryptionDoneCLI`
+    /// the done notice's `db plaintext-copies` (nil: the real CLI; the
+    /// notice's key lives in `onboardingDefaults`), `peopleRosterRun`
     /// the people load, `featureManager` the Feature Manager — tests pass
     /// isolated suites and fakes.
     init(
@@ -555,6 +594,9 @@ final class AppState {
         migrateDatabase: @escaping @Sendable () -> Void = { DatabaseManager.runCLIMigrations() },
         openDatabase: @escaping @Sendable () throws -> DatabaseManager = { try DatabaseManager(path: DatabaseManager.resolveDBPath()) },
         databaseCompaction: DatabaseCompactionStep? = nil,
+        databaseEncryption: (@MainActor () -> DatabaseEncryptionStep)? = nil,
+        databaseRestoreCLI: (any DatabaseRestoreCLI)? = nil,
+        encryptionDoneCLI: (any PlaintextCopiesCLI)? = nil,
         peopleRosterRun: @escaping PeopleRosterLoad.Run = PeopleRosterLoad.cliRun,
         featureManager: FeatureManagerService? = nil,
         onboardingGoals: OnboardingGoalsModel? = nil,
@@ -575,6 +617,13 @@ final class AppState {
         self.migrateDatabase = migrateDatabase
         self.openDatabase = openDatabase
         self.databaseCompaction = databaseCompaction ?? .production()
+        let makeEncryption = databaseEncryption ?? { DatabaseEncryptionStep.production() }
+        makeDatabaseEncryption = makeEncryption
+        self.databaseEncryption = makeEncryption()
+        databaseRestore = DatabaseRestoreCenter(cli: databaseRestoreCLI ?? ProcessEncryptionCLI()) {
+            NSLog("[Watchtower] %@", $0)
+        }
+        encryptionDone = EncryptionDoneCenter(defaults: onboardingDefaults, cli: encryptionDoneCLI ?? ProcessEncryptionCLI())
         // A daemon that came up after all (a later poll, a Settings start)
         // takes the "did not start" banner with it.
         wireDaemonStartQueue()
@@ -635,50 +684,6 @@ final class AppState {
     /// tries at once.
     func startChatDaemon() {
         chatClient?.startDaemonNow()
-    }
-
-    /// The editor panel's chat for one automation: its engine comes from
-    /// `embeddedChatCenter`, so a turn outlives the panel. Nil while the
-    /// database is not open or the automation is gone.
-    func automationEditorChat(automationID: Int64) async throws -> AutomationEditorChat? {
-        guard let pool = databaseManager?.dbPool,
-              let automation = try await pool.read({ db in try AutomationQueries.fetchAutomation(db, id: automationID) })
-        else { return nil }
-        let provider = Constants.aiProviderID()
-        let conversationID = try await AutomationEditorChatSurface.conversationID(for: automation, dbPool: pool, writes: chatWrites)
-        let box = PanelDraftBox()
-        let prompts = await builtinDefaultPrompts(automation)
-        return makeAutomationEditorChat(
-            conversationID: conversationID, pool: pool, provider: provider, panelDraftBox: box,
-            onSaved: { [weak self] _ in self?.automationsViewModel?.refresh() },
-            makeSpec: { outcomes in
-                AutomationEditorChatSurface.spec(automation: automation, defaultPrompts: prompts, provider: provider,
-                                                 conversationID: conversationID, dbPool: pool, outcomes: outcomes,
-                                                 panelDraft: box.read)
-            }
-        )
-    }
-
-    /// Starts a new draft and returns its conversation key for `scope`.
-    func draftContextID(for scope: AutomationScopeChoice) -> String {
-        AutomationEditorChatSurface.draftContextID(draftID: UUID().uuidString, workbenchID: scope.workbenchID)
-    }
-
-    /// Internal, not private: `newAutomationEditorChat` lives in AppState+Automations.swift.
-    func makeAutomationEditorChat(
-        conversationID: Int64,
-        pool: DatabasePool,
-        provider: String,
-        panelDraftBox: PanelDraftBox,
-        onSaved: @escaping (Int64?) -> Void,
-        makeSpec: @escaping (@escaping @MainActor (Date?) -> String?) -> ChatSurfaceSpec
-    ) -> AutomationEditorChat {
-        AutomationEditorChat(
-            conversationID: conversationID, dbPool: pool,
-            toolsAvailable: AutomationEditorChatSurface.toolsAvailable(provider: provider),
-            decideTools: { AutomationEditorChatSurface.toolsAvailable(provider: provider) },
-            center: embeddedChatCenter, panelDraftBox: panelDraftBox, onSaved: onSaved, makeSpec: makeSpec
-        )
     }
 
     private var isInitializing = false
@@ -905,10 +910,10 @@ final class AppState {
     /// migrations, the daemon, and OAuth logins all run from the store,
     /// never from the (rebuild-overwritten) bundle binary.
     private func syncCLIBinaryStore() async {
-        guard let bundled = Constants.bundledCLIPath() else { return }
+        guard let bundled = Constants.bundledCLIBundlePath() else { return }
         // Bounded stop: this runs before the splash gives way to the UI, so an
         // unresponsive `sync stop` must not hang the launch forever.
-        let outcome = await CLIBinaryStore.sync(bundleBinary: bundled) {
+        let outcome = await CLIBinaryStore.sync(bundle: bundled) {
             await DaemonManager.stopDaemonBounded()
         }
         if case .failed(let reason) = outcome {
@@ -926,15 +931,15 @@ final class AppState {
             NSLog("CLIBinaryStore: OCR helper sync failed (%@); attachment OCR is unavailable to the store CLI", reason)
         }
         // Prime the resolver's verdict off the main actor: the first resolution
-        // hashes the 35 MB CLI twice and checks its signature, and the next
-        // callers (DaemonManager, onboarding, view models) run on the main actor.
+        // digests both CLI bundles (35 MB executables each) and checks a
+        // signature, and the next callers (DaemonManager, onboarding, view models) run on the main actor.
         let resolved = await Task.detached(priority: .userInitiated) { CLIBinaryStore.resolvedInstalledPath() }.value
         if resolved == nil, cliStoreError == nil {
             NSLog("CLIBinaryStore: the store copy did not verify (hash, signature, or a build without a Team ID); the CLI runs from the app bundle")
         }
     }
 
-    @ObservationIgnored var onboardingDatabaseOpen: Task<String?, Never>?
+    @ObservationIgnored var onboardingDatabaseOpen: Task<OnboardingDatabaseOpenFailure?, Never>?
 
     /// The completion sequence is running: every step's Continue is off, so
     /// a second click cannot run it (or Goals' writes) again.
@@ -945,6 +950,11 @@ final class AppState {
 
     func clearOnboardingStepError() {
         onboardingStepError = nil
+    }
+
+    /// An onboarding open's failure on the step; none for a key failure.
+    func showOnboardingOpenFailure(_ failure: OnboardingDatabaseOpenFailure) {
+        onboardingStepError = failure.stepError
     }
 
     /// Moves past `step`: to the next step `route` runs — opening the
@@ -961,7 +971,7 @@ final class AppState {
         onboardingStepError = nil
         let next = route.step(after: step)
         if next == .connect, let failure = await openDatabaseForOnboarding() {
-            onboardingStepError = "Could not open the database: \(failure)"
+            showOnboardingOpenFailure(failure)
             return
         }
         guard next == .complete else {
@@ -974,7 +984,7 @@ final class AppState {
         await OnboardingCompletion.finish(
             markOnboardingDone: {
                 if let failure = await openDatabaseForOnboarding() {
-                    onboardingStepError = "Could not open the database: \(failure)"
+                    showOnboardingOpenFailure(failure)
                     return false
                 }
                 guard let manager = databaseManager else { return false }
@@ -1318,6 +1328,7 @@ final class AppState {
         connectedSourcesRefresh = Task { await refreshConnectedSources() }
         // A re-run may have just added the Meetings goal.
         autoDownloadTranscriptionModel()
+        recordRecoveryPhraseCardKey() // the key this onboarding minted (O7 (b))
     }
 
     /// Re-runs the full launch bootstrap after onboarding completes or is skipped,
@@ -1429,6 +1440,7 @@ final class AppState {
         onboardingStepError = nil
         isOnboardingRerun = true
         rerunAccountsAtStart = accountFingerprint
+        rememberOnboardingStartKey()
         needsOnboarding = true
         profileComplete = false
     }
@@ -1442,6 +1454,7 @@ final class AppState {
             bringUpDaemonInBackground(startOnly: false)
         }
         isOnboardingRerun = false
+        onboardingStartKeyID = nil
         onboarding.goTo(.complete)
         onboardingStepError = nil
         needsOnboarding = false
@@ -1527,23 +1540,6 @@ final class AppState {
         ensureDaemonTask = Task { _ = await item.value }
     }
 
-    /// What onboarding's steps need once the database is open: the database
-    /// itself, the owner, the connected sources and the account view models
-    /// behind the Connect sheets. Nothing here asks macOS for anything.
-    func wireOnboardingDatabase(_ manager: DatabaseManager) async {
-        databaseManager = manager
-        errorMessage = nil
-        await refreshOwner()
-        await refreshConnectedSources()
-        guard slackAccountsViewModel == nil else { return }
-        initEmailAccounts(dbPool: manager.dbPool)
-        initCalendarAccounts(dbPool: manager.dbPool)
-        initGoogleAccounts(dbPool: manager.dbPool)
-        initSlackAccountsAndConnectFlow(dbPool: manager.dbPool)
-        initJiraAccounts(dbPool: manager.dbPool)
-        linearAccountsViewModel = .started { [weak self] in await self?.accountsChanged() }
-    }
-
     @ObservationIgnored private var appDatabaseWired = false
 
     /// Mirrors Go's `DefaultInitialHistDays`.
@@ -1581,7 +1577,7 @@ final class AppState {
         initExternalConnections(dbPool: manager.dbPool)
         initReactionDictionary(dbPool: manager.dbPool)
         initActionStrip(dbPool: manager.dbPool, readsFromTower: true)
-        startHostServices(databasePath: manager.dbPool.path) // before the workbenches: their reattach waits for it
+        startHostServices(dbPool: manager.dbPool) // before the workbenches: their reattach waits for it
         initWorkbenches(dbPool: manager.dbPool)
         if let vm = workbenchesViewModel { replaceAgentAnalytics(cliRunner: ProcessCLIRunner.makeDefault(), workbenches: vm) }
         applyUIVisibility(uiVisibility.isOnScreen)
@@ -2028,7 +2024,7 @@ final class AppState {
 
     /// A Slack/Google/Jira/email account-list reload: re-resolves the owner
     /// (OWNER-02) and the connected sources the sidebar gates on.
-    private func accountsChanged() async {
+    func accountsChanged() async {
         await refreshOwner()
         await refreshConnectedSources()
     }

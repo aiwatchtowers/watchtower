@@ -112,7 +112,7 @@ func runPermissionWaitHook(ctx context.Context, stdin io.Reader, stdout, stderr 
 		}
 	}
 	if err != nil {
-		fmt.Fprintf(stderr, "watchtower: permission request not recorded: %v\n", err)
+		fmt.Fprintf(stderr, "watchtower: permission request not recorded: %s\n", hookErrorText(err))
 	}
 }
 

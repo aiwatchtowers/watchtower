@@ -20,6 +20,7 @@ type JiraIssueClient interface {
 	CreateIssue(ctx context.Context, req jira.CreateIssueRequest) (jira.CreatedIssue, error)
 	GetIssue(ctx context.Context, key string) (jira.Issue, error)
 	SearchIssues(ctx context.Context, jql string, maxResults int, nextPageToken string) (*jira.SearchResult, error)
+	SearchIssueEffectKeys(ctx context.Context, jql string, maxResults int, nextPageToken string) (jira.EffectSearchPage, error)
 }
 
 // JiraClientFactory builds a client for one connected account.
@@ -34,6 +35,10 @@ type createJiraIssueArgs struct {
 	Labels      []string `json:"labels,omitempty"`
 	Priority    string   `json:"priority,omitempty" jsonschema:"Jira priority name, e.g. High"`
 	Reason      string   `json:"reason" jsonschema:"one sentence: why you propose this, shown to the owner"`
+	// EffectKey is pinned by Normalize (ask #2639) and written as the
+	// issue's watchtower.effect property, so a retry and a settle tell this
+	// proposal's issue from one with the same summary.
+	EffectKey string `json:"effect_key,omitempty" jsonschema:"do not set; filled in automatically when the proposal is recorded"`
 }
 
 // ResolveJiraAccount mirrors cmd/jira.go's resolveJiraAccount: an explicit id
@@ -193,15 +198,27 @@ func newIssueRow(d *db.DB, accountID int64, issue jira.Issue) (db.JiraIssue, err
 	return row, nil
 }
 
-// landedIssueSearchLimit bounds the retry lookup: the owner's issues in one
-// project since the proposal was recorded, newest first.
+// landedIssueSearchLimit is one page of the retry lookup: the issues created
+// in one project since the proposal was recorded, newest first — the owner's
+// own for a row from before the effect key, everyone's for a keyed one.
 const landedIssueSearchLimit = 100
 
+// landedIssueMaxPages bounds the keyed lookup: past this many pages without
+// the key, the lookup cannot tell and the retry is not sent.
+const landedIssueMaxPages = 10
+
 // findLandedIssue returns the key of an issue an earlier, failed attempt of
-// action actionID created after all, "" when there is none: an issue the
-// owner reported in req's project since the proposal was recorded, with the
-// same summary and issue type. A failed lookup is an error — the caller must
-// not re-send the request when it cannot tell whether the first one landed.
+// action actionID created after all, "" when there is none. A keyed req
+// (one with an effect key) pages every issue created in its project since
+// the proposal was recorded, whoever reported it (a Jira automation may
+// change the reporter), and matches the watchtower.effect property the
+// search returns with each issue: the key alone decides, so an issue renamed
+// or retyped since it landed is still found and a same-summary one without
+// the key is not. A row from before the key searches one page of the owner's
+// own issues (reporter = currentUser()) and matches summary and type. A
+// failed lookup, or one that cannot read the whole window, is an error — the
+// caller must not re-send the request when it cannot tell whether the first
+// one landed.
 func findLandedIssue(ctx context.Context, d *db.DB, client JiraIssueClient, actionID int64, req jira.CreateIssueRequest) (string, error) {
 	row, err := d.GetAgentAction(actionID)
 	if err != nil {
@@ -215,9 +232,12 @@ func findLandedIssue(ctx context.Context, d *db.DB, client JiraIssueClient, acti
 		return "", fmt.Errorf("action #%d: parsing created_at %q: %w", actionID, row.CreatedAt, err)
 	}
 	// A relative window ("-90m") is free of the Jira profile's time zone,
-	// which an absolute JQL date would be read in; the two extra minutes
-	// cover the truncation and clock skew.
-	minutes := int(time.Since(proposed).Minutes()) + 2
+	// which an absolute JQL date would be read in; the extra minutes
+	// (effectLookupSkew) cover the truncation and clock skew.
+	minutes := int(time.Since(proposed).Minutes()) + int(effectLookupSkew/time.Minute)
+	if req.EffectKey != "" {
+		return findKeyedIssue(ctx, client, req, minutes)
+	}
 	jql := fmt.Sprintf(`project = "%s" AND reporter = currentUser() AND created >= -%dm ORDER BY created DESC`, req.ProjectKey, minutes)
 	res, err := client.SearchIssues(ctx, jql, landedIssueSearchLimit, "")
 	if err != nil {
@@ -234,6 +254,32 @@ func findLandedIssue(ctx context.Context, d *db.DB, client JiraIssueClient, acti
 		return "", fmt.Errorf("cannot tell whether the failed attempt created the issue: %s has more issues since the proposal than one search page", req.ProjectKey)
 	}
 	return "", nil
+}
+
+// findKeyedIssue is findLandedIssue's keyed lookup over the last minutes of
+// req's project.
+func findKeyedIssue(ctx context.Context, client JiraIssueClient, req jira.CreateIssueRequest, minutes int) (string, error) {
+	jql := fmt.Sprintf(`project = "%s" AND created >= -%dm ORDER BY created DESC`, req.ProjectKey, minutes)
+	token := ""
+	for range landedIssueMaxPages {
+		page, err := client.SearchIssueEffectKeys(ctx, jql, landedIssueSearchLimit, token)
+		if err != nil {
+			return "", fmt.Errorf("checking whether the failed attempt created the issue: %w", err)
+		}
+		for _, issue := range page.Issues {
+			if issue.EffectKey == req.EffectKey {
+				return issue.Key, nil
+			}
+		}
+		if page.IsLast {
+			return "", nil
+		}
+		if page.NextPageToken == "" {
+			return "", fmt.Errorf("cannot tell whether the failed attempt created the issue: the search of %s ended without its last page", req.ProjectKey)
+		}
+		token = page.NextPageToken
+	}
+	return "", fmt.Errorf("cannot tell whether the failed attempt created the issue: %s has more than %d pages of issues since the proposal", req.ProjectKey, landedIssueMaxPages)
 }
 
 // NewCreateJiraIssue builds the create_jira_issue write tool — the first
@@ -276,7 +322,16 @@ func NewCreateJiraIssue(factory JiraClientFactory) *Tool {
 			if err := decodeStrict(raw, &a); err != nil {
 				return nil, err
 			}
-			return pinAccount(d, raw, a.AccountID)
+			pinned, err := pinAccount(d, raw, a.AccountID)
+			if err != nil {
+				return nil, err
+			}
+			// A fresh key per proposal, whatever the model sent.
+			key, err := newUUIDv4()
+			if err != nil {
+				return nil, err
+			}
+			return mergeJSON(pinned, map[string]any{"effect_key": key})
 		},
 		Execute: func(ctx context.Context, d *db.DB, call Call) (any, error) {
 			var a createJiraIssueArgs
@@ -293,15 +348,18 @@ func NewCreateJiraIssue(factory JiraClientFactory) *Tool {
 			if err != nil {
 				return nil, err
 			}
-			req := jira.CreateIssueRequest{
-				ProjectKey: strings.ToUpper(strings.TrimSpace(a.ProjectKey)), IssueType: strings.TrimSpace(a.IssueType),
-				Summary: strings.TrimSpace(a.Summary), Description: a.Description, Labels: a.Labels, Priority: a.Priority,
+			req := createJiraIssueRequest(a)
+			lookup, err := effectMayHaveLanded(d, call)
+			if err != nil {
+				return nil, err
 			}
 			key, reused := "", false
-			if call.Retry {
+			if lookup {
 				// The failed attempt may have created the issue anyway (a
 				// timeout or a broken response after Jira stored it): look
-				// for it before sending the request a second time.
+				// for it before sending the request a second time — even
+				// after a "not made: " attempt, since an earlier one may
+				// have landed; only a row no attempt ever reached skips it.
 				if key, err = findLandedIssue(ctx, d, client, call.ActionID, req); err != nil {
 					return nil, jiraWriteFailed(d, account.ID, err)
 				}
@@ -328,5 +386,43 @@ func NewCreateJiraIssue(factory JiraClientFactory) *Tool {
 			}
 			return result, nil
 		},
+		// Settle runs the keyed lookup a retry does. It only reads: the
+		// mirror copy Execute makes is a database write, which a settle must
+		// not make, so the next sync picks the issue up. A row from before
+		// the effect key is not landed — a summary match alone is not proof.
+		Settle: func(ctx context.Context, d *db.DB, call Call) (any, bool, error) {
+			var a createJiraIssueArgs
+			if err := json.Unmarshal(call.Args, &a); err != nil {
+				return nil, false, fmt.Errorf("decoding create_jira_issue args: %w", err)
+			}
+			if a.EffectKey == "" {
+				return nil, false, nil
+			}
+			// The pinned account as it is: a read-only lookup still runs
+			// when the project has stopped syncing (Execute and a retry
+			// keep that check, since they would write).
+			account, err := ResolveJiraAccount(d, a.AccountID)
+			if err != nil {
+				return nil, false, err
+			}
+			client, err := factory(account)
+			if err != nil {
+				return nil, false, err
+			}
+			key, err := findLandedIssue(ctx, d, client, call.ActionID, createJiraIssueRequest(a))
+			if err != nil || key == "" {
+				return nil, false, err
+			}
+			return map[string]any{"key": key, "url": browseURL(account, key), "reused": true}, true, nil
+		},
+	}
+}
+
+// createJiraIssueRequest is the request the args make.
+func createJiraIssueRequest(a createJiraIssueArgs) jira.CreateIssueRequest {
+	return jira.CreateIssueRequest{
+		ProjectKey: strings.ToUpper(strings.TrimSpace(a.ProjectKey)), IssueType: strings.TrimSpace(a.IssueType),
+		Summary: strings.TrimSpace(a.Summary), Description: a.Description, Labels: a.Labels, Priority: a.Priority,
+		EffectKey: a.EffectKey,
 	}
 }

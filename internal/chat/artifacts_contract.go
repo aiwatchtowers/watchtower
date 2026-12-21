@@ -15,9 +15,16 @@ var artifactExamples string
 
 // ArtifactsContract teaches the model the artifact fence (spec §7.2). The
 // Desktop parses the fence out of the streamed text into versioned artifacts;
-// artifact actions only open or copy, never send (CHAT-05).
-func ArtifactsContract() string {
-	return artifactsIntro + "\n\nExamples:\n\n" + strings.TrimSpace(artifactExamples) + "\n\n" + artifactsRules
+// artifact actions only open or copy, never send (CHAT-05). canEdit is true
+// where the chat offers artifact_edit (a main chat with no context and with
+// Watchtower tools): the revise rules then name it. False is the text the
+// contract had before that tool, byte for byte.
+func ArtifactsContract(canEdit bool) string {
+	rules := artifactsRules
+	if canEdit {
+		rules = artifactsRulesWithEdit
+	}
+	return artifactsIntro + "\n\nExamples:\n\n" + strings.TrimSpace(artifactExamples) + "\n\n" + rules
 }
 
 const artifactsIntro = `=== ARTIFACTS ===
@@ -45,3 +52,20 @@ const artifactsRules = `Rules:
 - When the owner sends comments on an artifact (a message quoting passages of it, each with a note), reply with a new version of that artifact under the SAME key that addresses every comment, and say in one line what changed.
 - Artifacts never send anything: the owner opens the ready draft in Gmail, Slack or Google Calendar from the panel and sends, posts, or schedules it themselves. Never say or imply that an email, message or invite was sent, posted or scheduled.
 - Short answers, lists and explanations stay in plain chat text: no artifact for fewer than about 15 lines unless it is a draft to send or a table.`
+
+// artifactsRulesWithEdit is artifactsRules with the two revise rules written
+// for a chat that has artifact_edit (spec 2026-12-19-chat-finish §3). The
+// other rules are shared line for line.
+var artifactsRulesWithEdit = strings.NewReplacer(
+	reviseRule, reviseRuleWithEdit,
+	commentsRule, commentsRuleWithEdit,
+).Replace(artifactsRules)
+
+const (
+	reviseRule = "- To revise an artifact, emit it again in full with the SAME key; the app keeps the earlier versions. Use a new key only for a genuinely new artifact."
+	// reviseRuleWithEdit: change a part with artifact_edit, rewrite whole only
+	// for a near-total rewrite, never both for one key in one answer.
+	reviseRuleWithEdit   = "- To revise an artifact: to change only a part of it, call artifact_edit (base_version, exact old_text); first read it with get_chat_artifact unless you know both its current text and its version. Emit it again in full with the SAME key only for a near-total rewrite. Never both for one key in one answer. When artifact_edit says the artifact changed, read it again and repeat. A new key only for a new artifact."
+	commentsRule         = "reply with a new version of that artifact under the SAME key that addresses every comment, and say in one line what changed."
+	commentsRuleWithEdit = "reply with a new version of that artifact under the SAME key that addresses every comment (same choice), and say in one line what changed."
+)

@@ -11,9 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"watchtower/internal/aiconsent"
 	"watchtower/internal/chatengine"
-	"watchtower/internal/chatstore"
 	"watchtower/internal/db"
 	"watchtower/internal/hub/actions"
 	"watchtower/internal/hub/actions/handlers"
@@ -288,7 +286,6 @@ func (h *hubRuntime) buildWiring(o Options, st *state.Store, mode string, d *act
 			Turns:     w.tune,
 		}
 	}
-	orch := orchestratorOptions(dbPath)
 	set, err := sources.All(sources.Config{
 		DB: o.DB, Store: st, Watches: watches, Sealer: h.kr, Mode: mode, Live: live,
 		AssetDir: filepath.Join(o.Dir, assetDirName, transcriptAssetDir),
@@ -305,7 +302,7 @@ func (h *hubRuntime) buildWiring(o Options, st *state.Store, mode string, d *act
 		ChatRouting:    o.ChatRouting,
 		InboxFeed:      towerInboxFeed(o.Tower),
 		Tune:           tune,
-		Orchestrator:   orch,
+		Orchestrator:   &sources.OrchestratorOptions{Logf: log.Printf},
 
 		PlanUsageEnabled: o.PlanUsageEnabled,
 		UsageSpend:       o.UsageSpend,
@@ -327,13 +324,12 @@ func (h *hubRuntime) buildWiring(o Options, st *state.Store, mode string, d *act
 			clock = time.Now
 		}
 		w.chatTimer = &chatTimer{
-			watches: set.ChatWatches, fresh: o.DB.FreshChatLeases, grant: st.AnyChatPhone,
+			watches: set.ChatWatches, fresh: o.DB.FreshChatLeases, grant: st.ChatGrantState,
 			available: h.chatAvailable, now: clock, publish: h.publishSoon, grantMoved: h.publishPastRetry,
 		}
 		if w.tune != nil {
 			w.chatTimer.tune, w.chatTimer.held = set.TuneWatches, w.tune.Held
 		}
-		w.chatTimer.orch = sources.NewOrchestratorTurnWatch(o.DB, *orch).Read
 		w.chatPush = newChatPushWatch(o.DB.DB, set.ChatWatches, h.onRelay, clock, h.chatPushEnqueue)
 		h.chatPush.Store(w.chatPush)
 	}
@@ -488,20 +484,6 @@ func (w *wiring) openWatch(ctx context.Context, main *db.DB, touched, clock func
 	w.watchDB = r
 	w.watch = slices.NewChangeWatch(conn, sources.ChangeTables, touched, clock)
 	w.watchConnClose = conn.Close
-}
-
-// orchestratorOptions wires the orchestrator slices: the Now card reads
-// paused while the background AI is off, and a turn runs while its turn
-// lock is held (none without a database file).
-func orchestratorOptions(dbPath string) *sources.OrchestratorOptions {
-	o := &sources.OrchestratorOptions{
-		Paused: func() bool { return !aiconsent.Current().Allowed() },
-		Logf:   log.Printf,
-	}
-	if dbPath != "" {
-		o.LockPath = func(conv int64) (string, error) { return chatstore.TurnLockPathFor(dbPath, conv) }
-	}
-	return o
 }
 
 // mainFile is the file of the database's main schema; an in-memory database
