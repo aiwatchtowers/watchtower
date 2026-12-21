@@ -252,6 +252,30 @@ final class DemoChatHubTests: XCTestCase {
         try await pollBounded({ center.snapshot.feeds[roadmap] == nil }, "the deleted chat's feed is gone")
     }
 
+    /// A regenerate or an edit whose message went meanwhile is refused; the chat stays as it was.
+    func testATurnOnAMessageThatWentIsRefused() throws {
+        let hub = DemoChatHub(transport: InMemoryCloudTransport())
+        let before = try XCTUnwrap(hub.conversations[2]).messages.map(\.id)
+        for mode in [ChatTurnMode.regenerate, .retry, .continue, .edit] {
+            let turn = ChatTurnParams(conversationID: 2, mode: mode, messageID: 999_999, text: "Again", attachmentIDs: [])
+            let reply = try XCTUnwrap(hub.respond(kind: .chatTurn, params: try turn.wireParams()))
+            XCTAssertEqual(reply.reason, .notFound, "\(mode)")
+            XCTAssertEqual(hub.conversations[2]?.messages.map(\.id), before, "\(mode)")
+        }
+    }
+
+    /// A chat the owner named "New chat" keeps that name after its first question.
+    func testARenameToNewChatIsKept() throws {
+        let hub = DemoChatHub(transport: InMemoryCloudTransport())
+        _ = hub.respond(kind: .chatNew, params: try ChatNewParams(clientKey: "k").wireParams())
+        let id = try XCTUnwrap(hub.conversations.values.first { $0.untitled }?.id)
+        let rename = ChatManageParams(conversationID: id, op: .rename, title: "New chat")
+        _ = hub.respond(kind: .chatManage, params: try rename.wireParams())
+        let turn = ChatTurnParams(conversationID: id, mode: .send, messageID: nil, text: "Plan the offsite", attachmentIDs: [])
+        _ = hub.respond(kind: .chatTurn, params: try turn.wireParams())
+        XCTAssertEqual(hub.conversations[id]?.title, "New chat")
+    }
+
     /// A chat the demo does not have (a stale hit, a deleted chat) is refused not_found: the screen says it is gone at once.
     func testAFeedForAChatTheDemoDoesNotHaveIsGone() throws {
         let hub = DemoChatHub(transport: InMemoryCloudTransport())

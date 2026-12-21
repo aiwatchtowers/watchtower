@@ -60,6 +60,8 @@ final class DemoChatHub {
         /// The running turn's id: the chat waits on its approvals until it is stopped.
         var turnID: String?
         var project: ChatList.Project?
+        /// A new chat takes its first question as the title, until the owner names it.
+        var untitled = false
     }
 
     private let transport: any CloudSyncTransport
@@ -217,7 +219,7 @@ final class DemoChatHub {
         let id = take()
         // The demo has one project.
         let project = projectID == DemoSeed.Chat.projectID ? Self.seedProject : nil
-        conversations[id] = Conversation(id: id, title: "New chat", project: project)
+        conversations[id] = Conversation(id: id, title: "New chat", project: project, untitled: true)
         upsertListEntry(id) { entry in
             entry["title"] = "New chat"
             entry["project"] = project.map(Self.projectPayload)
@@ -228,6 +230,10 @@ final class DemoChatHub {
 
     private func turn(_ params: ChatTurnParams) throws -> Reply {
         guard var conversation = conversations[params.conversationID] else { return .gone }
+        // The message named went meanwhile (an earlier regenerate dropped it): refused, no other message is touched.
+        if params.mode != .send, let target = params.messageID, !conversation.messages.contains(where: { $0.id == target }) {
+            return .gone
+        }
         let stamp = now()
         let userID: Int64
         switch params.mode {
@@ -248,7 +254,8 @@ final class DemoChatHub {
             conversation.messages.append(Message(
                 id: userID, role: "user", text: params.text, createdAt: stamp, attachments: params.attachmentIDs.compactMap { files[$0] }
             ))
-            if conversation.title == "New chat" { conversation.title = String(params.text.prefix(40)) }
+            if conversation.untitled { conversation.title = String(params.text.prefix(40)) }
+            conversation.untitled = false
         }
         let assistantID = take()
         conversation.messages.append(Message(id: assistantID, role: "assistant", text: Self.demoAnswer, createdAt: stamp))
@@ -298,6 +305,7 @@ final class DemoChatHub {
         case .rename:
             guard let title = params.title else { return .refusal }
             conversations[id]?.title = title
+            conversations[id]?.untitled = false
             updateListEntry(id) { $0["title"] = title }
             return Reply(records: try feedRecords(id) + [try listRecord()])
         case .delete:

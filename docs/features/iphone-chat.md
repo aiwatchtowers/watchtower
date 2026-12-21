@@ -87,7 +87,7 @@ The Watchman sheet (`InboxTuneSession` with `watchman: true`) takes what the wor
 on the device: `HubSession` builds it on the demo only (`makeDemoChats`) and hands `ChatsCenter` its `ChatSender` and
 its uploads. A send queues the action as usual, then the hub writes the reply records (feed, list, search) through the
 demo hub's sealing transport and echoes `applied` with the result keys the coordinator expects. A turn appends the
-question plus a fixed demo answer (edit and regenerate drop what follows the named message); Stop settles the release
+question plus a fixed demo answer (edit and regenerate drop what follows the named message; one that is no longer there is refused `not_found`); Stop settles the release
 chat's waiting turn; pin/rename/delete edit the list; a staged file is taken as uploaded at once and shows as a pill on its question (name, type and size only; no bytes are kept).
 Approvals stay unanswered: the demo grant has `permissionsAllowed` off, so the cards show no buttons.
 A failed save, a chat the demo does not have (`not_found`, so the screen says it is gone at once) and unreadable params echo `failed` (the state is put back); the demo runs no
