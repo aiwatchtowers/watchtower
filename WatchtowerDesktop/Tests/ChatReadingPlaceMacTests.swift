@@ -406,6 +406,25 @@ final class ChatReadingPlaceMacTests: XCTestCase {
 
     // MARK: - A session's older entries
 
+    /// A finished session has no composer, which locks its cards; its last answer is whole all the same.
+    func testOnlyASessionThatWorksIsNotReadToItsEnd() async throws {
+        for state in [SessionState.finished, .waiting, .working] {
+            // One session: each state starts with nothing kept.
+            bench.store.forget("session:5")
+            let (vm, _) = try await sessionChat(SessionRunner(tail: 1...40), state)
+            let session = try XCTUnwrap(vm.session(5, projectID: 1))
+            XCTAssertEqual(vm.sessionState(session).live, state != .finished, "\(state)")
+            XCTAssertEqual(vm.sessionStatuses[5].map(SessionControl.isWorking) ?? false, state == .working, "\(state)")
+            let screen = await bench.open(SessionChatView(vm: vm, sessionID: 5, projectID: 1))
+            XCTAssertEqual(try screen.offset, 0, accuracy: 1, "\(state)")
+            await bench.rest()
+            let kept = try XCTUnwrap(bench.store.record(for: "session:5"), "\(state)")
+            XCTAssertEqual(kept.newest, "m\(WorkchatFeedAdapter.messageID("e40"))", "\(state)")
+            XCTAssertEqual(kept.atEnd, state != .working, "\(state)")
+            await bench.close(screen)
+        }
+    }
+
     /// The place is among the entries held, before the newest 120 that the pane shows first.
     func testAPlaceBeforeTheSessionsWindowIsReached() async throws {
         let runner = SessionRunner(tail: 1...150)
@@ -781,22 +800,42 @@ final class ChatReadingPlaceMacTests: XCTestCase {
         }
     }
 
-    private func sessionChat(_ runner: SessionRunner) async throws -> (WorkbenchesViewModel, WorkchatModel) {
+    private enum SessionState { case finished, waiting, working }
+
+    private func sessionChat(
+        _ runner: SessionRunner, _ state: SessionState = .waiting
+    ) async throws -> (WorkbenchesViewModel, WorkchatModel) {
         let center = TerminalCenter { FakeTerminalSession(pid: 0) }
         let suite = "ChatReadingPlaceMacTests-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
-        let vm = WorkbenchesViewModel(dbPool: pool, cli: nil, defaults: defaults, terminalCenter: center)
+        let agentStates = SessionAgentStateCenter(
+            dbPool: pool, terminalCenter: center, interval: .seconds(3600), notifier: RecordingSessionNotifier(),
+            defaults: defaults, notificationCenter: NotificationCenter(), read: { _ in
+                guard state == .working else { return [] }
+                return [SessionAgentStateRow(id: 5, projectID: 1, title: "Plan", agentState: "working",
+                                             agentStateAt: SessionAgentStatus.formatStamp(Date(timeIntervalSinceNow: 1)),
+                                             workbenchName: "acme", agentCwdAt: nil)]
+            })
+        let vm = WorkbenchesViewModel(dbPool: pool, cli: nil, defaults: defaults, terminalCenter: center,
+                                      agentStates: agentStates)
         let store = SessionFeedStore(sessionID: 5, runner: runner)
         await store.refresh()
         XCTAssertEqual(store.entries.count, runner.tail.count)
         vm.feedStores[5] = store
-        // The session runs: its screen has a composer.
         let row = TerminalSession(id: 5, projectID: 1, kind: .claude, title: "Plan", titleSource: .auto, targetID: nil,
-                                  folderPath: "/tmp", claudeSessionID: nil, createdAt: "", lastActiveAt: "")
+                                  folderPath: "/tmp", claudeSessionID: UUID().uuidString.lowercased(), createdAt: "",
+                                  lastActiveAt: "")
         vm.terminalSessions[1] = [row]
         let run = SessionHostSessionInfo(row: 5, run: "r", pid: 1, startedAtMs: 0, exited: false, code: nil)
-        center.setExtraHostRuns([run], row: 5, session: row)
+        // A session that runs has a composer.
+        switch state {
+        case .finished: break
+        case .waiting: center.setExtraHostRuns([run], row: 5, session: row)
+        // A hook's state counts only for a run whose start is known.
+        case .working: center.start(row, fresh: true)
+        }
+        await agentStates.poll()
         let model = WorkchatModel(sessionID: 5, control: IdleControl(),
                                   lineDelivery: SessionLineDelivery(terminalCenter: center)) { .claude }
         vm.workchatModels[5] = model
