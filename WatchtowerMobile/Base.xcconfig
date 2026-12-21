@@ -20,11 +20,12 @@ WATCHTOWER_RELAY_ORIGIN =
 WT_APP_ATTEST_ENV = development
 
 // The Relay subscription's product id (Info.plist WTRelayProductID, read by RelayConfig), and the Terms and
-// Privacy pages the subscription screen links to (WTTermsURL, WTPrivacyURL). The links are empty until the
-// owner sets them; an empty value reads as "no link". In an xcconfig write a URL as `https:/$()/host/path`.
+// Privacy pages the subscription screen links to (WTTermsURL, WTPrivacyURL). Guideline 3.1.2 wants both on
+// the paywall: Terms is Apple's standard EULA (App Store Connect keeps the standard licence too), Privacy the
+// site's policy. An empty value reads as "no link". In an xcconfig write a URL as `https:/$()/host/path`.
 WT_RELAY_PRODUCT_ID = com.aiwatchtowers.watchtower.relay.monthly
-WT_TERMS_URL =
-WT_PRIVACY_URL =
+WT_TERMS_URL = https:/$()/www.apple.com/legal/internet-services/itunes/dev/stdeula/
+WT_PRIVACY_URL = https:/$()/aiwatchtowers.com/privacy/
 
 // The APNs environment the relay pushes to (Info.plist WTPushEnvironment, read by RelayConfig): the sandbox here, and
 // production for Release in project.yml. Both entitlements files say aps-environment = development; App Store export
