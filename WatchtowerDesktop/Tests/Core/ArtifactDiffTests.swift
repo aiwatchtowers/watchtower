@@ -167,7 +167,7 @@ final class ArtifactDiffTests: XCTestCase {
 
     func testAnAddedColumnMarksItsOwnCells() {
         XCTAssertEqual(signs(ArtifactDiff.table(oldCSV: "Month,Cost\nMay,10", newCSV: "Month,Owner,Cost\nMay,Ann,10")),
-                       ["−Month|Cost", "−May|10", "+Month|[Owner]|Cost", "+May|[Ann]|10"])
+                       ["−Month|Cost", "+Month|[Owner]|Cost", "−May|10", "+May|[Ann]|10"])
     }
 
     /// Under the same headers a cell is compared with the one of its own column.
@@ -179,9 +179,9 @@ final class ArtifactDiffTests: XCTestCase {
     /// Other headers: the columns are aligned once, by the header rows, and every row follows them.
     func testTheHeadersAlignTheColumns() {
         XCTAssertEqual(signs(ArtifactDiff.table(oldCSV: "Month,Cost\nMay,10\nJune,12", newCSV: "Month,Owner,Cost\nMay,10,10\nJune,Ann,13")),
-                       ["−Month|Cost", "−May|10", "−June|[12]", "+Month|[Owner]|Cost", "+May|[10]|10", "+June|[Ann]|[13]"])
+                       ["−Month|Cost", "+Month|[Owner]|Cost", "−May|10", "−June|[12]", "+May|[10]|10", "+June|[Ann]|[13]"])
         XCTAssertEqual(signs(ArtifactDiff.table(oldCSV: "Month,Owner,Cost\nMay,10,10", newCSV: "Month,Cost\nMay,10")),
-                       ["−Month|[Owner]|Cost", "−May|[10]|10", "+Month|Cost", "+May|10"])
+                       ["−Month|[Owner]|Cost", "+Month|Cost", "−May|[10]|10", "+May|10"])
         // A column with another name in the same place is the same column.
         XCTAssertEqual(signs(ArtifactDiff.table(oldCSV: "Month,Cost\nMay,10\nJune,12", newCSV: "Month,Price\nMay,10\nJune,13")),
                        ["−Month|[Cost]", "+Month|[Price]", " May|10", "−June|[12]", "+June|[13]"])
@@ -191,25 +191,25 @@ final class ArtifactDiffTests: XCTestCase {
     func testColumnsOfOneName() {
         XCTAssertEqual(signs(ArtifactDiff.table(oldCSV: "Cost,Cost\n1,2", newCSV: "Cost,Cost\n2,3")), [" Cost|Cost", "−[1]|[2]", "+[2]|[3]"])
         XCTAssertEqual(signs(ArtifactDiff.table(oldCSV: "Cost,Cost\n1,2", newCSV: "Cost,New,Cost\n1,1,3")),
-                       ["−Cost|Cost", "−1|[2]", "+Cost|[New]|Cost", "+1|[1]|[3]"])
-        XCTAssertEqual(signs(ArtifactDiff.table(oldCSV: "Cost,Cost\n1,2", newCSV: "Cost\n1")), ["−Cost|[Cost]", "−1|[2]", "+Cost", "+1"])
+                       ["−Cost|Cost", "+Cost|[New]|Cost", "−1|[2]", "+1|[1]|[3]"])
+        XCTAssertEqual(signs(ArtifactDiff.table(oldCSV: "Cost,Cost\n1,2", newCSV: "Cost\n1")), ["−Cost|[Cost]", "+Cost", "−1|[2]", "+1"])
     }
 
     /// A column is the same one by its name and which of that name it is, wherever it stands.
     func testAColumnIsFoundByItsName() {
         XCTAssertEqual(signs(ArtifactDiff.table(oldCSV: "Region,Cost,Cost\nEU,1,2", newCSV: "Cost\n1")),
-                       ["−[Region]|Cost|[Cost]", "−[EU]|1|[2]", "+Cost", "+1"])
+                       ["−[Region]|Cost|[Cost]", "+Cost", "−[EU]|1|[2]", "+1"])
         XCTAssertEqual(signs(ArtifactDiff.table(oldCSV: "A,B,C\n1,2,3", newCSV: "C,B,A\n3,2,4")),
-                       ["−A|B|C", "−[1]|2|3", "+C|B|A", "+3|2|[4]"])
+                       ["−A|B|C", "+C|B|A", "−[1]|2|3", "+3|2|[4]"])
     }
 
     /// Another name is a rename only at the same place of as many columns; else one column went and others came.
     func testARenameNeedsAsManyColumns() {
         XCTAssertEqual(signs(ArtifactDiff.table(oldCSV: "Month,Cost\nMay,10", newCSV: "Month,Owner,Price\nMay,10,10")),
-                       ["−Month|[Cost]", "−May|[10]", "+Month|[Owner]|[Price]", "+May|[10]|[10]"])
+                       ["−Month|[Cost]", "+Month|[Owner]|[Price]", "−May|[10]", "+May|[10]|[10]"])
         // Cost went to the first place, so Owner there is not its old name.
         XCTAssertEqual(signs(ArtifactDiff.table(oldCSV: "Month,Cost\nMay,10", newCSV: "Cost,Owner\n10,May")),
-                       ["−[Month]|Cost", "−[May]|10", "+Cost|[Owner]", "+10|[May]"])
+                       ["−[Month]|Cost", "+Cost|[Owner]", "−[May]|10", "+10|[May]"])
     }
 
     /// Cells past the header have no name: a name for their column marks them.
@@ -218,23 +218,57 @@ final class ArtifactDiffTests: XCTestCase {
                        ["−Month", "+Month|[Cost]", "−May|[10]", "+May|[10]"])
     }
 
-    /// The same text in a row is no equal row where its cells are in other columns now.
-    func testAnEqualRowWhoseCellsChangedColumnsIsAChange() {
+    /// Rows are the same by the values in their columns, not by their text.
+    func testRowsAreMatchedByColumn() {
+        XCTAssertEqual(signs(ArtifactDiff.table(oldCSV: "A,B\n1,2\n2,1", newCSV: "B,A\n2,9\n1,2")),
+                       ["−A|B", "+B|A", "−[1]|2", "+2|[9]", " 1|2"])
+        XCTAssertEqual(signs(ArtifactDiff.table(oldCSV: "A,B\n1,2", newCSV: "B,A\n1,2")), ["−A|B", "+B|A", "−[1]|[2]", "+[1]|[2]"])
         XCTAssertEqual(signs(ArtifactDiff.table(oldCSV: "Month,Cost\nMay,10\nJune", newCSV: "Month,Owner,Cost\nMay,10\nJune")),
                        ["−Month|Cost", "+Month|[Owner]|Cost", "−May|[10]", "+May|[10]", " June"])
-        XCTAssertEqual(signs(ArtifactDiff.table(oldCSV: "A,B,C\n1,2,1", newCSV: "C,B,A\n1,2,1")),
-                       ["−A|B|C", "+C|B|A", "−[1]|2|[1]", "+[1]|2|[1]"])
+    }
+
+    /// Columns in another order change the header only; the rows are in the new order.
+    func testReorderedColumnsLeaveTheRows() {
+        XCTAssertEqual(signs(ArtifactDiff.table(oldCSV: "A,B,C\n1,2,3\n1,2,1\n4,5,6,x", newCSV: "C,A,B\n3,1,2\n1,1,2\n6,4,5,x")),
+                       ["−A|B|C", "+C|A|B", " 3|1|2", " 1|1|2", " 6|4|5|x"])
+    }
+
+    /// An empty cell and no cell are the same.
+    func testAnEmptyCellInAnAddedOrRemovedColumnIsNoChange() {
+        XCTAssertEqual(signs(ArtifactDiff.table(oldCSV: "Month,Cost\nMay,10\nJune,12\nJuly,13",
+                                                newCSV: "Month,Owner,Cost\nMay,,10\nJune,Ann,12\nJuly,,14")),
+                       ["−Month|Cost", "+Month|[Owner]|Cost", " May||10", "−June|12", "−July|[13]", "+June|[Ann]|12", "+July||[14]"])
+        XCTAssertEqual(signs(ArtifactDiff.table(oldCSV: "Month,Owner,Cost\nMay,,10\nJune,Ann,12", newCSV: "Month,Cost\nMay,10\nJune,12")),
+                       ["−Month|[Owner]|Cost", "+Month|Cost", " May|10", "−June|[Ann]|12", "+June|12"])
+        XCTAssertEqual(signs(ArtifactDiff.table(oldCSV: "A,B\n1,\n2", newCSV: "A,B\n1\n2,,")), [" A|B", " 1", " 2||"])
+    }
+
+    /// Headers with no name in common, such as a title put above the table: the columns stay where they are.
+    func testATitleAboveTheHeaderLeavesTheRows() {
+        let (table, titled) = ("Month,Cost\nMay,10\nJune,12", "Plan\nMonth,Cost\nMay,10\nJune,12")
+        XCTAssertEqual(signs(ArtifactDiff.table(oldCSV: table, newCSV: titled)),
+                       ["−[Month]|[Cost]", "+[Plan]", "+Month|Cost", " May|10", " June|12"])
+        XCTAssertEqual(signs(ArtifactDiff.table(oldCSV: titled, newCSV: table)),
+                       ["−[Plan]", "+[Month]|[Cost]", "−Month|Cost", " May|10", " June|12"])
+        // A column without a name is no name in common.
+        XCTAssertEqual(signs(ArtifactDiff.table(oldCSV: ",2024\nEU,1", newCSV: "Sales,,\n,2024,\nEU,1,")),
+                       ["−[]|[2024]", "+[Sales]|[]|", "+|2024|", " EU|1|"])
+    }
+
+    /// Above the cap rows are still matched by column, and nothing in them is marked.
+    func testAboveTheCapRowsAreMatchedByColumn() {
         let many = Array(repeating: "same,1", count: ArtifactDiff.maxWordLines).joined(separator: "\n")
         let rows = ArtifactDiff.table(oldCSV: "Month,Cost\n" + many, newCSV: "Month,Owner,Cost\n" + many)
-        XCTAssertEqual(signs(Array(rows.suffix(2))), ["−same|1", "+same|1"])
-        XCTAssertFalse(rows.contains { $0.kind == .same })
+        let block = ArtifactDiff.maxWordLines
+        XCTAssertEqual(rows.map(\.kind), [.removed, .added] + Array(repeating: .removed, count: block) + Array(repeating: .added, count: block))
+        XCTAssertFalse(rows.contains { $0.cells.contains(where: \.isChanged) })
     }
 
     /// A cell the other row has no place for is changed; the cells past the header go by their place after it.
     func testRowsShorterAndLongerThanTheHeader() {
         XCTAssertEqual(signs(ArtifactDiff.table(oldCSV: "One,Two\nA,B", newCSV: "One,Two\nA")), [" One|Two", "−A|[B]", "+A"])
         XCTAssertEqual(signs(ArtifactDiff.table(oldCSV: "One,Two\nA,B,x,y", newCSV: "One,New,Two\nA,x,B,x,z")),
-                       ["−One|Two", "−A|B|x|[y]", "+One|[New]|Two", "+A|[x]|B|x|[z]"])
+                       ["−One|Two", "+One|[New]|Two", "−A|B|x|[y]", "+A|[x]|B|x|[z]"])
     }
 
     func testAboveTheCapWholeRowsAreMarked() {
