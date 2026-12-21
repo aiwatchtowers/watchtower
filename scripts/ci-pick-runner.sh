@@ -70,7 +70,9 @@
 # head.repo.full_name, empty otherwise), GITHUB_REPOSITORY, GITHUB_OUTPUT,
 # RUNNER_STATUS_TOKEN (may be empty), REPO_VISIBILITY (public, private,
 # internal or empty), PICK_TIMEOUT (seconds for all calls together, default 20),
-# PICK_NOW (epoch seconds standing in for the clock; the tests' hook).
+# PICK_NOW (epoch seconds standing in for the clock; the tests' hook),
+# PICK_CLOCK (a file holding the seconds since the start, read in place of
+# bash's SECONDS for the shared deadline; the tests' hook).
 set -uo pipefail
 
 CLOUD_LINUX='"ubuntu-24.04"'
@@ -82,7 +84,13 @@ MAX_PAGES=10
 linux=$CLOUD_LINUX
 macos=$CLOUD_MACOS
 swift=$CLOUD_MACOS
-DEADLINE=$((SECONDS + ${PICK_TIMEOUT:-20}))
+# tick: sets elapsed to the seconds since the start.
+tick() {
+    elapsed=$SECONDS
+    [ -z "${PICK_CLOCK:-}" ] || read -r elapsed < "$PICK_CLOCK"
+}
+tick
+DEADLINE=$((elapsed + ${PICK_TIMEOUT:-20}))
 EXPIRY_WARN_DAYS=14
 # The directory of the facts the API calls leave for main's warnings (they run
 # in subshells): "failure", the first failed list call's status as api prints
@@ -127,9 +135,10 @@ note() {
 # deadline; prints the body. When the call fails or no time is left, fails and
 # prints why instead: the HTTP status, "timeout" or "none" (no usable answer).
 api() {
-    local left=$((DEADLINE - SECONDS))
     local -a limit=()
-    local out rc=0 code
+    local elapsed left out rc=0 code
+    tick
+    left=$((DEADLINE - elapsed))
     if [ "$left" -le 0 ]; then
         echo timeout
         return 1
