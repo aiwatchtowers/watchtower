@@ -70,7 +70,7 @@ type turn struct {
 	// ends with ctx, the answer, Prompt or the connection.
 	asking   context.Context //nolint:containedctx // see above
 	unasking context.CancelFunc
-	calls    map[string]*permission // by call id, the first open request about it
+	calls    map[string]*permission // by call id, the first request about it, until the last one is answered
 }
 
 // unread is one update and the size of its line.
@@ -340,6 +340,15 @@ func (c *Conn) tooFar(size int) error {
 		return fmt.Errorf("the acp agent is ahead by more than %d bytes of unread updates and open requests", c.maxUnread)
 	}
 	return nil
+}
+
+// backlog is the most unread bytes of a turn; the caller holds the lock.
+func (c *Conn) backlog() int {
+	most := 0
+	for _, t := range c.turns {
+		most = max(most, t.unread)
+	}
+	return most
 }
 
 // signal leaves the token in more; the caller holds the lock.

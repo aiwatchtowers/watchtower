@@ -41,6 +41,8 @@ const (
 	// the consumer of one turn, together with all open requests of the agent.
 	defaultMaxUnread = 64 << 20
 	// defaultMaxOpen bounds the agent's requests that wait for their answer.
+	// A burst of more than that ends the Conn also for an agent that reads
+	// its answers: the pump can outrun the replies. Accepted.
 	defaultMaxOpen = 64
 
 	// Agent text in an error: what is kept of stderr, and what is shown of

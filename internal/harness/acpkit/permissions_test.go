@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"reflect"
@@ -651,6 +652,9 @@ func TestACPKitPermissionTooMuchOpen(t *testing.T) {
 		"size, no turn":       {9, 1500, []string{bigAsk(1, "x"), bigAsk(2, "x")}, "1500 bytes"},
 		"size with a start":   {9, 1500, []string{bigAsk(1, "s")}, "1500 bytes"},
 		"size with an update": {9, 2000, []string{say(big), say(big), bigAsk(1, "s")}, "2000 bytes"},
+		// Each is under the limit alone. Prompt has taken one of three updates
+		// at most, so two are unread: 1400 bytes and the 1000 of the line.
+		"size across sessions": {9, 2300, []string{say(big), say(big), say(big), bigAsk(1, "x")}, "2300 bytes"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := newWatch(t)
@@ -754,7 +758,7 @@ func TestACPKitPermissionRejectedKeepsNoInput(t *testing.T) {
 	}
 }
 
-// "903" and 903 are two requests: each has its own answer, and the agent
+// "903e0" and 903 are (the number has that key) two requests: each has its own answer, and the agent
 // takes back the one it names.
 func TestACPKitPermissionStringID(t *testing.T) {
 	w := newWatch(t)
@@ -770,8 +774,8 @@ func TestACPKitPermissionStringID(t *testing.T) {
 		}
 	}))
 	out, end := begin(t.Context(), session(t, c), script(askAbout(903, "s", "number"),
-		strings.Replace(askAbout(903, "s", "string"), `"id":903`, `"id":"903"`, 1), "signal",
-		`raw {"jsonrpc":"2.0","method":"$/cancel_request","params":{"requestId":"903"}}`, `await "id":"903"`, answered(903), endTurn))
+		strings.Replace(askAbout(903, "s", "string"), `"id":903`, `"id":"903e0"`, 1), "signal",
+		`raw {"jsonrpc":"2.0","method":"$/cancel_request","params":{"requestId":"903e0"}}`, `await "id":"903e0"`, answered(903), endTurn))
 	go func() {
 		for range out {
 		}
@@ -787,7 +791,7 @@ func TestACPKitPermissionStringID(t *testing.T) {
 	if err := syscall.Kill(w.agent, syscall.SIGUSR1); err != nil {
 		t.Fatal(err)
 	}
-	if line := w.until(`"id":"903"`); !strings.Contains(line, canceled) {
+	if line := w.until(`"id":"903e0"`); !strings.Contains(line, canceled) {
 		t.Errorf("answer %s", line)
 	}
 	if call := <-ended; call != "string" {
@@ -893,4 +897,242 @@ func TestACPKitPermissionYesAfterTheEnd(t *testing.T) {
 		<-end
 		w.gone()
 	})
+}
+
+// untilAnswer reads on to the host's answer to request id (as the agent spells
+// it), and wants session/cancel at no time before it.
+func untilAnswer(t *testing.T, w *watch, id, want string) {
+	t.Helper()
+	for line := range w.lines {
+		w.note(line)
+		if strings.Contains(line, `"method":"session/cancel"`) {
+			t.Errorf("session/cancel before the answer: %s", line)
+		}
+		if strings.Contains(line, `"id":`+id+`,`) || strings.HasSuffix(strings.TrimSpace(line), `"id":`+id+"}") {
+			if !strings.Contains(line, want) {
+				t.Errorf("answer %s, want %s", line, want)
+			}
+			return
+		}
+	}
+	t.Fatalf("no answer to %s", id)
+}
+
+// noCancelLeft closes the Conn and wants no session/cancel in all that is left.
+func noCancelLeft(t *testing.T, w *watch, c *Conn) {
+	t.Helper()
+	_ = c.Close()
+	for _, line := range w.gone() {
+		if strings.Contains(line, `"method":"session/cancel"`) {
+			t.Errorf("session/cancel: %s", line)
+		}
+	}
+}
+
+// The agent takes back one request, not the turn: the turn is not cancelled and
+// goes on to its end, and nothing tells the agent to stop.
+func TestACPKitPermissionTakenBackKeepsTheTurn(t *testing.T) {
+	w := newWatch(t)
+	gate, _, _ := pendingGate()
+	c := startGated(t, w, gate)
+	out, end := begin(t.Context(), session(t, c), script(askAbout(903, "s", "1"),
+		`raw {"jsonrpc":"2.0","method":"$/cancel_request","params":{"requestId":903}}`, answered(903), endTurn))
+	go func() {
+		for range out {
+		}
+	}()
+	untilAnswer(t, w, "903", canceled)
+	if e := <-end; e.err != nil || e.res.StopReason != "end_turn" {
+		t.Errorf("Prompt = %+v, %v", e.res, e.err)
+	}
+	noCancelLeft(t, w, c)
+}
+
+// ctx ends after the agent has answered the prompt, while an answer to one of
+// its requests still waits for the pipe: the turn is over, and there is
+// nothing to cancel.
+func TestACPKitPermissionNoCancelAfterTheAnswer(t *testing.T) {
+	w := newWatch(t)
+	gate, _, _ := pendingGate()
+	c := startGated(t, w, gate)
+	ctx, cancel := context.WithCancel(t.Context())
+	out, end := begin(ctx, session(t, c), script("signal", askAbout(903, "s", "1"), endTurn))
+	w.until("session/prompt")
+	c.writing.Lock() // the answer waits
+	if err := syscall.Kill(w.agent, syscall.SIGUSR1); err != nil {
+		t.Fatal(err)
+	}
+	spinUntil(func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		tn := c.turns["s"]
+		return tn == nil || !tn.open
+	})
+	cancel()
+	c.writing.Unlock()
+	untilAnswer(t, w, "903", canceled)
+	for range out {
+	}
+	<-end // ctx's error or none: this test is about what the agent is told
+	noCancelLeft(t, w, c)
+}
+
+// An agent takes back a request that has no turn (one that is refused, or of a
+// session without a running prompt) and nothing happens to it.
+func TestACPKitPermissionTakenBackWithoutATurn(t *testing.T) {
+	w := newWatch(t)
+	c := startGated(t, w, notAsked(t))
+	out, end := begin(t.Context(), session(t, c), script("signal",
+		`raw {"jsonrpc":"2.0","id":7,"method":"fs/read_text_file","params":{}}`,
+		`raw {"jsonrpc":"2.0","method":"$/cancel_request","params":{"requestId":7}}`,
+		say("on"), `await "id":7`, endTurn))
+	w.until("session/prompt")
+	c.writing.Lock() // the refusal waits, open and without a turn
+	if err := syscall.Kill(w.agent, syscall.SIGUSR1); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-out; got.Text != "on" { // the pump has seen the cancel by now
+		t.Errorf("chunk %+v", got)
+	}
+	c.writing.Unlock()
+	untilAnswer(t, w, "7", `"error"`)
+	for range out {
+	}
+	if e := <-end; e.err != nil {
+		t.Error(e.err)
+	}
+}
+
+// An agent's null requestId takes nothing back, not even the request whose id is "".
+func TestACPKitPermissionNullTakesNothingBack(t *testing.T) {
+	w := newWatch(t)
+	decide := make(chan bool, 1)
+	c := startGated(t, w, gateFunc(func(ctx context.Context, _ PermissionRequest) (bool, error) {
+		select {
+		case allow := <-decide:
+			return allow, nil
+		case <-ctx.Done():
+			return false, nil
+		}
+	}))
+	out, end := begin(t.Context(), session(t, c), script(
+		strings.Replace(askAbout(903, "s", "1"), `"id":903`, `"id":""`, 1),
+		`raw {"jsonrpc":"2.0","method":"$/cancel_request","params":{"requestId":null}}`,
+		say("on"), `await "id":""`, endTurn))
+	var got []ai.StreamChunk
+	for len(got) < 3 { // the start of the call, and the text behind the cancel
+		got = append(got, <-out)
+	}
+	wantChunks(t, got, "|", "+1:t:{}", "on")
+	decide <- true
+	if line := w.until(`"id":""`); !strings.Contains(line, allowed) {
+		t.Errorf("answer %s", line)
+	}
+	for range out {
+	}
+	if e := <-end; e.err != nil {
+		t.Error(e.err)
+	}
+}
+
+// repliesWaiting is the number of answers that wait for their turn to write.
+func repliesWaiting() int {
+	buf := make([]byte, 1<<20)
+	n := 0
+	for stack := range strings.SplitSeq(string(buf[:runtime.Stack(buf, true)]), "\n\n") {
+		if strings.Contains(stack, "sync.(*Mutex)") && strings.Contains(stack, "(*Conn).reply") {
+			n++
+		}
+	}
+	return n
+}
+
+// The call stays registered until its last open request is answered: request 1
+// is answered while the rejected duplicate 2 still waits, and a third request
+// for the call is not a new question yet. The order is fixed by a full pipe:
+// the answer to 1 holds writing, after it has been forgotten, until the end.
+func TestACPKitPermissionDuplicateKeepsTheCall(t *testing.T) {
+	var asked atomic.Int32
+	heard := make(chan struct{}, 4)
+	c := newConn(Spec{Gate: gateFunc(func(context.Context, PermissionRequest) (bool, error) {
+		asked.Add(1)
+		heard <- struct{}{}
+		return true, nil
+	})})
+	c.life, c.release = context.WithCancelCause(t.Context())
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.stdin = pw
+	var copied chan struct{}
+	t.Cleanup(func() {
+		_ = pw.Close()
+		_ = pr.Close()
+		if copied != nil {
+			<-copied
+		}
+	})
+	tn := &turn{ctx: t.Context(), more: make(chan struct{}, 1), open: true, calls: map[string]*permission{}}
+	tn.asking, tn.unasking = context.WithCancel(c.ending) //nolint:gosec // G118: Cleanup calls it
+	t.Cleanup(tn.unasking)
+	c.turns["s"] = tn
+
+	raw, err := pw.SyscallConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := raw.Control(func(fd uintptr) { // the pipe is full to the last byte
+		for _, size := range []int{4096, 1} {
+			for {
+				if _, err := syscall.Write(int(fd), make([]byte, size)); err != nil {
+					break
+				}
+			}
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	request := func(id int) {
+		t.Helper()
+		raw := json.RawMessage(fmt.Sprint(id))
+		params := fmt.Sprintf(`{"sessionId":"s","toolCall":{"toolCallId":"1","name":"t"},"options":%s}`, usual)
+		m := message{ID: &raw, Method: "session/request_permission", Params: json.RawMessage(params)}
+		if err := c.admit(m, len(params)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c.writing.Lock()
+	request(1)
+	<-heard
+	spinUntil(func() bool { return repliesWaiting() == 1 }) // 1 is first in line
+	request(2)
+	spinUntil(func() bool { return repliesWaiting() == 2 })
+	c.writing.Unlock() // 1 is forgotten, and its answer waits for the pipe
+	key1, _ := requestKey(json.RawMessage("1"))
+	spinUntil(func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return c.open[key1] == nil
+	})
+	request(3)
+	spinUntil(func() bool { return repliesWaiting() == 2 }) // 2 and 3
+	if n := asked.Load(); n != 1 {
+		t.Errorf("the gate was asked %d times, want 1", n)
+	}
+	copied = make(chan struct{})
+	go func() {
+		defer close(copied)
+		_, _ = io.Copy(io.Discard, pr)
+	}()
+	spinUntil(func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return len(c.open) == 0
+	})
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(tn.calls) != 0 {
+		t.Errorf("%d calls are kept", len(tn.calls))
+	}
 }

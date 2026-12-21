@@ -100,7 +100,8 @@ func (c *Conn) admit(m message, size int) error {
 		return fmt.Errorf("the acp agent has more than %d requests open", c.maxOpen)
 	}
 	c.held += size
-	if err := c.tooFar(0); err != nil {
+	// The limit is that of the turn with the most unread, and all open requests.
+	if err := c.tooFar(c.backlog()); err != nil {
 		return err
 	}
 	if t := c.turns[p.req.SessionID]; ok && t != nil && t.open {
@@ -133,7 +134,10 @@ func (c *Conn) takeBack(params json.RawMessage) {
 	if json.Unmarshal(params, &back) != nil || len(back.ID) == 0 {
 		return
 	}
-	key, _ := requestKey(back.ID)
+	key, ok := requestKey(back.ID) // null takes nothing back
+	if !ok {
+		return
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if p := c.open[key]; p != nil && p.turn != nil {
@@ -142,11 +146,11 @@ func (c *Conn) takeBack(params json.RawMessage) {
 }
 
 // requestKey is one spelling for all of the same id. A string never has the
-// key of a number.
+// key of a number, and null (that unmarshals into "") has none.
 func requestKey(raw json.RawMessage) (string, bool) {
 	var s string
 	switch {
-	case json.Unmarshal(raw, &s) == nil:
+	case raw[0] == '"' && json.Unmarshal(raw, &s) == nil:
 		return `"` + s, true
 	case raw[0] == '-' || raw[0] >= '0' && raw[0] <= '9':
 		return idKey(string(raw)), true
@@ -275,10 +279,23 @@ func (c *Conn) forget(p *permission) {
 	c.held -= p.size
 	if p.turn != nil {
 		p.cancel()
-		if p.turn.calls[p.req.ToolCallID] == p {
-			delete(p.turn.calls, p.req.ToolCallID)
+		// The call stays registered until its last open request is answered:
+		// a rejected duplicate that still waits is a request about it.
+		if id := p.req.ToolCallID; !c.callOpen(p.turn, id) {
+			delete(p.turn.calls, id)
 		}
 	}
+}
+
+// callOpen reports whether a request about the call is open; the caller holds
+// the lock.
+func (c *Conn) callOpen(t *turn, id string) bool {
+	for _, q := range c.open {
+		if q.turn == t && q.req.ToolCallID == id {
+			return true
+		}
+	}
+	return false
 }
 
 // isOver reports whether an allow for p, of a turn, comes too late. The ends
