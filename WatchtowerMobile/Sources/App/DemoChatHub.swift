@@ -39,6 +39,8 @@ final class DemoChatHub {
         var text: String
         var status = "complete"
         let createdAt: Date
+        /// The files sent with a question (the pills the transcript shows).
+        var attachments: [ChatFeed.Attachment] = []
     }
 
     struct Action {
@@ -66,6 +68,8 @@ final class DemoChatHub {
     private(set) var conversations: [Int64: Conversation]
     private var listPayload: [String: Any]
     private var nextID: Int64
+    /// The files taken by `uploads`, by attachment id, for the question that sends them.
+    private var files: [Int64: ChatFeed.Attachment] = [:]
     /// The answer before this one: answers run one at a time, in the order the phone sent them.
     private var tail: Task<Void, Never>?
     /// The chats the upload echoes go to; set once the session has built them.
@@ -89,7 +93,9 @@ final class DemoChatHub {
             guard let self else { throw ChatUploadUnavailable() }
             var echo = payload
             echo.status = .applied
-            echo.attachmentID = take()
+            let id = take()
+            echo.attachmentID = id
+            files[id] = ChatFeed.Attachment(id: id, name: payload.name, mime: payload.mime, size: payload.size)
             center?.sending.receiveUpload(echo)
         }
     }
@@ -132,6 +138,7 @@ final class DemoChatHub {
             Self.logger.error("demo chat answer not saved: \(String(describing: type(of: error)), privacy: .public)")
             (conversations, listPayload) = before
             echo.status = .failed
+            echo.reason = reply.reason
             echo.errorMessage = ChatSendCoordinator.couldNotSend
         }
         do {
@@ -147,7 +154,11 @@ final class DemoChatHub {
         /// The action names a chat the demo does not have, or its params do not read: it echoes failed.
         var refused = false
 
-        static let refusal = Self(refused: true)
+        var reason: ActionReason?
+        /// Params the demo cannot read or act on.
+        static let refusal = Self(refused: true, reason: .invalidParams)
+        /// A chat the demo does not have: the screen says it is gone at once (`RelayChatClient`'s not_found).
+        static let gone = Self(refused: true, reason: .notFound)
     }
 
     private struct Refused: Error {}
@@ -160,6 +171,7 @@ final class DemoChatHub {
                 let request = try ChatFeedRequestParams(wireParams: params)
                 // The prefetch (id 0) asks for no one chat; the demo's feeds are written as each opens.
                 guard request.purpose == .open else { return nil }
+                guard conversations[request.conversationID] != nil else { return .gone }
                 return Reply(records: try feedRecords(request.conversationID))
             case .chatNew:
                 return try newChat()
@@ -206,7 +218,7 @@ final class DemoChatHub {
     }
 
     private func turn(_ params: ChatTurnParams) throws -> Reply {
-        guard var conversation = conversations[params.conversationID] else { return .refusal }
+        guard var conversation = conversations[params.conversationID] else { return .gone }
         let stamp = now()
         let userID: Int64
         switch params.mode {
@@ -224,7 +236,9 @@ final class DemoChatHub {
                 conversation.messages.removeSubrange(index...)
             }
             userID = take()
-            conversation.messages.append(Message(id: userID, role: "user", text: params.text, createdAt: stamp))
+            conversation.messages.append(Message(
+                id: userID, role: "user", text: params.text, createdAt: stamp, attachments: params.attachmentIDs.compactMap { files[$0] }
+            ))
             if conversation.title == "New chat" { conversation.title = String(params.text.prefix(40)) }
         }
         let assistantID = take()
@@ -248,7 +262,7 @@ final class DemoChatHub {
 
     /// Stop: a waiting turn ends, its approvals unanswered (nothing was done), its answer says so.
     private func stop(_ id: Int64) throws -> Reply {
-        guard var conversation = conversations[id] else { return .refusal }
+        guard var conversation = conversations[id] else { return .gone }
         guard conversation.turnID != nil else { return Reply(records: try feedRecords(id)) }
         for index in conversation.actions.indices where conversation.actions[index].status == "pending" {
             conversation.actions[index].status = "rejected"
@@ -334,7 +348,8 @@ final class DemoChatHub {
             "messages": conversation.messages.map { message in
                 [
                     "id": message.id, "role": message.role, "text": message.text, "status": message.status,
-                    "created_at": seconds(message.createdAt)
+                    "created_at": seconds(message.createdAt),
+                    "attachments": message.attachments.map { ["id": $0.id, "name": $0.name, "mime": $0.mime, "size": $0.size] }
                 ] as [String: Any]
             },
             "actions": conversation.actions.map { action in

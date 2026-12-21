@@ -219,11 +219,23 @@ final class DemoChatHubTests: XCTestCase {
         // A file staged in the draft goes with the turn: the demo takes the upload at once.
         XCTAssertNil(center.attach(data: Data("notes".utf8), fileName: "notes.md", conversation: roadmap))
         let echo = try await client.send(.turn(ChatTurnRequest(
-            conversationID: roadmap, mode: .send, text: "What is due this week?", clientKey: "demo-1")))
+            conversationID: roadmap, mode: .send, text: "What is due this week?", clientKey: "demo-1",
+            draft: ChatTurnDraft(text: "What is due this week?"))))
         guard case .applied = echo else { return XCTFail("the turn was not answered: \(echo)") }
         try await pollBounded({
             center.snapshot.feeds[roadmap]?.feed.messages.last?.text == DemoChatHub.demoAnswer
         }, "the demo answer reached the feed")
+        let question = try XCTUnwrap(center.snapshot.feeds[roadmap]?.feed.messages.last { $0.role == "user" })
+        XCTAssertEqual(question.attachments.map(\.name), ["notes.md"], "the staged file went with the turn and shows as a pill")
+    }
+
+    /// A chat the demo does not have (a stale hit, a deleted chat) is refused not_found: the screen says it is gone at once.
+    func testAFeedForAChatTheDemoDoesNotHaveIsGone() throws {
+        let hub = DemoChatHub(transport: InMemoryCloudTransport())
+        let open = try ChatFeedRequestParams(conversationID: 999_999, purpose: .open).wireParams()
+        let reply = try XCTUnwrap(hub.respond(kind: .chatFeedRequest, params: open))
+        XCTAssertTrue(reply.refused)
+        XCTAssertEqual(reply.reason, .notFound)
     }
 }
 
