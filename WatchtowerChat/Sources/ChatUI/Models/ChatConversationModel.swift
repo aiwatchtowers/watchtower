@@ -4,15 +4,15 @@ import Observation
 
 /// What one `loadEarlier` came to.
 public enum ChatEarlierOutcome: Equatable, Sendable {
-    /// A page went before the loaded messages.
+    /// Messages went before the loaded ones.
     case loaded
-    /// Nothing is loaded to page back from.
+    /// Nothing is loaded, so there is no message to page back from; an empty page is `replaced`.
     case nothing
-    /// The client is offline: the same page may be asked for again once it is back.
+    /// The client cannot reach the chat: the same page may be asked for again once it is back.
     case offline
     /// Refused, failed or never answered.
     case failed
-    /// The loaded messages changed under the page (a snapshot, another branch): it leads nowhere.
+    /// The page leads nowhere: the loaded messages changed under it (a snapshot, another branch), or it has nothing new.
     case replaced
 }
 
@@ -28,7 +28,8 @@ public final class ChatConversationModel {
     public static let couldNotSend = "Couldn't send that. Try again."
     public static let reconnectingLine = "Reconnecting…"
     public static let unreachableSendLine = "Couldn't reach Watchtower to send that. Your text is kept."
-    /// The refusal a send gets when the chat stayed unreachable past the patience (the engine may have taken it).
+    /// The refusal a send gets when the chat stayed unreachable past the patience (the engine may have taken it), and
+    /// a page when the client cannot send for it.
     static let unreachableCode = "unreachable"
     /// How long a send whose answer was lost waits for the chat to come back before it gives up (D11's window).
     public static let reconnectPatience: Duration = .seconds(10)
@@ -358,12 +359,15 @@ public final class ChatConversationModel {
         if let earlierLoad { return await earlierLoad.value }
         guard let conversationID, let oldest = messages.first?.id else { return .nothing }
         isLoadingEarlier = true
-        let load = Task { await self.page(before: oldest, in: conversationID) }
+        let load = Task {
+            let outcome = await self.page(before: oldest, in: conversationID)
+            // Before anyone who waits for this page goes on: the next one is theirs to ask for.
+            earlierLoad = nil
+            isLoadingEarlier = false
+            return outcome
+        }
         earlierLoad = load
-        let outcome = await load.value
-        earlierLoad = nil
-        isLoadingEarlier = false
-        return outcome
+        return await load.value
     }
 
     private func page(before oldest: Int64, in conversationID: Int64) async -> ChatEarlierOutcome {
@@ -372,8 +376,8 @@ public final class ChatConversationModel {
         guard self.conversationID == conversationID, messages.first?.id == oldest else { return .replaced }
         guard case .applied(.page(let page))? = echo else {
             report(echo)
-            // A refusal while the chat cannot be reached (the phone's relay refuses `unreachable` offline) is asked for
-            // again once it is back.
+            // The phone's relay may refuse before `reachability` says why.
+            if case .refused(Self.unreachableCode, _)? = echo { return .offline }
             return reachability == .connected ? .failed : .offline
         }
         defer { tellMessages() }
@@ -384,10 +388,11 @@ public final class ChatConversationModel {
             return .replaced
         }
         let known = Set(messages.map(\.id))
-        earlier = page.messages.filter { !known.contains($0.id) } + earlier
+        let older = page.messages.filter { !known.contains($0.id) }
+        earlier = older + earlier
         earlierPageLoaded = true
         earlierHasMore = page.hasMore
-        return .loaded
+        return older.isEmpty ? .replaced : .loaded
     }
 
     /// A snapshot replaces the feed's page. The loaded messages are one stretch of the active branch, so when the new
@@ -434,9 +439,9 @@ public final class ChatConversationModel {
 
     /// Brings the focused message in, or gives it up (spec §5.4 rule 1): pages back only while it is older than the
     /// first loaded message. A copy kept from before the opening, or on the phone a feed whose newest message is older
-    /// than it, judges nothing: the focus waits for the next feed, up to `focusPatience`. A page refused offline waits
-    /// for the reconnect (the screen calls this again); a failed one gives the focus up. Called whenever `focusKey`
-    /// changes; a call while one runs leaves it to that one.
+    /// than it, judges nothing: the focus waits for the next feed. A page refused offline waits for the reconnect; a
+    /// failed one gives the focus up. Either wait lasts up to `focusPatience`; a page asked for while connected has its
+    /// client's own limit. Called whenever `focusKey` changes; a call while one runs leaves it to that one.
     public func followFocus() async {
         guard let focus = focusMessageID, conversationID != nil, !isFollowingFocus else { return }
         isFollowingFocus = true
@@ -445,16 +450,15 @@ public final class ChatConversationModel {
         while focusMessageID == focus {
             switch judge(focus) {
             case .found:
-                focusTimer?.cancel()
-                focusTimer = nil
-                return
+                return endFocusWait()
             case .waits:
                 return waitForFocus(focus)
             case .missing:
                 return abandonFocus()
             case .inEarlierPage:
-                waitForFocus(focus)
+                if reachability == .connected { endFocusWait() }
                 let first = messages.first?.id
+                let wasKeptCopy = showsKeptCopy
                 let outcome = await loadEarlier()
                 guard focusMessageID == focus else { return }
                 switch outcome {
@@ -465,12 +469,14 @@ public final class ChatConversationModel {
                         retriedOffline = true
                         continue
                     }
-                    if focusPatience == nil { abandonFocus() }
-                    return
+                    return focusPatience == nil ? abandonFocus() : waitForFocus(focus)
                 case .failed:
                     return abandonFocus()
                 case .loaded, .nothing, .replaced:
-                    if messages.first?.id == first { return abandonFocus() }
+                    guard messages.first?.id == first else { continue }
+                    // The copy may be of a branch the tower has left: only the tower's feed tells.
+                    if showsKeptCopy { return waitForFocus(focus) }
+                    if !wasKeptCopy { return abandonFocus() }
                 }
             }
         }
@@ -495,6 +501,11 @@ public final class ChatConversationModel {
             guard let self, focusMessageID == focus, !messages.contains(where: { $0.id == focus }) else { return }
             abandonFocus()
         }
+    }
+
+    private func endFocusWait() {
+        focusTimer?.cancel()
+        focusTimer = nil
     }
 
     /// The focus will not be shown: its message is missing, its page failed, or the reader went on.

@@ -22,7 +22,8 @@ struct ChatPlaceRestore {
 
     /// How long after the opening a place that pages bring may still move the feed.
     static let jumpWindow: TimeInterval = 3
-    /// Pages are loaded toward a place until this many messages are loaded.
+    /// Pages are loaded toward a place until this many messages are loaded, and only a place among the newest so many is
+    /// gone to.
     static let loadLimit = 300
 
     enum Step: Equatable {
@@ -112,9 +113,7 @@ struct ChatPlaceRestore {
         switch outcome {
         case .loaded:
             break
-        case .nothing:
-            stop(.none)
-        case .failed, .offline, .replaced:
+        case .nothing, .failed, .offline, .replaced:
             // The place may still be there: the next opening asks again.
             stop(.unfinished)
         }
@@ -146,17 +145,23 @@ struct ChatPlaceRestore {
         }
         if let place = place(in: input.rows) { return place }
         guard !isFarEnough(input) else { return .end }
+        // The rows themselves came too late for a jump: no page is asked for.
+        guard isInTime(input) else {
+            stop(.unfinished)
+            return .end
+        }
         phase = .loading
         hold = .unfinished
         return ask(input)
     }
 
     private mutating func load(_ input: Input) -> Step {
-        guard input.now.timeIntervalSince(openedAt) <= Self.jumpWindow else {
+        guard isInTime(input) else {
             stop(.unfinished)
             return .stay
         }
-        if let place = place(in: input.rows) {
+        // A live message may have come with the last page.
+        if let place = place(in: newest(of: input.rows)) {
             phase = .open
             seen = Set(input.rows.map(\.name))
             hold = .none
@@ -189,6 +194,15 @@ struct ChatPlaceRestore {
         guard input.hasEarlier, ids.count < Self.loadLimit else { return true }
         guard let item = recordID, let first = ids.first else { return false }
         return first < item
+    }
+
+    private func isInTime(_ input: Input) -> Bool { input.now.timeIntervalSince(openedAt) <= Self.jumpWindow }
+
+    /// The rows from the oldest of the newest `loadLimit` messages on.
+    private func newest(of rows: [Row]) -> [Row] {
+        let messages = rows.indices.filter { rows[$0].id != nil }
+        guard messages.count > Self.loadLimit else { return rows }
+        return Array(rows[messages[messages.count - Self.loadLimit]...])
     }
 
     private func messages(in input: Input) -> Int { input.rows.lazy.filter { $0.id != nil }.count }

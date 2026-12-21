@@ -224,6 +224,25 @@ final class ChatReadingPlaceLoadTests: HostedFeedTestCase {
         try assertAtPlace("m200", in: again)
     }
 
+    func testAPageThatAddsNothingEndsTheLoading() throws {
+        let store = try makeStore()
+        keep(200, newest: 300, in: store)
+        for _ in 0..<2 {
+            client.respond { _ in .applied(.page(ChatPage(messages: [Self.message(241)], hasMore: true))) }
+        }
+        model.store.apply(.snapshot(chat(241...300, hasMore: true)))
+        let feed = try open(store)
+        land(feed)
+        XCTAssertEqual(pagesAsked, 1)
+        let shown = try XCTUnwrap(model.feed)
+        model.store.apply(.snapshot(ChatFeed(conversation: shown.conversation, messages: shown.messages + [live(301)],
+                                             hasMore: true)))
+        land(feed)
+        XCTAssertEqual(pagesAsked, 1, "a new message does not start it again")
+        assertAtEnd(feed)
+        XCTAssertEqual(store.record(for: "a")?.item, "m200", "the record stays")
+    }
+
     func testFifteenSecondsAtTheEndReplaceAnUnreachedPlace() throws {
         let store = try makeStore()
         keep(200, newest: 300, in: store)

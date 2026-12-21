@@ -412,6 +412,20 @@ final class RelayChatClientTests: XCTestCase {
         XCTAssertTrue(recorder.sent.isEmpty)
     }
 
+    /// The Mac is there and never answers: the page failed, it does not wait for a reconnect.
+    func testAPageWithNoAnswerWhileConnectedFails() async throws {
+        let client = center().client
+        client.setGate(Self.ready)
+        let model = ChatConversationModel(client: client, conversationID: 7)
+        model.store.apply(.snapshot(ChatFeed(conversation: try Self.entry(7, texts: ["A"]).feed.conversation,
+                                             messages: try Self.entry(7, texts: ["A"]).feed.messages, hasMore: true)))
+        let load = Task { await model.loadEarlier() }
+        try await poll({ self.sleeper.requested.contains(RelayChatClient.recordPatience) }, "patience")
+        sleeper.tick()
+        let outcome = await load.value
+        XCTAssertEqual(outcome, .failed)
+    }
+
     /// A page the copy holds is read offline as before.
     func testAPageTheCopyHoldsIsReadOffline() async throws {
         let copy = try ChatOfflineCopy(path: nil)

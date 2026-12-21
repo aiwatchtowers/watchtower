@@ -737,13 +737,17 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
 /// processor, so it catches extra work of the phone's scroll path, not a slow phone. Counted in retired instructions,
 /// as the median of 3 runs after a warm-up, the cases taking turns.
 extension BottomAnchoredScrollPhoneTests {
-    /// The iOS SDK does not declare it; the simulator's system library has it.
-    @_silgen_name("proc_pid_rusage")
-    private static func procPidRusage(_ pid: Int32, _ flavor: Int32, _ info: UnsafeMutablePointer<rusage_info_v4>) -> Int32
+    private typealias ProcPidRusage = @convention(c) (Int32, Int32, UnsafeMutablePointer<rusage_info_v4>) -> Int32
 
+    /// The iOS SDK does not declare it; the simulator's system library has it. `RTLD_DEFAULT` is -2.
+    private static let procPidRusage: ProcPidRusage? =
+        dlsym(UnsafeMutableRawPointer(bitPattern: -2), "proc_pid_rusage").map { unsafeBitCast($0, to: ProcPidRusage.self) }
+
+    /// 0 where they are not counted: the case is skipped.
     private static func instructions() -> UInt64 {
         var info = rusage_info_v4()
-        return procPidRusage(getpid(), RUSAGE_INFO_V4, &info) == 0 ? info.ri_instructions : 0
+        guard let procPidRusage, procPidRusage(getpid(), RUSAGE_INFO_V4, &info) == 0 else { return 0 }
+        return info.ri_instructions
     }
 
     private func medians(_ cases: [() throws -> UInt64]) throws -> [Double] {
@@ -836,6 +840,12 @@ extension BottomAnchoredScrollPhoneTests {
         return try measure(try XCTUnwrap(scrollView(in: window)))
     }
 
+    /// A feed with a store opens with a jump to its end, and for `BottomUpPlace.landing` a scroll with no finger on it is
+    /// taken back there; one without a store makes no jump. Past that time both scroll alike.
+    private func letTheOpeningLand() {
+        RunLoop.main.run(until: Date().addingTimeInterval(0.6))
+    }
+
     private func costOfOpening(_ source: CostSource, at place: ChatReadingPlace?, isAtEnd: Bool = true) throws -> UInt64 {
         let start = Self.instructions()
         return try withFeed(source, at: place) { scroll in
@@ -861,12 +871,14 @@ extension BottomAnchoredScrollPhoneTests {
         let longer = String(repeating: "One more line of an answer that streams in.\n\n", count: 30)
         func scrolling(_ place: ChatReadingPlace?) throws -> UInt64 {
             try withFeed(CostSource(messages, shown: 60), at: place) { scroll in
+                letTheOpeningLand()
                 let start = Self.instructions()
                 for pass in 0..<2 {
                     for _ in 0..<80 {
                         scroll.contentOffset.y = max(0, scroll.contentOffset.y + (pass == 0 ? 24 : -24))
                         turn(1)
                     }
+                    XCTAssertEqual(scroll.contentOffset.y, pass == 0 ? 80 * 24 : 0, accuracy: 1, "store: \(place != nil)")
                 }
                 return Self.instructions() - start
             }
@@ -874,6 +886,7 @@ extension BottomAnchoredScrollPhoneTests {
         func growth(_ place: ChatReadingPlace?) throws -> UInt64 {
             let source = CostSource(messages, shown: 60)
             return try withFeed(source, at: place) { _ in
+                letTheOpeningLand()
                 let start = Self.instructions()
                 for part in 1...10 {
                     source.messages[59] = ChatFeed.Message(

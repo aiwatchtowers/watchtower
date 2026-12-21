@@ -203,17 +203,13 @@ final class ChatPlaceRestoreTests: XCTestCase {
     }
 
     func testAPageThatFailsOrIsRefusedOfflineKeepsTheRecord() {
-        for outcome in [ChatEarlierOutcome.failed, .offline, .replaced] {
+        for outcome in [ChatEarlierOutcome.failed, .offline, .replaced, .nothing] {
             var restore = loading()
             restore.paged(outcome)
             XCTAssertEqual(restore.hold, .unfinished, "\(outcome)")
             XCTAssertEqual(restore.step(input(rows(1...160), at: 1)), .stay, "\(outcome): no late jump")
             XCTAssertEqual(restore.hold, .unfinished, "\(outcome)")
         }
-        var nothing = loading()
-        nothing.paged(.nothing)
-        XCTAssertEqual(nothing.step(input(rows(100...160), at: 1)), .stay)
-        XCTAssertEqual(nothing.hold, .none, "nothing earlier: the place is gone")
     }
 
     func testThePlaceIsGoneToWithinThreeSecondsOfTheOpening() {
@@ -240,6 +236,29 @@ final class ChatPlaceRestoreTests: XCTestCase {
             XCTAssertEqual(restore.hold, act == .typed ? .unfinished : .none, "\(act)")
             XCTAssertFalse(restore.abandonsFocus, "\(act)")
         }
+    }
+
+    func testAPlaceBeyondTheNewestThreeHundredIsNotGoneTo() {
+        var atTheLimit = loading()
+        atTheLimit.paged(.loaded)
+        XCTAssertEqual(atTheLimit.step(input(rows(3...302), hasEarlier: true, at: 1)), place, "the 300th")
+        // A live message came while the last page was on its way.
+        var beyond = loading()
+        beyond.paged(.loaded)
+        XCTAssertEqual(beyond.step(input(rows(3...302) + [row(303, at: 1)], hasEarlier: true, at: 1)), .stay, "the 301st")
+        XCTAssertEqual(beyond.hold, .none, "the next capture replaces the record")
+        var opening = restore(record())
+        XCTAssertEqual(opening.step(input(rows(3...303))), place, "loaded already: nothing is paged for it")
+    }
+
+    func testRowsThatComeAfterThreeSecondsAskForNoPage() {
+        var restore = restore(record())
+        XCTAssertEqual(restore.step(input([])), .wait)
+        XCTAssertEqual(restore.step(input(rows(100...160), hasEarlier: true, at: 3.1)), .end)
+        XCTAssertEqual(restore.hold, .unfinished, "the record stays")
+        XCTAssertEqual(restore.step(input(rows(1...160), at: 4)), .stay)
+        var loaded = self.restore(record())
+        XCTAssertEqual(loaded.step(input(rows(1...5), at: 60)), place, "a loaded place has no limit")
     }
 
     func testAFocusKeepsTheRestoreFromPaging() {

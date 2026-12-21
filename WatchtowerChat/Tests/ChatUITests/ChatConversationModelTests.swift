@@ -587,6 +587,165 @@ final class ChatConversationModelTests: XCTestCase {
         XCTAssertTrue(conversation.hasEarlier)
     }
 
+    // MARK: - Pages toward a search hit
+
+    private func chat(_ ids: ClosedRange<Int64>, hasMore: Bool = true) -> ChatFeed {
+        ChatFeed(conversation: ChatUIFixtures.feed(messages: []).conversation, messages: ids.map { ChatUIFixtures.message($0) },
+                 hasMore: hasMore)
+    }
+
+    private func respond(page ids: ClosedRange<Int64>, hasMore: Bool = true, gate: Gate? = nil) {
+        client.respond { _ in
+            await gate?.wait()
+            return .applied(.page(ChatPage(messages: ids.map { ChatUIFixtures.message($0) }, hasMore: hasMore)))
+        }
+    }
+
+    private var pagesAsked: Int { client.ops.filter { if case .page = $0 { true } else { false } }.count }
+
+    func testAHitThatJoinedTheReadersPageAsksForTheNextOne() async {
+        conversation.store.apply(.snapshot(chat(61...62)))
+        let gate = Gate()
+        respond(page: 41...60, gate: gate)
+        respond(page: 21...40)
+        let manual = Task { await conversation.loadEarlier() }
+        guard case .page? = await client.nextOp() else { return XCTFail("chat_page") }
+        conversation.focusMessageID = 30
+        let search = Task { await conversation.followFocus() }
+        await Task.yield()
+        await gate.release()
+        _ = await manual.value
+        await search.value
+        XCTAssertEqual(conversation.focusMessageID, 30)
+        XCTAssertEqual(conversation.messages.first?.id, 21)
+        XCTAssertEqual(pagesAsked, 2)
+    }
+
+    /// The phone's relay refuses before its reachability stream tells the model.
+    func testAnUnreachableRefusalIsOfflineBeforeTheStreamSaysSo() async {
+        conversation.focusPatience = 30
+        conversation.store.apply(.snapshot(chat(61...62)))
+        for _ in 0..<2 { client.respond { _ in .refused(code: "unreachable", message: "Away") } }
+        conversation.focusMessageID = 50
+        await conversation.followFocus()
+        XCTAssertEqual(conversation.focusMessageID, 50, "it waits for the reconnect")
+        conversation.reachability = .offline(reason: "Away")
+        conversation.reachability = .connected
+        respond(page: 41...60)
+        await conversation.followFocus()
+        XCTAssertEqual(conversation.focusMessageID, 50)
+        XCTAssertEqual(conversation.messages.first?.id, 41)
+    }
+
+    func testAPageNotAnsweredWhileConnectedFails() async {
+        conversation.store.apply(.snapshot(chat(61...62)))
+        client.respond { _ in .refused(code: "no_answer", message: "Try again.") }
+        let outcome = await conversation.loadEarlier()
+        XCTAssertEqual(outcome, .failed)
+    }
+
+    func testThePatienceDoesNotRunWhilePagesAreAnswered() async {
+        conversation.focusPatience = 30
+        conversation.store.apply(.snapshot(chat(61...62)))
+        let gate = Gate()
+        respond(page: 41...60, gate: gate)
+        conversation.focusMessageID = 50
+        let search = Task { await conversation.followFocus() }
+        guard case .page? = await client.nextOp() else { return XCTFail("chat_page") }
+        XCTAssertEqual(clock.pendingSleeps, 0, "the request has its own limit")
+        clock.advance(by: .seconds(31))
+        await gate.release()
+        await search.value
+        XCTAssertEqual(conversation.focusMessageID, 50)
+        XCTAssertEqual(conversation.messages.first?.id, 41)
+    }
+
+    /// The wait for the Mac's feed ran for 20 s, then the feed came and is paged back from.
+    func testAPageAfterAWaitIsNotCutByThePatience() async {
+        conversation.focusPatience = 30
+        conversation.focusMessageID = 50
+        conversation.store.apply(.keptCopy(chat(31...40)))
+        await conversation.followFocus()
+        await settle { clock.pendingSleeps == 1 }
+        clock.advance(by: .seconds(20))
+        conversation.store.apply(.snapshot(chat(61...62)))
+        let gate = Gate()
+        respond(page: 41...60, gate: gate)
+        let search = Task { await conversation.followFocus() }
+        guard case .page? = await client.nextOp() else { return XCTFail("chat_page") }
+        clock.advance(by: .seconds(11))
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertEqual(conversation.focusMessageID, 50)
+        await gate.release()
+        await search.value
+        XCTAssertEqual(conversation.messages.first?.id, 41)
+    }
+
+    /// The phone's saved copy is of a branch the Mac has left: its page comes back empty.
+    func testAnEmptyPageOfAKeptCopyWaitsForTheMacsFeed() async {
+        for macAnswers in [true, false] {
+            conversation = ChatConversationModel(client: client, conversationID: 7, clock: clock)
+            conversation.focusPatience = 30
+            conversation.focusMessageID = 50
+            conversation.store.apply(.keptCopy(chat(61...62)))
+            client.respond { _ in .applied(.page(ChatPage(messages: [], hasMore: false))) }
+            await conversation.followFocus()
+            XCTAssertEqual(conversation.focusMessageID, 50, "the copy judges nothing")
+            if macAnswers {
+                conversation.store.apply(.snapshot(chat(45...70)))
+                await conversation.followFocus()
+                XCTAssertEqual(conversation.focusMessageID, 50, "found")
+                XCTAssertEqual(pagesAsked, 1)
+            } else {
+                await settle { clock.pendingSleeps == 1 }
+                clock.advance(by: .seconds(30))
+                await settle { conversation.focusMessageID == nil }
+                XCTAssertNil(conversation.focusMessageID, "no feed within the patience")
+            }
+        }
+    }
+
+    /// The Mac's feed came while the copy's page was on its way: the feed's own first message is paged back from.
+    func testAFeedThatComesDuringTheCopysPageJudgesAgain() async {
+        conversation.focusPatience = 30
+        conversation.focusMessageID = 50
+        conversation.store.apply(.keptCopy(chat(61...62)))
+        let gate = Gate()
+        client.respond { _ in
+            await gate.wait()
+            return .applied(.page(ChatPage(messages: [], hasMore: false)))
+        }
+        respond(page: 41...60)
+        let search = Task { await conversation.followFocus() }
+        guard case .page? = await client.nextOp() else { return XCTFail("chat_page") }
+        conversation.store.apply(.snapshot(chat(61...70)))
+        await gate.release()
+        await search.value
+        XCTAssertEqual(conversation.focusMessageID, 50)
+        XCTAssertEqual(conversation.messages.first?.id, 41)
+    }
+
+    func testAPageWithNothingNewLeadsNowhere() async {
+        conversation.store.apply(.snapshot(chat(61...62)))
+        respond(page: 61...62)
+        let outcome = await conversation.loadEarlier()
+        XCTAssertEqual(outcome, .replaced)
+        XCTAssertEqual(conversation.messages.map(\.id), [61, 62])
+    }
+
+    func testNothingLoadedHasNoPage() async {
+        conversation.store.apply(.snapshot(ChatFeed(conversation: chat(1...1).conversation, messages: [], hasMore: true)))
+        let outcome = await conversation.loadEarlier()
+        XCTAssertEqual(outcome, .nothing)
+        XCTAssertEqual(pagesAsked, 0)
+    }
+
+    /// Lets the model's tasks run until `isDone`, a bounded number of turns.
+    private func settle(_ isDone: () -> Bool) async {
+        for _ in 0..<200 where !isDone() { await Task.yield() }
+        XCTAssertTrue(isDone())
+    }
+
     func testTheReadKeyMovesWhenAStreamingReplyCompletes() async {
         let user = ChatUIFixtures.message(3, role: "user", text: "Why?")
         conversation.store.apply(.snapshot(ChatUIFixtures.feed(messages: [

@@ -472,7 +472,7 @@ final class RelayChatClient: ChatClient {
     }
 
     /// Asks for a record (a page, a search) and waits for it to reach the replica, for the action's refusal, or for
-    /// the patience.
+    /// the patience: then `no_answer`, since `unreachable` says the phone is offline.
     private func awaitRecord<P: ActionParams>(_ params: P, read: @escaping @MainActor () -> ChatEchoResult?) async -> ChatEcho {
         let actionID: String
         do {
@@ -486,7 +486,7 @@ final class RelayChatClient: ChatClient {
         let timer = Task { [weak self, sleep] in
             do { try await sleep(Self.recordPatience) } catch { return }
             guard let self else { return }
-            self.resolve(id, .refused(code: "unreachable", message: ChatText.noAnswerRetry(self.host)))
+            self.resolve(id, .refused(code: "no_answer", message: ChatText.noAnswerRetry(self.host)))
         }
         let echo = await withCheckedContinuation { continuation in
             recordWaiters[id] = RecordWaiter(actionID: actionID, read: read, continuation: continuation)
