@@ -126,6 +126,16 @@ func (c *Client) PromptState(ctx context.Context, m PromptStateMsg) (PromptState
 	return r, nil
 }
 
+// RegisterRoute gives the host the address of the input channel of the run
+// m.RunToken names. A refusal is a *HostError whose Code is ErrorUnknownRun
+// or ErrorBadRoute; no error holds a value of m.
+func (c *Client) RegisterRoute(ctx context.Context, m RegisterRouteMsg) error {
+	if _, _, err := c.roundTrip(ctx, RegisterRoute, encode(m), RouteRegistered); err != nil {
+		return fmt.Errorf("register_route: %w", err)
+	}
+	return nil
+}
+
 // Dead reports whether the connection is closed: Close was called, or a
 // call failed with anything but the host's own Error answer (the stream was
 // out of step, so it was closed). A dead client fails every later call.

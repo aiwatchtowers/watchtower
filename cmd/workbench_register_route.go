@@ -1,0 +1,114 @@
+package cmd
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"time"
+
+	"watchtower/internal/agentkind"
+	"watchtower/internal/db"
+	"watchtower/internal/sessionagent"
+	"watchtower/internal/sessionhost"
+)
+
+// The variables that name a run's own input channel. Claude Code sets its
+// two in its hooks' environment.
+const (
+	claudeSocketEnv = "CLAUDE_CODE_MESSAGING_SOCKET"
+	claudeTokenEnv  = "CLAUDE_CODE_MESSAGING_TOKEN"
+	codexSocketEnv  = "WATCHTOWER_CODEX_SOCKET"
+)
+
+// registerRouteWait bounds a registration, the dial and the host's answer
+// together: the brief waits for it.
+const registerRouteWait = time.Second
+
+// dialSessionHost is a seam for tests.
+var dialSessionHost = sessionhost.Dial
+
+// sessionStart is what a SessionStart hook recorded on its row.
+type sessionStart struct {
+	ev hookEvent
+	// own: the row is on the event's conversation now. False for a nested
+	// run, which inherits the row's variables and its run token.
+	own bool
+}
+
+// rowOnConversation reads whether row rowID stores sessionID, after the
+// hook's writes: a lost or failed move answers no.
+func rowOnConversation(database *db.DB, rowID int64, sessionID string) (bool, error) {
+	row, err := database.GetTerminalSession(rowID)
+	if errors.Is(err, db.ErrTerminalSessionNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("reading the row's conversation: %w", err)
+	}
+	return sessionID != "" && row.ClaudeSessionID.String == sessionID, nil
+}
+
+// registerStart gives the session host the channel of a start of the row's
+// own conversation. Best effort: a failure is one stderr line with a code
+// alone, since the error may quote what the host answered.
+func registerStart(stderr io.Writer, agent agentkind.Kind, start sessionStart) {
+	if !start.own {
+		return
+	}
+	if err := registerRoute(context.Background(), string(agent), start.ev, os.Getenv); err != nil {
+		fmt.Fprintf(stderr, "watchtower: workbench brief: input channel not registered: %s\n", routeFailureCode(err))
+	}
+}
+
+// registerRoute tells the session host the address of the input channel of
+// the run this hook belongs to. Without a channel, or without the run token
+// only a host that knows the request gives, it does nothing. It never starts
+// a host.
+func registerRoute(ctx context.Context, agent string, ev hookEvent, getenv func(string) string) error {
+	m := sessionhost.RegisterRouteMsg{
+		RunToken: getenv(sessionhost.RunTokenEnv),
+		Kind:     sessionagent.CapsOf(agent).NativeRoute,
+	}
+	switch m.Kind {
+	case sessionagent.RouteClaudeSocket:
+		m.Socket, m.Secret = getenv(claudeSocketEnv), getenv(claudeTokenEnv)
+		m.Transcript = absTranscriptPath(ev.TranscriptPath)
+		if m.Secret == "" {
+			return nil
+		}
+	case sessionagent.RouteCodexAppServer:
+		m.Socket, m.Thread = getenv(codexSocketEnv), ev.SessionID
+	}
+	if m.RunToken == "" || m.Socket == "" {
+		return nil
+	}
+	socket, err := sessionhost.DefaultSocket()
+	if err != nil {
+		return fmt.Errorf("session host socket: %w", err)
+	}
+	ctx, cancel := context.WithTimeout(ctx, registerRouteWait)
+	defer cancel()
+	c, err := dialSessionHost(ctx, socket)
+	if err != nil {
+		return err //nolint:wrapcheck // names the session host already
+	}
+	defer func() { _ = c.Close() }()
+	return c.RegisterRoute(ctx, m) //nolint:wrapcheck // names the operation already
+}
+
+// routeFailureCode is all a failed registration says.
+func routeFailureCode(err error) string {
+	var refused *sessionhost.HostError
+	switch {
+	case errors.As(err, &refused):
+		if refused.Code == sessionhost.ErrorUnknownRun || refused.Code == sessionhost.ErrorBadRoute {
+			return refused.Code
+		}
+		return "host_refused"
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, os.ErrDeadlineExceeded):
+		return "host_timeout"
+	}
+	return "host_unreachable"
+}

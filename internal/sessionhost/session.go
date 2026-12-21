@@ -74,6 +74,7 @@ type session struct {
 	requested bool
 	// prompt: what the agent's prompt holds not submitted (Deliver's input).
 	prompt   promptState
+	native   nativeState
 	killTime *time.Timer
 }
 
@@ -83,8 +84,12 @@ func startSession(req LaunchReq, launch uint64, ringSize int, now time.Time) (*s
 		return nil, errors.New("launch: empty executable")
 	}
 	cmd := exec.Command(req.Executable, req.Args...) // the host runs what its owner's app asks for
-	// A nil Env would make exec inherit the host's environment.
-	cmd.Env = append([]string{}, req.Env...)
+	adapter, isAgent := sessionagent.Of(req.Agent)
+	var native nativeState
+	if isAgent {
+		native.token = newRunToken()
+	}
+	cmd.Env = childEnv(req.Env, native.token)
 	cmd.Dir = req.Cwd
 	ptmx, err := pty.StartWithAttrs(cmd, &pty.Winsize{Rows: req.Rows, Cols: req.Cols},
 		&syscall.SysProcAttr{Setsid: true, Setctty: true})
@@ -92,10 +97,11 @@ func startSession(req LaunchReq, launch uint64, ringSize int, now time.Time) (*s
 		return nil, fmt.Errorf("launch %s: %w", req.Executable, err)
 	}
 	var programStatus sessionagent.ProgramStatus
-	if a, ok := sessionagent.Of(req.Agent); ok {
-		programStatus = a.NewProgramStatus()
+	if isAgent {
+		programStatus = adapter.NewProgramStatus()
 	}
 	return &session{
+		native:        native,
 		programStatus: programStatus,
 		key:           sessionKey{row: req.Row, run: req.Run},
 		scope:         req.Scope,
@@ -149,6 +155,7 @@ func (s *session) wait() *int {
 	_ = s.cmd.Wait() // the exit status is read from ProcessState below
 	s.mu.Lock()
 	s.reaped = true
+	s.native.token, s.native.addr = "", nil // no secret outlives its run
 	s.mu.Unlock()
 	if s.afterReap != nil {
 		s.afterReap()

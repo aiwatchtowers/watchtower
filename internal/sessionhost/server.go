@@ -350,6 +350,8 @@ func (s *Server) handle(c *conn) {
 			s.promptHint(c, p)
 		case PromptStateReq:
 			s.promptState(c, p)
+		case RegisterRoute:
+			s.registerRoute(c, p)
 		case Deliver:
 			s.deliver(c, p)
 		case DeliverCheckReply:

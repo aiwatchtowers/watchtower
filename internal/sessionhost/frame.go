@@ -64,6 +64,14 @@ const (
 	PromptStateReply FrameType = 0x8D
 )
 
+// RegisterRoute gives the host the address of a run's own input channel
+// (native.go). It comes from inside the run, which holds a RunTokenEnv only
+// from a host that knows the frame.
+const (
+	RegisterRoute   FrameType = 0x0E
+	RouteRegistered FrameType = 0x8E
+)
+
 // FeaturePromptState is the HelloOK feature of a host that answers
 // PromptStateReq.
 const FeaturePromptState = "prompt_state"
