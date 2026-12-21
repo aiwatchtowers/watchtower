@@ -35,7 +35,7 @@ package struct ArtifactChanges: Equatable, Sendable {
             body = .rows(rows, widths: widths)
             kinds = rows.map(\.kind)
         } else {
-            let lines = ArtifactDiff.lines(old: Self.text(pair.old), new: Self.text(pair.new))
+            let lines = ArtifactDiff.lines(old: Self.text(pair.old), new: Self.text(pair.new, after: pair.old))
             body = .lines(lines)
             kinds = lines.map(\.kind)
         }
@@ -43,8 +43,15 @@ package struct ArtifactChanges: Equatable, Sendable {
         removed = kinds.count { $0 == .removed }
     }
 
-    /// An email's To, Cc and Subject are compared with its text.
-    private static func text(_ artifact: ChatArtifact) -> String {
-        artifact.kind == "email" ? ArtifactActions.exportFile(for: artifact.asDraft).contents : artifact.content
+    /// What the panel shows above a message is compared with its text: To, Cc and Subject of an email, the channel of a
+    /// Slack message (its link only where there is no channel). The panel names no thread, so a reply is told in words.
+    private static func text(_ artifact: ChatArtifact, after previous: ChatArtifact? = nil) -> String {
+        let draft = artifact.asDraft
+        var header = ArtifactField.fields(of: draft).map { "\($0.name): \($0.value)" }
+        if draft.kind == "slack", let thread = draft.meta["thread_ts"], !thread.isEmpty {
+            let before = previous?.asDraft.meta["thread_ts"] ?? ""
+            header.append(before.isEmpty || before == thread ? "Reply in a thread" : "Reply in another thread")
+        }
+        return header.isEmpty ? draft.content : header.joined(separator: "\n") + "\n\n" + draft.content
     }
 }

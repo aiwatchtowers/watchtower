@@ -24,11 +24,13 @@ final class ArtifactChat05ScanTests: XCTestCase {
             "WatchtowerCore/Services/Chat/KeptArtifactEdits.swift",
             "WatchtowerCore/Services/Chat/ArtifactAnswerChoice.swift",
             "Views/Chat/ArtifactPanelView.swift",
+            "Views/Chat/ArtifactPanelHeader.swift",
             "Views/Chat/ArtifactPanelFooter.swift",
             // Show changes: it reads two stored versions.
             "WatchtowerCore/Services/Chat/ArtifactDiff.swift",
             "WatchtowerCore/Services/Chat/ArtifactChanges.swift",
             "WatchtowerCore/Services/Chat/ArtifactDiffPresentation.swift",
+            "WatchtowerCore/Services/Chat/ArtifactField.swift",
             "Views/Chat/ArtifactDiffView.swift",
             "Views/Chat/ArtifactActionPerformer.swift",
             // Print… / Export as Word: the print panel and a local file only.

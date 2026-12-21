@@ -558,6 +558,25 @@ final class ChatInspectorArtifactsTests: XCTestCase {
         assertPlaced(nil, Self.unsavedLine, "read again")
     }
 
+    /// The chat stands on a message that is gone: the feed shows all of them, and the edit is placed as before.
+    func testAnEditIsPlacedWhereTheLeafIsGone() async throws {
+        try store("plan", "first")
+        try await pool.write { [chat] in
+            try $0.execute(sql: "UPDATE chat_conversations SET active_leaf_message_id = 999 WHERE id = ?", arguments: [chat])
+        }
+        vm.select(conversationID: chat)
+        feed(0)
+        await listed(["plan"])
+        vm.openArtifact(key: "plan")
+        let panel = try XCTUnwrap(vm.artifactPanel)
+        panel.beginEdit()
+        panel.editText = "mine"
+        client.answer = { _ in .refused(code: "closed", message: "") }
+        client.beforeAnswer = { [vm] _ in await MainActor.run { vm?.showArtifactsList() } }
+        await panel.saveEdit()
+        XCTAssertEqual(vm.errorMessage, Self.unsavedLine)
+    }
+
     // MARK: - The list's reads
 
     /// The list follows the answer, the branch, the owner's own save (the panel may be gone by then) and the chat.

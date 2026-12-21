@@ -59,10 +59,11 @@ final class ArtifactPanelChangesTests: XCTestCase {
         let running = try XCTUnwrap(model.changesTask)
         model.choose(2)
         XCTAssertTrue(running.isCancelled)
-        await running.value
-        XCTAssertNotEqual(model.changes?.oldVersion, 2)
+        // Whichever ends first, the cancelled one says nothing.
         let shown = await texts(model)
+        await running.value
         XCTAssertEqual(shown, ["v1", "v2"])
+        XCTAssertEqual(model.changes?.oldVersion, 1)
 
         // Not a moment of v1 → v2 under the header of v3.
         model.choose(nil)
@@ -123,6 +124,31 @@ final class ArtifactPanelChangesTests: XCTestCase {
         XCTAssertTrue(model.isShowingChanges)
         let shown = await texts(model)
         XCTAssertEqual(shown, ["v2", "v3"])
+    }
+
+    /// The changes of an older version the owner chose stay under an answer that adds one.
+    func testAnAnswerLeavesTheChangesOfAnOlderVersion() async throws {
+        let third = try store("v3", after: store("v2", after: store("v1")))
+        let model = newModel()
+        model.choose(2)
+        model.showsChanges = true
+        _ = await texts(model)
+        let compared = try XCTUnwrap(model.changesTask)
+        let shown = try XCTUnwrap(model.changes)
+        XCTAssertEqual(shown.oldVersion, 1)
+        for isComplete in [false, true] {
+            let draft = ArtifactDraft(key: "q3", kind: "document", title: "Q3", meta: [:], content: "v4", isComplete: isComplete)
+            model.applyStreaming([draft], messageID: 9)
+            XCTAssertTrue(model.isShowingChanges)
+            XCTAssertEqual(model.changes, shown)
+        }
+        try store("v4", after: third)
+        model.turnFinished()
+        XCTAssertEqual(model.readyVersion, 4)
+        XCTAssertTrue(model.isShowingChanges)
+        XCTAssertEqual(model.selectedVersion, 2)
+        XCTAssertEqual(model.changes, shown)
+        XCTAssertEqual(model.changesTask, compared, "not compared again")
     }
 
     /// The same version written anew is compared anew.

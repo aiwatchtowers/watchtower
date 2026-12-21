@@ -83,72 +83,8 @@ struct ArtifactPanelView: View {
         noticeGate.guarded { notice = $0 }
     }
 
-    /// With no room for the title and the button's words, the button is its icon.
     private var header: some View {
-        ViewThatFits(in: .horizontal) {
-            headerRow(namesComments: true)
-            headerRow(namesComments: false)
-        }
-    }
-
-    private func headerRow(namesComments: Bool) -> some View {
-        HStack(spacing: 8) {
-            if let onBack {
-                Button(action: onBack) { Label(back, systemImage: "chevron.left") }
-                    .buttonStyle(.kitQuiet)
-                    .controlSize(.small)
-                    .fixedSize()
-                    .help("All artifacts of this chat")
-                    .accessibilityIdentifier("chat.artifactPanel.back")
-            }
-            Image(systemName: ArtifactViewer.icon(for: model.displayed?.kind ?? "document"))
-            Text(model.displayed?.title ?? model.key)
-                .font(.headline)
-                .lineLimit(1)
-            if let label = model.versionLabel {
-                Text(label)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .accessibilityIdentifier("chat.artifactPanel.version")
-            }
-            if model.selectedArtifact?.edited == true && model.liveDraft == nil {
-                Text("edited").font(.caption).foregroundStyle(.secondary).lineLimit(1)
-            }
-            Spacer()
-            if model.canComment && !isHTML {
-                Toggle(isOn: $showComments) {
-                    if namesComments {
-                        Label(commentsLabel, systemImage: "sidebar.right")
-                    } else {
-                        Image(systemName: "sidebar.right")
-                    }
-                }
-                .fixedSize()
-                .toggleStyle(.button)
-                .buttonStyle(.borderless)
-                .disabled(model.comments.comments.isEmpty)
-                .help(commentsHelp(named: namesComments))
-                .accessibilityLabel(commentsLabel)
-            }
-            if model.versions.count > 1 {
-                Picker("Version", selection: Binding(get: { model.selectedVersion }, set: { model.choose($0) })) {
-                    Text("Latest").tag(Int?.none)
-                    ForEach(model.versions) { version in
-                        Text("v\(version.version)").tag(Optional(version.version))
-                    }
-                }
-                .labelsHidden()
-                .frame(width: 100)
-            }
-            if let expand { expand }
-            Button(action: onClose) { Image(systemName: "xmark") }
-                .buttonStyle(.borderless)
-                .help("Close (Esc)")
-                .accessibilityLabel("Close")
-        }
-        .padding(10)
+        ArtifactPanelHeader(model: model, expand: expand, back: back, onBack: onBack, showComments: $showComments, onClose: onClose)
     }
 
     /// Over a stored version: the next one is being written (spinner, size, why it stopped growing), then how the
@@ -228,25 +164,6 @@ struct ArtifactPanelView: View {
 
     /// The panel has only a first version being written: no stored version to act on yet.
     private var isPlaceholder: Bool { model.writing.map { $0.previousVersion == nil } ?? false }
-
-    /// An html artifact renders as a page: no passage comments on it.
-    private var isHTML: Bool { model.displayed?.kind == "html" }
-
-    /// The threads the list shows outside its Outdated/Resolved groups.
-    private var commentCount: Int {
-        model.comments.unsent.count + model.comments.sent.count
-    }
-
-    private var commentsLabel: String {
-        commentCount == 0 ? "Comments" : "Comments (\(commentCount))"
-    }
-
-    /// The icon alone says in its tooltip what the button's words would.
-    private func commentsHelp(named: Bool) -> String {
-        let action = showComments ? "Hide the comments" : "Show the comments"
-        let help = model.comments.comments.isEmpty ? "Select a passage to comment on it" : action
-        return named ? help : "\(commentsLabel). \(help)"
-    }
 
     @ViewBuilder
     private var content: some View {

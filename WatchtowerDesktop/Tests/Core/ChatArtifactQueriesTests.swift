@@ -231,6 +231,20 @@ final class ChatArtifactQueriesTests: XCTestCase {
         XCTAssertEqual(try list().first?.inLastAnswer, true)
     }
 
+    /// A leaf whose message is gone, or is another chat's, is none: the feed and the versions show every message then.
+    func testALeafThatIsNotThereIsNone() throws {
+        let message = try insertAssistantMessage()
+        let foreign = try dbQueue.write { db in
+            try TestDatabase.insertChatMessage(db, conversationID: try TestDatabase.insertChatConversation(db), role: "assistant", text: "")
+        }
+        for (stored, leaf) in [(message, message), (foreign, nil), (foreign + 1, nil), (nil, nil)] as [(Int64?, Int64?)] {
+            try dbQueue.write { db in
+                try db.execute(sql: "UPDATE chat_conversations SET active_leaf_message_id = ? WHERE id = ?", arguments: [stored, conversationID])
+                XCTAssertEqual(try ChatArtifactQueries.activeLeaf(db, conversationID: conversationID), leaf)
+            }
+        }
+    }
+
     // MARK: - Kept artifacts (chat knowledge)
 
     private func kept(_ key: String = "q3") throws -> Int? {

@@ -38,12 +38,7 @@ struct ArtifactDiffView: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(lines.indices, id: \.self) { index in
-                    let line = lines[index]
-                    row(line.kind, spoken: line.text) {
-                        Text(Self.marked(line))
-                            .fixedSize(horizontal: false, vertical: true)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
+                    line(lines[index])
                 }
             }
             .padding(.vertical, Spacing.compact)
@@ -51,19 +46,23 @@ struct ArtifactDiffView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
+    /// An empty text has no height of its own; a space has a line's.
+    private static func filled(_ text: String) -> String { text.isEmpty ? " " : text }
+
+    func line(_ line: ArtifactDiff.Line) -> some View {
+        row(line.kind, spoken: line.text) {
+            Text(line.text.isEmpty ? AttributedString(Self.filled("")) : Self.marked(line))
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
     private func tableView(_ rows: [ArtifactDiff.Row], widths: [Int]) -> some View {
         GeometryReader { space in
             ScrollView([.horizontal, .vertical]) {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(rows.indices, id: \.self) { index in
-                        let item = rows[index]
-                        row(item.kind, spoken: item.cells.map(\.text).joined(separator: ", ")) {
-                            HStack(alignment: .firstTextBaseline, spacing: 0) {
-                                ForEach(widths.indices, id: \.self) { column in
-                                    cell(column < item.cells.count ? item.cells[column] : nil, of: item.kind, width: widths[column])
-                                }
-                            }
-                        }
+                        tableRow(rows[index], widths: widths, room: space.size.width)
                     }
                 }
                 .padding(.vertical, Spacing.compact)
@@ -72,8 +71,19 @@ struct ArtifactDiffView: View {
         }
     }
 
+    /// At least as wide as the panel, so that its tint goes to the edge.
+    func tableRow(_ item: ArtifactDiff.Row, widths: [Int], room: CGFloat) -> some View {
+        row(item.kind, spoken: item.cells.map(\.text).joined(separator: ", "), minWidth: room) {
+            HStack(alignment: .firstTextBaseline, spacing: 0) {
+                ForEach(widths.indices, id: \.self) { column in
+                    cell(column < item.cells.count ? item.cells[column] : nil, of: item.kind, width: widths[column])
+                }
+            }
+        }
+    }
+
     private func cell(_ cell: ArtifactDiff.Row.Cell?, of kind: ArtifactDiff.Line.Kind, width: Int) -> some View {
-        Text(cell?.text ?? "")
+        Text(Self.filled(cell?.text ?? ""))
             .fontWeight(cell?.isChanged == true ? .semibold : nil)
             .fixedSize(horizontal: false, vertical: true)
             .frame(width: CGFloat(max(width, 1)) * characterWidth, alignment: .leading)
@@ -82,7 +92,9 @@ struct ArtifactDiffView: View {
     }
 
     /// One line: its sign, its text and the tint of its kind.
-    private func row(_ kind: ArtifactDiff.Line.Kind, spoken: String, @ViewBuilder _ text: () -> some View) -> some View {
+    private func row(
+        _ kind: ArtifactDiff.Line.Kind, spoken: String, minWidth: CGFloat? = nil, @ViewBuilder _ text: () -> some View
+    ) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: Spacing.regular) {
             Text(ArtifactDiffPresentation.sign(kind)).foregroundStyle(.secondary).accessibilityHidden(true)
             text().textSelection(.enabled)
@@ -90,6 +102,7 @@ struct ArtifactDiffView: View {
         .font(.callout.monospaced())
         .padding(.horizontal, Spacing.cozy)
         .padding(.vertical, Spacing.tight)
+        .frame(minWidth: minWidth, alignment: .leading)
         .background(kind == .same ? .clear : Self.tone(kind).opacity(ChipTint.fillOpacity))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(ArtifactDiffPresentation.spoken(kind, spoken))

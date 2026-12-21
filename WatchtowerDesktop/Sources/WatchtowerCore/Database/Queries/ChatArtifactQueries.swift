@@ -75,9 +75,13 @@ package enum ChatArtifactQueries {
         }
     }
 
-    /// The message the chat stands on; nil where every message is visible.
+    /// The message the chat stands on; nil where every message is visible, also under a missing or foreign leaf.
     package static func activeLeaf(_ db: Database, conversationID: Int64) throws -> Int64? {
-        try Int64.fetchOne(db, sql: "SELECT active_leaf_message_id FROM chat_conversations WHERE id = ?", arguments: [conversationID])
+        try Int64.fetchOne(db, sql: """
+            SELECT m.id FROM chat_conversations c
+            JOIN chat_messages m ON m.id = c.active_leaf_message_id AND m.conversation_id = c.id
+            WHERE c.id = ?
+            """, arguments: [conversationID])
     }
 
     /// The chat still stands on the branch `leaf` was the end of: that message is visible.

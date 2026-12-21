@@ -27,9 +27,9 @@ package enum ArtifactDiff {
     /// Above this many lines (or rows) whole lines are marked; with more than this many left between the equal head and
     /// tail, that part is one removed and one added block.
     package static let maxWordLines = 20_000
-    /// The part between two lines found in both texts is compared line by line up to this many pairs.
-    private static let maxPairs = 1_000_000
-    private static let maxAlignedCells = 200
+    /// A part of the two texts is compared line by line up to this many pairs, such as 2,000 lines with 2,000: under a
+    /// tenth of a second where every line changed (optimised build), and the time grows with their square.
+    private static let maxPairs = 4_000_000
 
     package static func isAvailable(kind: String, hasPrevious: Bool, isEditing: Bool) -> Bool {
         hasPrevious && !isEditing && kind != "html" && kind != "event"
@@ -44,8 +44,9 @@ package enum ArtifactDiff {
     package static func table(oldCSV: String, newCSV: String) -> [Row] {
         let (old, new) = (CSVTable.parse(oldCSV), CSVTable.parse(newCSV))
         let marksCells = max(old.count, new.count) <= maxWordLines
+        let columns = marksCells ? Columns(old: old.first ?? [], new: new.first ?? []) : nil
         return merge(old, new, line: { kind, cells in Row(kind: kind, cells: cells.map { Row.Cell(text: $0) }) },
-                     pair: marksCells ? markCells : { ($0, $1) })
+                     pair: { old, new in columns.map { $0.mark(old, new) } ?? (old, new) })
     }
 
     /// The reader takes any text; one that ends inside a quoted field is no table.
@@ -83,25 +84,39 @@ package enum ArtifactDiff {
         return (old, new)
     }
 
-    /// Cells are compared in order, so a new column marks its own cells only.
-    private static func markCells(_ old: Row, _ new: Row) -> (Row, Row) {
-        var (old, new) = (old, new)
-        guard max(old.cells.count, new.cells.count) <= maxAlignedCells else {
-            for index in old.cells.indices where index >= new.cells.count || old.cells[index].text != new.cells[index].text {
-                old.cells[index].isChanged = true
-            }
-            for index in new.cells.indices where index >= old.cells.count || old.cells[index].text != new.cells[index].text {
-                new.cells[index].isChanged = true
-            }
-            return (old, new)
-        }
-        for change in new.cells.map(\.text).difference(from: old.cells.map(\.text)) {
-            switch change {
-            case .remove(let offset, _, _): old.cells[offset].isChanged = true
-            case .insert(let offset, _, _): new.cells[offset].isChanged = true
+    /// Which column of one version is which of the other, by the two header rows. Columns of one name are taken in their
+    /// order; between columns found in both, one with another name in the same place is the same column.
+    private struct Columns {
+        /// For each column its place in the other version; nil: only this version has it.
+        private var inNew: [Int?]
+        private var inOld: [Int?]
+
+        init(old: [String], new: [String]) {
+            (inNew, inOld) = (old.map { _ in nil }, new.map { _ in nil })
+            var (oldNext, newNext) = (0, 0)
+            for match in ArtifactDiff.matches(old, new) + [Match(old: old.count, new: new.count)] {
+                for (oldColumn, newColumn) in zip(oldNext..<match.old, newNext..<match.new) { join(oldColumn, newColumn) }
+                if match.old < old.count { join(match.old, match.new) }
+                (oldNext, newNext) = (match.old + 1, match.new + 1)
             }
         }
-        return (old, new)
+
+        private mutating func join(_ old: Int, _ new: Int) { (inNew[old], inOld[new]) = (new, old) }
+
+        /// A cell is changed where the other row has another text in that column, or no cell. Cells past the header have
+        /// no column: they go by their place after it.
+        func mark(_ old: Row, _ new: Row) -> (Row, Row) {
+            func marked(_ row: Row, against other: Row, _ places: [Int?], _ otherCount: Int) -> Row {
+                var row = row
+                for index in row.cells.indices {
+                    let place = index < places.count ? places[index] : otherCount + index - places.count
+                    let text = place.flatMap { $0 < other.cells.count ? other.cells[$0].text : nil }
+                    row.cells[index].isChanged = text != row.cells[index].text
+                }
+                return row
+            }
+            return (marked(old, against: new, inNew, inOld.count), marked(new, against: old, inOld, inNew.count))
+        }
     }
 
     // MARK: - The comparison
@@ -131,8 +146,8 @@ package enum ArtifactDiff {
 
     private struct Match { let old: Int, new: Int }
 
-    /// The equal elements of both, in order. The equal head and tail are cut first; elements that occur once on each side
-    /// split the rest into short parts, so a long text costs no more than its changes.
+    /// The equal elements of both, in order. The equal head and tail are cut first. What is left is compared as a whole up
+    /// to `maxPairs`; above that, elements that occur once on each side split it into short parts.
     private static func matches<Element: Hashable>(_ old: [Element], _ new: [Element]) -> [Match] {
         var ids: [Element: Int] = [:]
         func id(_ element: Element) -> Int {
@@ -144,7 +159,9 @@ package enum ArtifactDiff {
         let (head, tail) = equalEnds(old[...], new[...])
         let (oldMiddle, newMiddle) = (old[head..<(old.count - tail)], new[head..<(new.count - tail)])
         var found = (0..<head).map { Match(old: $0, new: $0) }
-        if max(oldMiddle.count, newMiddle.count) <= maxWordLines {
+        if oldMiddle.count * newMiddle.count <= maxPairs {
+            found += matchesBetween(oldMiddle, newMiddle)
+        } else if max(oldMiddle.count, newMiddle.count) <= maxWordLines {
             var (oldStart, newStart) = (head, head)
             for anchor in anchors(oldMiddle, newMiddle) + [Match(old: oldMiddle.endIndex, new: newMiddle.endIndex)] {
                 found += matchesBetween(old[oldStart..<anchor.old], new[newStart..<anchor.new])
