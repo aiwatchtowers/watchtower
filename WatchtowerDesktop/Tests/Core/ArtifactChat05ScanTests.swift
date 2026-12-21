@@ -22,7 +22,9 @@ final class ArtifactChat05ScanTests: XCTestCase {
             "WatchtowerCore/Services/Chat/ArtifactActions+Slack.swift",
             "WatchtowerCore/Services/Chat/ArtifactPanelModel.swift",
             "WatchtowerCore/Services/Chat/KeptArtifactEdits.swift",
+            "WatchtowerCore/Services/Chat/ArtifactAnswerChoice.swift",
             "Views/Chat/ArtifactPanelView.swift",
+            "Views/Chat/ArtifactPanelFooter.swift",
             "Views/Chat/ArtifactActionPerformer.swift",
             // Print… / Export as Word: the print panel and a local file only.
             "WatchtowerCore/Services/Chat/ArtifactPrint.swift",

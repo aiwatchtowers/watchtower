@@ -86,7 +86,7 @@ The panel has the tabs **Artifacts**, **Sources** (what an answer used) and, onc
 
 The list and the panel show the answers you see. Switch to another answer with **‹ ›**, and the list changes with it. If that answer does not have the artifact you were editing, the edit is kept with the other answer: a line in the list says so, until you go back to it.
 
-While the assistant writes an artifact, its card in the chat shows a spinner and the size written so far; in the main chat on the Mac, click it to open the panel. A new version is written behind the one you see: a banner reads **Writing v4… · 34 KB**, and **Updated to v4** shows for a moment when it lands. If the answer stops before it ends, the panel says the new version holds what was written so far; if the answer fails, it says the version you see is unchanged. A first version shows a placeholder, with **Show source** for the text so far. **✕** closes the panel, and so does **Esc** while you are in it; it stays closed for the rest of that answer. If you look at an older version when a newer one lands, the version you chose stays and a line reads **v5 is ready** with **Show**.
+While the assistant writes an artifact, its card in the chat shows a spinner and the size written so far; in the main chat on the Mac, click it to open the panel. A new version is written behind the one you see: a banner reads **Writing v4… · 34 KB**, and **Updated to v4** shows for a moment when it lands. If the answer stops before it ends, the panel says the new version holds what was written so far; if the answer fails, it says the version you see is unchanged. A first version shows a placeholder, with **Show source** for the text so far. **✕** closes the panel, and so does **Esc** while you are in it; it stays closed for the rest of that answer. If you open another artifact meanwhile, that one stays on screen and the new one waits in the list; the next answer opens what it writes again. If you look at an older version when a newer one lands, the version you chose stays and a line reads **v5 is ready** with **Show**.
 
 In the main chat the assistant also changes an artifact by passages, and a card under the answer says so. [Edits by passages, their approvals and the conflict line](ai-chat-artifact-edits.md) have their own page.
 
@@ -112,7 +112,9 @@ A document or HTML page has **Print…** in the panel's toolbar, and **⌘P** do
 
 A slide deck prints one slide per page. A deck made before this version may print only the slide on screen; ask the chat for the deck again to get one that prints whole.
 
-A document also has **Export as Word…**, which saves it as a `.docx` file with its headings and text. Tables come out as rows of plain paragraphs and lists as bullet lines; to keep a table as a table, export the table artifact as CSV. **Export…** still saves the Markdown.
+For a document, **Export** has two formats. **Word…** saves it as a `.docx` file with its headings and text. Tables come out as rows of plain paragraphs and lists as bullet lines; to keep a table as a table, export the table artifact as CSV. **Markdown…** saves the text as it is written.
+
+In a narrow panel the buttons under the artifact show icons; hover over one to read its name.
 
 ### Publishing to claude.ai
 <!-- learn

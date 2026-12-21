@@ -23,12 +23,16 @@ enum ChatArtifactsShotFixtures {
     }
 
     private static let panel = NSSize(width: 440, height: 560)
+    /// Every action under the artifact is still there.
+    private static let narrowest = NSSize(width: ArtifactPanelFooter.narrowestPanel, height: 420)
 
     static let shots: [DesignShot] = [
         DesignShot(name: "chat-artifacts-list", prepare: { try await list() }, size: panel),
         DesignShot(name: "chat-artifacts-list-empty", prepare: { try await empty() }, size: panel),
         DesignShot(name: "chat-artifacts-list-kept-edit", prepare: { try await keptEdit() }, size: panel),
         DesignShot(name: "chat-artifacts-open", prepare: { try await open(newer: false) }, size: panel),
+        DesignShot(name: "chat-artifacts-open-narrow", prepare: { try await open("plan") }, size: narrowest),
+        DesignShot(name: "chat-artifacts-page-narrow", prepare: { try await open("page") }, size: narrowest),
         DesignShot(name: "chat-artifacts-version-ready", prepare: { try await open(newer: true) }, size: panel)
     ]
 
@@ -139,6 +143,12 @@ enum ChatArtifactsShotFixtures {
         chat.feedChanged()
         for _ in 0..<1_000 where chat.artifactList.rows?.count != samples.count - 1 { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertNotNil(chat.keptEditLine)
+        return view(chat)
+    }
+
+    private static func open(_ key: String) async throws -> AnyView {
+        let chat = try await chat(samples)
+        chat.openArtifact(key: key)
         return view(chat)
     }
 

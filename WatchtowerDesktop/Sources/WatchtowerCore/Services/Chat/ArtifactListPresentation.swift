@@ -39,16 +39,25 @@ package enum ArtifactListPresentation {
     }
 
     /// Edits kept with answers that are not on screen, the newest by its title; `others` is how many more there are.
-    package static func keptEditLine(title: String, others: Int) -> String {
-        guard others > 0 else { return "Your edit of “\(title)” is kept with the other answer. Use ‹ › to go back to it." }
+    /// Not `isPlaced`: which answer has them is not known yet, so no way there is told.
+    package static func keptEditLine(title: String, others: Int, isPlaced: Bool = true) -> String {
         let more = others == 1 ? "1 more artifact" : "\(others) more artifacts"
+        guard isPlaced else {
+            return others > 0 ? "Your edits of “\(title)” and \(more) are kept." : "Your edit of “\(title)” is kept."
+        }
+        guard others > 0 else { return "Your edit of “\(title)” is kept with the other answer. Use ‹ › to go back to it." }
         return "Your edits of “\(title)” and \(more) are kept with other answers. Use ‹ › to go back to them."
     }
 
-    /// An edit whose save failed, out of sight; `isListed` is false where this answer does not have the artifact.
-    package static func unsavedEditLine(title: String, isListed: Bool) -> String {
-        "Couldn't save your edit of “\(title)”. "
-            + (isListed ? "Open the artifact to try again." : "It is kept with the other answer. Use ‹ › to go back to it.")
+    /// An edit whose save failed, out of sight; `isListed` is false where this answer does not have the
+    /// artifact, nil while that is not known.
+    package static func unsavedEditLine(title: String, isListed: Bool?) -> String {
+        let place = switch isListed {
+        case true?: "Open the artifact to try again."
+        case false?: "It is kept with the other answer. Use ‹ › to go back to it."
+        case nil: "It is kept."
+        }
+        return "Couldn't save your edit of “\(title)”. \(place)"
     }
 
     /// Back from an artifact to the list.

@@ -15,10 +15,13 @@ package final class ArtifactPanelModel {
     private var highestVersion: Int?
     /// nil = follow the latest version (and a live draft while a turn writes this key).
     package var selectedVersion: Int? {
-        didSet { latestWhenSelected = versions.last?.version }
+        didSet { newVersion = nil }
     }
-    /// The current version when `selectedVersion` was set: only a later one is news to the owner.
-    private var latestWhenSelected: Int?
+    /// The version that came while the owner looked at this branch, after they chose one: the only news. One that another
+    /// branch had, or that came with the branch, is not.
+    private var newVersion: Int?
+    /// The message the chat stood on at the last read, the end of the branch shown.
+    @ObservationIgnored private var leafID: Int64?
     package private(set) var liveDraft: ArtifactDraft?
     /// The reply's live text stopped at the feed's cap (`textCut`) while this key's draft was being written: the
     /// draft stops growing until the answer ends.
@@ -110,9 +113,20 @@ package final class ArtifactPanelModel {
 
     package func reload() {
         do {
-            (versions, highestVersion) = try db.read {
+            let (known, leaf) = (highestVersion ?? 0, leafID)
+            let isSameBranch: Bool
+            (versions, highestVersion, leafID, isSameBranch) = try db.read {
                 (try ChatArtifactQueries.versions($0, conversationID: conversationID, key: key),
-                 try ChatArtifactQueries.highestVersion($0, conversationID: conversationID, key: key))
+                 try ChatArtifactQueries.highestVersion($0, conversationID: conversationID, key: key),
+                 try ChatArtifactQueries.activeLeaf($0, conversationID: conversationID),
+                 try leaf.map { [db = $0] in
+                     try ChatArtifactQueries.isOnBranch(db, conversationID: conversationID, leaf: $0)
+                 } ?? true)
+            }
+            if !isSameBranch {
+                newVersion = nil
+            } else if let latest = versions.last?.version, latest > known {
+                newVersion = latest
             }
             if let last = versions.last { title = last.title.isEmpty ? key : last.title }
             adoptUnconfirmedSave()
@@ -200,9 +214,8 @@ package final class ArtifactPanelModel {
     /// The current version, when it came while the owner looked at an older one ("v5 is ready"). While an edit is open its
     /// own line (`editConflict`) says so.
     package var readyVersion: Int? {
-        guard !isEditing, let selectedVersion, let latest = versions.last?.version,
-              latest > max(selectedVersion, latestWhenSelected ?? 0) else { return nil }
-        return latest
+        guard !isEditing, selectedVersion != nil, let newVersion, newVersion == versions.last?.version else { return nil }
+        return newVersion
     }
 
     /// **Show** on that line: the newest, followed from now on.

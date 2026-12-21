@@ -49,10 +49,10 @@ final class ChatInspectorArtifactsTests: XCTestCase {
 
     private func makeVM() -> ChatViewModel { ChatViewModel(client: client, dbPool: pool, defaults: defaults) }
 
-    private func store(_ key: String, _ content: String, answer: Int = 0) throws {
+    private func store(_ key: String, _ content: String, answer: Int = 0, edited: Bool = false) throws {
         let draft = ArtifactDraft(key: key, kind: "document", title: key, meta: [:], content: content, isComplete: true)
         _ = try pool.write {
-            try ChatArtifactQueries.saveVersion($0, conversationID: chat, messageID: answers[answer], draft: draft, edited: false)
+            try ChatArtifactQueries.saveVersion($0, conversationID: chat, messageID: answers[answer], draft: draft, edited: edited)
         }
     }
 
@@ -402,6 +402,138 @@ final class ChatInspectorArtifactsTests: XCTestCase {
             feed(1)
             vm.showArtifactsList()
         }
+    }
+
+    // MARK: - The owner's choice while an answer runs
+
+    private static func written(_ key: String) -> String { writing(key) + "\n:::\n" }
+
+    /// The owner opened another artifact, from the list before the block starts or from a card over the one being written:
+    /// the answer does not take its place. Opening the one being written follows the answer again; another answer does too.
+    func testWhatTheOwnerOpensStaysForTheAnswer() throws {
+        try store("both", "first")
+        try store("both", "second", edited: true)
+        vm.select(conversationID: chat)
+        feed(0, "Thinking", running: true)
+        vm.openArtifact(key: "both")
+        feed(0, Self.writing("plan"), running: true)
+        XCTAssertEqual(vm.artifactPanel?.key, "both", "opened before the block")
+        vm.openArtifact(key: "plan")
+        feed(0, Self.writing("plan") + " and more", running: true)
+        XCTAssertEqual(vm.artifactPanel?.key, "plan")
+        vm.openArtifact(key: "both", version: 1)
+        feed(0, Self.writing("plan") + " and still more", running: true)
+        XCTAssertEqual(vm.artifactPanel?.key, "both", "opened over the one being written")
+        XCTAssertEqual(vm.artifactPanel?.displayed?.content, "first")
+
+        vm.openArtifact(key: "plan")
+        feed(0, Self.written("plan") + Self.writing("notes"), running: true)
+        XCTAssertEqual(vm.artifactPanel?.key, "notes", "the answer is followed again")
+        vm.openArtifact(key: "both")
+        feed(1, Self.writing("plan"), running: true)
+        XCTAssertEqual(vm.artifactPanel?.key, "plan", "another answer")
+    }
+
+    /// The same before the answer has a message at all, and when the owner leaves the chat and comes back meanwhile.
+    func testAChoiceMadeBeforeTheReplyIsThereHolds() throws {
+        try store("both", "first")
+        vm.select(conversationID: chat)
+        let lease = ChatFeed.Lease(owner: "hub", turnID: "t1")
+        let question = ChatFeed.Message(id: 900, role: "user", text: "Go", status: ChatMessageStatus.complete, createdAt: .distantPast)
+        vm.conversation.store.apply(.snapshot(ChatFeed(conversation: .init(id: chat, title: "", lease: lease), messages: [question])))
+        vm.feedChanged()
+        vm.openArtifact(key: "both")
+        vm.select(conversationID: other)
+        vm.select(conversationID: chat)
+        feed(0, Self.writing("plan"), running: true)
+        XCTAssertEqual(vm.artifactPanel?.key, "both")
+        feed(0)
+        feed(1, Self.writing("plan"), running: true)
+        XCTAssertEqual(vm.artifactPanel?.key, "plan", "the next answer")
+    }
+
+    /// "‹ All" in a chat whose messages are not read yet: the answer that turns out to run there opens nothing.
+    func testAChoiceMadeBeforeTheFirstReadHolds() throws {
+        try store("plan", "first")
+        vm.select(conversationID: chat)
+        vm.openArtifact(key: "plan")
+        vm.showArtifactsList()
+        feed(0, Self.writing("plan"), running: true)
+        XCTAssertNil(vm.artifactPanel)
+        feed(0)
+        vm.select(conversationID: other)
+        vm.select(conversationID: chat)
+        vm.openArtifact(key: "plan")
+        vm.showArtifactsList()
+        feed(0)
+        feed(1, Self.writing("plan"), running: true)
+        XCTAssertEqual(vm.artifactPanel?.key, "plan", "nothing ran then")
+    }
+
+    /// Regenerate and a message from the phone go past the composer: what was closed before them is not turned down.
+    func testClosedWhileNothingRunsIsNotTurnedDown() throws {
+        try store("plan", "first")
+        for close in [{ $0.closeInspector() }, { $0.showArtifactsList() }] as [@MainActor (ChatViewModel) -> Void] {
+            vm.select(conversationID: chat)
+            feed(0)
+            vm.openArtifact(key: "plan")
+            close(vm)
+            feed(1, Self.writing("plan"), running: true)
+            XCTAssertEqual(vm.artifactPanel?.key, "plan")
+            XCTAssertEqual(vm.inspectorMode, .artifacts)
+            vm.select(conversationID: other)
+        }
+    }
+
+    /// What one answer was turned down for does not come along with a later "‹ All".
+    func testATurnedDownAnswerLeavesNothingToTheNext() throws {
+        try store("notes", "first")
+        vm.select(conversationID: chat)
+        feed(0, Self.written("notes") + Self.writing("plan"), running: true)
+        vm.openArtifact(key: "notes")
+        vm.showArtifactsList()
+        feed(0)
+        vm.openArtifact(key: "notes")
+        vm.showArtifactsList()
+        feed(1, Self.writing("plan"), running: true)
+        XCTAssertEqual(vm.artifactPanel?.key, "plan")
+    }
+
+    /// The list's rows are another answer's until they are read for this one: the lines name the edit and no way to it.
+    func testAnEditIsNotPlacedByTheRowsOfAnotherAnswer() async throws {
+        try store("plan", "first")
+        vm.select(conversationID: chat)
+        feed(0)
+        await listed(["plan"])
+        vm.openArtifact(key: "plan")
+        let panel = try XCTUnwrap(vm.artifactPanel)
+        panel.beginEdit()
+        panel.editText = "mine"
+        client.answer = { _ in .refused(code: "closed", message: "") }
+        client.beforeAnswer = { [vm] _ in await MainActor.run { vm?.showArtifactsList() } }
+        await panel.saveEdit()
+        feed(0, "Done.")
+        XCTAssertEqual(vm.errorMessage, Self.unsavedLine)
+        XCTAssertNil(vm.keptEditLine)
+
+        func assertPlaced(_ kept: String?, _ unsaved: String, _ name: String, line: UInt = #line) {
+            XCTAssertEqual(vm.keptEditLine, kept, name, line: line)
+            XCTAssertEqual(vm.errorMessage, unsaved, name, line: line)
+        }
+        let (unplaced, unsaved) = ("Your edit of “plan” is kept.", "Couldn't save your edit of “plan”. It is kept.")
+        try switchBranch(to: 1)
+        assertPlaced(unplaced, unsaved, "not read yet")
+        await listed([])
+        assertPlaced(Self.keptLine, "Couldn't save your edit of “plan”. It is kept with the other answer. Use ‹ › to go back to it.", "read")
+
+        try await pool.write { try $0.execute(sql: "ALTER TABLE chat_artifacts RENAME TO chat_artifacts_away") }
+        try switchBranch(to: 0)
+        await eventually("the read failed") { self.vm.artifactList.failure != nil }
+        assertPlaced(unplaced, unsaved, "the read failed")
+        try await pool.write { try $0.execute(sql: "ALTER TABLE chat_artifacts_away RENAME TO chat_artifacts") }
+        vm.readArtifactList()
+        await listed(["plan"])
+        assertPlaced(nil, Self.unsavedLine, "read again")
     }
 
     // MARK: - The list's reads

@@ -144,6 +144,51 @@ final class ArtifactPanelModelTests: XCTestCase {
         XCTAssertEqual(model.displayed?.content, "on the first")
     }
 
+    /// "v3 is ready" is for a version that came while the owner looked at this branch, never for one another branch had.
+    func testAnotherBranchsVersionIsNotNews() throws {
+        func answer() throws -> Int64 {
+            try dbQueue.write {
+                try TestDatabase.insertChatMessage($0, conversationID: conversationID, role: "assistant", text: "", parentID: m1)
+            }
+        }
+        func show(_ leaf: Int64) throws {
+            try dbQueue.write {
+                try $0.execute(sql: "UPDATE chat_conversations SET active_leaf_message_id = ? WHERE id = ?", arguments: [leaf, conversationID])
+            }
+        }
+        let (first, second, third) = (try answer(), try answer(), try answer())
+        try store("common", message: m1)
+        try store("on the first", message: first)
+        try store("on the second", message: second)
+        try show(first)
+        let model = newModel()
+        model.choose(1)
+        try show(second)
+        model.reload()
+        XCTAssertEqual(model.versions.map(\.version), [1, 3])
+        XCTAssertNil(model.readyVersion, "v3 was there before")
+
+        // Written on this branch meanwhile: news, until another branch is shown.
+        try store("edited", message: second, edited: true)
+        model.reload()
+        XCTAssertEqual(model.readyVersion, 4)
+        model.reload()
+        XCTAssertEqual(model.readyVersion, 4, "still so after another read")
+        try show(first)
+        model.reload()
+        XCTAssertNil(model.readyVersion)
+        try show(second)
+        model.reload()
+        XCTAssertNil(model.readyVersion, "back: not what came before the eyes of the owner")
+
+        // The branch and a version the panel never read come in one read: seen nowhere, but not before the owner's eyes.
+        try store("on the third", message: third)
+        try show(third)
+        model.reload()
+        XCTAssertEqual(model.versions.map(\.version), [1, 5])
+        XCTAssertNil(model.readyVersion)
+    }
+
     /// Nothing stored yet is not a branch left: a first version is being written, or its answer failed.
     func testAFirstVersionIsNotALeftBranch() throws {
         let model = newModel()
