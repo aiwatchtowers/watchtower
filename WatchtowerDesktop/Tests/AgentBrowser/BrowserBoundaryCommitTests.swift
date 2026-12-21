@@ -81,11 +81,15 @@ final class BrowserBoundaryCommitTests: XCTestCase {
     /// and the app has not heard of it, he does `next`.
     private func commitLate(_ first: String, host: String = BoundaryFixture.foreign, next: @escaping () throws -> Void) async throws {
         let committed = try page.boundary.loads.committed
+        // Each pass waits for its own page: an earlier pass asked for the same address.
+        let ran = "GET \(host)/ran"
+        let seen = count(ran)
         var failure: Error?
         front.onAnswer = { [page, front] url in
             guard let page, url.host() == host else { return }
             front?.onAnswer = nil
-            XCTAssertTrue(page.proxy.block(until: "GET \(host)/ran"), "the page is not there")
+            XCTAssertTrue(page.proxy.block(until: ran, seen: seen), "the page is not there")
+            XCTAssertEqual(page.proxy.requests.filter { $0 == ran }.count, seen + 1, "an earlier pass's page stood in for this one")
             XCTAssertEqual(try? page.boundary.loads.committed, committed, "the app has heard of it already")
             do { try next() } catch { failure = error }
         }
@@ -116,8 +120,9 @@ final class BrowserBoundaryCommitTests: XCTestCase {
         try await page.assertClosed()
     }
 
-    /// The granted address has nothing to show, so nothing takes the foreign page's place.
-    func testForeignPageStaysWhenTheGrantedOneHasNoContent() async throws {
+    /// The granted address has nothing to show, so the foreign page stays until the wheel
+    /// returns, and then it ends.
+    func testForeignPageEndsWhenTheGrantedOneHasNoContent() async throws {
         page.proxy.serve("allowed.example.com/next", .init(status: 204))
         page.instance.wheel.takeOver()
         try page.go(foreign)

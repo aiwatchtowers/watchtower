@@ -98,11 +98,11 @@ final class BrowserProxy: @unchecked Sendable {
 
     var requests: [String] { log.filter { !$0.hasPrefix("CONNECT ") } }
 
-    /// Holds the calling thread until `request` was asked for: what the app is told of the
-    /// page meanwhile waits. False when it never comes.
-    func block(until request: String) -> Bool {
+    /// Holds the calling thread until `request` was asked for once more than `seen` times:
+    /// what the app is told of the page meanwhile waits. False when it never comes.
+    func block(until request: String, seen: Int = 0) -> Bool {
         let end = DispatchTime.now() + .seconds(10)
-        while !log.contains(request) {
+        while log.filter({ $0 == request }).count <= seen {
             guard hasEntry.wait(timeout: end) == .success else { return false }
         }
         return true
