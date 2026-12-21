@@ -581,12 +581,16 @@ final class BrowserCommandTests: XCTestCase {
     }
 
     /// The page is held up for two seconds before it sets its timer, as on a busy Mac: the
-    /// address changes later than `lateAddress` after the click, by the app's clock.
+    /// address changes later than `lateAddress` after the click, by the app's clock. The
+    /// page keeps the click to itself from the window on, as some do: it is heard before.
     func testLateAddressIsWaitedForByThePagesClock() async throws {
         let browser = try await fixture(window: true)
         try await browser.open(html: """
-            <button onclick="const end = performance.now() + 2000; while (performance.now() < end) {}
-            setTimeout(() => history.pushState({}, '', '/spa/detail'), 1500)">Details</button>
+            <button>Details</button><script>addEventListener('click', event => {
+              event.stopImmediatePropagation();
+              const end = performance.now() + 2000; while (performance.now() < end) {}
+              setTimeout(() => history.pushState({}, '', '/spa/detail'), 1500);
+            }, true)</script>
             """)
         _ = try await browser.read()
         let answer = try await browser.act("o1")
