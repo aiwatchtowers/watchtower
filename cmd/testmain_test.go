@@ -22,6 +22,7 @@ import (
 	"watchtower/internal/calendar"
 	"watchtower/internal/chat/listenstub"
 	"watchtower/internal/codex"
+	"watchtower/internal/codexrun"
 	"watchtower/internal/db"
 	"watchtower/internal/dbkey"
 	"watchtower/internal/devpack"
@@ -286,7 +287,7 @@ func TestMain(m *testing.M) {
 	}
 	// A suite run inside a workbench session holds that run's channel: no
 	// hook under test may register at the owner's session host.
-	for _, name := range []string{sessionhost.RunTokenEnv, sessionhost.RunHostSocketEnv, claudeSocketEnv, claudeTokenEnv, codexSocketEnv} {
+	for _, name := range []string{sessionhost.RunTokenEnv, sessionhost.RunHostSocketEnv, claudeSocketEnv, claudeTokenEnv, codexrun.SocketEnv} {
 		if err := os.Unsetenv(name); err != nil {
 			fmt.Fprintf(os.Stderr, "testmain: %v\n", err)
 			os.Exit(1)

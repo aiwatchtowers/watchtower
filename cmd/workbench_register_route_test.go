@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/codexrun"
 	"watchtower/internal/db"
 	"watchtower/internal/sessionagent"
 	"watchtower/internal/sessionhost"
@@ -37,7 +38,7 @@ func setRouteEnv(t *testing.T) {
 	t.Setenv(sessionhost.RunTokenEnv, routeToken)
 	t.Setenv(claudeSocketEnv, routeSocket)
 	t.Setenv(claudeTokenEnv, routeSecret)
-	t.Setenv(codexSocketEnv, routeSocket)
+	t.Setenv(codexrun.SocketEnv, routeSocket)
 }
 
 // routeHost is the session host a hook dials, over net.Pipe.
@@ -228,7 +229,7 @@ func TestHookWithoutAChannelDoesNotDial(t *testing.T) {
 			assert.Empty(t, errOut)
 		})
 	}
-	for _, missing := range []string{sessionhost.RunTokenEnv, sessionhost.RunHostSocketEnv, codexSocketEnv} {
+	for _, missing := range []string{sessionhost.RunTokenEnv, sessionhost.RunHostSocketEnv, codexrun.SocketEnv} {
 		t.Run("codex without "+missing, func(t *testing.T) {
 			setRouteEnv(t)
 			h := fakeRouteHost(t, nil)

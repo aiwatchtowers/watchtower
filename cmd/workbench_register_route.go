@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"watchtower/internal/agentkind"
+	"watchtower/internal/codexrun"
 	"watchtower/internal/db"
 	"watchtower/internal/sessionagent"
 	"watchtower/internal/sessionhost"
@@ -19,7 +20,6 @@ import (
 const (
 	claudeSocketEnv = "CLAUDE_CODE_MESSAGING_SOCKET"
 	claudeTokenEnv  = "CLAUDE_CODE_MESSAGING_TOKEN"
-	codexSocketEnv  = "WATCHTOWER_CODEX_SOCKET"
 )
 
 // registerRouteWait bounds a registration, the dial and the host's answer
@@ -90,7 +90,7 @@ func registerRoute(ctx context.Context, agent string, ev hookEvent, getenv func(
 			return nil
 		}
 	case sessionagent.RouteCodexAppServer:
-		m.Socket = getenv(codexSocketEnv)
+		m.Socket = getenv(codexrun.SocketEnv)
 	}
 	socket := getenv(sessionhost.RunHostSocketEnv)
 	if m.RunToken == "" || m.Socket == "" || socket == "" {
