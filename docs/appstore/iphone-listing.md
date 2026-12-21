@@ -168,7 +168,7 @@ Apple's questionnaire (2025–2026 version: 4+/9+/13+/16+/18+) has no separate A
 
 ## Screenshots (#179)
 
-6.9" (1320 × 2868), in [screenshots-6.9/](screenshots-6.9/), in upload order. Taken from the demo with `make mobile-shots SIM="iPhone 17 Pro Max" MOBILE_DEST='platform=iOS Simulator,name=iPhone 17 Pro Max,OS=26.4'` (`ScreenshotTourTests`), light frames, alpha flattened onto white (App Store Connect refuses PNGs with an alpha channel). Sample data only (`DemoSeed`).
+6.9" (1320 × 2868), in [screenshots-6.9/](screenshots-6.9/), in upload order. Taken from the demo with `make mobile-shots SIM="iPhone 17 Pro Max" MOBILE_DEST='platform=iOS Simulator,name=iPhone 17 Pro Max,OS=26.4'` (`ScreenshotTourTests`; one simulator of that name, on iOS 26.4). The tour writes `<frame>-light.png` and `-dark.png` to `build/mobile-shots/`; each file below is the light frame from the "Tour frame" column, renamed, with its alpha channel flattened onto white (App Store Connect refuses PNGs with an alpha channel). Sample data only (`DemoSeed`). The frames are rendered views, not device screenshots: no status bar, and the glass tab bar on `1-inbox.png` shows the row under it as blurred text.
 
 | # | File | Screen | Tour frame |
 |---|---|---|---|
