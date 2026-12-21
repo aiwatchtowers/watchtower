@@ -412,6 +412,28 @@ final class NotificationRouterTests: XCTestCase {
         XCTAssertEqual(removed, [["mine"]])
     }
 
+    /// An owner with no workbench still gets the notice age sweep through the cleaner: an 8-day-old notice goes,
+    /// a 1-day-old one and every other alert stay while the replica holds no workbench.
+    func testTheCleanerSweepsOldNoticesWithoutWorkbenches() async {
+        let day: TimeInterval = 24 * 60 * 60
+        var removed: [[String]] = []
+        let cleaner = DeliveredAlertCleaner(
+            delivered: {
+                [
+                    (id: "old", date: self.now.addingTimeInterval(-8 * day),
+                     userInfo: [WorkAlertContent.Key.hub: "hub-a", WorkAlertContent.Key.key: "ntc-briefing-1"]),
+                    (id: "young", date: self.now.addingTimeInterval(-day),
+                     userInfo: [WorkAlertContent.Key.hub: "hub-a", WorkAlertContent.Key.key: "ntc-briefing-2"]),
+                    (id: "ask", date: self.now.addingTimeInterval(-8 * day),
+                     userInfo: [WorkAlertContent.Key.hub: "hub-a", WorkAlertContent.Key.key: "ask-99999"])
+                ]
+            },
+            remove: { removed.append($0) }
+        )
+        await cleaner.clear(hubID: "hub-a", snapshot: WorkbenchReplicaSnapshot(), fetchedAt: now, now: now)
+        XCTAssertEqual(removed, [["old"]])
+    }
+
     // MARK: - HubSession wiring
 
     /// Every successful fetch sweeps, even one whose snapshot did not change (no replica observation fires then):

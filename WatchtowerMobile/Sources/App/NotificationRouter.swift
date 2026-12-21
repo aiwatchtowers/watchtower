@@ -145,8 +145,9 @@ struct DeliveredAlertCleaner {
         remove: { UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: $0) }
     )
 
+    /// Runs with an empty replica too: `keysToRemove` keeps every replica-judged alert then, and an old notice still
+    /// goes by its age (an owner with no workbench gets notices as well).
     func clear(hubID: String, snapshot: WorkbenchReplicaSnapshot, fetchedAt: Date?, now: Date) async {
-        guard !snapshot.workbenches.isEmpty else { return }
         var alerts: [DeliveredAlert] = []
         for note in await delivered() where note.userInfo[WorkAlertContent.Key.hub] == hubID {
             if let key = note.userInfo[WorkAlertContent.Key.key] { alerts.append(DeliveredAlert(id: note.id, key: key, deliveredAt: note.date)) }
