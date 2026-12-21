@@ -115,6 +115,10 @@ func (a *fakeAgent) has(what string) bool {
 
 func (a *fakeAgent) send(format string, args ...any) { fmt.Printf(format+"\n", args...) }
 
+// replayed is what the capture's client asked, request 1 first: the capture
+// has only the answers.
+var replayed = []string{"initialize", "session/new", "session/set_config_option", "session/prompt"}
+
 // runReplay answers request n with the captured answer to request n.
 func runReplay() {
 	capture, err := os.ReadFile(os.Getenv(envReplay))
@@ -126,6 +130,10 @@ func runReplay() {
 		m := a.receive()
 		if m.Method == "" || m.ID == nil {
 			continue
+		}
+		if n, _ := strconv.Atoi(string(m.ID)); n < 1 || n > len(replayed) || replayed[n-1] != m.Method {
+			fmt.Fprintf(os.Stderr, "not in the capture: %s as request %s\n", m.Method, m.ID)
+			os.Exit(9)
 		}
 		for line := range strings.Lines(string(capture)) {
 			if strings.HasPrefix(line, `{"jsonrpc":"2.0","id":`+string(m.ID)+`,`) {
@@ -257,7 +265,24 @@ func (a *fakeAgent) initialize(m inbound) {
 }
 
 func (a *fakeAgent) newSession(m inbound) {
+	if a.has("respelled") { // the same number to JSON
+		m.ID = json.RawMessage(string(m.ID) + ".0")
+	}
 	switch {
+	case a.has("hangsup"):
+		os.Stdout.Close()
+		outlive()
+	case a.has("flood"):
+		a.send(`{"jsonrpc":"2.0","method":"session/update","params":{}}`)
+		a.receive()  // the test says that the update is with its handler
+		more := 1025 // the SDK's queue and one: nothing comes after the drop
+		if a.has("talkative") {
+			more = burst
+		}
+		for range more {
+			a.send(`{"jsonrpc":"2.0","method":"session/update","params":{}}`)
+		}
+		return
 	case a.has("lastanswer"), a.has("lasterror"):
 		answer := `"result":{"sessionId":"s"}`
 		if a.has("lasterror") {

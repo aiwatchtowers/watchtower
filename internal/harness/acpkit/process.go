@@ -13,8 +13,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -124,7 +126,7 @@ type Conn struct {
 
 	mu     sync.Mutex
 	reason error               // the first one wins
-	asked  map[string]*pending // by request id, until the answer comes
+	asked  map[string]*pending // by idKey, until call returns
 }
 
 // pending is a call in flight. The pump leaves the answer here before the
@@ -179,9 +181,15 @@ func (c *Conn) run(ctx context.Context, s Spec) error {
 	c.rpc.SetLogger(slog.New(slog.DiscardHandler)) // it logs raw agent lines
 	var readers sync.WaitGroup
 	readers.Go(func() { c.pump(fromAgent) })
-	go func() { // should the SDK give up by itself, the pump must not wait for it
+	go func() {
 		<-c.rpc.Done()
-		_ = toSDK.Close()
+		c.setReason(errDropped) // there is one already, unless the SDK gave up by itself
+		select {
+		case <-c.ending:
+		default: // the agent does not know
+			c.stop(errDropped)
+		}
+		_ = toSDK.Close() // the pump may be writing to it
 	}()
 	readers.Go(func() { _, _ = io.Copy(&c.errOut, c.stderr) })
 	unwatch := context.AfterFunc(ctx, func() { c.stop(fmt.Errorf("acp agent stopped: %w", ctx.Err())) })
@@ -392,11 +400,9 @@ func (c *Conn) pump(sdk *io.PipeWriter) {
 			case m.Method == "":
 				c.answered(m)
 				if _, err := sdk.Write(line); err != nil {
-					c.stop(errDropped)
 					return
 				}
 			case !c.forward(sdk, m, line):
-				c.stop(errDropped)
 				return
 			}
 		}
@@ -408,13 +414,29 @@ func (c *Conn) pump(sdk *io.PipeWriter) {
 	}
 }
 
+// idKey is one spelling for all of the same number (2, 2.0, 2e0), as the SDK
+// compares ids. Our own ids are numbers, so a string is never one of them.
+func idKey(raw string) string {
+	mantissa, exp, scientific := strings.Cut(strings.ToLower(raw), "e")
+	e := 0
+	if scientific {
+		var err error
+		if e, err = strconv.Atoi(exp); err != nil {
+			return raw // a string, or out of all range
+		}
+	}
+	whole, frac, _ := strings.Cut(mantissa, ".")
+	digits := strings.TrimLeft(whole+frac, "0")
+	short := strings.TrimRight(digits, "0")
+	return fmt.Sprintf("%se%d", short, e-len(frac)+len(digits)-len(short))
+}
+
 // answered leaves a response with the call that waits for it.
 func (c *Conn) answered(m message) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if p := c.asked[string(*m.ID)]; p != nil {
+	if p := c.asked[idKey(string(*m.ID))]; p != nil && p.answer == nil {
 		p.answer = &m
-		delete(c.asked, string(*m.ID))
 	}
 }
 
@@ -457,7 +479,7 @@ func (w agentStdin) Write(p []byte) (int, error) {
 		// A request: only call sends those, and it has left itself here.
 		call := <-w.c.sending
 		w.c.mu.Lock()
-		w.c.asked[string(*m.ID)] = call
+		w.c.asked[idKey(string(*m.ID))] = call
 		w.c.mu.Unlock()
 	}
 	n, err := w.c.stdin.Write(p)
@@ -504,10 +526,16 @@ func (c *Conn) call(ctx context.Context, method string, params any) (json.RawMes
 		return nil, fmt.Errorf("acp %s: %w", method, err)
 	}
 	var p pending
+	defer func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		maps.DeleteFunc(c.asked, func(_ string, asked *pending) bool { return asked == &p })
+	}()
+	var result json.RawMessage
 	returned := make(chan struct{})
 	go func() {
 		c.sending <- &p
-		_, err = acp.SendRequest[json.RawMessage](c.rpc, ctx, method, json.RawMessage(encoded))
+		result, err = acp.SendRequest[json.RawMessage](c.rpc, ctx, method, json.RawMessage(encoded))
 		close(returned)
 	}()
 	select {
@@ -522,25 +550,31 @@ func (c *Conn) call(ctx context.Context, method string, params any) (json.RawMes
 			<-returned
 		}
 	}
-	if err != nil && ctx.Err() != nil {
-		return nil, fmt.Errorf("acp %s: %w", method, ctx.Err())
+	if err == nil {
+		return result, nil
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, fmt.Errorf("acp %s: %w", method, ctxErr)
 	}
 	c.mu.Lock()
 	answer := p.answer
 	c.mu.Unlock()
-	switch {
-	case answer == nil: // the SDK gives up only when the connection is over
-		return nil, c.failure()
-	case answer.Error != nil:
-		e := answer.Error
+	if answer == nil { // the connection is over, the agent soon
+		select {
+		case <-c.done:
+			return nil, c.failure()
+		case <-ctx.Done():
+			return nil, fmt.Errorf("acp %s: %w", method, ctx.Err())
+		}
+	}
+	if e := answer.Error; e != nil {
 		return nil, &RPCError{Code: e.Code, Message: e.Message, Data: e.Data, text: c.head([]byte(e.Message))}
 	}
 	return answer.Result, nil
 }
 
-// failure waits for the end of the agent and says why it came.
+// failure says why the agent is gone.
 func (c *Conn) failure() error {
-	<-c.done
 	c.mu.Lock()
 	reason := c.reason
 	c.mu.Unlock()

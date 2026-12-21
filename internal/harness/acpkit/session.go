@@ -92,10 +92,12 @@ func (c *Conn) mcpServers(own []MCPServer) ([]acp.McpServer, error) {
 // addMCPSecrets hides everything of s that can carry a credential.
 func (c *Conn) addMCPSecrets(s MCPServer) {
 	values := append([]string{s.URL}, s.Args...)
-	values = slices.AppendSeq(values, maps.Values(s.Env))
 	values = slices.AppendSeq(values, maps.Values(s.Headers))
 	for _, v := range values {
 		c.secrets.addValue(v)
+	}
+	for name, v := range s.Env {
+		c.secrets.addEnv(name + "=" + v)
 	}
 }
 

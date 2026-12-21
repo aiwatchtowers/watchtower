@@ -20,6 +20,10 @@ func TestACPKitRedact(t *testing.T) {
 		"token as userinfo":          {env: "REMOTE=https://tok-123456@host/x", text: "tok-123456 at host/x", want: "[redacted] at host/x"},
 		"token in a URL path":        {value: "https://host.example/hook/tok-123456/mcp", text: "tok-123456", want: "[redacted]"},
 		"list":                       {value: "tok-123456,tok-654321", text: "tok-654321", want: "[redacted]"},
+		"cookie":                     {value: "Cookie: sid=tok-123456; x=1", text: "sid tok-123456", want: "sid [redacted]"},
+		"JSON argument":              {value: `--header={"X-Api-Key":"tok-123456"}`, text: "tok-123456", want: "[redacted]"},
+		"JSON list":                  {value: `--keys=['tok-123456']`, text: "tok-123456", want: "[redacted]"},
+		"password in an env query":   {env: "DATABASE_URL=postgres://db.example/main?sslmode=require&password=hunter%2F2x", text: "require hunter/2x or hunter%2F2x", want: "require [redacted] or [redacted]"},
 		"printed decoded":            {value: "https://h/?k=tok%2F123456", text: "k is tok/123456.", want: "k is [redacted]."},
 		"printed encoded":            {env: "API_KEY=tok/123+456", text: "GET /?k=tok%2F123%2B456", want: "GET /?k=[redacted]"},
 		"printed as JSON":            {env: "API_KEY=a\"b<c>123", text: `{"k":"a\"b<c>123"}`, want: `{"k":"[redacted]"}`},
@@ -40,6 +44,20 @@ func TestACPKitRedact(t *testing.T) {
 				t.Errorf("redact(%q) = %q, want %q", tc.text, got, tc.want)
 			}
 		})
+	}
+}
+
+// An MCP server's environment follows the rule of the agent's own.
+func TestACPKitMCPEnvSecrets(t *testing.T) {
+	c := newConn(Spec{})
+	c.addMCPSecrets(MCPServer{
+		Args:    []string{"--key", "arg-123456"},
+		Env:     map[string]string{"NODE_ENV": "production", "HOME": "/home/someone", "MY_TOKEN": "tok-123456"},
+		Headers: map[string]string{"X-Any": "head-123456"},
+	})
+	got := c.head([]byte("production /home/someone tok-123456 arg-123456 head-123456"))
+	if want := "production /home/someone [redacted] [redacted] [redacted]"; got != want {
+		t.Errorf("head = %q, want %q", got, want)
 	}
 }
 

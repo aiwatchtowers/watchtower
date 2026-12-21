@@ -171,6 +171,20 @@ func TestACPKitCloseDuringNewSession(t *testing.T) {
 	w.gone()
 }
 
+// checkedContext tells when Err was read first: a call does that once the SDK
+// has given its request up.
+type checkedContext struct {
+	context.Context
+	once    sync.Once
+	checked chan struct{}
+}
+
+func (c *checkedContext) Err() error {
+	err := c.Context.Err()
+	c.once.Do(func() { close(c.checked) })
+	return err
+}
+
 // A cancelled call leaves the connection usable, unless the agent does not
 // even read: then half a request sits in its stdin.
 func TestACPKitCancelledCall(t *testing.T) {
@@ -189,10 +203,31 @@ func TestACPKitCancelledCall(t *testing.T) {
 			t.Errorf("NewSession = %v", err)
 		}
 		w.until("$/cancel_request")
+		if len(c.asked) != 0 {
+			t.Errorf("%d cancelled calls are kept", len(c.asked))
+		}
 		select {
 		case <-c.ending:
 			t.Error("the cancel ended the connection")
 		default:
+		}
+	})
+	// The connection is over but its agent stays, with an hour of grace: the
+	// call waits for the agent's exit status, and still ends with its ctx.
+	t.Run("agent hung up", func(t *testing.T) {
+		w := newWatch(t)
+		c := start(t, w, "hangsup")
+		inner, cancel := context.WithCancel(t.Context())
+		ctx := &checkedContext{Context: inner, checked: make(chan struct{})}
+		failed := make(chan error, 1)
+		go func() {
+			_, err := c.NewSession(ctx, "/", nil, nil)
+			failed <- err
+		}()
+		<-ctx.checked
+		cancel()
+		if err := <-failed; !errors.Is(err, context.Canceled) {
+			t.Errorf("NewSession = %v", err)
 		}
 	})
 	t.Run("agent does not read", func(t *testing.T) {
@@ -430,11 +465,74 @@ func TestACPKitAnswerThenExit(t *testing.T) {
 			t.Errorf("error = %v, want the agent's own", err)
 		}
 	})
+	t.Run("respelled id", func(t *testing.T) {
+		var rpcErr *RPCError
+		if err := newSession(t, "lasterror+respelled"); !errors.As(err, &rpcErr) {
+			t.Errorf("error = %v, want the agent's own", err)
+		}
+	})
 	t.Run("result", func(t *testing.T) {
 		if err := newSession(t, "lastanswer"); err != nil {
 			t.Error(err)
 		}
 	})
+}
+
+// 2.0 is the id 2, to the SDK and so to us.
+func TestACPKitRespelledID(t *testing.T) {
+	t.Run("result", func(t *testing.T) {
+		if _, err := start(t, newWatch(t), "respelled").NewSession(t.Context(), "/", nil, nil); err != nil {
+			t.Error(err)
+		}
+	})
+	t.Run("error", func(t *testing.T) {
+		_, err := start(t, newWatch(t), "respelled+rpcerror").NewSession(t.Context(), "/", nil, nil)
+		var rpcErr *RPCError
+		if !errors.As(err, &rpcErr) || rpcErr.Code != -32000 {
+			t.Errorf("error = %v, want the agent's own", err)
+		}
+	})
+	for raw, want := range map[string]string{"20": "20", "20.0": "20", "2e1": "20", "2E+1": "20", "200e-1": "20", "0.2e2": "20", "1": "1", "10e-1": "1"} {
+		if idKey(raw) != idKey(want) {
+			t.Errorf("%s is not %s", raw, want)
+		}
+	}
+	for _, raw := range []string{"2", "200", "-20", "20.5", `"20"`, "2e99999999999999999999"} {
+		if idKey(raw) == idKey("20") {
+			t.Errorf("%s is 20", raw)
+		}
+	}
+}
+
+// The SDK can drop the connection with the agent alive, silent or not. Slots
+// without a bound let its queue overflow here.
+func TestACPKitDroppedBySDK(t *testing.T) {
+	for _, scenario := range []string{"flood", "flood+talkative"} {
+		t.Run(scenario, func(t *testing.T) {
+			w := newWatch(t)
+			s := w.spec(scenario)
+			c := newConn(s)
+			c.slots = make(chan struct{}, 2*burst)
+			returned := make(chan struct{})
+			var once sync.Once
+			c.onUpdate = func(json.RawMessage) {
+				once.Do(func() {
+					if _, err := c.stdin.WriteString("{}\n"); err != nil {
+						t.Error(err)
+					}
+				})
+				<-returned
+			}
+			if err := c.run(t.Context(), s); err != nil {
+				t.Fatal(err)
+			}
+			_, err := c.NewSession(t.Context(), "/", nil, nil)
+			close(returned)
+			wantCategory(t, err, providers.Transport)
+			wantText(t, err, "broke off")
+			w.gone()
+		})
+	}
 }
 
 // A response nobody can be waiting for by that id is a broken agent.

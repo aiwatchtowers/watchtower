@@ -17,6 +17,7 @@ const minSecret = 6
 var (
 	credentialName = regexp.MustCompile(`(?i)key|token|secret|pass|auth|credential|cookie`)
 	urlUserinfo    = regexp.MustCompile(`://([^/\s]*)@`)
+	urlParameter   = regexp.MustCompile(`[?&]([^=&#\s]+)=([^&#\s]+)`)
 )
 
 // redactor takes the secrets the agent was given out of the text it wrote.
@@ -28,8 +29,9 @@ type redactor struct {
 }
 
 // addEnv takes the secret of one NAME=value: the value when the name says it
-// is a credential, else the userinfo of the URLs in it. The rest (home, user,
-// language, paths) stays readable.
+// is a credential, else the credentials of the URLs in it: the userinfo and the
+// parameters with such a name. The rest (home, user, language, paths) stays
+// readable.
 func (r *redactor) addEnv(kv string) {
 	name, v, _ := strings.Cut(kv, "=")
 	switch {
@@ -41,6 +43,11 @@ func (r *redactor) addEnv(kv string) {
 			}
 			r.add(password)
 		}
+		for _, m := range urlParameter.FindAllStringSubmatch(v, -1) {
+			if credentialName.MatchString(m[1]) {
+				r.add(m[2])
+			}
+		}
 	case strings.HasPrefix(v, "/"): // most likely a file: its folders are no secret
 		r.add(v)
 	default:
@@ -49,10 +56,11 @@ func (r *redactor) addEnv(kv string) {
 }
 
 // addValue takes v whole and in the parts an agent may quote alone:
-// "Bearer x", "--key=x", "Name:x", "user:x@host", "https://host/x?k=x".
+// "Bearer x", "--key=x", "Name:x", "user:x@host", "https://host/x?k=x",
+// "sid=x; y=z", {"key":"x"}.
 func (r *redactor) addValue(v string) {
 	r.add(v)
-	for _, part := range strings.FieldsFunc(v, func(c rune) bool { return strings.ContainsRune(" =&?:/@,", c) }) {
+	for _, part := range strings.FieldsFunc(v, func(c rune) bool { return strings.ContainsRune(" =&?:/@,;\"'`{}[]", c) }) {
 		r.add(part)
 	}
 }

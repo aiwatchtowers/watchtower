@@ -145,6 +145,7 @@ func TestACPKitOptionsOnCapture(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		t.Cleanup(func() { _ = c.Close() })
 		_, err = c.NewSession(t.Context(), "/", nil, opts)
 		_ = c.Close()
 		var set []string
@@ -163,6 +164,11 @@ func TestACPKitOptionsOnCapture(t *testing.T) {
 		if len(set) != 1 || !strings.Contains(set[0], `"value":"`+model+`"`) {
 			t.Errorf("options set: %q", set)
 		}
+	})
+	t.Run("request not in the capture", func(t *testing.T) {
+		_, err := newSession(t, map[string]string{"model": model, "mode": "plan"})
+		wantCategory(t, err, providers.Transport)
+		wantText(t, err, "not in the capture: session/set_config_option")
 	})
 	t.Run("unknown model", func(t *testing.T) {
 		set, err := newSession(t, map[string]string{"model": "nobody/nothing"})
