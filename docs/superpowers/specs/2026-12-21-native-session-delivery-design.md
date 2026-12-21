@@ -217,7 +217,11 @@ The app gives up on a delivery after 15 s today (`SessionHostClient.deliverTimeo
 
 **The message queue.** The deliverer handles its rows one after another and waits for each delivery, so one slow confirmation would hold the messages to every other session. It will group the rows by recipient and run the groups in parallel; inside a group the order stays. A tick still ends when all its groups have ended, so the upkeep step and the prompt-flag step never overlap a delivery. Wakes stay one at a time. The deliverer's own maps (last submit, last hold and the like) get a lock.
 
-This needs a change in the session port too. `sessionstart.Port` holds one connection for `Deliver`, and `Client.Deliver` occupies it to the end, so parallel groups would still queue there, and so would two answers from the phone in the hub. Each `Port.Deliver` will open a connection of its own and close it at the end, as the app already does. A connection that cannot be opened is `ErrDeliverNotSent`, as today. `Warm` still makes sure that a host runs, and closing the port closes the open deliveries. What remains: a message that arrives during a tick waits for that tick, about 7 s in the slowest probe and 25 s at most.
+This needs a change in the session port too. `sessionstart.Port` holds one connection for `Deliver`, and `Client.Deliver` occupies it to the end, so parallel groups would still queue there, and so would two answers from the phone in the hub. Each `Port.Deliver` will open a connection of its own and close it at the end, as the app already does. A connection that cannot be opened is `ErrDeliverNotSent`, as today: the line certainly did not go out.
+
+The deliverer does not tell this error from the others today: it marks the row `failed`, `delivery_unknown`. It will put such a row back in the queue instead, whatever its kind, and the next tick tries again. Nobody is told, because nothing is lost; the error is logged once per row until it changes. The row's usual lifetime still applies (7 days for a message; a finish line does not expire). Every other error stays final. Ask answers keep today's handling of this error (`no_session`, and the stored answer is in the next brief).
+
+`Warm` still makes sure that a host runs, and closing the port closes the open deliveries. What remains: a message that arrives during a tick waits for that tick, about 7 s in the slowest probe and 25 s at most.
 
 An answered ask is stored before its line is sent, so nothing is lost: until the agent reads it with `get_ask`, the next session brief lists it.
 
@@ -246,6 +250,7 @@ Codex writes a native line as an ordinary user message, as it does for a paste, 
 |---|---|
 | The hook never ran (folder not trusted, `--bare`, old binary) | No route; paste |
 | Session host is older than this change | No `native_line`; paste |
+| The connection to the session host does not open | Nothing was sent. A message, finish or failure line goes back in the queue and is tried on the next tick; an ask answer is stored, and the brief lists it |
 | Session host dies | Its sessions end with it, and the routes with them. A send in progress: the client's call fails after the request went out, which callers already treat as "may have landed" |
 | Agent exits before the line is written | `no_session`, as today |
 | Agent exits after the line is written | `unknown` |
@@ -336,6 +341,7 @@ No guard test is weakened, renamed or split.
 | P25 | `unknown` is never shown as "no session" or "typed" | 6, 7 | hub echo and kept delivery; phone text; app text |
 | P26 | A parent is told when a sub-session's line may be lost, once | 6 | `unknown`, failed call and daemon restart each give one notice; an `unknown` notice gives none; the sender's text does not say that the session stopped |
 | P27 | An open second connection does not take an approval from the Codex screen | 5 | live check, result written into the feature note |
+| P28 | A line that never left the daemon is not lost | 6 | the dial fails, then works: a message and a finish line are each `queued`, then delivered once, with no failure line or notice; an error after the request went out stays final |
 
 Tasks 1, 5 and 8 can start in parallel. 2 and 3 follow 1; 4 follows 2 and 3; 6 and 7 follow 4; 9 is last. Codex and Claude are independent: if Codex fails P13, P15 or P21, Claude ships without it.
 
