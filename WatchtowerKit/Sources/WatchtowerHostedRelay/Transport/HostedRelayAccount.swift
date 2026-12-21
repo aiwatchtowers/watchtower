@@ -62,21 +62,36 @@ public struct HostedRelayAccount: Sendable {
         session.client
     }
 
-    /// The stored id, else `HostedRelayClient.registerIfNeeded()` (the id this process's client already registered for,
+    /// The id stored for this relay's origin, else `HostedRelayClient.registerIfNeeded()` (the id this process's client already registered for,
     /// as a transport's `start()` does without the Keychain, else one register, joining one in flight); kept in
     /// `relay.account`. A locked Keychain throws before any call. An answer that is no UUID is
     /// `HostedRelayError.undecodable` and nothing is stored.
     public func accountID() async throws -> UUID {
-        if let stored = try identity.accountID() { return stored }
+        if let stored = try identity.accountID(origin: client.origin) { return stored }
         let text = try await refusing("register") { try await client.registerIfNeeded().accountID }
         guard let id = UUID(uuidString: text) else {
             Self.logger.error("relay register: the account id is no UUID")
             throw HostedRelayError.undecodable(status: 200)
         }
-        return try identity.keepAccountID(id)
+        return try identity.keepAccountID(id, origin: client.origin)
+    }
+
+    /// Registers a phone this relay does not know yet (#3357: the app moved to another relay, so the identity exists
+    /// and the account does not); without it the call's login is refused. A bare id of an older build may be this
+    /// relay's, but nothing says so: it registers once more too, and a failed register fails the call. An unreadable
+    /// item stops nothing: the call goes out as it is.
+    private func registerHere() async throws {
+        do {
+            guard try identity.accountID(origin: client.origin) == nil else { return }
+        } catch {
+            Self.logger.error("relay account id unreadable before a call: \(Self.code(error), privacy: .public)")
+            return
+        }
+        _ = try await accountID()
     }
 
     public func state() async throws -> RelayAccountState {
+        try await registerHere()
         let answer = try await refusing("getAccountState") { try await session.accountState() }
         return RelayAccountState(
             entitlement: Self.entitlement(answer.entitlement.state),
@@ -88,6 +103,7 @@ public struct HostedRelayAccount: Sendable {
     /// `submit_transaction` (the client retries `UNAVAILABLE`: a move waits for the old phone's
     /// revocation to land). The transaction must be freshly synced, never a cached JWS.
     public func submit(jws: String) async throws -> RelayAccountState.Entitlement {
+        try await registerHere()
         var request = Relay_V1_SubmitTransaction()
         request.signedTransaction = jws
         let answer = try await refusing("submitTransaction") { try await client.submitTransaction(request) }
@@ -95,6 +111,7 @@ public struct HostedRelayAccount: Sendable {
     }
 
     public func registerPush(token: String, environment: RelayPushEnvironment) async throws {
+        try await registerHere()
         var request = Relay_V1_RegisterPushToken()
         request.token = token
         request.env = environment == .sandbox ? .sandbox : .production
