@@ -1,0 +1,30 @@
+# Conformance row of harness opencode (internal/harness/conformance).
+# Regenerate with: go test ./internal/harness/conformance -update
+# The transport suite's matrix rows of this harness, byte for byte
+# (internal/transporttest/testdata/matrix.golden):
+# Cells: pass, or unsupported with the module's reason.
+session/session-analytics unsupported: the module has no session row in the transport suite until its launch, hooks and feed land
+session/session-compressed-transcript unsupported: the module has no session row in the transport suite until its launch, hooks and feed land
+session/session-failure unsupported: the module has no session row in the transport suite until its launch, hooks and feed land
+session/session-foreign-id unsupported: the module has no session row in the transport suite until its launch, hooks and feed land
+session/session-idle-notice unsupported: the module has no session row in the transport suite until its launch, hooks and feed land
+session/session-interrupt unsupported: the module has no session row in the transport suite until its launch, hooks and feed land
+session/session-midturn-line unsupported: the module has no session row in the transport suite until its launch, hooks and feed land
+session/session-not-watched unsupported: the module has no session row in the transport suite until its launch, hooks and feed land
+session/session-older-event unsupported: the module has no session row in the transport suite until its launch, hooks and feed land
+session/session-permission unsupported: the module has no session row in the transport suite until its launch, hooks and feed land
+session/session-phone-refusals unsupported: the module has no session row in the transport suite until its launch, hooks and feed land
+session/session-prompt unsupported: the module has no session row in the transport suite until its launch, hooks and feed land
+session/session-start-sources unsupported: the module has no session row in the transport suite until its launch, hooks and feed land
+session/session-stop unsupported: the module has no session row in the transport suite until its launch, hooks and feed land
+session/session-subagent-feed unsupported: the module has no session row in the transport suite until its launch, hooks and feed land
+session/session-subagents unsupported: the module has no session row in the transport suite until its launch, hooks and feed land
+session/session-tool unsupported: the module has no session row in the transport suite until its launch, hooks and feed land
+session/session-transcript unsupported: the module has no session row in the transport suite until its launch, hooks and feed land
+session/session-unreadable-rollout unsupported: the module has no session row in the transport suite until its launch, hooks and feed land
+setup/auth/not-installed pass
+setup/auth/signed_in unsupported: the sign-in state comes from the CLI's own answer, which the suite's silent stand-in binary does not give (TestOpenCodeAuthStatus covers it)
+setup/auth/signed_out unsupported: the sign-in state comes from the CLI's own answer, which the suite's silent stand-in binary does not give (TestOpenCodeAuthStatus covers it)
+setup/auth/unknown pass
+setup/install-recipe pass
+setup/login pass

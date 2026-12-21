@@ -60,6 +60,7 @@ var knownNonLLMExec = map[string]string{
 	"codex.loginShellPATH":               "login shell `echo $PATH`",
 	"codex.loginShellWhich":              "login shell `which codex`",
 	"codex.appServerProcess":             "codex app-server for hook trust and quota reads, no model call",
+	"opencode.run":                       "opencode --version, auth list and models (sign-in state) and the login shell's PATH, no model call",
 	"daemon.runPSLocaleIndependent":      "ps -p",
 	"externalmcp.stdioTransport":         "starts an owner Quick Connection's MCP server (a tool server, not an LLM) to list its tools, and the agent browser's @playwright/mcp child",
 	"extract.(*Extractor).runPDFHelper":  "our own PDF helper executable",

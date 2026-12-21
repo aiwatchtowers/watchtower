@@ -24,11 +24,12 @@ import (
 	_ "watchtower/internal/harness/claude"
 	_ "watchtower/internal/harness/codex"
 	_ "watchtower/internal/harness/ollama"
+	_ "watchtower/internal/harness/opencode"
 )
 
 // shownFirst is the display order (spec D7: today's order). A module not
 // named here follows them in registration order.
-var shownFirst = []harness.ID{"claude", "codex", "ollama"}
+var shownFirst = []harness.ID{"claude", "codex", "ollama", "opencode"}
 
 // shellKind is the terminal_sessions kind of a plain terminal: the one kind
 // no module owns.

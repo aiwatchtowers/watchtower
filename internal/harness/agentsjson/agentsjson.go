@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 
 	"watchtower/internal/agentkind"
 	"watchtower/internal/config"
@@ -136,7 +137,7 @@ type Launch struct {
 // Static is the registry with no machine state: the bundled file's rows.
 func Static() Doc {
 	return withPrimary(Doc{V: Version, DefaultAgent: string(harness.DefaultID), DefaultProvider: config.DefaultAIProvider,
-		Harnesses: rows(nil)})
+		Harnesses: rows()})
 }
 
 // withPrimary is d with PrimaryAgent and PrimaryProvider set from its rows.
@@ -152,9 +153,18 @@ func withPrimary(d Doc) Doc {
 	return d
 }
 
+// Options is what a Live caller leaves out.
+type Options struct {
+	// SkipAuth asks no module for its sign-in state (it may start the CLI):
+	// auth is absent, as in Static.
+	SkipAuth bool
+}
+
 // Live is the registry as this machine sees it: the configured defaults and
-// each module's binary and sign-in state, read through e.
-func Live(ctx context.Context, e harness.Env) Doc {
+// each module's binary and sign-in state, read through e. The modules are
+// asked concurrently, so one that is slow (a login shell, a CLI call) does
+// not add to the others; e is only read.
+func Live(ctx context.Context, e harness.Env, o Options) Doc {
 	d := Static()
 	if h, err := harness.Resolve("", e.Config); err == nil {
 		d.DefaultAgent = string(h.ID())
@@ -164,19 +174,33 @@ func Live(ctx context.Context, e harness.Env) Doc {
 	if e.Config != nil && e.Config.AI.Provider != "" {
 		d.DefaultProvider = e.Config.AI.Provider
 	}
-	d.Harnesses = rows(func(h harness.Harness, s *Setup) {
-		path, _ := h.Setup().Binary(e)
-		found := path != "" && filepath.IsAbs(path)
-		s.Found = &found
-		if found {
-			s.Path = path
+	var wg sync.WaitGroup
+	for i := range d.Harnesses {
+		r := &d.Harnesses[i]
+		h, err := harness.Lookup(harness.ID(r.ID))
+		if err != nil || h.Setup() == nil {
+			continue
 		}
-		s.Auth = &Auth{State: string(h.Setup().AuthStatus(ctx, e))}
-	})
+		wg.Go(func() { probe(ctx, h.Setup(), e, o, &r.Setup) })
+	}
+	wg.Wait()
 	return d
 }
 
-func rows(live func(harness.Harness, *Setup)) []Row {
+// probe fills s with what this machine has of one module.
+func probe(ctx context.Context, m harness.Setup, e harness.Env, o Options, s *Setup) {
+	path, _ := m.Binary(e)
+	found := path != "" && filepath.IsAbs(path)
+	s.Found = &found
+	if found {
+		s.Path = path
+	}
+	if !o.SkipAuth {
+		s.Auth = &Auth{State: string(m.AuthStatus(ctx, e))}
+	}
+}
+
+func rows() []Row {
 	out := []Row{}
 	for _, h := range harness.All() {
 		info, c := h.Info(), h.Caps()
@@ -198,9 +222,6 @@ func rows(live func(harness.Harness, *Setup)) []Row {
 			inst := s.InstallRecipe()
 			r.Setup.Install = Install{BrewCask: orNull(inst.BrewCask), NPM: orNull(inst.NPM), Native: orNull(inst.Native)}
 			r.Setup.Login.Argv = s.LoginArgv()
-			if live != nil {
-				live(h, &r.Setup)
-			}
 		}
 		if p, ok := harness.As[harness.Presenter](h); ok {
 			pr := p.Presentation()

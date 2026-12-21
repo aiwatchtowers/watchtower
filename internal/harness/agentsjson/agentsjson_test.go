@@ -120,17 +120,23 @@ func TestStaticRowsCarryTheDesktopsData(t *testing.T) {
 	}
 }
 
+// noAgents is an Env that finds no real module's binary, so no test runs a
+// CLI this machine happens to have.
+func noAgents(t *testing.T) harness.Env {
+	t.Helper()
+	e := harness.Env{Overrides: map[harness.ID]harness.Override{}}
+	for _, h := range harness.All() {
+		e.Overrides[h.ID()] = harness.Override{Binary: func() (string, error) { return "", os.ErrNotExist }, Home: t.TempDir}
+	}
+	return e
+}
+
 // Live reports a missing binary as not found and keeps the configured
 // default, an unknown one included.
 func TestLiveSetupNotFound(t *testing.T) {
-	none := func() (string, error) { return "", os.ErrNotExist }
-	e := harness.Env{Overrides: map[harness.ID]harness.Override{}}
-	for _, h := range harness.All() {
-		e.Overrides[h.ID()] = harness.Override{Binary: none, Home: t.TempDir}
-	}
 	t.Setenv("PATH", t.TempDir())
 	t.Setenv("HOME", t.TempDir())
-	d := Live(context.Background(), e)
+	d := Live(context.Background(), noAgents(t), Options{})
 	for _, r := range d.Harnesses {
 		if r.Roles.Session {
 			require.NotNil(t, r.Setup.Found, r.ID)
@@ -150,8 +156,12 @@ func ConnectorCallToolOf(r Row) string {
 	return ""
 }
 
-// setupProbe is a module whose Setup counts the binary lookups it gets.
-type setupProbe struct{ lookups *int }
+// setupProbe is a module whose Setup counts the binary lookups it gets and
+// calls auth, when set, for each sign-in check.
+type setupProbe struct {
+	lookups *int
+	auth    func()
+}
 
 func (setupProbe) ID() harness.ID { return "setup-probe" }
 func (setupProbe) Info() harness.Info {
@@ -165,7 +175,10 @@ func (p setupProbe) Binary(harness.Env) (string, string) {
 }
 func (setupProbe) InstallRecipe() harness.Install { return harness.Install{NPM: "@example/probe-cli"} }
 func (setupProbe) LoginArgv() []string            { return []string{"probe-cli", "login"} }
-func (setupProbe) AuthStatus(context.Context, harness.Env) harness.AuthState {
+func (p setupProbe) AuthStatus(context.Context, harness.Env) harness.AuthState {
+	if p.auth != nil {
+		p.auth()
+	}
 	return harness.AuthSignedIn
 }
 
@@ -211,13 +224,66 @@ func TestSetupShapeMatchesSpec(t *testing.T) {
 	for _, k := range []string{"found", "path", "auth"} {
 		assert.NotContains(t, static, k)
 	}
-	live := probeRow(t, Live(context.Background(), harness.Env{}))
+	live := probeRow(t, Live(context.Background(), noAgents(t), Options{}))
 	assert.Equal(t, true, live["found"])
 	assert.Equal(t, "/opt/example/bin/probe-cli", live["path"])
 	assert.Contains(t, live, "version")
 	assert.Nil(t, live["version"])
 	assert.Equal(t, map[string]any{"state": "signed_in", "detail": nil}, live["auth"])
 	assert.Equal(t, 1, lookups, "the live document looks the binary up once, for its status")
+}
+
+// SkipAuth asks no module for its sign-in state; the rest of the document is
+// the same.
+func TestLiveSkipAuth(t *testing.T) {
+	lookups, asked := 0, false
+	t.Cleanup(harness.RegisterTemporary(setupProbe{lookups: &lookups, auth: func() { asked = true }}))
+	e := noAgents(t)
+	d := Live(context.Background(), e, Options{SkipAuth: true})
+	assert.False(t, asked)
+	assert.Equal(t, 1, lookups)
+	assert.NotContains(t, probeRow(t, d), "auth")
+	full := Live(context.Background(), e, Options{})
+	assert.True(t, asked)
+	for i := range full.Harnesses {
+		full.Harnesses[i].Setup.Auth = nil
+	}
+	assert.Equal(t, full, d)
+}
+
+// blockedProbe is a module whose binary lookup hangs until free is closed.
+type blockedProbe struct {
+	setupProbe
+	free chan struct{}
+}
+
+func (blockedProbe) ID() harness.ID         { return "blocked-probe" }
+func (p blockedProbe) Setup() harness.Setup { return p }
+func (p blockedProbe) Binary(harness.Env) (string, string) {
+	<-p.free
+	return "", "probe-cli"
+}
+
+// The modules are asked at once: one stuck in its lookup holds up none of
+// those after it, and the rows keep the registry's order.
+func TestLiveProbesConcurrently(t *testing.T) {
+	free, reached, lookups := make(chan struct{}), make(chan struct{}), 0
+	t.Cleanup(harness.RegisterTemporary(blockedProbe{free: free}))
+	t.Cleanup(harness.RegisterTemporary(setupProbe{lookups: &lookups, auth: func() { close(reached) }}))
+	e := noAgents(t)
+	got := make(chan Doc, 1)
+	go func() { got <- Live(context.Background(), e, Options{}) }()
+	<-reached // while the earlier module still blocks
+	close(free)
+	var ids, want []string
+	for _, r := range (<-got).Harnesses {
+		ids = append(ids, r.ID)
+	}
+	for _, h := range harness.All() {
+		want = append(want, string(h.ID()))
+	}
+	assert.Equal(t, want, ids)
+	assert.Equal(t, []string{"blocked-probe", "setup-probe"}, ids[len(ids)-2:])
 }
 
 // The primary agent and provider are the first registered module with the
@@ -244,7 +310,9 @@ func TestPrimaryIsTheRegistrysFirstNotTheConfigured(t *testing.T) {
 	cfg.AI.Provider = "codex"
 	t.Setenv("PATH", t.TempDir())
 	t.Setenv("HOME", t.TempDir())
-	live := Live(context.Background(), harness.Env{Config: cfg})
+	e := noAgents(t)
+	e.Config = cfg
+	live := Live(context.Background(), e, Options{})
 	assert.Equal(t, "codex", live.DefaultAgent)
 	assert.Equal(t, firstSession, live.PrimaryAgent)
 	assert.Equal(t, firstLLM, live.PrimaryProvider)

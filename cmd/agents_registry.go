@@ -15,7 +15,7 @@ import (
 // The parent `agents` command answers it; its subcommands stay the
 // analytics verbs.
 
-var flagAgentsListJSON bool
+var flagAgentsListJSON, flagAgentsListSkipAuth bool
 
 // agentsEnv is the tests' seam: the Env the live rows read through.
 var agentsEnv = func(cfg *config.Config) harness.Env { return harness.Env{Config: cfg} }
@@ -27,10 +27,13 @@ func init() {
 		"provider whatever the config says; then each module's descriptive row, roles,\n" +
 		"capability rows, setup (whether its binary is found, where, install, login, sign-in state),\n" +
 		"session profile, launch recipe, plan-usage row, copy and tool classes. A config that cannot be\n" +
-		"read leaves the defaults; nothing opens the database."
+		"read leaves the defaults; nothing opens the database. --skip-auth leaves the sign-in state (auth)\n" +
+		"out of the document: that question runs an agent's CLI. Finding a binary may still ask a CLI\n" +
+		"its version (OpenCode does, to skip v1)."
 	agentsCmd.Args = cobra.NoArgs
 	agentsCmd.RunE = runAgentsList
 	agentsCmd.Flags().BoolVar(&flagAgentsListJSON, "json", false, "print the registry as JSON")
+	agentsCmd.Flags().BoolVar(&flagAgentsListSkipAuth, "skip-auth", false, "with --json, leave out each agent's sign-in state (the binary lookup may still run a CLI's --version)")
 	// The registry reads no database: skip the root's schema check for the
 	// parent only; the analytics subcommands keep it.
 	agentsCmd.PersistentPreRunE = func(cmd *cobra.Command, args []string) error {
@@ -46,7 +49,8 @@ func runAgentsList(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		cfg = nil // the defaults: the Desktop must get a list even with a broken config
 	}
-	doc := agentsjson.Live(cmd.Context(), agentsEnv(cfg))
+	// The plain list prints no sign-in state, so it asks for none.
+	doc := agentsjson.Live(cmd.Context(), agentsEnv(cfg), agentsjson.Options{SkipAuth: flagAgentsListSkipAuth || !flagAgentsListJSON})
 	if flagAgentsListJSON {
 		b, err := agentsjson.Marshal(doc)
 		if err != nil {

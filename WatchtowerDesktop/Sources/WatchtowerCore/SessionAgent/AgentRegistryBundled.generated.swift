@@ -19,6 +19,12 @@ enum AgentRegistryBundled {
       "label": "codex-cli",
       "display_name": "Codex",
       "wire_agent": "codex_cli"
+    },
+    {
+      "kind": "opencode",
+      "label": "opencode",
+      "display_name": "OpenCode",
+      "wire_agent": "opencode"
     }
   ],
   "agents": {
@@ -78,6 +84,25 @@ enum AgentRegistryBundled {
       "launch_hooks": true,
       "background_tasks": false,
       "app_session_id": false,
+      "analytics_context": false,
+      "claude_session_files": false
+    },
+    "opencode": {
+      "state_events": [],
+      "failure_signal": "none",
+      "interrupt_signal": "none",
+      "idle_signal": false,
+      "permission_wait": false,
+      "midturn_input": false,
+      "phone_input": false,
+      "elicitation": false,
+      "registry_probe": false,
+      "compressed_transcript": false,
+      "subagent_feed": false,
+      "analytics": false,
+      "launch_hooks": false,
+      "background_tasks": false,
+      "app_session_id": true,
       "analytics_context": false,
       "claude_session_files": false
     }
@@ -475,6 +500,112 @@ enum AgentRegistryBundled {
         "delete": "",
         "permission_prompt": "",
         "not_found_reason": ""
+      }
+    },
+    {
+      "id": "opencode",
+      "label": "opencode",
+      "display_name": "OpenCode",
+      "product_name": "OpenCode",
+      "tag": "OpenCode",
+      "icon": "chevron.left.forwardslash.chevron.right",
+      "tint": "blue",
+      "docs_url": "https://opencode.ai/docs/",
+      "wire_agent": "opencode",
+      "roles": {
+        "session": true,
+        "llm": false
+      },
+      "caps": {
+        "session": {
+          "state_events": [],
+          "failure_signal": "none",
+          "interrupt_signal": "none",
+          "idle_signal": false,
+          "permission_wait": false,
+          "midturn_input": false,
+          "phone_input": false,
+          "elicitation": false,
+          "registry_probe": false,
+          "compressed_transcript": false,
+          "subagent_feed": false,
+          "analytics": false,
+          "launch_hooks": false,
+          "background_tasks": false,
+          "app_session_id": true,
+          "analytics_context": false,
+          "claude_session_files": false
+        },
+        "launch_via_cli": false,
+        "assistant_connectors": false,
+        "quota": false
+      },
+      "setup": {
+        "version": null,
+        "install": {
+          "brew_cask": null,
+          "npm": "@opencode/cli",
+          "native": "curl -fsSL https://opencode.ai/v2/install | bash"
+        },
+        "login": {
+          "argv": [
+            "opencode",
+            "auth",
+            "login"
+          ]
+        },
+        "path_key": "agents.opencode.path",
+        "login_help": {
+          "argv": [
+            "opencode",
+            "auth",
+            "login",
+            "--help"
+          ],
+          "text": "opencode auth login"
+        },
+        "updates": {
+          "brew_formula": {
+            "command": "brew upgrade opencode"
+          },
+          "native": {
+            "args": [
+              "upgrade"
+            ]
+          },
+          "npm": {
+            "command": "npm install -g @opencode/cli@latest"
+          }
+        }
+      },
+      "session": {
+        "input": {
+          "submit": "\r",
+          "newline": "\n",
+          "settle_ms": 500,
+          "exact_draft": true,
+          "paste_settle_ms": 150
+        },
+        "transcript_lookup": "none",
+        "worktree_dir": "",
+        "settings_dirs": [
+          ".opencode"
+        ],
+        "env_scrub": [],
+        "path_probe_dirs": [
+          ".opencode/bin/"
+        ]
+      },
+      "plan_usage": {
+        "has_usage": false,
+        "notify": false,
+        "surface_breakdown": false
+      },
+      "copy": {
+        "not_installed": "OpenCode 2 is needed — install it, run `opencode upgrade` if you have an older one, or set agents.opencode.path in Watchtower's config, then try again.",
+        "delete": "Its process stops and it leaves the list. OpenCode's own session record is kept.",
+        "permission_prompt": "OpenCode is waiting for your answer in its terminal.",
+        "not_found_reason": "agent_not_found"
       }
     }
   ]

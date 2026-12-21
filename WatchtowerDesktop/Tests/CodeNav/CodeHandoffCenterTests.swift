@@ -737,7 +737,7 @@ final class CodeHandoffCenterTests: XCTestCase {
         let kinds = handoff.choices(workbenchID: project.id).map(\.session.kind)
         XCTAssertEqual(Set(kinds), [.claude, .codex], "both agents' running sessions are offered")
         XCTAssertEqual(handoff.newSessionChoices(workbenchID: project.id).map(\.title),
-                       ["New Claude Code session", "New Codex session"])
+                       ["New Claude Code session", "New Codex session", "New OpenCode session"])
 
         vm.readDefaultAgent = { .codex }
         await vm.reload()
@@ -759,7 +759,11 @@ final class CodeHandoffCenterTests: XCTestCase {
         let vm = WorkbenchesViewModel(dbPool: pool, cli: WorkbenchCLI(runner: runner), defaults: defaults)
         handoff.workbenches = vm
         await vm.refreshInstallStatus(projectID: project.id)
-        XCTAssertEqual(handoff.newSessionChoices(workbenchID: project.id).map(\.isAvailable), [true, false])
+        let choices = handoff.newSessionChoices(workbenchID: project.id)
+        XCTAssertEqual(choices.map(\.title), [
+            "New Claude Code session", "New Codex session (not installed)", "New OpenCode session (not installed)"
+        ])
+        XCTAssertEqual(choices.map(\.isAvailable), [true, false, false], "the status names neither Codex nor OpenCode as found")
         XCTAssertEqual(handoff.defaultTarget(workbenchID: project.id), .newSession(.claude))
     }
 }

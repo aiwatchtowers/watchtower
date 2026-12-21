@@ -32,9 +32,12 @@ package final class AgentRegistryLoader {
         case stopped
     }
 
-    /// `agents --json` reads no database and no network: far below this.
+    /// `agents --json --skip-auth` reads no database and no network and asks
+    /// the agents at once: normally far below this.
     package static let timeout: TimeInterval = 10
-    static let args = ["agents", "--json"]
+    /// The sign-in states are left out: nothing here reads them, and asking
+    /// may start an agent's own server on every activation.
+    static let args = ["agents", "--json", "--skip-auth"]
 
     private let registry: AgentRegistry
     private let runner: @MainActor () -> (any CLIRunnerProtocol)?

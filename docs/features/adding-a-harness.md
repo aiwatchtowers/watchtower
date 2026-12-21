@@ -162,7 +162,12 @@ native}, login {argv}, auth {state, detail}}`: `install` comes from `Setup.Insta
 (null for a way the module does not offer), `login.argv` is `Setup.LoginArgv` as the
 module declares it, command name first, with no binary lookup; `version` and
 `auth.detail` are null (nothing probes them yet). `found`, `path` and `auth` are the
-live document's only: one `Setup.Binary` and one `AuthStatus` per module. The same
+live document's only: one `Setup.Binary` and one `AuthStatus` per module, all modules asked
+concurrently (so both read the `Env` only and are safe to call from several goroutines).
+`AuthStatus` may start the module's CLI; `--skip-auth` leaves out that sign-in question
+(`auth`), the rest of the document unchanged. The lookup `Setup.Binary` may still ask a
+CLI its `--version` (OpenCode does, to skip v1), so `--skip-auth` is not "starts no CLI". The Desktop loads the registry with `--skip-auth`
+(`AgentRegistryLoader`): it reads no sign-in state from here. The same
 document without them is bundled as `agent_capabilities.json`
 (`make gen-agents`; `TestGenAgentsUpToDate` and `make gen-interface-check` fail on a
 stale copy).
