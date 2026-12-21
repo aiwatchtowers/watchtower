@@ -46,7 +46,8 @@ extension BoundaryFixture {
         let what = "every socket after #\(socket.after) is gone, \(socket.pass)"
         guard await !eventually(what, file: file, line: line, { left().isEmpty }) else { return }
         for other in left() {
-            XCTFail(facts(WatchedSocket(number: other.number, after: socket.after, pass: socket.pass, process: socket.process)), file: file, line: line)
+            let leftover = WatchedSocket(number: other.number, after: socket.after, pass: socket.pass, process: socket.process)
+            XCTFail(facts(leftover), file: file, line: line)
         }
     }
 
