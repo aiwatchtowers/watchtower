@@ -17,6 +17,12 @@ enum RelayAvailability: Equatable, Sendable {
     case off(Off)
     case available(RelayOrigin)
 
+    /// The relay's origin; nil while off.
+    var origin: RelayOrigin? {
+        if case .available(let origin) = self { return origin }
+        return nil
+    }
+
     static func evaluate(config: RelayConfig, attestSupported: Bool) -> Self {
         evaluate(config: config) { attestSupported }
     }
