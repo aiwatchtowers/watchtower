@@ -127,7 +127,7 @@ func ActLocal(ctx context.Context, c *tower.Ctx, params json.RawMessage) (bool, 
 }
 
 // ActIdempotent is inbox.act's Spec.IdempotentFor: every verb is a guarded
-// write but approve, retry, run_now and press. A press is a Reply's or a
+// write but approve, approve_all, retry, run_now and press. A press is a Reply's or a
 // target's, which the params cannot tell apart; the Reply's queues a run, so
 // every press is non-idempotent (a target press is guarded by its one open
 // proposal either way).
@@ -141,7 +141,7 @@ func ActIdempotent(params json.RawMessage) (bool, error) {
 		return false, nil
 	case api.ActApproval:
 		v := req.Params.ApprovalVerb
-		return v != api.ApprovalApprove && v != api.ApprovalRetry, nil
+		return v != api.ApprovalApprove && v != api.ApprovalRetry && v != api.ApprovalApproveAll, nil
 	default:
 		return true, nil
 	}
@@ -158,10 +158,10 @@ const (
 )
 
 // ActGrant is inbox.act's Spec.GrantFor (ask #1349): every owner gesture
-// from the hub needs a grant — permissions for approve, retry and dismiss of
-// an approval, make_task and a target press; typing for a Reply press and
-// reply_propose (a Reply needs typing); start_sessions for a Run Now that
-// carries start form values (#2683). A press names its button's kind
+// from the hub needs a grant — permissions for approve, approve_all, retry
+// and dismiss of an approval, make_task and a target press; typing for a
+// Reply press and reply_propose (a Reply needs typing); start_sessions for a
+// Run Now that carries start form values (#2683). A press names its button's kind
 // (action_kind); one that does not takes permissions, the stricter. The
 // other verbs need none.
 func ActGrant(params json.RawMessage) (string, error) {
@@ -172,7 +172,7 @@ func ActGrant(params json.RawMessage) (string, error) {
 	switch req.Verb {
 	case api.ActApproval:
 		switch req.Params.ApprovalVerb {
-		case api.ApprovalApprove, api.ApprovalRetry, api.ApprovalDismiss:
+		case api.ApprovalApprove, api.ApprovalRetry, api.ApprovalDismiss, api.ApprovalApproveAll:
 			return grantPermissions, nil
 		default:
 		}

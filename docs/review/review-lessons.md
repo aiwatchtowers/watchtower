@@ -3934,3 +3934,15 @@ Entry format:
 - rule-gap (candidate, dim 7, recurrence of 2026-12-13): *a set-aside or resume path that derives a name from the clock is tested with the clock advanced between the failed run and the retry; a frozen clock in a part-way test is the tell.*
 - rule-gap (useful, existing): Go↔Swift dual-path bullet 1. Three lanes independently caught the messages_fts table-exists divergence.
 - outcome: TBD
+
+## 2026-12-20 — wt/session-6-3 (personal target hierarchy umbrella: `mcp --targets`, three AlwaysAsk personal-target tools, Approve all per agent group, Move to…, `targets update --parent`; panel: prosecutor (12) + codex (3) + pr-test-analyzer + silent-failure-hunter + code-reviewer (0 counted); judge verified by reading, no runs) — verdict: changes-needed
+
+- contested: prosecutor F1 (Approve all group keyed on context_type only). Upheld as major. `mcpChatBinding` reserves the automation context type but not `mcp_targets`, and neither `approveAllRows` nor `approvalGroupOf` checks surface or tool. A group defined by "one connection" must also be defined by its surface and tool set. [9]
+- contested: prosecutor F5 (Watchman chat folders). Downgraded. The claim "no orphan sweep exists" was refuted: `chatstore.removeOrphanConversationDirs` runs on a Watchman turn. What remains is the card not saying the chats go (silent-failure-hunter). [9/6]
+- false-positive: none dismissed outright. silent #8 was dropped as the house pattern of status presses. [9]
+- miss: only codex and silent-failure-hunter saw that the Mac drops `approve_all`'s per-row errors. The Go side and its commit message promised "row errors in their own words", and the per-task reviewer accepted it from the Go tests alone. [8]
+- weak-dimension: 8 (Go→Swift). A new field in a socket answer (`results[].error`) was produced and tested in Go and never read in Swift. Green Go tests plus a Swift test of the counts masked it.
+- rule-gap (candidate, dim 8): *a new field a Go `api` answer carries for the owner (an error, a note) has a Swift reader in the same change; grep the generated type's property in Sources, not only in Tests.*
+- rule-gap (candidate, dim 5, recurrence of AGENT-05 parity): *a new tool that creates rows checks its sibling creator's reclaim guard (`SourceID "action:<id>"` + `TargetForAction`) and copies it; "all-or-nothing in one tx" is not reclaim-safety.*
+- rule-gap (useful, existing): §9 swallowed error plus Review process "invariant asserted in a comment". This caught the pre-existing swallow in `updateTargetOn`, now inside a Tx whose doc promises all-or-nothing.
+- outcome: TBD

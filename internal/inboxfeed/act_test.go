@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -374,7 +375,7 @@ func TestInboxAct_ReplyPressQueuesTheRun(t *testing.T) {
 		t.Errorf("%d wakes, want 1", wakes)
 	}
 	// The same request again answers its stored result; a new press is already.
-	if again := actResult(t, callAct(t, tw, p, socket)); again != res {
+	if again := actResult(t, callAct(t, tw, p, socket)); !reflect.DeepEqual(again, res) {
 		t.Errorf("resend %+v, want the stored %+v", again, res)
 	}
 	second := actResult(t, callAct(t, tw, actParams(t, "o1", api.ActPress, api.ActParams{ContentHash: "h1", Index: &index, ActionKind: "reply"}), socket))
@@ -567,6 +568,7 @@ func TestActIdempotentAndGrantTables(t *testing.T) {
 		{api.ActApproval, api.ActParams{ApprovalVerb: api.ApprovalRetry}, false, "permissions"},
 		{api.ActApproval, api.ActParams{ApprovalVerb: api.ApprovalDismiss}, true, "permissions"},
 		{api.ActApproval, api.ActParams{ApprovalVerb: api.ApprovalReject}, true, ""},
+		{api.ActApproval, api.ActParams{ApprovalVerb: api.ApprovalApproveAll}, false, "permissions"},
 	}
 	// Every ref verb: guarded; only make_task (actions propose --approve)
 	// needs a grant.

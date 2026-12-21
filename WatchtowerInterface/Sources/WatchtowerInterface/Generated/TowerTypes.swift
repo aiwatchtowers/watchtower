@@ -17,6 +17,7 @@ public struct ActParams: Codable, Hashable, Sendable {
     public var patch: RawJSON?
     public var always: Bool?
     public var input: RawJSON?
+    public var items: [ApproveAllItem]?
 
     public init(
         contentHash: String? = nil,
@@ -32,7 +33,8 @@ public struct ActParams: Codable, Hashable, Sendable {
         argsSHA256: String? = nil,
         patch: RawJSON? = nil,
         always: Bool? = nil,
-        input: RawJSON? = nil
+        input: RawJSON? = nil,
+        items: [ApproveAllItem]? = nil
     ) {
         self.contentHash = contentHash
         self.index = index
@@ -48,6 +50,7 @@ public struct ActParams: Codable, Hashable, Sendable {
         self.patch = patch
         self.always = always
         self.input = input
+        self.items = items
     }
 
     enum CodingKeys: String, CodingKey {
@@ -65,6 +68,7 @@ public struct ActParams: Codable, Hashable, Sendable {
         case patch
         case always
         case input
+        case items
     }
 }
 
@@ -100,19 +104,28 @@ public struct ActResult: Codable, Hashable, Sendable {
     public var error: String?
     public var runID: Int64?
     public var note: String?
+    public var applied: Int?
+    public var failed: Int?
+    public var results: [ApproveAllResult]?
 
     public init(
         already: Bool? = nil,
         status: String? = nil,
         error: String? = nil,
         runID: Int64? = nil,
-        note: String? = nil
+        note: String? = nil,
+        applied: Int? = nil,
+        failed: Int? = nil,
+        results: [ApproveAllResult]? = nil
     ) {
         self.already = already
         self.status = status
         self.error = error
         self.runID = runID
         self.note = note
+        self.applied = applied
+        self.failed = failed
+        self.results = results
     }
 
     enum CodingKeys: String, CodingKey {
@@ -121,6 +134,9 @@ public struct ActResult: Codable, Hashable, Sendable {
         case error
         case runID = "run_id"
         case note
+        case applied
+        case failed
+        case results
     }
 }
 
@@ -404,11 +420,30 @@ public struct Approval: Codable, Hashable, Sendable {
     }
 }
 
+public struct ApprovalGroup: Codable, Hashable, Sendable {
+    public var key: String
+    public var client: String
+
+    public init(
+        key: String,
+        client: String
+    ) {
+        self.key = key
+        self.client = client
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case key
+        case client
+    }
+}
+
 public enum ApprovalVerb: Codable, Hashable, Sendable {
     case approve
     case reject
     case retry
     case dismiss
+    case approveAll
     /// A value this build does not know (sent by a newer Watchtower).
     case unknown(String)
 
@@ -418,6 +453,7 @@ public enum ApprovalVerb: Codable, Hashable, Sendable {
         case "reject": self = .reject
         case "retry": self = .retry
         case "dismiss": self = .dismiss
+        case "approve_all": self = .approveAll
         default: self = .unknown(rawValue)
         }
     }
@@ -428,6 +464,7 @@ public enum ApprovalVerb: Codable, Hashable, Sendable {
         case .reject: "reject"
         case .retry: "retry"
         case .dismiss: "dismiss"
+        case .approveAll: "approve_all"
         case .unknown(let value): value
         }
     }
@@ -447,6 +484,46 @@ public enum ApprovalVerb: Codable, Hashable, Sendable {
 
     public func hash(into hasher: inout Hasher) {
         hasher.combine(rawValue)
+    }
+}
+
+public struct ApproveAllItem: Codable, Hashable, Sendable {
+    public var id: Int64
+    public var argsSHA256: String
+
+    public init(
+        id: Int64,
+        argsSHA256: String
+    ) {
+        self.id = id
+        self.argsSHA256 = argsSHA256
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case argsSHA256 = "args_sha256"
+    }
+}
+
+public struct ApproveAllResult: Codable, Hashable, Sendable {
+    public var id: Int64
+    public var status: String
+    public var error: String?
+
+    public init(
+        id: Int64,
+        status: String,
+        error: String? = nil
+    ) {
+        self.id = id
+        self.status = status
+        self.error = error
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case status
+        case error
     }
 }
 
@@ -501,6 +578,7 @@ public struct Card: Codable, Hashable, Sendable {
     public var refFacts: [RefFacts]
     public var approval: Approval?
     public var legacy: LegacySection?
+    public var approvalGroup: ApprovalGroup?
 
     public init(
         id: String,
@@ -526,7 +604,8 @@ public struct Card: Codable, Hashable, Sendable {
         actions: [CardAction],
         refFacts: [RefFacts],
         approval: Approval? = nil,
-        legacy: LegacySection? = nil
+        legacy: LegacySection? = nil,
+        approvalGroup: ApprovalGroup? = nil
     ) {
         self.id = id
         self.folderID = folderID
@@ -552,6 +631,7 @@ public struct Card: Codable, Hashable, Sendable {
         self.refFacts = refFacts
         self.approval = approval
         self.legacy = legacy
+        self.approvalGroup = approvalGroup
     }
 
     enum CodingKeys: String, CodingKey {
@@ -579,6 +659,7 @@ public struct Card: Codable, Hashable, Sendable {
         case refFacts = "ref_facts"
         case approval
         case legacy
+        case approvalGroup = "approval_group"
     }
 
     public init(from decoder: Decoder) throws {
@@ -607,6 +688,7 @@ public struct Card: Codable, Hashable, Sendable {
         self.refFacts = try container.decodeIfPresent([RefFacts].self, forKey: .refFacts) ?? []
         self.approval = try container.decodeIfPresent(Approval.self, forKey: .approval)
         self.legacy = try container.decodeIfPresent(LegacySection.self, forKey: .legacy)
+        self.approvalGroup = try container.decodeIfPresent(ApprovalGroup.self, forKey: .approvalGroup)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -641,6 +723,7 @@ public struct Card: Codable, Hashable, Sendable {
         try container.encode(self.refFacts, forKey: .refFacts)
         try container.encodeIfPresent(self.approval, forKey: .approval)
         try container.encodeIfPresent(self.legacy, forKey: .legacy)
+        try container.encodeIfPresent(self.approvalGroup, forKey: .approvalGroup)
     }
 }
 
@@ -2785,6 +2868,28 @@ public struct TargetColumnRequest: Codable, Hashable, Sendable {
         case id
         case status
         case columnID = "column_id"
+    }
+}
+
+public struct TargetMoveRequest: Codable, Hashable, Sendable {
+    public var requestID: String
+    public var id: Int64
+    public var parentID: Int64?
+
+    public init(
+        requestID: String,
+        id: Int64,
+        parentID: Int64? = nil
+    ) {
+        self.requestID = requestID
+        self.id = id
+        self.parentID = parentID
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case requestID = "request_id"
+        case id
+        case parentID = "parent_id"
     }
 }
 
