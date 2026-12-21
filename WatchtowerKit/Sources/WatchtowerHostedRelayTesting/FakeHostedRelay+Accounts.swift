@@ -3,7 +3,7 @@ import WatchtowerHostedRelay
 import WatchtowerRelayProto
 
 /// A phone's account: entitlement, Mac slots, pairing slots and the revocation
-/// journal (README "Slots", "Subscriptions", "Control events"; Worker `do/account/*`).
+/// journal (README "Slots", "Subscriptions", "Control events", "Deleting an account"; Worker `do/account/*`).
 extension FakeHostedRelay {
     struct Account {
         struct Revocation {
@@ -34,6 +34,8 @@ extension FakeHostedRelay {
         var pairings: [String: Pairing] = [:]
         /// The phone's pending vouches: hub id → expiry (README "Vouched hubs"; not backed up).
         var vouches: [String: Date] = [:]
+        /// `delete_account`: the account holds nothing from then on.
+        var deletedAt: Date?
 
         var paying: Bool {
             entitlement == .active || entitlement == .grace
@@ -71,6 +73,8 @@ extension FakeHostedRelay {
             return accountState(session)
         case .vouchHub(let vouch):
             return try vouchHub(vouch, session)
+        case .deleteAccount:
+            return try deleteAccount(session)
         default:
             throw RelayFailure.invalid
         }
@@ -84,6 +88,39 @@ extension FakeHostedRelay {
 
     func accountOfPhone(_ phoneID: String) -> String? {
         state.devices[phoneID]?.accountID
+    }
+
+    // MARK: - Deleting an account
+
+    /// README "Deleting an account": a phone deletes its own account; `FORBIDDEN` for a Mac, a hub and the probe
+    /// account (here a phone exempt from attestation), with nothing changed. A paying account lapses now, so its Macs
+    /// get `ENTITLEMENT_EXPIRED` and keep their slots with "not paying"; pairings and vouches go. A repeat answers `Ok`
+    /// (the Worker may also answer `ACCOUNT_DELETED` there; both mean deleted).
+    private func deleteAccount(_ session: Session) throws -> Relay_V1_Response {
+        let id = try requirePhone(session)
+        if case .enforce(let exempt) = state.attestMode, exempt.contains(session.deviceID) { throw RelayFailure.forbidden }
+        guard let account = state.accounts[id], account.deletedAt == nil else { return Self.okResponse() }
+        if account.paying { applyEntitlement(.expired, until: now, to: id) }
+        state.accounts[id]?.pairings = [:]
+        state.accounts[id]?.vouches = [:]
+        state.accounts[id]?.deletedAt = now
+        return Self.okResponse()
+    }
+
+    /// Whether the relay remembers the deletion of this phone's account. After 35 days it forgets the phone and the
+    /// account: the login challenge is then `UNAUTHENTICATED` and the same key registers a new account.
+    func accountDeleted(_ phoneID: String) -> Bool {
+        guard let id = accountOfPhone(phoneID), let deletedAt = state.accounts[id]?.deletedAt else { return false }
+        if now < deletedAt.addingTimeInterval(RelayTTL.deletedPhone) { return true }
+        state.devices[phoneID] = nil
+        state.accounts[id] = nil
+        return false
+    }
+
+    /// Every op of a session that outlived its account, but a repeat of `delete_account`, is `ACCOUNT_DELETED`.
+    func refuseDeleted(_ op: Relay_V1_Request.OneOf_Op, _ session: Session) throws {
+        if case .deleteAccount = op { return }
+        if accountDeleted(session.deviceID) { throw RelayFailure.accountDeleted }
     }
 
     // MARK: - Vouched hubs
@@ -117,8 +154,8 @@ extension FakeHostedRelay {
     }
 
     /// README "Vouched hubs" (Worker `unvouchedAllowed`, `refuseUnvouched`): a Mac in no account's
-    /// slots may only read its account state, close a pairing, send `vouch_hub` (to get its own
-    /// `FORBIDDEN`) and use pair zones (every item of a non-empty save); else `HUB_NOT_VOUCHED`.
+    /// slots may only read its account state, close a pairing, send `vouch_hub` and `delete_account`
+    /// (to get its own `FORBIDDEN`) and use pair zones (every item of a non-empty save); else `HUB_NOT_VOUCHED`.
     /// As the Worker's `vouched()` (the gate closes with snapshot delivery), a Mac whose removal is
     /// not delivered yet still counts as vouched.
     func refuseUnvouched(_ op: Relay_V1_Request.OneOf_Op, _ session: Session) throws {
@@ -130,7 +167,7 @@ extension FakeHostedRelay {
         let pair = { (zone: String) in zone.hasPrefix("pair/") }
         let allowed: Bool
         switch op {
-        case .getAccountState, .subscribe, .closePairing, .vouchHub:
+        case .getAccountState, .subscribe, .closePairing, .vouchHub, .deleteAccount:
             allowed = true
         case .save(let save):
             allowed = !save.items.isEmpty && save.items.allSatisfy { pair($0.record.zone) }
@@ -342,7 +379,9 @@ extension FakeHostedRelay {
     /// data zone only after the Mac names it a reader again (re-pairing by QR).
     public func moveSubscription(fromPhone: String, toPhone: String) throws {
         try locked {
-            guard let fromID = accountOfPhone(fromPhone), let toID = accountOfPhone(toPhone), fromID != toID else {
+            guard let fromID = accountOfPhone(fromPhone), let toID = accountOfPhone(toPhone), fromID != toID,
+                  !accountDeleted(fromPhone), !accountDeleted(toPhone)
+            else {
                 throw RelayStandError.notFound
             }
             try moveEntitlement(fromAccount: fromID, toAccount: toID)
@@ -449,7 +488,8 @@ extension FakeHostedRelay {
     /// the account but never downgrades a paying one; a payload older than the last applied changes
     /// nothing on a held subscription and is refused on a link. Another account's subscription moves
     /// to the caller on a fresh payload (at most 3 in 30 days), and the answer is `UNAVAILABLE` while
-    /// the old account's revocation is not delivered; a retry of the same payload counts once.
+    /// the old account's revocation is not delivered; a retry of the same payload counts once. A
+    /// deleted account holds nothing: its subscription links to the caller without a move.
     func submitTransaction(_ jws: String, by accountID: String) throws -> Relay_V1_Response {
         guard state.billingConfigured else { throw RelayFailure(.unspecified, "not implemented") }
         let invalid = RelayFailure(.invalidTransaction, "invalid transaction")
@@ -472,6 +512,14 @@ extension FakeHostedRelay {
                 state.subscriptions[otid]?.lastSigned = payload.signedDate
                 activate(accountID)
             }
+            return entitlementResponse(accountID)
+        }
+        guard let holder = state.accounts[subscription.owner], holder.deletedAt == nil else {
+            let fresh = abs(now.timeIntervalSince(payload.signedDate)) <= Self.transferFreshness
+            guard token == accountID || fresh, payload.signedDate >= subscription.lastSigned else { throw invalid }
+            state.subscriptions[otid]?.owner = accountID
+            state.subscriptions[otid]?.lastSigned = payload.signedDate
+            activate(accountID)
             return entitlementResponse(accountID)
         }
         try transferSubscription(otid, to: accountID, payload: payload)
@@ -530,7 +578,7 @@ extension FakeHostedRelay: RelayStandControl {
         let paying = next == .active || next == .grace
         guard duration >= .zero, !paying || duration > .zero else { throw RelayStandError.invalid }
         try locked {
-            guard let account = state.accounts[accountID] else { throw RelayStandError.notFound }
+            guard let account = state.accounts[accountID], account.deletedAt == nil else { throw RelayStandError.notFound }
             let until = duration > .zero ? now.addingTimeInterval(Self.seconds(duration)) : account.until
             applyEntitlement(next, until: until, to: accountID)
         }

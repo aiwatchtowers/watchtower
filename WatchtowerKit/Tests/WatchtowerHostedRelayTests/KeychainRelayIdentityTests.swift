@@ -6,7 +6,7 @@ import XCTest
 
 /// `KeychainRelayIdentity` over a recording in-memory backend: the `relay.auth`
 /// key and the App Attest key id, their access class and group, the
-/// add-only creation and the locked and corrupt paths.
+/// add-only creation, the locked and corrupt paths, the deletion marker and the wipe.
 final class KeychainRelayIdentityTests: XCTestCase {
     private let group = "TEAM.com.example.app"
     private let origin = try! RelayOrigin("https://relay.example.com") // swiftlint:disable:this force_try
@@ -222,10 +222,118 @@ final class KeychainRelayIdentityTests: XCTestCase {
         XCTAssertEqual(first.count, 52)
         XCTAssertTrue(first.allSatisfy { ("a"..."z").contains($0) || ("2"..."7").contains($0) })
     }
+
+    // MARK: - Account deletion (#3349)
+
+    private let marker = RelayDeletionMarker(pressedAt: Date(timeIntervalSince1970: 1_800_000_000.25), toldMacs: ["studio-mac", "work-mac"])
+
+    /// An identity with every item stored; `account` is the raw `relay.account` value.
+    private func fullIdentity(_ backend: RecordingRelayKeychain, account: String) throws -> KeychainRelayIdentity {
+        let identity = KeychainRelayIdentity(backend: backend, group: group)
+        _ = try identity.signer()
+        identity.setKeyID("key-1")
+        backend.plant("relay.account", Data(account.utf8), group: group)
+        try identity.setDeletionMarker(marker)
+        return identity
+    }
+
+    private let items = ["relay.auth", "relay.attestkey", "relay.account", "relay.deletePending"]
+
+    private func stored(_ backend: RecordingRelayKeychain) -> [String] {
+        items.filter { backend.item($0, group: group) != nil }
+    }
+
+    func testMarkerSurvivesLikeKeys() throws {
+        let backend = RecordingRelayKeychain()
+        let identity = KeychainRelayIdentity(backend: backend, group: group)
+        XCTAssertNil(try identity.deletionMarker())
+        _ = try identity.signer()
+
+        try identity.setDeletionMarker(marker)
+
+        let key = try XCTUnwrap(backend.calls.first { $0.op == "add" && $0.account == "relay.auth" })
+        let written = try XCTUnwrap(backend.calls.first { $0.op == "write" && $0.account == "relay.deletePending" })
+        XCTAssertEqual(written.group, key.group)
+        XCTAssertEqual(written.access, key.access)
+        XCTAssertEqual(written.dataProtection, key.dataProtection)
+        // The app was killed: a new process reads the same marker.
+        XCTAssertEqual(try KeychainRelayIdentity(backend: backend, group: group).deletionMarker(), marker)
+
+        var told = marker
+        told.toldMacs.append("third-mac")
+        try identity.setDeletionMarker(told)
+        XCTAssertEqual(try identity.deletionMarker(), told, "replaced")
+        try identity.setDeletionMarker(nil)
+        XCTAssertNil(try identity.deletionMarker())
+        XCTAssertEqual(stored(backend), ["relay.auth"], "nil deletes the marker alone")
+    }
+
+    /// "Cannot be read" is never "no marker": the caller must not go on as if nothing were pending.
+    func testUnreadableMarkerThrows() throws {
+        let backend = RecordingRelayKeychain()
+        let identity = KeychainRelayIdentity(backend: backend, group: group)
+        try identity.setDeletionMarker(marker)
+        backend.isLocked = true
+        XCTAssertThrowsError(try identity.deletionMarker()) { XCTAssertEqual($0 as? KeyStoreError, .locked) }
+        XCTAssertThrowsError(try identity.setDeletionMarker(nil)) { XCTAssertEqual($0 as? KeyStoreError, .locked) }
+        backend.isLocked = false
+        XCTAssertEqual(try identity.deletionMarker(), marker)
+
+        let junk = Data("junk".utf8)
+        backend.plant("relay.deletePending", junk, group: group)
+        XCTAssertThrowsError(try identity.deletionMarker()) { error in
+            guard case KeyStoreError.corrupt = error else { return XCTFail("expected corrupt, got \(error)") }
+        }
+        XCTAssertEqual(backend.item("relay.deletePending", group: group), junk, "kept")
+    }
+
+    func testWipeRemovesAllItems() throws {
+        let id = UUID().uuidString.lowercased()
+        // The record with its relay (#3357), the bare id of an older build, and one that does not parse.
+        for account in ["\(id) https://relay.example.com", id, "junk"] {
+            let backend = RecordingRelayKeychain()
+            let identity = try fullIdentity(backend, account: account)
+            let old = try identity.signer().publicKey
+            XCTAssertEqual(stored(backend), items)
+
+            try identity.wipe()
+
+            XCTAssertEqual(stored(backend), [], account)
+            XCTAssertEqual(backend.calls.filter { $0.op == "delete" }.map(\.account), items, "the marker last")
+            XCTAssertNil(try identity.existingSigner())
+            XCTAssertNotEqual(try identity.signer().publicKey, old, "the next key is a new one")
+        }
+    }
+
+    /// A wipe that stops half way (a failed delete, a killed app) leaves the marker, so the next start repeats it.
+    func testWipeKeepsMarkerWhenAnItemFails() throws {
+        let backend = RecordingRelayKeychain()
+        let identity = try fullIdentity(backend, account: UUID().uuidString)
+        backend.failNextDelete("relay.account", group: group)
+
+        XCTAssertThrowsError(try identity.wipe()) { XCTAssertEqual($0 as? KeyStoreError, .unexpected(-1)) }
+
+        XCTAssertEqual(stored(backend), ["relay.account", "relay.deletePending"])
+        XCTAssertEqual(try identity.deletionMarker(), marker)
+
+        try identity.wipe()
+        XCTAssertEqual(stored(backend), [])
+        try identity.wipe()
+        XCTAssertEqual(stored(backend), [], "a repeat over nothing is fine")
+    }
+
+    func testWipeOnALockedDeviceRemovesNothing() throws {
+        let backend = RecordingRelayKeychain()
+        let identity = try fullIdentity(backend, account: UUID().uuidString)
+        backend.isLocked = true
+        XCTAssertThrowsError(try identity.wipe()) { XCTAssertEqual($0 as? KeyStoreError, .locked) }
+        backend.isLocked = false
+        XCTAssertEqual(stored(backend), items)
+    }
 }
 
 /// An in-memory `KeychainBackend` that records every call with its access
-/// class, group and data-protection flag, and can lose an add race or be locked.
+/// class, group and data-protection flag, and can lose an add race, fail a delete or be locked.
 private final class RecordingRelayKeychain: KeychainBackend, @unchecked Sendable {
     struct Call: Equatable {
         let op: String
@@ -240,6 +348,7 @@ private final class RecordingRelayKeychain: KeychainBackend, @unchecked Sendable
     private var items: [String: Data] = [:]
     private var log: [Call] = []
     private var racing: [String: Data] = [:]
+    private var failingDeletes: Set<String> = []
     private var locked = false
 
     var calls: [Call] { lock.withLock { log } }
@@ -260,6 +369,11 @@ private final class RecordingRelayKeychain: KeychainBackend, @unchecked Sendable
     /// The next add of `account` finds `data` already stored by another creator.
     func raceOnAdd(_ account: String, planting data: Data, group: String?) {
         lock.withLock { racing[key(account, group)] = data }
+    }
+
+    /// The next delete of `account` throws and keeps the item.
+    func failNextDelete(_ account: String, group: String?) {
+        lock.withLock { _ = failingDeletes.insert(key(account, group)) }
     }
 
     private func key(_ account: String, _ group: String?) -> String { "\(group ?? "")|\(account)" }
@@ -299,6 +413,7 @@ private final class RecordingRelayKeychain: KeychainBackend, @unchecked Sendable
         try lock.withLock {
             log.append(Call(op: "delete", account: account, group: group, access: nil, dataProtection: false))
             if locked { throw KeyStoreError.locked }
+            if failingDeletes.remove(key(account, group)) != nil { throw KeyStoreError.unexpected(-1) }
             items[key(account, group)] = nil
         }
     }
