@@ -71,15 +71,22 @@ public final class ChatConversationModel {
     /// A message to show first (a search hit): `followFocus` pages back until it is loaded, and the feed scrolls to it.
     public var focusMessageID: Int64? {
         didSet {
-            guard focusMessageID != oldValue else { return }
-            focusTimer?.cancel()
-            focusTimer = nil
+            // The same message chosen again keeps its wait, with a full patience.
+            if focusMessageID != oldValue { isFocusWaiting = false }
+            startFocusDeadline()
         }
     }
-    /// How long a focus waits for a feed that can judge it (the phone: `RelayChatClient.recordPatience`). Nil: the
-    /// first snapshot judges (the Mac).
-    @ObservationIgnored public var focusPatience: TimeInterval?
+    /// How long after it was set a focus may still wait for a feed that can judge it, or for the reconnect (the phone:
+    /// `RelayChatClient.recordPatience`). Nil: the first snapshot judges (the Mac).
+    @ObservationIgnored public var focusPatience: TimeInterval? {
+        didSet {
+            if focusPatience != oldValue { startFocusDeadline() }
+        }
+    }
     @ObservationIgnored private var focusTimer: Task<Void, Never>?
+    @ObservationIgnored private var isFocusOverdue = false
+    /// The focus waits for a feed or the reconnect; false while its page is on its way.
+    @ObservationIgnored private var isFocusWaiting = false
     @ObservationIgnored private var isFollowingFocus = false
     /// The page on its way: a second caller waits for the same answer.
     @ObservationIgnored private var earlierLoad: Task<ChatEarlierOutcome, Never>?
@@ -440,23 +447,24 @@ public final class ChatConversationModel {
     /// Brings the focused message in, or gives it up (spec §5.4 rule 1): pages back only while it is older than the
     /// first loaded message. A copy kept from before the opening, or on the phone a feed whose newest message is older
     /// than it, judges nothing: the focus waits for the next feed. A page refused offline waits for the reconnect; a
-    /// failed one gives the focus up. Either wait lasts up to `focusPatience`; a page asked for while connected has its
-    /// client's own limit. Called whenever `focusKey` changes; a call while one runs leaves it to that one.
+    /// failed one gives the focus up. Both waits share one deadline, `focusPatience` after the focus was set; a page on
+    /// its way has its client's own limit. Called whenever `focusKey` changes; a call while one runs leaves it to that one.
     public func followFocus() async {
         guard let focus = focusMessageID, conversationID != nil, !isFollowingFocus else { return }
         isFollowingFocus = true
         defer { isFollowingFocus = false }
         var retriedOffline = false
+        var paged: [Int64?: Int] = [:]
         while focusMessageID == focus {
+            isFocusWaiting = false
             switch judge(focus) {
             case .found:
-                return endFocusWait()
+                return
             case .waits:
-                return waitForFocus(focus)
+                return waitForFocus()
             case .missing:
                 return abandonFocus()
             case .inEarlierPage:
-                if reachability == .connected { endFocusWait() }
                 let first = messages.first?.id
                 let wasKeptCopy = showsKeptCopy
                 let outcome = await loadEarlier()
@@ -469,13 +477,17 @@ public final class ChatConversationModel {
                         retriedOffline = true
                         continue
                     }
-                    return focusPatience == nil ? abandonFocus() : waitForFocus(focus)
+                    return focusPatience == nil ? abandonFocus() : waitForFocus()
                 case .failed:
                     return abandonFocus()
                 case .loaded, .nothing, .replaced:
-                    guard messages.first?.id == first else { continue }
                     // The copy may be of a branch the tower has left: only the tower's feed tells.
-                    if showsKeptCopy { return waitForFocus(focus) }
+                    if showsKeptCopy, outcome != .loaded { return waitForFocus() }
+                    paged[first, default: 0] += 1
+                    let next = messages.first?.id
+                    // An empty page took the older ones away: from the same message once more, not for ever.
+                    if paged[next, default: 0] > 1 { return abandonFocus() }
+                    guard next == first else { continue }
                     if !wasKeptCopy { return abandonFocus() }
                 }
             }
@@ -493,19 +505,24 @@ public final class ChatConversationModel {
         return .missing
     }
 
-    /// Gives the focus up once `focusPatience` has passed with it still not loaded.
-    private func waitForFocus(_ focus: Int64) {
-        guard let patience = focusPatience, focusTimer == nil else { return }
-        focusTimer = Task { [weak self, clock] in
-            do { try await clock.sleep(for: .seconds(patience)) } catch { return }
-            guard let self, focusMessageID == focus, !messages.contains(where: { $0.id == focus }) else { return }
-            abandonFocus()
-        }
+    /// Waits for the next `focusKey` change, up to the focus's deadline.
+    private func waitForFocus() {
+        if isFocusOverdue { return abandonFocus() }
+        isFocusWaiting = true
     }
 
-    private func endFocusWait() {
+    /// One deadline per focus. It ends a wait only: a search whose pages are answered goes on past it.
+    private func startFocusDeadline() {
         focusTimer?.cancel()
         focusTimer = nil
+        isFocusOverdue = false
+        guard let focus = focusMessageID, let patience = focusPatience else { return }
+        focusTimer = Task { [weak self, clock] in
+            do { try await clock.sleep(for: .seconds(patience)) } catch { return }
+            guard !Task.isCancelled, let self else { return }
+            isFocusOverdue = true
+            if isFocusWaiting, !messages.contains(where: { $0.id == focus }) { abandonFocus() }
+        }
     }
 
     /// The focus will not be shown: its message is missing, its page failed, or the reader went on.
