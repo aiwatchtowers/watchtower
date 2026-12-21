@@ -85,7 +85,7 @@ Two modes read the same table: the twin and the backtest are **strict** (every s
 
 **Status:** Enforced (Go).
 
-**Observable:** `workbench watchman-guard --workbench N` is installed only by `integrate claude-code --workbench N` (and its resync, Re-run Setup and Repair) as exactly one `PreToolUse` command entry in its own `"*"` group, synchronous, `timeout: 5`, beside the ask tool block and the state hook (PROJ-04), and taken out by `integrate remove`; Codex sessions get it as one more launch-flag `PreToolUse` hook (no matcher, timeout 5) in `codex.CodexHookSet`. Nothing else installs or edits it: arming never touches the folder's settings. The hook always exits 0; its stdout is the decision.
+**Observable:** `workbench watchman-guard --workbench N` is installed only by `integrate claude-code --workbench N` (and its resync, Re-run Setup and Repair) as exactly one `PreToolUse` command entry in its own `"*"` group, synchronous, `timeout: 5`, beside the ask tool block and the state hook (PROJ-04), and taken out by `integrate remove`; Codex sessions get it as one more launch-flag `PreToolUse` hook (no matcher, timeout 5) in `codex.CodexHookSet`; OpenCode sessions get it from the per-session plugin's `tool.execute.before`. Nothing else installs or edits it: arming never touches the folder's settings. The hook always exits 0; its stdout is the decision.
 
 **Why locked:** One install path keeps the owner's settings rules (PROJ-04) and the removal in force; a guard written by arming would edit his repository behind his back and could outlive a removal.
 
