@@ -178,7 +178,12 @@ Detail in [go-hub.md](go-hub.md) ("Notification settings from the phone") and
   tables with GRDB and re-reads on every `notifications.watch` change event and on a 60 s backstop, which also reads
   `linked_phones` through `notifications.get` (plan deviation 3: GRDB observation never sees the daemon's writes).
   Until a read succeeds, and when one fails, it decides with the last good state, at first the catalog defaults: an
-  unreadable store never silences the Mac (failure logged once).
+  unreadable store never silences the Mac (failure logged once per run of failures). `waitUntilLoaded(timeout:)`
+  returns once a read applied or the import overlay is set: the launch's update check waits there (10 s, then decides
+  with the defaults, failing open), so it cannot announce on a paused Mac before the rules are read. The phone count
+  is a `PhoneCount` (`unread`, `known(n)`, `unknown`): a failed count is unknown, never zero. The app wires the
+  importer (first, so its overlay is in place before the store's first read), the store and the emitter through one
+  call, `NotificationRoutesLauncher.start`; a second start stops the previous importer.
 - **Emit at detection** (plan deviations 12, 13). Every phone-capable, non-hub-native notice is emitted once, when the
   Mac first detects it, whatever the Mac decided: key = the notice's `request.identifier`, deeplink from the kind
   (`NotificationKind.deeplink`: `tab:calendar`, `tab:inbox`, `tab:automations`, `tab:home`). Centers that hand a notice
@@ -195,7 +200,9 @@ Detail in [go-hub.md](go-hub.md) ("Notification settings from the phone") and
   check: the 7-day prune bounds the outbox. The Mac never evaluates the phone decision.
 - **A failed emit** is logged as a code, not retried (it would land past the 5-minute freshness), and recorded in
   `UserDefaults` `notifications.lastEmitFailureAt`, which a successful emit clears. The screen shows "Some notices could
-  not be sent to iPhone · <time>" only while `linked_phones > 0`.
+  not be sent to iPhone · <time>" unless no iPhone is linked (an unknown count still shows it). The screen's count is
+  the routes store's when it has one (fresher while the screen stays open; a change re-reads the screen), else the
+  last answer's; while unknown the "N iPhones linked" caption is hidden.
 - **Suppressed means dropped on the Mac too** where a center consumes: a route-off or quiet `account.update` or
   `account.plan_limit` is consumed; only the Mac's pause holds.
 - **`MeetingReminderCenter`** reads `reminder_minutes` from the settings for the notification and the in-app banner.
@@ -211,7 +218,8 @@ Detail in [go-hub.md](go-hub.md) ("Notification settings from the phone") and
   `imported_at` set clears the overlay. Until that read the old keys' overlay applies only while this Mac has never
   seen the import done (`UserDefaults` `notifications.legacyImportSeen`, set once an import lands or a read finds
   `imported_at`): an unreadable store never re-imposes the old Pause on an owner who changed the rules after the
-  import. The old keys
+  import. The overlay is cleared only after the routes store's re-read succeeds; a failed re-read keeps it and the next
+  attempt (which writes nothing) tries again. A failed read is logged once per run of failures. The old keys
   stay until a later release.
 - **The screen.** `SidebarDestination.notifications` (icon `bell`), last in `toolItems` after MCP Server (plan
   deviation 1), built from DesignKit per the layout: a General card (Pause all notifications with the Mac-only
@@ -221,7 +229,9 @@ Detail in [go-hub.md](go-hub.md) ("Notification settings from the phone") and
   and on the header (dashed when mixed), "Always on" in place of a locked Mac chip, dimmed chips where a delivery does
   not exist, and **Reset to defaults**. Under `phone_limited_to_agents` every non-agent iPhone chip is disabled and the
   card says "Your organization limits iPhone notifications to agent alerts." A failed write reverts the control and
-  shows a `WriteErrorBanner`. Settings → Features → Notifications is one row, "Notifications moved to the sidebar",
+  shows a `WriteErrorBanner`. Edits apply in order: an answer or a revert lands only while its write is the newest,
+  and a re-read follows once no write is in flight. A failed re-read keeps the screen and shows "Couldn't refresh
+  notification settings." until the next good read. Settings → Features → Notifications is one row, "Notifications moved to the sidebar",
   with **Open**.
 
 ## The iPhone app
