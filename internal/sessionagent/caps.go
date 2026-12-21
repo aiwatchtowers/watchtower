@@ -79,7 +79,18 @@ type Caps struct {
 	// bus, spec 2026-12-13-agent-bus-design). Claude Code's; Codex is not woken
 	// in v1.
 	Wake bool `json:"wake"`
+	// NativeRoute: the channel of its own through which the agent takes a
+	// line, past the terminal prompt (spec
+	// 2026-12-21-native-session-delivery): RouteClaudeSocket,
+	// RouteCodexAppServer, or "" for an agent that has none.
+	NativeRoute string `json:"native_route"`
 }
+
+// The kinds of Caps.NativeRoute.
+const (
+	RouteClaudeSocket   = "claude_socket"   // Claude Code's messaging socket
+	RouteCodexAppServer = "codex_appserver" // the app server a Codex run is attached to
+)
 
 // TakesLineWhileWorking reports whether a line may go into the session while
 // its agent works. Mid-turn input alone is not enough: every dialog that can

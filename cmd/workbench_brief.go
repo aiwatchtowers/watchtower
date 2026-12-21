@@ -17,6 +17,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"watchtower/internal/agentbus"
+	"watchtower/internal/agentkind"
 	"watchtower/internal/asks"
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
@@ -114,13 +115,14 @@ func runWorkbenchBrief(cmd *cobra.Command, _ []string) error {
 	}
 	source := ""
 	if id, err := parseWorkbenchBriefFlag(workbenchBriefFlagWorkbench); err == nil && id > 0 {
-		var err error
-		source, err = recordTerminalSessionID(cmd.InOrStdin(), id)
+		start, err := recordTerminalSessionID(cmd.InOrStdin(), id)
 		if err != nil {
 			// Best effort: the hook log shows it (never the model), and the
 			// brief is printed as always.
 			fmt.Fprintf(cmd.ErrOrStderr(), "watchtower: workbench %d brief: terminal session not recorded: %v\n", id, err)
 		}
+		source = start.ev.Source
+		registerStart(cmd.ErrOrStderr(), agent, start)
 	}
 	fmt.Fprintln(cmd.OutOrStdout(), loadWorkbenchBriefFlag(workbenchBriefFlagWorkbench, cmd.ErrOrStderr(), "claude", source))
 	return nil
@@ -137,13 +139,15 @@ func runCodexBrief(stdin io.Reader, stdout, stderr io.Writer) {
 	if !ok {
 		return
 	}
-	source, err := recordCodexSessionStart(stdin, stderr, database, row)
+	start, err := recordCodexSessionStart(stdin, stderr, database, row)
 	if err != nil {
 		// Best effort, as the Claude Code hook: the brief is printed.
 		fmt.Fprintf(stderr, "watchtower: workbench %d brief: terminal session not recorded: %v\n", row.WorkbenchID.Int64, err)
 	}
 	_ = database.Close()
-	fmt.Fprintln(stdout, loadWorkbenchBrief(row.WorkbenchID.Int64, stderr, "codex", source))
+	registerStart(stderr, agentkind.Codex, start)
+	// The raw source: the hint needs an explicit startup, resume or compact.
+	fmt.Fprintln(stdout, loadWorkbenchBrief(row.WorkbenchID.Int64, stderr, "codex", start.ev.Source))
 }
 
 // parseWorkbenchBriefFlag parses the raw id flag value: 0 for empty
