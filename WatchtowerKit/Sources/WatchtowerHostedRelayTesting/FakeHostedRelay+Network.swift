@@ -335,6 +335,7 @@ extension FakeHostedRelay {
     }
 
     /// Worker `ws.ts` `accountDeleted`: after the answer of `delete_account`, the phone's socket ends with 4403.
+    /// The real relay may also close before the answer; `cutSocketAfterNext("deleteAccount")` covers that order.
     func closeDeletedSockets() {
         for socket in state.sockets where accountDeleted(socket.deviceID) { close(socket, code: Self.closeAccountDeleted) }
     }

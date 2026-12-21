@@ -94,8 +94,8 @@ extension FakeHostedRelay {
 
     /// README "Deleting an account": a phone deletes its own account; `FORBIDDEN` for a Mac, a hub and the probe
     /// account (here a phone exempt from attestation), with nothing changed. A paying account lapses now, so its Macs
-    /// get `ENTITLEMENT_EXPIRED` and keep their slots with "not paying"; pairings and vouches go. A repeat answers `Ok`
-    /// (the Worker may also answer `ACCOUNT_DELETED` there; both mean deleted).
+    /// get `ENTITLEMENT_EXPIRED` and keep their slots with "not paying"; pairings, vouches and the
+    /// push token go. A repeat reaches this only under `loseDeletionFlag` and answers `Ok`.
     private func deleteAccount(_ session: Session) throws -> Relay_V1_Response {
         let id = try requirePhone(session)
         if case .enforce(let exempt) = state.attestMode, exempt.contains(session.deviceID) { throw RelayFailure.forbidden }
@@ -104,6 +104,7 @@ extension FakeHostedRelay {
         state.accounts[id]?.pairings = [:]
         state.accounts[id]?.vouches = [:]
         state.accounts[id]?.deletedAt = now
+        state.pushPhones.remove(session.deviceID)
         return Self.okResponse()
     }
 
@@ -117,9 +118,10 @@ extension FakeHostedRelay {
         return false
     }
 
-    /// Every op of a session that outlived its account, but a repeat of `delete_account`, is `ACCOUNT_DELETED`.
+    /// Every op of a session that outlived its account is `ACCOUNT_DELETED` (Worker `refuseDeleted`), a repeat of
+    /// `delete_account` too unless `loseDeletionFlag` is set.
     func refuseDeleted(_ op: Relay_V1_Request.OneOf_Op, _ session: Session) throws {
-        if case .deleteAccount = op { return }
+        if case .deleteAccount = op, state.faults.deletionFlagLost { return }
         if accountDeleted(session.deviceID) { throw RelayFailure.accountDeleted }
     }
 
@@ -432,8 +434,8 @@ extension FakeHostedRelay {
             let signedDate: Date
         }
 
-        /// The account it was first linked to (the `appAccountToken` every restore keeps).
-        let original: String
+        /// The purchase tokens accepted so far (Worker `purchase_tokens`): a restore keeps the token of its purchase.
+        var tokens: Set<String>
         /// The account it is linked to now.
         var owner: String
         /// The `signedDate` of the last applied payload.
@@ -483,8 +485,8 @@ extension FakeHostedRelay {
             signedDate: Date(timeIntervalSince1970: signed.doubleValue / 1000))
     }
 
-    /// README "Subscriptions": the token must be the caller's account or the account the subscription
-    /// was first linked to. A first link, or a payload for a subscription the caller holds, activates
+    /// README "Subscriptions": the token must be the caller's account or one accepted for this
+    /// subscription before. A first link, or a payload for a subscription the caller holds, activates
     /// the account but never downgrades a paying one; a payload older than the last applied changes
     /// nothing on a held subscription and is refused on a link. Another account's subscription moves
     /// to the caller on a fresh payload (at most 3 in 30 days), and the answer is `UNAVAILABLE` while
@@ -496,10 +498,10 @@ extension FakeHostedRelay {
         guard let payload = Self.payload(of: jws) else { throw invalid }
         let otid = payload.originalTransactionID
         let token = payload.appAccountToken
-        guard token == accountID || token == state.subscriptions[otid]?.original else { throw invalid }
+        guard token == accountID || state.subscriptions[otid]?.tokens.contains(token) == true else { throw invalid }
         guard let subscription = state.subscriptions[otid] else {
             guard token == accountID else { throw invalid }
-            state.subscriptions[otid] = Subscription(original: token, owner: accountID, lastSigned: payload.signedDate)
+            state.subscriptions[otid] = Subscription(tokens: [token], owner: accountID, lastSigned: payload.signedDate)
             activate(accountID)
             return entitlementResponse(accountID)
         }
@@ -508,6 +510,7 @@ extension FakeHostedRelay {
             return try delivered(from: last.from, answering: accountID)
         }
         if subscription.owner == accountID {
+            state.subscriptions[otid]?.tokens.insert(token)
             if payload.signedDate > subscription.lastSigned {
                 state.subscriptions[otid]?.lastSigned = payload.signedDate
                 activate(accountID)
@@ -519,6 +522,7 @@ extension FakeHostedRelay {
             guard token == accountID || fresh, payload.signedDate >= subscription.lastSigned else { throw invalid }
             state.subscriptions[otid]?.owner = accountID
             state.subscriptions[otid]?.lastSigned = payload.signedDate
+            state.subscriptions[otid]?.tokens.insert(token)
             activate(accountID)
             return entitlementResponse(accountID)
         }
@@ -552,6 +556,7 @@ extension FakeHostedRelay {
         try moveEntitlement(fromAccount: subscription.owner, toAccount: accountID, grant: grant)
         state.subscriptions[otid]?.owner = accountID
         state.subscriptions[otid]?.lastSigned = payload.signedDate
+        state.subscriptions[otid]?.tokens.insert(payload.appAccountToken)
         state.subscriptions[otid]?.transfers.append(
             Subscription.Transfer(at: now, from: subscription.owner, to: accountID, signedDate: payload.signedDate))
     }
@@ -594,7 +599,7 @@ extension FakeHostedRelay: RelayStandControl {
     public func pair(mac: String, phones: [String]) async throws {
         try locked {
             for phone in phones {
-                guard let accountID = accountOfPhone(phone) else { throw RelayStandError.notFound }
+                guard !accountDeleted(phone), let accountID = accountOfPhone(phone) else { throw RelayStandError.notFound }
                 do {
                     try addSlot(macID: mac, by: accountID, vouch: .operator)
                 } catch let failure as RelayFailure {

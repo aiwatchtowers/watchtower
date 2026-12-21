@@ -422,7 +422,10 @@ final class FakeHostedRelayTests: XCTestCase {
         for op in [getState, changesOp(mailbox, since: 0), saveOp([item(mailbox, "a", "1")]), .removeSlot(removeOp(phone, mac))] {
             XCTAssertEqual(try errorCode(relay, phone, op), .accountDeleted, "\(op)")
         }
-        XCTAssertNil(try errorCode(relay, phone, deleteAccount), "a repeat in the open session")
+        XCTAssertEqual(try errorCode(relay, phone, deleteAccount), .accountDeleted, "a repeat in the open session")
+        relay.loseDeletionFlag()
+        XCTAssertNil(try errorCode(relay, phone, deleteAccount), "the phone's flag was not written")
+        XCTAssertEqual(try errorCode(relay, phone, getState), .accountDeleted)
     }
 
     /// The Macs keep their slots and see an account that does not pay; the stand cannot revive it.
@@ -433,6 +436,12 @@ final class FakeHostedRelayTests: XCTestCase {
         do {
             try await relay.setEntitlement(accountID: phone.accountID, state: "active", for: year)
             XCTFail("a deleted account takes no entitlement")
+        } catch {
+            XCTAssertEqual(error as? RelayStandError, .notFound)
+        }
+        do {
+            try await relay.pair(mac: mac.id, phones: [phone.id])
+            XCTFail("a deleted account takes no Mac")
         } catch {
             XCTAssertEqual(error as? RelayStandError, .notFound)
         }
@@ -465,6 +474,10 @@ final class FakeHostedRelayTests: XCTestCase {
     func testDeletedPhoneIsForgottenAfter35Days() async throws {
         let (relay, mac, phone) = try await pairedWorld()
         let old = phone.accountID
+        var push = Relay_V1_RegisterPushToken()
+        push.token = "ab12"
+        push.env = .sandbox
+        XCTAssertNil(try errorCode(relay, phone, .registerPush(push)))
         XCTAssertNil(try errorCode(relay, phone, deleteAccount))
         clock.advance(by: .seconds(35 * 86_400 - 1))
         XCTAssertEqual(try challengeCode(relay, phone, .login), .accountDeleted)
@@ -478,6 +491,13 @@ final class FakeHostedRelayTests: XCTestCase {
         try await login(relay, mac)
         guard case .accountState(let state) = try ok(relay, mac, getState).result else { return XCTFail("want account_state") }
         XCTAssertEqual(state.phones, [], "the old slots are gone")
+
+        try await pay(relay, again)
+        try await relay.pair(mac: mac.id, phones: [again.id])
+        var alert = Relay_V1_SendAlert()
+        alert.phoneDeviceID = again.id
+        alert.envelope = Data(repeating: 1, count: 100)
+        XCTAssertEqual(try errorCode(relay, mac, .sendAlert(alert)), .notFound, "the push token went with the account")
     }
 
     /// The Ok goes out, then the phone's socket closes with 4403; no new one opens.
@@ -525,6 +545,19 @@ final class FakeHostedRelayTests: XCTestCase {
         XCTAssertEqual(state.entitlement.state, .active)
         XCTAssertEqual(state.macDeviceIds, [], "the deleted account's Macs do not follow")
         XCTAssertFalse(controls(relay, phone).contains(control(.subscriptionMoved, "")))
+
+        // The next account buys with its own token and is deleted too: a restore of either purchase links.
+        clock.advance(by: .seconds(60))
+        XCTAssertNil(try submit(next, token: next.accountID))
+        XCTAssertNil(try errorCode(relay, next, deleteAccount))
+        for (seed, token) in [(UInt8(5), next.accountID), (6, phone.accountID)] {
+            clock.advance(by: .seconds(60))
+            let restored = try await onboard(relay, .phone, seed: seed)
+            XCTAssertNil(try submit(restored, token: token))
+            XCTAssertNil(try errorCode(relay, restored, deleteAccount))
+        }
+        let stranger = try await onboard(relay, .phone, seed: 7)
+        XCTAssertEqual(try submit(stranger, token: UUID().uuidString.lowercased()), .invalidTransaction)
     }
 
     // MARK: - Network seams

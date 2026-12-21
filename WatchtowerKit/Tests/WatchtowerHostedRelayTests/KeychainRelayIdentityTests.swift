@@ -225,7 +225,9 @@ final class KeychainRelayIdentityTests: XCTestCase {
 
     // MARK: - Account deletion (#3349)
 
-    private let marker = RelayDeletionMarker(pressedAt: Date(timeIntervalSince1970: 1_800_000_000.25), toldMacs: ["studio-mac", "work-mac"])
+    private let marker = RelayDeletionMarker(
+        pressedAt: Date(timeIntervalSince1970: 1_800_000_000.25), origin: "https://relay.example.com",
+        toldMacs: ["studio-mac", "work-mac"])
 
     /// An identity with every item stored; `account` is the raw `relay.account` value.
     private func fullIdentity(_ backend: RecordingRelayKeychain, account: String) throws -> KeychainRelayIdentity {
@@ -237,7 +239,8 @@ final class KeychainRelayIdentityTests: XCTestCase {
         return identity
     }
 
-    private let items = ["relay.auth", "relay.attestkey", "relay.account", "relay.deletePending"]
+    /// In the order of the wipe.
+    private let items = ["relay.attestkey", "relay.account", "relay.auth", "relay.deletePending"]
 
     private func stored(_ backend: RecordingRelayKeychain) -> [String] {
         items.filter { backend.item($0, group: group) != nil }
@@ -257,7 +260,9 @@ final class KeychainRelayIdentityTests: XCTestCase {
         XCTAssertEqual(written.access, key.access)
         XCTAssertEqual(written.dataProtection, key.dataProtection)
         // The app was killed: a new process reads the same marker.
-        XCTAssertEqual(try KeychainRelayIdentity(backend: backend, group: group).deletionMarker(), marker)
+        let read = try KeychainRelayIdentity(backend: backend, group: group).deletionMarker()
+        XCTAssertEqual(read, marker)
+        XCTAssertEqual(read?.origin, origin.string)
 
         var told = marker
         told.toldMacs.append("third-mac")
@@ -299,27 +304,35 @@ final class KeychainRelayIdentityTests: XCTestCase {
             try identity.wipe()
 
             XCTAssertEqual(stored(backend), [], account)
-            XCTAssertEqual(backend.calls.filter { $0.op == "delete" }.map(\.account), items, "the marker last")
+            XCTAssertEqual(backend.calls.filter { $0.op == "delete" }.map(\.account), items, "the ids, the key, the marker")
             XCTAssertNil(try identity.existingSigner())
             XCTAssertNotEqual(try identity.signer().publicKey, old, "the next key is a new one")
         }
     }
 
-    /// A wipe that stops half way (a failed delete, a killed app) leaves the marker, so the next start repeats it.
+    /// A wipe that stops half way (a failed delete, a killed app) leaves the marker, so the next start repeats it. The
+    /// key outlives the account id: without it the next launch makes a new key, which the relay does not know, and the
+    /// dead account id would stay.
     func testWipeKeepsMarkerWhenAnItemFails() throws {
-        let backend = RecordingRelayKeychain()
-        let identity = try fullIdentity(backend, account: UUID().uuidString)
-        backend.failNextDelete("relay.account", group: group)
+        for (index, failing) in items.dropLast().enumerated() {
+            let backend = RecordingRelayKeychain()
+            let identity = try fullIdentity(backend, account: UUID().uuidString)
+            let key = backend.item("relay.auth", group: group)
+            backend.failNextDelete(failing, group: group)
 
-        XCTAssertThrowsError(try identity.wipe()) { XCTAssertEqual($0 as? KeyStoreError, .unexpected(-1)) }
+            XCTAssertThrowsError(try identity.wipe()) { XCTAssertEqual($0 as? KeyStoreError, .unexpected(-1)) }
 
-        XCTAssertEqual(stored(backend), ["relay.account", "relay.deletePending"])
-        XCTAssertEqual(try identity.deletionMarker(), marker)
+            XCTAssertEqual(stored(backend), Array(items[index...]), failing)
+            if backend.item("relay.account", group: group) != nil {
+                XCTAssertEqual(backend.item("relay.auth", group: group), key, "\(failing): the account id without its key")
+            }
+            XCTAssertEqual(try identity.deletionMarker(), marker, failing)
 
-        try identity.wipe()
-        XCTAssertEqual(stored(backend), [])
-        try identity.wipe()
-        XCTAssertEqual(stored(backend), [], "a repeat over nothing is fine")
+            try identity.wipe()
+            XCTAssertEqual(stored(backend), [], failing)
+            try identity.wipe()
+            XCTAssertEqual(stored(backend), [], "a repeat over nothing is fine")
+        }
     }
 
     func testWipeOnALockedDeviceRemovesNothing() throws {

@@ -6,11 +6,15 @@ import WatchtowerSync
 /// What the phone remembers from the press of "Delete account" until its keys are wiped (`relay.deletePending`).
 public struct RelayDeletionMarker: Codable, Equatable, Sendable {
     public var pressedAt: Date
+    /// The relay the deletion was pressed against, as in `relay.account` (`RelayOrigin.string`). The Kit only stores
+    /// it; the app drops a marker of another origin and never resends it there: that would delete another account.
+    public var origin: String
     /// Relay device ids of the Macs already told about the deletion.
     public var toldMacs: [String]
 
-    public init(pressedAt: Date, toldMacs: [String]) {
+    public init(pressedAt: Date, origin: String, toldMacs: [String]) {
         self.pressedAt = pressedAt
+        self.origin = origin
         self.toldMacs = toldMacs
     }
 }
@@ -159,13 +163,16 @@ public final class KeychainRelayIdentity: AppAttestKeyStore, @unchecked Sendable
         }
     }
 
-    /// Removes the identity after the relay deleted the account: the key, the App Attest key id, the account id (in
-    /// either format), then the deletion marker. The first failure throws and leaves the marker, so the next start
-    /// repeats the wipe; missing items are fine. A client still holding the old signer can store its key id or account
-    /// id again: the caller ends its session first.
+    /// Removes the identity after the relay deleted the account: the App Attest key id, the account id (in either
+    /// format), the key, then the deletion marker. The first failure throws and leaves the marker, so the next start
+    /// repeats the wipe; missing items are fine. The key goes after the ids: while it is there a repeat still gets
+    /// `ACCOUNT_DELETED`, and a marker without a key means the deletion was confirmed, so the caller finishes the wipe
+    /// before anything makes a new key. Racing writers, of which the later one wins: `signer()` on any instance creates
+    /// a new `relay.auth`, the attestor's `setKeyID` and `keepAccountID` store their ids. The caller ends its session
+    /// first.
     public func wipe() throws {
         try lock.withLock {
-            for account in [Self.authAccount, Self.attestKeyAccount, Self.accountAccount, Self.deletionAccount] {
+            for account in [Self.attestKeyAccount, Self.accountAccount, Self.authAccount, Self.deletionAccount] {
                 try backend.delete(account: account, group: group)
             }
         }

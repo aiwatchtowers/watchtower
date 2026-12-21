@@ -2,8 +2,8 @@ import Foundation
 import WatchtowerRelayProto
 
 /// What a test may break on the fake only (R15): op failures, refused dials, deploys,
-/// displacement, a crash, missing pongs, an unanswered subscribe, cut sessions, an older relay's events
-/// and a device over its traffic budget.
+/// displacement, a crash, missing pongs, an unanswered subscribe, cut sessions, an older relay's events,
+/// a device over its traffic budget and a deletion whose flag is lost.
 extension FakeHostedRelay {
     struct Faults {
         /// Op case name → the codes its next calls answer, one per call.
@@ -22,6 +22,8 @@ extension FakeHostedRelay {
         var withoutRecordsInline = false
         /// Devices over their traffic budget: their events carry no records.
         var trafficOver: Set<String> = []
+        /// Deletions commit without the phone's own deleted flag.
+        var deletionFlagLost = false
     }
 
     /// Off: the relay before `ZoneChanged.records`. `HelloOk` names no capability and an event carries only the
@@ -35,6 +37,12 @@ extension FakeHostedRelay {
         locked {
             if over { state.faults.trafficOver.insert(deviceID) } else { state.faults.trafficOver.remove(deviceID) }
         }
+    }
+
+    /// On: `delete_account` commits in the account but the phone's own flag is not written, so a repeat reaches the
+    /// account and answers `Ok` instead of `ACCOUNT_DELETED`. Every other op answers as after any deletion.
+    public func loseDeletionFlag(_ lost: Bool = true) {
+        locked { state.faults.deletionFlagLost = lost }
     }
 
     /// The next `times` calls of `op` (the oneof case name: `save`, `createUpload`,
