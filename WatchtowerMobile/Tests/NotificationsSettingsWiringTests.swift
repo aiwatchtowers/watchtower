@@ -31,11 +31,11 @@ final class NotificationsSettingsWiringTests: XCTestCase {
 
     func testRelabelledSwitchCopy() {
         XCTAssertEqual(WorkAlertsCopy.title, "Notifications on this iPhone")
-        XCTAssertEqual(WorkAlertsCopy.footer, "Off: this iPhone gets nothing. Other phones and the Mac are not affected.")
+        XCTAssertEqual(WorkAlertsCopy.footer, "Off: this iPhone gets nothing. Other phones and your tower are not affected.")
         let model = NotificationSettingsModel(link: FakeLink().link)
         let screen = NotificationsSettingsScreen(model: model, workAlerts: true, anyShared: false, lastEdited: nil)
         XCTAssertEqual(screen.device.title, "Notifications on this iPhone")
-        XCTAssertEqual(screen.deviceFooter, "Off: this iPhone gets nothing. Other phones and the Mac are not affected.")
+        XCTAssertEqual(screen.deviceFooter, "Off: this iPhone gets nothing. Other phones and your tower are not affected.")
     }
 
     // MARK: - The shared rows
@@ -269,6 +269,9 @@ final class NotificationsSettingsWiringTests: XCTestCase {
         let agents = NotificationsCategoryScreen(model: model, category: "agents", lastEdited: nil)
         XCTAssertTrue(agents.kinds.allSatisfy(\.enabled))
         XCTAssertEqual(agents.footer, "Where these show on the Mac is set in Watchtower on the Mac.")
+        let onServer = NotificationsCategoryScreen(
+            model: model, category: "agents", lastEdited: nil, host: .server(device: nil))
+        XCTAssertEqual(onServer.footer, "Only the iPhone's side is set here.", "a server hub has no Mac app to point at")
         let main = NotificationsSettingsScreen(model: model, workAlerts: true, anyShared: false, lastEdited: nil)
         XCTAssertTrue(main.pause.enabled, "the shared rules are not limited")
     }

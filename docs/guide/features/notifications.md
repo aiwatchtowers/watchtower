@@ -63,7 +63,7 @@ replaces: [settings-pause-notifications]
 
 On the phone, open **Apps → Settings → Notifications**.
 
-- **Notifications on this iPhone** (formerly **When work stops**) turns everything off for this phone only. Other phones and the Mac are not affected.
+- **Notifications on this iPhone** (formerly **When work stops**) turns everything off for this phone only. Other phones and your tower are not affected.
 - **For all devices** holds **Pause all**, **Quiet hours** and **Send to iPhone**, shared with the Mac: a change here applies there.
 - **By kind** shows how many kinds of each category are on, for example "5 of 7". Tap one to switch each kind's iPhone delivery. Mac delivery is set on the Mac.
 

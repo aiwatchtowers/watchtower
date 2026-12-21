@@ -124,7 +124,7 @@ final class AlertSubscriptionRegistrar {
 /// The Settings copy of the alerts switch.
 enum WorkAlertsCopy {
     static let title = "Notifications on this iPhone"
-    static let footer = "Off: this iPhone gets nothing. Other phones and the Mac are not affected."
+    static let footer = "Off: this iPhone gets nothing. Other phones and your tower are not affected."
     /// The line in Settings while iOS notifications are off for the app, and its button.
     static let notificationsOff = "Notifications are off for Watchtower in iOS Settings, so alerts can't show."
     static let openSettings = "Open Settings"

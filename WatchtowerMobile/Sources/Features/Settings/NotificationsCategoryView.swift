@@ -1,8 +1,8 @@
 import SwiftUI
 import WatchtowerKit
 
-/// One category of Settings → Notifications: an iPhone switch per kind the iPhone can get. Mac delivery is set on the
-/// Mac.
+/// One category of Settings → Notifications: an iPhone switch per kind the iPhone can get. The other side's delivery
+/// is set on the tower.
 struct NotificationsCategoryView: View {
     let category: String
 
@@ -10,7 +10,10 @@ struct NotificationsCategoryView: View {
 
     var body: some View {
         let center = env.notificationSettings
-        let screen = NotificationsCategoryScreen(model: center.model, category: category, lastEdited: center.lastEdited)
+        let snapshot = env.workbenchReplica.snapshot
+        let screen = NotificationsCategoryScreen(
+            model: center.model, category: category, lastEdited: center.lastEdited,
+            host: TowerHost(snapshot.heartbeat, device: snapshot.grant(for: env.linkedDevice?.deviceID)?.deviceID))
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 NotificationsCard(title: NotificationsCategoryScreen.header, footer: screen.footer) {
@@ -35,16 +38,15 @@ struct NotificationsCategoryView: View {
 /// A category's drill-in from the model.
 struct NotificationsCategoryScreen: Equatable {
     static let header = "Send to iPhone"
-    static let macFooter = "Where these show on the Mac is set in Watchtower on the Mac."
 
     let title: String
     let kinds: [NotificationsRow]
-    /// Why the switches are off limits when they are (the organization, the Mac out of reach, no grant), else where
-    /// the Mac's side is set.
+    /// Why the switches are off limits when they are (the organization, the tower out of reach, no grant), else where
+    /// the other side is set (`NotificationsTowerText.categoryFooter`, by `host`).
     let footer: String
 
     @MainActor
-    init(model: NotificationSettingsModel, category: String, lastEdited: String?) {
+    init(model: NotificationSettingsModel, category: String, lastEdited: String?, host: TowerHost = .mac) {
         title = model.shown?.categories.first { $0.id == category }?.title ?? ""
         // Only what the iPhone can get: a Mac-only kind is set on the Mac.
         let phoneKinds = Set(model.shown?.kinds.filter(\.phoneCapable).map(\.id) ?? [])
@@ -59,7 +61,7 @@ struct NotificationsCategoryScreen: Equatable {
         } else if !model.sharedEditable, let shared = model.sharedFooter {
             footer = shared
         } else {
-            footer = Self.macFooter
+            footer = NotificationsTowerText.categoryFooter(host)
         }
     }
 }
